@@ -1,10 +1,22 @@
 # ExSIEM API Reference
 
-> Version 2.1358.0 · 1172 endpoints · generated from the live route table.
+> Version 2.1373.0 · 1183 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
 Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoints are JSON, rate-limited, audited, and tenant-isolated unless noted.
+
+> **Search answers carry a reliability receipt, and a client must read it.** `POST /api/logs/ai-search` can answer a query that matched **nothing** directly with rows from the evidence store instead, so that an analyst is not told "no results" while matching events exist. When it does, the response says so and the rows are NOT direct matches for the filter that was asked:
+
+> | Field | Meaning |
+> |---|---|
+> | `reliability` | `"direct"` — the executed query's own results. `"fallback"` — the rows were substituted. |
+> | `hotStoreFallback` | `true` when the rows came from the relational hot store rather than the search tier. |
+> | `fallbackReason` | `"query-rewrite"` (a strict predicate matched zero; keyword evidence is shown) or `"indexing-lag"`. |
+> | `aggregateFallbackEvidence` | For an AGGREGATE query the executed result is kept intact and the evidence-store control is attached **here**, separately — never folded into the aggregate. |
+> | `exqlQuery`, `queryOrigin`, `warnings` | The query actually executed, how it was derived (`ai`/`heuristic`), and anything ignored. |
+
+> A consumer that needs strict predicate semantics must treat `reliability !== "direct"` as **zero direct matches** and present the rows as evidence, the way the Log Search UI does (it renders "the executed query matched 0 events directly" and labels the count "Evidence-Store Matches"). Reporting a fallback row as a field-filter hit is a client bug, not a server one.
 
 ## Contents
 - [_debug](#_debug) (1)
@@ -108,6 +120,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [log-sources](#log-sources) (2)
 - [logs](#logs) (23)
 - [maintenance-alerts](#maintenance-alerts) (5)
+- [me](#me) (3)
 - [meta](#meta) (2)
 - [metrics](#metrics) (4)
 - [misp-configs](#misp-configs) (11)
@@ -124,7 +137,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [objects](#objects) (1)
 - [offense-artifacts](#offense-artifacts) (5)
 - [offense-notes](#offense-notes) (5)
-- [offenses](#offenses) (29)
+- [offenses](#offenses) (30)
 - [onboarding](#onboarding) (3)
 - [ori](#ori) (8)
 - [otlp](#otlp) (3)
@@ -148,9 +161,10 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [security-brief](#security-brief) (1)
 - [security-logs](#security-logs) (1)
 - [setup](#setup) (3)
-- [siem](#siem) (119)
+- [siem](#siem) (123)
 - [soar](#soar) (28)
 - [soc](#soc) (23)
+- [soc-command-center](#soc-command-center) (1)
 - [soc-metrics](#soc-metrics) (7)
 - [source-health](#source-health) (1)
 - [sso-configs](#sso-configs) (9)
@@ -176,7 +190,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [user](#user) (1)
 - [users](#users) (15)
 - [v1](#v1) (25)
-- [vulnerabilities](#vulnerabilities) (4)
+- [vulnerabilities](#vulnerabilities) (6)
 - [webhooks](#webhooks) (6)
 - [zero-trust](#zero-trust) (5)
 
@@ -1259,6 +1273,14 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `PUT` | `/api/maintenance-alerts/config/:key` | Update config |
 | `POST` | `/api/maintenance-alerts/run` | Create run |
 
+## me
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/me/notifications` | The caller's own inbox, newest first — cases and offenses assigned to them, answers to information requests they raised, their cases at SLA risk or breached — with `limit` (1–100, default 20), `unread=true` for unread only, and the unread count |
+| `POST` | `/api/me/notifications/:id/read` | Mark one of the caller's notifications read (idempotent) and answer the row with the new unread count; another user's id is a 404 |
+| `POST` | `/api/me/notifications/read-all` | Mark every unread notification of the caller's read; answers how many changed |
+
 ## meta
 
 | Method | Path | Description |
@@ -1431,6 +1453,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/offenses/:id/export` | Get export export |
 | `POST` | `/api/offenses/:id/export-forensic` | Export forensic export forensic |
 | `POST` | `/api/offenses/:id/investigate` | Investigate investigate |
+| `POST` | `/api/offenses/:id/logs` | Link log rows to an existing offense (tenant-checked: every id must be a log in the caller's tenant, or the request is refused with the ids named); returns how many were newly linked |
 | `GET` | `/api/offenses/:id/narrative` | Get narrative narrative |
 | `POST` | `/api/offenses/:id/narrative` | Narrative narrative |
 | `POST` | `/api/offenses/:id/restore` | Restore restore |
@@ -1702,7 +1725,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/siem/ai-task-types` | List ai task types |
 | `GET` | `/api/siem/ai-token-budget` | List ai token budgets |
 | `PUT` | `/api/siem/ai-token-budget` | Update ai token budget |
-| `GET` | `/api/siem/alerts` | List alerts |
+| `GET` | `/api/siem/alerts` | The tenant's alerts, paginated and filtered by severity, status, search and ruleId; each row names the correlation rule that produced it (ruleName, ruleId, ruleDeleted when the rule is gone but restorable) |
 | `POST` | `/api/siem/alerts` | Create alert |
 | `GET` | `/api/siem/alerts/:id` | Get alert by id |
 | `PATCH` | `/api/siem/alerts/:id` | Update alert |
@@ -1726,12 +1749,12 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/siem/compliance-reports/from-template` | From template from template |
 | `GET` | `/api/siem/compliance/coverage-matrix` | Get coverage matrix coverage matrix |
 | `POST` | `/api/siem/compliance/report` | Report report |
-| `GET` | `/api/siem/correlation-rules` | List correlation rules |
+| `GET` | `/api/siem/correlation-rules` | The tenant's correlation rules, paginated, with each rule's efficacy (fired, open alerts, false/true positives, precision, last fired) joined in; sort=fired|lastFired|precision|falsePositives|name|created, order, severity, enabled, mitre (a base technique matches its sub-techniques), search over name, description and technique ids |
 | `POST` | `/api/siem/correlation-rules` | Create correlation rule |
 | `DELETE` | `/api/siem/correlation-rules/:id` | Delete correlation rule by id |
 | `GET` | `/api/siem/correlation-rules/:id` | Get correlation rule by id |
 | `PATCH` | `/api/siem/correlation-rules/:id` | Update correlation rule |
-| `POST` | `/api/siem/correlation-rules/:id/backtest` | Backtest backtest |
+| `POST` | `/api/siem/correlation-rules/:id/backtest` | Backtest a saved rule over the last N days with the production evaluator — matches, simulated firings, the span actually covered and whether the replay was truncated |
 | `GET` | `/api/siem/correlation-rules/:id/sigma` | Get sigma sigma |
 | `GET` | `/api/siem/correlation-rules/:id/stats` | Get stat stat |
 | `POST` | `/api/siem/correlation-rules/:id/suppress` | Suppres suppres |
@@ -1740,9 +1763,12 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/siem/correlation-rules/:id/versions/:version` | Get version by version |
 | `POST` | `/api/siem/correlation-rules/:id/versions/:version/restore` | Restore restore |
 | `POST` | `/api/siem/correlation-rules/ai-generate` | Ai generate ai generate |
+| `POST` | `/api/siem/correlation-rules/backtest` | Backtest an UNSAVED rule body over the last N days with the production evaluator — matches, simulated firings (window, group, distinct), the span actually covered and whether the replay was truncated |
+| `GET` | `/api/siem/correlation-rules/efficacy` | Every rule that has fired with its analyst verdicts — false positives, true positives, untriaged and precision — counted from the alert rows and the offenses they were stitched into, noisiest first |
 | `GET` | `/api/siem/correlation-rules/noisy` | Get noisy noisy |
 | `POST` | `/api/siem/correlation-rules/sigma-export` | Sigma export sigma export |
 | `GET` | `/api/siem/correlation-rules/stats` | Get stat stat |
+| `POST` | `/api/siem/correlation-rules/test` | Dry-run a rule body against pasted raw lines (parsed and normalised as at ingest) or event objects, with the engine's own compiled closure — per-line verdict, per-condition verdicts and what the parser saw |
 | `GET` | `/api/siem/dashboard/summary` | Get summary summary |
 | `GET` | `/api/siem/data-fields` | List data fields |
 | `POST` | `/api/siem/data-fields` | Create data field |
@@ -1806,6 +1832,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/siem/suppression-rules` | Create suppression rule |
 | `DELETE` | `/api/siem/suppression-rules/:id` | Delete suppression rule by id |
 | `GET` | `/api/siem/suppression-rules/:id` | Get suppression rule by id |
+| `PATCH` | `/api/siem/suppression-rules/:id` | Change a suppression rule's expiry (an ISO instant, or null for never), active flag, name, description or reason without recreating it; expiry must be in the future and at most a year out |
 | `POST` | `/api/siem/suppression-rules/suggest` | Suggest suggest |
 | `GET` | `/api/siem/system-health` | List system healths |
 
@@ -1869,6 +1896,12 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/soc/stats/engines` | Get engine engine |
 | `GET` | `/api/soc/stats/ingestion` | Get ingestion ingestion |
 | `GET` | `/api/soc/stats/pipeline` | Get pipeline pipeline |
+
+## soc-command-center
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/soc-command-center/overview` | The SOC Command Center's aggregates counted in SQL over every offense created in the last `days` days (1–30, default 7): severity timeline by day, categories, detecting sources, mean time to detect — plus the whole active queue (open or investigating) by assignee |
 
 ## soc-metrics
 
@@ -2187,6 +2220,8 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/vulnerabilities` | List vulnerabilities |
+| `GET` | `/api/vulnerabilities/mirror` | What the manager's local vulnerability data holds: the OSV ecosystems in force, each archive's advisories, entries, age, mode and last error, whether a sync is running, a readiness verdict (is the starter set downloaded and current), for each kind of host the fleet runs whether its scans are answered locally or online and why, and the state of the NVD store behind Windows and macOS software findings |
+| `POST` | `/api/vulnerabilities/mirror/sync` | Start a mirror sync now (admin): downloads or refreshes the archives for the ecosystems in force; answers 202 at once and 409 while one is running — progress and the outcome are on GET /api/vulnerabilities/mirror |
 | `GET` | `/api/vulnerabilities/overview` | List overviews |
 | `GET` | `/api/vulnerabilities/report` | List reports |
 | `POST` | `/api/vulnerabilities/report` | Create report |

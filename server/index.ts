@@ -111,6 +111,11 @@ import { registerDeceptionRoutes } from "./deceptionRoutes";
 import { registerFederatedRoutes, startFederatedPingCycle } from "./federatedSearch";
 import { startAttackChainAnalyzer } from "./attackChainPredictor";
 import { registerThreatHuntingRoutes } from "./threatHuntingRoutes";
+import { registerOffenseLogLinkRoutes } from "./offenseLogLinkRoutes";
+import { registerUserNotificationRoutes, ensureUserNotificationsSchema } from "./userNotifications";
+import { registerOsvMirrorRoutes } from "./osvMirrorRoutes";
+import { ensureOsvMirrorSchema } from "./osvMirrorStore";
+import { startVulnerabilityDataScheduler } from "./vulnerabilityDataScheduler";
 import { registerBreachCalculatorRoutes } from "./breachCalculator";
 import { registerHuntWorkbenchRoutes } from "./huntWorkbenchRoutes";
 import { registerSOCGamificationRoutes } from "./socGamificationRoutes";
@@ -199,6 +204,8 @@ process.on('uncaughtException', (err: Error) => {
 // Timer for the leader-only agent-health sweep (see onBecomeLeader block).
 // Module-scoped so stopSingletonEngines() can clear it when this node loses
 // leadership — the sweep runs setInterval, not a self-contained engine module.
+// Stop handle for the leader-only OSV mirror sync scheduler (onBecomeLeader block).
+let stopVulnerabilityData: (() => void) | null = null;
 let _agentSweepTimer: NodeJS.Timeout | null = null;
 function stopAgentHealthSweep(): void {
   if (_agentSweepTimer) { clearInterval(_agentSweepTimer); _agentSweepTimer = null; }
@@ -538,6 +545,13 @@ async function startServer(): Promise<void> {
     .catch((e: any) => startLog.warn(`notification_channels last_test_ok column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   db.execute(sql.raw("ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS last_test_error TEXT"))
     .catch((e: any) => startLog.warn(`notification_channels last_test_error column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  // …and their last REAL delivery (migrations/0036), written by the dispatch path.
+  db.execute(sql.raw("ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS last_delivery_at TIMESTAMP"))
+    .catch((e: any) => startLog.warn(`notification_channels last_delivery_at column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  db.execute(sql.raw("ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS last_delivery_ok BOOLEAN"))
+    .catch((e: any) => startLog.warn(`notification_channels last_delivery_ok column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  db.execute(sql.raw("ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS last_delivery_error TEXT"))
+    .catch((e: any) => startLog.warn(`notification_channels last_delivery_error column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   // Correlation-rule version history. Fresh installs get the table from
   // shared/schema.ts and managed upgrades from migrations/0025; a worker that
   // restarts onto new code before either has run must not fail its first rule
@@ -548,6 +562,14 @@ async function startServer(): Promise<void> {
   // install has them before the first IdP call (fresh installs get them from
   // db:push; both are declared in shared/schema.ts).
   ensureScimSchema().catch((e: any) => startLog.warn(`scim schema ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  // The personal inbox (user_notifications): declared in shared/schema.ts and
+  // migrations/0037; ensured here so a worker restarting onto this code before
+  // either has run can still write a case assignment to its owner's bell.
+  ensureUserNotificationsSchema().catch((e: any) => startLog.warn(`user_notifications ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  // The local vulnerability mirror's tables (osv_mirror_*): shared/schema.ts and
+  // migrations/0038 declare them; ensured here so a worker that restarts onto this
+  // code first can still answer a scan from — or write — the mirror.
+  ensureOsvMirrorSchema().catch((e: any) => startLog.warn(`osv_mirror ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   // Passkeys: webauthn_credentials, so an upgraded install has it before the
   // first registration (fresh installs get it from db:push, managed upgrades
   // from migrations/0029; all three are declared in shared/schema.ts).
@@ -768,6 +790,44 @@ async function startServer(): Promise<void> {
   // trivial create, which was a cheap memory-exhaustion DoS vector.
   app.use(express.json({ limit: "1mb" }));
   app.use(express.urlencoded({ extended: false, limit: "1mb" }));
+  // Snapshot the body EXACTLY as received, before either defensive pass
+  // below gets a chance to touch it (MEDIUM findings #7 and #8, 2.1366.0
+  // external review): the NUL-strip immediately following this deletes a
+  // byte from string VALUES, and sanitizeBody (later) deletes __proto__/
+  // constructor/prototype/$-prefixed KEYS. Both are necessary for most
+  // routes — Postgres can't store a raw NUL; those keys can't be allowed to
+  // reach a JS object spread or a Mongo-style query — but both also rewrite
+  // whatever body they touch with no record anything changed. POST
+  // /api/logs/ingest stores req.body verbatim as `rawPayload`, the forensic
+  // "what the sender actually sent" copy an analyst pivots to from a log
+  // row, so neither a byte nor a key should vanish from a source's own
+  // evidence.
+  //
+  // A NUL still can't survive into req.rawBody as a literal byte — jsonb
+  // can't store one, so a column built straight from this snapshot would
+  // hit the exact 500 the strip below exists to avoid. Instead it is
+  // ENCODED here: replaced with the visible six-character text "\u0000", so
+  // the forensic record still shows a NUL was present, and where, rather
+  // than silently becoming a shorter string with nothing to say so. Only
+  // the ingest route's stored rawPayload reads req.rawBody; everything else
+  // (typed columns, downstream object spreads) still goes through the
+  // NUL-stripped, sanitized req.body, so neither existing protection changes.
+  app.use((req, _res, next) => {
+    const b: any = (req as any).body;
+    if (b && typeof b === "object" && !Buffer.isBuffer(b)) {
+      try {
+        const encodeNul = (v: any, depth: number): any => {
+          if (depth > 64) return v;
+          if (typeof v === "string") return v.includes("\u0000") ? v.replace(/\u0000/g, "\\u0000") : v;
+          if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) v[i] = encodeNul(v[i], depth + 1); return v; }
+          if (v && typeof v === "object") { for (const k of Object.keys(v)) v[k] = encodeNul(v[k], depth + 1); return v; }
+          return v;
+        };
+        (req as any).rawBody = encodeNul(structuredClone(b), 0);
+      } catch { /* unclonable body — ingest falls back to the sanitized copy */ }
+    }
+    next();
+  });
   // Strip NUL (0x00) bytes from structured request bodies. PostgreSQL cannot
   // store NUL in text/varchar, so an input containing one throws at insert time
   // and surfaces as a 500 (found by input fuzzing). NUL is never legitimate in
@@ -891,11 +951,14 @@ async function startServer(): Promise<void> {
 
   // Register new feature route modules
   registerCaseRoutes(app);
+  registerUserNotificationRoutes(app); // the personal inbox behind the bell (server/userNotifications.ts)
+  registerOsvMirrorRoutes(app); // the local vulnerability mirror's status and sync control (server/osvMirrorRoutes.ts)
   registerReadinessRoutes(app);
   registerNetflowRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerDeceptionRoutes(app);
   registerFederatedRoutes(app);
   registerThreatHuntingRoutes(app);
+  registerOffenseLogLinkRoutes(app);
   registerBreachCalculatorRoutes(app);
   registerHuntWorkbenchRoutes(app);
   registerSOCGamificationRoutes(app);
@@ -1195,6 +1258,12 @@ async function startServer(): Promise<void> {
       // singleton — one node advances nextScheduledRun + emails, never per-node.
       onBecomeLeader(() => { initComplianceReportScheduler().catch((err: any) => startLog.warn(`[Compliance Scheduler] Init skipped: ${err?.message ?? String(err)}`)); });
       onLoseLeader(() => stopComplianceReportScheduler());
+      // The vulnerability data (server/vulnerabilityDataScheduler.ts): the OSV mirror's
+      // sync and the NVD product store's refresh — a cluster singleton, one node
+      // downloads and ingests, the rest read what it wrote. An install's starter set
+      // starts downloading here; quiet when nothing is due.
+      onBecomeLeader(() => { stopVulnerabilityData = startVulnerabilityDataScheduler(); });
+      onLoseLeader(() => { stopVulnerabilityData?.(); stopVulnerabilityData = null; });
       // Same singleton requirement: persistSystemMetrics appends per-tenant
       // system_metrics / system_health_metrics rows (no upsert), so it must run on
       // exactly one node, not every node's worker-1.
@@ -1573,7 +1642,9 @@ async function startServer(): Promise<void> {
     // Elastic Beats / Lumberjack listener (Filebeat, Winlogbeat, …). A network
     // LISTENER, so every worker binds via SO_REUSEPORT exactly like syslog above
     // — the kernel load-balances connections and more workers means more
-    // capacity. Off unless BEATS_ENABLED / a port is configured.
+    // capacity. ON by default (BEATS_ENABLED=false turns it off) and, like
+    // syslog, unauthenticated unless BEATS_SHARED_TOKEN / BEATS_TLS_CLIENT_CA /
+    // BEATS_REQUIRE_SOURCE_MATCH is set — enforceStartupSecurity warns at boot.
     if (shouldBindIngestListeners()) startBeatsReceiver();
 
     // Server-side file tailer. Gated to ONE worker per NODE — not leader-gated:
@@ -1628,6 +1699,10 @@ async function startServer(): Promise<void> {
         // IPC channel closed during teardown — drop this frame (never fatal).
       }
     }, 5_000).unref();
+
+    // How long the shutdown waits on the OTLP/HEC/webhook export flush before giving up
+    // on it. It is the only drain whose peer is somebody else's server.
+    const OTLP_SHUTDOWN_FLUSH_MS = 5_000;
 
     // Graceful shutdown — stop all engines and flush buffers before exit.
     // A hard-exit safety net fires after 15s so a hung stop()/flush doesn't
@@ -1719,7 +1794,23 @@ async function startServer(): Promise<void> {
         stopOtlpGrpcServer();
       } catch (e: any) { log(`otlpGrpc stop failed: ${e?.message}`); }
       try {
-        const { stopOtlpExporter } = await import("./otlpExporter");
+        // The exporter batches alerts per destination and ships them on a timer.
+        // stopOtlpExporter() flushes too, but it is synchronous and can only drop the
+        // promise, so the batch raced process.exit and a restart lost whatever had not
+        // been shipped. This is the one drain that talks to a THIRD PARTY rather than to
+        // our own database, so it gets its own deadline: processRetries() walks the due
+        // retry entries serially, each bounded only by its destination's timeoutMs
+        // (OTLP_EXPORT_TIMEOUT_MS, 5s), so a collector that has been down long enough to
+        // build a backlog could otherwise spend the whole 30s force-exit budget and turn
+        // a clean restart into an unclean one. Best-effort and bounded beats both losing
+        // the batch silently and holding the stop open.
+        const { stopOtlpExporter, flushOtlpExport } = await import("./otlpExporter");
+        let flushed = false;
+        await Promise.race([
+          flushOtlpExport().then(() => { flushed = true; }),
+          new Promise<void>((r) => setTimeout(r, OTLP_SHUTDOWN_FLUSH_MS).unref()),
+        ]);
+        if (!flushed) log(`otlpExporter flush did not finish within ${OTLP_SHUTDOWN_FLUSH_MS} ms — the undelivered batch is left to the spool/retry queue`);
         stopOtlpExporter();
       } catch (e: any) { log(`otlpExporter stop failed: ${e?.message}`); }
 
@@ -1790,6 +1881,45 @@ async function startServer(): Promise<void> {
         const { flushIocDetectionBumps } = await import("./realtimePipeline");
         await flushIocDetectionBumps();
       } catch (e: any) { log(`IOC counter flush failed: ${e?.message}`); }
+
+      // Log→offense evidence mappings deferred by the FK race (offenseEvidence.ts):
+      // a single-event rule that fires BEFORE its log is written queues the mapping and
+      // the next batch flush reconciles it. The last batch of a shift has no next flush,
+      // so those offenses kept an evidence row short and a log_count that did not match
+      // what the analyst could open. The flush above committed the logs, so this is the
+      // moment the queue can still land.
+      try {
+        const { drainPendingOffenseMappings } = await import("./offenseEvidence");
+        await drainPendingOffenseMappings();
+      } catch (e: any) { log(`offense-mapping reconcile during shutdown failed: ${e?.message}`); }
+
+      // API-key usage is coalesced per key for API_KEY_USAGE_FLUSH_MS before it reaches
+      // api_keys.usage_count / last_used_at. A restart inside that window used to drop it,
+      // which shows up as a key that looks unused — the signal an operator revokes on.
+      try {
+        const { flushApiKeyUsage } = await import("./apiKeyService");
+        await flushApiKeyUsage();
+      } catch (e: any) { log(`API-key usage flush failed: ${e?.message}`); }
+
+      // Notifications dropped by the per-tenant rate cap are counted in memory and
+      // reported once a minute. A restart in that minute was the one case where the
+      // operator's pages were suppressed AND the record of the suppression was too.
+      try {
+        const { flushNotificationSuppression } = await import("./realtimePipeline");
+        flushNotificationSuppression();
+      } catch (e: any) { log(`notification-suppression report failed: ${e?.message}`); }
+
+      // LAST of the DB writes, because every step above can still emit one. auditLog()
+      // registers its durable write synchronously and never awaits it, so the row for a
+      // compliance-critical event (an export, a lockdown, a retention change, a user
+      // deleted) lands milliseconds after the response — and a SIGTERM in those
+      // milliseconds left the event in winston only, missing from the
+      // security_audit_events table the audit UI and compliance queries read. That is
+      // the table's whole reason to exist, so the drain belongs in every planned stop.
+      try {
+        const { awaitPendingAuditWrites } = await import("./security");
+        await awaitPendingAuditWrites();
+      } catch (e: any) { log(`pending audit-write drain failed: ${e?.message}`); }
 
       clearTimeout(shutdownTimer);
       if (ackedEventsLost > 0) {

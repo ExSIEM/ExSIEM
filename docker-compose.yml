@@ -197,6 +197,14 @@ services:
       # .env moves that data off its volume unless you mount your own path.
       BACKUP_DIR: ${BACKUP_DIR:-/var/lib/exsiem/backups}
       INGEST_SPOOL_DIR: /var/lib/exsiem/ingest-spool
+      # The local vulnerability mirror: a fresh stack fetches the starter set (about
+      # 1 GB, mostly Ubuntu) in the background once it is up, so Linux detection is
+      # ready when the first agent registers. auto alone fetches only for releases
+      # your hosts run; OSV_MIRROR_ENABLED=false turns it off. Archives for an
+      # air-gapped stack go in the exsiem_osv_import volume.
+      OSV_MIRROR_ENABLED: ${OSV_MIRROR_ENABLED:-true}
+      OSV_MIRROR_ECOSYSTEMS: ${OSV_MIRROR_ECOSYSTEMS:-auto,starter}
+      OSV_MIRROR_IMPORT_DIR: /var/lib/exsiem/osv-import
     labels: *exsiem-owner
     volumes:
       - exsiem_uploads:/app/uploads
@@ -207,6 +215,7 @@ services:
       # deletes them, an ordinary `down` or an `up --force-recreate` does not.
       - exsiem_backups:/var/lib/exsiem/backups
       - exsiem_ingest_spool:/var/lib/exsiem/ingest-spool
+      - exsiem_osv_import:/var/lib/exsiem/osv-import
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:5000/api/health"]
       interval: 15s
@@ -230,6 +239,8 @@ volumes:
   exsiem_backups:
     labels: *exsiem-owner
   exsiem_ingest_spool:
+    labels: *exsiem-owner
+  exsiem_osv_import:
     labels: *exsiem-owner
 
 networks:

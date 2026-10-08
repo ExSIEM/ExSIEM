@@ -228,7 +228,9 @@ console.log("\n=== a withheld scheduled run is visible, not just absent ===");
   ok(/ADD COLUMN IF NOT EXISTS last_status/.test(scheduler) &&
      /ADD COLUMN IF NOT EXISTS last_error\b/.test(scheduler),
     "the schedule carries a run outcome alongside last_run_at (added idempotently, so an existing install gains it on boot)");
-  ok(/recordRunOutcome\(id, "ok"\)/.test(scheduler), "a delivered run is recorded as ok");
+  // The ok outcome now also stamps the artifact and the next run; a run whose e-mail did
+  // not go out is no longer "ok" (tests/scheduled-report-run-tells-the-truth.test.ts).
+  ok(/recordRunOutcome\(id, "ok", undefined, \{ downloadUrl, nextRunAt \}\)/.test(scheduler), "a delivered run is recorded as ok");
   ok((scheduler.match(/recordRunOutcome\(id, "failed"/g) || []).length >= 2,
     "…and both the WITHHELD and the unexpected-error paths record a failure");
   const withheld = scheduler.slice(scheduler.indexOf("WITHHELD") - 400, scheduler.indexOf("WITHHELD"));

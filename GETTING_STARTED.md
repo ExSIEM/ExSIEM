@@ -5,7 +5,7 @@
 - **Docker option:** Docker 20+ and Docker Compose v2+
 - **Direct install:** Node.js 20+, PostgreSQL 14+
 - **RAM:** 2 GB minimum, 4 GB recommended
-- **Disk:** 5 GB minimum
+- **Disk:** 5 GB minimum, plus the local vulnerability database the install starts downloading in the background — about 1 GB on the wire and about 0.8 GB of PostgreSQL for the starter set (Ubuntu 22.04/24.04/26.04, Debian, Alpine, Rocky, AlmaLinux, Red Hat, SUSE, openSUSE), and up to 0.8 GB of temporary space while Ubuntu downloads; `OSV_MIRROR_ENABLED=false` switches it off ([sizes and the offline procedure](docs/CONFIGURATION.md#the-local-vulnerability-data-mirror))
 
 ---
 
@@ -204,6 +204,15 @@ npm run dev              # TypeScript hot-reload on http://localhost:5000
 ### Step 1 — Register your admin account
 
 Open **http://localhost:5000** (or your server's IP). You'll see the registration page. Create your account — it automatically becomes the system administrator.
+
+The form also asks for a **bootstrap token**. The server prints this once to
+its own console/log output (`docker compose logs`, `journalctl`, or the
+terminal you started it from) the first time the registration page loads —
+look there, not in the browser. This is additional to the existing
+local-network requirement: locality alone trusts the whole private address
+space (anyone else on your LAN/VPC could otherwise race you for the first
+account), so claiming it also requires reading the console only the operator
+should have access to.
 
 ### Step 2 — Load demo data
 

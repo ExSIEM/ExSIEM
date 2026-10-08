@@ -301,19 +301,13 @@ export function sanitizeRequestBody(body: any, _path: string): any {
   return sanitizeObject(body);
 }
 
-// Sanitize query parameters
-function sanitizeQuery(query: any): any {
-  const sanitized = { ...query };
-  
-  const sensitiveParams = ['password', 'token', 'api_key', 'secret'];
-  
-  sensitiveParams.forEach(param => {
-    if (sanitized[param]) {
-      sanitized[param] = '[REDACTED]';
-    }
-  });
-
-  return sanitized;
+// Sanitize query parameters. Same redactor as the body: an exact top-level
+// list (password/token/api_key/secret) let `?apiKey=`, `?apikey=`, `?key=`,
+// `?access_token=` and any nested qs object (`a[token]=`) through into the
+// 365-day audit log in plaintext, while the body path next to it had long
+// since moved to substring matching at every depth.
+export function sanitizeQuery(query: any): any {
+  return sanitizeObject(query);
 }
 
 // Sanitize response body for error logging

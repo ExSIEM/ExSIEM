@@ -375,6 +375,61 @@ export async function deleteSuppressionRule(id: string, tenantId: string): Promi
   log.info("Suppression rule deleted", { id, tenantId });
 }
 
+export interface SuppressionRulePatch {
+  /** A new expiry, or null for "never expires"; undefined leaves it alone. */
+  expiresAt?: Date | null;
+  isActive?: boolean;
+  name?: string;
+  description?: string;
+  reason?: string;
+}
+
+/**
+ * Change a rule's expiry, active flag or text without recreating it. A rule
+ * could only be created and deleted before, so an expiry could not be extended
+ * or shortened, and "stop this for now" meant destroying the rule and its hit
+ * history. Returns the updated rule, or null when no such rule exists for the
+ * tenant. Invalidates the tenant's cache: expiresAt and isActive both take
+ * part in matching.
+ */
+export async function updateSuppressionRule(id: string, tenantId: string, patch: SuppressionRulePatch): Promise<SuppressionRule | null> {
+  await ensureTable();
+  const sets: ReturnType<typeof sql>[] = [];
+  if (patch.expiresAt !== undefined) sets.push(sql`expires_at = ${patch.expiresAt ? patch.expiresAt.toISOString() : null}`);
+  if (patch.isActive !== undefined) sets.push(sql`is_active = ${patch.isActive}`);
+  if (patch.name !== undefined) sets.push(sql`name = ${patch.name}`);
+  if (patch.description !== undefined) sets.push(sql`description = ${patch.description}`);
+  if (patch.reason !== undefined) sets.push(sql`reason = ${patch.reason}`);
+  if (sets.length === 0) return (await getSuppressionRules(tenantId)).find((r) => r.id === id) ?? null;
+  const result = await db.execute(sql`
+    UPDATE suppression_rules SET ${sql.join(sets, sql`, `)}
+     WHERE id = ${id} AND tenant_id = ${tenantId}
+    RETURNING id`);
+  const rows: any[] = (result as any).rows ?? (result as any) ?? [];
+  ruleCache.delete(tenantId);
+  if (rows.length === 0) return null;
+  log.info("Suppression rule updated", { id, tenantId, changes: Object.keys(patch) });
+  return (await getSuppressionRules(tenantId)).find((r) => r.id === id) ?? null;
+}
+
+/**
+ * Count a RULE-level suppression hit (POST /correlation-rules/:id/suppress
+ * stores suppressedUntil in rule_logic). The pipeline used to log the skip and
+ * count nothing, unlike recordSuppressionHit above, so a snoozed rule's cost —
+ * how many alerts it swallowed — was unknowable. Kept in rule_logic beside the
+ * suppression itself (suppressedHits, lastSuppressedAt). Fire-and-forget.
+ */
+export function recordRuleSuppressionHit(ruleId: string, tenantId: string): void {
+  db.execute(sql`
+    UPDATE correlation_rules
+       SET rule_logic = COALESCE(rule_logic, '{}'::jsonb)
+                     || jsonb_build_object(
+                          'suppressedHits', COALESCE((rule_logic->>'suppressedHits')::int, 0) + 1,
+                          'lastSuppressedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+     WHERE id = ${ruleId} AND tenant_id = ${tenantId}
+  `).catch((err: unknown) => log.warn(`Failed to record rule-level suppression hit: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
+}
+
 /** Increment hit counter — fire-and-forget */
 export function recordSuppressionHit(id: string, tenantId: string): void {
   db.execute(sql`

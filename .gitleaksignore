@@ -1,0 +1,29 @@
+# Exact fingerprints (commit:file:rule:line) of the placeholder-shaped values gitleaks
+# finds in this repository's history today — README/docs curl examples, CI test
+# fixtures, demo-script tokens — each reviewed as not a real secret. Only a NEW
+# finding fails .github/workflows/security-scan.yml. To refresh after a reviewed
+# false positive:  gitleaks git --config .gitleaks.toml --report-format json
+#   --report-path /tmp/gl.json . && python3 -c "import json;print('\n'.join(x['Fingerprint'] for x in json.load(open('/tmp/gl.json'))))" >> .gitleaksignore
+00cb6cf1bafa502fe4051e5bcfb54fab1b561a37:full-setup.sh:curl-auth-header:379
+00cb6cf1bafa502fe4051e5bcfb54fab1b561a37:full-setup.sh:generic-api-key:307
+00cb6cf1bafa502fe4051e5bcfb54fab1b561a37:full-setup.sh:generic-api-key:381
+065597007f9da2f66ed41202d1e7d033a58bdd19:server/licenseService.ts:generic-api-key:13
+112c2d07c767860d7ad62f89e40339dba20328a5:README.md:generic-api-key:25
+19899ad79d1a6e312f6c0dcd99cab51d3df34baa:agent/exsiem-cloudmeta.js:generic-api-key:218
+251fdfc390f6f8e0338024264d36d6eb0b012718:.github/workflows/ci.yml:generic-api-key:1634
+28ab96559e7a947ce772bbcc8d18a2c51d66d317:full-setup.sh:curl-auth-header:379
+28ab96559e7a947ce772bbcc8d18a2c51d66d317:full-setup.sh:generic-api-key:307
+28ab96559e7a947ce772bbcc8d18a2c51d66d317:full-setup.sh:generic-api-key:381
+2e1055302f8c54e8c736ff42766656f1705bfd1a:.github/workflows/ci.yml:generic-api-key:335
+4655fef23294e0a8b6d5a194c8acb94217cac1e9:.github/workflows/ci.yml:generic-api-key:860
+4655fef23294e0a8b6d5a194c8acb94217cac1e9:.github/workflows/ci.yml:generic-api-key:861
+720ca02a402125c3eb0c946d8da7f0315be6dec9:full_e2e_test.sh:generic-api-key:392
+8b1c16957905d394d20daf7c281e285ac7a4f63b:full_e2e_test.sh:generic-api-key:392
+a9a63e190002b8a48deb833b5b0b9851effa0f6c:.github/workflows/ci.yml:generic-api-key:1462
+a9a63e190002b8a48deb833b5b0b9851effa0f6c:.github/workflows/ci.yml:generic-api-key:1466
+b7a88d5d9a10f434610c94cc027f394da8819e0b:API_DOCUMENTATION.md:curl-auth-header:1192
+b7a88d5d9a10f434610c94cc027f394da8819e0b:client/src/pages/api-documentation.tsx:curl-auth-header:167
+b7a88d5d9a10f434610c94cc027f394da8819e0b:docs/SDK_CODE_EXAMPLES.md:curl-auth-header:1744
+b7a88d5d9a10f434610c94cc027f394da8819e0b:docs/SDK_CODE_EXAMPLES.md:curl-auth-header:1764
+c17a5e0ca6a75f1f3ee2bca909fd17a72da0f794:README.md:curl-auth-header:92
+c52e552d501598441abd99c33b1548f2276487a4:.github/workflows/ci.yml:generic-api-key:1888

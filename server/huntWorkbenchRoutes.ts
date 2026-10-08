@@ -70,23 +70,56 @@ const SCHEDULE_MS: Record<string, number> = {
 
 // ── Helper: execute and persist a hunt run ────────────────────────────────────
 
-async function runHunt(hunt: typeof savedHunts.$inferSelect) {
+/**
+ * hunt_results.error (migrations/0036_hunt_results_error.sql) — ensured lazily
+ * here too, for a worker restarted before the migration ran, the same way
+ * server/savedSearches.ts ensures its cache columns.
+ */
+let _errorColumnEnsured = false;
+export async function ensureHuntResultColumns(): Promise<void> {
+  if (_errorColumnEnsured) return;
+  try {
+    await db.execute(sql`ALTER TABLE hunt_results ADD COLUMN IF NOT EXISTS error text`);
+    _errorColumnEnsured = true;
+  } catch (err: any) {
+    log.warn(`Could not ensure hunt_results.error: ${err?.message ?? String(err)}`);
+  }
+}
+
+/**
+ * Run a saved hunt's query and record the outcome. executeExQL returns
+ * { success:false, error } rather than throwing, and this used to catch only
+ * throws — so a refused query (a parse error, an unsupported field, a
+ * timeout) was stored as resultCount 0, read back as a clean "0 events", and
+ * the alert threshold was checked against that 0. A refusal is now a run
+ * with an error, never a count. Exported so the gate can drive the
+ * scheduler's path directly.
+ */
+export async function runHunt(hunt: typeof savedHunts.$inferSelect) {
   const start = Date.now();
   let resultCount = 0;
   let sampleJson: string | null = null;
+  let error: string | null = null;
 
   try {
     const result = await executeExQL(hunt.query, hunt.tenantId);
-    resultCount = result.totalCount ?? result.rows.length;
-    sampleJson = JSON.stringify(result.rows.slice(0, 5));
+    if (!result.success) {
+      error = result.error || "The query could not be executed.";
+      log.warn(`Hunt query refused (huntId=${hunt.id}): ${error}`);
+    } else {
+      resultCount = result.totalCount ?? result.rows.length;
+      sampleJson = JSON.stringify(result.rows.slice(0, 5));
+    }
   } catch (err) {
-    log.warn(`Hunt query error (huntId=${hunt.id}): ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
+    error = (err as any)?.message ?? "Query execution failed";
+    log.warn(`Hunt query error (huntId=${hunt.id}): ${error}`, { stack: (err as any)?.stack });
   }
 
   const durationMs = Date.now() - start;
-  const triggered = hunt.alertOnResults && resultCount >= (hunt.alertThreshold ?? 1);
+  const triggered = !error && hunt.alertOnResults && resultCount >= (hunt.alertThreshold ?? 1);
 
   // Persist run result
+  await ensureHuntResultColumns();
   await db.insert(huntResults).values({
     id: randomUUID(),
     huntId: hunt.id,
@@ -95,14 +128,16 @@ async function runHunt(hunt: typeof savedHunts.$inferSelect) {
     triggered,
     durationMs,
     sampleResults: sampleJson ?? undefined,
+    error,
   });
 
-  // Update hunt metadata
+  // Update hunt metadata. A refused run has no count: keep the last real one
+  // rather than writing a 0 the list would show as "0 events".
   await db
     .update(savedHunts)
     .set({
       lastRunAt: new Date(),
-      lastRunCount: resultCount,
+      ...(error ? {} : { lastRunCount: resultCount }),
     })
     .where(eq(savedHunts.id, hunt.id));
 
@@ -129,7 +164,7 @@ async function runHunt(hunt: typeof savedHunts.$inferSelect) {
     }
   }
 
-  return { resultCount, durationMs, triggered, sampleJson };
+  return { resultCount, durationMs, triggered, sampleJson, error };
 }
 
 // ── Background scheduler ───────────────────────────────────────────────────────
@@ -381,18 +416,28 @@ export function registerHuntWorkbenchRoutes(app: any) {
 
       try {
         const exqlResult = await executeExQL(hunt.query, tenantId);
-        results = exqlResult.rows ?? [];
-        resultCount = exqlResult.totalCount ?? results.length;
+        // executeExQL REFUSES with { success:false, error } rather than
+        // throwing; this caught only throws, so a refused query came back as a
+        // green "0 events found" with the threshold checked against 0.
+        if (!exqlResult.success) {
+          error = exqlResult.error || "The query could not be executed.";
+          log.warn("Hunt run query refused", { huntId: id, error });
+        } else {
+          results = exqlResult.rows ?? [];
+          resultCount = exqlResult.totalCount ?? results.length;
+        }
       } catch (err) {
         error = (err as any)?.message ?? "Query execution failed";
         log.warn("Hunt run query error", { huntId: id, error });
       }
 
       const durationMs = Date.now() - start;
-      const triggered = hunt.alertOnResults && resultCount >= (hunt.alertThreshold ?? 1);
-      const sampleJson = JSON.stringify(results.slice(0, 5));
+      const triggered = !error && hunt.alertOnResults && resultCount >= (hunt.alertThreshold ?? 1);
+      const sampleJson = error ? null : JSON.stringify(results.slice(0, 5));
 
-      // Persist result
+      // Persist result — the refusal included, so the history reads "refused",
+      // not "0 events".
+      await ensureHuntResultColumns();
       await db.insert(huntResults).values({
         id: randomUUID(),
         huntId: id,
@@ -400,13 +445,14 @@ export function registerHuntWorkbenchRoutes(app: any) {
         resultCount,
         triggered,
         durationMs,
-        sampleResults: sampleJson,
+        sampleResults: sampleJson ?? undefined,
+        error: error ?? null,
       });
 
-      // Update hunt stats
+      // Update hunt stats. A refused run keeps the last real count.
       await db
         .update(savedHunts)
-        .set({ lastRunAt: new Date(), lastRunCount: resultCount })
+        .set({ lastRunAt: new Date(), ...(error ? {} : { lastRunCount: resultCount }) })
         .where(and(eq(savedHunts.id, id), eq(savedHunts.tenantId, tenantId)));
 
       // Raise the alert + notification on a threshold crossing, exactly as the
@@ -430,7 +476,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
           });
           log.info("Hunt alert created (manual run)", { huntId: hunt.id, name: hunt.name, results: resultCount });
         } catch (alertErr: any) {
-          log.error(`Failed to create hunt alert (manual, huntId=${hunt.id}): ${alertErr?.message ?? String(alertErr)}`, { stack: alertErr?.stack });
+          log.error("Failed to create hunt alert (manual)", { huntId: hunt.id, error: alertErr?.message ?? String(alertErr), stack: alertErr?.stack });
         }
       }
 
@@ -440,6 +486,9 @@ export function registerHuntWorkbenchRoutes(app: any) {
       const RUN_RESPONSE_ROW_CAP = 1000;
       const truncated = results.length > RUN_RESPONSE_ROW_CAP;
       return res.json({
+        // The query that ran — the SAVED one. The editor saves an edited
+        // query before asking for a run, so what ran is what is on screen.
+        query: hunt.query,
         resultCount,
         results: truncated ? results.slice(0, RUN_RESPONSE_ROW_CAP) : results,
         returnedRows: truncated ? RUN_RESPONSE_ROW_CAP : results.length,

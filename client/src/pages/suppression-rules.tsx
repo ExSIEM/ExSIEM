@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { RoleGuard, ContentDevOnly } from "@/components/RoleGuard";
+import { formatDate, formatDateTime } from "@/lib/clock";
 
 interface SuppressionCondition {
   field: string;
@@ -43,8 +44,42 @@ interface SuppressionRule {
   lastHitAt?: string;
   expiresAt?: string;
   isActive: boolean;
+  createdBy?: string;
   createdAt: string;
 }
+
+/** 30 days: a suppression should lapse unless someone decides otherwise. 0 = permanent, chosen on purpose. */
+const DEFAULT_SUPPRESSION_MINUTES = 30 * 24 * 60;
+const EXPIRY_CHOICES: Array<{ key: string; label: string; days: number | null }> = [
+  { key: "7", label: "Expire in 7 days", days: 7 },
+  { key: "30", label: "Expire in 30 days", days: 30 },
+  { key: "90", label: "Expire in 90 days", days: 90 },
+  { key: "never", label: "Never expire", days: null },
+];
+
+/**
+ * What a rule is doing NOW, from its own fields. The badge used to read
+ * isActive alone, so an expired rule showed a green "Active" and "Expired"
+ * could never appear.
+ */
+export function suppressionStatus(rule: { isActive: boolean; expiresAt?: string | null }, now = Date.now()):
+  { kind: "disabled" | "expired" | "expiring" | "permanent"; label: string } {
+  if (!rule.isActive) return { kind: "disabled", label: "Disabled" };
+  if (rule.expiresAt) {
+    const t = new Date(rule.expiresAt).getTime();
+    if (!isNaN(t)) {
+      if (t <= now) return { kind: "expired", label: "Expired" };
+      const left = t - now;
+      const label = left < 3_600_000 ? `Expires in ${Math.max(1, Math.round(left / 60_000))}m`
+        : left < 86_400_000 ? `Expires in ${Math.round(left / 3_600_000)}h`
+        : `Expires in ${Math.round(left / 86_400_000)}d`;
+      return { kind: "expiring", label };
+    }
+  }
+  return { kind: "permanent", label: "Active · permanent" };
+}
+
+const fmtWhen = (iso?: string | null) => formatDateTime(iso);
 
 const OPERATORS = SUPPRESSION_OPERATORS;
 
@@ -64,7 +99,7 @@ const defaultCondition = (): SuppressionCondition => ({
 const defaultForm = () => ({
   name: "",
   description: "",
-  suppressDurationMinutes: 0,
+  suppressDurationMinutes: DEFAULT_SUPPRESSION_MINUTES,
   reason: "",
   conditions: [defaultCondition()],
 });
@@ -82,7 +117,7 @@ export default function SuppressionRules() {
   });
 
   const rules: SuppressionRule[] = data?.rules ?? [];
-  const activeRules = rules.filter((r) => r.isActive).length;
+  const activeRules = rules.filter((r) => { const k = suppressionStatus(r).kind; return k === "expiring" || k === "permanent"; }).length;
   const totalHits = rules.reduce((sum, r) => sum + (r.hitCount ?? 0), 0);
 
   const createMutation = useMutation({
@@ -109,6 +144,23 @@ export default function SuppressionRules() {
       toast({ title: "Error", description: e?.message || "Failed to delete rule.", variant: "destructive" });
     },
   });
+
+  // Expiry and enable/disable without recreating the rule (PATCH /suppression-rules/:id).
+  const patchMutation = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: { expiresAt?: string | null; isActive?: boolean } }) =>
+      apiJson(`/api/siem/suppression-rules/${id}`, "PATCH", body),
+    onSuccess: (_d, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ["/api/siem/suppression-rules"] });
+      toast({ title: vars.body.isActive === false ? "Rule disabled" : vars.body.isActive === true ? "Rule enabled" : "Expiry updated" });
+    },
+    onError: (e: any) => {
+      toast({ title: "Error", description: e?.message || "Failed to update rule.", variant: "destructive" });
+    },
+  });
+  const expiryFor = (key: string): string | null => {
+    const c = EXPIRY_CHOICES.find((x) => x.key === key);
+    return c?.days ? new Date(Date.now() + c.days * 86_400_000).toISOString() : null;
+  };
 
   const suggestMutation = useMutation({
     mutationFn: () => apiJson<any>("/api/siem/suppression-rules/suggest", "POST"),
@@ -273,9 +325,11 @@ export default function SuppressionRules() {
                     <TableRow>
                       <TableHead>Name</TableHead>
                       <TableHead>Conditions</TableHead>
-                      <TableHead>Duration</TableHead>
-                      <TableHead>Hit Count</TableHead>
                       <TableHead>Status</TableHead>
+                      <TableHead>Expires</TableHead>
+                      <TableHead>Hits</TableHead>
+                      <TableHead>Last hit</TableHead>
+                      <TableHead>Owner</TableHead>
                       <TableHead>Created</TableHead>
                       <TableHead className="text-right">Actions</TableHead>
                     </TableRow>
@@ -294,22 +348,50 @@ export default function SuppressionRules() {
                         <TableCell>
                           <Badge variant="outline">{rule.conditions?.length ?? 0} condition(s)</Badge>
                         </TableCell>
-                        <TableCell>{formatDuration(rule.suppressDurationMinutes)}</TableCell>
+                        <TableCell data-testid={`suppression-status-${rule.id}`}>
+                          {(() => {
+                            const st = suppressionStatus(rule);
+                            return st.kind === "expired" ? <Badge variant="outline" className="text-amber-600 border-amber-500/50">{st.label}</Badge>
+                              : st.kind === "disabled" ? <Badge variant="secondary">{st.label}</Badge>
+                              : <Badge className="bg-green-500 text-zinc-50">{st.label}</Badge>;
+                          })()}
+                        </TableCell>
+                        <TableCell className="text-sm" data-testid={`suppression-expires-${rule.id}`} title={rule.expiresAt ? undefined : `Created with a ${formatDuration(rule.suppressDurationMinutes)} duration`}>
+                          {rule.expiresAt ? fmtWhen(rule.expiresAt) : "never"}
+                        </TableCell>
                         <TableCell>
                           <span className="font-mono">{rule.hitCount ?? 0}</span>
                         </TableCell>
-                        <TableCell>
-                          {rule.isActive ? (
-                            <Badge className="bg-green-500 text-zinc-50">Active</Badge>
-                          ) : (
-                            <Badge variant="secondary">Expired</Badge>
-                          )}
+                        <TableCell className="text-sm text-gray-500 dark:text-gray-400" data-testid={`suppression-last-hit-${rule.id}`}>
+                          {fmtWhen(rule.lastHitAt)}
+                        </TableCell>
+                        <TableCell className="text-sm text-gray-500 dark:text-gray-400 font-mono truncate max-w-[10rem]" data-testid={`suppression-owner-${rule.id}`} title={rule.createdBy}>
+                          {rule.createdBy || "—"}
                         </TableCell>
                         <TableCell className="text-sm text-gray-500 dark:text-gray-400">
-                          {rule.createdAt && !isNaN(new Date(rule.createdAt).getTime()) ? new Date(rule.createdAt).toLocaleDateString() : "—"}
+                          {formatDate(rule.createdAt)}
                         </TableCell>
                         <TableCell className="text-right">
                           <ContentDevOnly>
+                            <div className="inline-flex items-center gap-1">
+                            <Select onValueChange={(k) => patchMutation.mutate({ id: rule.id, body: { expiresAt: expiryFor(k) } })}>
+                              <SelectTrigger className="h-8 w-36 text-xs" data-testid={`select-suppression-expiry-${rule.id}`} aria-label="Change expiry">
+                                <SelectValue placeholder="Set expiry…" />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {EXPIRY_CHOICES.map((c) => <SelectItem key={c.key} value={c.key}>{c.label}</SelectItem>)}
+                              </SelectContent>
+                            </Select>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => patchMutation.mutate({ id: rule.id, body: { isActive: !rule.isActive } })}
+                              disabled={patchMutation.isPending && patchMutation.variables?.id === rule.id}
+                              data-testid={`btn-suppression-toggle-${rule.id}`}
+                              title={rule.isActive ? "Disable this rule (keeps it and its hit history)" : "Enable this rule"}
+                            >
+                              {rule.isActive ? "Disable" : "Enable"}
+                            </Button>
                             <Button
                               variant="ghost"
                               size="icon"
@@ -324,6 +406,7 @@ export default function SuppressionRules() {
                             >
                               <Trash2 className="h-4 w-4" />
                             </Button>
+                            </div>
                           </ContentDevOnly>
                         </TableCell>
                       </TableRow>
@@ -362,7 +445,7 @@ export default function SuppressionRules() {
 
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1">
-                  <Label>Duration (minutes, 0 = permanent)</Label>
+                  <Label>Duration (minutes; 30 days by default, 0 = permanent)</Label>
                   <NumberInput
                     min={0}
                     value={formData.suppressDurationMinutes}

@@ -10,6 +10,7 @@ import { enforceTenantIsolation, requestTenantId } from "./security";
 import { workerId } from "./cluster";
 import { requireAnalyst } from "./rbac";
 import { createChildLogger } from "./logger";
+import { buildAnalystCoverage } from "./analystCoverage";
 import type { Express } from "express";
 
 const gamLog = createChildLogger("soc-gamification");
@@ -1397,6 +1398,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
           totalScore: 0,
           topPerformer: null,
           coverageGrid: [],
+          coverage: { windowDays: 7, since: new Date(Date.now() - 7 * 86_400_000).toISOString(), timezone: "UTC", activityRows: 0, analysts: 0, sources: [], measured: false },
           weaknesses: [],
         });
       }
@@ -1434,28 +1436,20 @@ export function registerSOCGamificationRoutes(app: Express): void {
         if (topUser) topDisplayName = [topUser.firstName, topUser.lastName].filter(Boolean).join(" ") || topUser.email || top.userId;
       }
 
-      // Generate 7-day coverage grid (analysts active per hour)
-      const coverageGrid: { day: string; hour: number; count: number }[] = [];
-      const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-      for (const day of days) {
-        for (let h = 0; h < 24; h++) {
-          const isBusinessHour = h >= 8 && h <= 18;
-          const isWeekend = day === "Sat" || day === "Sun";
-          coverageGrid.push({
-            day,
-            hour: h,
-            count: isBusinessHour && !isWeekend ? Math.max(0, Math.round(rows.length * 0.7)) : 0,
-          });
-        }
-      }
+      // The 7-day coverage grid is MEASURED from recorded analyst activity
+      // (server/analystCoverage.ts). It used to be filled with
+      // round(analysts × 0.7) on weekday 08–18 and 0 elsewhere, which made the
+      // overnight weakness below unconditional.
+      const coverage = await buildAnalystCoverage(tenantId);
+      const coverageGrid = coverage.grid;
 
       // Identify weaknesses
       const weaknesses: string[] = [];
       if (avgMttr > 60) weaknesses.push("Mean time to resolve exceeds 60 minutes — consider playbook automation");
       if (avgFpRate > 20) weaknesses.push(`High false positive rate (${avgFpRate.toFixed(0)}%) — review detection rules`);
       if (totalHunts < 5) weaknesses.push("Low threat hunt activity this period — schedule proactive hunting sessions");
-      if (coverageGrid.filter(c => c.hour >= 0 && c.hour < 6).every(c => c.count === 0)) {
-        weaknesses.push("No analyst coverage between midnight and 6am");
+      if (coverage.overnightGap) {
+        weaknesses.push(`No analyst activity recorded between 00:00 and 06:00 UTC in the last ${coverage.meta.windowDays} days`);
       }
 
       res.json({
@@ -1473,6 +1467,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
           rank: top.rank,
         },
         coverageGrid,
+        coverage: coverage.meta,
         weaknesses,
       });
     } catch (err: any) {

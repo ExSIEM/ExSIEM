@@ -19,8 +19,11 @@ import { otlpLogsToEntries, otlpMetricsToEntries, otlpTracesToEntries, countOtlp
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from "../server/otlpProtobuf";
 import { resolveRuleLibrary, OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
 import { parseLogLine } from "../server/logParsers";
-import { normalizeAction } from "../server/parsers/common";
+import { normalizeAction, safeProto as safeProtoLive } from "../server/parsers/common";
 import { isSafeRegexShape } from "../server/customParserEngine";
+import { ALL_AI_SECURITY_RULES } from "../server/aiSecurityRules";
+import { normalizeChat } from "../server/complianceApiIngest";
+import { _pgAuditSplit } from "../server/parsers/pack14-more-endpoint-email-security";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -443,8 +446,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "detectionContentHub.ts: scheduled imports must inherit the source's explicit opt-in, not default to enabled");
   ok(/auto_enable_rules BOOLEAN NOT NULL DEFAULT FALSE/.test(dch),
     "detectionContentHub.ts: autoEnableRules must default FALSE in the schema, so a source added without thought imports inert rules");
-  ok(/isEnabled: options\.isEnabled !== false/.test(si),
-    "sigmaImporter.ts: the enabled state must be caller-controlled (the interactive paste path stays enabled; the scheduled path does not)");
+  // Pin moved: the paste path now imports DISABLED unless the operator ticks
+  // enableOnImport (analyst-experience round 8, item 32), so both callers opt in.
+  ok(/isEnabled: options\.isEnabled === true/.test(si),
+    "sigmaImporter.ts: the enabled state must be caller-controlled and default to disabled (the paste path opts in via enableOnImport; the scheduled path via the source's autoEnableRules)");
   ok(/autoEnableRules: z\.boolean\(\)\.default\(false\)/.test(dcr),
     "detectionContentRoutes.ts: the API default for autoEnableRules must be false");
   // Provenance: community detections carry per-rule licences that are not all
@@ -549,9 +554,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // replays every condition in process; the regex still runs against every row
 // in the window, so the guard lives there now.
 {
+  // Moved again: the backtest now compiles through server/ruleEvaluator.ts,
+  // whose regexes go through the ENGINE's safeRegex (shape gate + execution
+  // budget) — the same gate production runs — and the backtest module builds no
+  // RegExp of its own (tests/backtest-tester-and-engine-agree.test.ts).
   const rb = stripComments(read("server/ruleBacktest.ts"));
-  ok(/condRegex = isSafeRegex\(val\) \? new RegExp\(val, "i"\) : null/.test(rb) && /ruleLogic\?\.pattern && isSafeRegex\(ruleLogic\.pattern\)/.test(rb),
-    "ruleBacktest.ts: condition and ruleLogic regexes must pass isSafeRegex before compiling");
+  const ev = stripComments(read("server/ruleEvaluator.ts"));
+  ok(!/new RegExp\(/.test(rb) && /compileRuleBody\(/.test(rb)
+     && /regex: \(c\?\.operator === "regex" \|\| c\?\.operator === "not_regex"\) \? safeRegex\(/.test(ev) && !/new RegExp\(/.test(ev),
+    "ruleBacktest.ts: rule regexes are compiled only through the engine's safeRegex gate (server/ruleEvaluator.ts), never a bare RegExp");
   const rt = stripComments(readRouteSource());
   ok(/backtestCorrelationRule\(tenantId, req\.params\.id, backtestDays\(req\.body\?\.days\)\)/.test(rt) && !/\~\* \$\{val\}/.test(rt),
     "routes.ts: the API backtest delegates to the shared implementation (no first-condition SQL approximation)");
@@ -2462,9 +2473,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // the top-level array let a ReDoS pattern smuggle through ruleLogic.conditions
   // and compile onto the shared ingest hot path (cross-tenant DoS). Both arrays
   // must run the isSafeRegex refinement.
-  ok(/const refineRegexConditions =/.test(ps) &&
-     (ps.match(/superRefine\(refineRegexConditions\)/g) || []).length >= 2,
-    "productionSiem.ts: both conditions and ruleLogic.conditions must run the isSafeRegex refinement (refineRegexConditions), else a ReDoS pattern bypasses via ruleLogic.conditions");
+  // The refinement moved to server/correlationRuleValidation.ts
+  // (refineRuleConditions: the same isSafeRegex gate plus the inert-condition
+  // refusals — tests/rule-save-refuses-inert-logic.test.ts); both arrays must
+  // still run it.
+  const crv = stripComments(read("server/correlationRuleValidation.ts"));
+  ok(/\(operator === "regex" \|\| operator === "not_regex"\) && !isSafeRegex\(value\)/.test(crv)
+     && (ps.match(/superRefine\(refineRuleConditions\)/g) || []).length >= 2,
+    "productionSiem.ts: both conditions and ruleLogic.conditions must run the isSafeRegex refinement (refineRuleConditions), else a ReDoS pattern bypasses via ruleLogic.conditions");
 }
 
 // ── 159. Sigma-import dedup key must be a bounded walk, not JSON.stringify(DAG) ────
@@ -4588,8 +4604,13 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 304. Dashboard offense stats must bucket false_positive as resolved (total = open + resolved) ─
 {
+  // The stats route folds through server/lib/offenseDistributions.ts now (both the
+  // aggregate path and its fallback), so the resolved set is read from the fold.
   const rt = readRouteSource();
-  ok(/r\.status === 'resolved' \|\| r\.status === 'closed' \|\| r\.status === 'false_positive'/.test(rt),
+  const fold304 = read("server/lib/offenseDistributions.ts");
+  ok(/distributions = foldOffenseDistributions\(\(sevRows as any\)\.rows \?\? \[\]\);/.test(rt)
+     && /RESOLVED_OFFENSE_STATUSES[^\n]*new Set\(\["resolved", "closed", "false_positive"\]\)/.test(fold304)
+     && /else if \(RESOLVED_OFFENSE_STATUSES\.has\(st\)\) out\.resolvedOffenses \+= n;/.test(fold304),
     "routes.ts dashboard offense stats: false_positive must count as resolved (matches the sibling metrics query) so total = open + resolved");
 }
 
@@ -4916,8 +4937,14 @@ function goCaseWords(src: string, probe: string): string[] {
   const rt = readRouteSource();
   // The primary aggregate path counts false_positive as resolved; the catch
   // fallback dropped it, so total != open+resolved when the aggregate query failed.
-  ok(/if \(o\.status === 'open' \|\| o\.status === 'investigating'\) open\+\+;[\s\S]{0,400}else if \(o\.status === 'resolved' \|\| o\.status === 'closed' \|\| o\.status === 'false_positive'\) resolved\+\+;/.test(rt),
-    "routes.ts dashboard-stats fallback: the in-memory tally must count false_positive as resolved, mirroring the primary aggregate path");
+  // Both paths now go through ONE fold (server/lib/offenseDistributions.ts), so
+  // parity is structural: the pin reads the fallback's call and the fold's
+  // resolved set rather than a second inline tally that could drift again.
+  const fold = read("server/lib/offenseDistributions.ts");
+  ok(/catch \{[\s\S]{0,200}distributions = foldOffenseDistributions\(offenses as any\[\]\);/.test(rt)
+     && /RESOLVED_OFFENSE_STATUSES[^\n]*new Set\(\["resolved", "closed", "false_positive"\]\)/.test(fold)
+     && /else if \(RESOLVED_OFFENSE_STATUSES\.has\(st\)\) out\.resolvedOffenses \+= n;/.test(fold),
+    "routes.ts dashboard-stats fallback: the in-memory tally goes through the same fold as the aggregate path, which counts false_positive as resolved");
 }
 
 // ── 328. Dependency scan must only resolve findings for ecosystems actually assessed this run ─
@@ -4973,7 +5000,9 @@ function goCaseWords(src: string, probe: string): string[] {
   const ep = read("client/src/pages/entity-profiling.tsx");
   // entity_sightings has no `timestamp` column (seenAt/createdAt); the route returns
   // raw rows, so `s.timestamp` was always undefined → the date always rendered "—".
-  ok(/new Date\(s\.seenAt\)/.test(ep) && !/s\.timestamp/.test(ep),
+  // The value now renders through the shared clock formatter (one zone label
+  // everywhere); what must hold is that the column read is seenAt.
+  ok(/(?:new Date|formatDate|formatDateTime|formatTime|parseDate)\(s\.seenAt\)/.test(ep) && !/s\.timestamp/.test(ep),
     "entity-profiling.tsx: sighting date must read s.seenAt (there is no timestamp column)");
 }
 
@@ -8250,10 +8279,15 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/FROM system\.parts WHERE database = currentDatabase\(\) AND table = 'security_logs' AND active/.test(ch),
     "clickhouseClient: getStorageTierBreakdown reads active parts from system.parts per disk, SCOPED to this database — `table =` alone matches that table in every database on the server, so a shared ClickHouse summed unrelated installs into one operator-facing storage figure");
   const rt = readRouteSource();
-  ok(/app\.get\("\/api\/clickhouse\/storage-tiers", apiLimiter, isAuthenticated, requireAdmin/.test(rt),
-    "routes: /api/clickhouse/storage-tiers is admin-gated");
-  ok(/app\.post\("\/api\/clickhouse\/move-cold", apiLimiter, isAuthenticated, requireAdmin/.test(rt),
-    "routes: /api/clickhouse/move-cold is admin-gated");
+  // ClickHouse storage is shared across every tenant on the deployment, so
+  // both the per-disk breakdown read and the force-move write are platform
+  // infrastructure — requireSuperAdmin, not requireAdmin (a tenant admin has
+  // no business reading or reshaping a cluster other tenants' data also
+  // lives on; a HIGH finding in the 2.1366.0 external review).
+  ok(/app\.get\("\/api\/clickhouse\/storage-tiers", apiLimiter, isAuthenticated, requireSuperAdmin/.test(rt),
+    "routes: /api/clickhouse/storage-tiers is superadmin-gated (platform-wide, not tenant-admin)");
+  ok(/app\.post\("\/api\/clickhouse\/move-cold", apiLimiter, isAuthenticated, requireSuperAdmin/.test(rt),
+    "routes: /api/clickhouse/move-cold is superadmin-gated (platform-wide, not tenant-admin)");
   ok(/CH_S3_TIER=on required/.test(rt) && /action: "clickhouse_move_cold"/.test(rt),
     "routes: move-cold rejects when tiering off AND audits the force-move");
 }
@@ -10462,9 +10496,12 @@ function goCaseWords(src: string, probe: string): string[] {
   const cor = stripComments(read("client/src/pages/correlation-rules.tsx"));
   ok(/CORRELATION_OPERATORS\.map/.test(cor) && /CORRELATION_FIELDS/.test(cor),
     "correlation-rules.tsx: the operator/field pickers render the full shared option lists");
+  // The tester no longer carries an operator switch at all: it sends the rule
+  // body and the lines to POST /api/siem/correlation-rules/test, which runs the
+  // engine's own compiled closure (tests/backtest-tester-and-engine-agree.test.ts).
   const rtd = stripComments(read("client/src/components/RuleTesterDialog.tsx"));
-  ok(/case "starts_with"/.test(rtd) && /case "ends_with"/.test(rtd) && /case "not_equals"/.test(rtd),
-    "RuleTesterDialog.tsx: the client tester evaluates the expanded operator set (matches the engine)");
+  ok(/"\/api\/siem\/correlation-rules\/test", "POST"/.test(rtd) && !/case "starts_with"/.test(rtd) && !/function evalCondition/.test(rtd),
+    "RuleTesterDialog.tsx: the client tester asks the server dry-run (the engine's evaluator) instead of keeping an operator copy");
 }
 
 // ── 737. OTel resource attributes must be searchable, not only stored (Round 363) ──
@@ -11149,9 +11186,14 @@ function goCaseWords(src: string, probe: string): string[] {
 {
   console.log("\n[647] Unparseable timestamps degrade to a placeholder");
   const sd = stripComments(read("client/src/lib/safeDate.ts"));
+  // parseDate lives in client/src/lib/clock.ts (the one formatter with a zone
+  // label on every value); safeDate re-exports it so the older import path
+  // keeps working. The guard is pinned where the function is.
+  const clock = stripComments(read("client/src/lib/clock.ts"));
   // `new Date(garbage).toLocaleString()` is the literal string "Invalid Date",
   // which an analyst reads as a value rather than as a missing one.
-  ok(/Number\.isFinite\(d\.getTime\(\)\) \? d : null/.test(sd),
+  ok(/export function parseDate\([\s\S]{0,400}?Number\.isFinite\(d\.getTime\(\)\) \? d : null/.test(clock)
+     && /export \{[\s\S]*?\bparseDate\b[\s\S]*?\} from "\.\/clock"/.test(sd),
     "safeDate.parseDate returns null rather than an Invalid Date");
   ok(/export function safeNumber/.test(sd) && /Number\.isFinite\(n\) \? n : fallback/.test(sd),
     "safeDate.safeNumber keeps NaN out of formatted metrics");
@@ -11572,10 +11614,24 @@ function goCaseWords(src: string, probe: string): string[] {
   // the head of common.ts (a `/*` inside a logParsers.ts string literal), which
   // is where safeProto and _IANA_PROTO live.
   const lpLine = stripLineComments(readParserSource());
+  // This pinned safeProto's BODY, including the line `return lower.length > 24
+  // ? undefined : lower` — the permissive tail that let `v1`, `x`, `sslx1` and
+  // `logon-type-3` into the protocol column. Narrowing it to a pass-list is the
+  // fix, and the pin read as a regression because it described the
+  // implementation rather than the property. Assert the funnel's three
+  // properties BEHAVIOURALLY, which cannot be satisfied by a shape of code that
+  // does not do them, plus the one source fact worth pinning: the IANA map is
+  // still what decodes a number.
   ok(/export function safeProto\(val: unknown\)/.test(lpLine)
-     && /if \(\/\^\\d\+\$\/\.test\(s\)\) return _IANA_PROTO\[s\] \?\? undefined;/.test(lpLine)
-     && /const lower = s\.toLowerCase\(\);[\s\S]{0,200}?return lower\.length > 24 \? undefined : lower;/.test(lpLine),
-    "logParsers: protocol values go through a normalising funnel with an IANA number map");
+     && /_IANA_PROTO\[/.test(lpLine),
+    "logParsers: protocol values go through safeProto, with the IANA number map still decoding numbers");
+  ok(safeProtoLive("TCP") === "tcp" && safeProtoLive("Udp") === "udp" && safeProtoLive("tcp") === "tcp",
+    "…the same protocol spelled three ways folds to one value");
+  ok(safeProtoLive(6) === "tcp" && safeProtoLive("17") === "udp",
+    "…an IANA protocol number resolves to the name");
+  ok(safeProtoLive("logon-type-3") === undefined && safeProtoLive("v1") === undefined
+     && safeProtoLive("x") === undefined && safeProtoLive("{}") === undefined,
+    "…and a value that is not a protocol resolves to an EMPTY column, not a wrong one");
   const wrapped = (lp.match(/protocol: safeProto\(/g) || []).length;
   ok(wrapped >= 90, `…applied across the parser universe (${wrapped} sites)`);
   ok(!/protocol: "[^"]*[A-Z]/.test(lp),
@@ -12108,8 +12164,19 @@ function goCaseWords(src: string, probe: string): string[] {
   // rewritten rather than withdrawn: one condition on the identity provider's
   // own verdict. Probing it found an Okta velocity behaviour raised NO alert
   // from any rule in the library, so this closed a gap as well as a dead rule.
-  ok(/impossible\[ _-\]\?travel/.test(oob) && /New Geo-Location/.test(oob),
-    "impossible-travel reads the provider verdict (Azure riskEventType, Okta behaviours), not a login+verdict AND");
+  //
+  // Pinned on the rule's CONDITION, not on prose. This used to also require
+  // the text `New Geo-Location` somewhere in the rule source; after the rule
+  // stopped reading that Okta behaviour (a first-time country is one sign-in,
+  // not two places no journey connects) the words survived only in the
+  // comment explaining why — and the comment-only ratchet caught the pin
+  // passing on prose. The regex the engine runs must carry the impossible-
+  // travel wording and Okta's Velocity=POSITIVE verdict, and must NOT carry
+  // New Geo-Location, which is the rule's documented exclusion.
+  const itRule = /name: "Impossible Travel Login Detected"[\s\S]{0,8000}?conditions: \[[\s\S]{0,4000}?\{ field: "message", operator: "regex", value: "([^"]*)" \}/.exec(oob);
+  const itRegex = itRule?.[1] ?? "";
+  ok(/impossible\[ _-\]\?travel/.test(itRegex) && /Velocity\[\^\\\\n\]\{0,8\}POSITIVE/.test(itRegex) && !/Geo-Location/.test(itRegex),
+    "impossible-travel reads the provider verdict (Azure riskEventType, Okta Velocity=POSITIVE) in ONE condition — and not Okta's New Geo-Location, which is a first country, not impossible travel");
 
   // ── Rules must read OBSERVATIONS, not conclusions ─────────────────────────
   // Eleven rules this session carried a technique's name and could not match that
@@ -13389,9 +13456,12 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(!/report_type === "weekly" \? 7 : 30/.test(sched)
      && /export function periodDaysForSchedule\(/.test(sched),
     "reportScheduler: the report period is derived from the schedule cadence, not from report_type");
-  ok((sched.match(/periodDaysForSchedule\(sched\.schedule\)/g) ?? []).length >= 2
+  // The two paths share ONE executeSchedule (tests/scheduled-report-run-tells-the-truth.test.ts),
+  // so the cadence is read once, where both go through.
+  ok((sched.match(/periodDaysForSchedule\(sched\.schedule\)/g) ?? []).length === 1
+     && /await executeSchedule\(sched, "cron"\)/.test(sched) && /await executeSchedule\(sched, "on-demand", deps\)/.test(sched)
      && /recipients, tenant_id, schedule FROM scheduled_reports/.test(sched),
-    "…on both the cron and on-demand paths, with `schedule` actually SELECTed so it is not undefined");
+    "…on both the cron and on-demand paths (one shared run step), with `schedule` actually SELECTed so it is not undefined");
   ok(/periodDays: number;/.test(gen) && /export function periodLabel\(/.test(gen),
     "reportGenerator: the `7 | 30` union that made a correct daily period unrepresentable is widened");
   // persistReportArtifact stores AND emails /download.pdf for a pdf-format schedule.
@@ -24946,6 +25016,1003 @@ function goCaseWords(src: string, probe: string): string[] {
     const bl = /const BASELINE = (\d+);/.exec(read("tests/prose-chain-ratchet.test.ts"));
     ok(bl !== null && Number(bl[1]) <= 316,
       `921: …and the prose-chain baseline came down, because the five-chain rule left the class  [${bl?.[1] ?? "absent"}]`);
+  }
+}
+
+// ── 922. The fraud button, and the table nobody named ────────────────────────
+//
+// Two corpora probed against the whole library before any edit.
+//
+// MFA: Duo's fraud record fired, from both its Admin API and its syslog form — so
+// the rule worked, and the defect was that it was named for one vendor. Okta's own
+// verdict that a sign-in came from a PHISHING SITE reached NOTHING, Entra's
+// fraud-alert activity reached nothing, and Okta's `User rejected Duo push` reached
+// nothing at all — not even the push-bombing COUNT, because the fatigue rule read
+// one word order and Okta writes the other.
+//
+// Cards: five real bulk-card records. `Payment Card Data Accessed in Bulk` — five
+// prose chains, critical — fired on NONE of them, while two other rules read four
+// each; it is withdrawn. The record all three missed is postgres writing a card
+// table to a file, which is the plainest exfiltration line the server emits. And
+// the pgaudit parser was composing away the two fields that say what was read.
+{
+  const compile922 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `922: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `922: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const fraud = compile922("server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts", "MFA Request Reported as Fraud");
+  const fatigue = compile922("server/rules/pack01-gaps-found-by-sweeping-the-library-for-security.ts", "MFA Bypass or OTP Fatigue Attack");
+  const pci = compile922("server/rules/pack02-cloud-security-rules.ts", "PCI DSS Cardholder Data Environment Anomaly");
+  const bulk = compile922("server/rules/pack02-cloud-security-rules.ts", "Database Bulk Data Export");
+
+  // THE PARSER FIRST, twice. pgaudit's record is nine CSV fields and the two that
+  // name what was touched were both discarded.
+  {
+    const p = read("server/parsers/pack14-more-endpoint-email-security.ts");
+    const at = p.indexOf("export function parsePostgreSQLAudit");
+    const blk = p.slice(at, p.indexOf("export function", at + 40));
+    ok(/_pgAuditSplit\(/.test(blk),
+      "922: the pgaudit parser splits its record on pgaudit's own quoting, not on bare commas");
+    ok(/auditObject/.test(blk) && /auditStatement/.test(blk),
+      "922: …and reads the OBJECT_NAME and the STATEMENT, which say what was read");
+    ok(/object=\$\{auditObject\}/.test(blk) && /query=\$\{auditStatement/.test(blk),
+      "922: …and names both in the message, so the alert says which table and which query");
+    // The old composition labelled pgaudit's COMMAND `object=`, so the alert read
+    // `object=SELECT` and the table never appeared anywhere.
+    ok(!/object=\$\{auditM\[3\]\}/.test(blk),
+      "922: …and no longer reports the COMMAND as the object, which named no table at all");
+    // The window is anchored WITHOUT a trailing space, and the index is checked.
+    // The first version searched for "[MySQL Audit] " — which the fixed composition
+    // no longer contains, since the token moved inside a joined array — so indexOf
+    // returned -1, the slice landed at the top of the file, and the assertion passed
+    // against text that could not contain the defect. The mutation pass found it:
+    // restoring `user=@` left the gate green.
+    const my = p.indexOf("[MySQL Audit]");
+    ok(my >= 0, "922: the MySQL audit parser's message composition was located");
+    // Asserted as the GUARD, not as the absence of a substring: the fixed
+    // composition still contains `user=${user || ""}@${host || ""}` — it is the
+    // `user || host ?` in front of it that does the work, and a gate that merely
+    // forbade the substring failed against the fix it was written for.
+    ok(/user \|\| host \? `user=/.test(p.slice(my - 600, my + 400)),
+      "922: the MySQL parser emits its `user=…@…` token only when a half of it exists");
+  }
+  // And the split itself, so the contract survives a refactor of the caller.
+  {
+    const f = _pgAuditSplit('SESSION,14,1,READ,SELECT,TABLE,public.cardholder_data,"SELECT pan, exp FROM cardholder_data LIMIT 20000",<none>');
+    ok(Array.isArray(f) && f[6] === "public.cardholder_data",
+      `922: …and the OBJECT_NAME survives the commas inside the statement  [${JSON.stringify(f?.[6])}]`);
+    ok(Array.isArray(f) && /LIMIT 20000$/.test(String(f[7])),
+      `922: …and the quoted STATEMENT is taken whole  [${JSON.stringify(f?.[7])}]`);
+    ok(_pgAuditSplit("SESSION,14,1") === null,
+      "922: …and a short tail is refused rather than read with the fields off by one");
+  }
+
+  // A PERSON PRESSED THE BUTTON THAT SAYS FRAUD.
+  for (const [line, want, why] of [
+    ['{"event_type":"authentication","result":"fraud","reason":"user_marked_fraud","factor":"duo_push","username":"jdoe"}', true,
+      "Duo's fraud button, which the vendor-locked rule already read"],
+    ["duo: result=FRAUD factor=push username=jdoe integration=\"Microsoft 365\" reason=user_marked_fraud", true,
+      "…and the same thing in Duo's syslog form"],
+    ['{"eventType":"user.authentication.auth_via_mfa","outcome":{"result":"FAILURE","reason":"FastPass declined phishing attempt"}}', true,
+      "…and Okta stating the sign-in came from a phishing site, which raised nothing anywhere before"],
+    ['{"category":"AuditLogs","properties":{"activityDisplayName":"Fraud reported - user is blocked for MFA","initiatedBy":{"user":{"userPrincipalName":"jdoe@corp.example"}}}}', true,
+      "…and Entra's fraud alert in the variant that blocked the account"],
+    // The variant with no authentication word in it at all — and the more urgent of
+    // the two, since nobody acted. It fired only after `userPrincipalName` and
+    // `initiatedBy` were accepted as the identity context.
+    ['{"category":"AuditLogs","properties":{"activityDisplayName":"Fraud reported - no action taken","initiatedBy":{"user":{"userPrincipalName":"jdoe@corp.example"}}}}', true,
+      "…and the variant nobody acted on, whose record carries no authentication word"],
+    // THE RECORDS THE SECOND CONDITION IS FOR: `fraud` belongs to half the software a
+    // business runs, and a product whose subject is fraud writes the word on every line.
+    ["fraudguard: fraud_engine=v4 fraud_score=2 result=clean transaction=inv-5512 user=bnorm@corp.example", false,
+      "a payment anti-fraud product describing its own configuration"],
+    ["asterisk: toll fraud detected destination=+22890000000 channel=SIP/3002 duration=1800 cost=412.00", false,
+      "…and toll fraud on a phone system, which has its own rule and is not an MFA prompt"],
+    // THE RECORD THE AUTH-CONTEXT CONDITION IS REALLY FOR, after the mutation pass
+    // showed the two above were being stopped by the NEGATION instead: a helpdesk
+    // ticket about invoice fraud carries the phrase and nothing to do with a login.
+    ["freshdesk: ticket #4412 status=closed subject=\"Invoice fraud reported by vendor\" agent=bnorm", false,
+      "…and a support ticket about invoice fraud, which names no authentication at all"],
+    // AND THE RECORD THE NEGATION IS REALLY FOR: a card network reporting fraud on a
+    // payment that WAS authenticated, so the auth-context condition is satisfied and
+    // only the negation knows this is money, not a login.
+    ["stripe-radar: charge=ch_3Q9 reason=\"fraud reported by issuer\" authentication=3ds2 card_fraud=true amount=120.00", false,
+      "…and a card-fraud chargeback on a 3-D Secure authenticated payment, which the auth context alone would have let through"],
+    ['{"event_type":"authentication","result":"success","reason":"user_approved","factor":"duo_push","username":"jdoe"}', false,
+      "…and a push the user APPROVED, where both fields are present and neither says fraud"],
+    // A DECLINED prompt is not a report of fraud: people decline their own prompts by
+    // mistake, and the next record is their successful sign-in, which one event cannot see.
+    ["FAILED sign-in: jdoe@corp.example errorCode=500121 (MFA denied; user declined the authentication)", false,
+      "…and Entra's declined prompt, which belongs to the push-bombing count and not here"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fraud.fires(line) === want, `922: the MFA-fraud rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // AND THE PUSH-BOMBING COUNT CAN SEE OKTA NOW. This is a threshold rule at 5 in 15
+  // minutes; what is pinned here is that the record REACHES it, which it did not.
+  ok(fatigue.fires('{"eventType":"user.authentication.auth_via_mfa","outcome":{"result":"FAILURE","reason":"User rejected Duo push"}}'),
+    "922: the fatigue rule counts Okta's rejected push, which reached nothing at all before — `rejected` precedes `push`");
+  ok(fatigue.fires("FAILED sign-in: jdoe@corp.example errorCode=500121 (MFA denied; user declined the authentication)"),
+    "922: …and still counts Entra's declined prompt, which is what it already read");
+  ok(!fatigue.fires('{"event_type":"authentication","result":"success","reason":"user_approved","factor":"duo_push"}'),
+    "922: …and does not count an approved push, which is eight ordinary logins in ten minutes");
+
+  // THE SERVER WRITING A CARD TABLE TO A FILE.
+  const copyCards = "[PostgreSQL] duration: 4211.882 ms statement: COPY (SELECT card_number, cvv_encrypted FROM payments) TO '/tmp/out.csv' WITH CSV";
+  ok(bulk.fires(copyCards),
+    "922: the bulk-export rule reads `COPY … TO '<path>'`, the plainest exfiltration line postgres writes");
+  ok(pci.fires(copyCards),
+    "922: …and so does the PCI rule, whose bulk condition wanted a row count the record does not carry");
+  // STDOUT is deliberately excluded: `\copy` in psql compiles to it and an
+  // administrator running a report writes that all day.
+  ok(!bulk.fires("[PostgreSQL] statement: COPY (SELECT order_id, total FROM orders) TO STDOUT WITH CSV"),
+    "922: …while `COPY … TO STDOUT` stays quiet, because that is what `\\copy` in psql compiles to");
+  ok(pci.fires('[PostgreSQL] audit=SESSION type=READ command=SELECT object=public.cardholder_data query=SELECT pan, exp_month FROM cardholder_data LIMIT 20000 user=jdoe'),
+    "922: …and a pgaudit read of twenty thousand cardholder rows is counted, off the message the parser now composes");
+  ok(!pci.fires('[PostgreSQL] audit=SESSION type=READ command=SELECT object=public.cardholder_data query=SELECT pan FROM cardholder_data WHERE id = 4471 user=jdoe'),
+    "922: …and a single-row lookup by primary key is not, which is what the table is for");
+
+  // The withdrawal is declared, and the rule is gone from the packs.
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    const rules = stripComments(readRuleSource());
+    ok(/"Payment Card Data Accessed in Bulk":\s*null/.test(oob),
+      "922: the withdrawn card rule is declared, so its rows are withdrawn rather than orphaned");
+    ok(!rules.includes('name: "Payment Card Data Accessed in Bulk"'),
+      "922: …and it is gone from the packs");
+    ok(/"Duo MFA Bypass or Fraud Detected": "MFA Request Reported as Fraud"/.test(oob),
+      "922: …and the MFA rule's rename is declared, so the row keeps its id and its alert history");
+    ok(!rules.includes('name: "Duo MFA Bypass or Fraud Detected"'),
+      "922: …with the old vendor-locked name gone");
+  }
+}
+
+
+// ── 923. Three critical AI rules, measured against their own emitters ────────
+//
+// These rules do not read a vendor's log. They read records ExSIEM itself writes:
+// `normalizeChat` in complianceApiIngest.ts composes the Claude Enterprise chat
+// event, and `emitDecision` in agentIdentityService.ts composes the agent-identity
+// decision. That makes them checkable exactly, which is what this section does —
+// and all three were wrong.
+//
+// They are also why the ledger reports them UNTESTED: the efficacy corpus feeds raw
+// lines through `parseLogLine`, and neither of these records has a parser or a
+// syslog form, so no scenario line can produce the `ai-platform` category they
+// require. The corpus cannot reach them; this gate can.
+{
+  const aiRule = (name: string) => {
+    const r = (ALL_AI_SECURITY_RULES as any[]).find((x) => x.name === name);
+    ok(!!r, `923: the rule "${name}" is in the AI library`);
+    return (msg: string, cat = "ai-platform") => !!r && r.conditions.every((c: any) => {
+      const v = c.field === "category" ? cat : msg;
+      const re = new RegExp(String(c.value).replace(/^\(\?i\)/, ""), "i");
+      return c.operator === "regex" ? re.test(v) : !re.test(v);
+    });
+  };
+  const userSecret = aiRule("Credential or Key Material Pasted Into an AI Chat");
+  const regulated = aiRule("Regulated Personal Data Pasted Into an AI Chat");
+  const aiSecret = aiRule("AI Response Contained Credential Material");
+  const revoked = aiRule("Revoked AI Agent Continued to Act");
+
+  // EVERY AI RULE'S PATTERN MUST PASS THE SHAPE GATE. A pattern the gate rejects
+  // does not throw and does not warn — the rule is silently skipped, which is how a
+  // critical detection becomes decoration. The tempered windows added below are the
+  // first lookahead in this file, so this is checked rather than assumed.
+  for (const r of ALL_AI_SECURITY_RULES as any[]) {
+    for (const c of r.conditions ?? []) {
+      if (c.operator !== "regex" && c.operator !== "not_regex") continue;
+      ok(isSafeRegexShape(String(c.value)),
+        `923: the AI rule "${r.name}" has a pattern the shape gate accepts, so it is not silently skipped`);
+    }
+  }
+
+  // THE CHAT EVENT, BUILT BY THE REAL EMITTER. `textOf` takes content BLOCKS, so a
+  // plain string scans as empty — the first version of this probe reported every
+  // rule quiet on every case for that reason, which looked like a clean bill of health.
+  const T = (t: string) => [{ type: "text", text: t }];
+  const chat: any = { id: "chat_1", name: "Quarterly report", model: "claude-opus-4",
+    user: { email_address: "jdoe@corp.example" }, updated_at: "2026-10-04T09:00:00Z" };
+  const KEY = "AKIAIOSFODNN7EXAMPLE", SSN = "123-45-6789";
+  const ev = (u: string, a: string) => normalizeChat(chat,
+    [{ role: "user", content: T(u) }, { role: "assistant", content: T(a) }] as any);
+
+  {
+    // The event must actually carry DLP tokens, or every assertion below passes for
+    // the wrong reason.
+    const e = ev(`my ssn is ${SSN}`, `found ${KEY} in the runbook`);
+    ok(/dlpDirection=user[^\n]*dlpDirection=assistant/.test(e.message),
+      "923: the emitter writes both sides' findings into one message, user side first");
+    ok(!e.message.includes(KEY) && !e.message.includes(SSN),
+      "923: …and never copies the matched secret into the event, only a redacted sample");
+
+    // THE DEFECT. The user pasted an SSN; the MODEL returned an AWS key. The window
+    // was a plain `[^\n]{0,80}`, and the assistant's `dlp=aws_access_key` sits about
+    // 62 characters after `dlpDirection=user` — so the user-paste rule fired, at
+    // CRITICAL, titled "Credential pasted into an AI chat", about a secret the model
+    // produced. These two rules exist as a pair precisely to tell those apart: one is
+    // an incident about a person, the other about a retrieval corpus, and the
+    // remediation differs. A responder was being sent to the wrong one.
+    ok(!userSecret(e.message, e.category),
+      "923: the user-paste rule does NOT fire on a secret the MODEL produced, which it did before the window was tempered");
+    ok(aiSecret(e.message, e.category),
+      "923: …and the ai-response rule does, which is the incident that actually happened");
+    ok(regulated(e.message, e.category),
+      "923: …and the regulated-data rule fires on the user's SSN, which is its own side's finding");
+  }
+  {
+    const e = ev(`deploy with ${KEY}`, "Sure, here is the plan.");
+    ok(userSecret(e.message, e.category),
+      "923: a user who really did paste a key still fires the user-paste rule");
+    ok(!aiSecret(e.message, e.category),
+      "923: …and the ai-response rule stays quiet, because the model returned nothing sensitive");
+  }
+  {
+    const e = ev(`deploy with ${KEY}`, `the account ssn is ${SSN}`);
+    ok(userSecret(e.message, e.category),
+      "923: a user secret beside a MODEL-side SSN attributes the secret to the user");
+    ok(!regulated(e.message, e.category),
+      "923: …and the regulated-data rule does not claim the model's SSN as a user paste");
+  }
+  {
+    const e = ev(`ssn ${SSN} and key ${KEY}`, "ok");
+    ok(userSecret(e.message, e.category) && regulated(e.message, e.category),
+      "923: both user-side classes fire when one message carries both, which the comma-joined `dlp=` list must not break");
+  }
+  {
+    const e = ev("summarise the sales numbers", "Revenue was up.");
+    ok(!userSecret(e.message, e.category) && !regulated(e.message, e.category) && !aiSecret(e.message, e.category),
+      "923: an ordinary conversation raises none of the three");
+  }
+
+  // AND EVERY DIRECTION WINDOW IS PINNED IN SOURCE, because two of the three tempers
+  // are preventive and no behavioural case can fail for them. Measured: the gap from
+  // `dlpDirection=user` to the assistant's `dlp=` is 63 characters when the user side
+  // is an SSN — which is the crossing above — and 94 when it is an AWS key. So the
+  // regulated rule (whose user side must be a secret before there is anything to
+  // misattribute) cannot cross today, and the assistant rule has nothing written
+  // after it to cross into. Both depend on a field order and a redaction length that
+  // nobody promised, so the shape is asserted directly rather than left to luck.
+  {
+    const src = read("server/aiSecurityRules.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const windows = [...src.matchAll(/dlpDirection=(user|assistant)(.{0,40}?)dlp=/g)];
+    ok(windows.length >= 3,
+      `923: the direction windows were located in source  [${windows.length}]`);
+    for (const w of windows) {
+      ok(w[2].includes("(?!dlpDirection=)"),
+        `923: the \`dlpDirection=${w[1]}\` window is tempered so it cannot read the other side's findings  [${w[2]}]`);
+    }
+  }
+
+  // THE AGENT DECISION. `livenessDenial` returns THREE revocation reasons and the
+  // rule read two of them, so a request from an agent whose OWNER had been revoked
+  // was denied and raised nothing — the compromised-account scope, and the one that
+  // most implies somebody else is holding the agent's key.
+  const ais = (reason: string) =>
+    `[AIS] decision=deny instance=inst_91 agentType=invoice-bot action=tool.call principal=invoice-bot`
+    + ` tool=tool.call owner=jdoe@corp.example reason="${reason}"`;
+  // Read from SOURCE, so a fourth revocation scope cannot be added without this rule
+  // learning about it. Pinning a copy of the list here would have gone stale the same
+  // way the rule did.
+  {
+    const svc = read("server/agentIdentityService.ts");
+    const scopes = [...svc.matchAll(/return `([a-z ]+) revoked: \$\{/g)].map((m) => m[1]);
+    ok(scopes.length >= 3,
+      `923: the liveness check's revocation scopes were harvested from source  [${scopes.join(" | ")}]`);
+    for (const scope of scopes) {
+      ok(revoked(ais(`${scope} revoked: compromised`)),
+        `923: the revoked-agent rule fires on the "${scope} revoked" scope the service actually emits`);
+    }
+  }
+  // An expired identity is a clock, not a containment decision, and it is denied in
+  // the ordinary course of business.
+  ok(!revoked(ais("identity expired")),
+    "923: …and stays quiet on an expired identity, which is not a revocation");
+  ok(!revoked(ais("instance revoked: compromised").replace("decision=deny", "decision=allow")),
+    "923: …and on an ALLOWED decision, because this rule is about the attempt being refused");
+  ok(!revoked(ais("instance revoked: compromised"), "web-security"),
+    "923: …and only on an ai-platform record, so another product's log cannot raise it");
+}
+
+
+// ── 924. Somebody is copying the traffic, and nothing said so ────────────────
+//
+// Four records, four sensors, one finding — and before this release every one of
+// them reached NOTHING anywhere in the library:
+//
+//   %SPANSESSION-5-CONFIGURED: monitor session 1 source interface Gi1/0/1 both
+//     destination interface Gi1/0/24 configured by admin from 10.0.0.31
+//   erspan-id 101 source interface Gi1/0/5 destination ip 10.0.0.99 by netadmin
+//   type=EXECVE a0="tcpdump" a1="-i" a2="eth0" a3="-w" a4="/tmp/cap.pcap"
+//   CommandLine: pktmon start --etw -f C:\Users\Public\trace.etl
+//
+// The mirror half of the tap rule required the SWITCH to agree its own configuration
+// was unauthorised; the sniffer rule described a capture by its side effects instead
+// of its command line. Both are fixed here, and the rule for the MOTIVE — "Harvest
+// Now Decrypt Later" — is withdrawn, because whether captured ciphertext is being
+// stored against a future cryptanalytic break is not a property of any event.
+{
+  const compile924 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `924: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `924: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      ok(isSafeRegexShape("(?i)" + cleaned),
+        `924: "${name}" has a pattern the shape gate accepts, so it is not silently skipped`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const tap = compile924("server/rules/pack08-data-discovery-classification.ts", "Unauthorized Network Tap Detected");
+  const sniff = compile924("server/rules/pack04-security-tools-abuse.ts", "Network Sniffer or Packet Capture Running");
+  const smb = compile924("server/rules/pack13-kubernetes-container-advanced.ts", "SMBGhost (CVE-2020-0796) Exploitation");
+  const kit = compile924("server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts", "Exploit Kit Traffic");
+
+  // THE MIRROR SESSION.
+  for (const [line, want, why] of [
+    ["%SPANSESSION-5-CONFIGURED: monitor session 1 source interface Gi1/0/1 both destination interface Gi1/0/24 configured by admin from 10.0.0.31", true,
+      "a SPAN session configured, which is the record a switch writes and names nothing unauthorised"],
+    ["erspan-id 101 source interface Gi1/0/5 destination ip 10.0.0.99 by netadmin", true,
+      "…and ERSPAN, which sends the copy to an address off the box"],
+    ["device eth0 entered promiscuous mode", true,
+      "…and the kernel announcing promiscuous mode, which was carrying this rule on its own"],
+    // THE RECORDS THE NEGATION IS FOR — and the first three of these were REWRITTEN
+    // after the mutation pass, because the versions first written here
+    // (`no monitor session 1 by admin`, `show monitor session 1 executed by…`) were
+    // being stopped by the POSITIVE, which needs a configuration verb or a
+    // source/destination after the session. Deleting the negation outright left the
+    // gate green. A switch's real removal and its real `show` output both name the
+    // interfaces, which is exactly why the negation has to exist.
+    ["%SPANSESSION-5-REMOVED: monitor session 1 source interface Gi1/0/1 destination interface Gi1/0/24 removed by admin", false,
+      "a mirror session being REMOVED, which is the remediation and names both interfaces while it happens"],
+    ["show monitor session 1: Source Ports: Gi1/0/1 Both, Destination Ports: Gi1/0/24", false,
+      "…and the `show` output an engineer reads, which lists the same source and destination"],
+    ["%SYS-5-CONFIG_ARCHIVE: running-config saved: monitor session 1 source interface Gi1/0/1 destination interface Gi1/0/24", false,
+      "…and a nightly configuration archive, which contains every mirror session and changes none"],
+    ["device eth0 left promiscuous mode", false,
+      "…and an interface LEAVING promiscuous mode, which is a capture ending"],
+  ] as Array<[string, boolean, string]>) {
+    ok(tap.fires(line) === want, `924: the network-tap rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE CAPTURE TOOL, read by its command line.
+  for (const [line, want, why] of [
+    ['type=EXECVE msg=audit(1759700300.1:471): argc=6 a0="tcpdump" a1="-i" a2="eth0" a3="-w" a4="/tmp/cap.pcap" a5="port 443"', true,
+      "tcpdump writing a capture file, in auditd's EXECVE shape — no mention of promiscuous mode anywhere"],
+    ["Process Create: CommandLine: pktmon start --etw -f C:\\Users\\Public\\trace.etl Image: C:\\Windows\\System32\\pktmon.exe", true,
+      "…and pktmon, which ships with Windows so an attacker need not bring a sniffer"],
+    ["Process Create: CommandLine: netsh trace start capture=yes tracefile=C:\\temp\\t.etl", true,
+      "…and `netsh trace start`, the other one already on the box"],
+    ["Process Create: CommandLine: dumpcap -i 1 -w C:\\temp\\c.pcapng", true,
+      "…and dumpcap, which is what Wireshark runs to do the capturing"],
+    // THE RECORDS THE NEGATION IS FOR. The first two are stopped by the POSITIVE —
+    // it needs a capture flag AFTER the tool name, and neither `--version` nor
+    // `apt-get install … tcpdump` has one — so they are kept as the ordinary cases
+    // and NOT claimed as proof of the negation. The mutation pass is what made that
+    // distinction: deleting the negation left the gate green until the third case
+    // below was added, which the positive does match.
+    ['type=EXECVE msg=audit(1759700300.1:472): argc=3 a0="tcpdump" a1="--version" a2=""', false,
+      "`tcpdump --version`, which every configuration-management run executes"],
+    ['type=EXECVE msg=audit(1759700300.1:473): argc=4 a0="apt-get" a1="install" a2="-y" a3="tcpdump"', false,
+      "…and installing the package, which captures nothing"],
+    ["Process Create: CommandLine: which tcpdump", false,
+      "…and looking up where the binary lives"],
+    ["sh: 1: tcpdump -i eth0 -w /tmp/x.pcap: command not found", false,
+      "…and a capture command that FAILED because the tool is not installed — the full command line is in the record, flags and all, and nothing was captured"],
+    ["Process Create: CommandLine: tcpdump --version -i eth0", false,
+      "…and a version check written with the interface flag still on it, which a wrapper script does"],
+  ] as Array<[string, boolean, string]>) {
+    ok(sniff.fires(line) === want, `924: the packet-capture rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE CVE, FROM BOTH SENSORS — and the filename the rule had been depending on.
+  for (const [line, want, why] of [
+    ["suricata: [1:2029593:2] ET EXPLOIT SMBv3 Compression Transform Header RCE Attempt (CVE-2020-0796) [Priority: 1] {TCP} 203.0.113.9:51222 -> 10.0.0.20:445", true,
+      "an IDS naming the CVE, which this rule did not read at all"],
+    ['[EventID 1116] Defender detected malware threat="Exploit:Win32/CVE-2020-0796.A" action=Quarantine file="C:\\Users\\jdoe\\Downloads\\invoice.exe"', true,
+      "…and Defender quarantining the sample on a file with an ORDINARY name — it used to fire only when the sample was called smbghost.exe"],
+    // THE RECORD THE NEGATION IS FOR. The CVE id appears in a scanner's finding too,
+    // and a host being vulnerable is a patching decision, not an incident — one scan
+    // covers the whole estate at once.
+    ['openvas: host=10.0.0.20 nvt="Microsoft Windows SMBv3 Compression RCE Vulnerability (CVE-2020-0796)" severity=10.0 result=vulnerable port=445/tcp', false,
+      "a vulnerability SCAN finding, which `Critical Vulnerability Detected` owns"],
+    ["patch management: KB4551762 missing on 10.0.0.20 (CVE-2020-0796)", false,
+      "…and a missing-patch report, which is the same decision by another name"],
+  ] as Array<[string, boolean, string]>) {
+    ok(smb.fires(line) === want, `924: the SMBGhost rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // AND THE KIT RULE MINDS ITS OWN SUBJECT. `ET.*EXPLOIT` claimed every Emerging
+  // Threats exploit signature AND, because `ET` had no word boundary and `.` crosses
+  // anything, every message with the letters "et" followed somewhere by "exploit" —
+  // which includes "Defender detected … Exploit:Win32/…", an endpoint quarantine with
+  // no IDS involved at all.
+  ok(kit.fires("suricata: [1:2027758:3] ET EXPLOIT_KIT Fallout EK Landing Page Dec 02 2018 M1 [Classification: Exploit Kit Activity]"),
+    "924: the exploit-kit rule still fires on an actual kit landing page, which is its subject");
+  for (const [line, why] of [
+    ["suricata: [1:2029593:2] ET EXPLOIT SMBv3 Compression Transform Header RCE Attempt (CVE-2020-0796) {TCP} 203.0.113.9:51222 -> 10.0.0.20:445",
+      "an SMB overflow against port 445, which is not a browser landing page"],
+    ["suricata: [1:2024897:4] ET EXPLOIT Possible Apache Struts OGNL RCE {TCP} 203.0.113.9:40100 -> 10.0.0.30:8080",
+      "…and a Struts RCE attempt, which has its own rule"],
+    ['[EventID 1116] Defender detected malware threat="Exploit:Win32/CVE-2020-0796.A" action=Quarantine',
+      "…and an endpoint quarantine, which it matched on the `et` inside the word \"detected\""],
+  ] as Array<[string, string]>) {
+    ok(!kit.fires(line), `924: …and stays quiet on ${why}`);
+  }
+  // The token itself, since that is the defect that generalises.
+  ok(!kit.pos.some((r) => /[^\\bA-Za-z]ET[^A-Za-z]/.test(r.source) && !/\\bET/.test(r.source)),
+    "924: …and no branch reads `ET` without a word boundary, which is what matched inside \"detected\"");
+
+  // The withdrawal is declared, and the rule is gone from the packs.
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    const rules = stripComments(readRuleSource());
+    ok(/"Harvest Now Decrypt Later \(HNDL\) Exfiltration":\s*null/.test(oob),
+      "924: the withdrawn HNDL rule is declared, so its rows are withdrawn rather than orphaned");
+    ok(!rules.includes('name: "Harvest Now Decrypt Later (HNDL) Exfiltration"'),
+      "924: …and it is gone from the packs, because a rule for an adversary's time horizon cannot be fixed");
+  }
+}
+
+
+// ── 925. Three criticals in the Windows ransomware path ─────────────────────
+//
+// Twelve rules in this library are still wildcard prose chains at CRITICAL. Six of
+// them were probed here against the real records, and the honest result is that FIVE
+// FIRED: the prose-chain audit reports a SHAPE, and the shape is a lead, not a
+// verdict — `comsvcs.*dll.*MiniDump`, `HKLM.*WDigest.*UseLogonCredential` and
+// `Microsoft\.Insights.*DiagnosticSettings.*delete` happen to be chains of the exact
+// artefacts. That is worth recording as plainly as a defect would be.
+//
+// What the probe did find was three defects, and the first is the worst kind:
+//
+//   · `WDigest Authentication Enabled` tested the registry PATH and never the VALUE,
+//     so it fired on `DWORD (0x00000000)` — Microsoft's own recommended setting, and
+//     what every hardening baseline writes. A shop that had done the right thing
+//     raised this critical on every machine the baseline touched.
+//   · `Safe Mode Boot for AV Evasion` read only `safeboot minimal`. The crews use
+//     `safeboot network`, because Safe Mode with no networking cannot reach the file
+//     shares they came for — and that command reached only a generic HIGH.
+//   · `Secret Committed to a Source Repository` read a PEM header anywhere, so an
+//     application log printing its TLS key raised "API Key Exposed in Public Code
+//     Repository" beside the rule that was already right about it.
+{
+  const compile925 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `925: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `925: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      ok(isSafeRegexShape("(?i)" + cleaned),
+        `925: "${name}" has a pattern the shape gate accepts, so it is not silently skipped`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const wdig = compile925("server/rules/pack09-final-batch-miscellaneous-advanced-detection.ts", "WDigest Authentication Enabled");
+  const safe = compile925("server/rules/pack09-final-batch-miscellaneous-advanced-detection.ts", "Safe Mode Boot for AV Evasion");
+  const repo = compile925("server/rules/pack06-supply-chain-third-party-risk.ts", "Secret Committed to a Source Repository");
+  const keylog = compile925("server/rules/pack06-supply-chain-third-party-risk.ts", "Private Key Material Exposed in Logs");
+  const lsass = compile925("server/rules/pack12-insider-threat-advanced.ts", "LSASS Memory Dump via Comsvcs.dll");
+
+  // THE VALUE IS THE FINDING. These two records differ by one character.
+  const wdPath = "Registry value set: TargetObject: HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest\\UseLogonCredential";
+  for (const [line, want, why] of [
+    [`${wdPath} Details: DWORD (0x00000001) Image: C:\\Windows\\System32\\reg.exe User: CORP\\jdoe`, true,
+      "cleartext credentials turned ON, which is the attack"],
+    ["Process Create: CommandLine: reg add HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest /v UseLogonCredential /t REG_DWORD /d 1 /f", true,
+      "…and the same change written with reg.exe"],
+    // THE RECORD THIS RULE WAS FIRING ON. Microsoft's recommended setting.
+    [`${wdPath} Details: DWORD (0x00000000) Image: C:\\Windows\\System32\\reg.exe User: CORP\\admin`, false,
+      "the HARDENING — value zero, which is the recommended setting and what every baseline deploys"],
+    ["Process Create: CommandLine: reg add HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest /v UseLogonCredential /t REG_DWORD /d 0 /f", false,
+      "…and the same hardening on the command line, which a build script runs every time"],
+    ["Process Create: CommandLine: reg delete HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest /v UseLogonCredential /f", false,
+      "…and the value being deleted outright, which also leaves cleartext off"],
+    // THE RECORD ONLY THE NEGATION CAN STOP, added after the mutation pass showed the
+    // value check on the positive had made every other quiet case pass without it: a
+    // GPO or compliance report naming the OLD value while writing the new one. The 1
+    // satisfies the positive, and the change is the hardening.
+    ["Group Policy: WDigest\\UseLogonCredential set from 1 to 0 by baseline GPO CORP-Hardening", false,
+      "…and a policy report that names the old value 1 while setting it to 0"],
+  ] as Array<[string, boolean, string]>) {
+    ok(wdig.fires(line) === want, `925: the WDigest rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // SAFE MODE, IN THE VARIANT THE CREWS ACTUALLY USE.
+  for (const [line, want, why] of [
+    ["Process Create: CommandLine: bcdedit /set {default} safeboot network Image: C:\\Windows\\System32\\bcdedit.exe", true,
+      "Safe Mode with NETWORKING, which still reaches the file shares and was not read at all"],
+    ["Process Create: CommandLine: bcdedit /set {default} safeboot minimal", true,
+      "…and the minimal variant, which was the only one this rule had"],
+    ["Process Create: CommandLine: bcdedit /set {default} safebootalternateshell yes", true,
+      "…and the alternate shell, which is how the payload gets launched once Safe Mode is up"],
+    // Reading the boot store and undoing the change are not the finding.
+    ["Process Create: CommandLine: bcdedit /enum", false,
+      "`bcdedit /enum`, which reads the boot store and changes nothing"],
+    ["Process Create: CommandLine: bcdedit /deletevalue {default} safeboot", false,
+      "…and the setting being removed, which is the way back out of Safe Mode"],
+  ] as Array<[string, boolean, string]>) {
+    ok(safe.fires(line) === want, `925: the Safe-Mode rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // A KEY IN A LOG IS NOT A KEY IN A REPOSITORY.
+  const appLog = "nodejs: config loaded: tls_key=-----BEGIN RSA PRIVATE KEY-----MIIEogIBAAKCAQEA3Zx... user=svc_app env=prod";
+  const leak = 'gitleaks: finding rule="private-key" file=deploy/id_rsa commit=9f3c1b2d repo=corp/payments author=jdoe secret=-----BEGIN RSA PRIVATE KEY-----';
+  ok(keylog.fires(appLog),
+    "925: the key-in-logs rule fires on a PEM key printed into an application log, which is its subject");
+  ok(!repo.fires(appLog),
+    "925: …and the repository rule does NOT, because an application log is not a repository and its alert names one");
+  ok(repo.fires(leak) && keylog.fires(leak),
+    "925: …while a scanner finding a key in a COMMIT is both: a secret in a repository and key material in a log");
+  ok(!repo.fires("vault audit: read secret/data/app/tls response=200 by svc_app"),
+    "925: …and a secret store being read normally is neither");
+
+  // AND THE RULES THAT WERE ALREADY RIGHT, pinned so the next rewrite of this family
+  // cannot quietly lose them. The prose SHAPE is a lead; these are the measurements.
+  ok(lsass.fires("Process Create: CommandLine: rundll32.exe C:\\Windows\\System32\\comsvcs.dll, MiniDump 712 C:\\Users\\Public\\out.dmp full"),
+    "925: the comsvcs LSASS rule fires on the real command line, which carries no word \"lsass\" at all");
+  ok(lsass.fires('[EID 4688] Process Create: rundll32.exe cmd=rundll32 comsvcs.dll MiniDump 712 c:\\t.dmp full user=jdoe'),
+    "925: …and on the Windows Security log's spelling of the same thing");
+  ok(!lsass.fires("Process Create: CommandLine: rundll32.exe shell32.dll,Control_RunDLL desk.cpl"),
+    "925: …and not on an ordinary rundll32, which runs constantly on every Windows machine");
+}
+
+
+// ── 926. The phishing-delivery family, against nine real mail records ───────
+//
+// Six high-severity rules in this family were wildcard prose chains. Probed against
+// nine real gateway records before anything was touched, SIX of the nine reached
+// nothing, and not one of the six rules fired on any record. Three of them could not
+// have:
+//
+//   · "Reply-Chain Phishing Attack" and "Email Thread Hijacking Attack" were the same
+//     finding written twice, in the same shape.
+//   · "GenAI-Assisted Phishing Content Detected" asked a log to state that a message
+//     was written by a model, and named "no typos" as the heuristic.
+//   · "Spear Phishing with LinkedIn Reconnaissance" needed to know which social
+//     network the attacker read first.
+//
+// And the parser was composing away the two facts the survivors needed: the SUBJECT,
+// which is how a reply-chain attack is recognised at all, and the ATTACHMENT NAME.
+{
+  const compile926 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `926: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `926: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      ok(isSafeRegexShape("(?i)" + cleaned),
+        `926: "${name}" has a pattern the shape gate accepts, so it is not silently skipped`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const thread = compile926("server/rules/pack13-kubernetes-container-advanced.ts", "Email Thread Hijacking Attack");
+  const svg = compile926("server/rules/pack13-kubernetes-container-advanced.ts", "Malicious SVG File in Email");
+  const relay = compile926("server/rules/pack05-saas-cloud-application-security.ts", "Mail Server Open Relay Detected");
+
+  // THE PARSER FIRST. Four facts were being dropped, and `rcpt=` — one of three
+  // spellings Mimecast uses for the recipient — was not read at all, so the identity
+  // column came out empty and the message printed `to=`.
+  {
+    const p = read("server/parsers/pack17-batch-15-json-parsers.ts");
+    const at = p.indexOf("export function parseMimecastSyslog");
+    const blk = p.slice(at, p.indexOf("export function", at + 40));
+    ok(/recipient\|rcpt/.test(blk),
+      "926: the Mimecast parser reads `rcpt=` as well as `to=` and `recipient=`");
+    ok(/_kvq\(line, "subject"\)/.test(blk) && /_kvq\(line, "attachment"/.test(blk),
+      "926: …and keeps the subject and the attachment name, which are the finding");
+    ok(/subject="\$\{subject/.test(blk) && /attachment="\$\{attachment/.test(blk),
+      "926: …and names both in the message it composes, rather than computing and dropping them");
+    ok(/sourceIp: safeIp\(senderIp\)/.test(blk),
+      "926: …and the sending address reaches the typed column, so it can be grouped and matched against intel");
+  }
+
+  // A SUBJECT CLAIMING A THREAD, BESIDE A SENDER THAT CANNOT PROVE ITSELF.
+  for (const [line, want, why] of [
+    ['proofpoint: dispositions threat_type=phish subject="RE: Invoice 4471 payment" sender=supplier@vendor-example.net rcpt=ap@corp.example spf=fail dkim=fail dmarc=fail action=quarantine', true,
+      "a reply-chain phish the gateway already called phish"],
+    ['[mimecast] from=jdoe@corp.example to=cfo@corp.example subject="RE: Q3 contract review" attachment="scan.svg" route=inbound spf=fail dkim=none dmarc=fail', true,
+      "…and the nastier one, where the From is a real internal address arriving from outside"],
+    ['[mimecast] subject="FW: payroll change request" from=hr@corp.example spf=softfail dmarc=fail route=inbound', true,
+      "…and a forwarded-thread variant, since FW: makes the same claim as RE:"],
+    // THE RECORDS THE SECOND AND THIRD CONDITIONS ARE FOR. `RE:` is most of the mail
+    // a business receives.
+    ['[mimecast] from=jdoe@corp.example to=cfo@corp.example subject="RE: Q3 contract review" route=internal spf=pass dkim=pass dmarc=pass', false,
+      "an internal reply that passed every authentication check"],
+    ['[mimecast] from=supplier@vendor.example subject="RE: Q3 contract review" route=inbound spf=pass dkim=pass dmarc=pass', false,
+      "…and an external reply from a supplier who proved who they are"],
+    ['proofpoint: dispositions threat_type=spam subject="RE: Newsletter October" sender=news@lists.example spf=pass dkim=pass dmarc=pass action=quarantine', false,
+      "…and a bulk message quarantined as SPAM, which is a disposition and not a phishing verdict"],
+    // THE RECORD THE SECOND CONDITION IS REALLY FOR, after the mutation pass showed
+    // the three above were all being stopped by the NEGATION instead: a Microsoft 365
+    // message trace carries no SPF, DKIM or DMARC verdict at all and no disposition,
+    // so nothing in it can prove the sender either way. Deleting the authentication
+    // requirement left the gate green until this was added.
+    ['MessageTrace: subject="RE: timesheet approval" sender=jdoe@corp.example recipients=mgr@corp.example status=Delivered size=4211', false,
+      "a message trace with no authentication verdict in it at all, which is most of what Exchange logs"],
+    // AND THE RECORD THE NEGATION IS REALLY FOR: internal mail is frequently unsigned,
+    // so `dkim=none` is the ordinary case inside a company and satisfies the condition
+    // above on its own.
+    ['[mimecast] subject="RE: timesheet approval" from=jdoe@corp.example to=mgr@corp.example route=internal spf=pass dkim=none dmarc=pass', false,
+      "…and an internal reply the relay never signed, where `dkim=none` means unsigned rather than forged"],
+  ] as Array<[string, boolean, string]>) {
+    ok(thread.fires(line) === want, `926: the reply-chain rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // AN SVG IS A LOGO MORE OFTEN THAN IT IS A PAYLOAD.
+  for (const [line, want, why] of [
+    ['[mimecast] from=jdoe@corp.example subject="RE: Q3 contract review" attachment="scan.svg" spf=fail dmarc=fail route=inbound', true,
+      "an SVG attached to a message that failed authentication"],
+    ['proofpoint: threat_type=phish subject="Document" attachment="invoice.html" rcpt=ap@corp.example action=quarantine', true,
+      "…and a bare HTML attachment, which is a credential page delivered as a file"],
+    ['[mimecast] attachment="statement.svgz" Content-Type: image/svg+xml threat_type=malware action=block', true,
+      "…and the compressed form, beside the MIME type"],
+    // THE RECORD THE SECOND CONDITION IS FOR, and it is an ordinary one: the
+    // attachment clause matches it on the extension alone.
+    ['[mimecast] from=design@agency.example to=marketing@corp.example subject="Logo files" attachment="logo.svg" spf=pass dkim=pass dmarc=pass route=inbound', false,
+      "a design agency sending a logo, fully authenticated — the case that would have had marketing switch the rule off"],
+    ['[mimecast] from=reports@corp.example subject="Weekly figures" attachment="summary.pdf" spf=pass dkim=pass dmarc=pass', false,
+      "…and an ordinary PDF, which is not this technique at all"],
+  ] as Array<[string, boolean, string]>) {
+    ok(svg.fires(line) === want, `926: the SVG-attachment rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // AN OPEN RELAY IS A CONFIGURATION, SO THE SCANNER IS THE SENSOR.
+  for (const [line, want, why] of [
+    ['nessus: plugin_id=11832 plugin_name="SMTP Server Open Relay" host=10.0.0.25 port=25/tcp severity=high result="The remote SMTP server is an open relay"', true,
+      "a scanner's open-relay verdict, which reached nothing anywhere in the library"],
+    ['openvas: nvt="Check for SMTP open relay" host=10.0.0.25 result="relay is open for third party mail" severity=7.5', true,
+      "…and the same finding from another scanner, in its own words"],
+    // THE RECORD THE NEGATION IS FOR, and it is the commonest line an MTA writes
+    // about relaying: the refusal.
+    ["postfix/smtpd[2211]: NOQUEUE: reject: RCPT from unknown[203.0.113.9]: 554 5.7.1 <victim@external.example>: Relay access denied", false,
+      "a relay attempt the server REFUSED, which every spam run against a correct configuration produces"],
+    ['nessus: plugin_id=11832 plugin_name="SMTP Server Open Relay" host=10.0.0.26 result="The server is not an open relay"', false,
+      "…and the scanner reporting the server is NOT an open relay, which names every word the verdict does"],
+  ] as Array<[string, boolean, string]>) {
+    ok(relay.fires(line) === want, `926: the open-relay rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE THREE WITHDRAWALS ARE DECLARED, and gone from the packs.
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    const rules = stripComments(readRuleSource());
+    for (const name of ["Reply-Chain Phishing Attack", "GenAI-Assisted Phishing Content Detected",
+                        "Spear Phishing with LinkedIn Reconnaissance"]) {
+      ok(new RegExp(`"${name.replace(/[()\-]/g, (c) => "\\" + c)}":\\s*null`).test(oob),
+        `926: "${name}" is declared withdrawn, so its rows are withdrawn rather than orphaned`);
+      ok(!rules.includes(`name: "${name}"`),
+        `926: …and "${name}" is gone from the packs`);
+    }
+  }
+}
+
+
+// ── 927. The threshold was asked for the answer it exists to compute ────────
+//
+// Four rules in this library shared one structural defect, and it is worth naming as
+// a class rather than four times as a coincidence: each is a THRESHOLD rule whose
+// pattern required the log to have ALREADY STATED the conclusion the threshold
+// computes — "volume spike", "above baseline", "high volume POST", "beaconing
+// detected". A product that can say that has done the counting itself, which is
+// exactly when a threshold is unnecessary. So each rule could fire only on records
+// that made it redundant, and on the ordinary records it was built for it fired on
+// nothing. Measured, all four reached nothing on real proxy, firewall and file-audit
+// records.
+//
+// Two were fixed to count ordinary records. Two could not be: one waited for a UEBA
+// verdict this product does not compute and no customer telemetry carries, and one —
+// beaconing — asks for INTERVAL REGULARITY, which this engine has no inter-arrival
+// analysis to measure. Its own pivots gave it away: `groupBy dst_ip, uniqueField
+// src_ip, threshold 5` is "five of our hosts talked to the same outside address",
+// which describes Microsoft Update.
+{
+  const compile927 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `927: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `927: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      ok(isSafeRegexShape("(?i)" + cleaned),
+        `927: "${name}" has a pattern the shape gate accepts, so it is not silently skipped`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const cfg = compile927("server/rules/pack06-supply-chain-third-party-risk.ts", "Network Device Config Backup Exfiltration");
+  const wp = compile927("server/rules/pack12-insider-threat-advanced.ts", "WordPress/CMS Plugin Exploitation");
+  const vol = compile927("server/rules/pack10-industry-vertical-manufacturing.ts", "Abnormal Data Access Volume by User");
+  const post = compile927("server/rules/pack08-data-discovery-classification.ts", "High Volume of HTTPS POST to Single External IP");
+
+  // THE NETWORK'S BLUEPRINT LEAVING THE BUILDING.
+  for (const [line, want, why] of [
+    ["%SYS-6-CFG_COPY: copy running-config tftp://203.0.113.9/rtr1-config by admin from vty0 (10.0.0.31)", true,
+      "a running-config copied to an external TFTP server — SNMP strings, VPN keys and ACLs in one line"],
+    ["copy running-config scp://198.51.100.7/backup.cfg vrf mgmt by admin", true,
+      "…and the same over SCP"],
+    // THE RECORD THE SECOND CONDITION IS FOR, and it runs nightly on every managed
+    // network. A rule that alerts on it is one somebody mutes in week one.
+    ["%SYS-6-CFG_COPY: copy running-config tftp://10.0.0.5/rtr1-config by backup from vty0 (10.0.0.5)", false,
+      "the nightly backup to the estate's OWN server"],
+    ["copy running-config tftp://192.168.10.4/rtr1.cfg by backup", false,
+      "…and the same on another private range"],
+    ["copy running-config tftp://172.20.5.4/rtr1.cfg by backup", false,
+      "…and inside 172.16/12, which a loose negation gets wrong"],
+    ["%SYS-5-CONFIG_I: Configured from console by admin on vty0 (10.0.0.31)", false,
+      "…and an ordinary configuration change, which copies nothing anywhere"],
+  ] as Array<[string, boolean, string]>) {
+    ok(cfg.fires(line) === want, `927: the config-exfiltration rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE WEBSITE BEING TAKEN APART — and the generic web rules already fire on these,
+  // which is not the same thing: their alert cannot say "update or remove a plugin",
+  // and that is the sentence a small business can act on.
+  for (const [line, want, why] of [
+    ['"GET /wp-content/plugins/file-manager/lib/php/connector.minimal.php?cmd=upload HTTP/1.1" 200 1842 "-" "python-requests/2.31"', true,
+      "a file-manager plugin reached with a cmd parameter"],
+    ['"POST /wp-admin/admin-ajax.php?action=duplicator_download&file=../../../../wp-config.php HTTP/1.1" 200 4211', true,
+      "…and the admin-ajax action endpoint walked back to wp-config.php"],
+    ['"GET /wp-content/uploads/2026/10/thumb.php?x=1 HTTP/1.1" 200 42', true,
+      "…and a PHP file served out of the uploads directory, which is where a shell lands"],
+    // THE RECORDS THE NEGATION IS FOR. The first is the commonest line in a
+    // WordPress access log.
+    ['"GET /wp-content/plugins/woocommerce/assets/css/woocommerce.css HTTP/1.1" 200 24112 "https://shop.corp.example/" "Mozilla/5.0"', false,
+      "a plugin stylesheet, which every shop serves thousands of an hour"],
+    ['"GET /wp-content/plugins/elementor/assets/js/frontend.min.js HTTP/1.1" 200 88211 "-" "Mozilla/5.0"', false,
+      "…and a plugin's JavaScript"],
+    // REWRITTEN after the mutation pass: the first version of this case
+    // (`/revslider/.../shell.php` with no query string) was held quiet by the
+    // EXPLOITATION-MARKER condition, not by the 404 exclusion, so deleting the
+    // exclusion changed nothing. This one carries the marker — `cmd=` — and is
+    // stopped only by the status, which is the point: scanners spray these all day
+    // and a 404 means they found nothing.
+    ['"GET /wp-content/plugins/file-manager/lib/php/connector.minimal.php?cmd=upload HTTP/1.1" 404 162 "-" "python-requests/2.31"', false,
+      "…and the same exploit attempt against a plugin that is NOT installed, which answered 404"],
+    // AND THE RECORD THE MARKER CONDITION IS REALLY FOR: the commonest AJAX call on
+    // any WooCommerce site. It matches the WordPress-surface condition, carries no
+    // static extension and answers 200, so only the marker keeps it quiet.
+    ['"POST /wp-admin/admin-ajax.php?action=woocommerce_get_refreshed_fragments HTTP/1.1" 200 1842 "https://shop.corp.example/cart" "Mozilla/5.0"', false,
+      "…and an ordinary WooCommerce cart refresh, which every shopper triggers on every page"],
+  ] as Array<[string, boolean, string]>) {
+    ok(wp.fires(line) === want, `927: the WordPress-plugin rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // ONE FILE READ IS WHAT A HUNDRED OF MAKES A MASS COPY.
+  for (const [line, want, why] of [
+    ['type=PATH msg=audit(1759740120.4:881): item=0 name="/srv/share/customers/row_0441.pdf" nametype=NORMAL uid=1001 auid=1001 comm="smbd"', true,
+      "one file read off a share, which is the record the counter needs a hundred of"],
+    ['[EID 4663] accessmask=0x1 object=\\\\\\\\fs1\\\\share\\\\customers\\\\row_0441.pdf user=jdoe', true,
+      "…and the Windows spelling of the same thing"],
+    // THE RECORD THE NEGATION IS FOR: the backup agent reads every file there is, so
+    // without this the finding is buried under the one process that always triggers it.
+    ['type=PATH msg=audit(1759740120.4:882): item=0 name="/srv/share/customers/row_0442.pdf" nametype=NORMAL uid=996 comm="rsync"', false,
+      "the backup agent walking the same share"],
+    ["crowdstrike falcon: file scan /srv/share/customers/row_0443.pdf result=clean", false,
+      "…and the antivirus scanning it"],
+  ] as Array<[string, boolean, string]>) {
+    ok(vol.fires(line) === want, `927: the per-user access-volume rule ${want ? "counts" : "does not count"} ${why}`);
+  }
+
+  // ONE UPLOAD IS WHAT A HUNDRED OF MAKES AN EXFILTRATION.
+  for (const [line, want, why] of [
+    ['zscaler: user=jdoe@corp.example action=Allowed url="https://files.example/upload" method=POST reqsize=2097152 dstip=198.51.100.44', true,
+      "one upload to an external host"],
+    ["squid: TCP_TUNNEL/200 8421 POST https://cdn-telemetry.example:443/upload - HIER_DIRECT/203.0.113.50", true,
+      "…and the proxy's own spelling of it"],
+    // THE RECORD THE NEGATION IS FOR, and the one the PROBE caught: a first version
+    // of this pattern also read `"POST /path HTTP/1.1"`, the shape a WEB SERVER writes
+    // for a request arriving AT us — so an inbound exploit attempt counted toward an
+    // EGRESS rule. Somebody attacking the website is not the website uploading data.
+    ['"POST /wp-admin/admin-ajax.php?action=duplicator_download&file=../../../../wp-config.php HTTP/1.1" 200 4211', false,
+      "an INBOUND POST to our own web server, which is an attack on us and not an egress"],
+    ['zscaler: user=bnorm@corp.example action=Allowed url="https://10.0.0.60/api/timesheet" method=POST reqsize=812 dstip=10.0.0.60', false,
+      "…and a POST to an application inside the estate"],
+    ["squid: TCP_MISS/200 512 GET https://files.example/download - HIER_DIRECT/198.51.100.44", false,
+      "…and a download, which is the other direction"],
+  ] as Array<[string, boolean, string]>) {
+    ok(post.fires(line) === want, `927: the outbound-POST volume rule ${want ? "counts" : "does not count"} ${why}`);
+  }
+
+  // The thresholds must STAY, because they are the detector. A pattern this broad
+  // with threshold 1 would be an alert cannon.
+  {
+    const src = read("server/rules/pack10-industry-vertical-manufacturing.ts");
+    const at = src.indexOf('name: "Abnormal Data Access Volume by User"');
+    ok(/threshold: 100, groupBy: "user"/.test(src.slice(at, at + 3000)),
+      "927: the per-user volume rule still counts to 100 per user — the pattern matches one read, so the threshold is the whole detection");
+    const src2 = read("server/rules/pack08-data-discovery-classification.ts");
+    const at2 = src2.indexOf('name: "High Volume of HTTPS POST to Single External IP"');
+    ok(/threshold: 100, groupBy: "dst_ip"/.test(src2.slice(at2, at2 + 3500)),
+      "927: …and the egress rule still counts to 100 per destination, for the same reason");
+  }
+
+  // AND A PRE-EXISTING FALSE POSITIVE THIS BATCH'S DECOY FOUND. The 404 decoy was
+  // written for the WordPress rule and caught a different critical instead: `Web Shell
+  // Upload or Access Detected` fired on `GET /wp-content/plugins/revslider/temp/
+  // update_extract/revslider/shell.php 404` a hundred times out of a hundred in the
+  // false-positive corpus. The server answered NOT FOUND — there is no shell — and
+  // scanners spray those paths at every WordPress site on the internet continuously,
+  // so this was the commonest way that rule would fire in the field and every one of
+  // them was wrong.
+  {
+    const shell = compile927("server/rules/pack02-cloud-security-rules.ts", "Web Shell Upload or Access Detected");
+    ok(shell.fires('"GET /uploads/shell.php?cmd=whoami HTTP/1.1" 200 42 "-" "curl/8.4"'),
+      "927: the web-shell rule still fires on a shell being ACCESSED, which answers 200");
+    ok(shell.fires('GET /wp-content/plugins/file-manager/lib/php/connector.minimal.php?cmd=upload 200 1842 ua="python-requests/2.31"'),
+      "927: …and on the file-manager connector reached with a cmd parameter");
+    // The exclusion had to be written against the COMPOSED message — a negation reads
+    // the trusted field, never the widened surface that includes the raw record, on
+    // purpose — so the first version, written against the access log's own
+    // `HTTP/1.1" 404 162`, matched nothing and the 404 still fired.
+    ok(!shell.fires('GET /wp-content/plugins/revslider/temp/update_extract/revslider/shell.php 404 162 ua="python-requests/2.31"'),
+      "927: …and stays quiet when the server answered 404, in the shape the PARSER composes");
+    ok(!shell.fires('"GET /uploads/shell.php HTTP/1.1" 404 162 "-" "curl/8.4"'),
+      "927: …and in the shape the access log writes");
+  }
+
+  // The two withdrawals are declared, and gone from the packs.
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    const rules = stripComments(readRuleSource());
+    for (const name of ["Anomalous Data Transfer Volume for User", "Low-Volume Periodic Beaconing"]) {
+      ok(new RegExp(`"${name}":\\s*null`).test(oob),
+        `927: "${name}" is declared withdrawn, so its rows are withdrawn rather than orphaned`);
+      ok(!rules.includes(`name: "${name}"`), `927: …and "${name}" is gone from the packs`);
+    }
+  }
+}
+
+
+// ── 928. Nobody was watching the admin tick-box ─────────────────────────────
+//
+// Ten real records probed against the whole library before anything was touched. The
+// headline: FIVE records of somebody being made an ADMINISTRATOR in a business
+// application — Confluence, Jira, Zendesk, GitHub, GitLab — reached NOTHING. Not one
+// rule, anywhere.
+//
+// Three rules existed for it, one per platform family, all three prose, all three
+// firing on nothing. For a business that runs on SaaS this is the privilege escalation
+// that matters: an attacker holding one session does not need a domain controller,
+// they need the admin tick-box in whichever tool holds the customer data. The survivor
+// is platform-neutral because the finding is; the other two are withdrawn.
+{
+  const compile928 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `928: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `928: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      ok(isSafeRegexShape("(?i)" + cleaned),
+        `928: "${name}" has a pattern the shape gate accepts, so it is not silently skipped`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const adm = compile928("server/rules/pack08-data-discovery-classification.ts", "Confluence/Jira Admin Privilege Abuse");
+  const vpn = compile928("server/rules/pack03-powershell-advanced-attacks.ts", "VPN Credentials Used from TOR / Anonymous Proxy");
+
+  // THE PARSERS FIRST, both on the remote-access path.
+  {
+    const cef = read("server/parsers/pack01-cef.ts");
+    const at = cef.indexOf('${type || "fortinet"}/${subtype || "log"}');
+    ok(at >= 0, "928: the Fortinet fallback message template was located");
+    const blk = cef.slice(at, at + 900);
+    // FortiGate puts the VPN client address in `remip=`, not `srcip=`, and the
+    // description in `logdesc=`. The template read neither, so a real SSL-VPN login
+    // composed to `event/vpn: tunnel-up` — nothing about who, or from where.
+    ok(/fields\.logdesc/.test(blk) && /fields\.remip/.test(blk) && /fields\.user \|\| fields\.srcuser/.test(blk),
+      "928: the Fortinet fallback names the user, the remote address and the description, which a VPN event has nowhere else");
+    const ovpn = read("server/parsers/pack02-sonicwall.ts");
+    const oat = ovpn.indexOf('parserUsed: "openvpn"');
+    const oblk = ovpn.slice(Math.max(0, oat - 3000), oat);
+    // The client-instance prefix was read only after OpenVPN's ctime stamp, so the
+    // syslog-relayed form resolved no user at all; and `username 'x'` — what the auth
+    // plugin writes on SUCCESS — was not read, because the existing clause wanted
+    // `user 'x'` with a space.
+    ok(/openvpn\(\?:\\\\\[\\\\d\+\\\\\]\)\?:/.test(oblk) || /openvpn\(\?:\\\[/.test(oblk),
+      "928: the OpenVPN parser reads the client-instance prefix in its SYSLOG form");
+    ok(/username\\\\s\+'/.test(oblk) || /username\\s\+'/.test(oblk),
+      "928: …and the `username 'x'` spelling the auth plugin writes on success");
+  }
+
+  // THE ADMIN TICK-BOX, on five platforms.
+  for (const [line, want, why] of [
+    ['admin_permission_granted by jdoe@corp.example target= {"values":["SYSTEM_ADMIN"]}', true,
+      "Confluence granting a site-wide administrator permission"],
+    ['atlassian-audit: action="User granted global permission" actor=jdoe@corp.example object="System Administrator" product=jira changedValues="[] -> [SYSTEM_ADMIN]"', true,
+      "…and Jira's own audit spelling of it"],
+    ['action=update actor_name=jdoe change_description=Role changed from End user to Administrator source_label=bnorm', true,
+      "…and a helpdesk user promoted to Administrator, where the customer data lives"],
+    ['org.update_member by jdoe on corp user=bnorm permission=admin', true,
+      "…and a GitHub organisation member made an admin"],
+    ['action=change_access_level author=jdoe target=bnorm from=Developer to=Owner entity=corp', true,
+      "…and a GitLab group access level raised to Owner"],
+    // THE RECORDS THE GRANT VERB AND THE NEGATION ARE FOR.
+    ['atlassian-audit: action="User permission revoked" actor=admin@corp.example object="System Administrator" changedValues="[SYSTEM_ADMIN] -> []"', false,
+      "the same permission being REVOKED, which is the offboarding"],
+    ['action=change_access_level author=admin target=bnorm from=Owner to=Developer entity=corp', false,
+      "…and an access level LOWERED, which is the hardening"],
+    ['repo.add_member actor=admin user=bnorm permission=push org=corp repo=corp/app', false,
+      "…and a member given push rights, which is the ordinary onboarding"],
+    ['atlassian-audit: action="Page updated" category="Content" actor=admin@corp.example actorPermissions="SYSTEM_ADMIN" product=confluence', false,
+      "…and an existing admin doing ordinary work, where every audit line carries the actor's own permissions"],
+    // THE RECORD ONLY THE VERB CONDITION CAN STOP, added after the mutation pass: the
+    // four quiet cases above are all held by the NEGATION, so deleting the
+    // verb-attached-to-role condition changed no behaviour. Somebody READING a
+    // permission scheme names the role and the platform and changes nothing, and no
+    // exclusion covers it — people read these all day.
+    ['atlassian-audit: action="Permission scheme viewed" category="Permissions" actor=jdoe@corp.example object="Default Permission Scheme" product=jira', false,
+      "…and a permission scheme being READ, which names the role and changes nothing"],
+  ] as Array<[string, boolean, string]>) {
+    ok(adm.fires(line) === want, `928: the admin-grant rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // What does the work is pinned in source, because the behavioural cases above cannot
+  // distinguish it: the verb must be read in BOTH orders, since Jira writes "granted
+  // global permission" and Confluence writes `admin_permission_granted` (and `_` is a
+  // word character, so a `\bgrant` boundary could not see the second one at all), and
+  // the three action names stand alone because `org.update_member` and
+  // `change_access_level` ARE permission changes with no verb beside them.
+  ok(adm.pos.some((r) => /permission\|access\[/.test(r.source) && /\|org\\\.update_member\|change_access_level\|admin_permission_granted/.test(r.source)),
+    "928: …and the grant verb is read in both orders, with the three self-sufficient action names");
+  ok(adm.neg.some((r) => /actorPermission/.test(r.source)),
+    "928: …and `actorPermission` is excluded by name, since it says who ACTED rather than what changed");
+
+  // A REMOTE-ACCESS AUTHENTICATION SUCCEEDING FROM AN ANONYMISER.
+  for (const [line, want, why] of [
+    ['user.session.start outcome=SUCCESS actor=jdoe@corp.example country=Romania isProxy=true asOrg="Tor Exit Relay"', true,
+      "an Okta session opened from a Tor exit relay, by the provider's own verdict"],
+    ['[FortiClientVPN] action=tunnel-up user=jdoe src=185.220.101.45 threat_class="anonymizer"', true,
+      "…and a VPN tunnel up from an address intelligence calls an anonymiser"],
+    // THE RECORD THE NEGATION IS FOR: a refused login is the control working, and the
+    // brute-force rules own it. This rule exists for the one that got IN.
+    ['event/vpn: ssl-login-fail SSL VPN login fail user=jdoe src=185.220.101.45 reason="sslvpn_login_permission_denied" asOrg="Tor Exit Relay"', false,
+      "a VPN login from a Tor exit that was REFUSED"],
+    ['user.session.start outcome=FAILURE actor=jdoe@corp.example isProxy=true asOrg="Tor Exit Relay"', false,
+      "…and the same refusal from the identity provider"],
+    // And the ordinary case: a VPN login with no reputation information in it at all.
+    ['event/vpn: tunnel-up SSL VPN tunnel up user=bnorm src=10.0.0.31 tunnel=ssl-web group=corp-vpn', false,
+      "…and an ordinary VPN login, where nothing says the address is anything"],
+  ] as Array<[string, boolean, string]>) {
+    ok(vpn.fires(line) === want, `928: the VPN-anonymiser rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // The four withdrawals are declared, and gone from the packs.
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    const rules = stripComments(readRuleSource());
+    for (const name of ["Zendesk/ServiceNow Admin Privilege Abuse", "Git Repository Admin Access",
+                        "VPN Exit Node Geo-Mismatch with Profile", "Firewall Zone Bypass via Tunneling"]) {
+      ok(new RegExp(`"${name}":\\s*null`).test(oob),
+        `928: "${name}" is declared withdrawn, so its rows are withdrawn rather than orphaned`);
+      ok(!rules.includes(`name: "${name}"`), `928: …and "${name}" is gone from the packs`);
+    }
   }
 }
 

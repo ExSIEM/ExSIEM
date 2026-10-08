@@ -50,7 +50,7 @@ import { recordAgentDecoyEvent } from "./deceptionEngine";
 export const AGENT_TELEMETRY_CATEGORIES = new Set(
   ["file-integrity", "compliance-sca", "asset-inventory", "performance", "endpoint-security"].map(foldLogCategory),
 );
-import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, requireRole, effectiveRoleFor } from "./rbac";
+import { requireAdmin, requireSuperAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, requireRole, effectiveRoleFor } from "./rbac";
 import { redactPlatformTelemetry } from "./platformTelemetryScope";
 import { setupAuth, isAuthenticated, recordLoginEvent, recordSessionCreation, invalidateAuthUserCache } from "./auth";
 
@@ -82,6 +82,7 @@ import { normalizeComplianceFramework, sendComplianceReport } from "./compliance
 import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, enrollLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId, agentLimiter } from "./security";
 import { parseCsvTable } from "@shared/csvRecords";
+import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
 import { insertUploadedFileSchema, insertReportSchema, insertTenantSchema, insertUserSchema, insertOffenseSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable, planRolloutWaves } from "@shared/schema";
 import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
 import { rejectedRegexConditions } from "./realtimePipeline";
@@ -106,6 +107,7 @@ import { getPipelineStats, normalizeAiThreat } from './realtimePipeline';
 import { normalizeRelayedSyslog } from './syslogWorker';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
 import { executeExQL, validateExQL, detectUnknownSqlSource, maskQuotedLiterals, queryHasExplicitTimeToken } from './exqlEngine';
+import { placeInBaseSegment } from "./exqlTimeWindow";
 import { zeroResultConsistencyCheck } from './searchConsistency';
 import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult, type ExqlGenDiagnostics, type ExqlFallbackReason } from './exqlGenerator';
 import { translateNaturalLanguageToExQL } from "./nlHeuristicTranslator";
@@ -224,7 +226,7 @@ import { registerWebhookRoutes } from './routes/webhooks';
 import { registerReportTemplateRoutes } from './routes/reportTemplates';
 import { registerGeoipRoutes } from './routes/geoip';
 import { normalizeLog } from './logNormalizer';
-import { pushedLogRow } from './lib/pushIngestRow';
+import { pushedLogRow, mergeNormalizedPayload, preferStructuredIp } from './lib/pushIngestRow';
 import { registerForwarderLegacyWindowRoutes } from './routes/forwarderLegacyWindow';
 // Shared route helpers (upload config + SSRF guards) — moved to
 // server/routes/shared.ts so the extracted domain modules can use them too.
@@ -234,6 +236,9 @@ import { registerPlaybookRoutes } from './routes/playbooks';
 import { registerRetentionPolicyRoutes } from './routes/retentionPolicies';
 import { soarPlaybookListHandler, withPlaybookNames } from "./soarPlaybookList";
 import { calculatedRoiMetricsHandler } from "./routes/roiMetrics";
+import { summarizeActiveRisk } from "./lib/activeRisk";
+import { foldOffenseDistributions } from "./lib/offenseDistributions";
+import { registerSocCommandCenterRoutes } from "./routes/socCommandCenter";
 import { getAllAgentsForTenant } from "./agentFleetQuery";
 import { registerCredentialMonitoringRoutes } from './routes/credentialMonitoring';
 import { registerPerformanceRoutes } from './routes/performance';
@@ -243,6 +248,10 @@ import { registerReferenceSetRoutes } from './routes/referenceSets';
 import { registerAttackPathRoutes } from './routes/attackPaths';
 import { registerUebaRoutes } from './routes/ueba';
 import { applyOffenseStatusChange } from './routes/offenseStatusTransition';
+import { recordOffenseChanges } from './offenseActivityLog';
+import { notifyOffenseAssigned } from './userNotifications';
+import { resolveContainmentCase, recordCaseContainment } from './caseContainmentLog';
+import { offenseSlaDeadline, withOffenseSlaDeadlines } from './offenseSla';
 import { recordInvestigationInsight } from './routes/investigationInsight';
 import { registerAiAgentRoutes } from './routes/aiAgent';
 import { registerScheduledReportRoutes } from './routes/scheduledReports';
@@ -306,7 +315,8 @@ import { syslogDropStats, getSyslogFairnessStats } from './syslogServer';
 import { getStagingStats } from './stagingFlusher';
 import { generateReport, ReportDataUnavailable, clampPromptField } from './reportGenerator';
 import { foldLogCategory } from "@shared/logCategory";
-
+import { autoGenerateArtifactsFromOffense } from "./offenseArtifacts";
+import { generateLogAnalytics } from "./logAnalytics";
 
 // CSV Processing function
 
@@ -397,7 +407,6 @@ async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments
     throw new Error(`CSV processing failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
-
 
 
 
@@ -505,7 +514,10 @@ async function performAiLogSearch(query: string, filters: {
   if (_cat && _cat !== "all" && _cat !== "any" && !/\bcategory:/i.test(_exqlQueryMasked)) _prefix.push(`category:${_cat}`);
   if (_src && _src !== "all" && _src !== "any" && !/\bsource:/i.test(_exqlQueryMasked)) _prefix.push(`source:${_src}`);
   if (_lvl && _lvl !== "all" && !/\blevel:/i.test(_exqlQueryMasked)) _prefix.push(`level:${_lvl}`);
-  if (_prefix.length) exqlQuery = `${_prefix.join(" ")} ${exqlQuery}`.trim();
+  // Into the BASE segment, after the source keyword (or as the base of a
+  // pipe-first query) — a text prefix rerouted `alerts severity:high` to the
+  // logs source the moment `level:error` was put in front of it.
+  if (_prefix.length) exqlQuery = placeInBaseSegment(exqlQuery, _prefix.join(" "));
 
   // FOCUSED-SEARCH-006 (v74 external validation): the analyst's explicit
   // custom date window is authoritative over model output. The heuristic
@@ -526,10 +538,7 @@ async function performAiLogSearch(query: string, filters: {
     if (filters.startDate) _bounds.push(`after ${filters.startDate}`);
     if (filters.endDate) _bounds.push(`before ${filters.endDate}`);
     // Bounds are base filters — they must precede any `| pipe`.
-    const pipeIdx = exqlQuery.indexOf("|");
-    exqlQuery = pipeIdx >= 0
-      ? `${exqlQuery.slice(0, pipeIdx).trim()} ${_bounds.join(" ")} ${exqlQuery.slice(pipeIdx)}`.trim()
-      : `${exqlQuery} ${_bounds.join(" ")}`.trim();
+    exqlQuery = placeInBaseSegment(exqlQuery, _bounds.join(" "));
   }
 
   // CC-04 (Hotfix Bug Assessment, 2026-10-01): the explicit-dates-wins rule
@@ -564,12 +573,10 @@ async function performAiLogSearch(query: string, filters: {
       // the query stayed unbounded regardless), not by design.
       _bounds.push(filters.timeRange.startsWith("last ") ? filters.timeRange : `last ${filters.timeRange}`);
     }
-    if (_bounds.length) {
-      const pipeIdx = exqlQuery.indexOf("|");
-      exqlQuery = pipeIdx >= 0
-        ? `${exqlQuery.slice(0, pipeIdx).trim()} ${_bounds.join(" ")} ${exqlQuery.slice(pipeIdx)}`.trim()
-        : `${exqlQuery} ${_bounds.join(" ")}`.trim();
-    }
+    // A pipe-first query (`where …`, `count by …`) has no base of its own: the
+    // window BECOMES its base. The engine used to prepend its own `last 24h` to
+    // such a query before this guard saw it, so the dropdown never reached it.
+    if (_bounds.length) exqlQuery = placeInBaseSegment(exqlQuery, _bounds.join(" "));
   }
 
   // Step 2: Execute via ExQL engine (parameterized, limited, safe)
@@ -1172,167 +1179,6 @@ async function checkAndSendThreatAlerts(tenant: Tenant, newInsights: any[]) {
   }
 }
 
-// Helper function to auto-generate artifacts from offense data for AI learning
-async function autoGenerateArtifactsFromOffense(offense: any, tenantId: string, storageInstance: any) {
-  const artifacts: any[] = [];
-  
-  // Extract IP addresses from description and title
-  const ipRegex = /\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b/g;
-  const ips = [...(offense.description?.match(ipRegex) || []), ...(offense.title?.match(ipRegex) || [])];
-  const uniqueIps = [...new Set(ips)];
-  
-  for (const ip of uniqueIps) {
-    artifacts.push({
-      offenseId: offense.id,
-      artifactType: "ip_address",
-      value: ip,
-      description: `Auto-extracted from offense: ${offense.title}`,
-      source: "auto_extraction",
-      // Auto-extraction cannot ASSESS an indicator — it only found a string in
-      // free text. A fixed per-type score here (70 for IPs, etc.) was a verdict
-      // nobody made. Leave unset so the column default applies and downstream
-      // scoring is not fed a manufactured number.
-      
-      isMalicious: offense.severity === "critical" || offense.severity === "high",
-      metadata: { 
-        offenseSeverity: offense.severity, 
-        offenseCategory: offense.category,
-        autoGenerated: true 
-      },
-      tenantId: tenantId || offense.tenantId,
-      retentionDays: 90
-    });
-  }
-  
-  // Extract domain names from description and title (but not from URLs - we'll add those separately)
-  const domainRegex = /\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}\b/gi;
-  const allDomains = [...(offense.description?.match(domainRegex) || []), ...(offense.title?.match(domainRegex) || [])];
-  // Filter out domains that are part of URLs to avoid duplicates
-  const urlDomains = new Set((offense.description?.match(/https?:\/\/([^\/\s]+)/gi) || []).map((u: string) => {
-    try { return new URL(u).hostname.toLowerCase(); } catch { return ''; }
-  }));
-  const domains = allDomains.filter((d: string) => !urlDomains.has(d.toLowerCase()));
-  const uniqueDomains = [...new Set(domains.map((d: string) => d.toLowerCase()))];
-  
-  for (const domain of uniqueDomains) {
-    // Skip common domains
-    if (['example.com', 'localhost', 'test.com'].includes(domain)) continue;
-    artifacts.push({
-      offenseId: offense.id,
-      artifactType: "domain",
-      value: domain,
-      description: `Auto-extracted from offense: ${offense.title}`,
-      source: "auto_extraction",
-      // Auto-extraction cannot ASSESS an indicator — it only found a string in
-      // free text. A fixed per-type score here (70 for IPs, etc.) was a verdict
-      // nobody made. Leave unset so the column default applies and downstream
-      // scoring is not fed a manufactured number.
-      
-      isMalicious: offense.severity === "critical" || offense.severity === "high",
-      metadata: { 
-        offenseSeverity: offense.severity, 
-        offenseCategory: offense.category,
-        autoGenerated: true 
-      },
-      tenantId: tenantId || offense.tenantId,
-      retentionDays: 90
-    });
-  }
-  
-  // Extract file hashes (MD5, SHA1, SHA256) from description
-  const hashRegex = /\b([a-fA-F0-9]{32}|[a-fA-F0-9]{40}|[a-fA-F0-9]{64})\b/g;
-  const hashes: string[] = offense.description?.match(hashRegex) || [];
-  const uniqueHashes: string[] = [...new Set(hashes)];
-  
-  for (const hash of uniqueHashes) {
-    artifacts.push({
-      offenseId: offense.id,
-      artifactType: "file_hash",
-      value: hash,
-      description: `Auto-extracted hash from offense: ${offense.title}`,
-      source: "auto_extraction",
-      // Auto-extraction cannot ASSESS an indicator — it only found a string in
-      // free text. A fixed per-type score here (70 for IPs, etc.) was a verdict
-      // nobody made. Leave unset so the column default applies and downstream
-      // scoring is not fed a manufactured number.
-      
-      isMalicious: offense.severity === "critical" || offense.severity === "high",
-      metadata: { 
-        offenseSeverity: offense.severity, 
-        offenseCategory: offense.category,
-        hashType: hash.length === 32 ? "MD5" : hash.length === 40 ? "SHA1" : "SHA256",
-        autoGenerated: true 
-      },
-      tenantId: tenantId || offense.tenantId,
-      retentionDays: 180
-    });
-  }
-  
-  // Extract email addresses from description
-  const emailRegex = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g;
-  const emails = offense.description?.match(emailRegex) || [];
-  const uniqueEmails = [...new Set(emails.map((e: string) => e.toLowerCase()))];
-  
-  for (const email of uniqueEmails) {
-    artifacts.push({
-      offenseId: offense.id,
-      artifactType: "email",
-      value: email,
-      description: `Auto-extracted from offense: ${offense.title}`,
-      source: "auto_extraction",
-      confidence: 75,
-      isMalicious: offense.severity === "critical" || offense.severity === "high",
-      metadata: { 
-        offenseSeverity: offense.severity, 
-        offenseCategory: offense.category,
-        autoGenerated: true 
-      },
-      tenantId: tenantId || offense.tenantId,
-      retentionDays: 90
-    });
-  }
-  
-  // Extract URLs from description
-  const urlRegex = /https?:\/\/[^\s<>"{}|\\^`\[\]]+/gi;
-  const urls = offense.description?.match(urlRegex) || [];
-  const uniqueUrls = [...new Set(urls)];
-  
-  for (const url of uniqueUrls) {
-    artifacts.push({
-      offenseId: offense.id,
-      artifactType: "url",
-      value: url,
-      description: `Auto-extracted from offense: ${offense.title}`,
-      source: "auto_extraction",
-      // Auto-extraction cannot ASSESS an indicator — it only found a string in
-      // free text. A fixed per-type score here (70 for IPs, etc.) was a verdict
-      // nobody made. Leave unset so the column default applies and downstream
-      // scoring is not fed a manufactured number.
-      
-      isMalicious: offense.severity === "critical" || offense.severity === "high",
-      metadata: { 
-        offenseSeverity: offense.severity, 
-        offenseCategory: offense.category,
-        autoGenerated: true 
-      },
-      tenantId: tenantId || offense.tenantId,
-      retentionDays: 90
-    });
-  }
-  
-  // Create all artifacts in storage (parallel)
-  await Promise.all(artifacts.map((artifact: any) => storageInstance.createOffenseArtifact(artifact)));
-  
-  // Update offense artifact count
-  if (artifacts.length > 0) {
-    await storageInstance.updateOffense(offense.id, { 
-      artifactCount: (offense.artifactCount || 0) + artifacts.length 
-    });
-  }
-  
-  return artifacts;
-}
-
 // ── Built-in SOAR playbook templates ─────────────────────────────────────────
 const SOAR_PLAYBOOK_TEMPLATES = [
   {
@@ -1430,14 +1276,14 @@ const SOAR_PLAYBOOK_TEMPLATES = [
 // Both now require the thing that makes them a detection: attack syntax rather
 // than a keyword, and failure rather than authentication.
 const DEFAULT_DETECTION_RULES = [
-  { name: "Brute Force Login Detection",      category: "intrusion",         severity: "high",     ruleType: "correlation", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "auth" }, { field: "message", operator: "regex", value: "(?i)(failed|failure|invalid|denied|bad)\\s+(password|login|credential|user|authentication)" }], threshold: 5, window: 300, groupBy: "sourceIp" }, autoCreateOffense: true  },
-  { name: "SQL Injection Attempt",            category: "intrusion",         severity: "high",     ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "regex", value: "(?i)(union\\s+all?\\s*select|'\\s*or\\s*'?\\d+'?\\s*=\\s*'?\\d+|;\\s*(drop|truncate)\\s+table|xp_cmdshell|into\\s+outfile|load_file\\s*\\()" }] },                          autoCreateOffense: true  },
-  { name: "Malware C2 Communication",         category: "malware",           severity: "critical", ruleType: "signature",   ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "malware" }] },                           autoCreateOffense: true  },
+  { name: "[Sample] Brute Force Login Detection",      category: "intrusion",         severity: "high",     ruleType: "correlation", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "auth" }, { field: "message", operator: "regex", value: "(?i)(failed|failure|invalid|denied|bad)\\s+(password|login|credential|user|authentication)" }], threshold: 5, window: 300, groupBy: "sourceIp" }, autoCreateOffense: true  },
+  { name: "[Sample] SQL Injection Attempt",            category: "intrusion",         severity: "high",     ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "regex", value: "(?i)(union\\s+all?\\s*select|'\\s*or\\s*'?\\d+'?\\s*=\\s*'?\\d+|;\\s*(drop|truncate)\\s+table|xp_cmdshell|into\\s+outfile|load_file\\s*\\()" }] },                          autoCreateOffense: true  },
+  { name: "[Sample] Malware C2 Communication",         category: "malware",           severity: "critical", ruleType: "signature",   ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "malware" }] },                           autoCreateOffense: true  },
   // `contains "sudo"` matched every routine sudo line on every Linux host in the
   // estate. Privilege escalation is the FAILURE and the abuse, not the command.
-  { name: "Privilege Escalation Attempt",     category: "intrusion",         severity: "high",     ruleType: "behavioral",  ruleLogic: { conditions: [{ field: "message", operator: "regex", value: "(?i)(sudo:.*(incorrect password|user NOT in sudoers|command not allowed)|pam_unix\\(sudo:auth\\): authentication failure|COMMAND=/(bin|usr/bin)/(su|bash|sh)\\b)" }] },                             autoCreateOffense: false },
-  { name: "Data Exfiltration - Large Upload", category: "data_exfiltration", severity: "medium",   ruleType: "statistical", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "network" }], threshold_bytes: 10000000 }, autoCreateOffense: false },
-  { name: "Port Scan Detection",              category: "intrusion",         severity: "medium",   ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "contains", value: "port scan" }] },                         autoCreateOffense: false },
+  { name: "[Sample] Privilege Escalation Attempt",     category: "intrusion",         severity: "high",     ruleType: "behavioral",  ruleLogic: { conditions: [{ field: "message", operator: "regex", value: "(?i)(sudo:.*(incorrect password|user NOT in sudoers|command not allowed)|pam_unix\\(sudo:auth\\): authentication failure|COMMAND=/(bin|usr/bin)/(su|bash|sh)\\b)" }] },                             autoCreateOffense: false },
+  { name: "[Sample] Data Exfiltration - Large Upload", category: "data_exfiltration", severity: "medium",   ruleType: "statistical", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "network" }], threshold_bytes: 10000000 }, autoCreateOffense: false },
+  { name: "[Sample] Port Scan Detection",              category: "intrusion",         severity: "medium",   ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "contains", value: "port scan" }] },                         autoCreateOffense: false },
 ] as const;
 
 /**
@@ -1450,16 +1296,16 @@ const DEFAULT_DETECTION_RULES = [
  * conditions supplied in the request body. So `autoCreateOffense: true` on these
  * rows is stored and never acted on.
  *
- * That is worth stating out loud rather than leaving to be rediscovered: an
- * operator reads six enabled rules with severities on the Detection Rules page
- * and reasonably concludes the platform is detecting those six things.
+ * An operator used to read six ENABLED rules with severities here and conclude the
+ * platform was detecting them. So the samples seed DISABLED and named "[Sample] …", and
+ * the page and navigation say no engine runs them (tests/detection-rules-page-says-nothing-runs-them.test.ts).
  */
 async function seedDefaultDetectionRules(tenantId: string): Promise<void> {
   const existing = await db.select({ id: detectionRules.id }).from(detectionRules)
     .where(eq(detectionRules.tenantId, tenantId)).limit(1);
   if (existing.length > 0) return; // Already seeded
   await db.insert(detectionRules)
-    .values(DEFAULT_DETECTION_RULES.map(rule => ({ ...rule, tenantId, isEnabled: true })))
+    .values(DEFAULT_DETECTION_RULES.map(rule => ({ ...rule, tenantId, isEnabled: false })))
     .onConflictDoNothing();
 }
 
@@ -1892,8 +1738,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // GET /api/clickhouse/storage-tiers — bytes/parts/rows per physical disk for
   // the raw store, so an operator can see how much of the corpus has aged from
-  // hot NVMe onto S3-class cold storage. Admin-only (platform-level). Returns
-  // { enabled, s3Tier, tiers: [{disk,bytes,parts,rows}] }.
+  // hot NVMe onto S3-class cold storage. The ClickHouse store is shared across
+  // every tenant on this deployment, so this is platform infrastructure, not a
+  // tenant read — requireSuperAdmin (same reasoning as POST .../move-cold
+  // below: a tenant admin has no business seeing per-disk topology for a
+  // cluster other tenants' data also lives on). Returns { enabled, s3Tier,
+  // tiers: [{disk,bytes,parts,rows}] }.
   // ── Audit-trail integrity ────────────────────────────────────────────────
   // Re-derives every sealed checkpoint from the rows still in the table. This is
   // the control an auditor exercises to answer "can you prove this record was
@@ -1931,7 +1781,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/clickhouse/storage-tiers", apiLimiter, isAuthenticated, requireAdmin, async (_req, res) => {
+  app.get("/api/clickhouse/storage-tiers", apiLimiter, isAuthenticated, requireSuperAdmin, async (_req, res) => {
     try {
       if (!clickhouse.isEnabled) return res.json({ enabled: false, s3Tier: false, tiers: [] });
       const tiers = await clickhouse.getStorageTierBreakdown();
@@ -1947,9 +1797,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // POST /api/clickhouse/move-cold — force-move partitions older than
   // `olderThanDays` (default = CH_S3_TIER_DAYS) onto the S3 volume NOW instead
-  // of waiting for the TTL merge. No-op unless CH_S3_TIER=on. Admin-only,
-  // audited. Body: { olderThanDays? }.
-  app.post("/api/clickhouse/move-cold", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+  // of waiting for the TTL merge. No-op unless CH_S3_TIER=on. The ClickHouse
+  // store is shared across every tenant on this deployment, so this is a
+  // platform-infrastructure operation — requireSuperAdmin, not requireAdmin: a
+  // tenant admin forcing a shared cluster's partitions to move can affect
+  // storage cost, query latency and availability for every OTHER tenant on it.
+  // Audited. Body: { olderThanDays? }.
+  app.post("/api/clickhouse/move-cold", apiLimiter, isAuthenticated, requireSuperAdmin, async (req: any, res) => {
     try {
       if (!clickhouse.isEnabled || !clickhouse.s3TierEnabled) {
         return res.status(400).json({ error: "ClickHouse S3 tiering not enabled (CH_S3_TIER=on required)" });
@@ -2092,7 +1946,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // ── TLS certificate management (paste → validate → install) ───────────────
-  app.get("/api/system/tls-certificate", apiLimiter, isAuthenticated, requireAdmin, async (_req: any, res) => {
+  // The nginx/platform TLS certificate is shared infrastructure, not a tenant
+  // resource — requireSuperAdmin on all three (read, validate, install): a
+  // tenant admin reading or replacing the certificate the whole deployment
+  // terminates TLS with affects every other tenant's availability and trust.
+  app.get("/api/system/tls-certificate", apiLimiter, isAuthenticated, requireSuperAdmin, async (_req: any, res) => {
     try {
       res.json(await getInstalledCert());
     } catch (err: any) {
@@ -2101,8 +1959,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Validate a pasted cert+key — instant feedback, no writes.
-  app.post("/api/system/tls-certificate/validate", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+  // Validate a pasted cert+key — instant feedback, no writes. Same guard as
+  // the other two TLS routes: it is step one of installing a platform-wide
+  // certificate, not a capability a tenant admin needs on its own.
+  app.post("/api/system/tls-certificate/validate", apiLimiter, isAuthenticated, requireSuperAdmin, async (req: any, res) => {
     try {
       const { cert, key } = req.body || {};
       if (typeof cert !== "string" || typeof key !== "string" || !cert.trim() || !key.trim()) {
@@ -2116,7 +1976,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Install the validated cert+key to the nginx paths and reload.
-  app.post("/api/system/tls-certificate/install", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+  app.post("/api/system/tls-certificate/install", apiLimiter, isAuthenticated, requireSuperAdmin, async (req: any, res) => {
     try {
       const { cert, key } = req.body || {};
       if (typeof cert !== "string" || typeof key !== "string" || !cert.trim() || !key.trim()) {
@@ -2723,6 +2583,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   registerInvestigatorRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerPurpleTeamRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerBreachLikelihoodRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  registerSocCommandCenterRoutes(app);                  // /api/soc-command-center/overview
 
   // POST /api/offenses/:id/export-forensic — tamper-evident forensic evidence bundle
   app.post("/api/offenses/:id/export-forensic", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
@@ -7645,6 +7506,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       let dbStats = statusCache.get<{
         aiModelsActive: number; aiModelsTotal: number;
         recentAlerts: number; threatScore: number;
+        topActiveSeverity: string | null; riskLevel: string;
       }>('query', statusCacheKey);
 
       if (!dbStats) {
@@ -7656,17 +7518,11 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         // page status indicator showed "0/N models active" indefinitely.
         const activeModels = aiModels.filter((m: any) => m.isEnabled === true).length;
 
-        // Active-offense count + severity-weighted score, aggregated in the DB.
-        // storage.getOffenses() pulled up to 500 full rows per hit (and capped
-        // the count at 500 on larger tenants) purely to derive these scalars.
-        const severityWeights: { [key: string]: number } = {
-          critical: 10,
-          high: 7,
-          medium: 4,
-          low: 1
-        };
-        let activeCount = 0;
-        let totalWeight = 0;
+        // Active-offense count + the risk light, aggregated in the DB and folded
+        // by server/lib/activeRisk.ts: the light is the MOST SEVERE active
+        // offense, not a mean (one critical among twenty lows used to read
+        // NOMINAL). storage.getOffenses() pulled up to 500 full rows per hit
+        // (and capped the count at 500 on larger tenants) purely for these scalars.
         const tFilter = tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`;
         const offRows: any = await db.execute(sql`
           SELECT COALESCE(severity,'low') AS severity, COUNT(*)::int AS n
@@ -7674,20 +7530,15 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
           WHERE ${tFilter} AND status IN ('open','new','investigating')
           GROUP BY COALESCE(severity,'low')
         `);
-        for (const r of ((offRows as any).rows ?? [])) {
-          const n = Number(r.n) || 0;
-          activeCount += n;
-          totalWeight += (severityWeights[String(r.severity).toLowerCase()] || 2) * n;
-        }
-        const threatScore = activeCount > 0
-          ? Math.min(10, Math.round((totalWeight / activeCount) * 10) / 10)
-          : 0;
+        const risk = summarizeActiveRisk((offRows as any).rows ?? []);
 
         dbStats = {
           aiModelsActive: activeModels,
           aiModelsTotal: aiModels.length,
-          recentAlerts: activeCount,
-          threatScore: threatScore || 0,
+          recentAlerts: risk.activeCount,
+          threatScore: risk.threatScore,
+          topActiveSeverity: risk.topActiveSeverity,
+          riskLevel: risk.riskLevel,
         };
         statusCache.set('query', statusCacheKey, dbStats, 15_000);
       }
@@ -7731,7 +7582,9 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
           totalDropped:    clusterSnapshot.totalDropped,
         }),
         recentAlerts: dbStats.recentAlerts,
-        threatScore: dbStats.threatScore
+        threatScore: dbStats.threatScore,
+        topActiveSeverity: dbStats.topActiveSeverity,
+        riskLevel: dbStats.riskLevel,
       }, ["pipeline", "ingestion"]));
     } catch (error: any) {
       routeLog.error(`Error fetching system status: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -8084,50 +7937,22 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // Severity + status distribution from the DB so dashboard KPIs reflect
       // ALL offenses — `offenses` above is capped at 500, so on larger tenants
       // totalOffenses maxed out at 500 and the severity/status counts only
-      // covered the first page.
-      const severityDistribution = { critical: 0, high: 0, medium: 0, low: 0 };
-      let totalOffenses = 0, openOffenses = 0, resolvedOffenses = 0;
+      // covered the first page. Folded by server/lib/offenseDistributions.ts
+      // into the all-time distribution AND the active (open/investigating)
+      // one: the tiles that claim the present read the second.
+      let distributions;
       try {
         const sevRows: any = await db.execute(sql`
           SELECT COALESCE(severity,'low') AS severity, status, COUNT(*)::int AS n
           FROM offenses WHERE ${tFilter}
           GROUP BY COALESCE(severity,'low'), status
         `);
-        for (const r of ((sevRows as any).rows ?? [])) {
-          const n = Number(r.n) || 0;
-          if (r.severity in severityDistribution) severityDistribution[r.severity as keyof typeof severityDistribution] += n;
-          totalOffenses += n;
-          if (r.status === 'open' || r.status === 'investigating') openOffenses += n;
-          // false_positive is a resolved state (matches the sibling metrics query);
-          // omitting it made total ≠ open+resolved and hid dispositioned offenses.
-          else if (r.status === 'resolved' || r.status === 'closed' || r.status === 'false_positive') resolvedOffenses += n;
-        }
+        distributions = foldOffenseDistributions((sevRows as any).rows ?? []);
       } catch {
-        // Fallback to the in-memory page if the aggregate query fails.
-        // Single-pass tally — the prior implementation ran 6 separate
-        // `.filter().length` passes over the same offenses array.
-        let critical = 0, high = 0, medium = 0, low = 0, open = 0, resolved = 0;
-        for (const o of offenses as any[]) {
-          switch (o.severity) {
-            case 'critical': critical++; break;
-            case 'high':     high++;     break;
-            case 'medium':   medium++;   break;
-            case 'low':      low++;      break;
-          }
-          if (o.status === 'open' || o.status === 'investigating') open++;
-          // false_positive is a resolved (dispositioned) state — mirror the
-          // primary aggregate path above so the DB-error fallback keeps
-          // total == open + resolved instead of silently dropping FPs.
-          else if (o.status === 'resolved' || o.status === 'closed' || o.status === 'false_positive') resolved++;
-        }
-        severityDistribution.critical = critical;
-        severityDistribution.high = high;
-        severityDistribution.medium = medium;
-        severityDistribution.low = low;
-        totalOffenses = offenses.length;
-        openOffenses = open;
-        resolvedOffenses = resolved;
+        // Fallback to the in-memory (capped) page if the aggregate query fails.
+        distributions = foldOffenseDistributions(offenses as any[]);
       }
+      const { severityDistribution, activeSeverityDistribution, totalOffenses, openOffenses, resolvedOffenses } = distributions;
 
       // Count configured log ingestion sources
       let logSources: any[] = [];
@@ -8214,6 +8039,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const statsPayload = {
         threatEvents,
         severityDistribution,
+        activeSeverityDistribution,
         totalOffenses,
         openOffenses,
         resolvedOffenses,
@@ -8232,6 +8058,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         message: "Failed to fetch dashboard stats",
         threatEvents: [],
         severityDistribution: { critical: 0, high: 0, medium: 0, low: 0 },
+        activeSeverityDistribution: { critical: 0, high: 0, medium: 0, low: 0 },
         totalOffenses: 0,
         openOffenses: 0,
         resolvedOffenses: 0,
@@ -9813,8 +9640,11 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   // ── IOPS-based disk tiering (opt-in via STORAGE_DISK_TIERS_ENABLED) ──────────
   // Designate the physical disks a data node uses for hot/warm/cold tiers, ranked
-  // by IOPS. Infrastructure-level (node-wide, affects all tenants) → admin-gated.
-  app.get("/api/storage/disk-tiers", isAuthenticated, apiLimiter, requireAdmin, async (req: any, res) => {
+  // by IOPS. Infrastructure-level (node-wide, affects every tenant sharing this
+  // node) — requireSuperAdmin, not requireAdmin: a tenant administrator in an
+  // MSSP deployment has no business reading mount paths or re-provisioning
+  // shared tablespaces for a node other tenants' data also lives on.
+  app.get("/api/storage/disk-tiers", isAuthenticated, apiLimiter, requireSuperAdmin, async (req: any, res) => {
     try {
       const { DISK_TIERS_ENABLED, listDiskTiers } = await import("./storageDiskTiers");
       res.json({ enabled: DISK_TIERS_ENABLED, disks: await listDiskTiers(typeof req.query.nodeId === "string" ? req.query.nodeId : undefined) });
@@ -9825,7 +9655,8 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Measure a mount's approximate random-read IOPS (declare the value for accuracy).
-  app.post("/api/storage/disk-tiers/measure", isAuthenticated, apiLimiter, requireAdmin, async (req: any, res) => {
+  // Node-wide host probe, not a tenant read — requireSuperAdmin (see /disk-tiers above).
+  app.post("/api/storage/disk-tiers/measure", isAuthenticated, apiLimiter, requireSuperAdmin, async (req: any, res) => {
     try {
       const { DISK_TIERS_ENABLED, measureDiskIops, classifyIopsClass } = await import("./storageDiskTiers");
       if (!DISK_TIERS_ENABLED) return res.status(409).json({ message: "Disk tiering is disabled (set STORAGE_DISK_TIERS_ENABLED=true)" });
@@ -9841,7 +9672,9 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   // Register a node's disks (mountPath + declared/measured IOPS), rank them into
   // hot/warm/cold/frozen tiers, and provision the hot/warm tablespaces.
-  app.post("/api/storage/disk-tiers/designate", isAuthenticated, apiLimiter, requireAdmin, async (req: any, res) => {
+  // Node-wide, affects every tenant sharing this node — requireSuperAdmin
+  // (see /disk-tiers above).
+  app.post("/api/storage/disk-tiers/designate", isAuthenticated, apiLimiter, requireSuperAdmin, async (req: any, res) => {
     try {
       const { DISK_TIERS_ENABLED, applyDiskDesignation } = await import("./storageDiskTiers");
       if (!DISK_TIERS_ENABLED) return res.status(409).json({ message: "Disk tiering is disabled (set STORAGE_DISK_TIERS_ENABLED=true)" });
@@ -10627,8 +10460,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!query || typeof query !== "string") {
         return res.status(400).json({ message: "Search query is required" });
       }
-      if (query.length > 2000) {
-        return res.status(400).json({ message: "Search query too long (max 2000 characters)" });
+      if (query.length > EXQL_MAX_QUERY_CHARS) {
+        return res.status(400).json({ message: `Search query too long (max ${EXQL_MAX_QUERY_CHARS} characters)` });
       }
 
       // EXQL-005: SQL-style `SELECT … FROM <source>` with an unknown source.
@@ -11001,7 +10834,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     // equivalent generic `webhookUrl` was, so GET /api/notification-channels
     // (isAuthenticated, not admin) returned a stored Slack webhook in cleartext to any
     // tenant user. Mask it like webhookUrl.
-    const SENSITIVE = ["password", "botToken", "authHeader", "apiKey", "apiToken", "token", "secret", "webhookUrl", "slackWebhook", "smtpPassword", "credentials"];
+    const SENSITIVE = ["password", "botToken", "authHeader", "apiKey", "apiToken", "authToken", "token", "secret", "webhookUrl", "slackWebhook", "smtpPassword", "credentials"];
     const maskObj = (o: any) => {
       if (!o || typeof o !== 'object') return o;
       const m = { ...o };
@@ -11971,9 +11804,8 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.get("/api/offenses", apiLimiter, isAuthenticated, requireScope("read:offenses"), enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      // Pagination: ?limit (1..500, default 500) + ?offset (>=0). Previously
-      // both were ignored, so a client could never page past the first slice
-      // even though X-Total-Count advertised more rows.
+      // Pagination: ?limit (1..500, default 500) + ?offset (>=0). Previously both were
+      // ignored, so a client could never page past the first slice X-Total-Count advertised.
       const limit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 500, 1), 500);
       const offset = Math.max(parseInt(req.query.offset as string, 10) || 0, 0);
 
@@ -12029,7 +11861,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         // (B48-UI-P2-02). Load protection is the in-process CacheService, which POST invalidates.
         res.set("Cache-Control", "private, no-store");
         res.setHeader("X-Total-Count", String(total));
-        return res.json(items);
+        return res.json(await withOffenseSlaDeadlines(tenantId, items)); // slaDeadline from the tenant policy (server/offenseSla.ts)
       }
 
       // Only the default full page is cached (its invalidation key is
@@ -12046,7 +11878,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           const total = (cached as any)._total ?? cached.length;
           res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
           res.setHeader("X-Total-Count", String(total));
-          return res.json((cached as any)._items ?? cached);
+          return res.json(await withOffenseSlaDeadlines(tenantId, (cached as any)._items ?? cached));
         }
       }
       // Run page + total count concurrently. The count uses the same tenant
@@ -12059,7 +11891,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (isDefaultPage) cache.set('query', cacheKey, { _items: items, _total: total } as any);
       res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
       res.setHeader("X-Total-Count", String(total));
-      res.json(items);
+      res.json(await withOffenseSlaDeadlines(tenantId, items));
     } catch (error: any) {
       routeLog.error(`Error fetching offenses: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch offenses" });
@@ -12249,7 +12081,7 @@ Be specific, actionable, and concise. Use security terminology.`;
            GROUP BY l.source_ip ORDER BY n DESC LIMIT 1`);
         sourceIp = (top.rows ?? top)[0]?.ip ?? null;
       } catch { /* evidence lookup is best-effort */ }
-      res.json({ ...offense, sourceIp });
+      res.json({ ...offense, sourceIp, slaDeadline: await offenseSlaDeadline(offense.tenantId, offense) });
     } catch (error: any) {
       routeLog.error(`Error fetching offense: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch offense" });
@@ -13434,12 +13266,9 @@ Be specific, actionable, and concise. Use security terminology.`;
               resolvedAt, firstSeen, lastUpdated, offenseData, tags, mispTags,
               riskScore, impactAssessment, responseActions } = req.body;
       // Terminal offenses (closed/false_positive) are frozen — enforced BEFORE the
-      // field-whitelist so a mutation that omits `status` can't slip past. The
-      // per-status transition guard below only runs when `status` is supplied, so a
-      // severity-only PATCH used to mutate a closed offense AND (on escalation to
-      // critical/high) spawn a fresh open, SLA-bound case via autoCreateCaseForOffense
-      // for an already-closed incident. Any field change on a terminal offense is
-      // rejected here; only re-transitioning its status is handled below.
+      // field-whitelist so a mutation that omits `status` can't slip past (a
+      // severity-only PATCH used to mutate a closed offense and, on escalation,
+      // spawn a fresh open case for it). Only re-transitioning its status is handled below.
       const terminalStates = ["closed", "false_positive"];
       if (terminalStates.includes(existingOffense.status ?? "") && status === undefined) {
         return res.status(400).json({ message: `Offense is ${existingOffense.status} and cannot be modified` });
@@ -13508,6 +13337,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (lastUpdated !== undefined) updateData.lastUpdated = safeDate(lastUpdated);
 
       const offense = await storage.updateOffense(id, updateData);
+      await recordOffenseChanges(id, req.user?.id ?? req.user?.claims?.sub ?? null, existingOffense as any, updateData, "patch"); // the offense's own feed (server/offenseActivityLog.ts)
+      if ("assignedTo" in updateData) await notifyOffenseAssigned({ tenantId: (existingOffense as any).tenantId, id, title: (existingOffense as any).title, assigneeId: updateData.assignedTo, previousAssigneeId: (existingOffense as any).assignedTo, actorId: req.user?.id ?? req.user?.claims?.sub ?? null }); // the new owner's inbox, never the actor's (server/userNotifications.ts)
       // Auto-create a linked case if severity was escalated to critical or high
       if (updateData.severity === "critical" || updateData.severity === "high") {
         const tenantId: string = (existingOffense as any).tenantId;
@@ -19259,7 +19090,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = req.tenantId as string;
       const userId = req.user?.claims?.sub || req.user?.id || "system";
-      const { actionType, target, alertId, offenseId, playbookName } = req.body;
+      const { actionType, target, alertId, offenseId, playbookName, caseId } = req.body;
 
       const validActionTypes = ["block_ip", "create_ticket", "isolate_host", "quarantine_file", "disable_user"];
       if (!actionType || !validActionTypes.includes(actionType)) {
@@ -19269,14 +19100,15 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "target is required" });
       }
 
+      // The case this is taken for (optional) must be this tenant's — checked
+      // BEFORE anything is dispatched (server/caseContainmentLog.ts).
+      const forCase = await resolveContainmentCase(tenantId, caseId);
+      if (!forCase.ok) return res.status(400).json({ message: forCase.error });
       // ── Execute the action for real ────────────────────────────────────────
-      // This endpoint used to FABRICATE the outcome: it ran no code, wrote
-      // status:"success", and returned messages like "Disabled user account X in
-      // Active Directory" / "Sent isolation command to endpoint agent on X". An
-      // analyst clicking Isolate saw success while the host stayed compromised,
-      // and the audit trail recorded a containment that never happened — the most
-      // dangerous possible lie in a SIEM. It now dispatches through the real
-      // containment path and reports exactly what did or did not take effect.
+      // This endpoint used to FABRICATE the outcome (ran no code, wrote
+      // status:"success", returned "Sent isolation command to endpoint agent on X"):
+      // a containment that never happened, recorded as one. It now dispatches
+      // through the real containment path and reports exactly what took effect.
       const trimmedTarget = target.trim();
       let status: "success" | "failed" | "pending";
       let resultMessage: string;
@@ -19322,11 +19154,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       }).returning();
 
       routeLog.info(`SOAR action ${actionType} on ${trimmedTarget} by ${userId} (tenant ${tenantId}): ${status}`);
-      // 201 only when something actually happened; 502 tells the caller the
-      // action was recorded but did NOT take effect, so the UI cannot render a
-      // green tick over a no-op.
-      res.status(status === "success" ? 201 : 502)
-        .json({ id: action.id, status: action.status, result: action.result, completedAt: action.completedAt });
+      await recordCaseContainment({ tenantId, caseId: forCase.caseId, userId: userId === "system" ? null : userId, actionType, target: trimmedTarget, status, result: resultMessage }); // onto the case's timeline
+      // 201 only when something actually happened; 502 tells the caller the action
+      // was recorded but did NOT take effect, so the UI cannot render a green tick over a no-op.
+      res.status(status === "success" ? 201 : 502).json({ id: action.id, status: action.status, result: action.result, completedAt: action.completedAt });
     } catch (error: any) {
       routeLog.error(`POST /api/soar/execute failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to execute SOAR action" });
@@ -19693,16 +19524,33 @@ Be specific, actionable, and concise. Use security terminology.`;
             message: `Too many log entries (${items.length}); cap is ${MAX_LOGS_PER_REQUEST} per request. Split into smaller batches.`,
           });
         }
+        // req.rawBody (server/index.ts) is the body taken before either
+        // defensive pass touches it: sanitizeBody's $-prefixed/__proto__/
+        // constructor/prototype KEY deletion (MEDIUM #7, 2.1366.0 review)
+        // and the NUL-byte strip on string VALUES (MEDIUM #8) — a literal
+        // NUL is encoded as the visible text "\u0000" there rather than
+        // deleted outright, since jsonb still can't store the real byte.
+        // `items` (from the fully sanitized req.body) still drives parsing/
+        // normalization below — neither protection changes — but the row's
+        // stored rawPayload, which an analyst treats as "what the sender
+        // actually sent," reads from this snapshot so a source's real field
+        // names (and any NUL it sent) survive in its own evidence instead of
+        // silently vanishing. Same array shape either way (neither pass ever
+        // changes the element count), so a length match is sufficient to zip
+        // them by index.
+        const rawBody = (req as any).rawBody;
+        const rawItems: any[] = Array.isArray(rawBody) ? rawBody : rawBody !== undefined ? [rawBody] : [];
+        const rawAvailable = rawItems.length === items.length;
         // One row contract for every JSON ingress — the same server/lib/pushIngestRow.ts
         // the push and webhook routes use (XNF-001): the ExNorm normalizer reads the
         // record, typed columns come from it, text columns only from scalars, and
         // nothing is derived from host.* or from the requester's own address. The
         // gate's parse of the message still takes precedence in processIngestedLogs.
         const now = new Date();
-        logs = items.map((item: any): LogEntry => {
+        logs = items.map((item: any, idx: number): LogEntry => {
           const obj: Record<string, unknown> = item !== null && typeof item === "object" && !Array.isArray(item) ? item : { message: String(item) };
           const row = pushedLogRow(obj, normalizeLog(obj), { now, sourceName: "http-ingest" });
-          return { ...row, rawPayload: item };
+          return { ...row, rawPayload: rawAvailable ? rawItems[idx] : item };
         });
       } else {
         // Plain text / syslog lines
@@ -19800,19 +19648,31 @@ Be specific, actionable, and concise. Use security terminology.`;
           category:        gate.category,
           message:         gate.message,
           timestamp:       log.timestamp,
-          sourceIp:        gate.parsedFields.sourceIp ?? log.sourceIp,
-          destinationIp:   gate.parsedFields.destinationIp,
-          user:            gate.parsedFields.user,
-          action:          gate.parsedFields.action,
+          // EXSIEM-104-001: the structured event's own typed fields (log.*, set
+          // by pushedLogRow from the ExNorm normalizer) are authoritative and
+          // win over the gate's text re-parse of the message — never the
+          // reverse. A conflicting IP incidentally present in the free-text
+          // message used to silently override a valid structured source_ip in
+          // the one column ExQL's sourceIp filter actually reads. See
+          // preferStructuredIp's own doc for the validation rationale.
+          sourceIp:        preferStructuredIp(log.sourceIp, gate.parsedFields.sourceIp),
+          destinationIp:   preferStructuredIp(log.destinationIp, gate.parsedFields.destinationIp),
+          user:            log.user ?? gate.parsedFields.user,
+          action:          log.action ?? gate.parsedFields.action,
           // Carry parser port/protocol/iocs into their columns (see processIngestedLogs).
-          port:            gate.parsedFields.port,
-          protocol:        gate.parsedFields.protocol,
+          port:            log.port ?? gate.parsedFields.port,
+          protocol:        log.protocol ?? gate.parsedFields.protocol,
           iocs:            gate.parsedFields.iocs,
           sourceAgentType: "direct_api",
           ingestBatchId:   batchId,
           rawPayload:      rp,
-          // ECS tree from the gate's parse (universal normalization).
-          normalizedPayload: gate.normalizedPayload,
+          // XN103-001: the pre-gate ExNorm tree (log.normalizedPayload, set by
+          // pushedLogRow for structured JSON) is MERGED with the gate's own
+          // re-parse, never replaced by it — a plain `gate.normalizedPayload`
+          // here silently discarded every host/process/url leaf a structured
+          // sender provided. See mergeNormalizedPayload's own doc for the
+          // recursive-merge rationale and precedence.
+          normalizedPayload: mergeNormalizedPayload(gate.normalizedPayload, log.normalizedPayload),
         };
         if (useQueue) {
           queueRows.push(entry);
@@ -19837,7 +19697,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           level:    gate.level,
           source:   log.source,
           category: gate.category,
-          sourceIp: gate.parsedFields.sourceIp ?? log.sourceIp,
+          sourceIp: preferStructuredIp(log.sourceIp, gate.parsedFields.sourceIp),
         });
       };
       for (let _ci = 0; _ci < logs.length; _ci += INGEST_CHUNK) {
@@ -21884,80 +21744,6 @@ ${offense.mispTags?.length ? `- MISP Tags: ${offense.mispTags.join(", ")}` : ""}
     tokensUsed: 0,
     estimatedCost: 0,
   };
-}
-
-function generateLogAnalytics(logType: string, timeRange: string, tenantId: string) {
-  // Real implementation — queries actual log data from the database
-  return (async () => {
-    const now = new Date();
-    let since: Date;
-    switch (timeRange) {
-      case '1h':  since = new Date(now.getTime() - 1 * 60 * 60 * 1000); break;
-      case '6h':  since = new Date(now.getTime() - 6 * 60 * 60 * 1000); break;
-      case '7d':  since = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000); break;
-      case '30d': since = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000); break;
-      default:    since = new Date(now.getTime() - 24 * 60 * 60 * 1000); break;
-    }
-
-    const conditions: any[] = [];
-    if (tenantId) conditions.push(sql`${securityLogs.tenantId} = ${tenantId}`);
-    conditions.push(sql`${securityLogs.timestamp} >= ${since}`);
-    const where = and(...conditions);
-
-    // Total logs
-    const [countRow] = await db.select({ count: sql<number>`count(*)::int` }).from(securityLogs).where(where);
-    const totalLogs = countRow?.count || 0;
-
-    // Logs by level
-    const byLevel = await db.select({
-      level: securityLogs.level,
-      count: sql<number>`count(*)::int`,
-    }).from(securityLogs).where(where).groupBy(securityLogs.level);
-    const logsByLevel: Record<string, number> = {};
-    for (const r of byLevel) logsByLevel[r.level] = r.count;
-
-    // Logs by source (top 10)
-    const bySource = await db.select({
-      source: securityLogs.source,
-      count: sql<number>`count(*)::int`,
-    }).from(securityLogs).where(where).groupBy(securityLogs.source).orderBy(sql`count(*) desc`).limit(10);
-    const logsByComponent: Record<string, number> = {};
-    for (const r of bySource) logsByComponent[r.source] = r.count;
-
-    // Hourly distribution (last 24h)
-    const hourlyRows = await db.select({
-      hour: sql<string>`to_char(${securityLogs.timestamp}, 'HH24:MI')`,
-      count: sql<number>`count(*)::int`,
-    }).from(securityLogs).where(and(
-      ...conditions,
-      sql`${securityLogs.timestamp} >= ${new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString()}`
-    )).groupBy(sql`to_char(${securityLogs.timestamp}, 'HH24:MI')`).orderBy(sql`to_char(${securityLogs.timestamp}, 'HH24:MI')`);
-    const logsByHour = hourlyRows.map((r: any) => ({ hour: r.hour, count: r.count }));
-
-    // Error rate
-    const errorCount = logsByLevel["error"] || 0;
-    const errorRate = totalLogs > 0 ? errorCount / totalLogs : 0;
-
-    return {
-      totalLogs,
-      logsByLevel,
-      logsByComponent,
-      logsByHour,
-      // These three are NOT measured. Returning [] is honest (nothing found is
-      // indistinguishable from nothing computed only if the caller assumes the
-      // former), so they are flagged explicitly rather than left to look like an
-      // empty result set.
-      topErrors: [],
-      slowestOperations: [],
-      topUsers: [],
-      notComputed: ["topErrors", "slowestOperations", "topUsers", "averageResponseTime"],
-      errorRate,
-      // Was 0 — sitting among real measurements, so it read as "measured: zero
-      // latency" rather than "response time is not tracked". Nothing in this
-      // handler records request durations.
-      averageResponseTime: null,
-    };
-  })();
 }
 
 function convertLogsToCSV(logs: any[]): string {

@@ -49,6 +49,11 @@ export const ROUTER_PREFIX: Record<string, string | string[]> = {
   // catches the next one is tests/static-route-scan-covers-live.test.ts —
   // an unmapped router file makes the static scan fall short of the live stack.
   "tuningRoutes.ts": "/api/siem",
+  // Likewise registered on productionSiem's router (register*Routes(router)):
+  // the rule list, the backtest/test evaluators and the suppression PATCH/DELETE.
+  "correlationRuleListRoutes.ts": "/api/siem",
+  "ruleEvaluationRoutes.ts": "/api/siem",
+  "suppressionRuleRoutes.ts": "/api/siem",
 };
 
 function walkTs(dir: string, out: string[] = []): string[] {

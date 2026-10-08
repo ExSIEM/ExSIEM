@@ -23,7 +23,39 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of this batch. One left the class — "DLP Policy Triggered - Credit
+// The count as of this batch: 300 → 294. Six left the class, and five of those six
+// were one finding written three times plus two questions this engine cannot answer:
+// somebody being made an ADMINISTRATOR in a business application reached no rule at
+// all across Confluence, Jira, Zendesk, GitHub and GitLab, while three prose rules
+// claimed to cover it. A platform-neutral survivor reads all five records now.
+//
+// Before that: 306 → 300, and the pattern behind it is worth naming.
+// Four of the six were THRESHOLD rules whose own regex demanded the conclusion the
+// threshold exists to compute — "volume spike", "above baseline", "high volume POST",
+// "beaconing detected" — so each could fire only on records that made it redundant.
+// Two were fixed to count ordinary records; two were withdrawn, one of them because
+// interval regularity is the finding and this engine has no inter-arrival analysis.
+//
+// Before that: 312 → 306. Six left the class — the phishing-delivery
+// family. Three were rewritten onto what a mail gateway states (the subject line, the
+// authentication result, the attachment type, a scanner's open-relay verdict) and
+// three were withdrawn: two that were the same finding written twice, and one that
+// asked a log to say a message had been written by a model.
+//
+// Before that: 316 → 312. Four left the class, three of them because
+// a second condition was added to tell the attack from the remediation — a
+// multi-condition rule is out of scope for this audit, which is the point, since two
+// ANDed facts are what a rewrite looks like.
+//
+// Worth recording alongside the number: six critical prose-chain rules were probed
+// against real records this batch and FIVE FIRED. The audit reports a SHAPE, and the
+// shape is a lead rather than a verdict — `comsvcs.*dll.*MiniDump` and
+// `Microsoft\.Insights.*DiagnosticSettings.*delete` happen to be chains of the exact
+// artefacts a product writes. The defects found were different in kind: a rule that
+// tested a registry path and never its VALUE, so it fired on the hardening, and one
+// that read only the Safe Mode variant the crews do not use.
+//
+// Before that: one left the class — "DLP Policy Triggered - Credit
 // Card Numbers in Email", five wildcard chains that fired on none of nine real DLP
 // records from six vendors. It was not rewritten as a card rule, which would have
 // duplicated one that works; it was moved onto the finding the same corpus showed
@@ -67,7 +99,7 @@ import { execFileSync } from "child_process";
 // extension install and the USB mass-storage transfer, both rewritten onto
 // evidence — and "Browser Extension Persistence Installation", a third prose
 // rule, was withdrawn outright rather than rewritten.
-const BASELINE = 316;
+const BASELINE = 294;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

@@ -102,6 +102,7 @@ interface TenantUsage {
 
 import { CHART_SERIES as CHART_COLORS } from "@/lib/chartTheme";
 import { csvCell } from "@/lib/csv";
+import { formatDate } from "@/lib/clock";
 
 // Usage data is loaded from real system metrics — no mock data
 // Chart data is derived from cost-metrics API or shows "no data" state
@@ -391,9 +392,7 @@ export default function BillingDashboard() {
                     <div>
                       <p className="text-sm text-muted-foreground">Next Billing</p>
                       <p className="text-3xl font-bold text-foreground">
-                        {billingInfo?.nextBillingDate && !isNaN(new Date(billingInfo.nextBillingDate).getTime())
-                          ? new Date(billingInfo.nextBillingDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-                          : "--"}
+                        {formatDate(billingInfo?.nextBillingDate, "--")}
                       </p>
                       <p className="text-sm text-muted-foreground mt-1">{billingInfo?.billingCycle}</p>
                     </div>
@@ -747,7 +746,7 @@ export default function BillingDashboard() {
                       <div className="flex items-center gap-6">
                         <div className="text-right">
                           <p className="font-semibold text-foreground">{formatCurrency(invoice.amount)}</p>
-                          <p className="text-sm text-muted-foreground">{invoice.date && !isNaN(new Date(invoice.date).getTime()) ? new Date(invoice.date).toLocaleDateString() : "—"}</p>
+                          <p className="text-sm text-muted-foreground">{formatDate(invoice.date)}</p>
                         </div>
                         <Badge 
                           className={invoice.status === 'paid'

@@ -9,7 +9,7 @@ import type { Express } from "express";
 import { isAuthenticated } from "../auth";
 import { db } from "../db";
 import { effectiveRoleFor, requireAnalyst, roleAtLeast } from "../rbac";
-import { cancelScheduledReport, runReportNow, scheduleReport, validateCronExpression, validateReportRecipients } from "../reportScheduler";
+import { cancelScheduledReport, nextCronRun, runReportNow, scheduleReport, validateCronExpression, validateReportRecipients } from "../reportScheduler";
 import { COMPLIANCE_FRAMEWORKS, normalizeComplianceFramework } from "../complianceReportRender";
 import { apiLimiter, enforceTenantIsolation } from "../security";
 import { storage } from "../storage";
@@ -83,10 +83,12 @@ app.post("/api/scheduled-reports", apiLimiter, isAuthenticated, requireAnalyst, 
       return res.status(403).json({ error: `Only an admin may send reports outside the tenant's own users (${outside.slice(0, 3).join(", ")}${outside.length > 3 ? ", …" : ""})` });
     }
     const recipientPg = `{${recipientList.map(r => `"${r}"`).join(',')}}`;
+    // next_run_at is computed on save (and again after every run), so the page
+    // can say when the report next goes out; nothing but the demo seeder wrote it.
     const result = await db.execute(
-      sql`INSERT INTO scheduled_reports (tenant_id, name, report_type, framework, schedule, recipients, format)
+      sql`INSERT INTO scheduled_reports (tenant_id, name, report_type, framework, schedule, recipients, format, next_run_at)
           VALUES (${tenantId}, ${name}, ${report_type}, ${frameworkStored}, ${schedule},
-                  ${recipientPg}::text[], ${format ?? 'json'})
+                  ${recipientPg}::text[], ${format ?? 'json'}, ${nextCronRun(schedule)})
           RETURNING *`
     );
     const rows = ((result as any).rows ?? result) as any[];
@@ -172,7 +174,8 @@ app.put("/api/scheduled-reports/:id", apiLimiter, isAuthenticated, requireAnalys
               schedule    = COALESCE(${schedule ?? null}, schedule),
               format      = COALESCE(${format ?? null}, format),
               recipients  = COALESCE(${recipientPg}::text[], recipients),
-              is_active   = COALESCE(${is_active !== undefined ? is_active : null}, is_active)
+              is_active   = COALESCE(${is_active !== undefined ? is_active : null}, is_active),
+              next_run_at = COALESCE(${schedule !== undefined ? nextCronRun(schedule) : null}, next_run_at)
           WHERE id = ${id} AND tenant_id = ${tenantId}
           RETURNING *`
     );
@@ -215,8 +218,11 @@ app.post("/api/scheduled-reports/:id/run-now", apiLimiter, isAuthenticated, requ
   try {
     const tenantId = (req as any).tenantId;
     const { id } = req.params;
+    // 404 only when the schedule is not this tenant's; a run that happened is
+    // answered 200 with how it went (success false + delivery when the e-mail
+    // did not go out), so the page can show the outcome and the artifact.
     const result = await runReportNow(id, tenantId);
-    if (!result.success) return res.status(404).json(result);
+    if (!result.found) return res.status(404).json(result);
     res.json(result);
   } catch (error: any) {
     routeLog.error(`POST /api/scheduled-reports/:id/run-now failed: ${error?.message ?? String(error)}`, { stack: error?.stack });

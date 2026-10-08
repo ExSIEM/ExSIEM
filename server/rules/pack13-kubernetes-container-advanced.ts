@@ -123,7 +123,34 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects exploitation of SMBGhost vulnerability in SMBv3 compression for remote code execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SMBGhost.*exploit|CVE-2020-0796.*SMB|SMBv3.*compression.*exploit|SMBGhost.*RCE|SMBGhost.*worm|SMB.*compression.*overflow.*exploit)" },
+      // WHAT THIS REPLACED: six wildcard chains, five of which needed the product to
+      // print the researcher's NICKNAME for the bug — `SMBGhost.*exploit`,
+      // `SMBGhost.*RCE`, `SMBGhost.*worm` — and the sixth needed `SMB` to appear
+      // AFTER the CVE id. Probed against the two records a small business would
+      // actually have:
+      //
+      //   suricata  [1:2029593:2] ET EXPLOIT SMBv3 Compression Transform Header RCE
+      //             Attempt (CVE-2020-0796) … 203.0.113.9:51222 -> 10.0.0.20:445
+      //     → read by `CVE Exploit Attempt`, and NOT by this rule.
+      //   Defender  ThreatName="Exploit:Win32/CVE-2020-0796.A" Action=Quarantine
+      //     → fired this rule ONLY because the sample on disk happened to be called
+      //       `smbghost.exe`. Re-probed with the same detection on a file named
+      //       `invoice.exe`, which is what a real one is called, the rule went silent.
+      //       It was matching the attacker's choice of filename.
+      //
+      // The CVE identifier is the evidence. It is vendor-neutral, every IDS rule and
+      // every endpoint signature for this bug carries it, and nothing else in a log
+      // looks like it — so the rule reads the id, plus Microsoft's signature family
+      // and the protocol description an IDS writes when it has no id to hand.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2020-0796|\\bSMBGhost\\b|(?:Exploit|Backdoor|Trojan)[:\\/][A-Za-z0-9]{0,12}[\\/.]?SMBGhost|SMBv3[^\\n]{0,40}compress\\w{0,4}[^\\n]{0,40}(RCE|overflow|exploit|transform[\\s_-]?header)|SMB[\\s_-]?compression[^\\n]{0,30}(overflow|underflow|integer))" },
+      // A SCANNER SAYING A HOST IS VULNERABLE IS NOT AN EXPLOITATION, and the CVE id
+      // appears in both. Measured, the OpenVAS finding
+      // (`nvt="… (CVE-2020-0796)" severity=10.0 result=vulnerable`) is read by
+      // `Critical Vulnerability Detected`, which is the right rule for it — a patching
+      // decision, not an incident. Without this clause, reading the id would have
+      // turned every vulnerability report into a critical exploitation alert, and a
+      // scan runs across the whole estate at once.
+      { field: "message", operator: "not_regex", value: "(?i)(\\bnvt=|\\bplugin[\\s_-]?(id|name)=|\\bqid=|result=vulnerable|\\bvuln(erabilit\\w{0,3})?[\\s_-]?(scan|report|found|detected|assessment)|\\bcvss|\\bopenvas\\b|\\bnessus\\b|\\bqualys\\b|\\btenable\\b|patch[\\s_-]?(available|missing|required)|\\bKB\\d{6,7}\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -398,7 +425,35 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects email thread hijacking where attackers inject themselves into legitimate email conversations.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(email.*thread.*hijack|reply.*chain.*inject.*malicious|email.*conversation.*hijack|thread.*inject.*phish|email.*reply-to.*hijack|legitimate.*email.*thread.*malicious.*inject)" },
+      // WHAT THIS REPLACED: six chains, every one of which required the mail gateway
+      // to call the message a thread hijack. None does. This rule and
+      // `Reply-Chain Phishing Attack` were also the same finding written twice, so
+      // that one is withdrawn and this is the survivor.
+      //
+      // What a gateway DOES state is the subject line and the authentication result,
+      // and a reply-chain attack is visible in exactly those two together: the
+      // subject carries `RE:` or `FW:`, so the message claims to continue a
+      // conversation the recipient is already in, and the sender cannot prove it is
+      // who the From says. Measured on two real records:
+      //
+      //   proofpoint  threat_type=phish subject="RE: Invoice 4471 payment"
+      //     sender=supplier@vendor-example.net spf=fail dkim=fail dmarc=fail
+      //   mimecast    subject="RE: Q3 contract review" sender=jdoe@corp.example
+      //     senderIp=203.0.113.9 spf=fail dmarc=fail route=inbound
+      //
+      // — the second is the nastier one, because the From is a REAL internal address
+      // arriving from outside. Both reached only generic spoofing and phishing rules;
+      // neither reached the rule named for this.
+      { field: "message", operator: "regex", value: "(?i)(subject[\"'=:\\s]{1,4}\"?\\s*(?:re|fw|fwd|aw|tr)\\s*[:\\]]|\\bin-reply-to\\b|thread[\\s_-]?(?:hijack|inject)|reply[\\s_-]?chain)" },
+      // The sender cannot prove it is who it claims, OR the gateway has already said
+      // phish. One of the two is required: `RE:` on its own is most of the mail a
+      // business receives.
+      { field: "message", operator: "regex", value: "(?i)((?:spf|dkim|dmarc)=(?:fail|softfail|permerror|none)|threat_?type[\"'=:\\s]{1,4}\"?phish|disposition[\"'=:\\s]{1,4}\"?(?:phish|malicious)|\\bphish(?:ing)?\\b[^\\n]{0,30}(?:detect|verdict|confirm))" },
+      // An internal message that passed authentication is the ordinary case, and the
+      // overwhelming majority of `RE:` traffic. Excluded explicitly so the two
+      // conditions above cannot be satisfied by a legitimate reply that happens to
+      // carry one `none` among three passes.
+      { field: "message", operator: "not_regex", value: "(?i)(route=internal|spf=pass[^\\n]{0,40}dkim=pass[^\\n]{0,40}dmarc=pass|dmarc=pass[^\\n]{0,40}spf=pass|threat_?type[\"'=:\\s]{1,4}\"?(?:spam|bulk|newsletter))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -413,7 +468,25 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects malicious SVG files delivered via email containing JavaScript or redirect payloads.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(malicious.*SVG.*email|SVG.*javascript.*email.*attach|SVG.*phishing.*attach|\\.svg.*attachment.*suspicious|SVG.*redirect.*payload.*email|SVG.*file.*malware.*email)" },
+      // WHAT THIS REPLACED: six chains needing the gateway to call the SVG malicious,
+      // suspicious or a payload. A mail gateway names the attachment; it does not
+      // editorialise. Measured on a real Mimecast record carrying
+      // `attachment="scan.svg" spf=fail dmarc=fail`, this rule read nothing — and the
+      // parser was composing the attachment name away as well, which is fixed in this
+      // release.
+      //
+      // The attachment TYPE is the finding. An SVG is an XML document that may carry
+      // script and may redirect, which is why it became a mainstream phishing vector
+      // and why Microsoft now blocks it in Outlook; the same is true of a bare
+      // `.html`/`.htm`/`.shtml` attachment, which is a credential page delivered as a
+      // file. They are named here together because they are one technique.
+      { field: "message", operator: "regex", value: "(?i)(attach\\w{0,5}[\"'=:\\s][^\\n]{0,80}\\.(?:svg|svgz|html?|shtml|xhtml)\\b|filename[\"'=:\\s]{1,4}\"?[^\\n\"]{0,60}\\.(?:svg|svgz|html?|shtml)\\b|\\.svg\\b[^\\n]{0,40}(?:attach|mime|content-type)|image/svg\\+xml)" },
+      // AND THE MESSAGE HAS TO BE SUSPECT, which is what keeps a design agency out of
+      // the alert queue. Measured: `attachment="logo.svg" sender=design@agency.example
+      // spf=pass dkim=pass dmarc=pass route=inbound` — a real and entirely ordinary
+      // record — satisfies the clause above on its own, and an SVG rule that fires on
+      // it is a rule a marketing department will have switched off by Thursday.
+      { field: "message", operator: "regex", value: "(?i)((?:spf|dkim|dmarc)=(?:fail|softfail|permerror)|threat_?type[\"'=:\\s]{1,4}\"?(?:phish|malware|impersonation)|\\bquarantine|\\bheld\\b|action[\"'=:\\s]{1,4}\"?(?:block|reject|strip)|\\bjavascript:|<script|onload\\s*=)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -30,6 +30,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/useAuth";
 import { ShortcutsDialog, type Shortcut } from "@/components/ShortcutsDialog";
 import { extractObservablesFrom, logSearchHref } from "@/lib/observables";
+import { mergeOffenseFeed, type OffenseActivity } from "@/lib/offenseFeed";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { OffenseKillChain } from "@/components/OffenseKillChain";
@@ -81,6 +82,7 @@ import {
   ChevronUp,
   Plus,
   Activity,
+  Search,
   Network,
   Server,
   FileText,
@@ -89,6 +91,8 @@ import {
   FolderOpen,
   VolumeX,
 } from "lucide-react";
+import { formatDateTime, formatTick, type ClockPreference } from "@/lib/clock";
+import { useClockPreference } from "@/hooks/useClockPreference";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -112,6 +116,9 @@ interface Offense {
   createdAt: string;
   relatedOffenses?: string[];
   mispTags?: string[];
+  /** ISO deadline from the tenant's SLA policy (server/offenseSla.ts), or null. */
+  slaDeadline?: string | null;
+  sourceIp?: string | null;
 }
 
 /** What GET /api/users/assignable returns: id + name + email, nothing else. */
@@ -152,6 +159,7 @@ interface NoteEntry {
   createdAt: string;
   noteType?: string;
 }
+
 
 interface AIReport {
   summary?: string;
@@ -368,11 +376,12 @@ function SLACountdown({ offense }: { offense: Offense }) {
     return () => clearInterval(id);
   }, []);
 
-  const createdAtMs = offense.createdAt ? new Date(offense.createdAt).getTime() : NaN;
-  if (!offense.createdAt || isNaN(createdAtMs)) return null;
-  const slaHours =
-    offense.severity === "critical" ? 8 : offense.severity === "high" ? 24 : 72;
-  const deadline = createdAtMs + slaHours * 3600 * 1000;
+  // The deadline is the server's, from the tenant's SLA policy — the same
+  // one the case page and the SLA settings use. This badge used to hard-code
+  // 8/24/72h from createdAt, a third clock for the same incident. No
+  // deadline on the row means nothing to count down, not a made-up one.
+  const deadline = offense.slaDeadline ? new Date(offense.slaDeadline).getTime() : NaN;
+  if (!offense.slaDeadline || isNaN(deadline)) return null;
   const remaining = deadline - now;
 
   // A terminal (resolved/closed) offense's SLA clock stopped when it closed —
@@ -432,7 +441,7 @@ function SLACountdown({ offense }: { offense: Offense }) {
 // event volume on an incident screen is a forensic-integrity failure, not a
 // placeholder-graphics choice — it is the surface an investigator trusts to say
 // what actually happened.
-function generateTimelineData(offense: Offense): Array<{ label: string; critical: number; high: number; medium: number; total: number }> | null {
+function generateTimelineData(offense: Offense, clock: ClockPreference): Array<{ label: string; critical: number; high: number; medium: number; total: number }> | null {
   const total = offense.logCount ?? 0;
   if (!Number.isFinite(total) || total <= 0) return null;
   const start = offense.firstSeen ? new Date(offense.firstSeen).getTime() : Date.now() - 3600000;
@@ -448,7 +457,7 @@ function generateTimelineData(offense: Offense): Array<{ label: string; critical
 
   return Array.from({ length: buckets }, (_, i) => {
     const ts = new Date(start + i * bucketMs);
-    const label = ts.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const label = formatTick(ts, "minute", { clock });
     const dist = Math.abs(i - spikeIdx);
     const spikeWeight = Math.max(0, 1 - dist / 8);
     const r1 = 0.5 + ((Math.sin(i * 7 + 1) + 1) / 2) * 0.5;
@@ -485,7 +494,8 @@ function TimelineTooltip({ active, payload, label }: { active?: boolean; payload
 }
 
 function AttackTimeline({ offense }: { offense: Offense }) {
-  const data = useMemo(() => generateTimelineData(offense), [offense.id, offense.logCount]);
+  const { clock } = useClockPreference();
+  const data = useMemo(() => generateTimelineData(offense, clock), [offense.id, offense.logCount, clock]);
   if (!data) {
     return (
       <div className="h-[220px] flex flex-col items-center justify-center gap-1 text-center px-6">
@@ -948,7 +958,7 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
           </div>
         </CardTitle>
         <p className="text-xs text-muted-foreground mt-1">
-          Generated {narrativeNote.createdAt && !isNaN(new Date(narrativeNote.createdAt).getTime()) ? new Date(narrativeNote.createdAt).toLocaleString() : "—"}
+          Generated {formatDateTime(narrativeNote.createdAt)}
         </p>
       </CardHeader>
       {expanded && (
@@ -1227,13 +1237,20 @@ function getArtifactIcon(type: string) {
   }
 }
 
+const IOC_PREVIEW = 10;
+
 function IOCEnrichment({ artifacts }: { artifacts: OffenseArtifact[] }) {
   const [copied, setCopied] = useState<string | null>(null);
+  // The card's badge counted every artifact while the list stopped at ten
+  // with nothing saying so; the rest were unreachable from the page.
+  const [showAll, setShowAll] = useState(false);
+  const [, setLocation] = useLocation();
 
   const sorted = useMemo(
-    () => [...artifacts].sort((a, b) => b.confidence - a.confidence).slice(0, 10),
+    () => [...artifacts].sort((a, b) => b.confidence - a.confidence),
     [artifacts]
   );
+  const shown = showAll ? sorted : sorted.slice(0, IOC_PREVIEW);
 
   const handleCopy = useCallback(async (value: string, id: string) => {
     // The check-mark is a claim — only show it when the write succeeded.
@@ -1254,7 +1271,7 @@ function IOCEnrichment({ artifacts }: { artifacts: OffenseArtifact[] }) {
   return (
     <ScrollArea className="h-[320px]">
       <div className="space-y-2 pr-2">
-        {sorted.map((art) => {
+        {shown.map((art) => {
           const Icon = getArtifactIcon(art.artifactType);
           // confidence is already an integer 0–100 (not a 0–1 fraction); the *100
           // rendered "5000%" and pinned the progress bar. (offenses.tsx renders it
@@ -1302,9 +1319,29 @@ function IOCEnrichment({ artifacts }: { artifacts: OffenseArtifact[] }) {
                   <Copy className="h-3.5 w-3.5 text-muted-foreground" />
                 )}
               </div>
+              {/* The row's click copies; this searches the logs for the value. */}
+              <button
+                type="button"
+                className="flex-shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                onClick={(e) => { e.stopPropagation(); setLocation(logSearchHref(art.value)); }}
+                aria-label={`Search the logs for ${art.value}`}
+                title="Search the logs for this value"
+                data-testid="ioc-search"
+              >
+                <Search className="h-3.5 w-3.5" />
+              </button>
             </div>
           );
         })}
+        {sorted.length > IOC_PREVIEW && (
+          <Button
+            variant="ghost" size="sm" className="w-full text-xs"
+            onClick={() => setShowAll((v) => !v)}
+            data-testid="ioc-show-all"
+          >
+            {showAll ? `Show the top ${IOC_PREVIEW}` : `Show all ${sorted.length}`}
+          </Button>
+        )}
       </div>
     </ScrollArea>
   );
@@ -1520,9 +1557,15 @@ const noteTypeColor: Record<string, string> = {
   action: "bg-green-900/50 text-green-300 border-green-800",
   escalation: "bg-red-900/50 text-red-300 border-red-800",
   status_change: "bg-purple-900/50 text-purple-300 border-purple-800",
+  status_changed: "bg-purple-900/50 text-purple-300 border-purple-800",
+  assigned: "bg-green-900/50 text-green-300 border-green-800",
+  updated: "bg-amber-900/50 text-amber-300 border-amber-800",
 };
 
-function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: NoteEntry[] }) {
+function CaseActivityFeed({ offenseId, notes, activities = [], userLabel }: {
+  offenseId: string; notes: NoteEntry[]; activities?: OffenseActivity[]; userLabel?: (uid?: string | null) => string;
+}) {
+  const feed = mergeOffenseFeed(notes, activities, userLabel);
   const [showInput, setShowInput] = useState(false);
   const [noteText, setNoteText] = useState("");
   const { toast } = useToast();
@@ -1547,7 +1590,7 @@ function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: Note
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <p className="text-sm font-medium text-foreground/80">
-          {notes.length} {notes.length === 1 ? "entry" : "entries"}
+          {feed.length} {feed.length === 1 ? "entry" : "entries"}
         </p>
         <Button
           size="sm"
@@ -1584,7 +1627,7 @@ function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: Note
         </div>
       )}
 
-      {notes.length === 0 ? (
+      {feed.length === 0 ? (
         <div className="py-10 text-center text-muted-foreground">
           <FileText className="h-10 w-10 mx-auto mb-3 opacity-40" />
           <p className="text-sm font-medium">No activity yet</p>
@@ -1593,28 +1636,28 @@ function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: Note
       ) : (
         <ScrollArea className="h-[320px]">
           <div className="space-y-4 pr-2">
-            {[...notes]
-              .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-              .map((note) => (
-                <div key={note.id} className="flex gap-3">
-                  <div className="flex-shrink-0 w-8 h-8 rounded-full bg-gradient-to-br from-blue-600 to-purple-600 flex items-center justify-center">
-                    <span className="text-xs font-bold text-foreground">{getInitials(note.authorName || note.authorId)}</span>
+            {feed.map((entry) => (
+                <div key={entry.id} className="flex gap-3" data-testid={`feed-${entry.kind}`}>
+                  <div className={`flex-shrink-0 w-8 h-8 rounded-full flex items-center justify-center ${entry.kind === "activity" ? "bg-muted border border-border" : "bg-gradient-to-br from-blue-600 to-purple-600"}`}>
+                    {entry.kind === "activity"
+                      ? <Activity className="h-4 w-4 text-muted-foreground" />
+                      : <span className="text-xs font-bold text-foreground">{getInitials(entry.author)}</span>}
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 mb-1">
-                      <span className="text-xs font-medium text-foreground/80">{note.authorName || note.authorId || "System"}</span>
-                      {note.noteType && (
+                      <span className="text-xs font-medium text-foreground/80">{entry.author || "System"}</span>
+                      {entry.type && (
                         <Badge
                           variant="outline"
-                          className={`text-xs px-1 py-0 ${noteTypeColor[note.noteType] || noteTypeColor.comment}`}
+                          className={`text-xs px-1 py-0 ${noteTypeColor[entry.type] || noteTypeColor.comment}`}
                         >
-                          {note.noteType}
+                          {entry.type.replace(/_/g, " ")}
                         </Badge>
                       )}
-                      <span className="text-xs text-muted-foreground ml-auto">{timeAgo(note.createdAt)}</span>
+                      <span className="text-xs text-muted-foreground ml-auto">{timeAgo(entry.createdAt)}</span>
                     </div>
                     <p className="text-sm text-foreground/80 leading-relaxed bg-muted/40 border border-border/60 rounded-lg p-2.5">
-                      {note.content}
+                      {entry.content}
                     </p>
                   </div>
                 </div>
@@ -1656,6 +1699,8 @@ function getStatusBadge(status: string) {
 // investigating and is deliberately not offered. closed and false_positive are
 // terminal on the server — any further change to the offense is a 400 — which
 // is why both controls in the action row are disabled once it reaches either.
+/** How often the offense page re-reads the offense, its evidence, notes and activities. */
+const OFFENSE_PAGE_POLL_MS = 30_000;
 type OffenseStatus = "open" | "investigating" | "resolved" | "closed" | "false_positive";
 const OFFENSE_STATUSES: ReadonlyArray<{ value: OffenseStatus; label: string }> = [
   { value: "open", label: "Open" },
@@ -1935,7 +1980,7 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
 const OFFENSE_SHORTCUTS: ReadonlyArray<Shortcut> = [
   ["a", "Assign to me"],
   ["i", "Mark investigating (acknowledge)"],
-  ["r", "Mark resolved"],
+  ["r", "Settle: resolve, mark a false positive or close (opens a picker)"],
   ["s", "Search the logs for this offense's first observable"],
   ["t", "Tune — propose a suppression rule from this offense"],
   ["c", "Open the investigation case, or open one"],
@@ -1949,6 +1994,9 @@ export default function OffenseDetail() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [tuneOpen, setTuneOpen] = useState(false);
+  // `r` opens this: resolve / false positive / close, each a different thing
+  // (a false positive is terminal and feeds tuning). It used to resolve blind.
+  const [settleOpen, setSettleOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [isArtifactDialogOpen, setIsArtifactDialogOpen] = useState(false);
   const linkedCaseAction = useRef<(() => void) | null>(null);
@@ -1965,24 +2013,41 @@ export default function OffenseDetail() {
     queryKey: [`/api/offenses/${id}`],
     queryFn: () => apiJson<Offense>(`/api/offenses/${id}`),
     enabled: !!id,
+    // The page is kept open while the offense is worked, and nothing pushed
+    // changes into it: the global staleTime is five minutes and focus does
+    // not refetch, so a colleague's status change or a new alert rolling in
+    // stayed invisible until a reload. Every query here polls.
+    refetchInterval: OFFENSE_PAGE_POLL_MS,
   });
 
   const { data: artifacts = [] } = useQuery<OffenseArtifact[]>({
     queryKey: [`/api/offense-artifacts`, id],
     queryFn: () => apiJson<OffenseArtifact[]>(`/api/offense-artifacts?offenseId=${id}`),
     enabled: !!id,
+    refetchInterval: OFFENSE_PAGE_POLL_MS,
   });
 
   const { data: logs = [] } = useQuery<LogEntry[]>({
     queryKey: [`/api/offenses/${id}/logs`],
     queryFn: () => apiJson<LogEntry[]>(`/api/offenses/${id}/logs`),
     enabled: !!id,
+    refetchInterval: OFFENSE_PAGE_POLL_MS,
   });
 
   const { data: notes = [] } = useQuery<NoteEntry[]>({
     queryKey: [`/api/offenses/${id}/notes`],
     queryFn: () => apiJson<NoteEntry[]>(`/api/offenses/${id}/notes`),
     enabled: !!id,
+    refetchInterval: OFFENSE_PAGE_POLL_MS,
+  });
+
+  // The offense's own history — status, severity and owner changes the server
+  // records (server/offenseActivityLog.ts). The route existed with no caller.
+  const { data: offenseActivities = [] } = useQuery<OffenseActivity[]>({
+    queryKey: [`/api/offenses/${id}/activities`],
+    queryFn: () => apiJson<OffenseActivity[]>(`/api/offenses/${id}/activities`),
+    enabled: !!id,
+    refetchInterval: OFFENSE_PAGE_POLL_MS,
   });
 
   // ── Ownership ───────────────────────────────────────────────────────────
@@ -2019,7 +2084,7 @@ export default function OffenseDetail() {
   // Priority Offenses and the SOC Command Center) — an offense closed here stayed
   // listed as open on Home until its 2-minute stale window passed.
   const invalidateOffenseViews = () => {
-    for (const key of [`/api/offenses/${id}`, "/api/offenses", "/api/offenses/counts", "/api/offenses?limit=50"]) {
+    for (const key of [`/api/offenses/${id}`, `/api/offenses/${id}/activities`, "/api/offenses", "/api/offenses/counts", "/api/offenses?limit=50"]) {
       void queryClient.invalidateQueries({ queryKey: [key] });
     }
   };
@@ -2089,7 +2154,7 @@ export default function OffenseDetail() {
       // Every dialog this page can open. A key pressed with focus on a dialog's
       // button or radio is not "typed into" anything, so the tag check above
       // does not catch it — "a" assigned the offense from inside Add Artifact.
-      if (tuneOpen || shortcutsOpen || isArtifactDialogOpen) return;
+      if (tuneOpen || shortcutsOpen || isArtifactDialogOpen || settleOpen) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (!offense) return;
       const frozen = isFrozenStatus(offense.status);
@@ -2110,7 +2175,7 @@ export default function OffenseDetail() {
         case "r":
           e.preventDefault();
           if (frozen) { refuse(); return; }
-          if (offense.status !== "resolved") setStatus.mutate("resolved");
+          setSettleOpen(true);
           return;
         case "s":
           e.preventDefault();
@@ -2138,7 +2203,7 @@ export default function OffenseDetail() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [offense, myUserId, firstObservable, tuneOpen, shortcutsOpen, isArtifactDialogOpen, assign, setStatus, setLocation, toast]);
+  }, [offense, myUserId, firstObservable, tuneOpen, shortcutsOpen, isArtifactDialogOpen, settleOpen, assign, setStatus, setLocation, toast]);
 
   // Adding a manually-observed indicator to the offense — the one write path
   // IOC Enrichment below had no way to reach (it can only display what
@@ -2391,8 +2456,8 @@ export default function OffenseDetail() {
                   Assigned: <span className="text-muted-foreground">{userLabel(offense.assignedTo)}</span>
                 </span>
               )}
-              <span>First Seen: <span className="text-muted-foreground">{offense.firstSeen && !isNaN(new Date(offense.firstSeen).getTime()) ? new Date(offense.firstSeen).toLocaleString() : "—"}</span></span>
-              <span>Updated: <span className="text-muted-foreground">{offense.lastUpdated && !isNaN(new Date(offense.lastUpdated).getTime()) ? new Date(offense.lastUpdated).toLocaleString() : "—"}</span></span>
+              <span>First Seen: <span className="text-muted-foreground">{formatDateTime(offense.firstSeen)}</span></span>
+              <span>Updated: <span className="text-muted-foreground">{formatDateTime(offense.lastUpdated)}</span></span>
               <div className="ml-auto flex gap-3">
                 <span className="flex items-center gap-1"><Target className="h-3 w-3 text-red-400" />{offense.iocCount} IOCs</span>
                 <span className="flex items-center gap-1"><Activity className="h-3 w-3 text-blue-400" />{offense.logCount} Logs</span>
@@ -2507,7 +2572,7 @@ export default function OffenseDetail() {
                   the same addresses, hashes and domains, and until this existed
                   the palette was the only way to get any of them into a search. */}
               <ObservablePivots
-                sources={[offense.title, offense.description, offense.impactAssessment]}
+                sources={[offense.title, offense.description, offense.impactAssessment, offense.sourceIp, ...artifacts.map((a) => a.value)]}
                 className="bg-card border-border"
               />
 
@@ -2604,7 +2669,7 @@ export default function OffenseDetail() {
               </CardTitle>
             </CardHeader>
             <CardContent className="px-4 pb-4">
-              <CaseActivityFeed offenseId={id!} notes={notes} />
+              <CaseActivityFeed offenseId={id!} notes={notes} activities={offenseActivities} userLabel={userLabel} />
             </CardContent>
           </Card>
 
@@ -2639,6 +2704,37 @@ export default function OffenseDetail() {
           <ThreatAttributionCard offenseId={id!} />
         </PageContainer>
 
+        {/* The settle picker `r` opens: three different conclusions, through
+            the same status mutation the control in the action row uses. */}
+        <Dialog open={settleOpen} onOpenChange={(o) => { if (!o) setSettleOpen(false); }}>
+          <DialogContent className="max-w-md" data-testid="dialog-settle-offense">
+            <DialogHeader>
+              <DialogTitle>Settle this offense</DialogTitle>
+            </DialogHeader>
+            <p className="text-sm text-muted-foreground truncate">{offense.title}</p>
+            <div className="grid gap-2 py-2">
+              {([
+                { value: "resolved", label: "Resolve", hint: STATUS_CHANGED.resolved.description },
+                { value: "false_positive", label: "False positive", hint: STATUS_CHANGED.false_positive.description },
+                { value: "closed", label: "Close", hint: STATUS_CHANGED.closed.description },
+              ] as Array<{ value: OffenseStatus; label: string; hint: string }>).map((opt) => (
+                <Button
+                  key={opt.value}
+                  variant="outline"
+                  className="h-auto justify-start py-2 text-left"
+                  disabled={setStatus.isPending || offense.status === opt.value}
+                  onClick={() => setStatus.mutate(opt.value, { onSettled: () => setSettleOpen(false) })}
+                  data-testid={`settle-${opt.value}`}
+                >
+                  <span className="flex flex-col">
+                    <span className="font-medium">{opt.label}</span>
+                    <span className="text-xs text-muted-foreground">{opt.hint}</span>
+                  </span>
+                </Button>
+              ))}
+            </div>
+          </DialogContent>
+        </Dialog>
         <TuneDialog
           open={tuneOpen}
           onClose={() => setTuneOpen(false)}

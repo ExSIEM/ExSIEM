@@ -525,6 +525,20 @@ export const RULES_PACK06: SeedRule[] = [
       // gitleaks, trufflehog — and the key shapes no cloud rule covers. A cloud
       // key in a commit still fires the cloud rule; it no longer fires two.
       { field: "message", operator: "regex", value: "(?i)(secret_scanning_alert|secret[\\s_-]?type[\\s:=\"']{1,4}(aws|github|slack|stripe|google)|\\bgitleaks\\b|\\btrufflehog\\b|\\bghp_[A-Za-z0-9]{30,}|\\bgithub_pat_[A-Za-z0-9_]{20,}|\\bxox[baprs]-[A-Za-z0-9-]{10,}|\\bsk_live_[A-Za-z0-9]{20,}|-{5}BEGIN[^\\n]{0,20}PRIVATE KEY)" },
+      // A REPOSITORY HAS TO BE INVOLVED, and it was not required. The key-shape
+      // branches read a secret wherever it appears, which is right for a rule about
+      // key shapes and wrong for a rule whose alert says "API Key Exposed in Public
+      // Code Repository". Measured on an ordinary application log:
+      //
+      //   nodejs: config loaded: tls_key=-----BEGIN RSA PRIVATE KEY-----MIIEog…
+      //     → raised BOTH `Private Key Material Exposed in Logs`, which is the right
+      //       rule and already fires on it, AND this one — sending the responder to
+      //       scrub a repository that has nothing to do with the finding.
+      //
+      // The scanners satisfy this condition by name, because gitleaks, trufflehog and
+      // GitHub secret scanning only ever run against a repository. A bare key shape
+      // now needs the record to say where it was found.
+      { field: "message", operator: "regex", value: "(?i)(secret_scanning_alert|\\bgitleaks\\b|\\btrufflehog\\b|\\bgit(hub|lab)?\\b|bitbucket|\\brepo(sitor(y|ies))?\\b|\\bcommit\\b|\\bbranch\\b|pull[\\s_-]?request|merge[\\s_-]?request|\\.git\\b|pre-commit)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -638,7 +652,28 @@ export const RULES_PACK06: SeedRule[] = [
     description: "Detects unauthorized access to network device configurations (router, switch, firewall).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(show.*running.*config.*unauth|router.*config.*download.*unauth|TFTP.*config.*backup.*external|network.*device.*config.*exfil|firewall.*config.*copy.*unauthori[sz]ed)" },
+      // WHAT THIS REPLACED: five chains, four of which asked the DEVICE to agree the
+      // copy was unauthorised or an exfiltration. A router logs the command it ran.
+      // Measured on the real one:
+      //
+      //   %SYS-6-CFG_COPY: copy running-config tftp://203.0.113.9/rtr1-config by
+      //     admin from vty0 (10.0.0.31)        → NOTHING, anywhere in the library
+      //
+      // and that single line is the network's whole blueprint leaving the building:
+      // a running-config carries the SNMP community strings, the VPN pre-shared keys,
+      // the ACLs, the management addresses and usually a password hash per local
+      // account. For a small business it is the most valuable file on the network.
+      //
+      // The command and the DESTINATION are what the rule reads now. `copy
+      // running-config` to a file or a URL is the artefact; the second condition is
+      // what separates the nightly backup from the theft.
+      { field: "message", operator: "regex", value: "(?i)((?:copy|archive|upload|export)[\\s_-]+(?:running|startup)[\\s_-]?config|(?:running|startup)[\\s_-]?config[\\s_-]+(?:to|tftp|ftp|scp|sftp|http)|CFG_COPY|CONFIG_COPY|\\bcopy\\b[^\\n]{0,30}\\b(?:tftp|ftp|scp|sftp|https?)://|show[\\s_-]+(?:running|tech)[^\\n]{0,20}\\|[^\\n]{0,20}(?:tftp|redirect))" },
+      // AN EXTERNAL DESTINATION. The address classes are spelled out rather than
+      // negated loosely, because the ordinary case — `copy running-config
+      // tftp://10.0.0.5/` to the configuration-management server — is a nightly job on
+      // every managed network, and a rule that alerts on it is a rule somebody mutes
+      // in week one. RFC1918, CGNAT, loopback and link-local are all internal.
+      { field: "message", operator: "regex", value: "(?i)(?:tftp|ftp|scp|sftp|https?)://(?!(?:10\\.|127\\.|169\\.254\\.|192\\.168\\.|172\\.(?:1[6-9]|2\\d|3[01])\\.|100\\.(?:6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.|localhost))[A-Za-z0-9.:\\[-]" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

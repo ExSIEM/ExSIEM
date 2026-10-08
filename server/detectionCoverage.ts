@@ -98,6 +98,7 @@ import { MITRE_FRAMEWORK } from "./mitreCoverageRoutes";
 // is the field that makes the whole feature possible: the library records, per
 // technique, which telemetry the technique actually manifests in.
 import { MITRE_TACTICS, ALL_TECHNIQUES } from "./mitreAttackLibrary";
+import { rollUpToGrid } from "./mitreTechniqueIds";
 import {
   compileRule,
   buildLowerCache,
@@ -1136,6 +1137,8 @@ export interface DataSourceCoverageReport {
     enabledRules: number;
     disabledRules: number;
     rulesWithoutTechniqueMapping: number;
+    /** Ids on rules that no grid cell can place, not even through a parent technique (bounded). */
+    unknownTechniqueIds: string[];
     blindConfirmed: number;
     blindProbable: number;
   };
@@ -1247,15 +1250,21 @@ export async function computeDataSourceCoverage(
   for (const g of grid) byTechnique.set(g.id, { enabled: [], disabled: 0 });
 
   let enabledRules = 0, disabledRules = 0, unmapped = 0;
+  // Ids no grid cell can place, not even through a parent technique: reported,
+  // where they used to be skipped and counted as neither covered nor unmapped.
+  const unknownTechniqueIds = new Set<string>();
   for (const row of ruleRows) {
     const profile = profileRuleTelemetry(row);
     if (profile.enabled) enabledRules++; else disabledRules++;
     if (!profile.techniqueIds.length) { unmapped++; continue; }
     // A rule may map to several techniques; count it under each cell it claims,
-    // exactly as mitreCoverageRoutes does.
+    // exactly as mitreCoverageRoutes does. A sub-technique the grid does not
+    // list counts under its parent (T1027.002 → T1027), as it does there.
     const seen = new Set<string>();
-    for (const tid of profile.techniqueIds) {
-      if (seen.has(tid) || !gridIds.has(tid)) continue;
+    for (const raw of profile.techniqueIds) {
+      const tid = rollUpToGrid(raw, (c) => gridIds.has(c));
+      if (!tid) { unknownTechniqueIds.add(normalizeTechniqueId(raw)); continue; }
+      if (seen.has(tid)) continue;
       seen.add(tid);
       const bucket = byTechnique.get(tid)!;
       if (profile.enabled) bucket.enabled.push(profile);
@@ -1416,6 +1425,10 @@ export async function computeDataSourceCoverage(
   if (unmapped > 0) {
     caveats.push(`${unmapped} rule(s) carry no MITRE technique mapping and are invisible to this report — they may be providing real coverage that is not counted here. Mapping them is the cheapest way to improve the accuracy of this number.`);
   }
+  if (unknownTechniqueIds.size > 0) {
+    const ids = [...unknownTechniqueIds].sort();
+    caveats.push(`${ids.length} technique id(s) on rules could not be placed on the grid, not even through a parent technique: ${ids.slice(0, 8).join(", ")}${ids.length > 8 ? ", …" : ""}. A typo or an id outside the shipped library — those rules are counted as mapped but cover no cell here.`);
+  }
   if (ruleRows.length >= MAX_RULES_SCANNED) {
     caveats.push(`Rule scan was capped at ${MAX_RULES_SCANNED} rules.`);
   }
@@ -1434,6 +1447,7 @@ export async function computeDataSourceCoverage(
       overstatementPoints: naivePct - realPct,
       enabledRules, disabledRules,
       rulesWithoutTechniqueMapping: unmapped,
+      unknownTechniqueIds: [...unknownTechniqueIds].sort().slice(0, 50),
       blindConfirmed: techniques.filter((t) => t.status === "BLIND" && t.confidence === "confirmed").length,
       blindProbable: techniques.filter((t) => t.status === "BLIND" && t.confidence === "probable").length,
     },

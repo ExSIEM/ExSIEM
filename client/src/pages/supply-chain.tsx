@@ -144,6 +144,7 @@ const RISK_TYPE_COLORS: Record<RiskType, string> = {
 };
 
 import { CHART_SERIES as DONUT_COLORS } from "@/lib/chartTheme";
+import { formatDate, formatDateTime, formatNumber } from "@/lib/clock";
 
 const SEVERITY_COLORS: Record<Severity, string> = {
   critical: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400",
@@ -327,7 +328,7 @@ export default function SupplyChainPage() {
 
   const lastScan = stats?.lastScan;
   const lastScanTime = lastScan && lastScan.scanned_at && !isNaN(new Date(lastScan.scanned_at).getTime())
-    ? new Date(lastScan.scanned_at).toLocaleString()
+    ? formatDateTime(lastScan.scanned_at)
     : "Never";
 
   // ── Render ────────────────────────────────────────────────────────────────────
@@ -452,7 +453,7 @@ export default function SupplyChainPage() {
                       </p>
                       {lastScan && (
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          {(lastScan.logs_analyzed ?? 0).toLocaleString()} logs analyzed
+                          {formatNumber((lastScan.logs_analyzed ?? 0))} logs analyzed
                         </p>
                       )}
                     </div>
@@ -541,10 +542,10 @@ export default function SupplyChainPage() {
                           {scanHistory.map((scan) => (
                             <TableRow key={scan.id}>
                               <TableCell className="text-xs">
-                                {scan.scanned_at && !isNaN(new Date(scan.scanned_at).getTime()) ? new Date(scan.scanned_at).toLocaleString() : "—"}
+                                {formatDateTime(scan.scanned_at)}
                               </TableCell>
                               <TableCell className="text-xs">
-                                {(scan.logs_analyzed ?? 0).toLocaleString()}
+                                {formatNumber((scan.logs_analyzed ?? 0))}
                               </TableCell>
                               <TableCell className="text-xs">
                                 {scan.risks_found > 0 ? (
@@ -676,7 +677,7 @@ export default function SupplyChainPage() {
                                     <span className="line-clamp-2">{risk.description}</span>
                                   </TableCell>
                                   <TableCell className="text-xs text-muted-foreground">
-                                    {risk.detectedAt && !isNaN(new Date(risk.detectedAt).getTime()) ? new Date(risk.detectedAt).toLocaleString() : "—"}
+                                    {formatDateTime(risk.detectedAt)}
                                   </TableCell>
                                   <TableCell>
                                     <StatusBadge status={risk.status} />
@@ -785,7 +786,7 @@ export default function SupplyChainPage() {
                                     {entry.description || "—"}
                                   </TableCell>
                                   <TableCell className="text-xs text-muted-foreground">
-                                    {entry.created_at && !isNaN(new Date(entry.created_at).getTime()) ? new Date(entry.created_at).toLocaleDateString() : "—"}
+                                    {formatDate(entry.created_at)}
                                   </TableCell>
                                   <TableCell>
                                     <Button

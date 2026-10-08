@@ -266,7 +266,11 @@ async function executeHuntQuery(
   query: string,
   queryType: "exql" | "regex" | "ioc",
   scope: HuntScope = {},
-): Promise<any[]> {
+): Promise<{ rows: any[]; error?: string }> {
+  // A refused ExQL query (the engine returns { success:false, error } rather
+  // than throwing) and a thrown execution error both come back AS an error,
+  // never as an empty row list: the route used to store `[]` as resultCount 0,
+  // which read as "nothing matched" when nothing had run.
   try {
     const limit = HUNT_QUERY_ROW_CAP;
     // The scope, as predicates. Every path below carries them.
@@ -286,13 +290,13 @@ async function executeHuntQuery(
       const result = await executeExQL(withHuntScope(query, scope), tenantId);
       if (!result.success) {
         log.warn(`Hunt ExQL query refused: ${result.error ?? "unknown"}`, { query: query.slice(0, 200) });
-        return [];
+        return { rows: [], error: result.error || "The query could not be executed." };
       }
       const rows = Array.isArray(result.rows) ? result.rows : [];
       const inScope = scope.sources
         ? rows.filter((r: any) => !(r && typeof r === "object" && "source" in r) || scope.sources!.includes(String(r.source)))
         : rows;
-      return inScope.slice(0, limit);
+      return { rows: inScope.slice(0, limit) };
     }
 
     if (queryType === "ioc") {
@@ -320,13 +324,13 @@ async function executeHuntQuery(
         )
         .orderBy(desc(securityLogs.timestamp))
         .limit(limit);
-      return rows;
+      return { rows };
     }
 
     if (queryType === "regex") {
       if (!isSafeRegex(query)) {
         log.warn("Unsafe regex pattern rejected in threat hunt query", { query: query.slice(0, 100) });
-        return [];
+        return { rows: [], error: "Unsafe regex pattern refused" };
       }
       // Use PostgreSQL regex
       const rows = await db.execute(
@@ -340,7 +344,7 @@ async function executeHuntQuery(
             ORDER BY timestamp DESC
             LIMIT ${limit}`
       );
-      return rows.rows as any[];
+      return { rows: rows.rows as any[] };
     }
 
     // Keyword search (an unknown query type lands here, as before)
@@ -358,10 +362,10 @@ async function executeHuntQuery(
       .orderBy(desc(securityLogs.timestamp))
       .limit(limit);
 
-    return rows;
+    return { rows };
   } catch (err) {
     log.warn(`Hunt query execution failed: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
-    return [];
+    return { rows: [], error: (err as any)?.message ?? "Query execution failed" };
   }
 }
 
@@ -584,7 +588,7 @@ export function registerThreatHuntingRoutes(app: any) {
       if (!rows[0]) return res.status(404).json({ error: "Hunt not found" });
 
       const hunt = rows[0];
-      const results = await executeHuntQuery(tenantId, query, queryType ?? "exql", huntScopeOf(hunt.targetScope));
+      const { rows: results, error } = await executeHuntQuery(tenantId, query, queryType ?? "exql", huntScopeOf(hunt.targetScope));
 
       const newQuery = {
         id: randomUUID(),
@@ -596,6 +600,9 @@ export function registerThreatHuntingRoutes(app: any) {
         resultCount: results.length,
         // The count above is the cap, not the population, once the cap is hit.
         capped: results.length >= HUNT_QUERY_ROW_CAP,
+        // A refused query is stored WITH its refusal, so the record never reads
+        // as "0 results" for a query that did not run.
+        ...(error ? { error } : {}),
       };
 
       const existingQueries = (hunt.queries as any[]) ?? [];

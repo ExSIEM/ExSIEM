@@ -65,8 +65,9 @@ spec:
           args:
             - |
               d="{{ include "exsiem.dataDir" . }}"
-              mkdir -p "$d/backups" "$d/spool" "$d/cold" "$d/frozen" "$d/uploads"
+              mkdir -p "$d/backups" "$d/spool" "$d/cold" "$d/frozen" "$d/uploads" "$d/osv-import"
               chmod 700 "$d/backups"
+              chmod 750 "$d/osv-import"
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           volumeMounts:

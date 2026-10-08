@@ -674,7 +674,17 @@ export const RULES_PACK02: SeedRule[] = [
     conditions: [
       // Survivor of the pair. Keys on the dump tool, the SQL that writes a file,
       // or a five-figure row count — not on the word 'export'.
-      { field: "message", operator: "regex", value: "(?i)(\\bmysqldump|pg_dump(all)?\\b|\\bbcp\\b[^\\n]{0,60}\\bout\\b|SELECT[^\\n]{0,200}INTO\\s+(\\bOUT|\\bDUMP)FILE|BULK\\s+INSERT|SELECT[^\\n]{0,120}FROM[^\\n]{0,120}LIMIT\\s+\\d{5,}|expdp[^\\n]{0,60}full\\s*=\\s*y|COPY[^\\n]{0,80}TO\\s+PROGRAM|sqlcmd[^\\n]{0,60}-o\\s|\\b\\d{5,}\\s+rows?\\s+(\\bexported|\\bwritten|\\bselected))" },
+      //
+      // `COPY … TO '<path>'` added. The pattern read `COPY … TO PROGRAM`, which is
+      // the command-execution form, and missed the ordinary one — the single most
+      // on-the-nose exfiltration record postgres writes. Measured on
+      // `COPY (SELECT card_number, cvv_encrypted FROM payments) TO '/tmp/out.csv'
+      // WITH CSV`: this rule did not read it, the PCI rule next door did not read it,
+      // and the only thing that fired was a generic PII rule. STDOUT is deliberately
+      // NOT matched: `\copy` in psql compiles to `COPY … TO STDOUT` and an
+      // administrator running a report writes that all day, while a quoted path means
+      // the server itself wrote a file somebody has to come back for.
+      { field: "message", operator: "regex", value: "(?i)(\\bmysqldump|pg_dump(all)?\\b|\\bbcp\\b[^\\n]{0,60}\\bout\\b|SELECT[^\\n]{0,200}INTO\\s+(\\bOUT|\\bDUMP)FILE|BULK\\s+INSERT|SELECT[^\\n]{0,120}FROM[^\\n]{0,120}LIMIT\\s+\\d{5,}|expdp[^\\n]{0,60}full\\s*=\\s*y|COPY[^\\n]{0,120}\\bTO\\s+(PROGRAM|['\"/])|sqlcmd[^\\n]{0,60}-o\\s|\\b\\d{5,}\\s+rows?\\s+(\\bexported|\\bwritten|\\bselected))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 15,
@@ -890,6 +900,30 @@ export const RULES_PACK02: SeedRule[] = [
       // detection wearing two names -- the upload and the access are two halves of
       // the same rule, and they fired together on four of five webshell events.
       { field: "message", operator: "regex", value: "(?i)((shell|cmd|exec|eval|webshell|hack)\\.(php|aspx|asp|jsp|jspx|cfm)\\b|c99\\.php|r57\\.php|\\bb374k\\b|weevely|china\\s?chopper|(GET|POST)\\s[^\\n\\s]{0,120}\\.(php|aspx|asp|jsp)\\?[^\\n\\s]{0,40}\\b(cmd|exec|command|shell|c|whoami)=|[?&](cmd|exec|command|shell)=[^\\n\\s&]{0,60}(whoami|ipconfig|/c\\s|cmd\\.exe|powershell|/bin/(sh|bash)|cat\\s)|\\bPUT\\b[^\\n]{0,80}\\.(aspx|asp|php|jsp|jspx|cfm|war)\\b|(webshell|web[\\s_-]shell)[^\\n]{0,30}(upload|drop|plant|writ)|filename\\s*=\\s*\"?[^\"\\n]{0,60}\\.(aspx|asp|php|jsp|cfm)\\b)" },
+      // A 404 MEANS THERE WAS NO SHELL THERE, and this was found by a decoy written
+      // for a different rule in the same batch: `GET /wp-content/plugins/revslider/
+      // temp/update_extract/revslider/shell.php 404` — a scanner probing for the
+      // RevSlider shell on a site that does not have it — raised this CRITICAL a
+      // hundred times out of a hundred in the false-positive corpus. Scanners spray
+      // those paths at every WordPress site on the internet continuously, so this is
+      // not a corner case; it is the single commonest way the rule would fire in the
+      // field, and every one of them is wrong.
+      //
+      // A shell being ACCESSED answers 200; an upload answers 200 or 201. A 404 or a
+      // 403 is the web server saying the file is not there or not allowed, which is
+      // the reconnaissance rules' subject and not this one's. Scoped to the status
+      // appearing in the access-log position — after the request and before the byte
+      // count — so a 404 inside a URL or a user agent cannot suppress a real hit.
+      //
+      // THE CLAUSE HAD TO MATCH THE COMPOSED MESSAGE, not the raw line. A negation is
+      // evaluated against the TRUSTED field read — the message column — and never the
+      // widened surface that includes the raw record, on purpose: vendor-controlled
+      // payload content must not be able to satisfy an exclusion and suppress an
+      // alert. So the first version of this clause, written against the access log's
+      // own `HTTP/1.1" 404 162`, matched nothing, because the parser composes
+      // `GET /path 404 162 ua="…"`. Re-probed, the 404 still fired; the clause reads
+      // the parser's shape now.
+      { field: "message", operator: "not_regex", value: "(?i)(\\s(?:404|403|410)\\s+\\d{1,9}\\b|\"\\s+(?:404|403|410|400)\\s+\\d{1,9}|\\bstatus[\"\\'=:\\s]{1,4}(?:404|403|410)\\b|\\bsc-status[\\s=]{1,3}(?:404|403|410)\\b|HTTP/1\\.[01]\"\\s+(?:404|403|410))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1562,7 +1596,12 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     ruleType: "threshold",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(\\bcardholder|\\bpan\\b|\\bcvv2?\\b|card.?number|credit.?card|payment.?card|\\bpci\\b|\\bcde\\b)" },
-      { field: "message", operator: "regex", value: "(?i)(rows.{0,3}(\\bsent|\\breturned|\\baffected).{0,3}[0-9]{4,12}|limit\\s+[0-9]{4,12}|\\bexport\\b|\\bdump\\b|\\bbulk|select\\s+\\*|[0-9]{4,12}\\s*(\\brows|\\brecords))" },
+      // `COPY … TO <path>` and `INTO OUTFILE` added here for the same measured
+      // reason as the bulk-export rule in this pack: a server-side write of a card
+      // table to a file carries no row count, no LIMIT and none of the words
+      // `export`, `dump` or `bulk`, so the one record that states the whole finding
+      // satisfied the cardholder condition and failed this one.
+      { field: "message", operator: "regex", value: "(?i)(rows.{0,3}(\\bsent|\\breturned|\\baffected).{0,3}[0-9]{4,12}|limit\\s+[0-9]{4,12}|\\bexport\\b|\\bdump\\b|\\bbulk|select\\s+\\*|COPY[^\\n]{0,120}\\bTO\\s+(PROGRAM|['\"/])|INTO\\s+(\\bOUT|\\bDUMP)FILE|[0-9]{4,12}\\s*(\\brows|\\brecords))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 15,

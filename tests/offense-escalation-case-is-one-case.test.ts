@@ -154,8 +154,10 @@ async function main() {
         "…finds an ACTIVE case by the list's own definition, else inserts inside the lock");
       ok(/return res\.status\(200\)\.json\(\{ \.\.\.existing\[0\], existing: true \}\);/.test(cr), "…and answers 200 + existing:true with the existing case");
       const page = read("client/src/pages/offense-detail.tsx");
-      ok(/const invalidateOffenseViews = \(\) => \{\s*for \(const key of \[`\/api\/offenses\/\$\{id\}`, "\/api\/offenses", "\/api\/offenses\/counts", "\/api\/offenses\?limit=50"\]\)/.test(page),
-        "the page has one helper naming the record, the queue pages, the queue counts and Home's list");
+      // The list gained the offense's own activity feed with
+      // tests/offense-page-feeds-and-refreshes.test.ts; the four it always named are still there.
+      ok(/const invalidateOffenseViews = \(\) => \{\s*for \(const key of \[`\/api\/offenses\/\$\{id\}`, `\/api\/offenses\/\$\{id\}\/activities`, "\/api\/offenses", "\/api\/offenses\/counts", "\/api\/offenses\?limit=50"\]\)/.test(page),
+        "the page has one helper naming the record, its feed, the queue pages, the queue counts and Home's list");
       ok((page.match(/invalidateOffenseViews\(\);/g) ?? []).length === 3, "…called by assign, status and severity (3 sites)");
       ok(!/void queryClient\.invalidateQueries\(\{ queryKey: \["\/api\/offenses"\] \}\);/.test(page), "…the bare two-key refresh is gone from the mutations");
       ok(/onSuccess: \(_d, severity\) => \{\s*invalidateOffenseViews\(\);\s*void queryClient\.invalidateQueries\(\{ queryKey: \[`\/api\/cases`\] \}\);/.test(page),

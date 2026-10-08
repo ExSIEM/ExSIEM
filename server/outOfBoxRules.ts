@@ -136,6 +136,105 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1372.0 ─────────────────────────────────────────────────────────────
+  // FOUR WITHDRAWALS, measured against ten real records before anything was touched.
+  //
+  // Three rules were ONE finding written three times — somebody being made an
+  // administrator in a business application — each in prose, each naming its own
+  // vendors, and all three firing on nothing. Measured against five real grants
+  // (Confluence `SYSTEM_ADMIN`, Jira "User granted global permission", Zendesk "Role
+  // changed from End user to Administrator", GitHub `org.update_member permission=
+  // admin`, GitLab `change_access_level … to=Owner`), not one reached ANY rule in the
+  // library. For a business that runs on SaaS that is the privilege escalation that
+  // matters, and nothing was watching it. The survivor —
+  // `Confluence/Jira Admin Privilege Abuse` — is rewritten platform-neutral, because
+  // the finding is.
+  "Zendesk/ServiceNow Admin Privilege Abuse": null,
+  "Git Repository Admin Access": null,
+  // "VPN Exit Node Geo-Mismatch with Profile" compared a login against a PROFILE this
+  // engine does not keep: no per-user location baseline, no travel calendar, no
+  // exception register. The provider verdicts that answer the same question are read
+  // by `First-Time Country Login for Organization` and `Impossible Travel Login
+  // Detected`, both rewritten onto that evidence earlier in this series.
+  "VPN Exit Node Geo-Mismatch with Profile": null,
+  // "Firewall Zone Bypass via Tunneling" asked a firewall to report that its own zone
+  // policy had been circumvented. Every tunnelling technique a SIEM can see already
+  // has a rule on the evidence — DNS, ICMP, SSH, GRE, IPv6 and non-standard port —
+  // so this added a seventh name for the category and no evidence of its own.
+  "Firewall Zone Bypass via Tunneling": null,
+  // ── 2.1369.0 ─────────────────────────────────────────────────────────────
+  // TWO WITHDRAWALS from the volumetric family, where four rules shared one defect:
+  // a threshold rule whose PATTERN demanded the conclusion the threshold exists to
+  // compute. A product that can say "volume anomaly" has already done the counting,
+  // which is exactly when the threshold is unnecessary — so each rule could only fire
+  // on records that made it redundant, and on the ordinary records it was built for it
+  // fired on nothing. Two of the four were fixed to count real records; these two
+  // could not be.
+  //
+  // "Anomalous Data Transfer Volume for User" waited for a UEBA verdict at threshold 1.
+  // This product computes no per-user baseline and no customer telemetry carries one,
+  // so the premise existed on neither side. The counting it was reaching for is done
+  // by `Abnormal Data Access Volume by User`, fixed in this release.
+  "Anomalous Data Transfer Volume for User": null,
+  // "Low-Volume Periodic Beaconing" is a LIMIT rather than a defect. The finding is
+  // interval regularity — a beacon is recognised by connections arriving every n
+  // seconds, not by how many — and this engine evaluates a window and a count with no
+  // inter-arrival analysis. Its own pivots said so: `groupBy dst_ip, uniqueField
+  // src_ip, threshold 5` is "five of our hosts talked to the same outside address",
+  // which describes Microsoft Update. Deliberately NOT replaced with a loosened
+  // version: coverage for this technique stays with the rules that read a NAMED
+  // indicator rather than a rhythm.
+  "Low-Volume Periodic Beaconing": null,
+  // ── 2.1367.0 ─────────────────────────────────────────────────────────────
+  // THREE WITHDRAWALS from the phishing-delivery family, all measured against nine
+  // real mail-gateway records before anything was touched.
+  //
+  // "Reply-Chain Phishing Attack" and "Email Thread Hijacking Attack" were the same
+  // finding written twice, in the same shape — four and six wildcard prose chains,
+  // each waiting for a gateway to call a message a reply-chain hijack. Neither fired
+  // on either real record. The survivor keeps the name people search for and is
+  // rewritten onto the subject line and the authentication result.
+  "Reply-Chain Phishing Attack": null,
+  // "GenAI-Assisted Phishing Content Detected" asked a log to state that a message
+  // was written by a model. No gateway publishes that verdict because none can, and
+  // the one heuristic the rule named — "no typos" — describes most legitimate
+  // business mail. What is underneath is phishing, which several rules read on
+  // evidence that does exist.
+  "GenAI-Assisted Phishing Content Detected": null,
+  // "Spear Phishing with LinkedIn Reconnaissance" needed to know which social network
+  // the attacker read first. A mail gateway sees a message, this product ingests no
+  // LinkedIn telemetry, and whether a phish was researched is an attribution
+  // judgement made after the incident rather than a property of the event.
+  "Spear Phishing with LinkedIn Reconnaissance": null,
+  // ── 2.1363.0 ─────────────────────────────────────────────────────────────
+  // WITHDRAWN. "Harvest Now Decrypt Later (HNDL) Exfiltration" asked a log to
+  // announce an adversary's intention and its time horizon — whether captured
+  // ciphertext is being stored against a future cryptanalytic break is not a property
+  // of any event, and its threshold of 100 counted a record that does not exist. The
+  // observable part, somebody copying traffic, belongs to the two rules this release
+  // fixed instead: the mirror-session half of `Unauthorized Network Tap Detected`,
+  // which had been asking the switch to agree its own configuration was unauthorised,
+  // and `Network Sniffer or Packet Capture Running`, which described a capture by its
+  // side effects rather than its command line.
+  "Harvest Now Decrypt Later (HNDL) Exfiltration": null,
+  // ── 2.1358.0 ─────────────────────────────────────────────────────────────
+  // RENAMED. "Duo MFA Bypass or Fraud Detected" worked — probed against Duo's Admin
+  // API record and its syslog form, both fired. What it could not do is read anybody
+  // else: Okta's own verdict that a sign-in came from a phishing site
+  // (`FastPass declined phishing attempt`) reached NOTHING anywhere in the library,
+  // and neither did Entra's fraud-alert activity `Fraud reported - user is blocked
+  // for MFA`. A person pressing the fraud button is the same finding whoever sells
+  // the prompt, so the rule is named for the finding now.
+  "Duo MFA Bypass or Fraud Detected": "MFA Request Reported as Fraud",
+  // WITHDRAWN. "Payment Card Data Accessed in Bulk" was five wildcard prose chains
+  // and a duplicate. Probed against five real bulk-card records — a pgaudit SELECT of
+  // twenty thousand rows from a cardholder table, a postgres COPY of card numbers to
+  // a file, a MySQL query with LIMIT 50000, an RDS audit record, and an Oracle MICROS
+  // "Credit Card Batch Detail" report of 18,422 rows — it fired on NONE of them,
+  // while `PCI DSS Cardholder Data Environment Anomaly` and `Database Bulk Data
+  // Export` read four each. The one record all three missed (the COPY to a file) is
+  // read by those two now.
+  "Payment Card Data Accessed in Bulk": null,
   // ── 2.1356.0 ─────────────────────────────────────────────────────────────
   // RENAMED, both of them, after nine real DLP records from six vendors were probed
   // against the whole library and the library got all nine wrong.

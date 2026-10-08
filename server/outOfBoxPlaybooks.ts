@@ -4222,7 +4222,12 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     category: "network_investigation",
     triggerType: "alert_based",
     triggerConditions: {
-      ruleNames: ["DNS Tunneling Detected", "Protocol Running on Non-Standard Port", "Beaconing", "Anomalous Data Transfer Volume", "Tor Network"],
+      // "Anomalous Data Transfer Volume" named the alert title of a rule withdrawn in
+      // this release — it waited for a UEBA verdict this product does not compute — so
+      // the binding named a title nothing produces, and gate 868 caught it. The
+      // surviving volumetric rule's title is "Abnormal Data Access Volume Detected".
+      // "Beaconing" still matches four C2 titles and is left alone.
+      ruleNames: ["DNS Tunneling Detected", "Protocol Running on Non-Standard Port", "Beaconing", "Abnormal Data Access Volume", "Tor Network"],
       alertSeverities: ["critical", "high", "medium"],
     },
     priority: 7,
@@ -4505,7 +4510,11 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     category: "identity_response",
     triggerType: "alert_based",
     triggerConditions: {
-      ruleNames: ["MFA Fatigue Attack Detected", "MFA Fraud or Bypass", "SIM Swap", "OTP Brute Force", "MFA Disabled"],
+      // "MFA Fraud or Bypass" was a binding to an alert title that stopped existing
+      // when the Duo-specific rule was renamed for the finding rather than the vendor.
+      // Gate 868 caught it: a binding that names a title nothing produces is a
+      // playbook that never runs, and nothing else would have said so.
+      ruleNames: ["MFA Fatigue Attack Detected", "An MFA Prompt They Did Not Request", "SIM Swap", "OTP Brute Force", "MFA Disabled"],
       alertSeverities: ["critical", "high"],
     },
     priority: 9,

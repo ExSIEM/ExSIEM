@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
+import { Link } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -21,6 +22,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { RoleGuard } from "@/components/RoleGuard";
+import { formatDateTime } from "@/lib/clock";
 
 interface DetectionRule {
   id: string;
@@ -474,7 +476,9 @@ export default function DetectionRules() {
           <div className="flex items-center justify-between">
             <div className="space-y-1">
               <Label>Auto-Create Offense</Label>
-              <p className="text-xs text-muted-foreground">Create offense when rule triggers</p>
+              <p className="text-xs text-muted-foreground">
+                This flag is stored and never acted on — no engine evaluates these rules, so nothing triggers and no offense is created.
+              </p>
             </div>
             <Switch
               checked={formData.autoCreateOffense}
@@ -527,6 +531,33 @@ export default function DetectionRules() {
                 <Plus className="h-4 w-4 mr-2" />
                 Create Rule
               </Button>
+            </div>
+          </div>
+
+          {/* What this table IS. No engine evaluates detection_rules against
+              events: the realtime pipeline compiles correlation_rules, endpoint
+              pre-detection uses agent_detection_rules, and the only other reader
+              is the stateless test-match route (server/routes.ts,
+              seedDefaultDetectionRules). An operator reading "Active Rules: 6"
+              here used to conclude the platform was detecting six things. */}
+          <div
+            className="mb-6 flex items-start gap-3 rounded-lg border border-amber-500/50 bg-amber-500/10 p-4"
+            role="status"
+            data-testid="banner-detection-rules-not-evaluated"
+          >
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+            <div className="text-sm">
+              <p className="font-medium text-foreground">
+                Rules on this page are not evaluated by the detection pipeline.
+              </p>
+              <p className="text-muted-foreground">
+                This is an authoring table: no engine matches these rules against events, "Active" here means only that the row is
+                marked enabled, and the seeded <span className="font-mono">[Sample]</span> rows are examples. Live detection is authored on{" "}
+                <Link href="/correlation-rules" className="font-medium text-primary underline-offset-2 hover:underline" data-testid="link-banner-correlation-rules">
+                  Correlation Rules
+                </Link>
+                , which the realtime engine compiles and fires.
+              </p>
             </div>
           </div>
 
@@ -737,7 +768,7 @@ export default function DetectionRules() {
                               </div>
                               <div>
                                 <p className="text-xs font-medium text-muted-foreground mb-1">Last Triggered</p>
-                                <p>{rule.lastTriggered && !isNaN(new Date(rule.lastTriggered).getTime()) ? new Date(rule.lastTriggered).toLocaleString() : "Never"}</p>
+                                <p>{formatDateTime(rule.lastTriggered, "Never")}</p>
                               </div>
                               {rule.matchPattern && (
                                 <div className="col-span-2">

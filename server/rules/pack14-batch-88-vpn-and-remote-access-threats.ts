@@ -476,17 +476,56 @@ export const RULES_PACK14: SeedRule[] = [
     mitreTechniqueIds: ["T1078"],
   },
   {
-    name: "Duo MFA Bypass or Fraud Detected",
-    description: "Detects Duo MFA fraud events where users have marked authentication as fraudulent.",
+    name: "MFA Request Reported as Fraud",
+    description: "A person told their identity provider that an authentication prompt was not theirs — Duo's fraud button, Entra's fraud alert, Okta FastPass refusing a phishing site. Somebody has the password and is standing at the second factor right now, and the account holder has said so in as many words. This is the least ambiguous signal in the whole library and it is worth waking somebody for: reset the credential before the attacker finds a factor that does not ask.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(result.*FRAUD|user_marked_fraud|duo.*fraud|duo.*bypass|duo.*push.*fraud|FRAUD.*duo|duo.*denied.*fraud)" },
+      // WHAT THIS REPLACED: `result.*FRAUD`, `user_marked_fraud`, `duo.*fraud`,
+      // `duo.*bypass`, `duo.*push.*fraud`, `FRAUD.*duo`, `duo.*denied.*fraud` — and
+      // unusually for this library, it WORKED. Probed against Duo's Admin API record
+      // and its syslog form, both fired.
+      //
+      // The defect was the vendor lock. The same finding, from the two providers a
+      // small business is more likely to actually have, reached NOTHING:
+      //
+      //   Okta  {"eventType":"user.authentication.auth_via_mfa","outcome":
+      //          {"result":"FAILURE","reason":"FastPass declined phishing attempt"}}
+      //     — Okta's own verdict that the sign-in came from a PHISHING SITE, which is
+      //       stronger evidence than any phrase a rule could hope for, and no rule in
+      //       the library read a word of it.
+      //   Entra audit  `Fraud reported - user is blocked for MFA`
+      //     — the fraud-alert feature's own activity name.
+      //
+      // Measured on the Entra SIGN-IN side, `MFA denied; user declined the
+      // authentication` reaches `MFA Bypass or OTP Fatigue Attack`, which is a
+      // THRESHOLD rule at 5 in 15 minutes — correct for push bombing, and it stays
+      // there. A declined prompt is not a fraud REPORT: users decline their own
+      // prompts by mistake, and the record that follows is their successful sign-in
+      // seconds later, which a single-event rule cannot see. The three spellings read
+      // here are the ones where a human pressed a button that says fraud, or a
+      // provider stated phishing outright.
+      { field: "message", operator: "regex", value: "(?i)(user_marked_fraud|\\bfraud\\b[^\\n]{0,30}(report|marked|flag|alert|button)|(report|marked|flag)\\w{0,3}[^\\n]{0,20}\\bas[\\s_-]?fraud\\b|\\bfraud[\\s_-]?report|result[\"':=\\s]{1,4}\"?fraud\\b|declined[\\s_-]?phishing|phishing[\\s_-]?attempt)" },
+      // The authentication context, required in its own condition. `fraud` without it
+      // belongs to half the software a business runs: card fraud, invoice fraud, the
+      // toll-fraud rule two packs over, and every anti-fraud product's own name.
+      //
+      // `userPrincipalName` and `initiatedBy` are in the list because Entra writes
+      // the SECOND half of its fraud alert with no authentication word at all —
+      // `Fraud reported - no action taken`, where the first variant says `- user is
+      // blocked for MFA`. Measured: the blocked variant fired and the no-action one
+      // did not, which is backwards, since a reported fraud nobody acted on is the
+      // more urgent of the two. Those two keys are an identity provider's audit
+      // record saying so about a named person, which is the context the rule needs.
+      { field: "message", operator: "regex", value: "(?i)(\\bmfa\\b|\\bduo\\b|\\bokta\\b|FastPass|multi.?factor|strong.?auth|\\bpush\\b|\\bfactor\\b|authenticat|\\bverification\\b|\\botp\\b|\\b2fa\\b|sign.?in|userPrincipalName|initiatedBy)" },
+      // A product whose SUBJECT is fraud detection writes the word on every line it
+      // emits, including the ones that found nothing. Read the verdict, not the vendor.
+      { field: "message", operator: "not_regex", value: "(?i)(fraud[\\s_-]?(?:engine|score|model|detection[\\s_-]?(?:enabled|disabled|service)|rules?[\\s_-]?updated)|no[\\s_-]?fraud|fraud[\\s_-]?report\\w{0,3}[\\s_-]?(?:disabled|not[\\s_-]?enabled)|toll[\\s_-]?fraud|card[\\s_-]?fraud|payment[\\s_-]?fraud|\\bchargeback)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "critical",
     outputCategory: "Authentication",
-    alertTitle: "Duo MFA Fraud or Bypass Detected",
+    alertTitle: "A User Reported an MFA Prompt They Did Not Request",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1621"],
   },
@@ -713,7 +752,31 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects exploit kit landing pages and traffic patterns from Suricata or Snort signatures.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ET\\s+EXPLOIT_KIT|EXPLOIT_KIT.*Landing|exploit.*kit.*landing.*page|angler.*exploit.*kit|Fallout.*EK|Spelevo.*exploit|nuclear.*pack.*exploit|ET.*EXPLOIT)" },
+      // THE LAST BRANCH WAS `ET.*EXPLOIT`, AND IT WAS NOT A TYPO SO MUCH AS TWO
+      // DEFECTS IN FOUR CHARACTERS.
+      //
+      // Emerging Threats ships `ET EXPLOIT_KIT` for the kit class and `ET EXPLOIT`
+      // for exploits in general — SMB, Log4j, Exchange, everything — so even read as
+      // intended the branch claimed every IDS exploit alert ever written as
+      // "Exploit Kit Traffic Detected", critical, under T1189 Drive-by Compromise.
+      // An exploit kit is a browser landing page; an SMB overflow against port 445 is
+      // not one, and the responder opens the wrong playbook.
+      //
+      // Worse, `ET` has no word boundary and `.` crosses anything. Measured on a
+      // Windows Defender record:
+      //
+      //   [EventID 1116] Defender detected malware … threat="Exploit:Win32/CVE-2020-0796.A"
+      //
+      // the `et` in "detected" satisfied `ET`, and `Exploit` forty characters later
+      // satisfied the rest. So the rule fired on an ENDPOINT quarantine, with no IDS
+      // involved at all. Any message containing the letters "et" followed anywhere by
+      // "exploit" raised it.
+      //
+      // Generic IDS exploit alerts are already read by `CVE Exploit Attempt`, measured
+      // on the same Suricata record, so nothing is lost by this rule minding its own
+      // subject. The kit families keep their branches, each tied to the kit vocabulary
+      // rather than standing alone as a word.
+      { field: "message", operator: "regex", value: "(?i)(\\bET\\s+EXPLOIT_KIT\\b|EXPLOIT_KIT[^\\n]{0,40}(landing|gate|redirect)|exploit[\\s_-]?kit[^\\n]{0,30}(landing|gate|redirect|page)|\\b(angler|rig|fallout|spelevo|magnitude|underminer|purplefox|grandsoft)\\b[^\\n]{0,24}(\\bEK\\b|exploit[\\s_-]?kit)|\\bEK[\\s_-]?(landing|gate)\\b|nuclear[\\s_-]?pack[^\\n]{0,20}exploit)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -923,21 +986,12 @@ export const RULES_PACK14: SeedRule[] = [
   },
 
   // ── Batch 110 – CI/CD & DevOps Security ──────────────────────────────────
-  {
-    name: "Git Repository Admin Access",
-    description: "Detects administrative operations on git repositories from unusual IPs.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(admin.*token.*delete.*project|gitlab.*root.*admin.*delete|git.*repo.*admin.*external|admin.*token.*external.*IP|git.*admin.*access|github.*admin.*external)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Unauthorized Access",
-    alertTitle: "Git Repository Admin Operation",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1078"],
-  },
+  // "Git Repository Admin Access" was WITHDRAWN here, also as a duplicate of the
+  // platform-neutral admin-grant rule in pack08. Its own pattern was six chains, one of
+  // which — a bare `git.*admin.*access` — would have matched any sentence containing
+  // those three words in that order, and which still fired on nothing, because a
+  // GitHub audit record reads `action=org.update_member user=bnorm permission=admin`
+  // and never narrates. Declared in RETIRED_RULE_NAMES.
 
   // ── Batch 111 – Collaboration / Productivity Tools ───────────────────────
   {

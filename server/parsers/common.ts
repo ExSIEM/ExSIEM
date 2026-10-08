@@ -162,9 +162,24 @@ export function extractIPs(line: string): string[] {
 // parser that extracts a port + at the writer as a belt-and-suspenders.
 export function safePort(val: unknown): number | undefined {
   if (val === null || val === undefined || val === "") return undefined;
-  const n = typeof val === "number" ? val : parseInt(String(val), 10);
+  let n: number;
+  if (typeof val === "number") n = val;
+  else {
+    // `parseInt` reads a LEADING number and discards the rest, so a parser that
+    // hands this an address stores its first octet as a port: "1.2.3" became 1,
+    // "255.255.255.255" became 255 and "0.0.0.0" became 0. A port is an
+    // integer and nothing else, so require the whole string to be one.
+    const t = String(val).trim();
+    if (!/^[+-]?\d{1,5}$/.test(t)) return undefined;
+    n = parseInt(t, 10);
+  }
   if (!Number.isFinite(n)) return undefined;
-  if (n < 0 || n > 65535) return undefined;
+  // Port 0 is reserved and is never an endpoint. Firewalls and netflow
+  // exporters write it for a flow that HAS no port — an ICMP ping, which is
+  // exactly the corpus's SonicWall "Ping of death blocked" record — so storing
+  // it as the destination port is a wrong value where an absent one is the
+  // truth. It also groups every portless flow in the estate under one bucket.
+  if (n < 1 || n > 65535) return undefined;
   return Math.trunc(n);
 }
 
@@ -212,18 +227,65 @@ export const _IANA_PROTO: Record<string, string> = {
  * application protocols (http, ssh, radius, …) are kept — they are real information,
  * just lowercased so they compare consistently.
  */
+/**
+ * Protocol names this column may hold — a PASS-LIST, for the same reason
+ * `_houseCategory` is one.
+ *
+ * `safeProto` accepted any string of 24 characters or less that was not a
+ * placeholder, so the column that answers "what protocol" held whatever a
+ * vendor happened to put in the field. Probed with 36 non-values, 25 were
+ * accepted: `v1`, `x`, `{}`, `[]`, `true`, `false`, `(none)`, `NaN` (lowercased
+ * to `nan`), `sslx1`, `logon-type-3`. Four of those are in the corpus today —
+ * `v1` from two VPN parsers, `x` from Stamus, `sslx1` from FortiClient and
+ * `logon-type-3` from Snare, which is a WINDOWS LOGON TYPE sitting in the
+ * protocol column.
+ *
+ * The list is every name the IANA table already maps, plus the transport,
+ * application-layer and OT protocol names the corpus actually carries. A name
+ * nobody listed resolves to an EMPTY column rather than a wrong one, which is
+ * the direction this guard exists to enforce — and the same trade the category
+ * pass-list made: an unrecognised value falls through instead of being written
+ * through.
+ */
+const _PROTO_NAMES = new Set<string>([
+  ...Object.values(_IANA_PROTO),
+  // Transport and network, including the spellings vendors use.
+  "tcp", "udp", "icmp", "icmpv6", "icmp6", "igmp", "ip", "ipv4", "ipv6", "arp", "rarp",
+  "gre", "esp", "ah", "sctp", "dccp", "ospf", "bgp", "rip", "eigrp", "vrrp", "hsrp",
+  "l2tp", "pptp", "ipsec", "ike", "ikev1", "ikev2", "vxlan", "geneve", "mpls", "pim",
+  "stp", "lacp", "cdp", "lldp", "tcp/udp", "ip-in-ip", "ipip", "quic",
+  // Application layer, as vendors label a flow.
+  "http", "https", "http/1.0", "http/1.1", "http/2.0", "http/2", "http/3", "spdy",
+  "dns", "dnssec", "doh", "dot", "dhcp", "dhcpv6", "bootp", "ntp", "snmp", "syslog",
+  "ftp", "ftps", "sftp", "tftp", "ssh", "telnet", "rlogin", "rsh",
+  "smtp", "esmtp", "smtps", "submission", "pop", "pop3", "pop3s", "imap", "imaps",
+  "ldap", "ldaps", "kerberos", "ntlm", "radius", "tacacs", "tacacs+", "diameter",
+  "smb", "smb1", "smb2", "smb3", "cifs", "nfs", "afp", "iscsi", "webdav",
+  "rdp", "vnc", "rfb", "x11", "ssl", "tls", "ssl/tls", "dtls", "sip", "rtp", "rtcp", "rtsp",
+  "mysql", "mssql", "tds", "oracle", "tns", "postgres", "postgresql", "mongodb", "redis",
+  "amqp", "mqtt", "kafka", "grpc", "soap", "rpc", "msrpc", "dcerpc", "wmi", "winrm",
+  "nbns", "nbt", "netbios", "wins", "finger", "whois", "gopher", "irc", "xmpp",
+  // OT and ICS, which the corpus carries from four products.
+  "modbus", "modbus/tcp", "s7", "s7comm", "dnp3", "iec104", "iec-104", "bacnet",
+  "profinet", "ethernet/ip", "cip", "opcua", "opc-ua", "goose", "mms", "hart",
+]);
 export function safeProto(val: unknown): string | undefined {
   if (typeof val === "number") {
     if (!Number.isFinite(val)) return undefined;
+    // Protocol 0 is HOPOPT, an IPv6 extension header that no vendor means when
+    // it writes `proto=0` — firewalls and netflow exporters write it for
+    // "unspecified". Mapping it to a real protocol name was a confident wrong
+    // value; an empty column says what the record said.
+    if (val === 0) return undefined;
     return _IANA_PROTO[String(val)] ?? undefined;
   }
   if (typeof val !== "string") return undefined;
   const s = val.trim();
   if (!s) return undefined;
-  if (/^\d+$/.test(s)) return _IANA_PROTO[s] ?? undefined;
+  if (/^\d+$/.test(s)) return s === "0" ? undefined : (_IANA_PROTO[s] ?? undefined);
   const lower = s.toLowerCase();
   if (_USER_PLACEHOLDER.test(lower)) return undefined;
-  return lower.length > 24 ? undefined : lower;
+  return _PROTO_NAMES.has(lower) ? lower : undefined;
 }
 
 export function safeIp(val: unknown): string | undefined {
@@ -309,7 +371,12 @@ export function hostOnly(val: unknown): string | undefined {
   return s || undefined;
 }
 
-export const _USER_PLACEHOLDER = /^(?:-+|n\/?a|null|none|unknown|undefined|nil|\?+|\*+|empty|<none>|not_available)$/i;
+// …plus the shapes that are not a name at all: an empty JS object or array
+// stringified into the field (`{}`, `[]`, `[object Object]`), a NaN, an ellipsis,
+// and a pair of quotes with nothing between them. No account is called any of
+// these, and each one groups as its own principal if it reaches the column.
+// None appear in the corpus; this closes the class rather than a known loss.
+export const _USER_PLACEHOLDER = /^(?:-+|n\/?a|null|none|unknown|undefined|nil|\?+|\*+|empty|<none>|not_available|\{\}|\[\]|\[object Object\]|nan|\.{2,}|""|''|``)$/i;
 export function safeUser(val: unknown): string | undefined {
   if (typeof val !== "string") return undefined;
   const s = val.trim();
@@ -643,6 +710,39 @@ export function _extSyslogBody(line: string): string {
 const _OUTCOME_LIFECYCLE = /^(?:open|opened|new|active|reopened|closed|resolved|finished|complete|completed|in[-_ ]?progress|pending|dismissed|suppressed|at[-_]?risk|atrisk|remediated|confirmed|unresolved)$/i;
 const _OUTCOME_REMEDIATION = /^(?:quarantine|quarantined|remove|removed|clean|cleaned|delete|deleted|restore|restored|no[-_ ]?action|not[-_ ]?remediated)$/i;
 
+/**
+ * And the column is CLOSED, which the two tiers above do not enforce.
+ *
+ * Its own definition in the field catalogue is "whether the action succeeded or
+ * failed, where the source says so explicitly", and ECS closes `event.outcome`
+ * to success / failure / unknown — of which this house already discards
+ * `unknown` as carrying no information. Anything else stored here is a value the
+ * column cannot mean, and the corpus held three such values on fourteen
+ * records.
+ *
+ * Twelve of them were `blocked`, written literally by ten parsers. The
+ * paragraph above is right that moving it to success or to failure asserts an
+ * interpretation the record does not make — and that is precisely why it does
+ * not belong in this column: where the record does not say whether the attempt
+ * succeeded, the column has no answer, and an empty field says so honestly.
+ * That is the same conclusion `_deriveOutcome` reaches below for the same case,
+ * refusing to derive any outcome from a firewall deny. Nothing is lost by
+ * refusing it here: every one of the twelve also carries `action: "block"`,
+ * which is where EXNORM puts "the verdict the action column carries", the raw
+ * line is stored whole, and no reader anywhere compares this field to
+ * `"blocked"` — the writes were write-only.
+ *
+ * The other two held `okx1` and `remediatedx1`. An anchored refusal list is
+ * defeated by a suffix; a pass-list is not, which is the shape used here.
+ *
+ * The pass-list is deliberately only `success`/`failure` and their inflections.
+ * Mapping `allowed` or `granted` up to `success` would be the same assertion as
+ * mapping `blocked` down to `failure`, and no corpus record states either, so
+ * there is nothing to calibrate such a reading against.
+ */
+const _OUTCOME_SUCCESS = /^(?:success|succeeded|successful)$/i;
+const _OUTCOME_FAILURE = /^(?:failure|failed|fail)$/i;
+
 export function normalizeOutcomeFields(fields: Record<string, any> | undefined): Record<string, any> | undefined {
   if (!fields || typeof fields !== "object") return fields;
   const v = fields.outcome;
@@ -660,7 +760,76 @@ export function normalizeOutcomeFields(fields: Record<string, any> | undefined):
     if (out.remediationAction === undefined) out.remediationAction = t;
     return out;
   }
-  return fields;
+  if (_OUTCOME_SUCCESS.test(t)) {
+    // One spelling, so the column can be grouped: a vendor's `Success` and
+    // another's `success` are not two outcomes.
+    return t === "success" ? fields : { ...fields, outcome: "success" };
+  }
+  if (_OUTCOME_FAILURE.test(t)) return t === "failure" ? fields : { ...fields, outcome: "failure" };
+  const out = { ...fields };
+  delete out.outcome;
+  return out;
+}
+
+/**
+ * The outcome the record already stated in its ACTION, for the records that
+ * state it there and nowhere else.
+ *
+ * `outcome` is the field that answers "did it work" — ECS `event.outcome`, a
+ * three-value vocabulary (success / failure / unknown), and the only
+ * vendor-neutral way to ask for failed authentication. Measured over the
+ * corpus: 175 records are category=authentication and 145 of them carry NO
+ * outcome, while their own action says `sign_in_failure`, `login_success`,
+ * `login_failed`, `user_approved`, `user_denied`, `fail` or `block`. The
+ * verdict was parsed, normalised and stored one column away from the question
+ * anyone asks of it.
+ *
+ * What this costs today, measured rather than asserted: 134 corpus records
+ * state an authentication failure, and the shipped brute-force rules match a
+ * message regex — `(?i)(\bfailed|\binvalid|\bincorrect)\s+(\blogin|\blogon|
+ * \bauth|\bpassword)` — that matches NINE of them. Azure AD writes "FAILED
+ * sign-in", Okta "INVALID_CREDENTIALS", Keycloak "LOGIN_ERROR", Duo "Duo
+ * denied", radiusd "Login incorrect"; none of those is `failed login`. Filling
+ * this column does not change those rules — a rule change needs the
+ * false-positive bench, which needs a live database this container does not
+ * have — but it is the prerequisite for a rule that asks the structured
+ * question instead of guessing at a vendor's English.
+ *
+ * TWO TIERS, because the words differ in how much they claim.
+ *
+ *   1. The action NAMES the outcome: `fail`, `login_failed`, or any action
+ *      carrying a `success`/`succeeded`/`failure`/`failed` token. Those words
+ *      are the outcome whatever the event was about, so no category guard is
+ *      needed — a `quarantine_failed` is a failed quarantine.
+ *
+ *   2. The allow/deny family — `allow`, `block` and the spellings
+ *      normalizeAction folds into them — ONLY for an authentication record.
+ *      There, "the authentication was denied" is unambiguously a failed
+ *      authentication. Outside it the same word is a control decision and not
+ *      an outcome: a firewall that blocks a packet performed its job
+ *      successfully AND the connection failed, and ECS does not say which one
+ *      `event.outcome` means. Recording either would be inventing an answer, so
+ *      a firewall deny still carries no outcome.
+ *
+ * REFUSED: `challenge` (an MFA prompt is not a terminal outcome — the
+ * authentication has not finished), `detect`, `quarantine`, `deliver` and
+ * `teardown`. And a stated outcome is never overwritten: this fills an empty
+ * column, it does not re-decide one the product answered itself.
+ */
+const _ACTION_STATES_SUCCESS = /(?:^|[_.\s-])(?:success|succeeded|successful)(?:$|[_.\s-])/i;
+const _ACTION_STATES_FAILURE = /(?:^|[_.\s-])(?:failure|failed|fail)(?:$|[_.\s-])/i;
+const _AUTH_ALLOW = /^(?:allow|accept|accepted|permit|permitted|granted|approved|user_approved)$/i;
+const _AUTH_DENY = /^(?:block|deny|denied|reject|rejected|invalid|unauthorized|lockout|locked|user_denied)$/i;
+export function _deriveOutcome(action: unknown, category: unknown): "success" | "failure" | undefined {
+  const a = typeof action === "string" ? action.trim() : "";
+  if (!a) return undefined;
+  if (a === "login_failed") return "failure";
+  if (_ACTION_STATES_FAILURE.test(a)) return "failure";
+  if (_ACTION_STATES_SUCCESS.test(a)) return "success";
+  if (category !== "authentication") return undefined;
+  if (_AUTH_DENY.test(a)) return "failure";
+  if (_AUTH_ALLOW.test(a)) return "success";
+  return undefined;
 }
 
 export function normalizeAction(action: unknown): string | undefined {
@@ -689,6 +858,37 @@ export function normalizeAction(action: unknown): string | undefined {
   // "none"/"noaction" are deliberately NOT here — those mean the product
   // considered the event and took no action, which is an outcome.
   if (/^(?:unknown|unspecified|undefined|null|nil|n\/?a|not.?applicable|-{1,3}|\?+)$/.test(a)) return undefined;
+  // …and the three shapes that are not a verdict at all, measured over the
+  // corpus's 188 distinct action values.
+  //
+  // A NUMBER. Seven parsers put one in this column — Trivy and Defender for
+  // Cloud `9001`, Puppet, Siemplify, Tekton and Entra ID `200`, cosign `7`. The
+  // library already made this argument for LEEF's numeric EventID, in its own
+  // words: "a PURELY NUMERIC EventID is an identifier, not a verdict.
+  // `action="41"` matches no rule and, being per-event, gives the outcome
+  // column unbounded cardinality." The same is true whichever field the number
+  // came from, so it is refused at the chokepoint every parser's action passes
+  // through rather than one parser at a time. The number stays in the message
+  // and the raw line.
+  if (/^[-+]?\d+(?:\.\d+)?$/.test(a)) return undefined;
+  // A SERIALISER ARTIFACT. What a producer writes when there was no value:
+  // `{}`, `[]`, `[object Object]`, an ellipsis, a bracketed placeholder. The
+  // guard above covers the WORDS a vendor writes for "no action" and not these.
+  if (/^(?:\{\}|\[\]|\[object object\]|\.{2,}|\(none\)|<none>|not_available|""|'')$/.test(a)) return undefined;
+  // AN HTTP METHOD. A method says what was requested, not whether it was
+  // allowed, and it has a column that means it — `fields.httpMethod`, which
+  // the two corpus parsers emitting `action=GET` already fill, so the action
+  // column was holding a duplicate of a value that is not a verdict.
+  //
+  // DELETE and CONNECT are deliberately NOT in this list, and the blast radius
+  // is what said so. Both are real verbs: broadcom-email-syslog reports
+  // `delete` as what it did to a message (nine parsers use it), and `connect`
+  // is in the allow-mapping below — refusing it took a legitimate `allow` off
+  // four records, a MQTT client connecting and Postgres, MySQL and osquery
+  // connections, and on the Oracle audit record the fallback then produced the
+  // literal `[7`. Refusing a genuine action to catch an HTTP one is the wrong
+  // trade; these two are left to the mapping that already understands them.
+  if (/^(?:get|post|put|head|patch|options|trace)$/.test(a)) return undefined;
   // `deliver` is an email-flow value in its own right (receive / deliver /
   // reject / process — exim, postfix and sendmail all emit it, and the parser
   // corpus pins it). a9a63e19 folded it into `allow` and the corpus went red
@@ -1661,6 +1861,160 @@ export const _SYSLOG_HOST_ISO =
   /^(?:<\d{1,3}>)?\s*\d{4}-\d{2}-\d{2}[T ][\d:.]{8,26}(?:Z|[+-]\d{2}:?\d{2})?\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+\S+?(?:\[\d+\])?:\s/;
 
 /**
+ * The SOURCE port, as the record spells it.
+ *
+ * A connection is a five-tuple and the house stored four of it. The flat parser
+ * result carries ONE port column and it is the destination — pack01-cef records
+ * that choice outright ("`spt`/`sourcePort` is deliberately still absent: the
+ * schema carries ONE port and it is the destination") — so a parser that reads
+ * the source port has nowhere to put it and drops it.
+ *
+ * The STORED schema has both: `source.port` is a first-class ExNorm field
+ * (`src_port`, integer, network_traffic) with a full ingest list. Of the 3,255
+ * corpus records, 61 name a source port in their own line across 23 parsers,
+ * and the column was populated on 9 — the nine whose parser happens to emit
+ * `fields.sourcePort`, which the normalizer's field passthrough already routes
+ * to the column for free. So the column works and nobody filled it: the
+ * ephemeral port that identifies which process owned a connection, and the
+ * half of a NAT pivot that says which inside host a translation belonged to,
+ * were searchable only as raw text.
+ *
+ * All seven spellings below occur in the corpus (`src_port` 22, `spt` 12,
+ * `srcport` 12, iptables' uppercase `SPT` 8, `s_port` 3, `sport` 3,
+ * `source_port` 1). The leading boundary is what keeps `transport=tcp` and
+ * `dsport=443` out — in both the candidate is preceded by a letter, not by
+ * whitespace, a tab, a comma, a brace or a quote.
+ *
+ * CASED SPELLINGS, which the first version of this missed: it listed the
+ * lowercase forms and iptables' uppercase `SPT` and nothing else, so sixteen
+ * further records naming the SAME keys in camelCase went on missing the column —
+ * `SourcePort=51234` (Azure Firewall, Cisco FTD, a Windows 5156 audit),
+ * `srcPort=51234` (SentinelOne, Check Point LEEF), `SrcPort=51844` (Firepower
+ * FMC), `SourceIP`-style `SourcePort` (Huawei USG), `srcPort` (Barracuda). A
+ * spelling list that does not admit the casings in use is a chokepoint doing
+ * less than its comment claims, which is what this one was.
+ *
+ * `sport` ALONE STAYS LOWERCASE-ONLY, and that is the whole reason this is not
+ * simply a `/i` flag. Folding case made it match `SPort`, and in the W3C/IIS
+ * field convention the `s-` prefix means SERVER while `c-` means client: Azure
+ * App Service sends `"SPort":"443","CIp":"203.0.113.88"`, so a case-folded
+ * `sport` stored the DESTINATION port as the source port of a request whose
+ * source the same record names one field over. Measured against a worktree
+ * control, that was one record affirmatively wrong — worse than the fifteen
+ * that were merely empty. Lowercase `sport` is netfilter's spelling and is
+ * unambiguous; the uppercase-S form belongs to the other convention.
+ *
+ * The tab is in the boundary class because LEEF delimits its attributes with
+ * one: `cat=Firewall\tsrc=172.16.5.10\tsrcPort=51234\tdstPort=53`.
+ */
+export const _RAW_SOURCE_PORT =
+  /(?:^|[\s\t,{"])(?:SPT|spt|[Ss]rc_?[Pp]ort|[Ss]ource_?[Pp]ort|s_port|sport)"?\s*[=:]\s*"?(\d{1,5})\b/;
+
+/**
+ * WHICH CLOUD TENANT, REGION, SERVICE AND INSTANCE — the whole `cloud.*`
+ * section, which was empty on every record in the corpus.
+ *
+ *     cloud.provider  0      cloud.account.id   0      cloud.region  0
+ *     cloud.service.name  0  cloud.instance.id  0          of 3,255 records
+ *
+ * It is not that nobody states them. 36 records name an account id, 32 a
+ * region, 23 a service and 4 an instance, across some twenty parsers covering
+ * AWS, Azure, GCP, Alibaba, Tencent, Dropbox, Zoom and OneLogin — and the
+ * ExNorm ingest lists for those five fields already name the exact keys the
+ * records use (`awsRegion`, `accountId`, `recipientAccountId`, `subscriptionId`,
+ * `eventSource`, `serviceName`, `instanceId`). The values were a single
+ * key-name away from columns that work, which the source-port backfill above
+ * found in the same shape: the normalizer builds its alias record from the
+ * parser's flat columns and `fields` map, and no parser hands these over.
+ *
+ * `cloud.account.id` is the tenancy dimension of a cloud log — "which AWS
+ * account was this in" — and the field catalogue advertises it to every rule
+ * author and dashboard. It resolved to "" on all of them.
+ *
+ * SHAPE GUARDS, because each key is reused for something that is not the thing:
+ *
+ *   • REGION. `region=Colorado` (a place) and `region=''EU''` (a quoted
+ *     initialism) sit in the corpus beside `us-east-1`, `eastus`,
+ *     `cn-hangzhou`, `us-central1`. Cloud providers emit region ids in
+ *     lower case with only hyphens and digits, which admits all four real
+ *     forms and refuses both impostors.
+ *   • SERVICE. `eventSource=Application` is a WINDOWS LOG NAME arriving on an
+ *     RFC5424 line, and `serviceName=guardduty`/`clusters` are bare words. A
+ *     cloud service name is a dotted API identifier, so a dot is required.
+ *   • ACCOUNT. Dropbox's `dbid:AABBCCDDEEFF` and Atlassian's
+ *     `712020:9f3c1a44-…` ARE those vendors' account ids and are kept as they
+ *     are stated; only the synthetic placeholders are refused.
+ *
+ * The provider is read off WHICH KEY matched rather than guessed from a value:
+ * `awsRegion`/`recipientAccountId` and the `amazonaws.com` services are AWS's
+ * own spellings, `subscriptionId` is Azure's, `googleapis.com` is Google's.
+ * A record whose keys name no provider gets an empty provider column, which is
+ * the honest answer — and is why `awsRegion` was removed from the provider
+ * candidate list in the first place, after it set `cloud.provider` to
+ * `us-east-1`.
+ */
+export const _RAW_CLOUD_ACCOUNT =
+  /(?:^|[\s,{"])(recipientAccountId|accountId|account_id|aws_account_id|subscriptionId|subscription_id)"?\s*[=:]\s*"?([A-Za-z0-9][A-Za-z0-9:._-]{1,62})/;
+export const _RAW_CLOUD_REGION =
+  /(?:^|[\s,{"])(awsRegion|aws_region|cloud_region|region)"?\s*[=:]\s*"?([a-z][a-z0-9-]{3,29})(?=["\s,}\]]|$)/;
+export const _RAW_CLOUD_SERVICE =
+  /(?:^|[\s,{"])(eventSource|serviceName|cloud_service)"?\s*[=:]\s*"?([a-z][a-z0-9-]*(?:\.[a-z0-9-]+){1,5})(?=["\s,}\]]|$)/;
+export const _RAW_CLOUD_INSTANCE =
+  /(?:^|[\s,{"])(instanceId|instance_id|InstanceId|vm_id)"?\s*[=:]\s*"?([A-Za-z0-9][A-Za-z0-9._-]{2,62})/;
+
+/** The synthetic fixture placeholders, which are not identifiers of anything. */
+const _CLOUD_PLACEHOLDER = /^(?:v1|x|n\/?a|none|null|unknown|test|example|\d{1,2})$/i;
+
+/**
+ * The NUMBER a source put under a severity key, on its own scale.
+ *
+ * ECS is explicit that `event.severity` is the source's own number and is not
+ * normalised across vendors, so this reads the value and converts nothing. A
+ * decimal point is allowed because GuardDuty grades 1-8.9.
+ */
+export const _RAW_EVENT_SEVERITY =
+  /(?:^|[\s,{"[])(?:severity|sev|event\.severity|severity_id|Severity)"?\s*[=:]\s*"?(\d{1,3}(?:\.\d{1,2})?)(?=["\s,}\]]|$)/;
+
+/**
+ * The five `cloud.*` values a line states, under the key names the ExNorm
+ * ingest lists already read (`accountId`, `cloud_region`, `cloud_service`,
+ * `instance_id`, `cloudProvider` — each one off that field's own list, so the
+ * normalizer's pick finds them with no new alias). Returns only what the record
+ * says; a field the record does not name is absent rather than defaulted.
+ */
+export function _rawCloudFields(line: string): Record<string, string> | undefined {
+  if (!line) return undefined;
+  const out: Record<string, string> = {};
+  let provider: string | undefined;
+  const acct = _RAW_CLOUD_ACCOUNT.exec(line);
+  if (acct && !_CLOUD_PLACEHOLDER.test(acct[2])) {
+    out.accountId = acct[2];
+    if (/^recipientAccountId|^aws_account_id$/i.test(acct[1])) provider = "aws";
+    else if (/^subscription/i.test(acct[1])) provider = "azure";
+  }
+  const region = _RAW_CLOUD_REGION.exec(line);
+  if (region && !_CLOUD_PLACEHOLDER.test(region[2])) {
+    out.cloud_region = region[2];
+    if (/^awsRegion$|^aws_region$/i.test(region[1])) provider ??= "aws";
+  }
+  const svc = _RAW_CLOUD_SERVICE.exec(line);
+  if (svc) {
+    out.cloud_service = svc[2];
+    if (/\.amazonaws\.com$/.test(svc[2])) provider ??= "aws";
+    else if (/\.googleapis\.com$/.test(svc[2])) provider ??= "gcp";
+    else if (/\.azure\.com$|\.windows\.net$/.test(svc[2])) provider ??= "azure";
+    else if (/\.aliyuncs\.com$/.test(svc[2])) provider ??= "alibaba";
+  }
+  const inst = _RAW_CLOUD_INSTANCE.exec(line);
+  if (inst && !_CLOUD_PLACEHOLDER.test(inst[2])) {
+    out.instance_id = inst[2];
+    if (/^i-[0-9a-f]{3,}$/i.test(inst[2])) provider ??= "aws";
+  }
+  if (provider) out.cloudProvider = provider;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/**
  * The machine that EMITTED the line.
  *
  * ~1,240 call sites across thirteen parser packs read the asset column from
@@ -2005,6 +2359,55 @@ export function _iocUrl(raw: unknown): string | undefined {
   if (_IOC_URL_PRIVATE_HOST.test(host)) return undefined;
   if (_IOC_URL_SCHEMA_HOST.test(host)) return undefined;
   return u;
+}
+
+/**
+ * The CVE ids the RECORD names, for records whose message does not repeat them.
+ *
+ * The two post-parse sweeps disagree about what they read.
+ * _extractDetectionFields is handed `line || result.rawLine` and reads the raw
+ * record first; _extractIOCsFromMessage is handed `result.message` and sees
+ * only the sentence the parser composed. So an indicator the parser did not put
+ * into its message is invisible to the IOC column, which is the column
+ * threat-intel enrichment and IOC-blocklist matching run on.
+ *
+ * Measured: 24 corpus records name a CVE in their raw line and TEN did not
+ * carry it in `iocs` — a PAN-OS CEF threat record, Nuclei (twice), a Jira
+ * issue, Trivy, Grype, Anchore, Snyk (twice) and Tenable, including
+ * CVE-2021-44228. On a vulnerability finding the CVE *is* the indicator, and a
+ * finding whose CVE is not in that column cannot be joined to a CVE watchlist.
+ *
+ * WHY ONLY CVEs, and not the whole sweep re-run over the raw line. Because the
+ * raw line is full of things that LOOK like indicators and are not, and the
+ * message is what filters them out today. Measured over the same corpus: 73
+ * URL-shaped and 29 hash-shaped strings in raw lines are already correctly
+ * absent from `iocs` — XML namespace URIs (`http://schemas.microsoft.com/…`,
+ * `http://schemas.xmlsoap.org/…`, `http://schemas.dmtf.org/…`), a tenant's own
+ * SharePoint and Key Vault URLs, S3 bucket-owner canonical ids, a GuardDuty
+ * detector id and Docker image digests, all 32 or 64 hex characters wide and
+ * none of them a file hash. Sweeping the raw line for those would fill the
+ * column with strings that can never match anything, which is worse than
+ * leaving it short: an IOC column full of noise makes every real hit harder to
+ * see and every blocklist join slower.
+ *
+ * A CVE id has no such twin. `CVE-\d{4}-\d{4,7}` is not a container digest, a
+ * namespace, a bucket owner or a hostname — nothing else in a log line is
+ * shaped like it. That is the whole reason this is CVE-only and stays that way.
+ */
+export function _mergeRawCveIocs(iocs: unknown, raw: string): string[] | undefined {
+  if (!raw || raw.length < 13) return undefined;
+  const existing = Array.isArray(iocs) ? iocs.map(String) : [];
+  if (existing.length >= _IOC_MAX) return undefined;
+  _IOC_CVE.lastIndex = 0;
+  const have = new Set(existing.map((s) => s.toUpperCase()));
+  const add: string[] = [];
+  for (let m = _IOC_CVE.exec(raw); m; m = _IOC_CVE.exec(raw)) {
+    const tag = `cve:${m[0].toUpperCase()}`;
+    if (have.has(tag.toUpperCase()) || add.includes(tag)) continue;
+    add.push(tag);
+    if (existing.length + add.length >= _IOC_MAX) break;
+  }
+  return add.length ? [...existing, ...add] : undefined;
 }
 
 export function _extractIOCsFromMessage(text: string): string[] | undefined {

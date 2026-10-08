@@ -5,7 +5,12 @@ import type {
   ToastProps,
 } from "@/components/ui/toast"
 
-const TOAST_LIMIT = 1
+// Three slots, not one. With a single slot the coalesced "N new alerts" toast
+// the alerts page fires from its socket every few seconds REPLACED the outcome
+// of the bulk action the analyst had just taken — "Closed 2 of 4 alerts" was
+// gone before it was read. The viewport stacks them (flex-col); the newest
+// is first and the oldest drops off the end.
+const TOAST_LIMIT = 3
 // Time a dismissed toast lingers (for exit animation) before being removed from
 // state. This was 1000000 (~16.7 min — almost certainly a typo for 1000), which
 // kept a live setTimeout per dismissed toast for 16 minutes each; on pages that

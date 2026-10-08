@@ -90,7 +90,10 @@ console.log("\n=== 2. siem-alerts.tsx — row actions scoped, false-positive toa
     "Resolve is scoped to its own alert");
   ok(/isFalsePositive: true \}\)\}\s*disabled=\{resolveMutation\.isPending && resolveMutation\.variables\?\.alertId === alert\.id\}/.test(src),
     "False Positive is scoped to its own alert");
-  ok(/escalateTo: 'security-team', reason: 'Requires further investigation' \}\)\}\s*disabled=\{escalateMutation\.isPending && escalateMutation\.variables\?\.alertId === alert\.id\}/.test(src),
+  // Escalate opens a target picker now (the literal 'security-team' it used to
+  // send was a users.id foreign-key violation — tests/alert-escalate-reaches-a-user.test.ts);
+  // the row's button is still disabled only for the alert being escalated.
+  ok(/onClick=\{\(\) => openEscalate\(alert\)\}\s*disabled=\{escalateMutation\.isPending && escalateMutation\.variables\?\.alertId === alert\.id\}/.test(src),
     "Escalate is scoped to its own alert");
   ok(!/onClick=\{\(\) => acknowledgeMutation\.mutate\(alert\.id\)\}\s*disabled=\{acknowledgeMutation\.isPending\}/.test(src)
     && !/alertId: alert\.id[^\n]*\}\)\}\s*disabled=\{(resolveMutation|escalateMutation)\.isPending\}/.test(src),

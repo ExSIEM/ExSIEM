@@ -202,15 +202,25 @@ export async function getInstalledCert(): Promise<{ configured: boolean; path: s
   }
 }
 
+// install.sh --enable-cert-ui creates this root-owned, mode-0750 directory
+// (group = the service user) for the path unit's OUTPUT only. apply.result
+// and apply.log never live in tls-staging (service-user owned — see
+// install.sh's setup_cert_ui for why root writing/chowning there would be a
+// symlink-follow privilege escalation): this app can read here but not
+// create or replace entries, so it can never steer what the root unit writes.
+const CERT_HELPER_STATE_DIR = "/var/lib/exsiem-cert-helper";
+
 /**
  * Ask the root-owned exsiem-apply-cert path unit to apply the staged cert.
- * Writes apply.request into the staging dir, then waits for apply.result
- * ("OK" or "ERR <code>") which the unit writes and chowns to the service user.
+ * Writes apply.request into the staging dir (the correct, app-writable
+ * trigger direction), then waits for apply.result ("OK" or "ERR <code>")
+ * which the unit writes into CERT_HELPER_STATE_DIR and chowns readable by
+ * the service user.
  */
 async function applyViaPathUnit(stageDir: string): Promise<string> {
   const request = join(stageDir, "apply.request");
-  const result = join(stageDir, "apply.result");
-  const logFile = join(stageDir, "apply.log");
+  const result = join(CERT_HELPER_STATE_DIR, "apply.result");
+  const logFile = join(CERT_HELPER_STATE_DIR, "apply.log");
   await fs.rm(result, { force: true }).catch(() => {});
   await fs.writeFile(request, `${new Date().toISOString()}\n`, { mode: 0o600 });
   const deadline = Date.now() + 20_000;

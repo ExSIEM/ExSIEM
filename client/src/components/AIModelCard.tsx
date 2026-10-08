@@ -1,6 +1,7 @@
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import type { AiModelStatus } from "@shared/schema";
+import { formatDate } from "@/lib/clock";
 
 interface AIModelCardProps {
   model: AiModelStatus;
@@ -61,7 +62,7 @@ export default function AIModelCard({ model }: AIModelCardProps) {
             <span className="font-medium text-gray-900 dark:text-white">{accuracy}%</span>
           </div>
           <div className="text-xs text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-gray-700 p-2 rounded">
-            Latest: {model.lastHealthCheck && !isNaN(new Date(model.lastHealthCheck).getTime()) ? new Date(model.lastHealthCheck).toLocaleDateString() : 'Never'}
+            Latest: {formatDate(model.lastHealthCheck, 'Never')}
           </div>
         </div>
       </CardContent>

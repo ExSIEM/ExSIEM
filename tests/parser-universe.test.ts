@@ -4775,7 +4775,7 @@ const covered = new Set<string>();
   // already documents as unambiguous, and the identity that depended on it is
   // direction-aware: sender outbound, recipient inbound.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 532;    // may only grow
+  const FIXED_FLOOR = 554;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -7578,7 +7578,15 @@ const covered = new Set<string>();
     `3co: the operation is a typed column, more pivotable than free text (got ${gcp?.fields?.operation})`);
   ok(gcp?.fields?.targetObject === "projects/_/buckets/acme-prod-backups",
     `3co: an IAM policy was rewritten — on WHAT (got ${gcp?.fields?.targetObject})`);
-  ok(gcp?.fields?.outcome === "success" && gcp?.fields?.cloudService === "storage.googleapis.com",
+  // `cloud_service`, not `cloudService`. This used to pin the latter, which is
+  // in the field's ALIASES — resolved on the query side, not by the ingest
+  // pick — so the value this assertion was checking reached
+  // `labels.cloudService` and never `cloud.service.name`. The spelling in the
+  // ingest list is the one that lands, and once the cloud backfill began
+  // writing it, keeping both made one concept two `fields.*` keys, which
+  // invariant 3el forbids. See tests/a-cloud-record-names-its-tenant.test.ts
+  // section 8, which checks the column rather than the key.
+  ok(gcp?.fields?.outcome === "success" && gcp?.fields?.cloud_service === "storage.googleapis.com",
     `3co: GCP's own authorization result and service (got ${JSON.stringify(gcp?.fields)})`);
   ok(gcp?.user === "deployer@acme.iam.gserviceaccount.com",
     `3co: the service account that did it (got ${gcp?.user})`);
@@ -10342,11 +10350,20 @@ const covered = new Set<string>();
   ok(normalizeOutcomeFields({ outcome: "failure" })?.outcome === "failure"
      && normalizeOutcomeFields({ outcome: "success" })?.outcome === "success",
     `3dt: …and a real outcome is untouched`);
-  // `blocked` stays put: whether a blocked request is a success (the control
-  // worked) or a failure (the request did not complete) depends on whose
-  // outcome is asked about, and the record does not say.
-  ok(normalizeOutcomeFields({ outcome: "blocked" })?.outcome === "blocked",
-    `3dt: …as is a verdict the record does not resolve either way`);
+  // `blocked` used to stay put here, on the reasoning that whether a blocked
+  // request is a success (the control worked) or a failure (the request did not
+  // complete) depends on whose outcome is asked about, and the record does not
+  // say. That reasoning is right and it is the reason the value does not belong
+  // in this column AT ALL: where the record does not resolve the question, the
+  // column has no answer, and an empty field says so honestly — which is the
+  // conclusion `_deriveOutcome` already reached for the same case, refusing to
+  // derive any outcome from a firewall deny. The verdict is not lost; it is in
+  // the action column, where EXNORM puts it. See
+  // tests/a-typed-column-holds-a-value-of-its-type.test.ts section 10, which
+  // checks the vocabulary over the whole corpus and that a blocked record keeps
+  // its action.
+  ok(normalizeOutcomeFields({ outcome: "blocked" })?.outcome === undefined,
+    `3dt: …and a verdict the record does not resolve either way is not an outcome`);
   // A key the parser set itself is never overwritten.
   ok(normalizeOutcomeFields({ outcome: "open", findingState: "REOPENED" })?.findingState === "REOPENED",
     `3dt: …and a state the parser already stated wins`);

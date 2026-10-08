@@ -105,8 +105,36 @@ export function purgeTenantStatements(tenantId: string): string[] {
   ];
 }
 
-/** `purgeTenant` for a caller that supplies its own statement runner. */
+/**
+ * Let every durable audit write that is already in flight land, so a purge cannot
+ * race one into the table it just emptied.
+ *
+ * auditLog() registers its security_audit_events write synchronously and never awaits
+ * it (server/security.ts), so the row for a compliance-critical route arrives a few
+ * milliseconds AFTER the response the test already read. A test that purges its tenant
+ * on the next line and then asserts no residue is racing that write, and on a slow
+ * runner it loses: tests/rule-edit-keeps-rule-logic.test.ts hit it first and carried its
+ * own drain for it, and on 2026-10-08 tests/rule-save-refuses-inert-logic.test.ts failed
+ * the same way in CI — "cleanup left no residue [{security_audit_events:1}]" with all 23
+ * behaviours green. Of the ~78 tests that call purgeTenant and assert residue, exactly
+ * one had the drain, so the remaining 77 were each one slow runner away from the same
+ * red. It belongs here rather than in each of them.
+ *
+ * In-process only, and deliberately so: the pending set lives in this process, which is
+ * where these tests mount the real routes. A test that drives a SPAWNED server has
+ * nothing of its own in flight, and the await is a no-op for it. Never throws — a
+ * cleanup helper must not turn a passing test red.
+ */
+async function drainPendingAuditWrites(): Promise<void> {
+  try { await (await import("../server/security")).awaitPendingAuditWrites(); } catch { /* best effort */ }
+}
+
+/**
+ * `purgeTenant` for a caller that supplies its own statement runner. Both entry points
+ * drain here, so the guarantee does not depend on which one a test reached for.
+ */
 export async function purgeTenantVia(exec: ExecuteSql, tenantId: string): Promise<void> {
+  await drainPendingAuditWrites();
   for (const stmt of purgeTenantStatements(tenantId)) await exec(stmt);
 }
 
@@ -116,6 +144,8 @@ export async function purgeTenantVia(exec: ExecuteSql, tenantId: string): Promis
  *
  * Foreign keys between tenant tables are resolved by retry, not by a declared
  * order (see purgeTenantStatements). Safe to call when the tenant does not exist.
+ *
+ * Waits for in-flight durable audit writes first — see drainPendingAuditWrites.
  */
 export async function purgeTenant(client: QueryableClient, tenantId: string): Promise<void> {
   // Identifier and literal are both quoted by format(%I/%L), so a tenant id

@@ -171,8 +171,12 @@ async function main() {
       ok((gs.match(/enabled: askRecords,/g) ?? []).length === 2,
         `…and BOTH queries are gated on exactly that — one un-gated query is one too many  [${(gs.match(/enabled: askRecords,/g) ?? []).length} of 2]`);
       ok(/heading="Cases"/.test(gs) && /heading="Offenses"/.test(gs), "hits are grouped as Cases and Offenses");
-      ok(/onSelect=\{\(\) => go\(caseHref\(c\.id\)\)\}/.test(gs) && /onSelect=\{\(\) => go\(offenseHref\(o\.id\)\)\}/.test(gs),
-        "Enter opens the record through the same navigation as a page hit (recents, close, reset)");
+      // Record hits now go through goRecord — the same close/reset/navigate, but the
+      // record is remembered in its OWN recents list (tests/tab-titles-and-recent-records.test.ts):
+      // pushing it into the page list could never show it and only evicted a page.
+      ok(/onSelect=\{\(\) => goRecord\(\{ kind: "case", href: caseHref\(c\.id\), label: c\.title \}\)\}/.test(gs) && /onSelect=\{\(\) => goRecord\(\{ kind: "offense", href: offenseHref\(o\.id\), label: o\.title \}\)\}/.test(gs)
+         && /const goRecord = useCallback\(\(record: RecentRecord\) => \{\s*setRecentRecords\(pushRecentRecord\(record\)\);\s*setOpen\(false\);\s*setQuery\(""\);\s*navigate\(record\.href\);/.test(gs),
+        "Enter opens the record through the same close/reset/navigate as a page hit, remembering it as a record");
       ok(/hits\.length === 0 && dataActions\.length === 0 && caseRows\.length === 0 && offenseRows\.length === 0 && \(/.test(gs),
         "\"Nothing matches\" is not shown while a record hit is on screen");
       ok(/Search pages, cases, offenses, logs/.test(gs), "the placeholder says records are searchable");

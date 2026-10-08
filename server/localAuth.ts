@@ -5,10 +5,10 @@ import { claimOnce } from "./authReplayGuard";
 const authLog = createChildLogger("local-auth");
 import bcrypt from 'bcrypt';
 import * as OTPAuth from 'otpauth';
-import { createHash, timingSafeEqual } from 'crypto';
+import { createHash, timingSafeEqual, randomBytes } from 'crypto';
 import { storage } from './storage';
 import { db } from './db';
-import { users, tenants, DEFAULT_TENANT_ID } from '../shared/schema';
+import { users, tenants, DEFAULT_TENANT_ID, systemSettings } from '../shared/schema';
 import { eq, ne, count, sql } from 'drizzle-orm';
 
 /**
@@ -181,6 +181,91 @@ function isLocalOrPrivateIp(ip: string | undefined | null): boolean {
   return false;
 }
 
+// A single-use bootstrap token the first-admin registration must present, on
+// top of the network-locality check above (MEDIUM #10, 2.1366.0 external
+// review). Locality alone trusts the ENTIRE private address space — on a
+// shared corporate LAN, a cloud VPC, or any network where the install's
+// operator is not the only party with a private IP, anyone else on that
+// network can race the real operator for the first (superadmin) account.
+// The token closes that gap: it is printed ONLY to the server's own console
+// output at first boot, so claiming the account additionally requires
+// whoever registers to have read access to that console — the legitimate
+// operator, not just anyone sharing its subnet. Stored as a bcrypt hash in
+// system_settings (the same key/value table licenseService.ts uses for the
+// activated license key); the plaintext never touches the DB or any HTTP
+// response. Network locality is kept as a first, independent gate — this is
+// additive, not a replacement.
+const BOOTSTRAP_TOKEN_SETTINGS_KEY = 'first_admin_bootstrap_token_hash';
+let bootstrapTokenEnsured = false;
+
+/**
+ * Generate the bootstrap token once per fresh install and print it — lazy,
+ * so an already-registered deployment never does this work again. Safe to
+ * call on every setup-status/register request: the in-process flag and the
+ * DB row's presence both short-circuit it, and a racing second worker's
+ * insert is a no-op via onConflictDoNothing.
+ */
+async function ensureBootstrapToken(): Promise<void> {
+  if (bootstrapTokenEnsured) return;
+  try {
+    const [existing] = await db.select().from(systemSettings)
+      .where(eq(systemSettings.key, BOOTSTRAP_TOKEN_SETTINGS_KEY)).limit(1);
+    if (existing?.value) { bootstrapTokenEnsured = true; return; }
+
+    const token = randomBytes(24).toString('base64url'); // ~32 chars, URL/console-safe
+    const tokenHash = await bcrypt.hash(token, SALT_ROUNDS);
+    await db.insert(systemSettings)
+      .values({ key: BOOTSTRAP_TOKEN_SETTINGS_KEY, value: tokenHash, updatedAt: new Date() })
+      .onConflictDoNothing({ target: systemSettings.key });
+
+    // Only the worker whose insert actually won the race ever saw the
+    // plaintext — confirm that's us before printing it, so the token isn't
+    // logged (and so implied as "the" token) by every worker that merely
+    // attempted this at the same moment.
+    const [confirmed] = await db.select().from(systemSettings)
+      .where(eq(systemSettings.key, BOOTSTRAP_TOKEN_SETTINGS_KEY)).limit(1);
+    if (confirmed?.value === tokenHash) {
+      // Deliberately console.warn, NOT authLog: this banner must reach the
+      // operator's actual terminal/journalctl/docker-logs output on every
+      // boot mode, independent of LOG_LEVEL or NODE_ENV=production (which
+      // disables the structured logger's own non-error console transport —
+      // a message logged through authLog.warn here would land only in the
+      // JSON application log file, never in the console a fresh install is
+      // actually watched from). console.warn always writes to stderr, which
+      // every supported way of running this server (a foreground terminal,
+      // `docker logs`, journald under systemd) captures alongside stdout.
+      console.warn(
+        `\n${'='.repeat(72)}\n` +
+        `FIRST-ADMIN BOOTSTRAP TOKEN (required to register the first account):\n\n` +
+        `    ${token}\n\n` +
+        `Enter this token on the registration page at /register, along with\n` +
+        `the admin account details. It is single-use and consumed once the\n` +
+        `first account is created.\n` +
+        `${'='.repeat(72)}\n`
+      );
+      // The structured, non-secret half: an auditable record that a token
+      // was issued, without the plaintext ever reaching a log FILE.
+      authLog.info('First-admin bootstrap token generated and printed to console (not logged)');
+    }
+    bootstrapTokenEnsured = true;
+  } catch (err: any) {
+    authLog.error(`Failed to establish the first-admin bootstrap token: ${err?.message ?? String(err)}`, { stack: err?.stack });
+  }
+}
+
+/** Compare a submitted bootstrap token against the stored hash. Never throws. */
+async function verifyBootstrapToken(submitted: unknown): Promise<boolean> {
+  if (typeof submitted !== 'string' || !submitted) return false;
+  try {
+    const [row] = await db.select().from(systemSettings)
+      .where(eq(systemSettings.key, BOOTSTRAP_TOKEN_SETTINGS_KEY)).limit(1);
+    if (!row?.value) return false;
+    return await bcrypt.compare(submitted, row.value);
+  } catch {
+    return false;
+  }
+}
+
 export async function hashPassword(password: string): Promise<string> {
   return bcrypt.hash(password, SALT_ROUNDS);
 }
@@ -231,6 +316,11 @@ export function setupLocalAuth(app: Express) {
         return res.json({ firstInstall: false });
       }
       const firstInstall = await isFirstInstall();
+      // Establish (and log) the bootstrap token the FIRST time anyone who
+      // passed the locality check reaches this far — i.e. roughly when the
+      // registration page is actually about to be shown. A no-op once a
+      // token already exists for this install.
+      if (firstInstall) await ensureBootstrapToken();
       res.json({ firstInstall });
     } catch (error: any) {
       authLog.error(
@@ -245,13 +335,23 @@ export function setupLocalAuth(app: Express) {
 
   app.post('/api/auth/register', authRateLimiter, async (req: Request, res: Response) => {
     try {
-      const { email, password, firstName, lastName, companyName } = req.body;
+      const { email, password, firstName, lastName, companyName, bootstrapToken } = req.body;
       if (!email || !password) {
         return res.status(400).json({ message: 'Email and password are required' });
       }
       const pwErr = validatePasswordStrength(password, { email, firstName, lastName });
       if (pwErr) {
         return res.status(400).json({ message: pwErr });
+      }
+
+      // Closed once a first account exists, regardless of locality or token —
+      // checked up front so neither the locality nor the token message below
+      // is ever shown for a reason that isn't actually why the request will
+      // fail (the transaction's own recount-under-advisory-lock a few lines
+      // down remains the race-safe, authoritative check; this is a cheap,
+      // friendlier pre-check).
+      if (!(await isFirstInstall())) {
+        return res.status(403).json({ message: 'Registration is closed' });
       }
 
       // First-install admin-claim hardening: an unauthenticated /api/auth/register
@@ -262,15 +362,25 @@ export function setupLocalAuth(app: Express) {
       const clientIp = req.ip || (req.socket?.remoteAddress) || '';
       const allowRemote = process.env.EXSIEM_ALLOW_REMOTE_REGISTRATION === 'true';
       if (!allowRemote && !isLocalOrPrivateIp(clientIp)) {
-        // Check if first install. If there are already users, registration is
-        // closed anyway (handled below), so we don't need to reveal install state.
-        const closed = !(await isFirstInstall());
-        if (!closed) {
-          authLog.warn(`First-admin registration blocked from public IP ${clientIp}`);
-          return res.status(403).json({
-            message: 'Initial admin registration must be performed from the local network. Set EXSIEM_ALLOW_REMOTE_REGISTRATION=true to override (not recommended).',
-          });
-        }
+        authLog.warn(`First-admin registration blocked from public IP ${clientIp}`);
+        return res.status(403).json({
+          message: 'Initial admin registration must be performed from the local network. Set EXSIEM_ALLOW_REMOTE_REGISTRATION=true to override (not recommended).',
+        });
+      }
+
+      // Second, independent layer on top of network locality (MEDIUM #10,
+      // 2.1366.0 review): locality alone trusts the ENTIRE private address
+      // space, which on a shared LAN/VPC is more than just the operator.
+      // ensureBootstrapToken() (called from GET /api/auth/setup-status, which
+      // the sign-in page always hits before showing this form) prints the
+      // real token to the server's own console/log — proving the submitter
+      // has access to that output, not merely to the same subnet.
+      await ensureBootstrapToken();
+      if (!(await verifyBootstrapToken(bootstrapToken))) {
+        authLog.warn(`First-admin registration rejected: invalid or missing bootstrap token (ip=${clientIp})`);
+        return res.status(403).json({
+          message: 'A valid bootstrap token is required. Check the server console/log output at startup for "FIRST-ADMIN BOOTSTRAP TOKEN".',
+        });
       }
 
       const passwordHash = await hashPassword(password);
@@ -287,6 +397,13 @@ export function setupLocalAuth(app: Express) {
         if (Number(result?.total || 0) !== 0) {
           throw Object.assign(new Error('Registration is closed'), { code: 'CLOSED' });
         }
+        // Single-use: the token that gated entry to this transaction is
+        // consumed the moment the first account is actually about to be
+        // created, in the SAME transaction as that creation, so a token leak
+        // after this point (e.g. via log aggregation) cannot register a
+        // second, different "first" admin — not that it could anyway, since
+        // the recount above already closes registration for good.
+        await tx.delete(systemSettings).where(eq(systemSettings.key, BOOTSTRAP_TOKEN_SETTINGS_KEY));
         user = await storage.upsertUser({
           id: userId,
           email,

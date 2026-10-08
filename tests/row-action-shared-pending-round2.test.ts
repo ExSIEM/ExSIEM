@@ -73,7 +73,10 @@ console.log("\n=== 1. correlation-rules.tsx — Delete is scoped to its own rule
   ok(/disabled=\{deleteMutation\.isPending && deleteMutation\.variables === rule\.id\}/.test(src),
     "delete's disabled condition is scoped to its own rule");
   ok(!/disabled=\{deleteMutation\.isPending\}/.test(src), "…the old fleet-wide condition is gone");
-  ok(/backtestMutation\.isPending && backtestMutation\.variables === rule\.id/.test(src),
+  // The backtest mutation now takes { ruleId | body, days } (an unsaved body
+  // can be backtested too — tests/backtest-tester-and-engine-agree.test.ts), so
+  // the per-row scope reads variables?.ruleId; the property pinned is the same.
+  ok(/backtestMutation\.isPending && backtestMutation\.variables\?\.ruleId === rule\.id/.test(src),
     "…the sibling Backtest button on the same row was already correctly scoped (the precedent that made the unscoped Delete a clear bug, not a design choice)");
 }
 

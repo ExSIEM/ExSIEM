@@ -535,7 +535,30 @@ const CONTENT_DLP_RULES: AiRule[] = [
       "A user pasted an API key, token, private key or database connection string into a conversation. This is the highest-precision DLP class there is — vendor-assigned prefixes effectively never occur by accident — and the most actionable, because the response is simply to rotate the secret. The secret itself is NEVER copied into the alert; only its class, a count, and a redacted sample.",
     conditions: [
       { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
-      { field: "message", operator: "regex", value: "(?i)dlpDirection=user[^\\n]{0,80}dlp=[a-z_,]*(?:aws_access_key|anthropic_key|openai_key|github_token|google_api_key|slack_token|private_key|jwt|connection_string)" },
+      // THE WINDOW IS TEMPERED SO IT CANNOT CROSS INTO THE OTHER DIRECTION, and it
+      // was measured doing exactly that. `normalizeChat` composes the user side and
+      // then the assistant side into one message, each as
+      // `dlpDirection=<side> dlp=<kinds> dlpDetail="<kind>(n):<redacted>"`. Driven
+      // through the real emitter with a user who pasted an SSN and a model that
+      // returned an AWS key, the message reads:
+      //
+      //   … dlpDirection=user dlp=ssn dlpDetail="ssn(1):*******6789"
+      //     dlpDirection=assistant dlp=aws_access_key dlpDetail="aws_access_key(1):…"
+      //
+      // and `dlp=aws_access_key` sits 62 characters after `dlpDirection=user` — well
+      // inside a plain `{0,80}`. So THIS rule fired, at critical, titled "Credential
+      // pasted into an AI chat", about a secret the MODEL produced. That is the one
+      // mistake this pair of rules exists to avoid: the description next door says the
+      // two are reported separately because a person pasting a secret is an incident
+      // about a person and a model handing one back is an incident about a system, and
+      // the remediation differs. A responder was being sent to the wrong one — told to
+      // talk to someone about a key they never pasted, while the retrieval corpus that
+      // actually holds it went unmentioned.
+      //
+      // `(?:(?!dlpDirection=)[^\n]){0,80}` is a bounded walk that stops at the next
+      // direction token, so each rule can only see its own side's findings. The shape
+      // gate accepts it (checked: a rejected pattern would silently disable the rule).
+      { field: "message", operator: "regex", value: "(?i)dlpDirection=user(?:(?!dlpDirection=)[^\\n]){0,80}dlp=[a-z_,]*(?:aws_access_key|anthropic_key|openai_key|github_token|google_api_key|slack_token|private_key|jwt|connection_string)" },
     ],
     ruleLogic: { type: "ai_content_dlp", sigmaId: "exsiem-ai-0050", atlasTechniqueId: "AML.T0057", owaspLlmId: "LLM02" },
     ruleType: "pattern_match",
@@ -552,7 +575,22 @@ const CONTENT_DLP_RULES: AiRule[] = [
       "A user's message contained a payment card number that passes the Luhn check, or a US SSN that satisfies the Social Security Administration's validity rules. Both are VALIDATED rather than shape-matched: an order number and an invoice reference look identical to a card and an SSN respectively, and shape-only matching is why most DLP feeds get ignored.",
     conditions: [
       { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
-      { field: "message", operator: "regex", value: "(?i)dlpDirection=user[^\\n]{0,80}dlp=[a-z_,]*(?:credit_card|ssn)" },
+      // Tempered for symmetry, and NOT because a crossing was demonstrated here —
+      // measured, this one could not cross. The gap from `dlpDirection=user` to the
+      // assistant's `dlp=` is whatever the user side's own tokens occupy, and the two
+      // real measurements are 63 characters when the user side is an SSN (which is
+      // how the credential rule above was caught, 63 being under its 80) and 94 when
+      // the user side is an AWS key. For THIS rule the user side has to be a secret
+      // before there is anything to misattribute, and every secret kind's name plus
+      // its redacted sample is long enough to push the gap past 80 — `aws_access_key`
+      // alone accounts for 34 of it twice over.
+      //
+      // So the fix here is preventive, which is worth saying plainly rather than
+      // dressing up as a second finding: correctness that rests on how long a
+      // redaction happens to be is not correctness, and the next secret pattern
+      // somebody adds decides it. The gate pins this one in SOURCE for that reason —
+      // no behavioural case can fail if the defect is reintroduced.
+      { field: "message", operator: "regex", value: "(?i)dlpDirection=user(?:(?!dlpDirection=)[^\\n]){0,80}dlp=[a-z_,]*(?:credit_card|ssn)" },
     ],
     ruleLogic: { type: "ai_content_dlp", sigmaId: "exsiem-ai-0051", atlasTechniqueId: "AML.T0057", owaspLlmId: "LLM02" },
     ruleType: "pattern_match",
@@ -569,7 +607,14 @@ const CONTENT_DLP_RULES: AiRule[] = [
       "A MODEL RESPONSE carried key or token material. Reported separately from a user paste on purpose: a person putting a secret in is an incident about a person, a model handing one back is an incident about a system — most often a retrieval corpus or a project knowledge base that contains secrets it should not. The remediation differs, so merging the two produces an alert nobody can act on.",
     conditions: [
       { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
-      { field: "message", operator: "regex", value: "(?i)dlpDirection=assistant[^\\n]{0,80}dlp=[a-z_,]*(?:aws_access_key|anthropic_key|openai_key|github_token|google_api_key|slack_token|private_key|jwt|connection_string)" },
+      // Tempered for the same reason as its twin, and like the regulated rule above
+      // this one is PREVENTIVE: only the USER rule was measurably wrong, because the
+      // emitter writes the user side first and the assistant side last, so the
+      // assistant window has nothing after it to run into. That is an accident of
+      // field order, not a property anybody promised — one inserted field and this
+      // rule reads the user's secret the same way — and it is pinned in source, since
+      // no behavioural case can fail while the order holds.
+      { field: "message", operator: "regex", value: "(?i)dlpDirection=assistant(?:(?!dlpDirection=)[^\\n]){0,80}dlp=[a-z_,]*(?:aws_access_key|anthropic_key|openai_key|github_token|google_api_key|slack_token|private_key|jwt|connection_string)" },
     ],
     ruleLogic: { type: "ai_content_dlp", sigmaId: "exsiem-ai-0052", atlasTechniqueId: "AML.T0057", owaspLlmId: "LLM02" },
     ruleType: "pattern_match",
@@ -631,7 +676,23 @@ const AGENT_IDENTITY_RULES: AiRule[] = [
     conditions: [
       { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)\\[AIS\\] decision=deny" },
-      { field: "message", operator: "regex", value: "(?i)reason=\"(?:instance|agent type) revoked" },
+      // THE THIRD REVOCATION SCOPE WAS MISSING, and it is the one that matters most.
+      // `livenessDenial` in agentIdentityService returns three revocation reasons:
+      // `instance revoked: …`, `agent type revoked: …` and `owning principal
+      // revoked: …`. This rule read the first two. Measured against the emitter's own
+      // template, a request from an agent whose OWNER had been revoked was denied and
+      // raised nothing.
+      //
+      // The owning-principal scope is, in that module's own words, "the
+      // compromised-account scope": you revoke the human's principal when their
+      // account is taken over, and every agent they own must stop. An agent still
+      // acting after that means either the kill signal is not being honoured or
+      // somebody else is holding its key — which is the whole subject of this rule,
+      // arriving by the route that implies an attacker rather than a cleanup.
+      //
+      // `identity expired` stays out, deliberately: an expired identity is a clock,
+      // not a containment decision, and it is denied in the ordinary course of business.
+      { field: "message", operator: "regex", value: "(?i)reason=\"(?:instance|agent type|owning principal) revoked" },
     ],
     ruleLogic: { type: "ai_agent_identity", sigmaId: "exsiem-ai-0060", atlasTechniqueId: "AML.T0053", owaspLlmId: "LLM06" },
     ruleType: "pattern_match",

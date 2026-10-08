@@ -49,6 +49,30 @@ three above drifted apart in the first place.
 | `docs/CONFIGURATION.md` | The environment-variable reference. Every setting gets an entry here. |
 | `CHANGELOG.md` / README banner | Written by the release tool. Never by hand. |
 
+## A new test file carries the ExSIEM label on its first line
+
+The release process expects every new test file to open with
+
+```
+/** ExSIEM — release regression test. */      (TypeScript)
+# ExSIEM — release regression test.           (shell)
+```
+
+as the **first** line. This is not decoration: the 2.1366.0 differential retest withheld
+an unconditional GO over nine new test files that lacked it (EXSIEM-105-002), and the only
+record of the rule was that report. It is written here now, and
+`tests/exsiem-label-policy.test.ts` enforces it.
+
+`tests/fixtures/exsiem-label-baseline.json` exempts the 1,180 files that predate the
+policy, and only shrinks — the same shape as the lint and env-reference ratchets. A file
+added from now on is not on that list, so it must carry the label. Label an old file and
+the gate asks you to run `--write`, so the exemption list cannot outlive the files it
+excuses.
+
+A mention of ExSIEM further down a docstring does **not** count. One of the nine was
+reported as already labelled when all it had was the product name in a prose sentence on
+line 2.
+
 ## Never hand-edit the release surfaces
 
 `tools/release-notes.mjs` writes `VERSION`, `package.json`, `package-lock.json`,

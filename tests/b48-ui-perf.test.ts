@@ -121,7 +121,10 @@ console.log("\n=== PERF-03: /siem-alerts caps what reaches the DOM ===");
   ok(/setAlertsShown\(\(n\) => n \+ ALERTS_PAGE\)/.test(page),
     "Show more reveals the rest");
   // Two things the cap must NOT change.
-  ok(/setSelectedAlertIds\(new Set\(filteredAlerts\.map\(\(a: Alert\) => a\.id\)\)\)/.test(page),
+  // Since tests/alert-selection-follows-the-filter.test.ts the ids pass
+  // through selectAllWithin (capped at the server's bulk limit); the
+  // population is still the FILTERED list, never the rendered window.
+  ok(/selectAllWithin\(filteredAlerts\.map\(\(a: Alert\) => a\.id\), BULK_ALERT_MAX\)/.test(page),
     "'Select all' still selects every FILTERED alert, not just the rendered window");
   ok(/const kpiTotal = mAlerts\?\.total \?\? alertsTotal/.test(page),
     "…and the KPI cards still read global totals from /metrics/realtime, not the list");

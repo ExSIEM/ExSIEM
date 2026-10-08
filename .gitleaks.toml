@@ -1,0 +1,28 @@
+# gitleaks configuration — .github/workflows/security-scan.yml runs it on
+# every push and pull request.
+#
+# A SIEM ships secret-SHAPED content on purpose: detection corpora with
+# fake AWS/GitHub/private keys for the rules to match, deception honeytokens
+# (AWS's own documented EXAMPLE pair in server/deceptionEngine.ts, a planted
+# OpenSSH key in agent/exsiem-decoy.js), and synthetic API keys in tests.
+# Those paths are allowlisted here. Everything else that gitleaks finds in
+# the history today — placeholder values in README/docs/CI fixtures — is
+# pinned by exact fingerprint in .gitleaksignore, so the gate fails only on
+# a NEW finding. Refresh .gitleaksignore deliberately (see the workflow)
+# rather than widening this allowlist.
+
+title = "ExSIEM"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Intentional secret-shaped content"
+paths = [
+  '''^tests/''',
+  '''^agent/exsiem-decoy\.js$''',
+  '''^server/deceptionEngine\.ts$''',
+  '''^tools/lib/mock-seclog-templates\.mjs$''',
+  '''(^|/)package-lock\.json$''',
+  '''(^|/)pnpm-lock\.yaml$''',
+]

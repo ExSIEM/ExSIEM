@@ -224,7 +224,10 @@ async function main() {
       "the Attach-to-case mutation passes the row's own tenantId, right alongside the raw payload");
 
     const routes = read("server/caseRoutes.ts");
-    ok(/sourceTenantId: varchar\("source_tenant_id"\)\.references\(\(\) => tenants\.id\)/.test(routes),
+    // ON DELETE CASCADE like every other tenant reference (tests/tenant-delete-
+    // cascades pins that no tenant FK is left NO ACTION): the reference is the
+    // binding; the delete rule is the cascade gate's subject, not this one's.
+    ok(/sourceTenantId: varchar\("source_tenant_id"\)\.references\(\(\) => tenants\.id, \{ onDelete: "cascade" \}\)/.test(routes),
       "the case_evidence pgTable declares source_tenant_id with a tenants FK");
     ok(/source_tenant_id VARCHAR REFERENCES tenants\(id\)/.test(routes),
       "the boot-time CREATE TABLE for new installs carries the column too");

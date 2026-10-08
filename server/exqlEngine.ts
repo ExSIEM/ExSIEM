@@ -87,6 +87,10 @@ import {
 import { backfillJoinSourceIp } from "./exqlJoinEvidence";
 import { applyUrldecode, applyBase64decode, applyLen, applySplit, applyCoalesce, applyConcatv, applyReplace } from "./exqlRowTransforms";
 import { pipelineComputedFieldNames } from "./exqlComputedFields";
+import { parseTimeRange, resolveTimeRange, buildTimeRange, EXQL_PIPE_FIRST_RX, type ExqlTimeRange } from "./exqlTimeWindow";
+import { whereLeaves, leafFieldToken, EXQL_WHERE_FIELD_RX } from "./exqlWhereLeaves";
+import { unquoteLiteral, closest, splitPipesSafe } from "./exqlTextHelpers";
+import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
 import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
 import { eq, and, or, desc, asc, sql, gte, lte, ne, ilike, not, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
@@ -295,7 +299,7 @@ interface ParsedQuery {
   source: ExQLSource;
   filters: Filter[];
   pipes: Pipe[];
-  timeRange?: { start?: Date; end?: Date };
+  timeRange?: ExqlTimeRange;
   limit: number;
 }
 
@@ -757,173 +761,9 @@ interface Pipe {
 }
 
 // ── Time Parsing ─────────────────────────────────────────────────────────────
-
-/**
- * Mask every quoted span (double- or single-quoted, backslash-escape aware,
- * same scan the pipe-splitter below already uses) to spaces, preserving the
- * string's length and its quote characters. A caller matches a regex against
- * the masked copy and then removes the SAME span from the real string by
- * position (`match.index`/`match[0].length`) — never by `.replace(text, "")`,
- * which would target the first textual occurrence even when that occurrence
- * sits inside a quote the regex was never meant to see.
- *
- * M-102-01 (Differential Hotfix Assessment, 2026-10-01): parseTimeRange()
- * used to match straight against the raw query, so `message:"last 1h"` had
- * its quoted literal read as a real relative-time window — the quoted text
- * vanished from the filter and an unrelated 1-hour clock window got injected
- * in its place.
- */
-export function maskQuotedLiterals(s: string): string {
-  let out = "";
-  let inQ: string | null = null;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (!inQ && (c === '"' || c === "'")) { inQ = c; out += c; }
-    else if (inQ && c === inQ && s[i - 1] !== "\\") { inQ = null; out += c; }
-    else if (inQ) out += " ";
-    else out += c;
-  }
-  return out;
-}
-
-/** Remove a regex match found against a MASKED copy from the real string, by position. */
-function stripMatchByPosition(real: string, m: RegExpMatchArray): string {
-  const idx = m.index ?? real.indexOf(m[0]);
-  return (real.slice(0, idx) + real.slice(idx + m[0].length)).trim();
-}
-
-export function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: string } {
-  let start: Date | undefined;
-  let end: Date | undefined;
-  let cleaned = query;
-
-  // Named ranges: today, yesterday, this week, this month, this year, last week, last month, last quarter, last year
-  const namedMatch = maskQuotedLiterals(cleaned).match(/\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/i);
-  if (namedMatch) {
-    const now = new Date();
-    const name = namedMatch[1].toLowerCase().replace(/\s+/g, " ");
-    if (name === "today") {
-      start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      end = now;
-    } else if (name === "yesterday") {
-      // Use the calendar constructor (like the other named ranges), not a fixed
-      // 86,400,000 ms subtraction: on a DST-transition day the previous day isn't
-      // exactly 24h, so ms-subtraction dropped the 00:00–01:00 slice of yesterday.
-      start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-      end = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    } else if (name === "this week") {
-      const day = now.getDay();
-      const offset = day === 0 ? 6 : day - 1;
-      start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset);
-      end = now;
-    } else if (name === "this month") {
-      start = new Date(now.getFullYear(), now.getMonth(), 1);
-      end = now;
-    } else if (name === "this year") {
-      start = new Date(now.getFullYear(), 0, 1);
-      end = now;
-    } else if (name === "last week") {
-      const day = now.getDay();
-      const offset = day === 0 ? 6 : day - 1;
-      const thisMonday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset);
-      // Calendar-day arithmetic (a DST change inside the week makes it != 168h).
-      start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset - 7);
-      end = thisMonday;
-    } else if (name === "last month") {
-      const d = new Date(now.getFullYear(), now.getMonth(), 1);
-      start = new Date(d.getFullYear(), d.getMonth() - 1, 1);
-      end = d;
-    } else if (name === "last quarter") {
-      const q = Math.floor(now.getMonth() / 3);
-      if (q === 0) {
-        start = new Date(now.getFullYear() - 1, 9, 1);
-        end = new Date(now.getFullYear(), 0, 1);
-      } else {
-        start = new Date(now.getFullYear(), (q - 1) * 3, 1);
-        end = new Date(now.getFullYear(), q * 3, 1);
-      }
-    } else if (name === "last year") {
-      start = new Date(now.getFullYear() - 1, 0, 1);
-      end = new Date(now.getFullYear(), 0, 1);
-    }
-    cleaned = stripMatchByPosition(cleaned, namedMatch);
-  }
-
-  // "last Nh" / "last Nd" / "last Nm" / "last Nw"
-  if (!start) {
-    const lastMatch = maskQuotedLiterals(cleaned).match(/\blast\s+(\d+)\s*(h|hr|hour|hours|d|day|days|m|min|minute|minutes|w|week|weeks)\b/i);
-    if (lastMatch) {
-      const n = parseInt(lastMatch[1]);
-      if (n <= 0 || n > 10000) throw new Error(`Invalid time range value: ${n}. Must be between 1 and 10000.`);
-      const unit = lastMatch[2].charAt(0).toLowerCase();
-      const ms = unit === "h" ? n * 3600000 : unit === "d" ? n * 86400000 : unit === "w" ? n * 604800000 : n * 60000;
-      start = new Date(Date.now() - ms);
-      end = new Date();   // implicit upper bound: exclude future-dated records
-      cleaned = stripMatchByPosition(cleaned, lastMatch);
-    }
-  }
-
-  // "from YYYY-MM-DD to YYYY-MM-DD" / "from YYYY-MM-DD"
-  if (!start) {
-    const fromToMatch = maskQuotedLiterals(cleaned).match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+to\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
-    if (fromToMatch) {
-      const ds = new Date(fromToMatch[1].replace(" ", "T"));
-      const de = new Date(fromToMatch[2].replace(" ", "T") + (fromToMatch[2].length === 10 ? "T23:59:59Z" : ""));
-      if (!isNaN(ds.getTime())) start = ds;
-      if (!isNaN(de.getTime())) end = de;
-      cleaned = stripMatchByPosition(cleaned, fromToMatch);
-    } else {
-      const fromMatch = maskQuotedLiterals(cleaned).match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
-      if (fromMatch) {
-        const d = new Date(fromMatch[1].replace(" ", "T"));
-        if (!isNaN(d.getTime())) start = d;
-        cleaned = stripMatchByPosition(cleaned, fromMatch);
-      }
-    }
-  }
-
-  // "since YYYY-MM-DD[T...]"
-  if (!start) {
-    const sinceMatch = maskQuotedLiterals(cleaned).match(/\bsince\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
-    if (sinceMatch) {
-      const d = new Date(sinceMatch[1].replace(" ", "T"));
-      if (!isNaN(d.getTime())) start = d;
-      cleaned = stripMatchByPosition(cleaned, sinceMatch);
-    }
-  }
-
-  // "after YYYY-MM-DD[[ T]HH:MM[:SS][Z|±HH:MM]]"
-  const afterMatch = maskQuotedLiterals(cleaned).match(/\bafter\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
-  if (afterMatch) {
-    const d = new Date(afterMatch[1].replace(" ", "T"));
-    if (!isNaN(d.getTime())) start = d;
-    cleaned = stripMatchByPosition(cleaned, afterMatch);
-  }
-
-  // "before YYYY-MM-DD[[ T]HH:MM[:SS][Z|±HH:MM]]"
-  const beforeMatch = maskQuotedLiterals(cleaned).match(/\bbefore\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
-  if (beforeMatch) {
-    const d = new Date(beforeMatch[1].replace(" ", "T"));
-    if (!isNaN(d.getTime())) end = d;
-    cleaned = stripMatchByPosition(cleaned, beforeMatch);
-  }
-
-  // "between YYYY-MM-DD[T...] and YYYY-MM-DD[T...]"
-  const betweenMatch = maskQuotedLiterals(cleaned).match(/\bbetween\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+and\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
-  if (betweenMatch) {
-    const ds = new Date(betweenMatch[1].replace(" ", "T"));
-    // Extend a bare end date to end-of-day so the range is INCLUSIVE (end is
-    // applied with lte). Without this `between 2024-01-01 and 2024-01-10` parsed
-    // the end as Jan-10 00:00 and excluded all of Jan 10 — while the sibling
-    // `from … to …` clause (which does append end-of-day) included it.
-    const de = new Date(betweenMatch[2].replace(" ", "T") + (betweenMatch[2].length === 10 ? "T23:59:59Z" : ""));
-    if (!isNaN(ds.getTime())) start = ds;
-    if (!isNaN(de.getTime())) end = de;
-    cleaned = stripMatchByPosition(cleaned, betweenMatch);
-  }
-
-  return { start, end, cleaned };
-}
+// Lives in ./exqlTimeWindow.ts (parse once, resolve the window at execution
+// time); re-exported here so existing imports keep resolving.
+export { maskQuotedLiterals, parseTimeRange } from "./exqlTimeWindow";
 
 /**
  * True when the query already carries SOMETHING the engine will turn into a
@@ -950,7 +790,7 @@ export function parseTimeRange(query: string): { start?: Date; end?: Date; clean
 export function queryHasExplicitTimeToken(query: string): boolean {
   try {
     const { timeRange } = parseExQLQuery(query);
-    return !!(timeRange?.start || timeRange?.end);
+    return !!(timeRange?.start || timeRange?.end) && !timeRange?.implicit;
   } catch {
     return true;
   }
@@ -961,7 +801,7 @@ export function queryHasExplicitTimeToken(query: string): boolean {
 const _PARSE_CACHE_MAX = 512;
 const _parseCache = new Map<string, ParsedQuery>();
 
-const _MAX_QUERY_LENGTH = 8_000;
+const _MAX_QUERY_LENGTH = EXQL_MAX_QUERY_CHARS;
 
 // ── Opaque observable protection (B52-EXQL-001) ─────────────────────────────
 // Keyword extraction strips routing words with dozens of \b-anchored global
@@ -1032,14 +872,27 @@ function parseExQL(rawQuery: string): ParsedQuery {
     // LRU: move to end by delete+re-insert
     _parseCache.delete(rawQuery);
     _parseCache.set(rawQuery, cached);
-    return cached;
+    return withCurrentWindow(cached);
   }
   const result = _parseExQLRaw(rawQuery);
   if (_parseCache.size >= _PARSE_CACHE_MAX) {
     _parseCache.delete(_parseCache.keys().next().value!);  // evict LRU (oldest = first in Map)
   }
   _parseCache.set(rawQuery, result);
-  return result;
+  return withCurrentWindow(result);
+}
+
+// A cached parse is a recipe: a relative window (`last 24h`, `yesterday`) is
+// re-resolved against the clock of THIS execution, on a shallow copy, so the
+// cache entry itself never carries a frozen answer (server/exqlTimeWindow.ts).
+function withCurrentWindow(parsed: ParsedQuery): ParsedQuery {
+  return parsed.timeRange?.relative ? { ...parsed, timeRange: resolveTimeRange(parsed.timeRange) } : parsed;
+}
+
+// The cached parse path, for gates that must prove the cache resolves the
+// window at execution time. Not part of the public API.
+export function parseExQLCached(query: string): ParsedQuery {
+  return parseExQL(query);
 }
 
 function _parseExQLRaw(rawQuery: string): ParsedQuery {
@@ -1080,14 +933,19 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       rawQueryFixed = pipes.length ? `${base} | ${pipes.join(" | ")}` : base;
     }
   }
-  if (/^(count\s+by|top\s+\d+|rare\s+\d+|stats\s+|timechart\s+|sort\s+|table\s+|dedup\s+|head\s+\d+|tail\s+\d+|regex\s+|where\s+|eval\s+|ioclookup\s+|risk\b|streamstats\s+|eventstats\s+|delta\s+|accum\s+|transaction\s+|extract\s+|multistats\s+)/i.test(rawQueryFixed)) {
-    rawQueryFixed = "last 24h | " + rawQueryFixed;
+  // A pipe-first query gets an EMPTY base here and the engine's 24-hour
+  // default window below, flagged implicit — not a textual `last 24h`, which
+  // read back as the analyst's own token (server/exqlTimeWindow.ts).
+  let implicitBase = false;
+  if (EXQL_PIPE_FIRST_RX.test(rawQueryFixed)) {
+    rawQueryFixed = "| " + rawQueryFixed;
+    implicitBase = true;
   }
   // makeresults as standalone query — treat it as a pipe after a dummy base
   if (/^makeresults\b/i.test(rawQueryFixed)) {
     rawQueryFixed = "last 1h | " + rawQueryFixed;
   }
-  const { start: parsedStart, end: parsedEnd, cleaned } = parseTimeRange(rawQueryFixed);
+  const { start: parsedStart, end: parsedEnd, cleaned, relative } = parseTimeRange(rawQueryFixed);
   let start = parsedStart;
   let end = parsedEnd;
 
@@ -1105,7 +963,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   const tail = seg.trim(); if (tail) segments.push(tail);
 
   if (segments.length === 0) {
-    return { source: "logs", filters: [], pipes: [], timeRange: (start || end) ? { start, end } : undefined, limit: 1000 };
+    return { source: "logs", filters: [], pipes: [], timeRange: buildTimeRange(start, end, relative, implicitBase), limit: 1000 };
   }
 
   const baseSegment = cleaned.startsWith("|") ? "" : segments[0];
@@ -2465,11 +2323,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
             const negOp = negated[inner.operator];
             return negOp ? { ...inner, operator: negOp } : inner;
           }
-          const bMatch = clause.match(/^([\w.]+)\s+between\s+(['"]?)([^'"]+?)\2\s+and\s+(['"]?)([^'"]+?)\4$/i);
+          const bMatch = clause.match(/^(@?[\w.]+)\s+between\s+(['"]?)([^'"]+?)\2\s+and\s+(['"]?)([^'"]+?)\4$/i);
           if (bMatch) { const nf = normalizeField(bMatch[1]); return { field: nf, rawField: bMatch[1] !== nf ? bMatch[1] : undefined, operator: "between", value: bMatch[3].trim(), value2: bMatch[5].trim() }; }
-          const nMatch = clause.match(/^([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
+          const nMatch = clause.match(/^(@?[\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
           if (nMatch) { const nf = normalizeField(nMatch[1]); return { field: nf, rawField: nMatch[1] !== nf ? nMatch[1] : undefined, operator: nMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null", value: "" }; }
-          const wMatch = clause.match(/^([\w.]+)\s*(=~|!~|==|!=|>=|<=|>|<|=|not\s+ilike|not\s+like|ilike|like|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in_referenceset|in_referenceset|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
+          const wMatch = clause.match(/^(@?[\w.]+)\s*(=~|!~|==|!=|>=|<=|>|<|=|not\s+ilike|not\s+like|ilike|like|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in_referenceset|in_referenceset|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
           if (wMatch) {
             const nf = normalizeField(wMatch[1]);
             const rawOp = wMatch[2].toLowerCase().replace(/\s+/g, "_");
@@ -2482,7 +2340,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
               rawOp === "like" ? "ilike" :
               rawOp === "not_like" ? "not_ilike" : rawOp
             ) as Filter["operator"];
-            return { field: nf, rawField: wMatch[1] !== nf ? wMatch[1] : undefined, operator: op, value: wMatch[4].trim() };
+            return { field: nf, rawField: wMatch[1] !== nf ? wMatch[1] : undefined, operator: op, value: unquoteLiteral(wMatch[4].trim(), wMatch[3]) };
           }
           // field:value shortcut INSIDE a where clause (V72-AI-001). The AI
           // generator — and any analyst copying base-filter syntax — writes
@@ -2495,10 +2353,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           // Accept the colon form with the same alias map as everything else
           // (src → sourceIp); numeric/IP-shaped values compare exact, text
           // values match contains — the base-filter semantics.
-          const cMatch = clause.match(/^([\w.]+):(?:(['"])(.+?)\2|(\S+))$/);
+          const cMatch = clause.match(/^(@?[\w.]+):(?:(['"])(.+?)\2|(\S+))$/);
           if (cMatch) {
             const nf = normalizeField(cMatch[1]);
-            const val = (cMatch[3] ?? cMatch[4]).trim();
+            const val = cMatch[3] !== undefined ? unquoteLiteral(cMatch[3].trim(), cMatch[2]) : cMatch[4].trim();
             const exactish = /^[0-9.:a-fA-F]+$/.test(val) && /\d/.test(val);
             return { field: nf, rawField: cMatch[1] !== nf ? cMatch[1] : undefined, operator: exactish ? "=" : "contains", value: val };
           }
@@ -2572,7 +2430,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
         // Single between clause — must be checked BEFORE compound AND split because
         // "between N and M" contains the word "and" which would be misidentified as a compound AND
-        const betweenMatch = seg.match(/where\s+([\w.]+)\s+between\s+"?([^"]+?)"?\s+and\s+"?([^"]+?)"?$/i);
+        const betweenMatch = seg.match(/where\s+(@?[\w.]+)\s+between\s+"?([^"]+?)"?\s+and\s+"?([^"]+?)"?$/i);
         if (betweenMatch) {
           pipes.push({ type: "where", args: { field: normalizeField(betweenMatch[1]), operator: "between", value: betweenMatch[2].trim(), value2: betweenMatch[3].trim() } });
           break;
@@ -2629,7 +2487,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         }
 
         // Single clause
-        const nullMatch = seg.match(/where\s+([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
+        const nullMatch = seg.match(/where\s+(@?[\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
         if (nullMatch) {
           const op = nullMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null";
           const nf = normalizeField(nullMatch[1]);
@@ -2824,7 +2682,13 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         const fieldsPart = valEqMatch
           ? seg.replace(/^fillnull\s+/i, "").replace(/\bvalue=[^\s]+/i, "").trim()
           : "";
-        const specificFields = fieldsPart ? fieldsPart.split(/\s+/).filter(Boolean) : [];
+        // normalizeField, same as dedup/rename/extract/coalesce above: without it,
+        // `fillnull source_ip value=unknown` kept the alias spelling verbatim, and
+        // the executor's `out[key]` check read a key ("source_ip") that never
+        // exists on a row (the real property is "sourceIp") — always undefined,
+        // so it ALWAYS fired, bolting a bogus `source_ip` column onto every row
+        // while the real `sourceIp` field, null or not, was never touched.
+        const specificFields = fieldsPart ? fieldsPart.split(/\s+/).filter(Boolean).map(normalizeField) : [];
         pipes.push({ type: "fillnull", args: { value: fillValue, fields: specificFields } });
         break;
       }
@@ -3037,7 +2901,17 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         const spanUnitRaw = spanMatch2?.[2] || "";
         const spanUnit = spanUnitRaw === "M" ? "M" : spanUnitRaw.toLowerCase();
         const spanMs: Record<string, number> = { s: 1000, m: 60000, h: 3600000, d: 86400000, w: 604800000, M: 2592000000, y: 31536000000 };
-        const span = spanUnit && spanMs[spanUnit] ? spanNum * spanMs[spanUnit] : spanNum;
+        // `span=0` (or a negative span, from a typo like span=-10) parses fine —
+        // the regex only requires digits, with no minimum — and then both bin
+        // executors divide by it: `Math.floor(val / span) * span`. At span=0 that's
+        // `Infinity * 0 = NaN`, silently labeling every row's bucket "NaN-NaN"; for
+        // a timestamp field (spanUnit set) it's worse — `new Date(NaN).toISOString()`
+        // THROWS a RangeError, taking the whole request down instead of just mislabeling
+        // one field. A non-positive span can't bucket anything meaningfully anyway
+        // (and a negative one inverts the "lo-hi" label), so fall back to the same
+        // default (10) used when span= is omitted entirely.
+        const safeSpanNum = spanNum > 0 ? spanNum : 10;
+        const span = spanUnit && spanMs[spanUnit] ? safeSpanNum * spanMs[spanUnit] : safeSpanNum;
         pipes.push({ type: "bin", args: { field: binField, span, spanUnit, as: asMatch?.[1] || `${binField}_bin` } });
         break;
       }
@@ -3288,7 +3162,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     source,
     filters,
     pipes,
-    timeRange: (start || end) ? { start, end } : undefined,
+    timeRange: buildTimeRange(start, end, relative, implicitBase),
     limit: 1000,
   };
 }
@@ -3309,7 +3183,7 @@ function normalizeField(field: string): string {
     action: "action", act: "action",
     hostname: "hostname", host: "hostname", fqdn: "hostname",
     message: "message", msg: "message", log: "message", description: "message",
-    timestamp: "timestamp", time: "timestamp", ts: "timestamp", datetime: "timestamp",
+    timestamp: "timestamp", "@timestamp": "timestamp", time: "timestamp", ts: "timestamp", datetime: "timestamp",
     status: "status", state: "status",
     // `entity` resolves to the real `user` column (mirrors username/account/uname).
     // It previously mapped to "username", which is NOT a column on security_logs —
@@ -3407,6 +3281,39 @@ const ALLOWED_EXQL_FIELDS = new Set([
   // agent fields
   "agentVersion",
 ]);
+
+// EXQL-BLADE-001: per-source `where`-field allowlists for the non-`logs`
+// BLADE sources. Each source's executor (executeExQL's switch, below) builds
+// its SQL conditions from a narrow if-else chain rather than the generic
+// ExNorm-aware buildCondition the `logs` source uses — a field this chain
+// doesn't recognize is otherwise silently dropped from the filter instead of
+// erroring, so the query executes as if the `where` clause wasn't there and
+// returns the full unfiltered table. These sets are the single source of
+// truth for both the executor (which throws ExQLUnsupportedFieldError for
+// anything outside them, mirroring the pre-existing `iocs` fix,
+// FOCUSED-SEARCH-007) and validateExQL (which flags them as unknown fields
+// up front) — declared once here so the two can never drift apart.
+const ANOMALIES_WHERE_FIELDS = new Set(["severity", "sourceIp", "status", "username", "entity", "user", "message", "type", "anomalyType"]);
+const PROFILES_WHERE_FIELDS = new Set(["username", "user", "entity", "message", "severity", "riskLevel", "department", "riskScore"]);
+const IOC_WHERE_FIELDS = new Set(["message", "value", "type", "severity", "threatLevel", "source", "isActive", "confidence"]);
+const ASSETS_WHERE_FIELDS = new Set(["message", "name", "hostname", "sourceIp", "ipAddress", "status", "type", "assetType", "criticality", "department", "owner", "operatingSystem", "os", "macAddress"]);
+const RULES_WHERE_FIELDS = new Set(["message", "name", "title", "severity", "outputSeverity", "status", "isEnabled", "type", "ruleType", "category", "triggerCount", "lastTriggered"]);
+const USERS_WHERE_FIELDS = new Set(["user", "username", "message", "role", "level", "status", "mfaEnabled", "email"]);
+const PLAYBOOKS_WHERE_FIELDS = new Set(["message", "name", "title", "category", "status", "isEnabled", "type", "triggerType", "priority", "failureCount"]);
+const AGENTS_WHERE_FIELDS = new Set(["message", "name", "hostname", "sourceIp", "ipAddress", "status", "type", "lastSeen", "agentVersion"]);
+// Maps a BLADE source name to its where-field allowlist, for validateExQL's
+// per-source check. `iocs` is intentionally excluded: its executor already
+// throws ExQLUnsupportedFieldError at execution time (a harder guarantee
+// than a static warning), so re-validating it here would be redundant.
+const BLADE_SOURCE_WHERE_FIELDS: Record<string, ReadonlySet<string>> = {
+  anomalies: ANOMALIES_WHERE_FIELDS,
+  profiles: PROFILES_WHERE_FIELDS,
+  assets: ASSETS_WHERE_FIELDS,
+  rules: RULES_WHERE_FIELDS,
+  users: USERS_WHERE_FIELDS,
+  playbooks: PLAYBOOKS_WHERE_FIELDS,
+  agents: AGENTS_WHERE_FIELDS,
+};
 
 // Actual columns that exist on the security_logs table — used to distinguish computed pipe
 // outputs (riskScore from risk pipe, running_count from streamstats, etc.) from real DB columns.
@@ -3581,7 +3488,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
 
   const t0 = Date.now();
 
-  if (!query || query.trim().length === 0 || query.length > 4000) {
+  if (!query || query.trim().length === 0 || query.length > EXQL_MAX_QUERY_CHARS) {
     return { success: false, query, rows: [], totalCount: 0, executionMs: 0, columns: [], error: "Query too long or empty" };
   }
 
@@ -5648,17 +5555,34 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const conditions: any[] = tenantId ? [eq(uebaAnomalies.tenantId, tenantId)] : [];
         if (parsed.timeRange?.start) conditions.push(gte(uebaAnomalies.detectedAt, parsed.timeRange.start));
         if (parsed.timeRange?.end)   conditions.push(lte(uebaAnomalies.detectedAt, parsed.timeRange.end));
-        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
-          if (f.field === "severity") conditions.push(eq(uebaAnomalies.severity, f.value));
-          else if (f.field === "sourceIp") conditions.push(eq(uebaAnomalies.sourceIp, f.value));
-          else if (f.field === "status")   conditions.push(eq(uebaAnomalies.status, f.value as any));
-          else if (f.field === "username" || f.field === "entity" || f.field === "user") {
-            conditions.push(sql`EXISTS (SELECT 1 FROM ueba_user_profiles p WHERE p.id = ${uebaAnomalies.userProfileId} AND p.username ILIKE ${"%" + escapeLike(f.value) + "%"})`);
+        // EXQL-BLADE-001: a field this executor cannot compile must be a
+        // structured error, never silently dropped — mirrors the `iocs`
+        // allowlist (FOCUSED-SEARCH-007). The engine's own documented example
+        // `blade:anomalies | where anomalyType contains login` used to return
+        // every anomaly: the parser emits field "anomalyType", but this loop
+        // only ever checked "type".
+        for (const f of collectQueryFilters(parsed)) {
+          if (!ANOMALIES_WHERE_FIELDS.has(f.field)) {
+            const supported = ["severity", "sourceIp", "status", "username", "message", "type", "anomalyType"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the anomalies source. Supported fields: ${supported.join(", ")}.`,
+              "anomalies", supported);
           }
-          else if (f.field === "message") conditions.push(ilike(uebaAnomalies.description, `%${escapeLike(f.value)}%`));
-          else if (f.field === "type")    conditions.push(ilike(uebaAnomalies.anomalyType, `%${escapeLike(f.value)}%`));
         }
-        applyWhereOr(parsed.pipes, uebaAnomalies, conditions);
+        const compileAnomaliesFilter = (f: Filter): any => {
+          if (f.field === "severity") return eq(uebaAnomalies.severity, f.value);
+          if (f.field === "sourceIp") return eq(uebaAnomalies.sourceIp, f.value);
+          if (f.field === "status")   return eq(uebaAnomalies.status, f.value as any);
+          if (f.field === "username" || f.field === "entity" || f.field === "user") {
+            return sql`EXISTS (SELECT 1 FROM ueba_user_profiles p WHERE p.id = ${uebaAnomalies.userProfileId} AND p.username ILIKE ${"%" + escapeLike(f.value) + "%"})`;
+          }
+          if (f.field === "message") return ilike(uebaAnomalies.description, `%${escapeLike(f.value)}%`);
+          return ilike(uebaAnomalies.anomalyType, `%${escapeLike(f.value)}%`); // type | anomalyType
+        };
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          conditions.push(compileAnomaliesFilter(f));
+        }
+        applyWhereOrWith(parsed.pipes, compileAnomaliesFilter, conditions);
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
         if (aggPipe) return await executeAggregation(query, tenantId, uebaAnomalies, where, aggPipe, t0, parsed.pipes);
@@ -5676,24 +5600,39 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // ── UEBA PROFILES ─────────────────────────────────────────────────────
       case "profiles": {
         const conditions: any[] = tenantId ? [eq(uebaUserProfiles.tenantId, tenantId)] : [];
-        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
-          if (f.field === "username" || f.field === "user" || f.field === "entity" || f.field === "message") {
-            conditions.push(ilike(uebaUserProfiles.username, `%${escapeLike(f.value)}%`));
-          }
-          else if (f.field === "severity" || f.field === "riskLevel") conditions.push(eq(uebaUserProfiles.riskLevel, f.value));
-          else if (f.field === "department") conditions.push(ilike(uebaUserProfiles.department, `%${escapeLike(f.value)}%`));
-          else if (f.field === "riskScore") {
-            const val = parseFloat(f.value);
-            if (!isNaN(val)) {
-              if (f.operator === ">")  conditions.push(sql`${uebaUserProfiles.riskScore} > ${val}`);
-              else if (f.operator === ">=") conditions.push(sql`${uebaUserProfiles.riskScore} >= ${val}`);
-              else if (f.operator === "<")  conditions.push(sql`${uebaUserProfiles.riskScore} < ${val}`);
-              else if (f.operator === "<=") conditions.push(sql`${uebaUserProfiles.riskScore} <= ${val}`);
-              else conditions.push(eq(uebaUserProfiles.riskScore, val));
-            }
+        // EXQL-BLADE-001: fail closed on a field this executor cannot
+        // compile, same as `iocs`/`anomalies` — a silently-dropped filter
+        // reads as "everything matched" to an analyst.
+        for (const f of collectQueryFilters(parsed)) {
+          if (!PROFILES_WHERE_FIELDS.has(f.field)) {
+            const supported = ["username", "message", "riskLevel", "department", "riskScore"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the profiles source. Supported fields: ${supported.join(", ")}.`,
+              "profiles", supported);
           }
         }
-        applyWhereOr(parsed.pipes, uebaUserProfiles, conditions);
+        const compileProfilesFilter = (f: Filter): any => {
+          if (f.field === "username" || f.field === "user" || f.field === "entity" || f.field === "message") {
+            return ilike(uebaUserProfiles.username, `%${escapeLike(f.value)}%`);
+          }
+          if (f.field === "severity" || f.field === "riskLevel") return eq(uebaUserProfiles.riskLevel, f.value);
+          if (f.field === "department") return ilike(uebaUserProfiles.department, `%${escapeLike(f.value)}%`);
+          if (f.field === "riskScore") {
+            const val = parseFloat(f.value);
+            if (isNaN(val)) return undefined;
+            if (f.operator === ">")  return sql`${uebaUserProfiles.riskScore} > ${val}`;
+            if (f.operator === ">=") return sql`${uebaUserProfiles.riskScore} >= ${val}`;
+            if (f.operator === "<")  return sql`${uebaUserProfiles.riskScore} < ${val}`;
+            if (f.operator === "<=") return sql`${uebaUserProfiles.riskScore} <= ${val}`;
+            return eq(uebaUserProfiles.riskScore, val);
+          }
+          return undefined;
+        };
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          const c = compileProfilesFilter(f);
+          if (c) conditions.push(c);
+        }
+        applyWhereOrWith(parsed.pipes, compileProfilesFilter, conditions);
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
         const orderCol = sortPipe?.args?.direction === "asc" ? asc(uebaUserProfiles.riskScore) : desc(uebaUserProfiles.riskScore);
@@ -5722,9 +5661,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // a low-risk summary — a hunt for a missing indicator reads as
         // "everything matched". The allowlist mirrors exactly the branches in
         // the loop below; extending IOC filtering means adding to both.
-        const IOC_FIELDS = new Set(["message", "value", "type", "severity", "threatLevel", "source", "isActive", "confidence"]);
-        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
-          if (!IOC_FIELDS.has(f.field)) {
+        for (const f of collectQueryFilters(parsed)) {
+          if (!IOC_WHERE_FIELDS.has(f.field)) {
             // The parser's tag:/cat: shortcuts resolve to `category`, which
             // IOC entries do not carry — name the shortcut so the analyst
             // recognizes what they typed.
@@ -5735,24 +5673,28 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               "iocs", supported);
           }
         }
-        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
-          if (f.field === "message" || f.field === "value") conditions.push(ilike(iocEntries.value, `%${escapeLike(f.value)}%`));
-          else if (f.field === "type")   conditions.push(eq(iocEntries.type, f.value as any));
-          else if (f.field === "severity" || f.field === "threatLevel") conditions.push(eq(iocEntries.threatLevel, f.value as any));
-          else if (f.field === "source") conditions.push(ilike(iocEntries.source, `%${escapeLike(f.value)}%`));
-          else if (f.field === "isActive") conditions.push(eq(iocEntries.isActive, f.value === "true" || f.value === "1"));
-          else if (f.field === "confidence") {
+        const compileIocFilter = (f: Filter): any => {
+          if (f.field === "message" || f.field === "value") return ilike(iocEntries.value, `%${escapeLike(f.value)}%`);
+          if (f.field === "type")   return eq(iocEntries.type, f.value as any);
+          if (f.field === "severity" || f.field === "threatLevel") return eq(iocEntries.threatLevel, f.value as any);
+          if (f.field === "source") return ilike(iocEntries.source, `%${escapeLike(f.value)}%`);
+          if (f.field === "isActive") return eq(iocEntries.isActive, f.value === "true" || f.value === "1");
+          if (f.field === "confidence") {
             const val = parseInt(f.value);
-            if (!isNaN(val)) {
-              if (f.operator === ">")  conditions.push(sql`${iocEntries.confidence} > ${val}`);
-              else if (f.operator === ">=") conditions.push(sql`${iocEntries.confidence} >= ${val}`);
-              else if (f.operator === "<")  conditions.push(sql`${iocEntries.confidence} < ${val}`);
-              else if (f.operator === "<=") conditions.push(sql`${iocEntries.confidence} <= ${val}`);
-              else conditions.push(eq(iocEntries.confidence, val));
-            }
+            if (isNaN(val)) return undefined;
+            if (f.operator === ">")  return sql`${iocEntries.confidence} > ${val}`;
+            if (f.operator === ">=") return sql`${iocEntries.confidence} >= ${val}`;
+            if (f.operator === "<")  return sql`${iocEntries.confidence} < ${val}`;
+            if (f.operator === "<=") return sql`${iocEntries.confidence} <= ${val}`;
+            return eq(iocEntries.confidence, val);
           }
+          return undefined;
+        };
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          const c = compileIocFilter(f);
+          if (c) conditions.push(c);
         }
-        applyWhereOr(parsed.pipes, iocEntries, conditions);
+        applyWhereOrWith(parsed.pipes, compileIocFilter, conditions);
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
         if (aggPipe) return await executeAggregation(query, tenantId, iocEntries, where, aggPipe, t0, parsed.pipes);
@@ -5772,18 +5714,34 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // ── ASSETS ────────────────────────────────────────────────────────────
       case "assets": {
         const conditions: any[] = tenantId ? [eq(networkAssets.tenantId, tenantId)] : [];
-        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
-          if (f.field === "message" || f.field === "name")   conditions.push(ilike(networkAssets.name, `%${escapeLike(f.value)}%`));
-          else if (f.field === "hostname")   conditions.push(ilike(networkAssets.hostname, `%${escapeLike(f.value)}%`));
-          else if (f.field === "sourceIp" || f.field === "ipAddress") conditions.push(eq(networkAssets.ipAddress, f.value));
-          else if (f.field === "status")     conditions.push(eq(networkAssets.status, f.value));
-          else if (f.field === "type" || f.field === "assetType") conditions.push(eq(networkAssets.assetType, f.value));
-          else if (f.field === "criticality") conditions.push(eq(networkAssets.criticality, f.value));
-          else if (f.field === "department")  conditions.push(ilike(networkAssets.department, `%${escapeLike(f.value)}%`));
-          else if (f.field === "owner")       conditions.push(ilike(networkAssets.owner, `%${escapeLike(f.value)}%`));
-          else if (f.field === "operatingSystem" || f.field === "os") conditions.push(ilike(networkAssets.operatingSystem, `%${escapeLike(f.value)}%`));
+        // EXQL-BLADE-001: fail closed on an unmapped field, same as `iocs`.
+        // `macAddress` is a declared ExQL field (ALLOWED_EXQL_FIELDS) that
+        // this loop never checked — `assets | where macAddress = "..."` used
+        // to silently return the full asset list.
+        for (const f of collectQueryFilters(parsed)) {
+          if (!ASSETS_WHERE_FIELDS.has(f.field)) {
+            const supported = ["name", "hostname", "ipAddress", "macAddress", "status", "assetType", "criticality", "department", "owner", "operatingSystem"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the assets source. Supported fields: ${supported.join(", ")}.`,
+              "assets", supported);
+          }
         }
-        applyWhereOr(parsed.pipes, networkAssets, conditions);
+        const compileAssetsFilter = (f: Filter): any => {
+          if (f.field === "message" || f.field === "name")   return ilike(networkAssets.name, `%${escapeLike(f.value)}%`);
+          if (f.field === "hostname")   return ilike(networkAssets.hostname, `%${escapeLike(f.value)}%`);
+          if (f.field === "sourceIp" || f.field === "ipAddress") return eq(networkAssets.ipAddress, f.value);
+          if (f.field === "status")     return eq(networkAssets.status, f.value);
+          if (f.field === "type" || f.field === "assetType") return eq(networkAssets.assetType, f.value);
+          if (f.field === "criticality") return eq(networkAssets.criticality, f.value);
+          if (f.field === "department")  return ilike(networkAssets.department, `%${escapeLike(f.value)}%`);
+          if (f.field === "owner")       return ilike(networkAssets.owner, `%${escapeLike(f.value)}%`);
+          if (f.field === "operatingSystem" || f.field === "os") return ilike(networkAssets.operatingSystem, `%${escapeLike(f.value)}%`);
+          return ilike(networkAssets.macAddress, `%${escapeLike(f.value)}%`); // macAddress
+        };
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          conditions.push(compileAssetsFilter(f));
+        }
+        applyWhereOrWith(parsed.pipes, compileAssetsFilter, conditions);
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
         if (aggPipe) return await executeAggregation(query, tenantId, networkAssets, where, aggPipe, t0, parsed.pipes);
@@ -5816,24 +5774,46 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // ── CORRELATION RULES ─────────────────────────────────────────────────
       case "rules": {
         const conditions: any[] = tenantId ? [eq(correlationRules.tenantId, tenantId)] : [];
-        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
-          if (f.field === "message" || f.field === "name" || f.field === "title") conditions.push(ilike(correlationRules.name, `%${escapeLike(f.value)}%`));
-          else if (f.field === "severity" || f.field === "outputSeverity") conditions.push(eq(correlationRules.outputSeverity, f.value as any));
-          else if (f.field === "status" || f.field === "isEnabled") {
-            conditions.push(eq(correlationRules.isEnabled, f.value === "true" || f.value === "enabled" || f.value === "1"));
-          }
-          else if (f.field === "type" || f.field === "ruleType") conditions.push(eq(correlationRules.ruleType, f.value as any));
-          else if (f.field === "category") conditions.push(ilike(correlationRules.outputCategory, `%${escapeLike(f.value)}%`));
-          else if (f.field === "triggerCount") {
-            const val = parseInt(f.value);
-            if (!isNaN(val)) {
-              if (f.operator === ">")  conditions.push(sql`${correlationRules.triggerCount} > ${val}`);
-              else if (f.operator === ">=") conditions.push(sql`${correlationRules.triggerCount} >= ${val}`);
-              else conditions.push(eq(correlationRules.triggerCount, val));
-            }
+        // EXQL-BLADE-001: fail closed on an unmapped field, same as `iocs`.
+        // `lastTriggered` is used in `table`/`sort` and in this engine's own
+        // documented example `rules | where outputSeverity = critical | table
+        // name,ruleType,triggerCount,lastTriggered`, but as a `where` field
+        // it used to be silently dropped.
+        for (const f of collectQueryFilters(parsed)) {
+          if (!RULES_WHERE_FIELDS.has(f.field)) {
+            const supported = ["name", "outputSeverity", "isEnabled", "ruleType", "category", "triggerCount", "lastTriggered"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the rules source. Supported fields: ${supported.join(", ")}.`,
+              "rules", supported);
           }
         }
-        applyWhereOr(parsed.pipes, correlationRules, conditions);
+        const compileRulesFilter = (f: Filter): any => {
+          if (f.field === "message" || f.field === "name" || f.field === "title") return ilike(correlationRules.name, `%${escapeLike(f.value)}%`);
+          if (f.field === "severity" || f.field === "outputSeverity") return eq(correlationRules.outputSeverity, f.value as any);
+          if (f.field === "status" || f.field === "isEnabled") {
+            return eq(correlationRules.isEnabled, f.value === "true" || f.value === "enabled" || f.value === "1");
+          }
+          if (f.field === "type" || f.field === "ruleType") return eq(correlationRules.ruleType, f.value as any);
+          if (f.field === "category") return ilike(correlationRules.outputCategory, `%${escapeLike(f.value)}%`);
+          if (f.field === "triggerCount") {
+            const val = parseInt(f.value);
+            if (isNaN(val)) return undefined;
+            if (f.operator === ">")  return sql`${correlationRules.triggerCount} > ${val}`;
+            if (f.operator === ">=") return sql`${correlationRules.triggerCount} >= ${val}`;
+            return eq(correlationRules.triggerCount, val);
+          }
+          if (f.field === "lastTriggered") {
+            if (f.operator === "is_null") return sql`${correlationRules.lastTriggered} IS NULL`;
+            if (f.operator === "is_not_null") return sql`${correlationRules.lastTriggered} IS NOT NULL`;
+            return undefined;
+          }
+          return undefined;
+        };
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          const c = compileRulesFilter(f);
+          if (c) conditions.push(c);
+        }
+        applyWhereOrWith(parsed.pipes, compileRulesFilter, conditions);
         const where = and(...conditions);
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
@@ -5869,22 +5849,43 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // ── USERS (never expose credentials) ─────────────────────────────────
       case "users": {
         const conditions: any[] = tenantId ? [eq(users.tenantId, tenantId)] : [];
-        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+        // EXQL-BLADE-001: fail closed on an unmapped field, same as `iocs`.
+        // `email` is a declared ExQL field (and a `table` column in this
+        // engine's own documented user-inventory examples) that this loop
+        // never checked as a `where` field — only the generic user/username/
+        // message alias touched it — so `users | where email contains ...`
+        // used to silently return every user.
+        for (const f of collectQueryFilters(parsed)) {
+          if (!USERS_WHERE_FIELDS.has(f.field)) {
+            const supported = ["username", "email", "role", "status", "mfaEnabled"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the users source. Supported fields: ${supported.join(", ")}.`,
+              "users", supported);
+          }
+        }
+        const compileUsersFilter = (f: Filter): any => {
           if (f.field === "user" || f.field === "username" || f.field === "message") {
-            conditions.push(or(
+            return or(
               ilike(users.email, `%${escapeLike(f.value)}%`),
               ilike(users.firstName, `%${escapeLike(f.value)}%`),
               ilike(users.lastName, `%${escapeLike(f.value)}%`),
-            ));
+            );
           }
-          else if (f.field === "role" || f.field === "level") conditions.push(eq(users.role, f.value));
-          else if (f.field === "status") {
-            if (f.value === "locked") conditions.push(sql`${users.lockedUntil} > now()`);
-            else if (f.value === "active") conditions.push(sql`(${users.lockedUntil} IS NULL OR ${users.lockedUntil} <= now())`);
+          if (f.field === "email") return ilike(users.email, `%${escapeLike(f.value)}%`);
+          if (f.field === "role" || f.field === "level") return eq(users.role, f.value);
+          if (f.field === "status") {
+            if (f.value === "locked") return sql`${users.lockedUntil} > now()`;
+            if (f.value === "active") return sql`(${users.lockedUntil} IS NULL OR ${users.lockedUntil} <= now())`;
+            return undefined;
           }
-          else if (f.field === "mfaEnabled") conditions.push(eq(users.mfaEnabled, f.value === "true" || f.value === "1"));
+          if (f.field === "mfaEnabled") return eq(users.mfaEnabled, f.value === "true" || f.value === "1");
+          return undefined;
+        };
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          const c = compileUsersFilter(f);
+          if (c) conditions.push(c);
         }
-        applyWhereOr(parsed.pipes, users, conditions);
+        applyWhereOrWith(parsed.pipes, compileUsersFilter, conditions);
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const orderCol = sortPipe?.args?.direction === "asc" ? asc(users.lastLoginAt) : desc(users.lastLoginAt);
@@ -5907,23 +5908,49 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // ── SOAR PLAYBOOKS ────────────────────────────────────────────────────
       case "playbooks": {
         const conditions: any[] = tenantId ? [eq(soarPlaybooks.tenantId, tenantId)] : [];
-        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
-          if (f.field === "message" || f.field === "name" || f.field === "title") conditions.push(ilike(soarPlaybooks.name, `%${escapeLike(f.value)}%`));
-          else if (f.field === "category") conditions.push(ilike(soarPlaybooks.category, `%${escapeLike(f.value)}%`));
-          else if (f.field === "status" || f.field === "isEnabled") {
-            conditions.push(eq(soarPlaybooks.isEnabled, f.value === "true" || f.value === "enabled" || f.value === "1"));
-          }
-          else if (f.field === "type" || f.field === "triggerType") conditions.push(eq(soarPlaybooks.triggerType, f.value as any));
-          else if (f.field === "priority") {
-            const val = parseInt(f.value);
-            if (!isNaN(val)) {
-              if (f.operator === ">=") conditions.push(sql`${soarPlaybooks.priority} >= ${val}`);
-              else if (f.operator === "<=") conditions.push(sql`${soarPlaybooks.priority} <= ${val}`);
-              else conditions.push(eq(soarPlaybooks.priority, val));
-            }
+        // EXQL-BLADE-001: fail closed on an unmapped field, same as `iocs`.
+        // `failureCount` is this engine's own documented example —
+        // `playbooks | where failureCount >= 5 | table
+        // name,executionCount,successCount,failureCount` — and used to
+        // silently return every playbook because this loop never checked it.
+        for (const f of collectQueryFilters(parsed)) {
+          if (!PLAYBOOKS_WHERE_FIELDS.has(f.field)) {
+            const supported = ["name", "category", "isEnabled", "triggerType", "priority", "failureCount"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the playbooks source. Supported fields: ${supported.join(", ")}.`,
+              "playbooks", supported);
           }
         }
-        applyWhereOr(parsed.pipes, soarPlaybooks, conditions);
+        const compilePlaybooksFilter = (f: Filter): any => {
+          if (f.field === "message" || f.field === "name" || f.field === "title") return ilike(soarPlaybooks.name, `%${escapeLike(f.value)}%`);
+          if (f.field === "category") return ilike(soarPlaybooks.category, `%${escapeLike(f.value)}%`);
+          if (f.field === "status" || f.field === "isEnabled") {
+            return eq(soarPlaybooks.isEnabled, f.value === "true" || f.value === "enabled" || f.value === "1");
+          }
+          if (f.field === "type" || f.field === "triggerType") return eq(soarPlaybooks.triggerType, f.value as any);
+          if (f.field === "priority") {
+            const val = parseInt(f.value);
+            if (isNaN(val)) return undefined;
+            if (f.operator === ">=") return sql`${soarPlaybooks.priority} >= ${val}`;
+            if (f.operator === "<=") return sql`${soarPlaybooks.priority} <= ${val}`;
+            return eq(soarPlaybooks.priority, val);
+          }
+          if (f.field === "failureCount") {
+            const val = parseInt(f.value);
+            if (isNaN(val)) return undefined;
+            if (f.operator === ">")  return sql`${soarPlaybooks.failureCount} > ${val}`;
+            if (f.operator === ">=") return sql`${soarPlaybooks.failureCount} >= ${val}`;
+            if (f.operator === "<")  return sql`${soarPlaybooks.failureCount} < ${val}`;
+            if (f.operator === "<=") return sql`${soarPlaybooks.failureCount} <= ${val}`;
+            return eq(soarPlaybooks.failureCount, val);
+          }
+          return undefined;
+        };
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          const c = compilePlaybooksFilter(f);
+          if (c) conditions.push(c);
+        }
+        applyWhereOrWith(parsed.pipes, compilePlaybooksFilter, conditions);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(soarPlaybooks).where(and(...conditions));
         totalCount = cnt?.count || 0;
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
@@ -5948,14 +5975,39 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // ── AGENTS ────────────────────────────────────────────────────────────
       case "agents": {
         const conditions: any[] = tenantId ? [eq(agents.tenantId, tenantId)] : [];
-        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
-          if (f.field === "message" || f.field === "name") conditions.push(ilike(agents.name, `%${escapeLike(f.value)}%`));
-          else if (f.field === "hostname")   conditions.push(ilike(agents.hostname, `%${escapeLike(f.value)}%`));
-          else if (f.field === "sourceIp" || f.field === "ipAddress") conditions.push(eq(agents.ipAddress, f.value));
-          else if (f.field === "status")     conditions.push(eq(agents.status, f.value));
-          else if (f.field === "type")       conditions.push(eq(agents.type, f.value));
+        // EXQL-BLADE-001: fail closed on an unmapped field, same as `iocs`.
+        // `lastSeen` is this engine's own documented example — `agents |
+        // where lastSeen is_null | table name,hostname,status` — and
+        // `agentVersion` is a declared field selected by another documented
+        // example; this loop used to silently drop both, returning every
+        // agent instead of filtering.
+        for (const f of collectQueryFilters(parsed)) {
+          if (!AGENTS_WHERE_FIELDS.has(f.field)) {
+            const supported = ["name", "hostname", "ipAddress", "status", "type", "lastSeen", "agentVersion"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field "${f.field}" for the agents source. Supported fields: ${supported.join(", ")}.`,
+              "agents", supported);
+          }
         }
-        applyWhereOr(parsed.pipes, agents, conditions);
+        const compileAgentsFilter = (f: Filter): any => {
+          if (f.field === "message" || f.field === "name") return ilike(agents.name, `%${escapeLike(f.value)}%`);
+          if (f.field === "hostname")   return ilike(agents.hostname, `%${escapeLike(f.value)}%`);
+          if (f.field === "sourceIp" || f.field === "ipAddress") return eq(agents.ipAddress, f.value);
+          if (f.field === "status")     return eq(agents.status, f.value);
+          if (f.field === "type")       return eq(agents.type, f.value);
+          if (f.field === "lastSeen") {
+            if (f.operator === "is_null") return sql`${agents.lastSeen} IS NULL`;
+            if (f.operator === "is_not_null") return sql`${agents.lastSeen} IS NOT NULL`;
+            return undefined;
+          }
+          if (f.field === "agentVersion") return ilike(agents.agentVersion, `%${escapeLike(f.value)}%`);
+          return undefined;
+        };
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          const c = compileAgentsFilter(f);
+          if (c) conditions.push(c);
+        }
+        applyWhereOrWith(parsed.pipes, compileAgentsFilter, conditions);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(agents).where(and(...conditions));
         totalCount = cnt?.count || 0;
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
@@ -6686,7 +6738,15 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
       const { field, as: asName } = pipe.args;
       let prev: number | null = null;
       result = result.map(r => {
-        const cur = Number(r[field] ?? 0);
+        // `r[field] ?? 0` only guards null/undefined — a non-numeric STRING value
+        // (a field with mixed types across rows, or a parser miss) sails through
+        // to Number(), which returns NaN. Treat a non-numeric value as 0 (the same
+        // "missing data contributes nothing" contract `?? 0` already intends for
+        // null/undefined) rather than letting it poison this row's delta AND the
+        // next row's (delta subtracts from `prev`, so one bad value corrupts two
+        // consecutive outputs before self-healing on the row after that).
+        const rawCur = Number(r[field]);
+        const cur = Number.isFinite(rawCur) ? rawCur : 0;
         const delta = prev === null ? 0 : cur - prev;
         prev = cur;
         return { ...r, [asName]: parseFloat(delta.toFixed(4)) };
@@ -6700,7 +6760,13 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
       const { field, as: asName } = pipe.args;
       let total = 0;
       result = result.map(r => {
-        total += Number(r[field] ?? 0);
+        // Same non-numeric-value gap as `delta` above, but far more damaging here:
+        // `total` is a single running accumulator carried across EVERY row, so one
+        // NaN contribution (`total += NaN`) poisons it permanently — every
+        // subsequent row's running total is NaN for the rest of the result set,
+        // not just the next one or two. Treat a non-numeric value as contributing 0.
+        const rawVal = Number(r[field]);
+        total += Number.isFinite(rawVal) ? rawVal : 0;
         return { ...r, [asName]: parseFloat(total.toFixed(4)) };
       });
     }
@@ -8456,13 +8522,33 @@ export async function applyIOCLookup(rows: any[], field: string, tenantId: strin
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-// Apply where_or pipes to conditions using generic buildCondition
-function applyWhereOr(pipes: Pipe[], table: any, conditions: any[]): void {
+// Apply where_or pipes to conditions, compiling each leg with `compile`.
+// EXQL-BLADE-002: the BLADE/iocs/asset/rule/user/playbook/agent sources' AND
+// where-loops understand field ALIASES (`severity` → threatLevel on iocs,
+// `type` → assetType on assets, …) and non-column cases (an EXISTS subquery,
+// a computed expression from lockedUntil) that the generic buildCondition()
+// has no knowledge of — it only resolves a field that is a literal Drizzle
+// property name on the table (previously used here via a thin `applyWhereOr`
+// wrapper, now removed as dead code once every one of these 8 sources moved
+// to its own `compile` function). Passing each source's own per-filter
+// compiler here gives an OR-group leg EXACTLY the same field resolution as a
+// plain `where` filter on that source, instead of silently matching nothing
+// — or, before the EXQL-BLADE-002 fix to buildCondition's fallback, crashing
+// the whole query with a raw "column does not exist" error — for an aliased
+// field used inside `where … OR …`.
+function applyWhereOrWith(pipes: Pipe[], compile: (f: Filter) => any, conditions: any[]): void {
   for (const p of pipes) {
     if (p.type === "where_or") {
       const orGroups = (p.args.orGroups as Filter[][]);
       const ors = orGroups.map(group => {
-        const andConds = group.map(f => buildCondition(table, f));
+        // A source's AND where-loop silently SKIPS a filter its compiler
+        // can't turn into a condition (e.g. a non-numeric riskScore literal)
+        // — fine there, since the surrounding AND just has one fewer
+        // restriction. Inside an OR leg there is no "skip": the leg must
+        // resolve to something, so an uncompilable one fails closed rather
+        // than silently vanishing from the alternation (which would widen
+        // the OR instead of narrowing it).
+        const andConds = group.map(f => compile(f) ?? sql`1=0`);
         return andConds.length === 1 ? andConds[0] : and(...andConds);
       });
       if (ors.length > 0) conditions.push(ors.length === 1 ? ors[0] : or(...ors));
@@ -8595,7 +8681,30 @@ function buildCondition(table: any, filter: Filter): any {
     }
   }
 
-  const col = table[validField] || sql.raw(`"${validField}"`);
+  // EXQL-BLADE-002: `validField` passed safeField() (it's in the GLOBAL
+  // ALLOWED_EXQL_FIELDS set, unioned across every ExQL source), but that says
+  // nothing about whether THIS table has a column under that exact name — a
+  // field one source's executor treats as an alias for a differently-named
+  // column (`severity` → iocEntries.threatLevel, `type` → networkAssets
+  // .assetType, …) is not a literal Drizzle property on the table. Every
+  // BLADE/iocs/asset/rule/user/playbook/agent OR-group leg now resolves
+  // through that source's own per-filter compiler (applyWhereOrWith), which
+  // DOES know the alias table, so this fallback should no longer be reached
+  // for a field one of those sources actually supports — only for a field
+  // genuinely foreign to the table (an OR-group field from a different
+  // source entirely, or a future caller that, like the old generic
+  // `applyWhereOr`, hands buildCondition a raw field with no alias
+  // resolution). The old fallback, `sql.raw(`"${validField}"`)`, embedded
+  // that name straight into the query as a bare column reference: Postgres
+  // then rejected the WHOLE query with a raw "column does not exist" error
+  // (confirmed live: `assets | where macAddress contains AA OR destinationIp
+  // = 1.2.3.4` crashed instead of just not matching on the second leg). Fail
+  // closed instead, consistent with every other uncompilable filter in this
+  // function (e.g. the
+  // ReDoS-rejected regex branch) — the OR leg contributes nothing rather
+  // than taking the whole query down.
+  if (!table[validField]) return sql`1=0`;
+  const col = table[validField];
   // Timestamp columns cannot be cast to ::numeric directly — use EXTRACT(EPOCH FROM …) for numeric comparisons
   const TIMESTAMP_FIELDS = new Set(["timestamp", "createdAt", "created_at", "updatedAt", "updated_at", "aiTriagedAt", "ai_triaged_at", "lastLoginAt", "last_login_at", "lockedUntil", "locked_until"]);
   const isTimestampField = TIMESTAMP_FIELDS.has(validField) || TIMESTAMP_FIELDS.has(filter.field);
@@ -9457,8 +9566,19 @@ async function executeAggregation(
         aggLabel = "count";
         results = countResults;
       } catch {
-        // Group field also doesn't exist in this table — return empty result
-        return { success: true, query, rows: [], totalCount: 0, executionMs: Date.now() - t0, columns: [...groupFields, "count"], ...(coverageWarning ? { warnings: [coverageWarning] } : {}) };
+        // Group field also doesn't exist in this table. fieldSqlExpr()/dbColName()
+        // have no per-source alias table — a field a source's own where-loop
+        // resolves as an alias (`severity` → iocEntries.threatLevel, `type` →
+        // networkAssets.assetType, …) is not a literal column for GROUP BY
+        // purposes either, so both the grouped query AND the count-only fallback
+        // above fail. Returning a bare `{success:true, totalCount:0}` here reads
+        // as an honest "no matching rows" when the true cause is "this field
+        // can't be grouped by on this source" — confirmed live: `iocs | count by
+        // severity` returned totalCount 0 despite matching rows existing with
+        // threatLevel values. Name the unresolved field so the caller/UI can
+        // distinguish "no data" from "couldn't run this aggregation."
+        const unresolvedWarning = `Could not group by "${groupFields.join(", ")}" on this data source — the field could not be resolved to a column, so no aggregated results are shown.`;
+        return { success: true, query, rows: [], totalCount: 0, executionMs: Date.now() - t0, columns: [...groupFields, "count"], warnings: [unresolvedWarning, ...(coverageWarning ? [coverageWarning] : [])] };
       }
     } else {
       throw aggErr;
@@ -9623,56 +9743,12 @@ export const KNOWN_PIPE_COMMANDS = new Set([
   "limit", "regex",
 ]);
 
-// Damerau optimal-string-alignment distance — counts a transposition (e.g.
-// "tabel"↔"table") as 1, so suggestions match the likely typo.
-function _levenshtein(a: string, b: string): number {
-  const m = a.length, n = b.length;
-  if (!m) return n; if (!n) return m;
-  const d: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
-  for (let i = 0; i <= m; i++) d[i][0] = i;
-  for (let j = 0; j <= n; j++) d[0][j] = j;
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
-        d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1); // transposition
-      }
-    }
-  }
-  return d[m][n];
-}
-
-/** Closest candidate within an edit distance of 2 (for "did you mean"). */
 /** What "did you mean" may offer: the engine's own fields plus ExNorm's short names. */
 const FIELD_SUGGESTION_POOL: ReadonlySet<string> = new Set([...ALLOWED_EXQL_FIELDS, ...EXNORM_FIELDS.map((x) => x.short)]);
 
 /** The column or JSONB path a field spelling is executed against — the engine's own resolution, for the ExNorm API and gate. */
 export function resolveExQLField(field: string): string {
   return normalizeField(field);
-}
-
-function _closest(word: string, candidates: Iterable<string>): string | null {
-  let best: string | null = null, bestD = 3;
-  for (const c of candidates) {
-    const d = _levenshtein(word.toLowerCase(), c.toLowerCase());
-    if (d < bestD) { bestD = d; best = c; }
-  }
-  return best;
-}
-
-function _splitPipesSafe(query: string): string[] {
-  const segments: string[] = [];
-  let seg = "", inQ: string | null = null;
-  for (let i = 0; i < query.length; i++) {
-    const c = query[i];
-    if (!inQ && (c === '"' || c === "'")) { inQ = c; seg += c; }
-    else if (inQ && c === inQ && query[i - 1] !== "\\") { inQ = null; seg += c; }
-    else if (!inQ && c === "|") { const t = seg.trim(); if (t) segments.push(t); seg = ""; }
-    else seg += c;
-  }
-  const tail = seg.trim(); if (tail) segments.push(tail);
-  return segments;
 }
 
 export interface ExQLValidation {
@@ -9698,7 +9774,7 @@ const _SHORTHAND_PIPE_RE = /^(?:(?:level|severity|lvl|sev):(?:err(?:or)?|warn(?:
 // Mirror of the parser's implicit-base rule in _parseExQLRaw: a query STARTING
 // with one of these pipe commands gets "last 24h | " prepended, so its first
 // segment is a pipe segment too and must be validated as one.
-const _BARE_PIPE_START_RE = /^(count\s+by|top\s+\d+|rare\s+\d+|stats\s+|timechart\s+|sort\s+|table\s+|dedup\s+|head\s+\d+|tail\s+\d+|regex\s+|where\s+|eval\s+|ioclookup\s+|risk\b|streamstats\s+|eventstats\s+|delta\s+|accum\s+|transaction\s+|extract\s+|multistats\s+|makeresults\b)/i;
+const _BARE_PIPE_START_RE = new RegExp(`${EXQL_PIPE_FIRST_RX.source.slice(0, -1)}|makeresults\\b)`, "i");
 
 /**
  * Statically check an ExQL query for unknown pipe commands and unknown fields
@@ -9715,14 +9791,23 @@ export function validateExQL(query: string): ExQLValidation {
   if (!query || !query.trim()) return { valid: true, warnings, unknownCommands, unknownFields, argErrors, suggestions };
 
   const trimmed = query.trim();
-  const segments = _splitPipesSafe(trimmed);
+  const segments = splitPipesSafe(trimmed);
   // A query that starts with "|" or with a bare pipe command (which the parser
   // gives an implicit "last 24h" base) is ALL pipe segments; otherwise the first
   // segment is the base query and validation starts at the second.
   const startsWithPipeCmd = trimmed.startsWith("|") || _BARE_PIPE_START_RE.test(trimmed);
   const pipeSegs = startsWithPipeCmd ? segments : segments.slice(1);
   // EXQL-005: a field a pipe earlier in this query computes isn't "unknown".
-  const computedFields = pipelineComputedFieldNames(parseExQL(query).pipes);
+  const parsedForValidation = parseExQL(query);
+  const computedFields = pipelineComputedFieldNames(parsedForValidation.pipes);
+  // EXQL-BLADE-001: a BLADE source (anomalies/profiles/assets/rules/users/
+  // playbooks/agents) only recognizes a narrow, source-specific set of
+  // `where` fields — a field valid for `logs` (e.g. `mitreTactic`, an ExNorm
+  // short-name alias of threat.tactic.id) is NOT valid there, but the global
+  // ALLOWED_EXQL_FIELDS check below used to accept it anyway, so
+  // `blade:anomalies | where mitreTactic = Discovery` was wrongly reported
+  // valid even though the executor has no mapping for it on that source.
+  const bladeSourceFields = BLADE_SOURCE_WHERE_FIELDS[parsedForValidation.source];
   for (const seg of pipeSegs) {
     const parts = seg.trim().split(/\s+/);
     const cmd = parts[0]?.toLowerCase();
@@ -9731,7 +9816,7 @@ export function validateExQL(query: string): ExQLValidation {
       // `| level:error` / `| severity:high` / `| category:x` execute as where-filters.
       if (_SHORTHAND_PIPE_RE.test(cmd)) continue;
       unknownCommands.push(cmd);
-      const sug = _closest(cmd, KNOWN_PIPE_COMMANDS);
+      const sug = closest(cmd, KNOWN_PIPE_COMMANDS);
       if (sug) suggestions[cmd] = sug;
       warnings.push(`Unknown command "${cmd}" was ignored${sug ? ` — did you mean "${sug}"?` : ""}.`);
       continue;
@@ -9761,9 +9846,30 @@ export function validateExQL(query: string): ExQLValidation {
     }
     // Validate the field referenced by a `where` clause.
     if (cmd === "where") {
-      const m = seg.match(/where\s+([\p{L}_][\p{L}\p{N}_.]*)/iu);
-      if (m) {
-        const raw = m[1];
+      // Every leaf of the body, NOT and parens stripped (server/exqlWhereLeaves.ts).
+      // The first identifier alone read `where NOT user = "svc"` as the field
+      // "NOT" and left every later AND/OR leaf unchecked.
+      for (const leaf of whereLeaves(seg.trim().replace(/^where\s+/i, ""))) {
+        const raw = leafFieldToken(leaf);
+        if (!raw || unknownFields.includes(raw)) continue;
+        if (!EXQL_WHERE_FIELD_RX.test(raw)) {
+          unknownFields.push(raw);
+          warnings.push(`Field "${raw}" in where cannot be parsed — a field path may contain only letters, digits, "_" and "." (a leading @ as in @timestamp is allowed); the clause was ignored, so it filtered nothing.`);
+          continue;
+        }
+        // EXQL-BLADE-001: a BLADE source's executor only ever recognizes its
+        // own narrow field set (never ExNorm rp.*/np.* paths or pipeline-
+        // computed fields, which are `logs`-only concepts) — check against
+        // that allowlist instead of the global one, so a `logs`-only field
+        // like `mitreTactic` is correctly flagged as unmapped here.
+        if (bladeSourceFields) {
+          if (!bladeSourceFields.has(raw)) {
+            unknownFields.push(raw);
+            const sug = closest(raw, bladeSourceFields);
+            warnings.push(`Unknown field "${raw}" in where for the ${parsedForValidation.source} source — it maps to no known column, so a positive filter matches nothing (fails closed)${sug ? `; did you mean "${sug}"?` : ""}.`);
+          }
+          continue;
+        }
         // rp.* / np.* are computed JSONB paths (rawPayload / normalizedPayload) the
         // engine applies as REAL filters — NOT unknown. Flagging them "unknown /
         // ignored" was both wrong and dangerous (SOC audit F-09).
@@ -9776,7 +9882,7 @@ export function validateExQL(query: string): ExQLValidation {
         const isPipelineComputed = computedFields.has(raw) || computedFields.has(norm);
         if (!isComputedPath && !normIsComputed && !isPipelineComputed && !ALLOWED_EXQL_FIELDS.has(norm) && !ALLOWED_EXQL_FIELDS.has(raw)) {
           unknownFields.push(raw);
-          const sug = _closest(raw, FIELD_SUGGESTION_POOL);
+          const sug = closest(raw, FIELD_SUGGESTION_POOL);
           // A genuinely unknown field maps to no column, so the engine's in-memory
           // filter FAILS CLOSED for positive comparisons (=, contains, starts_with, …)
           // — it matches nothing rather than returning unfiltered results. Say so
@@ -9916,677 +10022,10 @@ export function structuredExQLPreflight(query: string): { status: number; body: 
   return null;
 }
 
-// ── Syntax Help ──────────────────────────────────────────────────────────────
-
-export const EXQL_SYNTAX_HELP = {
-  version: "3.2",
-  examples: [
-    // ── Threat Hunting ──────────────────────────────────────────────────────
-    { category: "Threat Hunting", query: "firewall action=block last 1h | count by sourceIp | head 20", description: "Top 20 IPs blocked by firewall in last hour" },
-    { category: "Threat Hunting", query: "cve:CVE-2024 last 7d | count by sourceIp | head 10", description: "IPs attempting known CVE exploits this week" },
-    { category: "Threat Hunting", query: "ssh OR sftp last 24h | where level = error | count by sourceIp | head 10", description: "Top SSH/SFTP brute-force sources" },
-    { category: "Threat Hunting", query: "port:22 last 24h | where level = error | count by sourceIp | head 10", description: "SSH brute-force by source IP" },
-    { category: "Threat Hunting", query: "port:3389 last 12h | dedup sourceIp | table sourceIp,user,timestamp,level", description: "Unique RDP connection sources" },
-    { category: "Threat Hunting", query: "dns last 1h | where message contains txt | count by sourceIp", description: "Potential DNS TXT record exfiltration" },
-    { category: "Threat Hunting", query: "net:10.0.0.0/8 | where level = critical last 4h | timeline", description: "Critical internal network events (CIDR hunt)" },
-    { category: "Threat Hunting", query: "hash:e99a18c428cb38d5f260853678922e03 last 30d | timeline", description: "File hash hunt across all logs" },
-    { category: "Threat Hunting", query: "hostname:web-server | where message regex \"CVE-[0-9]+\" | timeline", description: "CVE exploit attempts on web servers" },
-    { category: "Threat Hunting", query: "web last 24h | where message contains powershell | count by sourceIp", description: "PowerShell download via web/proxy" },
-    { category: "Threat Hunting", query: "endpoint last 7d | rex \"(?P<proc>[A-Za-z0-9_]+\\.exe)\" from message | top 20 proc", description: "Top executed processes on endpoints (rex extraction)" },
-    { category: "Threat Hunting", query: "auth last 24h | where user starts_with svc_ | count by sourceIp", description: "Service accounts authenticating from unusual IPs" },
-    { category: "Threat Hunting", query: "firewall | where message not_contains ESTABLISHED last 1h | count by destinationIp | head 20", description: "New outbound connections (not established)" },
-    { category: "Threat Hunting", query: "dns | where message ends_with .onion | timeline", description: "DNS queries for Tor .onion domains" },
-    { category: "Threat Hunting", query: "endpoint last 24h | where process:lsass.exe | count by sourceIp", description: "LSASS access events (credential dumping hunt)" },
-    { category: "Threat Hunting", query: "asn:AS209 last 6h | where action = allow | count by destinationIp | head 10", description: "Connections from specific ASN" },
-    { category: "Threat Hunting", query: "firewall | where port between 4444 and 9999 last 1h | count by sourceIp", description: "Connections to high-port range (C2 beacon hunt)" },
-    { category: "Threat Hunting", query: "web | where message regex \"\\.(exe|bat|ps1|vbs|msi)$\" last 6h | count by sourceIp", description: "Executable file downloads via web" },
-    { category: "Threat Hunting", query: "dns last 1h | where message contains dga | streamstats count as total_dga by sourceIp | where total_dga > 50", description: "DGA domain flood detection with streamstats" },
-    { category: "Threat Hunting", query: "auth last 7d | stats p99(loginAttempts) by user | sort p99_loginAttempts desc | head 10", description: "99th percentile login failure rates (outlier users)" },
-    // ── Lateral Movement ────────────────────────────────────────────────────
-    { category: "Lateral Movement", query: "auth last 4h | where user != SYSTEM | stats distinct(sourceIp) by user | where distinct_sourceIp > 5", description: "Users authenticating from many IPs (lateral spread)" },
-    { category: "Lateral Movement", query: "port:445 last 2h | where action = allow | count by sourceIp | where count > 20", description: "SMB fan-out — potential worm or scanner" },
-    { category: "Lateral Movement", query: "auth last 1h | dedup user | stats count by sourceIp | sort count desc | head 10", description: "IPs with most unique user logins (spray/lateral)" },
-    { category: "Lateral Movement", query: "mitre:T1021 last 24h | count by user", description: "Remote service usage by user (T1021)" },
-    { category: "Lateral Movement", query: "firewall last 4h | where protocol = smb | ioclookup sourceIp | where ioc_match = true", description: "SMB traffic from known-bad IPs (IOC-enriched)" },
-    // ── Persistence Detection ────────────────────────────────────────────────
-    { category: "Persistence", query: "mitre:T1053 last 24h | count by user", description: "Scheduled task creation (T1053)" },
-    { category: "Persistence", query: "mitre:T1078 last 7d | where level = warning | timeline", description: "Valid account abuse (T1078)" },
-    { category: "Persistence", query: "endpoint | where message contains startup OR message contains runkey last 24h | count by hostname", description: "Registry run keys or startup folder modifications" },
-    { category: "Persistence", query: "endpoint last 48h | where message regex \"(cron|at |schtasks|Task Scheduler)\" | count by user", description: "Scheduled task or cron persistence events" },
-    // ── Data Exfiltration ────────────────────────────────────────────────────
-    { category: "Exfiltration", query: "firewall last 4h | where action = allow | stats sum(port) as total_bytes by destinationIp | sort total_bytes desc | head 10", description: "High-volume outbound destinations (potential exfil)" },
-    { category: "Exfiltration", query: "dns last 24h | where message regex \".{50,}\\.\" | count by sourceIp | head 10", description: "Long DNS names — DNS tunneling detection" },
-    { category: "Exfiltration", query: "web last 6h | where action = allow | stats p95(port) as p95_port by sourceIp | sort p95_port desc", description: "P95 destination port by source (proxy exfil analysis)" },
-    { category: "Exfiltration", query: "cloud last 1h | where message contains upload OR message contains put | count by user | sort count desc", description: "Cloud storage uploads by user (exfil via cloud)" },
-    // ── Credential Attacks ────────────────────────────────────────────────────
-    { category: "Credential Attacks", query: "auth | where level = error last 15m | stats count by sourceIp | where count > 50 | ioclookup sourceIp", description: "Brute-force IPs with IOC enrichment" },
-    { category: "Credential Attacks", query: "auth last 1h | where message contains kerberos | where level = error | count by user | head 20", description: "Kerberos authentication failures (AS-REP roasting)" },
-    { category: "Credential Attacks", query: "auth last 30m | where message contains password spray | count by sourceIp", description: "Password spray attack pattern" },
-    { category: "Credential Attacks", query: "auth last 24h | where message contains ntlm | stats distinct(user) by sourceIp | where distinct_user > 10", description: "NTLM relay — one IP targeting many users" },
-    // ── Malware & Ransomware ─────────────────────────────────────────────────
-    { category: "Malware", query: "malware last 24h | count by category | sort count desc | head 10", description: "Malware detections by category (24h)" },
-    { category: "Malware", query: "endpoint last 7d | where message regex \"(ransomware|encrypt|vssadmin|shadow)\" | count by hostname", description: "Ransomware precursor activity by host" },
-    { category: "Malware", query: "malware last 1h | ioclookup sourceIp | where ioc_match = true | timeline", description: "Confirmed IOC-matching malware events" },
-    { category: "Malware", query: "endpoint | where message contains mimikatz last 24h | table timestamp,sourceIp,user,hostname,message", description: "Mimikatz execution evidence" },
-    // ── Incident Response ────────────────────────────────────────────────────
-    { category: "Incident Response", query: "offenses status=open | sort riskScore desc | head 20", description: "Top priority open offenses" },
-    { category: "Incident Response", query: "offenses severity=critical last 24h | timeline", description: "Today's critical offense timeline" },
-    { category: "Incident Response", query: "alerts severity=critical last 1h | where status = new | count by category", description: "Unacknowledged critical alerts by category" },
-    { category: "Incident Response", query: "ip:192.168.1.100 last 4h | sort timestamp desc | table timestamp,source,level,message", description: "All activity for a specific IP (IR pivot)" },
-    { category: "Incident Response", query: "user:john.doe last 7d | timeline", description: "Full user activity timeline for investigation" },
-    { category: "Incident Response", query: "blade:anomalies severity=high last 24h | count by anomalyType", description: "UEBA anomaly type breakdown" },
-    { category: "Incident Response", query: "mitre:T1059 last 7d | count by user", description: "Command execution technique usage by user" },
-    { category: "Incident Response", query: "mitre:T1566 OR mitre:T1190 last 48h | timeline", description: "Phishing and exploit attempts timeline" },
-    { category: "Incident Response", query: "ip:10.0.1.55 | ioclookup sourceIp | where ioc_match = true | table timestamp,message,ioc_threat_level,ioc_type", description: "IOC-confirmed events from suspect IP" },
-    // ── Phishing & Email ─────────────────────────────────────────────────────
-    { category: "Phishing", query: "phishing last 24h | count by sourceIp | head 20", description: "Phishing event sources (last 24h)" },
-    { category: "Phishing", query: "email_logs last 24h | where message contains attachment | count by user | head 20", description: "Users receiving attachments by count" },
-    { category: "Phishing", query: "email last 7d | where level = critical | table timestamp,user,sourceIp,message | head 50", description: "Critical email security events" },
-    { category: "Phishing", query: "email last 6h | rex \"From: (?P<sender>[\\w.@+-]+)\" from message | top 20 sender", description: "Top email senders extracted from log messages" },
-    // ── User Behavior ────────────────────────────────────────────────────────
-    { category: "User Behavior", query: "blade:profiles | where riskLevel = critical | sort riskScore desc | head 10", description: "Highest-risk users (UEBA)" },
-    { category: "User Behavior", query: "blade:profiles | where riskScore >= 80 | table username,riskScore,riskLevel,anomalyCount", description: "Users with risk score ≥ 80" },
-    { category: "User Behavior", query: "blade:anomalies | where anomalyType contains login last 7d | count by sourceIp", description: "Unusual login locations this week" },
-    { category: "User Behavior", query: "users | where role = admin | table email,firstName,lastName,mfaEnabled,lastLoginAt", description: "Admin user inventory with MFA status" },
-    { category: "User Behavior", query: "users | where status = locked | table email,loginAttempts", description: "Currently locked accounts" },
-    { category: "User Behavior", query: "users | where mfaEnabled = false | table email,role,lastLoginAt", description: "Users without MFA enabled" },
-    { category: "User Behavior", query: "user:admin | stats distinct(sourceIp) by user", description: "Unique source IPs for admin account" },
-    { category: "User Behavior", query: "auth last 7d | stats stddev(loginAttempts) as login_stddev by user | sort login_stddev desc | head 10", description: "Users with most variable login failure patterns" },
-    { category: "User Behavior", query: "auth last 24h | eventstats avg(loginAttempts) as avg_attempts | where loginAttempts > avg_attempts | table user,sourceIp,loginAttempts,avg_attempts", description: "Users above average login failures (eventstats)" },
-    // ── Network Analysis ─────────────────────────────────────────────────────
-    { category: "Network Analysis", query: "assets | where criticality = high | sort lastSeen desc | table name,ipAddress,hostname,status,lastSeen", description: "High-criticality asset inventory" },
-    { category: "Network Analysis", query: "assets | where status = inactive | sort lastSeen asc | head 20", description: "Stale/inactive assets (old lastSeen)" },
-    { category: "Network Analysis", query: "assets | where os contains windows | count by criticality", description: "Windows asset count by criticality" },
-    { category: "Network Analysis", query: "level=error protocol=tcp last 6h | count by destinationIp | head 10", description: "TCP error destinations (scan/DoS detection)" },
-    { category: "Network Analysis", query: "firewall | where action = block last 24h | count by source | head 10", description: "Top blocking log sources" },
-    { category: "Network Analysis", query: "web last 24h | count by category | head 10", description: "Web proxy traffic by category" },
-    { category: "Network Analysis", query: "firewall last 1h | streamstats count as running_count by sourceIp | where running_count > 100 | dedup sourceIp | table sourceIp,running_count", description: "IPs with high connection volume (streamstats scan detection)" },
-    { category: "Network Analysis", query: "firewall last 4h | delta port as port_delta | where port_delta > 100 | table timestamp,sourceIp,port,port_delta", description: "Rapid port change events (delta analysis)" },
-    // ── Cloud Security ────────────────────────────────────────────────────────
-    { category: "Cloud Security", query: "cloud last 24h | where message contains ConsoleLogin | count by user | head 20", description: "AWS/Azure console logins by user" },
-    { category: "Cloud Security", query: "cloud last 1h | where message contains CreateUser OR message contains AttachPolicy | table timestamp,user,message", description: "IAM privilege escalation events" },
-    { category: "Cloud Security", query: "cloud last 24h | where level = critical | count by source | head 10", description: "Critical cloud security events by service" },
-    { category: "Cloud Security", query: "cloud last 7d | where message contains S3 | where message contains public | count by user | head 10", description: "S3 bucket public access changes" },
-    // ── VPN & Remote Access ──────────────────────────────────────────────────
-    { category: "VPN / Remote", query: "vpn last 24h | where level = error | count by sourceIp | head 20", description: "VPN auth failures by source IP" },
-    { category: "VPN / Remote", query: "vpn last 7d | stats distinct(sourceIp) by user | sort distinct_sourceIp desc | head 10", description: "VPN users with many unique source IPs" },
-    { category: "VPN / Remote", query: "vpn last 1h | where message contains split-tunnel | table timestamp,user,sourceIp,message", description: "Split-tunnel VPN activity" },
-    // ── Database Activity ────────────────────────────────────────────────────
-    { category: "Database", query: "database last 24h | where message contains DROP OR message contains DELETE | count by user | head 10", description: "Destructive DB operations by user" },
-    { category: "Database", query: "database last 1h | where message contains UNION OR message contains information_schema | count by sourceIp", description: "SQL injection pattern detection" },
-    { category: "Database", query: "database last 7d | stats distinct(user) by sourceIp | sort distinct_user desc | head 10", description: "IPs connecting as many different DB users" },
-    // ── Detection Engineering ────────────────────────────────────────────────
-    { category: "Detection Engineering", query: "rules | where isEnabled = true | sort triggerCount desc | head 20", description: "Most triggered correlation rules" },
-    { category: "Detection Engineering", query: "rules | where outputSeverity = critical | table name,ruleType,triggerCount,lastTriggered", description: "Critical-severity rules with trigger history" },
-    { category: "Detection Engineering", query: "rules | where triggerCount = 0 | table name,ruleType,outputSeverity", description: "Rules that have never triggered (review)" },
-    { category: "Detection Engineering", query: "playbooks | where isEnabled = true | sort priority asc | table name,category,triggerType,priority", description: "Active playbooks by priority" },
-    { category: "Detection Engineering", query: "playbooks | where failureCount >= 5 | table name,executionCount,successCount,failureCount", description: "Failing playbooks needing attention" },
-    { category: "Detection Engineering", query: "rules | stats values(ruleType) by outputSeverity", description: "All rule types grouped by output severity" },
-    { category: "Detection Engineering", query: "rules | where isEnabled = true | addtotals col=total_triggers | table name,triggerCount,total_triggers", description: "Rule trigger counts with running total (addtotals)" },
-    // ── IOC / Threat Intel ───────────────────────────────────────────────────
-    { category: "IOC / Threat Intel", query: "iocs type=ip threatLevel=critical | where isActive = true | head 50", description: "Active critical IP IOCs" },
-    { category: "IOC / Threat Intel", query: "iocs | where confidence >= 90 | sort createdAt desc | head 20", description: "High-confidence IOCs added recently" },
-    { category: "IOC / Threat Intel", query: "iocs type=hash | where source contains virustotal | table value,threatLevel,confidence", description: "VirusTotal hash hits" },
-    { category: "IOC / Threat Intel", query: "iocs | count by type", description: "IOC count breakdown by type" },
-    { category: "IOC / Threat Intel", query: "iocs | where is_not_null source | stats values(type) by source", description: "IOC types available per feed source" },
-    { category: "IOC / Threat Intel", query: "logs last 1h | ioclookup sourceIp | where ioc_match = true | table timestamp,sourceIp,message,ioc_threat_level,ioc_type", description: "Live IOC matching on source IPs (last 1h)" },
-    // ── Infrastructure ────────────────────────────────────────────────────────
-    { category: "Infrastructure", query: "agents | where status = active | table name,type,hostname,lastSeen,agentVersion", description: "Active log agents and versions" },
-    { category: "Infrastructure", query: "agents | where status != active | table name,type,hostname,status,lastSeen", description: "Inactive or revoked agents" },
-    { category: "Infrastructure", query: "agents | where lastSeen is_null | table name,hostname,status", description: "Agents that have never reported" },
-    // ── Compliance / Audit ───────────────────────────────────────────────────
-    { category: "Compliance", query: "auth last 24h | where level = error | count by user | head 20", description: "Failed authentication by user (24h)" },
-    { category: "Compliance", query: "last 30d | count by level", description: "Log volume by severity level (30 days)" },
-    { category: "Compliance", query: "last 7d | stats distinct(sourceIp) by user | sort distinct_sourceIp desc | head 20", description: "Users accessing from many IPs" },
-    { category: "Compliance", query: "last 7d | timechart span=1h count", description: "Hourly log volume histogram (last 7 days)" },
-    { category: "Compliance", query: "auth last quarter | where level = error | stats count by user | sort count desc | head 50", description: "Failed logins per user last quarter (audit)" },
-    { category: "Compliance", query: "users | where role = admin | where mfaEnabled = false | table email,lastLoginAt", description: "Admin accounts without MFA (compliance gap)" },
-    { category: "Compliance", query: "last year | timechart span=1d count", description: "Daily log volume for the past year (annual trend)" },
-    { category: "Compliance", query: "auth this year | count by user | sort count desc | head 20", description: "Most active user accounts this year" },
-    // ── Advanced Analytics ────────────────────────────────────────────────────
-    { category: "Advanced Analytics", query: "logs last 24h | timechart span=15m count | delta count as count_delta | where count_delta > 1000", description: "Log volume spike detection (delta between 15m buckets)" },
-    { category: "Advanced Analytics", query: "firewall last 7d | stats avg(threatScore) as avg_score, stddev(threatScore) as std_score by sourceIp | sort avg_score desc | head 10", description: "IP threat score mean and standard deviation" },
-    { category: "Advanced Analytics", query: "auth last 7d | stats p50(loginAttempts) as median, p95(loginAttempts) as p95, p99(loginAttempts) as p99 by user | sort p99 desc | head 10", description: "Login failure percentile breakdown per user" },
-    { category: "Advanced Analytics", query: "firewall last 24h | where level = error | accum threatScore as running_risk | tail 1 | table running_risk", description: "Cumulative risk score across firewall errors today" },
-    { category: "Advanced Analytics", query: "logs last 24h | stats count by source | transpose header_field=source", description: "Pivot log source counts into wide format (transpose)" },
-    { category: "Advanced Analytics", query: "endpoint last 7d | mvexpand message | where message contains .exe | count by hostname", description: "Expand log messages and count exe references per host" },
-    // ── WAF / Web App Firewall ────────────────────────────────────────────────
-    { category: "WAF", query: "waf last 1h | count by category | sort count desc | head 10", description: "Top WAF block categories" },
-    { category: "WAF", query: "waf last 6h | where action = block | count by sourceIp | head 20", description: "Top IPs blocked by WAF" },
-    { category: "WAF", query: "waf last 24h | where message regex \"(sql|union|select|insert|drop)\" | count by sourceIp | head 10", description: "SQL injection attempts via WAF" },
-    { category: "WAF", query: "waf | where message contains xss last 1h | count by sourceIp | ioclookup sourceIp", description: "XSS attacks with IOC enrichment" },
-    { category: "WAF", query: "waf last 7d | timechart span=1h count by category", description: "WAF block trend by attack category" },
-    // ── Container / Kubernetes ────────────────────────────────────────────────
-    { category: "Container / K8s", query: "container last 1h | where message contains exec | count by sourceIp | head 20", description: "Container exec events (kubectl exec detection)" },
-    { category: "Container / K8s", query: "k8s last 24h | where level = error | count by source | head 10", description: "Kubernetes error events by source" },
-    { category: "Container / K8s", query: "container | where message contains privileged last 6h | table timestamp,user,message", description: "Privileged container creation events" },
-    { category: "Container / K8s", query: "k8s last 1h | where message contains secret OR message contains configmap | count by user | head 10", description: "Secret/ConfigMap access in K8s" },
-    { category: "Container / K8s", query: "container | rex \"(?P<image>[\\w./\\-:]+)\" from message | top 20 image", description: "Top container images in security events" },
-    // ── Windows / Sysmon ─────────────────────────────────────────────────────
-    { category: "Windows / Sysmon", query: "sysmon last 1h | where message contains EventID=1 | count by user | head 10", description: "Sysmon ProcessCreate events by user (EventID 1)" },
-    { category: "Windows / Sysmon", query: "sysmon last 24h | where message contains EventID=3 | count by destinationIp | head 10", description: "Sysmon NetworkConnect events to external IPs" },
-    { category: "Windows / Sysmon", query: "winlog last 1h | where message contains EventID=4625 | count by sourceIp | head 10", description: "Windows failed logon (Event 4625) by source IP" },
-    { category: "Windows / Sysmon", query: "winlog last 24h | where message contains EventID=4720 | table timestamp,user,message", description: "User account created (Event 4720)" },
-    { category: "Windows / Sysmon", query: "sysmon last 24h | where message contains EventID=11 | rex \"(?P<file>[\\w:.\\\\]+)\" from message | top 20 file", description: "File creation events — top paths (EventID 11)" },
-    { category: "Windows / Sysmon", query: "winlog last 4h | where message contains EventID=4688 | where message not_contains svchost | count by user", description: "New process creation excluding svchost" },
-    { category: "Windows / Sysmon", query: "winlog last 7d | where message contains EventID=7045 | table timestamp,user,message", description: "New service installed (Event 7045)" },
-    // ── Linux / Syslog ────────────────────────────────────────────────────────
-    { category: "Linux / Syslog", query: "linux last 1h | where message contains sudo | count by user | head 10", description: "Sudo usage by user (privilege escalation tracking)" },
-    { category: "Linux / Syslog", query: "linux last 24h | where message contains FAILED | count by sourceIp | head 10", description: "Linux authentication failures by source" },
-    { category: "Linux / Syslog", query: "linux last 6h | where message contains crontab OR message contains at | count by user", description: "Cron/at persistence attempts" },
-    { category: "Linux / Syslog", query: "linux | where message contains useradd OR message contains passwd last 24h | table timestamp,user,message", description: "User account manipulation on Linux" },
-    { category: "Linux / Syslog", query: "linux last 24h | where message contains iptables OR message contains ufw | table timestamp,sourceIp,message", description: "Firewall rule changes on Linux hosts" },
-    // ── IAM / Identity ────────────────────────────────────────────────────────
-    { category: "IAM / Identity", query: "iam last 24h | where message contains CreateRole OR message contains AttachRolePolicy | count by user | head 10", description: "IAM role escalation events" },
-    { category: "IAM / Identity", query: "iam last 1h | where level = critical | table timestamp,user,message", description: "Critical IAM events in last hour" },
-    { category: "IAM / Identity", query: "iam last 7d | stats distinct(user) by sourceIp | sort distinct_user desc | head 10", description: "IPs managing many different IAM identities" },
-    { category: "IAM / Identity", query: "iam | where message contains MFADelete OR message contains DisableMFA last 24h | timeline", description: "MFA deletion or disabling events" },
-    // ── Vulnerability / Scanner ───────────────────────────────────────────────
-    { category: "Vulnerability", query: "vuln last 24h | where level = critical | count by hostname | head 20", description: "Critical vulns by host (last 24h)" },
-    { category: "Vulnerability", query: "vuln last 7d | stats p99(threatScore) as p99_score by source | sort p99_score desc | head 10", description: "P99 vuln severity by scanner" },
-    { category: "Vulnerability", query: "vuln | where message contains CVSS last 30d | rex \"CVSS:(\\d+\\.\\d+)\" from message | stats avg(CVSS) by hostname | sort avg_CVSS desc | head 20", description: "Average CVSS score extracted per host" },
-    // ── OSQuery / Fleet ───────────────────────────────────────────────────────
-    { category: "OSQuery", query: "osquery last 1h | where message contains processes | count by hostname | head 10", description: "OSQuery process query hits by host" },
-    { category: "OSQuery", query: "osquery last 24h | where message contains listening_ports | count by sourceIp | head 10", description: "Hosts with open ports changes (osquery)" },
-    { category: "OSQuery", query: "osquery | where message contains users | where level = warn last 1h | table timestamp,hostname,message", description: "Unusual user account activity detected by OSQuery" },
-    // ── API Security ──────────────────────────────────────────────────────────
-    { category: "API Security", query: "api last 1h | where level = error | count by sourceIp | head 20", description: "API error rate by source IP" },
-    { category: "API Security", query: "api last 24h | where message contains 401 OR message contains 403 | count by user | head 10", description: "API authentication/authorization failures" },
-    { category: "API Security", query: "api last 6h | stats count by sourceIp | sort count desc | where count > 1000 | head 10", description: "API abuse — IPs making 1000+ requests" },
-    { category: "API Security", query: "api last 1h | where message contains injection OR message contains traversal | table timestamp,sourceIp,message", description: "API injection and traversal attempts" },
-    // ── DLP / Data Loss Prevention ────────────────────────────────────────────
-    { category: "DLP", query: "dlp last 24h | count by user | sort count desc | head 20", description: "DLP policy violations by user" },
-    { category: "DLP", query: "dlp last 7d | where level = critical | table timestamp,user,message | head 50", description: "Critical DLP events this week" },
-    { category: "DLP", query: "dlp | where message contains credit_card OR message contains ssn last 24h | count by user | head 10", description: "PII/financial data exfiltration events" },
-    // ── NetFlow / Traffic Analysis ────────────────────────────────────────────
-    { category: "NetFlow", query: "netflow last 1h | stats sum(port) as total_bytes by sourceIp | sort total_bytes desc | head 10", description: "Top talkers by bytes transferred (NetFlow)" },
-    { category: "NetFlow", query: "netflow last 4h | where action = allow | count by destinationIp | head 10", description: "Top destination IPs in flow data" },
-    { category: "NetFlow", query: "network_flow last 24h | stats distinct(destinationIp) by sourceIp | sort distinct_destinationIp desc | head 10", description: "Hosts connecting to most unique destinations (scanner/recon)" },
-    // ── CDN Access ────────────────────────────────────────────────────────────
-    { category: "CDN", query: "cdn last 1h | where level = error | count by sourceIp | head 10", description: "CDN edge errors by source IP" },
-    { category: "CDN", query: "cdn last 24h | where action = block | count by category | head 10", description: "CDN blocked request categories" },
-    // ── Audit / Compliance ────────────────────────────────────────────────────
-    { category: "Audit", query: "audit last 7d | where message contains delete OR message contains drop | count by user | head 10", description: "Destructive action audit trail" },
-    { category: "Audit", query: "audit last 30d | where user != system | timechart span=1d count", description: "Daily human-initiated change events (30 days)" },
-    { category: "Audit", query: "audit this year | where level = critical | count by user | sort count desc | head 20", description: "Critical audit events by user this year" },
-    // ── Field Transformation ──────────────────────────────────────────────────
-    { category: "Field Transform", query: "logs last 1h | len message as msg_len | stats avg(msg_len) as avg_len by source | sort avg_len desc | head 10", description: "Average log message length by source (len pipe)" },
-    { category: "Field Transform", query: "web last 24h | urldecode message as decoded_url | where decoded_url contains select | count by sourceIp", description: "URL-decoded SQL injection detection" },
-    { category: "Field Transform", query: "endpoint last 6h | base64decode message as decoded | where decoded contains powershell | table timestamp,sourceIp,decoded", description: "Base64-decoded command execution detection" },
-    { category: "Field Transform", query: "logs last 24h | bin threatScore span=10 as score_range | count by score_range | sort score_range asc", description: "Threat score distribution in 10-point buckets (bin)" },
-    { category: "Field Transform", query: "logs last 1h | replace message pattern=\"(password|secret|token)\" with=\"[REDACTED]\" | table timestamp,sourceIp,message", description: "Redact sensitive strings from log messages (replace)" },
-    { category: "Field Transform", query: "logs last 24h | coalesce user sourceIp hostname as subject | count by subject | head 20", description: "Coalesce identity fields into unified subject" },
-    { category: "Field Transform", query: "logs last 1h | concatv sourceIp destinationIp as flow_pair sep=\" -> \" | count by flow_pair | head 20", description: "Build IP flow pairs from source/destination fields" },
-    // ── Risk Scoring ──────────────────────────────────────────────────────────
-    { category: "Risk Scoring", query: "blade:profiles | risk riskScore=0.6 anomalyCount=0.4 as composite_risk | sort composite_risk desc | head 10", description: "Composite user risk — weighted riskScore + anomalyCount" },
-    { category: "Risk Scoring", query: "firewall last 4h | risk threatScore=0.7 port=0.3 as fw_risk | where fw_risk > 50 | count by sourceIp | head 10", description: "Firewall-derived risk score above threshold" },
-    // ── Sigma Rule Emulation ──────────────────────────────────────────────────
-    { category: "Sigma / ATT&CK", query: "winlog last 24h | where message contains EventID=4103 OR message contains EventID=4104 | where message contains EncodedCommand | count by user", description: "PowerShell encoded command (Sigma: win_powershell_encoded_param)" },
-    { category: "Sigma / ATT&CK", query: "sysmon last 24h | where message contains EventID=1 | where message contains wscript OR message contains cscript | count by hostname", description: "WSH script execution (Sigma: win_script_exec)" },
-    { category: "Sigma / ATT&CK", query: "ttp:T1003 last 24h | count by user", description: "Credential access technique (T1003) by user" },
-    { category: "Sigma / ATT&CK", query: "ttp:T1055 last 7d | timeline", description: "Process injection technique (T1055) timeline" },
-    { category: "Sigma / ATT&CK", query: "ttp:T1110 last 1h | count by sourceIp | where count > 10", description: "Brute force (T1110) — sources with 10+ attempts" },
-    { category: "Sigma / ATT&CK", query: "ttp:T1071 last 24h | count by protocol | sort count desc", description: "Application layer protocol C2 (T1071) by protocol" },
-    // ── Threat Actor / Campaign ───────────────────────────────────────────────
-    { category: "Threat Actor", query: "actor:APT28 last 30d | timeline", description: "Events attributed to APT28 in last 30 days" },
-    { category: "Threat Actor", query: "actor:Lazarus last 7d | count by category | sort count desc", description: "Lazarus Group TTPs by category" },
-    { category: "Threat Actor", query: "actor:Cozy_Bear last 90d | count by sourceIp | head 10", description: "CozyBear IPs seen this quarter" },
-    // ── VPN / Remote Advanced ─────────────────────────────────────────────────
-    { category: "VPN / Remote", query: "vpn last 24h | stats first(sourceIp) as first_ip, last(sourceIp) as last_ip by user | table user,first_ip,last_ip", description: "VPN user's first and last source IP seen today" },
-    { category: "VPN / Remote", query: "vpn last 7d | bin threatScore span=5 as risk_band | count by risk_band | sort risk_band asc", description: "VPN connection risk distribution (5-point bins)" },
-    // ── Database Advanced ─────────────────────────────────────────────────────
-    { category: "Database", query: "database last 24h | rex \"table=(?P<tbl>\\w+)\" from message | top 10 tbl", description: "Most accessed database tables (rex extraction)" },
-    { category: "Database", query: "database last 1h | where message contains SELECT | stats count by user | sort count desc | head 10", description: "Most active SELECT users in database" },
-    { category: "Database", query: "database | where message contains GRANT OR message contains REVOKE last 24h | table timestamp,user,message", description: "Database privilege changes (GRANT/REVOKE)" },
-    { category: "Database", query: "database last 7d | stats p95(threatScore) as p95_threat by source | sort p95_threat desc", description: "P95 threat score by database source" },
-    // ── Application Logs ──────────────────────────────────────────────────────
-    { category: "Application", query: "application last 1h | where level = error | count by source | head 10", description: "Application error rate by service" },
-    { category: "Application", query: "app_logs last 24h | where message contains exception | rex \"Exception: (?P<exc>[\\w.]+)\" from message | top 10 exc", description: "Top Java/app exceptions (rex extraction)" },
-    { category: "Application", query: "application last 6h | stats stddev(threatScore) as variability by source | sort variability desc | head 10", description: "Services with most variable threat scores (anomaly detection)" },
-    // ── Session & Sequence Analysis ───────────────────────────────────────────
-    { category: "Session Analysis", query: "auth last 24h | transaction by user maxspan=30m | sort _tx_count desc | head 20", description: "User login sessions grouped into 30-min windows with event counts" },
-    { category: "Session Analysis", query: "web last 6h | transaction by sourceIp maxspan=5m maxevents=50 | where _tx_count > 20 | table sourceIp,_tx_count,_tx_duration_s", description: "Potential scrapers — IPs with >20 web hits in 5 min" },
-    { category: "Session Analysis", query: "vpn last 24h | transaction by user maxspan=1h | where _tx_duration_s > 3600 | sort _tx_duration_ms desc | head 10", description: "Long VPN sessions over 1 hour" },
-    { category: "Session Analysis", query: "endpoint last 12h | transaction by hostname maxspan=10m | sort _tx_count desc | head 10", description: "Most active hosts by event burst in 10-min windows" },
-    { category: "Session Analysis", query: "auth last 24h | transaction by user startswith=\"login\" endswith=\"logout\" maxspan=8h | table user,_tx_count,_tx_duration_s", description: "Login-to-logout user sessions demarcated by auth events" },
-    { category: "Sequence Detection", query: "auth last 24h | sequence [action=fail] [action=fail] [action=success]", description: "Brute-force pattern: two failures followed by success" },
-    { category: "Sequence Detection", query: "firewall last 6h | sequence [action=block] [action=allow]", description: "Blocked then allowed — possible firewall bypass" },
-    { category: "Sequence Detection", query: "endpoint last 24h | sequence [category=process] [category=network] [category=file]", description: "Process-network-file activity chain (lateral movement indicator)" },
-    // ── Multi-Field Analytics ─────────────────────────────────────────────────
-    { category: "Multi-Field Analytics", query: "logs last 24h | multistats count, avg(threatScore), max(threatScore) by source, category | sort count desc | head 20", description: "Multi-dimensional stats: count + avg + max threat score by source and category" },
-    { category: "Multi-Field Analytics", query: "firewall last 6h | multisort threatScore desc, timestamp asc | head 20", description: "Sort by threat score descending then timestamp ascending" },
-    { category: "Multi-Field Analytics", query: "auth last 24h | multistats count, avg(threatScore) by user, action | where count > 5 | sort count desc", description: "User action frequency with avg threat score — spot suspicious combos" },
-    { category: "Multi-Field Analytics", query: "web last 12h | multisort sourceIp asc, timestamp asc | transaction by sourceIp maxspan=10m | sort _tx_count desc | head 10", description: "Sort then group web requests into sessions per IP" },
-    // ── Expression Evaluation ─────────────────────────────────────────────────
-    { category: "Eval Expressions", query: "logs last 1h | eval risk_level = if(threatScore > 80, \"critical\", if(threatScore > 50, \"high\", \"low\")) | count by risk_level", description: "Classify threat score into risk bands using if()" },
-    { category: "Eval Expressions", query: "logs last 24h | eval age_mins = age_minutes(timestamp) | where age_mins < 60 | sort age_mins asc | head 20", description: "Events from last hour — age in minutes (age_minutes)" },
-    { category: "Eval Expressions", query: "firewall last 6h | eval is_internal = cidrmatch(\"10.0.0.0/8\", sourceIp) | where is_internal = false | count by sourceIp | head 10", description: "External source IPs only using cidrmatch()" },
-    { category: "Eval Expressions", query: "auth last 24h | eval label = upper(user) . \" [\" . source . \"]\" | count by label | head 10", description: "Build readable user+source label with string concat" },
-    { category: "Eval Expressions", query: "logs last 12h | eval score = case(level = \"critical\", 100, level = \"high\", 75, level = \"medium\", 50, true(), 10) | stats avg(score) by source | sort avg_score desc", description: "Numeric severity score from level strings using case()" },
-    { category: "Eval Expressions", query: "makeresults count=5 | eval test_ts = now() | eval age = age_hours(test_ts) | table _row,test_ts,age", description: "Generate test rows and compute field age" },
-    // ── Cross-Source Join ─────────────────────────────────────────────────────
-    { category: "Cross-Source Join", query: "logs last 1h | join source=alerts on sourceIp keep severity,message | where join_severity = critical | sort timestamp desc | head 20", description: "Enrich firewall logs with matching critical alerts on the same source IP" },
-    { category: "Cross-Source Join", query: "logs last 24h | join source=offenses on sourceIp keep status | table timestamp,sourceIp,message,join_status | head 50", description: "Annotate logs with open offense status for the same IP" },
-    { category: "Cross-Source Join", query: "alerts last 6h | join source=logs on sourceIp keep category,level | count by join_category | sort count desc | head 10", description: "Alert context: which log categories correlate with recent alerts by IP" },
-    // ── Cloud Provider Logs ────────────────────────────────────────────────────
-    { category: "Cloud Security", query: "cloudtrail last 24h | where message contains root | count by user | head 10", description: "AWS CloudTrail root account activity" },
-    { category: "Cloud Security", query: "aws_guardduty last 7d | where level = critical | table timestamp,user,message,sourceIp", description: "GuardDuty critical findings this week" },
-    { category: "Cloud Security", query: "azure_ad last 24h | where message contains ConditionalAccess OR message contains SignIn | where level = error | count by user | head 10", description: "Azure AD conditional access failures" },
-    { category: "Cloud Security", query: "gcp_audit last 24h | where message contains setIamPolicy | count by user | head 10", description: "GCP IAM policy changes" },
-    { category: "Cloud Security", query: "wiz last 7d | where level = critical | table timestamp,message | head 20", description: "Critical CSPM findings from Wiz" },
-    // ── DevSecOps / CI-CD ─────────────────────────────────────────────────────
-    { category: "DevSecOps", query: "github last 24h | where message contains push OR message contains force_push | count by user | head 10", description: "GitHub push events by user (force-push detection)" },
-    { category: "DevSecOps", query: "gitlab last 24h | where message contains secret OR message contains credential | table timestamp,user,message | head 20", description: "GitLab secret exposure in commits" },
-    { category: "DevSecOps", query: "snyk last 7d | where level = critical | table timestamp,message | head 20", description: "Critical Snyk vulnerabilities this week" },
-    { category: "DevSecOps", query: "jenkins last 24h | where message contains FAILED | count by user | head 10", description: "Jenkins build failures by user" },
-    // ── OT / ICS / SCADA ──────────────────────────────────────────────────────
-    { category: "OT / ICS", query: "claroty last 24h | where level = critical | table timestamp,sourceIp,message | head 20", description: "Claroty critical OT events today" },
-    { category: "OT / ICS", query: "scada last 1h | where message contains alarm | count by source | head 10", description: "SCADA alarm events by source" },
-    { category: "OT / ICS", query: "ot last 24h | where message contains modbus OR message contains dnp3 | count by sourceIp | head 10", description: "Industrial protocol activity (Modbus/DNP3)" },
-    { category: "OT / ICS", query: "dragos last 7d | where level = high | timeline", description: "Dragos high-severity OT alerts this week" },
-    // ── Data Protection / DLP ─────────────────────────────────────────────────
-    { category: "DLP", query: "varonis last 24h | where message contains sensitive OR message contains PII | count by user | head 10", description: "Varonis sensitive data access by user" },
-    { category: "DLP", query: "purview last 7d | where level = critical | table timestamp,user,message | head 20", description: "Microsoft Purview critical DLP violations" },
-    { category: "DLP", query: "forcepoint_dlp last 24h | count by user | sort count desc | head 10", description: "DLP policy violations by user (Forcepoint)" },
-    // ── Threat Intelligence ────────────────────────────────────────────────────
-    { category: "IOC / Threat Intel", query: "misp last 24h | count by category | sort count desc | head 10", description: "MISP threat intelligence events by category" },
-    { category: "IOC / Threat Intel", query: "recorded_future last 7d | where level = critical | table timestamp,message | head 20", description: "Recorded Future critical intelligence" },
-    { category: "IOC / Threat Intel", query: "virustotal last 24h | where message contains malicious | count by sourceIp | head 10", description: "VirusTotal malicious hits by source IP" },
-    // ── MDM / Mobile ──────────────────────────────────────────────────────────
-    { category: "Infrastructure", query: "jamf last 24h | where message contains jailbreak OR message contains non-compliant | count by hostname | head 10", description: "Jamf non-compliant or jailbroken devices" },
-    { category: "Infrastructure", query: "intune last 24h | where level = error | table timestamp,message | head 20", description: "Intune MDM compliance errors" },
-    // ── Added examples (validated v3.1) ─────────────────────────────────────
-    { category: "Credential Attacks", query: "auth last 24h | where level = error | stats count as fails, distinct(user) as users by sourceIp | where users > 5 | sort fails desc | head 20", description: "Password spray: one source failing against many distinct users" },
-    { category: "Credential Attacks", query: "auth last 1h | where message contains kerberos | where user starts_with svc_ | count by user | sort count desc | head 10", description: "Possible Kerberoasting of service accounts" },
-    { category: "Credential Attacks", query: "auth last 24h | stats count avg(threatScore) max(threatScore) by user | sort max_threatScore desc | head 15", description: "Users ranked by peak auth threat score (multi-stat)" },
-    { category: "Lateral Movement", query: "port:445 last 6h | where action = allow | stats distinct(destinationIp) as targets by sourceIp | where targets > 10 | sort targets desc", description: "SMB fan-out: one host reaching many internal targets" },
-    { category: "Lateral Movement", query: "endpoint last 12h | where process:psexec.exe OR process:wmic.exe | count by sourceIp | sort count desc | head 10", description: "Remote-exec tooling (PsExec/WMIC) by source host" },
-    { category: "Exfiltration", query: "dns last 6h | eval qlen=len(message) | where qlen > 100 | stats count avg(qlen) by sourceIp | sort avg_qlen desc | head 10", description: "DNS tunneling: abnormally long query names by source" },
-    { category: "Exfiltration", query: "web last 24h | where action = allow | stats sum(port) as bytes by destinationIp | sort bytes desc | head 10", description: "Largest outbound web transfers by destination" },
-    { category: "Advanced Analytics", query: "last 24h | where action = allow | timechart span=1h count by destinationIp | head 50", description: "Per-hour connection cadence — spot regular C2 beacon intervals" },
-    { category: "Advanced Analytics", query: "last 7d | stats stddev(threatScore) as jitter, avg(threatScore) as base by sourceIp | where jitter < 5 | sort base desc | head 20", description: "Low-variance high-score sources (steady automated activity)" },
-    { category: "Persistence", query: "endpoint last 24h | where message contains schtasks OR message contains 'New-ScheduledTask' | count by sourceIp | sort count desc", description: "Scheduled-task creation (persistence)" },
-    { category: "Persistence", query: "windows last 24h | where message regex 'run(once)?\\\\key' | timeline | head 30", description: "Registry Run-key persistence writes" },
-    { category: "User Behavior", query: "auth last 7d | dedup sourceIp | stats distinct(sourceIp) as locations by user | where locations > 8 | sort locations desc | head 15", description: "Users authenticating from an unusually large number of source IPs" },
-    { category: "User Behavior", query: "last 24h | where user is_not_null | stats count by user | where count > 500 | sort count desc | head 10", description: "Hyperactive accounts (possible automation/compromise)" },
-    { category: "Windows / Sysmon", query: "endpoint last 12h | where process:lsass.exe | where message contains 'access' | stats count distinct(user) as who by sourceIp | sort count desc", description: "LSASS access (credential dumping) with distinct accessing users" },
-    { category: "Windows / Sysmon", query: "windows last 6h | where message contains 'powershell' | where message regex '-enc(odedcommand)?' | timeline | head 25", description: "Encoded PowerShell command execution" },
-    { category: "Cloud Security", query: "cloud last 24h | where message contains 'CreateAccessKey' | count by user | sort count desc | head 10", description: "New cloud access-key creation events by principal" },
-    { category: "Cloud Security", query: "cloud last 7d | where message contains 'ConsoleLogin' | where message contains 'Failure' | stats count by sourceIp | where count > 20 | sort count desc", description: "Cloud console login brute-force by source" },
-    { category: "Detection Engineering", query: "last 24h | eval sev=case(level=\"critical\",100,level=\"error\",70,level=\"warn\",40,true(),10) | stats avg(sev) as risk by category | sort risk desc", description: "Weighted severity score per category (case eval)" },
-    { category: "Detection Engineering", query: "last 7d | where threatScore > 90 | stats count as hits, values(category) as cats by sourceIp | sort hits desc | head 20", description: "Top high-threat sources with the categories they triggered" },
-    { category: "Network Analysis", query: "net:10.0.0.0/8 last 24h | where action in block,deny,drop | stats count by destinationIp | sort count desc | head 20", description: "Most-blocked internal destinations (misconfig or scanning)" },
-    { category: "Network Analysis", query: "last 1h | where port between 1 and 1024 | where action = allow | dedup destinationIp | table sourceIp,destinationIp,port,protocol", description: "Allowed privileged-port connections (fresh review)" },
-    { category: "Incident Response", query: "last 4h | where threatScore > 80 | sort timestamp desc | table timestamp,sourceIp,destinationIp,user,category,threatScore | head 50", description: "Recent high-severity events triage table" },
-    { category: "Incident Response", query: "ip:203.0.113.7 last 7d | timeline | table timestamp,category,action,message | head 100", description: "Full timeline for a single indicator IP (pivot)" },
-    { category: "IOC / Threat Intel", query: "last 30d | where message regex 'CVE-[0-9]{4}-[0-9]+' | rex \"(?P<cve>CVE-[0-9]{4}-[0-9]+)\" from message | top 15 cve", description: "Most-referenced CVEs across all logs (rex extraction)" },
-    { category: "Session Analysis", query: "auth last 24h | stats first(sourceIp) as first_ip, last(sourceIp) as last_ip, count as events by user | where first_ip != last_ip | head 20", description: "Sessions where the source IP changed mid-day per user" },
-    // ── Added examples — advanced pipes & analytics (validated) ─────────────
-    { category: "Eval Expressions", query: "last 24h | eval hour = strftime(timestamp, \"%H\") | stats count by hour | sort hour", description: "Event volume by hour of day (strftime eval)" },
-    { category: "Eval Expressions", query: "last 7d | eval band = case(threatScore >= 80, \"critical\", threatScore >= 50, \"elevated\", true(), \"normal\") | count by band", description: "Bucket events into threat bands with a case() eval" },
-    { category: "Eval Expressions", query: "web last 24h | eval path_len = len(message) | where path_len > 200 | sort path_len desc | head 20", description: "Unusually long request lines (len eval)" },
-    { category: "Field Transform", query: "last 24h | rex \"user=(?P<acct>[A-Za-z0-9_.-]+)\" from message | top 20 acct", description: "Extract an account token from raw messages (rex) and rank" },
-    { category: "Field Transform", query: "last 24h | rename sourceIp as attacker_ip | table attacker_ip,category,threatScore | head 20", description: "Rename a field for a cleaner triage table" },
-    { category: "Advanced Analytics", query: "last 7d | stats count as events, distinct(sourceIp) as ips, avg(threatScore) as avg_score by category | sort events desc", description: "Per-category rollup: volume, unique sources, mean score (multi-stat)" },
-    { category: "Advanced Analytics", query: "auth last 24h | eventstats avg(threatScore) as tenant_avg | where threatScore > tenant_avg | sort threatScore desc | head 20", description: "Auth events above the tenant-wide average score (eventstats)" },
-    { category: "Advanced Analytics", query: "last 24h | streamstats count as running_total by sourceIp | sort running_total desc | head 20", description: "Running event count per source (streamstats)" },
-    { category: "Session Analysis", query: "auth last 24h | transaction user maxspan=30m | where duration > 3600 | head 20", description: "Group auth events into per-user sessions and flag long ones (transaction)" },
-    { category: "Session Analysis", query: "vpn last 7d | stats min(timestamp) as first_seen, max(timestamp) as last_seen, count as sessions by user | sort sessions desc", description: "VPN session span and count per user (min/max timestamps)" },
-    { category: "Sequence Detection", query: "last 24h | sequence \"failed\" then \"success\" by user | head 20", description: "Failed-then-successful login sequence per user (brute-force success)" },
-    { category: "Multi-Field Analytics", query: "firewall last 24h | stats count by sourceIp, destinationIp | sort count desc | head 20", description: "Busiest source→destination pairs (multi-field group by)" },
-    { category: "Multi-Field Analytics", query: "last 24h | stats distinct(destinationIp) as fanout by sourceIp | where fanout > 20 | sort fanout desc", description: "Sources touching many distinct destinations (scan/spread)" },
-    { category: "Risk Scoring", query: "last 7d | stats sum(threatScore) as risk, count as events by user | sort risk desc | head 15", description: "Cumulative risk per user over the week" },
-    { category: "Risk Scoring", query: "last 24h | where threatScore > 0 | stats p95(threatScore) as p95, max(threatScore) as peak by sourceIp | sort peak desc | head 15", description: "Per-source score distribution tail (p95 + peak)" },
-    { category: "Windows / Sysmon", query: "windows last 24h | where message contains 4688 | rex \"CommandLine=(?P<cmd>.+)$\" from message | top 20 cmd", description: "New-process command lines from 4688 events (rex)" },
-    { category: "Cloud Security", query: "cloud last 24h | where message contains AssumeRole | stats count by user | sort count desc | head 15", description: "STS AssumeRole activity per principal" },
-    { category: "Container / K8s", query: "container last 24h | where message contains exec | stats count by hostname | sort count desc | head 15", description: "Exec-into-container events by host (possible hands-on-keyboard)" },
-    { category: "DLP", query: "dlp last 7d | where action = block | stats count as blocks, sum(threatScore) as risk by user | sort risk desc | head 15", description: "Users with the most blocked data-exfil attempts (DLP)" },
-    { category: "Database", query: "database last 24h | where message contains DROP OR message contains TRUNCATE | timeline | table timestamp,user,message | head 20", description: "Destructive SQL (DROP/TRUNCATE) timeline" },
-    { category: "Vulnerability", query: "vuln last 30d | rex \"CVSS:(?P<cvss>[0-9.]+)\" from message | where cvss > 9 | top 20 hostname", description: "Hosts with critical-CVSS findings (rex + numeric filter)" },
-    { category: "API Security", query: "api last 6h | where status >= 400 | stats count by status, sourceIp | sort count desc | head 20", description: "API error responses by status and source (multi-field)" },
-    { category: "Threat Actor", query: "last 30d | where message regex \"(mimikatz|cobaltstrike|psexec)\" | stats count by hostname, category | sort count desc | head 20", description: "Known offensive-tool signatures by host" },
-    { category: "IAM / Identity", query: "iam last 7d | where message contains MFA | where action = deny | stats count by user | sort count desc | head 15", description: "MFA denials per user (possible MFA fatigue / lockout)" },
-    { category: "NetFlow", query: "netflow last 1h | stats sum(port) as vol, distinct(destinationIp) as peers by sourceIp | sort vol desc | head 20", description: "Top talkers by volume and distinct peers (netflow)" },
-    // ── Added examples — endpoint-agent hunts & category fill (validated) ────
-    { category: "Endpoint Agent", query: "category:device last 7d | count by hostname | sort count desc | head 20", description: "Removable-media (USB) device events by host (T1091)" },
-    { category: "Endpoint Agent", query: "category:device last 24h | where level = warn | table timestamp,hostname,message | head 30", description: "Newly-attached USB storage warnings (removable media)" },
-    { category: "Endpoint Agent", query: "category:kernel last 7d | count by hostname | sort count desc | head 20", description: "Kernel-module / driver-load events by host (T1215, BYOVD)" },
-    { category: "Endpoint Agent", query: "category:kernel last 24h | where level = error | timeline | table timestamp,hostname,message | head 30", description: "Suspicious driver loads (possible bring-your-own-vulnerable-driver)" },
-    { category: "Endpoint Agent", query: "category:firewall last 24h | where message contains disable OR message contains flush | count by hostname | sort count desc", description: "Host-firewall disable/flush changes (defense evasion)" },
-    { category: "Endpoint Agent", query: "category:persistence last 7d | stats count as events, distinct(hostname) as hosts by message | sort events desc | head 20", description: "Most common persistence mechanisms across the fleet" },
-    { category: "Endpoint Agent", query: "category:process last 24h | rex \"parent=(?P<parent>[^ ]+)\" from message | top 20 parent", description: "Most common parent processes (process-tree lineage)" },
-    { category: "Endpoint Agent", query: "category:file-integrity last 24h | count by hostname | sort count desc | head 20", description: "File-integrity (FIM) change volume by host" },
-    { category: "Endpoint Agent", query: "category:file-integrity last 7d | where message contains /etc/ OR message contains \\\\System32\\\\ | table timestamp,hostname,message | head 30", description: "FIM changes to sensitive system paths" },
-    { category: "Endpoint Agent", query: "category:compliance-sca last 30d | where message contains fail | count by hostname | sort count desc | head 20", description: "Hosts with the most failed compliance (SCA) checks" },
-    { category: "Endpoint Agent", query: "category:asset-inventory last 7d | dedup hostname | table hostname,timestamp,message | head 50", description: "Latest asset-inventory snapshot per host" },
-    { category: "Endpoint Agent", query: "category:process last 24h | where message regex \"(xmrig|minerd|coinhive|cryptonight)\" | count by hostname | sort count desc", description: "Cryptominer process indicators by host" },
-    { category: "Infrastructure", query: "agents | where status != active | table name,hostname,status,lastSeen | head 30", description: "Agents that are not active (stale/offline fleet health)" },
-    { category: "Infrastructure", query: "agents | count by status", description: "Fleet agent status breakdown" },
-    { category: "OSQuery", query: "osquery last 24h | where message contains listening | stats count by hostname | sort count desc | head 20", description: "Hosts with the most listening ports (osquery)" },
-    { category: "OSQuery", query: "osquery last 7d | where message contains startup_items | table timestamp,hostname,message | head 30", description: "Startup-item changes reported by osquery" },
-    { category: "Audit", query: "audit last 7d | where message contains sudo | stats count by user | sort count desc | head 20", description: "Most frequent sudo users (audit trail)" },
-    { category: "Audit", query: "audit last 24h | where message contains config OR message contains policy | timeline | table timestamp,user,message | head 30", description: "Configuration / policy change audit timeline" },
-    { category: "Application", query: "application last 6h | where level = error | stats count as errors, distinct(source) as services by message | sort errors desc | head 20", description: "Top application error signatures and affected services" },
-    { category: "Application", query: "application last 24h | eval sev = case(level=\"error\", 3, level=\"warn\", 2, true(), 1) | stats sum(sev) as weight by source | sort weight desc | head 15", description: "Applications weighted by error severity (case eval)" },
-    { category: "Cross-Source Join", query: "alerts last 24h | where severity = critical | table sourceIp,category,severity | head 20", description: "Critical alerts to pivot against logs by source IP" },
-    { category: "Cross-Source Join", query: "iocs | where type = ip | table value,type,severity | head 50", description: "IP IOCs to correlate against firewall/DNS traffic" },
-    { category: "CDN", query: "cdn last 24h | where status >= 500 | stats count by sourceIp | sort count desc | head 20", description: "CDN origin 5xx errors by client source" },
-    { category: "CDN", query: "cdn last 6h | where message contains cache_miss | stats count by hostname | sort count desc | head 20", description: "Highest cache-miss hosts (CDN performance)" },
-    { category: "Detection Engineering", query: "rules | where isEnabled = true | count by ruleType | sort count desc", description: "Enabled correlation rules by type (content coverage)" },
-    { category: "Detection Engineering", query: "rules | top 15 outputSeverity", description: "Rule count distribution by output severity" },
-    { category: "Sigma / ATT&CK", query: "last 7d | where message regex \"T1[0-9]{3}\" | rex \"(?P<tech>T1[0-9]{3}(\\.[0-9]{3})?)\" from message | top 20 tech", description: "Most-referenced ATT&CK techniques across logs (rex)" },
-    // ── MITRE ATT&CK technique hunts, by tactic (validated) ──────────────────
-    { category: "MITRE ATT&CK", query: "web last 24h | where message regex \"(union\\s+select|/etc/passwd|\\.\\./)\" | count by sourceIp | sort count desc | head 20", description: "T1190 Exploit Public-Facing Application — web exploit patterns by source" },
-    { category: "MITRE ATT&CK", query: "email last 24h | where message contains attachment | where message regex \"\\.(exe|scr|js|vbs|lnk)\" | count by user | sort count desc", description: "T1566.001 Phishing — malicious attachment types by recipient" },
-    { category: "MITRE ATT&CK", query: "endpoint last 24h | where message regex \"(powershell|cmd\\.exe|wscript|cscript|bash -c)\" | top 20 hostname", description: "T1059 Command and Scripting Interpreter — interpreter execution by host" },
-    { category: "MITRE ATT&CK", query: "endpoint last 7d | where message regex \"(schtasks|/create|New-ScheduledTask|cron)\" | count by hostname | sort count desc", description: "T1053 Scheduled Task/Job — task creation by host" },
-    { category: "MITRE ATT&CK", query: "category:persistence last 7d | stats count as events, distinct(hostname) as hosts by message | sort events desc | head 20", description: "T1547 Boot or Logon Autostart Execution — autostart mechanisms across fleet" },
-    { category: "MITRE ATT&CK", query: "auth last 7d | where message regex \"(net user /add|useradd|New-LocalUser)\" | count by hostname | sort count desc", description: "T1136 Create Account — new local account creation" },
-    { category: "MITRE ATT&CK", query: "auth last 24h | where user starts_with svc_ | where level = error | count by sourceIp | sort count desc | head 15", description: "T1078 Valid Accounts — service-account misuse from unusual sources" },
-    { category: "MITRE ATT&CK", query: "endpoint last 24h | where message regex \"(wevtutil cl|Clear-EventLog|rm .*\\.log|history -c)\" | count by hostname | sort count desc", description: "T1070 Indicator Removal — log/history clearing by host" },
-    { category: "MITRE ATT&CK", query: "category:firewall last 24h | where message regex \"(disable|stop|flush)\" | timeline | table timestamp,hostname,message | head 20", description: "T1562.004 Impair Defenses — host firewall disabled/flushed" },
-    { category: "MITRE ATT&CK", query: "endpoint last 24h | where message regex \"(rundll32|regsvr32|mshta|msbuild)\" | top 20 hostname", description: "T1218 System Binary Proxy Execution — LOLBIN abuse by host" },
-    { category: "MITRE ATT&CK", query: "endpoint last 24h | where message regex \"(lsass|mimikatz|procdump|comsvcs)\" | count by hostname | sort count desc", description: "T1003 OS Credential Dumping — LSASS access indicators" },
-    { category: "MITRE ATT&CK", query: "auth last 1h | where level = error | stats count as fails, distinct(user) as users by sourceIp | where fails > 20 | sort fails desc", description: "T1110 Brute Force — high-volume auth failures by source" },
-    { category: "MITRE ATT&CK", query: "auth last 24h | where message regex \"(kerberoast|TGS-REQ|rc4_hmac|asrep)\" | count by user | sort count desc", description: "T1558 Steal or Forge Kerberos Tickets — Kerberoasting/AS-REP indicators" },
-    { category: "MITRE ATT&CK", query: "firewall last 6h | where action in block,deny,drop | stats distinct(port) as ports by sourceIp | where ports > 20 | sort ports desc", description: "T1046 Network Service Discovery — port scanning by source" },
-    { category: "MITRE ATT&CK", query: "endpoint last 24h | where message regex \"(net group|net user|whoami|Get-ADUser|id )\" | top 20 hostname", description: "T1087 Account Discovery — enumeration commands by host" },
-    { category: "MITRE ATT&CK", query: "port:445 last 6h | where action = allow | stats distinct(destinationIp) as targets by sourceIp | where targets > 10 | sort targets desc", description: "T1021.002 Remote Services SMB — SMB fan-out (lateral movement)" },
-    { category: "MITRE ATT&CK", query: "auth last 24h | where message regex \"(pass.?the.?hash|overpass|pth|NTLM)\" | count by sourceIp | sort count desc", description: "T1550.002 Use Alternate Auth Material — pass-the-hash indicators" },
-    { category: "MITRE ATT&CK", query: "endpoint last 24h | where message regex \"(7z|rar|zip|tar).{0,20}(-p|password|encrypt)\" | count by hostname | sort count desc", description: "T1560 Archive Collected Data — password-protected archiving" },
-    { category: "MITRE ATT&CK", query: "dns last 6h | eval qlen = len(message) | where qlen > 100 | stats count avg(qlen) by sourceIp | sort avg_qlen desc | head 15", description: "T1071.004 DNS C2 / T1572 tunneling — abnormally long DNS queries" },
-    { category: "MITRE ATT&CK", query: "last 24h | where action = allow | timechart span=1h count by destinationIp | head 50", description: "T1071 Application Layer Protocol — per-hour cadence to spot C2 beacons" },
-    { category: "MITRE ATT&CK", query: "web last 24h | where action = allow | stats sum(port) as bytes, count as reqs by destinationIp | sort bytes desc | head 15", description: "T1041 Exfiltration Over C2 Channel — largest outbound destinations" },
-    { category: "MITRE ATT&CK", query: "dns last 24h | where message ends_with .onion OR message contains pastebin | timeline | head 20", description: "T1048 Exfiltration Over Alternative Protocol — Tor/paste-site destinations" },
-    { category: "MITRE ATT&CK", query: "endpoint last 24h | where message regex \"(vssadmin delete|wbadmin delete|bcdedit|\\.locked|readme.*ransom)\" | count by hostname | sort count desc", description: "T1486/T1490 Data Encrypted for Impact — ransomware & recovery-inhibition markers" },
-    { category: "MITRE ATT&CK", query: "firewall last 1h | where action = drop | stats count by destinationIp | where count > 1000 | sort count desc", description: "T1498 Network Denial of Service — high-volume drops to a target" },
-    // ── Cloud-provider hunts + compliance pack (validated) ───────────────────
-    { category: "AWS", query: "cloud last 24h | where message contains ConsoleLogin | where message contains \"MFAUsed\\\":\\\"No\" | count by user | sort count desc", description: "AWS console logins without MFA (by principal)" },
-    { category: "AWS", query: "cloud last 7d | where message regex \"(CreateUser|CreateAccessKey|AttachUserPolicy|PutUserPolicy)\" | count by user | sort count desc | head 20", description: "AWS IAM privilege-granting API calls" },
-    { category: "AWS", query: "cloud last 24h | where message regex \"(StopLogging|DeleteTrail|UpdateTrail|DeleteFlowLogs)\" | timeline | table timestamp,user,message | head 20", description: "AWS CloudTrail/VPC-flow tampering (defense evasion)" },
-    { category: "AWS", query: "cloud last 24h | where message contains \"errorCode\" | where message regex \"(AccessDenied|UnauthorizedOperation)\" | count by user | sort count desc | head 20", description: "AWS access-denied bursts (recon / priv-esc probing)" },
-    { category: "AWS", query: "cloud last 7d | where message regex \"(PutBucketAcl|PutBucketPolicy|PutObjectAcl)\" | where message contains AllUsers | table timestamp,user,message | head 20", description: "AWS S3 buckets made public (data exposure)" },
-    { category: "Azure", query: "cloud last 24h | where message contains \"Sign-in\" | where message regex \"(riskLevel.{0,6}high|impossibleTravel)\" | count by user | sort count desc", description: "Azure AD risky sign-ins (high risk / impossible travel)" },
-    { category: "Azure", query: "cloud last 7d | where message regex \"(Add member to role|Add app role assignment|Consent to application)\" | table timestamp,user,message | head 20", description: "Azure AD role / app-consent grants (privilege escalation)" },
-    { category: "Azure", query: "cloud last 24h | where message contains \"Update conditional access policy\" OR message contains \"Disable Security Defaults\" | timeline | head 20", description: "Azure conditional-access / security-defaults changes" },
-    { category: "GCP", query: "cloud last 7d | where message regex \"(SetIamPolicy|CreateServiceAccountKey|iam.serviceAccounts.getAccessToken)\" | count by user | sort count desc | head 20", description: "GCP IAM policy / service-account-key changes" },
-    { category: "GCP", query: "cloud last 24h | where message regex \"(storage.setIamPermissions|allUsers|allAuthenticatedUsers)\" | table timestamp,user,message | head 20", description: "GCP storage buckets exposed to allUsers" },
-    { category: "Microsoft 365", query: "email last 7d | where message regex \"(New-InboxRule|Set-Mailbox.*ForwardingSMTPAddress|Add-MailboxPermission)\" | count by user | sort count desc", description: "M365 mailbox forwarding / inbox-rule abuse (BEC)" },
-    { category: "Microsoft 365", query: "cloud last 24h | where message contains \"Sharepoint\" | where message regex \"(AnonymousLink|SharingSet|CompanyLinkCreated)\" | table timestamp,user,message | head 20", description: "M365 SharePoint/OneDrive anonymous sharing links" },
-    { category: "Microsoft 365", query: "auth last 7d | where message contains \"UserLoggedIn\" | stats distinct(sourceIp) as ips by user | where ips > 5 | sort ips desc", description: "M365 accounts signing in from many IPs (token theft / spray)" },
-    { category: "Compliance PCI", query: "auth last 7d | where user in root,admin,administrator | table timestamp,user,sourceIp,action | head 50", description: "PCI 8.x — privileged-account access audit trail" },
-    { category: "Compliance PCI", query: "last 7d | where message regex \"[0-9]{13,16}\" | where category = dlp OR category = web | count by sourceIp | head 20", description: "PCI 3.x — possible PAN (card number) patterns in traffic" },
-    { category: "Compliance PCI", query: "audit last 30d | where message regex \"(log.{0,3}delet|audit.{0,3}disabl|clear.{0,3}log)\" | timeline | head 20", description: "PCI 10.x — audit-log tampering (logging must be protected)" },
-    { category: "Compliance HIPAA", query: "database last 7d | where message contains SELECT | where message regex \"(patient|phi|medical|diagnosis)\" | count by user | sort count desc | head 20", description: "HIPAA — PHI database access by user (minimum-necessary review)" },
-    { category: "Compliance HIPAA", query: "last 7d | where category = dlp | where message regex \"(ssn|dob|mrn|health)\" | count by user | sort count desc", description: "HIPAA — potential ePHI exfiltration attempts (DLP)" },
-    { category: "Compliance SOC2", query: "users | where mfaEnabled = false | table email,role,lastLoginAt | head 50", description: "SOC 2 CC6 — accounts without MFA enabled" },
-    { category: "Compliance SOC2", query: "auth last 30d | where message regex \"(disable|delete|deactivate).{0,10}(account|user)\" | timeline | table timestamp,user,message | head 30", description: "SOC 2 CC6 — account deprovisioning / termination trail" },
-    { category: "Compliance SOC2", query: "last 30d | where message regex \"(config|setting|policy).{0,10}(change|modif|updat)\" | count by user | sort count desc | head 20", description: "SOC 2 CC8 — change-management activity by user" },
-    { category: "Compliance GDPR", query: "database last 30d | where message regex \"(export|dump|SELECT \\*).{0,20}(personal|customer|email|address)\" | count by user | sort count desc", description: "GDPR Art.30 — bulk personal-data reads/exports by user" },
-    { category: "Compliance GDPR", query: "last 30d | where message regex \"(erasure|right to be forgotten|data subject|delete.{0,5}personal)\" | timeline | head 20", description: "GDPR Art.17 — data-subject erasure request handling" },
-    { category: "IAM / Identity", query: "auth last 7d | stats distinct(sourceIp) as locations, count as logins by user | where locations > 10 | sort locations desc | head 20", description: "Accounts authenticating from an unusually wide set of locations" },
-  ],
-  pipes: [
-    { name: "where",        syntax: "where <field> <op> <value>",                      description: "Filter rows — see operators section for all ops" },
-    { name: "top",          syntax: "top N <field>",                                    description: "Top N most frequent values for a field" },
-    { name: "rare",         syntax: "rare N <field>",                                   description: "Rarest N values for a field (opposite of top)" },
-    { name: "count",        syntax: "count by <field>",                                 description: "Count rows grouped by field" },
-    { name: "stats",        syntax: "stats [fn](<field>) by <groupField>",              description: "Aggregate with function per group — see stats functions section" },
-    { name: "sort",         syntax: "sort <field> [asc|desc]",                          description: "Order results by field" },
-    { name: "head/tail",    syntax: "head N  /  tail N",                               description: "First or last N results" },
-    { name: "limit",        syntax: "limit N",                                          description: "Alias for head N" },
-    { name: "sample",       syntax: "sample N",                                         description: "Random sample of N rows" },
-    { name: "timeline",     syntax: "timeline",                                         description: "Sort chronologically (timestamp desc)" },
-    { name: "timechart",    syntax: "timechart span=1h count [by field]",               description: "Time-bucketed histogram — adds _timeBucket column" },
-    { name: "dedup",        syntax: "dedup <field>",                                    description: "Remove duplicate rows by field value" },
-    { name: "table",        syntax: "table f1,f2,f3",                                   description: "Select only specified fields" },
-    { name: "fields",       syntax: "fields f1,f2  /  fields - f1 f2",                 description: "Include or exclude specific fields" },
-    { name: "eval",         syntax: "eval newField=if(cond,val1,val2) or expr",          description: "Compute field with full expression support: math, if(), case(), cidrmatch(), string ops" },
-    { name: "rename",       syntax: "rename oldField as newField",                      description: "Rename a field in output" },
-    { name: "fillnull",     syntax: "fillnull value=X",                                description: "Replace null/undefined values with X" },
-    { name: "extract",      syntax: 'extract "regex" from field as newField',           description: "Extract regex capture group into new field" },
-    { name: "search",       syntax: 'search "keyword"',                                description: "Global keyword search on message field" },
-    { name: "enrich",       syntax: "enrich",                                           description: "Enrich IPs and users via BLADE + IOC DB" },
-    { name: "format",       syntax: "format json|csv|table",                            description: "Hint output format (table is default)" },
-    { name: "ioclookup",    syntax: "ioclookup <field>",                                description: "Enrich field value against IOC DB — adds ioc_match, ioc_threat_level, ioc_type columns" },
-    { name: "streamstats",  syntax: "streamstats count(<f>) as <name> [by <field>]",   description: "Running statistic per row — sum/avg/min/max/count with optional group-by" },
-    { name: "eventstats",   syntax: "eventstats avg(<f>) as <name> [by <field>]",      description: "Compute aggregate over all rows, append to each row — like a JOIN on window function" },
-    { name: "rex",          syntax: 'rex "(?P<name>pattern)" from field',               description: "Extract named capture groups from field into new columns (supports Python-style (?P<>) groups)" },
-    { name: "delta",        syntax: "delta <field> [as <name>]",                        description: "Compute difference between consecutive row values for a numeric field" },
-    { name: "accum",        syntax: "accum <field> [as <name>]",                        description: "Compute running total across rows for a numeric field" },
-    { name: "addtotals",    syntax: "addtotals [col=name]",                             description: "Append a totals row summing all numeric columns" },
-    { name: "transpose",    syntax: "transpose [header_field=<field>]",                 description: "Pivot rows to columns — first field becomes column headers" },
-    { name: "mvexpand",     syntax: "mvexpand <field>",                                 description: "Expand a JSON array field into one row per element" },
-    { name: "bin / bucket", syntax: "bin <field> span=N [as name]",                    description: "Bucket a numeric field into equal-width ranges" },
-    { name: "replace",      syntax: 'replace <field> pattern="regex" with="str"',      description: "Regex-replace substring in field value" },
-    { name: "coalesce",     syntax: "coalesce f1 f2 f3 as result",                     description: "Return first non-null/non-empty value across fields" },
-    { name: "concatv",      syntax: 'concatv f1 f2 as result [sep=" "]',               description: "Concatenate multiple field values into one string" },
-    { name: "split",        syntax: 'split field [delim=","] [as name]',               description: "Split field value on delimiter into array" },
-    { name: "urldecode",    syntax: "urldecode field [as name]",                        description: "URL-decode a field (converts %XX and + encoding)" },
-    { name: "base64decode", syntax: "base64decode field [as name]",                     description: "Base64-decode a field to reveal obfuscated payloads" },
-    { name: "len",          syntax: "len field [as name]",                              description: "Compute string length of a field" },
-    { name: "risk",         syntax: "risk field1=weight1 field2=weight2 as score",      description: "Weighted composite risk score from numeric fields" },
-    { name: "lookup",       syntax: "lookup iocs|assets on <field> [as prefix]",        description: "Enrich rows by joining field value against iocs or assets" },
-    { name: "transaction",  syntax: "transaction by <field> [maxspan=5m] [maxevents=100] [startswith=\"login\"] [endswith=\"logout\"]", description: "Group consecutive events into sessions; startswith/endswith demarcate session boundaries" },
-    { name: "makeresults",  syntax: "makeresults count=N",                               description: "Generate N synthetic rows for testing pipes and expressions" },
-    { name: "multisort",    syntax: "multisort field1 desc, field2 asc",                 description: "Sort by multiple fields with per-field direction" },
-    { name: "multistats",   syntax: "multistats count, avg(threatScore) by source, category", description: "Compute multiple stats at once across multiple group-by keys" },
-    { name: "sequence",     syntax: "sequence [field=value] [field2=value2] ...",        description: "Find events matching an ordered step-by-step pattern" },
-    { name: "join",         syntax: "join source=<src> on <field> [keep f1,f2]",        description: "Enrich left rows with fields from a second source matched on a common key (e.g. join source=alerts on sourceIp keep severity)" },
-  ],
-  operators: [
-    { op: "=",              description: "Exact match" },
-    { op: "!=",             description: "Not equal" },
-    { op: "> / < / >= / <=", description: "Numeric or date comparison" },
-    { op: "contains",       description: "Case-insensitive substring match" },
-    { op: "not_contains",   description: "Does not contain substring" },
-    { op: "starts_with",    description: "Value starts with prefix (case-insensitive)" },
-    { op: "ends_with",      description: "Value ends with suffix (case-insensitive)" },
-    { op: "is_null",        description: "Field is null or missing" },
-    { op: "is_not_null",    description: "Field has a non-null value" },
-    { op: "between N and M", description: "Value is between N and M (inclusive)" },
-    { op: "regex",          description: "PostgreSQL case-insensitive regex (~*)" },
-    { op: "not_regex",      description: "Does NOT match regex pattern" },
-    { op: "in",             description: "Match any value from comma-separated list" },
-    { op: "in_referenceset \"Set name\"",     description: "Field value is a member of the named reference set (this tenant's sets; exact, case-insensitive; read live). Logs source only — e.g. sourceIp in_referenceset \"Known scanners\"" },
-    { op: "not_in_referenceset \"Set name\"", description: "Field value is NOT in the named reference set (a missing/empty field counts as not in it)" },
-  ],
-  statsFunctions: [
-    { fn: "count",    description: "Count of rows in group" },
-    { fn: "avg",      description: "Average of numeric field" },
-    { fn: "sum",      description: "Sum of numeric field" },
-    { fn: "min",      description: "Minimum value" },
-    { fn: "max",      description: "Maximum value" },
-    { fn: "distinct / dc", description: "Count of distinct values" },
-    { fn: "p50 / median", description: "50th percentile (median)" },
-    { fn: "p90",      description: "90th percentile" },
-    { fn: "p95",      description: "95th percentile" },
-    { fn: "p99",      description: "99th percentile" },
-    { fn: "stddev",   description: "Population standard deviation" },
-    { fn: "variance", description: "Population variance" },
-    { fn: "range",    description: "Difference between max and min (max-min)" },
-    { fn: "values",   description: "Comma-separated list of distinct values" },
-    { fn: "list",     description: "Comma-separated list of all values (including duplicates)" },
-    { fn: "first",    description: "First value in group by row order" },
-    { fn: "last",     description: "Last value in group by row order" },
-    { fn: "mean",     description: "Alias for avg — arithmetic mean" },
-    { fn: "mode",     description: "Most frequently occurring value in group" },
-    { fn: "sumsq",    description: "Sum of squared values (for variance calculation)" },
-  ],
-  shortcuts: [
-    { shortcut: "ip:X.X.X.X",            description: "Filter sourceIp OR destinationIp (any direction)" },
-    { shortcut: "net:10.0.0.0/24",       description: "CIDR filter — source or destination in subnet" },
-    { shortcut: "user:name",              description: "Filter by user/username field (user:* = any user; user:adm* = wildcard prefix)" },
-    { shortcut: "hostname:name",          description: "Filter by hostname (partial match)" },
-    { shortcut: "port:N",                 description: "Filter by destination port number; port:80-443 = port range" },
-    { shortcut: "proto:tcp",             description: "Filter by protocol (tcp/udp/icmp/http/dns/etc)" },
-    { shortcut: "hash:MD5orSHA256",       description: "Search for file hash (also: sha256:HASH, sha1:HASH, md5:HASH)" },
-    { shortcut: "cve:CVE-2024-XXXX",      description: "Search for CVE identifier in log messages" },
-    { shortcut: "severity:critical",      description: "Filter by severity level" },
-    { shortcut: "category:malware",       description: "Filter by event category" },
-    { shortcut: "action:block",           description: "Filter by firewall/policy action" },
-    { shortcut: "app:nginx",              description: "Filter by application/service name in source" },
-    { shortcut: "domain:evil.com",        description: "Filter hostname or message containing domain" },
-    { shortcut: "email:user@corp.com",    description: "Filter user or message containing email address" },
-    { shortcut: "process:cmd.exe",        description: "Filter log messages containing process name" },
-    { shortcut: "asn:AS15169",            description: "Filter messages containing ASN identifier" },
-    { shortcut: "tag:value",              description: "Filter by category or tag value" },
-    { shortcut: "rule:rule-name",         description: "Filter messages or source containing rule name" },
-    { shortcut: "country:US",             description: "Filter messages containing country name or code" },
-    { shortcut: "org:finance / dept:hr",  description: "Filter by organization/department in user or category" },
-    { shortcut: "os:windows",             description: "Filter messages containing OS type (windows/linux/macos)" },
-    { shortcut: "actor:APT28",            description: "Filter messages containing threat actor name" },
-    { shortcut: "ttp:T1078",              description: "Alias for mitre: shortcut — MITRE TTP filter" },
-    { shortcut: "sig:sigma-rule-id",      description: "Filter messages containing a Sigma rule identifier" },
-    { shortcut: "score:>80",              description: "Filter by threat/risk score with operator (>=, >, =)" },
-    { shortcut: "mitre:TXXXX",            description: "Filter by MITRE ATT&CK technique ID" },
-    { shortcut: "blade:anomalies",        description: "Query BLADE UEBA anomaly table" },
-    { shortcut: "blade:profiles",         description: "Query BLADE UEBA user profile table" },
-    { shortcut: "alerts",                 description: "Query alerts table" },
-    { shortcut: "offenses",              description: "Query offenses table" },
-    { shortcut: "assets / network",       description: "Query network asset inventory" },
-    { shortcut: "rules / correlations",   description: "Query correlation detection rules" },
-    { shortcut: "users",                  description: "Query user accounts (sensitive fields hidden)" },
-    { shortcut: "playbooks",              description: "Query SOAR playbook library" },
-    { shortcut: "agents",                 description: "Query log collection agents" },
-    { shortcut: "iocs",                   description: "Query IOC / threat intelligence entries" },
-    { shortcut: "NOT <shortcut>:value",   description: "Exclude instead of select — works on EVERY shortcut above (NOT app:nginx, NOT ip:10.0.0.1, NOT storageTier:cold). Mixing polarities is fine: `app:nginx NOT app:apache`. `NOT tenant:` is refused, since that shortcut picks a data source rather than comparing a value" },
-    { shortcut: "A OR B",                 description: "OR keyword search in log messages" },
-    { shortcut: "A AND B",                description: "AND keyword search (both terms required)" },
-    { shortcut: "last Nh/Nd/Nw/Nm",      description: "Relative time range (hours/days/weeks/minutes)" },
-    { shortcut: "today / yesterday",      description: "Named day time range" },
-    { shortcut: "this week / this month / this year", description: "Named period time range" },
-    { shortcut: "last week / last month / last quarter / last year", description: "Prior period time range" },
-    { shortcut: "after / before YYYY-MM-DD", description: "Absolute date boundary" },
-    { shortcut: "between DATE and DATE",  description: "Absolute date range" },
-    { shortcut: "host:server01",       description: "Filter by hostname or source name" },
-    { shortcut: "src:1.2.3.4",         description: "Source IP shortcut (alias for ip:)" },
-    { shortcut: "dst:1.2.3.4",         description: "Destination IP filter" },
-    { shortcut: "hash:md5/sha256",     description: "File or process hash in message" },
-    { shortcut: "file:cmd.exe",        description: "Filename mentioned in event" },
-    { shortcut: "cmd:powershell",      description: "Command line string in event" },
-    { shortcut: "url:/admin",          description: "URL or path mentioned in event" },
-    { shortcut: "status:404",          description: "HTTP response status code" },
-    { shortcut: "method:POST",         description: "HTTP request method filter" },
-    { shortcut: "cve:CVE-2021-44228", description: "CVE identifier in event message" },
-    { shortcut: "family:mirai",        description: "Malware family name in event" },
-    { shortcut: "verdict:malicious",   description: "Verdict/classification in event" },
-    { shortcut: "agent:agent-name",    description: "Filter by agent or collector name" },
-    { shortcut: "sensor:sensor-name",  description: "Filter by sensor or log source" },
-    { shortcut: "high:",               description: "Severity = high (standalone filter)" },
-    { shortcut: "med:",                description: "Severity = medium" },
-    { shortcut: "low:",                description: "Severity = low" },
-    { shortcut: "warn:",               description: "Level = warning" },
-    { shortcut: "error:",              description: "Level = error" },
-    { shortcut: "info:",               description: "Level = informational" },
-    { shortcut: "allowed:",            description: "Action = allow/permit" },
-    { shortcut: "blocked:",            description: "Action = block/deny" },
-    { shortcut: "denied:",             description: "Action = deny" },
-    { shortcut: "failed:",             description: "Action = fail" },
-    { shortcut: "success:",            description: "Action = success" },
-    { shortcut: "tactic:TA0001",       description: "MITRE tactic ID in event" },
-    { shortcut: "technique:T1059",     description: "MITRE technique ID (alias for ttp:)" },
-    { shortcut: "mitre:T1059",         description: "Any MITRE ID — tactic or technique" },
-    { shortcut: "alert:alert-name",    description: "Alert name in event message" },
-    { shortcut: "offense:123",         description: "Offense ID reference in event" },
-    { shortcut: "bytes:>1000000",      description: "Bytes transferred threshold" },
-    { shortcut: "since:2024-01-01",    description: "Events since a specific date" },
-    { shortcut: "before:2024-12-31",   description: "Events before a specific date" },
-    { shortcut: "tenant:Acme Corp",    description: "Filter/switch to a specific tenant by name (analysts: own tenant only; superadmins: any tenant)" },
-  ],
-  sources: [
-    { source: "logs",            description: "Security log events (default source)" },
-    { source: "alerts",          description: "SIEM alert records" },
-    { source: "offenses",        description: "Offense/case records" },
-    { source: "blade:anomalies", description: "UEBA behavioral anomalies" },
-    { source: "blade:profiles",  description: "UEBA user risk profiles" },
-    { source: "iocs",            description: "IOC / threat intelligence entries" },
-    { source: "assets",          description: "Network asset inventory" },
-    { source: "rules",           description: "Correlation detection rules" },
-    { source: "users",           description: "User accounts (safe fields only)" },
-    { source: "playbooks",       description: "SOAR automation playbooks" },
-    { source: "agents",          description: "Log collection agents" },
-    { source: "tenants",         description: "Tenant records — analysts see their own, superadmins can search all" },
-    { source: "auth",            description: "Authentication events (virtual — maps to logs with auth/login filters)" },
-    { source: "firewall",        description: "Firewall events (virtual — maps to logs with firewall category filters)" },
-    { source: "web / proxy",     description: "Web/proxy traffic (virtual — maps to logs with http/proxy filters)" },
-    { source: "dns",             description: "DNS query/response logs (virtual — maps to logs with dns protocol)" },
-    { source: "endpoint / edr",  description: "Endpoint security events (virtual — maps to logs with edr/host filters)" },
-    { source: "cloud",           description: "Cloud platform events (virtual — AWS/Azure/GCP/O365)" },
-    { source: "email_logs / email", description: "Email security events (virtual — smtp/exchange/mail)" },
-    { source: "vpn",             description: "VPN connection events (virtual — openvpn/wireguard/anyconnect)" },
-    { source: "database / db",   description: "Database audit events (virtual — mysql/postgres/oracle)" },
-    { source: "malware",         description: "Malware/AV detection events (virtual — antivirus/threat category)" },
-    { source: "intrusion / ids / ips", description: "IDS/IPS alerts (virtual — snort/suricata/zeek)" },
-    { source: "phishing",        description: "Phishing detection events (virtual — proofpoint/social engineering)" },
-    { source: "waf",             description: "Web Application Firewall events (virtual — modsecurity/cloudflare/imperva/f5)" },
-    { source: "dlp",             description: "Data Loss Prevention events (virtual — symantec/forcepoint)" },
-    { source: "vuln / vulnerability / scanner", description: "Vulnerability scanner findings (virtual — nessus/qualys/openvas/rapid7)" },
-    { source: "container / k8s / kubernetes / docker", description: "Container & orchestration events (virtual — docker/k8s/kubelet)" },
-    { source: "winlog / windows / winevent", description: "Windows Event Log (virtual — Security/System/Application channels)" },
-    { source: "sysmon",          description: "Windows Sysmon events (virtual — process/network/file creation events)" },
-    { source: "linux / syslog",  description: "Linux system logs (virtual — syslog/journald/auditd/rsyslog)" },
-    { source: "network_flow / netflow / flow", description: "Network flow records (virtual — NetFlow/IPFIX/sFlow)" },
-    { source: "application / app_logs", description: "Application-level logs (virtual — tomcat/jboss/iis)" },
-    { source: "iam",             description: "Identity & Access Management events (virtual — AD/AzureAD/Okta/IAM policy changes)" },
-    { source: "audit",           description: "General audit trail events (virtual — auditd/compliance/change management)" },
-    { source: "cdn",             description: "CDN access logs (virtual — cloudfront/fastly/akamai/cloudflare)" },
-    { source: "api / api_gateway", description: "API gateway logs (virtual — kong/apigee/aws api gateway)" },
-    { source: "osquery",         description: "OSQuery endpoint telemetry (virtual — kolide/fleet/osquery)" },
-    { name: "ssh",         description: "SSH/SFTP connection logs — remote access and tunneling" },
-    { name: "rdp",         description: "Remote Desktop Protocol sessions — lateral movement indicator" },
-    { name: "smb",         description: "SMB/CIFS file share events — common lateral movement path" },
-    { name: "ftp",         description: "FTP transfer events — potential exfiltration channel" },
-    { name: "telnet",      description: "Telnet connections — insecure protocol usage" },
-    { name: "ldap",        description: "LDAP/Active Directory queries and authentication" },
-    { name: "kerberos",    description: "Kerberos ticket events — pass-the-ticket, golden ticket" },
-    { name: "saml",        description: "SAML/SSO authentication events — identity federation" },
-    { name: "oauth",       description: "OAuth/OIDC token events — API authorization flows" },
-    { name: "aws",         description: "AWS CloudTrail and service events" },
-    { name: "azure",       description: "Azure / Azure AD / Entra ID activity logs" },
-    { name: "gcp",         description: "Google Cloud Platform audit logs" },
-    { name: "o365",        description: "Microsoft 365 / Office 365 / Exchange / Teams events" },
-    { name: "gsuite",      description: "Google Workspace / Gmail / Drive events" },
-    { name: "powershell",  description: "PowerShell execution and script block logs" },
-    { name: "registry",    description: "Windows Registry modification events — persistence" },
-    { name: "wmi",         description: "WMI execution logs — living-off-the-land technique" },
-    { name: "scheduled_tasks", description: "Task Scheduler / cron job events — persistence" },
-    { name: "dhcp",        description: "DHCP lease events — asset tracking, rogue devices" },
-    { name: "ntp",         description: "NTP synchronization events — time manipulation" },
-    { name: "tor",         description: "Tor exit node traffic — anonymous connection indicators" },
-    { name: "honeypot",    description: "Honeypot / canary / deception system alerts" },
-    { name: "threats",     description: "High-threat-score events (critical and high severity)" },
-    { name: "anomalies",   description: "UEBA behavioral anomaly events" },
-    { name: "blocked",     description: "All blocked/denied/dropped events across all sources" },
-    { name: "failed",      description: "All failed actions and error-level events" },
-    { name: "privileged",  description: "Privileged access events — sudo, runas, UAC" },
-    { name: "admin",       description: "Administrator and root account activity" },
-    { name: "scanning",    description: "Port scanning and reconnaissance events — nmap, masscan" },
-    { name: "bruteforce",  description: "Brute force and password spray events" },
-    { name: "lateral",     description: "Lateral movement — pass-the-hash, pivoting events" },
-    { name: "exfil",       description: "Data exfiltration events — large transfers, egress anomalies" },
-    { name: "c2",          description: "Command & control / beaconing traffic" },
-    { name: "ransomware",  description: "Ransomware indicators — encryption, ransom note events" },
-    { name: "exploit",     description: "Exploitation attempts — overflow, shellcode events" },
-    { name: "zeroday",     description: "Zero-day / unpatched vulnerability exploitation events" },
-    { name: "spam",        description: "Spam and bulk email events" },
-    { name: "cryptominer", description: "Cryptocurrency miner / cryptojacking events" },
-    { name: "backdoor",    description: "Backdoor, RAT, and remote access trojan events" },
-    { name: "pentest",     description: "Penetration testing / red team activity events" },
-    { name: "insider",     description: "Insider threat behavioral indicators" },
-    { name: "supply_chain",description: "Supply chain / third-party vendor security events" },
-    { name: "storage",     description: "Cloud storage events — S3, Blob, GCS bucket access" },
-    { name: "serverless",  description: "Serverless / Lambda / Cloud Function execution logs" },
-    { name: "secrets",     description: "Secrets manager / Vault / HSM access events" },
-    { name: "compliance",  description: "Compliance events — PCI, HIPAA, GDPR, SOX controls" },
-    { name: "mobile",      description: "MDM / mobile device management events" },
-    { name: "ot",          description: "OT / ICS / SCADA industrial control system events" },
-    { name: "helpdesk",    description: "Helpdesk / ticketing system events — ServiceNow, Jira" },
-    { name: "devops",      description: "DevOps / CI-CD pipeline events — GitHub, Jenkins, GitLab" },
-    { name: "chat",        description: "Collaboration chat events — Slack, Teams, Discord" },
-    { name: "backup",      description: "Backup and restore events — Veeam, Commvault, snapshots" },
-  ],
-};
+// ── Syntax Help ─────────────────────────────────────────────
+// Lives in ./exqlSyntaxHelp.ts (pure data, moved out for the module-size
+// ratchet); re-exported here so existing imports keep resolving.
+export { EXQL_SYNTAX_HELP } from "./exqlSyntaxHelp";
 
 // Exported for unit-testing parser logic without a live DB.
 // Not part of the public API — do not use in production request paths.

@@ -2320,7 +2320,15 @@ export function parseSnareWindows(line: string): NormalizedLog | null {
     user: safeUser(user),
     hostname: computer,
     action: isFailure ? "fail" : undefined,
-    protocol: logonType ? `logon-type-${logonType}` : undefined,
+    // The Windows LOGON TYPE was being written into `protocol`, which is the
+    // network/transport column: `logon-type-3` is not a protocol by any
+    // reading, it grouped with nothing, and it bypassed safeProto entirely
+    // because it was assigned directly. The logon type has a column that means
+    // it — `fields.logonType`, which logNormalizer's alias map routes to ECS
+    // `winlog.logon_type` and which the type-3/type-10 rules read — so it moves
+    // there and `protocol` goes back to being empty, which is the truth: a
+    // Windows security event reports no transport.
+    ...(logonType && /^\d{1,2}$/.test(logonType) ? { fields: { logonType: Number(logonType) } } : {}),
     rawLine: line,
     parserUsed: "snare-windows",
   };
@@ -2461,6 +2469,14 @@ export function parseAzureADSignIn(obj: any): NormalizedLog | null {
     action: hasHighRisk || hasMedRisk
       ? (riskEventTypes[0] ?? `risky_sign_in_${riskLevelAgg || riskLevelDuring || riskState}`)
       : (failed ? "sign_in_failure" : "sign_in_success"),
+    // `failed` is read from `status.errorCode` — Entra's authoritative,
+    // machine-readable answer to whether the sign-in worked — and it was spent
+    // on the word FAILED in the message and nowhere else. When the sign-in is
+    // RISKY the action above becomes the risk label, so the outcome was lost
+    // altogether: `risky_sign_in_high` on a message reading "FAILED sign-in"
+    // left the column that answers "did it work" empty on exactly the records
+    // an analyst triages first. State it where it is asked for.
+    fields: { outcome: failed ? "failure" : "success" },
     application: p.appDisplayName,
     rawLine: JSON.stringify(obj),
     parserUsed: "azure-ad",
@@ -2943,7 +2959,19 @@ export function parseOpenVPN(line: string): NormalizedLog | null {
        // so VPN credential-stuffing could not be counted per account.
        ?? line.match(/\buser\s+'([^']+)'/i)?.[1]
        // "SENT CONTROL [amcguire]: 'AUTH_FAILED'" — the reply naming the account
-       ?? line.match(/\bCONTROL \[([^\]]+)\]/)?.[1],
+       ?? line.match(/\bCONTROL \[([^\]]+)\]/)?.[1]
+       // TWO SPELLINGS THAT RESOLVED NOTHING, both measured on a real line:
+       //   <13>Oct  8 09:02:00 vpn1 openvpn[2211]: jdoe/185.220.101.45:51234 TLS:
+       //     Username/Password authentication succeeded for username 'jdoe'
+       // resolved NO user. The client-instance prefix `<name>/<ip>:<port>` was read
+       // only after OpenVPN's ctime stamp, so the SYSLOG-relayed form — which is how
+       // most estates ship it — matched nothing; and `username 'x'`, which is what the
+       // auth plugin writes on SUCCESS, was not read at all because the existing
+       // clause required `user 'x'` with a space and this says "username".
+       // A successful VPN login that names nobody cannot be grouped, attributed, or
+       // counted per account.
+       ?? line.match(/\bopenvpn(?:\[\d+\])?:\s*([A-Za-z0-9_.@-]{1,64})\/\d{1,3}(?:\.\d{1,3}){3}:\d+/i)?.[1]
+       ?? line.match(/\busername\s+'([^']{1,64})'/i)?.[1],
     action: isFailed ? "auth_failed"
       : /Peer Connection Initiated/i.test(line) ? "connected"
       : /SIGTERM|client-disconnect|connection terminated/i.test(line) ? "disconnected"

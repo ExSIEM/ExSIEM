@@ -28,6 +28,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Fingerprint, ShieldOff, Loader2, KeyRound, AlertTriangle, Clock } from "lucide-react";
+import { formatDateTime } from "@/lib/clock";
 
 interface AgentIdentityRow {
   id: string;
@@ -56,7 +57,7 @@ interface PubkeyInfo {
 }
 
 const shortId = (v: string) => (v.length > 12 ? `${v.slice(0, 8)}…${v.slice(-4)}` : v);
-const fmt = (v: string | null) => (v ? new Date(v).toLocaleString() : "—");
+const fmt = (v: string | null) => (formatDateTime(v));
 
 export default function AgentIdentityPage() {
   const { toast } = useToast();

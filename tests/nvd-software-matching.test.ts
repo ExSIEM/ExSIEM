@@ -33,6 +33,11 @@ if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "x".re
 delete process.env.EXSIEM_OFFLINE;
 delete process.env.NVD_MATCHING_ENABLED;
 delete process.env.NVD_API_KEY;
+// This gate feeds fixture documents through the network path. With the
+// persistent store on (the default) those documents would be written to
+// nvd_product_cache of whatever DATABASE_URL points at and served as real NVD
+// data afterwards. tests/nvd-store.test.ts covers the store.
+process.env.NVD_STORE_ENABLED = "false";
 
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";

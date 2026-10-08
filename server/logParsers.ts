@@ -19,14 +19,14 @@
 import { foldLogCategory } from "@shared/logCategory";
 import {
   NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _IOC_MAX, inferLevelFromText, _msgOrSummary, _parseRfc3164Utc, extractIPs, extractTimestamp, vendorTime, _OPENVPN_CLIENT_PREFIX,
-  normalizeAction, normalizeOutcomeFields, parseSeverityFromPRI, safeIp, safePort, 
-  _SYSLOG_HOST_BSD, _SYSLOG_HOST_5424, _SYSLOG_HOST_ISO,
+  _deriveOutcome, _mergeRawCveIocs, normalizeAction, normalizeOutcomeFields, parseSeverityFromPRI, safeIp, safePort,
 } from "./parsers/common";
 import { _detectCsvHeader, _parseCsvRowWithHeader } from "./parsers/csvHeaderRows";
 import { _parseKvGenericFallback, harvestKvBackfill } from "./parsers/kvGenericFallback";
 import { parseJSON } from "./parsers/jsonDispatch";
 import { _ng3, _ng3Json } from "./parsers/common";
 import { applyIdentityHygiene } from "./parsers/identityHygiene";
+import { backfillHostnameFromHeader, backfillSourcePort, backfillCloudFields, backfillEventSeverity } from "./parsers/postParseBackfills";
 import {
   parseAuditd, parseAuthLog, AUTH_PROGRAM_RE, parseCEF, parseCiscoSyslog, 
   parseDHCPLog, parseDNSLog, parseDatabaseLog, parseFortinet, parseHAProxyLog,
@@ -10148,6 +10148,12 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
       }
       result.iocs = merged;
     }
+    // …and the CVE ids the RECORD names, which the message sweep above cannot
+    // see because it is handed the composed message. CVE-only on purpose: see
+    // _mergeRawCveIocs for the 73 URL-shaped and 29 hash-shaped strings in raw
+    // lines that are correctly absent from this column and must stay absent.
+    const withRawCves = _mergeRawCveIocs(result.iocs, line || result.rawLine || "");
+    if (withRawCves) result.iocs = withRawCves;
   }
   // Post-parse detection-engineering field sweep — gives every parser a
   // uniform `fields` map (eventId, processName, commandLine, parentProcess,
@@ -10185,38 +10191,30 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
     // filed one of those there, so `outcome=failure` skipped every unresolved
     // finding and the column could not be grouped.
     result.fields = normalizeOutcomeFields(result.fields);
+    // …and where the record stated the outcome in its ACTION and nowhere else,
+    // put it in the column that answers "did it work". See _deriveOutcome for
+    // the two tiers and what they refuse: 145 of the corpus's 175
+    // authentication records had no outcome while their own action said
+    // `sign_in_failure`, `login_success` or `user_denied`.
+    // No `fields` map yet is the common case for the parsers that state the
+    // verdict in `action` and extract nothing else, so the map is created
+    // rather than required — requiring it dropped 83 of the 124 records this
+    // was measured to fix.
+    if (!result.fields?.outcome) {
+      const derived = _deriveOutcome(result.action, result.category);
+      if (derived) {
+        result.fields = result.fields ?? {};
+        result.fields.outcome = derived;
+      }
+    }
   }
-  // `hostname` is a GROUPING ENTITY — asset views, "which machine", every
-  // correlation that keys on host — and 2791 corpus records reach here without
-  // one. For 858 of them, across 783 different parsers, the emitting device is
-  // stated in the syslog header the parser simply did not read: mail-relay-01,
-  // lb-edge-01, kdc-01, ldap-01, vpn-gw-01, fw-edge-01. Filling it here rather
-  // than in 783 parsers is the same choice made for the framing retry and the
-  // outcome routing: one place, and only where the parser left the field empty.
-  //
-  // The pattern is deliberately the conservative one the dispatcher already
-  // trusts for syslog3164-bsd — HOST followed by a program TAG THAT ENDS IN A
-  // COLON — rather than "the token after the timestamp". Without the colon a
-  // tag-only line (`Aug  8 14:22:31 dhcpd DHCPACK on …`) hands back `dhcpd` as
-  // a hostname.
-  //
-  // This used to add that the shared extractHostname() could not be called here
-  // because on a WatchGuard line it returned `invoice-payments-secure.example`,
-  // a domain out of the message body. That is no longer true — the helper now
-  // reads these same three patterns first and falls back to `host=` only when
-  // there is no header — and the two share the patterns rather than keeping
-  // separate copies. What is still true is narrower: this branch declines a
-  // candidate equal to `result.source` (see below), which the helper has no
-  // `source` to compare against, so it is not a drop-in substitute here.
-  if (result && (result.hostname == null || result.hostname === "")) {
-    const h = (_SYSLOG_HOST_BSD.exec(line) ?? _SYSLOG_HOST_5424.exec(line) ?? _SYSLOG_HOST_ISO.exec(line))?.[1];
-    // A relay that writes `2026-08-01T10:00:00 suricata Classification: …` puts
-    // the PROGRAM in the host slot, and the token after it still ends in a colon
-    // so the shape alone cannot tell. When the candidate is the product this
-    // record is already attributed to, it is that case — invariant 3dt exists to
-    // forbid exactly `source == hostname`, so decline rather than manufacture a
-    // machine named after the vendor.
-    if (h && String(h).toLowerCase() !== String(result.source ?? "").toLowerCase()) result.hostname = h;
+  // Hostname from the syslog header and the source port from the line, only
+  // where the parser left them empty — see server/parsers/postParseBackfills.ts.
+  if (result) {
+    backfillHostnameFromHeader(result, line);
+    backfillSourcePort(result, line);
+    backfillCloudFields(result, line);
+    backfillEventSeverity(result, line);
   }
   // `category` is a FILTER and GROUPING dimension, and the house convention for
   // it is already declared and already implemented — _houseCategory folds case

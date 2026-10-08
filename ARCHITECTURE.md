@@ -15,7 +15,7 @@ ExSIEM is a full-stack open-source SIEM built with TypeScript, React, PostgreSQL
                          └─────────────┬───────────────┘
                                        │
                          ┌─────────────▼───────────────┐
-                         │   78 Log Parsers             │
+                         │   3,888 Log Parsers          │
                          │   + Custom Parser Engine     │
                          └─────────────┬───────────────┘
                                        │
@@ -28,8 +28,8 @@ ExSIEM is a full-stack open-source SIEM built with TypeScript, React, PostgreSQL
               │                        │                        │
     ┌─────────▼─────────┐   ┌─────────▼─────────┐   ┌─────────▼─────────┐
     │ Correlation Engine │   │   AI Sampler       │   │   BLADE Engine    │
-    │ 22 rules           │   │   Rate-limited     │   │   23 detectors    │
-    │ Compiled regex     │   │   LLM + rule-based │   │   8 MITRE tactics │
+    │ 1,335 rules        │   │   Rate-limited     │   │   24 detectors    │
+    │ Compiled regex     │   │   LLM + rule-based │   │   11 MITRE tactics│
     └────────┬──────────┘   └────────┬──────────┘   └────────┬──────────┘
              │                       │                        │
              ▼                       ▼                        ▼
@@ -51,24 +51,24 @@ ExSIEM is a full-stack open-source SIEM built with TypeScript, React, PostgreSQL
 | Engine | File | Cycle | Purpose |
 |--------|------|-------|---------|
 | **Real-time Pipeline** | `realtimePipeline.ts` | On flush | Correlates logs against rules, triggers AI analysis |
-| **BLADE** | `uebaEngine.ts` | 5 min | Behavioral analytics (statistical, not ML): 23 detectors, z-score self-baselines + peer-group cohort |
+| **BLADE** | `uebaEngine.ts` | 5 min | Behavioral analytics (statistical, not ML): 24 detectors, z-score self-baselines + peer-group cohort |
 | **Alert Stitching** | `alertStitchingEngine.ts` | 60 sec | Groups alerts into offenses, SmartScore 0-100 |
 | **Causality Engine** | `causalityEngine.ts` | 10 min | Attack chain discovery, root cause identification |
 | **Threat Intel Hub** | `threatIntelHub.ts` | 30 min | IOC feed polling + log correlation |
 | **Saved Search Scheduler** | `savedSearches.ts` | 1 min | Runs scheduled ExQL queries |
-| **SOAR Engine** | `soarEngine.ts` | On trigger | Playbook execution (10 action types) |
+| **SOAR Engine** | `soarEngine.ts` | On trigger | Playbook execution (17 action types) |
 | **Dark Web Monitor** | `darkWebMonitor.ts` | 15 min | Credential breach checking |
 | **Retention Enforcement** | `retentionEngine.ts` | 1 hour | Policy-based log deletion |
 | **Storage Tiering** | `storageTieringEngine.ts` | 1 hour | Hot → warm → cold → frozen |
 | **Artifact Lifecycle** | `artifactLifecycle.ts` | 5 min | Cross-case correlation, relevance decay |
 | **DB Optimization** | `dbOptimize.ts` | Startup | Auto-index creation |
-| **Out-of-Box Rules** | `outOfBoxRules.ts` | Startup | Seeds 22 correlation rules |
+| **Out-of-Box Rules** | `outOfBoxRules.ts` | Startup | Seeds 1,262 correlation rules (+ 42 cloud, 31 AI/MCP rules seeded by their own modules — 1,335 total) |
 | **Ollama Discovery** | `ollamaDiscovery.ts` | Startup | Auto-finds local AI models |
 | **Custom Parser Refresh** | `customParserEngine.ts` | 60 sec | Hot-reloads user-defined parsers |
 
 ## Data Flow: Log to Alert
 
-1. Syslog/HTTP → `parseLogLine()` → 78 parsers auto-detect format
+1. Syslog/HTTP → `parseLogLine()` → 3,888 parsers auto-detect format
 2. `batchLogWriter.enqueue()` buffers → `INSERT INTO security_logs`
 3. Flush callback → `realtimePipeline` evaluates correlation rules
 4. Rule match → alert → SOAR trigger → notification → WebSocket push
@@ -84,12 +84,12 @@ ip:10.0.0.1 | timeline
 blade:anomalies severity=critical | count by mitreTactic
 ```
 
-6 data sources · 10 pipe commands · 8 shortcuts · Time range parsing
+12 data sources · 50 pipe commands · 60 shortcuts · Time range parsing
 See `server/exqlEngine.ts`.
 
 ## AI Integration
 
-### Agentic Investigation (20 actions)
+### Agentic Investigation (21 actions)
 
 1. **PLAN** — LLM reads query → outputs JSON action array
 2. **EXECUTE** — Each action queries real DB/BLADE/MITRE/IOCs
@@ -117,21 +117,23 @@ It runs analytics along **two independent dimensions**:
 |--------|-----------|
 | Discovery | port_scan, network_sweep, connection_spike, **peer_group_outlier** (cohort) |
 | Lateral Movement | abnormal_remote_access, unusual_credential_use, lateral_hopping |
-| C2 | beaconing, abnormal_dns, dns_volume_spike |
+| Command and Control | beaconing, abnormal_dns |
 | Exfiltration | unusual_outbound_volume |
-| Credential Access | brute_force, password_spray, credential_dumping |
-| Defense Evasion | log_clearing, security_tool_disabled, unusual_login_hours |
-| Execution | suspicious_execution |
+| Credential Access | brute_force, credential_dumping |
+| Defense Evasion | log_clearing, security_tool_disabled |
+| Execution | suspicious_execution, agent_tool_divergence |
 | Persistence | persistence_mechanism |
 | Privilege Escalation | privilege_escalation, off_hours_privileged_access |
 | Collection | data_staging, mass_file_access |
-| Initial Access | impossible_travel |
+| Initial Access | impossible_travel, unusual_login_hours, agent_server_divergence |
 
-## Database (98 tables)
+24 detectors total (`server/uebaEngine.ts`'s `DETECTORS` registry) across the 11 MITRE tactics above — several detector functions emit more than one named anomaly subtype (e.g. `detectBruteForce` also raises `password_spray`; `detectAbnormalDNS` also raises `dns_volume_spike`), so the live anomaly feed shows a few more distinct names than this table's one-row-per-detector listing.
+
+## Database (144 tables)
 
 Key tables: `security_logs`, `alerts`, `offenses`, `ueba_user_profiles`, `ueba_anomalies`, `attack_paths`, `correlation_rules`, `ioc_entries`, `soar_playbooks`, `ai_models`, `ai_insights`, `tenants`, `users`.
 
-## Frontend (49 pages)
+## Frontend (102 pages)
 
 React + shadcn/ui + Tailwind + TanStack Query. WebSocket pushes real-time alerts/offenses/anomalies to all connected clients.
 

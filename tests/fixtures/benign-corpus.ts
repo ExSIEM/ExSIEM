@@ -1292,7 +1292,18 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 23 09:2{i}:00 ws-447{i} edr: ReadProcessMemory on notepad.exe by C:\\Program Files\\WinDbg\\windbg.exe, single process, debugger attached` },
   { id: "iec104-normal-switching", bucket: "clean", why: "Control rooms trip breakers deliberately during planned switching. The rule needs the monitor to say the source was outside the approved set.",
     line: `<134>Aug 23 09:2{i}:00 sub-ids01 nozomi: IEC-104 C_SC_NA_1 trip command to breaker CB-4{i} from 10.4.1.2, approved master, work order WO-88{i}` },
-  { id: "span-normal-change", bucket: "clean", why: "SPAN sessions are configured for legitimate monitoring. The rule needs an unauthorised verdict or a missing change record.",
+  // MOVED FROM `clean` TO `policy`, and the old `why` is why: it read "the rule needs
+  // an unauthorised verdict or a missing change record", which was true and was the
+  // defect. No switch labels its own mirror session unauthorised, so that requirement
+  // meant the rule could not fire on any real SPAN record at all — measured, a genuine
+  // `%SPANSESSION-5-CONFIGURED` line and an ERSPAN to a remote address both reached
+  // nothing anywhere in the library. The requirement is gone, so this record alerts
+  // now, and that is a tuning choice rather than a defect: a mirror session is how
+  // traffic gets copied, the event is the CONFIGURATION rather than the session
+  // sitting there, and a small business configures one about never. A shop whose NDR
+  // sensor really is re-provisioned on a schedule turns it off, which is what this
+  // bucket is for.
+  { id: "span-normal-change", bucket: "policy", why: "A SPAN session configured for a monitoring sensor, with a change record referenced. `Unauthorized Network Tap Detected` alerts here BY DESIGN as of this release: a switch never calls its own mirror unauthorised, so requiring that verdict is what kept the rule from reading any real mirror record. Copying every packet on a port is worth one alert and a tuning decision.",
     line: `<134>Aug 23 09:3{i}:00 core-sw01 ios: monitor session {i} configured for the NDR sensor, change record CHG-41{i} referenced, approved` },
   { id: "msol-normal-sync", bucket: "clean", why: "The directory-sync account authenticates every 30 minutes from the AD Connect server. The rule needs an unexpected host or a password reset burst.",
     line: `<134>Aug 23 09:3{i}:00 entra-audit AuditLogs: sign-in for MSOL_9f2b4a1c8e7d from adconnect01.acme.internal 10.4.1.20, scheduled sync, success` },
@@ -2627,6 +2638,82 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<13>Oct 03 09:2{i}:00 mim1 mimecast: DLP quarantine digest sent to bnorm{i}@corp.example messages=3 release request pending policy="Credit Card"` },
   { id: "dlp-quarantine-expired", bucket: "clean", why: "A held message EXPIRING out of quarantine. The data did not move, which is the opposite of an override.",
     line: `<13>Oct 03 09:3{i}:00 mim1 mimecast: DLP quarantine expired messageId=<exp{i}@corp> policy="Credit Card" action=auto-delete sender=bnorm{i}@corp.example` },
+  // MFA and database records that look like the findings next door and are not.
+  { id: "duo-push-user-approved-again", bucket: "clean", why: "A Duo push the user APPROVED, in the Admin API shape. `result` and `reason` are both present and neither says fraud — the field names alone must not carry a rule.",
+    line: `{"event_type":"authentication","result":"success","reason":"user_approved","factor":"duo_push","username":"bnorm{i}","access_device":{"ip":"10.0.0.{i}"},"integration":"Microsoft 365"}` },
+  { id: "antifraud-product-self-report", bucket: "clean", why: "A payment anti-fraud product describing its own configuration. Its subject is fraud, so the word is on every line it writes, including the ones that found nothing.",
+    line: `<13>Oct 03 11:0{i}:00 pay1 fraudguard: fraud_engine=v4 fraud_score=2 result=clean transaction=inv-55{i} user=bnorm{i}@corp.example` },
+  // Role changes that are not somebody being made an administrator.
+  { id: "saas-admin-role-revoked", bucket: "clean", why: "An administrator permission being REVOKED — the offboarding, and the opposite finding. The grant and the revocation name the same role and the same platform.",
+    line: `<13>Oct 08 09:0{i}:00 atl1 atlassian-audit: action="User permission revoked" category="Permissions" actor=admin@corp.example object="System Administrator" product=jira changedValues="[SYSTEM_ADMIN] -> []"` },
+  { id: "saas-role-demoted", bucket: "clean", why: "…and a GitLab access level LOWERED from Owner to Developer, which is the hardening.",
+    line: `<13>Oct 08 09:1{i}:00 git1 gitlab: audit action="change_access_level" author=admin target=bnorm{i} from=Owner to=Developer entity_type=Group entity=corp ip=10.0.0.3{i}` },
+  { id: "github-member-given-push", bucket: "clean", why: "A GitHub member given push rights on a repository — the ordinary onboarding, which names the permission key and is not an admin grant.",
+    line: `{"action":"repo.add_member","actor":"admin","user":"bnorm{i}","permission":"push","org":"corp","repo":"corp/app","actor_ip":"10.0.0.3{i}"}` },
+  { id: "existing-admin-ordinary-work", bucket: "clean", why: "An existing administrator doing ordinary work. Every Atlassian audit line carries the actor's permissions, so the role name alone must not raise this — the grant verb is what does.",
+    line: `<13>Oct 08 09:2{i}:00 atl1 atlassian-audit: action="Page updated" category="Content" actor=admin@corp.example actorPermissions="SYSTEM_ADMIN" product=confluence object="Runbook"` },
+  { id: "vpn-login-refused-from-tor", bucket: "policy", why: "A VPN login from a Tor exit that was REFUSED. `Tor Exit Node Communication` alerts here by design — traffic from an anonymiser is its subject — while `VPN Credentials Used from TOR / Anonymous Proxy` must not, because the control held and the brute-force rules own refused logins.",
+    line: `<13>Oct 08 09:3{i}:00 fw1 devname="FGT60F" type="event" subtype="vpn" logdesc="SSL VPN login fail" action="ssl-login-fail" user="jdoe" remip=185.220.101.4{i} reason="sslvpn_login_permission_denied" asOrg="Tor Exit Relay"` },
+  // The ordinary records the volumetric and config rules must not single out.
+  { id: "router-config-to-internal-backup", bucket: "clean", why: "The nightly configuration backup to the estate's own TFTP server. Every managed network runs this, and a rule that alerts on it is one somebody mutes in week one — which is why the destination has to be external.",
+    line: `<13>Oct 06 09:0{i}:00 rtr1 123{i}: %SYS-6-CFG_COPY: copy running-config tftp://10.0.0.5/rtr{i}-config by backup from vty0 (10.0.0.5)` },
+  { id: "wordpress-plugin-static-asset", bucket: "clean", why: "A WooCommerce stylesheet under /wp-content/plugins/. Every plugin ships CSS, JavaScript and images on exactly that path, and a shop serves thousands an hour — the commonest line in a WordPress access log.",
+    line: `<13>Oct 06 09:1{i}:00 web1 nginx: 10.0.0.3{i} - - [06/Oct/2026:09:1{i}:00 +0000] "GET /wp-content/plugins/woocommerce/assets/css/woocommerce.css HTTP/1.1" 200 24112 "https://shop.corp.example/" "Mozilla/5.0"` },
+  { id: "woocommerce-ajax-cart-refresh", bucket: "clean", why: "The commonest AJAX call on a WooCommerce site — every shopper triggers it on every page. It matches the WordPress-surface condition, carries no static extension and answers 200, so the exploitation marker is the only thing keeping it quiet.",
+    line: `<13>Oct 06 09:5{i}:00 web1 nginx: 10.0.0.3{i} - - [06/Oct/2026:09:5{i}:00 +0000] "POST /wp-admin/admin-ajax.php?action=woocommerce_get_refreshed_fragments HTTP/1.1" 200 1842 "https://shop.corp.example/cart" "Mozilla/5.0"` },
+  { id: "wordpress-plugin-404-scan", bucket: "clean", why: "…and a scanner probing a plugin path that does not exist. A 404 means it found nothing, and the reconnaissance rules own scans.",
+    line: `<13>Oct 06 09:2{i}:00 web1 nginx: 203.0.113.{i} - - [06/Oct/2026:09:2{i}:00 +0000] "GET /wp-content/plugins/revslider/temp/update_extract/revslider/shell.php HTTP/1.1" 404 162 "-" "python-requests/2.31"` },
+  { id: "proxy-post-to-internal-app", bucket: "clean", why: "A POST to an application inside the estate. An internal destination is not an egress, however many of them there are.",
+    line: `<13>Oct 06 09:3{i}:00 proxy1 zscaler: user=bnorm{i}@corp.example action=Allowed url="https://10.0.0.60/api/timesheet" method=POST reqsize=812 urlcategory="Internal" dstip=10.0.0.60` },
+  { id: "backup-agent-reads-share", bucket: "clean", why: "The backup agent walking the file share. It reads every file there is, which is precisely why counting file reads per user needs it excluded.",
+    line: `<13>Oct 06 09:4{i}:00 fs1 audit: type=PATH msg=audit(1759740120.4:88{i}): item=0 name="/srv/share/customers/row_04{i}1.pdf" nametype=NORMAL uid=996 auid=996 comm="rsync"` },
+  // Mail that looks like the phishing family and is not. `RE:` is most of the mail a
+  // business receives, and an SVG is a logo far more often than it is a payload.
+  { id: "internal-reply-authenticated", bucket: "clean", why: "An internal reply that passed SPF, DKIM and DMARC. `RE:` on its own is most of a company's mail, which is why the reply-chain rule requires the sender to have failed to prove itself.",
+    line: `<13>Oct 05 09:0{i}:00 mim1 mimecast: Email received subject="RE: Q3 contract review" sender=jdoe@corp.example senderIp=10.0.0.3{i} rcpt=cfo@corp.example spf=pass dkim=pass dmarc=pass route=internal` },
+  { id: "agency-logo-svg", bucket: "clean", why: "A design agency sending a logo as an SVG, fully authenticated. The attachment clause matches it on the extension alone, so the second condition is what keeps a marketing department out of the alert queue.",
+    line: `<13>Oct 05 09:1{i}:00 mim1 mimecast: Email received subject="Logo files" sender=design@agency.example senderIp=198.51.100.{i} rcpt=marketing@corp.example spf=pass dkim=pass dmarc=pass attachment="logo.svg" size=8200 route=inbound` },
+  { id: "postfix-relay-access-denied", bucket: "clean", why: "A relay attempt the MTA REFUSED — the control working. Every spam run against a correctly configured server writes this, and reading it as an open relay would report the server's own correctness as its misconfiguration.",
+    line: `<13>Oct 05 09:2{i}:00 mx1 postfix/smtpd[22{i}1]: NOQUEUE: reject: RCPT from unknown[203.0.113.{i}]: 554 5.7.1 <victim@external.example>: Relay access denied; from=<spam@evil.example> to=<victim@external.example> proto=ESMTP` },
+  { id: "newsletter-quarantined-as-spam", bucket: "clean", why: "A newsletter the gateway quarantined as spam. It carries a disposition and a quarantine action, and neither is a phishing verdict.",
+    line: `<13>Oct 05 09:3{i}:00 mail1 proofpoint: dispositions threat_type=spam subject="Newsletter October" sender=news@lists.example rcpt=jdoe@corp.example spf=pass dkim=pass dmarc=pass action=quarantine` },
+  // THE HARDENING, which a critical rule was reporting as the attack. Microsoft's own
+  // guidance is UseLogonCredential=0, and every baseline and GPO deploys it.
+  { id: "wdigest-hardened-to-zero", bucket: "clean", why: "WDigest cleartext credentials turned OFF — the recommended setting. The rule tested the registry PATH and never the value, so it raised a critical named `WDigest Authentication Enabled` on every machine a hardening baseline touched.",
+    line: `<13>Oct 04 10:0{i}:00 WS0{i} Sysmon: Registry value set: TargetObject: HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest\\UseLogonCredential Details: DWORD (0x00000000) Image: C:\\Windows\\System32\\reg.exe User: CORP\\admin` },
+  { id: "wdigest-hardened-via-reg-exe", bucket: "clean", why: "…and the same hardening written on the command line, which a baseline script does on every build.",
+    line: `<13>Oct 04 10:1{i}:00 WS0{i} Sysmon: Process Create: CommandLine: reg add HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest /v UseLogonCredential /t REG_DWORD /d 0 /f Image: C:\\Windows\\System32\\reg.exe User: CORP\\admin` },
+  { id: "bcdedit-enum-read", bucket: "clean", why: "`bcdedit /enum` reads the boot store and changes nothing. An administrator and every inventory script run it.",
+    line: `<13>Oct 04 10:2{i}:00 WS0{i} Sysmon: Process Create: CommandLine: bcdedit /enum Image: C:\\Windows\\System32\\bcdedit.exe User: CORP\\admin` },
+  { id: "nodejs-config-no-key", bucket: "clean", why: "An application logging its configuration with no key material in it — the ordinary case the PEM branch must not read.",
+    line: `<13>Oct 04 10:3{i}:00 app1 nodejs: config loaded: tls_key_path=/etc/ssl/private/app.key user=svc_app env=prod` },
+  // Capture and mirror records that are NOT somebody copying the traffic.
+  { id: "tcpdump-version-check", bucket: "clean", why: "`tcpdump --version`, which every configuration-management run and build script executes. It satisfied the tool-name clause on its own until the not_regex was added.",
+    line: `<13>Oct 04 09:1{i}:00 srv1 audit: type=EXECVE msg=audit(1759700300.1:47{i}): argc=3 a0="tcpdump" a1="--version" a2=""` },
+  { id: "tcpdump-package-install", bucket: "clean", why: "…and installing the package, which names the tool and captures nothing.",
+    line: `<13>Oct 04 09:2{i}:00 srv1 audit: type=EXECVE msg=audit(1759700300.1:48{i}): argc=4 a0="apt-get" a1="install" a2="-y" a3="tcpdump"` },
+  { id: "span-session-removed", bucket: "clean", why: "`no monitor session` is Cisco's spelling for REMOVING a mirror — the remediation. Alerting on it would report the fix as the attack.",
+    line: `<13>Oct 04 09:3{i}:00 sw1 config: no monitor session 1 by admin from 10.0.0.3{i}` },
+  { id: "span-session-shown", bucket: "clean", why: "…and `show monitor`, which an engineer runs to check whether a mirror exists.",
+    line: `<13>Oct 04 09:4{i}:00 sw1 cli: show monitor session 1 executed by netadmin{i} from 10.0.0.3{i}` },
+  { id: "promiscuous-mode-left", bucket: "clean", why: "An interface LEAVING promiscuous mode. The capture has ended; reading the artefact without the direction would alert on every tcpdump exiting.",
+    line: `<13>Oct 04 09:5{i}:00 srv1 kernel: device eth{i} left promiscuous mode` },
+  { id: "switch-config-archive", bucket: "clean", why: "A nightly configuration archive. It contains the whole running config, mirror sessions and all, and is not a change to any of it.",
+    line: `<13>Oct 04 10:0{i}:00 sw1 %SYS-5-CONFIG_ARCHIVE: running-config archived to tftp://10.0.0.5/sw1-config by backup{i}` },
+  { id: "helpdesk-invoice-fraud-ticket", bucket: "clean", why: "A support ticket about INVOICE fraud. It carries the phrase and names no authentication — found by deleting the MFA rule's auth-context condition and seeing which records had been passing for a different reason.",
+    line: `<13>Oct 03 11:1{i}:00 desk1 freshdesk: ticket #44{i}2 status=closed subject="Invoice fraud reported by vendor" agent=bnorm{i} requester=ap@corp.example` },
+  { id: "card-fraud-chargeback-3ds", bucket: "clean", why: "A card network reporting fraud on a payment that WAS authenticated. `authentication=3ds2` satisfies the MFA rule's auth context, so only the money-not-logins negation keeps it quiet.",
+    line: `<13>Oct 03 11:2{i}:00 pay1 stripe-radar: charge=ch_3Q{i} reason="fraud reported by issuer" authentication=3ds2 card_fraud=true amount=120.00 customer=bnorm{i}@corp.example` },
+  { id: "entra-mfa-success", bucket: "clean", why: "An ordinary successful sign-in that satisfied MFA — the commonest record an identity provider writes.",
+    line: `{"category": "SignInLogs", "properties": {"userPrincipalName": "user{i}@contoso.com", "resultType": "0", "authenticationRequirement": "multiFactorAuthentication", "ipAddress": "10.0.0.{i}", "status": {"errorCode": 0}}}` },
+  { id: "pgaudit-single-card-lookup", bucket: "clean", why: "A pgaudit record reading ONE row out of the cardholder table by primary key — a cashier looking up a customer, which is what the table is for. The parser now names the table and the query, so the bulk conditions are what keeps this quiet.",
+    line: `<13>Oct 03 12:0{i}:00 db1 postgres[221{i}]: user=bnorm{i},db=shop LOG:  AUDIT: SESSION,16,1,READ,SELECT,TABLE,public.cardholder_data,"SELECT pan FROM cardholder_data WHERE id = 447{i}",<none>` },
+  { id: "pgaudit-ordinary-orders-query", bucket: "clean", why: "…and a day's orders, which names no card field at all.",
+    line: `<13>Oct 03 12:1{i}:00 db1 postgres[222{i}]: user=bnorm{i},db=shop LOG:  AUDIT: SESSION,15,1,READ,SELECT,TABLE,public.orders,"SELECT order_id, total FROM orders WHERE created_at > now() - interval '1 day'",<none>` },
+  { id: "pg-copy-to-stdout", bucket: "clean", why: "`\\copy` in psql compiles to `COPY … TO STDOUT`, which is how an administrator runs a report. The bulk-export clause matches a quoted PATH precisely so this stays quiet.",
+    line: `<13>Oct 03 12:2{i}:00 db1 postgres[223{i}]: duration: 12.4 ms  statement: COPY (SELECT order_id, total FROM orders) TO STDOUT WITH CSV` },
+  { id: "php-upload-no-code", bucket: "clean", why: "A file-integrity monitor reporting an ordinary WordPress upload. A .php path under uploads is worth noticing; it is not a web shell without the constructs.",
+    line: `<13>Oct 03 13:1{i}:00 web1 ossec: File added: '/var/www/html/wp-content/uploads/2026/10/banner{i}.jpg' size=81422 owner=www-data` },
   { id: "dlp-policy-configured", bucket: "clean", why: "An administrator CONFIGURING the card DLP policy. It names the policy and the card words and nothing was sent — found by mutating the card rule's action condition away and watching which records had been passing for the wrong reason.",
     line: `<14>Oct 03 09:5{i}:00 exo01 audit: Set-DlpCompliancePolicy -Identity "PCI DSS" -Mode Enable by admin{i}@corp.example` },
   { id: "dlp-override-denied", bucket: "policy", why: "A user asking to override a DLP block and being REFUSED. `Payment Card Data Matched by DLP` fires here BY DESIGN — card data really was stopped — which is why this sits in the policy bucket. What must not fire is `DLP Block Overridden by a User`: the control held, and reporting a refused override as a bypass would alert on the policy working.",

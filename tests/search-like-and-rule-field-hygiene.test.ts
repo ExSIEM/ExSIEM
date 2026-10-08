@@ -45,12 +45,15 @@ async function main() {
   const src = read("server/realtimePipeline.ts");
   ok(/const meta = ownGet\(COUNT_CLAUSE_COL, firstCond\.field\);/.test(src), "realtimePipeline: COUNT_CLAUSE_COL is read with ownGet");
   // The backtest moved out of routes.ts into server/ruleBacktest.ts and became
-  // an in-process replay, so there is no field→column SQL map any more. The
-  // invariant it protected is the same: a rule field must never resolve through
-  // the prototype chain.
+  // an in-process replay, so there is no field→column SQL map any more. It now
+  // reads NO field of its own: matching is the engine's compiled closure
+  // (server/ruleEvaluator.ts → compileRule), whose own-property discipline is
+  // pinned above via COUNT_CLAUSE_COL/ownGet. The invariant is the same — a rule
+  // field must never resolve through the prototype chain in a matcher the
+  // engine does not run — so the backtest must keep no matcher at all.
   const backtest = read("server/ruleBacktest.ts");
-  ok(/Object\.prototype\.hasOwnProperty\.call\(row, field\)/.test(backtest) && !/\(l as any\)\[field\]/.test(backtest),
-    "ruleBacktest: a rule field is read as an own property, never off the prototype");
+  ok(/compileRuleBody\(/.test(backtest) && !/\[field\]/.test(backtest) && !/\(l as any\)\[field\]/.test(backtest),
+    "ruleBacktest: no field read of its own — matching is delegated to the engine's compiled closure");
 
   console.log("\n=== every user-term ILIKE escapes %, _ and \\ ===");
   const st = await import("../server/storage");
@@ -61,7 +64,10 @@ async function main() {
   for (const [file, needle] of [
     ["server/routes/productionSiem.ts", "ilike(logIngestionSources.name, `%${escapeLike(String(search))}%`)"],
     ["server/routes/productionSiem.ts", "ilike(alerts.title, `%${escapeLike(String(search))}%`)"],
-    ["server/routes/productionSiem.ts", "ilike(correlationRules.name, `%${escapeLike(String(search))}%`)"],
+    // The rule list's search moved to server/correlationRuleList.ts (name,
+    // description and technique ids share one escaped pattern).
+    ["server/correlationRuleList.ts", "const like = `%${escapeLike(search)}%`;"],
+    ["server/correlationRuleList.ts", "r.name ILIKE ${like} OR r.description ILIKE ${like}"],
     ["server/deceptionRoutes.ts", "ilike(deceptionEvents.sourceIp, `%${escapeLike(String(sourceIp))}%`)"],
     ["server/nlSearchExecutor.ts", "ilike(securityLogs.user, `%${escapeLike(String(it.user))}%`)"],
     ["server/nlSearchExecutor.ts", '"%" + escapeLike(String(it.freeText)) + "%"'],

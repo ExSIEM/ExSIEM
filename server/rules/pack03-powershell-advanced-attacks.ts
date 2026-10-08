@@ -560,21 +560,17 @@ export const RULES_PACK03: SeedRule[] = [
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1078"],
   },
-  {
-    name: "Payment Card Data Accessed in Bulk",
-    description: "Detects bulk queries or exports of payment card data from POS systems, payment processors, or card databases.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(credit.*card.*bulk.*query|payment.*card.*export|PAN.*data.*mass.*access|card.*number.*retrieve.*[0-9]{4,}|POS.*card.*dump)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "user" },
-    timeWindowMinutes: 15,
-    outputSeverity: "critical",
-    outputCategory: "Exfiltration",
-    alertTitle: "Bulk Payment Card Data Access",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
+  // "Payment Card Data Accessed in Bulk" was WITHDRAWN here. Five wildcard prose
+  // chains — `credit.*card.*bulk.*query`, `payment.*card.*export`,
+  // `PAN.*data.*mass.*access`, `card.*number.*retrieve.*[0-9]{4,}`, `POS.*card.*dump`
+  // — and a duplicate besides. Probed against five real bulk-card records (a pgaudit
+  // SELECT of twenty thousand rows from a cardholder table, a postgres COPY of card
+  // numbers to a file, a MySQL query with LIMIT 50000, an RDS audit record, and an
+  // Oracle MICROS "Credit Card Batch Detail" report of 18,422 rows), this rule fired
+  // on NONE of them, while `PCI DSS Cardholder Data Environment Anomaly` and
+  // `Database Bulk Data Export` read four each. Declared in RETIRED_RULE_NAMES so the
+  // existing rows are withdrawn rather than orphaned. The gap those two rules DID have
+  // — the COPY-to-a-file record — is fixed in them, where the coverage already works.
 
   // ── Threat Hunting Enablement ──────────────────────────────────────────────
   {
@@ -1504,7 +1500,28 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects VPN or remote access authentication originating from Tor exit nodes or known anonymous proxy services.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vpn.*auth.*tor.*exit|remote.*access.*anonymous.*proxy|vpn.*login.*known.*proxy|ssl.*vpn.*anonymizer|vpn.*login.*datacenter.*ip)" },
+      // WHAT THIS REPLACED: five chains requiring the VPN concentrator to know that the
+      // client address was a Tor exit or an anonymiser. A concentrator logs the address
+      // and nothing about its reputation — that knowledge lives in the identity
+      // provider's own enrichment or in threat intelligence, never in the tunnel log.
+      //
+      // Measured on a real FortiGate SSL-VPN record whose client address IS a Tor exit
+      // relay (185.220.101.45), this rule read nothing, and the only alert raised was
+      // `Multiple Simultaneous VPN Sessions`. The Okta record for the same login —
+      // which carries `securityContext.isProxy: true, asOrg: "Tor Exit Relay"` —
+      // reached `Tor Exit Node Communication`, so the enrichment path works.
+      //
+      // That rule and this one are NOT duplicates, and the distinction is the point:
+      // it fires on traffic from an anonymiser, which happens to every internet-facing
+      // service all day; this fires on a REMOTE-ACCESS AUTHENTICATION SUCCEEDING from
+      // one, which means somebody is inside with valid credentials. Hence two
+      // conditions: the remote-access event, and the anonymiser verdict.
+      { field: "message", operator: "regex", value: "(?i)(\\bvpn\\b|tunnel[\\s_-]?up|ssl[\\s_-]?login|\\bipsec\\b|\\banyconnect\\b|globalprotect|\\bopenvpn\\b|remote[\\s_-]?access|user\\.session\\.start|\\brdp\\b|\\bcitrix\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(tor[\\s_-]?exit|\\bexit[\\s_-]?node\\b|\\bonion\\b|isProxy[\"'=:\\s]{1,4}true|\\banonymiz|\\banonymis|anonymous[\\s_-]?proxy|\\bproxy[\\s_-]?detect|asOrg[\"'=:\\s]{1,8}\"?[^\"\\n]{0,40}(?:tor|vpn|hosting|datacenter|data[\\s_-]?centre)|threat[\\s_-]?class[\"'=:\\s]{1,4}\"?(?:anonymizer|proxy|tor))" },
+      // The authentication has to have SUCCEEDED. A refused login from an anonymiser is
+      // the control working and the brute-force rules own it; this rule exists for the
+      // one that got in, which is a different alert and a different response.
+      { field: "message", operator: "not_regex", value: "(?i)(\\bfail|\\bdenied\\b|\\bdeny\\b|\\breject|\\bblocked\\b|AUTH_FAILED|\\bincorrect\\b|\\binvalid\\b|outcome[\"'=:\\s]{1,8}\"?FAILURE|tunnel[\\s_-]?down|\\blogout\\b|\\bdisconnect)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1573,21 +1590,13 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1027.006"],
   },
-  {
-    name: "Reply-Chain Phishing Attack",
-    description: "Detects phishing emails injected into existing email reply chains to appear more legitimate and bypass user suspicion.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(reply.*chain.*hijack|thread.*injection.*phish|existing.*conversation.*suspicious.*attach|reply.*chain.*malicious.*link)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Phishing",
-    alertTitle: "Reply-Chain Phishing Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566.001"],
-  },
+  // "Reply-Chain Phishing Attack" was WITHDRAWN here as a duplicate. It and
+  // "Email Thread Hijacking Attack" were the same finding written twice, in the same
+  // shape — four and six wildcard prose chains respectively, each waiting for a mail
+  // gateway to call a message a reply-chain hijack. Neither fired on either of the two
+  // real records in this corpus. The survivor is rewritten onto what a gateway does
+  // state: a subject claiming a conversation the recipient is already in, beside a
+  // sender that cannot prove it is who the From says. Declared in RETIRED_RULE_NAMES.
   {
     name: "DMARC/SPF/DKIM Failure on Internal Domain Spoof",
     description: "Detects emails failing DMARC, SPF, or DKIM checks while purporting to be from internal corporate domains.",

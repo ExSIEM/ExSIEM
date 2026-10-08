@@ -29,8 +29,26 @@ import { lookupKbs, type MsrcFetchLike } from "./msrcFeed";
 import { raiseVulnerabilityAlerts, type NewFinding } from "./vulnerabilityAlerts";
 import { matchInstalledSoftware, type NvdFetchLike } from "./nvdFeed";
 import type { VulnerabilityFinding, InsertVulnerabilityFinding } from "@shared/schema";
+import type { MirrorAnswer } from "./osvMirrorLookup";
 
 const vulnLog = createChildLogger("vuln-scanner");
+
+/**
+ * The manager's own OSV mirror, loaded on first use rather than when this module is imported: the
+ * mirror's store opens the database, and this module is imported by tools and by tests that have
+ * none (the typecheck job's vuln-scanner gate died on "DATABASE_URL must be set" the moment it
+ * was imported statically). A mirror that cannot be loaded answers nothing, so the scan asks
+ * api.osv.dev exactly as it did before there was a mirror.
+ */
+async function lookupMirrorIfAvailable(ecosystem: string, candidates: ReadonlyArray<{ name: string; version: string }>): Promise<MirrorAnswer | null> {
+  try {
+    const { lookupMirror } = await import("./osvMirrorLookup");
+    return await lookupMirror(ecosystem, candidates);
+  } catch (err) {
+    vulnLog.debug(`OSV mirror unavailable, asking api.osv.dev: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+}
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -314,8 +332,13 @@ export function clearVulnCaches(): void {
 function extractCveIds(vuln: any): string[] {
   const ids = new Set<string>();
   if (typeof vuln?.id === "string" && /^CVE-\d{4}-\d+$/i.test(vuln.id)) ids.add(vuln.id.toUpperCase());
-  for (const alias of Array.isArray(vuln?.aliases) ? vuln.aliases : []) {
-    if (typeof alias === "string" && /^CVE-\d{4}-\d+$/i.test(alias)) ids.add(alias.toUpperCase());
+  // DEBIAN-CVE-…, UBUNTU-CVE-… and ALPINE-CVE-… records name the CVE they track in
+  // `upstream` (Alma and Rocky in `related`), not in `aliases`; reading only
+  // aliases left those findings with no CVE on them.
+  for (const field of [vuln?.aliases, vuln?.upstream, vuln?.related]) {
+    for (const alias of Array.isArray(field) ? field : []) {
+      if (typeof alias === "string" && /^CVE-\d{4}-\d+$/i.test(alias)) ids.add(alias.toUpperCase());
+    }
   }
   return Array.from(ids);
 }
@@ -411,6 +434,14 @@ export interface PackageScanOutcome {
   complete: boolean;
   /** Distinct (package, version) pairs sent to OSV. 0 means nothing was assessable. */
   assessed: number;
+  /**
+   * Where the answer came from: the manager's own OSV mirror (server/osvMirror*.ts)
+   * or api.osv.dev. A mirror answer carries the moment its archive was last synced.
+   */
+  via?: "mirror" | "online";
+  mirrorAsOf?: Date;
+  /** The mirror answered from an archive past its freshness window because the manager is offline. */
+  mirrorStale?: boolean;
 }
 
 /**
@@ -450,13 +481,22 @@ export async function scanPackagesDetailed(
     // inventory or names without versions). Signal "did not run", not "clean".
     if (candidates.length === 0) return { matches: [], complete: false, assessed: 0 };
 
-    // Resolve per-package vuln ID lists, from cache where possible.
+    // Resolve per-package vuln ID lists. The manager's own OSV mirror answers
+    // first when it honestly can (null means it cannot: ask online); otherwise
+    // from the 24h cache, then api.osv.dev.
     const hitsByPackage = new Map<string, string[]>(); // cache key → vuln ids
     const uncached: Array<{ name: string; version: string }> = [];
-    for (const pkg of candidates) {
-      const cached = cacheGet(batchCache, keyOf(pkg));
-      if (cached !== undefined) hitsByPackage.set(keyOf(pkg), cached);
-      else uncached.push(pkg);
+    const details = new Map<string, any>();
+    const mirror = await lookupMirrorIfAvailable(ecosystem, candidates);
+    if (mirror) {
+      candidates.forEach((pkg, idx) => hitsByPackage.set(keyOf(pkg), mirror.hits[idx] ?? []));
+      for (const [id, vuln] of mirror.details) details.set(id, vuln);
+    } else {
+      for (const pkg of candidates) {
+        const cached = cacheGet(batchCache, keyOf(pkg));
+        if (cached !== undefined) hitsByPackage.set(keyOf(pkg), cached);
+        else uncached.push(pkg);
+      }
     }
 
     for (let i = 0; i < uncached.length; i += BATCH_CHUNK_SIZE) {
@@ -500,9 +540,9 @@ export async function scanPackagesDetailed(
     // socket for undici's 300 s default, hence the per-request timeout.
     const uniqueIds = new Set<string>();
     for (const ids of hitsByPackage.values()) for (const id of ids) uniqueIds.add(id);
-    const details = new Map<string, any>();
     const toFetch: string[] = [];
     for (const id of uniqueIds) {
+      if (details.has(id)) continue;
       const cached = cacheGet(vulnDetailCache, id);
       if (cached !== undefined) details.set(id, cached);
       else toFetch.push(id);
@@ -556,7 +596,9 @@ export async function scanPackagesDetailed(
         });
       }
     }
-    return { matches, complete: !incomplete, assessed: candidates.length };
+    return mirror
+      ? { matches, complete: !incomplete, assessed: candidates.length, via: "mirror", mirrorAsOf: mirror.asOf, mirrorStale: mirror.stale }
+      : { matches, complete: !incomplete, assessed: candidates.length, via: "online" };
   } catch (err: any) {
     vulnLog.error(`scanPackages failed for ecosystem ${ecosystem}: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return { matches: [], complete: false, assessed: 0 };
@@ -729,7 +771,7 @@ async function runAssetScanUnlocked(
     tenantId: input.tenantId, hostname: input.hostname, assetId: input.assetId ?? null, agentId: input.agentId ?? null,
   }, created, now);
 
-  vulnLog.info(`Vuln scan for ${input.hostname} (${ecosystem}): ${matchedKeys.size} active finding(s), ${created.length} new, ${resolved} resolved${outcome.complete ? "" : " — OSV incomplete, so nothing was resolved"}`);
+  vulnLog.info(`Vuln scan for ${input.hostname} (${ecosystem}): ${matchedKeys.size} active finding(s), ${created.length} new, ${resolved} resolved${outcome.complete ? "" : " — OSV incomplete, so nothing was resolved"}${outcome.via === "mirror" ? ` — answered from the local mirror as of ${outcome.mirrorAsOf?.toISOString() ?? "unknown"}${outcome.mirrorStale ? " (past its freshness window; manager is offline)" : ""}` : ""}`);
   return matchedKeys.size;
 }
 
@@ -1208,6 +1250,12 @@ async function runSoftwareScanUnlocked(
     tenantId: input.tenantId, hostname: input.hostname, assetId: input.assetId ?? null, agentId: input.agentId ?? null,
   }, created, now);
 
-  vulnLog.info(`Software scan for ${input.hostname}: ${matchedKeys.size} active finding(s) across ${scan.recognised} recognised product(s); ${scan.unrecognised} not in the CPE map, ${scan.versionless} without a version${scan.truncated ? ", product list truncated" : ""}${scan.incomplete ? ", feed incomplete so nothing was resolved" : ""}`);
+  // Stale data is said to be stale: the copy in the local store was read at
+  // asOf, and the scan was matched against it because NVD could not be asked.
+  const readAt = scan.asOf === null ? "" : new Date(scan.asOf).toISOString();
+  const dataNote = scan.source === "stale-store" ? `; NVD data is STALE — the stored copy read ${readAt}, NVD could not be asked`
+    : scan.source === "store" ? `; NVD data from the local store, read ${readAt}`
+    : "";
+  vulnLog.info(`Software scan for ${input.hostname}: ${matchedKeys.size} active finding(s) across ${scan.recognised} recognised product(s); ${scan.unrecognised} not in the CPE map, ${scan.versionless} without a version${scan.truncated ? ", product list truncated" : ""}${scan.incomplete ? ", feed incomplete so nothing was resolved" : ""}${dataNote}`);
   return matchedKeys.size;
 }

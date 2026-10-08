@@ -3,6 +3,737 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1373.0] - 2026-10-08
+
+### Fixed
+
+- **Nobody was watching the admin tick-box.** Ten real records probed against the
+  whole library before anything was touched, and the headline is one finding: **five
+  records of somebody being made an administrator in a business application reached
+  nothing at all.**
+
+  ```
+  confluence  action=admin_permission_granted … values=["SYSTEM_ADMIN"]
+  jira        action="User granted global permission"  changedValues="[] -> [SYSTEM_ADMIN]"
+  zendesk     change_description="Role changed from End user to Administrator"
+  github      action=org.update_member user=bnorm permission=admin
+  gitlab      action="change_access_level" from=Developer to=Owner
+  ```
+
+  Three rules existed for it — one per platform family — all three wildcard prose, all
+  three firing on none of the five. For a business that runs on SaaS this is *the*
+  privilege escalation that matters: an attacker holding one session does not need a
+  domain controller, they need the admin tick-box in whichever tool holds the customer
+  data. The survivor is platform-neutral because the finding is; the other two are
+  withdrawn and declared.
+
+- **`VPN Credentials Used from TOR / Anonymous Proxy` asked the concentrator what it
+  cannot know.** A VPN gateway logs the client address and nothing about its
+  reputation. Measured on a real FortiGate SSL-VPN login whose client address *is* a
+  Tor exit relay, this rule read nothing and the only alert was `Multiple Simultaneous
+  VPN Sessions`; the Okta record for the same login, carrying
+  `securityContext.isProxy: true, asOrg: "Tor Exit Relay"`, reached `Tor Exit Node
+  Communication`. Those two rules are **not** duplicates and the distinction is the
+  point: one fires on traffic from an anonymiser, which happens to every
+  internet-facing service all day, while this one fires on a remote-access
+  authentication **succeeding** from one — somebody is inside with valid credentials.
+  A refused login is excluded: the control held, and the brute-force rules own it.
+
+- **Two withdrawals for questions this engine cannot answer.** `VPN Exit Node
+  Geo-Mismatch with Profile` compared a login against a profile this product does not
+  keep — no location baseline, no travel calendar, no exception register — while the
+  provider verdicts that answer the same question are read by `First-Time Country Login
+  for Organization` and `Impossible Travel Login Detected`. `Firewall Zone Bypass via
+  Tunneling` asked a firewall to report that its own zone policy had been circumvented;
+  every tunnelling technique a SIEM can see already has a rule on the evidence — DNS,
+  ICMP, SSH, GRE, IPv6 and non-standard port — so it was a seventh name for the
+  category with no evidence of its own.
+
+- **Two parsers on the remote-access path were dropping the facts.** FortiGate writes a
+  VPN event with the client address in `remip=` (not `srcip=`) and the description in
+  `logdesc=`, and the fallback message template read neither — so a real SSL-VPN login
+  composed to `event/vpn: tunnel-up`. The typed columns were right; the message a
+  responder opens said only that a tunnel came up, not whose and not from where, which
+  for a VPN login is the entire content of the event. And **OpenVPN resolved no user at
+  all** on the syslog-relayed form: the client-instance prefix `<name>/<ip>:<port>` was
+  read only after OpenVPN's own ctime stamp, and `username 'x'` — what the auth plugin
+  writes on success — was not read, because the existing clause wanted `user 'x'` with
+  a space. A successful VPN login naming nobody cannot be grouped, attributed or
+  counted per account.
+
+### Two false positives in my own new rule, caught by its own decoys
+
+The first draft of the admin-grant rule used a bare verb list, and two decoys failed
+immediately. `action="Page updated" … actorPermissions="SYSTEM_ADMIN"` — an existing
+administrator editing a page — fired, because every Atlassian audit line carries the
+actor's own permissions, so that shape is not rare, it is all of them. And
+`change_access_level … from=Owner to=Developer`, a **demotion**, fired because the
+exclusion's separator class was `[\s_-]` while GitLab writes `to=Developer` with an
+equals sign. The verb must be attached to the role, in both orders — Jira writes
+"granted global permission", Confluence writes `admin_permission_granted` — and
+`actorPermission` is now excluded by name, because it says who *acted* rather than what
+changed.
+
+### Measured
+
+Efficacy 1441 → **1447/1447**. False positives **0.00%** over 96,500 clean events;
+threshold-bench FPs **0**; multiplicity **1.38** at coverage **1312**. Prose chains
+**300 → 294**. PROVEN 774 → **776**; high-severity UNTESTED debt 358 → **352**.
+
+New gate **928**, and **nine** mutations shown red and restored. One was red only
+through its source assertion, which is not good enough: the four quiet cases were all
+held by the negation, so deleting the verb condition changed no behaviour until a
+record only it can stop was added — somebody *reading* a permission scheme, which names
+the role and changes nothing.
+
+## [2.1372.0] - 2026-10-08
+
+### Fixed
+
+- **The whole ECS `cloud.*` section was empty.** `cloud.provider`, `cloud.region` and `cloud.instance.id` on 0 of 3,255 corpus records; `cloud.account.id` on 9; `cloud.service.name` on 2 — while 36 records name an account id, 32 a region, 23 a service and 4 an instance, across some twenty parsers covering AWS, Azure, GCP, Alibaba, Tencent, Dropbox, Zoom, OneLogin and Jira. The ingest lists for those fields already named the exact keys those records use, so the values sat one key-name away from columns that work. `cloud.account.id` is the tenancy dimension of a cloud log — which account, which subscription, which project — and it resolved to "" on 3,246 records. Now: provider 0 → 22, account 9 → 45, region 0 → 31, service 2 → 20, instance 0 → 4, each candidate shape-guarded because `region=Colorado` and `eventSource=Application` sit in the corpus too, and the provider read off which key matched rather than off a value.
+- **CloudTrail stored the AWS account id as a hostname.** Eleven records had `host.hostname` and `host.name` set to an account number, so `123456789012` stood as a machine beside the real ones in every asset view and host-keyed correlation. The account id now reaches the column that means it; a CloudTrail API call has no host, and an empty host column says so.
+- **An Intune device id was used as the hostname**, putting `9001` in the asset column of a record whose own syslog header names the emitting machine. The id goes to `host.id`; a hostname-shaped device id still fills the hostname column.
+- **A Windows service name was stored as the cloud service.** `ServiceName: "PSEXESVC"` on a 7045 service-installation event — the PsExec lateral-movement signal — was filed under `cloud.service.name` because `serviceName` is in that column's ingest list. A cloud service name is a dotted API identifier, and the read site now requires one.
+- **`event.severity` was never written** though the normalizer already read it: 0 records, while 38 name a numeric severity (Suricata 1-3, GuardDuty 1-8.9, CEF 0-10, LEEF `sev=8`). Now 40, verbatim on each source's own scale. Severity words stay out of the integer column.
+- **Last release's source-port spelling list admitted only one casing**, so sixteen records naming the same keys as `SourcePort`, `srcPort` or `SrcPort` went on missing the column: 70 → 85. A plain case-fold was the wrong fix and the blast radius caught it — in the W3C/IIS convention `SPort` is the *server* port, so folding stored Azure App Service's destination port as a source port.
+- **One concept, one spelling**: the GCP audit parser's `fields.cloudService` is an alias the query side resolves and the ingest pick does not, so seven records' service reached a label and never the column.
+
+### Added
+
+- `tests/a-cloud-record-names-its-tenant.test.ts` reads the corpus and checks every stored cloud value against what its own record states, with each shape guard pinned at both the harvest and the normalizer.
+- `tests/both-ends-of-a-connection-reach-their-own-column.test.ts` grew a section pinning the source-port spellings from both sides — too narrow and too broad each turn it red.
+
+## [2.1371.0] - 2026-10-06
+
+### Fixed
+
+- **Four rules shared one structural defect, and it is worth naming as a class rather
+  than four times as a coincidence: each was a THRESHOLD rule whose pattern demanded
+  the conclusion the threshold exists to compute.** "Volume spike", "above baseline",
+  "high volume POST to the same external IP", "beaconing detected" — a product that
+  can say any of those has already done the counting, which is exactly when a
+  threshold is unnecessary. So each rule could fire only on records that made it
+  redundant, and on the ordinary records it was built for it fired on nothing.
+  Measured, all four reached nothing on real proxy, firewall and file-audit lines.
+
+- **Two now count what they were built to count.** `Abnormal Data Access Volume by
+  User` matches one file being read — `type=PATH name="/srv/share/customers/
+  row_0441.pdf" comm="smbd"` — and its threshold of 100 per user does the detecting;
+  a hundred files opened by one person inside the window is the shape of a mass copy
+  off a file share. `High Volume of HTTPS POST to Single External IP` matches one
+  upload, and counts a hundred per destination. The backup agent is excluded from the
+  first, because it reads every file there is; internal destinations are excluded from
+  the second, because an internal POST is not an egress.
+
+- **Two could not be fixed and are withdrawn.** `Anomalous Data Transfer Volume for
+  User` waited for a UEBA verdict at threshold 1, and this product computes no
+  per-user baseline while no customer telemetry carries one — the premise existed on
+  neither side. `Low-Volume Periodic Beaconing` is a **limit rather than a defect**:
+  the finding is interval regularity, this engine evaluates a window and a count with
+  no inter-arrival analysis, and its own pivots gave it away — `groupBy dst_ip,
+  uniqueField src_ip, threshold 5` is "five of our hosts talked to the same outside
+  address", which describes Microsoft Update. Deliberately not replaced with a
+  loosened version: coverage for that technique stays with the rules that read a
+  **named** indicator rather than a rhythm.
+
+- **The network's blueprint was leaving the building unread.** `Network Device Config
+  Backup Exfiltration` asked the device to agree the copy was unauthorised. A router
+  logs the command it ran: `%SYS-6-CFG_COPY: copy running-config
+  tftp://203.0.113.9/rtr1-config by admin` — one line containing the SNMP community
+  strings, the VPN pre-shared keys, the ACLs and a password hash per local account,
+  and for a small business the most valuable file on the network. It reached nothing.
+  The rule reads the command and the destination now, and the nightly backup to the
+  estate's own server is excluded by address class — RFC1918, CGNAT, loopback and
+  link-local — because a rule that alerts on that is one somebody mutes in week one.
+
+- **`WordPress/CMS Plugin Exploitation` needed the web server to name the exploit.**
+  nginx logs a request line, a status and a user agent; it does not classify. Both
+  real exploit records were read by the generic web rules and neither by the rule
+  named for this — which matters, because a generic alert cannot say *"update or
+  remove a plugin"*, and that is the sentence a small business can act on. It reads
+  the two WordPress attack surfaces (a path under `/wp-content/plugins/` and the
+  `admin-ajax.php` action endpoint) beside an exploitation marker.
+
+### Three things the measurements caught in my own work
+
+**A false-positive cannon, caught by a decoy before release.** A first version of the
+WordPress marker list included `\.(?:php|phtml|phar)\?[^\n]{0,10}=`, which matches any
+PHP endpoint with a query parameter — that is every WordPress AJAX call ever made.
+Measured on `POST /wp-admin/admin-ajax.php?action=woocommerce_get_refreshed_fragments
+200`, the commonest request on any WooCommerce site, the rule fired. Removed, and a PHP
+file under `/wp-content/uploads/` replaces it as a marker: narrow, and a finding on its
+own, since WordPress never puts executable PHP there.
+
+**An inbound attack counted as an outbound egress.** A first version of the POST
+pattern also read `"POST /path HTTP/1.1"`, which is the shape a *web server* writes for
+a request arriving at us — so an inbound WordPress exploit attempt counted toward the
+exfiltration rule. Somebody attacking the website is not the website uploading data.
+
+**And a pre-existing false positive the 404 decoy exposed.** `Web Shell Upload or
+Access Detected` fired on `GET /wp-content/plugins/revslider/temp/update_extract/
+revslider/shell.php 404` — a hundred times out of a hundred in the corpus. The server
+answered **not found**: there is no shell. Scanners spray those paths at every
+WordPress site continuously, so that was the commonest way the rule would fire in the
+field and every one of them was wrong. A 404 is excluded now, and the exclusion had to
+be written against the **composed message** rather than the access log: a negation
+reads the trusted field and never the widened surface that includes the raw record, on
+purpose, so vendor-controlled content cannot satisfy an exclusion and suppress an
+alert. The first version, written against `HTTP/1.1" 404 162`, matched nothing and the
+404 still fired.
+
+### Measured
+
+Efficacy 1436 → **1441/1441**. False positives **0.00%** over 96,100 clean events — by
+way of 0.10%, which was the web-shell defect above. Threshold-bench FPs **0**, which is
+the number that matters most this release, since two rules now count ordinary records.
+Multiplicity **1.39** at coverage **1306**. Prose chains **306 → 300**. PROVEN 770 →
+**774**; high-severity UNTESTED debt 364 → **358**.
+
+New gate **927**, and **fourteen** mutations shown red and restored — three only after
+the gate was corrected, and one of those three because my own mutation escaping had
+silently restored a branch that matched nothing, so the pass was green for a reason
+that had nothing to do with the gate.
+
+## [2.1370.0] - 2026-10-06
+
+### Fixed
+
+- **The source port.** 61 of the 3,255 corpus records name a source port in their own line, across 23 parsers, and `source.port` reached storage on 9 — the nine whose parser happens to emit `fields.sourcePort`, which the normalizer already routes to the column. The flat parser result carries one port column and gives it to the destination, so every other parser dropped it. Backfilled at the one post-parse place, over the seven spellings the corpus carries, with the same `safePort` guard the destination column uses: `source.port` 9 → 70, each value verified against its own raw line.
+- **Route53 Resolver stored its source port as the destination port.** That record names no destination port at all, so the stored event claimed a DNS query to an ephemeral port that was never a destination — a filter for `destination.port = 53` missed it. Moved to the column that means it.
+- **`event.outcome` is a closed vocabulary and held a verdict.** Ten parsers wrote `outcome: "blocked"`, which answers neither half of "did it succeed"; all twelve records already carry `action: "block"`, and nothing anywhere read the outcome field for that value. Two more held `okx1`/`remediatedx1`, suffixes that defeated the anchored refusals. Now a pass-list: the column's values are exactly `success` and `failure`, in one spelling each.
+- **An NTSTATUS was stored as an HTTP response status.** A Windows 4776 credential-validation record sends `Status: "0xC000006A"`, and the bare `statusCode` ingest spelling put 3221225578 in the HTTP status column of an event that made no HTTP request. Range-guarded at the read site, so every web parser's spelling keeps working; the code stays verbatim in `labels.statusCode`.
+- **CEF named both peers and neither reached a hostname column.** `shost`/`dhost` survived only as untyped residual labels, one key-name away from `source.domain`/`destination.domain` — so a WAF record whose destination host is `malware.example.com` could not be found by filtering on the destination. Shape-guarded, because products send a MAC or an IP in those keys.
+
+### Added
+
+- `tests/both-ends-of-a-connection-reach-their-own-column.test.ts` reads the corpus both ways: every source port a line names must reach the column, and no destination port may hold a source port its line never stated.
+- `tests/a-typed-column-holds-a-value-of-its-type.test.ts` grew three sections (187 assertions) for the outcome vocabulary, the status range and the CEF peer-host shape guard.
+
+## [2.1369.0] - 2026-10-06
+
+### Fixed
+
+- `normalizeAction` refused three shapes that are not verdicts: a bare number (seven parsers were sending a case id, an HTTP status or a numeric code into the action column), a serialiser artifact (`{}`, `[]`, `[object Object]`, `(none)`, `..`), and an HTTP request method (`GET`, `POST`, `PUT`, `HEAD`, `PATCH`, `OPTIONS`, `TRACE`). `DELETE` and `CONNECT` are kept — four records state them as real verdicts.
+- Eleven records whose action column held a number now fall back to the verdict their own line states (`action=blocked`), instead of storing `9001`, `200` or `7`.
+- The HTTP method now reaches `http.request.method` from the two lanes that had nowhere else to put it: `zeek-http` and `cloudflare` set `fields.httpMethod`, so the verb survives without squatting in the verdict column.
+
+### Added
+
+- `tests/a-typed-column-holds-a-value-of-its-type.test.ts` grew four sections (148 assertions) pinning each refusal against the corpus, including the method-bearing Zeek and Cloudflare records read through the real parser.
+
+## [2.1368.0] - 2026-10-06
+
+### Fixed
+
+- **The phishing-delivery family: six high-severity rules, probed against nine real
+  mail-gateway records before anything was touched.** Six of the nine records reached
+  nothing, and **not one of the six rules fired on any record**. Three of them could
+  never have:
+
+  - `Reply-Chain Phishing Attack` and `Email Thread Hijacking Attack` were the same
+    finding written twice, in the same shape — four and six wildcard prose chains,
+    each waiting for a gateway to call a message a reply-chain hijack.
+  - `GenAI-Assisted Phishing Content Detected` asked a log to state that a message was
+    **written by a model**, and named "no typos" as the heuristic — which describes
+    most legitimate business mail.
+  - `Spear Phishing with LinkedIn Reconnaissance` needed to know which social network
+    the attacker had read first.
+
+  All three are withdrawn and declared. Whether a phish was researched, or which tool
+  helped draft it, is an attribution judgement made after the incident — not a
+  property of the event, and not something that changes what a responder does.
+
+- **The survivor reads what a gateway actually states.** A reply-chain attack is
+  visible in two facts the product publishes together: the subject claims a
+  conversation the recipient is already in, and the sender cannot prove it is who the
+  From says. Measured on two real records:
+
+  ```
+  proofpoint  threat_type=phish subject="RE: Invoice 4471 payment"
+    sender=supplier@vendor-example.net spf=fail dkim=fail dmarc=fail
+  mimecast    subject="RE: Q3 contract review" sender=jdoe@corp.example
+    senderIp=203.0.113.9 spf=fail dmarc=fail route=inbound
+  ```
+
+  The second is the nastier one — the From is a **real internal address** arriving
+  from outside. Both reached only generic spoofing and phishing rules. Internal mail
+  that passed authentication is excluded explicitly, because `RE:` is most of the mail
+  a business receives, and because internal relays frequently do not sign at all, so
+  `dkim=none` inside a company means *unsigned*, not *forged*.
+
+- **`Malicious SVG File in Email` now reads the attachment type, which is the
+  finding.** Its six chains needed the gateway to call the SVG malicious or a payload;
+  a gateway names the attachment and does not editorialise. An SVG is an XML document
+  that may carry script and may redirect, which is why it became a mainstream phishing
+  vector and why Outlook now blocks it — and the same is true of a bare `.html`
+  attachment, which is a credential page delivered as a file. They are read together
+  because they are one technique. A design agency's fully-authenticated `logo.svg` is
+  excluded, and that case is in the benign corpus: an SVG rule that fires on it is a
+  rule marketing will have switched off by Thursday.
+
+- **`Mail Server Open Relay Detected` was asking an MTA to describe itself.** Four of
+  its five chains did. An MTA either relays or refuses, and the refusal is the only
+  one it narrates — so the two real records went in opposite directions from what the
+  rule expected: postfix's `554 5.7.1 … Relay access denied` is the control **working**
+  and is correctly read by nothing, while a scanner's verdict
+  (`plugin_name="SMTP Server Open Relay" … "The remote SMTP server is an open relay"`)
+  reached nothing at all. A scanner is the right sensor: an open relay is a
+  configuration property, not an event, and the plugin id is read alongside the name
+  because a plugin can be renamed and an id cannot.
+
+- **The Mimecast parser was composing away the four facts a phishing alert is made
+  of.** The subject, the attachment name, the sender's address and the SPF/DKIM/DMARC
+  verdicts the gateway had already computed were all dropped, and `rcpt=` — one of
+  three spellings Mimecast uses for the recipient — was not read at all, so a record
+  written that way arrived with an empty identity column. A real record reading
+  `subject="RE: Q3 contract review" … spf=fail dkim=none dmarc=fail
+  attachment="scan.svg"` composed to `[mimecast] from=jdoe@corp.example to= status=`.
+  Everything that distinguishes it from ordinary mail survived only in the raw line,
+  and the responder's alert named none of it. The sending address reaches the typed
+  column now, so it can be grouped and matched against intel.
+
+### Two corpus lines were proving a rule against its own wording
+
+The efficacy suite went red on two scenarios after the rewrite, and they were right to
+fail. Both were synthetic prose written to the OLD rule's chains —
+`proofpoint: email thread hijacking detected — replied-to thread carries a
+password-protected attachment payload` — which is not a record Proofpoint writes. The
+corpus had been proving the rule by restating it. One also asserted a count ("41
+recipients") that a per-message gateway record does not carry; a fan-out is a
+threshold rule's job, not a pattern's. Both are replaced with real record shapes.
+
+### Measured
+
+Efficacy 1433 → **1436/1436**. False positives **0.00%** over 95,500 clean events;
+threshold-bench FPs **0**; multiplicity **1.38** at coverage **1301**. Prose chains
+**312 → 306**. High-severity UNTESTED debt 369 → **364**.
+
+New gate **926**, and **eleven** mutations shown red and restored — two only after the
+gate was corrected. Both were conditions whose test records the *negation* was
+stopping, so deleting the condition under test changed nothing: a Microsoft 365
+message trace carries no authentication verdict at all, and an unsigned internal reply
+is what the exclusion is really for.
+
+## [2.1367.0] - 2026-10-06
+
+### Fixed
+- **`safeProto` accepted 25 of 36 non-values**, so the protocol column held `v1`, `x`, `{}`, `true`, `(none)`, `sslx1` and `logon-type-3` — four of those in the corpus. It also mapped the number 0 to `hopopt`, an IPv6 extension header that no firewall means when it writes `proto=0` for a flow with no protocol. Now a pass-list built from the IANA table plus the transport, application-layer and OT names the corpus carries.
+- **`safePort` turned an address into its first octet.** `parseInt` reads a leading number and discards the rest, so `"1.2.3"` became port 1, `"255.255.255.255"` became 255 and `"10.0.0.8"` became 10. It also accepted 0, which IANA reserves and which exporters write for a flow that *has* no port — the corpus's SonicWall "Ping of death blocked" record — so every portless flow grouped under one bucket.
+- **`safeUser` accepted a stringified empty object as a principal** — `{}`, `[]`, `[object Object]`, `NaN`, `...`, a bare pair of quotes. The plausible-but-odd values stay: `0`, `x`, `true`, `localhost` and `example.com` can all be real account names.
+- **Snare was writing the Windows logon type into `protocol`**, bypassing the guard entirely. It now goes to `fields.logonType`, which reaches ECS `winlog.logon_type` — what the type-3 and type-10 rules read — and the corpus record gains `logon_type_name: "Network"` as well. `protocol` goes back to empty, which is the truth: a Windows security event reports no transport.
+- **Stamus lowercased its own protocol field by hand**, so its placeholder `x` reached the column. Routed through the guard.
+
+### Refused, deliberately
+- `safeIp` still accepts `0.0.0.0`, `255.255.255.255` and `::`: they are syntactically valid, no corpus record carries one, and `0.0.0.0` is the real source address of a DHCP DISCOVER, so refusing it would discard a record that means what it says. Pinned in the gate as a deliberate acceptance.
+- An authentication *method* has no column in this schema, so `saml`, `saml20`, `plain` and `forms` now live only in the message rather than claiming to be the transport.
+
+### Testing
+- `tests/a-typed-column-holds-a-value-of-its-type.test.ts` — 92 assertions, asserting both directions for each guard (every non-value refused, every real value still resolving) plus a corpus sweep for leaks. Shown to fail five ways, each reintroduced alone.
+- Blast radius: 8 records. 268 still carry a protocol — this narrowed the column, it did not empty it.
+- A source-text invariant pinned `safeProto`'s permissive tail and read the fix as a regression; re-pointed at the three properties it meant to protect, asserted behaviourally.
+
+## [2.1366.0] - 2026-10-04
+
+### Fixed
+
+- **A critical rule was firing on the hardening.** `WDigest Authentication Enabled`
+  tested the registry **path** and never the **value**, and the value is the whole
+  finding. Microsoft's own recommended setting is `UseLogonCredential = 0`, and every
+  hardening baseline and GPO deploys it. Measured on the two real Sysmon records,
+  which differ by one character:
+
+  ```
+  TargetObject: …\SecurityProviders\WDigest\UseLogonCredential
+    Details: DWORD (0x00000001)   → the attack        (fired, correctly)
+    Details: DWORD (0x00000000)   → the remediation   (fired, WRONGLY)
+  ```
+
+  So a shop that had done the right thing raised a critical named "WDigest
+  Authentication Enabled" on every machine the baseline touched — and the
+  responder's first question, *is cleartext on or off*, was the one fact the alert had
+  thrown away. Every branch carries the value now, in the spellings reg.exe, Sysmon
+  and Group Policy write it, and a policy report that names the old value while
+  writing the new one (`set from 1 to 0 by baseline GPO`) is excluded.
+
+- **`Safe Mode Boot for AV Evasion` read the one variant the crews do not use.** Four
+  of its five branches waited for the log to name the ransomware family or to call the
+  reboot an AV bypass, which no boot loader does; the fifth was `bcdedit.*safeboot.*
+  minimal`. But Safe Mode *minimal* has no networking, which is useless to a crew that
+  still needs the file shares it came for. Measured: `bcdedit /set {default} safeboot
+  network` reached only a generic HIGH, not the critical named for the technique. Both
+  variants are read now, plus `safebootalternateshell`, which is how the payload gets
+  itself launched once Safe Mode is up. `bcdedit /enum` and `/deletevalue safeboot`
+  stay quiet — reading the boot store and undoing the change are not the finding.
+
+- **A key in a log was being reported as a key in a repository.** `Secret Committed to
+  a Source Repository` read a PEM header anywhere, with no repository required, while
+  its alert title says "API Key Exposed in Public Code Repository". Measured on an
+  ordinary application log — `nodejs: config loaded: tls_key=-----BEGIN RSA PRIVATE
+  KEY-----…` — it raised that alert **beside** `Private Key Material Exposed in Logs`,
+  which was already right about it, sending the responder to scrub a repository with
+  nothing to do with the finding. A repository has to be involved now; gitleaks,
+  trufflehog and GitHub secret scanning satisfy that by name, because they only ever
+  run against one.
+
+### What the measurement did NOT find
+
+Six critical rules whose every branch is a wildcard prose chain were probed against
+real records, and **five of them fired**. `comsvcs.*dll.*MiniDump`,
+`HKLM.*WDigest.*UseLogonCredential`, `-----BEGIN.*PRIVATE.*KEY-----`,
+`Microsoft\.Insights.*DiagnosticSettings.*delete` and `verb.*delete.*resource.*
+namespaces` happen to be chains of the exact artefacts a product writes. The
+prose-chain audit reports a **shape**, and the shape is a lead rather than a verdict —
+that is what its own ratchet file says, and it is worth stating when a probe confirms
+it rather than only when it finds something.
+
+**And all seven rules touched here were already PROVEN in the verification ledger.**
+PROVEN means a real attack line matched the rule. It does not mean the rule declines
+to match the *remediation*, which is exactly how the WDigest defect survived a green
+ledger: the attack line proved the rule could fire, and nothing asked whether the fix
+fired it too. The scenarios added here pin the corrected behaviour; they move nobody
+from UNTESTED, and the critical-UNTESTED count is unchanged at 18.
+
+### Measured
+
+Efficacy 1423 → **1433/1433**. False positives **0.00%** over 95,100 clean events;
+threshold-bench FPs **0**; multiplicity **1.38** at coverage **1300**. Prose chains
+**316 → 312** — four left the class, three because a second condition now separates
+the attack from the remediation, which is what a rewrite looks like.
+
+New gate **925**, and **five** mutations shown red and restored. One was green first
+time and the reason is recorded in the rule: with the value required on the positive
+side, every zero-valued record was already quiet, so deleting the hardening exclusion
+changed nothing. The record only that clause can stop is a GPO report naming the old
+value **1** while writing **0** — the exclusion earns its place on that line alone,
+and now it is pinned to it.
+
+## [2.1365.0] - 2026-10-04
+
+### Fixed
+- **The Sysmon branch of the event-id table was unreachable for most Sysmon records.** `isSysmon` was decided from the channel alone, so of ten corpus records on a Sysmon-range id, the eight whose parser had already identified them as Sysmon normalised as `category: ["host"], dataset: windows.security` — the "no idea" placeholder — because none carried a channel. The parser's identification is now a second witness, travelling as an option rather than as a field of the event. A provider name (`Microsoft-Windows-Sysmon`) is a witness too.
+- **Eleven more Sysmon ids**, from Sysmon's own documentation: 2 (file creation time changed — timestomping), 5 (process terminated), 6 (driver loaded), 7 (image loaded), 8 (CreateRemoteThread), **10 (ProcessAccess — how LSASS credential theft looks)**, 14 (registry key renamed), 15 (alternate data stream created), 23/26 (file deleted), 25 (process tampering).
+- **A provider-name read that never fired.** `winlog.provider_name` is defined in ExNorm *without* an ingest list, so `EXNORM_INGEST` has no entry for it and reading through it returned undefined every time. It now reads `event.provider`, the catalogued name whose ingest list actually carries those spellings, and the duplicate read further down reuses it.
+
+### Refused, deliberately
+- Sysmon is **not** decided from the event id. OneLogin events 5 and 6 sit squarely in the Sysmon id range and are not Sysmon; the id alone would have called them a process termination and a driver load. Events 6 and 7 get `type: ["info"]` rather than a guess — ECS has a `library` category for a module load and this table has never emitted that value, the same decision the previous release declined for `configuration`.
+
+### Testing
+- `tests/a-sysmon-record-reaches-the-sysmon-table.test.ts` — 79 assertions: the parser witness across three parser spellings, the refusal on six non-Sysmon parsers sharing those ids, the provider and channel witnesses, all eleven new ids, and a corpus sweep asserting both that no Sysmon-parsed record is still a generic host event *and* that every record merely sharing those ids stayed off the Sysmon table. Shown to fail four ways, each reintroduced alone.
+- Blast radius: 6 records. The four that replaced a real value all collapse the parser's underscored action into the table's canonical spelling (`process_create` → `process-created`), which merges two grouping keys for one event; the gate reads the whole rule library and asserts nothing keys on the old spelling.
+
+## [2.1364.0] - 2026-10-04
+
+### Fixed
+
+- **Somebody copying the traffic reached no rule at all.** Four records, four
+  different sensors, probed against the whole library before any edit:
+
+  ```
+  %SPANSESSION-5-CONFIGURED: monitor session 1 source interface Gi1/0/1 both
+    destination interface Gi1/0/24 configured by admin from 10.0.0.31   → nothing
+  erspan-id 101 source interface Gi1/0/5 destination ip 10.0.0.99        → nothing
+  type=EXECVE a0="tcpdump" a1="-i" a2="eth0" a3="-w" a4="/tmp/cap.pcap"  → nothing
+  CommandLine: pktmon start --etw -f C:\Users\Public\trace.etl           → nothing
+  ```
+
+- **`Unauthorized Network Tap Detected` was asking the switch to agree its own
+  configuration was wrong.** Every mirror branch required `unauthorised`,
+  `unapproved`, `unexpected`, `no change ticket` or `out-of-band` within seventy
+  characters of the session. No switch writes any of those about itself, so the
+  promiscuous-mode branch was carrying the entire rule and the mirror half detected
+  nothing — including ERSPAN, where the copy is sent to an address off the box.
+
+  The qualifier is gone: a mirror session being **created** is the finding, and
+  whether it was approved is the customer's tuning decision. What stays excluded is
+  everything that is not a new mirror — a session being removed (which is the
+  remediation, and reporting it would call the fix an attack), the `show` output an
+  engineer reads, a nightly configuration archive that contains every session and
+  changes none, and an interface *leaving* promiscuous mode.
+
+  **This moved an existing decoy from `clean` to `policy`, and the old decoy's own
+  note is why.** It read "the rule needs an unauthorised verdict or a missing change
+  record" — true, and precisely the defect. That record alerts now, deliberately.
+
+- **`Network Sniffer or Packet Capture Running` described a capture by its side
+  effects.** Three of its five branches waited for words no product writes
+  ("unauthorised", "sniffer detected"); the other two wanted promiscuous mode, which
+  an auditd EXECVE record for a capture never mentions — and which is already owned
+  by the tap rule. It now reads the **tool plus an argument that means it is really
+  capturing**, including `pktmon` and `netsh trace`, which ship with Windows: an
+  attacker on a modern estate does not need to bring a sniffer, and a rule that only
+  knows the third-party tools misses the ones already there. `tcpdump --version`,
+  installing the package, and a capture that failed because the tool is absent all
+  stay quiet.
+
+- **`SMBGhost (CVE-2020-0796) Exploitation` was matching the attacker's choice of
+  filename.** Five of its six chains needed the product to print the researcher's
+  nickname for the bug. Measured: a Suricata alert naming the CVE was read by
+  `CVE Exploit Attempt` and **not** by this rule, and the Windows Defender detection
+  `Exploit:Win32/CVE-2020-0796.A` fired it only because the sample on disk happened
+  to be called `smbghost.exe`. Re-probed with the same detection on a file named
+  `invoice.exe` — which is what a real one is called — the rule went silent.
+
+  The CVE identifier is the evidence: vendor-neutral, carried by every IDS rule and
+  endpoint signature for this bug, and nothing else in a log looks like it. A
+  vulnerability **scan** finding carries the same id and is excluded, because a host
+  being unpatched is a patching decision rather than an incident — and one scan
+  covers the whole estate at once.
+
+- **`ET.*EXPLOIT` was two defects in four characters.** Emerging Threats ships
+  `ET EXPLOIT_KIT` for the kit class and `ET EXPLOIT` for exploits in general, so
+  even read as intended that branch claimed every IDS exploit signature ever written
+  as "Exploit Kit Traffic Detected", critical, under T1189 Drive-by Compromise — an
+  SMB overflow against port 445 is not a browser landing page, and the responder
+  opens the wrong playbook. And `ET` had no word boundary while `.` crosses anything,
+  so on `[EventID 1116] Defender detected malware … threat="Exploit:Win32/…"` the
+  **`et` inside "detected"** satisfied it: an endpoint quarantine, with no IDS
+  involved, raised an exploit-kit alert. Any message with the letters "et" followed
+  anywhere by "exploit" did.
+
+- **`Harvest Now Decrypt Later (HNDL) Exfiltration` is withdrawn.** Six prose chains
+  at critical severity, each requiring a log to announce an adversary's *intention*
+  and its time horizon — whether captured ciphertext is being stored against a future
+  cryptanalytic break is not a property of any event, and the threshold of 100 counted
+  a record that does not exist. The observable part is the two rules above, which this
+  release fixed. A rule for the motive cannot be fixed. Declared in
+  `RETIRED_RULE_NAMES`.
+
+### Measured
+
+Efficacy 1416 → **1423/1423**. False positives **0.00%** over 94,700 clean events —
+by way of 0.11%, which the bench caught and which is recorded above. Threshold-bench
+FPs **0**; multiplicity **1.38** at coverage **1290**. Critical UNTESTED **20 → 18**.
+
+New gate **924**, and **eight** mutations shown red and restored — two only after the
+gate was corrected. Both of those were negation deletions whose test records were
+being stopped by the *positive* instead: the switch's real removal event names both
+interfaces while it happens, and `tcpdump --version` carries no capture flag at all.
+A negation can only be proven by a record the positive matches.
+
+## [2.1363.0] - 2026-10-04
+
+### Fixed
+- **The Kerberos half of a failed logon was not in the event-id table.** 4625 (NTLM) mapped to `authentication` + `failure`; 4771, 4772, 4773 and 4777 fell to the `default` branch — `category: ["host"]`, no outcome — so a Kerberos brute force normalised as a generic host event. All four exist *only* for the failure case, so the outcome is in the id itself. 4768 and 4769 fire for both outcomes and only their result code says which, so they still state none.
+- **Nine more ids were sitting on that placeholder** with well-known meanings: 4634/4647 (logoff), 4672 (special privileges assigned — the administrative-logon signal), 4697 (service installed, the Security-log sibling of the already-mapped 7045), 4698/4699 (scheduled task — where persistence lands), 4728/4729 and 4756/4757 (global and universal group membership, while the local pair 4732/4733 was mapped), 4740 (account locked out) and 5157 (a Windows Filtering Platform denial).
+- **`parseAzureADSignIn` read the error code and spent it on prose.** It computes `failed` from `status.errorCode` — Entra's authoritative answer — and wrote it into the message with no `fields` at all. When the sign-in is risky the action becomes the risk label, so the outcome was lost on exactly the records an analyst triages first: `risky_sign_in_high` on a message reading "FAILED sign-in".
+
+### Refused, deliberately
+- **No inferred action on any new entry.** `resolveAction` prefers the inference over the source, so an action added here *overwrites* the parser's — and the parser's is the house verdict vocabulary rules match on. The first cut gave 5157 `wfp-connection-blocked` and the blast radius caught it replacing `block`, which would have stopped a rule keyed on `action=block` from matching a WFP denial.
+- A lockout carries no outcome: the lockout succeeded, and what failed were the logon attempts, which are their own events. A logoff carries none. 5157 carries none — the block succeeded and the connection failed, and ECS does not say which one `event.outcome` means. And an Entra error code is not filed as `eventId`, the same refusal CEF's `externalId` got.
+
+### Measured, not fixed
+- 21 corpus event ids still answer the placeholder. Some have no unambiguous home in this table's vocabulary (4719, 6145, 7036, 8004, 13003, Defender's 1011/1116/1117, PowerShell's 4104). The rest are **Sysmon ids the table already knows** — 1, 3, 5, 6, 7, 13, 22 — which reach the Windows branch because `isSysmon` is decided from the channel and these records carry none the normalizer recognises: the classification exists and the record cannot reach it. Deciding Sysmon from the event id alone would claim every `EventID: 1` in an estate is a process creation.
+
+### Testing
+- `tests/a-failed-logon-is-classified-as-one-in-both-protocols.test.ts` — 69 assertions through the normalizer's own entry point, covering both protocols, the two events that must stay undecided, every newly-mapped id, the no-inferred-action refusal shown on the record that would have lost by it, the Entra sign-in in four states, and a corpus sweep with a ceiling of zero on known-but-unclassified ids. Shown to fail five ways, each reintroduced alone.
+- Blast radius: 14 records; the only replaced values are the placeholder itself.
+
+## [2.1362.0] - 2026-10-04
+
+### Fixed
+
+- **Three critical AI rules, checked against the code that writes their records —
+  and all three were wrong.** These rules do not read a vendor's log. They read
+  events ExSIEM composes itself: `normalizeChat` in `complianceApiIngest.ts` for a
+  Claude Enterprise conversation, `emitDecision` in `agentIdentityService.ts` for an
+  agent-identity decision. That makes them checkable exactly, which is how these
+  were found — by driving the real emitters rather than by reading the patterns.
+
+- **A credential the MODEL produced was being reported as a credential the USER
+  pasted.** `normalizeChat` writes both sides' findings into one message, the user
+  side first:
+
+  ```
+  … dlpDirection=user dlp=ssn dlpDetail="ssn(1):*******6789"
+    dlpDirection=assistant dlp=aws_access_key dlpDetail="aws_access_key(1):…"
+  ```
+
+  `Credential or Key Material Pasted Into an AI Chat` looked for `dlpDirection=user`
+  and then any `dlp=<secret>` within eighty characters. Measured, the assistant's
+  `dlp=` sits **63** characters after `dlpDirection=user` — so on a conversation
+  where someone pasted an SSN and the model handed back an AWS key, the rule fired
+  at **critical**, titled "Credential pasted into an AI chat", about a key nobody
+  had pasted.
+
+  That is the one mistake this pair of rules exists to avoid, and the rule next door
+  says so in its own description: the two are separate because a person putting a
+  secret in is an incident about a person and a model handing one back is an
+  incident about a system — most often a retrieval corpus that holds secrets it
+  should not. The remediation differs. A responder was being sent to the wrong one:
+  told to talk to someone about a paste that never happened, while the runbook with
+  the live key in it went unmentioned.
+
+  Each window is now a bounded walk that stops at the next direction token, so a
+  rule can only ever see its own side's findings. All five attribution cases were
+  re-measured through the emitter afterwards.
+
+- **The other two direction windows are tempered too, and that part is preventive —
+  worth saying plainly rather than dressing up as a second finding.** The same
+  untempered window is on `Regulated Personal Data Pasted Into an AI Chat` and on
+  the assistant-side rule, and neither could cross today: the gap is 63 characters
+  when the user side is an SSN and **94** when it is an AWS key, the regulated rule
+  needs a secret on the user side before there is anything to misattribute, and the
+  assistant side is written last so nothing follows it. Both depend on a field order
+  and a redaction length nobody promised. Because no behavioural case can fail for
+  them, the gate pins those two in **source** instead — a gate that cannot fail is
+  not protection.
+
+- **`Revoked AI Agent Continued to Act` was blind to the revocation scope that
+  matters most.** `livenessDenial` returns three revocation reasons — `instance
+  revoked`, `agent type revoked`, and `owning principal revoked`. The rule read the
+  first two. So a request from an agent whose **owner** had been revoked was denied
+  and raised nothing at all.
+
+  That scope is, in that module's own words, the compromised-account scope: you
+  revoke the human's principal when their account is taken over, and every agent
+  they own must stop. One still acting afterwards means either the kill signal is
+  not being honoured or somebody else is holding the agent's key — the rule's whole
+  subject, arriving by the route that implies an attacker rather than a cleanup.
+  `identity expired` stays excluded: a clock is not a containment decision.
+
+  The gate harvests the scopes **from the service's source** rather than pinning a
+  copy, so a fourth scope cannot be added without this rule learning about it —
+  demonstrated by adding one and watching the gate go red.
+
+- **Every AI rule's pattern is now held to the ReDoS shape gate.** A pattern the
+  gate rejects does not throw and does not warn: the rule is silently skipped, which
+  is how a critical detection becomes decoration. The tempered windows are the first
+  lookaheads in this library, so this is checked rather than assumed — 94 patterns,
+  all accepted.
+
+### Said plainly
+
+These three rules remain **UNTESTED** in the verification ledger, and that is a
+property of the corpus rather than of the rules. The efficacy corpus feeds raw lines
+through `parseLogLine`; neither of these records has a parser or a syslog form, so no
+scenario line can produce the `ai-platform` category they require. The corpus cannot
+reach them. Gate 923 can, and does, by building the records with the emitters
+themselves — which is better evidence than a scenario would have been, because it
+fails when the emitter's format changes.
+
+The first version of that probe reported every rule quiet on every case and looked
+like a clean bill of health. `textOf` takes content **blocks**, and a plain string
+scans as empty — so the harness was measuring nothing. It is noted here because the
+same mistake would make any future probe of this path read as a pass.
+
+## [2.1361.0] - 2026-10-04
+
+### Fixed
+- **A CVE the record named did not reach `iocs`.** The detection-field sweep reads `line || rawLine`; the IOC sweep reads `message`. An indicator the parser did not repeat in its composed message was therefore invisible to the column threat-intel enrichment and IOC-blocklist matching run on. 24 corpus records name a CVE in their raw line and **ten** did not carry it — PAN-OS CEF, Nuclei (×2), a Jira issue, Trivy, Grype, Anchore, Snyk (×2), Tenable — so a vulnerability finding could not be joined to a CVE watchlist. Now swept from the raw line, **CVE-only**.
+- **Trellix ATD reported three digests of the sample and published two.** `parseTrellixATDJson` read `Subject.md5` and `Subject.sha256` and never `Subject.sha1`; since that parser relies on the sweep reading its message, the sample's SHA-1 reached neither the message nor `iocs`. A blocklist distributed by sha1 — most of what MISP and VirusTotal feeds carry for older samples — could not match a detonation the product had already identified by all three.
+
+### Refused, deliberately
+- The raw-line sweep is CVE-only and stays that way. Over the same corpus, 122 URL-shaped and 29 hash-shaped raw-line strings are correctly absent from `iocs`: XML namespace URIs (`schemas.microsoft.com`, `schemas.xmlsoap.org`, `schemas.dmtf.org`), a tenant's own SharePoint and Key Vault URLs, S3 bucket-owner canonical ids, a GuardDuty detector id, Docker image digests 32 and 64 hex wide, and Suricata's JA3 fingerprint. An IOC column full of strings that can never match is worse than one that is short. A CVE id has no such twin — nothing else in a log line is shaped like `CVE-dddd-dddd`.
+
+### Testing
+- `tests/an-indicator-the-record-names-reaches-the-ioc-column.test.ts` — 31 assertions: four realistic CVE-naming records, the four lookalikes that must **not** become indicators, the merge's dedupe, cap and type-safety, all three ATD digests, and a corpus sweep with a ceiling of zero on named-but-absent CVEs plus **floors** on the URL- and hex-shaped strings that must stay out, so a future widening shows up as a number moving. Shown to fail four ways, each reintroduced alone.
+- Blast radius: 10 records, every change additive — zero indicators removed or altered, checked mechanically.
+
+## [2.1360.0] - 2026-10-03
+
+### Fixed
+
+- **Two corpora probed against the whole library before a line was changed, and both
+  found the same shape of defect: a rule named for one vendor, doing a job every
+  vendor publishes.**
+
+- **`Duo MFA Bypass or Fraud Detected` worked — and could read nobody but Duo.**
+  Probed against Duo's Admin API record and its syslog form, both fired. Probed
+  against the two providers a small business is likelier to actually have:
+
+  - Okta `{"eventType":"user.authentication.auth_via_mfa","outcome":{"result":
+    "FAILURE","reason":"FastPass declined phishing attempt"}}` — Okta's own verdict
+    that the sign-in came from a **phishing site**, which is stronger evidence than
+    any phrase a rule could hope for, reached **nothing anywhere in the library**.
+  - Entra's fraud-alert activity `Fraud reported - user is blocked for MFA` — also
+    nothing.
+
+  A person pressing the button that says fraud is the same finding whoever sells the
+  prompt, so the rule is named for the finding: **`MFA Request Reported as Fraud`**.
+  Somebody has the password and is standing at the second factor, and the account
+  holder has said so in as many words.
+
+  Two conditions carry their weight and the gate holds each to a record that proves
+  it. The authentication context is required separately, because `fraud` belongs to
+  half the software a business runs — a helpdesk ticket reading `subject="Invoice
+  fraud reported by vendor"` names no login. And the negation is what separates money
+  from logins: a card network reporting fraud on a **3-D Secure authenticated**
+  payment satisfies the authentication context and is not an MFA prompt. Both of
+  those were found by deleting the condition and seeing which records had been
+  passing for a different reason.
+
+  `Fraud reported - no action taken` — the variant nobody acted on, and the more
+  urgent of the two — carries no authentication word at all, and fired only once an
+  identity provider's own audit keys were accepted as the context.
+
+- **On Okta, a push-bombing campaign was invisible.** `MFA Bypass or OTP Fatigue
+  Attack` read `push … rejected`, and Okta writes `"reason":"User rejected Duo
+  push"` — the other word order. That record reached nothing: not the fatigue count,
+  and not the fraud rule, because a rejected prompt is not a report of fraud. Both
+  orders are counted now. Entra's `MFA denied; user declined the authentication`
+  stays with the count rather than moving to the fraud rule, deliberately: people
+  decline their own prompts by mistake, and the record that follows is their
+  successful sign-in seconds later, which a single-event rule cannot see.
+
+- **`Payment Card Data Accessed in Bulk` is withdrawn.** Five wildcard prose chains
+  at critical severity. Probed against five real bulk-card records — a pgaudit SELECT
+  of twenty thousand rows from a cardholder table, a postgres `COPY` of card numbers
+  to a file, a MySQL query with `LIMIT 50000`, an RDS audit record, and an Oracle
+  MICROS "Credit Card Batch Detail" report of 18,422 rows — it fired on **none** of
+  them, while `PCI DSS Cardholder Data Environment Anomaly` and `Database Bulk Data
+  Export` read four each. Declared in `RETIRED_RULE_NAMES`.
+
+- **The one record all three missed was the plainest of the five.**
+  `COPY (SELECT card_number, cvv_encrypted FROM payments) TO '/tmp/out.csv' WITH CSV`
+  — the server writing a card table to a file on disk. The bulk-export rule read
+  `COPY … TO PROGRAM`, the command-execution form, and the PCI rule wanted a row
+  count the record does not carry. Both read it now, and `COPY … TO STDOUT` is
+  deliberately still excluded, because that is what `\copy` in psql compiles to and
+  an administrator running a report writes it all day.
+
+- **The pgaudit parser was composing away the two fields that say what was read.**
+  pgaudit writes nine CSV fields, of which OBJECT_NAME and STATEMENT are the point;
+  the message was built as `audit=SESSION type=READ object=SELECT`, where `object`
+  held the *command*. So an alert on twenty thousand cardholder rows named no table
+  and no query, and the rules that fired did so off the raw line. Both are named now,
+  split on pgaudit's own quoting — the statement routinely contains commas, and
+  splitting on bare commas corrupts exactly the field worth keeping.
+
+- **And the MySQL audit parser asserted `user=@` on records that name neither.** The
+  general query log carries the account on the CONNECT line, not on each query, and
+  an empty identity stated in the message reads as a field that was collected and
+  found blank.
+
+### Measured
+
+Efficacy **1416/1416**. False positives **0.00%** over 94,200 clean events;
+threshold-bench FPs **0**; multiplicity **1.38** at coverage **1283**. PROVEN
+764 → **766**, UNTESTED 555 → **552**, and **critical** UNTESTED **23 → 20** — the
+third of those closed by giving `Web Shell Code Constructs in a Served File` the
+file-integrity record it had never been reached by.
+
+New gate **922**, and **thirteen** mutations shown red and restored — four of them
+only after the gate itself was corrected. Three claims had test records that a
+*different* condition was stopping, so deleting the condition under test changed
+nothing; and one assertion was searching a window anchored on `indexOf` of a string
+the fix had removed, so it was testing the top of the file. A gate that cannot fail
+is not protection, and the only way to find that out is to break the thing on purpose.
+
+## [2.1359.0] - 2026-10-03
+
+### Fixed
+- **The outcome column was empty on records whose own action stated the verdict.** 145 of the corpus's 175 authentication records carried no `outcome` while their action said `sign_in_failure`, `sign_in_success`, `login_success`, `login_failed`, `user_approved`, `user_denied`, `fail` or `block`. Derived centrally now, in two tiers: an action that **names** the outcome (a `success`/`failure`/`failed` token, `fail`, `login_failed`) needs no category guard, because those words are the outcome whatever the event was about; the allow/deny family applies **only** to an authentication record, where "the authentication was denied" is unambiguously a failed authentication. ECS `event.outcome` goes from 219 records to 351, and authentication records without an outcome from 145 of 175 to 38.
+
+### Refused, deliberately
+- `challenge`, because an MFA prompt is not terminal — the authentication has not finished. `detect`, `quarantine`, `deliver` and `teardown`, which describe what the product *did*. An operation name (`UserLoggedIn`, `FileDownloaded`, `POST`). A risk signal (`risky_sign_in_atrisk` — a risky sign-in that succeeded is still a success). And the allow/deny family outside authentication: a firewall that blocks a packet performed its job successfully **and** the connection failed, and ECS does not say which one `event.outcome` means, so a firewall deny still carries none. A stated outcome is never re-decided.
+
+### Measured, not fixed
+- The shipped brute-force and password-spray rules match a message regex — `(?i)(\bfailed|\binvalid|\bincorrect)\s+(\blogin|\blogon|\bauth|\bpassword)` — that requires those words adjacent and in that order. Of the 134 corpus records that state an authentication failure, it matches **nine**: Azure AD writes "FAILED sign-in", Okta "INVALID_CREDENTIALS", Keycloak "LOGIN_ERROR", Duo "Duo denied", radiusd "Login incorrect". 118 of those 134 now carry `outcome=failure`, so the structured question is answerable — but changing a shipped threshold rule's conditions requires `tools/bench-threshold-false-positives.ts`, which writes real `security_logs` rows and needs a live database. Both numbers are pinned in the gate so the gap cannot widen quietly.
+
+### Testing
+- `tests/the-verdict-reaches-the-column-that-answers-did-it-work.test.ts` — 58 assertions across both tiers, the refusals (including the firewall half, which is the important one), the no-overwrite guard, two end-to-end records, and a corpus sweep that checks **every** derived outcome against the words in its own message: zero contradictions. Shown to fail five ways, each reintroduced alone.
+- Blast radius: 124 records, every one an absent value becoming `success` (37) or `failure` (87); nothing overwritten and no other field touched.
+
 ## [2.1358.0] - 2026-10-03
 
 ### Fixed

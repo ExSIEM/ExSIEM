@@ -158,13 +158,33 @@ child = spawn(process.execPath, ["--import", "tsx", join(root, "server", "index.
   stdio: ["ignore", "pipe", "pipe"],
   detached: true,
 });
+// The server's output is read as it arrives into a bounded tail. A pipe nobody reads fills at 64 KiB and
+// blocks the process writing to it, and a boot that fails with no output is a CI log that explains nothing
+// (db-simulation timed out here once after 180 s with no way to tell why).
+const serverTail: string[] = [];
+let serverExit: string | null = null;
+const keepTail = (chunk: Buffer): void => {
+  for (const line of chunk.toString().split("\n")) {
+    if (!line) continue;
+    serverTail.push(line);
+    if (serverTail.length > 60) serverTail.shift();
+  }
+};
+child.stdout?.on("data", keepTail);
+child.stderr?.on("data", keepTail);
+child.on("exit", (code, signal) => { serverExit = `exited with code ${code ?? "none"}${signal ? ` (signal ${signal})` : ""}`; });
 let healthy = false;
-for (let i = 0; i < 180; i++) {
+for (let i = 0; i < 180 && serverExit === null; i++) {
   try { if ((await fetch(`${BASE}/api/health`)).ok) { healthy = true; break; } } catch { /* not up */ }
   await new Promise((r) => setTimeout(r, 1000));
 }
 ok(healthy, "the server boots and serves /api/health");
-if (!healthy) { cleanupProc(); process.exit(1); }
+if (!healthy) {
+  console.log(`  the server ${serverExit ?? "was still running after 180 s and never answered /api/health"}; last ${serverTail.length} line(s) of its output:`);
+  for (const line of serverTail) console.log(`    | ${line.slice(0, 300)}`);
+  cleanupProc();
+  process.exit(1);
+}
 
 const u1Id = await seedPrincipal(TENANT, `soc-scoring gate ${MARK}`, U1, "analyst", "SsOne");
 const u2Id = await seedPrincipal(TENANT, `soc-scoring gate ${MARK}`, U2, "analyst", "SsTwo");

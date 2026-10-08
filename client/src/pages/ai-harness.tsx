@@ -10,6 +10,7 @@ import { assessHarnessHealth, type HarnessHealth } from "@shared/aiHarnessHealth
 import { Link } from "wouter";
 import { RoleGuard } from "@/components/RoleGuard";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { formatDateTime, formatTime } from "@/lib/clock";
 
 // ── Tier badge ────────────────────────────────────────────────────────────────
 
@@ -182,7 +183,7 @@ export default function AiHarnessPage() {
             Hardware Profile
           </CardTitle>
           <CardDescription>
-            {hw ? `Detected at ${hw.detectedAt && !isNaN(new Date(hw.detectedAt).getTime()) ? new Date(hw.detectedAt).toLocaleString() : "—"}` : "Loading…"}
+            {hw ? `Detected at ${formatDateTime(hw.detectedAt)}` : "Loading…"}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -404,7 +405,7 @@ export default function AiHarnessPage() {
                       return (
                       <TableRow key={ev.id} className={rowClass}>
                         <TableCell className="text-xs text-muted-foreground">
-                          {ev.createdAt && !isNaN(new Date(ev.createdAt).getTime()) ? new Date(ev.createdAt).toLocaleTimeString() : "—"}
+                          {formatTime(ev.createdAt)}
                         </TableCell>
                         <TableCell className="font-mono text-xs">{ev.taskType}</TableCell>
                         <TableCell className="text-xs">

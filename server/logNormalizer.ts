@@ -639,8 +639,37 @@ interface EventInference {
   module?: string;
 }
 
-function inferFromEventId(eventId: number, channel?: string): EventInference {
-  const isSysmon = channel?.toLowerCase().includes("sysmon");
+/**
+ * `isSysmon` was decided from the CHANNEL alone, and most Sysmon records do not
+ * carry one this normalizer can see.
+ *
+ * The Sysmon branch below knows ids 1, 3, 11, 12, 13 and 22 — process creation,
+ * network connection, file creation, registry writes, DNS query — the whole
+ * reason anyone deploys Sysmon. It is reached only when
+ * `channel.includes("sysmon")`, which means a winlogbeat-shaped record carrying
+ * `Microsoft-Windows-Sysmon/Operational`. Measured over the corpus: of ten
+ * records on a Sysmon-range id, EIGHT came from a parser that had already
+ * identified them as Sysmon (`sysmon` six times, `parseSysmonJson` twice) and
+ * every one of them normalised as `category: ["host"], dataset:
+ * windows.security` — the "no idea" placeholder — because none carried a
+ * channel. The classification existed and the record could not reach it.
+ *
+ * So the parser's own answer is the second witness. It is the RIGHT
+ * discriminator rather than a convenient one, and the other two of those ten
+ * records are the proof: OneLogin events 5 and 6 sit squarely in the Sysmon id
+ * range and are not Sysmon at all. Deciding from the id alone would have called
+ * a OneLogin event a Sysmon process creation; deciding from the parser keeps
+ * them where they belong, which is why the previous release recorded this
+ * rather than guessing at it.
+ *
+ * A provider name is accepted too — `Microsoft-Windows-Sysmon` is what the
+ * Windows event log itself states, and a record that names its provider should
+ * not need a channel as well.
+ */
+function inferFromEventId(eventId: number, channel?: string, witness?: { parser?: string; provider?: string }): EventInference {
+  const isSysmon = channel?.toLowerCase().includes("sysmon")
+    || /sysmon/i.test(witness?.parser ?? "")
+    || /sysmon/i.test(witness?.provider ?? "");
 
   if (isSysmon) {
     switch (eventId) {
@@ -650,6 +679,34 @@ function inferFromEventId(eventId: number, channel?: string): EventInference {
       case 12: return { category: ["registry"], type: ["creation", "deletion"], action: "registry-object-created-deleted", dataset: "sysmon.registry", module: "sysmon" };
       case 13: return { category: ["registry"], type: ["change"], action: "registry-value-set", dataset: "sysmon.registry", module: "sysmon" };
       case 22: return { category: ["network", "dns"], type: ["info"], action: "dns-query", dataset: "sysmon.dns", module: "sysmon" };
+      // The rest of the Sysmon ids whose meaning is fixed by Sysmon's own
+      // documentation. Same justification as the Kerberos failures added to the
+      // Windows table last release: this is a SPECIFICATION table, filled from
+      // the specification rather than from whichever ids the corpus happens to
+      // contain — 4726 and 4733 have no corpus record either.
+      //
+      // 10 is the one that matters most: ProcessAccess is how LSASS credential
+      // theft looks, and it was reaching the Windows table's "no idea"
+      // placeholder with `dataset: windows.security`, which is not even the
+      // right dataset.
+      case 2:  return { category: ["file"], type: ["change"], action: "file-creation-time-changed", dataset: "sysmon.file", module: "sysmon" };
+      case 5:  return { category: ["process"], type: ["end"], action: "process-terminated", dataset: "sysmon.process", module: "sysmon" };
+      case 8:  return { category: ["process"], type: ["change"], action: "create-remote-thread", dataset: "sysmon.process", module: "sysmon" };
+      case 10: return { category: ["process"], type: ["access"], action: "process-access", dataset: "sysmon.process", module: "sysmon" };
+      case 14: return { category: ["registry"], type: ["change"], action: "registry-key-renamed", dataset: "sysmon.registry", module: "sysmon" };
+      case 15: return { category: ["file"], type: ["creation"], action: "alternate-data-stream-created", dataset: "sysmon.file", module: "sysmon" };
+      case 23:
+      case 26: return { category: ["file"], type: ["deletion"], action: "file-deleted", dataset: "sysmon.file", module: "sysmon" };
+      case 25: return { category: ["process"], type: ["change"], action: "process-tampering", dataset: "sysmon.process", module: "sysmon" };
+      // A driver load (6) and an image load (7) are `type: ["info"]` rather
+      // than a guess. ECS has a `library` category for exactly these, and it
+      // would be the precise answer — but this table has never emitted that
+      // value, and introducing one it has never used is the same decision the
+      // previous release declined for `configuration`. The dataset is the win
+      // here either way: these were landing on `windows.security`, which is not
+      // where a Sysmon record comes from.
+      case 6:  return { category: ["process"], type: ["info"], action: "driver-loaded", dataset: "sysmon.process", module: "sysmon" };
+      case 7:  return { category: ["process"], type: ["info"], action: "image-loaded", dataset: "sysmon.process", module: "sysmon" };
     }
   }
 
@@ -657,6 +714,45 @@ function inferFromEventId(eventId: number, channel?: string): EventInference {
     case 4624: return { category: ["authentication"], type: ["start", "info"], outcome: "success", action: "logged-in", dataset: "windows.security", module: "windows" };
     case 4625: return { category: ["authentication"], type: ["info"], outcome: "failure", action: "logon-failed", dataset: "windows.security", module: "windows" };
     case 4648: return { category: ["authentication"], type: ["info"], outcome: "unknown", action: "explicit-credentials-logon", dataset: "windows.security", module: "windows" };
+    // NO `action` ON ANY ENTRY ADDED BELOW, deliberately. resolveAction prefers
+    // the inference over whatever the source said (`inference?.action ??
+    // actionRaw`), so giving one of these an action OVERWRITES the parser's —
+    // and the parser's is the house verdict vocabulary a rule matches on. 5157
+    // is the case that showed it: the parser reports `block`, and an inferred
+    // `wfp-connection-blocked` would have replaced it, so a rule keyed on
+    // `action=block` would stop matching a Windows Filtering Platform denial.
+    // The categories, types and outcomes below were genuinely absent or wrong;
+    // the actions were not, so they are left alone.
+    //
+    // THE KERBEROS HALF OF A FAILED LOGON, which this table did not have. 4625
+    // is the NTLM failure and was mapped from the start; its Kerberos siblings
+    // were not, so they fell to the `default` below — `category: ["host"]`,
+    // no outcome — and a domain brute force, which is 4771 with failure code
+    // 0x18 and is what every detection guide names beside 4625, normalised as a
+    // generic host event. Two corpus records sit on 4771 today.
+    //
+    // All four exist ONLY for the failure case: 4771 is "Kerberos
+    // pre-authentication failed", 4772 "a Kerberos authentication ticket
+    // request failed", 4773 "a Kerberos service ticket request failed", 4777
+    // "the domain controller failed to validate the credentials". So the
+    // outcome is in the event id itself and needs no status code to read.
+    // 4768/4769 above are deliberately left without one: those fire for both
+    // outcomes and only their result code says which.
+    case 4771:
+    case 4772:
+    case 4773:
+    case 4777: return { category: ["authentication"], type: ["info"], outcome: "failure", dataset: "windows.security", module: "windows" };
+    // A logoff is neither a success nor a failure, so it carries no outcome —
+    // only the end of the session 4624 started.
+    case 4634:
+    case 4647: return { category: ["authentication"], type: ["end"], dataset: "windows.security", module: "windows" };
+    // The lockout itself SUCCEEDED; what failed was the logon attempts that
+    // caused it, and those are their own events. No outcome, for the same
+    // reason a firewall deny has none.
+    case 4740: return { category: ["iam"], type: ["change"], dataset: "windows.security", module: "windows" };
+    // "Special privileges assigned to new logon" — the administrative-logon
+    // signal, three corpus records, and it was a generic host event.
+    case 4672: return { category: ["iam"], type: ["info"], dataset: "windows.security", module: "windows" };
     case 4656:
     case 4663: return { category: ["file"], type: ["access"], action: "object-access", dataset: "windows.security", module: "windows" };
     case 4688: return { category: ["process"], type: ["start"], action: "process-created", dataset: "windows.security", module: "windows" };
@@ -664,6 +760,25 @@ function inferFromEventId(eventId: number, channel?: string): EventInference {
     case 4726: return { category: ["iam"], type: ["deletion"], action: "user-account-deleted", dataset: "windows.security", module: "windows" };
     case 4732: return { category: ["iam"], type: ["change"], action: "group-member-added", dataset: "windows.security", module: "windows" };
     case 4733: return { category: ["iam"], type: ["change"], action: "group-member-removed", dataset: "windows.security", module: "windows" };
+    // 4732/4733 are the LOCAL group pair. The global (4728/4729) and universal
+    // (4756/4757) pairs are the same event for the groups that actually matter
+    // — Domain Admins is a global group — and only the local pair was mapped,
+    // so adding an account to Domain Admins normalised as a host event while
+    // adding it to a local group normalised as iam. Two corpus records are
+    // 4728.
+    case 4728:
+    case 4756: return { category: ["iam"], type: ["change"], dataset: "windows.security", module: "windows" };
+    case 4729:
+    case 4757: return { category: ["iam"], type: ["change"], dataset: "windows.security", module: "windows" };
+    // The Security-log siblings of 7045 (below) and of Sysmon's task events.
+    // Persistence lands on these, and both were generic host events.
+    case 4697: return { category: ["process"], type: ["change"], dataset: "windows.security", module: "windows" };
+    case 4698: return { category: ["process"], type: ["creation"], dataset: "windows.security", module: "windows" };
+    case 4699: return { category: ["process"], type: ["deletion"], dataset: "windows.security", module: "windows" };
+    // The Windows Filtering Platform's own block record. Network, denied, and
+    // NO outcome: the block succeeded and the connection failed, and ECS does
+    // not say which one event.outcome means.
+    case 5157: return { category: ["network"], type: ["denied"], dataset: "windows.security", module: "windows" };
     case 4768: return { category: ["authentication"], type: ["start"], action: "kerberos-tgt-request", dataset: "windows.security", module: "windows" };
     case 4769: return { category: ["authentication"], type: ["start"], action: "kerberos-service-ticket-request", dataset: "windows.security", module: "windows" };
     case 4776: return { category: ["authentication"], type: ["info"], action: "ntlm-authentication", dataset: "windows.security", module: "windows" };
@@ -710,6 +825,8 @@ const _HOT_NORM_ON = !/^(off|0|false)$/i.test(process.env.NORMALIZE_HOT_PATH ?? 
 // Structural view of parseLogLine's result (logParsers is not imported here —
 // that would create a require cycle; the shape is what matters).
 export interface ParsedLineLike {
+  /** Which parser read the line. Not a field of the event — see doNormalize. */
+  parserUsed?: string;
   sourceIp?: string;
   destinationIp?: string;
   port?: number;
@@ -814,7 +931,10 @@ export function normalizeParsedLine(
       }
     }
     if (Object.keys(flat).length === 0 && !rawText) return undefined;
-    const np = doNormalize(flat, { skipIocScan: true }).normalizedPayload;
+    // `parser` travels as an OPTION, not as a key in `flat`: everything in
+    // `flat` is data and reaches winlog.event_data, and which parser read the
+    // line is not a field of the event.
+    const np = doNormalize(flat, { skipIocScan: true, parser: parsed.parserUsed }).normalizedPayload;
     // Residual harvest: structured k=v pairs present in the raw line that the
     // parser did NOT lift into first-class fields land in ECS labels — so a
     // shallow vendor parse still surfaces ALL the device's structured data for
@@ -881,7 +1001,7 @@ export function normalizeParsedLine(
   }
 }
 
-function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolean }): NormalizedLogResult {
+function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolean; parser?: string }): NormalizedLogResult {
   // pick() is CASE-SENSITIVE — getNestedValue does a plain `obj[path]` — so every
   // spelling a producer might send has to appear here literally. The source list
   // carried camelCase `sourceIp`; the destination list did not, and neither
@@ -934,7 +1054,15 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const logonTypeRaw = toInt(pick(raw, I["winlog.logon_type"]));
   const logonTypeName = logonTypeRaw !== undefined ? LOGON_TYPE_NAMES[logonTypeRaw] : undefined;
 
-  const inference = eventIdRaw !== undefined ? inferFromEventId(eventIdRaw, channel) : undefined;
+  // `event.provider` is the catalogued name whose ingest list carries the
+  // provider spellings (ProviderName / provider_name / winlog.provider_name).
+  // `winlog.provider_name` is defined in ExNorm WITHOUT an ingest list, so
+  // EXNORM_INGEST has no entry for it and reading through it came back
+  // undefined — a witness that silently never fired.
+  const eventProvider = str(pick(raw, I["event.provider"]));
+  const inference = eventIdRaw !== undefined
+    ? inferFromEventId(eventIdRaw, channel, { parser: opts?.parser, provider: eventProvider })
+    : undefined;
 
   const processName = str(pick(raw, I["process.name"]));
   const processPid = toInt(pick(raw, I["process.pid"]));
@@ -973,7 +1101,22 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
     : dnsAnswersRaw ? [{ data: str(dnsAnswersRaw) }] : undefined;
 
   const httpMethod = str(pick(raw, I["http.request.method"]));
-  const httpStatusCode = toInt(pick(raw, I["http.response.status_code"]));
+  // An HTTP response status is a three-digit code in 100..599, and the ingest
+  // list that fills this integer column includes the bare spelling `statusCode`.
+  // On a Windows 4776 credential-validation record that key is an NTSTATUS:
+  // `Status: "0xC000006A"` (STATUS_WRONG_PASSWORD) went through toInt's hex
+  // parse and stored 3221225578 as the HTTP response status of an event that
+  // made no HTTP request — in a column the field catalogue scopes to `["web"]`.
+  // An Istio record sent `response_code: 1`, which is not a status either.
+  //
+  // Nothing is lost by refusing them: the NTSTATUS stays verbatim in
+  // `labels.statusCode`, and the record's verdict is already in
+  // `event.outcome: failure`. Refusing here rather than trimming the ingest
+  // list keeps every web parser's spelling working — `statusCode` is what four
+  // of them send — and catches the next source that reuses the name.
+  const httpStatusRaw = toInt(pick(raw, I["http.response.status_code"]));
+  const httpStatusCode =
+    httpStatusRaw !== undefined && httpStatusRaw >= 100 && httpStatusRaw <= 599 ? httpStatusRaw : undefined;
   const httpUserAgent = str(pick(raw, I["user_agent.original"]));
   const httpReferrer = str(pick(raw, I["http.request.referrer"]));
   const urlParsed = resolveUrl(raw);
@@ -988,7 +1131,19 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const cloudProvider = str(pick(raw, I["cloud.provider"])) ?? (raw.awsRegion != null ? "aws" : undefined);
   const cloudAccountId = str(pick(raw, I["cloud.account.id"]));
   const cloudInstanceId = str(pick(raw, I["cloud.instance.id"]));
-  const cloudServiceName = str(pick(raw, I["cloud.service.name"]));
+  // A cloud service name is a DOTTED API identifier — s3.amazonaws.com,
+  // compute.googleapis.com, aiplatform.googleapis.com — and the ingest list for
+  // this column includes the bare spelling `serviceName`, which on a Windows
+  // 7045 record is a WINDOWS SERVICE: `ServiceName: "PSEXESVC"` was stored as
+  // the cloud service of a service-installation event on a domain controller.
+  // That is the PsExec lateral-movement signal, so it was not only in the wrong
+  // column but in a column that made it invisible to the cloud facets it landed
+  // in and absent from everything that reads a service name. Requiring the
+  // dotted form admits every real value in the corpus and refuses the bare word.
+  const cloudServiceNameRaw = str(pick(raw, I["cloud.service.name"]));
+  const cloudServiceName =
+    cloudServiceNameRaw && /^[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+){1,5}$/.test(cloudServiceNameRaw)
+      ? cloudServiceNameRaw : undefined;
   const cloudProjectId = str(pick(raw, I["cloud.project.id"]));
   const cloudResourceId = str(pick(raw, ["resource_id", "cloud.resource.id"]));
   const cloudResourceType = str(pick(raw, ["resourceType", "cloud.resource.type"]));
@@ -999,7 +1154,7 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const mitreTechnique = str(pick(raw, I["threat.technique.id"]));
   const mitreTactic = str(pick(raw, I["threat.tactic.id"]));
 
-  const providerName = str(pick(raw, I["event.provider"]));
+  const providerName = eventProvider;
   const computerName = str(pick(raw, ["ComputerName", "computer_name", "winlog.computer_name", "hostname", "host"]));
   const recordId = toInt(pick(raw, I["winlog.record_id"]));
   const activityId = str(pick(raw, I["winlog.activity_id"]));

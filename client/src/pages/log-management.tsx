@@ -37,6 +37,7 @@ import {
   ExternalLink
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { formatDateTime, formatNumber } from "@/lib/clock";
 
 // Enhanced log entry interface for comprehensive log management
 interface LogEntry {
@@ -225,8 +226,8 @@ export default function LogManagementPage() {
     },
     onSuccess: ({ rowCount, total, truncated }) => {
       toast(truncated
-        ? { title: `Exported ${rowCount.toLocaleString()} of ${total.toLocaleString()} matching rows`, description: "The export stops at the server's ceiling. Narrow the time range or filters to export the rest.", variant: "destructive" }
-        : { title: "Export Successful", description: `${rowCount.toLocaleString()} matching row${rowCount === 1 ? "" : "s"} downloaded.` });
+        ? { title: `Exported ${formatNumber(rowCount)} of ${formatNumber(total)} matching rows`, description: "The export stops at the server's ceiling. Narrow the time range or filters to export the rest.", variant: "destructive" }
+        : { title: "Export Successful", description: `${formatNumber(rowCount)} matching row${rowCount === 1 ? "" : "s"} downloaded.` });
     },
     onError: (error: any) => {
       toast({
@@ -272,11 +273,7 @@ export default function LogManagementPage() {
     return levelConfig?.color || 'bg-gray-100';
   };
 
-  const formatTimestamp = (timestamp: string) => {
-    if (!timestamp) return "—";
-    const d = new Date(timestamp);
-    return isNaN(d.getTime()) ? "—" : d.toLocaleString();
-  };
+  const formatTimestamp = (timestamp: string) => formatDateTime(timestamp);
 
   const formatDuration = (duration?: number) => {
     if (!duration) return '-';
@@ -332,7 +329,7 @@ export default function LogManagementPage() {
                   <CardTitle className="text-sm font-medium">Total Logs</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className="text-2xl font-bold">{(analytics.totalLogs ?? 0).toLocaleString()}</div>
+                  <div className="text-2xl font-bold">{formatNumber((analytics.totalLogs ?? 0))}</div>
                 </CardContent>
               </Card>
               

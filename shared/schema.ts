@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, varchar, timestamp, jsonb, integer, bigint, serial, decimal, boolean, real, index, uniqueIndex, customType } from "drizzle-orm/pg-core";
+import { pgTable, text, varchar, timestamp, jsonb, integer, bigint, bigserial, serial, decimal, boolean, real, index, uniqueIndex, customType, primaryKey, foreignKey } from "drizzle-orm/pg-core";
 
 // Postgres BYTEA column mapped to Node Buffer — used by the HLL distinct
 // rollup table. Lives at module top so the schema export below can reference
@@ -338,6 +338,124 @@ export const webauthnCredentials = pgTable("webauthn_credentials", {
   index("webauthn_credentials_user_idx").on(table.userId),
 ]);
 export type WebauthnCredential = typeof webauthnCredentials.$inferSelect;
+
+// Personal inbox — one row per thing that happened TO a user: a case or an
+// offense assigned to them, an answer to an information request they raised,
+// a case of theirs about to breach (or breaching) its SLA. Written by
+// server/userNotifications.ts from the real write paths and read by the
+// top-bar bell (GET /api/me/notifications). Rows are scoped by user_id: a
+// notification follows the person, not the tenant view they happen to be
+// looking at; tenant_id records which tenant's record it is about and lets a
+// tenant delete take its rows with it.
+//
+// dedupe_key is what stops one event notifying twice. The producer names the
+// event (`case-assigned:<caseId>` for the assignee) and the unique index
+// refuses a second row for it; a producer that re-raises resurfaces the
+// existing row as unread instead of inserting another. Also created at boot by
+// ensureUserNotificationsSchema() and by migrations/0037 on a managed upgrade,
+// with the same column and index names so db:push has nothing to add or drop.
+export const userNotifications = pgTable("user_notifications", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  // case_assigned | offense_assigned | info_request_answered | case_sla_warning | case_sla_breached
+  kind: text("kind").notNull(),
+  title: text("title").notNull(),
+  body: text("body"),
+  href: text("href"),
+  dedupeKey: text("dedupe_key").notNull(),
+  readAt: timestamp("read_at"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("user_notifications_user_dedupe_uniq").on(table.userId, table.dedupeKey),
+  index("idx_user_notifications_user_created").on(table.userId, table.createdAt),
+]);
+export type UserNotification = typeof userNotifications.$inferSelect;
+
+// NVD product cache — the persistent copy of the CVE data the installed-software
+// matcher reads (server/nvdFeed.ts), one row per product in its curated CPE map
+// and nothing else, so the rest of NVD is never mirrored. Written by
+// server/nvdStore.ts: after a read from NVD, by the background refresher, and by
+// importNvdProductDocs for an air-gapped manager. Read before the network, and
+// served (labelled stale) when NVD cannot be reached or EXSIEM_OFFLINE=true.
+//
+// GLOBAL on purpose: NVD is public data and every tenant matches against the
+// same documents, so there is no tenant_id and no foreign key to tenants.
+// product_key is `vendor:product` (the matcher's own cache key); source is
+// 'network' | 'import'; fetched_at is when the DATA was read from NVD, which an
+// import preserves from its source machine. Also created at boot by
+// ensureNvdProductCacheSchema() and by migrations/0039 on a managed upgrade, with
+// the same column and constraint names so db:push has nothing to add or drop.
+export const nvdProductCache = pgTable("nvd_product_cache", {
+  productKey: text("product_key").primaryKey(),
+  doc: jsonb("doc").notNull(),
+  fetchedAt: timestamp("fetched_at").notNull(),
+  cveCount: integer("cve_count").notNull(),
+  pages: integer("pages").notNull(),
+  source: text("source").notNull(),
+});
+export type NvdProductCacheRow = typeof nvdProductCache.$inferSelect;
+
+// Local OSV mirror (server/osvMirrorStore.ts, osvMirrorSync.ts, osvMirrorLookup.ts).
+// The distribution advisories OSV publishes, kept on the manager so a Linux
+// host's scan is answered from this database instead of one api.osv.dev call
+// per package. GLOBAL tables, not tenant data: an advisory is public and the
+// same for every tenant, exactly like the parser and rule catalogues.
+//
+//   osv_mirror_advisories  one row per advisory that has at least one entry for a
+//                          mirrored ecosystem (CVE ids, severity, a short excerpt)
+//   osv_mirror_affected    one row per (advisory, ecosystem, package): the
+//                          ECOSYSTEM version ranges, or the explicit version list
+//                          when the record carries no range
+//   osv_mirror_state       one row per downloaded archive: when it was last
+//                          synced, the newest advisory seen (the delta watermark),
+//                          and the last failure
+//
+// Also created at boot by ensureOsvMirrorSchema() and by migrations/0038 on a
+// managed upgrade, with the same column, index and constraint names so db:push
+// has nothing to add or drop.
+export const osvMirrorAdvisories = pgTable("osv_mirror_advisories", {
+  id: text("id").notNull(),
+  archive: text("archive").notNull(),
+  modified: timestamp("modified").notNull(),
+  summary: text("summary"),
+  details: text("details"),
+  cveIds: text("cve_ids").array().notNull().default(sql`'{}'::text[]`),
+  severity: jsonb("severity"),
+  dbSeverity: text("db_severity"),
+}, (table) => [
+  // (archive, id), not id: OSV's SUSE and openSUSE buckets publish the same records.
+  primaryKey({ name: "osv_mirror_advisories_archive_id_pk", columns: [table.archive, table.id] }),
+  index("osv_mirror_advisories_archive_modified_idx").on(table.archive, table.modified),
+  index("osv_mirror_advisories_id_idx").on(table.id),
+]);
+
+export const osvMirrorAffected = pgTable("osv_mirror_affected", {
+  id: bigserial("id", { mode: "number" }).primaryKey(),
+  archive: text("archive").notNull(),
+  advisoryId: text("advisory_id").notNull(),
+  ecosystem: text("ecosystem").notNull(),
+  packageName: text("package_name").notNull(),
+  ranges: jsonb("ranges").notNull(),
+  versions: jsonb("versions"),
+}, (table) => [
+  foreignKey({ name: "osv_mirror_affected_advisory_fk", columns: [table.archive, table.advisoryId], foreignColumns: [osvMirrorAdvisories.archive, osvMirrorAdvisories.id] }).onDelete("cascade"),
+  index("osv_mirror_affected_pkg_idx").on(table.packageName, table.ecosystem),
+  index("osv_mirror_affected_advisory_idx").on(table.archive, table.advisoryId),
+]);
+
+export const osvMirrorState = pgTable("osv_mirror_state", {
+  archive: text("archive").primaryKey(),
+  syncedAt: timestamp("synced_at"),
+  attemptedAt: timestamp("attempted_at"),
+  watermark: timestamp("watermark"),
+  mode: text("mode"),
+  prefixes: text("prefixes").array().notNull().default(sql`'{}'::text[]`),
+  advisoryCount: integer("advisory_count").notNull().default(0),
+  affectedCount: integer("affected_count").notNull().default(0),
+  lastError: text("last_error"),
+  upstreamModified: text("upstream_modified"),
+});
 
 // Installation registration — tracks phone-home attempts for support/lead capture
 export const installationRegistrations = pgTable("installation_registrations", {
@@ -1281,6 +1399,12 @@ export const notificationChannels = pgTable("notification_channels", {
   lastTestAt: timestamp("last_test_at"),
   lastTestOk: boolean("last_test_ok"),
   lastTestError: text("last_test_error"),
+  // Outcome of the last REAL alert delivery through this channel, written by
+  // the dispatch path (server/notificationDeliveryOutcome.ts). A test can pass
+  // on Monday and the webhook be revoked on Tuesday; this is what says so.
+  lastDeliveryAt: timestamp("last_delivery_at"),
+  lastDeliveryOk: boolean("last_delivery_ok"),
+  lastDeliveryError: text("last_delivery_error"),
 });
 
 // Alert rules and escalation policies
@@ -3673,11 +3797,16 @@ export const alerts = pgTable("alerts", {
   
   // Source information
   sourceLogIds: text("source_log_ids").array(), // Related security log IDs
-  // ON DELETE SET NULL: deleting a rule must not be blocked by (or cascade-delete)
-  // the alerts it fired. Fresh DBs get this from drizzle-push; existing DBs are
-  // covered by the routes nulling the reference before delete (productionSiem.ts).
+  // ON DELETE SET NULL: deleting a detection rule must not be blocked by (or
+  // cascade-delete) the alerts it fired.
   sourceRuleId: varchar("source_rule_id").references(() => detectionRules.id, { onDelete: "set null" }),
-  correlationRuleId: varchar("correlation_rule_id").references(() => correlationRules.id, { onDelete: "set null" }),
+  // NO foreign key, on purpose. A correlation rule's alerts are evidence of what
+  // it did and must still name it after it is deleted: the delete routes keep
+  // the id, the efficacy join and the alerts list LEFT-join and report the rule
+  // as deleted, and a restore from the rule's version history (same id)
+  // reattaches them. The constraint that used to SET NULL here is dropped on
+  // existing installs by migrations/0036_alerts_keep_rule_link.sql.
+  correlationRuleId: varchar("correlation_rule_id"),
   
   // MITRE ATT&CK mapping
   mitreTechniqueIds: text("mitre_technique_ids").array(), // e.g., ["T1566.001", "T1204"]
@@ -5474,6 +5603,11 @@ export const huntResults = pgTable("hunt_results", {
   triggered: boolean("triggered").default(false).notNull(),
   durationMs: integer("duration_ms"),
   sampleResults: text("sample_results"),
+  // Why a run produced no result: the engine REFUSED the query (a parse
+  // error, an unsupported field, a timeout). A refused run used to be
+  // stored as resultCount 0 and read back as a clean "0 events" — and the
+  // alert threshold was then checked against that 0.
+  error: text("error"),
 }, (table) => [
   // idx_hunt_results_hunt removed: strict prefix of idx_hunt_results_ran_at. Declaring it here also
   // re-created it on every db:push, undoing dbOptimize's drop each deploy.

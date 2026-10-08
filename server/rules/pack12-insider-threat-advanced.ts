@@ -1234,7 +1234,43 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects exploitation of vulnerable WordPress plugins or other CMS components.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wordpress.*plugin.*exploit|wp-plugin.*vulnerability.*exploit|WP.*RCE.*plugin|wordpress.*plugin.*SQLi|wordpress.*plugin.*LFI|wordpress.*plugin.*upload.*shell|elementor.*plugin.*exploit)" },
+      // WHAT THIS REPLACED: seven chains, every one of which needed the web server to
+      // name the exploit — `wordpress.*plugin.*exploit`, `WP.*RCE.*plugin`,
+      // `wordpress.*plugin.*SQLi`. nginx and Apache log a request line, a status and a
+      // user agent. They do not classify. Measured on two real access-log lines:
+      //
+      //   GET /wp-content/plugins/file-manager/lib/php/connector.minimal.php?cmd=upload
+      //     200 ua="python-requests/2.31"
+      //   POST /wp-admin/admin-ajax.php?action=duplicator_download&file=../../../../wp-config.php
+      //     200 ua="curl/8.4"
+      //
+      // Both were read by the generic web rules — web shell, LFI, path traversal — and
+      // NEITHER by the rule named for this, which matters because the generic alert
+      // does not say "your WordPress plugin is being exploited" and that is the
+      // sentence a small business can act on: the fix is to update or remove a plugin.
+      //
+      // The rule reads the two WordPress attack surfaces (a path under
+      // `/wp-content/plugins/` and the `admin-ajax.php` action endpoint, which is how
+      // most plugin vulnerabilities are reached) beside an exploitation marker.
+      { field: "message", operator: "regex", value: "(?i)(/wp-content/(?:plugins|mu-plugins)/|/wp-admin/admin-ajax\\.php|/wp-json/[^\\n\\s]{0,40}/v\\d|/wp-content/uploads/[^\\n\\s]{0,60}\\.(?:php|phtml|php5|phar))" },
+      //
+      // `\.(?:php|phtml|phar)\?[^\n]{0,10}=` WAS REMOVED FROM THIS LIST, and it was a
+      // false-positive cannon that the benign corpus caught before release: it matches
+      // any PHP endpoint with a query parameter, which is every WordPress AJAX call
+      // ever made. Measured on `POST /wp-admin/admin-ajax.php?action=
+      // woocommerce_get_refreshed_fragments 200` — the commonest request on any
+      // WooCommerce site, triggered by every shopper on every page — the rule fired.
+      // A PHP file under /wp-content/uploads/ replaces it as a marker instead, which
+      // is narrow and is a finding on its own: WordPress never puts executable PHP
+      // there, so anything that answers from that path was put there by somebody.
+      { field: "message", operator: "regex", value: "(?i)(\\.\\./\\.\\./|%2e%2e[%2f/]|\\bcmd=|\\bexec=|\\bshell_exec|\\bsystem\\(|\\bfile=[^\\n&]{0,40}(?:wp-config|passwd|\\.php)|\\bphpinfo|\\bbase64_decode|UNION[\\s/*]+SELECT|\\bSLEEP\\(\\d|\\bconnector[^\\n]{0,20}\\.php|/wp-content/uploads/[^\\n\\s]{0,60}\\.(?:php|phtml|php5|phar)|\\bupload[^\\n]{0,10}=[^\\n]{0,30}\\.(?:php|phtml))" },
+      // STATIC ASSETS ARE NOT EXPLOITS. Every plugin ships CSS, JavaScript, fonts and
+      // images under exactly the path above, and a WooCommerce shop serves thousands
+      // of them an hour — measured, `GET /wp-content/plugins/woocommerce/assets/css/
+      // woocommerce.css 200` is the single commonest line in a WordPress access log.
+      // A 404 is also excluded: a scan that found nothing is a scan, and the
+      // reconnaissance rules own it.
+      { field: "message", operator: "not_regex", value: "(?i)(\\.(?:css|js|mjs|map|png|jpe?g|gif|svg|webp|woff2?|ttf|eot|ico)\\b(?:\\?|\"| |$)|\\b(?:404|403|301|302)\\b[^\\n]{0,12}\\d{1,7}\\s|/wp-content/plugins/[^\\n\\s?]{0,40}/(?:assets|css|js|img|images|fonts|dist)/)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

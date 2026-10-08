@@ -888,6 +888,13 @@ remove_application() {
         print_info "Removed /etc/sudoers.d/exsiem-cert"
     fi
 
+    # Root-owned output dir for the cert-apply path unit (apply.log/apply.result —
+    # see install.sh's setup_cert_ui). No customer data, no --keep-data gate.
+    if [[ -d /var/lib/exsiem-cert-helper ]]; then
+        rm -rf /var/lib/exsiem-cert-helper
+        print_info "Removed /var/lib/exsiem-cert-helper"
+    fi
+
     # Remove cold-tier data directory created by create_systemd_service
     # (/var/lib/exsiem/cold, owned by the service user). This holds tiered —
     # possibly encrypted-at-rest — event data, so honour --keep-data.

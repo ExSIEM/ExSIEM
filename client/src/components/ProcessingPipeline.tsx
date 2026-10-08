@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { AlertTriangle, ArrowDownToLine, Brain, Check, Database, Flame, GitMerge, Minus } from "lucide-react";
+import { formatNumber } from "@/lib/clock";
 
 /**
  * Detection-pipeline status, driven by GET /api/system-status.
@@ -46,7 +47,7 @@ interface SystemStatus {
 type StageState = "active" | "idle" | "degraded";
 
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-const fmt = (n: number) => n.toLocaleString();
+const fmt = (n: number) => formatNumber(n);
 
 export default function ProcessingPipeline() {
   const { data, isLoading, isError } = useQuery<SystemStatus>({

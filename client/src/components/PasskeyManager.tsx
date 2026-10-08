@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { KeyRound, Loader2, Trash2, ShieldCheck, AlertTriangle } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { formatDate } from "@/lib/clock";
 
 interface Passkey {
   id: string; name: string | null; deviceType: string | null;
@@ -116,8 +117,8 @@ export function PasskeyManager() {
                   )}
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Added {k.createdAt ? new Date(k.createdAt).toLocaleDateString() : "—"}
-                  {k.lastUsedAt ? ` · last used ${new Date(k.lastUsedAt).toLocaleDateString()}` : " · never used"}
+                  Added {formatDate(k.createdAt)}
+                  {k.lastUsedAt ? ` · last used ${formatDate(k.lastUsedAt)}` : " · never used"}
                   {k.backedUp ? "" : " · this device only"}
                 </p>
               </div>

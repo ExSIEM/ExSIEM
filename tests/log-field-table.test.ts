@@ -209,7 +209,10 @@ async function main() {
     // Every row gets this handler, and LogResultsList is memoized precisely so
     // that typing does not re-reconcile 200 heavy cards. A `searchQuery` dep
     // would hand each card a new onPivot per keystroke and undo that.
-    const deps = page.slice(page.indexOf("const refineSearch"), page.indexOf("const refineSearch") + 800);
+    // 2000 chars, not 800: refineSearch grew its unbounded-custom-range guard
+    // and the ran-query pivot (tests/log-search-narrows-what-ran.test.ts), and
+    // the dependency list this reads sits at its end.
+    const deps = page.slice(page.indexOf("const refineSearch"), page.indexOf("const refineSearch") + 2000);
     ok(/\}, \[searchMutation\.mutate, toast\]\);/.test(deps) && !/searchQuery[,\]]/.test(deps),
       "the pivot handler reads the query text from a ref, so its identity survives a keystroke and the row memo still means something");
 

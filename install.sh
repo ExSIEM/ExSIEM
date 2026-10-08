@@ -2712,6 +2712,7 @@ create_env_config() {
 
     local session_secret field_enc_key cpu_count db_pool_max install_id cold_master_key
     local public_base_url _public_base_url_block _detected_host _url_scheme
+    local existing_osv_ecosystems existing_osv_enabled _vuln_data_block
     local existing_host="" existing_hops="" _listener_block _host_value _hops_value
 
     # On reinstall: preserve SESSION_SECRET, FIELD_ENCRYPTION_KEY,
@@ -2730,6 +2731,11 @@ create_env_config() {
         # It was named in the warning below as a thing the operator must
         # re-add by hand — which is the same as saying nobody did.
         public_base_url=$(grep '^PUBLIC_BASE_URL='       "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
+        # What the operator chose to mirror (or to switch off) outlives a re-run:
+        # the block below writes the starter default only where they chose nothing.
+        # Trimmed at the ends only: "Rocky Linux:9" has a space that is the name.
+        existing_osv_ecosystems=$(grep '^OSV_MIRROR_ECOSYSTEMS=' "$INSTALL_DIR/.env" | cut -d= -f2- | head -1 | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+        existing_osv_enabled=$(grep '^OSV_MIRROR_ENABLED='       "$INSTALL_DIR/.env" | cut -d= -f2- | head -1 | tr -d '[:space:]')
         existing_cluster_key=$(grep '^CLUSTER_KEY='       "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         # Where the app listens and how many proxy hops it trusts are operator
         # decisions once made (a manager that must stay on 0.0.0.0 for its
@@ -2868,6 +2874,28 @@ PUBLIC_BASE_URL=${public_base_url}"
 # PUBLIC_BASE_URL=${_url_scheme}://${_detected_host}"
     fi
 
+    # ── The vulnerability database ────────────────────────────────────────────
+    #
+    # A fresh install starts fetching the "starter" set — the supported releases
+    # of the mainstream distributions, about a gigabyte, mostly Ubuntu — as soon
+    # as the manager is up, so Linux detection is READY when the first agent
+    # registers instead of beginning a download then. "auto" keeps adding whatever
+    # the fleet's own hosts run. The code's own default is the lean "auto": it is
+    # the INSTALL that opts in, and an operator's earlier value is kept.
+    _vuln_data_block="# ── Vulnerability database ────────────────────────────────────────────────────
+# Linux package scans are answered from OSV advisories kept in this manager's own
+# database. auto,starter downloads the supported releases of the mainstream
+# distributions in the background after first start (about 1 GB; progress is on
+# the Vulnerability Overview) and adds whatever releases your hosts run. \"auto\"
+# alone downloads only for releases your registered hosts run. With --offline
+# nothing is fetched: put the OSV archives in /var/lib/exsiem/osv-import.
+# docs/CONFIGURATION.md → \"The local vulnerability data mirror\" has the sizes.
+OSV_MIRROR_ECOSYSTEMS=${existing_osv_ecosystems:-auto,starter}"
+    if [[ "${existing_osv_enabled:-}" == "false" ]]; then
+        _vuln_data_block="${_vuln_data_block}
+OSV_MIRROR_ENABLED=false"
+    fi
+
     case "$DEPLOY_MODE" in
 
         # ── Standalone ──────────────────────────────────────────────────────
@@ -2898,6 +2926,8 @@ CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
 
 ${_listener_block}
+
+${_vuln_data_block}
 
 # ── Backups ───────────────────────────────────────────────────────────────────
 # Directory the in-app backup API writes to. Defaults to /var/lib/exsiem/backups
@@ -3044,6 +3074,8 @@ CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
 
 ${_listener_block}
+
+${_vuln_data_block}
 
 CLUSTER_KEY=${CLUSTER_KEY}
 EXSIEM_OFFLINE=${OFFLINE_MODE}
@@ -3748,8 +3780,27 @@ CERTHELPER
     # which sudo aborts before consulting sudoers ("--enable-cert-ui" printed
     # success and the button always fell back to the copy-paste command). The
     # app drops an apply.request marker into its own tls-staging directory; a
-    # root-owned path unit runs the helper and writes apply.result back.
+    # root-owned path unit runs the helper.
+    #
+    # apply.log/apply.result are deliberately NOT written into tls-staging.
+    # That directory is inside INSTALL_DIR, which the service account owns —
+    # owning a directory grants rename/delete/symlink-planting rights over its
+    # children regardless of who else touches them. The old ExecStart did
+    # `>"$S/apply.log"`/`>"$S/apply.result"` — a shell `>` redirect follows an
+    # existing destination symlink — and then `chown ${SERVICE_USER} "$S/..."`
+    # with no `-h`, which ALSO follows a symlink. A service account (or
+    # anything that compromises it) could replace either name with a symlink
+    # to any root-owned file — e.g. a sudoers.d entry or a cron script — and
+    # root's own write-then-chown would truncate it, write attacker content,
+    # and hand its ownership to the service account: an arbitrary-file-write
+    # AND ownership-transfer primitive, triggered by just dropping
+    # apply.request (which the account can always do — that's its normal job).
+    # Writing instead into a directory the service account cannot write to
+    # closes this: no write access to the directory means no symlink can ever
+    # be planted at these exact paths, so root's plain `>`/`chown` there are
+    # safe BECAUSE of where they are, not because of how they're written.
     rm -f /etc/sudoers.d/exsiem-cert
+    install -d -o root -g "${SERVICE_USER}" -m 0750 /var/lib/exsiem-cert-helper
     cat > /etc/systemd/system/exsiem-apply-cert.path <<EOF
 [Unit]
 Description=ExSIEM TLS certificate apply trigger
@@ -3767,7 +3818,7 @@ Description=ExSIEM TLS certificate apply (root helper)
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash -c 'S="${INSTALL_DIR}/tls-staging"; rm -f "\$S/apply.request"; if /usr/local/sbin/exsiem-apply-cert >"\$S/apply.log" 2>&1; then echo OK >"\$S/apply.result"; else echo "ERR \$?" >"\$S/apply.result"; fi; chown ${SERVICE_USER} "\$S/apply.result" "\$S/apply.log"'
+ExecStart=/bin/bash -c 'S="${INSTALL_DIR}/tls-staging"; D="/var/lib/exsiem-cert-helper"; rm -f "\$S/apply.request"; if /usr/local/sbin/exsiem-apply-cert >"\$D/apply.log" 2>&1; then echo OK >"\$D/apply.result"; else echo "ERR \$?" >"\$D/apply.result"; fi; chown root:${SERVICE_USER} "\$D/apply.result" "\$D/apply.log"; chmod 0640 "\$D/apply.result" "\$D/apply.log"'
 EOF
     if _has_systemd && systemctl daemon-reload && systemctl enable --now exsiem-apply-cert.path >/dev/null 2>&1; then
         print_success "Cert UI enabled — replace TLS certs from System Health in one click."
@@ -3866,9 +3917,20 @@ map \$http_upgrade \$upstream_upgrade {
     "~*^websocket\$" \$http_upgrade;
 }
 
+# nginx's stock access log records the whole request line, query string and
+# all. Four ExSIEM endpoints accept a credential AS a query parameter for
+# senders that cannot set a header (Splunk HEC ?token=, log-source webhooks,
+# Jira/ServiceNow status-sync webhooks), so the stock format wrote live
+# credentials into this proxy's own log in plaintext. This format logs the
+# path only. log_format is an http-level directive and this file is included
+# inside http{}, the same scope the map blocks above already rely on.
+log_format exsiem_noquery '\$remote_addr - \$remote_user [\$time_local] "\$request_method \$uri \$server_protocol" '
+                          '\$status \$body_bytes_sent "\$http_referer" "\$http_user_agent"';
+
 server {
     listen 80;
     server_name ${_server_name};
+    access_log /var/log/nginx/exsiem.access.log exsiem_noquery;
     # Allow the LB health check on plaintext; redirect everything else to TLS.
     location = /api/health { proxy_pass http://exsiem_backend; }
     location / { return 301 https://\$host\$request_uri; }
@@ -3877,6 +3939,7 @@ server {
 server {
     listen 443 ssl http2;
     server_name ${_server_name};
+    access_log /var/log/nginx/exsiem.access.log exsiem_noquery;
 
     ssl_certificate     /etc/exsiem/tls/server.crt;
     ssl_certificate_key /etc/exsiem/tls/server.key;
@@ -3950,9 +4013,20 @@ map \$http_upgrade \$upstream_upgrade {
     "~*^websocket\$" \$http_upgrade;
 }
 
+# nginx's stock access log records the whole request line, query string and
+# all. Four ExSIEM endpoints accept a credential AS a query parameter for
+# senders that cannot set a header (Splunk HEC ?token=, log-source webhooks,
+# Jira/ServiceNow status-sync webhooks), so the stock format wrote live
+# credentials into this proxy's own log in plaintext. This format logs the
+# path only. log_format is an http-level directive and this file is included
+# inside http{}, the same scope the map blocks above already rely on.
+log_format exsiem_noquery '\$remote_addr - \$remote_user [\$time_local] "\$request_method \$uri \$server_protocol" '
+                          '\$status \$body_bytes_sent "\$http_referer" "\$http_user_agent"';
+
 server {
     listen 80;
     server_name ${_server_name};
+    access_log /var/log/nginx/exsiem.access.log exsiem_noquery;
 
     # One authoritative layer per header: the application emits every browser
     # security header (CSP, X-Frame-Options, Referrer-Policy, Permissions-Policy,
@@ -4117,6 +4191,13 @@ setup_backup() {
     mkdir -p "$_runtime_backup_dir"
     chown "$SERVICE_USER":"$SERVICE_USER" "$_runtime_backup_dir"
     chmod 750 "$_runtime_backup_dir"
+
+    # Where an air-gapped manager is fed OSV archives (OSV_MIRROR_IMPORT_DIR's
+    # default). Created for the service user so dropping a zip in is all it takes.
+    local _osv_import_dir="/var/lib/exsiem/osv-import"
+    mkdir -p "$_osv_import_dir"
+    chown "$SERVICE_USER":"$SERVICE_USER" "$_osv_import_dir"
+    chmod 750 "$_osv_import_dir"
 
     # Update/rollback snapshots live in a ROOT-ONLY dir, deliberately separate
     # from the service-user-writable "${INSTALL_DIR}-backups" above.
@@ -4455,6 +4536,26 @@ fi
 
 # Restore .env (never let either path overwrite it) and fix ownership
 _safe_restore "$BACKUP_DIR/.env" "$INSTALL_DIR/.env"
+
+# Snapshot the checksum of every script root will later execute/source AS
+# ROOT — tools/validate-install.sh ("Running install validator" below) and
+# install.sh itself ("Adopt the NEW update helpers" below) — before the next
+# line hands the whole tree back to the service account for npm/build. The
+# content here just came from the trusted sync (git fetch+merge, or the
+# operator-provided --source tree) and is the thing to trust; past this point
+# the service account — or a malicious npm postinstall hook run AS that
+# account by "npm ci"/"npm run build" just below — has full write access to
+# every file in $INSTALL_DIR, these two included. Without this snapshot,
+# root would later run/source whatever is sitting at those paths with no way
+# to tell "the trusted sync" from "modified after the chown" apart — a
+# service-user → root privilege escalation. Only these two paths are
+# checked: they are the only ones root subsequently executes or sources; a
+# post-chown change anywhere else in the tree still flows into the npm
+# build/app code as before, which is unprivileged.
+_root_script_sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+_PRECHOWN_SHA_VALIDATE_INSTALL="$(_root_script_sha "$INSTALL_DIR/tools/validate-install.sh")"
+_PRECHOWN_SHA_INSTALL_SH="$(_root_script_sha "$INSTALL_DIR/install.sh")"
+
 chown -R "$SVC_USER":"$SVC_USER" "$INSTALL_DIR" 2>/dev/null || true
 log ".env configuration preserved"
 
@@ -4760,15 +4861,26 @@ if [[ "$STATUS" == "healthy" ]]; then
     # install.sh (just exsiem-update). --fix handles the safe gaps; any
     # remaining failures are surfaced for follow-up.
     if [[ -x "$INSTALL_DIR/tools/validate-install.sh" ]]; then
-        log "Running install validator..."
-        VLOG="$BACKUP_DIR/validate.log"
-        if EXSIEM_URL="http://127.0.0.1:${APP_PORT}" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
-           bash "$INSTALL_DIR/tools/validate-install.sh" --fix > "$VLOG" 2>&1; then
-            PASSED=$(grep -c "✓" "$VLOG" 2>/dev/null || echo 0)
-            log "Validator: $PASSED checks passed"
+        # Refuse to run a file the service account (or something running as
+        # it — an npm postinstall hook, a compromised session) modified
+        # since the pre-chown snapshot above. This is the actual guard: a
+        # changed hash here means root is about to execute code that was NOT
+        # part of the trusted sync.
+        if [[ "$(_root_script_sha "$INSTALL_DIR/tools/validate-install.sh")" != "$_PRECHOWN_SHA_VALIDATE_INSTALL" ]]; then
+            warn "tools/validate-install.sh changed after the update's trusted sync landed it, before this validator ran — refusing to execute it as root."
+            warn "  Inspect: diff <(sudo cat $INSTALL_DIR/tools/validate-install.sh) <(git -C $INSTALL_DIR show HEAD:tools/validate-install.sh)"
+            warn "  Only re-run it yourself once you have confirmed that change: sudo bash $INSTALL_DIR/tools/validate-install.sh --fix"
         else
-            FAILED=$(grep -c "❌" "$VLOG" 2>/dev/null || echo 0)
-            warn "Validator: $FAILED check(s) failed — see $VLOG"
+            log "Running install validator..."
+            VLOG="$BACKUP_DIR/validate.log"
+            if EXSIEM_URL="http://127.0.0.1:${APP_PORT}" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
+               bash "$INSTALL_DIR/tools/validate-install.sh" --fix > "$VLOG" 2>&1; then
+                PASSED=$(grep -c "✓" "$VLOG" 2>/dev/null || echo 0)
+                log "Validator: $PASSED checks passed"
+            else
+                FAILED=$(grep -c "❌" "$VLOG" 2>/dev/null || echo 0)
+                warn "Validator: $FAILED check(s) failed — see $VLOG"
+            fi
         fi
     fi
     # ── Adopt the NEW update helpers ───────────────────────────────────────
@@ -4790,7 +4902,14 @@ if [[ "$STATUS" == "healthy" ]]; then
     # Best-effort, and last: a failure here must never fail an update that has
     # already succeeded. The next run simply uses the old helper again.
     if [[ -f "$INSTALL_DIR/install.sh" ]]; then
-        if EXSIEM_INSTALL_DIR="$INSTALL_DIR" EXSIEM_PORT="$APP_PORT" \
+        # Same guard as the validator above: refuse to SOURCE install.sh as
+        # root if it changed since the pre-chown snapshot — sourcing runs
+        # every top-level statement in the file, a strictly larger blast
+        # radius than executing validate-install.sh.
+        if [[ "$(_root_script_sha "$INSTALL_DIR/install.sh")" != "$_PRECHOWN_SHA_INSTALL_SH" ]]; then
+            warn "install.sh changed after the update's trusted sync landed it — refusing to source it as root to regenerate the update helpers."
+            warn "  This update still applied; re-run install.sh yourself once you have confirmed that change, to pick up its new update-helper logic."
+        elif EXSIEM_INSTALL_DIR="$INSTALL_DIR" EXSIEM_PORT="$APP_PORT" \
            EXSIEM_SERVICE_USER="$SVC_USER" EXSIEM_UPDATE_STATE_DIR="$BACKUP_ROOT" \
            bash -c 'set -euo pipefail; source "$1/install.sh"; create_update_script' _ "$INSTALL_DIR" >/dev/null 2>&1; then
             log "Update helpers refreshed from the new source"
@@ -5131,6 +5250,23 @@ display_summary() {
     echo -e "  in production, with no license key required."
     echo -e "  You never need a key. The only optional key is a short-lived"
     echo -e "  support-access grant, if you ever ask us to look at your install."
+    echo ""
+
+    echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${BOLD}  Vulnerability database${NC}"
+    echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo ""
+    if grep -q '^OSV_MIRROR_ENABLED=false' "$INSTALL_DIR/.env" 2>/dev/null; then
+        echo "  Switched off (OSV_MIRROR_ENABLED=false): Linux scans ask api.osv.dev one package at a time."
+    elif [[ "$OFFLINE_MODE" == "true" ]]; then
+        echo "  Offline install: nothing is downloaded. Copy the OSV archives into"
+        echo "  /var/lib/exsiem/osv-import; the manager reads them within about 15 minutes —"
+        echo "  see docs/CONFIGURATION.md, \"The local vulnerability data mirror\"."
+    else
+        echo "  Downloading in the background (about 1 GB, the small distributions first)."
+        echo "  Linux detection answers locally as each distribution finishes; progress is on"
+        echo "  Vulnerabilities → Overview, in the \"Vulnerability data\" card."
+    fi
     echo ""
 
     echo -e "${BOLD}Next steps:${NC}"

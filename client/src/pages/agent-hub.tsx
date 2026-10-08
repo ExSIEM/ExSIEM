@@ -35,6 +35,7 @@ import type { AgentConnLevel } from "@shared/agentConnection";
 import {
   AlertTriangle, FileDown, Laptop, PackageSearch, RefreshCw, ScanSearch, Search, ShieldAlert, ShieldCheck,
 } from "lucide-react";
+import { formatDateTime } from "@/lib/clock";
 
 // ── Wire shape (mirrors server/agentHubStatus.ts; the server is the source of truth) ──
 
@@ -272,7 +273,7 @@ function AgentHubPage() {
             sub={`${fleet.findings.withCve} findings carry CVE ids · ${fleet.findings.withFix} have a fix`}
             tone={fleet.hostsCritical > 0 ? "text-red-600 dark:text-red-400" : "text-green-600 dark:text-green-400"} />
           <Stat testId="stat-last-scan" label="Last scan" value={relTime(fleet.lastScanAt, nowMs)}
-            sub={fleet.lastScanAt ? new Date(fleet.lastScanAt).toLocaleString() : "no inventory has been assessed yet"} />
+            sub={formatDateTime(fleet.lastScanAt, "no inventory has been assessed yet")} />
         </div>
       )}
 
@@ -396,7 +397,7 @@ function AgentHubPage() {
                           <div className="text-xs text-muted-foreground">{osLabel(r.operatingSystem)}{r.agentVersion ? ` · v${r.agentVersion}` : ""}</div>
                         </TableCell>
                         <TableCell>
-                          <Badge variant="outline" className={cn("gap-1.5", c.badge)} title={r.lastHeartbeatAt ? `Last heartbeat ${new Date(r.lastHeartbeatAt).toLocaleString()}` : "Never checked in"}>
+                          <Badge variant="outline" className={cn("gap-1.5", c.badge)} title={r.lastHeartbeatAt ? `Last heartbeat ${formatDateTime(r.lastHeartbeatAt)}` : "Never checked in"}>
                             <span className={cn("h-1.5 w-1.5 rounded-full", c.dot)} />{c.label}
                           </Badge>
                           <div className="text-xs text-muted-foreground mt-1">{relTime(r.lastHeartbeatAt, nowMs)}</div>
@@ -432,7 +433,7 @@ function AgentHubPage() {
                         <TableCell className="text-right font-mono tabular-nums">
                           {r.findings.maxCvss == null ? <span className="text-muted-foreground">—</span> : r.findings.maxCvss.toFixed(1)}
                         </TableCell>
-                        <TableCell className="text-xs text-muted-foreground" title={r.findings.lastScanAt ? new Date(r.findings.lastScanAt).toLocaleString() : undefined}>
+                        <TableCell className="text-xs text-muted-foreground" title={r.findings.lastScanAt ? formatDateTime(r.findings.lastScanAt) : undefined}>
                           {relTime(r.findings.lastScanAt, nowMs)}
                         </TableCell>
                         <TableCell className="text-right whitespace-nowrap">

@@ -43,6 +43,7 @@ import {
   Tooltip as RechartsTooltip,
   ResponsiveContainer,
 } from "recharts";
+import { formatDate } from "@/lib/clock";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -72,9 +73,13 @@ interface HuntResult {
   triggered: boolean;
   durationMs?: number | null;
   sampleResults?: string | null;
+  /** The engine's refusal, when the run produced no result because the query did not run. */
+  error?: string | null;
 }
 
 interface RunResponse {
+  /** The query that ran — the saved one; the editor saves an edited query before asking for a run. */
+  query?: string;
   resultCount: number;
   results: any[];
   durationMs: number;
@@ -264,7 +269,8 @@ interface HuntEditorProps {
   hunt: SavedHunt | null;
   onSave: (data: Partial<SavedHunt>) => void;
   onDelete: (id: string) => void;
-  onRun: (id: string) => void;
+  /** Run the hunt; with `pending`, SAVE those edits first so what runs is what the editor shows. */
+  onRun: (id: string, pending?: Partial<SavedHunt>) => void;
   isSaving: boolean;
   isRunning: boolean;
   runResult: RunResponse | null;
@@ -336,7 +342,7 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
     .map((r, i) => ({
       idx: i + 1,
       count: r.resultCount,
-      label: new Date(r.ranAt).toLocaleDateString(),
+      label: formatDate(r.ranAt),
     }));
 
   // Determine columns from first result row
@@ -369,12 +375,26 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
         </Button>
         <Button
           size="sm"
-          onClick={() => onRun(hunt.id)}
-          disabled={isRunning}
+          onClick={() => {
+            // Run Now used to send only the id, so the SAVED query ran while the
+            // editor showed unsaved text — the result on screen belonged to a
+            // query the analyst could no longer see. An edited hunt is saved
+            // first (asked, never silently), then run.
+            if (!isDirty) { onRun(hunt.id); return; }
+            if (!confirm("The query has unsaved edits. Save them and run the saved hunt?")) return;
+            onRun(hunt.id, {
+              name, description, query, tags,
+              schedule: schedule === "manual" ? null : schedule,
+              alertOnResults, alertThreshold,
+            });
+            setIsDirty(false);
+          }}
+          disabled={isRunning || isSaving}
           className="h-7 text-xs gap-1 bg-cyan-700 hover:bg-cyan-600"
+          title={isDirty ? "Saves the edited hunt, then runs it" : "Runs the saved hunt"}
         >
           {isRunning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-          Run Now
+          {isDirty ? "Save & Run" : "Run Now"}
         </Button>
       </div>
 
@@ -545,6 +565,13 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
               <div className="flex items-center gap-2 mb-2">
                 <BarChart2 className="h-4 w-4 text-muted-foreground" />
                 <span className="text-xs text-muted-foreground font-medium">Last {runHistory.length} runs</span>
+                {/* A refused run is stored as a run WITH an error, never as a
+                    count — and plotted as 0 here, so say so beside the chart. */}
+                {runHistory.some((r) => r.error) && (
+                  <span className="text-xs text-red-400" data-testid="text-refused-runs" title={runHistory.find((r) => r.error)?.error ?? ""}>
+                    {runHistory.filter((r) => r.error).length} refused — the query did not run
+                  </span>
+                )}
               </div>
               <div className="h-20 bg-muted/40 rounded-md border border-border px-2">
                 <ResponsiveContainer width="100%" height="100%">
@@ -868,11 +895,17 @@ export default function HuntWorkbenchPage() {
   );
 
   const handleRun = useCallback(
-    (id: string) => {
+    (id: string, pending?: Partial<SavedHunt>) => {
       setRunResult(null);
-      runMutation.mutate(id);
+      // Save first, then run: the server runs the SAVED query, so an edited
+      // one must reach it before the run or the result belongs to text the
+      // editor no longer shows. A failed save (its own toast) runs nothing.
+      if (!pending) { runMutation.mutate(id); return; }
+      updateMutation.mutateAsync({ id, data: pending })
+        .then(() => runMutation.mutate(id))
+        .catch(() => { /* the save's onError already said why; nothing ran */ });
     },
-    [runMutation]
+    [runMutation, updateMutation]
   );
 
   const handleHuntCreated = (hunt: SavedHunt) => {

@@ -230,7 +230,7 @@ findings, all live-reproduced on the audited snapshot, and their disposition:
 
 | ID | Finding | Disposition |
 |---|---|---|
-| XNF-001 (High) | The generic `/api/logs/ingest` route built its row from the raw item without the normalizer, filled `source_ip` from `host.ip` and then from the requester's own address, dropped the destination, and stored no normalized payload. | Reproduced. The route's JSON branch now builds its row with the same `server/lib/pushIngestRow.ts` the push and webhook routes use: the normalizer reads the record, typed columns come from it, nothing is derived from `host.*` or from the requester's address. The parser's reading of the message still takes precedence afterwards, as it always did. One precedence change rides along: a string `source` now names the product ahead of `host.name`, as on the other two routes. |
+| XNF-001 (High) | The generic `/api/logs/ingest` route built its row from the raw item without the normalizer, filled `source_ip` from `host.ip` and then from the requester's own address, dropped the destination, and stored no normalized payload. | Reproduced. The route's JSON branch now builds its row with the same `server/lib/pushIngestRow.ts` the push and webhook routes use: the normalizer reads the record, typed columns come from it, nothing is derived from `host.*` or from the requester's address. One precedence change rides along: a string `source` now names the product ahead of `host.name`, as on the other two routes. (The normalized payload's own precedence — ExNorm vs. the gate's later text re-parse — was corrected afterwards; see XN103-001 below. The claim that the gate's parse "still takes precedence" was itself wrong.) |
 | XNF-002 (High) | The webhook envelope declared `source` as a string, so every nested ECS record — where `source` is an object — was refused with "No valid log entries provided". | Reproduced. The envelope validates transport shape only: `source` may be a string (the product) or an object (the ECS family), `timestamp` and `level` may be numbers, and a refused payload answers with the field and reason. |
 | XNF-003 (High) | Flat canonical `"source.ip"` / `"destination.ip"` keys were accepted by the webhook and dropped. | Reproduced on the audited snapshot; already fixed by the retest change that put every field's canonical name in its ingest list, and now pinned through the exact row the webhook stores. |
 | XNF-004 (Medium) | Only 64 of the 124 fields read their own canonical name at ingest; the rest were output-only without saying so. | Reproduced. The contract is now complete and uniform: **every field accepts its own canonical ECS name as raw input, flat or nested.** Fields with ingest lists are read by every spelling they declare; the rest are read by a canonical passthrough (`EXNORM_PASSTHROUGH_FIELDS`, typed by the model, never over a value another reader set); the column-only fields (`message`, `source`, `category`, `@timestamp`, `log.level`) are read under those names by the row helper. The gate proves all 124, flat and nested. |
@@ -240,6 +240,42 @@ every transport — is met for the three JSON routes it tested, which now share
 one row function. HEC, OTLP, Beats, the agent and syslog have transport-specific
 parsers ahead of the normalizer and were mapped but not exercised by the
 assessment; they are not covered by this gate either.
+
+## Live Retest, 2.1358.0: the generic route's gate-stage merge
+
+XNF-001 above fixed how the generic route's row is *built* — by `pushedLogRow`,
+like the other two JSON routes. But a second, later stage of the same route —
+the security-event gate that classifies and scores the message text — builds
+the row that is actually *persisted*, and it replaced `normalizedPayload`
+wholesale with its own re-parse of the message rather than filling gaps in the
+ExNorm tree `pushedLogRow` had already built. XNF-001's own disposition claimed
+the opposite ("the parser's reading of the message still takes precedence
+afterwards, as it always did") — that claim was wrong on exactly this route.
+
+| ID | Finding | Disposition |
+|---|---|---|
+| XN103-001 (High) | The generic route's gate stage overwrote `normalizedPayload` with the gate's own re-parse of the message, discarding every ExNorm leaf (`host`, `process`, `url`, …) a structured JSON sender had provided. A live event kept its typed `source_ip` column (a healthy-looking 200) but stored empty `host`/`process`/`url` fields and was invisible to `logs \| where host.name = "…"`, while the identical payload sent through the per-source and webhook routes — which never run this second gate stage — stayed fully searchable. | Reproduced. `mergeNormalizedPayload()` (`server/lib/pushIngestRow.ts`) recursively merges the two trees instead of one replacing the other: every ExNorm leaf is retained, and the gate's parse fills in only what the structured payload left empty. Pinned end-to-end (real route, real Postgres, real ExQL search) by `tests/xn103-001-generic-ingest-exnorm-survives-gate.test.ts`. |
+| XN103-002 (Low) | The existing model gate (`tests/exnorm-model.test.ts`, DB-free) only checked that the JSON branch *calls* `pushedLogRow` — never that the result survives the later gate-stage merge — so a 103-assertion green gate missed XN103-001 entirely. | Fixed by XN103-001's own gate: a live HTTP/Postgres/ExQL regression, since the gate-stage merge is a live-pipeline behaviour the DB-free model gate cannot exercise. |
+
+The per-source and webhook routes (`server/routes/productionSiem.ts`) never ran
+this second gate stage at all, so they were never affected — only the generic
+route's own separate pipeline had it.
+
+## Differential Retest, 2.1359.0: the typed columns had the same precedence bug
+
+The 2.1358.0 fix above corrected the normalized-payload TREE, but the generic
+route separately assigned the typed, INDEXED `source_ip`/`destination_ip`
+columns with the identical wrong-way precedence: the gate's text re-parse of
+the message first, the structured value only as a fallback for `sourceIp`
+and not at all for `destinationIp`/`user`/`action`/`port`/`protocol`. ExQL's
+`sourceIp`/`destinationIp` filters read those typed columns, not the JSON
+tree, so this was analyst-visible in exactly the way XNF-001's own (wrong)
+disposition had claimed could not happen:
+
+| ID | Finding | Disposition |
+|---|---|---|
+| EXSIEM-104-001 (High) | A conflicting IP incidentally present in a structured event's free-text message silently won the typed `source_ip` column over a valid, authoritative structured `source.ip` — an analyst searching `sourceIp = "<structured IP>"` got zero rows while `sourceIp = "<incidental text IP>"` returned the event. `destination_ip`/`user`/`action`/`port`/`protocol` had no fallback to the structured value at all, so a structured-only `destination.ip` (nothing in the text to parse) was simply dropped from the column. | Reproduced. `preferStructuredIp()` (`server/lib/pushIngestRow.ts`) keeps the structured value whenever it is present and a well-formed IP (`net.isIP`), falling back to the parser only when structured is absent or malformed — never the reverse. The same structured-wins precedence now applies to `user`/`action`/`port`/`protocol` (no IP-format validation needed for free-text scalars). Pinned end-to-end (real route, real Postgres, real ExQL via `executeExQL`) by `tests/exsiem-104-001-structured-ip-wins-over-parsed-text.test.ts`. |
+| EXSIEM-104-002 (Low, supply chain) | Production dependencies included `braces@3.0.3` (CVE-2026-93687, stack-exhaustion DoS, no patch at audit time) via `tailwindcss-animate → tailwindcss → chokidar → braces`. `tailwindcss-animate` is a build-time Tailwind config plugin (`tailwind.config.ts`'s `plugins: […]`), never imported at runtime, exactly like its already-correctly-classified sibling `@tailwindcss/typography` — it had simply been left under `dependencies` instead of `devDependencies`. | Fixed. Moved to `devDependencies`; both lockfiles regenerated. `pnpm audit --prod` now reports zero advisories. Pinned by `tests/exsiem-104-002-tailwindcss-animate-not-runtime.test.ts`. |
 
 ## The API
 

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -28,11 +28,13 @@ import {
   ListChecks
 } from "lucide-react";
 import { Link, useSearch, useLocation } from "wouter";
+import { useQueueCursor } from "@/hooks/use-queue-cursor";
 import { useAuth } from "@/hooks/useAuth";
 import { ShortcutsDialog, type Shortcut } from "@/components/ShortcutsDialog";
 import { decodeQueueState, encodeQueueState, syncQueueUrl, OFFENSE_QUEUE_SPEC } from "@/lib/queueUrlState";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
+import { formatDateTime, formatNumber } from "@/lib/clock";
 
 interface Offense {
   id: string;
@@ -98,9 +100,6 @@ export default function OffensesPage() {
   // detector had to be worked one row at a time, or not at all, which is how a
   // queue stops being a queue.
   const [selectedOffenseIds, setSelectedOffenseIds] = useState<Set<string>>(new Set());
-  // Which row the keyboard is on. -1 = nothing focused yet, so the first `j`
-  // lands on the top of the queue.
-  const [cursor, setCursor] = useState(-1);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -246,6 +245,12 @@ export default function OffensesPage() {
     placeholderData: (prev) => prev, // keep the current page visible while the next loads
   });
   const offenses = offensesPage?.items ?? [];
+  // Which row the keyboard is on: the offense's ID, read back as an index
+  // into the list as it is NOW. -1 = nothing focused yet, so the first `j`
+  // lands on the top. The queue orders by lastUpdated, so `i` on a row moved
+  // it to the top and a plain index was left on whatever slid into its slot.
+  const offenseIds = useMemo(() => offenses.map((o) => o.id), [offenses]);
+  const { cursor, setCursor } = useQueueCursor(offenseIds);
   const totalOffenses = offensesPage?.total ?? 0;
   const totalOffensePages = Math.max(1, Math.ceil(totalOffenses / OFFENSES_PAGE_SIZE));
 
@@ -346,11 +351,7 @@ export default function OffensesPage() {
       default: return "text-gray-600 bg-gray-50";
     }  };
 
-  const formatTimestamp = (timestamp: string) => {
-    if (!timestamp) return "—";
-    const d = new Date(timestamp);
-    return isNaN(d.getTime()) ? "—" : d.toLocaleString();
-  };
+  const formatTimestamp = (timestamp: string) => formatDateTime(timestamp);
 
   const handleCreateOffense = () => {
     if (!newOffense.title || !newOffense.description || !newOffense.category) {
@@ -623,7 +624,7 @@ export default function OffensesPage() {
           {/* Offenses Table */}
           <Card>
             <CardHeader>
-              <CardTitle>Active Offenses ({totalOffenses.toLocaleString()})</CardTitle>
+              <CardTitle>Active Offenses ({formatNumber(totalOffenses)})</CardTitle>
               <CardDescription>
                 Security incidents and threat detections requiring analyst attention
               </CardDescription>
@@ -828,7 +829,7 @@ export default function OffensesPage() {
               {totalOffenses > 0 && (
                 <div className="flex items-center justify-between border-t border-border pt-4 mt-4">
                   <p className="text-sm text-muted-foreground">
-                    Showing {offensePage * OFFENSES_PAGE_SIZE + 1}–{Math.min((offensePage + 1) * OFFENSES_PAGE_SIZE, totalOffenses)} of {totalOffenses.toLocaleString()}
+                    Showing {offensePage * OFFENSES_PAGE_SIZE + 1}–{Math.min((offensePage + 1) * OFFENSES_PAGE_SIZE, totalOffenses)} of {formatNumber(totalOffenses)}
                   </p>
                   <div className="flex items-center gap-2">
                     <Button
@@ -840,7 +841,7 @@ export default function OffensesPage() {
                       Previous
                     </Button>
                     <span className="text-sm text-muted-foreground">
-                      Page {offensePage + 1} of {totalOffensePages.toLocaleString()}
+                      Page {offensePage + 1} of {formatNumber(totalOffensePages)}
                     </span>
                     <Button
                       variant="outline"

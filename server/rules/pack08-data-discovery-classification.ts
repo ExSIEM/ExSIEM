@@ -275,7 +275,35 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects unusually high volume of HTTPS POST requests to a single external IP, possible exfil.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HTTPS.*POST.*high.*volume.*external|HTTP.*POST.*exfil.*external.*IP|high.*volume.*POST.*same.*external|HTTPS.*data.*upload.*single.*IP|POST.*request.*volume.*external.*spike)" },
+      // THE SAME DEFECT AS THE PER-USER VOLUME RULE, in a different pack: a threshold
+      // of 100 per destination, in front of a pattern that required the proxy to have
+      // already called the volume high, a spike, or an exfiltration. A proxy writes
+      // ONE LINE PER REQUEST. Measured, both real records reached nothing:
+      //
+      //   squid    TCP_TUNNEL/200 8421 POST https://cdn-telemetry.example:443/upload
+      //              HIER_DIRECT/203.0.113.50
+      //   zscaler  action=Allowed url="https://files.example/upload" method=POST
+      //              reqsize=2097152 dstip=198.51.100.44
+      //
+      // The pattern now matches one POST, which is what the counter needs a hundred
+      // of, and the alert fires on the shape that matters: a hundred uploads to one
+      // destination inside the window, grouped by that destination.
+      //
+      // THE BARE ACCESS-LOG BRANCH WAS REMOVED AFTER THE PROBE. A first version also
+      // read `"POST /path HTTP/1.1"`, which is the shape a WEB SERVER writes for a
+      // request arriving AT us — and measured, that made an inbound WordPress exploit
+      // attempt (`"POST /wp-admin/admin-ajax.php?action=duplicator_download&file=
+      // ../../../../wp-config.php" 200`) count toward an EGRESS rule. Somebody
+      // attacking the website is not the website uploading data. What distinguishes an
+      // egress record is that it names a destination the request is going TO: a URL
+      // with a scheme, or an explicit method field beside one. The W3C/IIS proxy
+      // spelling `cs-method POST` stays, because that is a forward-proxy log.
+      { field: "message", operator: "regex", value: "(?i)(\\bPOST\\b[^\\n]{0,80}https?://|method[\"'=:\\s]{1,4}\"?POST\\b|cs-method[\\s=]{1,3}POST|\\bPUT\\b[^\\n]{0,80}https?://)" },
+      // Not a POST to our own estate, and not the browser noise that is a POST in
+      // name only. An internal destination is not an egress, and a telemetry or
+      // update endpoint posting all day is a tuning decision rather than a finding —
+      // which is what the policy bucket in the false-positive corpus is for.
+      { field: "message", operator: "not_regex", value: "(?i)(https?://(?:10\\.|127\\.|192\\.168\\.|172\\.(?:1[6-9]|2\\d|3[01])\\.|localhost|[^\\n/]{0,40}\\.internal\\b|[^\\n/]{0,40}\\.local\\b)|\\b(?:ocsp|crl|safebrowsing|telemetry\\.microsoft|windowsupdate|login\\.microsoftonline)\\b|\\bbeacon\\.gif\\b|/csp-report\\b)" },
     ],
     ruleLogic: { threshold: 100, groupBy: "dst_ip" },
     timeWindowMinutes: 10,
@@ -1391,7 +1419,52 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects abuse of admin privileges in Confluence or Jira for data collection or persistence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Confluence.*admin.*bulk.*space.*access|Jira.*admin.*data.*export.*unusual|Atlassian.*admin.*unusual.*action|Confluence.*space.*bulk.*export|Jira.*project.*data.*admin.*exfil)" },
+      // WHAT THIS REPLACED: five chains asking Atlassian to describe an administrator's
+      // own actions as "unusual" or an "exfil". It does not; it records the permission
+      // change. And this rule was one of THREE for the same finding on different
+      // platforms — `Zendesk/ServiceNow Admin Privilege Abuse` and `Git Repository
+      // Admin Access` — all three prose, all three firing on nothing. Measured against
+      // five real records of somebody being made an administrator:
+      //
+      //   confluence  action=admin_permission_granted … values=["SYSTEM_ADMIN"]
+      //   jira        action="User granted global permission" changedValues="[] -> [SYSTEM_ADMIN]"
+      //   zendesk     change_description="Role changed from End user to Administrator"
+      //   github      action=org.update_member user=bnorm permission=admin
+      //   gitlab      action="change_access_level" from=Developer to=Owner
+      //
+      // NONE of the five reached any rule anywhere in the library. For a business that
+      // runs on SaaS this is the privilege escalation that matters — an attacker with
+      // one session does not need a domain controller, they need the admin tick-box in
+      // the tool that holds the customer data — and nothing was watching it.
+      //
+      // The survivor is platform-neutral because the finding is. The other two are
+      // withdrawn, declared in RETIRED_RULE_NAMES.
+      { field: "message", operator: "regex", value: "(?i)(SYSTEM_ADMIN|SITE_ADMIN|\\badmin_permission_granted\\b|granted[\\s_-]+global[\\s_-]+permission|org\\.update_member|change_access_level|\\brole[\\s_-]?(?:chang|updat|set)\\w{0,3}[^\\n]{0,40}(?:admin|owner|maintainer|super)|(?:permission|access[\\s_-]?level|role)[\"'=:\\s]{1,4}\"?(?:admin|owner|maintainer|site[\\s_-]?admin|global[\\s_-]?admin)\\b|add(?:ed)?[\\s_-]+(?:to|as)[\\s_-]+(?:site[\\s_-]?admins?|org(?:anization)?[\\s_-]?admins?|administrators?)\\b)" },
+      // Being made an administrator, not merely having been one. A record where an
+      // existing admin does ordinary work names the role too — every Atlassian audit
+      // line carries the actor's permissions — so the grant verb is required, and a
+      // role being REMOVED is the opposite finding.
+      //
+      // THE BOUNDARIES ARE `(?:\b|_)` AND NOT `\b`, which cost one of the five records.
+      // Confluence writes the action as `admin_permission_granted`, and `_` is a word
+      // character — so `\bgrant` has no boundary to match on and the grant verb was
+      // invisible in the one vendor spelling that puts it last. Measured: the Jira,
+      // Zendesk, GitHub and GitLab records all fired and the Confluence one did not.
+      // THE VERB HAS TO BE ATTACHED TO THE ROLE, which two of this batch's own decoys
+      // proved: a bare verb list matched `action="Page updated" … actorPermissions=
+      // "SYSTEM_ADMIN"` — an existing administrator editing a page, where the role is a
+      // property of the ACTOR and not the thing that changed. Every Atlassian audit line
+      // carries the actor's own permissions, so that shape is not rare, it is all of them.
+      // Both orders are read because the vendors differ: Jira writes "granted global
+      // permission", Confluence writes `admin_permission_granted`. The three action names
+      // are self-sufficient, because `org.update_member` and `change_access_level` ARE
+      // permission changes and need no verb beside them.
+      { field: "message", operator: "regex", value: "(?i)((?:grant|chang|updat|promot|assign|\\badd(?:ed)?\\b|\\bset\\b|creat)\\w{0,4}[^\\n]{0,60}(?:SYSTEM_ADMIN|SITE_ADMIN|permission|access[\\s_-]?level|\\brole\\b)|(?:SYSTEM_ADMIN|SITE_ADMIN|permission|access[\\s_-]?level|\\brole\\b)[^\\n]{0,60}(?:grant|chang|updat|assign|promot|->)|org\\.update_member|change_access_level|admin_permission_granted)" },
+      // `actorPermission` is excluded by name: it is Atlassian's key for WHO DID IT, not
+      // for what changed. And the demotion separator is `[\s_=:-]` rather than `[\s_-]`,
+      // which cost the other decoy — GitLab writes `to=Developer`, with an equals sign,
+      // so a lowered access level read as a grant.
+      { field: "message", operator: "not_regex", value: "(?i)(\\brevok|\\bremov|\\bdemot|\\bdowngrad|\\bdelet|->\\s*\\[?\\]|\\bto[\\s_=:-]+(?:End[\\s_-]?user|Guest|Viewer|Reporter|Developer|member|user)\\b|permission[\\s_=:\"\\']{1,4}(?:read|write|pull|push|triage)\\b|actorPermission)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1437,21 +1510,19 @@ export const RULES_PACK08: SeedRule[] = [
     mitreTactics: ["TA0008"],
     mitreTechniqueIds: ["T1599"],
   },
-  {
-    name: "Firewall Zone Bypass via Tunneling",
-    description: "Detects tunneling techniques used to bypass firewall zone controls.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(firewall.*zone.*bypass.*tunnel|tunnel.*through.*firewall.*zone|HTTP.*tunnel.*firewall.*evade|SOCKS.*proxy.*firewall.*bypass.*zone|zone.*policy.*bypass.*tunnel)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Firewall Zone Bypass via Network Tunneling",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1572"],
-  },
+  // "Firewall Zone Bypass via Tunneling" was WITHDRAWN here. Five wildcard prose
+  // chains — `firewall.*zone.*bypass.*tunnel`, `tunnel.*through.*firewall.*zone`,
+  // `zone.*policy.*bypass.*tunnel` — each requiring a firewall to report that its own
+  // zone policy had been circumvented. A firewall logs what it permitted or denied;
+  // the word "bypass" appears in its vocabulary only as a feature name.
+  //
+  // And every tunnelling technique a SIEM can actually see already has a rule that
+  // reads the evidence rather than the conclusion: `DNS Tunneling Indicator`,
+  // `DNS Tunneling over TXT/NULL Records`, `ICMP Tunneling / Covert Channel`,
+  // `SSH Tunneling for Internal Pivoting`, `GRE Tunnel to Unexpected Destination`,
+  // `IPv6 Tunneling over IPv4` and `Protocol Running on Non-Standard Port`. This rule
+  // added a seventh name for the category and no evidence of its own.
+  // Declared in RETIRED_RULE_NAMES.
 
   // ── Shadow IT & Unauthorized Assets ──────────────────────────────────────
   {
@@ -1478,7 +1549,39 @@ export const RULES_PACK08: SeedRule[] = [
       // -- which the switch logs, with the session number -- or an interface that has
       // entered promiscuous mode, which the kernel announces by name. Neither writes
       // the sentence "unauthorized network tap".
-      { field: "message", operator: "regex", value: "(?i)((monitor[\\s_-]?session|port[\\s_-]?mirror|\\bSPAN\\b|RSPAN|ERSPAN)[^\\n]{0,60}(add|creat|configur|enabl|modif)\\w{0,4}[^\\n]{0,70}(unauthori[sz]ed|unapproved|unexpected|no[\\s_-]?change[\\s_-]?(record|ticket)|out[\\s_-]of[\\s_-]band)|(promiscuous[\\s_-]?mode|\\bPROMISC\\b)[^\\n]{0,50}(enter|enabl|\\bset\\b)|entered[^\\n]{0,20}promiscuous|(mirror|span)[\\s_-]?(destination|session)[^\\n]{0,50}(unknown|rogue|unexpected))" },
+      //
+      // AND THE MIRROR HALF STILL COULD NOT FIRE, because it kept asking the switch to
+      // agree that the change was wrong. Every mirror branch required one of
+      // `unauthorised`, `unapproved`, `unexpected`, `no change ticket` or
+      // `out-of-band` within seventy characters. No switch writes any of those about
+      // its own configuration. Measured on the real records:
+      //
+      //   %SPANSESSION-5-CONFIGURED: monitor session 1 source interface Gi1/0/1 both
+      //     destination interface Gi1/0/24 configured by admin from 10.0.0.31   → NOTHING
+      //   erspan-id 101 source interface Gi1/0/5 destination ip 10.0.0.99 by netadmin → NOTHING
+      //
+      // so the promiscuous branch was carrying the whole rule, and somebody copying
+      // every packet on a switch port — including the remote case, where ERSPAN sends
+      // the copy to an address off the box — reached no rule at all.
+      //
+      // The qualifier is gone. A mirror session being CREATED is the finding; whether
+      // it was approved is the customer's tuning decision, and that is what the policy
+      // bucket in the false-positive corpus is for. What stays excluded is everything
+      // that is not a new mirror: removing one, showing one, and a configuration
+      // ARCHIVE or backup that merely contains the word.
+      { field: "message", operator: "regex", value: "(?i)((monitor[\\s_-]?session|port[\\s_-]?mirror|mirroring|\\bSPAN\\b|RSPAN|ERSPAN|erspan-id)[^\\n]{0,80}(add|creat|configur|enabl|modif|\\bsource\\b|destination)|(promiscuous[\\s_-]?mode|\\bPROMISC\\b)[^\\n]{0,50}(enter|enabl|\\bset\\b)|entered[^\\n]{0,20}promiscuous|(mirror|span)[\\s_-]?(destination|session)[^\\n]{0,50}(unknown|rogue|unexpected))" },
+      // The records that are not a tap being created. `no monitor session`, Cisco's
+      // own removal spelling, is the REMEDIATION — alerting on somebody taking the
+      // mirror away would report the fix as the attack.
+      // The windows are 80 characters and BOTH word orders are read, which the
+      // mutation pass forced. A switch's real removal event is
+      // `%SPANSESSION-5-REMOVED: monitor session 1 source interface Gi1/0/1
+      // destination interface Gi1/0/24 removed by admin` — the verb appears once
+      // before the session and once at the very end, and a 40-character window
+      // reached neither, so the first version of this clause did nothing and the
+      // record was kept quiet only by the positive, which the gate then proved by
+      // deleting this line and staying green.
+      { field: "message", operator: "not_regex", value: "(?i)(\\bno[\\s_-]monitor[\\s_-]?session|(?:monitor[\\s_-]?session|port[\\s_-]?mirror|erspan)[^\\n]{0,80}(remov|delet|disabl|shutdown|torn[\\s_-]?down)|(remov|delet|disabl|teardown|torn)\\w{0,4}[^\\n]{0,60}(monitor[\\s_-]?session|port[\\s_-]?mirror|mirror[\\s_-]?session|erspan)|\\bshow[\\s_-]monitor|running-config|startup-config|config[\\s_-]?(backup|archive|saved)|left[^\\n]{0,20}promiscuous)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1536,21 +1639,17 @@ export const RULES_PACK08: SeedRule[] = [
   },
 
   // ── Threat Intelligence - Emerging Campaigns ──────────────────────────────
-  {
-    name: "GenAI-Assisted Phishing Content Detected",
-    description: "Detects phishing emails with characteristics of AI-generated content (flawless grammar, no typos).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AI.*generated.*phishing|LLM.*phish.*email.*detect|GenAI.*phishing.*no.*typo|AI.*assisted.*phish.*campaign|machine.*generated.*phishing.*email)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "source" },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "AI-Generated Phishing Email Campaign Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566"],
-  },
+  // "GenAI-Assisted Phishing Content Detected" was WITHDRAWN here. Five wildcard
+  // prose chains asking a log to state that a message was WRITTEN BY A MODEL:
+  // `AI.*generated.*phishing`, `GenAI.*phishing.*no.*typo`,
+  // `machine.*generated.*phishing.*email`. No mail gateway publishes that verdict,
+  // because none can — detecting machine-authored prose is an unsolved problem, and
+  // the one heuristic the rule actually named ("no typos") describes most legitimate
+  // business mail. The finding underneath is just phishing, which several rules read
+  // on evidence the gateway does publish: the authentication result, the gateway's
+  // own disposition, the attachment type, the subject claiming a thread the recipient
+  // is already in. Whether a model helped write it changes nothing a responder does.
+  // Declared in RETIRED_RULE_NAMES.
   {
     name: "Living-Off-the-Cloud Attack Technique",
     description: "Detects attackers abusing legitimate cloud services as C2 to blend with normal traffic.",

@@ -151,7 +151,10 @@ async function main() {
 
     console.log("\n=== 5. source ===");
     const srv = read("server/threatHuntingRoutes.ts");
-    ok(/const results = await executeHuntQuery\(tenantId, query, queryType \?\? "exql", huntScopeOf\(hunt\.targetScope\)\);/.test(srv), "the queries route hands the hunt's own scope to the executor");
+    // executeHuntQuery answers { rows, error } since a refused query became a
+    // recorded refusal (tests/hunt-run-records-a-refused-query.test.ts); the
+    // scope argument is unchanged.
+    ok(/const \{ rows: results, error \} = await executeHuntQuery\(tenantId, query, queryType \?\? "exql", huntScopeOf\(hunt\.targetScope\)\);/.test(srv), "the queries route hands the hunt's own scope to the executor");
     ok(/if \(queryType === "exql"\) \{[\s\S]{0,900}?const result = await executeExQL\(withHuntScope\(query, scope\), tenantId\);/.test(srv), "the exql type runs through executeExQL with the window spliced in");
     ok((srv.match(/\.\.\.scoped,/g) ?? []).length === 2 && /AND \$\{inArray\(securityLogs\.source, scope\.sources\)\}/.test(srv), "the IOC, keyword and regex paths all carry the scope predicates");
     const page = read("client/src/pages/threat-hunting.tsx");

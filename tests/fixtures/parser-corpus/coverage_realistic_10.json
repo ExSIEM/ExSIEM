@@ -25,9 +25,7 @@
     "wantSourceIp": "198.51.100.24",
     "wantFields": {
       "category": "*",
-      "user": "*",
-      "action": "*"
-    }
+      "user": "*", "httpMethod": "*"}
   },
   {
     "label": "alb-access-log",

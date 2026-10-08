@@ -16,6 +16,7 @@ import {
   Shield, Globe, RefreshCw, Plus, Trash2, AlertTriangle, CheckCircle,
   XCircle, Clock, Database, Loader2, Rss, Zap, Activity
 } from "lucide-react";
+import { formatNumber, formatTime } from "@/lib/clock";
 
 interface ThreatFeed {
   id: string;
@@ -144,7 +145,7 @@ export default function ThreatIntelHub() {
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-sm text-muted-foreground">Total IOCs</p>
-                  <p className="text-3xl font-bold text-emerald-600">{feedStats === undefined ? "—" : feedStats.totalIocs.toLocaleString()}</p>
+                  <p className="text-3xl font-bold text-emerald-600">{feedStats === undefined ? "—" : formatNumber(feedStats.totalIocs)}</p>
                 </div>
                 <Database className="h-8 w-8 text-emerald-500" />
               </div>
@@ -239,13 +240,13 @@ export default function ThreatIntelHub() {
                   </div>
                   <div className="flex items-center gap-4 text-xs text-muted-foreground">
                     <div className="text-right">
-                      <p>{feed.iocCount.toLocaleString()} IOCs</p>
+                      <p>{formatNumber(feed.iocCount)} IOCs</p>
                       <p>Every {feed.pollIntervalMinutes}min</p>
                     </div>
                     {feed.lastPollAt && (
                       <div className="text-right">
                         <p>Last poll</p>
-                        <p>{feed.lastPollAt && !isNaN(new Date(feed.lastPollAt).getTime()) ? new Date(feed.lastPollAt).toLocaleTimeString() : "—"}</p>
+                        <p>{formatTime(feed.lastPollAt)}</p>
                       </div>
                     )}
                     <ContentDevOnly>

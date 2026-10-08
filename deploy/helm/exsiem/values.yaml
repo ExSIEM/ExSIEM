@@ -149,6 +149,12 @@ config:
   ingestSpoolEnabled: true
   # Air-gapped: no feed, update-check or licence pings.
   offline: false
+  # OSV_MIRROR_ECOSYSTEMS: what the local vulnerability mirror keeps. "auto,starter"
+  # fetches the supported releases of the mainstream distributions (about 1 GB,
+  # mostly Ubuntu) in the background once the pod is up and adds whatever the fleet
+  # runs; "auto" alone fetches only for releases registered hosts run. See
+  # docs/CONFIGURATION.md → "The local vulnerability data mirror".
+  osvMirrorEcosystems: "auto,starter"
   # Any further plain env vars (key: value) for the ConfigMap. NEVER a secret.
   extra: {}
 

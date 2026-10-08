@@ -151,6 +151,37 @@ export function parseCEF(line: string): NormalizedLog | null {
   if (cefSrcUser) cefPut("targetUser", cefDstUser, 128);
   const cefMethod = extensions.requestMethod?.trim();
   if (cefMethod && /^[A-Za-z]{3,10}$/.test(cefMethod)) cefDetection.httpMethod = cefMethod.toUpperCase();
+  // CEF's `shost`/`dhost` are the Source and Destination HOST NAME, and this
+  // lane has one hostname column — the asset — so the PEER's name reached
+  // storage only as an untyped residual label harvested out of the raw text.
+  // `source.domain` and `destination.domain` are first-class ExNorm fields that
+  // list `shost`/`dhost` among their own ingest spellings, so the values were
+  // being dropped one key-name away from the columns that mean them: of the
+  // corpus's CEF lines, four name a destination host (`www.example.com`,
+  // `malware.example.com`, `esm.corp.example`, `fileserver01`) and three a
+  // source host (`WIN10-ENG-05`, `WKS-RL01`, `host-66`), and all seven columns
+  // were empty. A proxy or WAF record whose destination host is
+  // `malware.example.com` could not be found by filtering on the destination.
+  //
+  // The `hostname` chain below is NOT changed. It prefers the source/
+  // destination host over the reporting device, which the comment there records
+  // as a deliberate choice with its own evidence; this adds the peer columns
+  // beside it rather than reordering anything.
+  //
+  // Shape-guarded, because products do reuse these keys for something else:
+  // Meraki sends a MAC address in `dhost` and others send an IP. An address has
+  // a typed column of its own and must not be restated in a text one under a
+  // different meaning.
+  const cefHostName = (v: string | undefined): string | undefined => {
+    const s = v?.trim();
+    if (!s || s.length > 253) return undefined;
+    if (safeIp(s)) return undefined;                                           // an address, not a name
+    if (/^[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}$/.test(s)) return undefined;  // a MAC
+    if (/^\d+$/.test(s)) return undefined;                                     // an id
+    return /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(s) ? s : undefined;
+  };
+  cefPut("sourceHostName", cefHostName(extensions.shost ?? extensions.sourceHostName), 253);
+  cefPut("destinationHostName", cefHostName(extensions.dhost ?? extensions.destinationHostName), 253);
 
   // Collect any file hashes that the device emits as named CEF extensions.
   // Different vendors use different keys: fileHash (Palo Alto), oldFileHash,
@@ -2957,8 +2988,26 @@ export function parseFortinet(line: string): NormalizedLog | null {
          fields.srcip && fields.dstip
            ? `${fields.srcip} → ${fields.dstip}${fields.dstport ? ":" + fields.dstport : ""}` : "",
          fields.policyid ? `policy=${fields.policyid}` : ""].filter(Boolean).join(" ")
+      // THE VPN SUBTYPE HAS NO `msg=`, SO IT LANDS HERE — and this branch named
+      // neither the person nor the address. FortiGate writes a VPN event as
+      //   type="event" subtype="vpn" logdesc="SSL VPN tunnel up" action="tunnel-up"
+      //   user="jdoe" remip=185.220.101.45 tunneltype="ssl-web" group="corp-vpn"
+      // where the remote address is `remip=` and NOT `srcip=`, and the description is
+      // in `logdesc=`. Measured, that composed to `event/vpn: tunnel-up`: the typed
+      // columns were right (sourceIp already reads remip, user already reads user)
+      // but the message a responder opens said only that a tunnel came up — not whose,
+      // and not from where. For a VPN login that is the entire content of the event.
       : `${type || "fortinet"}/${subtype || "log"}: ${fields.action || "log"}${
-            fields.srcip || fields.src ? ` src=${fields.srcip || fields.src}` : ""
+            fields.logdesc ? ` ${fields.logdesc}` : ""
+         }${
+            fields.user || fields.srcuser ? ` user=${fields.user || fields.srcuser}` : ""
+         }${
+            fields.srcip || fields.src ? ` src=${fields.srcip || fields.src}`
+              : fields.remip ? ` src=${fields.remip}` : ""
+         }${
+            fields.tunneltype ? ` tunnel=${fields.tunneltype}` : ""
+         }${
+            fields.group ? ` group=${fields.group}` : ""
          }${
             fields.dstip || fields.dst ? ` dst=${fields.dstip || fields.dst}` : ""
          }${
@@ -3886,10 +3935,19 @@ export function parseZeek(line: string): NormalizedLog | null {
   // the connection outcome — the closest thing conn records have to an
   // action. http.log's method IS the request action.
   const connState = fields[off + 11];
-  const zeekAction = logTypeResolved === "http" ? httpMethod
-    : logTypeResolved === "conn" && connState && connState !== "-" && /^[A-Za-z0-9]{1,8}$/.test(connState)
-      ? connState
-      : undefined;
+  // The comment above claimed "http.log's method IS the request action". It is
+  // not: a method says what was requested, not whether it was allowed, and Zeek
+  // is an OBSERVER — it permits and refuses nothing, which is the property
+  // tests/observer-parsers-invent-no-verdict.ts exists to keep. So `action=GET`
+  // read as a verdict, on a record whose verdict is that there is none. The
+  // method moves to the column that means it (fields.httpMethod) and the action
+  // stays empty. conn_state is different and stays: SF, REJ, RSTO and S0 are
+  // the connection's own outcome, which is the closest thing a conn record has.
+  const zeekAction = logTypeResolved === "conn" && connState && connState !== "-" && /^[A-Za-z0-9]{1,8}$/.test(connState)
+    ? connState
+    : undefined;
+  const zeekMethod = logTypeResolved === "http" && typeof httpMethod === "string"
+    && /^[A-Za-z]{3,10}$/.test(httpMethod) ? httpMethod.toUpperCase() : undefined;
 
   return {
     timestamp: vendorTime(ts * 1000),
@@ -3905,6 +3963,7 @@ export function parseZeek(line: string): NormalizedLog | null {
     // corrupted protocol analytics; the version stays in the message.
     protocol: safeProto(logTypeResolved === "http" ? "http" : logTypeResolved === "ssl" ? "tcp" : protoToken),
     action: zeekAction,
+    ...(zeekMethod ? { fields: { httpMethod: zeekMethod } } : {}),
     rawLine: line,
     parserUsed: `zeek-${logTypeResolved}`,
   };
@@ -4228,10 +4287,33 @@ export function parseCloudTrail(obj: any): NormalizedLog | null {
       // head is kept; a digest of the WHOLE key is appended when it is clipped.
       ...(typeof obj.requestParameters?.key === "string" && obj.requestParameters.key
         ? { objectKey: canonicalObjectIdentity(obj.requestParameters.key) } : {}),
+      // The cloud tenancy of the call, under the key names the ExNorm ingest
+      // lists for `cloud.*` already read. CloudTrail is AWS by definition, so
+      // the provider is stated rather than inferred from a value — which is how
+      // `awsRegion` once became `cloud.provider = "us-east-1"`.
+      cloudProvider: "aws",
+      ...(typeof (obj.recipientAccountId ?? obj.userIdentity?.accountId) === "string"
+        && (obj.recipientAccountId ?? obj.userIdentity?.accountId)
+        ? { accountId: String(obj.recipientAccountId ?? obj.userIdentity?.accountId) } : {}),
+      ...(typeof obj.awsRegion === "string" && obj.awsRegion ? { cloud_region: obj.awsRegion } : {}),
+      ...(typeof obj.eventSource === "string" && obj.eventSource ? { cloud_service: obj.eventSource } : {}),
     },
-    // CloudTrail's recipientAccountId is the target AWS account; promote it
-    // to hostname so cross-account abuse is visible in the standard field.
-    hostname: obj.recipientAccountId,
+    // CloudTrail's recipientAccountId is the target AWS account, and it used to
+    // be promoted to `hostname` "so cross-account abuse is visible in the
+    // standard field" — because at the time no column meant an account. The
+    // cost was a fleet of machines named `123456789012`: eleven corpus records
+    // reached storage with `host.hostname` and `host.name` set to an AWS
+    // account number, so every asset view, every "which machine" query and
+    // every host-keyed correlation carried an account id as a host.
+    //
+    // `cloud.account.id` is now a first-class ExNorm field and its ingest list
+    // names `recipientAccountId` outright, so the motive is served better by
+    // the column that means it — and a CloudTrail API call genuinely has no
+    // host, which an empty host column states honestly. The region, service and
+    // provider come along with it; the backfill in postParseBackfills would
+    // find all four from the raw line anyway, and stating them here is what
+    // makes this parser's own answer the authoritative one.
+    hostname: undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "cloudtrail",
   };
@@ -4808,7 +4890,13 @@ export function parseGCPAuditLog(obj: any): NormalizedLog | null {
       // which service account — and it was dropped entirely, so a record
       // saying an IAM policy was rewritten did not say on what.
       ...(payload.resourceName ? { targetObject: String(payload.resourceName).slice(0, 256) } : {}),
-      ...(payload.serviceName ? { cloudService: String(payload.serviceName).slice(0, 96) } : {}),
+      // `cloud_service`, not `cloudService`. The ExNorm ingest list for
+      // `cloud.service.name` reads `cloud_service`; `cloudService` is in that
+      // field's ALIASES, which the query side resolves and the ingest pick does
+      // not — so this write reached `labels.cloudService` and never the column,
+      // and it made one concept two `fields.*` spellings once the cloud
+      // backfill began writing the other (invariant 3el).
+      ...(payload.serviceName ? { cloud_service: String(payload.serviceName).slice(0, 96) } : {}),
       ...(obj?.resource?.labels?.project_id
         ? { accountId: String(obj.resource.labels.project_id).slice(0, 64) } : {}),
       // `authorizationInfo[].granted` is GCP's own statement of whether the
@@ -4866,10 +4954,17 @@ export function parseCloudflare(obj: any): NormalizedLog | null {
       obj.EdgeResponseStatus ? ` status=${obj.EdgeResponseStatus}` : ""}`,
     sourceIp: safeIp(obj.ClientIP),
     // HTTP-request datasets carry no Action field: use the WAF verdict when
-    // meaningful ("unknown" = WAF not engaged), else the request method.
+    // meaningful ("unknown" = WAF not engaged). The REQUEST METHOD used to be
+    // the last resort here, and it is not a verdict — `action=GET` said the
+    // request was permitted when nothing had decided anything. It moves to the
+    // column that means it, below, which is also where it was MISSING: this
+    // record stated `ClientRequestMethod: "GET"` and nothing read it, so when
+    // the action column stopped accepting a method the value had nowhere left
+    // to be.
     action: obj.Action
-      ?? (obj.WAFAction && obj.WAFAction !== "unknown" ? obj.WAFAction : undefined)
-      ?? obj.ClientRequestMethod,
+      ?? (obj.WAFAction && obj.WAFAction !== "unknown" ? obj.WAFAction : undefined),
+    ...(typeof obj.ClientRequestMethod === "string" && /^[A-Za-z]{3,10}$/.test(obj.ClientRequestMethod)
+      ? { fields: { httpMethod: obj.ClientRequestMethod.toUpperCase() } } : {}),
     protocol: "http",
     rawLine: JSON.stringify(obj),
     parserUsed: "cloudflare",

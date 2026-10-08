@@ -5,16 +5,20 @@ import { Link, useLocation } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import {
-  Shield, Bell, Globe, Settings, ChevronLeft, ChevronRight, ChevronDown,
-  RefreshCw, User, Lock, Building2, LogOut, Moon, Sun, Check,
+  Shield, Globe, Settings, ChevronLeft, ChevronRight, ChevronDown,
+  RefreshCw, User, Lock, Building2, LogOut, Moon, Sun, Check, Clock,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole } from "@/hooks/useRole";
 import { NAV_SECTIONS, effectiveMinRole, titleCaseRoute, defaultCollapsedSections } from "@/lib/navigation";
+import { documentTitleFor } from "@/lib/documentTitle";
 import { ReadinessStrip } from "@/components/ReadinessCard";
 import { GlobalSearch } from "@/components/GlobalSearch";
 import { DashboardTabs } from "@/components/DashboardTabs";
+import { InboxBell } from "@/components/InboxBell";
 import { useTheme } from "@/contexts/ThemeContext";
+import { useClockPreference } from "@/hooks/useClockPreference";
+import { zoneLabel } from "@/lib/clock";
 import { Button } from "@/components/ui/button";
 // Lazy: LiveEpsWidget pulls recharts + framer-motion (~560K of JS) that the
 // pre-auth login card never uses; statically importing it put both in the
@@ -208,33 +212,50 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
             {!sectionFolded && section.items.map((item) => {
               const isActive = location === item.href || location.startsWith(item.href + "/");
               const isCriticalBadge = item.badge === "critical";
+              const showBadge = isCriticalBadge && criticalCount > 0;
+              const badgeTitle = `${criticalCount} critical active offense${criticalCount === 1 ? "" : "s"} — open the critical queue`;
               return (
-                <Link key={`${section.label}-${item.href}`} href={item.href}>
-                  <a
-                    className={cn(
-                      "relative flex items-center gap-2.5 mx-1.5 rounded",
-                      "text-xs font-medium transition-colors duration-100",
-                      collapsed ? "justify-center h-9 w-9 mx-auto" : "h-8 px-2.5",
-                      isActive
-                        ? "bg-sky-500/10 text-sky-400"
-                        : "text-slate-400 hover:bg-sidebar-accent hover:text-slate-200",
-                    )}
-                    title={collapsed ? item.label : undefined}
-                  >
-                    <item.icon className={cn("shrink-0", collapsed ? "h-4 w-4" : "h-3.5 w-3.5")} />
-                    {!collapsed && (
-                      <span className="flex-1 truncate">{item.label}</span>
-                    )}
-                    {!collapsed && isCriticalBadge && criticalCount > 0 && (
-                      <span className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold bg-red-500/20 text-red-400 font-mono">
-                        {criticalCount > 99 ? "99+" : criticalCount}
-                      </span>
-                    )}
-                    {collapsed && isCriticalBadge && criticalCount > 0 && (
-                      <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-red-500" />
-                    )}
-                  </a>
-                </Link>
+                <div key={`${section.label}-${item.href}`} className={cn("relative", collapsed && "w-9 mx-auto")}>
+                  <Link href={item.href}>
+                    <a
+                      className={cn(
+                        "relative flex items-center gap-2.5 mx-1.5 rounded",
+                        "text-xs font-medium transition-colors duration-100",
+                        collapsed ? "justify-center h-9 w-9 mx-auto" : "h-8 px-2.5",
+                        !collapsed && showBadge && "pr-10",
+                        isActive
+                          ? "bg-sky-500/10 text-sky-400"
+                          : "text-slate-400 hover:bg-sidebar-accent hover:text-slate-200",
+                      )}
+                      title={collapsed ? item.label : undefined}
+                    >
+                      <item.icon className={cn("shrink-0", collapsed ? "h-4 w-4" : "h-3.5 w-3.5")} />
+                      {!collapsed && (
+                        <span className="flex-1 truncate">{item.label}</span>
+                      )}
+                    </a>
+                  </Link>
+                  {/* The badge is its own link — the critical queue, not the
+                      page the row opens — placed beside the row rather than
+                      nested in it (an anchor inside an anchor is not HTML). */}
+                  {showBadge && (
+                    <Link href={offenseQueueHref("critical")}>
+                      <a
+                        className={cn(
+                          "absolute",
+                          collapsed
+                            ? "-top-0.5 -right-0.5 h-2 w-2 rounded-full bg-red-500"
+                            : "right-3 top-1/2 -translate-y-1/2 rounded px-1.5 py-0.5 text-[9px] font-bold bg-red-500/20 text-red-400 font-mono hover:bg-red-500/40",
+                        )}
+                        title={badgeTitle}
+                        aria-label={badgeTitle}
+                        data-testid="sidebar-critical-badge"
+                      >
+                        {!collapsed && (criticalCount > 99 ? "99+" : criticalCount)}
+                      </a>
+                    </Link>
+                  )}
+                </div>
               );
             })}
           </div>
@@ -263,7 +284,21 @@ interface TopBarProps {
 interface SystemStatus {
   threatScore: number;
   systemStatus: string;
+  /** Active offenses (open / new / investigating) — what the bell counts. */
   recentAlerts: number;
+  /** The most severe ACTIVE offense; the light reads this, not an average. */
+  topActiveSeverity?: "critical" | "high" | "medium" | "low" | null;
+  riskLevel?: "high" | "elevated" | "nominal";
+}
+
+/**
+ * Where the top-bar risk light and the sidebar badge send a click: the offense
+ * queue narrowed to the severity that lit them. The queue's URL state
+ * (OFFENSE_QUEUE_SPEC) takes one `severity`; its bare path is every active
+ * status, so no `status` key is needed to mean "the active queue".
+ */
+export function offenseQueueHref(severity?: string | null): string {
+  return severity === "critical" || severity === "high" ? `/offenses?severity=${severity}` : "/offenses";
 }
 
 // Superadmin-only tenant view switcher. Lets a superadmin scope the whole app
@@ -398,6 +433,7 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
   const { user } = useAuth();
   const { roleLabel, role } = useRole();
   const { theme, toggleTheme } = useTheme();
+  const { clock, setClock } = useClockPreference();
   const [location] = useLocation();
 
   const { data: systemStatus } = useQuery<SystemStatus>({
@@ -407,11 +443,21 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
     retry: false,
   });
 
-  const score = (systemStatus?.threatScore ?? 0) * 10;
+  // The light is the MOST SEVERE active offense, read off the server's
+  // `riskLevel`. It used to scale an AVERAGE severity weight (×10, >70 high,
+  // >40 elevated), so one critical among twenty lows read NOMINAL and every
+  // low offense that arrived lowered the light.
+  const topSeverity = systemStatus?.topActiveSeverity ?? null;
+  const riskLevel = systemStatus?.riskLevel ?? "nominal";
   const threat =
-    score > 70 ? { dot: "bg-red-500",   text: "text-red-700 dark:text-red-400",   label: "HIGH RISK" }
-    : score > 40 ? { dot: "bg-amber-500", text: "text-amber-700 dark:text-amber-400", label: "ELEVATED" }
+    riskLevel === "high" ? { dot: "bg-red-500",   text: "text-red-700 dark:text-red-400",   label: "HIGH RISK" }
+    : riskLevel === "elevated" ? { dot: "bg-amber-500", text: "text-amber-700 dark:text-amber-400", label: "ELEVATED" }
     : { dot: "bg-green-500", text: "text-green-700 dark:text-green-400", label: "NOMINAL" };
+  const threatTitle =
+    topSeverity === "critical" ? "A critical offense is active — open the critical queue"
+    : topSeverity === "high" ? "A high offense is active — open the high queue"
+    : topSeverity ? `Highest active offense severity: ${topSeverity}`
+    : "No active offenses";
 
   const initials = (() => {
     const u = user as { firstName?: string; lastName?: string; email?: string } | undefined;
@@ -427,6 +473,14 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
   // Playbooks", "Siem Alerts", "Mitre Coverage" — on 21 routes, each one
   // directly above a page header that spelled the same name correctly.
   const pageLabel = titleCaseRoute(location);
+
+  // The browser tab follows the route — "Cases · 9f3c1a2b · ExSIEM" — from
+  // the same title helper as the header above, so the two cannot disagree.
+  // Nothing in the client ever set document.title before: every tab, history
+  // entry and bookmark read index.html's one static title.
+  useEffect(() => {
+    document.title = documentTitleFor(location);
+  }, [location]);
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-3 px-3 bg-background border-b border-border">
@@ -457,13 +511,19 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
           role === "superadmin" ? <TenantSwitcher /> : <GrantedTenantSwitcher />
         )}
 
-        {/* Threat level */}
-        <div className="flex items-center gap-1.5">
+        {/* Threat level — a link into the queue that lit it */}
+        <Link
+          href={offenseQueueHref(topSeverity)}
+          className="flex items-center gap-1.5 rounded px-1 hover:bg-muted/60"
+          title={threatTitle}
+          aria-label={`${threat.label} — ${threatTitle}`}
+          data-testid="risk-light"
+        >
           <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", threat.dot)} />
           <span className={cn("text-[10px] font-semibold uppercase tracking-wider hidden sm:block", threat.text)}>
             {threat.label}
           </span>
-        </div>
+        </Link>
 
         {/* Refresh */}
         <Button
@@ -476,17 +536,13 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
           <RefreshCw className={cn("h-3.5 w-3.5", isRefreshing && "animate-spin")} />
         </Button>
 
-        {/* Alert count */}
-        {(systemStatus?.recentAlerts ?? 0) > 0 && (
-          <Link
-            href="/siem-alerts"
-            className="relative flex items-center"
-            aria-label={`SIEM alerts — ${systemStatus?.recentAlerts ?? 0} recent`}
-          >
-            <Bell className="h-4 w-4 text-muted-foreground hover:text-foreground transition-colors" />
-            <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-amber-500" />
-          </Link>
-        )}
+        {/* The bell is the caller's personal inbox (InboxBell): unread count,
+            the latest notifications with their links, mark-read, mark-all.
+            `recentAlerts` — the server's count of OFFENSES still in the queue
+            (open / new / investigating) — is what the bell alone used to show;
+            it is the menu's last row now, and the amber dot when nothing is
+            unread, so the tenant-wide signal is kept beside the personal one. */}
+        <InboxBell activeOffenses={systemStatus?.recentAlerts ?? 0} offenseQueueHref={offenseQueueHref(null)} />
 
         {/* User avatar + dropdown with logout */}
         <DropdownMenu>
@@ -536,6 +592,27 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
             >
               {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
               {theme === "dark" ? "Light mode" : "Dark mode"}
+            </DropdownMenuItem>
+            {/* The clock preference: every timestamp in the UI is rendered in this
+                zone and hour cycle, with the zone named on the value. Per browser
+                (localStorage), applied to every open page at once. */}
+            <DropdownMenuItem
+              className="flex items-center gap-2 cursor-pointer"
+              onSelect={(e) => { e.preventDefault(); setClock({ zone: clock.zone === "utc" ? "local" : "utc" }); }}
+              title={`Timestamps are shown in ${clock.zone === "utc" ? "UTC" : `your browser's zone (${zoneLabel(undefined, clock)})`} — select to switch`}
+              data-testid="clock-zone-item"
+            >
+              <Clock className="h-3.5 w-3.5" />
+              {clock.zone === "utc" ? `Show times in local (${zoneLabel(undefined, { zone: "local", hour12: clock.hour12 })})` : "Show times in UTC"}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              className="flex items-center gap-2 cursor-pointer"
+              onSelect={(e) => { e.preventDefault(); setClock({ hour12: !clock.hour12 }); }}
+              title={`Timestamps use the ${clock.hour12 ? "12-hour" : "24-hour"} clock — select to switch`}
+              data-testid="clock-hour-cycle-item"
+            >
+              <Clock className="h-3.5 w-3.5" />
+              {clock.hour12 ? "Use 24-hour clock" : "Use 12-hour clock"}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
@@ -594,13 +671,21 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   // list. Fetching up to 500 offenses on every page just to count criticals was
   // wasteful app-wide AND wrong (the client tally over the capped page
   // under-reported on busy tenants). `/api/offenses/counts` aggregates in SQL.
-  const { data: offenseCounts } = useQuery<{ activeCritical?: number }>({
+  //
+  // It is the CRITICAL badge (navigation.ts: `badge: "critical"`, rendered red),
+  // so it counts critical active offenses — `activeBySeverity.critical`, not
+  // `activeCritical`, which folds high in — and its click opens the queue
+  // narrowed to exactly that. The shell's default is refetchOnWindowFocus:false
+  // with no interval, so without the interval below the number was whatever it
+  // read when the tab was opened, for the whole shift.
+  const { data: offenseCounts } = useQuery<{ activeCritical?: number; activeBySeverity?: { critical?: number } }>({
     queryKey: ["/api/offenses/counts"],
     staleTime: 60_000,
+    refetchInterval: 60_000,
     retry: false,
   });
 
-  const criticalCount = offenseCounts?.activeCritical ?? 0;
+  const criticalCount = offenseCounts?.activeBySeverity?.critical ?? 0;
 
   const toggle = () => {
     setCollapsed((prev) => {

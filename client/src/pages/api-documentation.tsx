@@ -31,6 +31,7 @@ import {
   ClipboardCheck,
   AlertTriangle
 } from "lucide-react";
+import { formatDateTime } from "@/lib/clock";
 
 interface APISection {
   id: string;
@@ -311,7 +312,7 @@ export default function APIDocumentation() {
                   )}
                   {docsMeta.spec.modified && (
                     <span className="block text-xs opacity-80 mt-1">
-                      Spec generated {new Date(docsMeta.spec.modified).toLocaleString()}
+                      Spec generated {formatDateTime(docsMeta.spec.modified)}
                       {typeof docsMeta.spec.bytes === "number" ? ` · ${(docsMeta.spec.bytes / 1024).toFixed(0)} KB` : ""}
                     </span>
                   )}

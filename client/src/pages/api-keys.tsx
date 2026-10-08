@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { useExternalAddress } from "@/hooks/useExternalAddress";
 import { ExternalAddressNotice } from "@/components/ExternalAddressNotice";
+import { formatDate, formatNumber } from "@/lib/clock";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 interface ApiKey {
@@ -64,7 +65,7 @@ function rel(ts: string | null): string {
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
   if (s < 86400 * 30) return `${Math.floor(s / 86400)}d ago`;
-  return new Date(ts).toLocaleDateString();
+  return formatDate(ts);
 }
 const toneClass: Record<string, string> = {
   green: "bg-green-100 text-green-700 dark:bg-green-950/30 dark:text-green-400 border-green-500/30",
@@ -320,12 +321,12 @@ export default function ApiKeys() {
                           <TableCell className="text-xs text-muted-foreground">
                             <div className="flex items-center gap-1"><Network className="h-3 w-3" />{k.allowedIps?.length ? `${k.allowedIps.length} IP rule(s)` : "any IP"}</div>
                             {k.rateLimitPerMin ? <div className="flex items-center gap-1"><Activity className="h-3 w-3" />{k.rateLimitPerMin}/min</div> : null}
-                            {k.expiresAt ? <div className="flex items-center gap-1"><Clock className="h-3 w-3" />exp {new Date(k.expiresAt).toLocaleDateString()}</div> : <div>no expiry</div>}
+                            {k.expiresAt ? <div className="flex items-center gap-1"><Clock className="h-3 w-3" />exp {formatDate(k.expiresAt)}</div> : <div>no expiry</div>}
                           </TableCell>
                           <TableCell className="text-sm text-foreground/80">
                             {rel(k.lastUsedAt)}{k.lastUsedIp && <div className="text-xs text-muted-foreground font-mono">{k.lastUsedIp}</div>}
                           </TableCell>
-                          <TableCell className="text-sm text-foreground/80">{(k.usageCount ?? 0).toLocaleString()}</TableCell>
+                          <TableCell className="text-sm text-foreground/80">{formatNumber((k.usageCount ?? 0))}</TableCell>
                           <TableCell>
                             <Badge className={toneClass[st.tone]}>{st.label}</Badge>
                             {st.warn && <div className="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5">{st.warn}</div>}

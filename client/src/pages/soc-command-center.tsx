@@ -2,7 +2,8 @@ import { useState, useCallback, useMemo, useEffect } from "react";
 import { ThreatWorldMap } from "@/components/ThreatWorldMap";
 import { RoleGuard } from "@/components/RoleGuard";
 import { ExecutiveReportButton } from "@/components/ExecutiveReportButton";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { slaChipFor } from "@/lib/slaRemaining";
 import { useLocation } from "wouter";
 import {
   AreaChart,
@@ -64,6 +65,8 @@ interface Offense {
   firstSeen: string;
   lastUpdated: string;
   createdAt: string;
+  /** Set by the offense list route from the tenant's SLA policy; absent when none applies. */
+  slaDeadline?: string | null;
 }
 
 interface AttackChain {
@@ -153,96 +156,32 @@ function timeAgo(iso: string): string {
   return `${days}d ago`;
 }
 
-/** SLA hours by severity. Returns hours remaining (negative = breached). */
-function slaHoursRemaining(offense: Offense): number {
-  const slaMap: Record<string, number> = {
-    critical: 8,
-    high:     24,
-    medium:   72,
-    low:      168,
-  };
-  const slaHours = slaMap[offense.severity?.toLowerCase()] ?? 72;
-  const createdMs = offense.createdAt ? new Date(offense.createdAt).getTime() : NaN;
-  if (isNaN(createdMs)) return 0;
-  const deadline = createdMs + slaHours * 3_600_000;
-  return (deadline - Date.now()) / 3_600_000;
+/**
+ * The server's aggregates for this page (GET /api/soc-command-center/overview).
+ * The timeline, category breakdown, attack-source table and MTTD used to be
+ * built in the browser from `/api/offenses?limit=50` — the 50 most recently
+ * UPDATED offenses, whatever their age or status — so on any tenant past fifty
+ * offenses every one of those views was a sample of what had been touched
+ * lately. They are now counted in SQL over every offense CREATED in the
+ * window; the workload strip is the whole active queue.
+ */
+const OVERVIEW_DAYS = 7;
+
+interface SocOverview {
+  window: { days: number; since: string; until: string };
+  activeDefinition: string;
+  timeline: Array<{ date: string; label: string; critical: number; high: number; medium: number; low: number }>;
+  categories: Array<{ name: string; count: number; topSeverity: string }>;
+  sources: Array<{ source: string; type: string; count: number; severity: string; lastSeen: string | null }>;
+  workload: { entries: Array<{ assignedTo: string | null; count: number }>; total: number };
+  mttd: { avgHours: number | null; samples: number };
 }
 
-function formatSla(hours: number): { label: string; color: string } {
-  if (hours < 0)  return { label: `BREACHED ${Math.abs(hours).toFixed(1)}h`, color: "text-red-500" };
-  if (hours < 2)  return { label: `${(hours * 60).toFixed(0)}m left`, color: "text-red-400" };
-  if (hours < 8)  return { label: `${hours.toFixed(1)}h left`, color: "text-orange-400" };
-  return { label: `${hours.toFixed(0)}h left`, color: "text-green-400" };
-}
-
-/** Build 7-day timeline data bucketed by day-of-week */
-function buildTimeline(offenses: Offense[]) {
-  const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  const now  = new Date();
-  const buckets: Record<string, { label: string; critical: number; high: number; medium: number; low: number }> = {};
-
-  for (let i = 6; i >= 0; i--) {
-    const d = new Date(now);
-    d.setDate(d.getDate() - i);
-    const key = d.toDateString();
-    buckets[key] = { label: days[d.getDay()], critical: 0, high: 0, medium: 0, low: 0 };
-  }
-
-  for (const o of offenses) {
-    const key = new Date(o.createdAt).toDateString();
-    if (buckets[key]) {
-      const sev = o.severity?.toLowerCase() as keyof typeof buckets[typeof key];
-      if (sev === "critical" || sev === "high" || sev === "medium" || sev === "low") {
-        buckets[key][sev]++;
-      }
-    }
-  }
-
-  return Object.values(buckets);
-}
-
-/** Compute mean time to detect: avg(createdAt - firstSeen) in hours */
-function computeMTTD(offenses: Offense[]): string {
-  const deltas = offenses
-    .filter((o) => o.firstSeen && o.createdAt)
-    .map((o) => (new Date(o.createdAt).getTime() - new Date(o.firstSeen).getTime()) / 3_600_000)
-    .filter((d) => d >= 0);
-  if (!deltas.length) return "N/A";
-  const avg = deltas.reduce((a, b) => a + b, 0) / deltas.length;
-  if (avg < 1) return `${(avg * 60).toFixed(0)}m`;
-  return `${avg.toFixed(1)}h`;
-}
-
-/** Aggregate offenses by category */
-function buildCategoryData(offenses: Offense[]) {
-  const counts: Record<string, { count: number; dominant: string; scores: number[] }> = {};
-  for (const o of offenses) {
-    const cat = o.category || "unknown";
-    if (!counts[cat]) counts[cat] = { count: 0, dominant: o.severity, scores: [] };
-    counts[cat].count++;
-    counts[cat].scores.push(o.riskScore ?? 0);
-  }
-  return Object.entries(counts)
-    .map(([name, d]) => ({
-      name,
-      count:  d.count,
-      fill:   severityColor(d.dominant),
-    }))
-    .sort((a, b) => b.count - a.count);
-}
-
-/** Analyst workload from assignedTo */
-function buildAnalystWorkload(offenses: Offense[]) {
-  const map: Record<string, number> = {};
-  for (const o of offenses) {
-    if (["open", "investigating"].includes(o.status?.toLowerCase())) {
-      const analyst = o.assignedTo || "__unassigned__";
-      map[analyst] = (map[analyst] ?? 0) + 1;
-    }
-  }
-  const entries = Object.entries(map).sort((a, b) => b[1] - a[1]);
-  const total   = entries.reduce((s, [, n]) => s + n, 0);
-  return { entries, total };
+/** Mean time to detect as the tile shows it; "N/A" when the window has no sample. */
+function formatMttdHours(avgHours: number | null | undefined): string {
+  if (avgHours === null || avgHours === undefined || !Number.isFinite(avgHours)) return "N/A";
+  if (avgHours < 1) return `${(avgHours * 60).toFixed(0)}m`;
+  return `${avgHours.toFixed(1)}h`;
 }
 
 // ─── Sub-components ───────────────────────────────────────────────────────────
@@ -325,10 +264,27 @@ function TimelineTooltip({ active, payload, label }: { active?: boolean; payload
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
+/** The queries this page owns — what "Refresh" refetches and the badge speaks for. */
+const SOC_QUERY_PREFIXES = [
+  "/api/soc-command-center/overview",
+  "/api/offenses/counts",
+  "/api/offenses?status=active&sort=risk",
+  "/api/attack-chains/active",
+  "/api/breach-likelihood",
+];
+
 export default function SocCommandCenter() {
   const [, setLocation] = useLocation();
+  const queryClient = useQueryClient();
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [lastRefresh, setLastRefresh] = useState<Date>(new Date());
+  // Re-render every 30s so "Refreshed Nm ago" keeps counting while nothing
+  // else changes — it used to be stamped once and then stand still.
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setTick((n) => n + 1), 30_000);
+    return () => clearInterval(t);
+  }, []);
 
   const refetchInterval = autoRefresh ? 15_000 : false;
   // Attack-chain correlation and breach-likelihood are expensive server-side and
@@ -348,22 +304,28 @@ export default function SocCommandCenter() {
       staleTime: 300_000,
     });
 
+  // One request for the five aggregates (timeline, categories, sources,
+  // workload, MTTD), counted in SQL over a stated window — see SocOverview.
   const {
-    data: offensesRaw,
-    isLoading: offensesLoading,
+    data: overview,
+    isLoading: overviewLoading,
     isError: offensesError,
     dataUpdatedAt: offensesUpdatedAt,
-  } = useQuery<Offense[]>({
-    queryKey: ["/api/offenses?limit=50"],
+  } = useQuery<SocOverview>({
+    queryKey: [`/api/soc-command-center/overview?days=${OVERVIEW_DAYS}`],
     refetchInterval,
     staleTime: 10_000,
     retry: 1,
   });
 
   // Server-computed counts for the KPI tiles (accurate across all offenses).
+  // `open` is the counts route's open + investigating — the ONE definition of
+  // "active" this page uses, for the tile, the Priority Queue and the workload
+  // strip alike. The tile used to show `byStatus.open` (status open only)
+  // under a subtitle counting open + investigating criticals.
   const { data: offenseCounts } = useQuery<{
-    byStatus?: { open: number };
-    activeBySeverity?: { critical: number };
+    open?: number;
+    activeBySeverity?: { critical: number; high: number };
   }>({
     queryKey: ["/api/offenses/counts"],
     refetchInterval,
@@ -402,26 +364,18 @@ export default function SocCommandCenter() {
 
   // ── Derived data ────────────────────────────────────────────────────────────
 
-  const offenses: Offense[] = offensesRaw ?? [];
   const chains: AttackChain[] = attackChainsRaw?.chains ?? [];
   const chainsTotal = attackChainsRaw?.total ?? chains.length;
 
-  const openOffenses  = offenses.filter((o) => o.status?.toLowerCase() === "open");
-  const criticalActive = offenses.filter(
-    (o) =>
-      o.severity?.toLowerCase() === "critical" &&
-      ["open", "investigating"].includes(o.status?.toLowerCase()),
-  );
-  // KPI tile NUMBERS come from the server aggregate so they're correct across ALL
-  // offenses (the list is capped, so counting it under-reports on busy tenants);
-  // the arrays above still drive the recent-activity charts + severity coloring.
-  const openCount = offenseCounts?.byStatus?.open ?? openOffenses.length;
-  const criticalCount = offenseCounts?.activeBySeverity?.critical ?? criticalActive.length;
+  // KPI tile NUMBERS come from the server aggregate so they're correct across
+  // ALL offenses. Active = open or investigating, everywhere on this page.
+  const openCount = offenseCounts?.open ?? 0;
+  const criticalCount = offenseCounts?.activeBySeverity?.critical ?? 0;
+  const highCount = offenseCounts?.activeBySeverity?.high ?? 0;
   // The queue ranks EVERY active offense by risk on the server. It used to rank
-  // the 50 most recently touched ones (the fetch above, kept for the timeline,
-  // category and workload views), so on a busy tenant the highest-risk open
-  // offense was missing from "Priority Queue" whenever it had not been touched
-  // lately — which is exactly when it needs surfacing.
+  // the 50 most recently touched ones, so on a busy tenant the highest-risk
+  // open offense was missing from "Priority Queue" whenever it had not been
+  // touched lately — which is exactly when it needs surfacing.
   const { data: rankedOffenses = [] } = useQuery<Offense[]>({
     queryKey: ["/api/offenses?status=active&sort=risk&limit=15"],
     refetchInterval,
@@ -430,9 +384,18 @@ export default function SocCommandCenter() {
   });
   const priorityQueue = rankedOffenses;
 
-  const timelineData    = useMemo(() => buildTimeline(offenses), [offenses]);
-  const categoryData    = useMemo(() => buildCategoryData(offenses), [offenses]);
-  const analystWorkload = useMemo(() => buildAnalystWorkload(offenses), [offenses]);
+  const timelineData    = overview?.timeline ?? [];
+  const timelineTotal   = timelineData.reduce((s, d) => s + d.critical + d.high + d.medium + d.low, 0);
+  const categoryData    = useMemo(
+    () => (overview?.categories ?? []).map((c) => ({ name: c.name, count: c.count, fill: severityColor(c.topSeverity) })),
+    [overview],
+  );
+  const analystWorkload = useMemo(() => ({
+    // `assignedTo` is offenses.assigned_to, bucketed by the server over the
+    // whole active queue; null is nobody.
+    entries: (overview?.workload.entries ?? []).map((e): [string, number] => [e.assignedTo ?? "__unassigned__", e.count]),
+    total: overview?.workload.total ?? 0,
+  }), [overview]);
   const analystName = useCallback((uid: string) => {
     const u = assignableUsers.find((x) => x.id === uid);
     // An id with no user behind it (they left) stays a fragment rather than
@@ -441,7 +404,8 @@ export default function SocCommandCenter() {
     if (u.firstName && u.lastName) return `${u.firstName} ${u.lastName}`;
     return u.email ?? uid;
   }, [assignableUsers]);
-  const mttd            = useMemo(() => computeMTTD(offenses), [offenses]);
+  const mttd            = formatMttdHours(overview?.mttd.avgHours);
+  const windowLabel     = `Last ${overview?.window.days ?? OVERVIEW_DAYS} Days`;
 
   // probability1h/4h/24h are 0.0–1.0 fractions from the server; the display below
   // (toFixed(0)%, the >70/>40 threshold colouring, and the gauges) all expect a
@@ -452,9 +416,16 @@ export default function SocCommandCenter() {
   const breach1h   = (breachData?.probability1h  ?? 0) * 100;
   const factors    = breachData?.drivingFactors?.slice(0, 3) ?? [];
 
-  const handleManualRefresh = useCallback(() => setLastRefresh(new Date()), []);
+  // A manual refresh REFETCHES every query this page owns; the stamp then
+  // follows the data (the effect above). It used to only reset the stamp, so
+  // "Refreshed just now" could sit over 15-minute-old numbers.
+  const handleManualRefresh = useCallback(() => {
+    void queryClient.invalidateQueries({
+      predicate: (q) => SOC_QUERY_PREFIXES.some((p) => String(q.queryKey[0] ?? "").startsWith(p)),
+    });
+  }, [queryClient]);
 
-  const isInitialLoad = offensesLoading && !offensesRaw;
+  const isInitialLoad = overviewLoading && !overview;
 
   // ── Render ──────────────────────────────────────────────────────────────────
 
@@ -463,29 +434,49 @@ export default function SocCommandCenter() {
       {/* ── Navigation ── */}
       <SIEMNavigation title="SOC Command Center" showRefresh={false}>
         <div className="flex items-center gap-3">
-          {/* Live badge */}
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-green-500/10 border border-green-500/30">
+          {/* Freshness badge — LIVE only while the page is actually polling;
+              it used to read LIVE unconditionally, paused or not. */}
+          <div
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-full border ${autoRefresh ? "bg-green-500/10 border-green-500/30" : "bg-muted border-border"}`}
+            data-testid="soc-freshness-badge"
+          >
             <span className="relative flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500" />
+              {autoRefresh && <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75" />}
+              <span className={`relative inline-flex rounded-full h-2 w-2 ${autoRefresh ? "bg-green-500" : "bg-muted-foreground"}`} />
             </span>
-            <span className="text-xs font-semibold text-green-400 tracking-wider">LIVE</span>
+            <span className={`text-xs font-semibold tracking-wider ${autoRefresh ? "text-green-400" : "text-muted-foreground"}`}>
+              {autoRefresh ? "LIVE" : "PAUSED"}
+            </span>
           </div>
 
-          {/* Last refresh */}
-          <span className="text-xs text-muted-foreground">
+          {/* Last refresh — the overview's dataUpdatedAt, re-read every 30s */}
+          <span className="text-xs text-muted-foreground" data-testid="soc-last-refresh">
             Refreshed {timeAgo(lastRefresh.toISOString())}
           </span>
 
-          {/* Auto-refresh toggle */}
+          {/* Auto-refresh toggle: pausing pauses, nothing else */}
           <Button
             size="sm"
             variant={autoRefresh ? "default" : "outline"}
-            onClick={() => { setAutoRefresh((v) => !v); handleManualRefresh(); }}
+            onClick={() => setAutoRefresh((v) => !v)}
             className="h-8 gap-1.5 text-xs"
+            aria-label={autoRefresh ? "Pause auto-refresh" : "Resume auto-refresh"}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${autoRefresh ? "animate-spin [animation-duration:3s]" : ""}`} />
             {autoRefresh ? "Auto" : "Paused"}
+          </Button>
+
+          {/* Manual refresh: refetches every query on the page */}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={handleManualRefresh}
+            className="h-8 gap-1.5 text-xs"
+            aria-label="Refresh now"
+            data-testid="soc-refresh-now"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Refresh
           </Button>
 
           {/* Executive report download */}
@@ -503,21 +494,15 @@ export default function SocCommandCenter() {
         {/* ══ Top Metrics Row ══════════════════════════════════════════════════ */}
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
 
-          {/* Open Offenses */}
+          {/* Active Offenses — open or investigating, the page's one definition */}
           <MetricCard
             loading={isInitialLoad}
-            title="Open Offenses"
+            title="Active Offenses"
             value={openCount}
             icon={<AlertTriangle className="h-5 w-5" />}
-            colorClass={
-              openOffenses.some((o) => o.severity?.toLowerCase() === "critical")
-                ? "text-red-400"
-                : openOffenses.some((o) => o.severity?.toLowerCase() === "high")
-                ? "text-orange-400"
-                : "text-blue-400"
-            }
+            colorClass={criticalCount > 0 ? "text-red-400" : highCount > 0 ? "text-orange-400" : "text-blue-400"}
             trend={openCount > 10 ? "up" : openCount < 5 ? "down" : "neutral"}
-            subtitle={`${criticalCount} critical`}
+            subtitle={`${criticalCount} critical · open or investigating`}
             error={offensesError}
           />
 
@@ -568,7 +553,7 @@ export default function SocCommandCenter() {
             icon={<Clock className="h-5 w-5 text-cyan-400" />}
             colorClass="text-cyan-400"
             trend="neutral"
-            subtitle="avg detection lag"
+            subtitle={`avg detection lag · ${windowLabel.toLowerCase()}${overview?.mttd.samples ? ` · ${overview.mttd.samples} offense${overview.mttd.samples === 1 ? "" : "s"}` : ""}`}
             error={offensesError}
           />
         </div>
@@ -585,7 +570,8 @@ export default function SocCommandCenter() {
                 <div className="flex items-center justify-between">
                   <CardTitle className="text-sm font-semibold flex items-center gap-2">
                     <BarChart2 className="h-4 w-4 text-blue-400" />
-                    Offense Severity Timeline — Last 7 Days
+                    Offense Severity Timeline — {windowLabel}
+                    <span className="text-xs font-normal text-muted-foreground">offenses created, by day (UTC)</span>
                   </CardTitle>
                   {offensesError && <DataUnavailableBadge />}
                 </div>
@@ -593,8 +579,8 @@ export default function SocCommandCenter() {
               <CardContent>
                 {isInitialLoad ? (
                   <Skeleton className="h-48 w-full rounded-lg" />
-                ) : timelineData.length === 0 ? (
-                  <div className="h-48 flex items-center justify-center text-muted-foreground text-sm">No offense data for the last 7 days</div>
+                ) : timelineTotal === 0 ? (
+                  <div className="h-48 flex items-center justify-center text-muted-foreground text-sm">No offenses were created in the {windowLabel.toLowerCase()}</div>
                 ) : (
                   <ResponsiveContainer width="100%" height={200}>
                     <AreaChart data={timelineData} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
@@ -667,8 +653,10 @@ export default function SocCommandCenter() {
                 ) : (
                   <div className="max-h-[460px] overflow-y-auto divide-y divide-border">
                     {priorityQueue.map((offense) => {
-                      const sla     = slaHoursRemaining(offense);
-                      const slaFmt  = formatSla(sla);
+                      // The chip is the SERVER's deadline (tenant SLA policy), or
+                      // nothing: the page used to invent one from a fixed
+                      // 8/24/72/168h table counted from createdAt.
+                      const slaChip = slaChipFor(offense.slaDeadline);
                       const score   = offense.riskScore ?? 0;
 
                       return (
@@ -702,9 +690,11 @@ export default function SocCommandCenter() {
                                   {offense.source}
                                 </span>
                               )}
-                              <span className={`text-xs font-medium ml-auto ${slaFmt.color}`}>
-                                SLA: {slaFmt.label}
-                              </span>
+                              {slaChip && (
+                                <span className={`text-xs font-medium ml-auto ${slaChip.color}`} title="From the tenant's SLA policy" data-testid="offense-sla-chip">
+                                  SLA: {slaChip.label}
+                                </span>
+                              )}
                             </div>
                             <div className="flex items-center gap-2 mt-2">
                               <span className="text-xs text-muted-foreground w-14 flex-shrink-0">Risk {score}</span>
@@ -884,13 +874,13 @@ export default function SocCommandCenter() {
               <div className="flex items-center justify-between">
                 <CardTitle className="text-sm font-semibold flex items-center gap-2">
                   <Activity className="h-4 w-4 text-orange-400" />
-                  Attack Source Intelligence
+                  Attack Source Intelligence — {windowLabel}
                 </CardTitle>
                 {offensesError && <DataUnavailableBadge />}
               </div>
             </CardHeader>
             <CardContent className="p-0">
-              <AttackSourceTable offenses={offenses} loading={isInitialLoad} />
+              <AttackSourceTable sources={overview?.sources ?? []} loading={isInitialLoad} />
             </CardContent>
           </Card>
 
@@ -900,7 +890,7 @@ export default function SocCommandCenter() {
               <div className="flex items-center justify-between">
                 <CardTitle className="text-sm font-semibold flex items-center gap-2">
                   <TrendingUp className="h-4 w-4 text-blue-400" />
-                  Offense Category Breakdown
+                  Offense Category Breakdown — {windowLabel}
                 </CardTitle>
                 {offensesError && <DataUnavailableBadge />}
               </div>
@@ -911,7 +901,7 @@ export default function SocCommandCenter() {
               ) : categoryData.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-10 text-muted-foreground">
                   <BarChart2 className="h-8 w-8 mb-2 text-muted-foreground" />
-                  <p className="text-sm">No offense data to display</p>
+                  <p className="text-sm">No offenses were created in the {windowLabel.toLowerCase()}</p>
                 </div>
               ) : (
                 <ResponsiveContainer width="100%" height={220}>
@@ -954,6 +944,7 @@ export default function SocCommandCenter() {
             <CardTitle className="text-sm font-semibold flex items-center gap-2">
               <Users className="h-4 w-4 text-cyan-400" />
               Analyst Workload
+              <span className="text-xs font-normal text-muted-foreground">the active queue — {overview?.activeDefinition ?? "open or investigating"}</span>
             </CardTitle>
           </CardHeader>
           <CardContent>
@@ -1048,32 +1039,13 @@ interface SourceRow {
   lastSeen: string;
 }
 
-function AttackSourceTable({ offenses, loading }: { offenses: Offense[]; loading: boolean }) {
-  const rows: SourceRow[] = useMemo(() => {
-    const map: Record<string, { count: number; severity: string; lastSeen: string; type: string }> = {};
-    for (const o of offenses) {
-      const src = o.source;
-      if (!src) continue;
-      if (!map[src]) {
-        map[src] = { count: 0, severity: o.severity, lastSeen: o.lastUpdated ?? o.createdAt, type: o.category ?? "unknown" };
-      }
-      map[src].count++;
-      if (new Date(o.lastUpdated ?? o.createdAt) > new Date(map[src].lastSeen)) {
-        map[src].lastSeen = o.lastUpdated ?? o.createdAt;
-      }
-    }
-    return Object.entries(map)
-      .sort((a, b) => b[1].count - a[1].count)
-      .slice(0, 10)
-      .map(([source, d], i) => ({
-        rank:     i + 1,
-        source,
-        type:     d.type,
-        count:    d.count,
-        severity: d.severity,
-        lastSeen: d.lastSeen,
-      }));
-  }, [offenses]);
+function AttackSourceTable({ sources, loading }: { sources: SocOverview["sources"]; loading: boolean }) {
+  // Counted by the server over every offense created in the window (top 10 by
+  // count); the browser only ranks what it is given.
+  const rows: SourceRow[] = useMemo(
+    () => sources.map((s, i) => ({ rank: i + 1, source: s.source, type: s.type, count: s.count, severity: s.severity, lastSeen: s.lastSeen ?? "" })),
+    [sources],
+  );
 
   if (loading) {
     return (
@@ -1115,7 +1087,7 @@ function AttackSourceTable({ offenses, loading }: { offenses: Offense[]; loading
               <td className="px-3 py-2">
                 <Badge className={`text-xs border ${severityBg(row.severity)} capitalize`}>{row.severity}</Badge>
               </td>
-              <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{timeAgo(row.lastSeen)}</td>
+              <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{row.lastSeen ? timeAgo(row.lastSeen) : "—"}</td>
             </tr>
           ))}
         </tbody>
@@ -1176,7 +1148,7 @@ function AnalystWorkloadStrip({
           );
         })}
         <div className="ml-auto text-xs text-muted-foreground self-center">
-          {total} total open
+          {total} active (open or investigating)
         </div>
       </div>
     </RoleGuard>

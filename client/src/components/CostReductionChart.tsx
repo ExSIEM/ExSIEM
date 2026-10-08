@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
+import { formatNumber } from "@/lib/clock";
 
 export default function CostReductionChart() {
   const { data: chartData } = useQuery<{ labels: string[]; datasets: Array<{ data: number[] }> }>({
@@ -18,7 +19,7 @@ export default function CostReductionChart() {
   };
 
   const formatTooltipValue = (value: number) => {
-    return `$${value.toLocaleString()}`;
+    return `$${formatNumber(value)}`;
   };
 
   return (

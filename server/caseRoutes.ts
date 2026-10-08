@@ -19,6 +19,9 @@ import { rescoreCases } from "./caseTriage";
 import { buildCaseQuery } from "./caseQuery";
 import { proposeTuning } from "./tuning";
 import { creditAnalystAction } from "./socGamificationRoutes";
+import { caseFieldChangeRows } from "./caseFieldChanges";
+import { settleLinkedOffense } from "./caseSettlesOffense";
+import { notifyCaseAssigned, notifyInfoRequestAnswered } from "./userNotifications";
 
 const caseLog = createChildLogger("case-routes");
 
@@ -109,7 +112,14 @@ export const caseActivities = pgTable("case_activities", {
     // timeline always corresponds to a rule that really exists — the
     // analyst-facing POST /:id/activities rejects it for the same reason as the
     // three above.
-    enum: ["comment", "status_change", "assignment", "evidence_added", "linked_offense", "sla_breach", "escalation", "note", "playbook_run", "ai_summary", "info_request", "suppression_created"],
+    // "field_change" rows are written ONLY by PATCH /api/cases/:id (server/
+    // caseFieldChanges.ts) for the edits that used to leave no row — priority,
+    // severity, SLA deadline, tags, title, category, linked offense; the
+    // analyst-facing POST /:id/activities rejects it like the engine types.
+    // "containment" rows are written ONLY by POST /api/soar/execute (server/
+    // caseContainmentLog.ts) when the action was dispatched for a case; the
+    // analyst-facing POST /:id/activities rejects it like the engine types.
+    enum: ["comment", "status_change", "assignment", "evidence_added", "linked_offense", "sla_breach", "escalation", "note", "playbook_run", "ai_summary", "info_request", "suppression_created", "field_change", "containment"],
   }).notNull(),
   content: text("content"),
   oldValue: text("old_value"),
@@ -140,7 +150,10 @@ export const caseEvidence = pgTable("case_evidence", {
   // overwhelmingly common single-tenant case. Not itself an access-control
   // boundary (the row was already visible under the analyst's grant); it's
   // the provenance record that was previously silently dropped.
-  sourceTenantId: varchar("source_tenant_id").references(() => tenants.id),
+  // ON DELETE CASCADE like every other tenant reference: deleting the source
+  // tenant takes the evidence whose provenance it was, rather than blocking
+  // DELETE FROM tenants (tests/tenant-delete-cascades).
+  sourceTenantId: varchar("source_tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
 }, (table) => [
   index("idx_case_evidence_case").on(table.caseId),
 ]);
@@ -596,7 +609,7 @@ export async function ensureCaseTables(): Promise<void> {
         collected_by VARCHAR,
         collected_at TIMESTAMP DEFAULT NOW(),
         created_at TIMESTAMP DEFAULT NOW(),
-        source_tenant_id VARCHAR REFERENCES tenants(id)
+        source_tenant_id VARCHAR REFERENCES tenants(id) ON DELETE CASCADE
       )
     `);
     await db.execute(sql`
@@ -1222,7 +1235,10 @@ export function registerCaseRoutes(app: any) {
         assignedTo: assignedTo ?? null,
         offenseId: offenseId ?? null,
         tags: Array.isArray(tags) ? tags.filter((t: any) => typeof t === "string") : [],
-        slaDeadline: safeDate(slaDeadline),
+        // A deadline from the tenant's policy when the caller supplies none —
+        // the same getCaseSlaMinutes the offense-created path uses. It used
+        // to be null, so a manual case never reached SLA At Risk.
+        slaDeadline: safeDate(slaDeadline) ?? new Date(now.getTime() + (await getCaseSlaMinutes(tenantId, severity ?? "medium")) * 60_000),
         slaBreached: false,
         evidenceCount: 0,
         activityCount: 0,
@@ -1475,7 +1491,7 @@ export function registerCaseRoutes(app: any) {
       const {
         title, description, status, priority, severity,
         category, assignedTo, offenseId, tags, slaDeadline,
-        resolutionNotes, closedBy, disposition,
+        resolutionNotes, closedBy, disposition, settleOffense,
       } = req.body;
 
       // Validate enum fields before persisting. The Drizzle `enum` on these
@@ -1500,6 +1516,16 @@ export function registerCaseRoutes(app: any) {
         if (targetStatus !== "resolved" && targetStatus !== "closed") {
           return res.status(400).json({ error: "disposition can only be set on a resolved or closed case" });
         }
+      }
+      // And the converse: a conclusion HAS a disposition. The Change Status
+      // select and bulk Close used to settle a case with { status } alone, so
+      // the fastest way to settle recorded no verdict and the precision and
+      // tuning figures lost those cases. Refused here, for every caller — the
+      // page's controls now route through the disposition dialog — unless the
+      // case already carries one (resolved → closed keeps it).
+      if (status !== undefined && TERMINAL_CASE_STATUSES.has(status) && !prev.disposition
+          && (disposition === undefined || disposition === null)) {
+        return res.status(400).json({ error: "A resolved or closed case needs a disposition (true_positive, false_positive, benign or duplicate)" });
       }
       // Bounded type/length validation on free-text (XSS-1 / input hardening) —
       // parity with POST. Store-raw + escape-at-output; no lossy HTML stripping.
@@ -1601,6 +1627,16 @@ export function registerCaseRoutes(app: any) {
         await logActivity(id, tenantId, "assignment",
           `Case ${assignedTo ? `assigned to ${assignedTo}` : "unassigned"}`,
           userId, prev.assignedTo ?? "", assignedTo ?? "");
+        // The new owner's inbox (server/userNotifications.ts) — never the actor's.
+        await notifyCaseAssigned({ tenantId, id, title: updates.title ?? prev.title, assigneeId: assignedTo, previousAssigneeId: prev.assignedTo, actorId: userId });
+      }
+      // Every other edit that changes the case gets its own row — priority,
+      // severity, SLA deadline, tags, title, category, linked offense — and
+      // the page's Escalate button (body.escalation) writes the `escalation`
+      // row the schema declared and nothing ever wrote. Same write-then-log
+      // rule as the two above.
+      for (const row of caseFieldChangeRows(prev, updates, req.body)) {
+        await logActivity(id, tenantId, row.activityType, row.content, userId, row.oldValue, row.newValue);
       }
 
       // Entering breach is timeline-worthy — it is the durable record that survives
@@ -1611,6 +1647,26 @@ export function registerCaseRoutes(app: any) {
         await logActivity(id, tenantId, "sla_breach",
           `SLA breached — deadline ${new Date(breachedDeadline!).toISOString()} passed with the case still ${updates.slaBreached ? statusToCheck : prev.status}`,
           userId, "false", "true");
+      }
+
+      // "Also settle the linked offense": a case resolved or closed in this
+      // request, with settleOffense: true, settles the offense it was opened
+      // for in the same request (server/caseSettlesOffense.ts) — false_positive
+      // → false_positive, anything else → resolved — under this tenant, and
+      // says so on the case's timeline. Nothing to do is not an error.
+      let offenseSettled: { from: string | null; to: string } | null = null;
+      const linkedOffenseId: string | null = ("offenseId" in updates ? updates.offenseId : prev.offenseId) ?? null;
+      if (statusChanged && TERMINAL_CASE_STATUSES.has(status) && settleOffense === true && linkedOffenseId) {
+        const outcome = await settleLinkedOffense({
+          tenantId, offenseId: linkedOffenseId,
+          disposition: "disposition" in updates ? updates.disposition : prev.disposition,
+          actorUserId: userId ?? null,
+        });
+        if (outcome.changed) {
+          offenseSettled = { from: outcome.from, to: outcome.to };
+          await logActivity(id, tenantId, "linked_offense",
+            `Linked offense marked ${outcome.to} with the case`, userId, outcome.from ?? "", outcome.to);
+        }
       }
 
       // Rescore before reading the row back, so the response carries the score
@@ -1647,7 +1703,7 @@ export function registerCaseRoutes(app: any) {
         // moved no counter, because nothing ever called the scoring path.
         creditAnalystAction(tenantId, userId, "case_resolved", id);
       }
-      res.json(updated[0]);
+      res.json(offenseSettled ? { ...updated[0], offenseSettled } : updated[0]);
     } catch (error: any) {
       caseLog.error(`PATCH /api/cases/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to update case" });
@@ -1900,6 +1956,12 @@ export function registerCaseRoutes(app: any) {
           ? `${row.recipient} answered: ${answer.slice(0, 200)}${answer.length > 200 ? "…" : ""}`
           : `Information request to ${row.recipient} marked ${status}`,
         userId, "pending", status);
+      // The analyst who asked hears the outcome in their inbox
+      // (server/userNotifications.ts) — unless they recorded it themselves.
+      await notifyInfoRequestAnswered({
+        tenantId, caseId: id, caseTitle: kase.title, requestId: row.id, requesterId: row.requestedBy,
+        actorId: userId, recipient: row.recipient, status, answer: row.answer,
+      });
 
       // An answer arriving is the case moving, whoever typed it.
       await rescoreCases([id]);
@@ -2484,6 +2546,9 @@ export function registerCaseRoutes(app: any) {
       await logActivity(id, tenantId, "assignment",
         `Case ${assignedTo ? `assigned to ${assignedTo}` : "unassigned"}`,
         userId, prev.assignedTo ?? "", assignedTo ?? "");
+      // The new owner's inbox (server/userNotifications.ts) — never the actor's,
+      // and not again when the same owner is restated.
+      await notifyCaseAssigned({ tenantId, id, title: prev.title, assigneeId: assignedTo, previousAssigneeId: prev.assignedTo, actorId: userId });
 
       // Taking or dropping ownership moves the score by the `unassigned` factor,
       // so the row the assigner gets back is scored for who owns it now.

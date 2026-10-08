@@ -112,14 +112,20 @@ for (const [what, line, want] of HEADERLESS) {
 {
   const common = readFileSync(join(ROOT, "server/parsers/common.ts"), "utf8");
   const dispatch = readFileSync(join(ROOT, "server/logParsers.ts"), "utf8");
+  // The dispatcher's backfill moved into server/parsers/postParseBackfills.ts
+  // when logParsers.ts crossed its module-size ceiling; the dispatcher calls
+  // it on every parsed record, and the module is where the pattern is used.
+  const backfill = readFileSync(join(ROOT, "server/parsers/postParseBackfills.ts"), "utf8");
   for (const name of ["_SYSLOG_HOST_BSD", "_SYSLOG_HOST_5424", "_SYSLOG_HOST_ISO"]) {
     ok(new RegExp(`export const ${name}\\s*=`).test(common),
       `5: ${name} is declared once, in common.ts`);
-    ok(!new RegExp(`const ${name}\\s*=`).test(dispatch),
-      `5: …and logParsers.ts imports it rather than declaring its own ${name}`);
+    ok(!new RegExp(`const ${name}\\s*=`).test(dispatch) && !new RegExp(`const ${name}\\s*=`).test(backfill),
+      `5: …and neither logParsers.ts nor postParseBackfills.ts declares its own ${name}`);
   }
-  ok(/_SYSLOG_HOST_BSD/.test(dispatch),
-    `5: the dispatcher still uses the shared pattern for its own backfill`);
+  ok(/_SYSLOG_HOST_BSD/.test(backfill),
+    `5: the dispatcher's backfill still uses the shared pattern`);
+  ok(/backfillHostnameFromHeader\(result, line\)/.test(dispatch),
+    `5: …and the dispatcher runs that backfill on every parsed record`);
 }
 
 // ── 6. The column, not just the helper ───────────────────────────────────────

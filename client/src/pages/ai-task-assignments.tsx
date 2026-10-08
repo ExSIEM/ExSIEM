@@ -25,6 +25,7 @@ import { AI_TASK_GUIDE, templatesFor } from "@/lib/aiTaskCatalog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { formatNumber } from "@/lib/clock";
 
 interface TaskType {
   id: string;
@@ -338,7 +339,7 @@ export default function AiTaskAssignmentsPage() {
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">{budget.period} usage</span>
                   <span className={budget.over ? "text-red-600 font-medium" : ""}>
-                    {budget.used.toLocaleString()} / {budget.limit.toLocaleString()} tokens
+                    {formatNumber(budget.used)} / {formatNumber(budget.limit)} tokens
                   </span>
                 </div>
                 <div className="h-2 w-full rounded bg-muted overflow-hidden">
@@ -355,7 +356,7 @@ export default function AiTaskAssignmentsPage() {
             {budget && budget.limit === 0 && (
               <p className="text-sm text-muted-foreground">
                 No limit set — AI usage is unlimited.
-                {budget.used > 0 ? ` ${budget.used.toLocaleString()} tokens used this month.` : ""}
+                {budget.used > 0 ? ` ${formatNumber(budget.used)} tokens used this month.` : ""}
               </p>
             )}
             <div className="flex items-end gap-2">

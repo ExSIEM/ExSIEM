@@ -54,6 +54,10 @@ const MOUNTS: Record<string, string> = {
   // registerTuningRoutes(router) is called from server/routes/productionSiem.ts,
   // so its routes land under that router's own mount.
   "server/tuningRoutes.ts": "/api/siem",
+  // Likewise registered on productionSiem's router (register*Routes(router)).
+  "server/routes/correlationRuleListRoutes.ts": "/api/siem",
+  "server/routes/ruleEvaluationRoutes.ts": "/api/siem",
+  "server/routes/suppressionRuleRoutes.ts": "/api/siem",
 };
 /** Mounts whose `app.use(prefix, …)` line itself carries auth + isolation
  *  (integrationRoutes: routes.ts; netflowRoutes: its own registerNetflowRoutes). */

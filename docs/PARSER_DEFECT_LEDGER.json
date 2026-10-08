@@ -3364,6 +3364,160 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "The identity-hygiene block's own comment claims it \"fixes every parser at once, and a parser added tomorrow inherits it\". It did not. THREE later steps in parseLogLine SUPPLY the fields it normalises: the key=value harvest fills `user` for the ~482 parsers that return a tidy message and no field, the \"\u2026changed by CORP\\\\user\" actor fallback fills it from the message, and the syslog-header backfill fills `hostname` for 858 records across 783 parsers. All three ran after it, so for exactly the records that depend on them the normalisation never happened. Measured: a Veeam line whose user the harvest supplies as `user='bob',` reached storage as `'bob'` \u2014 a different grouping key from `bob`, which is the whole defect that block exists to prevent, live on the path that needs it most; a WatchGuard ProxyDeny kept `CORP\\\\Jane Roe`; and the actor fallback REQUIRES a domain separator to accept a principal at all, so every identity it recovered was qualified and none were ever normalised. It now runs LAST, after every step that can set one of these fields, and a FortiGate record's backfilled hostname `FG:` lost its trailing colon as a result \u2014 the same two-keys-for-one-asset defect, one column over. Moved to server/parsers/identityHygiene.ts so it stops pushing the ratcheted barrel upward (logParsers.ts 12,567 -> 12,441, under its 12,480 baseline). Shown to fail by putting the call back where it was: three assertions red."
+    },
+    {
+      "id": "the-verdict-was-parsed-and-stored-one-column-away-from-the-question-asked-of-it",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`outcome` is ECS event.outcome \u2014 a three-value vocabulary and the only vendor-neutral way to ask for a failed authentication. Measured: 175 corpus records are category=authentication and 145 of them carried NO outcome, while their own action said sign_in_failure, sign_in_success, login_success, login_failed, user_approved, user_denied, fail or block. The verdict was parsed, normalised through normalizeAction and then stored one column away from the question anyone asks of it. Now derived centrally, in two tiers: (1) the action NAMES the outcome \u2014 fail, login_failed, or any action carrying a success/succeeded/failure/failed token \u2014 which needs no category guard because those words are the outcome whatever the event was about; (2) the allow/deny family ONLY on an authentication record, where \"the authentication was denied\" is unambiguously a failed authentication. Outside it the same word is a control decision and not an outcome: a firewall that blocks a packet performed its job successfully AND the connection failed, and ECS does not say which one event.outcome means, so a firewall deny still carries none. REFUSED: `challenge` (an MFA prompt is not terminal \u2014 the authentication has not finished), detect, quarantine, deliver, teardown, an operation name (UserLoggedIn, FileDownloaded, USER.AUTHENTICATION.SIGN_ON, POST) and a risk signal (risky_sign_in_atrisk, where a risky sign-in that succeeded is still a success). A stated outcome is never re-decided, which the gate exercises on an authentication record whose product says success while its action says denied. Result: the column goes from 219 to 351 records corpus-wide, and authentication records without an outcome from 145 of 175 to 38. Blast radius 124 records, every one an absent value becoming success (37) or failure (87) \u2014 nothing overwritten, nothing else touched, and zero derived values contradicted by their own message (checked mechanically over the whole corpus). Gated by tests/the-verdict-reaches-the-column-that-answers-did-it-work.test.ts, shown to fail five ways."
+    },
+    {
+      "id": "the-two-post-parse-sweeps-disagreed-about-what-they-read-and-a-cve-fell-in-the-gap",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "_extractDetectionFields is handed `line || result.rawLine` and reads the RAW record; _extractIOCsFromMessage is handed `result.message` and sees only the sentence the parser composed. So an indicator the parser did not repeat in its message was invisible to `iocs` \u2014 the column threat-intel enrichment and IOC-blocklist matching run on, and whose own comment says it exists 'so detection rules and threat-intel enrichment can pivot on them without a LIKE scan of message'. Measured: 24 corpus records name a CVE in their raw line and TEN did not carry it \u2014 a PAN-OS CEF threat record, Nuclei twice, a Jira issue, Trivy, Grype, Anchore, Snyk twice and Tenable, CVE-2021-44228 among them. On a vulnerability finding the CVE IS the indicator, so a finding whose CVE is not in that column cannot be joined to a CVE watchlist. Now swept from the raw line, CVE-ONLY and deliberately so: the raw line is full of indicator-shaped strings that are not indicators, and the composed message is what filters them out today. Over the same corpus 122 URL-shaped and 29 hash-shaped raw-line strings are correctly absent \u2014 XML namespace URIs (schemas.microsoft.com/xmlsoap.org/dmtf.org), a tenant's own SharePoint and Key Vault URLs, S3 bucket-owner canonical ids, a GuardDuty detector id, Docker image digests 32 and 64 hex wide, and Suricata's JA3 fingerprint \u2014 and filling the column with those is worse than leaving it short, because an IOC column of strings that can never match makes every real hit harder to see. A CVE id has no such twin: nothing else in a log line is shaped like CVE-dddd-dddd. All 24 now arrive; blast radius 10 records, every change additive (0 indicators removed or altered, checked mechanically). The refusals are pinned as floors in section 5 of the gate so widening the raw sweep shows up as a number moving."
+    },
+    {
+      "id": "trellix-atd-reported-three-digests-of-the-sample-and-published-two",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "parseTrellixATDJson read `Subject.md5` and `Subject.sha256` and never `Subject.sha1`. Because this parser publishes no iocs of its own and relies on the post-parse sweep reading its MESSAGE \u2014 which its own comment states as the design, 'the full digest goes in the searchable text' \u2014 the sample's SHA-1 reached neither the message nor the IOC column. A blocklist distributed by sha1, which is most of what MISP and VirusTotal feeds carry for older samples, therefore could not match a confirmed-malicious detonation the product had already fully identified by all three digests. One line: the sha1 joins the md5 and sha256 in the message, and the existing sweep turns it into `sha1:<digest>`. Shown to fail by removing it again."
+    },
+    {
+      "id": "parseazureadsignin-read-the-error-code-and-spent-it-on-the-word-failed",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "parseAzureADSignIn computes `failed` from `status.errorCode` \u2014 Entra's authoritative, machine-readable answer to whether the sign-in worked \u2014 and spent it on the word FAILED in its message, setting no `fields` at all. When the sign-in is RISKY the action becomes the risk label (`risky_sign_in_high`, or the first riskEventType), so the outcome was lost altogether on exactly the records an analyst triages first: a message reading 'FAILED sign-in' with nothing in the column that answers whether it worked. The non-risky records only kept an outcome because last release's action-derived tier could read `sign_in_failure` out of the action string. Now states `fields.outcome` from the error code directly, which reaches ECS event.outcome. Two corpus records gain it (one failure, one success). The Entra error CODE itself is deliberately NOT filed as `eventId` \u2014 an Entra result code is not a Windows event code, and that is the same refusal CEF's `externalId` got two releases ago. Shown to fail by removing the one line (3 assertions red)."
+    },
+    {
+      "id": "safeproto-accepted-any-string-so-the-protocol-column-held-v1-x-and-logon-type-3",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "safeProto took any string of 24 characters or less that was not a placeholder, so the column that answers 'what protocol' held whatever a vendor put in the field. Probed with 36 strings that are not values, 25 were accepted: v1, x, {}, [], true, false, (none), NaN (lowercased to nan), sslx1, logon-type-3. Four of those are in the corpus. It also mapped the NUMBER 0 to `hopopt`, an IPv6 extension header no firewall or netflow exporter means when it writes proto=0 for a flow with no protocol \u2014 a confident wrong value where an empty column is the truth. Now a PASS-LIST in the same shape as _houseCategory, built from the IANA table the module already maps plus the transport, application-layer and OT names the corpus carries, with the same trade: a name nobody listed resolves to an EMPTY column rather than a wrong one. The narrowing cost six corpus values (saml, saml20, plain, forms, v1, sslx1) and kept 268 records' protocols; an authentication METHOD has no column in this schema, so saml/forms/plain now live only in the message, which is stated rather than papered over. A source-text invariant in security-regression pinned the permissive tail it replaced and was re-pointed at the three properties it meant to protect, asserted behaviourally."
+    },
+    {
+      "id": "safeport-used-parseint-so-an-address-became-its-first-octet",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "safePort coerced with parseInt, which reads a LEADING number and discards the rest \u2014 so a parser that handed it an address stored the first octet as a port: '1.2.3' became 1, '255.255.255.255' became 255, '10.0.0.8' became 10, '0.0.0.0' became 0. It also accepted 0, which IANA reserves and which is never an endpoint: firewalls and netflow exporters write it for a flow that HAS no port, which is exactly the corpus's SonicWall 'Ping of death blocked' record \u2014 so every portless flow in an estate grouped together under port 0. The whole string must now be an integer, and the range starts at 1. Real ports, string or number, are unaffected (443, '443', 1, 65535, '8080')."
+    },
+    {
+      "id": "snare-windows-wrote-the-logon-type-into-the-protocol-column",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "parseSnareWindows assigned `protocol: logon-type-${logonType}` directly, bypassing safeProto entirely \u2014 so a Windows LOGON TYPE sat in the network/transport column, where it grouped with nothing and no guard could refuse it. The logon type has a column that means it: `fields.logonType` reaches ECS winlog.logon_type through logNormalizer's alias map, which is what the type-3 (network) and type-10 (RemoteInteractive) rules read, and the normalizer names it as well \u2014 the corpus record now resolves winlog.logon_type=3 AND logon_type_name='Network', neither of which existed before. `protocol` goes back to empty, which is the truth: a Windows security event reports no transport. This is also why a chokepoint has to be CHECKED and not assumed: tightening safeProto would never have reached this value."
+    },
+    {
+      "id": "parsestamusnetworksjson-lowercased-its-protocol-by-hand-and-skipped-the-guard",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "parseStamusNetworksJson wrote `proto.toLowerCase()` straight into `protocol`, so the guard every other parser's protocol passes through never ran and Stamus's own placeholder `x` reached the column. Routed through safeProto. A real value (`TCP`) still resolves to `tcp`. Found by sweeping the corpus for every distinct protocol value rather than by reading the parser: two values survived tightening the guard, and both turned out to be parsers that had bypassed it."
+    },
+    {
+      "id": "safeuser-accepted-a-stringified-empty-object-as-a-principal",
+      "severity": "low",
+      "status": "fixed",
+      "hasRealisticFixture": false,
+      "note": "_USER_PLACEHOLDER refused the words a vendor writes for 'no user' (n/a, null, none, unknown, nil, empty, <none>, not_available) but not the shapes a SERIALISER writes when there was no value: `{}`, `[]`, `[object Object]`, `NaN`, `...`, and a bare pair of quotes. No account is called any of those, and each one groups as its own principal if it reaches the column. Filed LOW and with hasRealisticFixture=false deliberately: no corpus record carries one, so this closes a class rather than a measured loss, and it is stated that way. The plausible-but-odd values are deliberately still accepted \u2014 `0`, `x`, `true`, `localhost`, `example.com` can all be real account names, and refusing them would invent a rule about what a username may look like."
+    },
+    {
+      "id": "normalizeaction-returned-a-number-as-the-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "normalizeAction returns an unrecognised value AS-IS \u2014 'so no data is lost' in its own words, which is the right call for a vendor word nobody has mapped yet. It also meant the column rules match on accepted anything: probed with 29 non-values, 19 came back unchanged. Seven corpus parsers put a NUMBER there \u2014 Trivy and Defender for Cloud 9001, Puppet, Siemplify, Tekton and Entra ID 200, cosign 7 \u2014 and the library had already written the argument for the LEEF lane: 'a PURELY NUMERIC EventID is an identifier, not a verdict. action=\"41\" matches no rule and, being per-event, gives the outcome column unbounded cardinality.' Refused at the chokepoint now, along with the serialiser artifacts the placeholder guard did not cover ({}, [], [object Object], an ellipsis, a bracketed none, a bare pair of quotes). The eleven numeric records did not end up with an empty column: their lines state `action=blocked` one field over and the key=value harvest supplies it, so refusing the number let each record's OWN words through \u2014 verified against the fixture text, not assumed."
+    },
+    {
+      "id": "an-http-method-is-not-a-verdict-and-three-parsers-filed-it-as-one",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "A method says what was REQUESTED, not whether it was allowed, and `fields.httpMethod` is the column that means it. 17 corpus records carried GET or POST in the verdict column. webaccess and haproxy already filled httpMethod as well, so for them the action was a duplicate of a value that is not a verdict; zeek-http and cloudflare had it in NO typed column, so the fix had to give it one before the action could be refused. zeek's comment claimed 'http.log's method IS the request action' \u2014 it is not, and Zeek permits and refuses nothing, which is the property observer-parsers-invent-no-verdict exists to keep. Cloudflare's HTTP-request dataset carries no Action, and its chain ended at ClientRequestMethod, so `action=GET` claimed a verdict nothing had decided. A real WAF verdict still wins. conn_state (SF/REJ/RSTO/S0) stays an action: it is the connection's own outcome. DELETE and CONNECT are deliberately NOT refused \u2014 the blast radius is what said so: taking CONNECT out cost four records a legitimate `allow` (an MQTT client connecting, and Postgres, MySQL and osquery connections) and made the Oracle audit record's fallback produce the literal `[7`. 14 corpus fixtures pinned `action: \"*\"` on web, CDN and object-store records whose only action was the method; each is re-pointed at httpMethod, which is the column that means it."
+    },
+    {
+      "id": "a-connection-has-two-ports-and-the-house-stored-one",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "61 of the 3,255 corpus records name a source port in their own line, across 23 parsers, and `source.port` was populated on 9 \u2014 the nine whose parser happens to emit `fields.sourcePort`, which the normalizer's field passthrough already routes to the column. The destination port reached storage on 253. The cause is the flat parser result, which carries ONE port column and gives it to the destination; pack01-cef records that choice outright (\"`spt`/`sourcePort` is deliberately still absent: the schema carries ONE port and it is the destination\"), so a parser reading `spt` had nowhere to put it. The STORED schema has both: `source.port` is a first-class ExNorm field with a full ingest list naming every spelling. Backfilled at the one post-parse place, as the framing retry, the outcome routing and the hostname backfill already are \u2014 `_RAW_SOURCE_PORT` over the seven spellings the corpus actually carries (`src_port` 22, `spt` 12, `srcport` 12, iptables' `SPT` 8, `s_port` 3, `sport` 3, `source_port` 1), guarded by the same safePort the destination column uses, and only where the parser left the field empty. source.port 9 -> 70, every value verified against its own raw line. The leading boundary is load-bearing: without it `transport=tcp` and `dsport=443` would be read as source ports."
+    },
+    {
+      "id": "route53-resolver-filed-its-source-port-as-the-destination-port",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`port: safePort(obj?.srcport ?? obj?.src_port)` \u2014 the port the DNS query came FROM, written to the destination column, which is the only port column the flat result has. A Route53 Resolver record names no destination port at all (the resolver is the destination), so the stored event claimed a DNS query to port 52341: a filter for `destination.port = 53` missed the record, and a filter for an ephemeral destination port matched a destination that does not exist. Worse than an empty column, which is why it is its own entry. Moved to `fields.sourcePort`. Swept the corpus for the same shape: this was the only record where a destination port equalled a source port its line named while naming no destination port of its own."
+    },
+    {
+      "id": "the-outcome-column-is-closed-and-held-a-verdict-instead",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`event.outcome` is a CLOSED vocabulary \u2014 the field catalogue calls it \"whether the action succeeded or failed, where the source says so explicitly\", ECS allows success/failure/unknown, and this house already discards `unknown` as carrying no information. 14 corpus records stored a value outside it. Twelve held `blocked`, written literally by ten parsers. normalizeOutcomeFields' own docstring had already reasoned that moving `blocked` to success or to failure asserts an interpretation the record does not make \u2014 which is exactly why it does not belong in this column: where the record does not say whether the attempt succeeded, the column has no answer, and `_deriveOutcome` reaches the same conclusion below it, refusing to derive any outcome from a firewall deny. Nothing is lost: all twelve carry `action: \"block\"`, where EXNORM puts \"the verdict the action column carries\" (verified: 12 of 12 still do), the raw line is stored whole, and no reader anywhere compares this field to \"blocked\" \u2014 the writes were write-only. The other two held `okx1` and `remediatedx1`, synthetic suffixes that defeat the anchored lifecycle/remediation refusals; a pass-list cannot be defeated that way, which is the shape used. The pass-list is only success/failure and their inflections: mapping `allowed` or `granted` up to success would be the same assertion as mapping `blocked` down to failure, and no corpus record states either. event.outcome 357 -> 343, and the stored vocabulary is now exactly {failure: 266, success: 77}."
+    },
+    {
+      "id": "an-ntstatus-code-was-stored-as-an-http-response-status",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The ingest list for `http.response.status_code` includes the bare spelling `statusCode`, which four web parsers send \u2014 and which on a Windows 4776 credential-validation record is an NTSTATUS. `Status: \"0xC000006A\"` (STATUS_WRONG_PASSWORD) went through toInt's hex parse and stored 3221225578 as the HTTP response status of an event that made no HTTP request, in an integer column the field catalogue scopes to [\"web\"]. An Istio record sent `response_code: 1`, which is not a status either. Guarded by RANGE (100..599) at the read site rather than by trimming the ingest list, so every web parser's spelling keeps working and the next source that reuses the name is caught too. Nothing is lost: the NTSTATUS stays verbatim in `labels.statusCode` and the record's verdict is already `event.outcome: failure`. http.response.status_code 36 -> 34, and every remaining value is a real status."
+    },
+    {
+      "id": "cef-named-both-peers-and-neither-reached-its-hostname-column",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "CEF's `shost`/`dhost` are the Source and Destination HOST NAME, and this lane has one hostname column \u2014 the asset \u2014 so the peer's name reached storage only as an untyped residual label harvested out of the raw text. `source.domain` and `destination.domain` are first-class ExNorm fields that list `shost`/`dhost` among their own ingest spellings, so the values were being dropped one key-name away from the columns that mean them: four corpus CEF lines name a destination host (`www.example.com`, `malware.example.com`, `esm.corp.example`, `fileserver01`) and three a source host (`WIN10-ENG-05`, `WKS-RL01`, `host-66`), and all seven columns were empty \u2014 a WAF record whose destination host is `malware.example.com` could not be found by filtering on the destination. source.domain 0 -> 3, destination.domain 1 -> 6. Shape-guarded because products reuse the keys: Meraki sends a MAC in `dhost` and others send an IP, and an address has a typed column of its own. The hyphen-separated MAC form is the only one the shape test does not already refuse, so that is the form the gate pins. The `hostname` chain is NOT reordered \u2014 it still prefers the peer over the reporting device, which pack01-cef records as a deliberate choice with its own evidence."
+    },
+    {
+      "id": "the-whole-cloud-section-was-empty-on-every-record",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "cloud.provider 0, cloud.region 0, cloud.instance.id 0, cloud.account.id 9, cloud.service.name 2 \u2014 of 3,255 corpus records. 36 records name an account id, 32 a region, 23 a service and 4 an instance, across some twenty parsers covering AWS, Azure, GCP, Alibaba, Tencent, Dropbox, Zoom, OneLogin and Jira, and the ExNorm ingest lists for those five fields already name the exact keys those records use (`awsRegion`, `accountId`, `recipientAccountId`, `subscriptionId`, `eventSource`, `serviceName`, `instanceId`). Same shape as the source port one release ago: the normalizer builds its alias record from the parser's flat columns and `fields` map and no parser hands these over, so the values sat one key-name away from columns that work. `cloud.account.id` is the TENANCY dimension of a cloud log \u2014 which AWS account, which Azure subscription, which GCP project \u2014 advertised to every rule author by the field catalogue and resolving to \"\" on 3,246 of 3,255 records. Backfilled at the one post-parse place with a shape guard per key, because each key is reused for something that is not the thing: `region=Colorado` and `region=''EU''` sit beside `us-east-1`/`eastus`/`cn-hangzhou`/`us-central1`, and `eventSource=Application` is a WINDOWS LOG NAME on an RFC5424 line. The provider is read off WHICH KEY matched, never off a value \u2014 which is how `awsRegion` once set cloud.provider = \"us-east-1\". provider 0 -> 22, account 9 -> 45, region 0 -> 31, service 2 -> 20, instance 0 -> 4; 95 of the 96 stored values trace to a keyed pair in their own record and the 96th (gcp-scc) is lifted from a resource path, which is still the record stating it."
+    },
+    {
+      "id": "cloudtrail-stored-the-aws-account-id-as-a-hostname",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`hostname: obj.recipientAccountId`, with the comment \"promote it to hostname so cross-account abuse is visible in the standard field\" \u2014 written when no column meant an account. The cost was eleven records whose `host.hostname` AND `host.name` were an AWS account number, so every asset view, every \"which machine\" query and every host-keyed correlation carried `123456789012` as a machine standing beside the real ones. `cloud.account.id` is now a first-class ExNorm field whose ingest list names `recipientAccountId` outright, so the stated motive is served better by the column that means it, and a CloudTrail API call genuinely has no host \u2014 which an empty host column states honestly. The parser now states its account, region, service and provider in `fields` so its own answer is authoritative rather than relying on the raw-line backfill. host.hostname 1306 -> 1295; swept the corpus so no record stores a 10-14 digit account number as its host."
+    },
+    {
+      "id": "an-intune-device-id-was-used-as-the-hostname",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`const hostname = /hostname=(\\S+)/.exec(line)?.[1] ?? deviceId` \u2014 so a record that names no hostname got its DEVICE ID in the asset column, putting a machine named `9001` in every asset view. `host.id` is the ExNorm field that means \"an agent id, a machine id\" and reads `host_id`, so the id is not discarded. Declining the fallback also lets the syslog-header backfill supply the machine the line was actually emitted by, which the record names (`mdm-relay-02`). A device_id that IS hostname-shaped still fills the hostname column, which is what the fallback was for."
+    },
+    {
+      "id": "a-windows-service-name-was-stored-as-the-cloud-service",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The ingest list for `cloud.service.name` includes the bare spelling `serviceName`, which on a Windows 7045 service-installation record is a WINDOWS SERVICE: `ServiceName: \"PSEXESVC\"` was stored as the cloud service of a service installation on a domain controller. That record is the PsExec lateral-movement signal \u2014 so it was both in a column that made it invisible to the cloud facets it landed in AND absent from everything that reads a service name. A cloud service name is a dotted API identifier (s3.amazonaws.com, compute.googleapis.com), so the read site now requires the dotted form: it admits every real value in the corpus and refuses the bare word, and it catches a value a PARSER put there, which the harvest-side guard cannot. Both layers are pinned separately, because an assertion only one of them satisfies cannot fail for the other."
+    },
+    {
+      "id": "event-severity-was-never-written-though-the-normalizer-read-it",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`event.severity` is the NUMBER the source assigned on the source's own scale \u2014 ECS is explicit that it is not normalised across vendors, so no conversion is implied. The normalizer already read and wrote it (`eventSection.severity`); no parser ever handed it one, so the column was empty on all 3,255 records while 38 name a numeric severity: Suricata's 1-3, GuardDuty's 1-8.9, CEF's 0-10, LEEF's `sev=8`, Nessus's 0-4. 0 -> 40, every value verified against the number its own record states. NUMBERS ONLY, deliberately: 1,627 records name a severity WORD and 1,492 of those are one synthetic fixture's boilerplate; a word belongs to `log.level`, which the house already fills from `level`, and putting it in an integer column would mean inventing a scale the four vendors above do not share. Three-digit values are refused as status codes or ids."
+    },
+    {
+      "id": "the-source-port-harvest-admitted-only-one-casing",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "My own incomplete spelling list from the previous release. `_RAW_SOURCE_PORT` listed the lowercase forms and iptables' uppercase `SPT` and nothing else, so sixteen further records naming the SAME keys in camelCase went on missing the column: `SourcePort` (Azure Firewall, Cisco FTD, a Windows 5156 audit, Huawei USG), `srcPort` (SentinelOne, Check Point LEEF, Barracuda), `SrcPort` (Firepower FMC). A spelling list that does not admit the casings in use is a chokepoint doing less than its comment claims. source.port 70 -> 85. A plain `/i` flag was the WRONG fix and the blast radius caught it: case-folding made bare `sport` match `SPort`, and in the W3C/IIS convention `s-` means SERVER while `c-` means client \u2014 Azure App Service sends `\"SPort\":\"443\",\"CIp\":\"203.0.113.88\"`, so the folded form stored the DESTINATION port as the source port of a request whose source the same record names one field over. One record affirmatively wrong, which is worse than the fifteen that were empty. `sport` alone stays lowercase-only; the gate pins the fix from both sides, going red at 5 assertions when the list is too narrow and at 2 when it is too broad. The LEEF tab is now in the boundary class, since LEEF delimits attributes with one."
     }
   ]
 }

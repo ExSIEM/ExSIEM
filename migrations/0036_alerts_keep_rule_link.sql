@@ -1,0 +1,25 @@
+-- Deleting a correlation rule keeps its alerts' link to it, so a restore from
+-- the rule's version history reattaches them.
+--
+-- alerts.correlation_rule_id carried a foreign key with ON DELETE SET NULL, and
+-- both delete routes (DELETE /api/siem/correlation-rules/:id and
+-- DELETE /api/siem/sigma/rules/:id) nulled the column themselves before the
+-- delete besides. So every alert a rule had ever fired lost its rule the moment
+-- the rule was deleted: the restore route's note that "alerts, offenses and the
+-- rest of the history still point at the same rule" was true of the history
+-- and false of the alerts, the restored rule's efficacy (which joins alerts on
+-- correlation_rule_id) read 0 fired, and the alerts page could no longer say
+-- which rule produced them. A rule's alerts are evidence of what it did; they
+-- outlive the rule and must still name it.
+--
+-- The column stays; only the constraint goes. An id whose rule is gone is a
+-- dangling reference BY DESIGN: the efficacy join and the alerts list's rule
+-- name both LEFT-join and report the rule as deleted until it is restored
+-- under the same id (which the restore route does). shared/schema.ts no longer
+-- declares the reference either, so a fresh install built by db:push matches
+-- this upgrade. The tenant cascade on alerts.tenant_id is untouched.
+--
+-- Plain ALTER: dropping a foreign key takes a brief ACCESS EXCLUSIVE lock on
+-- both tables but builds nothing, so there is no CONCURRENTLY form and no
+-- long-held lock; IF EXISTS makes a re-run a no-op.
+ALTER TABLE alerts DROP CONSTRAINT IF EXISTS alerts_correlation_rule_id_correlation_rules_id_fk;

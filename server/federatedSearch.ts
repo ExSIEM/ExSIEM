@@ -39,7 +39,7 @@ async function isAllowedFederatedUrl(raw: string): Promise<boolean> {
   return isPublicFetchUrlSafe(raw);
 }
 
-async function ensureFederatedTables(): Promise<void> {
+export async function ensureFederatedTables(): Promise<void> {
   // Gate DDL to worker 1 / single-process so parallel workers don't race
   // on CREATE TABLE IF NOT EXISTS at startup.
   if (workerId() > 1) return;
@@ -152,6 +152,26 @@ export interface FederatedResult {
   resultData: Record<string, unknown>;
   relevanceScore: number;
   error?: string;
+}
+
+/**
+ * What happened to ONE instance the analyst asked to search. A fan-out used
+ * to answer with results alone: an inactive instance was filtered out
+ * silently, an SSRF-blocked one returned [] with no error entry, and a remote
+ * failure became an empty list — so three partners down read as "no results".
+ */
+export interface FederatedInstanceStatus {
+  instanceId: string;
+  instanceName: string;
+  status: "searched" | "zero" | "error" | "skipped";
+  /** Why an instance was skipped or failed — shown to the analyst verbatim. */
+  reason?: string;
+  count: number;
+}
+
+export interface FederatedSearchOutcome {
+  results: FederatedResult[];
+  instances: FederatedInstanceStatus[];
 }
 
 // ── Encryption helpers (AES-256-GCM) ─────────────────────────────────────────
@@ -287,31 +307,41 @@ export async function federatedSearch(
   resultType: "logs" | "alerts" | "offenses" | "iocs" | "all",
   instanceIds: string[],
   tenantId: string,
-): Promise<FederatedResult[]> {
+): Promise<FederatedSearchOutcome> {
   const queryId = randomUUID();
+  const statuses: FederatedInstanceStatus[] = [];
 
-  // Fetch instance records
-  let instances: FederatedInstance[];
+  // Fetch instance records — ACTIVE OR NOT, so an inactive one the analyst
+  // selected is reported as skipped rather than vanishing from the answer.
+  let rows: FederatedInstance[];
   try {
-    const rows = await db
+    rows = await db
       .select()
       .from(federatedInstances)
       .where(
         and(
           eq(federatedInstances.tenantId, tenantId),
-          eq(federatedInstances.isActive, true),
           instanceIds.length > 0
             ? inArray(federatedInstances.id, instanceIds)
             : sql`TRUE`,
         ),
       );
-    instances = rows;
   } catch (err: any) {
     fedLog.error(`Failed to fetch federated instances: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    return [];
+    return { results: [], instances: [] };
   }
 
-  if (instances.length === 0) return [];
+  const known = new Set(rows.map((r) => r.id));
+  for (const id of instanceIds) {
+    if (!known.has(id)) statuses.push({ instanceId: id, instanceName: id, status: "skipped", reason: "unknown instance — it may have been deleted", count: 0 });
+  }
+  const instances: FederatedInstance[] = [];
+  for (const inst of rows) {
+    if (inst.isActive === false) statuses.push({ instanceId: inst.id, instanceName: inst.name, status: "skipped", reason: "inactive — enable it on the Instances tab to search it", count: 0 });
+    else instances.push(inst);
+  }
+
+  if (instances.length === 0) return { results: [], instances: statuses };
 
   // Fan out in parallel with 10s timeout
   const TIMEOUT_MS = 10_000;
@@ -319,6 +349,7 @@ export async function federatedSearch(
   const searchPromises = instances.map(async (inst): Promise<FederatedResult[]> => {
     if (!(await isAllowedFederatedUrl(`${inst.baseUrl}/api/federated/search`))) {
       fedLog.warn(`SSRF guard blocked federated search to ${inst.baseUrl}`);
+      statuses.push({ instanceId: inst.id, instanceName: inst.name, status: "error", reason: "blocked: the instance URL is not a public HTTPS host", count: 0 });
       return [];
     }
     const controller = new AbortController();
@@ -358,6 +389,7 @@ export async function federatedSearch(
         ? (body.results as Record<string, unknown>[]).slice(0, REMOTE_RESULT_CAP)
         : [];
 
+      statuses.push({ instanceId: inst.id, instanceName: inst.name, status: items.length > 0 ? "searched" : "zero", count: items.length });
       return items.map((item) => ({
         id: randomUUID(),
         queryId,
@@ -373,16 +405,10 @@ export async function federatedSearch(
         instanceName: inst.name,
         error: err?.message,
       });
-      return [{
-        id: randomUUID(),
-        queryId,
-        instanceId: inst.id,
-        instanceName: inst.name,
-        resultType: "log",
-        resultData: {},
-        relevanceScore: 0,
-        error: err?.message || "Instance unreachable",
-      }];
+      // The failure is reported as the instance's STATUS, not smuggled in as a
+      // pseudo-result that counted toward `count`.
+      statuses.push({ instanceId: inst.id, instanceName: inst.name, status: "error", reason: err?.message || "Instance unreachable", count: 0 });
+      return [];
     } finally {
       clearTimeout(timer);
     }
@@ -425,7 +451,10 @@ export async function federatedSearch(
       );
   }
 
-  return allResults;
+  // In the order the analyst selected them.
+  const order = new Map(instanceIds.map((id, i) => [id, i]));
+  statuses.sort((a, b) => (order.get(a.instanceId) ?? 1e9) - (order.get(b.instanceId) ?? 1e9));
+  return { results: allResults, instances: statuses };
 }
 
 // ── Ping ─────────────────────────────────────────────────────────────────────
@@ -949,8 +978,11 @@ export function registerFederatedRoutes(app: import("express").Express): void {
       const ids: string[] = Array.isArray(instanceIds) ? instanceIds.filter((x: unknown): x is string => typeof x === "string" && x.length > 0) : [];
       if (ids.length === 0) return res.status(400).json({ error: "Select at least one instance to search" });
 
-      const results = await federatedSearch(query, type, ids, tenantId);
-      return res.json({ results, queryId: results[0]?.queryId || randomUUID(), count: results.length });
+      const { results, instances } = await federatedSearch(query, type, ids, tenantId);
+      // `instances` says what happened to EACH selected instance — searched,
+      // nothing found, failed (with why), or skipped (with why) — so a partial
+      // failure can never read as "no results".
+      return res.json({ results, instances, queryId: results[0]?.queryId || randomUUID(), count: results.length });
     } catch (err: any) {
       fedLog.error(`Federated search error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       return res.status(500).json({ error: "Internal server error" });

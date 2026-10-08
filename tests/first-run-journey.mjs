@@ -22,14 +22,45 @@
  * assert the count is exactly one.
  *
  * Requires a built dist/ and a running server on a database with no admin yet.
- * The `prod-startup-smoke` CI job supplies both.
+ * CI's `http-integration` job supplies both — twice: once against Node
+ * directly, once through deploy/nginx.conf in the nginx:alpine image the
+ * Compose stack ships (the file a customer actually talks to).
  *
- * Usage: node tests/first-run-journey.mjs http://127.0.0.1:5210
+ * First-admin registration also requires a single-use bootstrap token (MEDIUM
+ * #10, 2.1366.0 review — network locality alone trusts the whole private
+ * address space, not just the operator), printed ONLY to the server's own
+ * console/log at first boot. The optional 3rd argv is the path CI redirected
+ * that server's stdout to; when given, this script reads the token straight
+ * out of it — exactly the access a real operator would have (their own
+ * server's console), just automated. Omit it to see the real, intended
+ * failure mode when no token is supplied.
+ *
+ * Usage: node tests/first-run-journey.mjs http://127.0.0.1:5210 [server.log]
  */
 import { chromium } from 'playwright-core';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 const BASE = process.argv[2] || 'http://127.0.0.1:5210';
+const SERVER_LOG = process.argv[3];
 const EMAIL = 'firstuser@local.test', PASS = 'FirstUser1234!';
+
+// Read the bootstrap token the server printed at boot, retrying briefly: the
+// page load just below triggers GET /api/auth/setup-status, which generates
+// and logs the token server-side, but the file write may lag the client
+// response by a beat on a loaded CI runner.
+async function readBootstrapToken() {
+  if (!SERVER_LOG) return undefined;
+  for (let i = 0; i < 20; i++) {
+    try {
+      // Strip ANSI color codes (winston's console colorize) before matching,
+      // so this doesn't depend on exactly where the logger wraps them.
+      const text = readFileSync(SERVER_LOG, 'utf8').replace(/\x1b\[[0-9;]*m/g, '');
+      const m = /FIRST-ADMIN BOOTSTRAP TOKEN[^\n]*\n+\s*(\S+)/.exec(text);
+      if (m) return m[1];
+    } catch { /* file not there yet */ }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return undefined;
+}
 let pass=0, fail=0; const fails=[];
 const ok=(c,m)=>{ if(c){pass++;console.log('  ✓ '+m);} else {fail++;fails.push(m);console.log('  ✗ FAIL: '+m);} };
 
@@ -104,11 +135,13 @@ console.log('\n=== 3. a first-time user can create the admin account ===');
 const html = await p.content();
 const isSetup = /first-time setup|create your admin/i.test(s.t);
 ok(true, isSetup ? 'first-run shows the create-admin form' : 'shows sign-in (registration via API below)');
-const reg = await p.evaluate(async ([e,pw])=>{
+const bootstrapToken = await readBootstrapToken();
+ok(!!bootstrapToken || !SERVER_LOG, SERVER_LOG ? `read the bootstrap token from ${SERVER_LOG}` : 'no server log path given — registration below is expected to fail without a token');
+const reg = await p.evaluate(async ([e,pw,tok])=>{
   const r = await fetch('/api/auth/register', {method:'POST',headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({email:e,password:pw,firstName:'First',lastName:'User'})});
+    body: JSON.stringify({email:e,password:pw,firstName:'First',lastName:'User',bootstrapToken:tok})});
   return {status:r.status, body:(await r.text()).slice(0,200)};
-}, [EMAIL,PASS]);
+}, [EMAIL,PASS,bootstrapToken]);
 ok(reg.status>=200 && reg.status<300, `first admin registers (HTTP ${reg.status}) ${reg.status>=400?reg.body:''}`);
 
 console.log('\n=== 4. …and reach the app ===');

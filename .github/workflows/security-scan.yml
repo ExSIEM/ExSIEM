@@ -1,0 +1,81 @@
+# Secret scanning and SAST on every push and pull request.
+#
+# gitleaks: every commit in the history, with .gitleaks.toml allowlisting the
+# paths that are secret-shaped on purpose (a SIEM ships detection corpora and
+# honeytokens) and .gitleaksignore pinning, by exact fingerprint, the reviewed
+# placeholder values the history already holds. Only a NEW finding fails.
+# The binary is a pinned release with its checksum verified — no third-party
+# action, no mutable tag (tests/workflow-actions-sha-pinned.test.ts).
+#
+# semgrep: the registry's Node/Express/TypeScript/secrets rule packs at ERROR
+# severity only — the high-confidence rules (eval with an expression, command
+# injection, a hard-coded credential), not the audit/WARNING tier. A finding
+# fails the job; fix it or, for a verified false positive, add an inline
+# `// nosemgrep: <rule-id>` with the reason. The pinned semgrep version is the
+# one these packs were last run against.
+#
+# No database, no build, no Docker: the two jobs read the checkout only.
+name: security-scan
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# Least privilege: the scanners only read the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: security-scan-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  gitleaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The whole history: a secret committed then removed is still in
+          # every clone, and `gitleaks git` is what reads the commits.
+          fetch-depth: 0
+
+      - name: Install gitleaks (pinned release, checksum verified)
+        run: |
+          set -euo pipefail
+          GITLEAKS_VERSION=8.24.3
+          GITLEAKS_SHA256=9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c
+          curl -sSfL -o gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  gitleaks.tgz" | sha256sum -c -
+          tar -xzf gitleaks.tgz gitleaks
+          sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
+          gitleaks version
+
+      - name: No new secret in any commit (.gitleaks.toml allowlists the intentional corpora; .gitleaksignore pins the reviewed placeholders)
+        run: gitleaks git --no-banner --redact=70 --config .gitleaks.toml --exit-code 1 .
+
+  semgrep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install semgrep (pinned)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --user --quiet semgrep==1.179.0
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/semgrep" --version
+
+      # tests/ is synthetic by design; agent/exsiem-decoy.js and
+      # server/deceptionEngine.ts carry planted honeytokens that p/secrets
+      # would (correctly) flag — the same two paths .gitleaks.toml allowlists.
+      - name: ERROR-severity findings fail the build (p/nodejs, p/expressjs, p/typescript, p/secrets)
+        run: |
+          set -euo pipefail
+          semgrep scan \
+            --config p/nodejs --config p/expressjs --config p/typescript --config p/secrets \
+            --severity ERROR --error --metrics=off \
+            --exclude agent/exsiem-decoy.js --exclude server/deceptionEngine.ts \
+            server shared client/src tools agent

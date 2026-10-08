@@ -1,71 +1,28 @@
+/**
+ * Rule tester — the production engine's verdict on pasted lines.
+ *
+ * This dialog used to carry its own copy of the operator switch. It lower-cased
+ * every parsed key, so a camelCase field from the picker (`eventId`,
+ * `destinationIp`) never resolved; it fell back to the whole message when a
+ * field was absent, so a condition on an empty field matched the line's text;
+ * and it answered MATCH for `contains ""`, which the engine compiles to
+ * never-match. A rule could pass here and never fire.
+ *
+ * Now every line is sent to POST /api/siem/correlation-rules/test, which runs
+ * the production parser and normaliser over it and evaluates the rule with the
+ * engine's compiled closure (server/ruleEvaluator.ts). The dialog accepts a
+ * saved rule or the editor's unsaved body: the shape it sends is the shape the
+ * engine compiles.
+ */
 import { useState, useMemo } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { CheckCircle2, XCircle, FlaskConical, AlertTriangle } from "lucide-react";
-
-// Mirrors realtimePipeline.ts rule evaluator exactly
-const REDOS_CHECKS = [
-  /(\+|\*|\{[0-9,]+\})[+*?]/,
-  /\([^)]*(\+|\*)[^)]*\)(\+|\*|\?)/,
-];
-
-function safeRegex(pattern: string): RegExp | null {
-  if (!pattern || pattern.length > 2000) return null;
-  const cleaned = pattern.replace(/^\(\?[imsx]+\)/i, "");
-  if (REDOS_CHECKS.some((c) => c.test(cleaned))) return null;
-  try { return new RegExp(cleaned, "i"); } catch { return null; }
-}
-
-function evalCondition(log: Record<string, string>, cond: any): boolean {
-  const raw = log[cond.field ?? "message"] ?? log.message;
-  const val = String(raw ?? "");
-  const lower = val.toLowerCase();
-  const condLower = String(cond.value ?? "").toLowerCase();
-  const asList = () => condLower.split(",").map((v) => v.trim()).filter(Boolean);
-  // Mirror the server correlation matcher (server/realtimePipeline.ts
-  // evaluateCondition) so a tested rule behaves exactly as it will in production.
-  // An unknown operator FAILS CLOSED (never matches) — matching the engine — rather
-  // than silently aliasing to `contains`, which would report misleading results.
-  switch (cond.operator ?? "contains") {
-    case "contains":          return lower.includes(condLower);
-    case "not_contains":      return !lower.includes(condLower);
-    case "equals":
-    case "eq":                return val === (cond.value ?? "");
-    case "not_equals":        return val !== (cond.value ?? "");
-    case "starts_with":       return lower.startsWith(condLower);
-    case "ends_with":         return lower.endsWith(condLower);
-    case "regex":             return safeRegex(cond.value)?.test(val) ?? false;
-    case "not_regex":         return !(safeRegex(cond.value)?.test(val) ?? false);
-    case "gt":  { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a > b; }
-    case "lt":  { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a < b; }
-    case "gte": { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a >= b; }
-    case "lte": { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a <= b; }
-    case "in":                return asList().includes(lower);
-    case "not_in":            return !asList().includes(lower);
-    case "contains_any":      return asList().some((n) => lower.includes(n));
-    case "not_contains_any":  return !asList().some((n) => lower.includes(n));
-    case "exists":            return raw !== undefined && raw !== null && val !== "";
-    case "not_exists":        return raw === undefined || raw === null || val === "";
-    // in_referenceset / not_in_referenceset depend on server-side reference sets
-    // that aren't available in this client-side tester — report no-match rather
-    // than a wrong guess.
-    default:                  return false;
-  }
-}
-
-// Extract key=value pairs from a raw log line; full line is always "message"
-function buildLog(rawLine: string): Record<string, string> {
-  const log: Record<string, string> = { message: rawLine };
-  const kv = /(\w+)=["']?([^"'\s,]+)["']?/g;
-  let m: RegExpExecArray | null;
-  while ((m = kv.exec(rawLine)) !== null) {
-    log[m[1].toLowerCase()] = m[2];
-  }
-  return log;
-}
+import { apiJson } from "@/lib/queryClient";
+import { CheckCircle2, XCircle, FlaskConical, AlertTriangle, ChevronDown, ChevronRight } from "lucide-react";
 
 interface Condition {
   field?: string;
@@ -73,20 +30,36 @@ interface Condition {
   value?: string;
 }
 
-interface CondResult {
-  cond: Condition;
-  pass: boolean;
+/** A saved rule row or the editor's unsaved body. */
+export interface TestableRule {
+  id?: string;
+  name?: string;
+  conditions?: Condition[];
+  ruleLogic?: any;
+  timeWindowMinutes?: number;
+  mitreAttackIds?: string[];
 }
 
+interface ConditionVerdict { field: string; operator: string; value: string; pass: boolean }
 interface LineResult {
-  line: string;
-  condResults: CondResult[];
-  overall: boolean;
-  noConditions: boolean;
+  line: string | null;
+  matched: boolean;
+  conditions: ConditionVerdict[];
+  parsed: null | {
+    parserUsed: string | null;
+    columns: Record<string, unknown>;
+    normalized: Record<string, string>;
+  };
+}
+interface TestResponse {
+  rule: { name: string; threshold: number; timeWindowMinutes: number; groupBy: string | null; uniqueField: string | null };
+  results: LineResult[];
+  matched: number;
+  note: string | null;
 }
 
 interface Props {
-  rule: any;
+  rule: TestableRule | null;
   open: boolean;
   onClose: () => void;
 }
@@ -99,14 +72,28 @@ const EXAMPLE_PLACEHOLDERS: Record<string, string> = {
   "T1562.001": "antivirus defender disabled stopped service tamper endpoint protection",
 };
 
+/** Strip the editor-only `_key` and send exactly what the engine compiles. */
+export function testableRuleBody(rule: TestableRule): Record<string, unknown> {
+  const strip = (conds: any[] | undefined) => (conds ?? []).map(({ _key, ...c }: any) => c);
+  const rl = rule.ruleLogic && typeof rule.ruleLogic === "object" ? rule.ruleLogic : {};
+  return {
+    id: rule.id ?? null,
+    name: rule.name ?? null,
+    conditions: strip(rule.conditions?.length ? rule.conditions : rl.conditions),
+    ruleLogic: { ...rl, conditions: strip(rl.conditions) },
+    timeWindowMinutes: rule.timeWindowMinutes ?? rl.timeWindow ?? null,
+  };
+}
+
 export function RuleTesterDialog({ rule, open, onClose }: Props) {
   const [logInput, setLogInput] = useState("");
-  const [tested, setTested] = useState(false);
+  const [result, setResult] = useState<TestResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<number | null>(null);
 
   const conditions: Condition[] = useMemo(() => {
-    // Prefer top-level conditions, fall back to ruleLogic.conditions
-    if (Array.isArray(rule?.conditions) && rule.conditions.length > 0) return rule.conditions;
-    if (Array.isArray(rule?.ruleLogic?.conditions) && rule.ruleLogic.conditions.length > 0) return rule.ruleLogic.conditions;
+    if (Array.isArray(rule?.conditions) && rule!.conditions!.length > 0) return rule!.conditions!;
+    if (Array.isArray(rule?.ruleLogic?.conditions) && rule!.ruleLogic.conditions.length > 0) return rule!.ruleLogic.conditions;
     return [];
   }, [rule]);
 
@@ -116,29 +103,24 @@ export function RuleTesterDialog({ rule, open, onClose }: Props) {
       "Paste a raw log line here — e.g.:\nEventID=4625 TargetUserName=administrator FailureReason=bad password IpAddress=10.0.0.5\n\nYou can paste multiple lines; each is tested independently.";
   }, [rule]);
 
-  const results: LineResult[] = useMemo(() => {
-    if (!tested || !logInput.trim()) return [];
-    return logInput.split("\n")
-      .map(l => l.trim())
-      .filter(Boolean)
-      .map(line => {
-        const log = buildLog(line);
-        const condResults = conditions.map(cond => ({ cond, pass: evalCondition(log, cond) }));
-        return {
-          line,
-          condResults,
-          overall: condResults.length > 0 && condResults.every(r => r.pass),
-          noConditions: condResults.length === 0,
-        };
-      });
-  }, [tested, logInput, conditions]);
-
-  const matchCount = results.filter(r => r.overall).length;
+  const run = useMutation({
+    mutationFn: async () => apiJson<TestResponse>("/api/siem/correlation-rules/test", "POST", {
+      rule: testableRuleBody(rule!),
+      lines: logInput.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 200),
+    }),
+    onSuccess: (data) => { setResult(data); setError(null); setExpanded(null); },
+    onError: (e: any) => { setResult(null); setError(e?.message || "The test could not be run."); },
+  });
 
   function reset() {
     setLogInput("");
-    setTested(false);
+    setResult(null);
+    setError(null);
+    setExpanded(null);
   }
+
+  const results = result?.results ?? [];
+  const matchCount = result?.matched ?? 0;
 
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o) { onClose(); reset(); } }}>
@@ -146,12 +128,11 @@ export function RuleTesterDialog({ rule, open, onClose }: Props) {
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <FlaskConical className="h-5 w-5 text-blue-500" />
-            Rule Tester — {rule?.name}
+            Rule Tester — {rule?.name || "unsaved rule"}
           </DialogTitle>
         </DialogHeader>
 
         <div className="space-y-4">
-          {/* Conditions summary */}
           {conditions.length === 0 ? (
             <div className="flex items-center gap-2 p-3 bg-amber-50 dark:bg-amber-900/20 rounded-lg border border-amber-200 dark:border-amber-800 text-sm text-amber-800 dark:text-amber-300">
               <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -172,7 +153,6 @@ export function RuleTesterDialog({ rule, open, onClose }: Props) {
             </div>
           )}
 
-          {/* Log input */}
           <div>
             <Label htmlFor="log-input" className="mb-1.5 block">
               Raw log input <span className="text-gray-500 dark:text-gray-400 font-normal">(one line per test)</span>
@@ -180,63 +160,73 @@ export function RuleTesterDialog({ rule, open, onClose }: Props) {
             <Textarea
               id="log-input"
               value={logInput}
-              onChange={(e) => { setLogInput(e.target.value); setTested(false); }}
+              onChange={(e) => { setLogInput(e.target.value); setResult(null); }}
               placeholder={placeholder}
               rows={5}
               className="font-mono text-sm"
             />
             <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-              <code>key=value</code> pairs are extracted as fields. The full line is always the <code>message</code> field.
+              Each line is parsed and normalised by the server exactly as it would be at ingest, then evaluated by the production rule engine — the verdict here is the verdict the engine gives.
             </p>
           </div>
 
           <div className="flex gap-2">
             <Button
-              onClick={() => setTested(true)}
-              disabled={!logInput.trim() || conditions.length === 0}
+              onClick={() => run.mutate()}
+              disabled={!logInput.trim() || conditions.length === 0 || run.isPending}
               className="flex-1"
+              data-testid="btn-run-rule-test"
             >
               <FlaskConical className="h-4 w-4 mr-2" />
-              Run Test
+              {run.isPending ? "Testing…" : "Run Test"}
             </Button>
-            {tested && (
+            {(result || error) && (
               <Button variant="outline" onClick={reset}>
                 Clear
               </Button>
             )}
           </div>
 
-          {/* Results */}
-          {tested && results.length > 0 && (
+          {error && (
+            <div className="rounded-lg border border-red-200 bg-red-50 dark:bg-red-900/20 dark:border-red-800 p-3 text-sm text-red-700 dark:text-red-300" data-testid="rule-test-error">
+              {error}
+            </div>
+          )}
+
+          {result && results.length > 0 && (
             <div className="space-y-3 border-t pt-4">
               <div className="flex items-center justify-between">
                 <h4 className="text-sm font-medium">Results</h4>
-                <Badge variant={matchCount === results.length ? "default" : matchCount > 0 ? "secondary" : "destructive"}>
+                <Badge variant={matchCount === results.length ? "default" : matchCount > 0 ? "secondary" : "destructive"} data-testid="rule-test-summary">
                   {matchCount}/{results.length} matched
                 </Badge>
               </div>
+              {result.note && (
+                <p className="text-xs text-muted-foreground" data-testid="rule-test-threshold-note">{result.note}</p>
+              )}
               {results.map((r, i) => (
                 <div
                   key={`${r.line?.slice(0, 20) ?? i}-${i}`}
                   className={`rounded-lg border p-3 space-y-2 ${
-                    r.overall
+                    r.matched
                       ? "border-green-300 bg-green-50 dark:bg-green-900/20 dark:border-green-800"
                       : "border-red-200 bg-red-50 dark:bg-red-900/20 dark:border-red-800"
                   }`}
+                  data-testid={`rule-test-line-${i}`}
                 >
                   <div className="flex items-center gap-2">
-                    {r.overall ? (
+                    {r.matched ? (
                       <CheckCircle2 className="h-4 w-4 text-green-600 shrink-0" />
                     ) : (
                       <XCircle className="h-4 w-4 text-red-500 shrink-0" />
                     )}
-                    <Badge variant={r.overall ? "default" : "destructive"} className="text-xs shrink-0">
-                      {r.overall ? "MATCH" : "NO MATCH"}
+                    <Badge variant={r.matched ? "default" : "destructive"} className="text-xs shrink-0">
+                      {r.matched ? "MATCH" : "NO MATCH"}
                     </Badge>
                     <span className="text-xs font-mono text-gray-600 dark:text-gray-400 truncate">{r.line}</span>
                   </div>
                   <div className="space-y-1 pl-6">
-                    {r.condResults.map((cr, j) => (
+                    {r.conditions.map((cr, j) => (
                       <div key={j} className="flex items-start gap-2 text-xs">
                         {cr.pass ? (
                           <CheckCircle2 className="h-3 w-3 text-green-500 shrink-0 mt-0.5" />
@@ -244,13 +234,36 @@ export function RuleTesterDialog({ rule, open, onClose }: Props) {
                           <XCircle className="h-3 w-3 text-red-400 shrink-0 mt-0.5" />
                         )}
                         <span className={cr.pass ? "text-green-700 dark:text-green-400" : "text-red-600 dark:text-red-400"}>
-                          <span className="font-semibold">{cr.cond.field ?? "message"}</span>{" "}
-                          <em>{cr.cond.operator ?? "contains"}</em>{" "}
-                          <span className="font-mono">"{cr.cond.value}"</span>
+                          <span className="font-semibold">{cr.field}</span>{" "}
+                          <em>{cr.operator}</em>{" "}
+                          <span className="font-mono">"{cr.value}"</span>
                         </span>
                       </div>
                     ))}
                   </div>
+                  {r.parsed && (
+                    <div className="pl-6">
+                      <button
+                        type="button"
+                        className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+                        onClick={() => setExpanded(expanded === i ? null : i)}
+                        data-testid={`rule-test-fields-toggle-${i}`}
+                      >
+                        {expanded === i ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                        What the parser saw{r.parsed.parserUsed ? ` (${r.parsed.parserUsed})` : ""}
+                      </button>
+                      {expanded === i && (
+                        <div className="mt-1 grid grid-cols-1 gap-0.5 text-[11px] font-mono text-muted-foreground max-h-48 overflow-y-auto" data-testid={`rule-test-fields-${i}`}>
+                          {Object.entries(r.parsed.columns).filter(([, v]) => v !== null && v !== undefined && v !== "").map(([k, v]) => (
+                            <div key={k}><span className="text-blue-600 dark:text-blue-400">{k}</span> = {String(v)}</div>
+                          ))}
+                          {Object.entries(r.parsed.normalized).map(([k, v]) => (
+                            <div key={`n-${k}`}><span className="text-purple-600 dark:text-purple-400">{k}</span> = {v}</div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

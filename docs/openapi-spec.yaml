@@ -3,8 +3,8 @@
 openapi: 3.0.3
 info:
   title: ExSIEM API
-  version: 2.1358.0
-  description: "Complete REST API for the ExSIEM SIEM platform. Every endpoint the server serves is listed here (generated from the live route table via GET /api/meta/routes). All responses are JSON; the API is rate-limited, audited, and tenant-isolated."
+  version: 2.1373.0
+  description: "Complete REST API for the ExSIEM SIEM platform. Every endpoint the server serves is listed here (generated from the live route table via GET /api/meta/routes). All responses are JSON; the API is rate-limited, audited, and tenant-isolated. Search answers carry a reliability receipt: POST /api/logs/ai-search may answer a query that matched nothing directly with evidence-store rows, and marks that with reliability=\"fallback\", hotStoreFallback=true and fallbackReason (\"query-rewrite\" or \"indexing-lag\"); an aggregate query keeps its executed result and carries the control in aggregateFallbackEvidence instead. A consumer needing strict predicate semantics must read reliability !== \"direct\" as zero direct matches and present the rows as evidence, never as field-filter hits."
   license:
     name: GPL-2.0
     url: "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html"
@@ -216,6 +216,8 @@ tags:
   -
     name: maintenance-alerts
   -
+    name: me
+  -
     name: meta
   -
     name: metrics
@@ -301,6 +303,8 @@ tags:
     name: soar
   -
     name: soc
+  -
+    name: soc-command-center
   -
     name: soc-metrics
   -
@@ -16922,6 +16926,96 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/me/notifications:
+    get:
+      tags:
+        - me
+      summary: "The caller's own inbox, newest first — cases and offenses assigned to them, answers to information requests they raised, their cases at SLA risk or breached — with `limit` (1–100, default 20), `unread=true` for unread only, and the unread count"
+      operationId: get_api_me_notifications
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/me/notifications/{id}/read:
+    post:
+      tags:
+        - me
+      summary: Mark one of the caller's notifications read (idempotent) and answer the row with the new unread count; another user's id is a 404
+      operationId: post_api_me_notifications_id_read
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/me/notifications/read-all:
+    post:
+      tags:
+        - me
+      summary: Mark every unread notification of the caller's read; answers how many changed
+      operationId: post_api_me_notifications_read_all
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/meta/api-docs:
     get:
       tags:
@@ -19478,6 +19572,43 @@ paths:
         - offenses
       summary: Investigate investigate
       operationId: post_api_offenses_id_investigate
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/offenses/{id}/logs:
+    post:
+      tags:
+        - offenses
+      summary: "Link log rows to an existing offense (tenant-checked: every id must be a log in the caller's tenant, or the request is refused with the ids named); returns how many were newly linked"
+      operationId: post_api_offenses_id_logs
       responses:
         200:
           description: Success
@@ -23901,7 +24032,7 @@ paths:
     get:
       tags:
         - siem
-      summary: List alerts
+      summary: "The tenant's alerts, paginated and filtered by severity, status, search and ruleId; each row names the correlation rule that produced it (ruleName, ruleId, ruleDeleted when the rule is gone but restorable)"
       operationId: get_api_siem_alerts
       responses:
         200:
@@ -24629,7 +24760,7 @@ paths:
     get:
       tags:
         - siem
-      summary: List correlation rules
+      summary: "The tenant's correlation rules, paginated, with each rule's efficacy (fired, open alerts, false/true positives, precision, last fired) joined in; sort=fired|lastFired|precision|falsePositives|name|created, order, severity, enabled, mitre (a base technique matches its sub-techniques), search over name, description and technique ids"
       operationId: get_api_siem_correlation_rules
       responses:
         200:
@@ -24780,7 +24911,7 @@ paths:
     post:
       tags:
         - siem
-      summary: Backtest backtest
+      summary: "Backtest a saved rule over the last N days with the production evaluator — matches, simulated firings, the span actually covered and whether the replay was truncated"
       operationId: post_api_siem_correlation_rules_id_backtest
       responses:
         200:
@@ -25095,6 +25226,59 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/siem/correlation-rules/backtest:
+    post:
+      tags:
+        - siem
+      summary: "Backtest an UNSAVED rule body over the last N days with the production evaluator — matches, simulated firings (window, group, distinct), the span actually covered and whether the replay was truncated"
+      operationId: post_api_siem_correlation_rules_backtest
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/siem/correlation-rules/efficacy:
+    get:
+      tags:
+        - siem
+      summary: "Every rule that has fired with its analyst verdicts — false positives, true positives, untriaged and precision — counted from the alert rows and the offenses they were stitched into, noisiest first"
+      operationId: get_api_siem_correlation_rules_efficacy
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/siem/correlation-rules/noisy:
     get:
       tags:
@@ -25167,6 +25351,35 @@ paths:
           description: Not found
         500:
           description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/siem/correlation-rules/test:
+    post:
+      tags:
+        - siem
+      summary: "Dry-run a rule body against pasted raw lines (parsed and normalised as at ingest) or event objects, with the engine's own compiled closure — per-line verdict, per-condition verdicts and what the parser saw"
+      operationId: post_api_siem_correlation_rules_test
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
       security:
         -
           cookieAuth: []
@@ -27001,6 +27214,42 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+    patch:
+      tags:
+        - siem
+      summary: "Change a suppression rule's expiry (an ISO instant, or null for never), active flag, name, description or reason without recreating it; expiry must be in the future and at most a year out"
+      operationId: patch_api_siem_suppression_rules_id
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/siem/suppression-rules/suggest:
     post:
       tags:
@@ -27914,6 +28163,30 @@ paths:
         - soar
       summary: List templates
       operationId: get_api_soar_templates
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc-command-center/overview:
+    get:
+      tags:
+        - soc-command-center
+      summary: "The SOC Command Center's aggregates counted in SQL over every offense created in the last `days` days (1–30, default 7): severity timeline by day, categories, detecting sources, mean time to detect — plus the whole active queue (open or investigating) by assignee"
+      operationId: get_api_soc_command_center_overview
       responses:
         200:
           description: Success
@@ -34017,6 +34290,59 @@ paths:
           description: Not found
         500:
           description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/vulnerabilities/mirror:
+    get:
+      tags:
+        - vulnerabilities
+      summary: "What the manager's local vulnerability data holds: the OSV ecosystems in force, each archive's advisories, entries, age, mode and last error, whether a sync is running, a readiness verdict (is the starter set downloaded and current), for each kind of host the fleet runs whether its scans are answered locally or online and why, and the state of the NVD store behind Windows and macOS software findings"
+      operationId: get_api_vulnerabilities_mirror
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/vulnerabilities/mirror/sync:
+    post:
+      tags:
+        - vulnerabilities
+      summary: "Start a mirror sync now (admin): downloads or refreshes the archives for the ecosystems in force; answers 202 at once and 409 while one is running — progress and the outcome are on GET /api/vulnerabilities/mirror"
+      operationId: post_api_vulnerabilities_mirror_sync
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
       security:
         -
           cookieAuth: []
