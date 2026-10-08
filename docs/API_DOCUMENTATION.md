@@ -6,6 +6,18 @@
 
 Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoints are JSON, rate-limited, audited, and tenant-isolated unless noted.
 
+> **Search answers carry a reliability receipt, and a client must read it.** `POST /api/logs/ai-search` can answer a query that matched **nothing** directly with rows from the evidence store instead, so that an analyst is not told "no results" while matching events exist. When it does, the response says so and the rows are NOT direct matches for the filter that was asked:
+
+> | Field | Meaning |
+> |---|---|
+> | `reliability` | `"direct"` — the executed query's own results. `"fallback"` — the rows were substituted. |
+> | `hotStoreFallback` | `true` when the rows came from the relational hot store rather than the search tier. |
+> | `fallbackReason` | `"query-rewrite"` (a strict predicate matched zero; keyword evidence is shown) or `"indexing-lag"`. |
+> | `aggregateFallbackEvidence` | For an AGGREGATE query the executed result is kept intact and the evidence-store control is attached **here**, separately — never folded into the aggregate. |
+> | `exqlQuery`, `queryOrigin`, `warnings` | The query actually executed, how it was derived (`ai`/`heuristic`), and anything ignored. |
+
+> A consumer that needs strict predicate semantics must treat `reliability !== "direct"` as **zero direct matches** and present the rows as evidence, the way the Log Search UI does (it renders "the executed query matched 0 events directly" and labels the count "Evidence-Store Matches"). Reporting a fallback row as a field-filter hit is a client bug, not a server one.
+
 ## Contents
 - [_debug](#_debug) (1)
 - [admin](#admin) (5)

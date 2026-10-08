@@ -141,7 +141,8 @@ function build(routes: Route[]) {
       title: "ExSIEM API",
       version,
       description:
-        "Complete REST API for the ExSIEM SIEM platform. Every endpoint the server serves is listed here (generated from the live route table via GET /api/meta/routes). All responses are JSON; the API is rate-limited, audited, and tenant-isolated.",
+        "Complete REST API for the ExSIEM SIEM platform. Every endpoint the server serves is listed here (generated from the live route table via GET /api/meta/routes). All responses are JSON; the API is rate-limited, audited, and tenant-isolated. " +
+        "Search answers carry a reliability receipt: POST /api/logs/ai-search may answer a query that matched nothing directly with evidence-store rows, and marks that with reliability=\"fallback\", hotStoreFallback=true and fallbackReason (\"query-rewrite\" or \"indexing-lag\"); an aggregate query keeps its executed result and carries the control in aggregateFallbackEvidence instead. A consumer needing strict predicate semantics must read reliability !== \"direct\" as zero direct matches and present the rows as evidence, never as field-filter hits.",
       license: { name: "GPL-2.0", url: "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html" },
     },
     servers: [{ url: "/", description: "This ExSIEM instance" }],
@@ -203,6 +204,30 @@ function toMarkdown(routes: Route[], version: string, provenance: string): strin
     `when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.`);
   lines.push("");
   lines.push(`Auth: session cookie (\`POST /api/auth/login\`) or \`X-API-Key\` header. All endpoints are JSON, rate-limited, audited, and tenant-isolated unless noted.`);
+  lines.push("");
+  // EXSIEM-105-001. The 2.1366.0 retest dispositioned the search fallback as by design and
+  // then wrote the one thing that mattered: "any API consumer must honor
+  // reliability/hotStoreFallback and must not present fallback rows as direct field-filter
+  // hits." Those field names appeared in NO published document — a third-party client could
+  // only learn them by reading server/routes.ts. The behaviour is unchanged; what was
+  // missing was the contract.
+  lines.push(`> **Search answers carry a reliability receipt, and a client must read it.** ` +
+    `\`POST /api/logs/ai-search\` can answer a query that matched **nothing** directly with rows from the ` +
+    `evidence store instead, so that an analyst is not told "no results" while matching events exist. When it does, ` +
+    `the response says so and the rows are NOT direct matches for the filter that was asked:`);
+  lines.push("");
+  lines.push(`> | Field | Meaning |`);
+  lines.push(`> |---|---|`);
+  lines.push(`> | \`reliability\` | \`"direct"\` — the executed query's own results. \`"fallback"\` — the rows were substituted. |`);
+  lines.push(`> | \`hotStoreFallback\` | \`true\` when the rows came from the relational hot store rather than the search tier. |`);
+  lines.push(`> | \`fallbackReason\` | \`"query-rewrite"\` (a strict predicate matched zero; keyword evidence is shown) or \`"indexing-lag"\`. |`);
+  lines.push(`> | \`aggregateFallbackEvidence\` | For an AGGREGATE query the executed result is kept intact and the evidence-store control is attached **here**, separately — never folded into the aggregate. |`);
+  lines.push(`> | \`exqlQuery\`, \`queryOrigin\`, \`warnings\` | The query actually executed, how it was derived (\`ai\`/\`heuristic\`), and anything ignored. |`);
+  lines.push("");
+  lines.push(`> A consumer that needs strict predicate semantics must treat \`reliability !== "direct"\` as **zero direct matches** ` +
+    `and present the rows as evidence, the way the Log Search UI does (it renders "the executed query matched 0 events ` +
+    `directly" and labels the count "Evidence-Store Matches"). Reporting a fallback row as a field-filter hit is a client bug, ` +
+    `not a server one.`);
   lines.push("");
   lines.push(`## Contents`);
   for (const tag of Object.keys(byTag).sort()) lines.push(`- [${tag}](#${tag}) (${byTag[tag].length})`);

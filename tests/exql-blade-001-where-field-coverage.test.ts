@@ -1,3 +1,4 @@
+/** ExSIEM — release regression test. */
 /**
  * EXQL-BLADE-001 — silent where-filter drops across the BLADE/UEBA and asset/
  * rule/user/playbook/agent ExQL sources.

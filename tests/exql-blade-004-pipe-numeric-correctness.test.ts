@@ -1,3 +1,4 @@
+/** ExSIEM — release regression test. */
 /**
  * EXQL-BLADE-004 — three independent correctness bugs in row-level post-
  * processing pipes that had NO numeric/alias assertions in any existing

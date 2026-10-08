@@ -1,3 +1,4 @@
+/** ExSIEM — release regression test. */
 /**
  * EXQL-BLADE-002 — `where … OR …` on a BLADE/iocs/asset/rule/user/playbook/
  * agent source crashed the whole query (or, for an unmapped field, silently

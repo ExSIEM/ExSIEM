@@ -1,3 +1,4 @@
+/** ExSIEM — release regression test. */
 /**
  * The Sysmon table was unreachable for most Sysmon records.
  *
