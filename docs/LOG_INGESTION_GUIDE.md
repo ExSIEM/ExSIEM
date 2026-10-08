@@ -439,7 +439,14 @@ mailbox source has no operator-supplied URL at all.
 
 ### Natural Language Log Search
 
-ExSIEM's AI-powered search allows natural language queries for log analysis:
+The Log Search page's **Ask AI** tab and the endpoint below translate a
+plain-English question into ExQL, validate it, run it, and return the rows
+together with the ExQL that actually ran. A question has two possible
+readers: the tenant's `log_search` model, and the built-in translator
+(`server/nlHeuristicTranslator.ts`) that answers when no model does, when the
+model's query is rejected, or when the caller refuses the model with
+`executionMode: "deterministic"`. The response always says which one ran and,
+when it was not the model, why.
 
 ```http
 POST /api/logs/ai-search
@@ -447,93 +454,86 @@ Authorization: Session
 Content-Type: application/json
 ```
 
-**Rate Limiting**: 10 requests per 5 minutes per IP/user
+**Rate Limiting**: 10 natural-language requests per 5 minutes per IP/user. A
+query that is already ExQL is metered on the far larger structured-search
+budget instead.
 
 **Request Body:**
 ```json
 {
-  "query": "Show me all failed login attempts from suspicious IPs in the last 24 hours",
+  "query": "failed logins for user jdoe in the last 15 minutes",
   "timeRange": "24h",
-  "maxResults": 100,
-  "includeContext": true,
-  "aiModel": "gpt-4",
-  "searchScope": {
-    "sources": ["auth-service", "sshd"],
-    "hosts": ["web-server-01", "web-server-02"],
-    "logLevels": ["ERROR", "WARN"]
-  }
+  "startDate": "2026-07-01T00:00:00Z",
+  "endDate": "2026-07-02T00:00:00Z",
+  "logLevel": "error",
+  "category": "all",
+  "source": "all",
+  "executionMode": "interpreted"
 }
 ```
 
-**Time Range Options:**
-- `1h`, `6h`, `12h`, `24h`, `3d`, `7d`, `30d`
-- Custom: `{"from": "2025-01-14T00:00:00Z", "to": "2025-01-15T23:59:59Z"}`
+- `query` (required, ≤ 2000 characters) — plain English, or ExQL, which runs
+  verbatim.
+- `timeRange` — `1h`, `6h`, `24h`, `7d`, `30d`, `last 7d`, `custom`, or `all`
+  (no bound). Applied only when the query names no window of its own.
+- `startDate` / `endDate` — ISO-8601. An explicit window is authoritative
+  over a model's habitual `last 24h`; a supplied-but-invalid bound is refused
+  with 400 rather than silently widened.
+- `logLevel`, `category`, `source` — the page's shared dropdowns; `all` and
+  `any` mean no filter.
+- `executionMode` — `interpreted` (default: a model is consulted when one is
+  available for the tenant and user) or `deterministic` (never a model).
 
 **Response:**
 ```json
 {
-  "searchId": "search-uuid-123",
-  "query": "Show me all failed login attempts from suspicious IPs in the last 24 hours",
-  "timeRange": "24h",
-  "results": [
+  "logs": [
     {
       "id": "log-uuid-1",
-      "timestamp": "2025-01-15T10:30:00Z",
-      "level": "ERROR",
-      "message": "Authentication failed for user admin",
-      "source": "auth-service",
-      "host": "web-server-01",
-      "metadata": {
-        "sourceIp": "192.168.1.100",
-        "userId": "admin",
-        "attemptCount": 5
-      },
-      "threatScore": 8.5,
-      "relevanceScore": 0.95,
-      "context": {
-        "before": 2,
-        "after": 2,
-        "relatedLogs": ["log-uuid-2", "log-uuid-3"]
-      }
+      "timestamp": "2026-10-08T10:30:00Z",
+      "level": "error",
+      "message": "Failed password for jdoe from 10.0.0.5 port 51822 ssh2",
+      "source": "sshd",
+      "category": "authentication",
+      "sourceIp": "10.0.0.5",
+      "user": "jdoe"
     }
   ],
-  "aiAnalysis": {
-    "summary": "15 failed login attempts detected from 3 suspicious IP addresses, indicating potential brute force attack",
-    "threatInsights": [
-      "Multiple failed attempts from same IP addresses",
-      "IP 192.168.1.100 appears in threat intelligence feeds",
-      "Attack pattern consistent with automated brute force tools"
-    ],
-    "iocMatches": [
-      {
-        "iocId": "ioc-uuid-1",
-        "iocType": "IP",
-        "iocValue": "192.168.1.100",
-        "threatLevel": "high",
-        "confidence": 95
-      }
-    ],
-    "mitreTechniques": ["T1110.001", "T1078"],
-    "recommendations": [
-      "Block IP addresses immediately",
-      "Implement account lockout policies",
-      "Enable MFA for all accounts",
-      "Review authentication logs for successful logins from these IPs"
-    ]
+  "totalCount": 3,
+  "query": "auth user:jdoe message:fail last 15m",
+  "exqlQuery": "auth user:jdoe message:fail last 15m",
+  "queryOrigin": "heuristic",
+  "naturalLanguage": true,
+  "aiFallbackReason": "model-unavailable",
+  "aiCorrected": false,
+  "warnings": [],
+  "reliability": "direct",
+  "hotStoreFallback": false,
+  "fallbackReason": null,
+  "aiSummary": "Found 3 log entries. 3 error-level events detected. Sources: sshd. user jdoe, source 10.0.0.5.",
+  "threatAnalysis": {
+    "riskLevel": "high",
+    "suspiciousActivities": ["Authentication failures detected", "3 high-severity events"],
+    "recommendations": ["Investigate the source IPs for IOC matches", "Review account lockout policies"]
   },
-  "queryMetrics": {
-    "totalResults": 15,
-    "searchTime": "1.234s",
-    "aiProcessingTime": "2.567s",
-    "cacheHit": false,
-    "cost": 0.0234
-  },
-  "searchedPeriod": {
-    "from": "2025-01-14T12:00:00Z",
-    "to": "2025-01-15T12:00:00Z"
-  }
+  "executionTime": 41
 }
 ```
+
+- `queryOrigin` — `ai` (the model's query), `learned-cache` (a previously
+  learned translation of the same words; no model call), or `heuristic` (the
+  built-in translator, or the input was ExQL and ran verbatim).
+- `aiFallbackReason` — why a natural-language input did not run through a
+  model: `model-unavailable` (none configured, over the monthly budget,
+  provider error, empty completion), `model-rejected` (the model answered and
+  the server refused its query — invalid after one correction, or it dropped
+  an indicator the question named), `deterministic-mode`, or `null` when a
+  model answered or the input was ExQL.
+- `aiSummary` and `threatAnalysis` are rule-based over the result rows and
+  never a model's judgment; the page titles that card accordingly.
+- `facets` (who / where / when, counted from the returned rows),
+  `reliability`, `hotStoreFallback`, `fallbackReason` and `warnings` are the
+  zero-result consistency contract described in `docs/EXQL_REFERENCE.md`.
 
 ### Advanced Search Options
 

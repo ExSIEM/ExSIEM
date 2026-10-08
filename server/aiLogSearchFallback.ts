@@ -54,7 +54,7 @@ const PROSE_STOPWORDS = new Set([
 
 // A token worth searching for on its own: an identifier, address, path or other
 // literal a human would have copied out of a log rather than typed as prose.
-function isHighValueLiteral(tok: string): boolean {
+export function isHighValueLiteral(tok: string): boolean {
   if (tok.length < 4) return false;
   if (/^[\d.]+$/.test(tok) && !/\d+\.\d+\.\d+\.\d+/.test(tok)) return false; // bare numbers
   return (

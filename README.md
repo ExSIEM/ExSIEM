@@ -7478,6 +7478,41 @@ while sweeping specific tenants asked only about the aggregate (platform-wide
 models only), not the one tenant the sweep's own natural-language translation
 would actually run against — it now asks about that tenant instead.
 
+**A plain-English question has two readers, and the page says which one
+answered.** The first is the model you configured. The second is the
+built-in translator (`server/nlHeuristicTranslator.ts`), which answers when
+no model is configured, when the tenant is over its monthly AI budget, when
+the model's own query fails validation twice or drops an indicator you typed,
+and whenever prose goes into the **Search** tab, whose promise is "never a
+model". That translator used to be a private function inside the routes file
+that nothing exercised, and measured against the page's own twelve sample
+questions it handed nine of them to the engine verbatim — the English word
+"and" read as a boolean operator — while "brute force" became a category no
+parser writes, "the last 15 minutes" silently widened to 24 hours, and "top
+10 domains" grouped by source IP. It now reads a topic as the engine's own
+fuzzy source for it (`bruteforce`, `ransomware`, `c2`, `lateral`, `ssh`,
+`winlog`, …), keeps every literal you typed (hosts, hashes, domains, event
+ids, tool names, quoted phrases), passes time through in the engine's grammar
+(`last 15m`, `last 2w`, `yesterday`, `this week`), and resolves a field named
+in prose through the ExNorm model, so "top 10 destination ports" groups by
+the destination port. The classifier that decides typed-ExQL-versus-prose no
+longer calls a sentence ExQL because it opens with a source word ("firewall
+denies in the last 2 weeks") or a ranking phrase ("top 5 processes by host")
+— those used to run verbatim with the model never consulted. The result strip
+now names the reader and the reason: **AI model unavailable** (no model
+answered), **its query was rejected** (your model answered; the server
+refused the query and the built-in translation ran instead — the old banner
+told that analyst to go and configure a model), or **Search mode never calls
+a model**. A superadmin's cross-tenant aggregate view, which the availability
+check lit but the search then quietly refused, asks the platform-wide model
+like any other view. And **Learned Searches** store the model's own query
+again: they had been storing the query as executed, with that day's dropdown
+filters and custom date bounds baked in, so an exact repeat replayed a stale
+window and inserted a new row each time instead of counting a reuse. The
+gate for all of it runs the page's sample questions through the translator
+and reads every answer back through the engine's own parser
+(`tests/nl-search-heuristic.test.ts`).
+
 **The ExQL box fixes its own missing colons.** Type `sourceip 8.8.8.8` — the
 natural way to write it, muscle memory from another SIEM — and it used to
 just fail with no hint why. The box now recognizes a known field the moment

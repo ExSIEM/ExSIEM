@@ -481,7 +481,7 @@ DELETE /api/exql/learned        — wipe the tenant's store
 ```
 POST /api/logs/ai-search
 ```
-Natural-language search across logs (analyst+, AI rate limit; queries are audit-logged). **Request:** `{ "query": "failed SSH logins from external IPs in the last hour" (≤2000 chars), "timeRange"?, "startDate"?, "endDate"?, "logLevel"?, "category"?, "source"? }`.
+Natural-language search across logs (analyst+, AI rate limit; queries are audit-logged). **Request:** `{ "query": "failed SSH logins from external IPs in the last hour" (≤2000 chars), "timeRange"?, "startDate"?, "endDate"?, "logLevel"?, "category"?, "source"?, "executionMode"?: "interpreted" | "deterministic" }`. A query that is already ExQL runs verbatim and is metered on the structured-search budget instead of the AI one. `executionMode: "deterministic"` refuses the model outright (the Log Search page's **Search** tab); prose is then translated by the built-in translator (`server/nlHeuristicTranslator.ts`). **Response:** the rows, the executed `exqlQuery`, `queryOrigin` (`ai` | `learned-cache` | `heuristic`), `naturalLanguage`, and `aiFallbackReason` (`model-unavailable` | `model-rejected` | `deterministic-mode` | `null`) saying why a natural-language input did not run through a model, plus the zero-result consistency fields (`reliability`, `hotStoreFallback`, `fallbackReason`, `warnings`) documented in `docs/EXQL_REFERENCE.md` §14.
 
 `POST /api/logs/search`, `POST /api/log-search`, and `POST /api/siem/logs/search` are `307` redirects to this endpoint.
 

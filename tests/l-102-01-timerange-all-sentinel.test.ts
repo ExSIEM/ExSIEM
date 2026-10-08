@@ -133,7 +133,11 @@ async function main() {
     const routes = readFileSync(new URL("../server/routes.ts", import.meta.url), "utf8");
     ok(/\} else if \(filters\.timeRange && filters\.timeRange !== "custom" && filters\.timeRange !== "all"\) \{/.test(routes),
       "the no-time-token injection guard excludes the 'all' sentinel from the last-${timeRange} fallback");
-    ok(/\} else if \(filters\.timeRange === "all"\) \{/.test(routes),
+    // The translator moved out of routes.ts into its own pure module
+    // (server/nlHeuristicTranslator.ts, 2026-10-08); the sentinel branch
+    // moved with it.
+    const translator = readFileSync(new URL("../server/nlHeuristicTranslator.ts", import.meta.url), "utf8");
+    ok(/\} else if \(filters\.timeRange === "all"\) \{/.test(translator),
       "translateNaturalLanguageToExQL's own time resolution has a dedicated no-op branch for 'all'");
   }
 

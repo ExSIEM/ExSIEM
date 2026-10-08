@@ -400,6 +400,13 @@ jobs:
       # recomputes the counts README and docs/EXNORM.md state.
       - name: ExNorm data model (every spelling resolves in search and rules, every ingest key lands, docs recomputed)
         run: npx tsx tests/exnorm-model.test.ts
+      # Natural-language search: the ExQL classifier must not call a sentence
+      # ExQL (it bypasses the model), the built-in translator's output is read
+      # back through the engine's parser, and the generator reports why it
+      # fell back. Run on the page's own sample questions, nine of twelve used
+      # to reach the engine verbatim.
+      - name: Natural-language search (classifier, built-in translator read back through the engine, generator fallback reasons)
+        run: npx tsx tests/nl-search-heuristic.test.ts
       # Source-aware discovery registers only ExQL-queryable, typed, capped
       # fields; the extraction/inference machinery is pure and pinned here.
       - name: Field discovery (path extraction, type inference, exclusions, cap, route wiring)

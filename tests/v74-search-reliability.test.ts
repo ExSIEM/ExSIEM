@@ -150,7 +150,10 @@ async function main() {
     ok(/limitCapped:\s*true/.test(mgmt), "FS-005: capped requests carry a limitCapped receipt");
     ok(/effectiveWindow/.test(mgmt), "FS-001: the effective window is part of the response receipt");
 
-    const perform = routes.slice(routes.indexOf("async function performAiLogSearch"), routes.indexOf("function translateNaturalLanguageToExQL"));
+    // performAiLogSearch ends where the bounds validator begins; the heuristic
+    // translator that used to sit between them now lives in
+    // server/nlHeuristicTranslator.ts (2026-10-08).
+    const perform = routes.slice(routes.indexOf("async function performAiLogSearch"), routes.indexOf("function validateExplicitSearchBounds"));
     ok(/aiGenerated && _hasExplicitDates/.test(perform),
       "FS-006: model-generated ExQL is augmented with the analyst's explicit dates");
     ok(/after \$\{filters\.startDate\}/.test(perform) && /before \$\{filters\.endDate\}/.test(perform),
