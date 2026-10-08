@@ -859,33 +859,44 @@ const USAGE_FLUSH_MS = parseInt(process.env.API_KEY_USAGE_FLUSH_MS ?? "5000", 10
 const pendingUsage = new Map<string, { count: number; at: Date; ip: string | null; ua: string | null }>();
 let usageFlushTimer: NodeJS.Timeout | null = null;
 
-function writeUsage(id: string, count: number, at: Date, ip: string | null, ua: string | null): void {
-  db.execute(sql`
+// Returns the write so a caller that must not lose it (the shutdown drain) can
+// await it; recordApiKeyUsage's own path still drops it, as telemetry should.
+function writeUsage(id: string, count: number, at: Date, ip: string | null, ua: string | null): Promise<void> {
+  return db.execute(sql`
     UPDATE api_keys
     SET usage_count = COALESCE(usage_count, 0) + ${count},
         last_used_at = ${at},
         last_used_ip = ${ip},
         last_used_user_agent = ${ua}
     WHERE id = ${id}
-  `).catch((e: any) => log.warn(`recordApiKeyUsage failed: ${e?.message ?? String(e)}`));
+  `).then(() => undefined)
+    .catch((e: any) => log.warn(`recordApiKeyUsage failed: ${e?.message ?? String(e)}`));
 }
 
-/** Exported for tests; drains the pending window immediately. */
-export function flushApiKeyUsage(): void {
+/**
+ * Drain the pending window immediately and WAIT for the rows to land. Awaited by
+ * the graceful shutdown in server/index.ts: issuing the UPDATEs without awaiting
+ * them is the same loss, one tick later, because process.exit follows. Also used
+ * by tests. Never rejects — writeUsage logs its own failure.
+ */
+export async function flushApiKeyUsage(): Promise<void> {
   if (usageFlushTimer) { clearTimeout(usageFlushTimer); usageFlushTimer = null; }
-  for (const [id, u] of pendingUsage) writeUsage(id, u.count, u.at, u.ip, u.ua);
+  const writes: Array<Promise<void>> = [];
+  for (const [id, u] of pendingUsage) writes.push(writeUsage(id, u.count, u.at, u.ip, u.ua));
   pendingUsage.clear();
+  await Promise.allSettled(writes);
 }
 
 /** Fire-and-forget: record that a key was used (count, time, source IP, agent). */
 export function recordApiKeyUsage(id: string, ip?: string, userAgent?: string): void {
   const ua = userAgent ? userAgent.slice(0, 256) : null;
-  if (USAGE_FLUSH_MS <= 0) { writeUsage(id, 1, new Date(), ip ?? null, ua); return; }
+  // Deliberately dropped: usage is telemetry, and writeUsage logs its own failure.
+  if (USAGE_FLUSH_MS <= 0) { void writeUsage(id, 1, new Date(), ip ?? null, ua); return; }
   const u = pendingUsage.get(id);
   if (u) { u.count++; u.at = new Date(); u.ip = ip ?? u.ip; u.ua = ua ?? u.ua; }
   else pendingUsage.set(id, { count: 1, at: new Date(), ip: ip ?? null, ua });
   if (!usageFlushTimer) {
-    usageFlushTimer = setTimeout(flushApiKeyUsage, USAGE_FLUSH_MS);
+    usageFlushTimer = setTimeout(() => { void flushApiKeyUsage(); }, USAGE_FLUSH_MS);
     // A pending telemetry write must never hold the process open.
     (usageFlushTimer as any).unref?.();
   }

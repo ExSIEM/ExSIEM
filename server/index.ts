@@ -1700,6 +1700,10 @@ async function startServer(): Promise<void> {
       }
     }, 5_000).unref();
 
+    // How long the shutdown waits on the OTLP/HEC/webhook export flush before giving up
+    // on it. It is the only drain whose peer is somebody else's server.
+    const OTLP_SHUTDOWN_FLUSH_MS = 5_000;
+
     // Graceful shutdown — stop all engines and flush buffers before exit.
     // A hard-exit safety net fires after 15s so a hung stop()/flush doesn't
     // pin the process forever (systemd would kill it eventually but the
@@ -1790,7 +1794,23 @@ async function startServer(): Promise<void> {
         stopOtlpGrpcServer();
       } catch (e: any) { log(`otlpGrpc stop failed: ${e?.message}`); }
       try {
-        const { stopOtlpExporter } = await import("./otlpExporter");
+        // The exporter batches alerts per destination and ships them on a timer.
+        // stopOtlpExporter() flushes too, but it is synchronous and can only drop the
+        // promise, so the batch raced process.exit and a restart lost whatever had not
+        // been shipped. This is the one drain that talks to a THIRD PARTY rather than to
+        // our own database, so it gets its own deadline: processRetries() walks the due
+        // retry entries serially, each bounded only by its destination's timeoutMs
+        // (OTLP_EXPORT_TIMEOUT_MS, 5s), so a collector that has been down long enough to
+        // build a backlog could otherwise spend the whole 30s force-exit budget and turn
+        // a clean restart into an unclean one. Best-effort and bounded beats both losing
+        // the batch silently and holding the stop open.
+        const { stopOtlpExporter, flushOtlpExport } = await import("./otlpExporter");
+        let flushed = false;
+        await Promise.race([
+          flushOtlpExport().then(() => { flushed = true; }),
+          new Promise<void>((r) => setTimeout(r, OTLP_SHUTDOWN_FLUSH_MS).unref()),
+        ]);
+        if (!flushed) log(`otlpExporter flush did not finish within ${OTLP_SHUTDOWN_FLUSH_MS} ms — the undelivered batch is left to the spool/retry queue`);
         stopOtlpExporter();
       } catch (e: any) { log(`otlpExporter stop failed: ${e?.message}`); }
 
@@ -1861,6 +1881,45 @@ async function startServer(): Promise<void> {
         const { flushIocDetectionBumps } = await import("./realtimePipeline");
         await flushIocDetectionBumps();
       } catch (e: any) { log(`IOC counter flush failed: ${e?.message}`); }
+
+      // Log→offense evidence mappings deferred by the FK race (offenseEvidence.ts):
+      // a single-event rule that fires BEFORE its log is written queues the mapping and
+      // the next batch flush reconciles it. The last batch of a shift has no next flush,
+      // so those offenses kept an evidence row short and a log_count that did not match
+      // what the analyst could open. The flush above committed the logs, so this is the
+      // moment the queue can still land.
+      try {
+        const { drainPendingOffenseMappings } = await import("./offenseEvidence");
+        await drainPendingOffenseMappings();
+      } catch (e: any) { log(`offense-mapping reconcile during shutdown failed: ${e?.message}`); }
+
+      // API-key usage is coalesced per key for API_KEY_USAGE_FLUSH_MS before it reaches
+      // api_keys.usage_count / last_used_at. A restart inside that window used to drop it,
+      // which shows up as a key that looks unused — the signal an operator revokes on.
+      try {
+        const { flushApiKeyUsage } = await import("./apiKeyService");
+        await flushApiKeyUsage();
+      } catch (e: any) { log(`API-key usage flush failed: ${e?.message}`); }
+
+      // Notifications dropped by the per-tenant rate cap are counted in memory and
+      // reported once a minute. A restart in that minute was the one case where the
+      // operator's pages were suppressed AND the record of the suppression was too.
+      try {
+        const { flushNotificationSuppression } = await import("./realtimePipeline");
+        flushNotificationSuppression();
+      } catch (e: any) { log(`notification-suppression report failed: ${e?.message}`); }
+
+      // LAST of the DB writes, because every step above can still emit one. auditLog()
+      // registers its durable write synchronously and never awaits it, so the row for a
+      // compliance-critical event (an export, a lockdown, a retention change, a user
+      // deleted) lands milliseconds after the response — and a SIGTERM in those
+      // milliseconds left the event in winston only, missing from the
+      // security_audit_events table the audit UI and compliance queries read. That is
+      // the table's whole reason to exist, so the drain belongs in every planned stop.
+      try {
+        const { awaitPendingAuditWrites } = await import("./security");
+        await awaitPendingAuditWrites();
+      } catch (e: any) { log(`pending audit-write drain failed: ${e?.message}`); }
 
       clearTimeout(shutdownTimer);
       if (ackedEventsLost > 0) {

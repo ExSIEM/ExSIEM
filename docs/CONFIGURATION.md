@@ -1261,6 +1261,48 @@ so the shipper re-sends. Loss is counted in `exsiem_forward_buffer_dropped_total
 | `INGEST_SPOOL_SEGMENT_MB` | `64` | Size at which a spool segment is rolled. |
 | `INGEST_SPOOL_FSYNC` | `os` | `always` fsyncs every append (durable through a power loss, at a throughput cost); `os` leaves it to the kernel's writeback. |
 
+## What a planned stop writes down
+
+A SIGTERM is not an exceptional event: it is what `exsiem-update` does on every
+upgrade, what a redeploy does, and what the heap guard does when it recycles a
+worker. Several hot paths coalesce in memory and write on a timer — one row-lock
+per request does not scale — so the graceful shutdown drains them, in the order
+they depend on, before the process exits:
+
+1. the OTLP/HEC/webhook alert batch, **awaited** (bounded by each destination's
+   `timeoutMs`), because `stopOtlpExporter()` is synchronous and its own flush
+   could only be fire-and-forget;
+2. acknowledged ingest lanes, flushed and then spilled to the durable spool
+   above — the one case that exits **unclean** if anything is still unwritten;
+3. AI enrichment verdicts (while ClickHouse is still reachable) and IOC hit counts;
+4. log→offense evidence links that the write-order race deferred. These need
+   their logs committed, which is why they come after the flush in (2) rather
+   than before it;
+5. the API-key usage window, so a key that was in use does not look unused;
+6. the count of notifications the per-tenant rate cap suppressed, so a storm that
+   ended is still reported;
+7. **last, the pending durable audit rows.** `auditLog()` registers its write
+   synchronously and never awaits it, so the row for an export, a lockdown, a
+   retention change or a deleted user lands a few milliseconds after the
+   response. A stop inside those milliseconds used to leave the event in the
+   rotating log file and **missing from `security_audit_events`** — the table the
+   audit UI and every compliance query read. It is drained last because every
+   step above it can still raise an audit event.
+
+A hard-exit timer (30 s) sits over the whole sequence, so a drain that cannot
+finish delays a restart rather than preventing it. An **unclean** exit (SIGKILL,
+power loss) is a different case: the ingest tail is still spilled synchronously
+by the fatal handler, but one window of the coalesced telemetry in (5) and (6)
+is lost by design.
+
+`tests/shutdown-drains-in-memory-state.test.ts` holds this list, its order, and a
+check that a newly added coalescer is either drained here or carries a stated
+reason why it needs no drain.
+
+| Variable | Default | Description |
+|---|---|---|
+| `API_KEY_USAGE_FLUSH_MS` | `5000` | How long API-key usage telemetry (`usage_count`, `last_used_at`, last IP and user agent) is coalesced per key before one `UPDATE` carries the window's sum and its latest values. A single-event shipper that cannot batch (a PAN-OS HTTP server profile is the canonical case) otherwise takes hundreds of row locks a second on one `api_keys` row to say "used again". `0` restores a write per use. The window is drained on a planned stop, so only an unclean exit can lose one. |
+
 ## Deception
 
 | Variable | Default | Description |
