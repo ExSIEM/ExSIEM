@@ -3,6 +3,89 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1373.0] - 2026-10-08
+
+### Fixed
+
+- **Nobody was watching the admin tick-box.** Ten real records probed against the
+  whole library before anything was touched, and the headline is one finding: **five
+  records of somebody being made an administrator in a business application reached
+  nothing at all.**
+
+  ```
+  confluence  action=admin_permission_granted … values=["SYSTEM_ADMIN"]
+  jira        action="User granted global permission"  changedValues="[] -> [SYSTEM_ADMIN]"
+  zendesk     change_description="Role changed from End user to Administrator"
+  github      action=org.update_member user=bnorm permission=admin
+  gitlab      action="change_access_level" from=Developer to=Owner
+  ```
+
+  Three rules existed for it — one per platform family — all three wildcard prose, all
+  three firing on none of the five. For a business that runs on SaaS this is *the*
+  privilege escalation that matters: an attacker holding one session does not need a
+  domain controller, they need the admin tick-box in whichever tool holds the customer
+  data. The survivor is platform-neutral because the finding is; the other two are
+  withdrawn and declared.
+
+- **`VPN Credentials Used from TOR / Anonymous Proxy` asked the concentrator what it
+  cannot know.** A VPN gateway logs the client address and nothing about its
+  reputation. Measured on a real FortiGate SSL-VPN login whose client address *is* a
+  Tor exit relay, this rule read nothing and the only alert was `Multiple Simultaneous
+  VPN Sessions`; the Okta record for the same login, carrying
+  `securityContext.isProxy: true, asOrg: "Tor Exit Relay"`, reached `Tor Exit Node
+  Communication`. Those two rules are **not** duplicates and the distinction is the
+  point: one fires on traffic from an anonymiser, which happens to every
+  internet-facing service all day, while this one fires on a remote-access
+  authentication **succeeding** from one — somebody is inside with valid credentials.
+  A refused login is excluded: the control held, and the brute-force rules own it.
+
+- **Two withdrawals for questions this engine cannot answer.** `VPN Exit Node
+  Geo-Mismatch with Profile` compared a login against a profile this product does not
+  keep — no location baseline, no travel calendar, no exception register — while the
+  provider verdicts that answer the same question are read by `First-Time Country Login
+  for Organization` and `Impossible Travel Login Detected`. `Firewall Zone Bypass via
+  Tunneling` asked a firewall to report that its own zone policy had been circumvented;
+  every tunnelling technique a SIEM can see already has a rule on the evidence — DNS,
+  ICMP, SSH, GRE, IPv6 and non-standard port — so it was a seventh name for the
+  category with no evidence of its own.
+
+- **Two parsers on the remote-access path were dropping the facts.** FortiGate writes a
+  VPN event with the client address in `remip=` (not `srcip=`) and the description in
+  `logdesc=`, and the fallback message template read neither — so a real SSL-VPN login
+  composed to `event/vpn: tunnel-up`. The typed columns were right; the message a
+  responder opens said only that a tunnel came up, not whose and not from where, which
+  for a VPN login is the entire content of the event. And **OpenVPN resolved no user at
+  all** on the syslog-relayed form: the client-instance prefix `<name>/<ip>:<port>` was
+  read only after OpenVPN's own ctime stamp, and `username 'x'` — what the auth plugin
+  writes on success — was not read, because the existing clause wanted `user 'x'` with
+  a space. A successful VPN login naming nobody cannot be grouped, attributed or
+  counted per account.
+
+### Two false positives in my own new rule, caught by its own decoys
+
+The first draft of the admin-grant rule used a bare verb list, and two decoys failed
+immediately. `action="Page updated" … actorPermissions="SYSTEM_ADMIN"` — an existing
+administrator editing a page — fired, because every Atlassian audit line carries the
+actor's own permissions, so that shape is not rare, it is all of them. And
+`change_access_level … from=Owner to=Developer`, a **demotion**, fired because the
+exclusion's separator class was `[\s_-]` while GitLab writes `to=Developer` with an
+equals sign. The verb must be attached to the role, in both orders — Jira writes
+"granted global permission", Confluence writes `admin_permission_granted` — and
+`actorPermission` is now excluded by name, because it says who *acted* rather than what
+changed.
+
+### Measured
+
+Efficacy 1441 → **1447/1447**. False positives **0.00%** over 96,500 clean events;
+threshold-bench FPs **0**; multiplicity **1.38** at coverage **1312**. Prose chains
+**300 → 294**. PROVEN 774 → **776**; high-severity UNTESTED debt 358 → **352**.
+
+New gate **928**, and **nine** mutations shown red and restored. One was red only
+through its source assertion, which is not good enough: the four quiet cases were all
+held by the negation, so deleting the verb condition changed no behaviour until a
+record only it can stop was added — somebody *reading* a permission scheme, which names
+the role and changes nothing.
+
 ## [2.1372.0] - 2026-10-08
 
 ### Fixed
