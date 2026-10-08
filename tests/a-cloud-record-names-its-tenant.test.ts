@@ -1,3 +1,4 @@
+/** ExSIEM — release regression test. */
 /**
  * The whole ECS `cloud.*` section was empty, and the account id was a hostname.
  *
