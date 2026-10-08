@@ -101,8 +101,11 @@ const strip = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\
     "the dead `report_type === \"weekly\"` period comparison is gone");
   ok(/export function periodDaysForSchedule\(/.test(sched),
     "the period is derived from the schedule cadence");
-  ok((sched.match(/periodDaysForSchedule\(sched\.schedule\)/g) ?? []).length >= 2,
-    "…on BOTH the cron path and the on-demand path");
+  // The two paths share ONE executeSchedule now (tests/scheduled-report-run-tells-the-truth.test.ts),
+  // so the cadence is read once, where both go through.
+  ok((sched.match(/periodDaysForSchedule\(sched\.schedule\)/g) ?? []).length === 1
+     && /await executeSchedule\(sched, "cron"\)/.test(sched) && /await executeSchedule\(sched, "on-demand", deps\)/.test(sched),
+    "…on BOTH the cron path and the on-demand path, which share the one run step");
   ok(/SELECT id, name, report_type, framework, format, recipients, tenant_id, schedule FROM scheduled_reports/.test(sched),
     "the on-demand path SELECTs `schedule`, or the helper would see undefined and fall back to 30");
 

@@ -50,6 +50,7 @@ import {
   Ban,
   XCircle,
   VolumeX,
+  Pencil,
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
@@ -58,6 +59,7 @@ import { CaseInvestigationPanel } from "@/components/CaseInvestigationPanel";
 import { CaseInfoRequestPanel } from "@/components/CaseInfoRequestPanel";
 import { CaseMetricsStrip } from "@/components/CaseMetricsStrip";
 import { useWebSocket } from "@/hooks/use-websocket";
+import { formatDate, formatDateTime } from "@/lib/clock";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -308,6 +310,10 @@ function activityIcon(type: string) {
       return <StickyNote className="h-4 w-4 text-muted-foreground" />;
     case "playbook_run":
       return <Zap className="h-4 w-4 text-amber-500" />;
+    case "field_change":
+      return <Pencil className="h-4 w-4 text-muted-foreground" />;
+    case "containment":
+      return <Ban className="h-4 w-4 text-red-500" />;
     case "ai_summary":
       return <Bot className="h-4 w-4 text-purple-500" />;
     default:
@@ -409,7 +415,7 @@ function SlaTimer({ deadline, breached }: { deadline?: string; breached: boolean
   return (
     <div className={`flex items-center gap-1 text-sm ${breached ? "text-red-600" : "text-muted-foreground"}`}>
       <Clock className={`h-4 w-4 ${breached ? "text-red-500" : ""}`} />
-      <span>SLA: {remaining || (deadline && !isNaN(new Date(deadline).getTime()) ? new Date(deadline).toLocaleString() : "—")}</span>
+      <span>SLA: {remaining || (formatDateTime(deadline))}</span>
       {breached && (
         <Badge variant="destructive" className="ml-1 text-xs py-0">BREACHED</Badge>
       )}
@@ -687,14 +693,30 @@ function ResolveCaseDialog({
   onClose,
   onResolve,
   pending,
+  targetStatus = "resolved",
+  linkedOffense,
 }: {
   open: boolean;
   onClose: () => void;
-  onResolve: (disposition: string, resolutionNotes: string) => void;
+  onResolve: (disposition: string, resolutionNotes: string, settleOffense: boolean) => void;
   pending: boolean;
+  /** Which terminal state the verdict settles the case into: the dialog is the
+   *  ONE path to both, since PATCH refuses either without a disposition. */
+  targetStatus?: "resolved" | "closed";
+  /** The offense this case was opened for, when it has one and it is still open. */
+  linkedOffense?: { id: string; status?: string; title?: string } | null;
 }) {
   const [disposition, setDisposition] = useState("true_positive");
   const [notes, setNotes] = useState("");
+  // Settling the case used to leave its offense open in the queue, and the
+  // analyst went to the offense page to say the same thing again. Offered
+  // here, on by default when there is an offense to settle; a false-positive
+  // disposition marks the offense a false positive (terminal), anything else
+  // resolves it. The server does it in the same request, under tenant checks.
+  const [settleOffense, setSettleOffense] = useState(true);
+  const offenseSettleable = !!linkedOffense && linkedOffense.status !== "closed" && linkedOffense.status !== "false_positive";
+  const offenseTarget = disposition === "false_positive" ? "false positive" : "resolved";
+  const verb = targetStatus === "closed" ? "Close" : "Resolve";
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
@@ -702,7 +724,7 @@ function ResolveCaseDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <CheckCircle className="h-5 w-5 text-green-600" />
-            Resolve Case
+            {verb} Case
           </DialogTitle>
         </DialogHeader>
         <div className="space-y-3 py-2">
@@ -729,16 +751,32 @@ function ResolveCaseDialog({
               rows={4}
             />
           </div>
+          {offenseSettleable && (
+            <label className="flex items-start gap-2 text-sm cursor-pointer" data-testid="settle-offense-option">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 rounded"
+                checked={settleOffense}
+                onChange={(e) => setSettleOffense(e.target.checked)}
+                data-testid="checkbox-settle-offense"
+              />
+              <span>
+                Also mark the linked offense <span className="font-medium">{offenseTarget}</span>
+                {disposition === "false_positive" && <span className="text-muted-foreground"> (terminal: it cannot be reopened)</span>}
+                <span className="block text-xs text-muted-foreground truncate">{linkedOffense?.title ?? linkedOffense?.id}</span>
+              </span>
+            </label>
+          )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={pending}>Cancel</Button>
           <Button
-            onClick={() => onResolve(disposition, notes)}
+            onClick={() => onResolve(disposition, notes, offenseSettleable && settleOffense)}
             disabled={pending}
             data-testid="button-confirm-resolve"
           >
             {pending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            Resolve Case
+            {verb} Case
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -805,7 +843,7 @@ function SoarRunItem({ run, caseId }: { run: SoarRun; caseId: string }) {
           </span>
         )}
         {run.duration != null && <span>{(run.duration / 1000).toFixed(1)}s</span>}
-        <span>{run.createdAt && !isNaN(new Date(run.createdAt).getTime()) ? new Date(run.createdAt).toLocaleString() : "—"}</span>
+        <span>{formatDateTime(run.createdAt)}</span>
         {run.status === "waiting_approval" && (
           <span className="ml-auto flex gap-1">
             <Button
@@ -941,7 +979,7 @@ function TicketCard({ caseId, links }: { caseId: string; links: TicketLink[] }) 
   });
   const label = (p: string) => (p === "jira" ? "Jira" : p === "servicenow" ? "ServiceNow" : p);
   const when = (iso?: string | null) =>
-    iso && !isNaN(new Date(iso).getTime()) ? new Date(iso).toLocaleString() : "—";
+    formatDateTime(iso);
   return (
     <Card data-testid="panel-ticket">
       <CardHeader className="pb-2">
@@ -1108,7 +1146,7 @@ function AiBriefingCard({ caseId, activities }: { caseId: string; activities: Ca
             <p className="text-xs whitespace-pre-wrap max-h-56 overflow-y-auto">{latest.content}</p>
             <p className="text-[10px] text-muted-foreground mt-1">
               {latest.newValue ? `${latest.newValue} · ` : ""}
-              {latest.createdAt && !isNaN(new Date(latest.createdAt).getTime()) ? new Date(latest.createdAt).toLocaleString() : ""}
+              {formatDateTime(latest.createdAt, "")}
             </p>
           </div>
         ) : (
@@ -1153,6 +1191,11 @@ export default function CaseDetailPage() {
   const [addEvidenceOpen, setAddEvidenceOpen] = useState(false);
   const [runPlaybookOpen, setRunPlaybookOpen] = useState(false);
   const [resolveOpen, setResolveOpen] = useState(false);
+  // Which terminal state the dialog settles into. Resolved and Closed are both
+  // conclusions, and the server refuses either without a disposition, so the
+  // Change Status select's terminal choices open this dialog instead of
+  // writing { status } alone (which is how a case got settled with no verdict).
+  const [settleStatus, setSettleStatus] = useState<"resolved" | "closed">("resolved");
   // The timeline arrives NEWEST-FIRST, up to 200 activities; rendering them
   // all at once makes a long-lived case's page jank, so show the newest and
   // expand on demand. It used to reverse the list first, which put the OLDEST
@@ -1199,6 +1242,24 @@ export default function CaseDetailPage() {
     enabled: !!caseId,
   });
   const openQuestionCount = infoRequests.filter((r) => r.status === "pending").length;
+
+  // The linked offense, for the Resolve dialog's "also settle it" option —
+  // the same key LinkedOffenseCard reads, so this is the cached row, not a
+  // second request.
+  const { data: linkedOffense } = useQuery<OffenseSummary>({
+    queryKey: [`/api/offenses/${caseData?.offenseId}`],
+    queryFn: () => apiJson<OffenseSummary>(`/api/offenses/${caseData?.offenseId}`),
+    enabled: !!caseData?.offenseId,
+  });
+
+  // The offense's artifacts, for the Observables panel — the same key the
+  // Artifacts panel fetches under, so this is the cached list, not a second
+  // request. An address recorded as an artifact used to be pivotable only
+  // when the case's own prose happened to repeat it.
+  const { data: linkedArtifacts = [] } = useQuery<Array<{ value: string }>>({
+    queryKey: [`/api/offense-artifacts?offenseId=${caseData?.offenseId}`],
+    enabled: !!caseData?.offenseId,
+  });
 
   const { data: soarRuns = [], isLoading: soarLoading } = useQuery<SoarRun[]>({
     queryKey: [`/api/cases/${caseId}/soar`],
@@ -1311,6 +1372,7 @@ export default function CaseDetailPage() {
           // disposition, and skipping it is how a case ends up settled with no
           // recorded conclusion.
           e.preventDefault();
+          setSettleStatus("resolved");
           setResolveOpen(true);
           return;
         case "i":
@@ -1408,7 +1470,7 @@ export default function CaseDetailPage() {
             </div>
             <div className="text-xs text-muted-foreground shrink-0 text-right space-y-0.5">
               <div>Case ID: <span className="font-mono">{caseData.id.slice(0, 12)}…</span></div>
-              <div>Created: {caseData.createdAt && !isNaN(new Date(caseData.createdAt).getTime()) ? new Date(caseData.createdAt).toLocaleString() : "—"}</div>
+              <div>Created: {formatDateTime(caseData.createdAt)}</div>
             </div>
           </div>
 
@@ -1468,13 +1530,19 @@ export default function CaseDetailPage() {
                                 {a.activityType.replace(/_/g, " ")}
                               </span>
                               <span className="text-xs text-muted-foreground ml-auto shrink-0">
-                                {a.createdAt && !isNaN(new Date(a.createdAt).getTime()) ? new Date(a.createdAt).toLocaleString() : "—"}
+                                {formatDateTime(a.createdAt)}
                               </span>
                             </div>
                             {a.content && (
                               <p className="text-sm mt-0.5 whitespace-pre-wrap">{a.content}</p>
                             )}
-                            {a.oldValue != null && a.newValue != null && a.oldValue !== "" && (
+                            {/* Assignment rows carry user ids; name them. Every other
+                                row's values are already words. */}
+                            {a.activityType === "assignment" && (a.oldValue || a.newValue) ? (
+                              <p className="text-xs text-muted-foreground mt-0.5" data-testid="assignment-change">
+                                {userLabel(a.oldValue || undefined)} → {userLabel(a.newValue || undefined)}
+                              </p>
+                            ) : a.oldValue != null && a.newValue != null && a.oldValue !== "" && (
                               <p className="text-xs text-muted-foreground mt-0.5">
                                 {a.oldValue} → {a.newValue}
                               </p>
@@ -1589,7 +1657,17 @@ export default function CaseDetailPage() {
                     <Label className="text-xs">Change Status</Label>
                     <Select
                       value={caseData.status}
-                      onValueChange={(v) => updateMutation.mutate({ status: v })}
+                      onValueChange={(v) => {
+                        // A terminal choice is a conclusion: ask for the
+                        // disposition unless the case already has one
+                        // (resolved → closed keeps it; the server allows that).
+                        if ((v === "resolved" || v === "closed") && !caseData.disposition) {
+                          setSettleStatus(v);
+                          setResolveOpen(true);
+                          return;
+                        }
+                        updateMutation.mutate({ status: v });
+                      }}
                       disabled={updateMutation.isPending}
                     >
                       <SelectTrigger className="h-8 text-sm">
@@ -1637,6 +1715,9 @@ export default function CaseDetailPage() {
                       updateMutation.mutate({
                         priority: "critical",
                         status: "in_progress",
+                        // Marks this as the Escalate button, so the timeline
+                        // gets an `escalation` row rather than a plain edit.
+                        escalation: true,
                       })
                     }
                     disabled={updateMutation.isPending}
@@ -1677,6 +1758,7 @@ export default function CaseDetailPage() {
                   caseData.title,
                   caseData.description,
                   ...(caseData.evidence ?? []).flatMap((e) => [e.title, e.description, e.content]),
+                  ...linkedArtifacts.map((a) => a.value),
                 ]}
               />
 
@@ -1725,14 +1807,14 @@ export default function CaseDetailPage() {
                   )}
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Created</span>
-                    <span>{caseData.createdAt && !isNaN(new Date(caseData.createdAt).getTime()) ? new Date(caseData.createdAt).toLocaleDateString() : "—"}</span>
+                    <span>{formatDate(caseData.createdAt)}</span>
                   </div>
                   {caseData.closedAt && (
                     <>
                       <Separator />
                       <div className="flex justify-between">
                         <span className="text-muted-foreground">Closed</span>
-                        <span>{!isNaN(new Date(caseData.closedAt).getTime()) ? new Date(caseData.closedAt).toLocaleDateString() : "—"}</span>
+                        <span>{formatDate(caseData.closedAt)}</span>
                       </div>
                     </>
                   )}
@@ -1878,10 +1960,24 @@ export default function CaseDetailPage() {
           open={resolveOpen}
           onClose={() => setResolveOpen(false)}
           pending={updateMutation.isPending}
-          onResolve={(disposition, resolutionNotes) => {
+          targetStatus={settleStatus}
+          linkedOffense={caseData.offenseId ? (linkedOffense ?? { id: caseData.offenseId }) : null}
+          onResolve={(disposition, resolutionNotes, settleOffense) => {
             updateMutation.mutate(
-              { status: "resolved", disposition, resolutionNotes },
-              { onSuccess: () => setResolveOpen(false) },
+              { status: settleStatus, disposition, resolutionNotes, settleOffense },
+              {
+                onSuccess: (res: any) => {
+                  setResolveOpen(false);
+                  if (caseData.offenseId) {
+                    void queryClient.invalidateQueries({ queryKey: [`/api/offenses/${caseData.offenseId}`] });
+                    void queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
+                    void queryClient.invalidateQueries({ queryKey: ["/api/offenses/counts"] });
+                  }
+                  if (res?.offenseSettled) {
+                    toast({ title: `Linked offense marked ${String(res.offenseSettled.to).replace("_", " ")}` });
+                  }
+                },
+              },
             );
           }}
         />

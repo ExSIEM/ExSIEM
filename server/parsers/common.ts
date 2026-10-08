@@ -1883,10 +1883,136 @@ export const _SYSLOG_HOST_ISO =
  * `srcport` 12, iptables' uppercase `SPT` 8, `s_port` 3, `sport` 3,
  * `source_port` 1). The leading boundary is what keeps `transport=tcp` and
  * `dsport=443` out — in both the candidate is preceded by a letter, not by
- * whitespace, a comma, a brace or a quote.
+ * whitespace, a tab, a comma, a brace or a quote.
+ *
+ * CASED SPELLINGS, which the first version of this missed: it listed the
+ * lowercase forms and iptables' uppercase `SPT` and nothing else, so sixteen
+ * further records naming the SAME keys in camelCase went on missing the column —
+ * `SourcePort=51234` (Azure Firewall, Cisco FTD, a Windows 5156 audit),
+ * `srcPort=51234` (SentinelOne, Check Point LEEF), `SrcPort=51844` (Firepower
+ * FMC), `SourceIP`-style `SourcePort` (Huawei USG), `srcPort` (Barracuda). A
+ * spelling list that does not admit the casings in use is a chokepoint doing
+ * less than its comment claims, which is what this one was.
+ *
+ * `sport` ALONE STAYS LOWERCASE-ONLY, and that is the whole reason this is not
+ * simply a `/i` flag. Folding case made it match `SPort`, and in the W3C/IIS
+ * field convention the `s-` prefix means SERVER while `c-` means client: Azure
+ * App Service sends `"SPort":"443","CIp":"203.0.113.88"`, so a case-folded
+ * `sport` stored the DESTINATION port as the source port of a request whose
+ * source the same record names one field over. Measured against a worktree
+ * control, that was one record affirmatively wrong — worse than the fifteen
+ * that were merely empty. Lowercase `sport` is netfilter's spelling and is
+ * unambiguous; the uppercase-S form belongs to the other convention.
+ *
+ * The tab is in the boundary class because LEEF delimits its attributes with
+ * one: `cat=Firewall\tsrc=172.16.5.10\tsrcPort=51234\tdstPort=53`.
  */
 export const _RAW_SOURCE_PORT =
-  /(?:^|[\s,{"])(?:spt|SPT|src_port|srcport|source_port|sourcePort|s_port|sport)"?\s*[=:]\s*"?(\d{1,5})\b/;
+  /(?:^|[\s\t,{"])(?:SPT|spt|[Ss]rc_?[Pp]ort|[Ss]ource_?[Pp]ort|s_port|sport)"?\s*[=:]\s*"?(\d{1,5})\b/;
+
+/**
+ * WHICH CLOUD TENANT, REGION, SERVICE AND INSTANCE — the whole `cloud.*`
+ * section, which was empty on every record in the corpus.
+ *
+ *     cloud.provider  0      cloud.account.id   0      cloud.region  0
+ *     cloud.service.name  0  cloud.instance.id  0          of 3,255 records
+ *
+ * It is not that nobody states them. 36 records name an account id, 32 a
+ * region, 23 a service and 4 an instance, across some twenty parsers covering
+ * AWS, Azure, GCP, Alibaba, Tencent, Dropbox, Zoom and OneLogin — and the
+ * ExNorm ingest lists for those five fields already name the exact keys the
+ * records use (`awsRegion`, `accountId`, `recipientAccountId`, `subscriptionId`,
+ * `eventSource`, `serviceName`, `instanceId`). The values were a single
+ * key-name away from columns that work, which the source-port backfill above
+ * found in the same shape: the normalizer builds its alias record from the
+ * parser's flat columns and `fields` map, and no parser hands these over.
+ *
+ * `cloud.account.id` is the tenancy dimension of a cloud log — "which AWS
+ * account was this in" — and the field catalogue advertises it to every rule
+ * author and dashboard. It resolved to "" on all of them.
+ *
+ * SHAPE GUARDS, because each key is reused for something that is not the thing:
+ *
+ *   • REGION. `region=Colorado` (a place) and `region=''EU''` (a quoted
+ *     initialism) sit in the corpus beside `us-east-1`, `eastus`,
+ *     `cn-hangzhou`, `us-central1`. Cloud providers emit region ids in
+ *     lower case with only hyphens and digits, which admits all four real
+ *     forms and refuses both impostors.
+ *   • SERVICE. `eventSource=Application` is a WINDOWS LOG NAME arriving on an
+ *     RFC5424 line, and `serviceName=guardduty`/`clusters` are bare words. A
+ *     cloud service name is a dotted API identifier, so a dot is required.
+ *   • ACCOUNT. Dropbox's `dbid:AABBCCDDEEFF` and Atlassian's
+ *     `712020:9f3c1a44-…` ARE those vendors' account ids and are kept as they
+ *     are stated; only the synthetic placeholders are refused.
+ *
+ * The provider is read off WHICH KEY matched rather than guessed from a value:
+ * `awsRegion`/`recipientAccountId` and the `amazonaws.com` services are AWS's
+ * own spellings, `subscriptionId` is Azure's, `googleapis.com` is Google's.
+ * A record whose keys name no provider gets an empty provider column, which is
+ * the honest answer — and is why `awsRegion` was removed from the provider
+ * candidate list in the first place, after it set `cloud.provider` to
+ * `us-east-1`.
+ */
+export const _RAW_CLOUD_ACCOUNT =
+  /(?:^|[\s,{"])(recipientAccountId|accountId|account_id|aws_account_id|subscriptionId|subscription_id)"?\s*[=:]\s*"?([A-Za-z0-9][A-Za-z0-9:._-]{1,62})/;
+export const _RAW_CLOUD_REGION =
+  /(?:^|[\s,{"])(awsRegion|aws_region|cloud_region|region)"?\s*[=:]\s*"?([a-z][a-z0-9-]{3,29})(?=["\s,}\]]|$)/;
+export const _RAW_CLOUD_SERVICE =
+  /(?:^|[\s,{"])(eventSource|serviceName|cloud_service)"?\s*[=:]\s*"?([a-z][a-z0-9-]*(?:\.[a-z0-9-]+){1,5})(?=["\s,}\]]|$)/;
+export const _RAW_CLOUD_INSTANCE =
+  /(?:^|[\s,{"])(instanceId|instance_id|InstanceId|vm_id)"?\s*[=:]\s*"?([A-Za-z0-9][A-Za-z0-9._-]{2,62})/;
+
+/** The synthetic fixture placeholders, which are not identifiers of anything. */
+const _CLOUD_PLACEHOLDER = /^(?:v1|x|n\/?a|none|null|unknown|test|example|\d{1,2})$/i;
+
+/**
+ * The NUMBER a source put under a severity key, on its own scale.
+ *
+ * ECS is explicit that `event.severity` is the source's own number and is not
+ * normalised across vendors, so this reads the value and converts nothing. A
+ * decimal point is allowed because GuardDuty grades 1-8.9.
+ */
+export const _RAW_EVENT_SEVERITY =
+  /(?:^|[\s,{"[])(?:severity|sev|event\.severity|severity_id|Severity)"?\s*[=:]\s*"?(\d{1,3}(?:\.\d{1,2})?)(?=["\s,}\]]|$)/;
+
+/**
+ * The five `cloud.*` values a line states, under the key names the ExNorm
+ * ingest lists already read (`accountId`, `cloud_region`, `cloud_service`,
+ * `instance_id`, `cloudProvider` — each one off that field's own list, so the
+ * normalizer's pick finds them with no new alias). Returns only what the record
+ * says; a field the record does not name is absent rather than defaulted.
+ */
+export function _rawCloudFields(line: string): Record<string, string> | undefined {
+  if (!line) return undefined;
+  const out: Record<string, string> = {};
+  let provider: string | undefined;
+  const acct = _RAW_CLOUD_ACCOUNT.exec(line);
+  if (acct && !_CLOUD_PLACEHOLDER.test(acct[2])) {
+    out.accountId = acct[2];
+    if (/^recipientAccountId|^aws_account_id$/i.test(acct[1])) provider = "aws";
+    else if (/^subscription/i.test(acct[1])) provider = "azure";
+  }
+  const region = _RAW_CLOUD_REGION.exec(line);
+  if (region && !_CLOUD_PLACEHOLDER.test(region[2])) {
+    out.cloud_region = region[2];
+    if (/^awsRegion$|^aws_region$/i.test(region[1])) provider ??= "aws";
+  }
+  const svc = _RAW_CLOUD_SERVICE.exec(line);
+  if (svc) {
+    out.cloud_service = svc[2];
+    if (/\.amazonaws\.com$/.test(svc[2])) provider ??= "aws";
+    else if (/\.googleapis\.com$/.test(svc[2])) provider ??= "gcp";
+    else if (/\.azure\.com$|\.windows\.net$/.test(svc[2])) provider ??= "azure";
+    else if (/\.aliyuncs\.com$/.test(svc[2])) provider ??= "alibaba";
+  }
+  const inst = _RAW_CLOUD_INSTANCE.exec(line);
+  if (inst && !_CLOUD_PLACEHOLDER.test(inst[2])) {
+    out.instance_id = inst[2];
+    if (/^i-[0-9a-f]{3,}$/i.test(inst[2])) provider ??= "aws";
+  }
+  if (provider) out.cloudProvider = provider;
+  return Object.keys(out).length ? out : undefined;
+}
 
 /**
  * The machine that EMITTED the line.

@@ -5,7 +5,7 @@
 - **Docker option:** Docker 20+ and Docker Compose v2+
 - **Direct install:** Node.js 20+, PostgreSQL 14+
 - **RAM:** 2 GB minimum, 4 GB recommended
-- **Disk:** 5 GB minimum
+- **Disk:** 5 GB minimum, plus the local vulnerability database the install starts downloading in the background — about 1 GB on the wire and about 0.8 GB of PostgreSQL for the starter set (Ubuntu 22.04/24.04/26.04, Debian, Alpine, Rocky, AlmaLinux, Red Hat, SUSE, openSUSE), and up to 0.8 GB of temporary space while Ubuntu downloads; `OSV_MIRROR_ENABLED=false` switches it off ([sizes and the offline procedure](docs/CONFIGURATION.md#the-local-vulnerability-data-mirror))
 
 ---
 

@@ -316,7 +316,7 @@ console.log("\na typed column holds a value of its type\n");
     for (const c of arr) {
       const line = typeof c === "string" ? c : (c?.line ?? c?.raw ?? c?.input);
       if (typeof line !== "string") continue;
-      let p: any = null;
+      let p: any;
       try { p = parseLogLine(line); } catch { continue; }
       if (!p) continue;
       if (typeof p.action === "string") { actions.add(p.action); withAction++; }
@@ -386,7 +386,7 @@ console.log("\na typed column holds a value of its type\n");
     for (const c of arr) {
       const line = typeof c === "string" ? c : (c?.line ?? c?.raw ?? c?.input);
       if (typeof line !== "string") continue;
-      let p: any = null;
+      let p: any;
       try { p = parseLogLine(line); } catch { continue; }
       if (!p) continue;
       let np: any;
@@ -432,7 +432,7 @@ console.log("\na typed column holds a value of its type\n");
     for (const c of arr) {
       const line = typeof c === "string" ? c : (c?.line ?? c?.raw ?? c?.input);
       if (typeof line !== "string") continue;
-      let q: any = null;
+      let q: any;
       try { q = parseLogLine(line); } catch { continue; }
       if (!q) continue;
       let n: any;

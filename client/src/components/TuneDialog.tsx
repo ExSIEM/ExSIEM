@@ -38,6 +38,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
 import { cn } from "@/lib/utils";
+import { formatNumber } from "@/lib/clock";
 
 export interface TuningCondition { field: string; operator: string; value: string }
 export interface TuningProposal {
@@ -66,6 +67,15 @@ const RISK_STYLE: Record<TuningProposal["risk"], string> = {
 };
 
 const asQuery = (c: TuningCondition[]) => c.map((x) => `${x.field} ${x.operator} "${x.value}"`).join(" AND ");
+
+/** Expiry choices for a tuned suppression; 0 is "permanent" and must be chosen, never defaulted. */
+export const TUNE_DURATION_OPTIONS: Array<{ minutes: number; label: string }> = [
+  { minutes: 7 * 24 * 60, label: "7 days" },
+  { minutes: 30 * 24 * 60, label: "30 days" },
+  { minutes: 90 * 24 * 60, label: "90 days" },
+  { minutes: 0, label: "Permanent (never expires)" },
+];
+export const TUNE_DEFAULT_DURATION_MINUTES = 30 * 24 * 60;
 
 export function TuneDialog({
   open,
@@ -96,6 +106,11 @@ export function TuneDialog({
   const [loading, setLoading] = useState(false);
   const [chosen, setChosen] = useState<string | null>(null);
   const [reason, setReason] = useState("");
+  // How long the suppression lasts. Every rule tuned here used to be created
+  // PERMANENT (suppressDurationMinutes hard-coded to 0), which is the one
+  // choice a tuning made mid-investigation should not make silently; 30 days
+  // is the default and "permanent" is a choice the analyst makes on purpose.
+  const [durationMinutes, setDurationMinutes] = useState<number>(TUNE_DEFAULT_DURATION_MINUTES);
   const [copied, setCopied] = useState(false);
   const [handover, setHandover] = useState<string | null>(null);
 
@@ -148,7 +163,7 @@ export function TuneDialog({
         name: `${p.title} — tuned from ${originLabel}`,
         description: `${p.rationale} Proposed from ${originLabel}; ${p.matchedEvents} matching events in the last ${data?.sampleWindowDays ?? 7} days at the time it was created.`,
         conditions: p.conditions,
-        suppressDurationMinutes: 0,
+        suppressDurationMinutes: durationMinutes,
         reason: reason.trim() || `Tuned from ${originLabel}`,
         originCaseId,
         originOffenseId,
@@ -217,7 +232,7 @@ export function TuneDialog({
                 <p className="text-xs font-mono text-foreground/70 break-all">{asQuery(p.conditions)}</p>
                 {/* The blast radius, always with its window attached. */}
                 <p className="text-xs" data-testid={`tune-radius-${p.key}`}>
-                  <span className="font-medium">{p.matchedEvents.toLocaleString()}{p.capped ? "+" : ""}</span>
+                  <span className="font-medium">{formatNumber(p.matchedEvents)}{p.capped ? "+" : ""}</span>
                   {" "}event{p.matchedEvents === 1 ? "" : "s"} in the last {data.sampleWindowDays} days
                   {p.affectedOpenCases > 0 && (
                     <span className="text-amber-700 dark:text-amber-300">
@@ -250,13 +265,29 @@ export function TuneDialog({
         )}
 
         {selected && !handover && (
-          <div className="space-y-1">
-            <label className="text-xs font-medium" htmlFor="tune-reason">Why is this noise? (kept on the rule)</label>
-            <Input
-              id="tune-reason" value={reason} onChange={(e) => setReason(e.target.value)}
-              placeholder="e.g. backup service account, expected during the nightly window"
-              data-testid="input-tune-reason"
-            />
+          <div className="space-y-2">
+            <div className="space-y-1">
+              <label className="text-xs font-medium" htmlFor="tune-reason">Why is this noise? (kept on the rule)</label>
+              <Input
+                id="tune-reason" value={reason} onChange={(e) => setReason(e.target.value)}
+                placeholder="e.g. backup service account, expected during the nightly window"
+                data-testid="input-tune-reason"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium" htmlFor="tune-duration">For how long? (the rule expires on its own; extend it from Suppression Rules)</label>
+              <select
+                id="tune-duration"
+                className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                value={durationMinutes}
+                onChange={(e) => setDurationMinutes(Number(e.target.value))}
+                data-testid="select-tune-duration"
+              >
+                {TUNE_DURATION_OPTIONS.map((o) => (
+                  <option key={o.minutes} value={o.minutes}>{o.label}</option>
+                ))}
+              </select>
+            </div>
           </div>
         )}
 

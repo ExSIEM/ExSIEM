@@ -81,7 +81,7 @@ console.log("\n=== Enter applies now, and an empty match says so ===");
   ok(page.includes('data-testid="no-matching-buffered"') &&
      page.includes("buffered events match the current filters"),
     "zero matches over a non-empty buffer renders its own state, not the dead-stream pane");
-  ok(page.includes("of {logs.length.toLocaleString()} buffered shown"),
+  ok(page.includes("of {formatNumber(logs.length)} buffered shown"),
     "the stats card reports shown-vs-buffered honestly");
 }
 

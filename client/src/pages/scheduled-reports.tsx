@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
+import { formatDateTime } from "@/lib/clock";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -38,10 +39,13 @@ interface ScheduledReport {
   recipients: string[];
   format: string;
   last_run_at: string | null;
+  /** Computed on save and after every run (UTC cron); null when the expression never fires. */
   next_run_at: string | null;
   /** How the last run ended: "ok", "failed", or null before the first run. */
   last_status?: string | null;
   last_error?: string | null;
+  /** The artifact the last run produced — kept even when its e-mail failed. */
+  last_artifact_url?: string | null;
   is_active: boolean;
   created_at: string;
 }
@@ -62,11 +66,13 @@ function humanCron(expr: string): string {
   return expr;
 }
 
-function formatDate(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return isNaN(d.getTime()) ? "—" : d.toLocaleString();
-}
+/**
+ * A run time WITH its zone ("2026-10-06 09:00:00 GMT+2"). The presets are
+ * labelled UTC while these render in the analyst's chosen zone; without the
+ * suffix the two columns looked like the same clock and were not. The shared
+ * formatter names the zone on every value, so this is now the app-wide rule.
+ */
+const formatDate = (iso: string | null | undefined): string => formatDateTime(iso);
 
 // ── New Schedule Dialog ────────────────────────────────────────────────────────
 
@@ -290,8 +296,11 @@ export default function ScheduledReportsPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/scheduled-reports"] });
       // The route runs the report synchronously and answers with the outcome and,
       // when the artifact was kept, its download URL — it is done, not "running".
+      // A run whose e-mail did not go out answers success:false WITH a
+      // downloadUrl: the report exists, the delivery did not. Say so, and keep
+      // the artifact reachable from the row's Last Run as well as this toast.
       toast({
-        title: data?.success === false ? "Report did not run" : "Report generated",
+        title: data?.success === false ? (data?.downloadUrl ? "Report generated — not emailed" : "Report did not run") : "Report generated",
         description: data?.message ?? "The report ran now.",
         variant: data?.success === false ? "destructive" : undefined,
         action: data?.downloadUrl ? (
@@ -382,7 +391,7 @@ export default function ScheduledReportsPage() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-white/[0.06] text-left">
-                    {["Name", "Type", "Schedule", "Recipients", "Last Run", "Status", "Actions"].map((h) => (
+                    {["Name", "Type", "Schedule", "Recipients", "Last Run", "Next Run", "Status", "Actions"].map((h) => (
                       <th key={h} className="px-4 py-3 text-xs font-medium text-slate-500 dark:text-slate-400 uppercase tracking-wider">
                         {h}
                       </th>
@@ -435,11 +444,28 @@ export default function ScheduledReportsPage() {
                           indistinguishable from a delivered one here. */}
                       <td className="px-4 py-3 text-xs text-slate-400">
                         {formatDate(sched.last_run_at)}
+                        {sched.last_artifact_url && (
+                          <a
+                            href={sched.last_artifact_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="ml-2 text-sky-400 hover:text-sky-300 underline"
+                            data-testid="schedule-last-artifact"
+                          >
+                            Download
+                          </a>
+                        )}
                         {sched.last_status === "failed" && sched.last_error && (
                           <div className="mt-0.5 max-w-[16rem] text-red-500" title={sched.last_error} data-testid="schedule-last-error">
                             Last run failed: {sched.last_error}
                           </div>
                         )}
+                      </td>
+
+                      {/* Next Run — computed on save and after every run; it used
+                          to be a column nothing wrote and the page never showed. */}
+                      <td className="px-4 py-3 text-xs text-slate-400" data-testid="schedule-next-run">
+                        {sched.is_active ? formatDate(sched.next_run_at) : "— (paused)"}
                       </td>
 
                       {/* Status */}
@@ -458,7 +484,7 @@ export default function ScheduledReportsPage() {
                             disabled={runNowMutation.isPending && runNowMutation.variables === sched.id}
                             className="h-7 w-7 text-sky-400 hover:text-sky-300"
                           >
-                            {runNowMutation.isPending ? (
+                            {runNowMutation.isPending && runNowMutation.variables === sched.id ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />
                             ) : (
                               <Play className="h-3.5 w-3.5" />

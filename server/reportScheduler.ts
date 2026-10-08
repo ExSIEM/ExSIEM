@@ -15,6 +15,10 @@ import { generateReport, ReportDataUnavailable } from "./reportGenerator";
 import { buildComplianceReport } from "./routes/productionSiem";
 import { COMPLIANCE_FRAMEWORKS, normalizeComplianceFramework, renderComplianceReportPdf } from "./complianceReportRender";
 import { storage } from "./storage";
+import { nextCronRun } from "./cronNextRun";
+import type { ScheduledReportEmailResult } from "./emailService";
+
+export { nextCronRun };
 
 const log = createChildLogger("report-scheduler");
 
@@ -139,21 +143,147 @@ const ENSURE_RUN_STATUS_COLUMNS = sql`
   ALTER TABLE scheduled_reports
     ADD COLUMN IF NOT EXISTS last_status TEXT,
     ADD COLUMN IF NOT EXISTS last_error TEXT,
-    ADD COLUMN IF NOT EXISTS last_error_at TIMESTAMPTZ
+    ADD COLUMN IF NOT EXISTS last_error_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS last_artifact_url TEXT
 `;
 
-/** Record how a run ended, so the schedule list can show it. Best-effort. */
-async function recordRunOutcome(id: string, status: "ok" | "failed", error?: string): Promise<void> {
+/**
+ * Record how a run ended, so the schedule list can show it. Best-effort.
+ * Also stamps the artifact the run produced (so Last Run can link it) and the
+ * next firing time, which nothing but the demo seeder ever wrote before.
+ */
+async function recordRunOutcome(
+  id: string,
+  status: "ok" | "failed",
+  error?: string,
+  extra: { downloadUrl?: string | null; nextRunAt?: Date | null } = {},
+): Promise<void> {
   try {
     await db.execute(sql`
       UPDATE scheduled_reports
          SET last_status = ${status},
              last_error = ${error ?? null},
-             last_error_at = ${status === "failed" ? sql`NOW()` : sql`NULL`}
+             last_error_at = ${status === "failed" ? sql`NOW()` : sql`NULL`},
+             last_artifact_url = COALESCE(${extra.downloadUrl ?? null}, last_artifact_url),
+             next_run_at = COALESCE(${extra.nextRunAt ?? null}, next_run_at)
        WHERE id = ${id}
     `);
   } catch (err: any) {
     log.warn(`Could not record run outcome for schedule ${id}: ${err?.message ?? String(err)}`);
+  }
+}
+
+// ── One run, for both paths ───────────────────────────────────────────────────
+
+/** The pieces of a run a test can stand in for: the renderer, the artifact store and the mailer. */
+export interface ScheduleRunDeps {
+  render: (sched: any, tenantId: string, tenantName: string, periodDays: number, generatedBy: string) => Promise<Buffer>;
+  persist: (sched: any, periodDays: number, generatedBy: string) => Promise<string | null>;
+  mail: (recipients: string[], opts: { reportName: string; tenantName?: string; format?: string | null; pdfBuffer?: Buffer; downloadUrl?: string | null; periodDays?: number }) => Promise<ScheduledReportEmailResult>;
+}
+
+const defaultDeps: ScheduleRunDeps = {
+  render: renderScheduledPdf,
+  persist: persistReportArtifact,
+  mail: async (recipients, opts) => {
+    const { sendScheduledReportEmailDetailed } = await import("./emailService");
+    return sendScheduledReportEmailDetailed(recipients, opts);
+  },
+};
+
+export interface ScheduleRunResult {
+  /** The report was generated and, when recipients are configured, e-mailed. */
+  success: boolean;
+  message: string;
+  downloadUrl: string | null;
+  /** How delivery went: `emailed` false with a reason is a FAILED run on the row. */
+  delivery: { recipients: number; emailed: boolean; reason: string | null };
+  nextRunAt: Date | null;
+}
+
+/**
+ * Generate, persist, deliver and RECORD one run of a schedule — the single step
+ * both the cron task and Run now take.
+ *
+ * WHAT WAS WRONG. The cron path e-mailed, logged any failure, and then recorded
+ * "ok" regardless — a run whose mail never left (SENDGRID_API_KEY unset, a
+ * provider error) was indistinguishable from a delivered one. Run now never
+ * e-mailed at all, so it proved nothing about delivery. Neither wrote
+ * next_run_at or kept the artifact's URL on the row.
+ *
+ * WHAT IT IS NOW. With recipients configured, a run whose e-mail did not go out
+ * is recorded as FAILED with the reason ("Report generated but NOT emailed to
+ * N recipient(s): …") — the artifact is still kept and linked, because it
+ * exists. With no recipients the run is "ok" and says so. Every outcome stamps
+ * last_artifact_url and next_run_at.
+ */
+export async function executeSchedule(sched: any, trigger: "cron" | "on-demand", deps: ScheduleRunDeps = defaultDeps): Promise<ScheduleRunResult> {
+  const id: string = sched.id;
+  const tenantId: string = sched.tenant_id;
+  const nextRunAt = nextCronRun(sched.schedule);
+  const fail = (message: string): ScheduleRunResult =>
+    ({ success: false, message, downloadUrl: null, delivery: { recipients: 0, emailed: false, reason: null }, nextRunAt });
+  try {
+    const tenantRow = await db.execute(sql`SELECT name FROM tenants WHERE id = ${tenantId} LIMIT 1`);
+    const tenantName = ((tenantRow as any).rows ?? tenantRow)[0]?.name ?? tenantId;
+    const periodDays = periodDaysForSchedule(sched.schedule);
+    const generatedBy = trigger === "cron" ? `scheduler:${sched.name}` : `on-demand:${sched.name}`;
+
+    const pdfBuffer = await deps.render(sched, tenantId, tenantName, periodDays, generatedBy);
+    // Persist a retrievable artifact so the run actually delivers something.
+    const downloadUrl = await deps.persist(sched, periodDays, generatedBy);
+
+    // Deliver to the configured recipients — the piece that was missing from
+    // Run now, and the piece whose failure the cron path used to record as ok.
+    const recipients: string[] = Array.isArray(sched.recipients) ? sched.recipients : [];
+    let emailed = false;
+    let reason: string | null = null;
+    if (recipients.length > 0) {
+      try {
+        const sent = await deps.mail(recipients, {
+          reportName: sched.name, tenantName, format: sched.format, pdfBuffer, downloadUrl, periodDays,
+        });
+        emailed = sent.sent;
+        reason = sent.sent ? null : (sent.reason ?? "e-mail not sent");
+        log.info("Scheduled report delivery", { id, name: sched.name, trigger, recipients: recipients.length, emailed });
+      } catch (mailErr: any) {
+        reason = String(mailErr?.message ?? mailErr).slice(0, 300);
+        log.warn(`Scheduled report email failed (id=${id}): ${reason}`);
+      }
+    }
+
+    if (recipients.length > 0 && !emailed) {
+      const message = `Report generated but NOT emailed to ${recipients.length} recipient(s): ${reason}`;
+      await recordRunOutcome(id, "failed", message.slice(0, 500), { downloadUrl, nextRunAt });
+      log.error(`Scheduled report ${trigger} run (id=${id}, name=${sched.name}): ${message}`);
+      return { success: false, message, downloadUrl, delivery: { recipients: recipients.length, emailed: false, reason }, nextRunAt };
+    }
+    await recordRunOutcome(id, "ok", undefined, { downloadUrl, nextRunAt });
+    log.info("Scheduled report completed", { id, name: sched.name, trigger, bytes: pdfBuffer.length, downloadUrl, emailed });
+    const message = recipients.length > 0
+      ? `Report generated and emailed to ${recipients.length} recipient(s)`
+      : "Report generated (no recipients configured, so nothing was e-mailed)";
+    return { success: true, message, downloadUrl, delivery: { recipients: recipients.length, emailed, reason: null }, nextRunAt };
+  } catch (err: any) {
+    // generateReport THROWS when a required input cannot be read, so this path
+    // withholds the artifact and the email rather than delivering a fabricated
+    // one. It used to return all-zero metrics, and the run went on to persist,
+    // email executives, and log "Scheduled report completed" — a blackout was
+    // indistinguishable from a quiet month, on the way to a board.
+    if (err instanceof ReportDataUnavailable) {
+      const reason = `Required input "${err.input}" could not be read; no report was generated or delivered.`;
+      await recordRunOutcome(id, "failed", reason, { nextRunAt });
+      log.error(`Scheduled report WITHHELD (id=${id}, name=${sched.name}): required input "${err.input}" could not be read — nothing was persisted or emailed. ${err.message}`);
+      return fail(`This report cannot be generated: the "${err.input}" input could not be read. No report was produced and nothing was delivered.`);
+    }
+    if (err instanceof ScheduleMisconfigured) {
+      await recordRunOutcome(id, "failed", err.message.slice(0, 500), { nextRunAt });
+      log.error(`Scheduled report WITHHELD (id=${id}, name=${sched.name}): ${err.message}`);
+      return fail(err.message);
+    }
+    await recordRunOutcome(id, "failed", (err?.message ?? String(err)).slice(0, 500), { nextRunAt });
+    log.error(`Scheduled report failed (id=${id}): ${err?.message ?? String(err)}`, { stack: err?.stack });
+    return fail("Report execution failed. See server logs for details.");
   }
 }
 
@@ -269,55 +399,13 @@ export function scheduleReport(sched: any): void {
           log.debug("Scheduled report already claimed (or ran <50s ago) by another replica; skipping", { id });
           return;
         }
-        // Resolve the tenant name for the report header
-        const tenantRow = await db.execute(
-          sql`SELECT name FROM tenants WHERE id = ${sched.tenant_id} LIMIT 1`
-        );
-        const tenantName = ((tenantRow as any).rows ?? tenantRow)[0]?.name ?? sched.tenant_id;
-        const periodDays = periodDaysForSchedule(sched.schedule);
-
-        const pdfBuffer = await renderScheduledPdf(sched, sched.tenant_id, tenantName, periodDays, `scheduler:${sched.name}`);
-
-        // Persist a retrievable artifact so the run actually delivers something.
-        const downloadUrl = await persistReportArtifact(sched, periodDays, `scheduler:${sched.name}`);
-
-        // Deliver to the configured recipients (the piece that was missing — a
-        // scheduled report was generated + persisted but never actually emailed).
-        // Best-effort: a delivery failure must not fail the run or block the CAS.
-        const recipients: string[] = Array.isArray(sched.recipients) ? sched.recipients : [];
-        if (recipients.length > 0) {
-          try {
-            const { sendScheduledReportEmail } = await import("./emailService");
-            const sent = await sendScheduledReportEmail(recipients, {
-              reportName: sched.name, tenantName, format: sched.format, pdfBuffer, downloadUrl, periodDays,
-            });
-            log.info("Scheduled report delivery", { id, name: sched.name, recipients: recipients.length, emailed: sent });
-          } catch (mailErr: any) {
-            log.warn(`Scheduled report email failed (id=${id}): ${mailErr?.message ?? String(mailErr)}`);
-          }
-        }
-
-        // last_run_at was already stamped by the claim above.
-        await recordRunOutcome(id, "ok");
-        log.info("Scheduled report completed", { id, name: sched.name, bytes: pdfBuffer.length, downloadUrl });
+        // last_run_at was stamped by the claim above; executeSchedule records
+        // everything else — outcome, reason, artifact, next run — and never
+        // throws, so the task cannot die with the row half-written.
+        await executeSchedule(sched, "cron");
       } catch (err: any) {
-        // generateReport now THROWS when a required input cannot be read, so this
-        // path withholds the artifact and the email rather than delivering a
-        // fabricated one. It used to return all-zero metrics, and the run went on
-        // to persist, email executives, and log "Scheduled report completed" — a
-        // blackout was indistinguishable from a quiet month, on the way to a board.
-        if (err instanceof ReportDataUnavailable) {
-          await recordRunOutcome(id, "failed", `Required input "${err.input}" could not be read; no report was generated or delivered.`);
-          log.error(`Scheduled report WITHHELD (id=${id}, name=${sched.name}): required input "${err.input}" could not be read — nothing was persisted or emailed. ${err.message}`);
-          return;
-        }
-        if (err instanceof ScheduleMisconfigured) {
-          await recordRunOutcome(id, "failed", err.message.slice(0, 500));
-          log.error(`Scheduled report WITHHELD (id=${id}, name=${sched.name}): ${err.message}`);
-          return;
-        }
         await recordRunOutcome(id, "failed", (err?.message ?? String(err)).slice(0, 500));
-        log.error(`Scheduled report failed (id=${id}): ${err.message ?? String(err)}`, { stack: err.stack });
+        log.error(`Scheduled report failed before it could run (id=${id}): ${err?.message ?? String(err)}`, { stack: err?.stack });
       }
     },
     { timezone: "UTC" }
@@ -445,7 +533,17 @@ export function cancelScheduledReport(id: string): void {
 
 // ── Trigger a report immediately ─────────────────────────────────────────────
 
-export async function runReportNow(id: string, tenantId: string): Promise<{ success: boolean; message: string }> {
+/**
+ * Run now: the same executeSchedule the cron task takes — so it e-mails, and
+ * a failed e-mail is recorded on the row — on the schedule the caller names.
+ * `found` false is the only 404: a run that happened, however it went, is
+ * reported as what it was.
+ */
+export async function runReportNow(
+  id: string,
+  tenantId: string,
+  deps: ScheduleRunDeps = defaultDeps,
+): Promise<{ success: boolean; found: boolean; message: string; downloadUrl?: string; delivery?: ScheduleRunResult["delivery"]; nextRunAt?: string | null }> {
   try {
     const result = await db.execute(
       // Include `format` (and `recipients`) so persistReportArtifact honors the schedule's
@@ -460,44 +558,25 @@ export async function runReportNow(id: string, tenantId: string): Promise<{ succ
     );
     const rows = ((result as any).rows ?? result) as any[];
     if (!rows.length) {
-      return { success: false, message: "Scheduled report not found" };
+      return { success: false, found: false, message: "Scheduled report not found" };
     }
 
     const sched = rows[0];
-
-    const tenantRow = await db.execute(
-      sql`SELECT name FROM tenants WHERE id = ${tenantId} LIMIT 1`
-    );
-    const tenantName = ((tenantRow as any).rows ?? tenantRow)[0]?.name ?? tenantId;
-    const periodDays = periodDaysForSchedule(sched.schedule);
-
-    const pdfBuffer = await renderScheduledPdf(sched, tenantId, tenantName, periodDays, `on-demand:${sched.name}`);
-
-    const downloadUrl = await persistReportArtifact(sched, periodDays, `on-demand:${sched.name}`);
-
     await db.execute(
       sql`UPDATE scheduled_reports SET last_run_at = NOW() WHERE id = ${id} AND tenant_id = ${tenantId}`
     );
-
-    await recordRunOutcome(id, "ok");
-    log.info("On-demand report completed", { id, name: sched.name, bytes: pdfBuffer.length, downloadUrl });
-    return { success: true, message: "Report executed successfully", ...(downloadUrl ? { downloadUrl } : {}) } as any;
+    const run = await executeSchedule(sched, "on-demand", deps);
+    return {
+      success: run.success,
+      found: true,
+      message: run.message,
+      ...(run.downloadUrl ? { downloadUrl: run.downloadUrl } : {}),
+      delivery: run.delivery,
+      nextRunAt: run.nextRunAt ? run.nextRunAt.toISOString() : null,
+    };
   } catch (err: any) {
-    if (err instanceof ReportDataUnavailable) {
-      await recordRunOutcome(id, "failed", `Required input "${err.input}" could not be read; no report was generated or delivered.`);
-      log.error(`On-demand report WITHHELD (id=${id}): required input "${err.input}" could not be read — nothing was persisted. ${err.message}`);
-      return {
-        success: false,
-        message: `This report cannot be generated: the "${err.input}" input could not be read. No report was produced and nothing was delivered.`,
-      };
-    }
-    if (err instanceof ScheduleMisconfigured) {
-      await recordRunOutcome(id, "failed", err.message.slice(0, 500));
-      log.error(`On-demand report WITHHELD (id=${id}): ${err.message}`);
-      return { success: false, message: err.message };
-    }
     await recordRunOutcome(id, "failed", (err?.message ?? String(err)).slice(0, 500));
-    log.error(`On-demand report failed (id=${id}): ${err.message ?? String(err)}`, { stack: err.stack });
-    return { success: false, message: "Report execution failed. See server logs for details." };
+    log.error(`On-demand report failed before it could run (id=${id}): ${err?.message ?? String(err)}`, { stack: err?.stack });
+    return { success: false, found: true, message: "Report execution failed. See server logs for details." };
   }
 }

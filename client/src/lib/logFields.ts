@@ -49,6 +49,13 @@ export interface LogField {
   exql?: string;
   /** True when `value` was cut to MAX_VALUE_CHARS. */
   truncated?: boolean;
+  /**
+   * The members of an array leaf (`related.ip: ["1.1.1.1", "2.2.2.2"]`), each
+   * a pivot of its own. `value` is the readable join; a pivot on the join
+   * (`related.ip = "1.1.1.1, 2.2.2.2"`) matched nothing, because the engine
+   * compares against each member.
+   */
+  members?: string[];
 }
 
 export interface LogFieldSet {
@@ -157,7 +164,7 @@ function walk(
   node: unknown,
   path: string,
   depth: number,
-  out: Array<{ path: string; value: string; truncated?: boolean }>,
+  out: Array<{ path: string; value: string; truncated?: boolean; members?: string[] }>,
 ): void {
   if (node === null || node === undefined) return;
   if (depth > MAX_DEPTH) return;
@@ -169,9 +176,11 @@ function walk(
     if (node.length === 0) return;
     const scalars = node.map(scalar);
     if (scalars.every((x) => x !== null)) {
-      const shown = (scalars as string[]).slice(0, MAX_ARRAY_ITEMS).join(", ");
+      const listed = (scalars as string[]).slice(0, MAX_ARRAY_ITEMS);
+      const shown = listed.join(", ");
       const rest = scalars.length - MAX_ARRAY_ITEMS;
-      out.push({ path, ...cut(rest > 0 ? `${shown} (+${rest} more)` : shown) });
+      // The members ride along so each can be offered as its own pivot.
+      out.push({ path, ...cut(rest > 0 ? `${shown} (+${rest} more)` : shown), members: listed });
       return;
     }
     node.slice(0, MAX_ARRAY_ITEMS).forEach((item, i) => walk(item, `${path}.${i}`, depth + 1, out));
@@ -226,7 +235,7 @@ export function collectLogFields(log: LogLike | null | undefined): LogFieldSet {
   }
 
   const np = log.normalizedPayload;
-  const leaves: Array<{ path: string; value: string; truncated?: boolean }> = [];
+  const leaves: Array<{ path: string; value: string; truncated?: boolean; members?: string[] }> = [];
   if (np && typeof np === "object" && !Array.isArray(np)) walk(np, "", 0, leaves);
 
   leaves.sort((a, b) => familyRank(a.path) - familyRank(b.path) || a.path.localeCompare(b.path));
@@ -243,6 +252,7 @@ export function collectLogFields(log: LogLike | null | undefined): LogFieldSet {
       value: leaf.value,
       origin: "ecs",
       ...(leaf.truncated ? { truncated: true } : {}),
+      ...(leaf.members && leaf.members.length > 1 ? { members: leaf.members } : {}),
       ...(PIVOTABLE_FAMILIES.has(family) ? { exql: leaf.path } : {}),
     });
   }
@@ -252,10 +262,30 @@ export function collectLogFields(log: LogLike | null | undefined): LogFieldSet {
   return { fields: omitted > 0 ? fields.slice(0, MAX_FIELDS) : fields, omitted };
 }
 
-/** The ExQL fragment a click on this field produces, or null when it has no pivot. */
+/**
+ * The engine's where-field grammar (`[\w.]+` in server/exqlEngine.ts's
+ * parseWhereClause). A path outside it — `labels.build-id` — made the whole
+ * clause vanish on the server with nothing on the page saying so; such a
+ * field renders as text instead of as a button that filters nothing.
+ */
+const EXQL_FIELD_PATH = /^@?[\w.]+$/;
+
+/** One member's ExQL fragment: `related.ip = "1.1.1.1"`, escaped for the parser (which unescapes \" and \\). */
+export function pivotFragmentFor(field: LogField, member: string): string | null {
+  if (!field.exql || !EXQL_FIELD_PATH.test(field.exql)) return null;
+  return `${field.exql} = "${member.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+/**
+ * The ExQL fragment a click on this field produces, or null when it has no
+ * pivot: no routable family, a cut value, a path the engine cannot parse, or
+ * an array — whose members are each offered through pivotFragmentFor()
+ * instead, because a pivot on the joined display text matched nothing.
+ */
 export function pivotFragment(field: LogField): string | null {
-  if (!field.exql || field.truncated) return null;   // never filter on a cut value
-  return `${field.exql} = "${field.value.replace(/"/g, '\\"')}"`;
+  if (field.truncated) return null;   // never filter on a cut value
+  if (field.members && field.members.length > 1) return null;
+  return pivotFragmentFor(field, field.value);
 }
 
 /** Exported for the gate, which checks them against the server's own catalog. */

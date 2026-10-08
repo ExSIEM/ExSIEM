@@ -1,4 +1,5 @@
 import { shiftQueries, readTotal, SHIFT_LIST_LIMIT } from "@/lib/shiftQueue";
+import { formatDate } from "@/lib/clock";
 import { useState, useMemo } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -401,7 +402,7 @@ export default function Home() {
         <div>
           <h1 className="text-base font-semibold text-foreground">{greeting}</h1>
           <p className="text-xs text-muted-foreground mt-0.5">
-            {new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
+            {formatDate(Date.now(), { long: true })}
             {" · "}
             <span className={threatColor}>
               Threat score {scaledScore.toFixed(0)}/100

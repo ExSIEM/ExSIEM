@@ -24,7 +24,7 @@ import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { copyText } from "@/lib/copyText";
-import { collectLogFields, pivotFragment, type LogLike, type LogField } from "@/lib/logFields";
+import { collectLogFields, pivotFragment, pivotFragmentFor, type LogLike, type LogField } from "@/lib/logFields";
 
 /** Above this many fields a list is faster to filter than to scan. */
 const FILTER_THRESHOLD = 12;
@@ -39,6 +39,12 @@ function FieldRow({
   const [copied, setCopied] = useState(false);
   const fragment = pivotFragment(field);
   const clickable = Boolean(onPivot && fragment);
+  // An array leaf (`related.ip: 1.1.1.1, 2.2.2.2`) offers one pivot PER
+  // MEMBER: a pivot on the joined display text matched nothing, because the
+  // engine compares against each member.
+  const memberPivots = onPivot && field.members && field.members.length > 1
+    ? field.members.map((m) => ({ member: m, fragment: pivotFragmentFor(field, m) })).filter((x): x is { member: string; fragment: string } => !!x.fragment)
+    : [];
 
   return (
     <div className="flex items-baseline gap-2 min-w-0 group/field" data-testid={`logfield-${field.key}`}>
@@ -71,9 +77,29 @@ function FieldRow({
         </TooltipTrigger>
         <TooltipContent className="max-w-lg break-all">
           <span className="font-mono">{field.key}</span>
-          {clickable ? <> — click to narrow: <span className="font-mono">{fragment}</span></> : " — no filter for this field"}
+          {clickable ? <> — click to narrow: <span className="font-mono">{fragment}</span></>
+            : memberPivots.length > 0 ? " — click a member to narrow to it"
+            : " — no filter for this field"}
         </TooltipContent>
       </Tooltip>
+      {memberPivots.length > 0 && (
+        <span className="flex flex-wrap gap-1 shrink-0" data-testid={`logfield-members-${field.key}`}>
+          {memberPivots.map(({ member, fragment: frag }) => (
+            <button
+              key={member}
+              type="button"
+              data-testid={`logfield-member-${field.key}`}
+              aria-label={`Narrow the search to ${field.label} ${member}`}
+              title={`Narrow: ${frag}`}
+              onClick={(e) => { e.stopPropagation(); onPivot!(frag, `${field.label}: ${member}`); }}
+              className="font-mono text-[10px] rounded border border-border px-1 hover:bg-muted"
+            >
+              <Filter className="inline h-2.5 w-2.5 mr-0.5 opacity-60" />
+              {member}
+            </button>
+          ))}
+        </span>
+      )}
       <button
         type="button"
         aria-label={`Copy ${field.label}`}

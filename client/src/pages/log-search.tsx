@@ -21,13 +21,16 @@ import { aiAvailabilityTenantHint } from "@/lib/aiSearchTenantScope";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { apiJson, apiRequest, getSelectedTenant } from "@/lib/queryClient";
-import { localInputToIso } from "@/lib/dates";
+import { localInputToIso, isoToLocalInput } from "@/lib/dates";
+import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
+import { presetRangeOf } from "@/lib/exqlWindow";
 import { Search, ArrowLeft, Database, Clock, AlertTriangle, Filter, Download, Loader2, Brain, Shield, Eye, FileText, ExternalLink, Plus, Link2, Trash2, Sparkles, Building2, Globe, Paperclip } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { SearchFacetsPanel, type SearchFacetsData } from "@/components/SearchFacets";
 import { LogFieldTable } from "@/components/LogFieldTable";
 import { PageContainer } from "@/components/layout/PageContainer";
+import { formatDateTime, formatNumber } from "@/lib/clock";
 
 interface LogEntry {
   id: string;
@@ -248,11 +251,17 @@ const getLogLevelColor = (level: string | null | undefined) => {
   }
 };
 
-const formatTimestamp = (timestamp: string) => {
-  if (!timestamp) return "—";
-  const d = new Date(timestamp);
-  return isNaN(d.getTime()) ? "—" : d.toLocaleString();
-};
+/**
+ * The run shortcut, named for the keyboard in front of the analyst. Both
+ * textareas accept Ctrl+Enter AND ⌘+Enter; the hint used to say ⌘+Enter to
+ * everyone while only metaKey was wired, so Ctrl+Enter did nothing on Windows
+ * and Linux.
+ */
+const RUN_KEY_HINT = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || "")
+  ? "⌘+Enter"
+  : "Ctrl+Enter";
+
+const formatTimestamp = (timestamp: string) => formatDateTime(timestamp);
 
 interface LogResultsListProps {
   logs: LogEntry[];
@@ -556,6 +565,85 @@ function AttachToCase({ log, query, fromCaseId, fromCaseTitle }: {
   );
 }
 
+/**
+ * A search row, linked to an EXISTING offense — the counterpart of
+ * AttachToCase above (#129). Offers the tenant's active offenses, highest
+ * risk first, with a search over title/description/id, and posts the row's
+ * id to POST /api/offenses/:id/logs. The server refuses an id outside the
+ * tenant and dedupes a repeat; the answer says whether the link was new.
+ */
+function LinkToOffense({ log, onLinked }: {
+  log: LogEntry;
+  onLinked: (logId: string, offense: { id: string; title: string }) => void;
+}) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [, setLocation] = useLocation();
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [needle, setNeedle] = useState("");
+  const search = needle.trim();
+  const offensesUrl = `/api/offenses?status=active&sort=risk&limit=50${search ? `&search=${encodeURIComponent(search)}` : ""}`;
+  const candidates = useQuery<Array<{ id: string; title: string; severity?: string; riskScore?: number; status?: string }>>({
+    queryKey: [offensesUrl],
+    queryFn: () => apiJson(offensesUrl),
+    enabled: pickerOpen,
+  });
+
+  const link = useMutation({
+    mutationFn: (target: { id: string; title: string }) =>
+      apiJson<{ linked: number; alreadyLinked: number; logCount: number }>(`/api/offenses/${target.id}/logs`, "POST", { logIds: [log.id] }).then((r) => ({ target, r })),
+    onSuccess: ({ target, r }) => {
+      setPickerOpen(false);
+      onLinked(log.id, target);
+      void queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
+      void queryClient.invalidateQueries({ queryKey: [`/api/offenses/${target.id}`] });
+      toast({
+        title: r?.linked ? `Linked to ${target.title}` : `Already linked to ${target.title}`,
+        description: r?.linked ? `This log is now evidence on the offense (${r.logCount} linked log${r.logCount === 1 ? "" : "s"}).` : "The offense already carried this log.",
+        action: <ToastAction altText="Open offense" onClick={() => setLocation(`/offenses/${target.id}`)}>Open offense</ToastAction>,
+      });
+    },
+    onError: (err: any) =>
+      toast({ title: "Could not link", description: err?.message || "Operation failed", variant: "destructive" }),
+  });
+
+  return (
+    <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+      <PopoverTrigger asChild>
+        <Button variant="outline" data-testid="button-link-to-offense" title="Add this log as evidence on an offense that already exists">
+          <Link2 className="h-4 w-4 mr-2" />
+          Link to offense…
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-96 p-2">
+        <div className="text-xs font-medium text-muted-foreground px-1 pb-1">Active offenses, highest risk first</div>
+        <Input value={needle} onChange={(e) => setNeedle(e.target.value)} placeholder="Search title, description or #id" className="h-8 text-xs mb-1" data-testid="input-link-offense-search" />
+        {candidates.isLoading && <div className="text-xs text-muted-foreground px-1 py-2">Loading…</div>}
+        {candidates.isError && <div className="text-xs text-red-400 px-1 py-2">Could not load offenses.</div>}
+        {candidates.data && candidates.data.length === 0 && (
+          <div className="text-xs text-muted-foreground px-1 py-2">No active offense matches. Create one from this log instead.</div>
+        )}
+        <div className="max-h-64 overflow-y-auto">
+          {(candidates.data ?? []).map((o) => (
+            <button
+              key={o.id}
+              type="button"
+              className="w-full text-left rounded px-2 py-1.5 text-xs hover:bg-accent/60 flex items-center gap-2"
+              disabled={link.isPending}
+              onClick={() => link.mutate({ id: o.id, title: o.title })}
+              data-testid={`pick-offense-${o.id}`}
+            >
+              <span className="font-mono text-[10px] text-muted-foreground w-8 shrink-0">{o.riskScore ?? "–"}</span>
+              <span className="truncate">{o.title}</span>
+              {o.severity && <Badge variant="outline" className="ml-auto text-[10px] px-1 py-0 capitalize">{o.severity}</Badge>}
+            </button>
+          ))}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 export default function LogSearchPage() {
   const [searchQuery, setSearchQuery] = useState("");
   // ── Search modes (V72 UX revamp; Phase 2 collapsed Filters+ExQL into one) ──
@@ -665,15 +753,33 @@ export default function LogSearchPage() {
     queryKey: ["/api/saved-searches"],
   });
 
+  /**
+   * What a saved search stores: the EXECUTED ExQL the server handed back
+   * with the results — window and dropdown filters already in the text — so
+   * the Saved Searches page, the scheduler and "open in Log Search" all run
+   * exactly what ran here. It used to store the Ask AI textarea's English,
+   * with no range, and the scheduler ran that prose as ExQL.
+   */
+  const savedSearchDescription = () => {
+    const range = timeRange === "custom"
+      ? `custom ${customStartDate || "…"} → ${customEndDate || "…"}`
+      : `last ${timeRange}`;
+    const filters = [
+      logLevel !== "all" ? `level ${logLevel}` : "",
+      categoryFilter !== "all" ? `category ${categoryFilter}` : "",
+      sourceFilter !== "all" ? `source ${sourceFilter}` : "",
+    ].filter(Boolean).join(", ");
+    return `Saved from Log Search — ${range}${filters ? ` · ${filters}` : ""}`;
+  };
   const saveSearchMutation = useMutation({
-    mutationFn: (name: string) =>
+    mutationFn: ({ name, query }: { name: string; query: string }) =>
       apiJson("/api/saved-searches", "POST", {
         name,
-        query: searchQuery,
-        description: "Saved from Log Search",
+        query,
+        description: savedSearchDescription(),
         tags: ["log-search"],
       }),
-    onSuccess: (_d, name) => {
+    onSuccess: (_d, { name }) => {
       queryClient.invalidateQueries({ queryKey: ["/api/saved-searches"] });
       toast({ title: "Search Saved", description: `"${name}" is saved for the whole team (see Saved Searches)` });
     },
@@ -681,7 +787,14 @@ export default function LogSearchPage() {
       toast({ title: "Failed to save search", description: err?.message || "Operation failed", variant: "destructive" });
     },
   });
-  const saveSearch = (name: string) => saveSearchMutation.mutate(name);
+  const saveSearch = (name: string) => {
+    const ran = searchResults?.query?.trim();
+    if (!ran) {
+      toast({ title: "Run a search first", description: "Save stores the exact query that ran, with its window and filters.", variant: "destructive" });
+      return;
+    }
+    saveSearchMutation.mutate({ name, query: ran });
+  };
 
   // Move one legacy browser-local search into the team store, then drop the
   // local copy so it stops shadowing the server one.
@@ -764,6 +877,15 @@ export default function LogSearchPage() {
    * category and source filters, so the rows that came back were not the rows
    * the analyst had just been looking at.
    */
+  /**
+   * A custom range with neither bound filled. The server reads `custom` with
+   * no dates as the last 24 hours (see the fallback pinned in
+   * tests/log-search-narrow-keeps-the-window.test.ts), so sending it would
+   * run a search the page could not describe truthfully — refuse it instead.
+   */
+  const unboundedCustomRange = () =>
+    timeRange === "custom" && !localInputToIso(customStartDate) && !localInputToIso(customEndDate);
+
   const currentSearchFields = (query: string): SearchRunFields => ({
     query,
     timeRange,
@@ -873,6 +995,14 @@ export default function LogSearchPage() {
     setSearchQuery(q);
     saveQueryToHistory(q);
     if (view.range !== timeRange) setTimeRange(view.range);
+    // A restored custom range used to feed THIS run only: the From/To inputs
+    // stayed blank, so the next narrow or tenant chip sent `custom` with no
+    // dates, which the server reads as the last 24 hours. Put the bounds
+    // back in the inputs the next request is built from.
+    if (view.range === "custom") {
+      setCustomStartDate(isoToLocalInput(view.from));
+      setCustomEndDate(isoToLocalInput(view.to));
+    }
     // The mode a run came from, not just its text — without this, returning
     // from an "Ask AI" search always reopened on the search bar, so the box
     // actually holding what ran was never the one on screen. (A stale "ai"
@@ -941,11 +1071,39 @@ export default function LogSearchPage() {
    * each assembling their own partial, drifting copy.
    */
   const runSearch = (query: string, scopeOverride?: { scopeAll?: true; tenantIds?: string[] }) => {
+    if (unboundedCustomRange()) {
+      toast({ title: "Custom range needs a From or To", description: "Fill in at least one bound of the custom range, or pick a preset — a custom range with no dates would silently run over the last 24 hours.", variant: "destructive" });
+      return;
+    }
     const fields: SearchRunFields = scopeOverride
       ? { ...currentSearchFields(query), scopeAll: scopeOverride.scopeAll, tenantIds: scopeOverride.tenantIds }
       : currentSearchFields(query);
     searchMutation.mutate(fields);
     rememberRun(fields);
+  };
+
+  /**
+   * Run a saved search exactly as stored: its text is the executed ExQL
+   * (window and filters in the text), so it goes into the search bar, in
+   * Search mode, deterministically — and the Time Range control is set to
+   * the preset the text carries, so the page describes the run truthfully.
+   * Loading one used to only fill the Ask AI box, without running anything.
+   */
+  const runSavedSearch = (query: string) => {
+    const q = query.trim();
+    if (!q) return;
+    const preset = presetRangeOf(q);
+    setExqlText(q);
+    setSearchMode("search");
+    if (preset) setTimeRange(preset);
+    const fields: SearchRunFields = {
+      ...currentSearchFields(q),
+      ...(preset ? { timeRange: preset, startDate: undefined, endDate: undefined } : {}),
+      executionMode: "deterministic",
+    };
+    searchMutation.mutate(fields);
+    lastRunRef.current = q;
+    syncQueueUrl(encodeQueueState(searchRunToQueueState(fields, fromCaseId ?? "", "search"), LOG_SEARCH_SPEC));
   };
 
   // Learned NL→ExQL searches the AI generator has saved for this tenant —
@@ -1115,6 +1273,15 @@ export default function LogSearchPage() {
     setIsLogDetailOpen(true);
   }, []);
 
+  // A row linked to an existing offense shows that offense at once — the same
+  // snapshot patch Create Offense applies, so the panel and the result list
+  // never keep offering a link the server already holds.
+  const applyOffenseLink = useCallback((logId: string, offense: { id: string; title: string }) => {
+    const patch = { offenseId: offense.id, offenseTitle: offense.title };
+    setSelectedLog((prev) => (prev && prev.id === logId ? { ...prev, ...patch } : prev));
+    setSearchResults((prev) => (prev ? { ...prev, logs: prev.logs.map((l) => (l.id === logId ? { ...l, ...patch } : l)) } : prev));
+  }, []);
+
   /**
    * The live query text, read by refineSearch without being one of its deps.
    *
@@ -1125,12 +1292,14 @@ export default function LogSearchPage() {
    */
   const searchQueryRef = useRef(searchQuery);
   searchQueryRef.current = searchQuery;
-  /** Same reason as searchQueryRef: read the active tab without it becoming a dep. */
-  const searchModeRef = useRef(searchMode);
-  searchModeRef.current = searchMode;
+  /** The query that RAN — the executed ExQL behind the results on screen — read the same way. */
+  const ranQueryRef = useRef("");
+  ranQueryRef.current = searchResults?.query ?? "";
   /** Same again: the window, filters and scope of the moment, without any of them becoming a dep. */
   const searchFieldsRef = useRef(currentSearchFields);
   searchFieldsRef.current = currentSearchFields;
+  const unboundedCustomRangeRef = useRef(unboundedCustomRange);
+  unboundedCustomRangeRef.current = unboundedCustomRange;
 
   /**
    * Narrow the current search to one value and re-run it.
@@ -1143,16 +1312,29 @@ export default function LogSearchPage() {
    */
   const refineSearch = useCallback((fragment: string, label: string) => {
     setIsLogDetailOpen(false);
-    const next = `${searchQueryRef.current.trim()} | where ${fragment}`.trim();
-    setSearchQuery(next);
-    const fields = searchFieldsRef.current(next);
+    if (unboundedCustomRangeRef.current()) {
+      toast({ title: "Custom range needs a From or To", description: "Fill in at least one bound of the custom range, or pick a preset, before narrowing.", variant: "destructive" });
+      return;
+    }
+    // Built on the query that RAN — the executed ExQL the server handed back
+    // with the results (searchResults.query) — never on the Ask AI textarea,
+    // which in Search mode holds nothing the bar ever compiled. Narrowing
+    // used to send `| where user = "x"` alone under a "Narrowed" toast.
+    const base = ranQueryRef.current.trim();
+    const next = base ? `${base} | where ${fragment}` : `where ${fragment}`;
+    // The narrowed query is exact ExQL: it lands in the search bar, in Search
+    // mode, and runs deterministically — the model is never asked to
+    // reinterpret a pivot the analyst clicked.
+    setExqlText(next);
+    setSearchMode("search");
+    const fields: SearchRunFields = { ...searchFieldsRef.current(next), executionMode: "deterministic" };
     searchMutation.mutate(fields);
     lastRunRef.current = next;
     // CC-05/M-101-05: the full receipt (filters + tenant scope), not just
     // query/range/case/mode — the same shape every other search-triggering
     // control now writes, via the shared pure transform (this callback reads
-    // case/mode through refs to stay stable, so it can't close over rememberRun).
-    syncQueueUrl(encodeQueueState(searchRunToQueueState(fields, fromCaseIdRef.current ?? "", searchModeRef.current), LOG_SEARCH_SPEC));
+    // case through a ref to stay stable, so it can't close over rememberRun).
+    syncQueueUrl(encodeQueueState(searchRunToQueueState(fields, fromCaseIdRef.current ?? "", "search"), LOG_SEARCH_SPEC));
     toast({ title: "Narrowed", description: label });
   }, [searchMutation.mutate, toast]);
 
@@ -1328,7 +1510,7 @@ export default function LogSearchPage() {
                     }}
                     onBlur={() => setExqlSuggestions([])}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && e.metaKey) { handleSearch(); return; }
+                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { handleSearch(); return; }
                       if (exqlSuggestions.length === 0) return;
                       if (e.key === "Tab") {
                         e.preventDefault();
@@ -1344,7 +1526,7 @@ export default function LogSearchPage() {
                         setExqlSuggestions([]);
                       }
                     }}
-                    maxLength={8000}
+                    maxLength={EXQL_MAX_QUERY_CHARS}
                     className="min-h-[80px] font-mono text-sm"
                   />
                   {exqlSuggestions.length > 0 && (
@@ -1365,7 +1547,30 @@ export default function LogSearchPage() {
                       ))}
                     </div>
                   )}
-                  <p className="text-xs text-muted-foreground">Runs exactly what you type. Shortcuts like <code>sourceIp:</code>, <code>level:warn</code>, <code>"quoted text"</code>, <code>last 24h</code>; pipes like <code>| where</code>, <code>| count by</code>, <code>| head N</code>.</p>
+                  <p className="text-xs text-muted-foreground">Runs exactly what you type ({RUN_KEY_HINT}). Shortcuts like <code>sourceIp:</code>, <code>level:warn</code>, <code>"quoted text"</code>, <code>last 24h</code>; pipes like <code>| where</code>, <code>| count by</code>, <code>| head N</code>.</p>
+                  {/* Team saved searches, runnable from Search mode: each stores the
+                      executed ExQL, so a click puts it in the bar and runs it on the
+                      range it carries. They used to be reachable only from the Ask AI
+                      box, where a click filled the box and ran nothing. */}
+                  {teamSavedSearches.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5" data-testid="team-saved-searches">
+                      <span className="text-xs text-muted-foreground">Team saved searches:</span>
+                      {teamSavedSearches.slice(0, 12).map((saved) => (
+                        <Badge
+                          key={saved.id}
+                          variant="secondary"
+                          className="cursor-pointer hover:bg-primary/20"
+                          title={`${saved.description || "Team saved search"} — click to run: ${saved.query}`}
+                          data-testid={`team-saved-run-${saved.id}`}
+                          onClick={() => runSavedSearch(saved.query)}
+                        >
+                          <FileText className="h-3 w-3 mr-1" />
+                          {saved.name}
+                        </Badge>
+                      ))}
+                      <Link href="/saved-searches" className="text-xs underline text-muted-foreground">all saved searches</Link>
+                    </div>
+                  )}
                 </div>
 
                 {/* Quick filters — always shown beside the bar, not behind a
@@ -1408,35 +1613,10 @@ export default function LogSearchPage() {
                       <Brain className="h-3 w-3 mr-1" />
                       {showSuggestions ? "Hide" : "Show"} Suggestions
                     </Button>
-                    {searchQuery && (
-                      <Dialog>
-                        <DialogTrigger asChild>
-                          <Button variant="ghost" size="sm" className="text-xs">
-                            <Plus className="h-3 w-3 mr-1" />
-                            Save Search
-                          </Button>
-                        </DialogTrigger>
-                        <DialogContent>
-                          <DialogHeader>
-                            <DialogTitle>Save Search</DialogTitle>
-                          </DialogHeader>
-                          <div className="space-y-4">
-                            <Input 
-                              id="save-name"
-                              placeholder="Enter a name for this search" 
-                            />
-                            <Button 
-                              onClick={() => {
-                                const input = document.getElementById('save-name') as HTMLInputElement;
-                                if (input?.value) saveSearch(input.value);
-                              }}
-                            >
-                              Save
-                            </Button>
-                          </div>
-                        </DialogContent>
-                      </Dialog>
-                    )}
+                    {/* Save Search lives in the results header now: it stores
+                        the EXECUTED ExQL (window and filters included), which
+                        only exists once a search has run. Saving the English
+                        question from here fed the scheduler prose as ExQL. */}
                   </div>
                 </div>
                 <Textarea
@@ -1445,11 +1625,11 @@ export default function LogSearchPage() {
                   onChange={(e) => setSearchQuery(e.target.value)}
                   onFocus={() => !searchQuery && setShowSuggestions(true)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && e.metaKey) {
+                    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                       handleSearch();
                     }
                   }}
-                  maxLength={8000}
+                  maxLength={EXQL_MAX_QUERY_CHARS}
                   className="min-h-[80px]"
                 />
               
@@ -1494,8 +1674,8 @@ export default function LogSearchPage() {
                                 title={saved.description || "Team saved search"}
                                 data-testid={`team-saved-${saved.id}`}
                                 onClick={() => {
-                                  setSearchQuery(saved.query);
                                   setShowSuggestions(false);
+                                  runSavedSearch(saved.query);
                                 }}
                               >
                                 <FileText className="h-3 w-3 mr-1" />
@@ -1744,7 +1924,7 @@ export default function LogSearchPage() {
                 </Button>
               
                 <div className="text-sm text-muted-foreground">
-                  Press ⌘+Enter to search
+                  Press {RUN_KEY_HINT} to search
                 </div>
               </div>
 
@@ -2164,7 +2344,7 @@ export default function LogSearchPage() {
                           : unverified
                             ? `Unverified: the executed query matched 0 events here, but matching evidence exists — not a verified no-match. Click to narrow and inspect.`
                             : fallback
-                              ? `Evidence-store fallback: ${t.count.toLocaleString()} record(s) are keyword matches, not direct query results (${t.fallbackReason === "indexing-lag" ? "indexing lag — retry shortly" : "query rewrite needed"}). Click to narrow and inspect.`
+                              ? `Evidence-store fallback: ${formatNumber(t.count)} record(s) are keyword matches, not direct query results (${t.fallbackReason === "indexing-lag" ? "indexing lag — retry shortly" : "query rewrite needed"}). Click to narrow and inspect.`
                               : `Narrow the sweep to ${t.tenantName}`;
                         return (
                           <Badge
@@ -2184,7 +2364,7 @@ export default function LogSearchPage() {
                               runSearch(searchResults.query, { tenantIds: [t.tenantId] });
                             }}
                           >
-                            {t.tenantName}: {t.error ? "error" : t.count.toLocaleString()}
+                            {t.tenantName}: {t.error ? "error" : formatNumber(t.count)}
                             {caveat && <AlertTriangle className="h-3 w-3 ml-1 inline" />}
                           </Badge>
                         );
@@ -2223,6 +2403,35 @@ export default function LogSearchPage() {
                       <FileText className="h-4 w-4 mr-2" />
                       {showRaw ? "Raw" : "Parsed"}
                     </Button>
+                    {/* Save stores the EXECUTED query (searchResults.query) — the
+                        window and dropdown filters are already in its text — so
+                        the scheduler and "open in Log Search" run what ran here. */}
+                    <Dialog>
+                      <DialogTrigger asChild>
+                        <Button variant="outline" size="sm" data-testid="button-save-search" title="Save the exact query that ran, with its window and filters, for the whole team">
+                          <Plus className="h-4 w-4 mr-2" />
+                          Save Search
+                        </Button>
+                      </DialogTrigger>
+                      <DialogContent>
+                        <DialogHeader>
+                          <DialogTitle>Save Search</DialogTitle>
+                        </DialogHeader>
+                        <div className="space-y-3">
+                          <p className="text-xs text-muted-foreground">Saves exactly this query for the whole team (Saved Searches page, scheduler and alerting):</p>
+                          <code className="block text-xs font-mono bg-muted rounded p-2 break-all" data-testid="text-save-search-query">{searchResults.query}</code>
+                          <Input id="save-name" placeholder="Enter a name for this search" />
+                          <Button
+                            onClick={() => {
+                              const input = document.getElementById('save-name') as HTMLInputElement;
+                              if (input?.value) saveSearch(input.value);
+                            }}
+                          >
+                            Save
+                          </Button>
+                        </div>
+                      </DialogContent>
+                    </Dialog>
                     <Button variant="outline" size="sm" onClick={() => {
                       // The raw line is exported alongside the parsed message —
                       // an export that carried only the parser's summary was
@@ -2256,13 +2465,30 @@ export default function LogSearchPage() {
                       const rows = (searchResults?.logs ?? []).map(log =>
                         COLUMNS.map(c => cell(c.value(log))).join("\t")
                       );
-                      const tsv = [COLUMNS.map(c => c.header).join("\t"), ...rows].join("\n");
+                      // The server hands this page the first 200 rows of the
+                      // match; Total Logs may be tens of thousands. A partial
+                      // file says so — in its name, in a leading comment line
+                      // and in the toast — rather than reading as the whole
+                      // result once it is handed to someone else.
+                      const total = searchResults?.totalCount ?? rows.length;
+                      const partial = total > rows.length;
+                      const note = partial
+                        ? `# Partial export: the ${formatNumber(rows.length)} rows on screen of ${formatNumber(total)} matched. Narrow the search, or export every row from ExQL Explorer.`
+                        : null;
+                      const tsv = [...(note ? [note] : []), COLUMNS.map(c => c.header).join("\t"), ...rows].join("\n");
                       const blob = new Blob([tsv], { type: "text/tab-separated-values" });
                       const a = document.createElement("a");
                       a.href = URL.createObjectURL(blob);
-                      a.download = `exsiem-logs-${Date.now()}.tsv`;
+                      a.download = partial ? `exsiem-logs-partial-${rows.length}-of-${total}-${Date.now()}.tsv` : `exsiem-logs-${Date.now()}.tsv`;
                       a.click();
                       URL.revokeObjectURL(a.href);
+                      toast({
+                        title: partial ? "Export is partial" : "Export complete",
+                        description: partial
+                          ? `Exported the ${formatNumber(rows.length)} rows on screen of ${formatNumber(total)} matched — narrow the search, or export every row from ExQL Explorer.`
+                          : `Exported ${formatNumber(rows.length)} row${rows.length === 1 ? "" : "s"}.`,
+                        ...(partial ? { variant: "destructive" as const } : {}),
+                      });
                     }}>
                       <Download className="h-4 w-4 mr-2" />
                       Export Results
@@ -2541,10 +2767,13 @@ export default function LogSearchPage() {
                           Create Offense
                         </Button>
                       )}
-                      {/* Linking a log to an EXISTING offense has no route yet (task #129);
-                          this opens the queue and says so, instead of promising a link. */}
-                      <Button variant="outline" onClick={() => setLocation("/offenses")} title="Opens the offense queue. Linking this log to an existing offense from here is not available yet.">
-                        <Link2 className="h-4 w-4 mr-2" />
+                      {/* Link this row to an EXISTING offense (#129): a picker over
+                          the tenant's active offenses, posting to
+                          POST /api/offenses/:id/logs. "Browse Offenses" used to open
+                          the queue and say linking was not available. */}
+                      <LinkToOffense log={selectedLog} onLinked={applyOffenseLink} />
+                      <Button variant="ghost" size="sm" onClick={() => setLocation("/offenses")} title="Open the offense queue">
+                        <ExternalLink className="h-4 w-4 mr-2" />
                         Browse Offenses
                       </Button>
                     </div>

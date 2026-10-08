@@ -17,7 +17,6 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiDownload } from "@/lib/queryClient";
-import { copyText } from "@/lib/copyText";
 import {
   Plus,
   Search,
@@ -27,32 +26,24 @@ import {
   Edit,
   RefreshCw,
   Loader2,
-  Shield,
   AlertTriangle,
   CheckCircle,
   XCircle,
-  Zap,
   Sparkles,
   Brain,
   Code,
-  Eye,
-  HelpCircle,
-  ChevronDown,
-  ChevronUp,
-  Copy,
-  Check,
   FlaskConical,
   History,
   Clock,
   RotateCcw,
   FileDown,
+  BellOff,
 } from "lucide-react";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
-import { RuleTesterDialog } from "@/components/RuleTesterDialog";
+import { RuleTesterDialog, type TestableRule } from "@/components/RuleTesterDialog";
 import { RoleGuard } from "@/components/RoleGuard";
+import { formatDateTime, formatNumber, parseDate } from "@/lib/clock";
 
 interface CorrelationRule {
   id: string;
@@ -70,7 +61,27 @@ interface CorrelationRule {
   createdBy?: string;
   createdAt: string;
   updatedAt?: string;
+  // Joined server-side by GET /api/siem/correlation-rules (server/correlationRuleList.ts):
+  // the verdicts on the alerts this rule produced, on every row, however many rules there are.
+  fired: number;
+  openAlerts: number;
+  last7d: number;
+  lastFired: string | null;
+  falsePositives: number;
+  truePositives: number;
+  untriaged: number;
+  /** TP / (TP + FP), 0..1, or null with no verdict yet. */
+  precision: number | null;
 }
+
+const RULE_SORTS = [
+  { value: "created", label: "Newest first" },
+  { value: "fired", label: "Most fired" },
+  { value: "lastFired", label: "Last fired" },
+  { value: "falsePositives", label: "Most false positives" },
+  { value: "precision", label: "Lowest precision" },
+  { value: "name", label: "Name" },
+] as const;
 
 /** One row of GET /api/siem/correlation-rules/efficacy. */
 interface RuleEfficacy {
@@ -117,9 +128,6 @@ const OPERATOR_LABEL: Record<string, string> = {
 // (rule.conditions ?? ruleLogic.conditions; ruleLogic.timeWindow is minutes).
 function summarizeRuleLogic(rule: CorrelationRule): string {
   const rl = rule.ruleLogic || {};
-  if (rl.customExpression && String(rl.customExpression).trim()) {
-    return String(rl.customExpression).trim();
-  }
   const conditions: any[] = (rule.conditions?.length ? rule.conditions : rl.conditions) || [];
   const parts = conditions
     .filter((c: any) => c && c.field)
@@ -144,94 +152,6 @@ function summarizeRuleLogic(rule: CorrelationRule): string {
   return meta.length ? `${logic}  ·  ${meta.join(", ")}` : logic;
 }
 
-// Sample logic expressions for users to learn from
-const LOGIC_EXAMPLES = [
-  {
-    name: "Brute Force Detection",
-    expression: `event.type == "login_failed" AND 
-count(event.source_ip, 5m) >= 5`,
-    description: "Triggers when 5+ failed logins from the same IP within 5 minutes"
-  },
-  {
-    name: "Port Scan Detection",
-    expression: `event.type == "connection_attempt" AND 
-distinct_count(event.dest_port, 1m) >= 10 AND
-event.source_ip == source_ip`,
-    description: "Detects when a single IP tries to connect to 10+ different ports within 1 minute"
-  },
-  {
-    name: "Privilege Escalation",
-    expression: `(event.action == "sudo" OR event.action == "su") AND
-event.result == "success" AND
-event.user NOT IN ["root", "admin"]`,
-    description: "Detects successful privilege escalation by non-admin users"
-  },
-  {
-    name: "Data Exfiltration",
-    expression: `event.type == "network_transfer" AND
-event.bytes_out > 10000000 AND
-event.dest_ip NOT IN internal_networks AND
-event.time BETWEEN "22:00" AND "06:00"`,
-    description: "Large outbound transfers to external IPs during off-hours"
-  },
-  {
-    name: "Lateral Movement",
-    expression: `event.type == "remote_login" AND
-sequence(
-  event.source_ip AS origin,
-  event.dest_ip AS target,
-  target == next.source_ip,
-  3, 10m
-)`,
-    description: "Detects chain of remote logins across 3+ hosts within 10 minutes"
-  }
-];
-
-const AVAILABLE_FIELDS = [
-  { field: "event.type", description: "Type of event (login, logout, connection, transfer, etc.)" },
-  { field: "event.action", description: "Action performed (create, delete, modify, execute)" },
-  { field: "event.result", description: "Result of action (success, failure, denied)" },
-  { field: "event.source_ip", description: "Source IP address" },
-  { field: "event.dest_ip", description: "Destination IP address" },
-  { field: "event.source_port", description: "Source port number" },
-  { field: "event.dest_port", description: "Destination port number" },
-  { field: "event.user", description: "Username associated with event" },
-  { field: "event.hostname", description: "Hostname where event occurred" },
-  { field: "event.process", description: "Process name" },
-  { field: "event.bytes_in", description: "Bytes received" },
-  { field: "event.bytes_out", description: "Bytes sent" },
-  { field: "event.time", description: "Time of event (HH:MM format)" },
-  { field: "event.severity", description: "Event severity level" },
-];
-
-const OPERATORS_HELP = [
-  { op: "==", description: "Equals" },
-  { op: "!=", description: "Not equals" },
-  { op: ">", description: "Greater than" },
-  { op: ">=", description: "Greater than or equal" },
-  { op: "<", description: "Less than" },
-  { op: "<=", description: "Less than or equal" },
-  { op: "IN", description: "Value is in list" },
-  { op: "NOT IN", description: "Value is not in list" },
-  { op: "CONTAINS", description: "String contains value" },
-  { op: "MATCHES", description: "Regex pattern match" },
-  { op: "AND", description: "Logical AND" },
-  { op: "OR", description: "Logical OR" },
-  { op: "NOT", description: "Logical NOT" },
-];
-
-const FUNCTIONS_HELP = [
-  { fn: "count(field, window)", description: "Count occurrences of field within time window" },
-  { fn: "distinct_count(field, window)", description: "Count distinct values of field within time window" },
-  { fn: "sum(field, window)", description: "Sum values of field within time window" },
-  { fn: "avg(field, window)", description: "Average of field values within time window" },
-  { fn: "max(field, window)", description: "Maximum value of field within time window" },
-  { fn: "min(field, window)", description: "Minimum value of field within time window" },
-  { fn: "first(field, window)", description: "First value of field within time window" },
-  { fn: "last(field, window)", description: "Last value of field within time window" },
-  { fn: "sequence(...)", description: "Detect ordered sequence of events" },
-];
-
 // Editor rows need stable identity. With an index key, deleting condition #1 makes
 // React reuse its DOM node for #2, dragging focus/caret and the operator dropdown
 // onto the wrong row. `_key` is client-only and is stripped before every write.
@@ -251,10 +171,11 @@ export default function CorrelationRules() {
   const [aiGeneratedRule, setAiGeneratedRule] = useState<any>(null);
   const [aiExplanation, setAiExplanation] = useState("");
   const [selectedRule, setSelectedRule] = useState<CorrelationRule | null>(null);
-  const [logicMode, setLogicMode] = useState<'visual' | 'custom'>('visual');
-  const [showSyntaxHelp, setShowSyntaxHelp] = useState(false);
-  const [copiedExample, setCopiedExample] = useState<string | null>(null);
-  const [testRule, setTestRule] = useState<CorrelationRule | null>(null);
+  // A rule saved before the Custom Logic tab was removed may still carry an
+  // expression no engine evaluates; the editor says so and clears it on save.
+  const [legacyExpression, setLegacyExpression] = useState("");
+  // A saved rule row, or the editor's unsaved body (see formRuleBody below).
+  const [testRule, setTestRule] = useState<TestableRule | null>(null);
   const [historyRule, setHistoryRule] = useState<CorrelationRule | null>(null);
   const [formData, setFormData] = useState({
     name: "",
@@ -266,6 +187,8 @@ export default function CorrelationRules() {
       conditions: [newCondition()],
       timeWindow: 5,
       threshold: 1,
+      groupBy: null as string | null,
+      uniqueField: null as string | null,
       customExpression: ""
     },
     isEnabled: true
@@ -281,6 +204,10 @@ export default function CorrelationRules() {
   // param (offenses.tsx, cases.tsx, log-search.tsx) already uses it.
   const searchString = useSearch();
   const initialMitre = new URLSearchParams(searchString).get("mitre") ?? "";
+  // ?rule=<id> — the round trip from an alert: open that rule's editor and
+  // highlight its row if it is on the page.
+  const initialRuleId = new URLSearchParams(searchString).get("rule") ?? "";
+  const [highlightedRuleId, setHighlightedRuleId] = useState<string>("");
 
   useEffect(() => {
     if (initialMitre) {
@@ -295,19 +222,37 @@ export default function CorrelationRules() {
   const PAGE_SIZE = 100;
   const [page, setPage] = useState(0);
   const [debouncedSearch, setDebouncedSearch] = useState("");
+  // Sort and filters are applied by the server (the list is paginated there),
+  // so ranking by fired / precision covers every rule, not the page in hand.
+  const [sortBy, setSortBy] = useState<(typeof RULE_SORTS)[number]["value"]>("created");
+  const [severityFilter, setSeverityFilter] = useState("all");
+  const [enabledFilter, setEnabledFilter] = useState<"all" | "true" | "false">("all");
+  const [mitreFilter, setMitreFilter] = useState("");
   useEffect(() => {
     const t = setTimeout(() => { setDebouncedSearch(searchQuery.trim()); setPage(0); }, 300);
     return () => clearTimeout(t);
   }, [searchQuery]);
+  useEffect(() => { setPage(0); }, [sortBy, severityFilter, enabledFilter, mitreFilter]);
 
   const { data: rulesResp, isLoading, isError: rulesError } = useQuery<{ rules: CorrelationRule[]; total: number }>({
-    queryKey: ['/api/siem/correlation-rules', page, debouncedSearch],
+    queryKey: ['/api/siem/correlation-rules', page, debouncedSearch, sortBy, severityFilter, enabledFilter, mitreFilter],
     queryFn: () => {
-      const qs = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE) });
+      const qs = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE), sort: sortBy });
       if (debouncedSearch) qs.set('search', debouncedSearch);
+      if (severityFilter !== "all") qs.set('severity', severityFilter);
+      if (enabledFilter !== "all") qs.set('enabled', enabledFilter);
+      if (mitreFilter.trim()) qs.set('mitre', mitreFilter.trim());
       return apiJson(`/api/siem/correlation-rules?${qs.toString()}`);
     },
     placeholderData: (prev) => prev, // keep the current page visible while the next loads
+  });
+
+  // The rule a deep link names, fetched on its own so it opens even when it is
+  // not on the current page.
+  const { data: linkedRule } = useQuery<CorrelationRule>({
+    queryKey: ['/api/siem/correlation-rules', 'linked', initialRuleId],
+    queryFn: () => apiJson(`/api/siem/correlation-rules/${initialRuleId}`),
+    enabled: !!initialRuleId,
   });
   const rules: CorrelationRule[] = rulesResp?.rules ?? [];
   const totalRules = rulesResp?.total ?? 0;
@@ -325,11 +270,6 @@ export default function CorrelationRules() {
     queryKey: ['/api/siem/correlation-rules/efficacy'],
     staleTime: 0,
   });
-  const efficacyById = useMemo(() => {
-    const m = new Map<string, RuleEfficacy>();
-    for (const r of efficacyResp?.rules ?? []) m.set(r.ruleId, r);
-    return m;
-  }, [efficacyResp]);
   const noisiest = useMemo(
     () => (efficacyResp?.rules ?? []).filter((r) => r.falsePositives > 0).slice(0, 5),
     [efficacyResp],
@@ -394,10 +334,12 @@ export default function CorrelationRules() {
         conditions,
       });
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
       queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules/stats'] });
       toast({ title: "Rule created", description: "Correlation rule has been created." });
+      // The server saves a well-formed MITRE id it does not know, and says so.
+      if (Array.isArray(data?.warnings) && data.warnings.length) toast({ title: "Saved with a warning", description: data.warnings.join(" "), variant: "destructive" });
       setIsCreateOpen(false);
       resetForm();
     },
@@ -421,10 +363,11 @@ export default function CorrelationRules() {
         conditions,
       });
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
       queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules/stats'] });
       toast({ title: "Rule updated", description: "Correlation rule has been updated." });
+      if (Array.isArray(data?.warnings) && data.warnings.length) toast({ title: "Saved with a warning", description: data.warnings.join(" "), variant: "destructive" });
       setSelectedRule(null);
     },
     onError: (err: any) => {
@@ -432,6 +375,36 @@ export default function CorrelationRules() {
     }
   });
 
+  // Rule-level snooze: POST /correlation-rules/:id/suppress stores
+  // suppressedUntil / suppressReason in ruleLogic and the engine skips the
+  // rule until then, counting what it swallowed (ruleLogic.suppressedHits).
+  // The route existed with no caller; this is it.
+  const [snoozeTarget, setSnoozeTarget] = useState<CorrelationRule | null>(null);
+  const [snoozeHours, setSnoozeHours] = useState(24);
+  const [snoozeReason, setSnoozeReason] = useState("");
+  const snoozeMutation = useMutation({
+    mutationFn: async ({ id, hours, reason }: { id: string; hours: number; reason: string }) =>
+      apiJson(`/api/siem/correlation-rules/${id}/suppress`, "POST", { hours, reason }),
+    onSuccess: (data: any) => {
+      void queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
+      setSnoozeTarget(null);
+      setSnoozeReason("");
+      toast({ title: "Rule snoozed", description: `No alerts from it until ${formatDateTime(data?.suppressedUntil)}; the alerts it swallows are counted on the row.` });
+    },
+    onError: (err: any) => {
+      toast({ title: "Snooze failed", description: err?.message || "Could not snooze the rule.", variant: "destructive" });
+    },
+  });
+  const snoozedUntil = (rule: CorrelationRule): Date | null => {
+    const raw = rule.ruleLogic?.suppressedUntil;
+    if (!raw) return null;
+    const d = new Date(raw);
+    return !isNaN(d.getTime()) && d.getTime() > Date.now() ? d : null;
+  };
+
+  // The rule whose delete is being confirmed: the dialog says how many alerts
+  // it produced and that they stay linked (restorable from version history).
+  const [deleteTarget, setDeleteTarget] = useState<CorrelationRule | null>(null);
   const deleteMutation = useMutation({
     mutationFn: async (id: string) => {
       return apiJson(`/api/siem/correlation-rules/${id}`, 'DELETE');
@@ -439,7 +412,8 @@ export default function CorrelationRules() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
       queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules/stats'] });
-      toast({ title: "Rule deleted", description: "Correlation rule has been deleted." });
+      setDeleteTarget(null);
+      toast({ title: "Rule deleted", description: "Its alerts keep their link; restore it from History to reattach them." });
     },
     onError: (err: any) => {
       toast({ title: "Error", description: err?.message || "Failed to delete rule.", variant: "destructive" });
@@ -485,26 +459,50 @@ export default function CorrelationRules() {
     }
   });
 
-  // Backtest the rule against past N days of logs without firing alerts.
-  // Returns matching event count + sample matches + a recommendation.
-  // Content devs use this before enabling a new rule for live traffic.
+  // Backtest a rule against the past N days of logs without firing alerts. A
+  // saved rule goes by id; the editor's unsaved body goes as-is — both run the
+  // production evaluator on the server (server/ruleEvaluator.ts), so what this
+  // reports is what the engine would have done. The window is the analyst's
+  // choice; it used to be a hard-coded 7 days.
   const [backtestResult, setBacktestResult] = useState<any | null>(null);
   const [backtestOpen, setBacktestOpen] = useState(false);
+  const [backtestDays, setBacktestDays] = useState(7);
+  const [lastBacktestTarget, setLastBacktestTarget] = useState<{ ruleId?: string; body?: Record<string, unknown> } | null>(null);
   const backtestMutation = useMutation({
-    mutationFn: async (ruleId: string) =>
-      apiJson(`/api/siem/correlation-rules/${ruleId}/backtest`, "POST", { days: 7 }),
-    onSuccess: (data: any) => {
+    mutationFn: async ({ ruleId, body, days }: { ruleId?: string; body?: Record<string, unknown>; days: number }) =>
+      ruleId
+        ? apiJson(`/api/siem/correlation-rules/${ruleId}/backtest`, "POST", { days })
+        : apiJson(`/api/siem/correlation-rules/backtest`, "POST", { rule: body, days }),
+    onSuccess: (data: any, vars) => {
       setBacktestResult(data);
+      setLastBacktestTarget({ ruleId: vars.ruleId, body: vars.body });
       setBacktestOpen(true);
       toast({
-        title: `Backtest: ${data?.matchingEvents ?? 0} match(es) over ${data?.period ?? "?"}`,
-        description: data?.recommendation || `${data?.wouldHaveFired ?? 0} alert(s) would have fired.`,
+        title: `Backtest: ${data?.matchingEvents ?? 0} match(es), ${data?.wouldHaveFired ?? 0} firing(s) over ${data?.period ?? "?"}`,
+        description: data?.truncated
+          ? `Only the newest ${data?.totalEvents?.toLocaleString?.() ?? data?.totalEvents} events were replayed — see the covered span.`
+          : (data?.recommendation || `${data?.wouldHaveFired ?? 0} alert(s) would have fired.`),
       });
     },
     onError: (error: any) => {
       toast({ title: "Backtest failed", description: error?.message || "Operation failed", variant: "destructive" });
     },
   });
+  // The editor's current body in the shape the evaluator compiles (the same
+  // shape createMutation/updateMutation persist), so an unsaved rule can be
+  // tested and backtested before it exists.
+  const formRuleBody = (): Record<string, unknown> => {
+    const conditions = stripConditionKeys(formData.ruleLogic?.conditions ?? []);
+    return {
+      id: selectedRule?.id ?? null,
+      name: formData.name || "unsaved rule",
+      conditions,
+      ruleLogic: { ...formData.ruleLogic, conditions },
+      timeWindowMinutes: formData.ruleLogic?.timeWindow,
+      severity: formData.severity,
+    };
+  };
+  const BACKTEST_WINDOWS = [1, 3, 7, 14, 30, 90];
 
   const applyAIGeneratedRule = () => {
     if (aiGeneratedRule) {
@@ -520,16 +518,14 @@ export default function CorrelationRules() {
           // field is MINUTES — writing it raw saved a 300s rule as 300 minutes (5h).
           timeWindow: Math.max(1, Math.round((aiGeneratedRule.timeWindow || 300) / 60)),
           threshold: aiGeneratedRule.threshold || 1,
-          customExpression: aiGeneratedRule.customExpression || ""
+          groupBy: aiGeneratedRule.groupBy || null,
+          uniqueField: aiGeneratedRule.uniqueField || null,
+          // An expression no engine evaluates is never carried into the form.
+          customExpression: ""
         },
         isEnabled: true
       });
-      // If AI generated a custom expression, switch to custom mode
-      if (aiGeneratedRule.customExpression) {
-        setLogicMode('custom');
-      } else {
-        setLogicMode('visual');
-      }
+      setLegacyExpression("");
       setIsAIGenerateOpen(false);
       setIsCreateOpen(true);
       setAiGeneratedRule(null);
@@ -549,27 +545,52 @@ export default function CorrelationRules() {
         conditions: [newCondition()],
         timeWindow: 5,
         threshold: 1,
+        groupBy: null,
+        uniqueField: null,
         customExpression: ""
       },
       isEnabled: true
     });
-    setLogicMode('visual');
-    setShowSyntaxHelp(false);
-  };
-
-  const copyToClipboard = async (text: string, id: string) => {
-    // Only claim "copied" when the clipboard write actually succeeded —
-    // copyText resolves false on denied permission / insecure origin.
-    if (!(await copyText(text))) {
-      toast({ title: "Copy failed", description: "Could not access the clipboard. Select the text and copy it manually.", variant: "destructive" });
-      return;
-    }
-    setCopiedExample(id);
-    setTimeout(() => setCopiedExample(null), 2000);
+    setLegacyExpression("");
   };
 
   const safeRules = Array.isArray(rules) ? rules : [];
   const activeRules = safeRules.filter((r: CorrelationRule) => r?.isEnabled).length;
+
+  // One way to open the editor on a rule: the row's Edit button and the ?rule= link both use it.
+  const openEditor = (rule: CorrelationRule) => {
+    setSelectedRule(rule);
+    const ruleLogicData = rule.ruleLogic || { conditions: [], timeWindow: 5, threshold: 1, customExpression: "" };
+    // Prefer top-level conditions over ruleLogic.conditions
+    const existingConditions =
+      (rule.conditions?.length ? rule.conditions : null) ??
+      (ruleLogicData.conditions?.length ? ruleLogicData.conditions : null) ??
+      [newCondition()];
+    setFormData({
+      name: rule.name,
+      description: rule.description || "",
+      severity: rule.severity,
+      category: rule.category,
+      mitreAttackIds: rule.mitreAttackIds?.join(', ') || "",
+      ruleLogic: {
+        ...ruleLogicData,
+        conditions: withConditionKeys(existingConditions),
+        // Always "" on save: the server refuses a non-empty one, and a
+        // legacy expression is inert anyway (notice below).
+        customExpression: ""
+      },
+      isEnabled: rule.isEnabled
+    });
+    setLegacyExpression(String(ruleLogicData.customExpression ?? "").trim());
+  };
+  useEffect(() => {
+    if (!linkedRule) return;
+    openEditor(linkedRule);
+    setHighlightedRuleId(linkedRule.id);
+    // Scroll the row into view when it is on this page; a later page keeps the editor only.
+    setTimeout(() => document.querySelector(`[data-testid="rule-row-${linkedRule.id}"]`)?.scrollIntoView({ block: "center" }), 50);
+    // Keyed on the fetched rule alone: openEditor reads only the rule passed to it.
+  }, [linkedRule]);
 
   return (
     <RoleGuard minimum="content_developer" fallback="page">
@@ -697,6 +718,62 @@ export default function CorrelationRules() {
                   data-testid="input-search"
                 />
               </div>
+              <div className="mt-3 flex flex-wrap items-center gap-2" data-testid="rules-list-controls">
+                <Select value={sortBy} onValueChange={(v) => setSortBy(v as (typeof RULE_SORTS)[number]["value"])}>
+                  <SelectTrigger className="h-8 w-48 text-xs" data-testid="select-rules-sort" aria-label="Sort rules">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {RULE_SORTS.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                <Select value={severityFilter} onValueChange={setSeverityFilter}>
+                  <SelectTrigger className="h-8 w-36 text-xs" data-testid="select-rules-severity" aria-label="Filter by severity">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All severities</SelectItem>
+                    <SelectItem value="critical">Critical</SelectItem>
+                    <SelectItem value="high">High</SelectItem>
+                    <SelectItem value="medium">Medium</SelectItem>
+                    <SelectItem value="low">Low</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Select value={enabledFilter} onValueChange={(v) => setEnabledFilter(v as "all" | "true" | "false")}>
+                  <SelectTrigger className="h-8 w-36 text-xs" data-testid="select-rules-enabled" aria-label="Filter by state">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Enabled and disabled</SelectItem>
+                    <SelectItem value="true">Enabled only</SelectItem>
+                    <SelectItem value="false">Disabled only</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Input
+                  value={mitreFilter}
+                  onChange={(e) => setMitreFilter(e.target.value)}
+                  placeholder="Technique, e.g. T1110"
+                  className="h-8 w-44 text-xs font-mono"
+                  data-testid="input-rules-mitre"
+                  aria-label="Filter by MITRE technique"
+                  title="A base technique also matches its sub-techniques; the search box matches technique ids too"
+                />
+              </div>
+              <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
+                <History className="h-3.5 w-3.5" />
+                <Label htmlFor="backtest-days" className="text-xs font-normal">Backtest window</Label>
+                <Select value={String(backtestDays)} onValueChange={(v) => setBacktestDays(Number(v))}>
+                  <SelectTrigger id="backtest-days" className="h-7 w-28 text-xs" data-testid="select-backtest-days">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {BACKTEST_WINDOWS.map((d) => (
+                      <SelectItem key={d} value={String(d)}>{d === 1 ? "1 day" : `${d} days`}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <span>— the span each row's backtest replays, using the production evaluator</span>
+              </div>
             </CardContent>
           </Card>
 
@@ -729,7 +806,7 @@ export default function CorrelationRules() {
                   {rules.map((rule: CorrelationRule) => (
                     <div
                       key={rule.id}
-                      className="border rounded-lg p-4 hover:bg-muted/50 transition-colors"
+                      className={`border rounded-lg p-4 hover:bg-muted/50 transition-colors${highlightedRuleId === rule.id ? " ring-2 ring-primary" : ""}`}
                       data-testid={`rule-row-${rule.id}`}
                     >
                       <div className="flex items-start justify-between">
@@ -740,6 +817,12 @@ export default function CorrelationRules() {
                             <Badge variant="outline">{rule.category.replace('_', ' ')}</Badge>
                             {!rule.isEnabled && (
                               <Badge variant="secondary">Disabled</Badge>
+                            )}
+                            {snoozedUntil(rule) && (
+                              <Badge variant="outline" className="text-amber-600 border-amber-500/50" data-testid={`badge-snoozed-${rule.id}`}
+                                title={`Snoozed: ${rule.ruleLogic?.suppressReason || "no reason given"} — ${rule.ruleLogic?.suppressedHits ?? 0} alert(s) swallowed so far`}>
+                                Snoozed until {formatDateTime(snoozedUntil(rule))} · {rule.ruleLogic?.suppressedHits ?? 0} swallowed
+                              </Badge>
                             )}
                           </div>
                           <p className="text-sm text-muted-foreground mb-2">{rule.description}</p>
@@ -761,13 +844,23 @@ export default function CorrelationRules() {
                               </span>
                             )}
                             <span>Matches: {rule.matchCount || 0}</span>
-                            {efficacyById.get(rule.id) && (
-                              <span data-testid={`rule-efficacy-${rule.id}`} title="Analyst verdicts on this rule's alerts and the offenses they were stitched into">
-                                False positives: {efficacyById.get(rule.id)!.falsePositives} · Precision: {pct(efficacyById.get(rule.id)!.precision)}
-                              </span>
+                            <span data-testid={`rule-efficacy-${rule.id}`} title="Analyst verdicts on this rule's alerts and the offenses they were stitched into — joined on every row by the list">
+                              Fired: {rule.fired ?? 0} · False positives: {rule.falsePositives ?? 0} · Precision: {pct(rule.precision)}
+                            </span>
+                            {(rule.fired ?? 0) > 0 && (
+                              <Link
+                                href={`/siem-alerts?ruleId=${rule.id}`}
+                                className="text-primary underline-offset-2 hover:underline"
+                                data-testid={`link-rule-alerts-${rule.id}`}
+                                title="The alerts this rule produced, on the SIEM Alerts page"
+                              >
+                                Recent alerts ({rule.openAlerts ?? 0} open)
+                              </Link>
                             )}
-                            {rule.lastTriggered && !isNaN(new Date(rule.lastTriggered).getTime()) && (
-                              <span>Last triggered: {new Date(rule.lastTriggered).toLocaleString()}</span>
+                            {parseDate(rule.lastFired) ? (
+                              <span>Last fired: {formatDateTime(rule.lastFired)}</span>
+                            ) : parseDate(rule.lastTriggered) && (
+                              <span>Last triggered: {formatDateTime(rule.lastTriggered)}</span>
                             )}
                           </div>
                         </div>
@@ -791,33 +884,7 @@ export default function CorrelationRules() {
                           <Button
                             size="sm"
                             variant="ghost"
-                            onClick={() => {
-                              setSelectedRule(rule);
-                              const ruleLogicData = rule.ruleLogic || { conditions: [], timeWindow: 5, threshold: 1, customExpression: "" };
-                              // Prefer top-level conditions over ruleLogic.conditions
-                              const existingConditions =
-                                (rule.conditions?.length ? rule.conditions : null) ??
-                                (ruleLogicData.conditions?.length ? ruleLogicData.conditions : null) ??
-                                [newCondition()];
-                              setFormData({
-                                name: rule.name,
-                                description: rule.description || "",
-                                severity: rule.severity,
-                                category: rule.category,
-                                mitreAttackIds: rule.mitreAttackIds?.join(', ') || "",
-                                ruleLogic: {
-                                  ...ruleLogicData,
-                                  conditions: withConditionKeys(existingConditions),
-                                  customExpression: ruleLogicData.customExpression || ""
-                                },
-                                isEnabled: rule.isEnabled
-                              });
-                              if (ruleLogicData.customExpression) {
-                                setLogicMode('custom');
-                              } else {
-                                setLogicMode('visual');
-                              }
-                            }}
+                            onClick={() => openEditor(rule)}
                             data-testid={`btn-edit-${rule.id}`}
                             aria-label={`Edit ${rule.name}`}
                             title={`Edit ${rule.name}`}
@@ -828,12 +895,12 @@ export default function CorrelationRules() {
                             size="sm"
                             variant="ghost"
                             className="text-purple-500 hover:text-purple-700"
-                            onClick={() => backtestMutation.mutate(rule.id)}
-                            disabled={backtestMutation.isPending && backtestMutation.variables === rule.id}
-                            title="Backtest against last 7 days of logs — see how many alerts this rule would have produced"
+                            onClick={() => backtestMutation.mutate({ ruleId: rule.id, days: backtestDays })}
+                            disabled={backtestMutation.isPending && backtestMutation.variables?.ruleId === rule.id}
+                            title={`Backtest against the last ${backtestDays} day(s) of logs with the production evaluator — how many alerts this rule would have produced`}
                             data-testid={`btn-backtest-${rule.id}`}
                           >
-                            {backtestMutation.isPending && backtestMutation.variables === rule.id ? (
+                            {backtestMutation.isPending && backtestMutation.variables?.ruleId === rule.id ? (
                               <Loader2 className="h-4 w-4 animate-spin" />
                             ) : (
                               <History className="h-4 w-4" />
@@ -858,6 +925,17 @@ export default function CorrelationRules() {
                           <Button
                             size="sm"
                             variant="ghost"
+                            className="text-amber-600 hover:text-amber-700"
+                            onClick={() => { setSnoozeTarget(rule); setSnoozeHours(24); setSnoozeReason(""); }}
+                            data-testid={`btn-snooze-${rule.id}`}
+                            aria-label={`Snooze ${rule.name}`}
+                            title="Snooze — the engine skips this rule for a while and counts what it would have alerted on"
+                          >
+                            <BellOff className="h-4 w-4" />
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
                             onClick={() => setHistoryRule(rule)}
                             data-testid={`btn-history-${rule.id}`}
                             aria-label={`Version history for ${rule.name}`}
@@ -869,11 +947,7 @@ export default function CorrelationRules() {
                             size="sm"
                             variant="ghost"
                             className="text-red-500 hover:text-red-700"
-                            onClick={() => {
-                              if (confirm('Are you sure you want to delete this rule?')) {
-                                deleteMutation.mutate(rule.id);
-                              }
-                            }}
+                            onClick={() => setDeleteTarget(rule)}
                             data-testid={`btn-delete-${rule.id}`}
                             aria-label={`Delete ${rule.name}`}
                             title={`Delete ${rule.name}`}
@@ -920,6 +994,22 @@ export default function CorrelationRules() {
           <DialogHeader>
             <DialogTitle>{selectedRule ? 'Edit Rule' : 'Create Correlation Rule'}</DialogTitle>
           </DialogHeader>
+          {selectedRule && (
+            <div className="flex flex-wrap items-center gap-3 rounded border bg-muted/40 px-3 py-2 text-xs" data-testid="editor-efficacy-row">
+              <span className="font-medium">What this rule has done:</span>
+              <span>fired {selectedRule.fired ?? 0}</span>
+              <span>· {selectedRule.falsePositives ?? 0} false positive{(selectedRule.falsePositives ?? 0) === 1 ? "" : "s"}</span>
+              <span>· {selectedRule.truePositives ?? 0} true</span>
+              <span>· precision {pct(selectedRule.precision)}</span>
+              <span>· {selectedRule.untriaged ?? 0} untriaged</span>
+              {selectedRule.lastFired && !isNaN(new Date(selectedRule.lastFired).getTime()) && (
+                <span>· last fired {formatDateTime(selectedRule.lastFired)}</span>
+              )}
+              <Link href={`/siem-alerts?ruleId=${selectedRule.id}`} className="ml-auto text-primary underline-offset-2 hover:underline" data-testid="link-editor-rule-alerts">
+                Recent alerts ({selectedRule.openAlerts ?? 0} open) →
+              </Link>
+            </div>
+          )}
           <div className="space-y-4">
             <div>
               <Label htmlFor="name">Rule Name</Label>
@@ -987,21 +1077,15 @@ export default function CorrelationRules() {
             <div className="border rounded-lg p-4 space-y-4">
               <div className="flex items-center justify-between">
                 <Label className="text-base font-semibold">Detection Logic</Label>
-                <Tabs value={logicMode} onValueChange={(v) => setLogicMode(v as 'visual' | 'custom')}>
-                  <TabsList className="grid grid-cols-2 w-[240px]">
-                    <TabsTrigger value="visual" className="flex items-center gap-1" data-testid="tab-visual-mode">
-                      <Eye className="h-3 w-3" />
-                      Visual
-                    </TabsTrigger>
-                    <TabsTrigger value="custom" className="flex items-center gap-1" data-testid="tab-custom-mode">
-                      <Code className="h-3 w-3" />
-                      Custom Logic
-                    </TabsTrigger>
-                  </TabsList>
-                </Tabs>
+                <span className="text-xs text-muted-foreground">conditions AND-ed, then counted per window</span>
               </div>
+              {legacyExpression && (
+                <div className="rounded border-l-4 border-amber-500 bg-amber-500/10 p-2 text-xs" data-testid="notice-legacy-custom-expression">
+                  This rule carried a Custom Logic expression that no engine evaluates (<code className="font-mono">{legacyExpression.slice(0, 120)}</code>).
+                  Only the conditions below are run. Saving clears the expression.
+                </div>
+              )}
 
-              {logicMode === 'visual' ? (
                 <div className="space-y-4">
                   {/* Condition builder */}
                   <div className="space-y-2">
@@ -1085,7 +1169,7 @@ export default function CorrelationRules() {
                               <SelectContent>
                                 {referenceSets.map((s) => (
                                   <SelectItem key={s.id} value={s.name}>
-                                    {s.name}{typeof s.entryCount === "number" ? ` (${s.entryCount.toLocaleString()})` : ""}
+                                    {s.name}{typeof s.entryCount === "number" ? ` (${formatNumber(s.entryCount)})` : ""}
                                   </SelectItem>
                                 ))}
                                 {cond.value && !referenceSets.some((s) => s.name === cond.value) && (
@@ -1137,7 +1221,7 @@ export default function CorrelationRules() {
                     })}
                   </div>
 
-                  {/* Threshold / time window */}
+                  {/* Threshold / time window / grouping — the four knobs the engine reads from ruleLogic */}
                   <div className="grid grid-cols-2 gap-4 pt-2 border-t">
                     <div>
                       <Label htmlFor="timeWindow">Time Window (minutes)</Label>
@@ -1165,114 +1249,38 @@ export default function CorrelationRules() {
                         data-testid="input-threshold"
                       />
                     </div>
+                    <div>
+                      <Label htmlFor="group-by">Group by <span className="text-muted-foreground font-normal">(count per entity)</span></Label>
+                      <ComboboxInput
+                        className="text-xs"
+                        placeholder="none — count across the tenant"
+                        value={formData.ruleLogic.groupBy ?? ""}
+                        onValueChange={(v) => setFormData({
+                          ...formData,
+                          ruleLogic: { ...formData.ruleLogic, groupBy: v || null }
+                        })}
+                        options={CORRELATION_FIELDS}
+                        data-testid="select-group-by"
+                      />
+                      <p className="text-[11px] text-muted-foreground mt-1">e.g. sourceIp — "N events from the same source", one alert per source per window.</p>
+                    </div>
+                    <div>
+                      <Label htmlFor="unique-field">Distinct field <span className="text-muted-foreground font-normal">(count distinct values)</span></Label>
+                      <ComboboxInput
+                        className="text-xs"
+                        placeholder="none — count events"
+                        value={formData.ruleLogic.uniqueField ?? ""}
+                        onValueChange={(v) => setFormData({
+                          ...formData,
+                          ruleLogic: { ...formData.ruleLogic, uniqueField: v || null }
+                        })}
+                        options={CORRELATION_FIELDS}
+                        data-testid="select-unique-field"
+                      />
+                      <p className="text-[11px] text-muted-foreground mt-1">e.g. user — the threshold counts DISTINCT users, not events (password spray, port scan).</p>
+                    </div>
                   </div>
                 </div>
-              ) : (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <p className="text-sm text-muted-foreground">Write custom detection logic using the expression language</p>
-                    <Button 
-                      variant="ghost" 
-                      size="sm" 
-                      onClick={() => setShowSyntaxHelp(!showSyntaxHelp)}
-                      className="text-blue-600"
-                    >
-                      <HelpCircle className="h-4 w-4 mr-1" />
-                      {showSyntaxHelp ? 'Hide' : 'Show'} Syntax Help
-                    </Button>
-                  </div>
-                  
-                  <Textarea
-                    value={formData.ruleLogic.customExpression}
-                    onChange={(e) => setFormData({ 
-                      ...formData, 
-                      ruleLogic: { ...formData.ruleLogic, customExpression: e.target.value }
-                    })}
-                    placeholder={`Example:\nevent.type == "login_failed" AND\ncount(event.source_ip, 5m) >= 5`}
-                    rows={6}
-                    className="font-mono text-sm bg-sidebar text-green-400"
-                    data-testid="textarea-custom-expression"
-                  />
-                  
-                  <Collapsible open={showSyntaxHelp} onOpenChange={setShowSyntaxHelp}>
-                    <CollapsibleContent className="space-y-4">
-                      <div className="bg-muted rounded-lg p-4 space-y-4">
-                        {/* Available Fields */}
-                        <div>
-                          <h4 className="font-medium text-sm mb-2 flex items-center gap-1">
-                            <Code className="h-4 w-4" />
-                            Available Fields
-                          </h4>
-                          <div className="grid grid-cols-2 gap-2 text-xs">
-                            {AVAILABLE_FIELDS.map((f) => (
-                              <div key={f.field} className="flex items-start gap-1">
-                                <code className="text-blue-600 dark:text-blue-400 font-semibold shrink-0">{f.field}</code>
-                                <span className="text-muted-foreground">- {f.description}</span>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Operators */}
-                        <div>
-                          <h4 className="font-medium text-sm mb-2">Operators</h4>
-                          <div className="flex flex-wrap gap-2 text-xs">
-                            {OPERATORS_HELP.map((o) => (
-                              <span key={o.op} className="bg-card px-2 py-1 rounded border">
-                                <code className="text-purple-600 dark:text-purple-400 font-semibold">{o.op}</code>
-                                <span className="text-muted-foreground ml-1">{o.description}</span>
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Functions */}
-                        <div>
-                          <h4 className="font-medium text-sm mb-2">Aggregation Functions</h4>
-                          <div className="grid grid-cols-2 gap-2 text-xs">
-                            {FUNCTIONS_HELP.map((f) => (
-                              <div key={f.fn} className="flex items-start gap-1">
-                                <code className="text-green-600 dark:text-green-400 font-semibold shrink-0">{f.fn}</code>
-                                <span className="text-muted-foreground">- {f.description}</span>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Examples */}
-                        <div>
-                          <h4 className="font-medium text-sm mb-2">Example Rules</h4>
-                          <div className="space-y-2">
-                            {LOGIC_EXAMPLES.map((ex, idx) => (
-                              <div key={idx} className="bg-card rounded border p-3">
-                                <div className="flex items-center justify-between mb-1">
-                                  <span className="font-medium text-sm">{ex.name}</span>
-                                  <Button 
-                                    variant="ghost" 
-                                    size="sm"
-                                    onClick={() => copyToClipboard(ex.expression, ex.name)}
-                                    className="h-7"
-                                  >
-                                    {copiedExample === ex.name ? (
-                                      <><Check className="h-3 w-3 mr-1 text-green-500" />Copied</>
-                                    ) : (
-                                      <><Copy className="h-3 w-3 mr-1" />Copy</>
-                                    )}
-                                  </Button>
-                                </div>
-                                <p className="text-xs text-muted-foreground mb-2">{ex.description}</p>
-                                <pre className="text-xs bg-sidebar p-2 rounded overflow-x-auto font-mono text-green-400">
-                                  {ex.expression}
-                                </pre>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                    </CollapsibleContent>
-                  </Collapsible>
-                </div>
-              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -1284,7 +1292,36 @@ export default function CorrelationRules() {
               <Label>Enable Rule</Label>
             </div>
           </div>
-          <DialogFooter>
+          <DialogFooter className="sm:justify-between">
+            {/* The body on screen can be tested and backtested before it is
+                saved: both run the production evaluator on the server. */}
+            <div className="flex gap-2">
+              <Button
+                variant="outline"
+                onClick={() => setTestRule({ ...formRuleBody(), mitreAttackIds: formData.mitreAttackIds.split(",").map((s) => s.trim()).filter(Boolean) } as any)}
+                disabled={!(formData.ruleLogic?.conditions ?? []).length}
+                data-testid="btn-test-unsaved-rule"
+                title="Paste log lines and see the engine's verdict on this rule as it is on screen"
+              >
+                <FlaskConical className="h-4 w-4 mr-2" />
+                Test
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => backtestMutation.mutate({ body: formRuleBody(), days: backtestDays })}
+                disabled={backtestMutation.isPending || !(formData.ruleLogic?.conditions ?? []).length}
+                data-testid="btn-backtest-unsaved-rule"
+                title={`Replay the last ${backtestDays} day(s) of this tenant's logs through this rule as it is on screen`}
+              >
+                {backtestMutation.isPending && !backtestMutation.variables?.ruleId ? (
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                ) : (
+                  <History className="h-4 w-4 mr-2" />
+                )}
+                Backtest {backtestDays}d
+              </Button>
+            </div>
+            <div className="flex gap-2">
             <Button variant="outline" onClick={() => {
               setIsCreateOpen(false);
               setSelectedRule(null);
@@ -1308,6 +1345,7 @@ export default function CorrelationRules() {
               )}
               {selectedRule ? 'Update Rule' : 'Create Rule'}
             </Button>
+            </div>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1447,7 +1485,7 @@ export default function CorrelationRules() {
                         {v.action.replace('_', ' ')}
                       </Badge>
                       <span className="text-xs text-muted-foreground">
-                        {new Date(v.createdAt).toLocaleString()} · {v.actorType === 'user' ? (v.actorLabel || 'a user') : v.actorType === 'engine' ? `engine (${v.actorLabel || 'detection engine'})` : v.actorLabel || v.actorType}
+                        {formatDateTime(v.createdAt)} · {v.actorType === 'user' ? (v.actorLabel || 'a user') : v.actorType === 'engine' ? `engine (${v.actorLabel || 'detection engine'})` : v.actorLabel || v.actorType}
                       </span>
                     </div>
                     {v.changedFields.length > 0 && (
@@ -1487,11 +1525,88 @@ export default function CorrelationRules() {
         onClose={() => setTestRule(null)}
       />
 
-      {/* Backtest result viewer — shows how many alerts this rule would have
-          produced against the last 7 days of logs, with sample matches and
-          a tuning recommendation. */}
+      {/* Snooze: the rule-level suppression, with a reason and a bounded window. */}
+      <Dialog open={!!snoozeTarget} onOpenChange={(o) => { if (!o) setSnoozeTarget(null); }}>
+        <DialogContent className="max-w-md" data-testid="dialog-snooze-rule">
+          <DialogHeader>
+            <DialogTitle>Snooze "{snoozeTarget?.name}"</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 text-sm">
+            <p className="text-muted-foreground">
+              The engine keeps evaluating the rule but creates no alert from it until the snooze ends; every alert it would have
+              created is counted on the row, so the cost of the snooze is visible. Editing the rule does not lift it.
+            </p>
+            <div>
+              <Label htmlFor="snooze-hours">For</Label>
+              <Select value={String(snoozeHours)} onValueChange={(v) => setSnoozeHours(Number(v))}>
+                <SelectTrigger id="snooze-hours" data-testid="select-snooze-hours"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="1">1 hour</SelectItem>
+                  <SelectItem value="4">4 hours</SelectItem>
+                  <SelectItem value="24">24 hours</SelectItem>
+                  <SelectItem value="168">7 days</SelectItem>
+                  <SelectItem value="720">30 days</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label htmlFor="snooze-reason">Why (kept on the rule)</Label>
+              <Input id="snooze-reason" value={snoozeReason} onChange={(e) => setSnoozeReason(e.target.value)} placeholder="e.g. vulnerability scan window until Friday" data-testid="input-snooze-reason" />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSnoozeTarget(null)}>Cancel</Button>
+            <Button
+              onClick={() => snoozeTarget && snoozeMutation.mutate({ id: snoozeTarget.id, hours: snoozeHours, reason: snoozeReason.trim() })}
+              disabled={snoozeMutation.isPending || !snoozeReason.trim()}
+              data-testid="btn-snooze-confirm"
+            >
+              {snoozeMutation.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+              Snooze
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete confirmation: the cost is stated — how many alerts the rule
+          produced and how many are still open — and so is what survives. */}
+      <Dialog open={!!deleteTarget} onOpenChange={(o) => { if (!o) setDeleteTarget(null); }}>
+        <DialogContent className="max-w-md" data-testid="dialog-delete-rule">
+          <DialogHeader>
+            <DialogTitle>Delete "{deleteTarget?.name}"?</DialogTitle>
+          </DialogHeader>
+          {deleteTarget && (
+            <div className="space-y-2 text-sm">
+              <p data-testid="text-delete-rule-alerts">
+                This rule has produced <strong>{deleteTarget.fired ?? 0}</strong> alert{(deleteTarget.fired ?? 0) === 1 ? "" : "s"}
+                {" "}(<strong>{deleteTarget.openAlerts ?? 0}</strong> still open).
+              </p>
+              <p className="text-muted-foreground">
+                Those alerts stay linked to it and will show the rule as deleted. Restoring the rule from its version history
+                reattaches them, with its fired and precision figures intact. The rule itself stops evaluating immediately.
+              </p>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleteTarget(null)} data-testid="btn-delete-rule-cancel">Cancel</Button>
+            <Button
+              variant="destructive"
+              onClick={() => deleteTarget && deleteMutation.mutate(deleteTarget.id)}
+              disabled={deleteMutation.isPending && deleteMutation.variables === deleteTarget?.id}
+              data-testid="btn-delete-rule-confirm"
+            >
+              {deleteMutation.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+              Delete rule
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Backtest result viewer — how many alerts this rule would have
+          produced over the chosen window, the span the replay actually
+          covered, the simulated firings and a tuning recommendation. */}
       <Dialog open={backtestOpen} onOpenChange={setBacktestOpen}>
-        <DialogContent className="max-w-3xl">
+        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
               Backtest — {backtestResult?.ruleName ?? ""}
@@ -1499,6 +1614,43 @@ export default function CorrelationRules() {
           </DialogHeader>
           {backtestResult && (
             <div className="space-y-3 text-sm">
+              {backtestResult.truncated && (
+                <div className="rounded border-l-4 border-amber-500 bg-amber-500/10 p-2 text-xs" data-testid="backtest-truncated">
+                  <AlertTriangle className="inline h-3.5 w-3.5 mr-1 text-amber-600" />
+                  Truncated: only the newest {backtestResult.totalEvents?.toLocaleString?.() ?? backtestResult.totalEvents} events were replayed,
+                  so this covers {formatDateTime(backtestResult.coveredFrom)} → {formatDateTime(backtestResult.coveredTo)}
+                  {" "}({backtestResult.coveredDays} of the {backtestResult.period} requested). Per-day figures use the covered span.
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="backtest-covered-span">
+                <span>
+                  Covered {formatDateTime(backtestResult.coveredFrom)} → {formatDateTime(backtestResult.coveredTo)} ({backtestResult.coveredDays} day{backtestResult.coveredDays === 1 ? "" : "s"})
+                  {" · "}threshold {backtestResult.threshold} in {backtestResult.timeWindowMinutes}m
+                  {backtestResult.groupBy ? ` per ${backtestResult.groupBy}` : ""}
+                  {backtestResult.uniqueField ? ` across distinct ${backtestResult.uniqueField}` : ""}
+                </span>
+                <span className="ml-auto flex items-center gap-1">
+                  Re-run over
+                  <Select
+                    value={String(backtestDays)}
+                    onValueChange={(v) => {
+                      const days = Number(v);
+                      setBacktestDays(days);
+                      if (lastBacktestTarget) backtestMutation.mutate({ ...lastBacktestTarget, days });
+                    }}
+                  >
+                    <SelectTrigger className="h-7 w-24 text-xs" data-testid="select-backtest-rerun-days">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {BACKTEST_WINDOWS.map((d) => (
+                        <SelectItem key={d} value={String(d)}>{d === 1 ? "1 day" : `${d} days`}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {backtestMutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                </span>
+              </div>
               <div className="grid grid-cols-4 gap-2 text-xs">
                 <div className="rounded border p-2 text-center">
                   <div className="text-muted-foreground">Period</div>
@@ -1520,6 +1672,22 @@ export default function CorrelationRules() {
               {backtestResult.recommendation && (
                 <div className="rounded border-l-4 border-blue-500 bg-blue-500/10 p-2 text-xs">
                   💡 {backtestResult.recommendation}
+                </div>
+              )}
+              {backtestResult.firings?.length > 0 && (
+                <div data-testid="backtest-firings">
+                  <div className="text-xs font-medium text-muted-foreground mb-1">
+                    Simulated firings (first {Math.min(backtestResult.firings.length, 20)} of {backtestResult.wouldHaveFired})
+                  </div>
+                  <div className="space-y-1 max-h-40 overflow-y-auto text-xs">
+                    {backtestResult.firings.map((f: any, i: number) => (
+                      <div key={i} className="rounded border px-2 py-1 flex items-center gap-3">
+                        <span className="font-mono">{formatDateTime(f.at)}</span>
+                        {f.groupValue && <span className="text-muted-foreground">group <span className="font-mono text-foreground">{f.groupValue}</span></span>}
+                        <span className="ml-auto text-muted-foreground">{f.count} in window</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
               {backtestResult.sampleMatches?.length > 0 && (

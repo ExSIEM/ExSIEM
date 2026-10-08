@@ -1,0 +1,89 @@
+{
+  "_comment": "Hand-written verdicts for the record-*.json files next to this one. Key: record id | ecosystem | package. Value: [installed version, is it inside the affected ranges, why]. Every dpkg and rpm row was checked against the real tool (see README.md); the apk rows follow from apk's ordering rules.",
+  "DEBIAN-CVE-2007-0855|Debian:12|rar": [
+    ["2.02-2", true, "no epoch is epoch 0, below the 1: fix"],
+    ["1:3.6.0-1", true, "same epoch, older upstream"],
+    ["1:3.7b0-9", true, "b0 sorts before b1 whatever the revision"],
+    ["1:3.7b1-1", false, "the fixed version itself"],
+    ["1:3.7b1-2", false, "a later revision of the fix"],
+    ["1:3.10-1", false, "3.10 is newer than 3.7b1: digit runs are numbers"],
+    ["2:1.0-1", false, "a higher epoch wins whatever follows"]
+  ],
+  "DEBIAN-CVE-2007-0855|Debian:12|unrar-nonfree": [
+    ["3.4.3-1", true, "listed in the record, below any epoch"],
+    ["1:3.7.2-1", true, "one patch release before the fix"],
+    ["1:3.7.3-1", false, "the fixed version itself"]
+  ],
+  "DEBIAN-CVE-2023-38039|Debian:12|curl": [
+    ["7.88.1-9", true, "older revision"],
+    ["7.88.1-10+deb12u2", true, "an earlier security update"],
+    ["7.88.1-10+deb12u3~bpo11+1", true, "a tilde sorts BEFORE the release it backports"],
+    ["7.88.1-10+deb12u3", false, "the fixed version itself"],
+    ["7.88.1-10+deb12u10", false, "deb12u10 is newer than deb12u3: numeric, not lexical"],
+    ["7.88.1-11", false, "the next revision"]
+  ],
+  "UBUNTU-CVE-2026-55153|Ubuntu:Pro:16.04:LTS|c3p0": [
+    ["0.9.1.2-9+deb8u1ubuntu0.16.04.1~esm1", true, "an earlier esm point release"],
+    ["0.9.1.2-9+deb8u1ubuntu0.16.04.1~esm2", false, "the fixed version itself"],
+    ["0.9.1.2-9+deb8u1ubuntu0.16.04.1", false, "the plain release is newer than any ~esm of it"]
+  ],
+  "UBUNTU-CVE-2026-55153|Ubuntu:Pro:18.04:LTS|c3p0": [
+    ["0.9.1.2-9+deb8u1ubuntu0.18.04.1", true, "before the +esm1 update"],
+    ["0.9.1.2-9+deb8u1ubuntu0.18.04.1+esm1", false, "the fixed version itself"]
+  ],
+  "UBUNTU-CVE-2026-55153|Ubuntu:Pro:20.04:LTS|c3p0": [
+    ["0.9.1.2-10", true, "listed in the record"],
+    ["0.9.1.2-10ubuntu0.20.04.1", true, "the build before the +esm1 update"],
+    ["0.9.1.2-10ubuntu0.20.04.1+esm1", false, "the fixed version itself"]
+  ],
+  "ALPINE-CVE-2021-28706|Alpine:v3.13|xen": [
+    ["3.1.9", false, "below the introduced version"],
+    ["3.2_rc1", false, "a release candidate of the introduced version is not yet in it"],
+    ["3.2", true, "the introduced version itself"],
+    ["4.9.0-r0", true, "inside the window"],
+    ["4.14.4-r12", true, "one patch release before the fix"],
+    ["4.14.5-r0", false, "the fixed version itself"],
+    ["4.14.5-r1", false, "a later revision of the fix"],
+    ["4.14.10-r0", false, "4.14.10 is newer than 4.14.5"]
+  ],
+  "ALPINE-CVE-2021-28706|Alpine:v3.15|xen": [
+    ["4.14.5-r0", true, "v3.13's fix is still inside v3.15's window: branches are separate"],
+    ["4.15.2-r0", false, "the fixed version itself"]
+  ],
+  "ALPINE-CVE-2018-6196|Alpine:v3.23|w3m": [
+    ["0.5.3-r2", true, "listed in the record"],
+    ["0.5.3_git20241202-r9", true, "a day before the fixed snapshot"],
+    ["0.5.3_git20241203-r0", false, "the fixed version itself"],
+    ["0.5.4-r0", false, "newer than the fix, although the record's versions list names it"]
+  ],
+  "ALSA-2023:5455|AlmaLinux:8|glibc": [
+    ["2.28-225.el8_8.5", true, "one build before the fix"],
+    ["0:2.28-225.el8_8.5", true, "an explicit epoch 0 changes nothing"],
+    ["2.28-225.el8_8.6", false, "the fixed version itself"],
+    ["2.28-225.el8_8.10", false, "el8_8.10 is newer than el8_8.6: numeric"],
+    ["2.28-225.el8_9.1", false, "the next minor release stream"],
+    ["1:2.0-1", false, "epoch 1 outranks everything at epoch 0"]
+  ],
+  "RLSA-2023:5455|Rocky Linux:8|glibc": [
+    ["2.28-225.el8_8.5", true, "the fix is written 0:..., the installed version has no epoch: same epoch"],
+    ["2.28-225.el8_8.6", false, "the fixed version without its 0: prefix"],
+    ["0:2.28-225.el8_8.6", false, "the fixed version itself"]
+  ],
+  "RHSA-2023:5455|Red Hat:enterprise_linux:8::appstream|glibc-utils": [
+    ["2.28-225.el8_8.5", true, "one build before the fix"],
+    ["0:2.28-225.el8_8.6", false, "the fixed version itself"]
+  ],
+  "RHEA-2024:1143|Red Hat:enterprise_linux:9::appstream|redis": [
+    ["7.0.12-2.module+el9.3.0+21262+4e58afe8", true, "module build id one below the fix"],
+    ["7.0.12-1.module+el9.3.0+99999+ffffffff", true, "an older release wins over any build id"],
+    ["7.0.9-9.module+el9.3.0+21263+4e58afe8", true, "7.0.9 is older than 7.0.12: numeric"],
+    ["0:7.0.12-2.module+el9.3.0+21263+4e58afe8", false, "the fixed version itself"],
+    ["7.0.12-3.module+el9.3.0+1+00000000", false, "a newer release wins over any build id"]
+  ],
+  "SUSE-EL-9-CLIENT-TOOLS-2023-4757|SUSE:Manager Client Tools for RHEL, Liberty and Clones 9-CLIENT-TOOLS|venv-salt-minion": [
+    ["3005.1-4.9", true, "an older upstream"],
+    ["3006.0-1.30.2", true, "one build before the fix"],
+    ["3006.0-1.30.3", false, "the fixed version itself"],
+    ["3006.0-1.30.10", false, "30.10 is newer than 30.3: numeric"]
+  ]
+}

@@ -44,12 +44,15 @@ async function main() {
   const rz = threwWith(() => convertSigmaToCorrelationRule(zero as any, TID), /no matchable|resolved to no/i);
   ok(rz.threw && /no matchable|resolved to no/i.test(rz.msg), "a condition resolving to zero conditions throws (no silent blackout)");
 
-  console.log("\n=== a representable condition still imports as a live rule ===");
+  console.log("\n=== a representable condition still converts, disabled for review unless enabled on import ===");
   const good = { title: "good", level: "high", detection: { selection: { EventID: 4688, Image: "\\\\powershell.exe" }, condition: "selection" } };
   let built: any = null, buildThrew = false;
   try { built = convertSigmaToCorrelationRule(good as any, TID); } catch { buildThrew = true; }
   ok(!buildThrew, "a valid single-selection rule converts without throwing");
-  ok(built && built.isEnabled === true, "the imported rule is enabled");
+  // Imports default to DISABLED now (tests/sigma-import-warns-and-imports-disabled.test.ts);
+  // the explicit choice is what makes a rule live.
+  ok(built && built.isEnabled === false, "the imported rule is disabled by default");
+  ok(convertSigmaToCorrelationRule(good as any, TID, { isEnabled: true }).isEnabled === true, "…and enabled when the import asks for it");
   ok(built && Array.isArray(built.conditions) && built.conditions.length > 0,
      "an enabled imported rule has a NON-empty condition list (would actually fire)");
 

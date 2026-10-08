@@ -41,6 +41,7 @@ import {
   BarChart2,
   Sparkles,
 } from "lucide-react";
+import { formatDate, formatDateTime, formatTime } from "@/lib/clock";
 
 interface UserProfile {
   id: string;
@@ -458,7 +459,7 @@ function EntityTimelineTab() {
                           <p className="font-medium">{anom.description || anom.anomalyType}</p>
                           <p className="text-xs text-muted-foreground">
                             {anom.anomalyType?.replace(/_/g, " ")} •{" "}
-                            {anom.detectedAt && !isNaN(new Date(anom.detectedAt).getTime()) ? new Date(anom.detectedAt).toLocaleString() : "Unknown time"}
+                            {formatDateTime(anom.detectedAt, "Unknown time")}
                           </p>
                         </div>
                       </div>
@@ -501,7 +502,7 @@ function EntityTimelineTab() {
                         {log.level?.toUpperCase() ?? "INFO"}
                       </span>
                       <span className="text-muted-foreground shrink-0">
-                        {log.timestamp && !isNaN(new Date(log.timestamp).getTime()) ? new Date(log.timestamp).toLocaleTimeString() : ""}
+                        {formatTime(log.timestamp, "")}
                       </span>
                       <span className="flex-1 font-mono truncate">{log.message}</span>
                     </div>
@@ -964,7 +965,7 @@ export default function UebaPage() {
                             <p className="text-muted-foreground mb-1">Last Login</p>
                             <p className="font-medium">
                               {shownUser.lastLoginAt && !isNaN(new Date(shownUser.lastLoginAt).getTime())
-                                ? new Date(shownUser.lastLoginAt).toLocaleString()
+                                ? formatDateTime(shownUser.lastLoginAt)
                                 : "Never"}
                             </p>
                           </div>
@@ -972,7 +973,7 @@ export default function UebaPage() {
                             <p className="text-muted-foreground mb-1">Last Anomaly</p>
                             <p className="font-medium">
                               {shownUser.lastAnomalyAt && !isNaN(new Date(shownUser.lastAnomalyAt).getTime())
-                                ? new Date(shownUser.lastAnomalyAt).toLocaleString()
+                                ? formatDateTime(shownUser.lastAnomalyAt)
                                 : "None"}
                             </p>
                           </div>
@@ -1008,7 +1009,7 @@ export default function UebaPage() {
                                   <div>
                                     <p className="font-medium text-sm">{anomaly.description}</p>
                                     <p className="text-xs text-muted-foreground">
-                                      {anomaly.anomalyType.replace(/_/g, " ")} • {anomaly.detectedAt && !isNaN(new Date(anomaly.detectedAt).getTime()) ? new Date(anomaly.detectedAt).toLocaleString() : "—"}
+                                      {anomaly.anomalyType.replace(/_/g, " ")} • {formatDateTime(anomaly.detectedAt)}
                                     </p>
                                   </div>
                                 </div>
@@ -1086,7 +1087,7 @@ export default function UebaPage() {
                               )}
                               <span className="flex items-center gap-1">
                                 <Calendar className="h-3 w-3" />
-                                {anomaly.detectedAt && !isNaN(new Date(anomaly.detectedAt).getTime()) ? new Date(anomaly.detectedAt).toLocaleString() : "—"}
+                                {formatDateTime(anomaly.detectedAt)}
                               </span>
                             </div>
                             {/* AI triage result (BLADE AI — model assigned to the
@@ -1218,7 +1219,7 @@ export default function UebaPage() {
                             <span>Impact: +{rule.riskScoreImpact} points</span>
                             <span>Triggered: {rule.triggerCount || 0} times</span>
                             {rule.lastTriggeredAt && !isNaN(new Date(rule.lastTriggeredAt).getTime()) && (
-                              <span>Last: {new Date(rule.lastTriggeredAt).toLocaleDateString()}</span>
+                              <span>Last: {formatDate(rule.lastTriggeredAt)}</span>
                             )}
                           </div>
                         </div>

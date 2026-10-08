@@ -15,12 +15,11 @@ import {
   Activity, Pause, Play, Trash2, Download, Radio, Filter,
   AlertTriangle, Info, Bug, Zap, ChevronRight
 } from "lucide-react";
+import { formatNumber, formatTime } from "@/lib/clock";
+import { useClockPreference } from "@/hooks/useClockPreference";
 
 interface LiveLogEntry {
   id?: string;
-  /** Display time, formatted once at ingest — formatting per row per render was
-   *  an Intl call × every buffered row × every batch flush. */
-  timeStr?: string;
   timestamp: string;
   level: string;
   category: string;
@@ -88,6 +87,9 @@ const LogRow = memo(function LogRow({ log, isExpanded, onToggle, onFilterCategor
   onFilterSourceType: (sourceType: string) => void;
 }) {
   const band = scoreBand(log.score);
+  // Rows are memoised, so the row subscribes to the clock itself; the formatter
+  // is cached, so this is cheaper than the per-ingest Intl call it replaces.
+  const { clock } = useClockPreference();
   return (
     <div
       className={`border-b border-sidebar-border px-3 py-1 cursor-pointer hover:bg-sidebar-foreground/5 transition-colors ${isExpanded ? "bg-sidebar-foreground/10" : ""}`}
@@ -95,7 +97,7 @@ const LogRow = memo(function LogRow({ log, isExpanded, onToggle, onFilterCategor
     >
       <div className="flex items-start gap-2 min-w-0">
         <span className="text-muted-foreground shrink-0 w-20 text-right">
-          {log.timeStr ?? "—"}
+          {formatTime(log.timestamp, { clock })}
         </span>
         <span className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${LEVEL_BADGE[log.level] || LEVEL_BADGE.info}`}>
           <LevelIcon level={log.level} />
@@ -197,6 +199,40 @@ export default function LiveLogs() {
   useEffect(() => { isPausedRef.current = isPaused; }, [isPaused]);
   useEffect(() => { maxLogsRef.current = maxLogs; }, [maxLogs]);
 
+  // What arrived while paused, and how much of it — the number the Pause
+  // button shows, so an analyst knows the frozen view is behind.
+  const heldRef = useRef<LiveLogEntry[]>([]);
+  const [heldWhilePaused, setHeldWhilePaused] = useState(0);
+
+  // One frame-batched flush, shared by the stream handler and Resume: moves
+  // the pending batch onto the screen and keeps the held count current.
+  const scheduleFlush = useCallback(() => {
+    if (frameRef.current !== null) return;
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = null;
+      setHeldWhilePaused(heldRef.current.length);
+      const batch = pendingRef.current.splice(0);
+      if (batch.length === 0) return;
+      setLogs(prev => [...prev, ...batch].slice(-maxLogsRef.current));
+      setStats({ ...statsRef.current });
+    });
+  }, []);
+
+  // Resume releases what was held, in arrival order, through the same flush
+  // the live stream uses.
+  const togglePause = () => {
+    if (isPaused) {
+      const held = heldRef.current.splice(0);
+      if (held.length > 0) {
+        pendingRef.current.push(...held);
+        const overflow = pendingRef.current.length - maxLogsRef.current;
+        if (overflow > 0) pendingRef.current.splice(0, overflow);
+      }
+      scheduleFlush();
+    }
+    setIsPaused(!isPaused);
+  };
+
   // The search box is a *server-side* filter, so every character used to tear down
   // and reopen the SSE stream — a dozen connections for one word, each losing the
   // in-flight buffer. Debounce it so only a settled query reconnects.
@@ -264,17 +300,12 @@ export default function LiveLogs() {
     });
 
     es.onmessage = (event) => {
-      if (isPausedRef.current) return;
       try {
         const entry: LiveLogEntry = JSON.parse(event.data);
         // crypto.randomUUID only exists in secure contexts; on a plain-HTTP
         // deployment it throws inside this try, every entry is silently dropped,
         // and the page sits "connected" but permanently empty.
         if (!entry.id) entry.id = crypto.randomUUID?.() ?? `e${Date.now()}-${seqRef.current++}`;
-        const t = entry.timestamp ? new Date(entry.timestamp) : null;
-        entry.timeStr = t && !isNaN(t.getTime())
-          ? t.toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })
-          : "—";
         statsRef.current.total += 1;
         if (entry.level === "error") statsRef.current.errors += 1;
         else if (entry.level === "warn" || entry.level === "warning") statsRef.current.warnings += 1;
@@ -283,29 +314,23 @@ export default function LiveLogs() {
           seenTypesRef.current.add(entry.sourceType);
           setSeenTypes(Array.from(seenTypesRef.current).sort());
         }
-        pendingRef.current.push(entry);
-        // Cap the pending buffer AT PUSH TIME. Browsers suspend rAF in hidden
-        // tabs while the SSE stream keeps delivering, so a flush-time cap alone
+        // Pause freezes the VIEW, not the stream. What arrives while paused is
+        // HELD (capped at the buffer size, oldest dropped) and counted, so
+        // Resume shows what happened meanwhile instead of a hole — it used to
+        // drop every event on the floor, which is the opposite of the stated
+        // "freeze the view while the stream continues" intent above.
+        const target = isPausedRef.current ? heldRef.current : pendingRef.current;
+        target.push(entry);
+        // Cap the buffer AT PUSH TIME. Browsers suspend rAF in hidden tabs
+        // while the SSE stream keeps delivering, so a flush-time cap alone
         // let this buffer grow at full EPS for as long as the tab was
         // backgrounded — unbounded memory growth until the tab died.
-        const overflow = pendingRef.current.length - maxLogsRef.current;
-        if (overflow > 0) pendingRef.current.splice(0, overflow);
-
-        if (frameRef.current === null) {
-          frameRef.current = requestAnimationFrame(() => {
-            frameRef.current = null;
-            const batch = pendingRef.current.splice(0);
-            if (batch.length === 0) return;
-            setLogs(prev => {
-              const next = [...prev, ...batch].slice(-maxLogsRef.current);
-              return next;
-            });
-            setStats({ ...statsRef.current });
-          });
-        }
+        const overflow = target.length - maxLogsRef.current;
+        if (overflow > 0) target.splice(0, overflow);
+        scheduleFlush();
       } catch {}
     };
-  }, [buildUrl]);
+  }, [buildUrl, scheduleFlush]);
 
   useEffect(() => {
     connect();
@@ -330,6 +355,8 @@ export default function LiveLogs() {
   const handleClear = () => {
     setLogs([]);
     pendingRef.current = [];
+    heldRef.current = [];
+    setHeldWhilePaused(0);
     statsRef.current = { total: 0, errors: 0, warnings: 0, critical: 0 };
     setStats({ total: 0, errors: 0, warnings: 0, critical: 0 });
     setExpandedId(null);
@@ -442,13 +469,19 @@ export default function LiveLogs() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setIsPaused(p => !p)}
+              onClick={togglePause}
               className={isPaused ? "border-yellow-600 text-yellow-400" : ""}
               data-testid="button-toggle-stream"
+              title={isPaused ? "Resume and show what arrived while paused" : "Freeze the view; the stream keeps arriving and is shown on Resume"}
             >
               {isPaused ? <Play className="h-4 w-4 mr-1" /> : <Pause className="h-4 w-4 mr-1" />}
               {isPaused ? "Resume" : "Pause"}
             </Button>
+            {isPaused && heldWhilePaused > 0 && (
+              <Badge variant="outline" className="text-yellow-400 border-yellow-700" data-testid="badge-held-while-paused">
+                {heldWhilePaused} new while paused
+              </Badge>
+            )}
             <Button variant="outline" size="sm" onClick={handleClear}>
               <Trash2 className="h-4 w-4 mr-1" /> Clear
             </Button>
@@ -472,7 +505,7 @@ export default function LiveLogs() {
                 <Activity className="h-4 w-4 text-blue-400" />
                 <div>
                   <div className="text-xs text-muted-foreground">Events Received</div>
-                  <div className="text-lg font-bold">{stats.total.toLocaleString()}</div>
+                  <div className="text-lg font-bold">{formatNumber(stats.total)}</div>
                 </div>
               </div>
             </CardContent>
@@ -483,7 +516,7 @@ export default function LiveLogs() {
                 <AlertTriangle className="h-4 w-4 text-red-400" />
                 <div>
                   <div className="text-xs text-muted-foreground">Errors</div>
-                  <div className="text-lg font-bold text-red-400">{stats.errors.toLocaleString()}</div>
+                  <div className="text-lg font-bold text-red-400">{formatNumber(stats.errors)}</div>
                 </div>
               </div>
             </CardContent>
@@ -494,7 +527,7 @@ export default function LiveLogs() {
                 <Zap className="h-4 w-4 text-yellow-400" />
                 <div>
                   <div className="text-xs text-muted-foreground">Warnings</div>
-                  <div className="text-lg font-bold text-yellow-400">{stats.warnings.toLocaleString()}</div>
+                  <div className="text-lg font-bold text-yellow-400">{formatNumber(stats.warnings)}</div>
                 </div>
               </div>
             </CardContent>
@@ -505,8 +538,8 @@ export default function LiveLogs() {
                 <AlertTriangle className="h-4 w-4 text-red-500" />
                 <div>
                   <div className="text-xs text-muted-foreground">Critical (score 8+)</div>
-                  <div className="text-lg font-bold text-red-500">{stats.critical.toLocaleString()}</div>
-                  <div className="text-[10px] text-muted-foreground">{visibleLogs.length.toLocaleString()} of {logs.length.toLocaleString()} buffered shown</div>
+                  <div className="text-lg font-bold text-red-500">{formatNumber(stats.critical)}</div>
+                  <div className="text-[10px] text-muted-foreground">{formatNumber(visibleLogs.length)} of {formatNumber(logs.length)} buffered shown</div>
                 </div>
               </div>
             </CardContent>
@@ -540,7 +573,7 @@ export default function LiveLogs() {
                         "bg-transparent text-muted-foreground border-border opacity-50"
                       }`}
                     >
-                      {level}{count !== undefined ? ` ${count.toLocaleString()}` : ""}
+                      {level}{count !== undefined ? ` ${formatNumber(count)}` : ""}
                     </button>
                   );
                 })}
@@ -676,7 +709,7 @@ export default function LiveLogs() {
                 // that looks identical to a dead stream.
                 <div className="flex flex-col items-center justify-center h-40 text-muted-foreground gap-2" data-testid="no-matching-buffered">
                   <Filter className="h-8 w-8" />
-                  <span>None of the {logs.length.toLocaleString()} buffered events match the current filters.</span>
+                  <span>None of the {formatNumber(logs.length)} buffered events match the current filters.</span>
                   <span className="text-xs">New matching events will appear here as they stream in.</span>
                 </div>
               ) : (

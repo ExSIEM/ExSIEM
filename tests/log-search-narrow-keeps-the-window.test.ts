@@ -56,11 +56,20 @@ console.log("\n=== 2. every request site sends what the builder returns ===");
 // the builder off a ref) are the only other request sites. Five sites became
 // three plus one shared path; the property — every request carries the
 // window, the filters and the scope — is the same.
+// Four since a team saved search became runnable in one click (runSavedSearch,
+// tests/saved-search-round-trip.test.ts): it sends the builder's body too, with
+// the preset range the stored text carries, so the property — every request
+// carries the window, the filters and the scope — still holds at every site.
 const sites = ls.match(/searchMutation\.mutate\(/g) ?? [];
-ok(sites.length === 3, `three request sites: URL restore, runSearch, narrow-to  [${sites.length}]`);
+ok(sites.length === 4, `four request sites: URL restore, runSearch, narrow-to, saved-search run  [${sites.length}]`);
+ok(/const fields: SearchRunFields = \{\s*\.\.\.currentSearchFields\(q\),\s*\.\.\.\(preset \? \{ timeRange: preset, startDate: undefined, endDate: undefined \} : \{\}\),\s*executionMode: "deterministic",\s*\};\s*searchMutation\.mutate\(fields\);/.test(ls),
+  "…the saved-search run sends the builder's body with the stored query's own preset range");
 const runs = ls.match(/\brunSearch\(/g) ?? [];
 ok(runs.length === 3 && /const runSearch = \(query: string/.test(ls), `runSearch is defined once and called from exactly the post-create refetch, the search button and the tenant chip  [${runs.length} calls]`);
-ok(/const runSearch = \(query: string, scopeOverride\?: \{ scopeAll\?: true; tenantIds\?: string\[\] \}\) => \{\s*const fields: SearchRunFields = scopeOverride\s*\?\s*\{ \.\.\.currentSearchFields\(query\), scopeAll: scopeOverride\.scopeAll, tenantIds: scopeOverride\.tenantIds \}\s*:\s*currentSearchFields\(query\);\s*searchMutation\.mutate\(fields\);\s*rememberRun\(fields\);/.test(ls),
+// runSearch first refuses a custom range with neither bound — the server reads
+// that as the last 24 hours (tests/log-search-narrows-what-ran.test.ts) — then
+// sends the builder's body.
+ok(/const runSearch = \(query: string, scopeOverride\?: \{ scopeAll\?: true; tenantIds\?: string\[\] \}\) => \{\s*if \(unboundedCustomRange\(\)\) \{[\s\S]{0,400}?return;\s*\}\s*const fields: SearchRunFields = scopeOverride\s*\?\s*\{ \.\.\.currentSearchFields\(query\), scopeAll: scopeOverride\.scopeAll, tenantIds: scopeOverride\.tenantIds \}\s*:\s*currentSearchFields\(query\);\s*searchMutation\.mutate\(fields\);\s*rememberRun\(fields\);/.test(ls),
   "runSearch sends the builder's body and records exactly the fields it sent");
 ok(/if \(ranQuery\) runSearch\(ranQuery\);/.test(ls),
   "the refetch after Create Offense re-runs the search the analyst had on screen — window, filters and scope included");
@@ -68,7 +77,9 @@ ok(/runSearch\(effectiveQuery\);/.test(ls),
   "the search button sends the builder's body and records the bounds it actually sent");
 ok(/const searchFieldsRef = useRef\(currentSearchFields\);\s*searchFieldsRef\.current = currentSearchFields;/.test(ls),
   "narrow-to reads the builder off a ref, so the window and filters are current without being dependencies");
-ok(/const fields = searchFieldsRef\.current\(next\);\s*searchMutation\.mutate\(fields\);\s*lastRunRef\.current = next;/.test(ls),
+// The narrowed query is exact ExQL, so it runs deterministically; the body is
+// still the builder's (tests/log-search-narrows-what-ran.test.ts).
+ok(/const fields: SearchRunFields = \{ \.\.\.searchFieldsRef\.current\(next\), executionMode: "deterministic" \};\s*searchMutation\.mutate\(fields\);\s*lastRunRef\.current = next;/.test(ls),
   "…narrowing sends the narrowed query WITH the current window, filters and scope");
 ok(/\}, \[searchMutation\.mutate, toast\]\);/.test(ls),
   "…and its identity no longer changes when the range or level does (the memoised result list keeps one onPivot)");
@@ -89,7 +100,7 @@ ok(/if \(filters\.startDate \|\| filters\.endDate\) \{[\s\S]{0,300}?\} else if \
 
 console.log("\n=== 4. README ===");
 const readme = read("README.md");
-ok(/\*\*Narrowing a search keeps its window, filters and tenant scope:\*\* clicking a facet, a field value or a "hits by tenant" chip re-runs the query with the same custom dates, level, category and source/.test(readme),
+ok(/\*\*Narrowing a search keeps its window, filters and tenant scope, and builds on the query that ran:\*\* clicking a facet, a field value or a "hits by tenant" chip appends `\| where …` to the executed ExQL, puts the result in the search bar and re-runs it with the same custom dates, level, category and source/.test(readme),
   "README's Log Search row says a narrowed search keeps the window, filters and tenant scope");
 
 console.log(`\n=== log-search-narrow-keeps-the-window: ${passed} passed, ${failed} failed ===`);

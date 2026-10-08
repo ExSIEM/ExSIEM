@@ -1,4 +1,5 @@
 import { QueryClient, QueryFunction } from "@tanstack/react-query";
+import { withServerAdvice } from "./serverAdvice";
 
 // ── Superadmin tenant view ────────────────────────────────────────────────
 // Superadmins may view a specific tenant or aggregate across all tenants.
@@ -114,13 +115,15 @@ function friendlyStatus(status: number): string {
 // map to a friendly message — while still preferring any *curated* server text.
 const REASON_PHRASE = /^(not found|forbidden|unauthorized|bad request|internal server error|service unavailable|conflict|too many requests|method not allowed|gateway timeout|request timeout|payload too large)$/i;
 
-// Prefer a curated server message ({ message } / { error }); otherwise fall back
-// to a friendly status message rather than raw statusText or an HTML error page.
+// Prefer a curated server message ({ message } / { error }) — with the
+// server's own `suggestion`/`warnings` appended (client/src/lib/serverAdvice.ts);
+// otherwise fall back to a friendly status message rather than raw statusText
+// or an HTML error page.
 async function extractMessage(res: Response): Promise<string> {
   try {
     const j: any = await res.clone().json();
     const m = j?.message || j?.error;
-    if (m && typeof m === "string" && !REASON_PHRASE.test(m.trim())) return m;
+    if (m && typeof m === "string" && !REASON_PHRASE.test(m.trim())) return withServerAdvice(m, j);
   } catch { /* body not JSON */ }
   try {
     const t = (await res.text())?.trim();

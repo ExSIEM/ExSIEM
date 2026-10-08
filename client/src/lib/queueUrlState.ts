@@ -132,7 +132,10 @@ export const OFFENSE_QUEUE_SPEC = {
  */
 export const LOG_SEARCH_SPEC = {
   q: { default: "" },
-  range: { default: "24h", allowed: ["1h", "24h", "7d", "30d", "custom"] as const },
+  // Every range the page's Time Range control offers. `90d` was missing, so a
+  // 90-day search decoded to the 24-hour default on Back, refresh or a shared
+  // link — the URL said what ran and the page re-ran something else.
+  range: { default: "24h", allowed: ["1h", "24h", "7d", "30d", "90d", "custom"] as const },
   from: { default: "" },
   to: { default: "" },
   case: { default: "" },

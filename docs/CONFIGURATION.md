@@ -1261,6 +1261,48 @@ so the shipper re-sends. Loss is counted in `exsiem_forward_buffer_dropped_total
 | `INGEST_SPOOL_SEGMENT_MB` | `64` | Size at which a spool segment is rolled. |
 | `INGEST_SPOOL_FSYNC` | `os` | `always` fsyncs every append (durable through a power loss, at a throughput cost); `os` leaves it to the kernel's writeback. |
 
+## What a planned stop writes down
+
+A SIGTERM is not an exceptional event: it is what `exsiem-update` does on every
+upgrade, what a redeploy does, and what the heap guard does when it recycles a
+worker. Several hot paths coalesce in memory and write on a timer — one row-lock
+per request does not scale — so the graceful shutdown drains them, in the order
+they depend on, before the process exits:
+
+1. the OTLP/HEC/webhook alert batch, **awaited** (bounded by each destination's
+   `timeoutMs`), because `stopOtlpExporter()` is synchronous and its own flush
+   could only be fire-and-forget;
+2. acknowledged ingest lanes, flushed and then spilled to the durable spool
+   above — the one case that exits **unclean** if anything is still unwritten;
+3. AI enrichment verdicts (while ClickHouse is still reachable) and IOC hit counts;
+4. log→offense evidence links that the write-order race deferred. These need
+   their logs committed, which is why they come after the flush in (2) rather
+   than before it;
+5. the API-key usage window, so a key that was in use does not look unused;
+6. the count of notifications the per-tenant rate cap suppressed, so a storm that
+   ended is still reported;
+7. **last, the pending durable audit rows.** `auditLog()` registers its write
+   synchronously and never awaits it, so the row for an export, a lockdown, a
+   retention change or a deleted user lands a few milliseconds after the
+   response. A stop inside those milliseconds used to leave the event in the
+   rotating log file and **missing from `security_audit_events`** — the table the
+   audit UI and every compliance query read. It is drained last because every
+   step above it can still raise an audit event.
+
+A hard-exit timer (30 s) sits over the whole sequence, so a drain that cannot
+finish delays a restart rather than preventing it. An **unclean** exit (SIGKILL,
+power loss) is a different case: the ingest tail is still spilled synchronously
+by the fatal handler, but one window of the coalesced telemetry in (5) and (6)
+is lost by design.
+
+`tests/shutdown-drains-in-memory-state.test.ts` holds this list, its order, and a
+check that a newly added coalescer is either drained here or carries a stated
+reason why it needs no drain.
+
+| Variable | Default | Description |
+|---|---|---|
+| `API_KEY_USAGE_FLUSH_MS` | `5000` | How long API-key usage telemetry (`usage_count`, `last_used_at`, last IP and user agent) is coalesced per key before one `UPDATE` carries the window's sum and its latest values. A single-event shipper that cannot batch (a PAN-OS HTTP server profile is the canonical case) otherwise takes hundreds of row locks a second on one `api_keys` row to say "used again". `0` restores a write per use. The window is drained on a planned stop, so only an unclean exit can lose one. |
+
 ## Deception
 
 | Variable | Default | Description |
@@ -1697,13 +1739,87 @@ produces noise. Three rules keep it honest:
 | `NVD_MATCHING_ENABLED` | `true` | Match installed Windows and macOS software against NVD. `false` leaves the inventory collected but unmatched, and the hosts are reported as not assessed rather than clean. |
 | `NVD_API_KEY` | unset | An NVD API key. Without one the public limit is 5 requests per 30 seconds and the scanner spaces its requests accordingly; with one it is 50, and a large estate's first scan finishes in a fraction of the time. Free from nvd.nist.gov. |
 | `NVD_API_BASE_URL` | `https://services.nvd.nist.gov/rest/json/cves/2.0` | Point at an internal mirror on a network that cannot reach NVD. |
+| `NVD_STORE_ENABLED` | `true` | Keep a persistent local copy of NVD's CVEs for the products in the curated map (table `nvd_product_cache`; see [The local NVD store](#the-local-nvd-store)). `false` goes back to the in-memory cache alone: every restart re-reads NVD, and an offline manager matches nothing. |
+| `NVD_STORE_TTL_HOURS` | `24` | How long a stored product counts as fresh, 1 to 720. A fresh copy is used without asking NVD; an older one is re-read, and served — labelled stale — only when NVD cannot be asked. A value outside the range is clamped to it; one that is not a number falls back to 24. |
+| `NVD_STORE_REFRESH_MAX_PRODUCTS` | `40` | The most products one background refresh run reads, 1 to 200. The curated map holds about sixty products, so a manager with an empty store fills it in two runs; at the public rate (no key) each request costs six seconds. Clamped like the setting above. |
 
-`EXSIEM_OFFLINE=true` skips matching entirely. Results are cached per product
-for 12 hours, so one request covers every host running that product, and a
-failed lookup is retried after 30 minutes rather than on every scan.
+`EXSIEM_OFFLINE=true` never contacts NVD. Matching still runs, from the local
+store below, and a manager that holds nothing for a product reports the host as
+not assessed rather than clean. `NVD_MATCHING_ENABLED=false` stays the hard off
+switch: nothing is read from any source. In memory, results are cached per
+product for 12 hours, so one request covers every host running that product,
+and a failed lookup is retried after 30 minutes rather than on every scan.
 
 Findings carry the source `nvd`, the product as an operator knows it, the
 installed version, and the version the fix lands in where NVD names one.
+
+### The local NVD store
+
+Until this existed, the only copy of NVD's data was an in-memory map, so every
+restart re-read NVD — a first scan of a large estate took minutes at the public
+rate — and when NVD was unreachable, or `EXSIEM_OFFLINE=true`, the scanner had
+nothing to match against and software findings were skipped.
+
+The store is a table, `nvd_product_cache`, with one row per product in the
+curated map and **nothing else**. It is not a mirror of NVD: the matcher never
+looks up anything outside the map, so the rest of NVD would be storage nobody
+reads, and an import refuses a product the map does not name. It holds public
+data and is global — it has no tenant column, and every tenant matches against
+the same rows.
+
+A product is read in this order: the in-memory copy while it is fresh, then the
+stored row while it is younger than `NVD_STORE_TTL_HOURS`, then NVD itself
+(which refreshes both the memory copy and the row), and finally the stored row
+**however old it is** when NVD cannot be asked — it answered with an error, or
+the manager is offline.
+
+That last case is never passed off as fresh. The data is labelled `stale-store`
+with the time it was read, and the software-scan log line says
+`NVD data is STALE — the stored copy read <time>`. A stale copy still matches the
+products it knows; what it cannot know is a CVE published after it was read.
+Where the products of one scan came from different places, the scan reports the
+least current source and the oldest read time.
+
+The background refresher re-reads the products whose row is past the TTL, or
+missing, oldest first, at NVD's published request rate and at most
+`NVD_STORE_REFRESH_MAX_PRODUCTS` per run. It runs on the cluster leader, the first
+time five minutes after the manager starts — so a fresh install fills the store
+(about sixty products, two runs) before the first Windows or macOS software scan
+has to ask — and then every hour, when most runs find nothing due. It stops early
+when three products in a row fail, and it never runs when `EXSIEM_OFFLINE=true` or
+`NVD_MATCHING_ENABLED=false`. An NVD API key (`NVD_API_KEY`) raises NVD's request
+rate and shortens the fill; without one each request costs six seconds, and the
+products with the most CVEs are read in several pages, so the first fill takes a
+while (it was not timed against the live service for this release).
+
+The store is a cache and never fails a scan: if the database refuses a read or a
+write, that is logged and the scan goes to NVD as if there were no store.
+
+#### Seeding an air-gapped manager
+
+A manager that cannot reach NVD can be loaded from a machine that can. The
+connected machine writes its store with `exportNvdProductDocs(dir)` and the
+air-gapped one reads the directory with `importNvdProductDocs(dirOrFile)` (both
+in `server/nvdStore.ts`). One UTF-8 JSON file per product:
+
+```json
+{
+  "format": "exsiem-nvd-product/1",
+  "productKey": "google:chrome",
+  "fetchedAt": "2026-10-01T04:30:00Z",
+  "pages": 2,
+  "doc": { "totalResults": 2413, "vulnerabilities": [ { "cve": { "id": "CVE-2026-0001" } } ] }
+}
+```
+
+`productKey` is `vendor:product` and must be a product in the curated map.
+`fetchedAt` is when the data was read from NVD, not when the file was written —
+an old export is reported as old. `doc` is the NVD CVE API 2.0 response merged
+across pages; every vulnerability needs a `cve.id`. `format` and `pages` are
+optional. Anything else at the top level is refused, as is a file over 128 MiB,
+a `vulnerabilities` that is not an array, more than 10,000 CVEs for one product,
+a `fetchedAt` in the future, and a copy older than the one already held. Every
+refusal comes back with its reason; nothing is stored from a refused file.
 
 ## Which hosts the vulnerability scanner can assess
 
@@ -1716,7 +1832,7 @@ report's *Coverage and method* section names the gap.
 
 | Operating system | OS packages | How |
 |---|---|---|
-| Ubuntu, Debian, Alpine | assessed | OSV, keyed by source package and release (`Ubuntu:22.04`, `Debian:12`, `Alpine:v3.18`). |
+| Ubuntu, Debian, Alpine | assessed | OSV, keyed by source package and release (`Ubuntu:22.04`, `Debian:12`, `Alpine:v3.18`) — answered from the manager's own mirror where it holds the release (see [the local vulnerability data mirror](#the-local-vulnerability-data-mirror)), from `api.osv.dev` otherwise. |
 | Rocky Linux, AlmaLinux | assessed | OSV, keyed by major release. |
 | openSUSE, SUSE | assessed | OSV. |
 | Red Hat Enterprise Linux | assessed | OSV carries Red Hat's own advisories, keyed by package NVR (no release suffix). |
@@ -1763,6 +1879,174 @@ What it deliberately does not do:
 The alert lands in triage like any other, with `metadata.source` set to
 `vulnerability-scan`, the host, the identifiers (capped, with a count when
 truncated), the top CVSS score and how many findings have a published fix.
+
+## The local vulnerability data mirror
+
+A scan of a Linux host used to put every package to `api.osv.dev`, one query
+at a time, so an air-gapped manager assessed nothing and a connected one asked
+the same questions every day. The manager now keeps OSV's distribution
+advisories in its own database and answers from them. This is the same idea as
+Wazuh's downloaded vulnerability database, built on OSV's published bulk files
+rather than a vendor service: each ecosystem is one archive,
+`<base>/<Ecosystem>/all.zip`, plus a `modified_id.csv` that says what changed
+since.
+
+**An install fetches a database worth of it without being asked.** `install.sh`
+and both Compose stacks (and the Helm chart) set `OSV_MIRROR_ECOSYSTEMS=auto,starter`:
+about 45 seconds after the manager starts it begins downloading the *starter
+set* — the supported releases of the mainstream distributions, about a gigabyte
+on the wire, mostly Ubuntu (the sizes are below) — smallest archives first, so
+Alpine, Rocky Linux and AlmaLinux (a few MB each) answer locally first and Ubuntu
+follows. The Vulnerability Overview's **Vulnerability data** card says how far it
+has got ("Not ready yet. Downloading Ubuntu — 3 of 8 archives ready. Scans for the
+ready distributions are already answered locally." → "Ready. All 8 archives
+downloaded and current…"), and the
+setup checklist carries the same verdict as an optional condition, **The
+vulnerability database is downloaded**. Until an archive has finished, scans of
+hosts in that family go to `api.osv.dev` as before, so nothing is *worse* while it
+downloads. `OSV_MIRROR_ENABLED=false` in `.env` is the off switch, and
+an install that writes `EXSIEM_OFFLINE=true` (`install.sh --offline`, or `--no-phone-home`) fetches nothing and tells you where to put the archives.
+
+| Variable | Default | Description |
+|---|---|---|
+| `OSV_MIRROR_ENABLED` | `true` | `false` stops all downloading, importing and local answering; every Linux scan goes to `api.osv.dev` as before. |
+| `OSV_MIRROR_ECOSYSTEMS` | `auto` (the code's own default); `auto,starter` as every install writes it | What to mirror, as a comma-separated list of keywords and prefixes. `auto` is the releases your registered hosts actually run (a host on Ubuntu 22.04 adds `Ubuntu:22.04`), so a manager with no Linux hosts downloads nothing. `starter` adds the **starter set**: every release of Debian, Alpine, Rocky Linux, AlmaLinux, Red Hat, SUSE and openSUSE, plus Ubuntu 22.04, 24.04 and 26.04 (an older Ubuntu release is added by `auto` when a registered host runs it, or name it yourself). Prefixes — `Ubuntu:22.04,Ubuntu:24.04,Debian:12,Alpine:v3.20,Rocky Linux:9,AlmaLinux:9,SUSE,Red Hat` — are taken literally and combine with the keywords (`auto,starter,Ubuntu:20.04`). A prefix covers itself and what extends it past a colon: `Ubuntu:22.04` covers `Ubuntu:22.04:LTS`, not `Ubuntu:24.04` and not the `Ubuntu:Pro:…` streams; a bare family (`Debian`) covers every release. The code defaults to plain `auto` so that a development server or a test run never starts a gigabyte download; **the install is what opts in**, and a value you set is never overwritten — re-running `install.sh` keeps it, and writes `auto,starter` only where `.env` has no line. An existing install adopts the starter set only where it is *re-installed* (`install.sh` re-run over it) or its Compose stack is recreated on a new version, and then only if `.env` has no `OSV_MIRROR_ECOSYSTEMS` line and does not say `OSV_MIRROR_ENABLED=false`; `exsiem-update` does not touch `.env`, so a manager installed before the starter set existed keeps `auto` until you add `auto,starter` to its `.env` yourself. A Compose recreate is a gigabyte-scale download an upgrade can start — set `OSV_MIRROR_ECOSYSTEMS=auto` first if you do not want it. Removing a prefix gives its rows back at the next sync. |
+| `OSV_MIRROR_MAX_AGE_HOURS` | `72` | An archive that last finished a sync longer ago than this stops answering scans on a connected manager (they go online instead, and the Vulnerability Overview says so). Clamped to 1–8760. |
+| `OSV_MIRROR_SYNC_HOURS` | `24` | How often the scheduler refreshes an archive. Clamped to 1–720. |
+| `OSV_MIRROR_BASE_URL` | `https://storage.googleapis.com/osv-vulnerabilities` | Where the archives come from. Point it at an internal mirror of that bucket on a network with no route to the internet. |
+| `OSV_MIRROR_IMPORT_DIR` | `/var/lib/exsiem/osv-import` | Zip archives dropped here are ingested at the next scheduler tick — the air-gapped path, below. A directory that does not exist means no imports. |
+
+`EXSIEM_OFFLINE=true` stops the two network paths and leaves the import
+directory working.
+
+### How a sync works
+
+1. **First sync of an archive** downloads `all.zip` to the system temp
+   directory, checks the MD5 the storage service publishes for it, reads it one
+   record at a time, stores only the entries for the ecosystems in force, and
+   deletes the file. Plan for the archive's size in temporary space: about 770
+   MB for Ubuntu (every release), 75 MB Debian, 47 MB SUSE, 27 MB Red Hat, 6 MB
+   AlmaLinux, 5 MB Rocky Linux, 4 MB Alpine.
+2. **Every later sync** fetches `modified_id.csv` and only the advisories newer
+   than the stored watermark: a day's change is a few hundred small files. More
+   than 20,000 changes falls back to one archive download.
+3. **Adding a release** to the set forces a full download of its archive, because
+   a delta cannot supply old advisories for a release the mirror never held.
+4. **A failed attempt changes nothing it should not.** A bad checksum, a short
+   download, a damaged archive or a record that will not download leaves the
+   previous data in place, records the error where the status screen shows it,
+   and does not advance the "synced at" time or the watermark — the next run
+   re-reads the same window.
+
+What it keeps is deliberately small. A record becomes, per package and release,
+its version ranges and the CVE, severity and a short excerpt; withdrawn records
+are removed; an entry's explicit `versions` list is dropped when it has ranges
+(OSV generates the list *from* the ranges — Debian's carries 6.5 million
+strings restating 188,000 ranges). All of Ubuntu is 7.8 GB expanded and 3.2
+million package entries, and the starter set keeps three of its releases.
+
+**The starter set, measured.** All eight archives of the starter set were read
+from the real files on 7 October 2026 into an empty database (`OSV_MIRROR_ECOSYSTEMS=starter`,
+`EXSIEM_OFFLINE=true` so the archives came from the import directory):
+
+| Archive | Download | Advisories | Package entries |
+|---|---:|---:|---:|
+| Alpine (every release) | 4 MB | 4,656 | 43,784 |
+| Rocky Linux | 5 MB | 4,362 | 15,004 |
+| AlmaLinux | 6.5 MB | 6,021 | 73,903 |
+| openSUSE | 22 MB | 14,658 | 22,092 |
+| Red Hat (every product) | 27 MB | 23,557 | 627,684 |
+| SUSE (every product) | 47 MB | 23,494 | 134,400 |
+| Debian (every release) | 75 MB | 69,415 | 186,907 |
+| Ubuntu 22.04, 24.04, 26.04 | 770 MB | 38,905 | 1,428,375 |
+| **Starter set** | **about 957 MB** | **185,068** | **2,532,149 — about 757 MB of PostgreSQL, indexes included** |
+
+(The Ubuntu archive holds every release, so its download is the same whichever
+releases are kept; only the three starter releases are stored. An advisory that
+OSV publishes in two archives — about 4,100 records in `SUSE` and `openSUSE` —
+is stored once per archive, with that archive's own entries.) That is about
+**300 bytes an entry**: budget roughly 0.5 GB for the three Ubuntu releases and
+under 0.3 GB for everything else, plus up to 770 MB of temporary space while
+Ubuntu downloads (the archive is deleted when it has been read; point `TMPDIR` at
+a larger volume if `/tmp` is small — a sync that finds too little free space
+says so and downloads nothing). The import of all eight took 5 to 6 minutes on
+one core with a reader that stayed under 480 MB of memory; a real download is
+bound by the network, which was not timed.
+
+`auto` mirrors Red Hat and SUSE as whole families (a Red Hat host is identified as
+`Red Hat` with no product line to narrow it by), which is most of the entries
+above; set `OSV_MIRROR_ECOSYSTEMS` yourself (`Red Hat:enterprise_linux:9`) to keep
+only the lines you run.
+
+### What answers a scan
+
+A host's scan is answered from the mirror when **all** of these hold, and goes to
+`api.osv.dev` otherwise:
+
+- the mirror is enabled;
+- the host's release (`Ubuntu:22.04`, `Debian:12`) was part of the last
+  *completed* sync of its archive — a release added to the configuration is not
+  trusted until it has been downloaded, so an empty table is never read as "no
+  vulnerabilities";
+- the archive finished its sync within `OSV_MIRROR_MAX_AGE_HOURS` — or the manager
+  is offline, where an old archive beats none and the log names its age.
+
+A match is made on the **source package** and its full version (epoch included)
+using the distribution's own ordering — dpkg for Debian and Ubuntu, RPM for Rocky,
+AlmaLinux, Red Hat and SUSE, apk for Alpine — against the advisory's ranges, so
+`2.46-4` is below the fix `2.46-4+deb12u1` and `3.4.4-5ubuntu0.10` is above
+`3.4.4-5ubuntu0.9`. The finding's fixed-in version is the one for the host's own
+release. Findings from the mirror and from `api.osv.dev` carry the CVE named in
+the record's `upstream` and `related` lists as well as `aliases`; distribution
+records such as `DEBIAN-CVE-…` name their CVE only there.
+
+How far to trust the version comparison: the three orderings (`server/osvVersion.ts`)
+are ports of dpkg, rpm and apk-tools, and are held to what the reference tools
+say. dpkg's was compared with the real `dpkg --compare-versions` on 16,248 pairs of
+real Debian and Ubuntu versions with no disagreement, and rpm's against the real
+rpm 4.18.2. **apk's has no such check**: there was no apk binary to run, so it is
+held to apk-tools' published test vectors and to a Go port of its source, with one
+deliberate deviation — `1.0_rc1` sorts *below* `1.0`, where the reference
+machine, as read, ranks it above — and an Alpine fixed-in version is therefore the
+least-verified of the three.
+
+What the mirror does not cover: CentOS, Oracle Linux, Amazon Linux and Fedora
+(OSV does not publish them — see the next section), Ubuntu Pro / ESM streams
+(a plain `Ubuntu:22.04` host is matched against the release's own advisories),
+and Windows and macOS, which are matched against NVD.
+
+### The air-gapped path
+
+On a machine that can reach the internet, download the archives for the
+ecosystems you mirror:
+
+```bash
+curl -fLo Ubuntu.zip      https://storage.googleapis.com/osv-vulnerabilities/Ubuntu/all.zip
+curl -fLo Debian.zip      https://storage.googleapis.com/osv-vulnerabilities/Debian/all.zip
+curl -fLo Alpine.zip      https://storage.googleapis.com/osv-vulnerabilities/Alpine/all.zip
+curl -fLo Rocky.zip       "https://storage.googleapis.com/osv-vulnerabilities/Rocky%20Linux/all.zip"
+```
+
+Carry the files across and put them in `OSV_MIRROR_IMPORT_DIR` (on a Docker
+install, mount a volume there; the file names do not matter — the archive is
+recognised from its contents). The manager ingests them at its next tick, or
+straight away on **Sync now**. An archive is read in full, so repeat the
+procedure to refresh it. An imported archive is stamped with its **newest
+advisory**, not with the day you imported it: a six-month-old archive is
+reported as six months old, and once it passes the freshness window a connected
+manager stops answering from it (an offline one keeps answering, with the age
+shown). Only regular files are read — a symlink is refused — and a file that is
+not an OSV archive, or is damaged, is reported with its reason and skipped
+without stopping the others.
+
+### Where to see it
+
+The **Vulnerability Overview** carries a *Vulnerability data* card: each
+archive's advisories, entries, age and last error, a running sync's progress,
+and — for each kind of host in the fleet — whether its scans are answered
+locally or online and why. Admins also get **Sync now** (`POST
+/api/vulnerabilities/mirror/sync`); the status is `GET
+/api/vulnerabilities/mirror`.
 
 ## Windows missing updates → CVEs (MSRC)
 

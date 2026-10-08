@@ -446,8 +446,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "detectionContentHub.ts: scheduled imports must inherit the source's explicit opt-in, not default to enabled");
   ok(/auto_enable_rules BOOLEAN NOT NULL DEFAULT FALSE/.test(dch),
     "detectionContentHub.ts: autoEnableRules must default FALSE in the schema, so a source added without thought imports inert rules");
-  ok(/isEnabled: options\.isEnabled !== false/.test(si),
-    "sigmaImporter.ts: the enabled state must be caller-controlled (the interactive paste path stays enabled; the scheduled path does not)");
+  // Pin moved: the paste path now imports DISABLED unless the operator ticks
+  // enableOnImport (analyst-experience round 8, item 32), so both callers opt in.
+  ok(/isEnabled: options\.isEnabled === true/.test(si),
+    "sigmaImporter.ts: the enabled state must be caller-controlled and default to disabled (the paste path opts in via enableOnImport; the scheduled path via the source's autoEnableRules)");
   ok(/autoEnableRules: z\.boolean\(\)\.default\(false\)/.test(dcr),
     "detectionContentRoutes.ts: the API default for autoEnableRules must be false");
   // Provenance: community detections carry per-rule licences that are not all
@@ -552,9 +554,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // replays every condition in process; the regex still runs against every row
 // in the window, so the guard lives there now.
 {
+  // Moved again: the backtest now compiles through server/ruleEvaluator.ts,
+  // whose regexes go through the ENGINE's safeRegex (shape gate + execution
+  // budget) — the same gate production runs — and the backtest module builds no
+  // RegExp of its own (tests/backtest-tester-and-engine-agree.test.ts).
   const rb = stripComments(read("server/ruleBacktest.ts"));
-  ok(/condRegex = isSafeRegex\(val\) \? new RegExp\(val, "i"\) : null/.test(rb) && /ruleLogic\?\.pattern && isSafeRegex\(ruleLogic\.pattern\)/.test(rb),
-    "ruleBacktest.ts: condition and ruleLogic regexes must pass isSafeRegex before compiling");
+  const ev = stripComments(read("server/ruleEvaluator.ts"));
+  ok(!/new RegExp\(/.test(rb) && /compileRuleBody\(/.test(rb)
+     && /regex: \(c\?\.operator === "regex" \|\| c\?\.operator === "not_regex"\) \? safeRegex\(/.test(ev) && !/new RegExp\(/.test(ev),
+    "ruleBacktest.ts: rule regexes are compiled only through the engine's safeRegex gate (server/ruleEvaluator.ts), never a bare RegExp");
   const rt = stripComments(readRouteSource());
   ok(/backtestCorrelationRule\(tenantId, req\.params\.id, backtestDays\(req\.body\?\.days\)\)/.test(rt) && !/\~\* \$\{val\}/.test(rt),
     "routes.ts: the API backtest delegates to the shared implementation (no first-condition SQL approximation)");
@@ -2465,9 +2473,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // the top-level array let a ReDoS pattern smuggle through ruleLogic.conditions
   // and compile onto the shared ingest hot path (cross-tenant DoS). Both arrays
   // must run the isSafeRegex refinement.
-  ok(/const refineRegexConditions =/.test(ps) &&
-     (ps.match(/superRefine\(refineRegexConditions\)/g) || []).length >= 2,
-    "productionSiem.ts: both conditions and ruleLogic.conditions must run the isSafeRegex refinement (refineRegexConditions), else a ReDoS pattern bypasses via ruleLogic.conditions");
+  // The refinement moved to server/correlationRuleValidation.ts
+  // (refineRuleConditions: the same isSafeRegex gate plus the inert-condition
+  // refusals — tests/rule-save-refuses-inert-logic.test.ts); both arrays must
+  // still run it.
+  const crv = stripComments(read("server/correlationRuleValidation.ts"));
+  ok(/\(operator === "regex" \|\| operator === "not_regex"\) && !isSafeRegex\(value\)/.test(crv)
+     && (ps.match(/superRefine\(refineRuleConditions\)/g) || []).length >= 2,
+    "productionSiem.ts: both conditions and ruleLogic.conditions must run the isSafeRegex refinement (refineRuleConditions), else a ReDoS pattern bypasses via ruleLogic.conditions");
 }
 
 // ── 159. Sigma-import dedup key must be a bounded walk, not JSON.stringify(DAG) ────
@@ -4591,8 +4604,13 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 304. Dashboard offense stats must bucket false_positive as resolved (total = open + resolved) ─
 {
+  // The stats route folds through server/lib/offenseDistributions.ts now (both the
+  // aggregate path and its fallback), so the resolved set is read from the fold.
   const rt = readRouteSource();
-  ok(/r\.status === 'resolved' \|\| r\.status === 'closed' \|\| r\.status === 'false_positive'/.test(rt),
+  const fold304 = read("server/lib/offenseDistributions.ts");
+  ok(/distributions = foldOffenseDistributions\(\(sevRows as any\)\.rows \?\? \[\]\);/.test(rt)
+     && /RESOLVED_OFFENSE_STATUSES[^\n]*new Set\(\["resolved", "closed", "false_positive"\]\)/.test(fold304)
+     && /else if \(RESOLVED_OFFENSE_STATUSES\.has\(st\)\) out\.resolvedOffenses \+= n;/.test(fold304),
     "routes.ts dashboard offense stats: false_positive must count as resolved (matches the sibling metrics query) so total = open + resolved");
 }
 
@@ -4919,8 +4937,14 @@ function goCaseWords(src: string, probe: string): string[] {
   const rt = readRouteSource();
   // The primary aggregate path counts false_positive as resolved; the catch
   // fallback dropped it, so total != open+resolved when the aggregate query failed.
-  ok(/if \(o\.status === 'open' \|\| o\.status === 'investigating'\) open\+\+;[\s\S]{0,400}else if \(o\.status === 'resolved' \|\| o\.status === 'closed' \|\| o\.status === 'false_positive'\) resolved\+\+;/.test(rt),
-    "routes.ts dashboard-stats fallback: the in-memory tally must count false_positive as resolved, mirroring the primary aggregate path");
+  // Both paths now go through ONE fold (server/lib/offenseDistributions.ts), so
+  // parity is structural: the pin reads the fallback's call and the fold's
+  // resolved set rather than a second inline tally that could drift again.
+  const fold = read("server/lib/offenseDistributions.ts");
+  ok(/catch \{[\s\S]{0,200}distributions = foldOffenseDistributions\(offenses as any\[\]\);/.test(rt)
+     && /RESOLVED_OFFENSE_STATUSES[^\n]*new Set\(\["resolved", "closed", "false_positive"\]\)/.test(fold)
+     && /else if \(RESOLVED_OFFENSE_STATUSES\.has\(st\)\) out\.resolvedOffenses \+= n;/.test(fold),
+    "routes.ts dashboard-stats fallback: the in-memory tally goes through the same fold as the aggregate path, which counts false_positive as resolved");
 }
 
 // ── 328. Dependency scan must only resolve findings for ecosystems actually assessed this run ─
@@ -4976,7 +5000,9 @@ function goCaseWords(src: string, probe: string): string[] {
   const ep = read("client/src/pages/entity-profiling.tsx");
   // entity_sightings has no `timestamp` column (seenAt/createdAt); the route returns
   // raw rows, so `s.timestamp` was always undefined → the date always rendered "—".
-  ok(/new Date\(s\.seenAt\)/.test(ep) && !/s\.timestamp/.test(ep),
+  // The value now renders through the shared clock formatter (one zone label
+  // everywhere); what must hold is that the column read is seenAt.
+  ok(/(?:new Date|formatDate|formatDateTime|formatTime|parseDate)\(s\.seenAt\)/.test(ep) && !/s\.timestamp/.test(ep),
     "entity-profiling.tsx: sighting date must read s.seenAt (there is no timestamp column)");
 }
 
@@ -10470,9 +10496,12 @@ function goCaseWords(src: string, probe: string): string[] {
   const cor = stripComments(read("client/src/pages/correlation-rules.tsx"));
   ok(/CORRELATION_OPERATORS\.map/.test(cor) && /CORRELATION_FIELDS/.test(cor),
     "correlation-rules.tsx: the operator/field pickers render the full shared option lists");
+  // The tester no longer carries an operator switch at all: it sends the rule
+  // body and the lines to POST /api/siem/correlation-rules/test, which runs the
+  // engine's own compiled closure (tests/backtest-tester-and-engine-agree.test.ts).
   const rtd = stripComments(read("client/src/components/RuleTesterDialog.tsx"));
-  ok(/case "starts_with"/.test(rtd) && /case "ends_with"/.test(rtd) && /case "not_equals"/.test(rtd),
-    "RuleTesterDialog.tsx: the client tester evaluates the expanded operator set (matches the engine)");
+  ok(/"\/api\/siem\/correlation-rules\/test", "POST"/.test(rtd) && !/case "starts_with"/.test(rtd) && !/function evalCondition/.test(rtd),
+    "RuleTesterDialog.tsx: the client tester asks the server dry-run (the engine's evaluator) instead of keeping an operator copy");
 }
 
 // ── 737. OTel resource attributes must be searchable, not only stored (Round 363) ──
@@ -11157,9 +11186,14 @@ function goCaseWords(src: string, probe: string): string[] {
 {
   console.log("\n[647] Unparseable timestamps degrade to a placeholder");
   const sd = stripComments(read("client/src/lib/safeDate.ts"));
+  // parseDate lives in client/src/lib/clock.ts (the one formatter with a zone
+  // label on every value); safeDate re-exports it so the older import path
+  // keeps working. The guard is pinned where the function is.
+  const clock = stripComments(read("client/src/lib/clock.ts"));
   // `new Date(garbage).toLocaleString()` is the literal string "Invalid Date",
   // which an analyst reads as a value rather than as a missing one.
-  ok(/Number\.isFinite\(d\.getTime\(\)\) \? d : null/.test(sd),
+  ok(/export function parseDate\([\s\S]{0,400}?Number\.isFinite\(d\.getTime\(\)\) \? d : null/.test(clock)
+     && /export \{[\s\S]*?\bparseDate\b[\s\S]*?\} from "\.\/clock"/.test(sd),
     "safeDate.parseDate returns null rather than an Invalid Date");
   ok(/export function safeNumber/.test(sd) && /Number\.isFinite\(n\) \? n : fallback/.test(sd),
     "safeDate.safeNumber keeps NaN out of formatted metrics");
@@ -13422,9 +13456,12 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(!/report_type === "weekly" \? 7 : 30/.test(sched)
      && /export function periodDaysForSchedule\(/.test(sched),
     "reportScheduler: the report period is derived from the schedule cadence, not from report_type");
-  ok((sched.match(/periodDaysForSchedule\(sched\.schedule\)/g) ?? []).length >= 2
+  // The two paths share ONE executeSchedule (tests/scheduled-report-run-tells-the-truth.test.ts),
+  // so the cadence is read once, where both go through.
+  ok((sched.match(/periodDaysForSchedule\(sched\.schedule\)/g) ?? []).length === 1
+     && /await executeSchedule\(sched, "cron"\)/.test(sched) && /await executeSchedule\(sched, "on-demand", deps\)/.test(sched)
      && /recipients, tenant_id, schedule FROM scheduled_reports/.test(sched),
-    "…on both the cron and on-demand paths, with `schedule` actually SELECTed so it is not undefined");
+    "…on both the cron and on-demand paths (one shared run step), with `schedule` actually SELECTed so it is not undefined");
   ok(/periodDays: number;/.test(gen) && /export function periodLabel\(/.test(gen),
     "reportGenerator: the `7 | 30` union that made a correct daily period unrepresentable is widened");
   // persistReportArtifact stores AND emails /download.pdf for a pdf-format schedule.

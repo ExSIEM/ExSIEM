@@ -116,5 +116,18 @@ console.log("\n=== 3. each binding does its thing; the guards and the cursor hol
   ok(/The offense \*\*queue\*\* answers the case queue's keys too/.test(readme), "README says so");
 }
 
+console.log("\n=== 4. the cursor is the row's id, so a reorder under it cannot move it to another record ===");
+{
+  // tests/queue-cursor-is-an-id.test.ts exercises the hook; this pins both
+  // queues to it. The index-based bindings above are unchanged — `cursor` is
+  // still the index into the list as it is now, derived from the stored id.
+  ok(/const caseIds = useMemo\(\(\) => casesData\.map\(\(c\) => c\.id\), \[casesData\]\);\s*const \{ cursor, setCursor \} = useQueueCursor\(caseIds\);/.test(casePage),
+    "the case queue's cursor is an id resolved against the current list");
+  ok(/const offenseIds = useMemo\(\(\) => offenses\.map\(\(o\) => o\.id\), \[offenses\]\);\s*const \{ cursor, setCursor \} = useQueueCursor\(offenseIds\);/.test(page),
+    "…and so is the offense queue's");
+  ok(!/const \[cursor, setCursor\] = useState\(-1\)/.test(page) && !/const \[cursor, setCursor\] = useState\(-1\)/.test(casePage),
+    "…neither keeps a bare index in state any more");
+}
+
 console.log(`\n${"═".repeat(60)}\n  offense-queue-keys: ${passed} passed, ${failed} failed\n${"═".repeat(60)}`);
 if (failed) { for (const f of failures) console.log(`  ✗ ${f}`); process.exitCode = 1; }

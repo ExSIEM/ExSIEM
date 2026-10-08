@@ -653,8 +653,15 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # `npm run check`, never a bare tsc: the project's typecheck needs more
+      # heap than Node's default (~2 GB on a runner) — the pnpm clean-install
+      # lane died on "Reached heap limit" at 2.1372.0 — and the check script is
+      # where the headroom is set, so every lane typechecks the same way.
+      # tests/typecheck-has-headroom.test.ts pins both halves.
       - name: Typecheck
-        run: npx tsc --noEmit
+        run: npm run check
+      - name: Typecheck has headroom (the check script sets the heap, every lane uses it)
+        run: npx tsx tests/typecheck-has-headroom.test.ts
       # Type-aware ESLint (no-floating-promises above all) held to
       # tests/fixtures/lint-baseline.json: no rule and no file may gain a
       # finding. The gate also proves the rule is live (a copy of a server file
@@ -888,6 +895,19 @@ jobs:
         run: npx tsx tests/osv-distro-coverage.test.ts
       - name: NVD software matching (curated CPE map, version ranges, no guessing, incomplete scans resolve nothing)
         run: npx tsx tests/nvd-software-matching.test.ts
+      # The local OSV mirror, the parts that need no database: the bounded ZIP reader
+      # (CRC, inflate ceiling, zip64, refusals), which advisories a prefix keeps, and the
+      # status card that tells an analyst how old the data behind a scan is.
+      - name: Local OSV mirror — the ZIP reader reads what writers emit and refuses lying archives
+        run: npx tsx tests/zip-archive-reader.test.ts
+      - name: Local OSV mirror — which ecosystems are kept, and which scans the mirror may answer
+        run: npx tsx tests/osv-mirror-config.test.ts
+      - name: OSV version ordering — dpkg, rpm and apk versions order as the reference tools do, and OSV ranges are walked locally
+        run: npx tsx tests/osv-version.test.ts
+      - name: Vulnerability data card (what the manager holds, how old, who answers which host, admin-only Sync now)
+        run: npx tsx tests/vulnerability-data-card.test.ts
+      - name: Local OSV mirror — an install fetches the starter set by default (installer .env, both Compose stacks, images, Helm), the code stays lean, the CI smoke stays small
+        run: npx tsx tests/osv-mirror-install-defaults.test.ts
       - name: Dependency + Windows-update scanning (SCA lockfiles, ecosystem grouping)
         run: npx tsx tests/dep-scan.test.ts
       - name: Agent package inventory (dpkg source packages and status, rpm epoch, apk, CRLF-safe Get-Package)
@@ -1273,6 +1293,10 @@ jobs:
         run: npx tsx tests/retention-legal-hold.test.ts
       - name: Audit durable store (compliance mutations dual-write to security_audit_events; login not duplicated, telemetry not flooded)
         run: npx tsx tests/audit-durable-store.test.ts
+      - name: Shutdown drains in-memory state (pending audit rows, offense evidence, API-key usage, suppressed notifications — and the order they must run in)
+        run: npx tsx tests/shutdown-drains-in-memory-state.test.ts
+      - name: A new test file carries the ExSIEM label on line 1 (EXSIEM-105-002; the pre-policy exemption list only shrinks)
+        run: npx tsx tests/exsiem-label-policy.test.ts
       - name: SAML session shape (SAML principal carries claims.sub + expires_at so SSO sessions authenticate, not 401)
         run: npx tsx tests/saml-session-shape.test.ts
       - name: OIDC account-takeover guard (SSO can't rebind a password account by email; unverified IdP email refused)
@@ -1715,6 +1739,8 @@ jobs:
         run: npx tsx tests/a-field-survives-its-own-spelling.test.ts
       - name: A typed column holds a value of its type (safeProto accepted 25 of 36 non-values, safePort turned an address into its first octet)
         run: npx tsx tests/a-typed-column-holds-a-value-of-its-type.test.ts
+      - name: A cloud record names its tenant (the whole cloud.* section was empty on 3,255 records and CloudTrail stored the AWS account id as a hostname)
+        run: npx tsx tests/a-cloud-record-names-its-tenant.test.ts
       - name: Both ends of a connection reach their own column (61 records named a source port, 9 stored one, and Route53 Resolver filed its source port as the destination)
         run: npx tsx tests/both-ends-of-a-connection-reach-their-own-column.test.ts
       - name: A Sysmon record reaches the Sysmon table (eight of ten Sysmon-parsed records normalised as generic host events because isSysmon read only the channel)
@@ -1880,6 +1906,52 @@ jobs:
       # did.
       - name: Creating, deleting, testing, or editing an integration refreshes its own tiles
         run: npx tsx tests/integrations-stats-invalidation.test.ts
+      # The SOC Command Center counted its own 8/24/72/168h SLA from createdAt — a third
+      # clock beside the offense page's and the tenant policy's.
+      - name: The SOC Command Center's SLA chip is the server's deadline, or nothing
+        run: npx tsx tests/sla-chip-reads-the-servers-deadline.test.ts
+      # The SOC LIVE badge was unconditional and pausing only re-stamped the clock; the
+      # operations trend chart never polled and Refresh skipped half the page.
+      - name: Freshness indicators say what the page is actually doing
+        run: npx tsx tests/freshness-indicators-tell-the-truth.test.ts
+      # Nothing set document.title, so every tab read the same; record hits pushed
+      # pages out of the palette's six-slot Recent list and never showed there.
+      - name: Tabs are named for what they show, and the palette keeps recent pages and records apart
+        run: npx tsx tests/tab-titles-and-recent-records.test.ts
+      # The alerts page received each row's offenseId, assignedTo and correlationRuleId and rendered none;
+      # ruleName was the placeholder "Rule <uuid>" as text; the notes route had no caller.
+      - name: An alert row links to its offense and its rule, names its owner, and shows its history
+        run: npx tsx tests/alert-row-links-its-offense-rule-and-owner.test.ts
+      # The alerts selection survived a filter change (bulk Close hit hidden rows), select-all could exceed
+      # the server's 500-id limit, and the one-slot toast let "N new alerts" replace the bulk outcome.
+      - name: The alerts selection follows the filter, select-all stops at the bulk limit, and outcomes stay readable
+        run: npx tsx tests/alert-selection-follows-the-filter.test.ts
+      # /cases/:id was mounted unkeyed, so `t` re-pointed ONE page at the next case and the Resolve
+      # dialog carried the previous case's disposition and notes onto it.
+      - name: Opening a different case or offense is a new page, not the old one re-pointed
+        run: npx tsx tests/case-page-remounts-per-case.test.ts
+      # Artifacts offered Enrich/Block/Copy and no search; the offense IOC list stopped at ten while its badge counted all.
+      - name: Every artifact pivots into Log Search, and the offense IOC list can show them all
+        run: npx tsx tests/artifacts-pivot-to-log-search.test.ts
+      # Both queues kept the keyboard cursor as a row index; after `a` or `i` the list reordered under it and Enter opened another record.
+      - name: The queue cursor is the row's id, so a reorder under it cannot move it to another record
+        run: npx tsx tests/queue-cursor-is-an-id.test.ts
+      # 225 raw toLocaleString() calls rendered browser-local time with no zone label and no UTC or 24h choice; a row could not be compared with a UTC log line or a colleague's screen.
+      - name: One clock — every timestamp names its zone and follows the local/UTC, 12h/24h preference; no page formats a date or count raw
+        run: npx tsx tests/one-clock.test.ts
+      # The parse cache froze `last 24h` at first parse; a pipe-first query's implicit base read as the analyst's own time token.
+      - name: A cached ExQL relative window moves with the clock, and the implicit base is not a written token
+        run: npx tsx tests/exql-relative-window-resolves-at-run.test.ts
+      # Narrowing built on the Ask AI box, the URL dropped the 90-day range and the custom bounds, Ctrl+Enter was dead, Pause discarded events.
+      - name: Narrowing builds on the query that ran, the URL window round-trips, Ctrl+Enter runs, Pause holds the stream
+        run: npx tsx tests/log-search-narrows-what-ran.test.ts
+      # Array pivots matched nothing, \" was never unescaped, the validator read one identifier, advice never reached the toast, three length limits disagreed.
+      - name: Every field pivot returns its rows, the validator reads every where leaf, advice reaches the toast, one length limit
+        run: npx tsx tests/exql-where-leaves-and-pivots.test.ts
+      # The Detection Rules page listed six enabled, seeded rules that no engine
+      # evaluates, with no word that they examine no event.
+      - name: The Detection Rules page says that nothing evaluates what it stores
+        run: npx tsx tests/detection-rules-page-says-nothing-runs-them.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service
@@ -3202,6 +3274,126 @@ jobs:
       # every tile but the total on a tenant with more agents than that.
       - name: Agent Hub's fleet tiles count every agent
         run: npx tsx tests/agent-hub-fleet-counts-every-agent.test.ts
+      # /api/system-status averaged severity weights, so one critical offense
+      # among twenty lows lit the top bar NOMINAL; the bell said "SIEM alerts".
+      - name: The top-bar risk light is the worst active offense, and the bell and badge open the queue they count
+        run: npx tsx tests/risk-light-reads-the-worst-offense.test.ts
+      # /api/dashboard-stats folded every status into one severity distribution;
+      # the Critical tile, Threat Level, the donut and the Security Score read it as now.
+      - name: The dashboard's current tiles count the active queue, not the tenant's history
+        run: npx tsx tests/dashboard-current-tiles-count-the-queue.test.ts
+      # The SOC Command Center built its 7-day timeline, categories, sources, MTTD and
+      # workload in the browser from the 50 most recently updated offenses.
+      - name: The SOC Command Center's charts count every offense in a stated window
+        run: npx tsx tests/soc-command-center-counts-every-offense.test.ts
+      # The team summary's 7-day coverage heatmap was a fixed weekday 08–18 fill, and
+      # the "no coverage between midnight and 6am" weakness followed from that fill.
+      - name: The analyst coverage heatmap is measured from recorded work
+        run: npx tsx tests/analyst-coverage-is-measured.test.ts
+      # Real delivery failures were only a log line, so a revoked webhook kept its green
+      # test badge; the SMS form collected the recipient only, so Twilio refused every alert.
+      - name: A failed alert delivery is visible on its channel, and an SMS channel carries what Twilio needs
+        run: npx tsx tests/notification-delivery-is-visible.test.ts
+      # The cron path recorded "ok" when the e-mail failed, Run now never e-mailed, and
+      # next_run_at was written by nothing but the demo seeder.
+      - name: A scheduled report's run records how it really went, and says when the next one is
+        run: npx tsx tests/scheduled-report-run-tells-the-truth.test.ts
+      # The alerts page's per-row Escalate sent the label 'security-team' into a users.id foreign key: a 500, every time.
+      - name: Escalating an alert names a user the row can hold, or nobody, and refuses a label with 400
+        run: npx tsx tests/alert-escalate-reaches-a-user.test.ts
+      # The SIEM Alerts "Critical Alerts" tile read bySeverity.critical, grouped over every status: every critical alert ever.
+      - name: The SIEM Alerts critical tile counts the critical alerts still being worked
+        run: npx tsx tests/alerts-critical-tile-counts-active.test.ts
+      # The Change Status select and bulk Close settled a case with { status } alone: no verdict recorded.
+      - name: A case cannot be resolved or closed without a disposition, on any path
+        run: npx tsx tests/case-settles-with-a-disposition.test.ts
+      # PATCH /api/cases/:id logged status, assignment and SLA breach only; priority, severity, SLA, tags,
+      # title and the Escalate button left no row, and assignment rows showed raw user ids.
+      - name: Every edit to a case is on its timeline, and assignment rows name the analyst
+        run: npx tsx tests/case-timeline-records-every-edit.test.ts
+      # The offense PATCH wrote audit log only (offense_activities stayed empty, /activities had no caller)
+      # and the offense page never refetched.
+      - name: The offense page refreshes itself, and its feed carries the offense's own history
+        run: npx tsx tests/offense-page-feeds-and-refreshes.test.ts
+      # The case PATCH never touched the linked offense, and the offense page's `r` resolved blind.
+      - name: Settling a case can settle its offense in the same request, and offense `r` asks which conclusion
+        run: npx tsx tests/case-settles-its-offense.test.ts
+      # POST /api/soar/execute from the case wrote soar_actions only: the timeline and the "To containment" tile said nothing ran.
+      - name: A containment dispatched from a case is on the case, outcome included
+        run: npx tsx tests/case-containment-leaves-a-trace.test.ts
+      # The bell was a tenant-wide offense dot; no per-user store existed, so an assignment, an answered info request or an SLA warning reached nobody.
+      - name: The bell is a personal inbox — assignment, answer and SLA warning reach the analyst they are about, and nobody else
+        run: npx tsx tests/personal-inbox.test.ts
+      # Linux package scans were one api.osv.dev call per package, so an air-gapped manager
+      # assessed nothing; the mirror keeps the advisories in the manager's own database.
+      - name: Local OSV mirror — what is stored of an advisory, replace-not-accumulate, one DDL in three places
+        run: npx tsx tests/osv-mirror-store.test.ts
+      - name: Local OSV mirror — full, delta and import sync keep the data right and never claim to be fresher than they are
+        run: npx tsx tests/osv-mirror-sync.test.ts
+      - name: Local OSV mirror — a scan answered locally gives the findings the online lookup would, and falls back online when it cannot
+        run: npx tsx tests/osv-mirror-lookup.test.ts
+      - name: Local OSV mirror — the status and sync routes are role-gated, and the scheduler runs on the cluster leader only
+        run: npx tsx tests/osv-mirror-routes.test.ts
+      - name: Vulnerability data scheduler — the OSV mirror and the NVD refresher are actually started, on the leader, once
+        run: npx tsx tests/vulnerability-data-scheduler.test.ts
+      # Three SLA clocks for one incident (offense page 8/24/72h, cases the tenant policy), and a manual case got none.
+      - name: One SLA policy — a new case gets a deadline from it, and offenses carry theirs from the same source
+        run: npx tsx tests/one-sla-policy.test.ts
+      # Log Search's dropdown window never reached a pipe-first query, and the Level/Category/Source prefix rerouted `alerts …` to logs.
+      - name: Log Search's dropdowns reach the query the engine parses
+        run: npx tsx tests/log-search-dropdowns-reach-the-parsed-query.test.ts
+      # A refused hunt query was stored as 0 events and the threshold checked against that 0.
+      - name: A hunt run records a refused query as refused, not as 0 events
+        run: npx tsx tests/hunt-run-records-a-refused-query.test.ts
+      # Inactive, blocked and unreachable federated instances read as "no results".
+      - name: A federated search reports what happened to every selected instance
+        run: npx tsx tests/federated-search-reports-every-instance.test.ts
+      # linkLogsToOffense was reachable only at offense creation; the dialog's button opened the queue.
+      - name: A log row links to an existing offense, tenant-checked, with bad ids refused
+        run: npx tsx tests/offense-log-link.test.ts
+      # Save stored the Ask AI prose with no range; loading filled a box and ran nothing; the scheduler ran prose as ExQL.
+      - name: A saved search stores the executed ExQL and round-trips through load, run and the Saved Searches link
+        run: npx tsx tests/saved-search-round-trip.test.ts
+      # The NVD matcher re-read NVD after every restart and had nothing when NVD was unreachable;
+      # a persistent store of exactly the curated products fixes both, and says when it is stale.
+      - name: The NVD store — a restart keeps what NVD said, offline serves it labelled, a stale copy is never passed off as fresh
+        run: npx tsx tests/nvd-store.test.ts
+      # The backtest returned true for every operator it did not know and the
+      # rule tester kept its own operator copy, so neither agreed with the engine.
+      - name: The backtest, the rule tester and the engine give one verdict for every operator
+        run: npx tsx tests/backtest-tester-and-engine-agree.test.ts
+      # PATCH stripped every ruleLogic key the editor does not show (Sigma identity,
+      # provenance, a rule-level suppression) and zod defaults wiped a partial edit.
+      - name: Editing a rule keeps the ruleLogic keys the editor does not show
+        run: npx tsx tests/rule-edit-keeps-rule-logic.test.ts
+      # A Custom Logic expression, an empty-valued contains and an unknown operator
+      # all stored with a 201 and were never evaluated; grouping had no picker.
+      - name: A rule the engine would never evaluate is refused at save
+        run: npx tsx tests/rule-save-refuses-inert-logic.test.ts
+      # The rules list ordered by created_at, searched name and description only,
+      # and the page merged a 100-row efficacy fetch into it.
+      - name: The rules list ranks and filters every rule by its efficacy on the server
+        run: npx tsx tests/rules-list-ranks-and-filters.test.ts
+      # Alerts answered ruleName "Rule <uuid>", had no rule filter, and the rules
+      # page could not be opened on a rule from an alert.
+      - name: An alert names its rule and a rule links to its alerts
+        run: npx tsx tests/alert-rule-round-trip.test.ts
+      # Deleting a rule nulled its alerts' correlation_rule_id (route and FK), so a
+      # restored rule read 0 fired and its alerts no longer named it.
+      - name: Deleting a rule keeps its alerts' link, and a restore reattaches them
+        run: npx tsx tests/rule-delete-keeps-alert-link.test.ts
+      # An expired suppression showed green "Active", no route could edit one, every
+      # tuned suppression was permanent, and rule-level snoozes counted nothing.
+      - name: Suppressions can be reviewed — expiry, owner, last hit, edit, and counted rule-level hits
+        run: npx tsx tests/suppressions-reviewable.test.ts
+      # A rule on T1027.002 counted toward nothing in both coverage views, an unknown
+      # id vanished silently, and a malformed id stored with a 201.
+      - name: Coverage rolls a sub-technique up to its parent, reports unknown ids, and the save path validates them
+        run: npx tsx tests/mitre-coverage-rolls-up-subtechniques.test.ts
+      # Sigma import dropped a negation with a server log only, showed "N errors" with
+      # no messages, and enabled every pasted rule at once.
+      - name: A Sigma import says what it dropped and why a rule failed, and imports disabled unless told otherwise
+        run: npx tsx tests/sigma-import-warns-and-imports-disabled.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump
@@ -3442,6 +3634,12 @@ jobs:
           ENVEOF
           echo "SESSION_SECRET=$(openssl rand -hex 48)" >> .env
           echo "FIELD_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> .env
+          # The stack's default fetches the vulnerability starter set (about 1 GB) as soon
+          # as it is up. That is what an install should do, and not what a smoke job
+          # that is torn down in two minutes should spend a runner's disk and a
+          # third party's bandwidth proving; tests/osv-mirror-install-defaults.test.ts
+          # pins the default itself.
+          echo "OSV_MIRROR_ENABLED=false" >> .env
 
           # The migration service is the gate: the app service declares
           # `depends_on: migrate: service_completed_successfully`.

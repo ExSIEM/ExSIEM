@@ -37,6 +37,7 @@ import { copyText } from "@/lib/copyText";
 import { DASHBOARD_CATALOG } from "@/lib/navigation";
 import type { CustomDashboard } from "@shared/schema";
 import { useExternalAddress } from "@/hooks/useExternalAddress";
+import { formatDate, formatTime } from "@/lib/clock";
 
 // ─── Dashboard List View ─────────────────────────────────────────────────────
 
@@ -263,7 +264,7 @@ function DashboardListView() {
                 <div className="flex items-center text-xs text-gray-500 dark:text-gray-400 gap-3">
                   <span className="flex items-center gap-1">
                     <Clock className="h-3 w-3" />
-                    {dashboard.updatedAt && !isNaN(new Date(dashboard.updatedAt).getTime()) ? new Date(dashboard.updatedAt).toLocaleDateString() : "—"}
+                    {formatDate(dashboard.updatedAt)}
                   </span>
                 </div>
 
@@ -555,7 +556,7 @@ function DashboardDetailView({ dashboardId }: { dashboardId: string }) {
             size="sm"
             onClick={() => void refreshData()}
             disabled={isRefreshing}
-            title={lastRefreshed ? `Last refreshed ${lastRefreshed.toLocaleTimeString()}` : "Refresh widget data"}
+            title={lastRefreshed ? `Last refreshed ${formatTime(lastRefreshed)}` : "Refresh widget data"}
             data-testid="button-refresh-dashboard"
           >
             <RefreshCw className={`h-4 w-4 mr-1 ${isRefreshing ? "animate-spin" : ""}`} />

@@ -191,7 +191,10 @@ console.log("\n=== V91-CORRELATION: grouping survives the schema and reaches the
 
   // 1. The schema must DECLARE the fields, or zod strips them and everything
   //    downstream — persistence and the V87-001 guard alike — sees undefined.
-  const schemaStart = siem.indexOf("const correlationRuleSchema = z.object({");
+  // The nested object is now its own named, .passthrough() schema declared just
+  // above correlationRuleSchema (tests/rule-edit-keeps-rule-logic.test.ts), so
+  // the slice starts there: both declarations must still be inside it.
+  const schemaStart = siem.indexOf("const ruleLogicSchema = z.object({");
   const schemaEnd = siem.indexOf("const complianceReportSchema");
   const schema = siem.slice(schemaStart, schemaEnd);
   ok(schemaStart >= 0 && schemaEnd > schemaStart, "the correlation rule schema is present and delimited");
@@ -200,7 +203,7 @@ console.log("\n=== V91-CORRELATION: grouping survives the schema and reaches the
   // Declared in BOTH positions: handlers validate the top-level form, the engine
   // reads the ruleLogic form.
   ok((schema.match(/groupBy:\s*z\.string\(\)/g) || []).length >= 2,
-    "…at the top level AND inside ruleLogic, which is a closed object");
+    "…at the top level AND inside ruleLogic (a passthrough object: these two are validated, other keys are kept)");
   ok((schema.match(/uniqueField:\s*z\.string\(\)/g) || []).length >= 2,
     "…likewise for uniqueField");
 
@@ -209,7 +212,10 @@ console.log("\n=== V91-CORRELATION: grouping survives the schema and reaches the
   //    leaving them in `...rest` is exactly what dropped them.
   ok(/ruleLogic, conditions, mitreTechniqueIds, groupBy, uniqueField, \.\.\.rest/.test(siem),
     "both are destructured out of the column spread in create and update");
-  ok(/function mergeGroupingIntoRuleLogic\(/.test(siem),
+  // The helper moved to server/correlationRuleLogic.ts beside the PATCH merge
+  // (same change as the passthrough above); the route imports it from there.
+  ok(/export function mergeGroupingIntoRuleLogic\(/.test(read("server/correlationRuleLogic.ts"))
+     && /import \{ mergeRuleLogicPatch, mergeGroupingIntoRuleLogic \} from "\.\.\/correlationRuleLogic"/.test(siem),
     "one helper folds them into the ruleLogic the engine reads");
   ok(/ruleLogic:\s*persistedRuleLogic \|\| null/.test(siem),
     "…and create persists the merged ruleLogic, not the raw payload");
@@ -224,7 +230,13 @@ console.log("\n=== V91-CORRELATION: grouping survives the schema and reaches the
   // 4. The V87-001 guard is reachable at all. It is handed d.groupBy /
   //    d.uniqueField; before the declaration above both were always undefined,
   //    so that half of the guard was unreachable rather than merely unused.
-  ok(/unsupportedRuleFieldUses\(\s*[\s\S]{0,160}d\.groupBy, d\.uniqueField\)/.test(siem),
+  // The create and PATCH handlers now reach the guard through
+  // unsupportedRuleRefusal (server/correlationRuleValidation.ts, one copy of
+  // the refusal block instead of three — tests/mitre-coverage-rolls-up-
+  // subtechniques.test.ts); both fields travel through it unchanged.
+  const crv = read("server/correlationRuleValidation.ts");
+  ok(/unsupportedRuleRefusal\([\s\S]{0,160}d\.groupBy, d\.uniqueField\)/.test(siem)
+     && /unsupportedRuleFieldUses\(conditions, groupBy, uniqueField\)/.test(crv),
     "the V87-001 guard is still handed both fields");
   const cat = read("server/dataFieldCatalog.ts");
   ok(/\[\["groupBy", groupBy\], \["uniqueField", uniqueField\]\]/.test(cat),

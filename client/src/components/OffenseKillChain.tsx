@@ -4,6 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Loader2, AlertTriangle, Crosshair, Monitor, FileText } from "lucide-react";
 import { apiRequest } from "@/lib/queryClient";
+import { formatDateTime } from "@/lib/clock";
 
 interface KcEvent {
   id: string;
@@ -178,7 +179,7 @@ export function OffenseKillChain({ offenseId }: { offenseId: string }) {
               <Badge variant="outline" className="text-xs font-normal">{selected.tacticId}</Badge>
               <span className="text-xs text-muted-foreground font-normal">
                 {selected.count} event{selected.count === 1 ? "" : "s"}
-                {selected.firstSeen && ` · first ${new Date(selected.firstSeen).toLocaleString()}`}
+                {selected.firstSeen && ` · first ${formatDateTime(selected.firstSeen)}`}
               </span>
             </CardTitle>
           </CardHeader>
@@ -191,7 +192,7 @@ export function OffenseKillChain({ offenseId }: { offenseId: string }) {
                 <div className="min-w-0 flex-1">
                   <p className="truncate">{ev.title}</p>
                   <p className="text-xs text-muted-foreground">
-                    {ev.timestamp ? new Date(ev.timestamp).toLocaleString() : "—"}
+                    {formatDateTime(ev.timestamp)}
                     {ev.endpoint && <> · <Monitor className="h-3 w-3 inline" /> {ev.endpoint}</>}
                     {ev.techniqueIds.length > 0 && <> · {ev.techniqueIds.join(", ")}</>}
                   </p>

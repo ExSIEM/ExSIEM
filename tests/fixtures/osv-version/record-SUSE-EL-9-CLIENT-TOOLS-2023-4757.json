@@ -1,0 +1,27 @@
+{
+ "id": "SUSE-EL-9-CLIENT-TOOLS-2023-4757",
+ "aliases": [
+  "CVE-2023-34049"
+ ],
+ "affected": [
+  {
+   "package": {
+    "name": "venv-salt-minion",
+    "ecosystem": "SUSE:Manager Client Tools for RHEL, Liberty and Clones 9-CLIENT-TOOLS"
+   },
+   "ranges": [
+    {
+     "type": "ECOSYSTEM",
+     "events": [
+      {
+       "introduced": "0"
+      },
+      {
+       "fixed": "3006.0-1.30.3"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

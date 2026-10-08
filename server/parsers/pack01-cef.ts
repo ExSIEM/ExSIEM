@@ -4287,10 +4287,33 @@ export function parseCloudTrail(obj: any): NormalizedLog | null {
       // head is kept; a digest of the WHOLE key is appended when it is clipped.
       ...(typeof obj.requestParameters?.key === "string" && obj.requestParameters.key
         ? { objectKey: canonicalObjectIdentity(obj.requestParameters.key) } : {}),
+      // The cloud tenancy of the call, under the key names the ExNorm ingest
+      // lists for `cloud.*` already read. CloudTrail is AWS by definition, so
+      // the provider is stated rather than inferred from a value — which is how
+      // `awsRegion` once became `cloud.provider = "us-east-1"`.
+      cloudProvider: "aws",
+      ...(typeof (obj.recipientAccountId ?? obj.userIdentity?.accountId) === "string"
+        && (obj.recipientAccountId ?? obj.userIdentity?.accountId)
+        ? { accountId: String(obj.recipientAccountId ?? obj.userIdentity?.accountId) } : {}),
+      ...(typeof obj.awsRegion === "string" && obj.awsRegion ? { cloud_region: obj.awsRegion } : {}),
+      ...(typeof obj.eventSource === "string" && obj.eventSource ? { cloud_service: obj.eventSource } : {}),
     },
-    // CloudTrail's recipientAccountId is the target AWS account; promote it
-    // to hostname so cross-account abuse is visible in the standard field.
-    hostname: obj.recipientAccountId,
+    // CloudTrail's recipientAccountId is the target AWS account, and it used to
+    // be promoted to `hostname` "so cross-account abuse is visible in the
+    // standard field" — because at the time no column meant an account. The
+    // cost was a fleet of machines named `123456789012`: eleven corpus records
+    // reached storage with `host.hostname` and `host.name` set to an AWS
+    // account number, so every asset view, every "which machine" query and
+    // every host-keyed correlation carried an account id as a host.
+    //
+    // `cloud.account.id` is now a first-class ExNorm field and its ingest list
+    // names `recipientAccountId` outright, so the motive is served better by
+    // the column that means it — and a CloudTrail API call genuinely has no
+    // host, which an empty host column states honestly. The region, service and
+    // provider come along with it; the backfill in postParseBackfills would
+    // find all four from the raw line anyway, and stating them here is what
+    // makes this parser's own answer the authoritative one.
+    hostname: undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "cloudtrail",
   };
@@ -4867,7 +4890,13 @@ export function parseGCPAuditLog(obj: any): NormalizedLog | null {
       // which service account — and it was dropped entirely, so a record
       // saying an IAM policy was rewritten did not say on what.
       ...(payload.resourceName ? { targetObject: String(payload.resourceName).slice(0, 256) } : {}),
-      ...(payload.serviceName ? { cloudService: String(payload.serviceName).slice(0, 96) } : {}),
+      // `cloud_service`, not `cloudService`. The ExNorm ingest list for
+      // `cloud.service.name` reads `cloud_service`; `cloudService` is in that
+      // field's ALIASES, which the query side resolves and the ingest pick does
+      // not — so this write reached `labels.cloudService` and never the column,
+      // and it made one concept two `fields.*` spellings once the cloud
+      // backfill began writing the other (invariant 3el).
+      ...(payload.serviceName ? { cloud_service: String(payload.serviceName).slice(0, 96) } : {}),
       ...(obj?.resource?.labels?.project_id
         ? { accountId: String(obj.resource.labels.project_id).slice(0, 64) } : {}),
       // `authorizationInfo[].granted` is GCP's own statement of whether the

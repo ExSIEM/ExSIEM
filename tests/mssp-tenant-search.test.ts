@@ -110,7 +110,9 @@ ok(/if \(on\) \{ if \(next\.size < 20\) next\.add\(t\.id\); \}/.test(page),
   "the tenant picker enforces the same 20-tenant cap client-side");
 
 console.log("\n=== saved searches: team store, not this-browser-only ===");
-ok(/apiJson\("\/api\/saved-searches", "POST", \{\s*\n?\s*name,\s*\n?\s*query: searchQuery,/.test(page),
+// Save now posts the EXECUTED query the mutation is handed (searchResults.query),
+// not the Ask AI textarea — tests/saved-search-round-trip.test.ts; the store is the same.
+ok(/apiJson\("\/api\/saved-searches", "POST", \{\s*\n?\s*name,\s*\n?\s*query,/.test(page),
   "Save Search lands in the server-backed team store (scheduler/alerting included), not localStorage");
 ok(/queryKey: \["\/api\/saved-searches"\],/.test(page) && /teamSavedSearches\.map\(\(saved\) => \(/.test(page),
   "…and the page lists the team's saved searches");

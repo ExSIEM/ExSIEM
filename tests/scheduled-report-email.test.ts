@@ -48,7 +48,10 @@ async function main() {
 
   console.log("\n=== the scheduler actually calls the sender (source-invariant) ===");
   const src = readFileSync(join(__dirname, "..", "server", "reportScheduler.ts"), "utf8");
-  ok(/sendScheduledReportEmail\(recipients,/.test(src), "the run delivers to recipients via sendScheduledReportEmail");
+  // Both run paths now share executeSchedule, whose mailer dependency defaults to
+  // sendScheduledReportEmailDetailed (the same send, with the reason the row records).
+  ok(/const sent = await deps\.mail\(recipients, \{/.test(src) && /return sendScheduledReportEmailDetailed\(recipients, opts\);/.test(src),
+    "the run delivers to recipients via the scheduled-report mailer (sendScheduledReportEmailDetailed, through the run's mail dependency)");
   ok(/pdfBuffer, downloadUrl/.test(src), "the PDF + download link are passed to the sender");
   ok(/Array\.isArray\(sched\.recipients\)/.test(src), "recipients come from the schedule row");
   // The delivery must be best-effort so it can't fail the run / block the CAS.

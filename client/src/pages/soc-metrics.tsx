@@ -46,6 +46,7 @@ import {
   Pie,
   Cell,
 } from "recharts";
+import { formatDate } from "@/lib/clock";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -131,7 +132,10 @@ interface TeamSummary {
   avgFalsePositiveRate: number;
   totalScore: number;
   topPerformer: { userId: string; displayName: string; score: number; rank: string } | null;
+  /** Distinct analysts with recorded activity per weekday × hour (UTC), last 7 days. */
   coverageGrid: { day: string; hour: number; count: number }[];
+  /** How the grid was measured; `measured` false (activityRows 0) means there is nothing to show. */
+  coverage?: { windowDays: number; since: string; timezone: string; activityRows: number; analysts: number; sources: string[]; measured: boolean };
   weaknesses: string[];
 }
 
@@ -520,7 +524,7 @@ function MyStatsTab({ myStats }: { myStats: MyStats }) {
         ].map(stat => (
           <div key={stat.label} className="p-3 rounded-lg bg-muted border border-border">
             <div className={`mb-1 ${stat.color}`}>{stat.icon}</div>
-            <p className="text-xl font-bold text-foreground">{stat.value.toLocaleString()}</p>
+            <p className="text-xl font-bold text-foreground">{formatNumber(stat.value)}</p>
             <p className="text-xs text-muted-foreground">{stat.label}</p>
           </div>
         ))}
@@ -690,7 +694,7 @@ function AchievementsTab({
                       </p>
                       {isUnlocked && earned && (
                         <p className="text-xs text-green-400 mt-1">
-                          ✓ Earned {earned.earnedAt && !isNaN(new Date(earned.earnedAt).getTime()) ? new Date(earned.earnedAt).toLocaleDateString() : "—"}
+                          ✓ Earned {formatDate(earned.earnedAt)}
                         </p>
                       )}
                     </div>
@@ -729,12 +733,12 @@ function TeamPerformanceTab({ teamSummary }: { teamSummary: TeamSummary }) {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         {[
           { label: "Total Analysts", value: teamSummary.totalAnalysts, icon: <Users className="w-4 h-4" />, color: "text-blue-400" },
-          { label: "Alerts Triaged", value: (teamSummary.totalAlertsTriaged ?? 0).toLocaleString(), icon: <Activity className="w-4 h-4" />, color: "text-green-400" },
-          { label: "Offenses Resolved", value: (teamSummary.totalOffensesResolved ?? 0).toLocaleString(), icon: <CheckCircle className="w-4 h-4" />, color: "text-purple-400" },
+          { label: "Alerts Triaged", value: formatNumber((teamSummary.totalAlertsTriaged ?? 0)), icon: <Activity className="w-4 h-4" />, color: "text-green-400" },
+          { label: "Offenses Resolved", value: formatNumber((teamSummary.totalOffensesResolved ?? 0)), icon: <CheckCircle className="w-4 h-4" />, color: "text-purple-400" },
           { label: "Team XP", value: formatNumber(teamSummary.totalScore ?? 0), icon: <Trophy className="w-4 h-4" />, color: "text-yellow-400" },
           { label: "Avg MTTR", value: formatMttr(teamSummary.avgMttr ?? 0), icon: <Clock className="w-4 h-4" />, color: "text-orange-400" },
           { label: "Avg FP Rate", value: `${teamSummary.avgFalsePositiveRate ?? 0}%`, icon: <AlertTriangle className="w-4 h-4" />, color: "text-red-400" },
-          { label: "Threat Hunts", value: (teamSummary.totalThreatHunts ?? 0).toLocaleString(), icon: <Crosshair className="w-4 h-4" />, color: "text-cyan-400" },
+          { label: "Threat Hunts", value: formatNumber((teamSummary.totalThreatHunts ?? 0)), icon: <Crosshair className="w-4 h-4" />, color: "text-cyan-400" },
           {
             label: "Top Performer",
             value: teamSummary.topPerformer?.displayName || "N/A",
@@ -750,13 +754,22 @@ function TeamPerformanceTab({ teamSummary }: { teamSummary: TeamSummary }) {
         ))}
       </div>
 
-      {/* Coverage heatmap */}
+      {/* Coverage heatmap — measured from recorded case, offense and alert
+          activity. It used to be a fixed weekday 08–18 fill rendered as data. */}
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-sm font-medium text-foreground/80">Analyst Coverage Heatmap (7-Day)</CardTitle>
-          <CardDescription className="text-xs text-muted-foreground">Number of active analysts per hour</CardDescription>
+          <CardDescription className="text-xs text-muted-foreground">
+            Distinct analysts with recorded case, offense or alert activity per hour ({teamSummary.coverage?.timezone ?? "UTC"}), last {teamSummary.coverage?.windowDays ?? 7} days
+            {teamSummary.coverage?.measured ? ` — ${teamSummary.coverage.activityRows} actions by ${teamSummary.coverage.analysts} analyst${teamSummary.coverage.analysts === 1 ? "" : "s"}` : ""}
+          </CardDescription>
         </CardHeader>
         <CardContent>
+          {!teamSummary.coverage?.measured ? (
+            <div className="py-8 text-center text-sm text-muted-foreground" data-testid="coverage-no-activity">
+              No analyst activity recorded in the last {teamSummary.coverage?.windowDays ?? 7} days — the heatmap measures case, offense and alert activity, and there is none yet to show.
+            </div>
+          ) : (
           <div className="overflow-x-auto">
             <div className="flex items-start gap-1 min-w-[600px]">
               {/* Hour axis label */}
@@ -801,6 +814,7 @@ function TeamPerformanceTab({ teamSummary }: { teamSummary: TeamSummary }) {
               <span>High coverage</span>
             </div>
           </div>
+          )}
         </CardContent>
       </Card>
 

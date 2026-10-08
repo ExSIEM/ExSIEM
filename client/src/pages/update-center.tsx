@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
+import { formatTime } from "@/lib/clock";
 import { useRole } from "@/hooks/useRole";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -71,14 +72,7 @@ function relativeTime(dateStr: string): string {
 // cluster update froze the tab. 2000 lines is ample scrollback for an update run.
 const MAX_UPDATE_LOG_LINES = 2000;
 
-function nowHHMMSS(): string {
-  return new Date().toLocaleTimeString("en-US", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  });
-}
+const nowHHMMSS = (): string => formatTime(Date.now());
 
 function lineColor(line: string): string {
   const lower = line.toLowerCase();

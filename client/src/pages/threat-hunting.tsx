@@ -85,6 +85,8 @@ interface HuntQuery {
   resultCount: number;
   /** True when resultCount is the server's row cap, not the population. */
   capped?: boolean;
+  /** The engine's refusal: the query did NOT run, so resultCount 0 is not a no-match. */
+  error?: string;
   executedAt: string;
 }
 
@@ -406,7 +408,9 @@ function QueryBuilderTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () =>
     mutationFn: (data: any) =>
       apiJson<HuntQuery>(`/api/threat-hunts/${hunt.id}/queries`, "POST", data),
     onSuccess: (result) => {
-      toast({ title: "Query executed", description: `${result.capped ? `${result.resultCount}+` : result.resultCount} result(s) found${result.capped ? ` — the first ${result.resultCount} are kept` : ""}.` });
+      // A refused query is not a no-match: say what the engine said, not "0 result(s) found".
+      if (result.error) toast({ title: "Query refused", description: result.error, variant: "destructive" });
+      else toast({ title: "Query executed", description: `${result.capped ? `${result.resultCount}+` : result.resultCount} result(s) found${result.capped ? ` — the first ${result.resultCount} are kept` : ""}.` });
       queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts", hunt.id] });
       onUpdate();
       setQuery(""); setDescription("");
@@ -494,12 +498,18 @@ function QueryBuilderTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () =>
                       )}
                     </div>
                     <div className="flex items-center gap-2 shrink-0 ml-2">
-                      <Badge
-                        variant={q.resultCount > 0 ? "default" : "secondary"}
-                        className="text-xs"
-                      >
-                        {q.resultCount} result{q.resultCount !== 1 ? "s" : ""}
-                      </Badge>
+                      {q.error ? (
+                        <Badge variant="destructive" className="text-xs" title={q.error} data-testid={`badge-query-refused-${q.id}`}>
+                          Refused — did not run
+                        </Badge>
+                      ) : (
+                        <Badge
+                          variant={q.resultCount > 0 ? "default" : "secondary"}
+                          className="text-xs"
+                        >
+                          {q.resultCount} result{q.resultCount !== 1 ? "s" : ""}
+                        </Badge>
+                      )}
                       {expandedQuery === q.id ? (
                         <Minus className="h-3.5 w-3.5 text-muted-foreground" />
                       ) : (

@@ -1,3 +1,4 @@
+/** ExSIEM — release regression test. */
 /**
  * 4625 is the NTLM half of a failed logon and was mapped from the start. The
  * Kerberos half was not in the table at all.

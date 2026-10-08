@@ -1,5 +1,6 @@
 import { useState, useEffect, Fragment } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
+import { formatDateTime } from "@/lib/clock";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -161,13 +162,7 @@ function maskToken(token: string | null): string {
 
 function formatDate(ts: string | null | undefined): string {
   if (!ts) return "Never";
-  try {
-    const d = new Date(ts);
-    if (isNaN(d.getTime())) return "—";
-    return d.toLocaleString();
-  } catch {
-    return "—";
-  }
+  return formatDateTime(ts);
 }
 
 function timeAgo(ts: string | null | undefined): string {

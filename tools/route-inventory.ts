@@ -103,11 +103,14 @@ export const BOOT_REGISTRARS = {
   /** Registered AFTER it. */
   after: [
     ["registerCaseRoutes", "../server/caseRoutes"],
+    ["registerUserNotificationRoutes", "../server/userNotifications"],
+    ["registerOsvMirrorRoutes", "../server/osvMirrorRoutes"],
     ["registerReadinessRoutes", "../server/readinessRoutes"],
     ["registerNetflowRoutes", "../server/netflowRoutes"],
     ["registerDeceptionRoutes", "../server/deceptionRoutes"],
     ["registerFederatedRoutes", "../server/federatedSearch"],
     ["registerThreatHuntingRoutes", "../server/threatHuntingRoutes"],
+    ["registerOffenseLogLinkRoutes", "../server/offenseLogLinkRoutes"],
     ["registerBreachCalculatorRoutes", "../server/breachCalculator"],
     ["registerHuntWorkbenchRoutes", "../server/huntWorkbenchRoutes"],
     ["registerSOCGamificationRoutes", "../server/socGamificationRoutes"],

@@ -34,6 +34,7 @@ import {
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { RoleGuard } from "@/components/RoleGuard";
+import { formatDateTime } from "@/lib/clock";
 
 interface Integration {
   id: string;
@@ -369,7 +370,7 @@ export default function Integrations() {
                               <div className="flex items-center gap-4 text-xs text-muted-foreground">
                                 <span>Type: {integration.connectorType}</span>
                                 {integration.lastSyncAt && !isNaN(new Date(integration.lastSyncAt).getTime()) && (
-                                  <span>Last sync: {new Date(integration.lastSyncAt).toLocaleString()}</span>
+                                  <span>Last sync: {formatDateTime(integration.lastSyncAt)}</span>
                                 )}
                                 {integration.errorCount > 0 && (
                                   <span className="text-red-500">Errors: {integration.errorCount}</span>

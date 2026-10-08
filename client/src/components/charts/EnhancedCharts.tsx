@@ -31,6 +31,7 @@ import { cn } from "@/lib/utils";
 // which reads the --chart-*/--sev-* tokens — so charts follow the active
 // theme and recolor from index.css like everything else.
 import { CHART_SERIES as CHART_COLORS, SEVERITY_COLORS } from "@/lib/chartTheme";
+import { formatNumber, formatTick, formatTime } from "@/lib/clock";
 
 interface GaugeChartProps {
   value: number;
@@ -609,7 +610,7 @@ export function ThreatTimeline({ events, title = "Recent Activity", maxItems = 6
                       {event.severity}
                     </Badge>
                     <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                      {event.timestamp && !isNaN(new Date(event.timestamp).getTime()) ? new Date(event.timestamp).toLocaleTimeString() : "—"}
+                      {formatTime(event.timestamp)}
                     </p>
                   </div>
                 </div>
@@ -699,7 +700,7 @@ export function generateTrendData(days: number = 14) {
     date.setDate(date.getDate() - i);
     const seed = i * 3;
     data.push({
-      date: date.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+      date: formatTick(date, "day"),
       threats:  Math.floor(stableRand(seed)     * 50) + 20,
       resolved: Math.floor(stableRand(seed + 1) * 40) + 15,
       pending:  Math.floor(stableRand(seed + 2) * 20) + 5
@@ -874,8 +875,8 @@ export function RealTimeMetric({
   const formatValue = (val: number) => {
     switch (format) {
       case "percent": return `${val.toFixed(1)}%`;
-      case "currency": return `$${val.toLocaleString()}`;
-      default: return val.toLocaleString();
+      case "currency": return `$${formatNumber(val)}`;
+      default: return formatNumber(val);
     }
   };
 

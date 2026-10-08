@@ -1,7 +1,8 @@
-import { useState, useEffect, useRef, useCallback, useMemo} from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useSearch } from "wouter";
+import { useQueueCursor } from "@/hooks/use-queue-cursor";
 import { decodeQueueState, encodeQueueState, syncQueueUrl, CASE_QUEUE_SPEC } from "@/lib/queueUrlState";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -41,6 +42,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { useRole } from "@/hooks/useRole";
 import { useWebSocket } from "@/hooks/use-websocket";
 import { cn } from "@/lib/utils";
+import { formatDate, formatNumber } from "@/lib/clock";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -625,6 +627,10 @@ function BulkActionsDialog({
   const queryClient = useQueryClient();
   const [action, setAction] = useState<"close" | "assign">("close");
   const [assignTo, setAssignTo] = useState("unassigned");
+  // One verdict for the whole batch. PATCH refuses a closed case without a
+  // disposition, and a bulk close that recorded none is how the precision and
+  // tuning figures lost whole nights of cases.
+  const [disposition, setDisposition] = useState("true_positive");
   const [loading, setLoading] = useState(false);
 
   // One request per case, because PATCH /api/cases/:id is where the side
@@ -639,7 +645,7 @@ function BulkActionsDialog({
     setLoading(true);
     const updates =
       action === "close"
-        ? { status: "closed" }
+        ? { status: "closed", disposition }
         : { assignedTo: (assignTo === "unassigned" || assignTo === "") ? null : assignTo };
 
     let outcome;
@@ -689,6 +695,24 @@ function BulkActionsDialog({
               </SelectContent>
             </Select>
           </div>
+
+          {action === "close" && (
+            <div className="space-y-1">
+              <Label>Disposition for all {selectedIds.length}</Label>
+              <Select value={disposition} onValueChange={setDisposition}>
+                <SelectTrigger data-testid="select-bulk-disposition">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="true_positive">True Positive</SelectItem>
+                  <SelectItem value="false_positive">False Positive</SelectItem>
+                  <SelectItem value="benign">Benign</SelectItem>
+                  <SelectItem value="duplicate">Duplicate</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">A closed case records its verdict; the same one is written to every case in the batch.</p>
+            </div>
+          )}
 
           {action === "assign" && (
             <div className="space-y-1">
@@ -769,9 +793,6 @@ export default function Cases() {
   const [bulkOpen, setBulkOpen] = useState(false);
   const [slaSettingsOpen, setSlaSettingsOpen] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  // Which row the keyboard is on. -1 = nothing focused yet, so the first `j`
-  // lands on the top of the queue, which is the case that should be worked next.
-  const [cursor, setCursor] = useState(-1);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef<Array<HTMLTableRowElement | null>>([]);
@@ -930,6 +951,13 @@ export default function Cases() {
   }, [casesErrorObj]);
 
   const casesData = casesResult?.items ?? [];
+  // Which row the keyboard is on: stored as the case's ID, read back as an
+  // index into the list as it is NOW. -1 = nothing focused yet, so the first
+  // `j` lands on the top of the queue, which is the case that should be
+  // worked next. A plain index pointed at a different case after `a`, when
+  // the rescored list re-sorted under it (client/src/hooks/use-queue-cursor.ts).
+  const caseIds = useMemo(() => casesData.map((c) => c.id), [casesData]);
+  const { cursor, setCursor } = useQueueCursor(caseIds);
   const totalCases = casesResult?.total ?? 0;
   const totalCasePages = Math.max(1, Math.ceil(totalCases / CASES_PAGE_SIZE));
 
@@ -1382,7 +1410,7 @@ export default function Cases() {
                             )}
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground">
-                            {c.createdAt && !isNaN(new Date(c.createdAt).getTime()) ? new Date(c.createdAt).toLocaleDateString() : "—"}
+                            {formatDate(c.createdAt)}
                           </TableCell>
                           <TableCell onClick={(e) => e.stopPropagation()}>
                             <Button
@@ -1411,7 +1439,7 @@ export default function Cases() {
               {totalCases > 0 && (
                 <div className="flex items-center justify-between border-t border-gray-200 dark:border-gray-700 pt-4 mt-4">
                   <p className="text-sm text-muted-foreground">
-                    Showing {casePage * CASES_PAGE_SIZE + 1}–{Math.min((casePage + 1) * CASES_PAGE_SIZE, totalCases)} of {totalCases.toLocaleString()}
+                    Showing {casePage * CASES_PAGE_SIZE + 1}–{Math.min((casePage + 1) * CASES_PAGE_SIZE, totalCases)} of {formatNumber(totalCases)}
                   </p>
                   <div className="flex items-center gap-2">
                     <Button
@@ -1423,7 +1451,7 @@ export default function Cases() {
                       Previous
                     </Button>
                     <span className="text-sm text-muted-foreground">
-                      Page {casePage + 1} of {totalCasePages.toLocaleString()}
+                      Page {casePage + 1} of {formatNumber(totalCasePages)}
                     </span>
                     <Button
                       variant="outline"

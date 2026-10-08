@@ -82,6 +82,7 @@ import { normalizeComplianceFramework, sendComplianceReport } from "./compliance
 import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, enrollLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId, agentLimiter } from "./security";
 import { parseCsvTable } from "@shared/csvRecords";
+import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
 import { insertUploadedFileSchema, insertReportSchema, insertTenantSchema, insertUserSchema, insertOffenseSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable, planRolloutWaves } from "@shared/schema";
 import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
 import { rejectedRegexConditions } from "./realtimePipeline";
@@ -106,6 +107,7 @@ import { getPipelineStats, normalizeAiThreat } from './realtimePipeline';
 import { normalizeRelayedSyslog } from './syslogWorker';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
 import { executeExQL, validateExQL, detectUnknownSqlSource, maskQuotedLiterals, queryHasExplicitTimeToken } from './exqlEngine';
+import { placeInBaseSegment } from "./exqlTimeWindow";
 import { zeroResultConsistencyCheck } from './searchConsistency';
 import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult } from './exqlGenerator';
 import { ensureBladeAITable } from './bladeAI';
@@ -234,6 +236,9 @@ import { registerPlaybookRoutes } from './routes/playbooks';
 import { registerRetentionPolicyRoutes } from './routes/retentionPolicies';
 import { soarPlaybookListHandler, withPlaybookNames } from "./soarPlaybookList";
 import { calculatedRoiMetricsHandler } from "./routes/roiMetrics";
+import { summarizeActiveRisk } from "./lib/activeRisk";
+import { foldOffenseDistributions } from "./lib/offenseDistributions";
+import { registerSocCommandCenterRoutes } from "./routes/socCommandCenter";
 import { getAllAgentsForTenant } from "./agentFleetQuery";
 import { registerCredentialMonitoringRoutes } from './routes/credentialMonitoring';
 import { registerPerformanceRoutes } from './routes/performance';
@@ -243,6 +248,10 @@ import { registerReferenceSetRoutes } from './routes/referenceSets';
 import { registerAttackPathRoutes } from './routes/attackPaths';
 import { registerUebaRoutes } from './routes/ueba';
 import { applyOffenseStatusChange } from './routes/offenseStatusTransition';
+import { recordOffenseChanges } from './offenseActivityLog';
+import { notifyOffenseAssigned } from './userNotifications';
+import { resolveContainmentCase, recordCaseContainment } from './caseContainmentLog';
+import { offenseSlaDeadline, withOffenseSlaDeadlines } from './offenseSla';
 import { recordInvestigationInsight } from './routes/investigationInsight';
 import { registerAiAgentRoutes } from './routes/aiAgent';
 import { registerScheduledReportRoutes } from './routes/scheduledReports';
@@ -308,7 +317,6 @@ import { generateReport, ReportDataUnavailable, clampPromptField } from './repor
 import { foldLogCategory } from "@shared/logCategory";
 import { autoGenerateArtifactsFromOffense } from "./offenseArtifacts";
 import { generateLogAnalytics } from "./logAnalytics";
-
 
 // CSV Processing function
 
@@ -399,7 +407,6 @@ async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments
     throw new Error(`CSV processing failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
-
 
 
 
@@ -497,7 +504,10 @@ async function performAiLogSearch(query: string, filters: {
   if (_cat && _cat !== "all" && _cat !== "any" && !/\bcategory:/i.test(_exqlQueryMasked)) _prefix.push(`category:${_cat}`);
   if (_src && _src !== "all" && _src !== "any" && !/\bsource:/i.test(_exqlQueryMasked)) _prefix.push(`source:${_src}`);
   if (_lvl && _lvl !== "all" && !/\blevel:/i.test(_exqlQueryMasked)) _prefix.push(`level:${_lvl}`);
-  if (_prefix.length) exqlQuery = `${_prefix.join(" ")} ${exqlQuery}`.trim();
+  // Into the BASE segment, after the source keyword (or as the base of a
+  // pipe-first query) — a text prefix rerouted `alerts severity:high` to the
+  // logs source the moment `level:error` was put in front of it.
+  if (_prefix.length) exqlQuery = placeInBaseSegment(exqlQuery, _prefix.join(" "));
 
   // FOCUSED-SEARCH-006 (v74 external validation): the analyst's explicit
   // custom date window is authoritative over model output. The heuristic
@@ -518,10 +528,7 @@ async function performAiLogSearch(query: string, filters: {
     if (filters.startDate) _bounds.push(`after ${filters.startDate}`);
     if (filters.endDate) _bounds.push(`before ${filters.endDate}`);
     // Bounds are base filters — they must precede any `| pipe`.
-    const pipeIdx = exqlQuery.indexOf("|");
-    exqlQuery = pipeIdx >= 0
-      ? `${exqlQuery.slice(0, pipeIdx).trim()} ${_bounds.join(" ")} ${exqlQuery.slice(pipeIdx)}`.trim()
-      : `${exqlQuery} ${_bounds.join(" ")}`.trim();
+    exqlQuery = placeInBaseSegment(exqlQuery, _bounds.join(" "));
   }
 
   // CC-04 (Hotfix Bug Assessment, 2026-10-01): the explicit-dates-wins rule
@@ -556,12 +563,10 @@ async function performAiLogSearch(query: string, filters: {
       // the query stayed unbounded regardless), not by design.
       _bounds.push(filters.timeRange.startsWith("last ") ? filters.timeRange : `last ${filters.timeRange}`);
     }
-    if (_bounds.length) {
-      const pipeIdx = exqlQuery.indexOf("|");
-      exqlQuery = pipeIdx >= 0
-        ? `${exqlQuery.slice(0, pipeIdx).trim()} ${_bounds.join(" ")} ${exqlQuery.slice(pipeIdx)}`.trim()
-        : `${exqlQuery} ${_bounds.join(" ")}`.trim();
-    }
+    // A pipe-first query (`where …`, `count by …`) has no base of its own: the
+    // window BECOMES its base. The engine used to prepend its own `last 24h` to
+    // such a query before this guard saw it, so the dropdown never reached it.
+    if (_bounds.length) exqlQuery = placeInBaseSegment(exqlQuery, _bounds.join(" "));
   }
 
   // Step 2: Execute via ExQL engine (parameterized, limited, safe)
@@ -1484,14 +1489,14 @@ const SOAR_PLAYBOOK_TEMPLATES = [
 // Both now require the thing that makes them a detection: attack syntax rather
 // than a keyword, and failure rather than authentication.
 const DEFAULT_DETECTION_RULES = [
-  { name: "Brute Force Login Detection",      category: "intrusion",         severity: "high",     ruleType: "correlation", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "auth" }, { field: "message", operator: "regex", value: "(?i)(failed|failure|invalid|denied|bad)\\s+(password|login|credential|user|authentication)" }], threshold: 5, window: 300, groupBy: "sourceIp" }, autoCreateOffense: true  },
-  { name: "SQL Injection Attempt",            category: "intrusion",         severity: "high",     ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "regex", value: "(?i)(union\\s+all?\\s*select|'\\s*or\\s*'?\\d+'?\\s*=\\s*'?\\d+|;\\s*(drop|truncate)\\s+table|xp_cmdshell|into\\s+outfile|load_file\\s*\\()" }] },                          autoCreateOffense: true  },
-  { name: "Malware C2 Communication",         category: "malware",           severity: "critical", ruleType: "signature",   ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "malware" }] },                           autoCreateOffense: true  },
+  { name: "[Sample] Brute Force Login Detection",      category: "intrusion",         severity: "high",     ruleType: "correlation", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "auth" }, { field: "message", operator: "regex", value: "(?i)(failed|failure|invalid|denied|bad)\\s+(password|login|credential|user|authentication)" }], threshold: 5, window: 300, groupBy: "sourceIp" }, autoCreateOffense: true  },
+  { name: "[Sample] SQL Injection Attempt",            category: "intrusion",         severity: "high",     ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "regex", value: "(?i)(union\\s+all?\\s*select|'\\s*or\\s*'?\\d+'?\\s*=\\s*'?\\d+|;\\s*(drop|truncate)\\s+table|xp_cmdshell|into\\s+outfile|load_file\\s*\\()" }] },                          autoCreateOffense: true  },
+  { name: "[Sample] Malware C2 Communication",         category: "malware",           severity: "critical", ruleType: "signature",   ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "malware" }] },                           autoCreateOffense: true  },
   // `contains "sudo"` matched every routine sudo line on every Linux host in the
   // estate. Privilege escalation is the FAILURE and the abuse, not the command.
-  { name: "Privilege Escalation Attempt",     category: "intrusion",         severity: "high",     ruleType: "behavioral",  ruleLogic: { conditions: [{ field: "message", operator: "regex", value: "(?i)(sudo:.*(incorrect password|user NOT in sudoers|command not allowed)|pam_unix\\(sudo:auth\\): authentication failure|COMMAND=/(bin|usr/bin)/(su|bash|sh)\\b)" }] },                             autoCreateOffense: false },
-  { name: "Data Exfiltration - Large Upload", category: "data_exfiltration", severity: "medium",   ruleType: "statistical", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "network" }], threshold_bytes: 10000000 }, autoCreateOffense: false },
-  { name: "Port Scan Detection",              category: "intrusion",         severity: "medium",   ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "contains", value: "port scan" }] },                         autoCreateOffense: false },
+  { name: "[Sample] Privilege Escalation Attempt",     category: "intrusion",         severity: "high",     ruleType: "behavioral",  ruleLogic: { conditions: [{ field: "message", operator: "regex", value: "(?i)(sudo:.*(incorrect password|user NOT in sudoers|command not allowed)|pam_unix\\(sudo:auth\\): authentication failure|COMMAND=/(bin|usr/bin)/(su|bash|sh)\\b)" }] },                             autoCreateOffense: false },
+  { name: "[Sample] Data Exfiltration - Large Upload", category: "data_exfiltration", severity: "medium",   ruleType: "statistical", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "network" }], threshold_bytes: 10000000 }, autoCreateOffense: false },
+  { name: "[Sample] Port Scan Detection",              category: "intrusion",         severity: "medium",   ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "contains", value: "port scan" }] },                         autoCreateOffense: false },
 ] as const;
 
 /**
@@ -1504,16 +1509,16 @@ const DEFAULT_DETECTION_RULES = [
  * conditions supplied in the request body. So `autoCreateOffense: true` on these
  * rows is stored and never acted on.
  *
- * That is worth stating out loud rather than leaving to be rediscovered: an
- * operator reads six enabled rules with severities on the Detection Rules page
- * and reasonably concludes the platform is detecting those six things.
+ * An operator used to read six ENABLED rules with severities here and conclude the
+ * platform was detecting them. So the samples seed DISABLED and named "[Sample] …", and
+ * the page and navigation say no engine runs them (tests/detection-rules-page-says-nothing-runs-them.test.ts).
  */
 async function seedDefaultDetectionRules(tenantId: string): Promise<void> {
   const existing = await db.select({ id: detectionRules.id }).from(detectionRules)
     .where(eq(detectionRules.tenantId, tenantId)).limit(1);
   if (existing.length > 0) return; // Already seeded
   await db.insert(detectionRules)
-    .values(DEFAULT_DETECTION_RULES.map(rule => ({ ...rule, tenantId, isEnabled: true })))
+    .values(DEFAULT_DETECTION_RULES.map(rule => ({ ...rule, tenantId, isEnabled: false })))
     .onConflictDoNothing();
 }
 
@@ -2791,6 +2796,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   registerInvestigatorRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerPurpleTeamRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerBreachLikelihoodRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  registerSocCommandCenterRoutes(app);                  // /api/soc-command-center/overview
 
   // POST /api/offenses/:id/export-forensic — tamper-evident forensic evidence bundle
   app.post("/api/offenses/:id/export-forensic", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
@@ -7713,6 +7719,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       let dbStats = statusCache.get<{
         aiModelsActive: number; aiModelsTotal: number;
         recentAlerts: number; threatScore: number;
+        topActiveSeverity: string | null; riskLevel: string;
       }>('query', statusCacheKey);
 
       if (!dbStats) {
@@ -7724,17 +7731,11 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         // page status indicator showed "0/N models active" indefinitely.
         const activeModels = aiModels.filter((m: any) => m.isEnabled === true).length;
 
-        // Active-offense count + severity-weighted score, aggregated in the DB.
-        // storage.getOffenses() pulled up to 500 full rows per hit (and capped
-        // the count at 500 on larger tenants) purely to derive these scalars.
-        const severityWeights: { [key: string]: number } = {
-          critical: 10,
-          high: 7,
-          medium: 4,
-          low: 1
-        };
-        let activeCount = 0;
-        let totalWeight = 0;
+        // Active-offense count + the risk light, aggregated in the DB and folded
+        // by server/lib/activeRisk.ts: the light is the MOST SEVERE active
+        // offense, not a mean (one critical among twenty lows used to read
+        // NOMINAL). storage.getOffenses() pulled up to 500 full rows per hit
+        // (and capped the count at 500 on larger tenants) purely for these scalars.
         const tFilter = tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`;
         const offRows: any = await db.execute(sql`
           SELECT COALESCE(severity,'low') AS severity, COUNT(*)::int AS n
@@ -7742,20 +7743,15 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
           WHERE ${tFilter} AND status IN ('open','new','investigating')
           GROUP BY COALESCE(severity,'low')
         `);
-        for (const r of ((offRows as any).rows ?? [])) {
-          const n = Number(r.n) || 0;
-          activeCount += n;
-          totalWeight += (severityWeights[String(r.severity).toLowerCase()] || 2) * n;
-        }
-        const threatScore = activeCount > 0
-          ? Math.min(10, Math.round((totalWeight / activeCount) * 10) / 10)
-          : 0;
+        const risk = summarizeActiveRisk((offRows as any).rows ?? []);
 
         dbStats = {
           aiModelsActive: activeModels,
           aiModelsTotal: aiModels.length,
-          recentAlerts: activeCount,
-          threatScore: threatScore || 0,
+          recentAlerts: risk.activeCount,
+          threatScore: risk.threatScore,
+          topActiveSeverity: risk.topActiveSeverity,
+          riskLevel: risk.riskLevel,
         };
         statusCache.set('query', statusCacheKey, dbStats, 15_000);
       }
@@ -7799,7 +7795,9 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
           totalDropped:    clusterSnapshot.totalDropped,
         }),
         recentAlerts: dbStats.recentAlerts,
-        threatScore: dbStats.threatScore
+        threatScore: dbStats.threatScore,
+        topActiveSeverity: dbStats.topActiveSeverity,
+        riskLevel: dbStats.riskLevel,
       }, ["pipeline", "ingestion"]));
     } catch (error: any) {
       routeLog.error(`Error fetching system status: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -8152,50 +8150,22 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // Severity + status distribution from the DB so dashboard KPIs reflect
       // ALL offenses — `offenses` above is capped at 500, so on larger tenants
       // totalOffenses maxed out at 500 and the severity/status counts only
-      // covered the first page.
-      const severityDistribution = { critical: 0, high: 0, medium: 0, low: 0 };
-      let totalOffenses = 0, openOffenses = 0, resolvedOffenses = 0;
+      // covered the first page. Folded by server/lib/offenseDistributions.ts
+      // into the all-time distribution AND the active (open/investigating)
+      // one: the tiles that claim the present read the second.
+      let distributions;
       try {
         const sevRows: any = await db.execute(sql`
           SELECT COALESCE(severity,'low') AS severity, status, COUNT(*)::int AS n
           FROM offenses WHERE ${tFilter}
           GROUP BY COALESCE(severity,'low'), status
         `);
-        for (const r of ((sevRows as any).rows ?? [])) {
-          const n = Number(r.n) || 0;
-          if (r.severity in severityDistribution) severityDistribution[r.severity as keyof typeof severityDistribution] += n;
-          totalOffenses += n;
-          if (r.status === 'open' || r.status === 'investigating') openOffenses += n;
-          // false_positive is a resolved state (matches the sibling metrics query);
-          // omitting it made total ≠ open+resolved and hid dispositioned offenses.
-          else if (r.status === 'resolved' || r.status === 'closed' || r.status === 'false_positive') resolvedOffenses += n;
-        }
+        distributions = foldOffenseDistributions((sevRows as any).rows ?? []);
       } catch {
-        // Fallback to the in-memory page if the aggregate query fails.
-        // Single-pass tally — the prior implementation ran 6 separate
-        // `.filter().length` passes over the same offenses array.
-        let critical = 0, high = 0, medium = 0, low = 0, open = 0, resolved = 0;
-        for (const o of offenses as any[]) {
-          switch (o.severity) {
-            case 'critical': critical++; break;
-            case 'high':     high++;     break;
-            case 'medium':   medium++;   break;
-            case 'low':      low++;      break;
-          }
-          if (o.status === 'open' || o.status === 'investigating') open++;
-          // false_positive is a resolved (dispositioned) state — mirror the
-          // primary aggregate path above so the DB-error fallback keeps
-          // total == open + resolved instead of silently dropping FPs.
-          else if (o.status === 'resolved' || o.status === 'closed' || o.status === 'false_positive') resolved++;
-        }
-        severityDistribution.critical = critical;
-        severityDistribution.high = high;
-        severityDistribution.medium = medium;
-        severityDistribution.low = low;
-        totalOffenses = offenses.length;
-        openOffenses = open;
-        resolvedOffenses = resolved;
+        // Fallback to the in-memory (capped) page if the aggregate query fails.
+        distributions = foldOffenseDistributions(offenses as any[]);
       }
+      const { severityDistribution, activeSeverityDistribution, totalOffenses, openOffenses, resolvedOffenses } = distributions;
 
       // Count configured log ingestion sources
       let logSources: any[] = [];
@@ -8282,6 +8252,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const statsPayload = {
         threatEvents,
         severityDistribution,
+        activeSeverityDistribution,
         totalOffenses,
         openOffenses,
         resolvedOffenses,
@@ -8300,6 +8271,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         message: "Failed to fetch dashboard stats",
         threatEvents: [],
         severityDistribution: { critical: 0, high: 0, medium: 0, low: 0 },
+        activeSeverityDistribution: { critical: 0, high: 0, medium: 0, low: 0 },
         totalOffenses: 0,
         openOffenses: 0,
         resolvedOffenses: 0,
@@ -10701,8 +10673,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!query || typeof query !== "string") {
         return res.status(400).json({ message: "Search query is required" });
       }
-      if (query.length > 2000) {
-        return res.status(400).json({ message: "Search query too long (max 2000 characters)" });
+      if (query.length > EXQL_MAX_QUERY_CHARS) {
+        return res.status(400).json({ message: `Search query too long (max ${EXQL_MAX_QUERY_CHARS} characters)` });
       }
 
       // EXQL-005: SQL-style `SELECT … FROM <source>` with an unknown source.
@@ -11075,7 +11047,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     // equivalent generic `webhookUrl` was, so GET /api/notification-channels
     // (isAuthenticated, not admin) returned a stored Slack webhook in cleartext to any
     // tenant user. Mask it like webhookUrl.
-    const SENSITIVE = ["password", "botToken", "authHeader", "apiKey", "apiToken", "token", "secret", "webhookUrl", "slackWebhook", "smtpPassword", "credentials"];
+    const SENSITIVE = ["password", "botToken", "authHeader", "apiKey", "apiToken", "authToken", "token", "secret", "webhookUrl", "slackWebhook", "smtpPassword", "credentials"];
     const maskObj = (o: any) => {
       if (!o || typeof o !== 'object') return o;
       const m = { ...o };
@@ -12045,9 +12017,8 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.get("/api/offenses", apiLimiter, isAuthenticated, requireScope("read:offenses"), enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      // Pagination: ?limit (1..500, default 500) + ?offset (>=0). Previously
-      // both were ignored, so a client could never page past the first slice
-      // even though X-Total-Count advertised more rows.
+      // Pagination: ?limit (1..500, default 500) + ?offset (>=0). Previously both were
+      // ignored, so a client could never page past the first slice X-Total-Count advertised.
       const limit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 500, 1), 500);
       const offset = Math.max(parseInt(req.query.offset as string, 10) || 0, 0);
 
@@ -12103,7 +12074,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         // (B48-UI-P2-02). Load protection is the in-process CacheService, which POST invalidates.
         res.set("Cache-Control", "private, no-store");
         res.setHeader("X-Total-Count", String(total));
-        return res.json(items);
+        return res.json(await withOffenseSlaDeadlines(tenantId, items)); // slaDeadline from the tenant policy (server/offenseSla.ts)
       }
 
       // Only the default full page is cached (its invalidation key is
@@ -12120,7 +12091,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           const total = (cached as any)._total ?? cached.length;
           res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
           res.setHeader("X-Total-Count", String(total));
-          return res.json((cached as any)._items ?? cached);
+          return res.json(await withOffenseSlaDeadlines(tenantId, (cached as any)._items ?? cached));
         }
       }
       // Run page + total count concurrently. The count uses the same tenant
@@ -12133,7 +12104,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (isDefaultPage) cache.set('query', cacheKey, { _items: items, _total: total } as any);
       res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
       res.setHeader("X-Total-Count", String(total));
-      res.json(items);
+      res.json(await withOffenseSlaDeadlines(tenantId, items));
     } catch (error: any) {
       routeLog.error(`Error fetching offenses: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch offenses" });
@@ -12323,7 +12294,7 @@ Be specific, actionable, and concise. Use security terminology.`;
            GROUP BY l.source_ip ORDER BY n DESC LIMIT 1`);
         sourceIp = (top.rows ?? top)[0]?.ip ?? null;
       } catch { /* evidence lookup is best-effort */ }
-      res.json({ ...offense, sourceIp });
+      res.json({ ...offense, sourceIp, slaDeadline: await offenseSlaDeadline(offense.tenantId, offense) });
     } catch (error: any) {
       routeLog.error(`Error fetching offense: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch offense" });
@@ -13508,12 +13479,9 @@ Be specific, actionable, and concise. Use security terminology.`;
               resolvedAt, firstSeen, lastUpdated, offenseData, tags, mispTags,
               riskScore, impactAssessment, responseActions } = req.body;
       // Terminal offenses (closed/false_positive) are frozen — enforced BEFORE the
-      // field-whitelist so a mutation that omits `status` can't slip past. The
-      // per-status transition guard below only runs when `status` is supplied, so a
-      // severity-only PATCH used to mutate a closed offense AND (on escalation to
-      // critical/high) spawn a fresh open, SLA-bound case via autoCreateCaseForOffense
-      // for an already-closed incident. Any field change on a terminal offense is
-      // rejected here; only re-transitioning its status is handled below.
+      // field-whitelist so a mutation that omits `status` can't slip past (a
+      // severity-only PATCH used to mutate a closed offense and, on escalation,
+      // spawn a fresh open case for it). Only re-transitioning its status is handled below.
       const terminalStates = ["closed", "false_positive"];
       if (terminalStates.includes(existingOffense.status ?? "") && status === undefined) {
         return res.status(400).json({ message: `Offense is ${existingOffense.status} and cannot be modified` });
@@ -13582,6 +13550,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (lastUpdated !== undefined) updateData.lastUpdated = safeDate(lastUpdated);
 
       const offense = await storage.updateOffense(id, updateData);
+      await recordOffenseChanges(id, req.user?.id ?? req.user?.claims?.sub ?? null, existingOffense as any, updateData, "patch"); // the offense's own feed (server/offenseActivityLog.ts)
+      if ("assignedTo" in updateData) await notifyOffenseAssigned({ tenantId: (existingOffense as any).tenantId, id, title: (existingOffense as any).title, assigneeId: updateData.assignedTo, previousAssigneeId: (existingOffense as any).assignedTo, actorId: req.user?.id ?? req.user?.claims?.sub ?? null }); // the new owner's inbox, never the actor's (server/userNotifications.ts)
       // Auto-create a linked case if severity was escalated to critical or high
       if (updateData.severity === "critical" || updateData.severity === "high") {
         const tenantId: string = (existingOffense as any).tenantId;
@@ -19333,7 +19303,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = req.tenantId as string;
       const userId = req.user?.claims?.sub || req.user?.id || "system";
-      const { actionType, target, alertId, offenseId, playbookName } = req.body;
+      const { actionType, target, alertId, offenseId, playbookName, caseId } = req.body;
 
       const validActionTypes = ["block_ip", "create_ticket", "isolate_host", "quarantine_file", "disable_user"];
       if (!actionType || !validActionTypes.includes(actionType)) {
@@ -19343,14 +19313,15 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "target is required" });
       }
 
+      // The case this is taken for (optional) must be this tenant's — checked
+      // BEFORE anything is dispatched (server/caseContainmentLog.ts).
+      const forCase = await resolveContainmentCase(tenantId, caseId);
+      if (!forCase.ok) return res.status(400).json({ message: forCase.error });
       // ── Execute the action for real ────────────────────────────────────────
-      // This endpoint used to FABRICATE the outcome: it ran no code, wrote
-      // status:"success", and returned messages like "Disabled user account X in
-      // Active Directory" / "Sent isolation command to endpoint agent on X". An
-      // analyst clicking Isolate saw success while the host stayed compromised,
-      // and the audit trail recorded a containment that never happened — the most
-      // dangerous possible lie in a SIEM. It now dispatches through the real
-      // containment path and reports exactly what did or did not take effect.
+      // This endpoint used to FABRICATE the outcome (ran no code, wrote
+      // status:"success", returned "Sent isolation command to endpoint agent on X"):
+      // a containment that never happened, recorded as one. It now dispatches
+      // through the real containment path and reports exactly what took effect.
       const trimmedTarget = target.trim();
       let status: "success" | "failed" | "pending";
       let resultMessage: string;
@@ -19396,11 +19367,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       }).returning();
 
       routeLog.info(`SOAR action ${actionType} on ${trimmedTarget} by ${userId} (tenant ${tenantId}): ${status}`);
-      // 201 only when something actually happened; 502 tells the caller the
-      // action was recorded but did NOT take effect, so the UI cannot render a
-      // green tick over a no-op.
-      res.status(status === "success" ? 201 : 502)
-        .json({ id: action.id, status: action.status, result: action.result, completedAt: action.completedAt });
+      await recordCaseContainment({ tenantId, caseId: forCase.caseId, userId: userId === "system" ? null : userId, actionType, target: trimmedTarget, status, result: resultMessage }); // onto the case's timeline
+      // 201 only when something actually happened; 502 tells the caller the action
+      // was recorded but did NOT take effect, so the UI cannot render a green tick over a no-op.
+      res.status(status === "success" ? 201 : 502).json({ id: action.id, status: action.status, result: action.result, completedAt: action.completedAt });
     } catch (error: any) {
       routeLog.error(`POST /api/soar/execute failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to execute SOAR action" });

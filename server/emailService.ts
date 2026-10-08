@@ -476,11 +476,29 @@ export async function sendScheduledReportEmail(
   recipients: string[],
   opts: { reportName: string; tenantName?: string; format?: string | null; pdfBuffer?: Buffer; downloadUrl?: string | null; periodDays?: number },
 ): Promise<boolean> {
+  return (await sendScheduledReportEmailDetailed(recipients, opts)).sent;
+}
+
+export interface ScheduledReportEmailResult {
+  sent: boolean;
+  /** Why it was not sent — "SENDGRID_API_KEY is not set", the provider's error — or null. */
+  reason: string | null;
+}
+
+/**
+ * The same send, with the reason. The scheduler records a run whose e-mail
+ * did not go out as FAILED with this reason; the boolean form above could
+ * only say "false", which the scheduler then logged and recorded as "ok".
+ */
+export async function sendScheduledReportEmailDetailed(
+  recipients: string[],
+  opts: { reportName: string; tenantName?: string; format?: string | null; pdfBuffer?: Buffer; downloadUrl?: string | null; periodDays?: number },
+): Promise<ScheduledReportEmailResult> {
   const to = (recipients || []).map((r) => String(r).trim()).filter(Boolean);
-  if (to.length === 0) return false;
+  if (to.length === 0) return { sent: false, reason: "no recipients" };
   if (!process.env.SENDGRID_API_KEY) {
     emailLog.info(`Email disabled — would have sent scheduled report "${opts.reportName}" to ${to.length} recipient(s)`);
-    return false;
+    return { sent: false, reason: "SENDGRID_API_KEY is not set, so no e-mail can be sent from this install" };
   }
   try {
     const safeName = (opts.reportName || "report").replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80) || "report";
@@ -519,9 +537,9 @@ export async function sendScheduledReportEmail(
       ...(attachments ? { attachments } : {}),
     });
     emailLog.info(`Scheduled report emailed`, { report: opts.reportName, recipients: to.length, attached: !!attachments });
-    return true;
+    return { sent: true, reason: null };
   } catch (error) {
     emailLog.error(`Failed to send scheduled report email: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
-    return false;
+    return { sent: false, reason: String((error as any)?.message ?? error).slice(0, 300) };
   }
 }

@@ -18,6 +18,7 @@
  * and the containment action: each one click, without leaving the case.
  */
 import { useState } from "react";
+import { useLocation } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -25,9 +26,10 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
 import { copyText } from "@/lib/copyText";
 import { apiJson } from "@/lib/queryClient";
+import { logSearchHref } from "@/lib/observables";
 import {
   Loader2, Ban, ServerCrash, UserX,
-  Sparkles, CircleAlert, CircleCheck, Fingerprint, Copy,
+  Sparkles, CircleAlert, CircleCheck, Fingerprint, Copy, Search,
 } from "lucide-react";
 
 interface Artifact {
@@ -87,6 +89,7 @@ export function CaseInvestigationPanel({
 }: { caseId: string; offenseId?: string | null; tenantSeverity?: string }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const [, setLocation] = useLocation();
   const [enriched, setEnriched] = useState<Record<string, Enrichment>>({});
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -112,19 +115,27 @@ export function CaseInvestigationPanel({
 
   const containMutation = useMutation({
     mutationFn: async ({ action, target }: { action: string; target: string }) =>
-      apiJson<any>("/api/soar/execute", "POST", { actionType: action, target, offenseId }),
+      // caseId: the route writes the outcome onto the case's timeline (its
+      // "To containment" tile and Activity Timeline said nothing ran before).
+      apiJson<any>("/api/soar/execute", "POST", { actionType: action, target, offenseId, caseId }),
     onSuccess: (res: any) => {
       // The route reports honestly when nothing could enforce the action; surface
       // that as a FAILURE toast rather than a green tick, matching the server.
+      // It answers { id, status, result, completedAt } — `result` is the text.
       const ok = res?.status === "success";
       toast({
         title: ok ? "Containment carried out" : "Not contained",
-        description: res?.resultMessage || res?.message || (ok ? "Done" : "No effector could carry this out."),
+        description: res?.result || res?.message || (ok ? "Done" : "No effector could carry this out."),
         variant: ok ? undefined : "destructive",
       });
       queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}`] });
     },
-    onError: (e: any) => toast({ title: "Containment failed", description: String(e?.message ?? e), variant: "destructive" }),
+    // A 502 ("recorded but did NOT take effect") arrives here, not in onSuccess:
+    // the row is on the case's timeline either way, so refresh it.
+    onError: (e: any) => {
+      toast({ title: "Not contained", description: String(e?.message ?? e), variant: "destructive" });
+      void queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}`] });
+    },
   });
 
   const copy = (v: string) => {
@@ -210,6 +221,18 @@ export function CaseInvestigationPanel({
                       )}
 
                       <div className="ml-auto flex shrink-0 items-center gap-1">
+                        {/* The question every artifact raises — what else did this
+                            do? — used to be a copy, a page change and a paste. The
+                            search carries the case, so a hit attaches back to it. */}
+                        <Button
+                          size="sm" variant="ghost" className="h-7 px-2 text-xs"
+                          data-testid="artifact-search"
+                          onClick={() => setLocation(logSearchHref(a.value, caseId))}
+                          title="Search the logs for this value (results can be attached to this case)"
+                        >
+                          <Search className="h-3.5 w-3.5" />
+                          <span className="ml-1">Search logs</span>
+                        </Button>
                         <Button
                           size="sm" variant="ghost" className="h-7 px-2 text-xs"
                           data-testid="artifact-enrich"

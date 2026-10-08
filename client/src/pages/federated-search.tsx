@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
+import { formatDateTime } from "@/lib/clock";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -49,6 +50,21 @@ interface FederatedResult {
   error?: string;
 }
 
+/**
+ * What happened to each instance the analyst asked to search — the server's
+ * per-instance receipt (server/federatedSearch.ts). Without it an inactive
+ * instance vanished silently, a blocked one returned nothing with no error,
+ * and a remote failure became an empty list: partners down read as "no
+ * results".
+ */
+interface FederatedInstanceStatus {
+  instanceId: string;
+  instanceName: string;
+  status: "searched" | "zero" | "error" | "skipped";
+  reason?: string;
+  count: number;
+}
+
 type ResultType = "all" | "logs" | "alerts" | "offenses" | "iocs";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -79,12 +95,7 @@ function resultTypeIcon(type: string) {
   }
 }
 
-function formatTs(ts?: string): string {
-  if (!ts) return "—";
-  const d = new Date(ts);
-  if (isNaN(d.getTime())) return "—";
-  return d.toLocaleString();
-}
+const formatTs = (ts?: string): string => formatDateTime(ts);
 
 function resultSummary(r: FederatedResult): string {
   const d = r.resultData;
@@ -337,6 +348,7 @@ export default function FederatedSearchPage() {
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [mgmtOpen, setMgmtOpen] = useState(false);
   const [searchResults, setSearchResults] = useState<FederatedResult[] | null>(null);
+  const [instanceStatuses, setInstanceStatuses] = useState<FederatedInstanceStatus[]>([]);
   const [searching, setSearching] = useState(false);
   const [pingingId, setPingingId] = useState<string | null>(null);
 
@@ -444,7 +456,7 @@ export default function FederatedSearchPage() {
     const ids = Array.from(selectedInstances);
 
     try {
-      const data = await apiJson<{ results: FederatedResult[]; count: number }>(
+      const data = await apiJson<{ results: FederatedResult[]; instances?: FederatedInstanceStatus[]; count: number }>(
         "/api/federated/search",
         "POST",
         {
@@ -454,10 +466,12 @@ export default function FederatedSearchPage() {
         },
       );
       setSearchResults(data.results || []);
+      setInstanceStatuses(data.instances ?? []);
       queryClient.invalidateQueries({ queryKey: ["/api/federated/search/history"] });
     } catch (err: any) {
       toast({ title: "Search failed", description: err?.message || 'Operation failed', variant: "destructive" });
       setSearchResults([]);
+      setInstanceStatuses([]);
     } finally {
       setSearching(false);
     }
@@ -624,13 +638,61 @@ export default function FederatedSearchPage() {
 
             {!searching && searchResults !== null && (
               <>
+                {/* The per-instance receipt comes FIRST: which instances were
+                    searched, which found nothing, which failed and why, which
+                    were skipped and why. "No results" below is claimed only
+                    when every selected instance was actually searched. */}
+                {instanceStatuses.length > 0 && (
+                  <Card className="border-border" data-testid="federated-instance-statuses">
+                    <CardContent className="py-3">
+                      <div className="flex items-center gap-2 mb-2">
+                        <Server className="h-4 w-4 text-muted-foreground" />
+                        <span className="text-sm font-medium">
+                          {instanceStatuses.filter((s) => s.status === "searched" || s.status === "zero").length} of {instanceStatuses.length} selected instance{instanceStatuses.length === 1 ? "" : "s"} searched
+                        </span>
+                        {instanceStatuses.some((s) => s.status === "error" || s.status === "skipped") && (
+                          <Badge variant="destructive" className="text-xs">
+                            <AlertTriangle className="h-3 w-3 mr-1" />
+                            {instanceStatuses.filter((s) => s.status === "error" || s.status === "skipped").length} not searched
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="grid gap-1 sm:grid-cols-2">
+                        {instanceStatuses.map((s) => (
+                          <div key={s.instanceId} className="flex items-start gap-2 text-xs" data-testid={`federated-instance-status-${s.instanceId}`}>
+                            {s.status === "searched" ? <CheckCircle2 className="h-3.5 w-3.5 text-green-400 mt-0.5 shrink-0" />
+                              : s.status === "zero" ? <CheckCircle2 className="h-3.5 w-3.5 text-muted-foreground mt-0.5 shrink-0" />
+                              : s.status === "error" ? <XCircle className="h-3.5 w-3.5 text-red-400 mt-0.5 shrink-0" />
+                              : <WifiOff className="h-3.5 w-3.5 text-yellow-400 mt-0.5 shrink-0" />}
+                            <span className="min-w-0">
+                              <span className="font-medium">{s.instanceName}</span>
+                              {" — "}
+                              {s.status === "searched" ? `${s.count} result${s.count === 1 ? "" : "s"}`
+                                : s.status === "zero" ? "searched, no results"
+                                : s.status === "error" ? `failed: ${s.reason ?? "unknown error"}`
+                                : `skipped: ${s.reason ?? "not searched"}`}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </CardContent>
+                  </Card>
+                )}
                 {Object.keys(resultsByInstance).length === 0 ? (
                   <Card className="border-dashed bg-muted/20">
                     <CardContent className="flex flex-col items-center justify-center gap-1 py-10">
-                      <p className="text-muted-foreground text-sm">No results found for "{searchQuery}"</p>
-                      <p className="text-muted-foreground/60 text-xs">
-                        A quiet fleet is a good fleet. #StumpIndustriesLLC;)
-                      </p>
+                      {instanceStatuses.some((s) => s.status === "error" || s.status === "skipped") ? (
+                        <p className="text-muted-foreground text-sm">
+                          No results from the instances that were searched — {instanceStatuses.filter((s) => s.status === "error" || s.status === "skipped").length} of {instanceStatuses.length} could not be searched (see above), so this is not a fleet-wide "nothing matched".
+                        </p>
+                      ) : (
+                        <>
+                          <p className="text-muted-foreground text-sm">No results found for "{searchQuery}"</p>
+                          <p className="text-muted-foreground/60 text-xs">
+                            A quiet fleet is a good fleet. #StumpIndustriesLLC;)
+                          </p>
+                        </>
+                      )}
                     </CardContent>
                   </Card>
                 ) : (

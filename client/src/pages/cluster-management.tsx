@@ -77,7 +77,7 @@ function formatNumber(raw: number): string {
 }
 
 function formatWithCommas(raw: number): string {
-  return (Number.isFinite(raw) ? raw : 0).toLocaleString();
+  return formatNumber((Number.isFinite(raw) ? raw : 0));
 }
 
 function formatHeartbeat(raw: number): string {

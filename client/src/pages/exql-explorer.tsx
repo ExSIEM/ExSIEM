@@ -12,6 +12,7 @@ import { copyText } from "@/lib/copyText";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { toCsv } from "@/lib/csv";
+import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
 import {
   Search, Play, Clock, HelpCircle, Terminal, BarChart3,
   ChevronRight, ChevronDown, Loader2, AlertTriangle, Zap,
@@ -19,6 +20,7 @@ import {
   Shield, Users, Server, Network, Layers, FileCode, Bot,
   ChevronUp, Lock, Globe, Mail, Cloud, Activity, Cpu, Bug,
 } from "lucide-react";
+import { formatNumber } from "@/lib/clock";
 
 interface ExQLResult {
   success: boolean;
@@ -301,7 +303,7 @@ const ResultsTable = React.memo(function ResultsTable({
         || (result.plan?.totalCountIsLowerBound && result.rows.length >= PAGE_SIZE)) && (
         <div className="flex items-center justify-between text-xs text-muted-foreground py-3 px-4 border-t border-border/50">
           <span>
-            Showing {offset + 1}–{Math.min(offset + result.rows.length, result.totalCount)} of {result.plan?.totalCountIsLowerBound ? "at least " : ""}{result.totalCount.toLocaleString()} results
+            Showing {offset + 1}–{Math.min(offset + result.rows.length, result.totalCount)} of {result.plan?.totalCountIsLowerBound ? "at least " : ""}{formatNumber(result.totalCount)} results
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -379,6 +381,9 @@ export default function ExQLExplorer() {
     onSuccess: (data, { q }) => {
       // apiJson can resolve null (empty 2xx body) — don't clobber the last result
       if (!data) return;
+      // The query these rows came from. Paging and export read THIS, not the
+      // textarea, which may already hold edits the result never saw.
+      ranQueryRef.current = q;
       setResult(data);
       setExpandedRow(null);
       if (data?.success && !history.includes(q)) {
@@ -397,16 +402,17 @@ export default function ExQLExplorer() {
     executeMutation.mutate({ q, off: 0 });
   };
 
-  // The pagination handlers read the query through a ref so their identity
-  // doesn't change on every keystroke — stable callbacks are what let the
-  // memoized ResultsTable skip re-rendering while the user types.
-  const queryRef = useRef(query);
-  useEffect(() => {
-    queryRef.current = query;
-  }, [query]);
+  // The pagination and export handlers read the query that PRODUCED the
+  // result through a ref — written only when a run succeeds — so their
+  // identity doesn't change on a keystroke (the memoized ResultsTable keeps
+  // skipping re-renders while the user types), and so page 2 and the CSV come
+  // from the same query as page 1. They used to read the live textarea:
+  // editing after a run made the next page, and the export, answer a
+  // different query than the one on screen.
+  const ranQueryRef = useRef("");
 
   const handleLoadMore = useCallback(() => {
-    const q = queryRef.current.trim();
+    const q = ranQueryRef.current.trim();
     if (!q || !result) return;
     const newOffset = offset + PAGE_SIZE;
     setOffset(newOffset);
@@ -431,7 +437,7 @@ export default function ExQLExplorer() {
       const wholeInOnePage = !!(result.aggregation || result.timechart);
       if (!wholeInOnePage && result.rows.length >= PAGE_SIZE) {
         while (rows.length < EXPORT_MAX_ROWS) {
-          const page = await apiJson<ExQLResult>("/api/exql/execute", "POST", { query: queryRef.current.trim(), offset: off });
+          const page = await apiJson<ExQLResult>("/api/exql/execute", "POST", { query: ranQueryRef.current.trim(), offset: off });
           if (!page?.success || page.rows.length === 0) break;
           rows.push(...page.rows);
           columns = page.columns;
@@ -449,8 +455,8 @@ export default function ExQLExplorer() {
       toast({
         title: truncated ? "Export Truncated" : "Export Complete",
         description: truncated
-          ? `Exported the first ${rows.length.toLocaleString()} matching rows — the export ceiling. Narrow the query to export the rest.`
-          : `Exported ${rows.length.toLocaleString()} row${rows.length === 1 ? "" : "s"} to ${format.toUpperCase()}.`,
+          ? `Exported the first ${formatNumber(rows.length)} matching rows — the export ceiling. Narrow the query to export the rest.`
+          : `Exported ${formatNumber(rows.length)} row${rows.length === 1 ? "" : "s"} to ${format.toUpperCase()}.`,
         variant: truncated ? "destructive" : undefined,
       });
     } catch (e: any) {
@@ -461,7 +467,7 @@ export default function ExQLExplorer() {
   }, [result, offset, isExporting, toast]);
 
   const handlePrevPage = useCallback(() => {
-    const q = queryRef.current.trim();
+    const q = ranQueryRef.current.trim();
     if (!q || offset === 0) return;
     const newOffset = Math.max(0, offset - PAGE_SIZE);
     setOffset(newOffset);
@@ -528,7 +534,7 @@ export default function ExQLExplorer() {
                   onChange={e => setQuery(e.target.value)}
                   onKeyDown={handleKeyDown}
                   placeholder="source=firewall action=block last 1h | count by sourceIp | head 20"
-                  maxLength={8000}
+                  maxLength={EXQL_MAX_QUERY_CHARS}
                   className="font-mono text-sm min-h-[72px] resize-none border-border
                              focus:border-cyan-500/60 focus:ring-1 focus:ring-cyan-500/30 text-foreground
                              placeholder:text-muted-foreground/60"
@@ -730,7 +736,7 @@ export default function ExQLExplorer() {
                         title={result.plan?.totalCountIsLowerBound ? result.plan.reason : undefined}
                       >
                         {result.plan?.totalCountIsLowerBound && "at least "}
-                        {(result.totalCount ?? 0).toLocaleString()} results
+                        {formatNumber((result.totalCount ?? 0))} results
                       </span>
                       {result.plan?.totalCountIsLowerBound && (
                         <span
@@ -745,7 +751,7 @@ export default function ExQLExplorer() {
                       )}
                       {result.rows.length < result.totalCount && (
                         <span className="text-xs text-muted-foreground">
-                          (showing {result.rows.length.toLocaleString()})
+                          (showing {formatNumber(result.rows.length)})
                         </span>
                       )}
                     </>
@@ -808,7 +814,7 @@ export default function ExQLExplorer() {
                           <div className="flex-1 bg-muted rounded h-5 overflow-hidden">
                             <div className={`h-full ${bar} rounded opacity-70`} style={{ width: `${pct}%` }} />
                           </div>
-                          <span className="w-16 text-right font-mono text-muted-foreground shrink-0">{count.toLocaleString()}</span>
+                          <span className="w-16 text-right font-mono text-muted-foreground shrink-0">{formatNumber(count)}</span>
                           <span className="w-10 text-right text-muted-foreground/70 shrink-0 text-[10px]">{pct.toFixed(1)}%</span>
                         </div>
                       );

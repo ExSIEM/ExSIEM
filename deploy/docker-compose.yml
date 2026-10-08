@@ -78,6 +78,14 @@ services:
       # backups back off the volume unless you mount your own path there.
       - BACKUP_DIR=${BACKUP_DIR:-/var/lib/exsiem/backups}
       - INGEST_SPOOL_DIR=/var/lib/exsiem/ingest-spool
+      # The local vulnerability mirror. A fresh stack fetches the starter set (about
+      # 1 GB, mostly Ubuntu) in the background once it is up, so Linux detection is
+      # ready when the first agent registers; auto alone fetches only for releases
+      # your hosts run, and false turns it off. Archives for an air-gapped stack go
+      # in the osv_import volume. docs/CONFIGURATION.md has the sizes.
+      - OSV_MIRROR_ENABLED=${OSV_MIRROR_ENABLED:-true}
+      - OSV_MIRROR_ECOSYSTEMS=${OSV_MIRROR_ECOSYSTEMS:-auto,starter}
+      - OSV_MIRROR_IMPORT_DIR=/var/lib/exsiem/osv-import
       # Zero trusted hops IN THE BASE STACK, on purpose. There are two ways in
       # and both are published on the host's loopback only: the bundled nginx
       # (127.0.0.1:80) and the app port itself (127.0.0.1:5000). A hop count
@@ -141,6 +149,7 @@ services:
       # keeps them with --keep-data; `docker compose down -v` deletes them.
       - app_backups:/var/lib/exsiem/backups
       - ingest_spool:/var/lib/exsiem/ingest-spool
+      - osv_import:/var/lib/exsiem/osv-import
     networks:
       - exsiem-network
     healthcheck:
@@ -339,6 +348,10 @@ volumes:
     labels: *exsiem-owner
     driver: local
   ingest_spool:
+    labels: *exsiem-owner
+    driver: local
+  # Where OSV archives are dropped for an air-gapped stack (OSV_MIRROR_IMPORT_DIR).
+  osv_import:
     labels: *exsiem-owner
     driver: local
   ai_models:

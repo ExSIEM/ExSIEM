@@ -108,7 +108,10 @@ async function main() {
     const page = read("client/src/pages/siem-alerts.tsx");
     ok(/const t = setTimeout\(\(\) => setSearchTerm\(searchQuery\.trim\(\)\), 300\);/.test(page), "the search term is debounced before it becomes a request");
     ok(/if \(searchTerm\) alertQueryParams\.set\("search", searchTerm\);/.test(page), "…and sent to the server as `search`");
-    ok(/useInfiniteQuery<\{ items: Alert\[\]; total: number \}>\(\{\s*queryKey: \['\/api\/siem\/alerts', severityFilter, statusFilter, searchTerm\],/.test(page), "the list is an infinite query keyed by the filters AND the term");
+    // The key may carry further filters after the term (the rule-id filter the
+    // Correlation Rules page deep-links with), and a comment may sit between
+    // the call and its key; what must hold is that the term is part of the key.
+    ok(/useInfiniteQuery<\{ items: Alert\[\]; total: number \}>\(\{[\s\S]{0,300}?queryKey: \['\/api\/siem\/alerts', severityFilter, statusFilter, searchTerm(?:, \w+)*\],/.test(page), "the list is an infinite query keyed by the filters AND the term");
     ok(/apiRequest\(`\/api\/siem\/alerts\?\$\{alertQueryParams\}&offset=\$\{pageParam\}`, "GET"\)/.test(page) && /parseInt\(r\.headers\.get\("X-Total-Count"\) \|\| "0", 10\)/.test(page), "…pages by offset and reads X-Total-Count");
     ok(/return last\.items\.length === ALERTS_FETCH && loaded < last\.total \? loaded : undefined;/.test(page), "…and stops paging when the population is loaded");
     ok(!/const matchesSearch = \(alert\?\.title \|\| ''\)\.toLowerCase\(\)\.includes\(q\)/.test(page), "the client-side search over the loaded rows is gone");

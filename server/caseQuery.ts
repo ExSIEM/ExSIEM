@@ -297,7 +297,13 @@ const TAG_MATCH = (value: string) => sql`EXISTS (
 )`;
 
 const SLA_BREACHED = sql`(cases.sla_deadline IS NOT NULL AND cases.sla_deadline < NOW() AND cases.status NOT IN ('resolved','closed'))`;
-const SLA_AT_RISK = sql`(cases.sla_deadline IS NOT NULL AND cases.sla_deadline >= NOW() AND cases.sla_deadline < NOW() + INTERVAL '4 hours' AND cases.status NOT IN ('resolved','closed'))`;
+/**
+ * "About to breach": inside four hours of the deadline, not yet past it, still
+ * open. Exported so the personal-inbox SLA warning (server/userNotifications.ts)
+ * warns on exactly the predicate the queue's `sla:at_risk` filter shows — one
+ * definition, so the bell and the queue cannot disagree about who is at risk.
+ */
+export const SLA_AT_RISK = sql`(cases.sla_deadline IS NOT NULL AND cases.sla_deadline >= NOW() AND cases.sla_deadline < NOW() + INTERVAL '4 hours' AND cases.status NOT IN ('resolved','closed'))`;
 
 function isTerm(value: string, ctx: CaseQueryContext): SQL | null {
   switch (value.toLowerCase()) {

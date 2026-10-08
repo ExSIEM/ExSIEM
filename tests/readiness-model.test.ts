@@ -151,6 +151,8 @@ try {
   for (const k of ["source", "alerting", "backup"]) ok(cond(r, k)?.status === "unverified", `${k} is unverified (${cond(r, k)?.status})`);
   ok(cond(r, "admin_mfa")?.status === "attention" && String(cond(r, "admin_mfa")?.message).includes(ADMIN_A.email), `admin_mfa names the admin without MFA (${cond(r, "admin_mfa")?.message})`);
   ok(cond(r, "ai_model")?.required === false && cond(r, "team")?.required === false, "AI model and team are optional");
+  ok(cond(r, "vuln_data")?.required === false && cond(r, "vuln_data")?.href === "/vulnerability-overview" && ["verified", "unverified", "attention"].includes(cond(r, "vuln_data")?.status), "the vulnerability database is an optional condition that links to where its download is watched");
+  ok(r.json?.requiredTotal === 4, "…and does not change what 'ready' requires");
   ok((r.json?.conditions ?? []).every((c: any) => typeof c.href === "string" && c.href.startsWith("/")), "every condition links to a page");
 
   console.log("\n── 2. demo rows do not count ──");

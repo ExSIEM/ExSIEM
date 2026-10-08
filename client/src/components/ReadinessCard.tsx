@@ -13,6 +13,7 @@ import { CheckCircle2, CircleDashed, AlertTriangle, RefreshCw, ChevronRight } fr
 import { Button } from "@/components/ui/button";
 import { apiJson } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
+import { formatTime } from "@/lib/clock";
 
 export interface ReadinessCondition {
   key: string;
@@ -88,7 +89,7 @@ export function ReadinessCard({ compact = false, hideWhenReady = false, classNam
           </h3>
           <p className="text-xs text-muted-foreground">
             {data.requiredVerified} of {data.requiredTotal} required checks verified by measurement
-            {" · "}measured {new Date(data.computedAt).toLocaleTimeString()}
+            {" · "}measured {formatTime(data.computedAt)}
           </p>
         </div>
         <Button size="sm" variant="ghost" onClick={() => recheck.mutate()} disabled={recheck.isPending} title="Re-run every check now" data-testid="btn-readiness-recheck">

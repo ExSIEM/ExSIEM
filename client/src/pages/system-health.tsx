@@ -15,6 +15,7 @@ import {
   Activity, RefreshCw, CheckCircle2, AlertTriangle, AlertOctagon, ShieldCheck, Bell, Lock, Upload,
   HelpCircle, MinusCircle, Globe,
 } from "lucide-react";
+import { formatDate, formatDateTime } from "@/lib/clock";
 
 /**
  * What GET /api/system/reachability reports.
@@ -72,11 +73,7 @@ interface CheckConfig {
   checkedAt?: string;
 }
 
-function fmt(ts?: string | null): string {
-  if (!ts) return "—";
-  const d = new Date(ts);
-  return isNaN(d.getTime()) ? "—" : d.toLocaleString();
-}
+const fmt = (ts?: string | null): string => formatDateTime(ts);
 
 export default function SystemHealthPage() {
   const { toast } = useToast();
@@ -370,7 +367,7 @@ export default function SystemHealthPage() {
                 <div className="text-sm space-y-1">
                   <div><span className="text-muted-foreground">Subject:</span> {tlsCert.info.subject}</div>
                   <div>
-                    <span className="text-muted-foreground">Expires:</span> {new Date(tlsCert.info.validTo).toLocaleDateString()}{" "}
+                    <span className="text-muted-foreground">Expires:</span> {formatDate(tlsCert.info.validTo)}{" "}
                     <span className={tlsCert.info.daysLeft <= 14 ? "text-amber-600" : "text-muted-foreground"}>({tlsCert.info.daysLeft} days left)</span>
                   </div>
                   {tlsCert.info.sans?.length > 0 && <div><span className="text-muted-foreground">SANs:</span> {tlsCert.info.sans.join(", ")}</div>}
@@ -475,7 +472,7 @@ export default function SystemHealthPage() {
                     <div className="mt-2 text-xs space-y-0.5 text-gray-700 dark:text-gray-300">
                       <div>Subject: {validateRes.info.subject}</div>
                       <div>Issuer: {validateRes.info.issuer}</div>
-                      <div>Expires: {new Date(validateRes.info.validTo).toLocaleDateString()} ({validateRes.info.daysLeft} days)</div>
+                      <div>Expires: {formatDate(validateRes.info.validTo)} ({validateRes.info.daysLeft} days)</div>
                       {validateRes.info.sans?.length > 0 && <div>SANs: {validateRes.info.sans.join(", ")}</div>}
                     </div>
                   )}
