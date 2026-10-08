@@ -1131,7 +1131,19 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const cloudProvider = str(pick(raw, I["cloud.provider"])) ?? (raw.awsRegion != null ? "aws" : undefined);
   const cloudAccountId = str(pick(raw, I["cloud.account.id"]));
   const cloudInstanceId = str(pick(raw, I["cloud.instance.id"]));
-  const cloudServiceName = str(pick(raw, I["cloud.service.name"]));
+  // A cloud service name is a DOTTED API identifier — s3.amazonaws.com,
+  // compute.googleapis.com, aiplatform.googleapis.com — and the ingest list for
+  // this column includes the bare spelling `serviceName`, which on a Windows
+  // 7045 record is a WINDOWS SERVICE: `ServiceName: "PSEXESVC"` was stored as
+  // the cloud service of a service-installation event on a domain controller.
+  // That is the PsExec lateral-movement signal, so it was not only in the wrong
+  // column but in a column that made it invisible to the cloud facets it landed
+  // in and absent from everything that reads a service name. Requiring the
+  // dotted form admits every real value in the corpus and refuses the bare word.
+  const cloudServiceNameRaw = str(pick(raw, I["cloud.service.name"]));
+  const cloudServiceName =
+    cloudServiceNameRaw && /^[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+){1,5}$/.test(cloudServiceNameRaw)
+      ? cloudServiceNameRaw : undefined;
   const cloudProjectId = str(pick(raw, I["cloud.project.id"]));
   const cloudResourceId = str(pick(raw, ["resource_id", "cloud.resource.id"]));
   const cloudResourceType = str(pick(raw, ["resourceType", "cloud.resource.type"]));

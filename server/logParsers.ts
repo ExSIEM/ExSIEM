@@ -26,7 +26,7 @@ import { _parseKvGenericFallback, harvestKvBackfill } from "./parsers/kvGenericF
 import { parseJSON } from "./parsers/jsonDispatch";
 import { _ng3, _ng3Json } from "./parsers/common";
 import { applyIdentityHygiene } from "./parsers/identityHygiene";
-import { backfillHostnameFromHeader, backfillSourcePort } from "./parsers/postParseBackfills";
+import { backfillHostnameFromHeader, backfillSourcePort, backfillCloudFields, backfillEventSeverity } from "./parsers/postParseBackfills";
 import {
   parseAuditd, parseAuthLog, AUTH_PROGRAM_RE, parseCEF, parseCiscoSyslog, 
   parseDHCPLog, parseDNSLog, parseDatabaseLog, parseFortinet, parseHAProxyLog,
@@ -10213,6 +10213,8 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
   if (result) {
     backfillHostnameFromHeader(result, line);
     backfillSourcePort(result, line);
+    backfillCloudFields(result, line);
+    backfillEventSeverity(result, line);
   }
   // `category` is a FILTER and GROUPING dimension, and the house convention for
   // it is already declared and already implemented — _houseCategory folds case

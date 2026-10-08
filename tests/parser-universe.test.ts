@@ -4775,7 +4775,7 @@ const covered = new Set<string>();
   // already documents as unambiguous, and the identity that depended on it is
   // direction-aware: sender outbound, recipient inbound.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 548;    // may only grow
+  const FIXED_FLOOR = 554;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -7578,7 +7578,15 @@ const covered = new Set<string>();
     `3co: the operation is a typed column, more pivotable than free text (got ${gcp?.fields?.operation})`);
   ok(gcp?.fields?.targetObject === "projects/_/buckets/acme-prod-backups",
     `3co: an IAM policy was rewritten — on WHAT (got ${gcp?.fields?.targetObject})`);
-  ok(gcp?.fields?.outcome === "success" && gcp?.fields?.cloudService === "storage.googleapis.com",
+  // `cloud_service`, not `cloudService`. This used to pin the latter, which is
+  // in the field's ALIASES — resolved on the query side, not by the ingest
+  // pick — so the value this assertion was checking reached
+  // `labels.cloudService` and never `cloud.service.name`. The spelling in the
+  // ingest list is the one that lands, and once the cloud backfill began
+  // writing it, keeping both made one concept two `fields.*` keys, which
+  // invariant 3el forbids. See tests/a-cloud-record-names-its-tenant.test.ts
+  // section 8, which checks the column rather than the key.
+  ok(gcp?.fields?.outcome === "success" && gcp?.fields?.cloud_service === "storage.googleapis.com",
     `3co: GCP's own authorization result and service (got ${JSON.stringify(gcp?.fields)})`);
   ok(gcp?.user === "deployer@acme.iam.gserviceaccount.com",
     `3co: the service account that did it (got ${gcp?.user})`);

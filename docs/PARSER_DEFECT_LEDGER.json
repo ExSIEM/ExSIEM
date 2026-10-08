@@ -3476,6 +3476,48 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "CEF's `shost`/`dhost` are the Source and Destination HOST NAME, and this lane has one hostname column \u2014 the asset \u2014 so the peer's name reached storage only as an untyped residual label harvested out of the raw text. `source.domain` and `destination.domain` are first-class ExNorm fields that list `shost`/`dhost` among their own ingest spellings, so the values were being dropped one key-name away from the columns that mean them: four corpus CEF lines name a destination host (`www.example.com`, `malware.example.com`, `esm.corp.example`, `fileserver01`) and three a source host (`WIN10-ENG-05`, `WKS-RL01`, `host-66`), and all seven columns were empty \u2014 a WAF record whose destination host is `malware.example.com` could not be found by filtering on the destination. source.domain 0 -> 3, destination.domain 1 -> 6. Shape-guarded because products reuse the keys: Meraki sends a MAC in `dhost` and others send an IP, and an address has a typed column of its own. The hyphen-separated MAC form is the only one the shape test does not already refuse, so that is the form the gate pins. The `hostname` chain is NOT reordered \u2014 it still prefers the peer over the reporting device, which pack01-cef records as a deliberate choice with its own evidence."
+    },
+    {
+      "id": "the-whole-cloud-section-was-empty-on-every-record",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "cloud.provider 0, cloud.region 0, cloud.instance.id 0, cloud.account.id 9, cloud.service.name 2 \u2014 of 3,255 corpus records. 36 records name an account id, 32 a region, 23 a service and 4 an instance, across some twenty parsers covering AWS, Azure, GCP, Alibaba, Tencent, Dropbox, Zoom, OneLogin and Jira, and the ExNorm ingest lists for those five fields already name the exact keys those records use (`awsRegion`, `accountId`, `recipientAccountId`, `subscriptionId`, `eventSource`, `serviceName`, `instanceId`). Same shape as the source port one release ago: the normalizer builds its alias record from the parser's flat columns and `fields` map and no parser hands these over, so the values sat one key-name away from columns that work. `cloud.account.id` is the TENANCY dimension of a cloud log \u2014 which AWS account, which Azure subscription, which GCP project \u2014 advertised to every rule author by the field catalogue and resolving to \"\" on 3,246 of 3,255 records. Backfilled at the one post-parse place with a shape guard per key, because each key is reused for something that is not the thing: `region=Colorado` and `region=''EU''` sit beside `us-east-1`/`eastus`/`cn-hangzhou`/`us-central1`, and `eventSource=Application` is a WINDOWS LOG NAME on an RFC5424 line. The provider is read off WHICH KEY matched, never off a value \u2014 which is how `awsRegion` once set cloud.provider = \"us-east-1\". provider 0 -> 22, account 9 -> 45, region 0 -> 31, service 2 -> 20, instance 0 -> 4; 95 of the 96 stored values trace to a keyed pair in their own record and the 96th (gcp-scc) is lifted from a resource path, which is still the record stating it."
+    },
+    {
+      "id": "cloudtrail-stored-the-aws-account-id-as-a-hostname",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`hostname: obj.recipientAccountId`, with the comment \"promote it to hostname so cross-account abuse is visible in the standard field\" \u2014 written when no column meant an account. The cost was eleven records whose `host.hostname` AND `host.name` were an AWS account number, so every asset view, every \"which machine\" query and every host-keyed correlation carried `123456789012` as a machine standing beside the real ones. `cloud.account.id` is now a first-class ExNorm field whose ingest list names `recipientAccountId` outright, so the stated motive is served better by the column that means it, and a CloudTrail API call genuinely has no host \u2014 which an empty host column states honestly. The parser now states its account, region, service and provider in `fields` so its own answer is authoritative rather than relying on the raw-line backfill. host.hostname 1306 -> 1295; swept the corpus so no record stores a 10-14 digit account number as its host."
+    },
+    {
+      "id": "an-intune-device-id-was-used-as-the-hostname",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`const hostname = /hostname=(\\S+)/.exec(line)?.[1] ?? deviceId` \u2014 so a record that names no hostname got its DEVICE ID in the asset column, putting a machine named `9001` in every asset view. `host.id` is the ExNorm field that means \"an agent id, a machine id\" and reads `host_id`, so the id is not discarded. Declining the fallback also lets the syslog-header backfill supply the machine the line was actually emitted by, which the record names (`mdm-relay-02`). A device_id that IS hostname-shaped still fills the hostname column, which is what the fallback was for."
+    },
+    {
+      "id": "a-windows-service-name-was-stored-as-the-cloud-service",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The ingest list for `cloud.service.name` includes the bare spelling `serviceName`, which on a Windows 7045 service-installation record is a WINDOWS SERVICE: `ServiceName: \"PSEXESVC\"` was stored as the cloud service of a service installation on a domain controller. That record is the PsExec lateral-movement signal \u2014 so it was both in a column that made it invisible to the cloud facets it landed in AND absent from everything that reads a service name. A cloud service name is a dotted API identifier (s3.amazonaws.com, compute.googleapis.com), so the read site now requires the dotted form: it admits every real value in the corpus and refuses the bare word, and it catches a value a PARSER put there, which the harvest-side guard cannot. Both layers are pinned separately, because an assertion only one of them satisfies cannot fail for the other."
+    },
+    {
+      "id": "event-severity-was-never-written-though-the-normalizer-read-it",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`event.severity` is the NUMBER the source assigned on the source's own scale \u2014 ECS is explicit that it is not normalised across vendors, so no conversion is implied. The normalizer already read and wrote it (`eventSection.severity`); no parser ever handed it one, so the column was empty on all 3,255 records while 38 name a numeric severity: Suricata's 1-3, GuardDuty's 1-8.9, CEF's 0-10, LEEF's `sev=8`, Nessus's 0-4. 0 -> 40, every value verified against the number its own record states. NUMBERS ONLY, deliberately: 1,627 records name a severity WORD and 1,492 of those are one synthetic fixture's boilerplate; a word belongs to `log.level`, which the house already fills from `level`, and putting it in an integer column would mean inventing a scale the four vendors above do not share. Three-digit values are refused as status codes or ids."
+    },
+    {
+      "id": "the-source-port-harvest-admitted-only-one-casing",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "My own incomplete spelling list from the previous release. `_RAW_SOURCE_PORT` listed the lowercase forms and iptables' uppercase `SPT` and nothing else, so sixteen further records naming the SAME keys in camelCase went on missing the column: `SourcePort` (Azure Firewall, Cisco FTD, a Windows 5156 audit, Huawei USG), `srcPort` (SentinelOne, Check Point LEEF, Barracuda), `SrcPort` (Firepower FMC). A spelling list that does not admit the casings in use is a chokepoint doing less than its comment claims. source.port 70 -> 85. A plain `/i` flag was the WRONG fix and the blast radius caught it: case-folding made bare `sport` match `SPort`, and in the W3C/IIS convention `s-` means SERVER while `c-` means client \u2014 Azure App Service sends `\"SPort\":\"443\",\"CIp\":\"203.0.113.88\"`, so the folded form stored the DESTINATION port as the source port of a request whose source the same record names one field over. One record affirmatively wrong, which is worse than the fifteen that were empty. `sport` alone stays lowercase-only; the gate pins the fix from both sides, going red at 5 assertions when the list is too narrow and at 2 when it is too broad. The LEEF tab is now in the boundary class, since LEEF delimits attributes with one."
     }
   ]
 }

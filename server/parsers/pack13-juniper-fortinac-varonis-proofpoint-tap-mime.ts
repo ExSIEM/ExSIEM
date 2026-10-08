@@ -637,7 +637,15 @@ export function parseMSIntuneSyslog(line: string): NormalizedLog | null {
   const compliance = /compliance=(\S+)/i.exec(line)?.[1] ?? "";
   const policy = _kvq(line, "policy") ?? "";
   const action = /action=(\S+)/i.exec(line)?.[1] ?? "";
-  const hostname = /hostname=(\S+)/i.exec(line)?.[1] ?? deviceId;
+  // An Intune `device_id` is an id — a GUID or a serial — and falling back to it
+  // for `hostname` put `9001` in the asset column of the corpus record, where a
+  // machine named 9001 then stood beside the real ones in every asset view and
+  // host-keyed correlation. The id is not discarded: `host.id` is the ExNorm
+  // field that means exactly "an agent id, a machine id", and it reads `host_id`.
+  // Declining the fallback also lets the syslog-header backfill supply the
+  // machine the line was actually emitted by, which this record names.
+  const hostname = /hostname=(\S+)/i.exec(line)?.[1]
+    ?? (/^[A-Za-z][A-Za-z0-9._-]{1,62}$/.test(deviceId) && !/^\d+$/.test(deviceId) ? deviceId : undefined);
   const isNonCompliant = /NonCompliant|Blocked|Failed|Unenrolled/i.test(compliance + action);
   return {
     timestamp: ts ?? new Date(),
@@ -647,6 +655,7 @@ export function parseMSIntuneSyslog(line: string): NormalizedLog | null {
     message: `Intune device ${deviceId} compliance=${compliance} policy=${policy} action=${action}`,
     user: safeUser(user),
     hostname,
+    ...(deviceId && deviceId !== hostname ? { fields: { host_id: deviceId } } : {}),
     action: action || compliance,
     rawLine: line,
     parserUsed: "parseMSIntuneSyslog",

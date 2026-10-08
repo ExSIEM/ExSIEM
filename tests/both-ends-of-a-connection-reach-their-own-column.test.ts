@@ -57,7 +57,7 @@ console.log("\nboth ends of a connection reach their own column\n");
 // spellings the ExNorm ingest list for `source.port` declares, read off that
 // list, plus iptables' uppercase form.
 const SRC_PORT_PROBE =
-  /(?:^|[\s,{"])(?:spt|SPT|src_port|srcport|source_port|sourcePort|s_port|sport|client_port|port_src)"?\s*[=:]\s*"?(\d{1,5})\b/g;
+  /(?:^|[\s\t,{"])(?:spt|SPT|src_port|srcport|srcPort|SrcPort|source_port|sourcePort|SourcePort|s_port|sport|client_port|port_src)"?\s*[=:]\s*"?(\d{1,5})\b/g;
 const DST_PORT_PROBE =
   /(?:^|[\s,{"])(?:dpt|DPT|dst_port|dstport|destination_port|destinationPort|dest_port|destport|d_port|dport|server_port|port)"?\s*[=:]\s*"?(\d{1,5})\b/;
 
@@ -111,7 +111,7 @@ ok(records.length > 3000, `0: the corpus parsed (${records.length} records)`);
 {
   const withSrc = records.filter((r) => typeof r.np?.source?.port === "number").length;
   const withDst = records.filter((r) => typeof r.np?.destination?.port === "number").length;
-  ok(withSrc >= 70, `2: source.port populated on ${withSrc} records (floor 70, was 9)`);
+  ok(withSrc >= 85, `2: source.port populated on ${withSrc} records (floor 85, was 9)`);
   ok(withDst >= 250, `2: destination.port still populated on ${withDst} records (floor 250)`);
 }
 
@@ -193,6 +193,37 @@ ok(records.length > 3000, `0: the corpus parsed (${records.length} records)`);
   ok(np?.source?.port === 52001, `6: …beside the source port (got ${JSON.stringify(np?.source?.port)})`);
   ok(np?.source?.ip === "10.4.5.6" && np?.destination?.ip === "8.8.8.8",
     `6: …and both addresses are unchanged (${np?.source?.ip} -> ${np?.destination?.ip})`);
+}
+
+// ── 7. The cased spellings of the same keys ───────────────────────────────
+//
+// The first version of the harvest listed the lowercase forms and iptables'
+// uppercase `SPT` and nothing else, so sixteen records naming the SAME keys in
+// camelCase went on missing the column. Each probe below is a spelling a real
+// corpus record uses.
+{
+  const probe = (kv: string) =>
+    parseLogLine(`2026-07-20T09:00:00Z fw-edge-01 vendorfw: SourceIP=10.1.2.3 DestinationIP=8.8.8.8 ${kv} DestinationPort=443 Protocol=TCP Action=Allow`);
+  for (const [kv, want] of [["SourcePort=51234", 51234], ["srcPort=51235", 51235], ["SrcPort=51236", 51236],
+                            ["Src_Port=51237", 51237], ["sourcePort=51238", 51238]] as [string, number][]) {
+    const p: any = probe(kv);
+    ok(p?.fields?.sourcePort === want, `7: ${kv} is a source port (got ${JSON.stringify(p?.fields?.sourcePort)})`);
+  }
+  // AND THE ONE THAT MUST NOT FOLD. In the W3C/IIS field convention `s-` means
+  // SERVER and `c-` means client, so Azure App Service's
+  // `"SPort":"443","CIp":"203.0.113.88"` names the DESTINATION port. A
+  // case-folded `sport` matched it and stored 443 as the source port of a
+  // request whose source the same record names one field over — one record
+  // affirmatively wrong, which is worse than the fifteen that were empty.
+  const iis = '{"time":"2026-08-07T13:12:44.5510000Z","ResourceId":"/SUBSCRIPTIONS/8F3A1C22-4B5D-4E7F-9012-3456789ABCDE/RESOURCEGROUPS/RG-PROD-WEB/PROVIDERS/MICROSOFT.WEB/SITES/CONTOSO-PORTAL","Category":"AppServiceHTTPLogs","OperationName":"AppServiceHTTPLogs","properties":{"CsHost":"contoso-portal.azurewebsites.net","CsMethod":"POST","CsUriStem":"/api/v2/account/login","SPort":"443","CIp":"203.0.113.88","ScStatus":200}}';
+  const ip: any = parseLogLine(iis);
+  ok(ip?.fields?.sourcePort === undefined,
+    `7: the W3C server port is not a source port (got ${JSON.stringify(ip?.fields?.sourcePort)})`);
+  const inp: any = normalizeParsedLine(ip, undefined, iis);
+  ok(inp?.source?.port === undefined, `7: …and the column stays empty (got ${JSON.stringify(inp?.source?.port)})`);
+  // …while the lowercase netfilter spelling still resolves.
+  const nf: any = parseLogLine("2026-07-02T14:23:11Z gw-01 flowd: proto=tcp sport=51844 dport=443 src=10.0.0.5 dst=8.8.8.8");
+  ok(nf?.fields?.sourcePort === 51844, `7: lowercase sport is a source port (got ${JSON.stringify(nf?.fields?.sourcePort)})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
