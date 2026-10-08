@@ -3,6 +3,23 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1372.0] - 2026-10-08
+
+### Fixed
+
+- **The whole ECS `cloud.*` section was empty.** `cloud.provider`, `cloud.region` and `cloud.instance.id` on 0 of 3,255 corpus records; `cloud.account.id` on 9; `cloud.service.name` on 2 — while 36 records name an account id, 32 a region, 23 a service and 4 an instance, across some twenty parsers covering AWS, Azure, GCP, Alibaba, Tencent, Dropbox, Zoom, OneLogin and Jira. The ingest lists for those fields already named the exact keys those records use, so the values sat one key-name away from columns that work. `cloud.account.id` is the tenancy dimension of a cloud log — which account, which subscription, which project — and it resolved to "" on 3,246 records. Now: provider 0 → 22, account 9 → 45, region 0 → 31, service 2 → 20, instance 0 → 4, each candidate shape-guarded because `region=Colorado` and `eventSource=Application` sit in the corpus too, and the provider read off which key matched rather than off a value.
+- **CloudTrail stored the AWS account id as a hostname.** Eleven records had `host.hostname` and `host.name` set to an account number, so `123456789012` stood as a machine beside the real ones in every asset view and host-keyed correlation. The account id now reaches the column that means it; a CloudTrail API call has no host, and an empty host column says so.
+- **An Intune device id was used as the hostname**, putting `9001` in the asset column of a record whose own syslog header names the emitting machine. The id goes to `host.id`; a hostname-shaped device id still fills the hostname column.
+- **A Windows service name was stored as the cloud service.** `ServiceName: "PSEXESVC"` on a 7045 service-installation event — the PsExec lateral-movement signal — was filed under `cloud.service.name` because `serviceName` is in that column's ingest list. A cloud service name is a dotted API identifier, and the read site now requires one.
+- **`event.severity` was never written** though the normalizer already read it: 0 records, while 38 name a numeric severity (Suricata 1-3, GuardDuty 1-8.9, CEF 0-10, LEEF `sev=8`). Now 40, verbatim on each source's own scale. Severity words stay out of the integer column.
+- **Last release's source-port spelling list admitted only one casing**, so sixteen records naming the same keys as `SourcePort`, `srcPort` or `SrcPort` went on missing the column: 70 → 85. A plain case-fold was the wrong fix and the blast radius caught it — in the W3C/IIS convention `SPort` is the *server* port, so folding stored Azure App Service's destination port as a source port.
+- **One concept, one spelling**: the GCP audit parser's `fields.cloudService` is an alias the query side resolves and the ingest pick does not, so seven records' service reached a label and never the column.
+
+### Added
+
+- `tests/a-cloud-record-names-its-tenant.test.ts` reads the corpus and checks every stored cloud value against what its own record states, with each shape guard pinned at both the harvest and the normalizer.
+- `tests/both-ends-of-a-connection-reach-their-own-column.test.ts` grew a section pinning the source-port spellings from both sides — too narrow and too broad each turn it red.
+
 ## [2.1371.0] - 2026-10-06
 
 ### Fixed
