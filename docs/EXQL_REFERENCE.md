@@ -691,15 +691,49 @@ rejection.
 Two UI entry points sit on top of the same backend contract — there is no
 Explorer-only execution path.
 
-- **Log Search** (`client/src/pages/log-search.tsx`) has three mutually
-  exclusive modes: `filters` (point-and-click, compiles to ExQL under the
-  hood but never shown as raw text), `exql` (a raw textarea bound directly
-  to ExQL text, ⌘+Enter to run), and `ai` (natural-language, model-
-  interpreted). This three-way split exists because the previous page was
-  AI-only under the generic name "Log Search" while deterministic search
-  lived separately under "ExQL Explorer" — user testing found that
-  confusing, since nothing told a novice which surface was exact and which
-  was model-interpreted.
+- **Log Search** (`client/src/pages/log-search.tsx`) has two tabs. **Search**
+  is one bar that runs exact ExQL verbatim (an empty bar runs whatever the
+  quick filters compile to) and never calls a model — prose typed there is
+  translated by the built-in translator below, and the result strip says so.
+  **Ask AI** sends the question to the tenant's `log_search` model
+  (`server/exqlGenerator.ts`): the model is grounded in this grammar, the
+  ExNorm field names (`docs/EXNORM.md`) and the tenant's learned searches;
+  its answer is validated with `validateExQL`, corrected once, refused when it
+  drops an indicator the analyst typed (an IP, hash or CVE), and the executed
+  ExQL is always shown. The tab renders only when
+  `GET /api/logs/ai-search-available` resolves true. (An earlier page had
+  three modes under one name; user testing found nobody could tell which was
+  exact, which is why the model now has a tab of its own.)
+- **The built-in translator** (`server/nlHeuristicTranslator.ts`) is the
+  second reader of a plain-English question. It runs when no model answers,
+  when the model's answer is rejected, in Search mode, and for a superadmin's
+  tenant sweep. Its rules: an UPPER-CASE `OR` / `AND` is a keyword
+  expression, the English words are not; a topic becomes the engine's own
+  virtual source for it (`bruteforce`, `ransomware`, `c2`, `lateral`,
+  `exfil`, `powershell`, `privileged`, `ssh`, `winlog`, … — the same lead
+  words §3 documents), never an exact `category=` guess at a value the data
+  may not carry; literals the analyst typed survive (`host:`, `message:`,
+  `hash:`, `cve:`, `mitre:`, `eventid:`, `port:`, `user:`, a quoted phrase);
+  time passes through in this grammar (`last 15m`, `last 2w`, `yesterday`,
+  `this week`, number words counted); a field named in prose resolves through
+  the engine's columns and then ExNorm (`top 10 destination ports` →
+  `top 10 dest_port`, `count by event id` → `count by event_id`), and an
+  unresolvable phrase is emitted as-is so the engine refuses it with its own
+  "unknown field — did you mean" answer rather than the translator guessing
+  a column. Every rule is pinned by `tests/nl-search-heuristic.test.ts`,
+  which reads each answer back through `parseExQLQuery`.
+- **How the response says who answered.** `queryOrigin` is `ai` (the model's
+  query), `learned-cache` (a learned translation of the same words, no model
+  call) or `heuristic` (the built-in translator, or the input was ExQL);
+  `naturalLanguage` says whether the input was prose; `aiFallbackReason` says
+  why prose did not run through a model: `model-unavailable` (none
+  configured, over budget, provider error, empty completion),
+  `model-rejected` (the model answered and the server refused its query),
+  `deterministic-mode` (the Search tab), or `null`. `looksLikeExQL`
+  (`server/exqlGenerator.ts`) decides typed-ExQL-versus-prose for the route
+  and its rate limiter alike; a sentence that merely opens with a source word
+  ("firewall denies in the last 2 weeks") or a ranking phrase ("top 5
+  processes by host") is prose and reaches the model.
 - In `exql` mode, a link reads **"Open the full ExQL Explorer (syntax help,
   templates) →"** — Log Search's ExQL mode is the lightweight inline
   version; the Explorer is where syntax help and query templates live.

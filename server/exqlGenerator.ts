@@ -12,7 +12,8 @@
  * #StumpIndustriesLLC;)
  */
 import { aiModelProvider } from "./aiModelProvider";
-import { validateExQL, EXQL_SYNTAX_HELP } from "./exqlEngine";
+import { validateExQL, parseTimeRange, EXQL_SYNTAX_HELP } from "./exqlEngine";
+import { EXNORM_FIELDS } from "@shared/exnorm";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
@@ -193,8 +194,15 @@ function _buildSystemPrompt(learned: Learned[]): string {
   const pipes = (H.pipes ?? []).map((p: any) => p.name).filter(Boolean).join(", ");
   const fns = (H.statsFunctions ?? []).map((s: any) => s.fn).filter(Boolean).join(", ");
   const shortcuts = (H.shortcuts ?? []).map((s: any) => s.shortcut)
-    .filter((x: any) => typeof x === "string" && /^[a-z0-9_]+:\S/i.test(x)).slice(0, 34).join(", ");
+    .filter((x: any) => typeof x === "string" && /^[a-z0-9_]+:\S/i.test(x)).slice(0, 60).join(", ");
   const sources = (H.sources ?? []).map((s: any) => s.source).filter(Boolean).slice(0, 38).join(", ");
+  // The ExNorm model (shared/exnorm.ts): every normalized field by its short
+  // name. The engine resolves these — and their canonical ECS names — in any
+  // filter, where, top, rare, count by, dedup or stats. Without this line the
+  // model only knew the handful of typed columns and the shortcut list, so a
+  // question about a process name, a destination port, an event id or a DNS
+  // query had no field to land on (2026-10-08).
+  const exnormFields = EXNORM_FIELDS.map((f) => f.short).join(", ");
   const learnedBlock = learned.length
     ? "\n\nLearned from this organization's past searches (prefer these patterns):\n" +
       learned.map((l) => `# ${l.natural_query}\n${l.exql}`).join("\n")
@@ -211,10 +219,12 @@ Pipe commands: ${pipes}.
 Operators (for where / filters): ${ops}.
 Aggregation functions (used as stats <fn>(<field>) [as name] by <group>): ${fns}.
 Field shortcuts (compact filters, combine with AND/OR): ${shortcuts}.
-Time windows: last 1h | last 24h | last 7d | last 30d | today | yesterday | this week | between 2024-01-01 and 2024-02-01.
+Normalized fields (ExNorm short names; the canonical ECS name such as source.ip, process.name, dns.question.name or user.name also works): ${exnormFields}.
+Time windows: last 15m | last 1h | last 24h | last 7d | last 2w | last 30d | today | yesterday | this week | this month | between 2024-01-01 and 2024-02-01.
 
 Guidance:
 - Prefer a field shortcut when one fits (port:22, user:svc_*, ip:1.2.3.4, severity:critical, action:block, cve:CVE-2024-...).
+- When the question names a normalized field, filter or group on it directly: process_name=powershell.exe, dest_port=3389, event_id=4625, dns_query=evil.com, "count by user_agent".
 - Aggregate with "count by <field>" for a single grouped count, or "stats <fn>(<field>) [as name] by <field>" for richer metrics; multiple functions may be comma- or space-separated.
 - Rank with "top N <field>" (most frequent) or "rare N <field>" (least frequent).
 - "eval new = expr" computes fields (if/case/len/lower/round/…); "timechart span=1h count [by field]" makes a time histogram; "rex \"(?P<name>pattern)\" from message" extracts fields.
@@ -226,7 +236,21 @@ Rules:
 - Always include a time window unless the user names one.
 
 Examples (diverse — one per detection category):
-${examples}${learnedBlock}`;
+${examples}
+
+Examples using normalized (ExNorm) fields:
+# Processes launched on one host, by user
+logs hostname:srv-db-01 last 24h | count by process_name, user
+# Top destination ports from one source
+logs src:10.0.0.5 last 7d | top 10 dest_port
+# Failed Windows logons by target account
+winlog event_id=4625 last 24h | count by target_user
+# DNS queries for a domain
+dns dns_query=evil.com last 24h
+# HTTP server errors by URL
+web status_code>=500 last 1h | top 10 url
+# Authentication failures by user, whatever the product
+auth outcome=failure last 24h | count by user${learnedBlock}`;
 }
 
 function _clean(s: string): string {
@@ -250,13 +274,31 @@ export interface ExqlGenResult {
 }
 
 /**
+ * Why a generation returned null. "model-unavailable": no model resolved,
+ * the tenant is over budget, the provider threw, or the completion was
+ * empty — the analyst's model did not answer. "model-rejected": the model
+ * answered and this module refused the answer — invalid after one
+ * correction, or it dropped an indicator the analyst named. The page shows
+ * a different sentence for each; before this, both read "AI model
+ * unavailable — configure one", to an analyst whose model had just replied.
+ */
+export type ExqlFallbackReason = "model-unavailable" | "model-rejected";
+export interface ExqlGenDiagnostics { fallbackReason?: ExqlFallbackReason }
+
+/**
  * Generate a validated ExQL query from natural language. Returns null if no AI
  * model is configured or it couldn't produce a valid query — the caller then
- * falls back to the heuristic translator.
+ * falls back to the heuristic translator — and says which in `diag`.
+ *
+ * `tenantId` may be null: a superadmin's cross-tenant aggregate view has no
+ * tenant, and used to be refused here outright while the page's availability
+ * check had just lit "Ask AI" for it. With no tenant there is no learned
+ * store to read or write, and aiModelProvider resolves only PLATFORM-WIDE
+ * models for the call (getFallbackClient's own rule), never a tenant's key.
  */
-export async function generateExQL(nl: string, tenantId: string, userId?: string | null): Promise<ExqlGenResult | null> {
-  if (!nl || !nl.trim() || !tenantId) return null;
-  const learned = await _retrieveLearned(nl, tenantId);
+export async function generateExQL(nl: string, tenantId: string | null | undefined, userId?: string | null, diag?: ExqlGenDiagnostics): Promise<ExqlGenResult | null> {
+  if (!nl || !nl.trim()) return null;
+  const learned = tenantId ? await _retrieveLearned(nl, tenantId) : [];
 
   // Exact-match cache → reuse instantly, no LLM call.
   const exact = learned.find((l) => l.natural_query.toLowerCase().trim() === nl.toLowerCase().trim());
@@ -275,9 +317,13 @@ export async function generateExQL(nl: string, tenantId: string, userId?: string
       // no content (measured live: 3 of 4 prompts produced nothing, starving
       // the learned cache). 600 survives low-effort reasoning; non-reasoning
       // models simply get more headroom on a short structured output.
-      { tenantId, userId, taskType: "log_search", temperature: 0.1, maxTokens: 600, reasoningEffort: "low" });
-  } catch (e: any) { log.warn(`generateExQL chat failed: ${e?.message ?? String(e)}`); return null; }
-  if (!resp?.content) return null;
+      { tenantId: tenantId ?? undefined, userId, taskType: "log_search", temperature: 0.1, maxTokens: 600, reasoningEffort: "low" });
+  } catch (e: any) {
+    log.warn(`generateExQL chat failed: ${e?.message ?? String(e)}`);
+    if (diag) diag.fallbackReason = "model-unavailable";
+    return null;
+  }
+  if (!resp?.content) { if (diag) diag.fallbackReason = "model-unavailable"; return null; }
 
   let exql = _clean(resp.content);
   let v = validateExQL(exql);
@@ -292,12 +338,12 @@ export async function generateExQL(nl: string, tenantId: string, userId?: string
         { role: "user", content: nl },
         { role: "assistant", content: exql },
         { role: "user", content: `That query was invalid: ${v.warnings.join(" ")} Output a corrected ExQL query using only documented commands and fields.` },
-      ], { tenantId, userId, taskType: "log_search", temperature: 0, maxTokens: 600, reasoningEffort: "low" });
+      ], { tenantId: tenantId ?? undefined, userId, taskType: "log_search", temperature: 0, maxTokens: 600, reasoningEffort: "low" });
       if (fix?.content) { exql = _clean(fix.content); v = validateExQL(exql); }
     } catch (e: any) { log.warn(`generateExQL self-correct failed: ${e?.message ?? String(e)}`); }
   }
 
-  if (!exql || !v.valid) return null;
+  if (!exql || !v.valid) { if (diag) diag.fallbackReason = "model-rejected"; return null; }
 
   // V72-AI-001 indicator preservation: a structurally valid query that DROPPED
   // or mangled an explicit high-signal indicator from the analyst's request
@@ -316,6 +362,7 @@ export async function generateExQL(nl: string, tenantId: string, userId?: string
   const missing = indicators.filter((i) => !exqlLower.includes(i.toLowerCase()));
   if (missing.length > 0) {
     log.warn(`generateExQL: model output dropped explicit indicator(s) [${missing.join(", ")}] — refusing the translation in favor of the canonical heuristic pivot`);
+    if (diag) diag.fallbackReason = "model-rejected";
     return null;
   }
 
@@ -370,7 +417,17 @@ export function looksLikeExQL(query: string): boolean {
   // path. The value may be quoted — `\S` covers the opening quote.
   if (/\b(port|net|cidr|cve|hash|md5|sha1|sha256|asn|process|hostname|user|ip|src|dst|source_ip|src_ip|dest_ip|dst_ip|destination_ip|sourceip|destinationip|severity|category|action|domain|proto|host|file|filename|cmd|url|status|method|mitre|technique|tactic|message|msg|logtext|log|source):\S/i.test(q)) return true;
   if (/^blade:(anomalies|profiles|\w+)\b/i.test(q)) return true; // BLADE/UEBA + vendor shortcuts
-  if (new RegExp(String.raw`^(${EXQL_SOURCES})\b`, "i").test(q)) return true; // starts with a source
+  // Starts with a source — `firewall last 1h`, `dns evil.com`, `auth user:bob`.
+  // Only when what follows is structured. A sentence that happens to open
+  // with a source word ("firewall denies in the last 2 weeks", "linux ssh
+  // failures", "dns queries to evil.com") used to run VERBATIM: the engine
+  // kept the source, dropped every bare word after it in a way that depends
+  // on how many there were, and — in Ask AI — the model was never consulted
+  // at all, because this predicate had already said "ExQL". A remainder of
+  // more than one bare word, or any article/preposition of English prose,
+  // is a sentence, and falls through to the translator (2026-10-08).
+  const sourceLead = new RegExp(String.raw`^(${EXQL_SOURCES})\b`, "i").exec(q);
+  if (sourceLead && remainderIsStructured(q.slice(sourceLead[0].length))) return true;
 
   // Weak signals — a bare time window or agg keyword. These also appear in plain
   // natural language ("average X over the last 7d"), so only treat the query as
@@ -390,7 +447,8 @@ export function looksLikeExQL(query: string): boolean {
   const nlRequest =
     /\b(show|give|find|display|list\s+all|how\s+many|number\s+of|average|mean|median|sum\s+of|total\s+of|most\s+(common|frequent)|least\s+(common|frequent)|rarest|uncommon|unusual|unique|distinct|per\s+\w+|which|what|who|whom)\b/i.test(q) ||
     /\bthe\s+last\s+\d/i.test(q) ||    // "in/from/over/during the last 4 hours"
-    /^\s*(?:any|all)\b/i.test(q);      // leading prose quantifier
+    /^\s*(?:any|all)\b/i.test(q) ||    // leading prose quantifier
+    PROSE_MARKERS.test(q);             // articles, prepositions before determiners, question openers
   if (nlRequest) return false;
   // A bare ATT&CK technique id (not already the mitre:/technique:/ttp: shortcut)
   // is an NL hunt request — let the translator map it to the mitre: shortcut.
@@ -411,6 +469,37 @@ export function looksLikeExQL(query: string): boolean {
     /\bCVE-\d{4}-\d{4,7}\b/i.test(q);                                       // CVE id
   if (hasBareIndicator) return false;
   if (/\blast\s+\d+\s*(s|m|h|d|w|min|hour|day|week)/i.test(q)) return true;
-  if (/\b(where|count by|stats|sort|dedup|top \d|rare \d|timechart|timeline)\b/i.test(q)) return true;
+  // A bare ranking or grouping command is ExQL only in its exact shape: one
+  // field after `top N` / `rare N`, a field list after `count by`. "top 5
+  // processes by host" and "rare 5 user agents" are sentences about fields
+  // the engine has to resolve from prose — the translator's job.
+  const noTime = parseTimeRange(q).cleaned.trim();
+  if (/^(?:top|rare)\s+\d+\s+[\w.]+$/i.test(noTime)) return true;
+  if (/^count\s+by\s+[\w.]+(?:\s*,\s*[\w.]+)*$/i.test(noTime)) return true;
+  if (/\b(where|stats|sort|dedup|timechart|timeline)\b/i.test(q)) return true;
   return false;
+}
+
+/**
+ * English prose markers that never occur in typed ExQL: an article before a
+ * word, a preposition before a determiner, a "show me", a question opener.
+ * Used only after every strong structural form has already said "ExQL".
+ */
+const PROSE_MARKERS =
+  /\b(?:the|an|a)\s+[a-z]|\b(?:in|from|to|for|with|of|on|at|over|during|by)\s+(?:the|a|an|my|our|this|that|these|those|last|past|recent|all|any|each|every)\b|\b(?:show|give|find|display|list|search|tell|get)\s+(?:me|all|us)\b|^\s*(?:any|all|which|what|who|whom|where|when|why|how)\b/i;
+
+/**
+ * What follows a leading source word is structured ExQL when, with quoted
+ * strings and the engine's own time tokens set aside, at most one bare word
+ * remains and no prose marker does: `dns evil.com`, `logs INCIDENT last 7d`,
+ * `auth user:bob`. Two or more bare words are a sentence.
+ */
+function remainderIsStructured(rest: string): boolean {
+  if (PROSE_MARKERS.test(rest)) return false;
+  const cleaned = parseTimeRange(rest.replace(/"[^"]*"|'[^']*'/g, " ")).cleaned;
+  const bare = cleaned.split(/\s+/).filter((t) =>
+    t && !/[:=<>!|()]/.test(t) && !/^(?:AND|OR|NOT)$/.test(t) &&
+    !/^(?:last|today|yesterday|this|week|month|year|quarter|after|before|between|and|since|until)$/i.test(t) &&
+    !/^[\d.:/T-]+Z?$/.test(t) && !/^\d+[smhdw]$/i.test(t));
+  return bare.length <= 1;
 }

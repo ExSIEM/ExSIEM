@@ -1976,6 +1976,177 @@ export const _RAW_EVENT_SEVERITY =
   /(?:^|[\s,{"[])(?:severity|sev|event\.severity|severity_id|Severity)"?\s*[=:]\s*"?(\d{1,3}(?:\.\d{1,2})?)(?=["\s,}\]]|$)/;
 
 /**
+ * WHICH SIGNATURE FIRED, and WHICH FILE — the `rule.*` and `*.hash.*` columns.
+ *
+ *     rule.name  12      rule.id  0      of 3,255 records
+ *     file.hash.sha256  0   file.hash.sha1  0   file.hash.md5  0
+ *     process.hash.sha256  0
+ *
+ * The rule a detection matched is the pivot for every question an analyst asks
+ * of an alert stream — group by signature, suppress the noisy one, count
+ * distinct rules fired, correlate the same signature across sensors — and 32
+ * records name one textually while the column stays empty, across 22 parsers.
+ * 28 name a rule id across 25. A SHA-256 is the canonical malware indicator and
+ * the join key to every intel feed; 23 records carry a valid one and all three
+ * hash columns were empty on the whole corpus. The hashes were not lost — round
+ * 67's sweep puts them in `iocs` — but that is a prefixed TEXT ARRAY
+ * (`sha256:ab12…`), not the typed column the field catalogue advertises and
+ * ExQL routes, so a rule written on `file.hash.sha256` matched nothing.
+ *
+ * Same shape as the cloud section and the source port: the ExNorm ingest lists
+ * already name these keys, and no parser hands them over.
+ *
+ * THE KEY LISTS ARE THE SPEC'S, WITH THREE DEPARTURES, EACH MEASURED:
+ *
+ *   • `signature_id` is NOT read as a rule NAME, though it sits in that
+ *     field's ingest list. The five corpus values are 57628, 2019876, 2027067,
+ *     2027863 and 2100498 — Suricata sid numbers. A number in the name column
+ *     is a rule named 2019876, which is the id under a second name.
+ *   • `gid` is NOT read as a rule ID, though it sits in that field's ingest
+ *     list. It is Suricata's GENERATOR id, and the corpus proves the
+ *     difference: `gid` is 1 on five of the eight records that carry it (and 0
+ *     on one), while their `signature_id`s are five distinct numbers. Reading
+ *     `gid` would give five different signatures the same `rule.id` and
+ *     collapse them into one group — worse than an empty column. `signature_id`
+ *     and `sid` are read here instead, which is where Suricata puts the id.
+ *   • Bare `rule` and `policy_name`/`policyName` are left alone. Neither is in
+ *     the spec's list for `rule.name`, and the corpus says why: seven records
+ *     open a JSON OBJECT there (`"rule": {…}`), others carry an id
+ *     (`rule=FAL-9001`), and a firewall policy is a different concept from an
+ *     IPS signature — 20 records already file it as `labels.policyName`.
+ *     Folding them in would be a decision with its own evidence, not this one.
+ *
+ * A VALUE MAY CONTAIN SPACES, which is why each alternative matches a quoted
+ * value before a bare token: `signature="ET MALWARE Cobalt Strike Beacon"` and
+ * `ruleName="Possible DCSync from non-DC host"` are the useful ones, and a bare
+ * greedy match ran past the value into the next field — on the synthetic
+ * template it captured a USER NAME as the rule name.
+ */
+export const _RAW_RULE_NAME =
+  /(?:^|[\s\t,{"])(?:rule_name|rule\.name|alert\.signature|sig_msg|ruleName|RuleName|signature_name|sig_name|signature)"?\s*[=:]\s*(?:"([^"]{1,96})"|'([^']{1,96})'|([^"';\s,}\]]{1,96}))/;
+export const _RAW_RULE_ID =
+  /(?:^|[\s\t,{"])(?:rule_id|rule\.id|sig_id|signature_id|alert\.signature_id|ruleId|RuleID|sid)"?\s*[=:]\s*(?:"([^"]{1,64})"|'([^']{1,64})'|([^"';\s,}\]]{1,64}))/;
+
+/**
+ * Snort's `gid:sid:rev` triple, which several products send as their
+ * "signature": Meraki writes `signature=1:2019401:5` and names the signature
+ * itself one field over (`message="ET POLICY Possible External IP Lookup"`).
+ * The triple is an IDENTIFIER, so it belongs in `rule.id`.
+ */
+const _SNORT_TRIPLE = /^\d{1,6}:\d{1,9}:\d{1,6}$/;
+
+/**
+ * A rule name that is really the rule's ID, routed to the column that means it.
+ *
+ * Run over whatever set `fields.rule_name` — a parser or the harvest below —
+ * for the same reason normalizeOutcomeFields is: the shape is the defect, not
+ * the writer. Before this, EVERY ONE of the twelve `rule.name` values in the
+ * corpus was a bare firewall rule NUMBER (pfSense 1000000103, FortiGate 12 and
+ * 0, Sophos XG 42/9/7, NSX 1099) and not one of those records had a `rule.id`
+ * at all: the value was in the wrong column and the right column was empty, so
+ * grouping by rule name listed `0`, `7` and `9` beside
+ * `ET MALWARE Cobalt Strike Beacon`.
+ *
+ * A number and a Snort triple move; everything else is left exactly as stated.
+ */
+export function normalizeRuleFields(fields: Record<string, any> | undefined): Record<string, any> | undefined {
+  if (!fields || typeof fields !== "object") return fields;
+  let out: Record<string, any> | undefined;
+  const take = (k: string): void => {
+    out = out ?? { ...fields };
+    out[k] = undefined;
+    delete out[k];
+  };
+  // ONE SPELLING FIRST. Eight parsers write `fields.ruleName` and both
+  // `ruleName` and `rule_name` sit in this column's ingest list, so both land —
+  // one concept, two `fields.*` keys, which is the split invariant 3el forbids
+  // (it caught the same thing for `cloudService` one release ago). The
+  // camelCase form is the established house spelling here and matches the
+  // convention the alias map already uses for parser keys (`eventId`,
+  // `httpStatus`, `targetUser`), so the snake_case form folds into it.
+  for (const [snake, camel] of [["rule_name", "ruleName"], ["rule_id", "ruleId"]] as const) {
+    const v = (out ?? fields)[snake];
+    if (v === undefined || v === null || v === "") continue;
+    const target = out ?? fields;
+    const existing = target[camel];
+    take(snake);
+    if (existing === undefined || existing === null || existing === "") out![camel] = v;
+  }
+  const src = out ?? fields;
+  const raw = src.ruleName;
+  if (typeof raw !== "string" || !raw.trim()) return out ?? fields;
+  const t = raw.trim();
+  if (!/^\d+$/.test(t) && !_SNORT_TRIPLE.test(t)) {
+    if (t === raw) return out ?? fields;
+    out = out ?? { ...fields };
+    out.ruleName = t;
+    return out;
+  }
+  out = out ?? { ...fields };
+  delete out.ruleName;
+  if (out.ruleId === undefined) out.ruleId = t;
+  return out;
+}
+
+/** Hash keys per algorithm, with the hex length that proves the algorithm. */
+const _RAW_HASHES: ReadonlyArray<readonly [string, RegExp, number]> = [
+  ["sha256", /(?:^|[\s\t,{"])(?:sha256|SHA256|sha256_hash|hash_sha256|sha256sum|SHA-256)"?\s*[=:]\s*"?([0-9a-fA-F]{64})(?=["\s,}\]]|$)/, 64],
+  ["sha1", /(?:^|[\s\t,{"])(?:sha1|SHA1|sha1_hash|hash_sha1|SHA-1)"?\s*[=:]\s*"?([0-9a-fA-F]{40})(?=["\s,}\]]|$)/, 40],
+  ["md5", /(?:^|[\s\t,{"])(?:md5|MD5|md5_hash|hash_md5|MD-5)"?\s*[=:]\s*"?([0-9a-fA-F]{32})(?=["\s,}\]]|$)/, 32],
+];
+
+/** A placeholder is not the name or the id of anything. */
+const _RULE_PLACEHOLDER = /^(?:v1|x|n\/?a|none|null|unknown|jdoe|test|example|-|\{|\[|\d{1,2})$/i;
+
+/**
+ * The rule a record names, under the `fields` key the ingest list reads.
+ * Returns undefined when the record names none, or names a placeholder.
+ */
+export function _rawRuleFields(line: string): Record<string, string> | undefined {
+  if (!line) return undefined;
+  const out: Record<string, string> = {};
+  const nm = _RAW_RULE_NAME.exec(line);
+  const name = nm?.[1] ?? nm?.[2] ?? nm?.[3];
+  // A number stays out of the name column, and normalizeRuleFields routes one
+  // that reaches it anyway — see signature_id above, and the twelve corpus
+  // records whose only `rule.name` was a firewall rule number.
+  if (name && !_RULE_PLACEHOLDER.test(name) && !/^\d+$/.test(name)) out.ruleName = name.trim();
+  const idm = _RAW_RULE_ID.exec(line);
+  const id = idm?.[1] ?? idm?.[2] ?? idm?.[3];
+  if (id && !_RULE_PLACEHOLDER.test(id)) out.ruleId = id;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/**
+ * The file hashes a record names, and the process hashes only where the record
+ * also names a process.
+ *
+ * Both `file.hash.*` and `process.hash.*` list the bare `sha256`/`md5`/`sha1`
+ * spellings in their ingest lists, so handing over a bare key fills BOTH — and
+ * "the hash of this file" and "the hash of the process image" are two claims,
+ * not one. A scanner reporting a container-layer digest names no process, and
+ * putting that digest in `process.hash.sha256` would state a process that did
+ * not run. So the ECS-dotted spellings are used, which each reach exactly one
+ * column, and the process side is filled only on the four corpus records that
+ * name a process alongside the hash.
+ *
+ * The hex LENGTH is what proves the algorithm, so a value under a `sha256` key
+ * that is not 64 hex characters is refused rather than stored as a SHA-256.
+ */
+export function _rawHashFields(line: string, hasProcess: boolean): Record<string, string> | undefined {
+  if (!line) return undefined;
+  const out: Record<string, string> = {};
+  for (const [algo, re] of _RAW_HASHES) {
+    const v = re.exec(line)?.[1];
+    if (!v) continue;
+    const lower = v.toLowerCase();
+    out[`file.hash.${algo}`] = lower;
+    if (hasProcess) out[`process.hash.${algo}`] = lower;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/**
  * The five `cloud.*` values a line states, under the key names the ExNorm
  * ingest lists already read (`accountId`, `cloud_region`, `cloud_service`,
  * `instance_id`, `cloudProvider` — each one off that field's own list, so the

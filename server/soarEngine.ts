@@ -69,6 +69,17 @@ const SOAR_MASK = "••••••••";
  * outbound payload. Only these fields go unless the author asks for more.
  */
 const TRIGGER_PROJECTION_KEYS = ["id", "title", "message", "description", "severity", "category", "source", "sourceIp", "destinationIp", "hostname", "username", "user", "ruleName", "timestamp", "createdAt", "status", "offenseId", "alertId", "eventType", "autoTriggered"] as const;
+/**
+ * Does a trigger condition's `severity` / `category` (legacy single-value
+ * keys) match the entity's value? A string is an exact, case-insensitive
+ * match; a list means "any of". Pure; exported for the gate.
+ */
+export function triggerValueMatches(actual: unknown, wanted: unknown): boolean {
+  const a = String(actual ?? "").toLowerCase();
+  if (Array.isArray(wanted)) return wanted.some((w) => String(w ?? "").toLowerCase() === a);
+  return String(wanted ?? "").toLowerCase() === a;
+}
+
 export function triggerProjection(td: any): Record<string, any> {
   if (!td || typeof td !== "object") return {};
   const out: Record<string, any> = {};
@@ -2449,8 +2460,11 @@ export async function checkPlaybookTriggers(
       const conditions = (playbook.triggerConditions || {}) as any;
       const severityRank: Record<string, number> = { low: 1, medium: 2, high: 3, critical: 4 };
 
-      // Exact severity match (legacy field)
-      if (conditions.severity && entity.severity !== conditions.severity) continue;
+      // Severity match (legacy field). A LIST here means "any of": the
+      // generator's own prompt taught `"severity": ["critical","high"]` while
+      // this compared the array to a string with !==, so no AI-drafted
+      // playbook ever auto-fired (2026-10-09). triggerValueMatches reads both.
+      if (conditions.severity && !triggerValueMatches(entity.severity, conditions.severity)) continue;
       // Minimum severity threshold
       if (conditions.minSeverity) {
         const required = severityRank[conditions.minSeverity] ?? 0;
@@ -2460,8 +2474,8 @@ export async function checkPlaybookTriggers(
       // Allowed severity list
       if (conditions.alertSeverities?.length &&
           !conditions.alertSeverities.includes(entity.severity)) continue;
-      // Exact category match (legacy field)
-      if (conditions.category && entity.category !== conditions.category) continue;
+      // Category match (legacy field) — a string or a list, as above.
+      if (conditions.category && !triggerValueMatches(entity.category, conditions.category)) continue;
       // Single alertCategory
       if (conditions.alertCategory &&
           entityCategoryLc !== conditions.alertCategory.toLowerCase()) continue;

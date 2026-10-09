@@ -114,6 +114,16 @@ interface SearchResult {
   /** How the query was resolved: typed ExQL, AI-translated, or a learned cache hit. */
   queryOrigin?: "heuristic" | "ai" | "learned-cache";
   naturalLanguage?: boolean;
+  /**
+   * Why natural-language input ran through the built-in translator rather
+   * than a model (null when a model answered or the input was ExQL):
+   * "model-unavailable" — no model answered (none configured, over budget,
+   * provider error, empty completion); "model-rejected" — the model answered
+   * and the server refused its query (invalid after one correction, or it
+   * dropped an indicator the analyst named); "deterministic-mode" — the
+   * Search tab's own promise never to call a model.
+   */
+  aiFallbackReason?: "model-unavailable" | "model-rejected" | "deterministic-mode" | null;
   /** True when the AI's first attempt was invalid and it self-corrected. */
   aiCorrected?: boolean;
   /** Non-fatal warnings (unknown command / field the engine ignored). */
@@ -1379,8 +1389,10 @@ export default function LogSearchPage() {
   // text and data-testid — this only changes what wraps them.
   const resultStripTone: "red" | "amber" | "blue" | "emerald" | null = !searchResults ? null
     : searchResults.reliability === "unverified-zero" || searchResults.reliability === "partial" ? "red"
-    : (searchResults.warnings && searchResults.warnings.length > 0) || (searchResults.queryOrigin === "heuristic" && searchResults.naturalLanguage) ? "amber"
-    : searchResults.hotStoreFallback || searchResults.queryOrigin === "ai" || searchResults.queryOrigin === "learned-cache" ? "blue"
+    : (searchResults.warnings && searchResults.warnings.length > 0) || (searchResults.queryOrigin === "heuristic" && searchResults.naturalLanguage && searchResults.aiFallbackReason !== "deterministic-mode") ? "amber"
+    // The Search tab translating prose with its built-in rules is the tab's
+    // own promise ("never a model"), not a degradation — informational, not amber.
+    : searchResults.hotStoreFallback || searchResults.queryOrigin === "ai" || searchResults.queryOrigin === "learned-cache" || (searchResults.queryOrigin === "heuristic" && searchResults.naturalLanguage) ? "blue"
     : !searchResults.naturalLanguage ? "emerald"
     : null;
   const resultStripToneClass: Record<"red" | "amber" | "blue" | "emerald", string> = {
@@ -2127,17 +2139,34 @@ export default function LogSearchPage() {
                     </div>
                   )}
 
-                  {/* AI was expected (natural-language input) but unavailable — we fell
-                      back to a keyword heuristic. Tell the analyst so a missing/failed
-                      AI model isn't a silent degradation (v12 audit transparency gap). */}
+                  {/* Natural-language input ran through the built-in translator, not a
+                      model. Say WHY (v12 audit transparency gap; reasons added 2026-10-08):
+                      the one sentence this used to show — "configure an AI model" — was
+                      also shown to an analyst whose configured model had just answered
+                      with a query the server refused, and to the Search tab, whose
+                      whole promise is that it never calls a model. */}
                   {searchResults.queryOrigin === "heuristic" && searchResults.naturalLanguage && (
-                    <div className="px-4 py-3" data-testid="ai-unavailable-banner">
+                    <div className="px-4 py-3" data-testid="ai-unavailable-banner" data-fallback-reason={searchResults.aiFallbackReason ?? "model-unavailable"}>
                       <div className="flex items-start gap-2">
-                        <Brain className="h-4 w-4 mt-0.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <Brain className={`h-4 w-4 mt-0.5 shrink-0 ${searchResults.aiFallbackReason === "deterministic-mode" ? "text-blue-600 dark:text-blue-400" : "text-amber-600 dark:text-amber-400"}`} />
                         <div className="text-sm text-foreground/80">
-                          AI model unavailable — used keyword search. Configure an AI model in{" "}
-                          <span className="font-medium">Settings → AI Models</span> for smarter natural-language queries. Ran ExQL:{" "}
-                          <code className="font-mono text-amber-800 dark:text-amber-300 break-all">{searchResults.query}</code>
+                          {searchResults.aiFallbackReason === "model-rejected" ? (
+                            <>
+                              The AI model answered, but its query was rejected — invalid ExQL after one correction, or it dropped an
+                              indicator you named — so the built-in translator ran instead. Ran ExQL:{" "}
+                            </>
+                          ) : searchResults.aiFallbackReason === "deterministic-mode" ? (
+                            <>
+                              Search mode never calls a model: this question was translated by the built-in rules. Switch to{" "}
+                              <span className="font-medium">Ask AI</span> for a model's interpretation. Ran ExQL:{" "}
+                            </>
+                          ) : (
+                            <>
+                              AI model unavailable — used keyword search. Configure an AI model in{" "}
+                              <span className="font-medium">Settings → AI Models</span> for smarter natural-language queries. Ran ExQL:{" "}
+                            </>
+                          )}
+                          <code className={`font-mono break-all ${searchResults.aiFallbackReason === "deterministic-mode" ? "text-blue-800 dark:text-blue-300" : "text-amber-800 dark:text-amber-300"}`}>{searchResults.query}</code>
                         </div>
                       </div>
                     </div>

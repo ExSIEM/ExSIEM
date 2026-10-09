@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1373.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,325 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1374.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,325 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -276,7 +276,9 @@ and the data volume are what you must decide) · **[Development setup](#developm
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1373.0)** — **nobody was watching the admin tick-box.** Ten real records probed against the whole library before anything was touched, and five of them — somebody being made an **administrator** in a business application — reached **nothing at all**: `admin_permission_granted … ["SYSTEM_ADMIN"]` (Confluence), `action="User granted global permission"` (Jira), `change_description="Role changed from End user to Administrator"` (Zendesk), `org.update_member … permission=admin` (GitHub), `change_access_level … from=Developer to=Owner` (GitLab). Three rules existed for it, one per platform family, all three wildcard prose, all three firing on none of the five. For a business that runs on SaaS this is *the* privilege escalation that matters — an attacker holding one session does not need a domain controller, they need the admin tick-box in whichever tool holds the customer data — and nothing was looking at it. The three are now one platform-neutral rule that reads all five records, because the finding is platform-neutral; the other two are withdrawn and declared. **`VPN Credentials Used from TOR / Anonymous Proxy` asked the concentrator what it cannot know**: a VPN gateway logs the client address and nothing about its reputation, so on a real FortiGate SSL-VPN login from a Tor exit relay this rule read nothing while the Okta record for the same login — carrying `isProxy: true, asOrg: "Tor Exit Relay"` — reached `Tor Exit Node Communication`. Those two are **not** duplicates and the distinction is the point: one fires on traffic from an anonymiser, which happens to every internet-facing service all day, this one on a remote-access authentication **succeeding** from one, which means somebody is inside with valid credentials. Refused logins are excluded — the control held, and the brute-force rules own them. **Two withdrawals for questions this engine cannot answer**: `VPN Exit Node Geo-Mismatch with Profile` compared a login against a profile this product does not keep (no location baseline, no travel calendar, no exception register) while the provider verdicts are already read by two rules rewritten onto exactly that evidence; and `Firewall Zone Bypass via Tunneling` asked a firewall to report that its own zone policy had been circumvented, when six rules already read the tunnelling evidence — DNS, ICMP, SSH, GRE, IPv6 and non-standard port. **And two parsers on the remote-access path were dropping the facts.** FortiGate puts a VPN client's address in `remip=` rather than `srcip=` and the description in `logdesc=`, and the fallback template read neither, so a real SSL-VPN login composed to `event/vpn: tunnel-up` — the typed columns were right, but the message a responder opens said only that a tunnel came up, not whose and not from where, which for a VPN login is the entire content of the event. **OpenVPN resolved no user at all** on the syslog-relayed form: the client-instance prefix was read only after OpenVPN's own ctime stamp, and `username 'x'` — what the auth plugin writes on success — was not read because the existing clause wanted `user 'x'` with a space. A successful VPN login naming nobody cannot be grouped, attributed or counted per account. **Two false positives in my own new rule, caught by its own decoys**: `action="Page updated" … actorPermissions="SYSTEM_ADMIN"` — an existing administrator editing a page — fired, because every Atlassian audit line carries the actor's own permissions, so that shape is not rare, it is all of them; and a **demotion**, `from=Owner to=Developer`, fired because the exclusion's separator class was `[\s_-]` while GitLab writes `to=Developer` with an equals sign. Efficacy 1441 → **1447/1447**, false positives **0.00%** over 96,500 clean events, threshold-bench FPs **0**, multiplicity **1.38** at coverage **1312**, gate **12,717**. Prose chains **300 → 294**; PROVEN **776**; high-severity UNTESTED debt 358 → **352**. New gate 928; **nine** mutations shown red and restored — one of them red only through its source assertion at first, which is not good enough, since all four quiet cases were held by the negation until a record only the verb condition can stop was added: somebody *reading* a permission scheme, which names the role and changes nothing. See [CHANGELOG.md](CHANGELOG.md).
+> **Latest (2.1374.0)** — **Which signature fired, and which file.** `rule.id` was empty on all 3,255 corpus records and all twelve `rule.name` values were bare firewall rule numbers, so grouping an alert stream by rule name listed `0`, `7` and `9` beside `ET MALWARE Cobalt Strike Beacon`. Every hash column was empty too, while 23 records name a valid SHA-256.
+
+> **2.1373.0** — **nobody was watching the admin tick-box.** Ten real records probed against the whole library before anything was touched, and five of them — somebody being made an **administrator** in a business application — reached **nothing at all**: `admin_permission_granted … ["SYSTEM_ADMIN"]` (Confluence), `action="User granted global permission"` (Jira), `change_description="Role changed from End user to Administrator"` (Zendesk), `org.update_member … permission=admin` (GitHub), `change_access_level … from=Developer to=Owner` (GitLab). Three rules existed for it, one per platform family, all three wildcard prose, all three firing on none of the five. For a business that runs on SaaS this is *the* privilege escalation that matters — an attacker holding one session does not need a domain controller, they need the admin tick-box in whichever tool holds the customer data — and nothing was looking at it. The three are now one platform-neutral rule that reads all five records, because the finding is platform-neutral; the other two are withdrawn and declared. **`VPN Credentials Used from TOR / Anonymous Proxy` asked the concentrator what it cannot know**: a VPN gateway logs the client address and nothing about its reputation, so on a real FortiGate SSL-VPN login from a Tor exit relay this rule read nothing while the Okta record for the same login — carrying `isProxy: true, asOrg: "Tor Exit Relay"` — reached `Tor Exit Node Communication`. Those two are **not** duplicates and the distinction is the point: one fires on traffic from an anonymiser, which happens to every internet-facing service all day, this one on a remote-access authentication **succeeding** from one, which means somebody is inside with valid credentials. Refused logins are excluded — the control held, and the brute-force rules own them. **Two withdrawals for questions this engine cannot answer**: `VPN Exit Node Geo-Mismatch with Profile` compared a login against a profile this product does not keep (no location baseline, no travel calendar, no exception register) while the provider verdicts are already read by two rules rewritten onto exactly that evidence; and `Firewall Zone Bypass via Tunneling` asked a firewall to report that its own zone policy had been circumvented, when six rules already read the tunnelling evidence — DNS, ICMP, SSH, GRE, IPv6 and non-standard port. **And two parsers on the remote-access path were dropping the facts.** FortiGate puts a VPN client's address in `remip=` rather than `srcip=` and the description in `logdesc=`, and the fallback template read neither, so a real SSL-VPN login composed to `event/vpn: tunnel-up` — the typed columns were right, but the message a responder opens said only that a tunnel came up, not whose and not from where, which for a VPN login is the entire content of the event. **OpenVPN resolved no user at all** on the syslog-relayed form: the client-instance prefix was read only after OpenVPN's own ctime stamp, and `username 'x'` — what the auth plugin writes on success — was not read because the existing clause wanted `user 'x'` with a space. A successful VPN login naming nobody cannot be grouped, attributed or counted per account. **Two false positives in my own new rule, caught by its own decoys**: `action="Page updated" … actorPermissions="SYSTEM_ADMIN"` — an existing administrator editing a page — fired, because every Atlassian audit line carries the actor's own permissions, so that shape is not rare, it is all of them; and a **demotion**, `from=Owner to=Developer`, fired because the exclusion's separator class was `[\s_-]` while GitLab writes `to=Developer` with an equals sign. Efficacy 1441 → **1447/1447**, false positives **0.00%** over 96,500 clean events, threshold-bench FPs **0**, multiplicity **1.38** at coverage **1312**, gate **12,717**. Prose chains **300 → 294**; PROVEN **776**; high-severity UNTESTED debt 358 → **352**. New gate 928; **nine** mutations shown red and restored — one of them red only through its source assertion at first, which is not good enough, since all four quiet cases were held by the negation until a record only the verb condition can stop was added: somebody *reading* a permission scheme, which names the role and changes nothing. See [CHANGELOG.md](CHANGELOG.md).
 
 > **2.1372.0** — **The whole cloud.* section was empty, and the AWS account id was a hostname.** Provider, account, region, service and instance were unpopulated on all 3,255 corpus records while twenty parsers named them — and CloudTrail stored `123456789012` as a machine. Also: a Windows service was filed as a cloud service, `event.severity` was never written, and last release's source-port spelling list admitted only one casing.
 
@@ -7566,6 +7568,89 @@ while sweeping specific tenants asked only about the aggregate (platform-wide
 models only), not the one tenant the sweep's own natural-language translation
 would actually run against — it now asks about that tenant instead.
 
+**A plain-English question has two readers, and the page says which one
+answered.** The first is the model you configured. The second is the
+built-in translator (`server/nlHeuristicTranslator.ts`), which answers when
+no model is configured, when the tenant is over its monthly AI budget, when
+the model's own query fails validation twice or drops an indicator you typed,
+and whenever prose goes into the **Search** tab, whose promise is "never a
+model". That translator used to be a private function inside the routes file
+that nothing exercised, and measured against the page's own twelve sample
+questions it handed nine of them to the engine verbatim — the English word
+"and" read as a boolean operator — while "brute force" became a category no
+parser writes, "the last 15 minutes" silently widened to 24 hours, and "top
+10 domains" grouped by source IP. It now reads a topic as the engine's own
+fuzzy source for it (`bruteforce`, `ransomware`, `c2`, `lateral`, `ssh`,
+`winlog`, …), keeps every literal you typed (hosts, hashes, domains, event
+ids, tool names, quoted phrases), passes time through in the engine's grammar
+(`last 15m`, `last 2w`, `yesterday`, `this week`), and resolves a field named
+in prose through the ExNorm model, so "top 10 destination ports" groups by
+the destination port. The classifier that decides typed-ExQL-versus-prose no
+longer calls a sentence ExQL because it opens with a source word ("firewall
+denies in the last 2 weeks") or a ranking phrase ("top 5 processes by host")
+— those used to run verbatim with the model never consulted. The result strip
+now names the reader and the reason: **AI model unavailable** (no model
+answered), **its query was rejected** (your model answered; the server
+refused the query and the built-in translation ran instead — the old banner
+told that analyst to go and configure a model), or **Search mode never calls
+a model**. A superadmin's cross-tenant aggregate view, which the availability
+check lit but the search then quietly refused, asks the platform-wide model
+like any other view. The **Time Range** dropdown now wins over a window the
+model invented: the prompt tells it to always include one, so a question
+that names no time came back as `last 24h` and the dropdown set to seven
+days was silently ignored — a time you type into the question is still
+yours, and "between 2026-07-01 and 2026-07-02", "since" and "until" dates
+now pass through as explicit bounds. Prose typed into the Search tab is
+metered on the ordinary search budget, not the ten-per-five-minutes AI
+allowance it could never spend. **Threshold hunts validate now.** `stats count by
+sourceIp | where count > 50` runs exactly as written — the engine aggregates in
+memory and filters the groups — but the validator read `count` against the base
+columns and called it unknown, so 26 of the engine's own 352 syntax-help examples
+failed its validation and Ask AI refused every model answer of that shape, the
+commonest shape of a detection question. The validator now knows what `stats`,
+`count`, `top`, `rare`, `timechart` and `ioclookup` produce, and a gate runs every
+help example through it. And **Learned Searches** store the model's own query
+again: they had been storing the query as executed, with that day's dropdown
+filters and custom date bounds baked in, so an exact repeat replayed a stale
+window and inserted a new row each time instead of counting a reuse. The
+gate for all of it runs the page's sample questions through the translator
+and reads every answer back through the engine's own parser
+(`tests/nl-search-heuristic.test.ts`).
+
+**The other plain-English surfaces were audited the same way, and five of
+them were not doing what their pages said.** An AI-drafted **SOAR playbook**
+could never auto-fire: the generator's own prompt taught a trigger of
+`"severity": ["critical","high"]` and the engine compared that list to a
+string, so it never matched — the engine now reads a list as "any of", the
+prompt uses the engine's own keys (`alertSeverities`, `minSeverity`), and a
+draft's conditions are rewritten onto them. The generate dialog saved drafts
+through a route that had no field for the execution policy the draft was
+generated under, so the boundary this README says is "re-checked from the
+saved playbook on every run" was never stored from the UI, and it never read
+the server's verdict, so a draft with blocking errors saved like any other —
+the route stores the policy now and the dialog shows the errors and refuses
+to save an invalid draft. **Correlation-rule generation** invented field
+names, listed no operators, had no way to say "per source IP" (its own
+placeholder, "five failed logins from the same IP", produced a tenant-wide
+threshold), never named its time unit, used a rule type the save route
+refuses, and taught an example that matched nearly every event; the prompt is
+now grounded in the typed columns, the ExNorm field names and the engine's
+operator list, carries `groupBy` / `uniqueField`, and the response carries
+the save route's own verdict so the page can show what would be refused
+before you apply — and an applied draft starts disabled, like an AI SOAR
+draft. A **generated dashboard's** widgets threw on render because the
+generator writes severity as a string and the renderer called `.join` on it.
+The **AI Analyst** named the configured model as the planner when its
+keyword fallback had chosen the actions — on the page, in the history record
+and in the signed provenance — and silently dropped every response action it
+had proposed but refused; it now says who planned, why the model did not,
+and what was proposed and not executed, and both of its model calls name the
+user so per-user model restrictions apply. The older `/api/siem/ai-log-search`
+route said "no model was invoked" in the same response as `modelInvoked:
+true`, and matched `severity:high` against a column that only holds
+error/warn/info/debug. All of it is pinned in
+`tests/nl-surfaces-contracts.test.ts`, with the model mocked.
+
 **The ExQL box fixes its own missing colons.** Type `sourceip 8.8.8.8` — the
 natural way to write it, muscle memory from another SIEM — and it used to
 just fail with no hint why. The box now recognizes a known field the moment
@@ -9846,7 +9931,8 @@ curl -X POST /api/iocs/quick-import \
 curl -X POST /api/ai-analyst/investigate \
   -H "X-API-Key: exs_xxx" \
   -H "Content-Type: application/json" \
-  -d '{"type":"offense","id":"off_123","question":"What is the likely attack vector and recommended remediation?"}'
+  -d '{"query":"What is the likely attack vector and recommended remediation?","offenseId":"off_123"}'
+# The server reads `query` (or `question`) and `offenseId`; `type`/`id` are not fields and left the run unscoped.
 ```
 
 ---

@@ -169,6 +169,8 @@ export default function CorrelationRules() {
   const [isAIGenerateOpen, setIsAIGenerateOpen] = useState(false);
   const [aiPrompt, setAiPrompt] = useState("");
   const [aiGeneratedRule, setAiGeneratedRule] = useState<any>(null);
+  /** The save route's verdict on the generated draft (issues block, warnings advise). */
+  const [aiValidation, setAiValidation] = useState<{ ok: boolean; issues: string[]; warnings: string[] } | null>(null);
   const [aiExplanation, setAiExplanation] = useState("");
   const [selectedRule, setSelectedRule] = useState<CorrelationRule | null>(null);
   // A rule saved before the Custom Logic tab was removed may still carry an
@@ -443,17 +445,23 @@ export default function CorrelationRules() {
       if (data.success && data.rule) {
         setAiGeneratedRule(data.rule);
         setAiExplanation(data.explanation);
-        toast({ title: "Rule generated", description: "AI has created a correlation rule for you." });
+        setAiValidation(data.validation ?? null);
+        const issues = data.validation?.issues?.length ?? 0;
+        toast({
+          title: issues ? `Rule generated with ${issues} issue${issues === 1 ? "" : "s"}` : "Rule generated",
+          description: issues ? "The save route would refuse it as is — see the issues under the draft." : "Review the draft, then apply it to the editor.",
+          variant: issues ? "destructive" : undefined,
+        });
       } else {
-        const errorMsg = data.error?.includes('API Key') 
-          ? "AI service not configured. Please set up the Anthropic API key."
-          : data.explanation || "Could not generate rule.";
-        toast({ title: "Generation failed", description: errorMsg, variant: "destructive" });
+        toast({ title: "Generation failed", description: data.error || data.explanation || "Could not generate rule.", variant: "destructive" });
       }
     },
     onError: (error: any) => {
-      const errorMsg = error?.message?.includes('API Key') || error?.message?.includes('401')
-        ? "AI service not configured. Please contact your administrator to set up the Anthropic API key."
+      // The model is whatever is assigned to Rule Generation on the AI Task
+      // Assignments page — any provider. This used to tell every failure to
+      // "set up the Anthropic API key".
+      const errorMsg = /no model|not configured|No AI model/i.test(error?.message ?? "")
+        ? "No model is assigned to Rule Generation (Settings → AI Models → Task Assignments), or none is reachable."
         : error?.message || "Failed to generate rule with AI.";
       toast({ title: "Error", description: errorMsg, variant: "destructive" });
     }
@@ -523,14 +531,18 @@ export default function CorrelationRules() {
           // An expression no engine evaluates is never carried into the form.
           customExpression: ""
         },
-        isEnabled: true
+        // A generated rule starts DISABLED, like an AI SOAR draft: it is a
+        // draft until a human has read its conditions, and a wrong one going
+        // live on save spams the alert queue (2026-10-09).
+        isEnabled: false
       });
       setLegacyExpression("");
       setIsAIGenerateOpen(false);
       setIsCreateOpen(true);
       setAiGeneratedRule(null);
+      setAiValidation(null);
       setAiPrompt("");
-      toast({ title: "Rule applied", description: "Review and save the AI-generated rule." });
+      toast({ title: "Rule applied to the editor", description: "Review the conditions and grouping, save, then enable it when you are satisfied." });
     }
   };
 
@@ -1396,7 +1408,23 @@ export default function CorrelationRules() {
                     <span><strong>Severity:</strong> <Badge className={severityColors[aiGeneratedRule.severity] || 'bg-muted text-foreground'}>{aiGeneratedRule.severity}</Badge></span>
                     <span><strong>Type:</strong> {aiGeneratedRule.ruleType}</span>
                   </div>
-                  <div><strong>Time Window:</strong> {aiGeneratedRule.timeWindow}s | <strong>Threshold:</strong> {aiGeneratedRule.threshold}</div>
+                  <div><strong>Time Window:</strong> {aiGeneratedRule.timeWindow}s | <strong>Threshold:</strong> {aiGeneratedRule.threshold}
+                    {aiGeneratedRule.groupBy ? <> | <strong>Per:</strong> {aiGeneratedRule.groupBy}</> : <> | <span className="text-muted-foreground">tenant-wide (no groupBy)</span></>}
+                    {aiGeneratedRule.uniqueField ? <> | <strong>Distinct:</strong> {aiGeneratedRule.uniqueField}</> : null}
+                  </div>
+                  {aiValidation && (aiValidation.issues.length > 0 || aiValidation.warnings.length > 0) && (
+                    <div className={`rounded border px-3 py-2 text-xs ${aiValidation.issues.length ? "border-red-300 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-950/40 dark:text-red-200" : "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"}`} data-testid="ai-rule-validation">
+                      {aiValidation.issues.length > 0 && (
+                        <>
+                          <div className="font-medium">The rule editor would refuse this draft as is:</div>
+                          <ul className="list-disc list-inside">{aiValidation.issues.map((s, i) => <li key={`i-${i}`}>{s}</li>)}</ul>
+                        </>
+                      )}
+                      {aiValidation.warnings.length > 0 && (
+                        <ul className="list-disc list-inside mt-1">{aiValidation.warnings.map((s, i) => <li key={`w-${i}`}>{s}</li>)}</ul>
+                      )}
+                    </div>
+                  )}
                   {aiGeneratedRule.mitreAttackIds?.length > 0 && (
                     <div className="flex items-center gap-2">
                       <strong>MITRE ATT&CK:</strong>

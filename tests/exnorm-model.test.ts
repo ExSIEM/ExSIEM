@@ -94,6 +94,13 @@ const PROBE = "exnorm-probe-7f2a";
 // so that field probes with a real status and section 5 pins the refusal.
 const INT_PROBE: Record<string, string> = { "http.response.status_code": "403" };
 const intProbe = (f: { name: string }): string => INT_PROBE[f.name] ?? "4625";
+// The string probe is an opaque token. One string field refuses it on purpose:
+// a cloud service name is a DOTTED API identifier (s3.amazonaws.com), because
+// its ingest list carries the bare spelling `serviceName`, which on a Windows
+// service-installation event names wuauserv — so that field probes with a real
+// service name and section 5 pins the refusal (main, 2026-10-08).
+const STR_PROBE: Record<string, string> = { "cloud.service.name": "s3.amazonaws.com" };
+const strProbe = (f: { name: string }): string => STR_PROBE[f.name] ?? PROBE;
 const getByPath = (o: any, p: string): unknown => p.split(".").reduce((c: any, k) => (c == null ? undefined : c[k]), o);
 
 /** The conventions an analyst might use for one flat spelling. */
@@ -207,7 +214,7 @@ async function main(): Promise<void> {
     const cond: string[] = [], group: string[] = [], control: string[] = [], groupCol: string[] = [];
     for (const f of fields) {
       if (NON_SCALAR.has(f.type) || f.name.startsWith("@")) continue;
-      const value = f.type === "ip" ? "203.0.113.77" : (f.type === "integer" || f.type === "float" || f.type === "duration") ? intProbe(f) : PROBE;
+      const value = f.type === "ip" ? "203.0.113.77" : (f.type === "integer" || f.type === "float" || f.type === "duration") ? intProbe(f) : strProbe(f);
       const entry: any = { id: "p", tenantId: "t-gate", source: "gate", level: "info", category: "gate", message: "probe", normalizedPayload: {}, rawPayload: {} };
       if (f.column) entry[f.column] = value;
       else {
@@ -244,7 +251,7 @@ async function main(): Promise<void> {
       if (!f.ingest) continue;
       for (const k of f.ingest) {
         total++;
-        const value = f.type === "ip" ? "203.0.113.9" : (f.type === "integer" || f.type === "float" || f.type === "duration") ? intProbe(f) : PROBE;
+        const value = f.type === "ip" ? "203.0.113.9" : (f.type === "integer" || f.type === "float" || f.type === "duration") ? intProbe(f) : strProbe(f);
         // winlog.* rides only on a real Windows signal — a record id alone must
         // not fabricate a Windows section, so those two probes carry an event id.
         const ctx = f.name === "winlog.record_id" || f.name === "winlog.activity_id" ? { EventID: "4624" } : {};
@@ -262,6 +269,9 @@ async function main(): Promise<void> {
       const at = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", ...rec }).normalizedPayload, "http.response.status_code");
       ok(at({ "sc-status": "4625" }) === undefined, "an HTTP status outside 100..599 (the integer probe, 4625) is refused rather than stored");
       ok(at({ "sc-status": "0xC000006A" }) === undefined, "an NTSTATUS sent as statusCode is refused (it is not an HTTP status)");
+      const svc = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", ...rec }).normalizedPayload, "cloud.service.name");
+      ok(svc({ serviceName: "wuauserv" }) === undefined, "a bare Windows service name sent as serviceName is refused as a cloud service (not a dotted API identifier)");
+      ok(svc({ serviceName: "s3.amazonaws.com" }) === "s3.amazonaws.com", "…while a real cloud service identifier lands");
       ok(String(at({ "sc-status": "403" })) === "403", "…while a real status lands");
     }
     const nothing = norm.normalizeLog({ some_marker_zz: "m" }).normalizedPayload;
@@ -356,7 +366,7 @@ async function main(): Promise<void> {
     const nested: string[] = [];
     for (const f of fields) {
       if (!f.ingest || !f.name.includes(".")) continue;
-      const value = f.type === "ip" ? "203.0.113.9" : (f.type === "integer" || f.type === "float" || f.type === "duration") ? intProbe(f) : PROBE;
+      const value = f.type === "ip" ? "203.0.113.9" : (f.type === "integer" || f.type === "float" || f.type === "duration") ? intProbe(f) : strProbe(f);
       const ctx = f.name === "winlog.record_id" || f.name === "winlog.activity_id" ? { EventID: "4624" } : {};
       const raw = { some_marker_zz: "m", ...ctx, ...nest(f.name, value) };
       const r = norm.normalizeLog(raw);
@@ -452,7 +462,7 @@ async function main(): Promise<void> {
         "XNF-003: flat canonical source.ip and destination.ip survive alongside process.name"); }
     // XNF-004 — every field accepts its own canonical name as raw input, flat and nested.
     const sample = (f: any): unknown => f.type === "ip" ? "203.0.113.9" : f.type === "integer" ? intProbe(f) : f.type === "float" || f.type === "duration" ? "7.5"
-      : f.type === "boolean" ? true : f.type === "array" ? ["x-one", "x-two"] : f.type === "object" ? { k: "v" } : f.type === "datetime" ? "2026-01-01T00:00:00Z" : PROBE;
+      : f.type === "boolean" ? true : f.type === "array" ? ["x-one", "x-two"] : f.type === "object" ? { k: "v" } : f.type === "datetime" ? "2026-01-01T00:00:00Z" : strProbe(f);
     const same = (got: unknown, want: unknown) => JSON.stringify(got) === JSON.stringify(want) || String(got) === String(want);
     const flatMiss: string[] = [], nestMiss: string[] = [];
     let accepted = 0;

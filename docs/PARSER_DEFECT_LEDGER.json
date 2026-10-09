@@ -3518,6 +3518,48 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "My own incomplete spelling list from the previous release. `_RAW_SOURCE_PORT` listed the lowercase forms and iptables' uppercase `SPT` and nothing else, so sixteen further records naming the SAME keys in camelCase went on missing the column: `SourcePort` (Azure Firewall, Cisco FTD, a Windows 5156 audit, Huawei USG), `srcPort` (SentinelOne, Check Point LEEF, Barracuda), `SrcPort` (Firepower FMC). A spelling list that does not admit the casings in use is a chokepoint doing less than its comment claims. source.port 70 -> 85. A plain `/i` flag was the WRONG fix and the blast radius caught it: case-folding made bare `sport` match `SPort`, and in the W3C/IIS convention `s-` means SERVER while `c-` means client \u2014 Azure App Service sends `\"SPort\":\"443\",\"CIp\":\"203.0.113.88\"`, so the folded form stored the DESTINATION port as the source port of a request whose source the same record names one field over. One record affirmatively wrong, which is worse than the fifteen that were empty. `sport` alone stays lowercase-only; the gate pins the fix from both sides, going red at 5 assertions when the list is too narrow and at 2 when it is too broad. The LEEF tab is now in the boundary class, since LEEF delimits attributes with one."
+    },
+    {
+      "id": "the-rule-that-fired-reached-no-column",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`rule.name` on 12 of 3,255 corpus records and `rule.id` on 0, while 32 records name a rule textually across 22 parsers and 28 name an id across 25. The ExNorm ingest lists for both fields already name the keys those records use, so \u2014 as with the cloud section and the source port \u2014 the values sat one key-name away from columns that work: the normalizer builds its alias record from the parser's flat columns and `fields` map and no parser handed these over. The rule a detection matched is the pivot for every question asked of an alert stream: group by signature, suppress the noisy one, count distinct rules fired, correlate one signature across sensors. rule.name 12 -> 29, rule.id 0 -> 42. THREE DEPARTURES from the ingest lists, each settled by the corpus rather than by reading: `signature_id` is NOT read as a name (its five corpus values are Suricata sid numbers, and a number in the name column is the id under a second name); `gid` is NOT read as an id (it is Suricata's GENERATOR id \u2014 1 on five of the eight records that carry it, 0 on another, while their signature_ids are five distinct numbers, so reading it would give five signatures one rule.id and collapse them into a single group, which is worse than an empty column); bare `rule` and `policy_name`/`policyName` are left alone, since neither is in the spec's list and seven records open a JSON OBJECT under `rule` while a firewall policy is a different concept 20 records already file as labels.policyName."
+    },
+    {
+      "id": "every-rule-name-in-the-corpus-was-a-rule-number",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The twelve `rule.name` values the corpus carried were ALL bare firewall rule numbers \u2014 pfSense 1000000103/1000000105, FortiGate 12 and 0, Sophos XG 42/9/7, VMware NSX 1099 \u2014 and not one of those records had a `rule.id` at all: the value was in the wrong column while the right column was empty, so grouping an alert stream by rule name listed `0`, `7` and `9` beside `ET MALWARE Cobalt Strike Beacon`. Routed at the one place every parser's fields pass through, for the reason normalizeOutcomeFields is: the shape is the defect, not the writer \u2014 all twelve were written by a PARSER, so a routing step that looked only at the new harvest would have left every one. A Snort `gid:sid:rev` triple moves too: Meraki sends `signature=1:2019401:5` and names the signature itself one field over (`message=\"ET POLICY Possible External IP Lookup\"`). Afterwards the name column holds 27 readable signature names and no numbers, triples or serialised objects, and `rule.id` holds 34 identifiers."
+    },
+    {
+      "id": "a-semicolon-delimited-rule-name-kept-its-delimiter",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "My own defect in the first version of the rule harvest, caught by verifying each stored value against its own record rather than trusting the capture. Check Point's syslog is semicolon-delimited (`rule: 22; rule_uid: {A1B2\u2026}; rule_name: Drop-Bad; service_id: https;`), so a bare-token capture took the delimiter with it and stored `Drop-Bad;` and `Allow-Outbound;` \u2014 one rule under two spellings the moment any other record spells it without, which is the grouping-key split this repo has fixed five times. The semicolon is now a value terminator alongside whitespace and comma."
+    },
+    {
+      "id": "every-hash-column-was-empty-across-the-corpus",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`file.hash.sha256`, `file.hash.sha1`, `file.hash.md5`, `process.hash.sha256` \u2014 all empty on all 3,255 records, while 23 name a valid SHA-256, 4 a SHA-1 and 5 an MD5. The hashes were not lost: round 67's sweep puts them in `iocs`. But that is a prefixed TEXT ARRAY (`sha256:ab12\u2026`), not the typed column the field catalogue advertises and ExQL routes, so a rule written on `file.hash.sha256` matched nothing and an intel join had no column to join on. file 0 -> 24/4/5, process 0 -> 6. THE PROCESS SIDE IS CONDITIONAL, because both `file.hash.*` and `process.hash.*` list the bare `sha256`/`sha1`/`md5` spellings in their ingest lists \u2014 handing over a bare key fills BOTH, and \"the hash of this file\" and \"the hash of the process image\" are two claims. A scanner reporting a container-layer digest names no process, and filling process.hash would state a process that did not run; sabotaging the guard showed it protecting 18 records from exactly that while enabling 6. The ECS-dotted spellings are used instead, which each reach one column, and the hex LENGTH proves the algorithm so a 32-hex value under a `sha256` key is refused rather than stored as a SHA-256 for an intel join to compare against real ones."
+    },
+    {
+      "id": "a-dotted-ecs-key-was-filed-twice-once-as-a-label",
+      "severity": "low",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The parser-field label backstop copies every `fields` key under its own name, for custom fields the pick lists do not know. A key that IS an ECS field path is not one of those: it already reached its column through the alias record, so `labels[\"file.hash.sha256\"]` stood beside `file.hash.sha256` on 29 records \u2014 the same value filed twice, once in the column that means it and once in the bag for fields with no column. The dotted spelling is not avoidable here (it is the only way to address a column whose bare key fills two), so the backstop now skips a dotted key that EXNORM_INGEST knows, reading ground truth from the field table rather than listing paths."
+    },
+    {
+      "id": "rule-name-had-two-fields-spellings",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Eight parsers write `fields.ruleName` and both `ruleName` and `rule_name` sit in that column's ingest list, so both land \u2014 one concept, two `fields.*` keys, the split invariant 3el forbids and which it caught for `cloudService` one release ago. The camelCase form is the established house spelling (8 writers to 1) and matches the convention the alias map already uses for parser keys (`eventId`, `httpStatus`, `targetUser`), so the snake_case form folds into it at the chokepoint rather than in each parser, and an existing camelCase value stays authoritative. Same for `rule_id`/`ruleId`. This also had to run BEFORE the numeric routing: the twelve rule numbers arrive under `ruleName`, so a routing step reading only `rule_name` would have missed all of them \u2014 which the first version of the fix did, leaving 8 bare numbers in the name column."
     }
   ]
 }

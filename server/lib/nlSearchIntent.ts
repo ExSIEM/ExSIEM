@@ -75,6 +75,23 @@ export function parseNlSearchIntent(modelText: string): { intent?: NlSearchInten
   return { intent: parsed.data };
 }
 
+/**
+ * A severity word as a caller types it, in the store's level enum. The token
+ * grammar (`severity:high`) compared the word to `level` exactly, whose only
+ * values are error/warn/info/debug — so `severity:high`, the route's own
+ * documented example, and `severity:warning` silently matched nothing
+ * (2026-10-09). An unknown word is returned as typed, so it still fails
+ * closed rather than widening.
+ */
+export function levelTokenToStored(v: string): string {
+  const s = String(v ?? "").trim().toLowerCase();
+  if (["critical", "crit", "high", "fatal", "severe", "emergency", "alert", "error", "err"].includes(s)) return "error";
+  if (["warning", "warn", "medium", "moderate", "notice"].includes(s)) return "warn";
+  if (["info", "informational", "low", "information"].includes(s)) return "info";
+  if (["debug", "trace", "verbose"].includes(s)) return "debug";
+  return s;
+}
+
 /** The system prompt for the log_search task — schema-only JSON, no SQL. */
 export const NL_SEARCH_SYSTEM_PROMPT =
   `You translate a security analyst's natural-language log search into a strict JSON filter object. ` +

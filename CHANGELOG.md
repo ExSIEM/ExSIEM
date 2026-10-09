@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1374.0] - 2026-10-09
+
+### Fixed
+
+- **The rule a detection matched reached no column.** `rule.name` on 12 of 3,255 corpus records and `rule.id` on none, while 32 records name a rule textually across 22 parsers and 28 name an id across 25 — with the ingest lists for both fields already naming the keys those records use. The rule is the pivot for every question asked of an alert stream: group by signature, suppress the noisy one, count distinct rules fired. Now `rule.name` 12 → 29 and `rule.id` 0 → 42.
+- **Every `rule.name` in the corpus was a rule number.** pfSense 1000000103, FortiGate 12 and 0, Sophos XG 42/9/7, NSX 1099 — and not one of those records had a `rule.id` at all, so the value was in the wrong column while the right column was empty. A bare number and a Snort `gid:sid:rev` triple now route to the id; the name column holds 27 readable signature names and nothing else.
+- **`rule.name` had two `fields` spellings.** Eight parsers write `ruleName` and both it and `rule_name` sit in the ingest list, so both landed — the split invariant 3el forbids. They fold onto the camelCase house form at the chokepoint.
+- **A semicolon-delimited rule name kept its delimiter.** Check Point's syslog is `rule_name: Drop-Bad; service_id: https;`, so the capture stored `Drop-Bad;` — one rule under two spellings the moment another record spells it without.
+- **Every hash column was empty** while 23 records name a valid SHA-256, 4 a SHA-1 and 5 an MD5. The hashes were in `iocs` as prefixed text (`sha256:ab12…`), not in the typed columns the field catalogue advertises and ExQL routes, so a rule written on `file.hash.sha256` matched nothing. Now 24/4/5 for files and 6 for processes — the process side only where the record names a process, because a scanner reporting a container digest names none and filling it would claim a process that did not run.
+- **A hash was filed twice**, once in its column and once as `labels["file.hash.sha256"]`, because the parser-field label backstop copies every key under its own name. It now skips a dotted key the field table already knows.
+
+### Added
+
+- `tests/the-rule-that-fired-and-the-file-it-names.test.ts` reads the corpus and checks that the name column holds only names, that the three departures from the ingest lists hold (`signature_id` is not a name, `gid` is not an id, a policy is not a rule), and that every stored value appears in its own record.
+
 ## [2.1373.0] - 2026-10-08
 
 ### Fixed

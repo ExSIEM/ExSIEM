@@ -256,7 +256,6 @@
     "tests/blade-noise-control.test.ts",
     "tests/blade-offense-find-or-create-race.test.ts",
     "tests/board-report-failure-honesty.test.ts",
-    "tests/both-ends-of-a-connection-reach-their-own-column.test.ts",
     "tests/brand-identity.test.ts",
     "tests/breach-calculator-honest-actions.test.ts",
     "tests/breach-likelihood-history.test.ts",

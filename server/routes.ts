@@ -109,7 +109,8 @@ import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
 import { executeExQL, validateExQL, detectUnknownSqlSource, maskQuotedLiterals, queryHasExplicitTimeToken } from './exqlEngine';
 import { placeInBaseSegment } from "./exqlTimeWindow";
 import { zeroResultConsistencyCheck } from './searchConsistency';
-import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult } from './exqlGenerator';
+import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult, type ExqlGenDiagnostics, type ExqlFallbackReason } from './exqlGenerator';
+import { translateNaturalLanguageToExQL, extractTimeToken, rebaseTimeWindow } from "./nlHeuristicTranslator";
 import { ensureBladeAITable } from './bladeAI';
 import { listUserModelAccess, setUserModelAccess } from './aiModelAcl';
 import { listUserTaskAccess, setUserTaskAccess } from './aiTaskAcl';
@@ -147,7 +148,6 @@ import { detectAndNormalize, autoNormalizeMany } from "./autoLogNormalizer";
 import entityProfilingRoutes from "./entityProfilingRoutes";
 import featureRoutes from "./routes/featureRoutes";
 import missingRoutes from "./routes/missingRoutes";
-import { keywordFromProse } from "./aiLogSearchFallback";
 import socOperations from "./routes/socOperations";
 import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
@@ -469,9 +469,14 @@ async function performAiLogSearch(query: string, filters: {
   let aiGenerated: ExqlGenResult | null = null;
   const isExQL = looksLikeExQL(query);
   const aiAllowed = filters.executionMode !== "deterministic";
-  if (!isExQL && aiAllowed && tenantId) {
-    try { aiGenerated = await generateExQL(query, tenantId, filters.userId); } catch { /* fall back */ }
+  // WHY the model was not used (the page told every heuristic-path analyst to
+  // "configure a model"); a null tenant no longer skips the model (platform-wide models only).
+  const aiDiag: ExqlGenDiagnostics = {};
+  if (!isExQL && aiAllowed) {
+    try { aiGenerated = await generateExQL(query, tenantId, filters.userId, aiDiag); } catch { aiDiag.fallbackReason ??= "model-unavailable"; }
   }
+  const aiFallbackReason: ExqlFallbackReason | "deterministic-mode" | null =
+    isExQL || aiGenerated ? null : !aiAllowed ? "deterministic-mode" : (aiDiag.fallbackReason ?? "model-unavailable");
   if (isExQL) {
     exqlQuery = query.trim();
   } else if (aiGenerated) {
@@ -529,6 +534,13 @@ async function performAiLogSearch(query: string, filters: {
     if (filters.endDate) _bounds.push(`before ${filters.endDate}`);
     // Bounds are base filters — they must precede any `| pipe`.
     exqlQuery = placeInBaseSegment(exqlQuery, _bounds.join(" "));
+  }
+
+  // The Time Range dropdown beats a model-INVENTED window (the prompt makes the model
+  // always emit one, so a question naming no time came back `last 24h`); a typed time stays.
+  if (aiGenerated && !_hasExplicitDates && filters.timeRange && filters.timeRange !== "custom" && filters.timeRange !== "all"
+      && !extractTimeToken(query).token) {
+    exqlQuery = rebaseTimeWindow(exqlQuery, filters.timeRange.startsWith("last ") ? filters.timeRange : `last ${filters.timeRange}`);
   }
 
   // CC-04 (Hotfix Bug Assessment, 2026-10-01): the explicit-dates-wins rule
@@ -669,8 +681,11 @@ async function performAiLogSearch(query: string, filters: {
   // searches in this tenant get it as a few-shot example (and as an exact cache).
   // Skip when the rows came from the hot-store fallback: the ExQL itself found
   // nothing, so the translation must not be recorded as a proven success.
+  // Record the MODEL'S query, not the executed one: exqlQuery now carries the
+  // dropdown filters and explicit bounds, and storing it replayed a stale
+  // window into later searches and inserted a new row per repeat (2026-10-08).
   if (aiGenerated && tenantId && result.success && result.totalCount > 0 && !fallbackServed) {
-    void recordSuccessfulGeneration(query, exqlQuery, result.totalCount, tenantId);
+    void recordSuccessfulGeneration(query, aiGenerated.exql, result.totalCount, tenantId);
   }
 
   // Step 3: Build AI summary (works without LLM — keyword-based fallback).
@@ -715,6 +730,8 @@ async function performAiLogSearch(query: string, filters: {
     // "AI unavailable → fell back to keyword search" (naturalLanguage + heuristic)
     // apart from "user typed ExQL directly" (also heuristic, but no AI was expected).
     naturalLanguage: !isExQL,
+    // Why prose ran through the built-in translator rather than a model (null when it did not).
+    aiFallbackReason,
     warnings: [...(result.warnings ?? []), ...consistencyWarnings],
     // True when the rows came from the tenant-scoped relational hot-store
     // fallback rather than the search tier (B50-UI-002) — the UI must present
@@ -740,241 +757,6 @@ async function performAiLogSearch(query: string, filters: {
   };
 }
 
-
-// Translate natural language to ExQL
-function translateNaturalLanguageToExQL(query: string, filters: any): string {
-  const parts: string[] = [];
-  const pipes: string[] = [];
-  const q = query.toLowerCase();
-
-  // Pure keyword/boolean expressions ("mimikatz OR powershell", "log4j AND
-  // exploit") are not natural language — hand them straight to ExQL so its
-  // keyword engine matches the message. Otherwise the category heuristics below
-  // rewrite a term like "powershell" into category=windows and drop the literal,
-  // making boolean keyword searches return the wrong rows (or none).
-  const looksBoolean = /\s+(?:OR|AND)\s+/i.test(query) &&
-    !/\b(alerts?|offenses?|last|today|yesterday|this\s+(?:week|month|year)|top\s+\d|count\s+by|most\s+(?:common|frequent)|timeline)\b/i.test(query);
-  if (looksBoolean) return query.trim();
-
-  // Detect data source. First-class sources are detected by their subject noun;
-  // virtual sources (firewall/dns/cloud/…) are handled by the category map below.
-  if (/\balerts?\b/.test(q)) parts.push("alerts");
-  else if (/\boffenses?\b/.test(q)) parts.push("offenses");
-  else if (/\banomal/.test(q)) parts.push("blade:anomalies");
-  else if (/\brisk\s*profil|entity\s*risk|ueba\s*profil/i.test(q)) parts.push("blade:profiles");
-  else if (/\biocs?\b|indicators?\s+of\s+compromise|threat\s*intel/i.test(q)) parts.push("iocs");
-  else if (/\bassets?\b|asset\s*inventory/i.test(q)) parts.push("assets");
-  else if (/\bplaybooks?\b|soar\b/i.test(q)) parts.push("playbooks");
-  else if (/\bcorrelation\s+rules?\b|\bdetection\s+rules?\b/i.test(q)) parts.push("rules");
-  else if (/\bagents?\b|collectors?\b|sensors?\b/i.test(q)) parts.push("agents");
-  else if (/\bdatabase\b|\bsql\s+quer|\bdb\s+(access|activity|logs?)/i.test(q)) parts.push("database");
-
-  // Extract IP addresses
-  const ips = query.match(/\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/g);
-  if (ips) ips.forEach((ip: any) => parts.push(`ip:${ip}`));
-
-  // Extract a CVE id → cve: shortcut (keep the specific indicator, not just a
-  // vulnerability category). e.g. "CVE-2021-44228 exploit attempts".
-  const cveMatch = query.match(/\bCVE-\d{4}-\d{4,7}\b/i);
-  if (cveMatch) parts.push(`cve:${cveMatch[0].toUpperCase()}`);
-
-  // Extract an ATT&CK technique id → mitre: shortcut ("hunt for T1059",
-  // "technique T1003.001", "T1078 activity"). Very common in threat hunting.
-  const ttpMatch = query.match(/\bT\d{4}(?:\.\d{3})?\b/i);
-  if (ttpMatch) parts.push(`mitre:${ttpMatch[0].toUpperCase()}`);
-
-  // Extract a file hash (md5/sha1/sha256) → hash: shortcut.
-  const hashMatch = query.match(/\b([a-f0-9]{64}|[a-f0-9]{40}|[a-f0-9]{32})\b/i);
-  if (hashMatch) parts.push(`hash:${hashMatch[1].toLowerCase()}`);
-
-  // Extract an explicit port ("port 3389", "on port 22", "dst port 445").
-  const portMatch = query.match(/\bport\s*[:=]?\s*(\d{1,5})\b/i);
-  if (portMatch && Number(portMatch[1]) <= 65535) parts.push(`port:${portMatch[1]}`);
-
-  // Firewall/policy action verbs → action shortcut (more precise than category alone).
-  if (/\b(blocked|block)\b/i.test(q)) parts.push("action=block");
-  else if (/\b(denied|deny)\b/i.test(q)) parts.push("action=deny");
-  else if (/\b(dropped|dropping)\b/i.test(q)) parts.push("action=drop");
-  else if (/\b(allowed|permitted|accepted)\b/i.test(q)) parts.push("action=allow");
-
-  // Extract usernames (user:X or "for/from user X"). Guard against grammatical
-  // words so "logins by user today" doesn't extract user:today (a group-by
-  // phrase, not a username filter).
-  const userMatch = query.match(/\buser[:\s=]+(\w+)/i);
-  const USER_STOPWORDS = /^(today|yesterday|last|this|week|month|year|day|hour|by|and|or|the|from|with|in|on|of|all|any|name|named|account|accounts|activity|logins?|behavior)$/i;
-  if (userMatch && !USER_STOPWORDS.test(userMatch[1])) parts.push(`user:${userMatch[1]}`);
-
-  // Map natural language to field filters — categories must match actual DB values
-  const categoryMap: [RegExp, string][] = [
-    [/\bransomware/i,                                  "category=ransomware"],
-    [/\bbrute\s*force/i,                               "category=brute_force"],
-    [/\bfailed\s*(log[io]n|password|auth)/i,           "category=authentication"],
-    [/\bphishing|spam\b/i,                             "category=email"],
-    [/\bemail\b/i,                                     "category=email"],
-    [/\bssh|rdp|remote\s*access/i,                     "category=authentication"],
-    [/\bfirewall|blocked|denied/i,                     "category=firewall"],
-    [/\bmalware|virus|trojan/i,                        "category=malware"],
-    [/\bsql\s*inject|xss|web\s*attack/i,               "category=web"],
-    [/\blateral\s*move/i,                              "category=lateral_movement"],
-    [/\bexfiltrat|data\s*leak|data\s*loss/i,           "category=exfiltration"],
-    [/\bdlp\b/i,                                       "category=dlp"],
-    [/\bprivilege\s*escal/i,                           "category=credential_access"],
-    [/\bcredential|password\s*dump|lsass/i,            "category=credential_access"],
-    [/\bc2\b|c&c|command.and.control|beacon/i,         "category=command_and_control"],
-    [/\bpowershell|cmd\.exe|bash\s*script/i,           "category=windows"],
-    [/\bwindows|event\s*log|4625|4624|4720/i,          "category=windows"],
-    [/\bpersist|scheduled\s*task|registry/i,           "category=persistence"],
-    [/\blinux|syslog|auditd/i,                         "category=linux"],
-    [/\bdns.*tunnel|tunnel.*dns/i,                     "category=dns"],
-    [/\bdns|domain\s*resolv/i,                         "category=dns"],
-    [/\bvpn\b/i,                                       "category=network"],
-    [/\bcloud|aws|azure|gcp/i,                         "category=cloud"],
-    [/\bcontainer|docker|k8s|kubernetes/i,             "category=container"],
-    [/\bintrusion\b|\bids\b|\bids\/ips\b/i,            "category=ids_ips"],
-    [/\bvulnerabilit|cve\b|scan/i,                     "category=vulnerability"],
-    [/\bwaf\b/i,                                       "category=web"],
-    [/\bendpoint|edr\b/i,                              "category=edr"],
-    [/\bidentity|iam|active\s*directory/i,             "category=identity"],
-    [/\bzero.trust/i,                                  "category=zero_trust"],
-    [/\bdeception|honeypot/i,                          "category=deception"],
-  ];
-
-  for (const [re, filter] of categoryMap) {
-    if (re.test(q)) { parts.push(filter); break; }
-  }
-
-  // Severity/level filters
-  if (/\bcritical\b/i.test(q)) parts.push("level=error");
-  else if (/\bhigh\s*(severity|risk|threat)/i.test(q)) parts.push("level=error");
-  else if (/\berror/i.test(q)) parts.push("level=error");
-  else if (/\bwarn/i.test(q)) parts.push("level=warn");
-  else if (filters.logLevel && filters.logLevel !== "all") parts.push(`level=${filters.logLevel}`);
-
-  // Time range
-  const timeMap: [RegExp, string][] = [
-    [/\blast\s*(?:1\s*)?hour/i, "last 1h"],
-    [/\blast\s*(?:24|twenty.four)\s*h/i, "last 24h"],
-    [/\blast\s*(\d+)\s*h/i, "last $1h"],
-    [/\blast\s*(?:7|seven)\s*d/i, "last 7d"],
-    [/\blast\s*(\d+)\s*d/i, "last $1d"],
-    [/\blast\s*(?:30|thirty)\s*d/i, "last 30d"],
-    [/\btoday\b/i, "last 24h"],
-    [/\bthis\s*week\b/i, "last 7d"],
-    [/\bthis\s*month\b/i, "last 30d"],
-    [/\byesterday\b/i, "last 48h"],
-  ];
-
-  let timeAdded = false;
-  for (const [re, time] of timeMap) {
-    const m = q.match(re);
-    if (m) {
-      const resolved = m[1] ? time.replace("$1", m[1]) : time;
-      parts.push(resolved);
-      timeAdded = true;
-      break;
-    }
-  }
-  if (!timeAdded) {
-    if (filters.startDate || filters.endDate) {
-      // Custom date range from UI date pickers
-      if (filters.startDate) parts.push(`after ${filters.startDate}`);
-      if (filters.endDate)   parts.push(`before ${filters.endDate}`);
-    } else if (filters.timeRange === "all") {
-      // L-102-01: the same no-bound sentinel as the ExQL injection guard above
-      // — inject nothing, leaving the translated query genuinely unbounded,
-      // rather than the malformed `last all` token this used to produce (or a
-      // silent `last 24h` default, which would narrow what the analyst asked
-      // for).
-    } else if (filters.timeRange && filters.timeRange !== "custom") {
-      // Handle timeRange that already includes "last " prefix (e.g. "last 1h") or bare (e.g. "1h")
-      const tr = filters.timeRange.startsWith("last ") ? filters.timeRange : `last ${filters.timeRange}`;
-      parts.push(tr);
-    } else {
-      parts.push("last 24h"); // Default
-    }
-  }
-
-  // Resolve an NL phrase to an ExQL group/aggregation field.
-  const resolveField = (text: string): string =>
-    /\b(destination\s*ip|dest\s*ip|dst\s*ip|dst)\b/i.test(text) ? "destinationIp"
-    : /\b(source\s*ip|sourceip|src\s*ip|src|ip\s*address|\bips?\b)/i.test(text) ? "sourceIp"
-    : /\b(user|account|username)/i.test(text) ? "user"
-    : /\b(host|hostname|machine|device)/i.test(text) ? "hostname"
-    : /\bcategor/i.test(text) ? "category"
-    : /\b(severit|level)/i.test(text) ? "level"
-    : /\bport/i.test(text) ? "port"
-    : /\baction/i.test(text) ? "action"
-    : /\b(protocol|proto)/i.test(text) ? "protocol"
-    : /\bsource\b/i.test(text) ? "source"
-    : "sourceIp";
-  // The metric (numeric) field for a stats function — only real numeric columns.
-  const metricField = /\bthreat\s*score|risk\s*score/i.test(q) ? "threatScore"
-    : /\bport/i.test(q) ? "port" : null;
-  const afterBy = /\b(?:by|per)\b/i.test(q) ? q.split(/\b(?:by|per)\b/i).slice(1).join(" ") : "";
-
-  // Detect aggregation intent (most-specific first; only one aggregation applies).
-  const statFnMap: [RegExp, string][] = [
-    [/\b(average|avg|mean)\b/i, "avg"], [/\b(sum|total)\b/i, "sum"],
-    [/\b(maximum|max|highest|peak)\b/i, "max"], [/\b(minimum|min|lowest)\b/i, "min"],
-    [/\bmedian\b/i, "median"], [/\b(standard\s*deviation|stddev)\b/i, "stddev"],
-    [/\b(95th|p95)\b/i, "p95"],
-  ];
-  const statFn = metricField ? statFnMap.find(([re]) => re.test(q)) : undefined;
-
-  if (/\btop\s*(\d+)/i.test(q)) {
-    const n = q.match(/top\s*(\d+)/i)![1];
-    pipes.push(`top ${n} ${resolveField(afterBy || q)}`);
-  } else if (/\b(rare|least\s*(common|frequent)|uncommon|unusual)\b/i.test(q)) {
-    const n = q.match(/\brare\s*(\d+)/i)?.[1] || "10";
-    pipes.push(`rare ${n} ${resolveField(afterBy || q)}`);
-  } else if (statFn && metricField) {
-    // "average threat score by category", "max threat score per host"
-    const group = afterBy ? resolveField(afterBy) : "category";
-    pipes.push(`stats ${statFn[1]}(${metricField}) by ${group}`);
-  } else if (/\b(unique|distinct)\b/i.test(q)) {
-    // "unique source IPs by user" → distinct count; "unique users" → dedup
-    if (afterBy) pipes.push(`stats distinct(${resolveField(q)}) by ${resolveField(afterBy)}`);
-    else pipes.push(`dedup ${resolveField(q)}`);
-  } else if (/\bcount\s*by\b/i.test(q)) {
-    const byField = q.match(/count\s*by\s*(\w+)/i)?.[1] || "sourceIp";
-    pipes.push(`count by ${byField}`);
-  } else if (/\bmost\s*(common|frequent)/i.test(q)) {
-    pipes.push(`top 10 ${resolveField(afterBy || q)}`);
-  } else if (/\bhow\s*many\b|\bnumber\s*of\b|\bcount\s*of\b/i.test(q)) {
-    // "how many failed logins by user" → count by user; without a group → total
-    if (afterBy) pipes.push(`count by ${resolveField(afterBy)}`);
-    else pipes.push("count");
-  }
-
-  // Add timeline for chronological queries
-  if (/\btimeline\b|chronolog|sequence|order/i.test(q)) {
-    pipes.push("timeline");
-  }
-
-  // Free-text keyword fallback. The structured mapping above only recognizes
-  // known categories / sources / IPs / users / levels — any other term (a
-  // process name, file hash, hostname, or bare keyword like "mimikatz") was
-  // silently dropped, so a plain keyword search fell through to "last 24h" and
-  // returned ALL recent logs instead of matching the term. When no content
-  // filter and no aggregation pipe was derived, treat the leftover text as a
-  // literal keyword search so executeExQL matches it against the message.
-  const FIRST_CLASS_SOURCES = new Set(["alerts", "offenses", "iocs", "assets", "playbooks", "rules", "agents", "database"]);
-  const hasContentFilter = parts.some(p =>
-    p.startsWith("category=") || p.startsWith("ip:") || p.startsWith("user:") ||
-    p.startsWith("cve:") || p.startsWith("mitre:") || p.startsWith("hash:") || p.startsWith("port:") ||
-    p.startsWith("action=") || p.startsWith("blade:") || FIRST_CLASS_SOURCES.has(p));
-  if (!hasContentFilter && pipes.length === 0) {
-    const kw = keywordFromProse(query);
-    if (kw) parts.unshift(kw);
-  }
-
-  // Build final ExQL query
-  let exql = parts.join(" ").trim();
-  if (!exql) exql = "last 24h"; // Bare minimum
-  if (pipes.length > 0) exql += " | " + pipes.join(" | ");
-
-  return exql;
-}
 
 /**
  * Validate caller-supplied explicit search bounds (V75-SEARCH-001).
@@ -10654,9 +10436,12 @@ Be specific, actionable, and concise. Use security terminology.`;
   // limiter can never disagree with whether an LLM is invoked. /api/logs/search
   // 307s here, so before this split every dashboard refresh and saved search was
   // spending the tenant's AI allowance.
+  // The Search tab (executionMode "deterministic") never calls a model (H-102-02),
+  // so its prose belongs on the structured budget too.
   const searchRateLimiter = (req: any, res: any, next: any) => {
     const q = typeof req.body?.query === "string" ? req.body.query : "";
-    return looksLikeExQL(q)
+    const deterministic = req.body?.executionMode === "deterministic";
+    return looksLikeExQL(q) || deterministic
       ? exqlSearchLimiter(req, res, next)
       : aiSearchLimiter(req, res, next);
   };
@@ -18350,6 +18135,8 @@ Be specific, actionable, and concise. Use security terminology.`;
           .default("manual")
           .transform(v => v === "automatic" ? "alert_based" : v),
         triggerConditions: z.any().optional(),
+        // The boundary an AI draft was generated under (V74-AI-002); the generate dialog saves through this route, which had no field for it.
+        executionPolicy: z.object({ allowExternalActions: z.boolean().optional(), allowNotifications: z.boolean().optional(), allowContainmentActions: z.boolean().optional() }).optional().nullable(),
         isEnabled: z.boolean().optional(),
         priority: z.number().int().min(1).max(10).optional(),
         estimatedDuration: z.number().int().min(0).max(86_400).optional(),

@@ -481,11 +481,11 @@ DELETE /api/exql/learned        — wipe the tenant's store
 ```
 POST /api/logs/ai-search
 ```
-Natural-language search across logs (analyst+, AI rate limit; queries are audit-logged). **Request:** `{ "query": "failed SSH logins from external IPs in the last hour" (≤2000 chars), "timeRange"?, "startDate"?, "endDate"?, "logLevel"?, "category"?, "source"? }`.
+Natural-language search across logs (analyst+, AI rate limit; queries are audit-logged). **Request:** `{ "query": "failed SSH logins from external IPs in the last hour" (≤2000 chars), "timeRange"?, "startDate"?, "endDate"?, "logLevel"?, "category"?, "source"?, "executionMode"?: "interpreted" | "deterministic" }`. A query that is already ExQL runs verbatim and is metered on the structured-search budget instead of the AI one. `executionMode: "deterministic"` refuses the model outright (the Log Search page's **Search** tab); prose is then translated by the built-in translator (`server/nlHeuristicTranslator.ts`). **Response:** the rows, the executed `exqlQuery`, `queryOrigin` (`ai` | `learned-cache` | `heuristic`), `naturalLanguage`, and `aiFallbackReason` (`model-unavailable` | `model-rejected` | `deterministic-mode` | `null`) saying why a natural-language input did not run through a model, plus the zero-result consistency fields (`reliability`, `hotStoreFallback`, `fallbackReason`, `warnings`) documented in `docs/EXQL_REFERENCE.md` §14.
 
 `POST /api/logs/search`, `POST /api/log-search`, and `POST /api/siem/logs/search` are `307` redirects to this endpoint.
 
-`POST /api/siem/ai-log-search` is a **structured token search** (no model invoked — the response says so): supports a `severity:` / `source:` / `ip:` / `category:` / `after:` / `before:` DSL inside the query string plus free-text match.
+`POST /api/siem/ai-log-search` is the older **token-and-intent search**, kept for API callers: a `severity:` / `source:` / `ip:` / `category:` / `after:` / `before:` DSL inside the query string runs exactly (`mode: "structured"`); a token-less sentence of three or more words is translated by the tenant's `log_search` model into a strict JSON filter (`mode: "ai"`, `modelInvoked: true`, `normalizedFilters`, `interpretation`), with model-inferred `source`/`category` facets relaxed on a zero result and the evidence returned as a marked fallback (`queryRewrite`, `fallbackRows`); when no model answers, a literal substring search runs and the response says so (`mode: "literal_fallback"`). It does not use ExQL, the ExNorm fields or the built-in translator — new integrations should call `POST /api/logs/ai-search` above, which the Log Search page uses.
 
 ### Saved Searches
 
@@ -706,7 +706,7 @@ POST   /api/custom-dashboards                     — create
 GET    /api/custom-dashboards/:id                 — one
 PUT    /api/custom-dashboards/:id                 — update
 DELETE /api/custom-dashboards/:id                 — delete
-POST   /api/custom-dashboards/ai-generate         — AI-generate a layout: { "description": "Executive overview with KPIs..." }
+POST   /api/custom-dashboards/ai-generate         — generate a layout from plain English: { "prompt": "Executive overview with KPIs..." } → { dashboard, reasoning, generatedBy: "model" | "keyword-template", modelInvoked }. The keyword template answers when no model does, and the response says so.
 GET    /api/custom-dashboards/:dashboardId/widgets — list widgets
 POST   /api/custom-dashboards/:dashboardId/widgets — add widget
 PUT    /api/dashboard-widgets/:id                 — update widget

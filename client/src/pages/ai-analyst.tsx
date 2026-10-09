@@ -57,6 +57,21 @@ interface AnalysisResult {
   reportSource?: 'model' | 'deterministic';
   /** Why the model's narrative was refused, when it was. */
   synthesisRejected?: string | null;
+  /**
+   * Who chose the actions. When the model did not plan (none assigned, over
+   * budget, denied for this user, or an unusable plan), the built-in keyword
+   * planner did — and the page used to show nothing, while the response and
+   * the history record still named the model (2026-10-09).
+   */
+  plannerSource?: 'model' | 'fallback';
+  plannerFallbackReason?: string | null;
+  /**
+   * Side-effecting actions the planner proposed that were NOT executed: this
+   * page grants no response capabilities, so every block/isolate/ticket is
+   * refused and returned as proposed. They used to be filtered out with the
+   * failures, so the analyst never saw what was proposed.
+   */
+  proposedActions?: Array<{ action: string; params: Record<string, unknown>; reason: string }>;
 }
 
 /**
@@ -211,6 +226,11 @@ export default function AIAnalystPage() {
         modelUsed: result.modelUsed,
         reportSource: result.reportSource,
         synthesisRejected: result.synthesisRejected,
+        plannerSource: result.plannerSource,
+        plannerFallbackReason: result.plannerFallbackReason,
+        proposedActions: actionResults
+          .filter((a: any) => a.success === false && a.data?.proposed === true)
+          .map((a: any) => ({ action: String(a.data.action ?? a.actionName), params: a.data.params ?? {}, reason: String(a.data.reason ?? '') })),
         totalDuration: result.totalDuration,
         plan: result.plan,
         actionCount: actionResults.length,
@@ -468,6 +488,26 @@ export default function AIAnalystPage() {
                       {/* Say who wrote this. The model that PLANNED the run is
                           named either way, so a deterministic write-up used to
                           carry the model's name with nothing to distinguish it. */}
+                      {currentResult.plannerSource === 'fallback' && (
+                        <div
+                          className="text-xs rounded border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"
+                          data-testid="fallback-planner-notice"
+                        >
+                          <span className="font-medium">The model did not plan this investigation.</span>{' '}
+                          The built-in keyword planner chose the actions from the words in your question
+                          {currentResult.plannerFallbackReason ? ` (${currentResult.plannerFallbackReason})` : ''}.
+                        </div>
+                      )}
+                      {(currentResult.proposedActions?.length ?? 0) > 0 && (
+                        <div
+                          className="text-xs rounded border border-blue-300 bg-blue-50 px-3 py-2 text-blue-900 dark:border-blue-700/60 dark:bg-blue-950/40 dark:text-blue-200"
+                          data-testid="proposed-actions-notice"
+                        >
+                          <span className="font-medium">Proposed, not executed:</span>{' '}
+                          {currentResult.proposedActions!.map((p) => `${p.action}${p.params && Object.keys(p.params).length ? ` ${JSON.stringify(p.params)}` : ''}`).join('; ')}.
+                          {' '}Response actions need an explicit grant per run; this page does not grant any.
+                        </div>
+                      )}
                       {currentResult.reportSource === 'deterministic' && (
                         <div
                           className="text-xs rounded border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"

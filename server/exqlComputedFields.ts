@@ -58,6 +58,41 @@ export function pipelineComputedFieldNames(pipes: MinimalPipe[]): PipelineComput
         names.add(fnField ? `${args.fn || "count"}_${fnField}` : "count");
         break;
       }
+      // An aggregation's OUTPUT columns. The executor routes a `where` on any
+      // non-column field to in-memory evaluation after the in-memory stats, so
+      // `stats count by sourceIp | where count > 50` runs exactly as written —
+      // but the validator read `count` against the base columns and called it
+      // unknown. 26 of the engine's own 352 syntax-help examples failed its
+      // validation that way, and generateExQL refused every model answer of
+      // that shape, so Ask AI could not express a threshold hunt (2026-10-09).
+      // Names follow the executor: `count` for a bare count, `<fn>_<field>`
+      // for a function over a field, an `as` alias when given.
+      case "stats": {
+        if (args.fnAlias) names.add(args.fnAlias);
+        names.add(args.fnField ? `${args.fn || "count"}_${args.fnField}` : "count");
+        break;
+      }
+      case "multistats":
+        for (const f of Array.isArray(args.fns) ? args.fns : []) {
+          if (f?.as) names.add(f.as);
+          else if (f?.field) names.add(`${f.fn || "count"}_${f.field}`);
+          else names.add(f?.fn || "count");
+        }
+        break;
+      case "count": case "top": case "rare":
+        names.add("count");
+        break;
+      case "timechart":
+        names.add(args.field ? `${args.fn || "count"}_${args.field}` : "count");
+        if (args.as) names.add(args.as);
+        break;
+      // ioclookup enriches every row with the IOC virtual fields; the executor
+      // applies a `where` on them after the enrichment (IOC_VIRTUAL_FIELDS in
+      // server/exqlEngine.ts — tests/exql-help-examples-validate.test.ts pins
+      // that this list and that one agree).
+      case "ioclookup":
+        for (const f of ["ioc_match", "ioc_threat_level", "ioc_type", "ioc_confidence", "ioc_source"]) names.add(f);
+        break;
       case "urldecode": case "base64decode": case "len": case "split":
       case "coalesce": case "concatv": case "replace":
         if (args.as) names.add(args.as);

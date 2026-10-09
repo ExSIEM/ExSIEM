@@ -669,6 +669,10 @@ export async function investigate(query: string, context: InvestigationContext):
    * fallback report was attributed to the model in the UI.
    */
   reportSource: "model" | "deterministic";
+  /** Who chose the actions: the model, or the built-in keyword planner. */
+  plannerSource: "model" | "fallback";
+  /** Why the keyword planner ran, when it did. */
+  plannerFallbackReason: string | null;
   /** Why the model's narrative was refused, when it was. */
   synthesisRejected: string | null;
 }> {
@@ -704,17 +708,26 @@ export async function investigate(query: string, context: InvestigationContext):
   // Phase 1: LLM planning (with regex fallback)
   let plan: Array<{ action: string; params: Record<string, any> }> = [];
   let modelUsed: string | null = null;
+  // Who chose the actions. The model's name was resolved up front "so we can
+  // always report it", and was then reported for a plan the regex fallback
+  // had written — the page, the history record and the SIGNED provenance all
+  // credited the model with actions it never chose (2026-10-09).
+  let plannerSource: "model" | "fallback" = "fallback";
+  let plannerFallbackReason: string | null = null;
 
   // Resolve the configured model name upfront so we can always report it
   try {
-    const configuredClient = await aiModelProvider.getClientForTask(context.tenantId, "threat_analysis_high");
+    const configuredClient = await aiModelProvider.getClientForTask(context.tenantId, "threat_analysis_high", { userId: context.userId });
     if (configuredClient?.modelName) modelUsed = configuredClient.modelName;
   } catch { /* ignore — will remain null */ }
 
   try {
     const llm = await aiModelProvider.chat(
       [{ role: "system", content: PLAN_PROMPT }, { role: "user", content: query }],
-      { tenantId: context.tenantId, taskType: "threat_analysis_high", temperature: 0.1, maxTokens: 1000 }
+      // userId: the per-user model ACL (aiModelProvider) is enforced on the call
+      // only when the caller is named; without it a restricted user reached the
+      // platform model here while every other surface denied them.
+      { tenantId: context.tenantId, userId: context.userId, taskType: "threat_analysis_high", temperature: 0.1, maxTokens: 1000 }
     );
     if (llm?.content) {
       if (llm.modelUsed) modelUsed = llm.modelUsed;
@@ -724,9 +737,14 @@ export async function investigate(query: string, context: InvestigationContext):
       // (or injected text steering it) can return more, each a sequential DB
       // round-trip. Enforce the bound in code rather than trusting the prompt.
       if (Array.isArray(parsed)) plan = parsed.filter(p => p.action && actions.has(p.action)).slice(0, 8);
+      if (plan.length > 0) plannerSource = "model";
+      else plannerFallbackReason = "the model's plan named no known action";
       log.info("LLM plan", { actions: plan.length, model: modelUsed });
+    } else {
+      plannerFallbackReason = "no model answered (none assigned, over budget, or denied for this user)";
     }
   } catch (err: any) {
+    plannerFallbackReason = `planning call failed: ${err?.message ?? String(err)}`;
     log.warn(`LLM planning failed, regex fallback: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 
@@ -739,8 +757,9 @@ export async function investigate(query: string, context: InvestigationContext):
   // investigate() latency on long action plans against a remote DB.
   // Bind the model that actually produced this plan into the run identity, so a
   // provenance record names WHICH model reasoned its way to isolating a host —
-  // not merely that "the AI" did.
-  if (context.agentRun) context.agentRun.modelId = modelUsed ?? null;
+  // not merely that "the AI" did. When the keyword fallback planned, no model
+  // did, and the provenance says so with a null.
+  if (context.agentRun) context.agentRun.modelId = plannerSource === "model" ? (modelUsed ?? null) : null;
 
   const results: ActionResult[] = [];
   const pendingActivities: any[] = [];
@@ -853,7 +872,7 @@ export async function investigate(query: string, context: InvestigationContext):
     const userContent = `QUERY: ${query}\n\nRESULTS:\n<UNTRUSTED_EVIDENCE>\n${resultText}\n</UNTRUSTED_EVIDENCE>`;
     const synth = await aiModelProvider.chat(
       [{ role: "system", content: SYNTH_PROMPT }, { role: "user", content: userContent }],
-      { tenantId: context.tenantId, taskType: "threat_analysis_high", temperature: 0.3, maxTokens: 2000 }
+      { tenantId: context.tenantId, userId: context.userId, taskType: "threat_analysis_high", temperature: 0.3, maxTokens: 2000 }
     );
     // A response is only a report if it reads like one. Accepting whatever came
     // back is how the action plan reached an analyst as the investigation.
@@ -887,7 +906,7 @@ export async function investigate(query: string, context: InvestigationContext):
   return {
     query, plan, actions: results, summary: results.map(r => r.summary).join("; "),
     synthesizedReport, modelUsed, totalDuration: Date.now() - t0,
-    reportSource, synthesisRejected,
+    reportSource, synthesisRejected, plannerSource, plannerFallbackReason,
   };
 }
 
