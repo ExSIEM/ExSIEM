@@ -4775,7 +4775,7 @@ const covered = new Set<string>();
   // already documents as unambiguous, and the identity that depended on it is
   // direction-aware: sender outbound, recipient inbound.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 554;    // may only grow
+  const FIXED_FLOOR = 560;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -6540,7 +6540,12 @@ const covered = new Set<string>();
   const pf: any = parseLogLine('<134>Aug 20 13:18:00 pfsense filterlog: 5,,,1000000103,igb0,match,block,in,4,0x0,,64,54321,0,DF,6,tcp,60,203.0.113.66,10.4.2.20,44231,3389,0,S,1234567,,29200,,mss;sackOK;TS;nop;wscale');
   ok(!/,,,/.test(String(pf?.message ?? "")) && /203\.0\.113\.66:44231/.test(String(pf?.message ?? "")),
     `3cc: the message is the decision, not the CSV (got ${pf?.message})`);
-  ok(pf?.fields?.ruleName === "1000000103" && pf?.fields?.interface === "igb0"
+  // `ruleId`, not `ruleName` — this assertion's own words are "the ID an admin
+  // looks the rule up by", and a pfSense tracker number is exactly that. It
+  // pinned the number in the NAME column, which is where all twelve of the
+  // corpus's rule names were rule numbers. See
+  // tests/the-rule-that-fired-and-the-file-it-names.test.ts section 5.
+  ok(pf?.fields?.ruleId === "1000000103" && pf?.fields?.interface === "igb0"
      && pf?.fields?.direction === "inbound",
     `3cc: the tracker is the id an admin looks the rule up by (got ${JSON.stringify(pf?.fields)})`);
 
@@ -6839,7 +6844,9 @@ const covered = new Set<string>();
   const xg: any = parseLogLine('<30>device="SFW" date=2026-08-20 time=14:32:00 timezone="UTC" device_name="XGS2100" log_id=010101600001 log_type="Firewall" log_component="Firewall Rule" log_subtype="Denied" status="Deny" fw_rule_id=12 in_interface="Port2" src_ip=203.0.113.66 src_country_code=RUS dst_ip=10.4.2.20 protocol="TCP" src_port=44231 dst_port=3389 packets=1 bytes=60');
   ok(/203\.0\.113\.66:44231/.test(String(xg?.message ?? "")) && /10\.4\.2\.20:3389/.test(String(xg?.message ?? "")),
     `3cg: a firewall denial names what it denied (got ${xg?.message})`);
-  ok(xg?.fields?.sourceCountry === "RUS" && xg?.fields?.ruleName === "12",
+  // Sophos XG sends `fw_rule_id=12` — an id by its own key name — so it is
+  // pinned on `ruleId`, where the routing now files a bare number.
+  ok(xg?.fields?.sourceCountry === "RUS" && xg?.fields?.ruleId === "12",
     `3cg: the rule that fired and where it came from (got ${JSON.stringify(xg?.fields)})`);
   // Sophos writes `R1` for "no country" (a reserved/private address) — it is a
   // placeholder, not a country, and must not be reported as one.
@@ -9701,7 +9708,8 @@ const covered = new Set<string>();
     dport: "445", proto: "TCP", rule: "1099" }));
   ok(nsx?.action === "block",
     `3dm: an NSX DROP states its verdict (got ${nsx?.action})`);
-  ok(nsx?.fields?.ruleName === "1099",
+  // NSX's `rule: "1099"` is a rule number, so it is pinned on `ruleId`.
+  ok(nsx?.fields?.ruleId === "1099",
     `3dm: …and which rule dropped it (got ${JSON.stringify(nsx?.fields)})`);
   // An ACCEPT is not a block.
   const nsxOk: any = parseLogLine(JSON.stringify({

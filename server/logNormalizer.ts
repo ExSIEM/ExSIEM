@@ -988,6 +988,17 @@ export function normalizeParsedLine(
         if (n >= _RESIDUAL_MAX) break;
         if (_NORM_SKIP_KEYS.has(k) || _DANGEROUS_KEYS.has(k)) continue;
         if (_NORM_FIELD_ALIASES[k] !== undefined || _RESIDUAL_SKIP.has(k.toLowerCase())) continue;
+        // A key that IS an ECS field path has a first-class home and already
+        // reached it through the alias record above, so copying it here files
+        // the same value a second time under a dotted label name. This tier
+        // exists for "custom fields a parser extracted" that the pick lists do
+        // not know — `labels["file.hash.sha256"]` beside `file.hash.sha256` is
+        // not one of those, and the dotted spelling is exactly how a parser
+        // addresses a column that reads only its own full path (both
+        // `file.hash.*` and `process.hash.*` list the bare `sha256`, so the
+        // bare key fills both and the dotted key is the only way to say which).
+        if (k.indexOf(".") > 0
+            && Object.prototype.hasOwnProperty.call(I, k)) continue;
         const v = parsed.fields[k];
         if (v === undefined || v === null || v === "") continue;
         (labels ??= {})[k] = String(v).slice(0, 256);

@@ -10,7 +10,7 @@
  */
 import type { NormalizedLog } from "./common";
 import { safePort, _SYSLOG_HOST_BSD, _SYSLOG_HOST_5424, _SYSLOG_HOST_ISO, _RAW_SOURCE_PORT,
-  _rawCloudFields, _RAW_EVENT_SEVERITY } from "./common";
+  _rawCloudFields, _RAW_EVENT_SEVERITY, _rawRuleFields, _rawHashFields, normalizeRuleFields } from "./common";
 
 export function backfillHostnameFromHeader(result: NormalizedLog, line: string): void {
   // `hostname` is a GROUPING ENTITY — asset views, "which machine", every
@@ -115,4 +115,54 @@ export function backfillEventSeverity(result: NormalizedLog, line: string): void
   if (!Number.isFinite(n) || n < 0 || n > 100) return;
   result.fields = result.fields ?? {};
   result.fields.severity = n;
+}
+
+export function backfillRuleFields(result: NormalizedLog, line: string): void {
+  // WHICH SIGNATURE FIRED. `rule.name` was populated on 12 of 3,255 corpus
+  // records and `rule.id` on none, while 32 name a rule textually and 28 name
+  // an id, across 22 and 25 parsers. The rule a detection matched is the pivot
+  // for every question asked of an alert stream — group by signature, suppress
+  // the noisy one, count distinct rules, correlate one signature across sensors.
+  // See _rawRuleFields for the three departures from the ingest lists, each of
+  // which the corpus settles: `signature_id` is an id and not a name, `gid` is
+  // Suricata's GENERATOR id and would give five distinct signatures the same
+  // rule id, and bare `rule`/`policy_name` are a different concept the spec
+  // keeps separate.
+  const rule = _rawRuleFields(line);
+  if (rule) {
+    result.fields = result.fields ?? {};
+    for (const [k, v] of Object.entries(rule)) {
+      if (result.fields[k] === undefined) result.fields[k] = v;
+    }
+  }
+  // …then fold the two spellings of each key together and route a name that is
+  // really the rule's ID into the column that means
+  // it, whoever wrote it. Every one of the twelve `rule.name` values the corpus
+  // carried before this round was a bare firewall rule number set by a PARSER,
+  // so a routing step that only looked at the harvest would have left them.
+  result.fields = normalizeRuleFields(result.fields);
+}
+
+export function backfillHashFields(result: NormalizedLog, line: string): void {
+  // WHICH FILE. All three `file.hash.*` columns and all three
+  // `process.hash.*` columns were empty on the whole corpus, while 23 records
+  // name a valid SHA-256, 4 a SHA-1 and 5 an MD5. The hashes were not lost —
+  // the IOC sweep puts them in `iocs` — but that is a prefixed TEXT ARRAY
+  // (`sha256:ab12…`), not the typed column the field catalogue advertises and
+  // ExQL routes, so a rule written on `file.hash.sha256` matched nothing and an
+  // intel join had no column to join on.
+  //
+  // The process side is filled only where the record names a process, because
+  // "the hash of this file" and "the hash of the process image" are two claims.
+  // See _rawHashFields.
+  const hasProcess = Boolean(
+    result.fields?.processName || result.fields?.processPath || result.fields?.process_name
+    || result.fields?.commandLine,
+  );
+  const hashes = _rawHashFields(line, hasProcess);
+  if (!hashes) return;
+  result.fields = result.fields ?? {};
+  for (const [k, v] of Object.entries(hashes)) {
+    if (result.fields[k] === undefined) result.fields[k] = v;
+  }
 }
