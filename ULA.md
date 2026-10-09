@@ -1,7 +1,7 @@
 # ExSIEM Unified License Agreement (ULA)
 
 **Publisher:** Stump Industries, LLC
-`Copyright (C) 2024-2026 Stump Industries, LLC`
+`Copyright (C) 2019-2026 Stump Industries, LLC`
 
 **ULA Version 1.0** · Effective on the Order Form date
 

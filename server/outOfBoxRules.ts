@@ -136,7 +136,7 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
-  // ── 2.1374.0 ─────────────────────────────────────────────────────────────
+  // ── 2.1376.0 ─────────────────────────────────────────────────────────────
   // TWO RENAMES AND ONE WITHDRAWAL, all three because the name promised a judgement or
   // a measurement the product cannot make.
   //

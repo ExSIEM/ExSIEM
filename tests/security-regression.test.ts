@@ -10138,8 +10138,16 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/export const BRAND_PRODUCT = "ExSIEM"/.test(brand) &&
      /export const BRAND_VENDOR = "Stump Industries, LLC"/.test(brand),
     "shared/brand.ts: product and vendor are declared once, as two separate constants");
-  ok(read("LICENSE").includes("Copyright (C) 2024-2026 Stump Industries, LLC"),
-    "LICENSE carries the copyright notice the brand module pins to (extending the range means editing both)");
+  // The range is read from LICENSE rather than pinned, because LICENSE is where the
+  // owner changes it — 2024-2026 became 2019-2026 in `ea492b85`, which turned this
+  // assertion red on `main` and left the four OTHER surfaces carrying the old range.
+  // What must hold is that they all agree with LICENSE and name the vendor.
+  const notice = read("LICENSE").match(/Copyright \(C\) (\d{4}-\d{4}) Stump Industries, LLC/);
+  ok(notice !== null, "LICENSE carries a Stump Industries copyright notice naming a year range");
+  for (const f of ["README.md", "LICENSING.md", "ULA.md", "client/index.html"]) {
+    ok(read(f).includes(`Copyright (C) ${notice?.[1]} Stump Industries, LLC`),
+      `${f} carries the same copyright range as LICENSE  [${notice?.[1]}]`);
+  }
 
   const ocsf = stripComments(read("server/ocsf.ts"));
   ok(/product: \{ name: BRAND_PRODUCT, vendor_name: BRAND_VENDOR \}/.test(ocsf),

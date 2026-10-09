@@ -3,6 +3,98 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1376.0] - 2026-10-09
+
+### Fixed
+
+- **The contract is not in the log, and neither is the clock.** Two rules in this
+  library asked a record to state a fact that exists only outside the record, and both
+  were therefore unfirable by construction — not broken by a typo, wrong about where
+  the evidence lives.
+
+  `PII Data Access by Third-Party Vendor` had five chains and every one of them
+  required the log to say the access was **beyond the vendor's scope** or **beyond
+  their contract**. No system knows what a vendor was contracted to do; a contract is a
+  document in somebody's drawer, not a field in an audit record, and this product
+  ingests no vendor register. What *is* in the record is **who** — Microsoft writes
+  `#EXT#` into a guest's own UPN and `UserType: 2` on the event. Measured on three real
+  records before anything was touched, all three reached nothing:
+
+  ```
+  SignInLogs      userPrincipalName="contractor_acme.com#EXT#@corp.onmicrosoft.com"
+                  userType="Guest" app="SharePoint Online"
+  FileDownloaded  UserId="contractor_acme.com#EXT#@…" UserType=2
+                  SourceFileName="customer-master-list.xlsx" SiteUrl="/sites/Finance"
+  Okta            user.authentication.sso actor="vendor@partner-example.net" app="NetSuite"
+  ```
+
+  The second one is a contractor pulling the customer master list out of the finance
+  site. The only rule it reached was `Abnormal Data Access Volume by User`, whose
+  threshold is a hundred files per user — so one deliberate download of the one file
+  that matters reached nothing at all. Renamed to **`External or Guest Account Took
+  Company Data`** and rewritten onto the two facts the record carries: an identity the
+  log itself marks external, and data leaving — a download, an export, a sync, an
+  anonymous link. A guest **signing in** is deliberately *not* the finding: that is how
+  sharing works, and a rule that alerts on it alerts on every shared document in the
+  estate.
+
+- **`Financial Application Admin Access After Hours` had four chains demanding the hour,
+  and not one condition that read a clock.** `after.*hours`, `.*night`,
+  `.*weekend`, `.*unusual.*time` — an ERP never writes any of those, and this engine
+  cannot work the hour out: `ruleLogic.timeCondition` still has no reader in the
+  correlator, which is exactly why `Off-Hours Access to Sensitive Systems` ships
+  `isEnabled: false`. **A title promising a clock the product does not have is worse
+  than no rule, because it reads as coverage** — and a mislabelled true positive costs
+  the same triage time as a false one while teaching the responder to distrust the
+  title.
+
+  Renamed to the half it can answer: **`Financial Application Administrator Signed
+  In`**. For a small business the finance administrator is the account that can create
+  a supplier and then pay it, so one alert per administrator sign-in is a reasonable
+  price. Measured first, and the measurement is the argument: a real NetSuite record —
+  `audit role="Administrator" user=jdoe@corp.example action=login status=success` —
+  reached **nothing**, and a SAP logon carrying `role=SAP_ALL` reached only `SAP User
+  Master Record Manipulation`, which fired because that fixture happened to carry
+  transaction SU01 as well. Refusals and logoffs are excluded: a refused administrator
+  logon is the control working, and the brute-force rules own it.
+
+- **`Third-Party Vendor Access Anomaly` is withdrawn.** Six wildcard chains whose
+  subject was an **anomaly** — `vendor.*access.*anomaly`,
+  `third.*party.*account.*unusual`, `third.*party.*user.*anomalous.*activity` — which
+  is a conclusion something else has to reach first. This product computes no
+  per-vendor baseline and ingests no vendor register, and the rule's own description
+  said it existed to "trigger SOAR vendor access review": a workflow hook bolted to a
+  detection that could not fire. The observable half is the renamed rule above, on
+  evidence that is actually in the record.
+
+- **The copyright range disagreed across five files, and the gate was pinned to the
+  losing side.** `ea492b85` changed LICENSE from `2024-2026` to `2019-2026` and
+  nothing else, which turned invariant 782 red on `main` — it pinned the literal old
+  range — and left README, `LICENSING.md`, `ULA.md` and `client/index.html` still
+  announcing the old one. All four now carry what LICENSE carries, and the assertion
+  **reads the range out of LICENSE** instead of pinning a copy of it, because LICENSE
+  is where the owner changes it. Shown to fail by drifting one surface back.
+
+### Named, not silently left
+
+A **per-tenant business-hours and timezone gate** in the correlator is the missing
+capability behind both of the clock rules — the one renamed here and the one that ships
+disabled. Until it exists, no rule in this library can ask whether something happened
+out of hours, and this release says so in the rule's own description rather than
+letting a title imply it.
+
+### Measured
+
+Efficacy 1447 → **1450/1450**. False positives **0.00%** over 96,900 clean
+events; threshold-bench FPs **0**; multiplicity **1.39** at coverage **1315**. Prose
+chains **294 → 291**. PROVEN 776 → **778**; high-severity UNTESTED debt 352 →
+**349**.
+
+New gate **929**, and **ten** mutations shown red and restored, plus the copyright assertion shown red by drifting one surface back. The external-data rule
+has no negation to fall back on, so both of its conditions had to be shown load-bearing
+by a record only that condition can stop: an **internal** user downloading a file, which
+is the product working as sold, and a **guest signing in** with no data taken.
+
 ## [2.1375.0] - 2026-10-09
 
 ### Fixed
