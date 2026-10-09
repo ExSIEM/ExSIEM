@@ -136,6 +136,29 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1374.0 ─────────────────────────────────────────────────────────────
+  // TWO RENAMES AND ONE WITHDRAWAL, all three because the name promised a judgement or
+  // a measurement the product cannot make.
+  //
+  // "PII Data Access by Third-Party Vendor" required the log to state that the access
+  // was beyond the vendor's SCOPE or their CONTRACT. A contract is a document in
+  // somebody's drawer, not a field in an audit record, and this product ingests no
+  // vendor register — so the rule was unfirable by construction. What IS in the record
+  // is who: Microsoft writes `#EXT#` into a guest's own UPN and `UserType: 2` on the
+  // event. Measured, a contractor downloading `customer-master-list.xlsx` out of
+  // `/sites/Finance` reached NOTHING. Renamed to what it can see.
+  "PII Data Access by Third-Party Vendor": "External or Guest Account Took Company Data",
+  // "Financial Application Admin Access After Hours" had four chains demanding the log
+  // say `after hours`, `night` or `weekend`, and NOT ONE CONDITION READ A CLOCK —
+  // `ruleLogic.timeCondition` has no reader in the correlation engine, which is why
+  // `Off-Hours Access to Sensitive Systems` ships disabled. A title promising a clock
+  // the product does not have is worse than no rule, because it reads as coverage.
+  // Renamed to the half it can answer; business hours are recorded as a named lead.
+  "Financial Application Admin Access After Hours": "Financial Application Administrator Signed In",
+  // "Third-Party Vendor Access Anomaly" was six chains about an ANOMALY, with a
+  // description saying it exists to trigger a SOAR review — a workflow hook bolted to
+  // a detection that could not fire. The observable half is the renamed rule above.
+  "Third-Party Vendor Access Anomaly": null,
   // ── 2.1372.0 ─────────────────────────────────────────────────────────────
   // FOUR WITHDRAWALS, measured against ten real records before anything was touched.
   //

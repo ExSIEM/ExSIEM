@@ -26016,6 +26016,129 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 929. The contract is not in the log, and neither is the clock ───────────
+//
+// Three rules whose names promised a judgement the product cannot make.
+//
+// Two of them asked the log to state a fact that exists only outside the log: that an
+// access was beyond a VENDOR'S CONTRACT, and that a sign-in was AFTER HOURS. A contract
+// is a document in somebody's drawer; business hours are a per-tenant setting this
+// engine still has no reader for (`ruleLogic.timeCondition`, pinned at 903). Both were
+// unfirable by construction. Measured first: a contractor downloading
+// `customer-master-list.xlsx` out of `/sites/Finance` reached nothing, and a NetSuite
+// `role="Administrator"` login reached nothing.
+//
+// The two survivors are renamed to the half they can see. The third — an "anomaly"
+// rule whose own description said it existed to trigger a SOAR review — is withdrawn.
+{
+  const compile929 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `929: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `929: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      ok(isSafeRegexShape("(?i)" + cleaned),
+        `929: "${name}" has a pattern the shape gate accepts, so it is not silently skipped`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const ext = compile929("server/rules/pack08-data-discovery-classification.ts", "External or Guest Account Took Company Data");
+  const fin = compile929("server/rules/pack03-powershell-advanced-attacks.ts", "Financial Application Administrator Signed In");
+
+  // AN EXTERNAL IDENTITY TAKING DATA. Both conditions are load-bearing and each has a
+  // case below that ONLY it can stop — this rule has no negation to fall back on.
+  for (const [line, want, why] of [
+    ['FileDownloaded UserId="contractor_acme.com#EXT#@corp.onmicrosoft.com" UserType=2 SourceFileName="customer-master-list.xlsx" SiteUrl="https://corp.sharepoint.com/sites/Finance"', true,
+      "a guest account downloading the customer master list out of the finance site"],
+    ['AnonymousLinkCreated UserId="vendor@partner-example.net" ObjectId="/sites/HR/payroll-2026.xlsx" UserType="Guest"', true,
+      "…and an external account putting a payroll file behind an anonymous link"],
+    ['action=export actor="external user bnorm@supplier-example.com" object="Contacts" recordCount=18400 app=Salesforce', true,
+      "…and an external collaborator exporting the contact database"],
+    // THE RECORD ONLY THE EXTERNAL-IDENTITY CONDITION CAN STOP: an employee downloading
+    // a file is the product working, and the volume rules own the case where there are
+    // too many of them.
+    ['FileDownloaded UserId="jdoe@corp.example" UserType=0 SourceFileName="q3-forecast.xlsx" SiteUrl="https://corp.sharepoint.com/sites/Finance"', false,
+      "an INTERNAL user downloading a file, which is the product working as sold"],
+    // THE RECORD ONLY THE DATA-ACCESS CONDITION CAN STOP: a guest signing in is how a
+    // guest works. Alerting on it would alert on every shared document in the estate.
+    ['SignInLogs userPrincipalName="contractor_acme.com#EXT#@corp.onmicrosoft.com" userType="Guest" appDisplayName="SharePoint Online" resultType=0', false,
+      "…and a guest SIGNING IN, with no data taken, which is how sharing works"],
+    ['user.authentication.sso actor="vendor@partner-example.net" app="NetSuite" outcome=SUCCESS', false,
+      "…and an external identity's SSO handoff, which is the same non-event"],
+  ] as Array<[string, boolean, string]>) {
+    ok(ext.fires(line) === want, `929: the external-data rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // `#EXT#` is Microsoft's own marker inside a guest's UPN, and `userType` is the
+  // event-level spelling of the same fact. Pinned in source because the behavioural
+  // cases above would also pass on a weaker `guest`-anywhere pattern, which would
+  // match the word in a filename.
+  ok(ext.pos.some((r) => /#EXT#/i.test(r.source) && /userType/.test(r.source)),
+    "929: …and the external marker is read as Microsoft writes it — #EXT# in the UPN and userType on the event");
+
+  // AN ADMINISTRATOR SIGNING IN TO THE SYSTEM THAT MOVES THE MONEY.
+  for (const [line, want, why] of [
+    ['netsuite audit role="Administrator" user=jdoe@corp.example action=login status=success ip=203.0.113.9', true,
+      "a NetSuite administrator login, which reached nothing at all before"],
+    ['SAP Security Audit Log: logon successful user=JDOE client=100 role=SAP_ALL terminal=WS-014', true,
+      "…and an SAP logon carrying the SAP_ALL profile"],
+    ['oracle_financials: EBS admin logon user=jdoe responsibility="System Administrator" status=SUCCESS', true,
+      "…and an Oracle EBS system-administrator logon"],
+    // THE RECORD ONLY THE NEGATION CAN STOP: a refused administrator logon is the
+    // control working, and the brute-force rules own it.
+    ['netsuite audit role="Administrator" user=jdoe@corp.example action=login status=failure reason="invalid password"', false,
+      "an administrator login REFUSED, which is the control working"],
+    ['SAP Security Audit Log: logoff user=JDOE client=100 role=SAP_ALL terminal=WS-014', false,
+      "…and an administrator LOGGING OFF, which is not an access"],
+    // THE RECORD ONLY THE ADMIN CONDITION CAN STOP.
+    ['SAP Security Audit Log: logon successful user=BNORM client=100 role=Z_SALES_DISPLAY terminal=WS-022', false,
+      "…and an ordinary SAP user logging on, which is most of the audit log"],
+    // THE RECORD ONLY THE FINANCE-APPLICATION CONDITION CAN STOP: admin sign-ins
+    // elsewhere are other rules' business, and 928's grant rule is one of them.
+    ['user.session.start outcome=SUCCESS actor=jdoe@corp.example app="Confluence" role="administrator"', false,
+      "…and an administrator signing in to something that is not the finance system"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fin.fires(line) === want, `929: the finance-admin rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // THE POINT OF THE RENAME, pinned so it cannot quietly come back: not one condition
+  // may ask the log to say what time it is. An ERP never writes "after hours", and 903
+  // pins that the correlator still has no reader for `timeCondition` — so a chain
+  // demanding those words is a chain that can never match.
+  // Tested as WORDS, not as a shape. The first version of this assertion looked for
+  // `after[^\n]{0,6}hours` in the regex SOURCE, and the mutation that put the clock
+  // back wrote `after[\s_-]?hours` — eight literal characters between the two words,
+  // so `{0,6}` could not span them and the mutation passed. A gate that cannot fail is
+  // decoration; this one reads the vocabulary, which no legitimate pattern here uses.
+  for (const r of [...fin.pos, ...fin.neg]) {
+    ok(!/hour|night|weekend|unusual|midnight/i.test(r.source),
+      "929: …and no condition on the finance-admin rule asks the log to state the hour, which nothing writes");
+  }
+  ok(/has no reader for business hours/.test(read("server/rules/pack03-powershell-advanced-attacks.ts")),
+    "929: …and the description says so plainly, rather than letting the old title imply coverage");
+
+  // The two renames preserve row id and alert history; the withdrawal is declared.
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    const rules = stripComments(readRuleSource());
+    for (const [from, to] of [
+      ["PII Data Access by Third-Party Vendor", "External or Guest Account Took Company Data"],
+      ["Financial Application Admin Access After Hours", "Financial Application Administrator Signed In"],
+    ]) {
+      ok(new RegExp(`"${from}":\\s*"${to}"`).test(oob),
+        `929: "${from}" is declared RENAMED to "${to}", so the row keeps its id and its alerts`);
+      ok(!rules.includes(`name: "${from}"`), `929: …and "${from}" is gone from the packs`);
+      ok(rules.includes(`name: "${to}"`), `929: …and "${to}" is what the packs now ship`);
+    }
+    ok(/"Third-Party Vendor Access Anomaly":\s*null/.test(oob),
+      "929: the vendor-anomaly rule is declared withdrawn, so its rows are withdrawn rather than orphaned");
+    ok(!rules.includes('name: "Third-Party Vendor Access Anomaly"'),
+      "929: …and it is gone from the packs");
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

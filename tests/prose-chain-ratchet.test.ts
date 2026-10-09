@@ -23,7 +23,18 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of this batch: 300 → 294. Six left the class, and five of those six
+// The count as of this batch: 294 → 291. Three left the class, all three because the
+// rule asked a record to state a fact that exists only OUTSIDE the record: that an
+// access was beyond a vendor's CONTRACT (no vendor register is ingested, and a
+// contract is a document in somebody's drawer), and that a sign-in was AFTER HOURS
+// (`ruleLogic.timeCondition` has no reader in the correlator, which is why
+// `Off-Hours Access to Sensitive Systems` ships disabled). Two were renamed onto the
+// half the record carries — an identity the log itself marks external taking data,
+// and an administrator signing in to the finance system — and the third, six chains
+// about an "anomaly" whose description said it existed to trigger a SOAR review, was
+// withdrawn.
+//
+// Before that: 300 → 294. Six left the class, and five of those six
 // were one finding written three times plus two questions this engine cannot answer:
 // somebody being made an ADMINISTRATOR in a business application reached no rule at
 // all across Confluence, Jira, Zendesk, GitHub and GitLab, while three prose rules
@@ -99,7 +110,7 @@ import { execFileSync } from "child_process";
 // extension install and the USB mass-storage transfer, both rewritten onto
 // evidence — and "Browser Extension Persistence Installation", a third prose
 // rule, was withdrawn outright rather than rewritten.
-const BASELINE = 294;
+const BASELINE = 291;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

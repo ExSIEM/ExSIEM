@@ -1459,21 +1459,20 @@ export const RULES_PACK12: SeedRule[] = [
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1499"],
   },
-  {
-    name: "Third-Party Vendor Access Anomaly",
-    description: "Triggers SOAR vendor access review when third-party vendor accounts exhibit anomalous behavior.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vendor.*access.*anomaly|third.*party.*account.*unusual|supplier.*access.*outside.*window|vendor.*access.*unauthori[sz]ed.*system|third.*party.*user.*anomalous.*activity|vendor.*account.*privilege.*escalation)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Third-Party Risk",
-    alertTitle: "SOAR: Third-Party Vendor Access Anomaly",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
+  // "Third-Party Vendor Access Anomaly" was WITHDRAWN here. Six wildcard prose chains
+  // whose subject was an ANOMALY — `vendor.*access.*anomaly`,
+  // `third.*party.*account.*unusual`, `third.*party.*user.*anomalous.*activity` — which
+  // is a conclusion something else has to reach first. This product computes no
+  // per-vendor baseline and ingests no vendor register, and its description said the
+  // rule exists to "trigger SOAR vendor access review", so it was a workflow hook
+  // bolted to a detection that could not fire.
+  //
+  // The observable half is the same one `External or Guest Account Took Company Data`
+  // now reads, measured in this release: Microsoft writes `#EXT#` into a guest's own
+  // UPN and `UserType: 2` on the event, and a contractor pulling the customer master
+  // list out of the finance site reached nothing at all before. One rule on that
+  // evidence is worth more than two on the word "anomaly".
+  // Declared in RETIRED_RULE_NAMES.
 
   // ── Specific Windows Registry Attacks ─────────────────────────────────────────
   {

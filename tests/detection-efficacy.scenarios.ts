@@ -2147,6 +2147,12 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1213", desc: "A postgres COPY of card numbers to a file, which only a generic PII rule had read", line: "<13>Oct  3 12:01:00 db1 postgres[2212]: duration: 4211.882 ms  statement: COPY (SELECT card_number, cvv_encrypted FROM payments) TO '/tmp/out.csv' WITH CSV" },
   { technique: "T1213", desc: "…and a pgaudit SELECT of twenty thousand rows from a cardholder table, which needed the parser to keep the table name", line: "<13>Oct  3 12:00:00 db1 postgres[2211]: user=jdoe,db=shop LOG:  AUDIT: SESSION,14,1,READ,SELECT,TABLE,public.cardholder_data,\"SELECT pan, exp_month, exp_year, cardholder_name FROM cardholder_data LIMIT 20000\",<none>" },
 
+  // An outside account taking company data, and an administrator in the system that
+  // moves the money. Both reached nothing.
+  { technique: "T1530", desc: "A contractor's guest account downloading the customer master list out of the finance site", line: "{\"Operation\":\"FileDownloaded\",\"Workload\":\"SharePoint\",\"UserId\":\"contractor_acme.com#EXT#@corp.onmicrosoft.com\",\"SourceFileName\":\"customer-master-list.xlsx\",\"SiteUrl\":\"/sites/Finance\",\"UserType\":2}" },
+  { technique: "T1078.004", desc: "A NetSuite administrator signing in — the account that can create a supplier and pay it", line: "<13>Oct  9 09:04:00 erp1 netsuite: audit role=\"Administrator\" user=jdoe@corp.example action=login status=success ip=203.0.113.9 account=4471" },
+  { technique: "T1078.004", desc: "…and a SAP logon carrying SAP_ALL, the profile that can do anything in the ledger", line: "<13>Oct  9 09:03:00 sap1 sap-audit: AU1 event=\"Logon successful\" user=ADMIN_FI client=800 terminal=10.0.0.31 program=SAPMSYST transaction=SESSION_MANAGER role=SAP_ALL" },
+
   // Somebody being made an administrator in a business application — five records,
   // five platforms, and before this release not one of them reached ANY rule. For a
   // business that runs on SaaS this is the privilege escalation that matters.

@@ -546,17 +546,40 @@ export const RULES_PACK03: SeedRule[] = [
     mitreTechniqueIds: ["T1657"],
   },
   {
-    name: "Financial Application Admin Access After Hours",
-    description: "Detects admin-level access to financial systems (ERP, SAP, Oracle Financials) outside approved business hours.",
+    name: "Financial Application Administrator Signed In",
+    description: "An administrator-level sign-in to the system that moves the money — SAP, Oracle Financials, NetSuite, Dynamics, QuickBooks, Sage, Xero. For a small business that is the account which can create a supplier and then pay it, so one alert per sign-in is a reasonable price. It does NOT claim the sign-in was out of hours: this engine has no reader for business hours, and a title promising a clock it cannot read is worse than no rule.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SAP.*admin.*after.*hours|oracle.*financials.*admin.*night|ERP.*privileged.*access.*weekend|NetSuite.*admin.*unusual.*time)" },
+      // WHAT THIS REPLACED: four chains, each requiring the log to say `after.*hours`,
+      // `night`, `weekend` or `unusual.*time`. NOT ONE CONDITION READ A CLOCK, and none
+      // could have: `ruleLogic.timeCondition` has no reader in the correlation engine —
+      // `Off-Hours Access to Sensitive Systems` ships DISABLED in this library for
+      // exactly that reason, with the note that at threshold 1 it fired on every
+      // info-level login regardless of the hour. An ERP never writes "after hours", and
+      // this product cannot work it out.
+      //
+      // The name promised a clock the product does not have, which is worse than no
+      // rule because it reads as coverage. RENAMED to what it can see: an administrator
+      // signing in to the system that moves the money. Measured, a real NetSuite record
+      // — `audit role="Administrator" user=jdoe@corp.example action=login
+      // status=success` — reached NOTHING, and a SAP logon carrying `role=SAP_ALL` only
+      // reached a rule about user-master edits because that fixture happened to carry
+      // transaction SU01 as well.
+      //
+      // Business hours stay a NAMED LEAD rather than a silent gap: a per-tenant
+      // business-hours and timezone gate in the engine would let this rule, and the
+      // disabled one, ask the question they are named for.
+      { field: "message", operator: "regex", value: "(?i)(\\bSAP\\b|SAPMSYST|\\bS/4HANA\\b|oracle[\\s_-]?financials|\\bEBS\\b|\\bNetSuite\\b|\\bDynamics[\\s_-]?(?:365|GP|NAV)\\b|\\bQuickBooks\\b|\\bSage[\\s_-]?(?:50|100|200|intacct)\\b|\\bXero\\b|\\bConcur\\b|\\bCoupa\\b|\\bWorkday[\\s_-]?financ|\\bERP\\b|general[\\s_-]?ledger|accounts[\\s_-]?payable)" },
+      { field: "message", operator: "regex", value: "(?i)(SAP_ALL|SAP_NEW|\\bDDIC\\b|role[\"\\x27=:\\s]{1,4}\"?(?:administrator|admin|sysadmin|superuser|full[\\s_-]?access)|profile[\"\\x27=:\\s]{1,4}\"?SAP_ALL|administrator[\\s_-]?(?:role|login|logon|sign)|\\badmin\\b[^\\n]{0,20}(?:logon|login|sign[\\s_-]?in|authenticated)|(?:logon|login|sign[\\s_-]?in)[^\\n]{0,24}\\badmin)" },
+      // A refused administrator logon is the control working and the brute-force rules
+      // own it; a logoff is not an access at all.
+      { field: "message", operator: "not_regex", value: "(?i)(\\bfail|\\bdenied\\b|\\blocked\\b|\\bincorrect\\b|\\binvalid\\b|\\brejected\\b|status[\"\\x27=:\\s]{1,4}\"?(?:fail|error|denied)|\\blogoff\\b|\\blogout\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "high",
     outputCategory: "Policy Violation",
-    alertTitle: "Financial System Admin Access After Hours",
+    alertTitle: "An Administrator Signed In to the Finance System",
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1078"],
   },

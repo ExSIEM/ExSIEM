@@ -27,17 +27,48 @@ export const RULES_PACK08: SeedRule[] = [
     mitreTechniqueIds: ["T1213"],
   },
   {
-    name: "PII Data Access by Third-Party Vendor",
-    description: "Detects third-party vendor accessing personally identifiable information beyond their scope.",
+    name: "External or Guest Account Took Company Data",
+    description: "An account the record itself marks as external — a Microsoft guest UPN carrying #EXT#, UserType 2, a contractor or partner address — downloading, exporting, syncing or anonymously sharing company data. It does NOT claim the access was beyond the vendor's contract: nothing in a log says what a vendor was contracted to do. Whether a given external account is entitled to that data is the customer's tuning decision.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(third.*party.*PII.*access.*scope|vendor.*account.*PII.*violation|supplier.*access.*customer.*data.*unauth|third-party.*sensitive.*data.*access.*flag|vendor.*PII.*beyond.*contract)" },
+      // WHAT THIS REPLACED: five chains, every one of which needed the log to state
+      // that the access was BEYOND THE VENDOR'S SCOPE or beyond their contract. No
+      // system knows what a vendor was contracted to do; a contract is a document in
+      // somebody's drawer, not a field in an audit record, and this product ingests no
+      // vendor register. The premise did not exist on either side, so the rule was
+      // unfirable by construction.
+      //
+      // What IS in the record is WHO: an external identity is marked as one. Microsoft
+      // writes `#EXT#` into the guest's own UPN and `UserType: 2` on the event, Okta
+      // names an actor in a domain that is not the tenant's. Measured on three real
+      // records, all three reached nothing:
+      //
+      //   SignInLogs  userPrincipalName="contractor_acme.com#EXT#@corp.onmicrosoft.com"
+      //                 userType="Guest" app="SharePoint Online"
+      //   FileDownloaded  UserId="contractor_acme.com#EXT#@…" UserType=2
+      //                 SourceFileName="customer-master-list.xlsx" SiteUrl="/sites/Finance"
+      //   Okta  user.authentication.sso actor="vendor@partner-example.net" app="NetSuite"
+      //
+      // The second one is a contractor pulling the customer master list out of the
+      // finance site, and nothing in the library said a word about it.
+      //
+      // RENAMED, because the old name promised a judgement the rule cannot make. It
+      // reports what it can see: an external account took data. Whether that account
+      // was entitled to is the customer's tuning decision, which is what the policy
+      // bucket in the false-positive corpus is for.
+      { field: "message", operator: "regex", value: "(?i)(#EXT#|userType[\"\\x27=:\\s]{1,4}\"?(?:guest|2)\\b|\\bisGuest[\"\\x27=:\\s]{1,4}\"?true|\\bB2B\\b|\\bguest[\\s_-]?(?:user|account|invit)|external[\\s_-]?(?:user|collaborat|identit)|\\bcontractor[\\s_-]?\\w{0,12}@|\\bvendor@|\\bpartner@)" },
+      // A SIGN-IN ALONE IS NOT THE FINDING, and saying so is the honest boundary: a
+      // guest authenticating is how a guest works, and a rule that alerts on it is a
+      // rule that alerts on every shared document in the estate. The finding is the
+      // external identity taking or spreading DATA — a download, an export, a sync, an
+      // anonymous link — which is the record above that nobody read.
+      { field: "message", operator: "regex", value: "(?i)(FileDownloaded|FileSyncDownloaded|\\bdownload|\\bexport|FileAccessed|\\bGetObject\\b|\\bcopied?\\b|\\bshared\\b|AnonymousLinkCreated|FileUploaded|\\bsync\\w{0,3}\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "high",
     outputCategory: "Policy Violation",
-    alertTitle: "Third-Party Vendor Accessing PII Beyond Authorized Scope",
+    alertTitle: "An External Account Downloaded Company Data",
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1213"],
   },

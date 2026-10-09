@@ -2643,6 +2643,15 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `{"event_type":"authentication","result":"success","reason":"user_approved","factor":"duo_push","username":"bnorm{i}","access_device":{"ip":"10.0.0.{i}"},"integration":"Microsoft 365"}` },
   { id: "antifraud-product-self-report", bucket: "clean", why: "A payment anti-fraud product describing its own configuration. Its subject is fraud, so the word is on every line it writes, including the ones that found nothing.",
     line: `<13>Oct 03 11:0{i}:00 pay1 fraudguard: fraud_engine=v4 fraud_score=2 result=clean transaction=inv-55{i} user=bnorm{i}@corp.example` },
+  // Outside accounts and finance logins that are not the finding.
+  { id: "guest-signin-no-data", bucket: "clean", why: "A guest authenticating and taking nothing. A guest signing in is how a guest works, and a rule that alerts on it alerts on every shared document in the estate — which is why the data-access verb is required.",
+    line: `{"category": "SignInLogs", "properties": {"userPrincipalName": "contractor_acme.com#EXT#@corp.onmicrosoft.com", "appDisplayName": "SharePoint Online", "status": {"errorCode": 0}, "ipAddress": "203.0.113.{i}", "userType": "Guest"}}` },
+  { id: "internal-user-downloads-file", bucket: "clean", why: "…and an employee downloading the same file from the same site. An internal person doing their job is not an external account taking data; the volumetric rule owns the question of how many.",
+    line: `{"Operation": "FileDownloaded", "Workload": "SharePoint", "UserId": "bnorm{i}@corp.example", "SourceFileName": "customer-master-list.xlsx", "SiteUrl": "/sites/Finance", "UserType": 0}` },
+  { id: "sap-ordinary-user-logon", bucket: "clean", why: "A SAP logon by an ordinary sales user. The ERP is named and the logon succeeded, so the administrator indicator is the whole distinction.",
+    line: `<13>Oct 09 09:0{i}:00 sap1 sap-audit: AU1 event="Logon successful" user=BNORM{i} client=800 terminal=10.0.0.3{i} program=SAPMSYST transaction=VA01 role=SAP_SALES` },
+  { id: "netsuite-admin-login-refused", bucket: "clean", why: "…and an administrator login the finance system REFUSED. The control held, and the brute-force rules own refused logins.",
+    line: `<13>Oct 09 09:1{i}:00 erp1 netsuite: audit role="Administrator" user=jdoe@corp.example action=login status=failed reason=invalid_password ip=203.0.113.{i}` },
   // Role changes that are not somebody being made an administrator.
   { id: "saas-admin-role-revoked", bucket: "clean", why: "An administrator permission being REVOKED — the offboarding, and the opposite finding. The grant and the revocation name the same role and the same platform.",
     line: `<13>Oct 08 09:0{i}:00 atl1 atlassian-audit: action="User permission revoked" category="Permissions" actor=admin@corp.example object="System Administrator" product=jira changedValues="[SYSTEM_ADMIN] -> []"` },
