@@ -104,8 +104,11 @@ const P = (role: string) => ({ userId: "u1", role, tenantId: "t1" });
     "every side-effecting attempt builds a signed provenance record");
   ok(/decision\.allowed \? "allowed" : "refused"/.test(ag),
     "…recorded whether it was permitted or refused");
-  ok(/context\.agentRun\.modelId = modelUsed/.test(ag),
-    "the model that produced the plan is bound into the run identity");
+  // 2026-10-09: bound only when the model DID produce the plan — a keyword-
+  // fallback plan binds no model, so provenance never credits one with
+  // actions it did not choose.
+  ok(/context\.agentRun\.modelId = plannerSource === "model" \? \(modelUsed \?\? null\) : null/.test(ag),
+    "the model that produced the plan is bound into the run identity — and none when the keyword fallback planned");
 
   ok(/resolveGrantedCapabilities\(req\.body, req\.user\?\.role\)/.test(rt)
      && /newAgentRun\(/.test(rt),

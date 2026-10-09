@@ -516,92 +516,35 @@ Authorization: Session
 Content-Type: application/json
 ```
 
-**Request Body:**
+**Request Body:** one field. The model sees only this text (cut to 1,000
+characters) and the widget catalog; it never reads your data.
 ```json
-{
-  "prompt": "Create a comprehensive security operations dashboard showing threat trends, top threats by severity, system performance metrics, and recent security alerts",
-  "dashboardType": "security_operations",
-  "complexity": "intermediate",
-  "theme": "cybersecurity",
-  "targetAudience": "soc_analysts",
-  "dataTimeRange": "7d",
-  "includeWidgets": [
-    "threat_trends",
-    "metric_cards",
-    "alert_list",
-    "performance_charts"
-  ],
-  "excludeWidgets": [
-    "raw_logs",
-    "complex_queries"
-  ]
-}
+{ "prompt": "Executive overview: critical alerts over the last 7 days, top sources, open offenses by severity" }
 ```
 
 **Response:**
 ```json
 {
-  "generationId": "gen-uuid-123",
-  "status": "completed",
-  "dashboard": {
-    "name": "AI-Generated Security Operations Dashboard",
-    "description": "Comprehensive security monitoring dashboard with threat intelligence, system metrics, and alerting",
-    "layout": {
-      "rows": 4,
-      "columns": 6,
-      "gridSize": "medium",
-      "responsive": true
-    },
-    "widgets": [
-      {
-        "type": "line_chart",
-        "title": "Threat Detection Trends (7 days)",
-        "dataSource": {
-          "type": "api_endpoint",
-          "endpoint": "/api/dashboard-data/threat-trends"
-        },
-        "position": { "x": 0, "y": 0, "width": 3, "height": 2 }
-      },
-      {
-        "type": "metric_card",
-        "title": "Critical Threats",
-        "dataSource": {
-          "type": "api_endpoint",
-          "endpoint": "/api/dashboard-data/critical-threats-count"
-        },
-        "position": { "x": 3, "y": 0, "width": 1, "height": 1 }
-      },
-      {
-        "type": "pie_chart",
-        "title": "Threats by Category",
-        "dataSource": {
-          "type": "api_endpoint",
-          "endpoint": "/api/dashboard-data/threats-by-category"
-        },
-        "position": { "x": 4, "y": 0, "width": 2, "height": 2 }
-      }
-    ],
-    "theme": "cybersecurity",
-    "refreshInterval": 30
-  },
-  "aiInsights": {
-    "designReasoning": "Optimized layout for SOC analysts with critical metrics prominently displayed",
-    "recommendedImprovements": [
-      "Consider adding real-time log stream for immediate threat visibility",
-      "Include geographic threat map for attack source visualization"
-    ],
-    "performanceOptimizations": [
-      "Widgets configured with appropriate refresh intervals",
-      "Data sources optimized for fast loading"
-    ]
-  },
-  "estimatedPerformance": {
-    "loadTime": "1.2s",
-    "refreshTime": "0.8s",
-    "dataVolume": "medium"
-  }
+  "dashboard": { "name": "…", "description": "…", "tags": ["…"], "widgets": [ { "widgetType": "metric_card", "title": "…", "w": 4, "h": 2, "x": 0, "y": 0, "configuration": { "timeRange": "7d", "severity": "critical" } } ] },
+  "reasoning": "why these widgets",
+  "generatedBy": "model",
+  "modelInvoked": true
 }
 ```
+
+- `generatedBy` is `"model"` when the assigned model designed the layout, or
+  `"keyword-template"` when no model answered (none assigned, over budget,
+  invalid output) and a built-in template matched the words of the prompt;
+  `modelInvoked` says whether a model was called at all. The modal shows
+  which.
+- Widget types are limited to the catalog the renderer supports; sizes are
+  clamped and positions computed on the server; `configuration` keeps only
+  `timeRange`, `limit`, `severity`, `category`, `groupBy`, `threshold`.
+- `severity` may be a single value or a comma list; the renderer accepts
+  either.
+- Refinement (`POST /api/custom-dashboards/:id/ai-regenerate`) is
+  keyword-based: it does not call a model, and unless the prompt says add /
+  include / show it replaces the layout.
 
 ### Preview AI Dashboard
 

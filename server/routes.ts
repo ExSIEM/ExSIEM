@@ -469,13 +469,8 @@ async function performAiLogSearch(query: string, filters: {
   let aiGenerated: ExqlGenResult | null = null;
   const isExQL = looksLikeExQL(query);
   const aiAllowed = filters.executionMode !== "deterministic";
-  // WHY the model was not used, when it was not: the page used to tell every
-  // analyst on the heuristic path to "configure an AI model", including the
-  // one whose configured model had just answered with a query the validator
-  // refused. A null tenant (a superadmin's cross-tenant aggregate view) no
-  // longer skips the model either — the availability check lit "Ask AI" for
-  // that view, and the provider's own fallback limits the call to
-  // platform-wide models (2026-10-08).
+  // WHY the model was not used (the page told every heuristic-path analyst to
+  // "configure a model"); a null tenant no longer skips the model (platform-wide models only).
   const aiDiag: ExqlGenDiagnostics = {};
   if (!isExQL && aiAllowed) {
     try { aiGenerated = await generateExQL(query, tenantId, filters.userId, aiDiag); } catch { aiDiag.fallbackReason ??= "model-unavailable"; }
@@ -541,13 +536,8 @@ async function performAiLogSearch(query: string, filters: {
     exqlQuery = placeInBaseSegment(exqlQuery, _bounds.join(" "));
   }
 
-  // The Time Range dropdown is authoritative over a model-INVENTED window.
-  // The prompt tells the model to always include a window, so a question that
-  // names none ("failed logins for jdoe") comes back with the model's habitual
-  // `last 24h` — and the dropdown the analyst had set to 7 days was silently
-  // ignored, in Ask AI only (the built-in translator always honoured it).
-  // Only when the question itself names no time: a window the analyst typed
-  // is theirs, and explicit custom dates were handled above (2026-10-09).
+  // The Time Range dropdown beats a model-INVENTED window (the prompt makes the model
+  // always emit one, so a question naming no time came back `last 24h`); a typed time stays.
   if (aiGenerated && !_hasExplicitDates && filters.timeRange && filters.timeRange !== "custom" && filters.timeRange !== "all"
       && !extractTimeToken(query).token) {
     exqlQuery = rebaseTimeWindow(exqlQuery, filters.timeRange.startsWith("last ") ? filters.timeRange : `last ${filters.timeRange}`);
@@ -691,14 +681,9 @@ async function performAiLogSearch(query: string, filters: {
   // searches in this tenant get it as a few-shot example (and as an exact cache).
   // Skip when the rows came from the hot-store fallback: the ExQL itself found
   // nothing, so the translation must not be recorded as a proven success.
-  //
-  // Record the MODEL'S query (aiGenerated.exql), not the executed one. By this
-  // point exqlQuery has had the Category/Source/Level dropdowns and the
-  // analyst's explicit after/before bounds injected into it, and that is what
-  // was being stored: the exact-match cache then replayed July's date window
-  // and a stale category filter into every later search of the same words,
-  // and because the injected text differs per request, each repeat INSERTED
-  // a new learned row instead of counting a use (2026-10-08).
+  // Record the MODEL'S query, not the executed one: exqlQuery now carries the
+  // dropdown filters and explicit bounds, and storing it replayed a stale
+  // window into later searches and inserted a new row per repeat (2026-10-08).
   if (aiGenerated && tenantId && result.success && result.totalCount > 0 && !fallbackServed) {
     void recordSuccessfulGeneration(query, aiGenerated.exql, result.totalCount, tenantId);
   }
@@ -745,9 +730,7 @@ async function performAiLogSearch(query: string, filters: {
     // "AI unavailable → fell back to keyword search" (naturalLanguage + heuristic)
     // apart from "user typed ExQL directly" (also heuristic, but no AI was expected).
     naturalLanguage: !isExQL,
-    // Why a natural-language input ran through the built-in translator rather
-    // than a model: null when it did not. "deterministic-mode" is the Search
-    // tab's own promise, not a degradation.
+    // Why prose ran through the built-in translator rather than a model (null when it did not).
     aiFallbackReason,
     warnings: [...(result.warnings ?? []), ...consistencyWarnings],
     // True when the rows came from the tenant-scoped relational hot-store
@@ -10453,10 +10436,8 @@ Be specific, actionable, and concise. Use security terminology.`;
   // limiter can never disagree with whether an LLM is invoked. /api/logs/search
   // 307s here, so before this split every dashboard refresh and saved search was
   // spending the tenant's AI allowance.
-  // The Search tab sends executionMode "deterministic" and never calls a model
-  // (H-102-02): its prose is translated by the built-in rules, so it belongs
-  // on the structured budget too — it used to spend the AI allowance for a
-  // request that could not reach a model (2026-10-09).
+  // The Search tab (executionMode "deterministic") never calls a model (H-102-02),
+  // so its prose belongs on the structured budget too.
   const searchRateLimiter = (req: any, res: any, next: any) => {
     const q = typeof req.body?.query === "string" ? req.body.query : "";
     const deterministic = req.body?.executionMode === "deterministic";
@@ -18154,6 +18135,8 @@ Be specific, actionable, and concise. Use security terminology.`;
           .default("manual")
           .transform(v => v === "automatic" ? "alert_based" : v),
         triggerConditions: z.any().optional(),
+        // The boundary an AI draft was generated under (V74-AI-002); the generate dialog saves through this route, which had no field for it.
+        executionPolicy: z.object({ allowExternalActions: z.boolean().optional(), allowNotifications: z.boolean().optional(), allowContainmentActions: z.boolean().optional() }).optional().nullable(),
         isEnabled: z.boolean().optional(),
         priority: z.number().int().min(1).max(10).optional(),
         estimatedDuration: z.number().int().min(0).max(86_400).optional(),

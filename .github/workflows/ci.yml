@@ -415,6 +415,11 @@ jobs:
       # shape from the model.
       - name: ExQL syntax-help examples validate (aggregation output names are known fields)
         run: npx tsx tests/exql-help-examples-validate.test.ts
+      # The other plain-English surfaces — SOAR and rule generation, dashboards,
+      # the AI Analyst, the older search route — pinned to what their engines
+      # do, with the model mocked.
+      - name: Natural-language surfaces (SOAR triggers fire, rule drafts validated before apply, analyst says who planned)
+        run: npx tsx tests/nl-surfaces-contracts.test.ts
       # Source-aware discovery registers only ExQL-queryable, typed, capped
       # fields; the extraction/inference machinery is pure and pinned here.
       - name: Field discovery (path extraction, type inference, exclusions, cap, route wiring)

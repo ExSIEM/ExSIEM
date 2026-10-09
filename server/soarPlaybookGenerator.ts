@@ -214,7 +214,7 @@ EXECUTION MODEL:
 - Steps run strictly in order (stepOrder 1..N). Each step has onSuccess ("continue", "skip_next", "end") and onFailure ("stop", "continue", "retry").
 - {{triggerData.<field>}} placeholders interpolate fields from the triggering entity. For an OFFENSE-triggered playbook use ONLY: ${OFFENSE_TRIGGER_FIELDS.join(", ")} (note: there is NO triggerData.message on an offense — use triggerData.description). For alert-triggered: id, alertId, title, description, severity, category. {{<var>}} reads variables from set_variable or prior step outputs (enrichmentResult, queryResults).
 - A "condition" step with trueAction/falseAction is how you branch: e.g. enrich first, then condition on "enrichmentResult.found == true" before containment.
-- Trigger types: ${TRIGGER_TYPES.join(", ")}. For alert_based/offense_based, triggerConditions is an object like { "severity": ["critical","high"], "category": "malware" } describing when to fire.
+- Trigger types: ${TRIGGER_TYPES.join(", ")}. For alert_based/offense_based, triggerConditions is an object describing when to fire, using ONLY these keys: "alertSeverities" (list of low|medium|high|critical), "minSeverity" (one of those), "category" or "alertCategories" (list), "alertTitle" (substring), "ruleNames" (list). Example: { "alertSeverities": ["critical","high"], "category": "malware" }.
 - Categories: ${CATEGORIES.join(", ")}.
 
 DESIGN PRINCIPLES:
@@ -399,6 +399,31 @@ const clamp = (v: any, lo: number, hi: number, dflt: number) => {
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : dflt;
 };
 
+/**
+ * The trigger conditions in the shape the engine evaluates. A model (and,
+ * until 2026-10-09, this module's own prompt) writes `"severity": ["critical",
+ * "high"]`; the engine's legacy `severity` key was an exact string match, so
+ * the list never fired. The engine now reads a list there too, and this
+ * rewrites the list form onto the keys the engine documents (`alertSeverities`,
+ * `alertCategories`) so a saved draft reads the same as a hand-built one.
+ * Anything that is not a plain object is no condition at all.
+ */
+export function normalizeTriggerConditions(raw: unknown): Record<string, any> | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const tc: Record<string, any> = { ...(raw as Record<string, any>) };
+  if (Array.isArray(tc.severity)) {
+    const list = tc.severity.map((s: unknown) => String(s).toLowerCase());
+    tc.alertSeverities = Array.from(new Set([...(Array.isArray(tc.alertSeverities) ? tc.alertSeverities : []), ...list]));
+    delete tc.severity;
+  }
+  if (Array.isArray(tc.category)) {
+    const list = tc.category.map((s: unknown) => String(s));
+    tc.alertCategories = Array.from(new Set([...(Array.isArray(tc.alertCategories) ? tc.alertCategories : []), ...list]));
+    delete tc.category;
+  }
+  return tc;
+}
+
 export function validateDraft(raw: any, modelUsed?: string, seedEntityType?: "offense" | "alert", policy?: ExecutionPolicy | null): GeneratedPlaybookDraft {
   const warnings: string[] = [];
   const blockingErrors: string[] = [];
@@ -537,8 +562,7 @@ export function validateDraft(raw: any, modelUsed?: string, seedEntityType?: "of
     warnings.push("Playbook contains containment/identity actions — approval requirement was forced on (human-in-the-loop). You can relax it after review.");
   }
 
-  const triggerConditions = (raw.triggerConditions && typeof raw.triggerConditions === "object" && !Array.isArray(raw.triggerConditions))
-    ? raw.triggerConditions : null;
+  const triggerConditions = normalizeTriggerConditions(raw.triggerConditions);
 
   return {
     playbook: {

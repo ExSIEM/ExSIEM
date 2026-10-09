@@ -706,7 +706,7 @@ POST   /api/custom-dashboards                     — create
 GET    /api/custom-dashboards/:id                 — one
 PUT    /api/custom-dashboards/:id                 — update
 DELETE /api/custom-dashboards/:id                 — delete
-POST   /api/custom-dashboards/ai-generate         — AI-generate a layout: { "description": "Executive overview with KPIs..." }
+POST   /api/custom-dashboards/ai-generate         — generate a layout from plain English: { "prompt": "Executive overview with KPIs..." } → { dashboard, reasoning, generatedBy: "model" | "keyword-template", modelInvoked }. The keyword template answers when no model does, and the response says so.
 GET    /api/custom-dashboards/:dashboardId/widgets — list widgets
 POST   /api/custom-dashboards/:dashboardId/widgets — add widget
 PUT    /api/dashboard-widgets/:id                 — update widget

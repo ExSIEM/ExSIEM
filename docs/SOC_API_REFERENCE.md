@@ -113,7 +113,7 @@ curl -X POST /api/response/unwatch-user \
 ## AI Investigation
 
 ```bash
-# Run LLM-powered investigation (20 actions, 3-phase: plan→execute→synthesize)
+# Run LLM-powered investigation (21 actions, 3-phase: plan→execute→synthesize)
 curl -X POST /api/ai-analyst/investigate \
   -d '{"query": "investigate 10.0.0.1 for lateral movement"}'
 

@@ -7615,6 +7615,40 @@ gate for all of it runs the page's sample questions through the translator
 and reads every answer back through the engine's own parser
 (`tests/nl-search-heuristic.test.ts`).
 
+**The other plain-English surfaces were audited the same way, and five of
+them were not doing what their pages said.** An AI-drafted **SOAR playbook**
+could never auto-fire: the generator's own prompt taught a trigger of
+`"severity": ["critical","high"]` and the engine compared that list to a
+string, so it never matched — the engine now reads a list as "any of", the
+prompt uses the engine's own keys (`alertSeverities`, `minSeverity`), and a
+draft's conditions are rewritten onto them. The generate dialog saved drafts
+through a route that had no field for the execution policy the draft was
+generated under, so the boundary this README says is "re-checked from the
+saved playbook on every run" was never stored from the UI, and it never read
+the server's verdict, so a draft with blocking errors saved like any other —
+the route stores the policy now and the dialog shows the errors and refuses
+to save an invalid draft. **Correlation-rule generation** invented field
+names, listed no operators, had no way to say "per source IP" (its own
+placeholder, "five failed logins from the same IP", produced a tenant-wide
+threshold), never named its time unit, used a rule type the save route
+refuses, and taught an example that matched nearly every event; the prompt is
+now grounded in the typed columns, the ExNorm field names and the engine's
+operator list, carries `groupBy` / `uniqueField`, and the response carries
+the save route's own verdict so the page can show what would be refused
+before you apply — and an applied draft starts disabled, like an AI SOAR
+draft. A **generated dashboard's** widgets threw on render because the
+generator writes severity as a string and the renderer called `.join` on it.
+The **AI Analyst** named the configured model as the planner when its
+keyword fallback had chosen the actions — on the page, in the history record
+and in the signed provenance — and silently dropped every response action it
+had proposed but refused; it now says who planned, why the model did not,
+and what was proposed and not executed, and both of its model calls name the
+user so per-user model restrictions apply. The older `/api/siem/ai-log-search`
+route said "no model was invoked" in the same response as `modelInvoked:
+true`, and matched `severity:high` against a column that only holds
+error/warn/info/debug. All of it is pinned in
+`tests/nl-surfaces-contracts.test.ts`, with the model mocked.
+
 **The ExQL box fixes its own missing colons.** Type `sourceip 8.8.8.8` — the
 natural way to write it, muscle memory from another SIEM — and it used to
 just fail with no hint why. The box now recognizes a known field the moment
@@ -9895,7 +9929,8 @@ curl -X POST /api/iocs/quick-import \
 curl -X POST /api/ai-analyst/investigate \
   -H "X-API-Key: exs_xxx" \
   -H "Content-Type: application/json" \
-  -d '{"type":"offense","id":"off_123","question":"What is the likely attack vector and recommended remediation?"}'
+  -d '{"query":"What is the likely attack vector and recommended remediation?","offenseId":"off_123"}'
+# The server reads `query` (or `question`) and `offenseId`; `type`/`id` are not fields and left the run unscoped.
 ```
 
 ---

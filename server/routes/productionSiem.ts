@@ -56,7 +56,7 @@ import { enforceTenantIsolation, configTenantId, auditLog, SecurityEvents, apiLi
 import { requireScope } from "../apiKeyService";
 import { claudeService } from "../claudeService";
 import { aiModelProvider, AI_TASK_TYPES, type AITaskType } from "../aiModelProvider";
-import { parseNlSearchIntent, NL_SEARCH_SYSTEM_PROMPT } from "../lib/nlSearchIntent";
+import { parseNlSearchIntent, NL_SEARCH_SYSTEM_PROMPT, levelTokenToStored } from "../lib/nlSearchIntent";
 import { executeNlIntentSearch, type NlSearchOutcome } from "../nlSearchExecutor";
 import { getBudgetStatus, setMonthlyBudget } from "../aiTokenBudget";
 import {
@@ -2444,18 +2444,16 @@ router.post("/correlation-rules/ai-generate", aiSearchLimiter, isAuthenticated, 
     
     const result = await claudeService.generateCorrelationRule(description, {
       tenantId,
+      userId: (req as any).user?.id ?? (req as any).user?.claims?.sub, // per-user model ACL, as every other surface
       existingRuleNames
     });
-    
     if (!result.success) {
       return res.status(500).json({ error: result.error || "Failed to generate rule", explanation: result.explanation });
     }
-    
-    res.json({
-      success: true,
-      rule: result.rule,
-      explanation: result.explanation
-    });
+    // `validation` is the save path's own verdict on the draft (inert
+    // conditions, unknown operators, bad technique ids), so the page can show
+    // what would be refused BEFORE the analyst applies it.
+    res.json({ success: true, rule: result.rule, explanation: result.explanation, validation: result.validation });
   } catch (error: any) {
     siemLog.error(`Error generating AI correlation rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to generate rule" });
@@ -4961,7 +4959,7 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
           ],
           { tenantId, userId, taskType: "log_search", maxTokens: 400, temperature: 0, reasoningEffort: "low" },
         );
-        modelInvoked = true;
+        modelInvoked = resp != null; // null = over budget or denied by the per-user ACL: no model ran
         const parsed = parseNlSearchIntent(resp?.content ?? "");
         if (parsed.intent) {
           const it = parsed.intent;
@@ -5000,7 +4998,7 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
       switch (field.toLowerCase()) {
         case "severity":
         case "level":
-          conditions.push(eq(securityLogs.level, (value.toLowerCase() === "critical" ? "error" : value.toLowerCase()) as any));
+          conditions.push(eq(securityLogs.level, levelTokenToStored(value) as any));
           break;
         case "source":
           conditions.push(ilike(securityLogs.source, `%${escapeLike(value)}%`));
@@ -5099,16 +5097,12 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
         } : {}),
         ...(aiOutcome.warnings.length ? { warnings: aiOutcome.warnings } : {}),
       } : {}),
-      // This handler runs a plain SQL ILIKE/equality search — there is no model
-      // call anywhere in it. It used to return the aggregates below under an
-      // `aiAnalysis` key alongside a `relevanceScore` of literally
-      // "0.9 if any rows came back, else 0.1", which is not a relevance score and
-      // not AI: it is a restatement of whether the query matched. The aggregates
-      // themselves are real (they are computed from the returned rows), so they
-      // are kept — under a name that describes what they are.
-      //
-      // `aiAnalysis` is still emitted as a deprecated alias so existing callers
-      // do not break, but without the invented score.
+      // The aggregates below are computed from the returned rows — never model
+      // output, even in "ai" mode, where the model only translated the query
+      // (V71-AI-003). They used to ship under `aiAnalysis` with an invented
+      // `relevanceScore`; `aiAnalysis` stays as a deprecated alias without it.
+      // Until 2026-10-09 both notes said "no model was invoked" unconditionally,
+      // contradicting `modelInvoked: true` in the same response.
       resultSummary: {
         suggestedFilters: [
           ...(topSeverity ? [`level:${topSeverity[0]}`] : []),
@@ -5118,10 +5112,10 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
           ? [`${logs.filter((l: any) => l.level === "error").length} error-level events found`]
           : [],
         searchTime: searchTimeMs,
-        derivedFrom: "aggregates over the returned rows — no model was invoked",
+        derivedFrom: modelInvoked ? "aggregates over the returned rows — the model translated the query, not these numbers" : "aggregates over the returned rows — no model was invoked",
       },
       aiAnalysis: {
-        deprecated: "renamed to resultSummary; this endpoint performs no model inference",
+        deprecated: modelInvoked ? "renamed to resultSummary; the model only translated the query, these aggregates are not model output" : "renamed to resultSummary; this endpoint performed no model inference for this query",
         suggestedFilters: [
           ...(topSeverity ? [`level:${topSeverity[0]}`] : []),
           ...(topSource ? [`source:${topSource[0]}`] : []),

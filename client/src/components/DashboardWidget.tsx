@@ -960,8 +960,12 @@ export function DashboardWidget({
     queryFn: () => {
       const params = new URLSearchParams();
       if (cfg.limit) params.append("limit", cfg.limit.toString());
+      // The AI generator's prompt and the keyword templates both write
+      // severity as a STRING ('critical', 'high,critical'); only hand-built
+      // widgets carry an array. `.join` on a string threw and the widget
+      // never rendered (2026-10-09).
       if (cfg.severity?.length > 0)
-        params.append("severity", cfg.severity.join(","));
+        params.append("severity", Array.isArray(cfg.severity) ? cfg.severity.join(",") : String(cfg.severity));
       if (cfg.timeRange) params.append("timeRange", cfg.timeRange);
       const url = `/api/dashboard-data/${widget.dataSource}${params.toString() ? "?" + params.toString() : ""}`;
       return apiRequest(url, "GET").then((r: Response) => r.json());
