@@ -4,7 +4,8 @@
 // the dependency-free ExNorm model (shared/exnorm.ts) — the same one logParsers.ts
 // already loads @shared/logCategory through — which is where this file's key
 // lists now live, so a spelling added to the model is read at ingest too.
-import { EXNORM_INGEST as I, EXNORM_PASSTHROUGH_FIELDS } from "@shared/exnorm";
+import { EXNORM_INGEST as I, EXNORM_PASSTHROUGH_FIELDS, resolveExNormField } from "@shared/exnorm";
+import { ecsCategoriesForHouseCategory } from "@shared/logCategory";
 
 const normLog = { warn: (msg: string, meta?: unknown) => console.warn(`[logNormalizer] ${msg}`, meta ?? "") };
 
@@ -637,6 +638,18 @@ interface EventInference {
   action?: string;
   dataset?: string;
   module?: string;
+  /**
+   * True when the id matched NO entry in the table and this is the `default`
+   * fallback. The category it carries (`["host"]`) is not a recognition — it is
+   * "a Windows record whose code this table does not know" — and the whole
+   * table is keyed on WINDOWS codes, so a record carrying a vendor's own event
+   * number lands here too: OneLogin's `event_type_id: 5`, FortiNAC's
+   * `eventID: 3021`, McAfee ePO's `EventID: 1027`. On those four corpus records
+   * the fallback outranked a house category that was RIGHT — `authentication`
+   * for the two sign-in records, `malware` for the ePO threat detection — and
+   * filed each one as a generic host event instead.
+   */
+  fallback?: true;
 }
 
 /**
@@ -678,7 +691,16 @@ function inferFromEventId(eventId: number, channel?: string, witness?: { parser?
       case 11: return { category: ["file"], type: ["creation"], action: "file-created", dataset: "sysmon.file", module: "sysmon" };
       case 12: return { category: ["registry"], type: ["creation", "deletion"], action: "registry-object-created-deleted", dataset: "sysmon.registry", module: "sysmon" };
       case 13: return { category: ["registry"], type: ["change"], action: "registry-value-set", dataset: "sysmon.registry", module: "sysmon" };
-      case 22: return { category: ["network", "dns"], type: ["info"], action: "dns-query", dataset: "sysmon.dns", module: "sysmon" };
+      // `dns` is NOT a member of ECS's `event.category` vocabulary — the list
+      // is api, authentication, configuration, database, driver, email, file,
+      // host, iam, intrusion_detection, library, malware, network, package,
+      // process, registry, session, threat, vulnerability, web. A DNS query is
+      // `network`, and that it was DNS is said by `event.action: dns-query`,
+      // `event.dataset: sysmon.dns` and the `dns.*` fields this record already
+      // fills. The invented member made this one record the only value in the
+      // column outside the vocabulary, which a filter built from the ECS list
+      // cannot select and a reader comparing against it cannot match.
+      case 22: return { category: ["network"], type: ["info"], action: "dns-query", dataset: "sysmon.dns", module: "sysmon" };
       // The rest of the Sysmon ids whose meaning is fixed by Sysmon's own
       // documentation. Same justification as the Kerberos failures added to the
       // Windows table last release: this is a SPECIFICATION table, filled from
@@ -783,7 +805,7 @@ function inferFromEventId(eventId: number, channel?: string, witness?: { parser?
     case 4769: return { category: ["authentication"], type: ["start"], action: "kerberos-service-ticket-request", dataset: "windows.security", module: "windows" };
     case 4776: return { category: ["authentication"], type: ["info"], action: "ntlm-authentication", dataset: "windows.security", module: "windows" };
     case 7045: return { category: ["process"], type: ["change"], action: "service-installed", dataset: "windows.system", module: "windows" };
-    default:  return { category: ["host"], type: ["info"], dataset: "windows.security", module: "windows" };
+    default:  return { category: ["host"], type: ["info"], dataset: "windows.security", module: "windows", fallback: true };
   }
 }
 
@@ -824,6 +846,81 @@ const _HOT_NORM_ON = !/^(off|0|false)$/i.test(process.env.NORMALIZE_HOT_PATH ?? 
 
 // Structural view of parseLogLine's result (logParsers is not imported here —
 // that would create a require cycle; the shape is what matters).
+/**
+ * Which ECS fields read a given alias spelling, built once from the ingest
+ * lists so the answer is the field table's and not a copy of it.
+ */
+const _INGEST_OWNERS: Map<string, string[]> = (() => {
+  const m = new Map<string, string[]>();
+  for (const [field, spellings] of Object.entries(I as Record<string, readonly string[]>)) {
+    for (const sp of spellings ?? []) {
+      const a = m.get(sp);
+      if (a) a.push(field);
+      else m.set(sp, [field]);
+    }
+  }
+  return m;
+})();
+
+/**
+ * True when `value` already sits in a column that reads `key`.
+ *
+ * Case-folded, because a column may have normalised the spelling on the way in
+ * (`Success` stored as `success`), and list-aware, because several ECS fields
+ * are arrays. A field the ingest lists do not read at all returns false, which
+ * keeps every genuinely custom parser field in the label bag.
+ */
+export function _labelValueAlreadyStored(np: NormalizedPayload, key: string, value: unknown): boolean {
+  if (value === undefined || value === null || value === "") return false;
+  const fields = _INGEST_OWNERS.get(key);
+  if (!fields) return false;
+  // AND THE QUERY SIDE MUST BE ABLE TO REACH IT BY THIS NAME. An ingest list is
+  // for reading a raw record; `resolveExNormField` is what a rule condition, a
+  // groupBy and ExQL resolve a field name through, and the two lists are not the
+  // same — `ingest` holds the vendor spellings, `aliases` holds the query ones.
+  //
+  // Measured, this is the difference between a safe de-duplication and silent
+  // detection loss. Dropping a label on the value test alone changed
+  // resolveEntryField's answer on 17 corpus records: a rule naming `domain`
+  // ("CORP", "CONTOSO"), `recipients`, `disposition` or `destinationHost`
+  // resolved to a value before and to "" after, because those spellings are
+  // ingest-only and the label was their ONLY resolution path. A detector that
+  // cannot fire looks exactly like a quiet network — which is the lesson
+  // shared/logCategory.ts was written to record — so the label stays wherever
+  // the name is the only way to it.
+  const queryable = resolveExNormField(key);
+  if (!queryable || !fields.includes(queryable.name)) return false;
+  // An ARRAY field is still only reachable through the label for a groupBy or a
+  // uniqueField, which resolve through scalarKey — and scalarKey rejects arrays
+  // on purpose, because a group key must be an entity. So on an array field the
+  // label IS the scalar resolution: dropping it changed resolveEntryField's
+  // answer for `recipients` on three records, from the recipient address to "".
+  // (Conditions have resolveEntryNonScalar, which reads the array; grouping has
+  // nothing else.) Three records, and a silently ungroupable field is exactly
+  // what this de-duplication must not buy.
+  if (queryable.type === "array") return false;
+  // A field WITH a flat column is reachable through the payload only if the
+  // resolver reads the payload for it — and resolveViaExNorm deliberately does
+  // not (`en && !en.column`), leaving such a field to the flat-column tier. When
+  // the parser filled the payload but not the flat column, that tier has
+  // nothing: `accountName` reached `user.name` on a SentinelOne record whose
+  // parser set no flat `user`, so dropping the label took the only resolution
+  // the name had. One record, and it would have been silent.
+  if (queryable.column) return false;
+  const want = String(value).toLowerCase();
+  for (const field of fields) {
+    let cur: unknown = np;
+    for (const seg of field.split(".")) {
+      if (cur === null || typeof cur !== "object") { cur = undefined; break; }
+      cur = (cur as Record<string, unknown>)[seg];
+    }
+    if (cur === undefined || cur === null || cur === "") continue;
+    const seen = Array.isArray(cur) ? cur : [cur];
+    for (const one of seen) if (String(one).toLowerCase() === want) return true;
+  }
+  return false;
+}
+
 export interface ParsedLineLike {
   /** Which parser read the line. Not a field of the event — see doNormalize. */
   parserUsed?: string;
@@ -835,6 +932,8 @@ export interface ParsedLineLike {
   user?: string;
   hostname?: string;
   application?: string;
+  /** The HOUSE category, mapped to `event.category` where the name determines one. */
+  category?: string;
   fields?: Record<string, string | number | undefined>;
 }
 
@@ -934,7 +1033,13 @@ export function normalizeParsedLine(
     // `parser` travels as an OPTION, not as a key in `flat`: everything in
     // `flat` is data and reaches winlog.event_data, and which parser read the
     // line is not a field of the event.
-    const np = doNormalize(flat, { skipIocScan: true, parser: parsed.parserUsed }).normalizedPayload;
+    // `houseCategory` travels as an OPTION, not as a key in `flat`, for the
+    // same reason `parser` does — and for one more: bare `category` is in the
+    // ingest list for `rule.category`, so putting the house category in `flat`
+    // would file it as the RULE's category on every one of the 3,255 records.
+    const np = doNormalize(flat, {
+      skipIocScan: true, parser: parsed.parserUsed, houseCategory: parsed.category,
+    }).normalizedPayload;
     // Residual harvest: structured k=v pairs present in the raw line that the
     // parser did NOT lift into first-class fields land in ECS labels — so a
     // shallow vendor parse still surfaces ALL the device's structured data for
@@ -988,17 +1093,25 @@ export function normalizeParsedLine(
         if (n >= _RESIDUAL_MAX) break;
         if (_NORM_SKIP_KEYS.has(k) || _DANGEROUS_KEYS.has(k)) continue;
         if (_NORM_FIELD_ALIASES[k] !== undefined || _RESIDUAL_SKIP.has(k.toLowerCase())) continue;
-        // A key that IS an ECS field path has a first-class home and already
-        // reached it through the alias record above, so copying it here files
-        // the same value a second time under a dotted label name. This tier
-        // exists for "custom fields a parser extracted" that the pick lists do
-        // not know — `labels["file.hash.sha256"]` beside `file.hash.sha256` is
-        // not one of those, and the dotted spelling is exactly how a parser
-        // addresses a column that reads only its own full path (both
-        // `file.hash.*` and `process.hash.*` list the bare `sha256`, so the
-        // bare key fills both and the dotted key is the only way to say which).
-        if (k.indexOf(".") > 0
-            && Object.prototype.hasOwnProperty.call(I, k)) continue;
+// THE VALUE IS ALREADY IN A COLUMN. This tier exists for "custom fields a
+        // parser extracted" that the pick lists do not know — a field already
+        // filed under its ECS name is not one of those, and copying it here
+        // stores the same value twice, once in the column that means it and once
+        // in the bag for fields with no column.
+        //
+        // The test is the VALUE, not the key name, and that distinction is the
+        // whole fix. Measured over the corpus, 1,059 label entries use a key
+        // some ingest list reads — but only 716 are duplicates. On 186 the
+        // column holds a DIFFERENT value, because the ingest pick stops at the
+        // first spelling it finds: a record with `action=blocked result=failure`
+        // files `blocked` and the label is the only copy of `failure` (151
+        // records in that shape alone). On another 157 the column is EMPTY and
+        // the label is the only copy at all — `method`, `from`, `to`,
+        // `duration`, `mac`, `subject`, each named by a record whose column
+        // never got it. Dropping a label by key name would have discarded all
+        // 343 of those; dropping it only when the owning column already holds
+        // THIS value discards none.
+        if (_labelValueAlreadyStored(np, k, parsed.fields[k])) continue;
         const v = parsed.fields[k];
         if (v === undefined || v === null || v === "") continue;
         (labels ??= {})[k] = String(v).slice(0, 256);
@@ -1012,7 +1125,7 @@ export function normalizeParsedLine(
   }
 }
 
-function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolean; parser?: string }): NormalizedLogResult {
+function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolean; parser?: string; houseCategory?: string }): NormalizedLogResult {
   // pick() is CASE-SENSITIVE — getNestedValue does a plain `obj[path]` — so every
   // spelling a producer might send has to appear here literally. The source list
   // carried camelCase `sourceIp`; the destination list did not, and neither
@@ -1240,7 +1353,28 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   if (eventCode) eventSection.code = eventCode;
   if (inference?.action ?? actionRaw) eventSection.action = inference?.action ?? actionRaw;
   if (inference?.outcome ?? outcomeRaw) eventSection.outcome = inference?.outcome ?? outcomeRaw;
-  if (inference?.category) eventSection.category = inference.category;
+  // The Windows/Sysmon event-id table was the ONLY thing that ever wrote this
+  // column — 66 of 3,255 corpus records — while every record carries a house
+  // `category` that reached it on none. See ecsCategoriesForHouseCategory for
+  // the table, for why the house NAME is mapped rather than the record's
+  // populated sections (1,048 of the 1,164 `security` records are one synthetic
+  // fixture's boilerplate, so inferring from field presence would categorise
+  // the template), and for what the table refuses.
+  //
+  // The inference WINS where it has an answer: it reads a specific event id and
+  // knows that 4624 is authentication and Sysmon 1 is a process start, which is
+  // strictly more than "this came from a product the house files under
+  // endpoint". The house category only fills an empty column.
+  // …and the inference only outranks it where the inference RECOGNISED the id.
+  // Its `default` branch is not a recognition (see EventInference.fallback): the
+  // table is keyed on Windows codes, so a record carrying a vendor's own event
+  // number falls through it and was filed `["host"]` — a generic host event —
+  // over a house category that named the right thing.
+  const inferredCategory = inference?.category && !inference.fallback ? inference.category : undefined;
+  const houseEcsCategory = inferredCategory ? undefined : ecsCategoriesForHouseCategory(opts?.houseCategory);
+  if (inferredCategory) eventSection.category = inferredCategory;
+  else if (houseEcsCategory) eventSection.category = [...houseEcsCategory];
+  else if (inference?.category) eventSection.category = inference.category;
   if (inference?.type) eventSection.type = inference.type;
   if (eventSeverity !== undefined) eventSection.severity = eventSeverity;
   if (inference?.dataset) eventSection.dataset = inference.dataset;

@@ -3,6 +3,15 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1375.0] - 2026-10-09
+
+### Fixed
+
+- **`event.category` was written by one source only.** 66 of 3,255 corpus records, all from the Windows/Sysmon event-id table — the only thing that ever wrote the column — while every record carries a house `category` that reached it on none. A rule or query naming `event.category`, which the field catalogue advertises, resolved to "" on 98% of the data. Now 1068, across 15 ECS members, every value inside the ECS vocabulary. The house *name* is mapped rather than the record's populated sections: 1,048 of the 1,164 `security` records come from one synthetic fixture whose every line carries the same boilerplate, so inferring from field presence would have categorised the template. `security`, `endpoint`/`edr` and the product-class names are deliberately left empty — ECS has no member that means any of them.
+- **The Windows event-id fallback outranked a correct house category.** Its `default` branch returns `["host"]`, and the table is keyed on Windows codes — so OneLogin's `event_type_id: 5`, FortiNAC's `eventID: 3021` and McAfee ePO's `EventID: 1027` fell through it and were filed as generic host events over a house category that said `authentication` and `malware`. A recognised id still wins; the fallback now yields.
+- **The Sysmon table invented an ECS category member.** Event 22 returned `["network","dns"]`, and `dns` is not in ECS's vocabulary — it made that record the only value in the column a filter built from the ECS list cannot select. A DNS query is `network`; that it was DNS is already said by the action, the dataset and the `dns.*` fields.
+- **380 labels duplicated the column that already held them** — `sourcePort`, `userDomain`, `accountId`, `ruleId`, `ruleName`, `cloud_region` and 19 more key names, 4,607 label entries down to 4,227. Removing them safely needed four conditions, because the obvious versions broke detection silently: dropping by key name would have discarded 343 labels that were the *only* copy of their value, and dropping on the value alone still changed `resolveEntryField`'s answer on 17 records whose field names are ingest-only, on an array field, or on a field with an unfilled flat column. The shipped rule changes rule-field resolution on no record in the corpus.
+
 ## [2.1374.0] - 2026-10-09
 
 ### Fixed
