@@ -236,7 +236,21 @@ Rules:
 - Always include a time window unless the user names one.
 
 Examples (diverse — one per detection category):
-${examples}${learnedBlock}`;
+${examples}
+
+Examples using normalized (ExNorm) fields:
+# Processes launched on one host, by user
+logs hostname:srv-db-01 last 24h | count by process_name, user
+# Top destination ports from one source
+logs src:10.0.0.5 last 7d | top 10 dest_port
+# Failed Windows logons by target account
+winlog event_id=4625 last 24h | count by target_user
+# DNS queries for a domain
+dns dns_query=evil.com last 24h
+# HTTP server errors by URL
+web status_code>=500 last 1h | top 10 url
+# Authentication failures by user, whatever the product
+auth outcome=failure last 24h | count by user${learnedBlock}`;
 }
 
 function _clean(s: string): string {

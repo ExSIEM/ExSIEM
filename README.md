@@ -7593,7 +7593,21 @@ refused the query and the built-in translation ran instead — the old banner
 told that analyst to go and configure a model), or **Search mode never calls
 a model**. A superadmin's cross-tenant aggregate view, which the availability
 check lit but the search then quietly refused, asks the platform-wide model
-like any other view. And **Learned Searches** store the model's own query
+like any other view. The **Time Range** dropdown now wins over a window the
+model invented: the prompt tells it to always include one, so a question
+that names no time came back as `last 24h` and the dropdown set to seven
+days was silently ignored — a time you type into the question is still
+yours, and "between 2026-07-01 and 2026-07-02", "since" and "until" dates
+now pass through as explicit bounds. Prose typed into the Search tab is
+metered on the ordinary search budget, not the ten-per-five-minutes AI
+allowance it could never spend. **Threshold hunts validate now.** `stats count by
+sourceIp | where count > 50` runs exactly as written — the engine aggregates in
+memory and filters the groups — but the validator read `count` against the base
+columns and called it unknown, so 26 of the engine's own 352 syntax-help examples
+failed its validation and Ask AI refused every model answer of that shape, the
+commonest shape of a detection question. The validator now knows what `stats`,
+`count`, `top`, `rare`, `timechart` and `ioclookup` produce, and a gate runs every
+help example through it. And **Learned Searches** store the model's own query
 again: they had been storing the query as executed, with that day's dropdown
 filters and custom date bounds baked in, so an exact repeat replayed a stale
 window and inserted a new row each time instead of counting a reuse. The

@@ -122,7 +122,7 @@ export const EXQL_SYNTAX_HELP = {
     { category: "IOC / Threat Intel", query: "iocs | where confidence >= 90 | sort createdAt desc | head 20", description: "High-confidence IOCs added recently" },
     { category: "IOC / Threat Intel", query: "iocs type=hash | where source contains virustotal | table value,threatLevel,confidence", description: "VirusTotal hash hits" },
     { category: "IOC / Threat Intel", query: "iocs | count by type", description: "IOC count breakdown by type" },
-    { category: "IOC / Threat Intel", query: "iocs | where is_not_null source | stats values(type) by source", description: "IOC types available per feed source" },
+    { category: "IOC / Threat Intel", query: "iocs | where source is_not_null | stats values(type) by source", description: "IOC types available per feed source" },
     { category: "IOC / Threat Intel", query: "logs last 1h | ioclookup sourceIp | where ioc_match = true | table timestamp,sourceIp,message,ioc_threat_level,ioc_type", description: "Live IOC matching on source IPs (last 1h)" },
     // ── Infrastructure ────────────────────────────────────────────────────────
     { category: "Infrastructure", query: "agents | where status = active | table name,type,hostname,lastSeen,agentVersion", description: "Active log agents and versions" },

@@ -485,7 +485,7 @@ Natural-language search across logs (analyst+, AI rate limit; queries are audit-
 
 `POST /api/logs/search`, `POST /api/log-search`, and `POST /api/siem/logs/search` are `307` redirects to this endpoint.
 
-`POST /api/siem/ai-log-search` is a **structured token search** (no model invoked — the response says so): supports a `severity:` / `source:` / `ip:` / `category:` / `after:` / `before:` DSL inside the query string plus free-text match.
+`POST /api/siem/ai-log-search` is the older **token-and-intent search**, kept for API callers: a `severity:` / `source:` / `ip:` / `category:` / `after:` / `before:` DSL inside the query string runs exactly (`mode: "structured"`); a token-less sentence of three or more words is translated by the tenant's `log_search` model into a strict JSON filter (`mode: "ai"`, `modelInvoked: true`, `normalizedFilters`, `interpretation`), with model-inferred `source`/`category` facets relaxed on a zero result and the evidence returned as a marked fallback (`queryRewrite`, `fallbackRows`); when no model answers, a literal substring search runs and the response says so (`mode: "literal_fallback"`). It does not use ExQL, the ExNorm fields or the built-in translator — new integrations should call `POST /api/logs/ai-search` above, which the Log Search page uses.
 
 ### Saved Searches
 

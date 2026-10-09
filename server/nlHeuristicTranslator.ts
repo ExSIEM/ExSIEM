@@ -286,6 +286,30 @@ const RELATIVE_TIME_RE = new RegExp(
 );
 const COMPACT_TIME_RE = /\b(?:last|past)\s+(\d+)\s*([mhdw])\b/i;
 const NAMED_TIME_RE = /\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/i;
+const ISO_DATE = String.raw`\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?Z?)?`;
+const BETWEEN_RE = new RegExp(String.raw`\bbetween\s+(${ISO_DATE})\s+and\s+(${ISO_DATE})\b`, "i");
+const SINCE_RE = new RegExp(String.raw`\b(?:since|after|from|starting)\s+(${ISO_DATE})\b`, "i");
+const UNTIL_RE = new RegExp(String.raw`\b(?:before|until|till|through|up\s+to|ending)\s+(${ISO_DATE})\b`, "i");
+
+/** The engine's own time tokens, as a model emits them, so a window can be replaced. */
+const MODEL_TIME_TOKENS = [
+  /\blast\s+\d+\s*(?:s|m|h|d|w|min(?:ute)?s?|hours?|days?|weeks?)\b/gi,
+  /\b(?:today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/gi,
+];
+
+/**
+ * The query with its relative or named time window replaced by `token`.
+ * Explicit `after` / `before` / `between` bounds are the analyst's and are
+ * left alone. The token is a base filter, so it goes before the first pipe.
+ */
+export function rebaseTimeWindow(exql: string, token: string): string {
+  const pipeIdx = exql.indexOf("|");
+  let base = pipeIdx >= 0 ? exql.slice(0, pipeIdx) : exql;
+  const tail = pipeIdx >= 0 ? exql.slice(pipeIdx) : "";
+  for (const re of MODEL_TIME_TOKENS) base = base.replace(re, " ");
+  base = `${base.replace(/\s{2,}/g, " ").trim()} ${token}`.trim();
+  return tail ? `${base} ${tail}` : base;
+}
 
 /**
  * The time token for a question, in the engine's grammar, and the question
@@ -294,6 +318,17 @@ const NAMED_TIME_RE = /\b(today|yesterday|this\s+week|this\s+month|this\s+year|l
  * previous calendar week the engine's own `last week` token denotes.
  */
 export function extractTimeToken(q: string): { token: string | null; rest: string } {
+  // Explicit dates first: "between 2026-07-01 and 2026-07-02", "since
+  // 2026-07-01", "until 2026-07-02" — in the engine's after/before/between
+  // grammar, which the route treats as the analyst's own bounds.
+  const between = q.match(BETWEEN_RE);
+  if (between) return { token: `between ${between[1]} and ${between[2]}`, rest: q.replace(BETWEEN_RE, " ") };
+  const since = q.match(SINCE_RE);
+  const until = q.match(UNTIL_RE);
+  if (since || until) {
+    const bounds = [since ? `after ${since[1]}` : "", until ? `before ${until[1]}` : ""].filter(Boolean).join(" ");
+    return { token: bounds, rest: q.replace(SINCE_RE, " ").replace(UNTIL_RE, " ") };
+  }
   const compact = q.match(COMPACT_TIME_RE);
   if (compact) return { token: `last ${compact[1]}${compact[2]}`, rest: q.replace(COMPACT_TIME_RE, " ") };
   const rel = q.match(RELATIVE_TIME_RE);
@@ -320,6 +355,8 @@ export function extractTimeToken(q: string): { token: string | null; rest: strin
 }
 
 const USER_STOPWORDS = /^(today|yesterday|last|this|week|month|year|day|hour|by|and|or|the|from|with|in|on|of|all|any|name|named|account|accounts|activity|logins?|behavior|agents?|who|that|which|was|is|had|has|did|sessions?|list|count)$/i;
+/** Possessives that are grammar, not an account: "today's", "it's", "what's", "the host's". */
+const POSSESSIVE_NOISE = new Set(["today", "yesterday", "week", "month", "year", "tonight", "it", "let", "what", "who", "that", "there", "here", "where", "how", "she", "he", "one", "everyone", "someone", "anyone", "host", "server", "user", "account", "tenant", "company", "team", "world", "system", "network", "firewall", "domain", "machine", "device", "admin"]);
 
 /** A hostname-shaped token ("dc01", "srv-db-01", "web2") named right after a host cue. */
 function hostCued(text: string, tok: string): boolean {
@@ -375,7 +412,9 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   // — never the grammar that follows the word ("logins by user today"), and
   // never the plural's own "s" ("usernames").
   const userMatch = rest.match(/\buser(?:name)?(?:\s*[:=]\s*|\s+)(\w[\w.@-]*)/i)
-    ?? rest.match(/\b(?:did|for|by|as|account)\s+([a-z][\w.@-]*)\s+(?:log|logged|sign|signed|authenticat)/i);
+    ?? rest.match(/\b(?:did|for|by|as|account)\s+([a-z][\w.@-]*)\s+(?:log|logged|sign|signed|authenticat)/i)
+    // A possessive names its owner: "jdoe's logins", "svc_backup's sessions".
+    ?? (() => { const m = rest.match(/\b([a-z][\w.-]{2,})'s\b/i); return m && !POSSESSIVE_NOISE.has(m[1].toLowerCase()) ? m : null; })();
   if (userMatch && !USER_STOPWORDS.test(userMatch[1]) && !NL_TOPIC_RULES.some((r) => r.re.test(userMatch[1].toLowerCase()))) {
     base.push(`user:${userMatch[1]}`);
     rest = rest.replace(userMatch[0], " ");

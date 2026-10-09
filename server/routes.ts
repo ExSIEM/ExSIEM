@@ -110,7 +110,7 @@ import { executeExQL, validateExQL, detectUnknownSqlSource, maskQuotedLiterals, 
 import { placeInBaseSegment } from "./exqlTimeWindow";
 import { zeroResultConsistencyCheck } from './searchConsistency';
 import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult, type ExqlGenDiagnostics, type ExqlFallbackReason } from './exqlGenerator';
-import { translateNaturalLanguageToExQL } from "./nlHeuristicTranslator";
+import { translateNaturalLanguageToExQL, extractTimeToken, rebaseTimeWindow } from "./nlHeuristicTranslator";
 import { ensureBladeAITable } from './bladeAI';
 import { listUserModelAccess, setUserModelAccess } from './aiModelAcl';
 import { listUserTaskAccess, setUserTaskAccess } from './aiTaskAcl';
@@ -539,6 +539,18 @@ async function performAiLogSearch(query: string, filters: {
     if (filters.endDate) _bounds.push(`before ${filters.endDate}`);
     // Bounds are base filters — they must precede any `| pipe`.
     exqlQuery = placeInBaseSegment(exqlQuery, _bounds.join(" "));
+  }
+
+  // The Time Range dropdown is authoritative over a model-INVENTED window.
+  // The prompt tells the model to always include a window, so a question that
+  // names none ("failed logins for jdoe") comes back with the model's habitual
+  // `last 24h` — and the dropdown the analyst had set to 7 days was silently
+  // ignored, in Ask AI only (the built-in translator always honoured it).
+  // Only when the question itself names no time: a window the analyst typed
+  // is theirs, and explicit custom dates were handled above (2026-10-09).
+  if (aiGenerated && !_hasExplicitDates && filters.timeRange && filters.timeRange !== "custom" && filters.timeRange !== "all"
+      && !extractTimeToken(query).token) {
+    exqlQuery = rebaseTimeWindow(exqlQuery, filters.timeRange.startsWith("last ") ? filters.timeRange : `last ${filters.timeRange}`);
   }
 
   // CC-04 (Hotfix Bug Assessment, 2026-10-01): the explicit-dates-wins rule
@@ -10441,9 +10453,14 @@ Be specific, actionable, and concise. Use security terminology.`;
   // limiter can never disagree with whether an LLM is invoked. /api/logs/search
   // 307s here, so before this split every dashboard refresh and saved search was
   // spending the tenant's AI allowance.
+  // The Search tab sends executionMode "deterministic" and never calls a model
+  // (H-102-02): its prose is translated by the built-in rules, so it belongs
+  // on the structured budget too — it used to spend the AI allowance for a
+  // request that could not reach a model (2026-10-09).
   const searchRateLimiter = (req: any, res: any, next: any) => {
     const q = typeof req.body?.query === "string" ? req.body.query : "";
-    return looksLikeExQL(q)
+    const deterministic = req.body?.executionMode === "deterministic";
+    return looksLikeExQL(q) || deterministic
       ? exqlSearchLimiter(req, res, next)
       : aiSearchLimiter(req, res, next);
   };

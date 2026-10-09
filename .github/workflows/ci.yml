@@ -409,6 +409,12 @@ jobs:
       # to reach the engine verbatim.
       - name: Natural-language search (classifier, built-in translator read back through the engine, generator fallback reasons)
         run: npx tsx tests/nl-search-heuristic.test.ts
+      # The engine's own syntax-help examples must pass its validator, and the
+      # validator must know the columns an aggregation produces — 26 examples
+      # (every threshold hunt) failed it, and the generator refused the same
+      # shape from the model.
+      - name: ExQL syntax-help examples validate (aggregation output names are known fields)
+        run: npx tsx tests/exql-help-examples-validate.test.ts
       # Source-aware discovery registers only ExQL-queryable, typed, capped
       # fields; the extraction/inference machinery is pure and pinned here.
       - name: Field discovery (path extraction, type inference, exclusions, cap, route wiring)

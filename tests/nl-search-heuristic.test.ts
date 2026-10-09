@@ -213,6 +213,21 @@ async function main(): Promise<void> {
     "resolveNlField: plurals, multi-word spellings, engine columns");
   ok(T.resolveNlField("frobnications") === "frobnications", "an unresolvable phrase is passed through for the engine to refuse, never guessed");
   ok(T.extractTimeToken("in the last 90 minutes").token === "last 90m" && T.extractTimeToken("over the past two weeks").token === "last 2w", "time tokens use the engine's units");
+  {
+    const { exql, p } = tr("errors between 2026-07-01 and 2026-07-02");
+    ok(p.timeRange?.start?.toISOString().startsWith("2026-07-01") && p.timeRange?.end?.toISOString().startsWith("2026-07-02") && has(p, "level", "error"),
+      `"between <date> and <date>" is the engine's between: ${exql}`);
+  }
+  {
+    const { exql, p } = tr("failed logins since 2026-07-01 until 2026-07-02");
+    ok(p.timeRange?.start?.toISOString().startsWith("2026-07-01") && p.timeRange?.end?.toISOString().startsWith("2026-07-02") && virtualOf(p) === "auth",
+      `"since <date> until <date>" becomes after/before: ${exql}`);
+  }
+  ok(has(tr("jdoe's logins yesterday").p, "user", "jdoe"), "a possessive names the account (jdoe's logins)");
+  ok(!(tr("today's errors").p.filters ?? []).some((f) => f.field === "user"), "…but today's is grammar, not an account");
+  ok(T.rebaseTimeWindow("auth last 24h | top 10 user", "last 7d") === "auth last 7d | top 10 user", "rebaseTimeWindow replaces a model's relative window before the pipe");
+  ok(T.rebaseTimeWindow("auth yesterday", "last 7d") === "auth last 7d", "…and a named one");
+  ok(T.rebaseTimeWindow("auth after 2026-07-01 last 24h", "last 7d") === "auth after 2026-07-01 last 7d", "…but leaves an explicit bound alone");
 
   // ───────────────────────────────────────────────────────────────────────
   console.log("\n=== 3. every topic lead word is a source the engine recognises ===");
@@ -259,6 +274,14 @@ async function main(): Promise<void> {
       ok(/source\.ip, process\.name/.test(systemPrompt), "…and says canonical ECS names work too");
       ok(/last 15m/.test(systemPrompt) && /last 2w/.test(systemPrompt) && /this month/.test(systemPrompt), "the prompt's time grammar includes minutes, weeks and this month");
       ok(/url:/.test(systemPrompt) && /status:/.test(systemPrompt), "the shortcut list is no longer cut at 34 entries");
+      ok(/count by target_user/.test(systemPrompt) && /top 10 dest_port/.test(systemPrompt) && /dns_query=evil\.com/.test(systemPrompt),
+        "the prompt shows worked examples on normalized fields");
+      {
+        // Every prompt example must be a query the engine accepts, or the model learns a lie.
+        const bad = systemPrompt.split("\n").filter((l) => l && !l.startsWith("#") && /\blast \d+[mhdw]\b|\byesterday\b|\btoday\b/.test(l) && /^[a-z]/.test(l) && !/^(?:ExQL|The|Sources|Pipe|Operators|Aggregation|Field|Normalized|Time|Guidance|Rules|Examples|Learned)/.test(l))
+          .filter((l) => !E.validateExQL(l).valid);
+        ok(bad.length === 0, `every example line in the prompt validates${bad.length ? ` — not: ${bad.slice(0, 3).join(" | ")}` : ""}`);
+      }
 
       diag = {};
       script("| frobnicate nothing", "| frobnicate still nothing");
@@ -298,7 +321,7 @@ async function main(): Promise<void> {
   console.log("\n=== 5. the route, the page and the docs carry the contract ===");
   {
     const routes = read("server/routes.ts");
-    ok(/import \{ translateNaturalLanguageToExQL \} from "\.\/nlHeuristicTranslator"/.test(routes) && !/function translateNaturalLanguageToExQL\(/.test(routes),
+    ok(/import \{ translateNaturalLanguageToExQL[^}]*\} from "\.\/nlHeuristicTranslator"/.test(routes) && !/function translateNaturalLanguageToExQL\(/.test(routes),
       "routes.ts imports the translator from its module and no longer defines one");
     const perform = routes.slice(routes.indexOf("async function performAiLogSearch"), routes.indexOf("function validateExplicitSearchBounds"));
     ok(/generateExQL\(query, tenantId, filters\.userId, aiDiag\)/.test(perform) && !/aiAllowed && tenantId\)/.test(perform),
@@ -306,6 +329,13 @@ async function main(): Promise<void> {
     ok(/recordSuccessfulGeneration\(query, aiGenerated\.exql,/.test(perform) && !/recordSuccessfulGeneration\(query, exqlQuery,/.test(perform),
       "the learned cache records the model's own query, not the executed one with injected filters and bounds");
     ok(/aiFallbackReason,/.test(perform) && /"deterministic-mode"/.test(perform), "the response says why the model was not used, including the Search tab's own mode");
+    ok(/rebaseTimeWindow\(exqlQuery,/.test(perform) && /!extractTimeToken\(query\)\.token/.test(perform) && /filters\.timeRange !== "all"/.test(perform.slice(perform.indexOf("rebaseTimeWindow") - 400, perform.indexOf("rebaseTimeWindow"))),
+      "the Time Range dropdown replaces a model-invented window when the question names no time (never an explicit one, never the all sentinel)");
+    const limiter = routes.slice(routes.indexOf("const searchRateLimiter = ("), routes.indexOf("const searchRateLimiter = (") + 600);
+    ok(/looksLikeExQL\(q\) \|\| deterministic/.test(limiter) && /executionMode === "deterministic"/.test(limiter),
+      "Search-tab prose is metered on the structured budget, not the AI one");
+    const apiDoc = read("docs/API.md");
+    ok(/modelInvoked/.test(apiDoc) && !/no model invoked/.test(apiDoc), "the API reference no longer claims the older search route invokes no model");
     const page = read("client/src/pages/log-search.tsx");
     ok(/aiFallbackReason === "model-rejected"/.test(page) && /aiFallbackReason === "deterministic-mode"/.test(page) && /AI model unavailable — used keyword search/.test(page),
       "the page shows a different sentence for rejected, deterministic and unavailable");
