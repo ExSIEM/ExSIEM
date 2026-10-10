@@ -1824,6 +1824,8 @@ jobs:
         run: npx tsx tests/round48-regression.test.ts
       - name: Round-49 regression guards (baseline typical-hours, integration masked-secret)
         run: npx tsx tests/round49-regression.test.ts
+      - name: A service-user Git hook cannot execute when root updates or rolls back (EXSIEM-106-001)
+        run: npx tsx tests/update-root-git-hook-refusal.test.ts
       - name: Installer source-resolution (local-source-first, idempotent clone)
         run: bash tests/installer-source.test.sh
       # V68-002: lsb_release is an OPTIONAL package absent from every minimal
