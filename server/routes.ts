@@ -107,6 +107,7 @@ import { getPipelineStats, normalizeAiThreat } from './realtimePipeline';
 import { normalizeRelayedSyslog } from './syslogWorker';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
 import { executeExQL, validateExQL, detectUnknownSqlSource, maskQuotedLiterals, queryHasExplicitTimeToken } from './exqlEngine';
+import { validateExplicitSearchBounds, incompleteCustomRange } from './routes/searchWindowContract';
 import { placeInBaseSegment } from "./exqlTimeWindow";
 import { zeroResultConsistencyCheck } from './searchConsistency';
 import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult, type ExqlGenDiagnostics, type ExqlFallbackReason } from './exqlGenerator';
@@ -757,44 +758,6 @@ async function performAiLogSearch(query: string, filters: {
   };
 }
 
-
-/**
- * Validate caller-supplied explicit search bounds (V75-SEARCH-001).
- *
- * ONE parser for every search surface. `POST /api/logs/ai-search` used to
- * compute its bounds with
- *   typeof startDate === "string" && !isNaN(Date.parse(startDate)) ? startDate : undefined
- * which makes a SUPPLIED-BUT-INVALID bound indistinguishable from an absent
- * one: the v75 validation sent `startDate: "not-a-date"` with a valid end,
- * got HTTP 200, and was told "This is a true no-match" about a window the
- * server had silently widened — while the deterministic Log Management route
- * rejected the identical input with 400. Reversed-but-parseable bounds were
- * likewise executed as a contradictory after/before query with no warning.
- *
- * Supplied invalid data must never become absence. An omitted bound stays
- * omitted; anything supplied must parse, and the window must run forwards.
- */
-function validateExplicitSearchBounds(
-  rawStart: unknown,
-  rawEnd: unknown,
-): { ok: true; startDate?: string; endDate?: string; start?: Date; end?: Date } | { ok: false; message: string } {
-  const parseBound = (v: unknown, field: "startDate" | "endDate"):
-    { ok: true; value?: string; date?: Date } | { ok: false; message: string } => {
-    if (v === undefined || v === null || v === "") return { ok: true };
-    if (typeof v !== "string") return { ok: false, message: `${field} must be a valid ISO-8601 timestamp` };
-    const d = new Date(v);
-    if (isNaN(d.getTime())) return { ok: false, message: `${field} must be a valid ISO-8601 timestamp` };
-    return { ok: true, value: v, date: d };
-  };
-  const s = parseBound(rawStart, "startDate");
-  if (!s.ok) return s;
-  const e = parseBound(rawEnd, "endDate");
-  if (!e.ok) return e;
-  if (s.date && e.date && e.date.getTime() <= s.date.getTime()) {
-    return { ok: false, message: "endDate must be after startDate" };
-  }
-  return { ok: true, startDate: s.value, endDate: e.value, start: s.date, end: e.date };
-}
 
 function buildThreatAnalysis(result: any): { riskLevel: string; suspiciousActivities: string[]; recommendations: string[] } {
   const rows = result.rows || [];
@@ -10511,6 +10474,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       const validatedStartDate = _bounds.startDate;
       const validatedEndDate   = _bounds.endDate;
+
+      // EXSIEM-106-008 — a custom range with neither bound names no window; the
+      // contract and the whole story are in server/routes/searchWindowContract.ts.
+      const _range = incompleteCustomRange(timeRange, validatedStartDate, validatedEndDate, query);
+      if (_range) return res.status(400).json(_range);
 
       // Security audit for AI search
       auditLog(SecurityEvents.AI_SEARCH_QUERY, {

@@ -1793,6 +1793,18 @@ jobs:
         run: npx tsx tests/tenant-quota-bucket-cap.test.ts
       - name: Audit-log request bodies redact every secret field (token/secret/connectionString/cloud-creds, incl. nested)
         run: npx tsx tests/audit-secret-redaction.test.ts
+      # EXSIEM-106-002: preventPathTraversal logged `{ url: req.originalUrl }` —
+      # the whole request line, query string included — from a middleware that
+      # is global and runs BEFORE any credential check, so an unauthenticated
+      # caller chose what got written. A `?token=` on a blocked request landed
+      # in the warn log in the clear, and one opaque string is unredactable by
+      # construction. It now logs the sanitized pathname plus key-redacted
+      # structure, the shape index.ts's error logger already uses.
+      # Import-only dummy DATABASE_URL (see the security-regression step note):
+      # securityHardening re-exports authLimiter from ./security, which loads
+      # server/db.ts; the gate itself never touches a database.
+      - name: A blocked path traversal does not log the credentials in its query string
+        run: npx tsx tests/blocked-traversal-log-has-no-credentials.test.ts
       - name: Threshold-rule groupBy is case-insensitive (username-casing rotation can't split a brute-force/spray count)
         run: npx tsx tests/threshold-groupby-casefold.test.ts
       - name: Mobile offense close preserves first resolution time (resolved→closed doesn't inflate MTTR / fake an SLA breach)
@@ -3156,6 +3168,13 @@ jobs:
       # dropped category/source. One builder now feeds every request site.
       - name: A narrowed Log Search keeps its window, filters and tenant scope
         run: npx tsx tests/log-search-narrow-keeps-the-window.test.ts
+      # EXSIEM-106-008: `timeRange: "custom"` with neither bound named no window,
+      # and what it searched depended on the query's SHAPE — an implicit last-24h
+      # base for a pipe-first query, an unbounded whole-table scan for anything
+      # else. The route now refuses it (400 INCOMPLETE_CUSTOM_RANGE); one bound,
+      # and a query carrying its own time token, still run.
+      - name: An incomplete custom search range is refused, not answered silently
+        run: npx tsx tests/custom-range-without-bounds-is-refused.test.ts
       # Threat hunting: a hunt's target scope (time window, sources) was stored
       # and shown but never applied to its queries, and the "exql" query type was
       # an ILIKE over the message. Live: scoped rows only; ExQL parsed as ExQL.

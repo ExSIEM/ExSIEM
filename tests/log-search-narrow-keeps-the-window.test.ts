@@ -17,8 +17,18 @@
  * WHAT THIS PINS. One builder, currentSearchFields(query), assembles the body,
  * and every request site sends what it returns (the chip overrides only the
  * tenant set). The narrow path reads it off a ref so its identity stays stable
- * for the memoised result list. The server's fallback that made the omission
- * silent is pinned too, so a future change there is a conscious one.
+ * for the memoised result list.
+ *
+ * EXSIEM-106-008. Section 3 used to pin the server FALLBACK that made the
+ * omission silent — `custom` with no dates became `last 24h`. That fallback was
+ * removed by a later change to the same guard, and this gate kept asserting it:
+ * it was pinning a description of the server that had stopped being true, while
+ * the real behaviour had become *two* silent answers depending on query shape
+ * (an implicit last-24h base for a pipe-first query, an unbounded whole-table
+ * scan for a base query). The route now REFUSES an incomplete custom range with
+ * a 400, so there is one stated contract instead of an accident, and section 3
+ * pins that refusal. The live proof that the 400 actually comes back is
+ * tests/custom-range-without-bounds-is-refused.test.ts.
  *
  * Run: npx tsx tests/log-search-narrow-keeps-the-window.test.ts
  *
@@ -28,6 +38,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripComments } from "./_strip-comments";
+import { routeSourceFiles } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => stripComments(readFileSync(join(ROOT, p), "utf8"));
@@ -93,10 +104,39 @@ ok(/runSearch\(searchResults\.query, \{ tenantIds: \[t\.tenantId\] \}\);/.test(l
 ok(!/\bas any\);\s*(?:rememberRun|\}\s*\}\s*,\s*onError)/.test(ls) && !/searchMutation\.mutate\([^;]*\bas any\b/.test(ls) && !/\} as any\);\s*\/\/ The dependency list/.test(ls),
   "no request site is cast to `any` any more");
 
-console.log("\n=== 3. the server fallback that made the omission silent is a known quantity ===");
-const rt = read("server/routes.ts");
-ok(/if \(filters\.startDate \|\| filters\.endDate\) \{[\s\S]{0,300}?\} else if \(filters\.timeRange && filters\.timeRange !== "custom"\) \{[\s\S]{0,400}?\} else \{\s*parts\.push\("last 24h"\);/.test(rt),
-  "a custom range that arrives without its dates falls back to last 24h — which is why the client must always send them");
+console.log("\n=== 3. an incomplete custom range is refused at the API boundary, not answered silently ===");
+// Read the whole route corpus, not routes.ts: the contract itself moved into
+// server/routes/searchWindowContract.ts (the module-size ratchet would not take
+// 28 more lines in a 21,000-line file), and a pin that names one file goes
+// silently green-but-empty the next time something moves.
+const rt = routeSourceFiles().map(read).join("\n");
+ok(/export function incompleteCustomRange\([\s\S]{0,400}?if \(timeRange !== "custom" \|\| validatedStartDate \|\| validatedEndDate\) return null;\s*if \(queryHasExplicitTimeToken\(query\)\) return null;[\s\S]{0,400}?code: "INCOMPLETE_CUSTOM_RANGE",/.test(rt),
+  "a custom range with neither bound is an INCOMPLETE_CUSTOM_RANGE — unless the query's own text names a window");
+ok(/const _range = incompleteCustomRange\(timeRange, validatedStartDate, validatedEndDate, query\);\s*if \(_range\) return res\.status\(400\)\.json\(_range\);/.test(rt),
+  "…and POST /api/logs/ai-search answers it with a 400 — which is why the client must always send the dates");
+// It is handed the VALIDATED bounds, which is the ordering proof: an unparsable
+// date has already become the 400 validateExplicitSearchBounds gives it
+// (V75-SEARCH-001) and can never degrade into "no bound, therefore incomplete".
+ok(/const validatedStartDate = _bounds\.startDate;/.test(rt)
+   && rt.indexOf("const validatedStartDate = _bounds.startDate;") < rt.indexOf("const _range = incompleteCustomRange("),
+  "…and it reads the VALIDATED bounds, after validation, so a supplied-but-invalid date keeps its own error");
+
+console.log("\n=== 3b. every client request site refuses an incomplete custom range before sending ===");
+// Four sending sites (section 2) and four refusals: runSearch, the narrow
+// path (off a ref, so its identity stays stable), the saved-search run — only
+// when the stored text carries no preset range of its own, since a preset
+// overrides the picker — and the URL restore, which checks the DECODED link
+// because that, not component state, is what it sends.
+ok(/const unboundedCustomRange = \(\) =>\s*timeRange === "custom" && !localInputToIso\(customStartDate\) && !localInputToIso\(customEndDate\);/.test(ls),
+  "one predicate names the incomplete window");
+const refusals = ls.match(/unboundedCustomRange(?:Ref\.current)?\(\)/g) ?? [];
+ok(refusals.length === 3, `runSearch, narrow-to and the saved-search run each consult it  [${refusals.length}]`);
+ok(/if \(!preset && unboundedCustomRange\(\)\) \{[\s\S]{0,400}?return;\s*\}/.test(ls),
+  "the saved-search run refuses only the preset-less case, where the page's own range is what runs");
+ok(/if \(view\.range === "custom" && !view\.from && !view\.to\) \{[\s\S]{0,400}?return;\s*\}\s*searchMutation\.mutate\(\{/.test(ls),
+  "the URL restore refuses a stale link whose custom range carries neither bound");
+ok(!/would silently run over the last 24 hours/.test(ls),
+  "no toast still tells the analyst about the last-24h fallback that no longer exists");
 
 console.log("\n=== 4. README ===");
 const readme = read("README.md");

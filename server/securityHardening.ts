@@ -264,14 +264,51 @@ export function preventPathTraversal(req: Request, res: Response, next: NextFunc
   try { decodedPath = decodeURIComponent(pathOnly); } catch { /* keep raw */ }
 
   if (suspicious.test(pathOnly) || suspicious.test(decodedPath)) {
-    log.warn("Path traversal attempt blocked", { url: fullUrl, ip: req.ip });
+    // EXSIEM-106-002: this used to log `{ url: fullUrl }` — req.originalUrl, the
+    // whole request line INCLUDING the query string — so a blocked request
+    // wrote whatever was after the "?" into the warn log verbatim, in the
+    // clear, and the log line outlives the 400. On this product that reaches
+    // credentials directly: every query-bearing credential the platform
+    // accepts (a `?token=` on a share or invite link, an `?api_key=`, an SSO
+    // RelayState) lands in a file an operator tails and a shipper forwards.
+    // Worse, this middleware is global and runs BEFORE any credential check,
+    // so an unauthenticated caller chooses what gets written.
+    //
+    // The line's job is to record ROUTING — "someone put ../ in a path
+    // segment". So it logs exactly that, in the shape the express error logger
+    // in server/index.ts already uses: the sanitized pathname (never the raw
+    // URL), the method, and the query as STRUCTURE with sensitive keys
+    // redacted (deepRedact + SENSITIVE_KEY_RE, below in this file) rather than
+    // one opaque string nothing can redact.
+    log.warn("Path traversal attempt blocked", {
+      path: pathOnly,
+      method: req.method,
+      query: deepRedact(req.query),
+      ip: req.ip,
+      requestId: (req as any).requestId,
+    });
     return res.status(400).json({ error: "Invalid path" }) as any;
   }
 
   // Check params
   for (const [key, val] of Object.entries(req.params)) {
     if (typeof val === "string" && (val.includes("../") || val.includes("..\\") || val.includes("%2e%2e"))) {
-      log.warn("Path traversal in param blocked", { param: key, value: val, ip: req.ip });
+      // Same rule for a route param: `/api/x/:token` is a real shape in this
+      // codebase, so the VALUE is redacted when the param's own name says it
+      // carries a secret (EXSIEM-106-002). Everything else is attack content
+      // worth keeping verbatim — that is what the line is for.
+      //
+      // And the ROUTE PATTERN, not the concrete pathname: a param's value is a
+      // path SEGMENT, so logging `pathOnly` here would put the very string the
+      // line above just redacted straight back into the entry, one field over.
+      // `/api/share/:token` identifies what was attacked without quoting it.
+      log.warn("Path traversal in param blocked", {
+        param: key,
+        value: SENSITIVE_KEY_RE.test(key) ? "***REDACTED***" : val,
+        route: (req as any).route?.path ?? req.baseUrl ?? "",
+        ip: req.ip,
+        requestId: (req as any).requestId,
+      });
       return res.status(400).json({ error: "Invalid parameter" }) as any;
     }
   }
