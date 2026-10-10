@@ -393,23 +393,36 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
     "The command line of the parent process.",
     { aliases: ["ParentCommandLine", "parent_command_line", "parentCommandLine"],
       ingest: ["ParentCommandLine", "parent_command_line", "parentCommandLine", "process.parent.command_line"] }),
-  // Hashes (XN-004). An explicit `process.hash.*` key is read here and only
-  // here; an explicit `file.hash.*` key only under file.*. A BARE spelling —
-  // `sha256`, `md5`, Sysmon's `Hashes` — names the image that was executed,
-  // which is both the process and a file on disk, so it lands in both
-  // sections; that sharing is declared in EXNORM_SHARED_INGEST.
+  // Hashes (XN-004, then EXSIEM-106-004). An explicit `process.hash.*` key is
+  // read here and only here; an explicit `file.hash.*` key only under file.*.
+  //
+  // A BARE spelling — `sha256`, `md5`, `SHA256` — used to be on BOTH lists, on
+  // the reasoning that it "names the image that was executed, which is both the
+  // process and a file on disk". That is true of a process-execution record and
+  // false of every other record that names a process: a file-create row carries
+  // the acting process AND the created file's hash, so `{ sha256,
+  // TargetFilename, Image }` stated that Image's process has the dropped file's
+  // hash — a process that did not run, in the column every reputation lookup
+  // and intel join reads.
+  //
+  // A bare hash is unscoped evidence, so it reads into file.hash.* only. The
+  // process column takes a key that NAMES the process, and nothing else; the
+  // one bare form that can still reach it is Sysmon's `Hashes=`, which
+  // server/logNormalizer.ts promotes only on a row that states what ran (see
+  // resolveHash). Raw log LINES get the same rule from _rawHashFields in
+  // server/parsers/common.ts.
   f("process.hash.sha256", "process_sha256", "Process SHA-256", "string", ["endpoint"],
     "The SHA-256 of the process image.",
     { cim: "process_hash", aliases: ["process_hash_sha256", "image_sha256", "processHashSha256"],
-      ingest: ["process.hash.sha256", "sha256", "sha256_hash", "hash_sha256", "SHA256", "sha256sum"] }),
+      ingest: ["process.hash.sha256", "process_hash_sha256", "processHashSha256", "image_sha256"] }),
   f("process.hash.md5", "process_md5", "Process MD5", "string", ["endpoint"],
     "The MD5 of the process image.",
     { aliases: ["process_hash_md5", "image_md5"],
-      ingest: ["process.hash.md5", "md5", "md5_hash", "MD5", "hash_md5"] }),
+      ingest: ["process.hash.md5", "process_hash_md5", "image_md5"] }),
   f("process.hash.sha1", "process_sha1", "Process SHA-1", "string", ["endpoint"],
     "The SHA-1 of the process image.",
     { aliases: ["process_hash_sha1", "image_sha1"],
-      ingest: ["process.hash.sha1", "sha1", "SHA1", "sha1_hash", "hash_sha1"] }),
+      ingest: ["process.hash.sha1", "process_hash_sha1", "image_sha1"] }),
 
   // ── File ──────────────────────────────────────────────────────────────────
   f("file.path", "file_path", "File Path", "string", ["file"],
@@ -799,12 +812,10 @@ export const EXNORM_SHARED_INGEST: Readonly<Record<string, { fields: readonly st
     reason: "Splunk's EventCode is the Windows event id; the same number is the source's event code and the Windows event identity." },
   event_code: { fields: ["event.code", "winlog.event_id"], reason: "Snake-case spelling of EventCode: the Windows event id is the source's event code." },
   "event.code": { fields: ["event.code", "winlog.event_id"], reason: "ECS spelling of EventCode: the Windows event id is the source's event code." },
-  ...Object.fromEntries((["sha256", "sha256_hash", "hash_sha256", "SHA256", "sha256sum"] as const).map((k) => [k,
-    { fields: ["process.hash.sha256", "file.hash.sha256"], reason: "A bare hash names the image that was executed, which is both the process and a file on disk; an explicit process.hash.* or file.hash.* key reads into its own section only." }])),
-  ...Object.fromEntries((["md5", "md5_hash", "MD5", "hash_md5"] as const).map((k) => [k,
-    { fields: ["process.hash.md5", "file.hash.md5"], reason: "A bare hash names the image, which is both the process and a file; see sha256." }])),
-  ...Object.fromEntries((["sha1", "SHA1", "sha1_hash", "hash_sha1"] as const).map((k) => [k,
-    { fields: ["process.hash.sha1", "file.hash.sha1"], reason: "A bare hash names the image, which is both the process and a file; see sha256." }])),
+  // The bare hash spellings used to be here, shared between process.hash.* and
+  // file.hash.*. EXSIEM-106-004 removed that sharing: a bare hash is unscoped
+  // evidence and reads into file.hash.* only, so there is nothing left to
+  // declare — see the note above process.hash.sha256.
 });
 
 /** Every ingest key read by more than one field, with the fields — what EXNORM_SHARED_INGEST must account for. */

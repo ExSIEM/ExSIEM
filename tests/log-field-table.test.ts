@@ -80,7 +80,15 @@ async function main() {
     ok(by("winlog.event_id")?.value === "4625", "the Windows event id");
     ok(by("winlog.logon_type_name")?.value === "Network",
       `…and the logon type by NAME, not just the number an analyst has to look up  [${by("winlog.logon_type_name")?.value ?? "MISSING"}]`);
-    ok(by("process.hash.sha256")?.value === "b".repeat(64), "the hash, ready to paste into a reputation lookup");
+    // EXSIEM-106-004: a BARE `sha256` is unscoped evidence, so it shows as
+    // file.hash.sha256 even here, beside a process name and a command line —
+    // this record does not say whose hash it is, and the field table should not
+    // either. A record that means the image's hash says `process.hash.sha256`
+    // or `image_sha256`; tests/exnorm-model.test.ts pins both directions.
+    ok(by("file.hash.sha256")?.value === "b".repeat(64),
+      `the hash, ready to paste into a reputation lookup  [${by("file.hash.sha256")?.value ?? "MISSING"}]`);
+    ok(by("process.hash.sha256") === undefined,
+      `…and it is not also claimed as the process image's  [${by("process.hash.sha256")?.value ?? "absent"}]`);
     ok(by("host.name")?.value === "dc-01", "the host the event happened on");
     ok(omitted === 0, "…and nothing was dropped by the cap on an event this size");
 

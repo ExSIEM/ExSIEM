@@ -12,7 +12,7 @@ already uses. It invents no second vocabulary: every canonical name in the model
 is a catalog field (or one of the typed columns of `security_logs`), with the
 catalog's own data type, and a CI gate holds it there.
 
-The model ships **15 data models**, **124 fields**, **788 spellings** and **565 ingest keys**.
+The model ships **15 data models**, **124 fields**, **788 spellings** and **559 ingest keys**.
 Those four numbers are recomputed from `shared/exnorm.ts`
 by `tests/exnorm-model.test.ts`, which also proves every spelling and every
 ingest key against the running engines — see [The gate](#the-gate).
@@ -170,7 +170,6 @@ shared fails too, so the list cannot rot. What is declared:
 | `outcome` | `event.action`, `event.outcome` | An explicit outcome is the event's result under its ECS name and, as it always was, the verdict the action column carries for sources that state nothing else. |
 | `TargetUserName` | `user.name`, `user.target.name` | On a Windows logon the target account is the account the event is about: the target by definition, and the user when no subject account outranks it. |
 | `EventCode`, `event_code`, `event.code` | `event.code`, `winlog.event_id` | Splunk's EventCode is the Windows event id; one number, two true names. |
-| `sha256`, `md5`, `sha1` and their spellings; Sysmon `Hashes=` | `process.hash.*`, `file.hash.*` | A bare hash names the image that was executed, which is both the process and a file on disk. An explicit `process.hash.*` or `file.hash.*` key reads into its own section only. |
 
 One key is handled by context rather than by a list. A bare `query` is the DNS
 question in Zeek, dnsmasq and Suricata records and the statement in pgAudit,
@@ -194,7 +193,8 @@ section 7 of `tests/exnorm-model.test.ts`:
 | XN-001 (High) | A record carrying only ECS `host.ip` was stored as `source.ip` — the asset filed as the peer of its own events. `host.ip` had been in the source-address list for years; the model made the mistake visible. | Reproduced. `host.ip` reads only into `host.ip`, scalar or list (two addresses in, two stored), and never into `source.ip`. |
 | XN-002 (Medium) | A bare `query` landed in both `dns.question.name` and `database.query`. | Reproduced. Resolved by context as described above; declared for neither field. |
 | XN-003 (Medium) | `http.request.referrer` was also a fallback for `url.original`, so a referring page was stored as the requested URL with a parsed domain and path. | Reproduced. The referrer reads only as the referrer. |
-| XN-004 (Low) | An explicit `process.hash.sha256` was copied into `file.hash.sha256`, and an explicit `file.hash.sha256` into `process.hash.sha256`. | Reproduced. Explicit keys stay in their own section; bare spellings land in both, declared as such. |
+| XN-004 (Low) | An explicit `process.hash.sha256` was copied into `file.hash.sha256`, and an explicit `file.hash.sha256` into `process.hash.sha256`. | Reproduced. Explicit keys stay in their own section. The second half of the disposition — "bare spellings land in both, declared as such" — was itself wrong and is corrected by EXSIEM-106-004 below. |
+| EXSIEM-106-004 (High) | A bare `sha256`/`md5`/`sha1`, and Sysmon's `Hashes=`, filled `process.hash.*` as well as `file.hash.*` on the reasoning that a bare hash "names the image that was executed, which is both the process and a file on disk". True of a process-execution record, false of every other record that names a process: a file-create row carries the acting process AND the created file's hash, so `{ sha256, TargetFilename, Image }` stated that Image's process has the dropped file's hash. | Reproduced. A bare hash is UNSCOPED evidence and reads into `file.hash.*` only; `process.hash.*` ingests keys that name the process. Sysmon's `Hashes=` reaches the process column only on a row that states what ran (a command line) and names no other file as the subject. |
 
 The validation also recorded three dual projections as deliberate rather than
 defects — `outcome`, `TargetUserName` and `EventCode` — and they are the first
@@ -441,9 +441,9 @@ Process execution: name, path, pid, command line, the parent process and image h
 | `process.parent.name` | `parent_process` | `np.process.parent.name` | `ParentProcessName`, `parentProcess`, `parent_process_name`, `ParentImage`, `parentImage`, `parent_image`, `parent_name` |
 | `process.parent.pid` | `ppid` | `np.process.parent.pid` | `parent_pid`, `ParentProcessId`, `parentProcessId`, `parent_process_id` |
 | `process.parent.command_line` | `parent_cmdline` | `np.process.parent.command_line` | `ParentCommandLine`, `parent_command_line`, `parentCommandLine` |
-| `process.hash.sha256` | `process_sha256` | `np.process.hash.sha256` | `process_hash_sha256`, `image_sha256`, `processHashSha256` |
-| `process.hash.md5` | `process_md5` | `np.process.hash.md5` | `process_hash_md5`, `image_md5` |
-| `process.hash.sha1` | `process_sha1` | `np.process.hash.sha1` | `process_hash_sha1`, `image_sha1` |
+| `process.hash.sha256` | `process_sha256` | `np.process.hash.sha256` | `process_hash_sha256`, `image_sha256`, `processHashSha256` — **not** a bare `sha256`, which is unscoped (EXSIEM-106-004) |
+| `process.hash.md5` | `process_md5` | `np.process.hash.md5` | `process_hash_md5`, `image_md5` — **not** a bare `md5` |
+| `process.hash.sha1` | `process_sha1` | `np.process.hash.sha1` | `process_hash_sha1`, `image_sha1` — **not** a bare `sha1` |
 | `file.hash.sha256` | `sha256` | `np.file.hash.sha256` | `sha256_hash`, `hash_sha256`, `file_hash`, `file_sha256`, `SHA256`, `sha256sum` |
 | `file.hash.md5` | `md5` | `np.file.hash.md5` | `md5_hash`, `hash_md5`, `file_md5`, `MD5` |
 | `file.hash.sha1` | `sha1` | `np.file.hash.sha1` | `sha1_hash`, `hash_sha1`, `file_sha1`, `SHA1` |

@@ -352,16 +352,52 @@ function extractHashFromHashes(raw: unknown): { sha256?: string; md5?: string; s
 
 type HashSet = { sha256?: string; md5?: string; sha1?: string };
 
+/** A row that states what a process RAN states its image's hash. */
+const _EXEC_EVIDENCE_KEYS = [
+  "CommandLine", "command_line", "commandLine", "process.command_line",
+  "ProcessCommandLine", "processCommandLine", "cmdline", "cmd_line", "cmd", "arguments", "args",
+] as const;
+
+/**
+ * …unless the row names a DIFFERENT file as the hash's subject. Sysmon's
+ * FileCreate (11), FileCreateStreamHash (15), FileDelete (23) and ImageLoad (7)
+ * all hash the object named here, not the image doing the naming.
+ */
+const _OTHER_FILE_SUBJECT_KEYS = [
+  "TargetFilename", "target_filename", "TargetObject", "TargetImage", "ImageLoaded",
+  "target_path", "targetPath", "destination_path", "dest_path", "new_file_path",
+] as const;
+
 /**
  * The hashes for ONE section. `own` is "process" or "file": the model's list
  * for process.hash.* starts with the explicit process key and never names a
  * file.hash.* key, and vice versa, so an explicit key reaches its own section
- * only (XN-004). The bare spellings — sha256, md5, Sysmon's Hashes= — are in
- * both lists on purpose: they name the image that ran, which is both the
- * process and a file on disk (declared in EXNORM_SHARED_INGEST).
+ * only (XN-004).
+ *
+ * EXSIEM-106-004: the BARE spellings — sha256, md5, Sysmon's `Hashes=` — used
+ * to fill BOTH sections unconditionally, on the reasoning that a bare hash
+ * "names the image that ran, which is both the process and a file on disk".
+ * That is true of a process-execution record and false of every other record
+ * that names a process: a file-create row carries the acting process AND the
+ * created file's hash, so `{ sha256, TargetFilename, Image }` stated that
+ * Image's process has the dropped file's hash — a process that did not run, in
+ * the column every reputation lookup and intel join reads.
+ *
+ * A bare hash is therefore unscoped evidence. It still fills file.hash.* as it
+ * always did; it reaches process.hash.* only when the row itself scopes it —
+ * an explicitly process-named key, or a row that states a command line and
+ * names no other file as the subject. The same rule, read from the record's own
+ * words, is applied to raw log LINES by _rawHashFields in
+ * server/parsers/common.ts.
  */
 function resolveHash(raw: Record<string, unknown>, own: "process" | "file"): HashSet {
-  const fromHashes = extractHashFromHashes(pick(raw, ["Hashes"]));
+  // Every key on process.hash.*'s ingest list NAMES the process, so the list
+  // does the scoping. Sysmon's `Hashes=` is the one bare form left, and it is
+  // the FileCreate/FileDelete/ImageLoad case too — so for the process section
+  // it needs the row to state what ran, and to name no other file as subject.
+  const bareIsProcessScoped = own === "file"
+    || (pick(raw, _EXEC_EVIDENCE_KEYS) !== undefined && pick(raw, _OTHER_FILE_SUBJECT_KEYS) === undefined);
+  const fromHashes = bareIsProcessScoped ? extractHashFromHashes(pick(raw, ["Hashes"])) : {};
   const sha256 = str(pick(raw, I[`${own}.hash.sha256`])) ?? fromHashes.sha256;
   const md5 = str(pick(raw, I[`${own}.hash.md5`])) ?? fromHashes.md5;
   const sha1 = str(pick(raw, I[`${own}.hash.sha1`])) ?? fromHashes.sha1;

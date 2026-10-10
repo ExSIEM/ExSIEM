@@ -2088,11 +2088,39 @@ export function normalizeRuleFields(fields: Record<string, any> | undefined): Re
   return out;
 }
 
-/** Hash keys per algorithm, with the hex length that proves the algorithm. */
+/**
+ * Hash keys per algorithm, with the hex length that proves the algorithm.
+ *
+ * EXSIEM-106-004. The key class used to include `"`, so an algorithm name at
+ * the START OF A QUOTED VALUE read as a key — and `sha256:<digest>` is exactly
+ * how this platform's own IOC array, Kubernetes, containerd and every OCI
+ * registry spell a CONTAINER IMAGE DIGEST:
+ *
+ *   Tetragon   "image":{"id":"sha256:2b7d6430…"}      the pod's image, in a
+ *                                                     process_exec event
+ *   Aqua       "imagehash":"sha256:7c1f2a9d…"         the container image
+ *
+ * Both records name a process too, so the digest reached `file.hash.sha256`
+ * AND `process.hash.sha256` — stating that /usr/bin/curl and /usr/bin/nc have
+ * the hash of the image they ran inside. Neither is a file in that event and
+ * neither is the process image; the digest belongs to the container, and it is
+ * still carried as an indicator by the IOC sweep either way.
+ *
+ * So a key is read at the start of the line or after whitespace, `,` or `{` —
+ * its own opening quote may be consumed — while an algorithm name inside a
+ * quoted value is read ONLY when `=` follows it. That one form is Sysmon's
+ * `"Hashes":"SHA256=<hex>"`, where the hash really is the subject's; a `:`
+ * there is a value PREFIX, which is what this exists to stop.
+ */
+const _hashKeyRe = (names: string, width: number): RegExp => new RegExp(
+  `(?:(?:^|[\\s\\t,{])"?(?:${names})"?\\s*[=:]`
+  + `|"(?:${names})\\s*=)`
+  + `\\s*"?([0-9a-fA-F]{${width}})(?=["\\s,}\\]]|$)`);
+
 const _RAW_HASHES: ReadonlyArray<readonly [string, RegExp, number]> = [
-  ["sha256", /(?:^|[\s\t,{"])(?:sha256|SHA256|sha256_hash|hash_sha256|sha256sum|SHA-256)"?\s*[=:]\s*"?([0-9a-fA-F]{64})(?=["\s,}\]]|$)/, 64],
-  ["sha1", /(?:^|[\s\t,{"])(?:sha1|SHA1|sha1_hash|hash_sha1|SHA-1)"?\s*[=:]\s*"?([0-9a-fA-F]{40})(?=["\s,}\]]|$)/, 40],
-  ["md5", /(?:^|[\s\t,{"])(?:md5|MD5|md5_hash|hash_md5|MD-5)"?\s*[=:]\s*"?([0-9a-fA-F]{32})(?=["\s,}\]]|$)/, 32],
+  ["sha256", _hashKeyRe("sha256|SHA256|sha256_hash|hash_sha256|sha256sum|SHA-256", 64), 64],
+  ["sha1", _hashKeyRe("sha1|SHA1|sha1_hash|hash_sha1|SHA-1", 40), 40],
+  ["md5", _hashKeyRe("md5|MD5|md5_hash|hash_md5|MD-5", 32), 32],
 ];
 
 /** A placeholder is not the name or the id of anything. */
@@ -2118,30 +2146,77 @@ export function _rawRuleFields(line: string): Record<string, string> | undefined
 }
 
 /**
+ * A hash key that says, in the record's own words, that the hash is the
+ * PROCESS IMAGE's — not some other file's.
+ *
+ * Three spellings, all from real records: the ECS-dotted/underscored process
+ * hash key; a `hash` object nested inside a `process` object (Elastic
+ * Endpoint); and a Microsoft Defender `evidence[]` entry whose `entityType` is
+ * `Process`, where the sibling `sha256` is that process's image.
+ */
+const _HASH_IS_PROCESS_SCOPED =
+  /process[._]hash[._](?:sha256|sha1|md5)|(?:^|[\s\t,{])"?process_?hash"?\s*[=:]|"process(?:_exec)?"\s*:\s*\{[^{}]{0,600}?"hash"\s*:\s*\{|"entityType"\s*:\s*"Process"/i;
+
+/**
+ * A record that states what a process RAN states its image's hash. A command
+ * line is the marker: Sysmon gives one on EventID 1 (ProcessCreate) and on no
+ * other event, and every EDR process alert carries one.
+ */
+const _HASH_RECORD_IS_EXECUTION =
+  /(?:^|[\s\t,{])"?(?:command_?line|cmd_?line|cmdline|cmd|process_?command_?line|arguments|args)"?\s*[=:]/i;
+
+/**
+ * …and a key that names a DIFFERENT file as the hash's subject, which makes the
+ * process-execution marker above inconclusive. Sysmon's FileCreate (11),
+ * FileCreateStreamHash (15), FileDelete (23) and ImageLoad (7) all hash the
+ * object they name here, not the image doing the naming.
+ */
+const _HASH_SUBJECT_IS_ANOTHER_FILE =
+  /(?:^|[\s\t,{])"?(?:TargetFilename|target_filename|TargetObject|TargetImage|ImageLoaded|target_?path|destination_?path|dest_?path|new_file_path)"?\s*[=:]/i;
+
+/**
  * The file hashes a record names, and the process hashes only where the record
- * also names a process.
+ * scopes the hash to the process.
  *
  * Both `file.hash.*` and `process.hash.*` list the bare `sha256`/`md5`/`sha1`
  * spellings in their ingest lists, so handing over a bare key fills BOTH — and
  * "the hash of this file" and "the hash of the process image" are two claims,
- * not one. A scanner reporting a container-layer digest names no process, and
- * putting that digest in `process.hash.sha256` would state a process that did
- * not run. So the ECS-dotted spellings are used, which each reach exactly one
- * column, and the process side is filled only on the four corpus records that
- * name a process alongside the hash.
+ * not one. So the ECS-dotted spellings are used, which each reach exactly one
+ * column.
+ *
+ * EXSIEM-106-004: the process side used to be filled whenever the record
+ * happened to NAME a process anywhere — and "names a process" is not evidence
+ * about the hash. A generic file-create record names the acting process AND a
+ * different file's hash:
+ *
+ *   EventID=11 Image=C:\…\cmd.exe TargetFilename=…\payload.dll
+ *   Hashes: SHA256=<the DLL's>
+ *
+ * which stated that cmd.exe's image has the dropped DLL's hash — a process that
+ * did not run, in the column every reputation lookup and intel join reads. The
+ * same shape covers Sysmon's FileDelete, FileCreateStreamHash and ImageLoad,
+ * and every EDR "process X wrote file Y" alert.
+ *
+ * So the promotion now needs evidence about the HASH: either the record scopes
+ * the hash to the process itself, or it is a process-execution record (it
+ * states a command line) that names no other file as the subject. An ambiguous
+ * hash stays unscoped — `file.hash.*` and the IOC array keep it, which is
+ * where an analyst who cannot tell which it is should find it.
  *
  * The hex LENGTH is what proves the algorithm, so a value under a `sha256` key
  * that is not 64 hex characters is refused rather than stored as a SHA-256.
  */
-export function _rawHashFields(line: string, hasProcess: boolean): Record<string, string> | undefined {
+export function _rawHashFields(line: string): Record<string, string> | undefined {
   if (!line) return undefined;
+  const processScoped = _HASH_IS_PROCESS_SCOPED.test(line)
+    || (_HASH_RECORD_IS_EXECUTION.test(line) && !_HASH_SUBJECT_IS_ANOTHER_FILE.test(line));
   const out: Record<string, string> = {};
   for (const [algo, re] of _RAW_HASHES) {
     const v = re.exec(line)?.[1];
     if (!v) continue;
     const lower = v.toLowerCase();
     out[`file.hash.${algo}`] = lower;
-    if (hasProcess) out[`process.hash.${algo}`] = lower;
+    if (processScoped) out[`process.hash.${algo}`] = lower;
   }
   return Object.keys(out).length ? out : undefined;
 }

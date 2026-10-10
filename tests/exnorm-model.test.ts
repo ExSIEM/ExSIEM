@@ -343,12 +343,35 @@ async function main(): Promise<void> {
       ok(r.url === undefined && r.http?.request?.referrer === "https://referrer.example/path", "XN-003: an ECS referrer alone yields the referrer and no url.*"); }
     { const r = np({ url: "/index.html", referer: "https://referrer.example/path" });
       ok(r.url?.original === "/index.html" && r.http?.request?.referrer === "https://referrer.example/path", "XN-003: with both present the two stay distinct"); }
-    // XN-004 — explicit hashes stay in their own section; bare ones name the image, which is both.
+    // XN-004 — explicit hashes stay in their own section.
     const H = "a".repeat(64);
     { const r = np({ "process.hash.sha256": H }); ok(r.process?.hash?.sha256 === H && r.file === undefined, "XN-004: an explicit process hash reaches process.hash only"); }
     { const r = np({ "file.hash.sha256": H }); ok(r.file?.hash?.sha256 === H && r.process === undefined, "XN-004: an explicit file hash reaches file.hash only"); }
-    { const r = np({ sha256: H }); ok(r.process?.hash?.sha256 === H && r.file?.hash?.sha256 === H, "XN-004: a bare sha256 names the image, which is both (declared)"); }
-    { const r = np({ Hashes: `SHA256=${H.toUpperCase()}` }); ok(r.process?.hash?.sha256 === H && r.file?.hash?.sha256 === H, "XN-004: Sysmon Hashes= still lands in both, lower-cased"); }
+    // EXSIEM-106-004 — XN-004's second half, "bare spellings land in both,
+    // declared as such", was itself wrong. A bare hash is UNSCOPED evidence:
+    // a file-create row carries the acting process AND the created file's
+    // hash, so filling process.hash.* from a bare key stated that the acting
+    // process has the dropped file's hash. It reads into file.hash.* only.
+    { const r = np({ sha256: H });
+      ok(r.file?.hash?.sha256 === H && r.process === undefined,
+        `106-004: a bare sha256 is unscoped — the file column only (process ${JSON.stringify(r.process)})`); }
+    { const r = np({ sha256: H, CommandLine: "cmd /c whoami", Image: "C:\\Windows\\System32\\cmd.exe" });
+      ok(r.file?.hash?.sha256 === H && r.process?.hash?.sha256 === undefined,
+        `106-004: …and stays unscoped even beside a command line: the process column takes a key that NAMES the process (got ${JSON.stringify(r.process?.hash)})`); }
+    { const r = np({ image_sha256: H, CommandLine: "cmd /c whoami" });
+      ok(r.process?.hash?.sha256 === H, `106-004: a key that names the process does reach it (got ${JSON.stringify(r.process?.hash?.sha256)})`); }
+    // Sysmon's `Hashes=` is the one bare form the process column still takes,
+    // and only on a row that states what RAN and names no other file as the
+    // subject — EventID 1 does, EventID 11 (FileCreate) does not.
+    { const r = np({ Hashes: `SHA256=${H.toUpperCase()}`, CommandLine: "cmd /c whoami" });
+      ok(r.process?.hash?.sha256 === H && r.file?.hash?.sha256 === H,
+        "106-004: Sysmon Hashes= on a ProcessCreate row lands in both, lower-cased"); }
+    { const r = np({ Hashes: `SHA256=${H.toUpperCase()}` });
+      ok(r.file?.hash?.sha256 === H && r.process === undefined,
+        `106-004: …with nothing saying a process ran, the file column only (process ${JSON.stringify(r.process)})`); }
+    { const r = np({ Hashes: `SHA256=${H.toUpperCase()}`, CommandLine: "cmd /c whoami", TargetFilename: "C:\\Temp\\payload.dll" });
+      ok(r.file?.hash?.sha256 === H && r.process?.hash?.sha256 === undefined,
+        `106-004: …and a row naming another file as the subject keeps it off the process column (got ${JSON.stringify(r.process?.hash)})`); }
     ok(/XN-001/.test(read("docs/EXNORM.md")) && /EXNORM_SHARED_INGEST/.test(read("docs/EXNORM.md")), "docs/EXNORM.md records the audit dispositions and the shared-key policy");
   }
 
