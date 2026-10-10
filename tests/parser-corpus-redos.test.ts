@@ -77,6 +77,17 @@ const KNOWN_SAFE_NESTED = new Set<string>([
   // backtracking alternative exists. Measured linear: 0ms at 60 chars of 'a', and
   // 0ms on colon-heavy adversarial input ("1:" x 18).
   "\\b(?:(?:[0-9a-fA-F]{1,4}:)+(?::[0-9a-fA-F]{1,4})*(?:[0-9a-fA-F]{1,4})?|::[0-9a-fA-F:]{0,39})\\b",
+  // The cloud-service harvest (_RAW_CLOUD_SERVICE, server/parsers/common.ts).
+  // The flagged nest is (?:\.[a-z0-9-]+){1,5} — [a-z0-9-] cannot match the '.'
+  // that separates each repetition, so the split points are FORCED and there is
+  // no backtracking alternative; and the outer count is bounded at 5, so even an
+  // ambiguous version of this shape could only be polynomial of degree 5, never
+  // exponential. Measured below on dot-dense and label-dense adversarial input.
+  //
+  // This literal was added by the cloud.* harvest and never allow-listed, so
+  // this gate had been failing on main — unseen, because the security-gate lane
+  // was already failing at an earlier step and a job stops there.
+  "(?:^|[\\s,{\"])(eventSource|serviceName|cloud_service)\"?\\s*[=:]\\s*\"?([a-z][a-z0-9-]*(?:\\.[a-z0-9-]+){1,5})(?=[\"\\s,}\\]]|$)",
 ]);
 
 async function main() {
@@ -193,10 +204,16 @@ async function main() {
   console.log("\n── C4. Allow-listed nested-quantifier literals are linear ──");
   for (const body of KNOWN_SAFE_NESTED) {
     const rx = new RegExp(body);
+    // Generic shapes plus the two the dotted-label entry needs: a repetition
+    // count far past its {1,5} bound, and one long unbroken label. A set of
+    // inputs that does not reach a pattern's own nest proves nothing about it.
     const adversarial = [
       "<13>1 " + "[".repeat(9000),
       "k=" + "v ".repeat(4500),
       "k=" + "v".repeat(9000) + " ".repeat(9000),
+      'cloud_service="' + "a.".repeat(4500),
+      "cloud_service=" + "a".repeat(9000),
+      "serviceName=" + "a.".repeat(3000) + "!",
     ];
     let worst = 0;
     for (const s of adversarial) {

@@ -28,6 +28,8 @@ import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 
+import { stripComments } from "./_strip-comments";
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 let passed = 0, failed = 0;
@@ -38,7 +40,11 @@ function ok(cond: boolean, msg: string) {
 
 // ── 1. Source invariant ──────────────────────────────────────────────────────
 
-const src = readFileSync(join(__dirname, "..", "server", "securityHardening.ts"), "utf8");
+// Comments STRIPPED: the source now explains in prose what it used to do
+// (`{ url: fullUrl }`), and a negative assertion against raw text would match
+// that sentence and report the leak as still present — the comment-only
+// assertion hazard tests/comment-only-assertions.test.ts exists for.
+const src = stripComments(readFileSync(join(__dirname, "..", "server", "securityHardening.ts"), "utf8"));
 const fnIdx = src.indexOf("export function preventPathTraversal(");
 ok(fnIdx !== -1, "preventPathTraversal located");
 const fnBody = src.slice(fnIdx, src.indexOf("\n}\n", fnIdx));
@@ -53,12 +59,32 @@ ok(
   fnBody.includes('let decodedPath = pathOnly;') && fnBody.includes('decodedPath = decodeURIComponent(pathOnly);'),
   "the decode step also operates on pathOnly, not the full URL — a %2e%2e%2f in the QUERY is never decoded-and-checked either",
 );
-ok(
-  fnBody.includes('log.warn("Path traversal attempt blocked", { url: fullUrl, ip: req.ip });'),
-  "the warn log still records the full original URL for diagnostics, even though only the pathname is checked",
-);
-// The req.params loop is untouched by this fix — params never carry query content anyway.
-ok(fnBody.includes('for (const [key, val] of Object.entries(req.params))'), "the req.params traversal check is still present, unmodified");
+// EXSIEM-106-002. This used to REQUIRE the opposite:
+//
+//   ok(fnBody.includes('log.warn("Path traversal attempt blocked", { url: fullUrl, ip: req.ip });'),
+//      "the warn log still records the full original URL for diagnostics, …");
+//
+// "The full original URL" is the query string, and this middleware is global and
+// runs BEFORE any credential check, so an unauthenticated caller decided what
+// got written: a `?token=` on a blocked request landed in the warn log in the
+// clear, and a log line outlives the 400. One opaque string is unredactable by
+// construction too — deepRedact works on KEYS, and a whole URL has only `url`.
+// The gate was pinning the leak as a diagnostic feature.
+//
+// Diagnostics are kept in the shape index.ts's own error logger already uses:
+// the sanitized pathname, the method, and the query as STRUCTURE with sensitive
+// keys redacted. tests/blocked-traversal-log-has-no-credentials.test.ts owns the
+// behaviour, driving the real middleware and reading what winston emitted.
+ok(!/\burl:\s*fullUrl\b/.test(fnBody),
+  "the warn log does NOT record the full original URL — that is the query string, from an unauthenticated caller");
+ok(/log\.warn\("Path traversal attempt blocked", \{\s*path: pathOnly,\s*method: req\.method,\s*query: deepRedact\(req\.query\),/.test(fnBody),
+  "…it records the sanitized pathname and the query as key-redacted structure, so the line still identifies the attacked route");
+// The req.params loop still runs; EXSIEM-106-002 changed only what it LOGS (a
+// value whose own key names a secret is redacted, and the route PATTERN is
+// logged rather than the concrete path, which is where that value lives).
+ok(fnBody.includes('for (const [key, val] of Object.entries(req.params))'), "the req.params traversal check is still present");
+ok(/value: SENSITIVE_KEY_RE\.test\(key\) \? "\*\*\*REDACTED\*\*\*" : val,/.test(fnBody),
+  "…redacting a param value whose own key names a secret");
 
 // ── 2. Behavioral: the real, imported middleware ─────────────────────────────
 
