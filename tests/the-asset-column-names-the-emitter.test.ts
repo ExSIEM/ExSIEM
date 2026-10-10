@@ -124,8 +124,15 @@ for (const [what, line, want] of HEADERLESS) {
   }
   ok(/_SYSLOG_HOST_BSD/.test(backfill),
     `5: the dispatcher's backfill still uses the shared pattern`);
-  ok(/backfillHostnameFromHeader\(result, line\)/.test(dispatch),
-    `5: …and the dispatcher runs that backfill on every parsed record`);
+  // The dispatcher reaches the backfill through postParseBackfills' own aggregate now
+  // (the six passes and their order moved there to stop each new one growing a
+  // 12,000-line file). Both links are pinned, so the chain is no weaker than the single
+  // call this used to look for: a dispatcher that stopped calling the aggregate, or an
+  // aggregate that dropped this pass, still fails here.
+  ok(/applyPostParseBackfills\(result, line\)/.test(dispatch),
+    `5: …and the dispatcher runs the post-parse backfills on every parsed record`);
+  ok(/export function applyPostParseBackfills/.test(backfill) && /backfillHostnameFromHeader\(result, line\)/.test(backfill),
+    `5: …and that aggregate is the one that runs this backfill`);
 }
 
 // ── 6. The column, not just the helper ───────────────────────────────────────

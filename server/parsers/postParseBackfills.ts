@@ -166,3 +166,24 @@ export function backfillHashFields(result: NormalizedLog, line: string): void {
     if (result.fields[k] === undefined) result.fields[k] = v;
   }
 }
+
+/**
+ * Every post-parse backfill, in the order they must run.
+ *
+ * The six passes used to be listed one per line at the single call site in
+ * server/logParsers.ts, which is a 12,000-line file the module-size ratchet is trying to
+ * shrink — so each new pass cost that file another line, and the fifth and sixth of them
+ * pushed it over its cap. The sequence belongs next to the passes it sequences, not in
+ * the dispatcher: a seventh pass is now one line HERE and none there.
+ *
+ * Each pass fills only what the parser left empty, so the order matters where two could
+ * claim the same field and is otherwise free.
+ */
+export function applyPostParseBackfills(result: NormalizedLog, line: string): void {
+  backfillHostnameFromHeader(result, line);
+  backfillSourcePort(result, line);
+  backfillCloudFields(result, line);
+  backfillEventSeverity(result, line);
+  backfillRuleFields(result, line);
+  backfillHashFields(result, line);
+}
