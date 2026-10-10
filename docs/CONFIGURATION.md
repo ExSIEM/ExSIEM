@@ -1916,6 +1916,8 @@ an install that writes `EXSIEM_OFFLINE=true` (`install.sh --offline`, or `--no-p
 | `OSV_MIRROR_SYNC_HOURS` | `24` | How often the scheduler refreshes an archive. Clamped to 1–720. |
 | `OSV_MIRROR_BASE_URL` | `https://storage.googleapis.com/osv-vulnerabilities` | Where the archives come from. Point it at an internal mirror of that bucket on a network with no route to the internet. |
 | `OSV_MIRROR_IMPORT_DIR` | `/var/lib/exsiem/osv-import` | Zip archives dropped here are ingested at the next scheduler tick — the air-gapped path, below. A directory that does not exist means no imports. |
+| `OSV_MIRROR_MAX_SKIPPED` | `50` | How many records in one archive may be unreadable before that archive's sync FAILS rather than stamping itself current (EXSIEM-106-003). A record that does not parse, or that parses and names no package this manager can read, is counted and **never deleted** — an entry we could not read says nothing about whether that package is vulnerable, and deleting it would make the mirror answer "no known vulnerability". Past the limit the archive keeps its previous `synced_at` and its previous data, and the reason appears on the mirror status screen. Both this and `OSV_MIRROR_MAX_SKIPPED_FRACTION` must be exceeded. |
+| `OSV_MIRROR_MAX_SKIPPED_FRACTION` | `0.01` | The other half of that limit, as a fraction of the records the archive carried. Two numbers because neither works alone: a handful of bad records in a 90,000-entry archive is upstream noise and must not stop an upgrade, while 1% of a 200-record archive is two records and would stop on noise. |
 
 `EXSIEM_OFFLINE=true` stops the two network paths and leaves the import
 directory working.

@@ -116,10 +116,58 @@ function trimRanges(raw: unknown): MirrorRange[] {
 }
 
 /**
+ * What one OSV record means for the mirror.
+ *
+ * EXSIEM-106-003. trimAdvisory used to answer `null` for all of this at once,
+ * and server/osvMirrorSync.ts turned every `null` into "delete whatever is held
+ * under this id". Three of those reasons are a legitimate removal — the
+ * advisory was WITHDRAWN upstream, or it names no package in a mirrored
+ * ecosystem — and the rest are a record we could not read. A damaged record
+ * therefore DELETED a real advisory from the live mirror and counted as a
+ * removal, indistinguishable from a withdrawal. The mirror then answers "no
+ * known vulnerability" for that package, which is the worst answer a
+ * vulnerability mirror can give, and the only trace was a count.
+ *
+ * So the reason is carried out of here. `malformed` is never a delete, it is
+ * counted, and past a threshold it fails the archive's sync so the mirror does
+ * not stamp itself current over data it could not read.
+ */
+export type AdvisoryVerdict =
+  | { kind: "keep"; advisory: TrimmedAdvisory }
+  /** Withdrawn upstream: remove it, that is what withdrawal means. */
+  | { kind: "withdrawn" }
+  /** Names no package in a mirrored ecosystem: remove it, the prefixes decide. */
+  | { kind: "out-of-scope" }
+  /** Unreadable. NEVER a delete — we do not know what this record said. */
+  | { kind: "malformed"; reason: string };
+
+export function classifyAdvisory(rawIn: unknown, prefixes: readonly string[], archive: string): AdvisoryVerdict {
+  const raw = asObject(rawIn);
+  if (!raw) return { kind: "malformed", reason: "not a JSON object" };
+  const id = shortString(raw.id, MAX_ID);
+  if (!id) return { kind: "malformed", reason: "no usable id" };
+  if (typeof raw.withdrawn === "string" && raw.withdrawn) return { kind: "withdrawn" };
+  const advisory = trimAdvisory(rawIn, prefixes, archive);
+  if (advisory) return { kind: "keep", advisory };
+  // Past the id/withdrawn checks above, trimAdvisory only declines on the
+  // `affected` array. An array that is PRESENT and non-empty but yields nothing
+  // is out of scope — every entry named an ecosystem the prefixes exclude, or
+  // carried no version information at all, which is OSV's own way of saying the
+  // record does not apply here. A missing or non-array `affected` is a record
+  // we cannot read.
+  if (!Array.isArray(raw.affected)) return { kind: "malformed", reason: "no affected[] array" };
+  if (raw.affected.length === 0) return { kind: "malformed", reason: "empty affected[]" };
+  return { kind: "out-of-scope" };
+}
+
+/**
  * Reduce one OSV record to what a scan needs, for the ecosystems in `prefixes`.
  * Returns null when nothing about this record should be stored — it is withdrawn,
- * malformed, or names no package in a mirrored ecosystem — which the caller turns
- * into "delete whatever is held under this id".
+ * malformed, or names no package in a mirrored ecosystem.
+ *
+ * Callers that act on the record must use classifyAdvisory instead: this
+ * function cannot tell a withdrawal from a record it could not read, and
+ * treating those alike is EXSIEM-106-003.
  */
 export function trimAdvisory(rawIn: unknown, prefixes: readonly string[], archive: string): TrimmedAdvisory | null {
   const raw = asObject(rawIn);

@@ -32,7 +32,11 @@
  *      re-imported on the next tick, and a symlink, a zip of an unmirrored
  *      archive, a non-OSV zip and a corrupt file are each refused with a reason
  *      without stopping the others;
- *   10. one sync at a time; disabled and no-ecosystem runs say why they did not run.
+ *   10. one sync at a time; disabled and no-ecosystem runs say why they did not run;
+ *   12. (EXSIEM-106-003) a record this manager could not READ is never a
+ *      removal, is counted, and past a threshold fails the archive so it is not
+ *      stamped as current — and a failed run re-reads how much it actually
+ *      holds instead of going on reporting the previous run's count.
  *
  * Run: DATABASE_URL=… SESSION_SECRET=… FIELD_ENCRYPTION_KEY=… npx tsx tests/osv-mirror-sync.test.ts
  *
@@ -325,6 +329,96 @@ async function main(): Promise<void> {
     ok(/no ecosystem is selected/.test(none.notRun ?? ""), "auto with no hosts reports there is nothing to mirror yet");
     const viaFleet = await run({ config: cfg({ explicitPrefixes: [], auto: true }), fleetEcosystems: async () => [P2], fetchFn: net({}).fetchFn, now: () => new Date(T7.getTime() + 200 * 3_600_000) });
     ok(viaFleet.prefixes.join() === P2, "auto mode mirrors the ecosystems the fleet's hosts run");
+
+    // ── 12. EXSIEM-106-003 ────────────────────────────────────────────────
+    // An unreadable record used to do two wrong things at once: a parse failure
+    // was log.warn'd and dropped with no count anywhere, and a record that
+    // PARSED but could not be read became a DELETE — so a damaged entry removed
+    // real coverage and the mirror answered "no known vulnerability" for that
+    // package. Then the archive was stamped synced_at: now either way, so a
+    // mirror that had read a tenth of an archive reported itself current and a
+    // connected manager stopped asking api.osv.dev.
+    console.log("12. an unreadable record is not a removal, and a mostly-unreadable archive is not current");
+    {
+      const B = `${A}X`;                                  // its own archive: no state to disturb
+      const bState = async () => (await store.readMirrorStates()).find((s2) => s2.archive === B);
+      const bIds = async () => ((await db.execute(sql`SELECT id FROM osv_mirror_advisories WHERE archive = ${B} ORDER BY id`)) as any).rows.map((r: any) => r.id as string);
+      const BP = `${B}:1`;
+      const bRec = (id: string, pkg: string) => rec(id, "2026-10-01T00:00:00Z", pkg, "9", BP);
+      const bCfg = (over: Record<string, unknown> = {}) => cfg({ explicitPrefixes: [BP], ...over });
+      const T12 = new Date("2026-11-01T00:00:00Z");
+      try {
+        // A healthy first sync, so there is coverage for a later run to lose.
+        const good = zipOf([bRec(`${B}-K1`, "alpha"), bRec(`${B}-K2`, "beta"), bRec(`${B}-K3`, "gamma")]);
+        const n12a = net({ [`/${B}/all.zip`]: () => new Response(good, { headers: { "x-goog-hash": `md5=${md5(good)}` } }) });
+        await run({ config: bCfg(), fetchFn: n12a.fetchFn, now: () => T12 });
+        ok((await bIds()).length === 3, `three advisories are held  [${(await bIds()).length}]`);
+        const held = await bState();
+
+        // A later archive in which ONE record is damaged — the rest are fine.
+        // The damaged one must not take K2 with it.
+        const mixed = zipSync({
+          [`${B}-K1.json`]: strToU8(JSON.stringify(bRec(`${B}-K1`, "alpha"))),
+          [`${B}-K2.json`]: strToU8('{"id":"' + B + '-K2"'),            // truncated: not valid JSON
+          // Parses, and still cannot be read: no `affected` at all. This is the
+          // one that USED TO BE A DELETE — trimAdvisory answered null for it and
+          // for a withdrawal alike, so the caller removed K3's real advisory and
+          // counted it as a removal.
+          [`${B}-K3.json`]: strToU8(JSON.stringify({ id: `${B}-K3`, modified: "2026-10-01T00:00:00Z", summary: "no affected key" })),
+        });
+        // The point here is the ARCHIVE path, so clear the watermark: with one
+        // present the next run would go DELTA and never read a zip at all.
+        const forceFull = async () => { await db.execute(sql`UPDATE osv_mirror_state SET watermark = NULL WHERE archive = ${B}`); };
+        await forceFull();
+        const n12b = net({ [`/${B}/all.zip`]: () => new Response(mixed, { headers: { "x-goog-hash": `md5=${md5(mixed)}` } }) });
+        const r12b = await run({ config: bCfg(), fetchFn: n12b.fetchFn, now: () => new Date(T12.getTime() + 48 * 3_600_000) });
+        const rep = r12b.archives.find((a) => a.archive === B);
+        ok(rep?.outcome === "synced", `one bad record in three does not fail the archive  [${rep?.outcome}: ${rep?.detail ?? ""}]`);
+        ok(rep?.skipped === 2, `…both unreadable records are COUNTED and reported, where only a log line used to be  [skipped ${rep?.skipped}]`);
+        const idsAfterMixed = await bIds();
+        ok(idsAfterMixed.includes(`${B}-K2`),
+          `…the advisory whose entry would not PARSE is still held  [${idsAfterMixed.join(",")}]`);
+        ok(idsAfterMixed.includes(`${B}-K3`),
+          `…and so is the one whose entry parsed but could not be read — THIS is the record that used to be deleted, because trimAdvisory answered the same null for it as for a withdrawal  [${idsAfterMixed.join(",")}]`);
+        ok((rep?.removed ?? 0) === 0, `…so nothing is reported as removed either  [removed ${rep?.removed}]`);
+
+        // Now an archive that is mostly unreadable. It must FAIL: no synced_at,
+        // and the previous data keeps answering with its previous age.
+        const beforeBad = await bState();
+        const entries: Record<string, Uint8Array> = {};
+        for (let i = 0; i < 300; i++) entries[`${B}-bad${i}.json`] = strToU8("{not json");
+        entries[`${B}-K1.json`] = strToU8(JSON.stringify(bRec(`${B}-K1`, "alpha")));
+        // One record this run DOES store, so the failing run really has written
+        // to the live tables — which is the whole reason the state's counts have
+        // to be re-read rather than left describing the previous run.
+        entries[`${B}-NEW.json`] = strToU8(JSON.stringify(bRec(`${B}-NEW`, "delta")));
+        const rotten = zipSync(entries);
+        await forceFull();
+        const n12c = net({ [`/${B}/all.zip`]: () => new Response(rotten, { headers: { "x-goog-hash": `md5=${md5(rotten)}` } }) });
+        const r12c = await run({ config: bCfg(), fetchFn: n12c.fetchFn, now: () => new Date(T12.getTime() + 96 * 3_600_000) });
+        const rep2 = r12c.archives.find((a) => a.archive === B);
+        ok(rep2?.outcome === "failed", `300 unreadable records in 301 fails the archive  [${rep2?.outcome}]`);
+        ok(/could not be read/.test(rep2?.detail ?? ""), `…saying so  [${(rep2?.detail ?? "").slice(0, 150)}]`);
+        const afterBad = await bState();
+        ok(afterBad?.syncedAt?.toISOString() === beforeBad?.syncedAt?.toISOString(),
+          `…and synced_at does NOT move, so the mirror does not claim to be current over data it could not read  [${afterBad?.syncedAt?.toISOString()}]`);
+        ok(/could not be read/.test(afterBad?.lastError ?? ""), "…with the reason where the status screen reads it");
+        ok((await bIds()).length >= 3, `…and the coverage it already had keeps answering  [${(await bIds()).length}]`);
+        ok((await bIds()).includes(`${B}-NEW`),
+          "…and the records it DID read before failing are stored: a full sync writes as it reads, which is exactly why the next assertion matters");
+        ok(Number(beforeBad?.advisoryCount) !== Number(((((await db.execute(sql`SELECT count(*)::int AS n FROM osv_mirror_advisories WHERE archive = ${B}`)) as any).rows[0] ?? {}).n)),
+          `…so the previous run's count is now WRONG about this database  [was ${beforeBad?.advisoryCount}]`);
+        // The failed run still WROTE (a full sync ingests as it reads), so the
+        // state's counts must describe the database, not the previous run.
+        const realCount = (((await db.execute(sql`SELECT count(*)::int AS n FROM osv_mirror_advisories WHERE archive = ${B}`)) as any).rows[0] ?? {}).n;
+        ok(Number(afterBad?.advisoryCount) === Number(realCount),
+          `…and the count it reports is the count it holds, re-read after the failure  [state ${afterBad?.advisoryCount}, rows ${realCount}]`);
+        void held;
+      } finally {
+        await db.execute(sql`DELETE FROM osv_mirror_advisories WHERE archive = ${B}`);
+        await db.execute(sql`DELETE FROM osv_mirror_state WHERE archive = ${B}`);
+      }
+    }
   } finally {
     await cleanup();
   }
