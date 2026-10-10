@@ -2052,6 +2052,16 @@ jobs:
         run: npx tsx tests/db-push-drops-no-runtime-column.test.ts
       - name: An upgrade neither redoes work nor stalls ingest (repeat migration drops no index; DDL that cannot get its lock loses instead of parking every INSERT behind it)
         run: npx tsx tests/upgrade-does-not-stall-ingest.test.ts
+      # EXSIEM-106-005: db:migrate is a CHAIN (extensions, ledger, index
+      # snapshot, push, index restore, fingerprint, sentinel check, supplemental
+      # SQL) and its only serialization was per-STATEMENT lock_timeout. Every pod
+      # of a Helm install runs it as an init container, so two interleaved copies
+      # could restore indexes from a stale snapshot and either could record the
+      # fingerprint that makes every LATER upgrade skip the push. It now holds a
+      # session advisory lock for the whole chain; this takes that lock and proves
+      # a second copy waits, says so, and applies nothing.
+      - name: One migration at a time — the whole chain, not one statement
+        run: npx tsx tests/one-migration-at-a-time.test.ts
       - name: The published API reference matches the live route table (every registered endpoint documented, every documented endpoint real, and the collector replays every registrar boot calls)
         run: npx tsx tests/api-reference-matches-routes.test.ts
       - name: Full install simulation (enterprise GPU scenario)

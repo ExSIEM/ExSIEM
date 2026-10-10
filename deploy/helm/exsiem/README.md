@@ -173,7 +173,7 @@ Two things read it and neither may be left to guess:
 | `ingestService.enabled` / `.type` / `.annotations` / `.loadBalancerIP` / `.loadBalancerSourceRanges` / `.externalTrafficPolicy` / `.mixedProtocol` / `.exposeHttp` | `true` / `LoadBalancer` / `{}` / `""` / `[]` / `Local` / `true` / `false` | Ingest Service(s). |
 | `ingress.enabled` / `.className` / `.annotations` / `.hosts` / `.tls` | `false` / … | Standard networking.k8s.io/v1 Ingress. |
 | `resources` | 500m / 1Gi requests, 4Gi limit | Raise CPU together with `config.clusterWorkers`. |
-| `probes.startup` / `.liveness` / `.readiness` | `/api/health` (30×10 s) / `/api/liveness` / `/api/health` | `/api/readiness` is a stricter readiness alternative (503 until correlation rules are loaded). |
+| `probes.startup` / `.liveness` / `.readiness` | `/api/health` (30×10 s) / `/api/liveness` / `/api/readiness` | Readiness is `/api/readiness`, not `/api/health`: it answers 503 until the built-in correlation rules are loaded and while ingest capacity is critical, so a pod joins the Service only once events it accepts will actually be correlated (EXSIEM-106-005). Liveness stays `/api/liveness` — alive even when degraded, so a database outage drains the pod rather than restarting it. |
 | `autoscaling.enabled` / `.minReplicas` / `.maxReplicas` / `.targetCPUUtilizationPercentage` / `.targetMemoryUtilizationPercentage` | `false` / `2` / `5` / `70` / `""` | HPA (autoscaling/v2). |
 | `extraEnv` / `extraEnvFrom` / `extraVolumes` / `extraVolumeMounts` | `[]` | Raw additions to the container spec. |
 | `nodeSelector` / `tolerations` / `affinity` / `topologySpreadConstraints` / `priorityClassName` | `{}` / `[]` / `{}` / `[]` / `""` | Scheduling. |
@@ -196,4 +196,4 @@ template references exists in `values.yaml` and every `values.yaml` leaf is
 read by a template, every key in `values-example.yaml` exists, `appVersion`
 equals `VERSION`, every `[first-run]` setting in `.env.example` reaches the
 Secret/ConfigMap templates or this README, the readiness probe is
-`/api/health`, and the ConfigMap template reads nothing secret-bearing.
+`/api/readiness`, and the ConfigMap template reads nothing secret-bearing.

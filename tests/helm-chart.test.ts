@@ -23,9 +23,10 @@
  *     read by some template; every key values-example.yaml sets exists in
  *     values.yaml; Chart.yaml appVersion equals the repo VERSION file; every
  *     [first-run] setting in .env.example reaches the Secret/ConfigMap
- *     templates or the chart README; the readiness probe is /api/health; the
- *     ConfigMap template reads nothing secret-bearing; the chart README names
- *     every top-level value.
+ *     templates or the chart README; the readiness probe is /api/readiness and
+ *     really is the endpoint carrying the readiness contract; the ConfigMap
+ *     template reads nothing secret-bearing; the chart README names every
+ *     top-level value.
  *
  * Substituting Go-template stubs to YAML-parse the templates without helm was
  * considered and rejected: the stubs would pass or fail on their own fidelity,
@@ -38,6 +39,7 @@ import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { spawnSync } from "child_process";
 import { load as loadYaml, loadAll as loadAllYaml } from "js-yaml";
+import { stripComments } from "./_strip-comments";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const CHART = join(ROOT, "deploy", "helm", "exsiem");
@@ -218,8 +220,36 @@ console.log("\n=== the Deployment probes and runs as it should ===");
     const m = dep.slice(at).match(/\n\s+path:\s*(.+)/);
     return m ? String(resolve(m[1])) : undefined;
   };
-  ok(probePath("readinessProbe") === "/api/health",
-    `the readiness probe is /api/health — 200 while the database answers and ingest is not critical, 503 otherwise  [${probePath("readinessProbe")}]`);
+  // EXSIEM-106-005: this used to REQUIRE /api/health, which answers 200 while
+  // the database answers and ingest is not critical — and nothing else. The
+  // readiness CONTRACT lives in /api/readiness: 503 until the built-in
+  // correlation rules are loaded (F-001) and 503 when ingest is critical.
+  // F-001's own words are that telemetry accepted before the rules load is
+  // "persisted but never correlated", so a readiness gate that does not check
+  // it puts every rollout's new pods into rotation inside that window. The gate
+  // was pinning the weaker probe.
+  ok(probePath("readinessProbe") === "/api/readiness",
+    `the readiness probe is /api/readiness — 503 until correlation rules are loaded and while ingest is critical  [${probePath("readinessProbe")}]`);
+  // Pinning the PATH alone would survive the contract moving out of that
+  // handler, so read the handlers: readinessCheck must carry both checks and
+  // healthCheck must carry neither, or the path is pointing at the wrong one.
+  {
+    const health = stripComments(readFileSync(join(ROOT, "server", "routes", "health.ts"), "utf8"));
+    const body = (fn: string) => {
+      const at = health.indexOf(`export async function ${fn}(`);
+      if (at < 0) return "";
+      const next = health.slice(at + 1).search(/\nexport (async )?function /);
+      return next < 0 ? health.slice(at) : health.slice(at, at + 1 + next);
+    };
+    const readyFn = body("readinessCheck");
+    const healthFn = body("healthCheck");
+    ok(readyFn.length > 200 && healthFn.length > 200,
+      `both handlers were located before anything is asserted about them  [${readyFn.length}/${healthFn.length} chars]`);
+    ok(/areRulesReady\(\)/.test(readyFn) && /isIngestReady\(/.test(readyFn),
+      "…readinessCheck is the handler that refuses while rules load and while ingest is critical");
+    ok(!/areRulesReady\(\)/.test(healthFn),
+      "…and healthCheck is not, which is why the probe must not point at it");
+  }
   ok(probePath("livenessProbe") === "/api/liveness",
     `the liveness probe is /api/liveness — alive even when degraded, so a database outage drains the pod rather than restarting it  [${probePath("livenessProbe")}]`);
   ok(/\.Values\.podSecurityContext/.test(dep) && values.podSecurityContext?.runAsNonRoot === true && Number(values.podSecurityContext?.runAsUser) > 0,
@@ -288,7 +318,7 @@ if (helmVersion.status === 0) {
       "…and every planted value reaches the rendered Secret");
     const dep = d.find((x) => x.kind === "Deployment");
     const c = dep?.spec?.template?.spec?.containers?.[0];
-    ok(c?.readinessProbe?.httpGet?.path === "/api/health", `rendered readiness probe is /api/health  [${c?.readinessProbe?.httpGet?.path}]`);
+    ok(c?.readinessProbe?.httpGet?.path === "/api/readiness", `rendered readiness probe is /api/readiness  [${c?.readinessProbe?.httpGet?.path}]`);
     ok(dep?.spec?.template?.spec?.securityContext?.runAsNonRoot === true, "rendered pod is runAsNonRoot");
     ok(dep?.spec?.strategy?.type === "Recreate", `a ReadWriteOnce data volume forces Recreate  [${dep?.spec?.strategy?.type}]`);
     ok(cm?.data?.CLUSTER_LEADER_ELECTION === "false", `one replica → CLUSTER_LEADER_ELECTION=false  [${cm?.data?.CLUSTER_LEADER_ELECTION}]`);
