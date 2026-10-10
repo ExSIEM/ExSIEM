@@ -22,6 +22,7 @@ if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "x".re
 process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
 
 import { sql } from "drizzle-orm";
+import { requireLiveDb } from "./_require-live-db";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -31,7 +32,11 @@ const T = "exql-ioclookup-case-tenant";
 const T_OTHER = "exql-ioclookup-case-other-tenant";
 
 async function main() {
-  if (!process.env.DATABASE_URL) { console.log("⚠️  DATABASE_URL not set — skipping (runs in the db-simulation CI job)."); process.exit(0); }
+  // The skip used to say "runs in the db-simulation CI job", and no step in
+  // ci.yml names this file — it runs only through the unwired-gates catch-all.
+  // requireLiveDb says what is true at run time instead, and fails CI rather
+  // than reporting a pass for an exercise that did not happen.
+  if (!requireLiveDb("the ExQL ioclookup case-folding exercise")) process.exit(0);
 
   // Dynamic imports AFTER the env fallbacks/skip above — a static import hoists
   // and server/db throws on a missing DATABASE_URL before the skip runs.

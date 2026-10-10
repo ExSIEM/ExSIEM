@@ -1,0 +1,27 @@
+{
+  "note": "Written by tests/db-gates-fail-closed.test.ts --write. Tests that gate on DATABASE_URL and can exit green without routing through requireLiveDb. This list may only SHRINK \u2014 --write refuses to add to it. Every one of these runs in the unwired-gates lane, which DOES provide a database, so they do not skip in CI today; the list records which gates would go green having verified nothing if that stopped being true. Converting one is a one-line change: if (!requireLiveDb(\"what this proves\")) return;",
+  "silentlySkip": [
+    "broadcast-fanout.test.ts",
+    "case-escalate-close.test.ts",
+    "cold-tier-cutover-atomicity.test.ts",
+    "commit-durability.test.ts",
+    "db-connection-ceiling.test.ts",
+    "exql-tier-degraded.test.ts",
+    "ioc-detection-count.test.ts",
+    "ioc-domain-subdomain-match.test.ts",
+    "ioc-domain-wildcard-normalize.test.ts",
+    "ioc-dst-detection-count.test.ts",
+    "ioc-global-detection-count.test.ts",
+    "misp-description.test.ts",
+    "offense-counts.test.ts",
+    "offense-logcount-unique-accounting.test.ts",
+    "offense-stitch-terminal-race.test.ts",
+    "reference-set-tenant-isolation.test.ts",
+    "retention-engine-purge-behavior.test.ts",
+    "secure-backup-restore-roundtrip.test.ts",
+    "stitching-query-shape.test.ts",
+    "storage-tier-stats-null-accounting.test.ts",
+    "tiering-lifecycle-conservation.test.ts",
+    "tiering-purge-drain.test.ts"
+  ]
+}

@@ -23,6 +23,7 @@ process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
 
 import { sql } from "drizzle-orm";
 import { purgeTenantVia } from "./_tenant-cleanup";
+import { requireLiveDb } from "./_require-live-db";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -38,7 +39,10 @@ const DOMAIN_STORED = "EvilDomain.COM";                // mixed-case stored doma
 const DOMAIN_LOG = "evildomain.com";                   // as extracted from a log
 
 async function main() {
-  if (!process.env.DATABASE_URL) { console.log("⚠️  DATABASE_URL not set — skipping (runs in the db-simulation CI job)."); process.exit(0); }
+  // "runs in the db-simulation CI job" was not true: no step names this file,
+  // it runs through the unwired-gates catch-all. requireLiveDb fails CI rather
+  // than reporting a pass for an exercise that did not happen.
+  if (!requireLiveDb("the IOC investigator hash case-folding exercise")) process.exit(0);
 
   const { db } = await import("../server/db");
   const { lookupIocMatches } = await import("../server/autonomousInvestigator");

@@ -20,9 +20,13 @@
  */
 import { spawn, type ChildProcess } from "child_process";
 import crypto from "crypto";
+import { requireLiveDb } from "./_require-live-db";
 
 if (!process.env.DATABASE_URL) {
-  console.log("⚠️  DATABASE_URL not set — skipping (runs in the db-backed CI job).");
+  // "runs in the db-backed CI job" was not true: no step names this file, it
+  // runs through the unwired-gates catch-all. requireLiveDb fails CI rather
+  // than reporting a pass for an exercise that did not happen.
+  requireLiveDb("the threat-map stream tenant-scope exercise");
   process.exit(0);
 }
 

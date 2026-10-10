@@ -195,6 +195,36 @@ function connectFailureSkips(src: string): boolean {
   return false;
 }
 
+/**
+ * The files a job runs WITHOUT naming them.
+ *
+ * Both scans below find their candidates by regexing `tests/<name>.test.ts`
+ * out of a job body, which is every file ci.yml names in a run-line. The
+ * `unwired-gates` lane names almost none: its run-line is
+ * `node tools/run-tests.cjs --unwired`, and the 248 files it executes are
+ * computed at run time from "every test file no step and no npm script names".
+ *
+ * So the largest DB-bearing job in the workflow contributed nothing to the
+ * scan, and a gate in it that skipped silently was invisible here — which is
+ * the same shape as the two holes documented above silentlySkips(): the
+ * detector recognised one spelling, and the spelling was "named in ci.yml".
+ * A test is covered the day it lands only if "what CI runs" is asked of the
+ * thing that decides it.
+ *
+ * Asked of the runner itself, with the same flags the lane uses, so the two
+ * cannot disagree. `--list` touches no database.
+ */
+function unwiredFiles(): string[] {
+  try {
+    const out = execFileSync(process.execPath, [join(root, "tools", "run-tests.cjs"), "--unwired", "--list"], {
+      cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 180_000,
+    });
+    return out.split("\n").map((l) => l.trim()).filter((l) => /^[A-Za-z0-9._-]+\.test\.ts$/.test(l));
+  } catch {
+    return [];
+  }
+}
+
 function main() {
   const ciPath = join(root, ".github", "workflows", "ci.yml");
   const ci = readFileSync(ciPath, "utf8");
@@ -208,9 +238,25 @@ function main() {
   const seen = new Set<string>();
   const offenders: string[] = [];
   let checked = 0;
+  const unwired = unwiredFiles();
+  ok(unwired.length > 100,
+    `tools/run-tests.cjs --unwired names ${unwired.length} file(s) that no step does — the lane's real set is readable`);
   for (const [jobName, body] of dbJobs) {
-    for (const m of body.matchAll(/tests\/([A-Za-z0-9._-]+\.test\.ts)/g)) {
-      const file = m[1];
+    const named = [...body.matchAll(/tests\/([A-Za-z0-9._-]+\.test\.ts)/g)].map((m) => m[1]);
+    // The unwired lane runs its computed set in ADDITION to the files it names.
+    //
+    // Decided on the job's RUN LINES, never on its prose. The job parser above
+    // appends a job's leading comment block to the PREVIOUS job's body — the
+    // paragraph explaining `unwired-gates` sits above its header, so
+    // `run-tests.cjs --unwired` appears inside db-simulation's body and a prose
+    // match attributed all 247 files to it. (Measured: db-simulation's body
+    // mentions 89 test files, 88 of them on run lines and one only in a
+    // comment, so the same flaw slightly inflates the named scan too.)
+    const runsUnwired = body.split("\n")
+      .filter((l) => /^\s*(?:run:|- )/.test(l) || /^\s{10,}\S/.test(l))
+      .some((l) => /run-tests\.cjs --unwired(?! --list)/.test(l));
+    const files = runsUnwired ? [...named, ...unwired] : named;
+    for (const file of files) {
       const key = `${jobName}:${file}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -226,10 +272,64 @@ function main() {
   }
   ok(checked > 0,
     `${checked} database-gated test(s) run inside DB-bearing jobs — the scan has something to protect`);
-  ok(offenders.length === 0,
-    offenders.length === 0
-      ? "…and every one of them routes its database branch through requireLiveDb"
-      : `these skip silently instead of failing closed: ${offenders.join(", ")}`);
+  // ── The debt the widened scan found, as a ratchet that only shrinks ──────
+  //
+  // Extending the scan to the unwired lane took it from 57 files to 90 and
+  // surfaced 26 that skip silently. They are not new: they have been running
+  // in `unwired-gates`, which DOES provide a database, so in CI today they do
+  // not skip. What the list records is which gates would go green having
+  // verified nothing if that lane's database ever stopped being there — and
+  // that is a demonstrated failure mode, not a hypothetical: the lane's own
+  // comment in ci.yml says its first run on a bare schema failed nine files on
+  // exactly that.
+  //
+  // Baselined rather than converted in one commit, the same shape as the lint,
+  // env-reference, module-size and ExSIEM-label ratchets: a newly widened check
+  // with pre-existing debt records it, refuses anything new, and only shrinks.
+  // Converting one is a one-line change — `if (!requireLiveDb("…")) return;` —
+  // and the list is the work queue.
+  const BASELINE = join(root, "tests", "fixtures", "db-gates-fail-closed-baseline.json");
+  const baseline: { note?: string; silentlySkip: string[] } = existsSync(BASELINE)
+    ? JSON.parse(readFileSync(BASELINE, "utf8"))
+    : { silentlySkip: [] };
+  const excused = new Set(baseline.silentlySkip ?? []);
+  const bare = offenders.map((o) => o.replace(/ \(run by job .*/, ""));
+  const unexcused = [...new Set(bare.filter((f) => !excused.has(f)))].sort();
+  const fixed = [...excused].filter((f) => !bare.includes(f)).sort();
+
+  if (process.argv.includes("--write")) {
+    // --write may only REMOVE entries. Rebuilding the list from whatever is
+    // currently unexcused is how a ratchet becomes a rubber stamp, which this
+    // repo has already paid for once (EXSIEM-106-006, the ExSIEM-label gate).
+    if (unexcused.length > 0) {
+      console.log(`\nRefusing to write ${BASELINE}.`);
+      console.log("  A baseline may only shrink. These are NOT on it, so they cannot be excused by --write:");
+      for (const f of unexcused) console.log(`    ${f}`);
+      console.log("\n  Route the database branch through requireLiveDb instead:");
+      console.log('      import { requireLiveDb } from "./_require-live-db";');
+      console.log('      if (!requireLiveDb("what this gate proves")) return;   // or process.exit(0)');
+      process.exit(1);
+    }
+    const kept = [...excused].filter((f) => bare.includes(f)).sort();
+    writeFileSync(BASELINE, JSON.stringify({
+      note: "Written by tests/db-gates-fail-closed.test.ts --write. Tests that gate on DATABASE_URL and can exit green without routing through requireLiveDb. This list may only SHRINK — --write refuses to add to it.",
+      silentlySkip: kept,
+    }, null, 2) + "\n");
+    console.log(`\nWrote ${BASELINE}: ${kept.length} excused (${excused.size - kept.length} removed).`);
+    process.exit(0);
+  }
+
+  ok(unexcused.length === 0,
+    unexcused.length === 0
+      ? `every database-gated test either routes through requireLiveDb or is on the shrink-only baseline (${excused.size} excused)`
+      : `these skip silently and are NOT on the baseline: ${unexcused.join(", ")}`);
+  ok(fixed.length === 0,
+    fixed.length === 0
+      ? "…and the baseline excuses nothing that has since been fixed"
+      : `these no longer skip silently — run with --write to drop them: ${fixed.join(", ")}`);
+  for (const f of [...excused].sort().slice(0, 3)) {
+    ok(existsSync(join(root, "tests", f)), `baselined ${f} still exists, so the list cannot outlive what it excuses`);
+  }
 
   // ── The hole this section closes ────────────────────────────────────────
   //
