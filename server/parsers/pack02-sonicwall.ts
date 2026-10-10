@@ -2537,6 +2537,23 @@ export function parseGuardDuty(obj: any): NormalizedLog | null {
     message: [obj.title || "",
               obj.type ? `type=${obj.type}` : "",
               obj.severity !== undefined && obj.severity !== null ? `severity=${obj.severity}` : "",
+              // A SAMPLE FINDING IS SYNTHETIC AND SAID SO, and this was the one field
+              // dropped. `CreateSampleFindings` is how an account tests its own
+              // pipeline, and AWS stamps `sample: true` on what it generates — with
+              // real finding types and placeholder resources. Measured on the clean
+              // corpus, a sample `UnauthorizedAccess:IAMUser/AnomalousBehavior` raised
+              // `AWS GuardDuty Finding - High Severity` 100 times out of 100: the
+              // customer presses the button that says "generate test findings" and the
+              // product tells them they are compromised. A negation can only read the
+              // composed message, so the flag has to reach it to be excludable.
+              obj.sample === true ? "sample=true" : "",
+              obj.archived === true ? "archived=true" : "",
+              // WHICH KEY TO ROTATE. `user` carried the IAM user name, but the alert
+              // text never named the credential, and for a key-misuse finding that is
+              // the whole response. A key ID is an identifier, not a secret — AWS
+              // stamps it on every CloudTrail record — so naming it costs nothing and
+              // saves the responder a console hunt.
+              obj.resource?.accessKeyDetails?.accessKeyId ? `accessKey=${obj.resource.accessKeyDetails.accessKeyId}` : "",
               obj.description ? `— ${obj.description}` : "",
               k8sUser?.username ? `k8sUser=${k8sUser.username}` : "",
               Array.isArray(k8sUser?.groups) && k8sUser.groups.length ? `k8sGroups=${k8sUser.groups.join(",")}` : "",

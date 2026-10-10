@@ -160,6 +160,14 @@ export const RULES_PACK03: SeedRule[] = [
       // disjoint severity bands and no finding fires both.
       { field: "source", operator: "contains", value: "GuardDuty" },
       { field: "level", operator: "equals", value: "error" },
+      // A SAMPLE FINDING IS NOT A FINDING. `CreateSampleFindings` is how an account
+      // tests this very pipeline, and AWS stamps `sample: true` on what it generates
+      // — at real severities, with real finding types. Measured on the clean corpus,
+      // a sample high-severity finding fired this rule 100 times out of 100: pressing
+      // the button marked "generate test findings" told the customer they were
+      // compromised. The flag had to be added to the parser's message first, because
+      // a negation reads the composed message and never the raw record.
+      { field: "message", operator: "not_regex", value: "(?i)(sample=true|archived=true|GeneratedFinding)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -129,6 +129,12 @@ const AWS_RULES: CloudRule[] = [
       // cleanly: this rule owns the MIDDLE band and "AWS GuardDuty Finding -
       // High Severity" owns >=7. No finding fires both.
       { field: "level", operator: "equals", value: "warn" },
+      // …and neither fires on a SAMPLE finding. `CreateSampleFindings` is how an
+      // account tests this pipeline; AWS stamps `sample: true` on what it generates,
+      // at real severities and with real finding types, so both bands needed the same
+      // exclusion. The flag reaches the message from the parser — a negation cannot
+      // read the raw record.
+      { field: "message", operator: "not_regex", value: "(?i)(sample=true|archived=true|GeneratedFinding)" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-007", threshold: 1 },
     ruleType: "pattern_match",

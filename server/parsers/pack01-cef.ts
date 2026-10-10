@@ -4143,7 +4143,20 @@ export function cloudTrailTargetMarkers(obj: any): string {
 export function cloudTrailSemanticMarkers(obj: any): string {
   const ev = obj?.eventName;
   const rp = obj?.requestParameters;
-  if (!ev || !rp) return "";
+  if (!ev) return "";
+  // A FOREIGN ACCOUNT ACTUALLY USED A SHARED SNAPSHOT. AWS writes this event into the
+  // OWNER's trail when somebody else creates a volume from their snapshot, so its
+  // presence is the exfiltration happening rather than merely being authorised — and
+  // it reached no rule in the library. It is handled BEFORE the requestParameters
+  // guard below because AWS sends it with `requestParameters: null`: there is nothing
+  // to request, the record exists to say it was done. Keyed on the calling account.
+  if (ev === "SharedSnapshotVolumeCreated" || ev === "SharedSnapshotCopyInitiated") {
+    const caller = String(obj?.userIdentity?.accountId ?? "");
+    const owner = String(obj?.recipientAccountId ?? "");
+    if (caller && owner && caller !== owner) return ` usedBy=${caller}`;
+    return "";
+  }
+  if (!rp) return "";
   const rpStr = (() => { try { return JSON.stringify(rp); } catch { return ""; } })();
   if (!rpStr) return "";
   const m: string[] = [];
@@ -4165,9 +4178,38 @@ export function cloudTrailSemanticMarkers(obj: any): string {
     m.push("lambda");
     if (/"[Pp]rincipal"\s*:\s*"\*"/.test(rpStr)) m.push("Principal:*");
   }
-  // EBS snapshot shared with an external account — createVolumePermission.add[].userId.
-  if (ev === "ModifySnapshotAttribute" && /"add"/.test(rpStr) && /userId/.test(rpStr)) {
-    m.push("add"); m.push("userId");
+  // A SNAPSHOT OR MACHINE IMAGE HANDED OUT — the DIRECTION and the GRANTEE, which
+  // together are the entire finding. What was here pushed the bare tokens `add` and
+  // `userId`, and could see neither:
+  //
+  //   · `createVolumePermission.add[].group = "all"` — the snapshot made PUBLIC to
+  //     every AWS account on earth, which is the worst case there is — carries no
+  //     `userId`, so it surfaced NOTHING and composed to a message identical to…
+  //   · `createVolumePermission.remove[]` — the REMEDIATION, somebody taking the
+  //     share back — which also surfaced nothing. Granting and un-granting were
+  //     byte-for-byte the same event to every rule downstream.
+  //   · `ModifyImageAttribute` was not read at all, although `cloudTrailPoller` maps
+  //     it to T1537. An AMI made public exposes a whole machine image and whatever
+  //     was baked into it; measured, that record reached no rule in the library.
+  //
+  // A grantee equal to this account is a no-op, so it is labelled as such rather than
+  // reported as an external share.
+  if (ev === "ModifySnapshotAttribute" || ev === "ModifyImageAttribute") {
+    const kind = ev === "ModifyImageAttribute" ? "image" : "snapshot";
+    const perm = (rp as any).createVolumePermission ?? (rp as any).launchPermission;
+    if (perm && typeof perm === "object") {
+      const owner = String((obj as any)?.recipientAccountId ?? (obj as any)?.userIdentity?.accountId ?? "");
+      for (const dir of ["add", "remove"]) {
+        const side = (perm as any)[dir];
+        if (side == null) continue;
+        let s = ""; try { s = JSON.stringify(side); } catch { s = ""; }
+        m.push(`${kind}Permission=${dir}`);
+        if (/"group"\s*:\s*"all"/.test(s)) { m.push("group=all"); m.push("public"); }
+        for (const uid of s.matchAll(/"userId"\s*:\s*"(\d{12})"/g)) {
+          m.push(uid[1] === owner ? "granteeSelf" : `grantee=${uid[1]}`);
+        }
+      }
+    }
   }
   // Organizations SCP guardrail removed — detach/delete of a service-control policy.
   if ((ev === "DetachPolicy" || ev === "DeletePolicy")

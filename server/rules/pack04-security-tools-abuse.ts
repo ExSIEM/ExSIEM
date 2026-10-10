@@ -202,18 +202,42 @@ export const RULES_PACK04: SeedRule[] = [
 
   // ── Cloud Identity & Access Management ────────────────────────────────────
   {
-    name: "AWS Access Key Used from New Geographic Location",
-    description: "Detects AWS API calls using access keys from a new country or region not previously associated with the key.",
+    name: "AWS Says One of Your Access Keys Is Being Misused",
+    description: "GuardDuty published a finding about an IAM principal or access key — credentials called from an address AWS has never seen for this account, from a known-malicious address, or exfiltrated from an instance and used outside AWS. The response is the same in every case: rotate that key. ExSIEM does not compute the baseline itself; this rule carries AWS's own verdict and names the key to rotate.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "amazonaws.com" },
-      { field: "message", operator: "regex", value: "(?i)(access.*key.*new.*country|API.*key.*new.*region|aws.*credential.*new.*location|access.*key.*geo.*anomaly)" },
+      // WHAT THIS REPLACED: four chains asking the log to say `new.*country`,
+      // `new.*region`, `new.*location` or `geo.*anomaly`. "New" is a statement about
+      // HISTORY, and this engine keeps none — no per-key location baseline, no travel
+      // calendar. CloudTrail writes the address and the key id and nothing about
+      // whether either has been seen before, so the rule was unfirable by
+      // construction and its name promised a judgement the product cannot make.
+      //
+      // The baseline DOES exist, one layer up: GuardDuty computes it per account and
+      // publishes the verdict as a finding type. Measured, a real
+      // `UnauthorizedAccess:IAMUser/AnomalousBehavior` finding — "APIs commonly used
+      // in Discovery tactics were invoked by IAM principal jdoe from an IP address
+      // and ASN not historically seen for this account" — reached the two generic
+      // GuardDuty rules and nothing that said which key to rotate. This is the same
+      // move `First-Time Country Login for Organization` and `Impossible Travel
+      // Login Detected` made: stop asking the log a question only the provider can
+      // answer, and read the answer.
+      //
+      // Scoped to the IAM/credential finding families, so it does not become a third
+      // alert on every GuardDuty finding of any kind.
+      { field: "message", operator: "regex", value: "(?i)((?:UnauthorizedAccess|Recon|Persistence|CredentialAccess|Discovery|Impact|PrivilegeEscalation|Policy):IAMUser/|InstanceCredentialExfiltration|AnomalousBehavior|MaliciousIPCaller|\\bTorIPCaller\\b)" },
+      // AND it must be about a credential: GuardDuty names the key in
+      // `resource.accessKeyDetails`, which is what makes the alert actionable.
+      { field: "message", operator: "regex", value: "(?i)(accessKeyDetails|accessKeyId|\\bAKIA[0-9A-Z]{16}|\\bASIA[0-9A-Z]{16}|\\bIAMUser\\b|principalId)" },
+      // An archived or sample finding is not a live one. GuardDuty's own test
+      // findings carry `sample: true`, and replaying them must not page anybody.
+      { field: "message", operator: "not_regex", value: "(?i)(\"sample\"\\s*:\\s*true|GeneratedFindingAccessKeyId|\\bsample[\\s_-]?finding|\"archived\"\\s*:\\s*true)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "high",
     outputCategory: "Credential Access",
-    alertTitle: "AWS Access Key Used from New Location",
+    alertTitle: "Rotate This AWS Access Key — AWS Flagged Its Use",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1552.005"],
   },
@@ -678,37 +702,52 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
 
   // ── Cloud Workload Security ────────────────────────────────────────────────
   {
-    name: "AWS EC2 Snapshot Exfiltration",
-    description: "Detects attacker-controlled snapshot sharing or cross-account copying of EC2 EBS snapshots for data exfiltration.",
+    name: "A Disk Image Was Shared Outside This AWS Account",
+    description: "An EBS snapshot or machine image (AMI) whose permissions were granted outward — to a named foreign AWS account, or to every account on earth — or a snapshot of ours that a foreign account has actually created a volume from. A snapshot is a byte-for-byte copy of a disk, so sharing one hands over whatever was on it; this is the quietest route a whole database leaves an account by. Whether a given partner account is entitled to it is the customer's tuning decision.",
     ruleType: "pattern_match",
     conditions: [
       { field: "source", operator: "contains", value: "amazonaws.com" },
-      { field: "message", operator: "regex", value: "(?i)(ModifySnapshotAttribute.*add.*userId|CopySnapshot.*different.*account|snapshot.*shared.*external|EBS.*snapshot.*exfil)" },
+      // WHAT THIS REPLACED, AND WHY IT IS WORTH NAMING AS A CLASS: the pattern was
+      // `ModifySnapshotAttribute.*add.*userId`, which reads like it inspects the
+      // grantee and does not. Every CloudTrail record carries `sourceIPAddress` —
+      // which contains "add" — and `userIdentity` — which contains "userId". So the
+      // chain was satisfied by the ENVELOPE, on every ModifySnapshotAttribute event
+      // there is, and the ledger marked the rule PROVEN for exactly that reason.
+      //
+      // Measured, it fired on the REMEDIATION: `createVolumePermission.remove[]
+      // .group="all"`, somebody taking a public share back, raised "AWS EBS Snapshot
+      // Shared with External Account". It also fired on a share being made public,
+      // but not because it could see that — the two records composed to identical
+      // messages, because the parser surfaced the direction on neither.
+      //
+      // Now reads the markers the parser emits, which carry the direction and the
+      // grantee: `snapshotPermission=add`/`imagePermission=add` plus `group=all` (to
+      // the whole world) or `grantee=<12 digits>` (a named foreign account; our own
+      // account id is labelled `granteeSelf`, because granting to yourself is a
+      // no-op). `SharedSnapshotVolumeCreated` is the share being USED — AWS writes
+      // it into the owner's trail when somebody else builds a volume from the
+      // snapshot — which is the copy actually being taken.
+      { field: "message", operator: "regex", value: "(?i)((?:snapshot|image)Permission=add[^\\n]{0,60}(?:group=all|grantee=\\d{12})|(?:group=all|grantee=\\d{12})[^\\n]{0,60}(?:snapshot|image)Permission=add|SharedSnapshotVolumeCreated[^\\n]{0,200}usedBy=\\d{12}|usedBy=\\d{12}[^\\n]{0,200}SharedSnapshotVolumeCreated)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
     outputSeverity: "high",
     outputCategory: "Exfiltration",
-    alertTitle: "AWS EBS Snapshot Shared with External Account",
+    alertTitle: "A Disk Image Left This AWS Account",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1537"],
   },
-  {
-    name: "AWS Elastic IP Reassigned to Unknown Instance",
-    description: "Detects reassignment of Elastic IPs to new or unknown EC2 instances, potentially redirecting traffic to attacker-controlled infrastructure.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "source", operator: "contains", value: "amazonaws.com" },
-      { field: "message", operator: "regex", value: "(?i)(AssociateAddress.*new.*instance|elastic.*ip.*reassign.*unknown|eip.*associated.*unexpected.*instance)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Elastic IP Reassigned to Unknown Instance",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1578"],
-  },
+  // "AWS Elastic IP Reassigned to Unknown Instance" was WITHDRAWN here. Its three
+  // chains were `AssociateAddress.*new.*instance`, `elastic.*ip.*reassign.*unknown`
+  // and `eip.*associated.*unexpected.*instance` — CloudTrail writes `AssociateAddress`
+  // with an `allocationId` and an `instanceId` and says nothing about whether either
+  // is new, unknown or unexpected. Deciding that needs an instance inventory and a
+  // record of which address belongs where; this product keeps neither, and an elastic
+  // IP being moved is what every blue/green deployment does. Measured, a real
+  // `AssociateAddress` record reached nothing, and no honest rewrite exists: the
+  // evidence that would make the finding real — that the destination instance is not
+  // ours — is not in the record and not in this product.
+  // Declared in RETIRED_RULE_NAMES.
   {
     name: "Azure Subscription Hijacking Attempt",
     description: "Detects attempts to transfer or modify ownership of Azure subscriptions which would give full control over all resources.",

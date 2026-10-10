@@ -815,21 +815,17 @@ export const RULES_PACK08: SeedRule[] = [
   },
 
   // ── Cloud-Specific Application Threats ────────────────────────────────────
-  {
-    name: "AWS EC2 Snapshot Copied to Another Account",
-    description: "Detects EC2 EBS snapshot copies to external AWS accounts indicating data theft.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EC2.*snapshot.*copy.*external.*account|EBS.*snapshot.*share.*another.*account|CopySnapshot.*external.*AWS|snapshot.*cross.*account.*copy|AWS.*snapshot.*exfil.*account)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "AWS EC2 Snapshot Copied to External Account - Data Theft",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1537"],
-  },
+  // "AWS EC2 Snapshot Copied to Another Account" was WITHDRAWN here: the same finding
+  // as `A Disk Image Was Shared Outside This AWS Account`, written a second time and
+  // unable to fire. All five chains wanted the record to SAY the destination was
+  // external — `copy.*external.*account`, `share.*another.*account`,
+  // `cross.*account.*copy`, `exfil.*account` — and CloudTrail says no such thing. It
+  // writes `ModifySnapshotAttribute` with the grantee's twelve-digit account id, or
+  // `CopySnapshot` with a destination REGION; the judgement "external" is arithmetic
+  // on the account id, which the surviving rule now does through the parser's
+  // `grantee=`/`granteeSelf` markers. Two names for one finding is two chances to
+  // argue about which alert is real while the copy is already gone.
+  // Declared in RETIRED_RULE_NAMES.
   {
     name: "AWS S3 Glacier Vault Restoration Anomaly",
     description: "Detects unusual S3 Glacier vault restoration requests that could indicate ransomware preparation.",
