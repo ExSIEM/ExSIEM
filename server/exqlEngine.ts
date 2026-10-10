@@ -87,6 +87,7 @@ import {
 import { backfillJoinSourceIp } from "./exqlJoinEvidence";
 import { applyUrldecode, applyBase64decode, applyLen, applySplit, applyCoalesce, applyConcatv, applyReplace } from "./exqlRowTransforms";
 import { pipelineComputedFieldNames } from "./exqlComputedFields";
+import { groupTopRare, countOrSum } from "./exqlComputedGrouping";
 import { parseTimeRange, resolveTimeRange, buildTimeRange, EXQL_PIPE_FIRST_RX, type ExqlTimeRange } from "./exqlTimeWindow";
 import { whereLeaves, leafFieldToken, EXQL_WHERE_FIELD_RX } from "./exqlWhereLeaves";
 import { unquoteLiteral, closest, splitPipesSafe } from "./exqlTextHelpers";
@@ -4677,9 +4678,11 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             rows = rows.slice(poolOffset, poolOffset + requestedLimit);
           }
         }
-        // In-memory aggregation for skipDbAgg without ioclookup (e.g. bin+top, bin+stats)
-        // applyPostProcessing handles "stats" in-memory, but not top/count/rare.
-        // When skipDbAgg=true and aggPipe is top/count/rare, aggregate here.
+        // In-memory aggregation for skipDbAgg without ioclookup (e.g. bin+top, bin+stats).
+        // This is a SECOND pass: applyPostProcessing already groups top/count/rare in
+        // memory, so the rows arriving here are usually one per group already — which
+        // is why the count below sums rather than counts. The pass still earns its
+        // place: it re-applies the N limit and the top/rare ordering after slicing.
         if (skipDbAgg && aggPipe && !iocPipeAhead && (aggPipe.type === "top" || aggPipe.type === "count" || aggPipe.type === "rare")) {
           const fn: string = (aggPipe.args.fn || "count").toLowerCase();
           const fnField: string | undefined = aggPipe.args.fnField;
@@ -4706,7 +4709,10 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 // Avoid Math.min/max(...vals) spread — stack-overflows at ~100 k.
                 case "min": aggVal = vals.length ? vals.reduce((a, b) => a < b ? a : b) : 0; break;
                 case "max": aggVal = vals.length ? vals.reduce((a, b) => a > b ? a : b) : 0; break;
-                default: aggVal = g.length; break;
+                // A COUNT OVER ROWS THAT ARE ALREADY COUNTS IS A SUM: each group here
+                // is one aggregate row, so `g.length` was 1 for every bucket. See
+                // server/exqlComputedGrouping.ts.
+                default: aggVal = countOrSum(g, aggLabel); break;
               }
               return { [byField]: k === "__null__" ? null : k, [aggLabel]: aggVal };
             }).sort((a, b) => isRareSort ? a[aggLabel] - b[aggLabel] : b[aggLabel] - a[aggLabel]);
@@ -6228,27 +6234,6 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
     return { type: "stats", args: { fn: "count", field: "source", fnAlias: p.args.fnAlias, totalOnly: true } } as Pipe;
   });
 
-  // `top`/`rare N field` = group-by-count, order by count desc (top) / asc (rare),
-  // take N. The DB-agg sources handle this in SQL, but the metadata sources
-  // (rules/users/playbooks/agents) route through here and previously ignored
-  // top/rare entirely, returning raw rows. Handle them explicitly so grouping,
-  // ordering, and the N limit are all applied.
-  const topRarePipe = pipes.find(p => p.type === "top" || p.type === "rare");
-  if (topRarePipe && topRarePipe.args.field) {
-    const field = topRarePipe.args.field as string;
-    const counts = new Map<string, { key: any; count: number }>();
-    for (const r of rows) {
-      const raw = r[field] ?? r[normalizeField(field)];
-      const k = String(raw ?? "");
-      const cur = counts.get(k) ?? { key: raw, count: 0 };
-      cur.count++;
-      counts.set(k, cur);
-    }
-    const ordered = [...counts.values()].sort((a, b) =>
-      topRarePipe.type === "top" ? b.count - a.count : a.count - b.count);
-    const n = Math.max(1, (topRarePipe.args.n as number) ?? 10);
-    return ordered.slice(0, n).map(({ key, count }) => ({ [field]: key, count }));
-  }
   let result = rows;
   // Capture the original row fields at entry so post-eval where only applies to eval-added fields
   const originalRowFields = rows.length > 0 ? new Set(Object.keys(rows[0])) : new Set<string>();
@@ -6280,7 +6265,10 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   // (skip eval pipes that reference stats-produced fields like 'count' which don't exist yet).
   // Track which pipes were pre-applied to skip them in the later eval/bin sections.
   const preAppliedPipes = new Set<Pipe>();
-  const hasInMemStats = pipes.some(p => p.type === "stats");
+  // `top`/`rare` group in memory here too (see the block below the stats grouping),
+  // so they need the same pre-applied computed fields. Leaving them out is what made
+  // `top N <eval field>` group by a field no row had yet.
+  const hasInMemStats = pipes.some(p => p.type === "stats" || p.type === "top" || p.type === "rare");
 
   // Hoisted so both the pre-stats block and the mid-pipeline (post-eventstats) block can access them.
   // evalDeferFields: ALL fields produced by downstream pipes — defer eval at pre-stats stage if referenced.
@@ -6570,6 +6558,18 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
       grouped.sort((a, b) => (b[aggLabel] ?? 0) - (a[aggLabel] ?? 0));
       result = grouped;
     }
+  }
+  // `top`/`rare N field` = group-by-count, ordered, limited to N — in
+  // server/exqlComputedGrouping.ts, which carries the why. It runs HERE and not,
+  // as it used to, as the first thing in this function: ahead of `eval`/`rex`/
+  // `bin`/`extract` it read a field no row had yet and answered one null bucket.
+  const topRarePipe = pipes.find(p => p.type === "top" || p.type === "rare");
+  if (topRarePipe && topRarePipe.args.field) {
+    return groupTopRare(result, topRarePipe, {
+      normalizeField,
+      upstreamCountLabel: inMemStatsPipe && (inMemStatsPipe.args.fn || "count") === "count"
+        ? (inMemStatsPipe.args.fnAlias as string | undefined) || "count" : null,
+    });
   }
 
   // sample — random subset

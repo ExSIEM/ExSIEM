@@ -473,6 +473,31 @@ usable anywhere a `fn(field)` is accepted — `stats`, `multistats`,
 values are excluded from numeric aggregates but still counted by
 `count`/`distinct`/`values`/`list`/`first`/`last`/`mode`.
 
+### Grouping by a field the table has no column for
+
+`count by`, `top N`, `rare N` and `stats … by` all accept a field that no
+source column provides — anything a `eval`, `rex`, `bin`, `extract` or `risk`
+pipe computed earlier in the same query. That is the normal way to group by
+something the schema does not store:
+
+```
+logs last 24h | eval hour = strftime(timestamp, "%H") | count by hour
+auth last 24h | rex field=message "for (?<who>[a-z_]+) from" | top 10 who
+logs last 7d  | bin threatScore span=10 as score_range | count by score_range
+```
+
+The grouping is done in memory, after those pipes have run, so the counts are
+over the same rows a `stats count by` on the computed field reports — the two
+agree by construction. Two consequences worth knowing:
+
+- Group by a name nothing resolves to (`count by frobnicate`) and you get one
+  bucket holding every matched row, not an error. The number in it is the real
+  row count; the missing key is the signal.
+- `count by` over a computed field cannot push down to SQL, so it reads rows up
+  to the engine's in-memory ceiling ([§11](#11-row-limits-and-pagination))
+  rather than aggregating in the database. Group by a real column when one
+  exists and the query spans a long window.
+
 ---
 
 ## 9. Field names and normalization
