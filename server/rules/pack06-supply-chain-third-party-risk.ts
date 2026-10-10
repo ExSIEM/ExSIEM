@@ -519,11 +519,14 @@ export const RULES_PACK06: SeedRule[] = [
       // generator fills a gap with letters, so a class that excludes them can
       // never be satisfied and the rule grades UNKNOWN — reachable in fact,
       // unprovable by the instrument, which for a gate is the same thing.
-      // The AKIA branch moved out to "Cloud API Keys Exposed in Logs", which is
-      // named for raw cloud key shapes and reads them wherever they appear. This
-      // rule keeps the repository-specific evidence — GitHub secret scanning,
-      // gitleaks, trufflehog — and the key shapes no cloud rule covers. A cloud
-      // key in a commit still fires the cloud rule; it no longer fires two.
+      // The AKIA branch moved out to "Cloud API Keys Exposed in Logs". NOTE, because
+      // that rule has since changed under this one: a bare `AKIA…`/`ASIA…` no longer
+      // fires ANY rule on its own, and should not. An access key ID is the username
+      // half of the pair — AWS writes it into every CloudTrail record made with a
+      // key — and matching it alone turned a plain `DescribeInstances` into two
+      // criticals. A cloud key in a commit is still caught here, by the scanner
+      // vocabulary and the repository evidence below; what no longer happens is a
+      // key id in ordinary cloud traffic raising anything.
       { field: "message", operator: "regex", value: "(?i)(secret_scanning_alert|secret[\\s_-]?type[\\s:=\"']{1,4}(aws|github|slack|stripe|google)|\\bgitleaks\\b|\\btrufflehog\\b|\\bghp_[A-Za-z0-9]{30,}|\\bgithub_pat_[A-Za-z0-9_]{20,}|\\bxox[baprs]-[A-Za-z0-9-]{10,}|\\bsk_live_[A-Za-z0-9]{20,}|-{5}BEGIN[^\\n]{0,20}PRIVATE KEY)" },
       // A REPOSITORY HAS TO BE INVOLVED, and it was not required. The key-shape
       // branches read a secret wherever it appears, which is right for a rule about

@@ -1904,10 +1904,35 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
   // ── Cloud-Specific Detections ────────────────────────────────────────
   {
     name: "Cloud API Keys Exposed in Logs",
-    description: "AWS/Azure/GCP API keys or credentials detected in log output",
+    description: "A cloud SECRET printed into log output — a Google API key, an OAuth refresh token, or an AWS secret access key named beside the key id it belongs to. An AWS key id on its own (AKIA…/ASIA…) is NOT a secret and does not fire this: it is the public half of the pair, and AWS itself writes it into every CloudTrail record.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|ya29\\.[0-9A-Za-z_-]{68})" },
+      // AN AWS ACCESS KEY ID IS NOT A SECRET, AND THIS RULE TREATED IT AS ONE.
+      // `AKIA[0-9A-Z]{16}` on its own fired on the single most ordinary record AWS
+      // emits: `userIdentity.accessKeyId` is present on EVERY CloudTrail event made
+      // with a long-term key, and `ASIA…` on every event made with a temporary one.
+      // Measured, a plain `DescribeInstances` and a plain `ListBuckets` each raised
+      // this rule AND "Cloud API Key Exposed in Public Repository" — two CRITICALS,
+      // on a customer's ordinary cloud traffic, telling them their key was in a
+      // public repository. GuardDuty findings name the key id too, so every IAM
+      // finding raised the pair as well.
+      //
+      // The key id is the username half of the credential; the SECRET is the 40-char
+      // secret access key, and AWS never logs that. So the id fires only when a
+      // secret is named beside it — which is what a leaked config, an env dump or a
+      // committed `credentials` file looks like. The genuinely-secret prefixes keep
+      // firing on their own, because Google's `AIza…` key and a `ya29.` refresh
+      // token ARE the credential.
+      // Case classes rather than a `(?i)` prefix, deliberately: the key-id prefixes
+      // and Google's `AIza` are FIXED CASE, and lower-casing them would turn a
+      // four-letter prefix plus thirty-five word characters into something ordinary
+      // prose can satisfy. Only the secret's NAME varies in case, because it is
+      // written four ways — `aws_secret_access_key`, `AWS_SECRET_ACCESS_KEY`,
+      // `secretAccessKey`, `SecretKey` — and all four are covered here.
+      { field: "message", operator: "regex", value: "(AIza[0-9A-Za-z_-]{35}|ya29\\.[0-9A-Za-z_-]{68}|(?:AKIA|ASIA)[0-9A-Z]{16}[^\\n]{0,160}[Ss][Ee][Cc][Rr][Ee][Tt][_\\s-]?(?:[Aa][Cc][Cc][Ee][Ss][Ss][_\\s-]?)?[Kk][Ee][Yy]|[Ss][Ee][Cc][Rr][Ee][Tt][_\\s-]?(?:[Aa][Cc][Cc][Ee][Ss][Ss][_\\s-]?)?[Kk][Ee][Yy][^\\n]{0,160}(?:AKIA|ASIA)[0-9A-Z]{16})" },
+      // A masked secret is the masking working. Every pipeline in this product
+      // redacts before storage, and the redaction marker must not read as a leak.
+      { field: "message", operator: "not_regex", value: "(?i)(REDACTED|\\*{4,}|secretAccessKey\"?\\s*[:=]\\s*\"?\\*|<masked>|\\[redacted\\])" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

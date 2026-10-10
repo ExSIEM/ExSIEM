@@ -3,6 +3,109 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1377.0] - 2026-10-10
+
+### Fixed
+
+- **An access key ID is not a secret, and this library treated it as one — at
+  critical, twice.** `AKIA[0-9A-Z]{16}` matched `userIdentity.accessKeyId`, the field
+  AWS stamps on **every** API call made with a long-term key, and `ASIA…` on every call
+  made with a temporary one. Measured on the most ordinary record a cloud account
+  emits:
+
+  ```
+  DescribeInstances  userIdentity.accessKeyId = AKIA…    → 2 CRITICAL alerts
+  ListBuckets        userIdentity.accessKeyId = ASIA…    → 2 CRITICAL alerts
+  ```
+
+  — `Cloud API Keys Exposed in Logs` and `Cloud API Key Exposed in Public
+  Repository`, the second telling the customer a key was in a repository when no
+  repository was involved at all. GuardDuty findings name the key id too, so every IAM
+  finding raised the same pair. For anyone shipping CloudTrail to ExSIEM that is most
+  of their cloud log volume, each record raising two criticals.
+
+  The key id is the **username half** of the credential; the secret is the 40-character
+  secret access key, which AWS never logs. So the id now fires only when a secret is
+  named beside it — `aws_secret_access_key`, `secretAccessKey`, `SECRET_ACCESS_KEY`,
+  `aws_secret_key`, all four spellings — which is what a leaked config, an env dump or
+  a committed credentials file looks like. The genuinely-secret prefixes keep firing on
+  their own, because Google's `AIza…` key, a `ya29.` refresh token, `ghp_` and `xoxb-`
+  **are** the credential. And the repository rule now needs a repository: a scanner's
+  finding, or the words of an exposure report. Every real leak shape still fires; a
+  masked rotation (`secretAccessKey="***REDACTED***"`) does not.
+
+- **`ModifySnapshotAttribute.*add.*userId` reads like it inspects the grantee, and it
+  inspected the envelope.** Every CloudTrail record carries `sourceIPAddress` — which
+  contains "add" — and `userIdentity` — which contains "userId". So the chain was
+  satisfied by two fields present on every record, which is why the ledger had the rule
+  marked PROVEN. Measured, it fired on the **remediation**: `createVolumePermission
+  .remove[].group="all"`, somebody taking a public snapshot share *back*, raised "AWS
+  EBS Snapshot Shared with External Account".
+
+  It could not have done better, because the parser surfaced no direction for it to
+  read. A snapshot made **public** and a snapshot **un-published** composed to
+  byte-identical messages. Both now carry the direction and the grantee
+  (`snapshotPermission=add group=all public`, `grantee=999988887777`, or
+  `granteeSelf` when the grantee is our own account, which is a no-op), and the rule is
+  renamed to what it reads: **`A Disk Image Was Shared Outside This AWS Account`**.
+
+- **A machine image made public reached nothing, and neither did the copy being
+  taken.** `ModifyImageAttribute` with `launchPermission.add[].group="all"` publishes a
+  whole AMI — the operating system, the application, and whatever credentials were
+  baked into it — to every AWS account on earth. `cloudTrailPoller` maps that event to
+  T1537, so the product knew the technique; the parser did not read the event and no
+  rule matched it. And `SharedSnapshotVolumeCreated`, which AWS writes into the
+  **owner's** trail when somebody else builds a volume from their shared snapshot — the
+  exfiltration happening rather than being authorised — reached nothing either. Both do
+  now.
+
+- **GuardDuty's own sample findings fired the high-severity rule, 100 times out of
+  100.** `CreateSampleFindings` is how an account tests this very pipeline, and AWS
+  stamps `sample: true` on what it generates, at real severities and with real finding
+  types. The parser dropped that one field, so pressing the button marked *generate
+  test findings* told the customer they were compromised — and a negation could not
+  have excluded it, because a negation reads the composed message and never the raw
+  record. The flag reaches the message now, both severity bands exclude it, and the
+  same parser pass adds `accessKey=` so a key-misuse alert finally names **which key to
+  rotate**.
+
+- **`AWS Access Key Used from New Geographic Location` asked for a word about history
+  that no record carries.** Four chains wanting `new.*country`, `new.*region`,
+  `new.*location`, `geo.*anomaly`. "New" is a statement about the past and this engine
+  keeps none — no per-key location baseline, no travel calendar. But the baseline exists
+  one layer up: GuardDuty computes it per account and publishes the verdict, and a real
+  `UnauthorizedAccess:IAMUser/AnomalousBehavior` finding ("invoked by IAM principal jdoe
+  from an IP address and ASN not historically seen for this account") reached only the
+  two generic GuardDuty rules, neither of which says what to do. Renamed to **`AWS Says
+  One of Your Access Keys Is Being Misused`**, scoped to the IAM-credential finding
+  families, titled with the response: *rotate this key*. The same move
+  `First-Time Country Login for Organization` made in 2.1355.0.
+
+- **Two withdrawals.** `AWS EC2 Snapshot Copied to Another Account` was the same finding
+  written a second time, with five chains all demanding the record *say* the destination
+  was external — CloudTrail writes a twelve-digit account id, and "external" is
+  arithmetic on it, which the surviving rule now does. `AWS Elastic IP Reassigned to
+  Unknown Instance` needed an instance inventory and a record of which address belongs
+  where; this product keeps neither, moving an elastic IP is what every blue/green
+  deployment does, and no honest rewrite exists. And `Virtual Machine Snapshot Abuse for
+  Data Access` — which fired on all three snapshot records, revocation included, through
+  a bare `ModifySnapshotAttribute` alternative — is scoped back to what no other rule
+  covers: a snapshot taken and then mounted elsewhere, and the VMware export path.
+
+### Measured
+
+Efficacy 1450 → **1454/1454**. False positives **0.00%** over 97,800 clean events — by
+way of 0.10%, which was my own new decoy catching the pre-existing GuardDuty sample
+alert; threshold-bench FPs **0**; multiplicity **1.38** at coverage **1319**. Prose
+chains **291 → 287**. PROVEN 778 → **779**; high-severity UNTESTED debt 349 →
+**346**.
+
+New gate **930**, and **twenty-one** mutations shown red and restored. Four pre-existing
+invariants pinned the old behaviour and were updated rather than worked around:
+invariant 460 pinned the parser emitting the bare `add`+`userId` pair, which is the
+defect itself; invariant 256 measured a 240-character window that a new condition and
+its reasoning no longer fit; and the prose-chain ceiling came down 519 → 475.
+
 ## [2.1376.0] - 2026-10-09
 
 ### Fixed

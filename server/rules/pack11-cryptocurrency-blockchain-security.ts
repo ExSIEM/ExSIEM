@@ -1095,7 +1095,21 @@ export const RULES_PACK11: SeedRule[] = [
       // lacked authority — that is the SIEM's job. Reading a production disk by
       // snapshotting it and mounting the copy elsewhere leaves exactly that trail,
       // and a nightly backup snapshot with no attach or share stays quiet.
-      { field: "message", operator: "regex", value: "(?i)((CreateSnapshot|CopySnapshot|CreateImage|ModifySnapshotAttribute)[^\\n]{0,300}(AttachVolume|createVolumePermission|\"add\"|\\bshared|\\brestore)|VM[^\\n]{0,20}snapshot[^\\n]{0,30}(\\bexport|\\bunauthori[sz]|\\bcopy)|(\\bvSphere|\\bVMware)[^\\n]{0,20}(\\bsnapshot|\\bVMDK)[^\\n]{0,30}(\\bexport|\\bclone|\\bdownload)|ModifySnapshotAttribute|snapshot[^\\n]{0,20}(\\bmounted|\\battached)[^\\n]{0,30}(\\bdifferent|\\banother|\\bforeign))" },
+      // THE BARE `ModifySnapshotAttribute` ALTERNATIVE IS GONE. It matched the event
+      // name alone, so this rule fired on every permission change on every snapshot
+      // — including `createVolumePermission.remove[].group="all"`, somebody taking a
+      // public share BACK. Measured, three ModifySnapshotAttribute records (an
+      // external grant, a grant to the whole world, and the revocation) fired this
+      // rule identically, which is the remediation-false-positive class the healthy-
+      // state audit exists for; it could not see it, because the parser surfaced no
+      // direction for it to read.
+      //
+      // The AWS permission change now belongs to `A Disk Image Was Shared Outside
+      // This AWS Account`, which reads the direction and the grantee. What stays here
+      // is what no other rule covers: a snapshot taken and then MOUNTED somewhere
+      // else, and the VMware/vSphere export path, which is the same attack on
+      // hardware the small businesses this product serves actually run.
+      { field: "message", operator: "regex", value: "(?i)((CreateSnapshot|CopySnapshot|CreateImage)[^\\n]{0,300}(AttachVolume|createVolumePermission|\"add\"|\\bshared|\\brestore)|VM[^\\n]{0,20}snapshot[^\\n]{0,30}(\\bexport|\\bunauthori[sz]|\\bcopy)|(\\bvSphere|\\bVMware)[^\\n]{0,20}(\\bsnapshot|\\bVMDK)[^\\n]{0,30}(\\bexport|\\bclone|\\bdownload)|snapshot[^\\n]{0,20}(\\bmounted|\\battached)[^\\n]{0,30}(\\bdifferent|\\banother|\\bforeign))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -1353,7 +1367,22 @@ export const RULES_PACK11: SeedRule[] = [
       // for an AWS long-term key, ghp_ for a GitHub personal token, xoxb- for a
       // Slack bot token. Matching the prefix shape is what makes this fire on the
       // scanner's output AND on the raw key appearing in a build log.
-      { field: "message", operator: "regex", value: "(?i)(\\bAKIA[0-9A-Z]{16}\\b|\\bASIA[0-9A-Z]{16}\\b|AIza[0-9A-Za-z_-]{35}|(ghp|gho|ghs|ghu|github_pat)_[0-9A-Za-z_]{22,}|xox[baprs]-[0-9A-Za-z-]{10,}|(secret[\\s_-]?scanning|gitleaks|trufflehog|detect-secrets)[^\\n]{0,80}(\\bAKIA|aws|azure|\\bgcp\\b|api[\\s_-]?key|token)|(public|external)[\\s_-]?(repo\\w{0,7}|gist)[^\\n]{0,60}(credential|api[\\s_-]?key|secret|access[\\s_-]?key)[^\\n]{0,40}(expos|leak|commit))" },
+      // THE BARE AWS KEY-ID BRANCHES ARE GONE, and this is the second rule they
+      // broke. `\bAKIA[0-9A-Z]{16}\b` fired on `userIdentity.accessKeyId`, which AWS
+      // writes into EVERY CloudTrail event made with a long-term key — and `ASIA…`
+      // into every event made with a temporary one. Measured, a plain
+      // `DescribeInstances` raised this rule and "Cloud API Keys Exposed in Logs"
+      // together: two CRITICALS on a customer's most ordinary cloud record, one of
+      // them telling them a key was in a public repository when no repository was
+      // involved at all. GuardDuty findings name the key id too, so every IAM
+      // finding raised the same pair.
+      //
+      // The key id is the username half of the credential and is published by
+      // design. What belongs in a rule named for a PUBLIC REPOSITORY is evidence
+      // that a repository was involved: a secret scanner's finding, or the words of
+      // an exposure report. The other prefixes stay bare because they ARE secrets —
+      // `ghp_` is a GitHub token, `xoxb-` a Slack bot token, `AIza…` a Google key.
+      { field: "message", operator: "regex", value: "(?i)(AIza[0-9A-Za-z_-]{35}|(ghp|gho|ghs|ghu|github_pat)_[0-9A-Za-z_]{22,}|xox[baprs]-[0-9A-Za-z-]{10,}|(secret[\\s_-]?scanning|gitleaks|trufflehog|detect-secrets|git[\\s_-]?secrets)[^\\n]{0,80}(\\bAKIA|aws|azure|\\bgcp\\b|api[\\s_-]?key|token|credential)|(public|external|open)[\\s_-]?(repo\\w{0,7}|gist|bucket)[^\\n]{0,60}(credential|api[\\s_-]?key|secret|access[\\s_-]?key)[^\\n]{0,40}(expos|leak|commit|publish))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

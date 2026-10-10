@@ -3939,7 +3939,11 @@ function goCaseWords(src: string, probe: string): string[] {
   // All three GuardDuty parsers emit `sev=8.0` and encode high/critical into the level
   // field (sev>=7 → "error"), never the word "severity", so the rule's
   // `message ~ severity.*7-10` was permanently inert. It must gate on level="error".
-  ok(/\{ field: "source", operator: "contains", value: "GuardDuty" \},[\s\S]{0,500}?\{ field: "level", operator: "equals", value: "error" \},[\s\S]{0,240}?alertTitle: "AWS GuardDuty High\/Critical Finding"/.test(ob) &&
+  // The window after the level gate was 240 characters and is now 1,200: 2.1377.0
+  // added a sample-finding exclusion between the level gate and the title, with the
+  // measurement that earned it, and a window sized to yesterday's rule is not a
+  // statement about the rule. What this still pins is the ORDER and the presence.
+  ok(/\{ field: "source", operator: "contains", value: "GuardDuty" \},[\s\S]{0,500}?\{ field: "level", operator: "equals", value: "error" \},[\s\S]{0,1200}?alertTitle: "AWS GuardDuty High\/Critical Finding"/.test(ob) &&
      !/severity\.\*\(7\\\\\.\[0-9\]/.test(ob),
     "outOfBoxRules.ts: the GuardDuty High-Severity rule must gate on level='error' (all 3 GuardDuty parsers set that for sev>=7), not the never-emitted 'severity' message token");
 }
@@ -6799,12 +6803,20 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/\$\{cloudTrailSemanticMarkers\(obj\)\}/.test(lp),
     "logParsers parseCloudTrail: message must append cloudTrailSemanticMarkers(obj)");
   // The discriminating tokens each rule regex pivots on must be emitted by the marker fn.
+  // THE SNAPSHOT MARKER CHANGED SHAPE IN 2.1377.0, and this assertion is updated
+  // rather than kept: the bare pair `add` + `userId` was the wrong thing to emit.
+  // Those two tokens are supplied by `sourceIPAddress` and `userIdentity` on EVERY
+  // CloudTrail record, so the rule that read them fired on the ENVELOPE — including
+  // on the revocation. The direction and the grantee replace them, and gate 930 pins
+  // the behaviour. What this invariant still guards is that the markers exist at all.
   ok(/m\.push\("AdministratorAccess"\)/.test(lp) && /m\.push\("lambda"\)/.test(lp) &&
-     /m\.push\("add"\); m\.push\("userId"\)/.test(lp) && /m\.push\("SCP"\); m\.push\("organizations"\)/.test(lp),
-    "logParsers cloudTrailSemanticMarkers: must emit AdministratorAccess / lambda / add+userId / SCP+organizations tokens");
+     /m\.push\(`\$\{kind\}Permission=\$\{dir\}`\)/.test(lp) && /m\.push\("SCP"\); m\.push\("organizations"\)/.test(lp),
+    "logParsers cloudTrailSemanticMarkers: must emit AdministratorAccess / lambda / <kind>Permission=<dir> / SCP+organizations tokens");
   // The markers are gated on the specific privileged eventName so benign same-service events
   // (GetFunction, ReadOnlyAccess attach, remove-permission) do not over-fire the critical rules.
-  ok(/ev === "AttachUserPolicy"/.test(lp) && /ev === "ModifySnapshotAttribute" && \/"add"\/\.test\(rpStr\) && \/userId\/\.test\(rpStr\)/.test(lp),
+  ok(/ev === "AttachUserPolicy"/.test(lp)
+     && /ev === "ModifySnapshotAttribute" \|\| ev === "ModifyImageAttribute"/.test(lp)
+     && /const perm = \(rp as any\)\.createVolumePermission \?\? \(rp as any\)\.launchPermission/.test(lp),
     "logParsers cloudTrailSemanticMarkers: tokens must be gated on the privileged eventName + value predicate (no over-fire)");
 }
 
@@ -18688,7 +18700,7 @@ function goCaseWords(src: string, probe: string): string[] {
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 519;
+  const CEILING = 475;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops
@@ -26153,6 +26165,222 @@ function goCaseWords(src: string, probe: string): string[] {
       "929: the vendor-anomaly rule is declared withdrawn, so its rows are withdrawn rather than orphaned");
     ok(!rules.includes('name: "Third-Party Vendor Access Anomaly"'),
       "929: …and it is gone from the packs");
+  }
+}
+
+// ── 930. An access key id is not a secret, and "add" is not a grantee ───────
+//
+// Eleven real CloudTrail and GuardDuty records probed against the whole library
+// before anything was touched, and the two headline findings are opposite failures of
+// the same kind: a pattern that looks like it reads a field and does not.
+//
+//   · `AKIA[0-9A-Z]{16}` fired on `userIdentity.accessKeyId`, which AWS stamps on
+//     EVERY API call made with a long-term key. A plain `DescribeInstances` raised
+//     TWO CRITICALS — one of them saying the key was in a public repository.
+//   · `ModifySnapshotAttribute.*add.*userId` looks like it inspects the grantee. In
+//     fact `sourceIPAddress` supplies "add" and `userIdentity` supplies "userId" on
+//     every CloudTrail record, so the chain was satisfied by the ENVELOPE — and it
+//     fired on the REMEDIATION, somebody taking a public snapshot share back.
+{
+  const compile930 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `930: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const raw = JSON.parse('"' + m[2] + '"') as string;
+      const ci = /^\(\?i\)/.test(raw);
+      const cleaned = raw.replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `930: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      ok(isSafeRegexShape("(?i)" + cleaned),
+        `930: "${name}" has a pattern the shape gate accepts, so it is not silently skipped`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, ci ? "i" : ""));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const logs = compile930("server/rules/pack01-gaps-found-by-sweeping-the-library-for-security.ts", "Cloud API Keys Exposed in Logs");
+  const repo = compile930("server/rules/pack11-cryptocurrency-blockchain-security.ts", "Cloud API Key Exposed in Public Repository");
+  const disk = compile930("server/rules/pack04-security-tools-abuse.ts", "A Disk Image Was Shared Outside This AWS Account");
+  const gdKey = compile930("server/rules/pack04-security-tools-abuse.ts", "AWS Says One of Your Access Keys Is Being Misused");
+  const vmSnap = compile930("server/rules/pack11-cryptocurrency-blockchain-security.ts", "Virtual Machine Snapshot Abuse for Data Access");
+
+  // THE KEY ID IS THE USERNAME HALF. Both rules matched it on its own, and both are
+  // measured here on the record that proves why that is wrong.
+  for (const [line, want, why] of [
+    ['DescribeInstances by arn:aws:iam::111122223333:user/bnorm service=ec2.amazonaws.com accessKeyId=AKIAIOSFODNN7EXAMPLE', false,
+      "an ordinary DescribeInstances call, whose key id AWS records on every single API call"],
+    ['ListBuckets by arn:aws:sts::111122223333:assumed-role/deploy-role/deploy accessKeyId=ASIAY34FZKBOKMUTVV7A', false,
+      "…and the temporary-credential form, which every assumed role and CI job uses"],
+    ['appsvc: starting sync for account 111122223333 key=AKIAIOSFODNN7EXAMPLE region=us-east-1', false,
+      "…and an application naming the key id it is using, which is not a secret"],
+    ['GetSecretValue by jdoe resource=prod/payments/db-password accessKeyId=AKIAIOSFODNN7EXAMPLE', false,
+      "…and a Secrets Manager call, where the word `secret` is in the event name itself"],
+    // THE SECRET, which is the 40-character half AWS never logs. These must still fire.
+    ['jenkins[991]: + env | grep AWS aws_access_key_id=AKIAIOSFODNN7EXAMPLE aws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', true,
+      "a build log printing the key id AND the secret access key beside it"],
+    ['app[12]: config loaded {"accessKeyId":"ASIAY34FZKBOKMUTVV7A","secretAccessKey":"wJalrXUtnFEMI/K7MDENG"}', true,
+      "…and the camelCase spelling an SDK writes"],
+    ['svc: calling maps api key=AIzaSyD-9tSrke72PouQMnMX-a7eZSW0jkFMBWY done', true,
+      "…and a Google API key, which IS the credential and so fires on its own"],
+    // THE MASK WORKING IS NOT THE LEAK.
+    ['svc: rotated credential, secretAccessKey="***REDACTED***" accessKeyId=AKIAIOSFODNN7EXAMPLE', false,
+      "…and a rotation that prints the key id beside a MASKED secret"],
+  ] as Array<[string, boolean, string]>) {
+    ok(logs.fires(line) === want, `930: the key-in-logs rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // The public-repository rule needs a repository, and a bare key id is not one.
+  for (const [line, want, why] of [
+    ['DescribeInstances by arn:aws:iam::111122223333:user/bnorm accessKeyId=AKIAIOSFODNN7EXAMPLE', false,
+      "an ordinary API call — no repository is involved, and the alert says there is one"],
+    ['gitleaks: finding rule=aws-access-key file=deploy/terraform.tfvars commit=4f1c2ab aws credential detected', true,
+      "a secret scanner's finding, which only ever runs against a repository"],
+    ['secret-scanning: alert created provider=github secret_type=aws_secret_access_key repository=corp/infra visibility=public', true,
+      "…and GitHub's own secret-scanning alert"],
+  ] as Array<[string, boolean, string]>) {
+    ok(repo.fires(line) === want, `930: the public-repository rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // Pinned in source, because no behavioural case can see it: the bare AWS key-id
+  // branches must be GONE from both rules. They are what fired on the ordinary call.
+  // EVERY key-id branch is paired with a secret-name branch — counted, because the
+  // key id legitimately appears in the pattern and what must not exist is an
+  // occurrence standing alone. Two of each: one per order the two can be written in.
+  {
+    const src = logs.pos.map((r) => r.source).join("|");
+    const ids = (src.match(/AKIA/g) ?? []).length;
+    const secrets = (src.match(/\[Ss\]\[Ee\]\[Cc\]\[Rr\]\[Ee\]\[Tt\]/g) ?? []).length;
+    ok(ids > 0 && ids === secrets,
+      `930: …and every AWS key-id branch is paired with a secret named beside it  [${ids} ids, ${secrets} secrets]`);
+  }
+  ok(!repo.pos.some((r) => /\\bAKIA\[0-9A-Z\]\{16\}\\b/.test(r.source)),
+    "930: …and the public-repository rule no longer reads a bare key id at all");
+
+  // A DISK IMAGE HANDED OUT — the direction and the grantee, which the parser now
+  // surfaces and the rule now reads.
+  for (const [line, want, why] of [
+    ['ModifySnapshotAttribute by arn:aws:iam::111122223333:user/jdoe service=ec2.amazonaws.com snapshotPermission=add grantee=999988887777', true,
+      "a snapshot shared with a named foreign account"],
+    ['ModifySnapshotAttribute by arn:aws:iam::111122223333:user/jdoe snapshotPermission=add group=all public', true,
+      "…and one made PUBLIC, which carries no userId at all and so surfaced nothing before"],
+    ['ModifyImageAttribute by arn:aws:iam::111122223333:user/jdoe imagePermission=add group=all public', true,
+      "…and a machine image made public, which reached no rule in the library"],
+    ['SharedSnapshotVolumeCreated by unknown service=ec2.amazonaws.com usedBy=999988887777', true,
+      "…and a foreign account building a volume from our snapshot, which is the copy being taken"],
+    // THE REMEDIATION, which the old pattern fired on.
+    ['ModifySnapshotAttribute by arn:aws:iam::111122223333:user/secops snapshotPermission=remove group=all', false,
+      "somebody taking a public share BACK, which is the fix and not the finding"],
+    ['ModifySnapshotAttribute by arn:aws:iam::111122223333:user/jdoe snapshotPermission=add granteeSelf', false,
+      "…and a grant to our own account id, which is a no-op"],
+    // AND THE ENVELOPE, which is what actually satisfied the old chain.
+    ['CreateSnapshot by arn:aws:sts::111122223333:assumed-role/backup-role/backup service=ec2.amazonaws.com sourceIPAddress userIdentity', false,
+      "…and the nightly backup, carrying the two envelope fields that spell `add` and `userId`"],
+  ] as Array<[string, boolean, string]>) {
+    ok(disk.fires(line) === want, `930: the disk-image rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  ok(disk.pos.some((r) => /Permission=add/.test(r.source) && /group=all/.test(r.source) && /grantee=/.test(r.source)),
+    "930: …and it reads the DIRECTION and the GRANTEE, not two words the envelope supplies");
+  // The duplicate that used to fire on the same three records is scoped off them.
+  ok(!vmSnap.pos.some((r) => /\|ModifySnapshotAttribute\|/.test(r.source) || /\|ModifySnapshotAttribute\)/.test(r.source)),
+    "930: …and the VM-snapshot rule no longer matches ModifySnapshotAttribute on the event name alone");
+  ok(!vmSnap.fires('ModifySnapshotAttribute by arn:aws:iam::111122223333:user/secops snapshotPermission=remove group=all'),
+    "930: …so it does not fire on the revocation either");
+
+  // THE PARSER: the two facts that were dropped, and the one that was never read.
+  {
+    const cef = read("server/parsers/pack01-cef.ts");
+    const at = cef.indexOf('ev === "ModifySnapshotAttribute" || ev === "ModifyImageAttribute"');
+    ok(at >= 0, "930: the snapshot/image permission clause reads BOTH event names");
+    const blk = cef.slice(at, at + 1200);
+    ok(/createVolumePermission/.test(blk) && /launchPermission/.test(blk),
+      "930: …and both permission shapes, since an AMI carries launchPermission and a snapshot createVolumePermission");
+    ok(/for \(const dir of \["add", "remove"\]/.test(blk),
+      "930: …and it labels the DIRECTION, which is what made the grant and the revocation identical");
+    ok(/granteeSelf/.test(blk),
+      "930: …and a grant to our own account is labelled a no-op rather than reported as an external share");
+    // Pinned here as well as in invariant 460, because this is the batch that found it:
+    // reverting to the bare pair restores the exact defect, and a mutation of it must
+    // fail a 930 assertion rather than only a ten-release-old one.
+    ok(/m\.push\(`\$\{kind\}Permission=\$\{dir\}`\)/.test(blk)
+       && !/m\.push\("add"\); m\.push\("userId"\)/.test(cef),
+      "930: …and the marker names the direction, not the bare `add`/`userId` pair the CloudTrail envelope already supplies");
+    // Scoped to the function that owns the guard: an identical `if (!rp)` early
+    // return exists in cloudTrailTargetMarkers further up the file, and comparing
+    // against the FIRST one made this assertion fail for a reason unrelated to it.
+    {
+      const fnAt = cef.indexOf("export function cloudTrailSemanticMarkers");
+      ok(fnAt >= 0, "930: the semantic-marker function was located");
+      const fn = cef.slice(fnAt, cef.indexOf("\nexport ", fnAt + 10));
+      ok(fn.indexOf("SharedSnapshotVolumeCreated") >= 0
+         && fn.indexOf("SharedSnapshotVolumeCreated") < fn.indexOf('if (!rp) return "";'),
+        "930: …and the shared-snapshot-used event is handled BEFORE the requestParameters guard, because AWS sends it with none");
+    }
+    const gd = read("server/parsers/pack02-sonicwall.ts");
+    ok(/obj\.sample === true \? "sample=true"/.test(gd),
+      "930: the GuardDuty parser carries the sample flag into the message, so a negation can read it");
+    ok(/accessKey=\$\{obj\.resource\.accessKeyDetails\.accessKeyId\}/.test(gd),
+      "930: …and names the key to rotate, which is the whole response to a key-misuse finding");
+  }
+
+  // AWS'S OWN VERDICT ON A CREDENTIAL — the only place the "never seen before"
+  // baseline exists, since this engine keeps no per-key history.
+  for (const [line, want, why] of [
+    ['APIs commonly used in Discovery tactics were invoked by user jdoe, under anomalous circumstances. type=UnauthorizedAccess:IAMUser/AnomalousBehavior severity=8 accessKey=AKIAIOSFODNN7EXAMPLE', true,
+      "a GuardDuty finding that a key was used from an address never seen for this account"],
+    ['API GetCallerIdentity was invoked from an IP address on a custom threat list. type=Recon:IAMUser/MaliciousIPCaller.Custom severity=5 accessKey=AKIAIOSFODNN7EXAMPLE', true,
+      "…and the same for a known-malicious caller, at a severity the high-band rule ignores"],
+    ['type=UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration.OutsideAWS severity=8 accessKey=ASIAY34FZKBOKMUTVV7A', true,
+      "…and an instance credential being used outside AWS, which is the textbook stolen-role case"],
+    // THE RECORD THE EXCLUSION IS FOR: pressing "generate sample findings".
+    ['APIs commonly used in Discovery tactics were invoked. type=UnauthorizedAccess:IAMUser/AnomalousBehavior severity=8 sample=true accessKey=GeneratedFindingAccessKeyId', false,
+      "…and GuardDuty's own SAMPLE finding, which is how an account tests this pipeline"],
+    // …and a finding about something that is not a credential at all.
+    ['type=CryptoCurrency:EC2/BitcoinTool.B!DNS severity=8 instanceId=i-0abcd1234efgh5678', false,
+      "…and an EC2 cryptomining finding, which names no credential and is another rule's business"],
+    // THE TWO RECORDS EACH CONDITION ALONE CAN STOP, added after the mutation pass:
+    // both conditions were deleted in turn and no behavioural case moved, because the
+    // cryptomining line above is held by BOTH. Without the finding-family condition
+    // this rule would fire on every CloudTrail record that merely names a key id —
+    // which is this entire release's subject…
+    ['DescribeInstances by arn:aws:iam::111122223333:user/bnorm service=ec2.amazonaws.com accessKeyId=AKIAIOSFODNN7EXAMPLE', false,
+      "…and an ordinary API call that merely names a key id, which is no verdict about anything"],
+    // …and without the credential condition it would fire on the EC2 form of the same
+    // finding family, where there is no key to rotate and the title would be a lie.
+    ['type=UnauthorizedAccess:EC2/MaliciousIPCaller.Custom severity=8 instanceId=i-0abcd1234efgh5678', false,
+      "…and the EC2 form of that family, which names an instance rather than a credential"],
+  ] as Array<[string, boolean, string]>) {
+    ok(gdKey.fires(line) === want, `930: the key-misuse rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // Both GuardDuty band rules carry the sample exclusion, since the flag is what the
+  // clean corpus fired on and the bands are disjoint.
+  for (const [file, label] of [
+    ["server/rules/pack03-powershell-advanced-attacks.ts", "the high band"],
+    ["server/cloudDetectionRules.ts", "the medium band"],
+  ]) {
+    const src = read(file);
+    const at = src.indexOf("GuardDuty");
+    ok(at >= 0 && /sample=true\|archived=true\|GeneratedFinding/.test(src),
+      `930: ${label} of GuardDuty findings excludes samples, archived findings and the placeholder resources`);
+  }
+
+  // The two withdrawals and the two renames are declared, so no row is orphaned.
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    const rules = stripComments(readRuleSource());
+    for (const [from, to] of [
+      ["AWS EC2 Snapshot Exfiltration", "A Disk Image Was Shared Outside This AWS Account"],
+      ["AWS Access Key Used from New Geographic Location", "AWS Says One of Your Access Keys Is Being Misused"],
+    ]) {
+      ok(new RegExp(`"${from}":\\s*"${to}"`).test(oob),
+        `930: "${from}" is declared RENAMED to "${to}", so the row keeps its id and its alerts`);
+      ok(!rules.includes(`name: "${from}"`), `930: …and "${from}" is gone from the packs`);
+      ok(rules.includes(`name: "${to}"`), `930: …and "${to}" is what the packs now ship`);
+    }
+    for (const name of ["AWS EC2 Snapshot Copied to Another Account", "AWS Elastic IP Reassigned to Unknown Instance"]) {
+      ok(new RegExp(`"${name}":\\s*null`).test(oob),
+        `930: "${name}" is declared withdrawn, so its rows are withdrawn rather than orphaned`);
+      ok(!rules.includes(`name: "${name}"`), `930: …and "${name}" is gone from the packs`);
+    }
   }
 }
 

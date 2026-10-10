@@ -136,6 +136,30 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1377.0 ─────────────────────────────────────────────────────────────
+  // THE AWS DISK-IMAGE AND CREDENTIAL CLUSTER, measured against eleven real CloudTrail
+  // and GuardDuty records before anything was touched.
+  //
+  // "AWS EC2 Snapshot Exfiltration" was named for the right finding and read the
+  // wrong thing. Its pattern `ModifySnapshotAttribute.*add.*userId` looks like it
+  // inspects the grantee; in fact `sourceIPAddress` supplies "add" and `userIdentity`
+  // supplies "userId" on EVERY CloudTrail record, so the chain was satisfied by the
+  // envelope — and it fired on the REMEDIATION, somebody taking a public share back.
+  // Renamed to what it now reads: the direction and the grantee.
+  "AWS EC2 Snapshot Exfiltration": "A Disk Image Was Shared Outside This AWS Account",
+  // "AWS EC2 Snapshot Copied to Another Account" was the same finding written a second
+  // time, with five chains all demanding the record SAY the destination was external.
+  // CloudTrail writes a twelve-digit account id; "external" is arithmetic on it.
+  "AWS EC2 Snapshot Copied to Another Account": null,
+  // "AWS Access Key Used from New Geographic Location" asked for a word about HISTORY
+  // that no record carries and this engine cannot supply. GuardDuty computes that
+  // baseline per account and publishes the verdict, so the rule now carries it and
+  // names the key to rotate.
+  "AWS Access Key Used from New Geographic Location": "AWS Says One of Your Access Keys Is Being Misused",
+  // "AWS Elastic IP Reassigned to Unknown Instance" needed an instance inventory and a
+  // record of which address belongs where. This product keeps neither, and moving an
+  // elastic IP is what every blue/green deployment does.
+  "AWS Elastic IP Reassigned to Unknown Instance": null,
   // ── 2.1376.0 ─────────────────────────────────────────────────────────────
   // TWO RENAMES AND ONE WITHDRAWAL, all three because the name promised a judgement or
   // a measurement the product cannot make.

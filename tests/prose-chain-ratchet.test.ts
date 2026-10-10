@@ -23,7 +23,17 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of this batch: 294 → 291. Three left the class, all three because the
+// The count as of this batch: 291 → 287. Four left the class, and the two headline
+// rules are opposite failures of one kind — a pattern that looks like it reads a field
+// and does not. `ModifySnapshotAttribute.*add.*userId` was satisfied by
+// `sourceIPAddress` ("add") and `userIdentity` ("userId"), two fields present on EVERY
+// CloudTrail record, so it fired on the envelope and on the revocation; while
+// `AKIA[0-9A-Z]{16}` matched the key id AWS stamps on every API call, turning a plain
+// `DescribeInstances` into two criticals. The other two asked for words no record
+// carries: that a snapshot copy was "external", and that a key had been used from a
+// "new" country.
+//
+// Before that: 294 → 291. Three left the class, all three because the
 // rule asked a record to state a fact that exists only OUTSIDE the record: that an
 // access was beyond a vendor's CONTRACT (no vendor register is ingested, and a
 // contract is a document in somebody's drawer), and that a sign-in was AFTER HOURS
@@ -110,7 +120,7 @@ import { execFileSync } from "child_process";
 // extension install and the USB mass-storage transfer, both rewritten onto
 // evidence — and "Browser Extension Persistence Installation", a third prose
 // rule, was withdrawn outright rather than rewritten.
-const BASELINE = 291;
+const BASELINE = 287;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
