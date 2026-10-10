@@ -932,6 +932,13 @@ superuser):
 GRANT pg_read_all_stats TO exsiem;   -- the role in your DATABASE_URL
 ```
 
+A verification environment needs it too, not just production.
+`tests/audit-seal-late-arrival.test.ts` proves the back-dating detection, which
+cannot be proven without it — so run as a role that lacks the grant, the gate
+refuses up front with that exact statement rather than failing five assertions
+that read as the product missing a back-dated write (EXSIEM-106-010). CI's
+`http-integration` lane grants it when it creates its database.
+
 Without it, every other backend's transaction start reads NULL, and a bound
 derived from that would be the sealer's own transaction — far too new, turning
 every honest late arrival into a tamper alarm. So when the sealer cannot observe

@@ -195,6 +195,33 @@ function hmac(s: string): string {
 }
 
 /** Whether tamper-evidence is actually in force. */
+/**
+ * Can THIS role see other backends' transactions in pg_stat_activity?
+ *
+ * One text, two readers (EXSIEM-106-010). The sealer asks this inside its own
+ * transaction, together with the snapshot xmax and the oldest open transaction,
+ * so it cannot call the probe below — but it must not ask a DIFFERENT question
+ * either. The answer decides whether a checkpoint records a back-dating bound at
+ * all, so a test or a deployment check that re-implements it can drift from what
+ * the sealer actually does.
+ */
+export const BACKEND_OBSERVABILITY_SQL =
+  "(pg_has_role(current_user, 'pg_read_all_stats', 'MEMBER')"
+  + " OR COALESCE((SELECT rolsuper FROM pg_roles WHERE rolname = current_user), false))";
+
+/**
+ * Whether this deployment's audit trail can PROVE an honest late arrival.
+ *
+ * False means every checkpoint records no back-dating bound, so verification
+ * reports rows stamped inside a sealed range rather than judging them — correct,
+ * and weaker. `GRANT pg_read_all_stats TO <role>` turns it on; the seal's own
+ * header says why, and docs/CONFIGURATION.md says it where an operator looks.
+ */
+export async function canObserveOtherBackends(): Promise<boolean> {
+  const res: any = await db.execute(sql.raw(`SELECT ${BACKEND_OBSERVABILITY_SQL} AS ok`));
+  return ((res.rows ?? res)[0] ?? {}).ok === true;
+}
+
 export function auditSealEnabled(): boolean {
   return SIGN_KEY !== null;
 }
@@ -412,8 +439,7 @@ export async function sealAuditLog(): Promise<{ seq: number; rowCount: number; c
     // see them it records no bound at all rather than a wrong one.
     const horizonRes: any = await tx.execute(sql`
       SELECT (pg_snapshot_xmax(pg_current_snapshot())::text::numeric % 4294967296)::bigint::text AS seal_xid,
-             (pg_has_role(current_user, 'pg_read_all_stats', 'MEMBER')
-              OR COALESCE((SELECT rolsuper FROM pg_roles WHERE rolname = current_user), false)) AS can_observe_backends,
+             ${sql.raw(BACKEND_OBSERVABILITY_SQL)} AS can_observe_backends,
              to_char((SELECT min(xact_start) FROM pg_stat_activity WHERE xact_start IS NOT NULL), ${TS_FMT}) AS oldest_open_xact
     `);
     const horizon = (horizonRes.rows ?? horizonRes)[0] ?? {};
