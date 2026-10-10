@@ -2384,7 +2384,26 @@ export function parseWebAccessLog(line: string): NormalizedLog | null {
     timestamp: vendorTime(m[3].replace(/\//g, " ").replace(":", " ")),
     source: "webserver",
     level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
-    category: status === 401 || status === 403 ? "authentication" : "web",
+    // A web request is a WEB event whatever it answered. This read
+    // `status === 401 || status === 403 ? "authentication" : "web"`, with no
+    // comment, and it rewrote the event's KIND from its OUTCOME — the one thing
+    // tests/an-event-says-what-kind-it-is-and-says-it-once.test.ts exists to
+    // stop. The cost was not cosmetic: `category` becomes ECS
+    // `event.category`, the OCSF classifier takes authentication (P6) ahead of
+    // HTTP (P9), and so an nginx `GET /admin/config.php 403` exported as an
+    // OCSF Authentication event with NO url, NO http_request and NO
+    // http_response — the request itself, which is the whole evidence of
+    // forced browsing, dropped from the export
+    // (tests/universal-normalization.test.ts section 6). It also put every
+    // 401/403 into the authentication facet, so a scanner walking an estate's
+    // admin paths read as an authentication-failure spike.
+    //
+    // 403 is not an authentication attempt at all — it is authorization
+    // refusing an already-identified caller — and a 401 is a challenge, not a
+    // credential failure. The status is not lost: it is on `level` (warn), in
+    // the message, and typed in the ECS tree as http.response.status_code,
+    // which is where a rule about 401/403 should read it.
+    category: "web",
     message: `${m[4]} ${m[5]} ${status} ${m[7]}${refPart}${uaPart}`,
     sourceIp: safeIp(m[1]),
     user: safeUser(m[2] !== "-" ? m[2] : undefined),
