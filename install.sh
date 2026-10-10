@@ -2266,7 +2266,10 @@ build_source_stamp() {
     [[ -r "$INSTALL_DIR/VERSION" ]] && _v="$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION" 2>/dev/null || echo unknown)"
     [[ -n "$_v" ]] || _v="unknown"
     if [[ -d "$INSTALL_DIR/.git" ]]; then
-        _rev="$(git -C "$INSTALL_DIR" rev-parse --short HEAD 2>/dev/null || echo nogit)"
+        # Hooks and repository config off: $INSTALL_DIR belongs to the service
+        # account, and even rev-parse honours core.fsmonitor, which executes
+        # (EXSIEM-106-001). The stamp is worth a short sha, not root execution.
+        _rev="$(git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -C "$INSTALL_DIR" rev-parse --short HEAD 2>/dev/null || echo nogit)"
     fi
     printf '%s %s' "$_v" "$_rev"
 }
@@ -2439,12 +2442,31 @@ setup_application() {
         # An existing git checkout and no local source → try to update from
         # origin. Tolerate an unreachable/private repo: keep the code on disk.
         print_status "Updating existing installation from GitHub..."
-        cd "$INSTALL_DIR"
-        if git fetch --depth=1 origin main 2>/dev/null; then
-            git reset --hard origin/main   # avoids merge conflicts on local diffs
+        # EXSIEM-106-001, same vector as exsiem-update's: this used to run
+        # `git fetch` and `git reset --hard` as ROOT inside $INSTALL_DIR, which on a
+        # re-run already belongs to the service account. `reset --hard` applies the
+        # tree's own .gitattributes filter drivers, and fetch honours its
+        # credential.helper and core.fsmonitor — all of them exec, all of them
+        # writable by that account. Clone into a root-owned staging directory with
+        # hooks off and sync the result in, exactly as the update helper now does.
+        local _inst_stage_root="" _inst_stage=""
+        _inst_stage_root="$(mktemp -d)" || _inst_stage_root=""
+        if [[ -n "$_inst_stage_root" ]]; then
+            chmod 700 "$_inst_stage_root"
+            _inst_stage="$_inst_stage_root/repo"
+            if git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat \
+                   -c credential.helper= -c protocol.ext.allow=never \
+                   clone --depth 1 "$GITHUB_REPO" "$_inst_stage" 2>/dev/null \
+               && [[ -f "$_inst_stage/package.json" && -d "$_inst_stage/server" ]]; then
+                sync_source_tree "$_inst_stage" "$INSTALL_DIR"
+            else
+                print_warning "Could not reach $GITHUB_REPO (private/offline) — keeping the code already in $INSTALL_DIR"
+            fi
+            rm -rf "$_inst_stage_root"
         else
-            print_warning "Could not reach $GITHUB_REPO (private/offline) — keeping the code already in $INSTALL_DIR"
+            print_warning "Could not create a staging directory — keeping the code already in $INSTALL_DIR"
         fi
+        cd "$INSTALL_DIR"
     else
         # No local source found — fall back to cloning. The repo may be private;
         # if the clone fails, tell the operator to run from the downloaded source.
@@ -4433,16 +4455,46 @@ cp -P "$INSTALL_DIR/.env"        "$BACKUP_DIR/.env"           2>/dev/null || tru
 cp "$INSTALL_DIR/VERSION"        "$BACKUP_DIR/VERSION"        2>/dev/null || true
 cp -r "$INSTALL_DIR/scripts"     "$BACKUP_DIR/scripts"        2>/dev/null || true
 
-# Save current git commit for rollback
-cd "$INSTALL_DIR"
-# git >= 2.35.2 refuses to operate in a checkout owned by another uid ("dubious
-# ownership"), and this helper runs as root in the service user's tree: rev-parse
-# silently wrote an EMPTY git-commit.txt (so rollback restored nothing) and the
-# fetch below died with a misleading "could not reach GitHub". Trust the install
-# directory explicitly for root before any git command.
-git config --global --add safe.directory "$INSTALL_DIR" 2>/dev/null || true
-git rev-parse HEAD > "$BACKUP_DIR/git-commit.txt" 2>/dev/null || true
-git log --oneline -1 > "$BACKUP_DIR/git-log.txt" 2>/dev/null || true
+# Save the current commit for rollback, WITHOUT running git in this tree.
+#
+# EXSIEM-106-001. $INSTALL_DIR is handed to the service account (the chown below,
+# and npm's own postinstall hooks run as that account), so everything git reads
+# for behaviour there is attacker-controlled: .git/hooks/* (post-merge,
+# post-checkout, pre-commit), .git/config (core.fsmonitor, credential.helper,
+# core.pager) and .gitattributes filter/diff drivers. Every one of those is an
+# EXECUTION vector, and this helper runs as root — a service-account compromise
+# became root on the next `sudo exsiem-update`. Worse, the line that used to sit
+# here added $INSTALL_DIR to root's GLOBAL safe.directory list, switching off the
+# one protection git ships for precisely this situation, permanently.
+#
+# Reading .git/HEAD and the ref it names is a plain file read: it executes
+# nothing. The ref name is shape-checked before it is used as a path, and the
+# result is reduced to hex, so a crafted HEAD cannot escape the .git directory
+# or smuggle anything into git-commit.txt.
+_head_commit() {
+    local _h _ref
+    [ -f "$INSTALL_DIR/.git/HEAD" ] || return 0
+    _h=$(head -c 256 "$INSTALL_DIR/.git/HEAD" 2>/dev/null | tr -d '\r\n')
+    case "$_h" in
+        ref:*)
+            _ref="${_h#ref: }"
+            case "$_ref" in
+                refs/*) : ;;
+                *) return 0 ;;
+            esac
+            case "$_ref" in
+                *..*|*' '*) return 0 ;;
+            esac
+            if [ -f "$INSTALL_DIR/.git/$_ref" ]; then
+                head -c 64 "$INSTALL_DIR/.git/$_ref" 2>/dev/null | tr -dc '0-9a-f'
+            elif [ -f "$INSTALL_DIR/.git/packed-refs" ]; then
+                awk -v r="$_ref" '$2 == r { print $1; exit }' "$INSTALL_DIR/.git/packed-refs" 2>/dev/null | tr -dc '0-9a-f'
+            fi
+            ;;
+        *) printf '%s' "$_h" | tr -dc '0-9a-f' ;;
+    esac
+}
+_head_commit > "$BACKUP_DIR/git-commit.txt" 2>/dev/null || true
 
 # DB dump (schema only — data stays in PostgreSQL, no wipe risk)
 # Strip scheme://user:pass@host:port/ then drop any ?params — handles passwords
@@ -4463,75 +4515,79 @@ log "Rollback point saved. To roll back: sudo exsiem-rollback $TIMESTAMP"
 echo "$TIMESTAMP" > "$BACKUP_ROOT/last-update-timestamp"
 
 # ── Step 2: Bring in new code without touching customer files ──────────────────
-if [[ -n "$SRC_DIR" ]]; then
-    # ---- Local source path (private repo / air-gapped) ----------------------
-    SRC_DIR="${SRC_DIR%/}"
-    [[ -d "$SRC_DIR" ]]                 || die "Source not found: $SRC_DIR"
-    [[ -f "$SRC_DIR/package.json" ]]    || die "Not an ExSIEM source tree (no package.json): $SRC_DIR"
-    if [[ ! -d "$SRC_DIR/server" || ! -d "$SRC_DIR/client" ]]; then
-        die "Doesn't look like an ExSIEM source tree (missing server/ or client/): $SRC_DIR"
-    fi
-    log "Updating from local source: $SRC_DIR"
-    # Sync code over the install dir. --delete removes files dropped upstream but
-    # we exclude all customer state (.env, logs, node_modules, .git, uploads).
-    # rsync is the fast path; fall back to tar when it is not installed so an
-    # update on a minimal host doesn't silently no-op (same guard as install.sh's
-    # sync_source_tree).
-    # Same runtime-state list as SYNC_EXCLUDES in install.sh's sync_source_tree.
-    _upd_excludes=('.git' '.env' 'logs' 'node_modules' 'uploads' 'backups' '.ingest-spool' '.exsiem-state' '.cluster-node' 'data/geoip')
-    if command -v rsync >/dev/null 2>&1; then
-        _rex=(); for _e in "${_upd_excludes[@]}"; do _rex+=(--exclude="$_e"); done
-        rsync -a --delete "${_rex[@]}" "$SRC_DIR/" "$INSTALL_DIR/" \
-            || die "Failed to copy source from $SRC_DIR"
-    else
-        warn "rsync not found; using tar fallback to update source tree"
-        _tex=(); for _e in "${_upd_excludes[@]}"; do _tex+=(--exclude="./$_e"); done
-        { ( cd "$SRC_DIR" && tar "${_tex[@]}" -cf - . ) | ( cd "$INSTALL_DIR" && tar -xf - ); } \
-            || die "Failed to copy source from $SRC_DIR"
-        _pr=(); _f=1
-        for _e in "${_upd_excludes[@]}"; do [ "$_f" = 1 ] && _f=0 || _pr+=(-o); _pr+=(-path "./$_e"); done
-        ( cd "$INSTALL_DIR" && find . -mindepth 1 \( "${_pr[@]}" \) -prune -o -print ) \
-            | while IFS= read -r _rel; do
-                _rel="${_rel#./}"; [ -z "$_rel" ] && continue
-                [ -e "$SRC_DIR/$_rel" ] || rm -rf "$INSTALL_DIR/$_rel"
-              done
-    fi
-else
-    # ---- Git path (public repo) ---------------------------------------------
+# EXSIEM-106-001. Both paths end in the SAME sync: a trusted tree is copied over
+# $INSTALL_DIR with customer state excluded. What changed is where the git path
+# gets its trusted tree. It used to run `git fetch` and `git merge` as ROOT inside
+# $INSTALL_DIR — a directory the service account owns — so a planted
+# .git/hooks/post-merge (or core.fsmonitor, or a .gitattributes filter driver) ran
+# as root on the next update. The later script-hash snapshot did not help: it is
+# taken AFTER this, and it covers two shell files, not git's own hook surface.
+# Root now clones into a staging directory it owns, with hooks off, and the
+# service user's .git is never read by a git command again.
+if [[ -z "$SRC_DIR" ]]; then
+    # ---- Git path (public repo), staged under root ---------------------------
     log "Fetching latest ExSIEM code from GitHub..."
-    cd "$INSTALL_DIR"
+    _stage_root="$BACKUP_ROOT/update-staging"
+    rm -rf "$_stage_root" || die "Could not clear the staging directory $_stage_root"
+    mkdir -p "$_stage_root" || die "Could not create the staging directory $_stage_root"
+    chown root:root "$_stage_root" 2>/dev/null || true
+    chmod 700 "$_stage_root"
+    _stage="$_stage_root/repo"
+    # A fresh clone from the remote carries no hooks and no local config, so there
+    # is nothing to execute — and the flags hold even if a future change stages
+    # from somewhere less pristine. core.hooksPath=/dev/null is the one that stops
+    # post-merge/post-checkout; the others close the exec vectors that live in
+    # repository configuration rather than in hooks.
+    _git_safe=(git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c credential.helper= -c protocol.ext.allow=never)
+    "${_git_safe[@]}" clone --depth 1 "https://github.com/Arkus626/ExSIEM-fixed.git" "$_stage" 2>/dev/null \
+        || die "Could not clone from GitHub (the repo may be private). Download the new release and re-run:  sudo exsiem-update --source /path/to/ExSIEM-fixed-main"
+    # The rollback point is the commit we are LEAVING, read from the install tree
+    # without git (see _head_commit). What we just cloned is where we are going,
+    # and it is recorded for the operator rather than for rollback.
+    "${_git_safe[@]}" -C "$_stage" log --oneline -1 > "$BACKUP_DIR/git-log-incoming.txt" 2>/dev/null || true
+    SRC_DIR="$_stage"
+    _STAGED_FROM_GIT=1
+else
+    # ---- Local source path (private repo / air-gapped) ----------------------
+    log "Updating from local source: $SRC_DIR"
+fi
 
-    # If installed from local source (rsync), the .git dir won't be present.
-    # Initialize the repo and set the remote so git-based updates work.
-    if [[ ! -d "$INSTALL_DIR/.git" ]]; then
-        warn "No git repo found in $INSTALL_DIR — initializing from GitHub..."
-        git init 2>/dev/null
-        git remote add origin "https://github.com/Arkus626/ExSIEM-fixed.git" 2>/dev/null || true
-    fi
+SRC_DIR="${SRC_DIR%/}"
+[[ -d "$SRC_DIR" ]]                 || die "Source not found: $SRC_DIR"
+[[ -f "$SRC_DIR/package.json" ]]    || die "Not an ExSIEM source tree (no package.json): $SRC_DIR"
+if [[ ! -d "$SRC_DIR/server" || ! -d "$SRC_DIR/client" ]]; then
+    die "Doesn't look like an ExSIEM source tree (missing server/ or client/): $SRC_DIR"
+fi
+# Sync code over the install dir. --delete removes files dropped upstream but
+# we exclude all customer state (.env, logs, node_modules, .git, uploads).
+# rsync is the fast path; fall back to tar when it is not installed so an
+# update on a minimal host doesn't silently no-op (same guard as install.sh's
+# sync_source_tree).
+# Same runtime-state list as SYNC_EXCLUDES in install.sh's sync_source_tree.
+_upd_excludes=('.git' '.env' 'logs' 'node_modules' 'uploads' 'backups' '.ingest-spool' '.exsiem-state' '.cluster-node' 'data/geoip')
+if command -v rsync >/dev/null 2>&1; then
+    _rex=(); for _e in "${_upd_excludes[@]}"; do _rex+=(--exclude="$_e"); done
+    rsync -a --delete "${_rex[@]}" "$SRC_DIR/" "$INSTALL_DIR/" \
+        || die "Failed to copy source from $SRC_DIR"
+else
+    warn "rsync not found; using tar fallback to update source tree"
+    _tex=(); for _e in "${_upd_excludes[@]}"; do _tex+=(--exclude="./$_e"); done
+    { ( cd "$SRC_DIR" && tar "${_tex[@]}" -cf - . ) | ( cd "$INSTALL_DIR" && tar -xf - ); } \
+        || die "Failed to copy source from $SRC_DIR"
+    _pr=(); _f=1
+    for _e in "${_upd_excludes[@]}"; do [ "$_f" = 1 ] && _f=0 || _pr+=(-o); _pr+=(-path "./$_e"); done
+    ( cd "$INSTALL_DIR" && find . -mindepth 1 \( "${_pr[@]}" \) -prune -o -print ) \
+        | while IFS= read -r _rel; do
+            _rel="${_rel#./}"; [ -z "$_rel" ] && continue
+            [ -e "$SRC_DIR/$_rel" ] || rm -rf "$INSTALL_DIR/$_rel"
+          done
+fi
 
-    # Stash any local modifications (customer may have edited files)
-    STASHED=0
-    if ! git diff --quiet HEAD 2>/dev/null; then
-        warn "Local changes detected — stashing before update..."
-        git stash push -m "exsiem-update-${TIMESTAMP}" 2>/dev/null && STASHED=1 || \
-            warn "Could not stash local changes — continuing anyway"
-    fi
-
-    # Fetch and merge (not reset --hard — preserves any intentional local files)
-    git fetch origin main 2>/dev/null || die "Could not reach GitHub (the repo may be private). Download the new release and re-run:  sudo exsiem-update --source /path/to/ExSIEM-fixed-main"
-    git merge origin/main --no-edit 2>/dev/null || {
-        warn "Merge conflict detected. Attempting safe resolution..."
-        # Auto-resolve conflicts by preferring upstream for code files, keeping local .env
-        git checkout --theirs -- . 2>/dev/null || true
-        git checkout HEAD -- .env 2>/dev/null || true
-        git add -A 2>/dev/null || true
-        git commit -m "Update to latest ExSIEM (auto-resolved conflicts)" --no-edit 2>/dev/null || true
-    }
-
-    # Re-apply stash if we stashed
-    if [[ $STASHED -eq 1 ]]; then
-        git stash pop 2>/dev/null || warn "Could not re-apply local stash — check git stash list"
-    fi
+# The staging clone is root-owned and transient: it has served its purpose once
+# the tree is in place, and leaving it would hand the next compromise a root-owned
+# copy to tamper with between runs.
+if [[ -n "${_STAGED_FROM_GIT:-}" ]]; then
+    rm -rf "$_stage_root" 2>/dev/null || warn "Could not remove the staging directory $_stage_root"
 fi
 
 # Restore .env (never let either path overwrite it) and fix ownership
@@ -5039,10 +5095,44 @@ _stop_service
 
 cd "$INSTALL_DIR"
 
-# Restore git commit
-COMMIT=$(cat "$BACKUP_DIR/git-commit.txt" 2>/dev/null)
+# Restore the code at the pre-update commit.
+#
+# EXSIEM-106-001. This used to be `git checkout "$COMMIT"` run as ROOT inside
+# $INSTALL_DIR — the service account's own directory — so a planted
+# .git/hooks/post-checkout executed as root on the one command an operator reaches
+# for when everything else has already gone wrong. Root clones the commit into a
+# directory it owns, with hooks off, and copies the tree in; the service user's
+# .git is never handed to a git command.
+COMMIT=$(cat "$BACKUP_DIR/git-commit.txt" 2>/dev/null | tr -dc '0-9a-f')
 if [[ -n "$COMMIT" ]]; then
-    git checkout "$COMMIT" 2>/dev/null || echo -e "${YELLOW}Warning: could not restore git state${NC}"
+    _rb_stage_root="$BACKUP_ROOT/rollback-staging"
+    rm -rf "$_rb_stage_root" 2>/dev/null
+    if mkdir -p "$_rb_stage_root" 2>/dev/null; then
+        chown root:root "$_rb_stage_root" 2>/dev/null || true
+        chmod 700 "$_rb_stage_root"
+        _rb_stage="$_rb_stage_root/repo"
+        _rb_git=(git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c credential.helper= -c protocol.ext.allow=never)
+        if "${_rb_git[@]}" clone --no-checkout "https://github.com/Arkus626/ExSIEM-fixed.git" "$_rb_stage" 2>/dev/null \
+           && "${_rb_git[@]}" -C "$_rb_stage" checkout --detach "$COMMIT" 2>/dev/null \
+           && [[ -f "$_rb_stage/package.json" && -d "$_rb_stage/server" ]]; then
+            # Same exclusions the update's sync uses: customer state stays put.
+            _rb_excludes=('.git' '.env' 'logs' 'node_modules' 'uploads' 'backups' '.ingest-spool' '.exsiem-state' '.cluster-node' 'data/geoip')
+            if command -v rsync >/dev/null 2>&1; then
+                _rbx=(); for _e in "${_rb_excludes[@]}"; do _rbx+=(--exclude="$_e"); done
+                rsync -a --delete "${_rbx[@]}" "$_rb_stage/" "$INSTALL_DIR/" \
+                    || echo -e "${YELLOW}Warning: could not restore the code at $COMMIT${NC}"
+            else
+                _rbt=(); for _e in "${_rb_excludes[@]}"; do _rbt+=(--exclude="./$_e"); done
+                { ( cd "$_rb_stage" && tar "${_rbt[@]}" -cf - . ) | ( cd "$INSTALL_DIR" && tar -xf - ); } \
+                    || echo -e "${YELLOW}Warning: could not restore the code at $COMMIT${NC}"
+            fi
+        else
+            echo -e "${YELLOW}Warning: could not fetch $COMMIT from GitHub — the code is unchanged; .env, VERSION and scripts are still restored below${NC}"
+        fi
+        rm -rf "$_rb_stage_root" 2>/dev/null || true
+    else
+        echo -e "${YELLOW}Warning: could not create $_rb_stage_root — skipping the code restore${NC}"
+    fi
 fi
 
 # Restore .env (symlink-safe — see _safe_restore)

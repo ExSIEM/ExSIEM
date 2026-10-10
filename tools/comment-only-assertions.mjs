@@ -76,8 +76,35 @@ if (has("--list")) { console.log(`${files.length} source-reading test file(s)`);
 // not yet committed is exactly what you want measured).
 const scratch = mkdtempSync(join(process.env.COMMENT_SCAN_TMP ?? tmpdir(), "no-comments-"));
 process.on("exit", () => { if (!has("--keep")) rmSync(scratch, { recursive: true, force: true }); });
-const tracked = execFileSync("git", ["-C", ROOT, "ls-files", "-co", "--exclude-standard"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
-  .split("\n").filter(Boolean);
+//
+// EXSIEM-106-011: `git ls-files` is how "the working tree, minus what is
+// ignored" is enumerated, and it needs a repository. Unpacked from a release
+// ZIP there is none, and the raw failure was an opaque git error on a tool whose
+// job has nothing to do with version control — the 2.1374.0 retest spent a
+// prerequisite round discovering that a temporary index fixed it. Say so
+// instead. Deliberately NOT falling back to a directory walk: the set would
+// differ from git's (build output, local scratch files, anything ignored), and a
+// scan whose file set silently depends on how it was invoked is not a gate.
+let tracked;
+try {
+  tracked = execFileSync("git", ["-C", ROOT, "ls-files", "-co", "--exclude-standard"],
+    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] })
+    .split("\n").filter(Boolean);
+} catch (err) {
+  const why = String(err?.stderr ?? err?.message ?? err).trim().split("\n")[0];
+  console.error(`[comment-scan] cannot list the working tree: ${why}`);
+  console.error("[comment-scan]");
+  console.error("[comment-scan] This scan mirrors the WORKING TREE minus ignored files, which it reads from");
+  console.error("[comment-scan] `git ls-files -co --exclude-standard`. That needs a git repository — so run it");
+  console.error(`[comment-scan] from a checkout, or give ${ROOT} a temporary index:`);
+  console.error("[comment-scan]");
+  console.error("[comment-scan]     git init -q && git add -A        # a local index; nothing is committed or pushed");
+  console.error("[comment-scan]");
+  console.error("[comment-scan] It is not falling back to a directory walk on purpose: that set would include");
+  console.error("[comment-scan] build output and local scratch files, so the scan's file set would depend on how");
+  console.error("[comment-scan] it was started.");
+  process.exit(1);
+}
 for (const rel of tracked) {
   const from = join(ROOT, rel);
   if (!existsSync(from) || statSync(from).isDirectory()) continue;

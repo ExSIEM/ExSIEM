@@ -17,7 +17,10 @@
  * slow one.
  */
 if (!process.env.DATABASE_URL) {
-  console.log("⚠️  DATABASE_URL not set — skipping (runs in the db-simulation CI job).");
+  // "runs in the db-simulation CI job" was not true: no step names this file,
+  // it runs through the unwired-gates catch-all. requireLiveDb fails CI rather
+  // than reporting a pass for an exercise that did not happen.
+  requireLiveDb("the content-seeding idempotence exercise");
   process.exit(0);
 }
 if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "x".repeat(48);
@@ -25,6 +28,7 @@ if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "x".re
 process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
 
 import { sql } from "drizzle-orm";
+import { requireLiveDb } from "./_require-live-db";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

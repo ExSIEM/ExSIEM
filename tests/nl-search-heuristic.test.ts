@@ -323,7 +323,18 @@ async function main(): Promise<void> {
     const routes = read("server/routes.ts");
     ok(/import \{ translateNaturalLanguageToExQL[^}]*\} from "\.\/nlHeuristicTranslator"/.test(routes) && !/function translateNaturalLanguageToExQL\(/.test(routes),
       "routes.ts imports the translator from its module and no longer defines one");
-    const perform = routes.slice(routes.indexOf("async function performAiLogSearch"), routes.indexOf("function validateExplicitSearchBounds"));
+    // EXSIEM-106-008: the end anchor used to be `function
+    // validateExplicitSearchBounds`, which moved to
+    // server/routes/searchWindowContract.ts — and indexOf returning -1 does not
+    // fail, it makes slice() run to one character before the end of the source,
+    // so every pin below would have kept passing against the WHOLE file. That is
+    // the exact "assertion scoped file-wide" shape CLAUDE.md names, so the
+    // anchors are asserted found before anything is asserted about the slice.
+    const _performAt = routes.indexOf("async function performAiLogSearch");
+    const _performEnd = routes.indexOf("function buildThreatAnalysis(result: any)");
+    ok(_performAt > 0 && _performEnd > _performAt,
+      `performAiLogSearch's body was located before anything is pinned in it  [${_performAt}..${_performEnd}]`);
+    const perform = routes.slice(_performAt, _performEnd);
     ok(/generateExQL\(query, tenantId, filters\.userId, aiDiag\)/.test(perform) && !/aiAllowed && tenantId\)/.test(perform),
       "the model is consulted for a null tenant too — the guard that skipped it is gone");
     ok(/recordSuccessfulGeneration\(query, aiGenerated\.exql,/.test(perform) && !/recordSuccessfulGeneration\(query, exqlQuery,/.test(perform),

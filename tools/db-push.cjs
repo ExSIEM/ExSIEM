@@ -181,7 +181,78 @@ async function sweepInvalidIndex(client, name) {
     return false;
   }
 }
-module.exports = { snapshotIndexes, restoreDroppedIndexes, sweepInvalidIndex, pushFingerprint, urlWithLockTimeout };
+/**
+ * ONE MIGRATION AT A TIME, FOR THE WHOLE CHAIN (EXSIEM-106-005).
+ *
+ * This command is a CHAIN, not a statement: ensure extensions → read the push
+ * ledger → snapshot every non-constraint index → drizzle-kit push → restore
+ * what the push dropped → record the fingerprint → verify the sentinel tables →
+ * apply-sql-migrations.cjs. The only serialization it had was per-STATEMENT:
+ * lock_timeout=3s with three retries, which is there to stop a migration
+ * parking ingest and does nothing about a second migration.
+ *
+ * Two copies running at once is the normal case, not an edge one. Helm runs
+ * this as an init container, so every pod of a `replicaCount: 3` install runs
+ * the chain; a rollout does it again. The chart's own values.yaml said so and
+ * asked the operator to work around it: "Two pods pushing the same brand-new
+ * schema at once can trip over each other's DDL and restart — install with
+ * replicaCount: 1 the first time against an empty database, then scale."
+ *
+ * The interleavings are worse than a restart. Pod A snapshots the index
+ * catalogue; pod B's push DROPS indexes; pod A restores from its stale
+ * snapshot while B restores from its own; either may record the fingerprint
+ * while the other has applied nothing, and a recorded fingerprint makes every
+ * LATER upgrade skip the push entirely (the skip is the whole point of the
+ * fingerprint). An unapplied push marked as done is schema drift that no
+ * subsequent run looks for.
+ *
+ * So the chain takes a SESSION-level advisory lock, held by a connection of its
+ * own from before the first statement to process exit. The second copy waits,
+ * then finds the fingerprint already recorded and skips — which is exactly what
+ * the first copy's work means. This covers every deployment shape (Helm init
+ * containers, both Compose stacks' migrate service, install.sh, a hand-run
+ * `npm run db:push`), which is why it is here rather than in a Helm hook.
+ *
+ * The wait is bounded and loud: pg_try_advisory_lock in a loop rather than
+ * pg_advisory_lock, because a blocking wait inherits nothing to report and
+ * `lock_timeout` does not bound advisory locks anyway. A session lock needs no
+ * unlock path — Postgres releases it when the connection ends, including on
+ * every process.exit() below and on a crash.
+ */
+const MIGRATION_CHAIN_LOCK_KEY = 0x45585349; // "EXSI"
+const CHAIN_LOCK_WAIT_MS = Math.max(0, Number(process.env.MIGRATION_CHAIN_LOCK_WAIT_MS ?? 900_000));
+
+async function acquireMigrationChainLock(url) {
+  const { Client } = require("pg");
+  // The RAW url: lock_timeout must not bound this wait, and the session must
+  // outlive every statement below.
+  const client = new Client({ connectionString: url });
+  await client.connect();
+  const startedAt = Date.now();
+  let announced = false;
+  for (;;) {
+    const r = await client.query("SELECT pg_try_advisory_lock($1) AS got", [MIGRATION_CHAIN_LOCK_KEY]);
+    if (r.rows[0] && r.rows[0].got === true) {
+      if (announced) console.log(`[db:push] got the migration lock after ${Math.round((Date.now() - startedAt) / 1000)}s`);
+      return client;
+    }
+    if (!announced) {
+      console.log("[db:push] another migration is running — waiting for it rather than racing it.");
+      console.log(`[db:push]   (giving up after ${Math.round(CHAIN_LOCK_WAIT_MS / 1000)}s; MIGRATION_CHAIN_LOCK_WAIT_MS changes that)`);
+      announced = true;
+    }
+    if (Date.now() - startedAt >= CHAIN_LOCK_WAIT_MS) {
+      await client.end().catch(() => {});
+      console.error(`[db:push] ABORTED: another migration has held the lock for ${Math.round(CHAIN_LOCK_WAIT_MS / 1000)}s. Nothing was applied.`);
+      console.error("[db:push] A migration that long is either very large or stuck. Check the other pod/container before raising MIGRATION_CHAIN_LOCK_WAIT_MS.");
+      process.exit(1);
+    }
+    await new Promise((r2) => setTimeout(r2, 1000));
+  }
+}
+
+module.exports = { snapshotIndexes, restoreDroppedIndexes, sweepInvalidIndex, pushFingerprint, urlWithLockTimeout,
+  acquireMigrationChainLock, MIGRATION_CHAIN_LOCK_KEY };
 
 async function main() {
   const url = process.env.DATABASE_URL;
@@ -189,6 +260,11 @@ async function main() {
     console.error("[db:push] DATABASE_URL is not set — cannot bootstrap extensions or push schema.");
     process.exit(1);
   }
+
+  // Before ANY of the chain below — see acquireMigrationChainLock. Held to
+  // process exit; `_chainLock` exists so the connection is not collected.
+  const _chainLock = await acquireMigrationChainLock(url);
+  void _chainLock;
 
   // Required extensions:
   //  - pg_trgm : gin_trgm_ops trigram index on alerts.description (log search).

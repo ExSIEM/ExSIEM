@@ -256,6 +256,35 @@ async function main() {
     }
   }
 
+  // ── EXSIEM-106-009 ────────────────────────────────────────────────────────
+  // "The full regression runner is too slow for reliable release completion"
+  // is not actionable from one wall-clock total, which is all the summary used
+  // to print. Every file's duration was already measured and then thrown away,
+  // so a release engineer whose run hit a time limit could not tell whether 400
+  // files each cost a little or four cost nearly all of it — the per-file PASS
+  // lines scroll past in the thousands.
+  console.log("\n=== the summary says WHERE the time went, not just how much ===");
+  {
+    writeFileSync(TRIVIAL, `console.log("trivial fixture ran");\n`);
+    const SLOW = join(TESTS, ".isolation-slow.test.ts");
+    writeFileSync(SLOW, `await new Promise((r) => setTimeout(r, 2500));\nconsole.log("slow fixture ran");\n`);
+    try {
+      const run = runRunner(["--filter", ".isolation-"], {}, 120_000);
+      ok(run.code === 0, `the two fixtures ran  [exit ${run.code}]`);
+      ok(/^Slowest files \(\d+ of \d+, [\d.]+s = \d+% of [\d.]+s of file time\):$/m.test(run.out),
+        `the summary names the slowest files and their share of the run  [${(run.out.split("\n").find((l) => l.startsWith("Slowest files")) ?? "absent").slice(0, 100)}]`);
+      const slowLine = run.out.split("\n").find((l) => /\.isolation-slow\.test\.ts/.test(l) && /^\s+[\d.]+s\s/.test(l)) ?? "";
+      const trivialLine = run.out.split("\n").find((l) => /\.isolation-trivial\.test\.ts/.test(l) && /^\s+[\d.]+s\s/.test(l)) ?? "";
+      ok(slowLine !== "" && trivialLine !== "" && run.out.indexOf(slowLine) < run.out.indexOf(trivialLine),
+        `…slowest first, so the file to look at is the first one listed  [${slowLine.trim()} before ${trivialLine.trim()}]`);
+      ok(/the per-file kill timeout is \d+s \(--timeout\)/.test(run.out),
+        "…and it names the per-file budget that is already enforced, so the number is not just advice");
+    } finally {
+      try { unlinkSync(SLOW); } catch {}
+      try { unlinkSync(TRIVIAL); } catch {}
+    }
+  }
+
   console.log("\n=== live: a template with a session on it is refused, loudly, with the session listed ===");
   writeFileSync(TRIVIAL, `console.log("trivial fixture ran");\n`);
   const holder = new pg.Client({ connectionString: baseUrl, application_name: "isolation-gate-holder" });

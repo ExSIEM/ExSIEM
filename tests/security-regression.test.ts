@@ -10160,6 +10160,15 @@ function goCaseWords(src: string, probe: string): string[] {
     ok(read(f).includes(`Copyright (C) ${notice?.[1]} Stump Industries, LLC`),
       `${f} carries the same copyright range as LICENSE  [${notice?.[1]}]`);
   }
+  // shared/brand.ts is the FIFTH surface, and it was the one left behind: the
+  // four above were aligned with LICENSE in 2.1376.0 while BRAND_COPYRIGHT_SINCE
+  // stayed 2024, so every UI footer (brandCopyright → BrandFooter) understated
+  // the term by five years beside a LICENSE that said 2019. It cannot be checked
+  // by reading its source — the notice is a template literal — so the COMPUTED
+  // constant is compared, which is what the UI actually renders.
+  const brandMod = await import("@shared/brand");
+  ok(brandMod.BRAND_COPYRIGHT_NOTICE === `Copyright (C) ${notice?.[1]} Stump Industries, LLC`,
+    `shared/brand.ts computes the same notice as LICENSE  [${brandMod.BRAND_COPYRIGHT_NOTICE}]`);
 
   const ocsf = stripComments(read("server/ocsf.ts"));
   ok(/product: \{ name: BRAND_PRODUCT, vendor_name: BRAND_VENDOR \}/.test(ocsf),

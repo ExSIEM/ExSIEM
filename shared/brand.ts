@@ -34,8 +34,18 @@ export const BRAND_VENDOR_SHORT = "Stump Industries";
  * advance on New Year's Day in one place and not another. A regression
  * invariant asserts BRAND_COPYRIGHT_NOTICE appears verbatim in LICENSE, so
  * extending the range means editing both — which is the point.
+ *
+ * SINCE was 2024 while LICENSE said 2019. `ea492b85` changed LICENSE from
+ * 2024-2026 to 2019-2026, and 2.1376.0 then aligned README.md, LICENSING.md,
+ * ULA.md and client/index.html with it — four of the FIVE surfaces. This one,
+ * which the UI chrome actually renders from (brandCopyright → BrandFooter), was
+ * the one left behind, so every page footer understated the copyright term by
+ * five years while the LICENSE beside it said otherwise. The surfaces are
+ * enumerated in tests/security-regression.test.ts now, this one among them, and
+ * tests/brand-identity.test.ts reads the range OUT of LICENSE rather than
+ * comparing two pinned copies.
  */
-export const BRAND_COPYRIGHT_SINCE = 2024;
+export const BRAND_COPYRIGHT_SINCE = 2019;
 export const BRAND_COPYRIGHT_UNTIL = 2026;
 
 /** Byte-for-byte the notice line in LICENSE. */
@@ -43,7 +53,7 @@ export const BRAND_COPYRIGHT_NOTICE =
   `Copyright (C) ${BRAND_COPYRIGHT_SINCE}-${BRAND_COPYRIGHT_UNTIL} ${BRAND_VENDOR}`;
 
 /**
- * "© 2024–2026 Stump Industries, LLC", for UI chrome.
+ * "© 2019–2026 Stump Industries, LLC", for UI chrome.
  *
  * Takes an optional end year so a footer can show a live year without letting
  * the range run backwards or start before first publication.

@@ -1,9 +1,9 @@
 {
-  "total": 3370,
+  "total": 3369,
   "byRule": {
     "@typescript-eslint/no-floating-promises": 400,
     "@typescript-eslint/no-misused-promises": 1944,
-    "@typescript-eslint/no-unused-vars": 844,
+    "@typescript-eslint/no-unused-vars": 843,
     "eqeqeq": 3,
     "no-async-promise-executor": 1,
     "no-case-declarations": 2,
@@ -407,7 +407,6 @@
     "tests/threat-feed-catalogue.test.ts": 1,
     "tests/ui-integration.test.ts": 3,
     "tests/upload-ai-threat-clamp.test.ts": 1,
-    "tests/v74-search-reliability.test.ts": 1,
     "tests/v74-soar-execution-policy.test.ts": 1,
     "tests/v78-network-input-validation.test.ts": 1,
     "tests/verdict-fidelity.test.ts": 1,

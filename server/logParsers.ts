@@ -26,8 +26,7 @@ import { _parseKvGenericFallback, harvestKvBackfill } from "./parsers/kvGenericF
 import { parseJSON } from "./parsers/jsonDispatch";
 import { _ng3, _ng3Json } from "./parsers/common";
 import { applyIdentityHygiene } from "./parsers/identityHygiene";
-import { backfillHostnameFromHeader, backfillSourcePort, backfillCloudFields, backfillEventSeverity,
-  backfillRuleFields, backfillHashFields } from "./parsers/postParseBackfills";
+import { applyPostParseBackfills } from "./parsers/postParseBackfills";
 import {
   parseAuditd, parseAuthLog, AUTH_PROGRAM_RE, parseCEF, parseCiscoSyslog, 
   parseDHCPLog, parseDNSLog, parseDatabaseLog, parseFortinet, parseHAProxyLog,
@@ -10209,16 +10208,10 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
       }
     }
   }
-  // Hostname from the syslog header and the source port from the line, only
-  // where the parser left them empty — see server/parsers/postParseBackfills.ts.
-  if (result) {
-    backfillHostnameFromHeader(result, line);
-    backfillSourcePort(result, line);
-    backfillCloudFields(result, line);
-    backfillEventSeverity(result, line);
-    backfillRuleFields(result, line);
-    backfillHashFields(result, line);
-  }
+  // Hostname, source port, cloud, severity, rule and hash fields from the line, only
+  // where the parser left them empty — server/parsers/postParseBackfills.ts owns the
+  // passes AND their order, so adding one does not grow this file.
+  if (result) applyPostParseBackfills(result, line);
   // `category` is a FILTER and GROUPING dimension, and the house convention for
   // it is already declared and already implemented — _houseCategory folds case
   // and separators (`.toLowerCase().replace(/[\s-]+/g, "_")`) so that "Account

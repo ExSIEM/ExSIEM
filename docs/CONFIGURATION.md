@@ -65,6 +65,7 @@ than none because they look like protection: audit sealing logs
 | `STARTUP_DDL_LOCK_WAIT_MS` | `120000` | How long a boot-time `CREATE TABLE` waits for the cross-process startup-DDL advisory lock before running unserialized. It used to be bounded by the pool's ordinary 30 s query timeout, and on a pristine single-node boot the last caller in line was cancelled past 30 s and ran unserialized — the lock giving up at the moment it exists for. Sized for a cold start; still bounded so a holder that never releases cannot wedge boot. |
 | `MIGRATION_LOCK_TIMEOUT` | `3s` | How long a statement in `npm run db:migrate` may WAIT for its lock before giving up (any PostgreSQL interval — `3s`, `500ms`, `30s`). The service keeps ingesting through an upgrade, and PostgreSQL will not let a lock request jump an incompatible one already queued: a `DROP INDEX` parked behind a long-running search therefore puts every `INSERT` on that table behind *itself*. Measured on a 477k-row `security_logs`, a one-row insert stalled **22.5 s** behind a drop that was waiting on a 20 s read — and the stall lasts exactly as long as the reader, so it is unbounded. Bounded, the same test released the insert in 4.0 s and the DDL failed cleanly, which is the right loser. Raise it only if you would rather ingest waited. |
 | `MIGRATION_LOCK_RETRIES` | `3` | How many times a migration statement that lost its lock race is retried (5 s, then 10 s apart) before the migration fails. Losing once is normal on a busy estate; failing the upgrade for it is not, because the installer only warns on a failed migration and restarts the service on the old schema anyway. |
+| `MIGRATION_CHAIN_LOCK_WAIT_MS` | `900000` | How long a second copy of `npm run db:migrate` waits for the one already running before giving up (milliseconds). The migration is a CHAIN — extensions, the push ledger, an index snapshot, `drizzle-kit push`, restoring what the push dropped, recording the fingerprint, the sentinel check, then the supplemental SQL — and it holds a PostgreSQL session advisory lock for all of it, so only one runs at a time. That matters because every pod of a Helm install runs the chain as an init container: two interleaved copies can restore indexes from a stale snapshot, and either can record the fingerprint that makes every LATER upgrade skip the push while the other applied nothing. A copy that gives up applies nothing and exits non-zero, saying so. Raise it for a very large first-time migration; a wait this long otherwise means the other copy is stuck, so look at it rather than at this setting. |
 | `EXSIEM_FORCE_DB_PUSH` | *(unset)* | `1` makes `db:migrate` run `drizzle-kit push` even when `shared/schema.ts` and `drizzle.config.ts` are unchanged since the last successful push. Normally that push is skipped: it would apply nothing, but it still drops every index the schema file does not declare (the ones the SQL migrations and `server/dbOptimize.ts` create) and they all have to be rebuilt — 41 of them, 25 s, on a 599 MB test database, and far longer on a real one. Set this when the *database* has been changed out of band, which no fingerprint of ExSIEM's own files can see. |
 
 **Driver selection:** ExSIEM auto-detects the driver from `DATABASE_URL`:
@@ -930,6 +931,13 @@ superuser):
 ```sql
 GRANT pg_read_all_stats TO exsiem;   -- the role in your DATABASE_URL
 ```
+
+A verification environment needs it too, not just production.
+`tests/audit-seal-late-arrival.test.ts` proves the back-dating detection, which
+cannot be proven without it — so run as a role that lacks the grant, the gate
+refuses up front with that exact statement rather than failing five assertions
+that read as the product missing a back-dated write (EXSIEM-106-010). CI's
+`http-integration` lane grants it when it creates its database.
 
 Without it, every other backend's transaction start reads NULL, and a bound
 derived from that would be the sealer's own transaction — far too new, turning
@@ -1915,6 +1923,8 @@ an install that writes `EXSIEM_OFFLINE=true` (`install.sh --offline`, or `--no-p
 | `OSV_MIRROR_SYNC_HOURS` | `24` | How often the scheduler refreshes an archive. Clamped to 1–720. |
 | `OSV_MIRROR_BASE_URL` | `https://storage.googleapis.com/osv-vulnerabilities` | Where the archives come from. Point it at an internal mirror of that bucket on a network with no route to the internet. |
 | `OSV_MIRROR_IMPORT_DIR` | `/var/lib/exsiem/osv-import` | Zip archives dropped here are ingested at the next scheduler tick — the air-gapped path, below. A directory that does not exist means no imports. |
+| `OSV_MIRROR_MAX_SKIPPED` | `50` | How many records in one archive may be unreadable before that archive's sync FAILS rather than stamping itself current (EXSIEM-106-003). A record that does not parse, or that parses and names no package this manager can read, is counted and **never deleted** — an entry we could not read says nothing about whether that package is vulnerable, and deleting it would make the mirror answer "no known vulnerability". Past the limit the archive keeps its previous `synced_at` and its previous data, and the reason appears on the mirror status screen. Both this and `OSV_MIRROR_MAX_SKIPPED_FRACTION` must be exceeded. |
+| `OSV_MIRROR_MAX_SKIPPED_FRACTION` | `0.01` | The other half of that limit, as a fraction of the records the archive carried. Two numbers because neither works alone: a handful of bad records in a 90,000-entry archive is upstream noise and must not stop an upgrade, while 1% of a 200-record archive is two records and would stop on noise. |
 
 `EXSIEM_OFFLINE=true` stops the two network paths and leaves the import
 directory working.

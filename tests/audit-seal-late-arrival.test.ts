@@ -84,7 +84,61 @@ try {
   process.exit(1);
 }
 
-const { sealAuditLog, verifyAuditLog, auditSealEnabled } = await import("../server/auditSeal");
+const { sealAuditLog, verifyAuditLog, auditSealEnabled, canObserveOtherBackends, BACKEND_OBSERVABILITY_SQL } =
+  await import("../server/auditSeal");
+
+// ── EXSIEM-106-010: the privilege this gate's load-bearing half needs ───────
+//
+// A checkpoint's back-dating bound is the oldest transaction open when it was
+// cut, read from pg_stat_activity. A role without pg_read_all_stats (or
+// superuser) sees every other backend's xact_start as NULL, so the sealer
+// deliberately records NO bound and verification REPORTS rather than judges —
+// the product's behaviour there is correct and weaker, and that is what
+// server/auditSeal.ts's header says.
+//
+// What the gate used to do about it was nothing. Run as a plain application
+// role, five assertions failed with messages that named the PRODUCT:
+//
+//     ✗ a back-dated insert is caught while it is still unsealed ([])
+//     ✗ and it is NOT filed as an honest late arrival
+//     ✗ the sealer recorded the finding it could still see (0)
+//
+// which reads as "ExSIEM does not detect back-dating", not as "this role cannot
+// see other backends". The 2.1374.0 retest hit exactly this and had to spend a
+// prerequisite-validation round to find out that a GRANT fixed it. So: ask the
+// SAME predicate the sealer asks (one text, two readers), and when it is false
+// say what cannot be proven and the one command that fixes it — once, instead of
+// five misleading failures.
+if (!(await canObserveOtherBackends())) {
+  const role = (await client.query("SELECT current_user AS u")).rows[0].u;
+  console.log(`\n❌ this role cannot observe other backends, so the back-dating half of this gate cannot run.`);
+  console.log(`   A checkpoint's back-dating bound is the oldest transaction open at seal time, out of`);
+  console.log(`   pg_stat_activity. Without pg_read_all_stats every other backend's xact_start reads NULL,`);
+  console.log(`   the sealer records no bound (by design), and verification reports instead of judging.`);
+  console.log(`   The product is behaving correctly; this gate simply cannot prove the detection here.\n`);
+  console.log(`   Fix it with one statement, as a superuser:\n`);
+  console.log(`       GRANT pg_read_all_stats TO ${role};\n`);
+  console.log(`   CI's http-integration lane does exactly that; docs/CONFIGURATION.md says why a`);
+  console.log(`   deployment should too. The predicate asked here is auditSeal's own:`);
+  console.log(`       ${BACKEND_OBSERVABILITY_SQL}\n`);
+  process.exit(1);
+}
+
+// …and the grant must not silently drop out of CI either. The lane that runs
+// this file has to be the lane that grants the role, or this gate goes green in
+// a job where its load-bearing half never ran (EXSIEM-106-010).
+{
+  const { readFileSync } = await import("node:fs");
+  const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const stepAt = ci.indexOf("tests/audit-seal-late-arrival.test.ts");
+  const laneStarts = [...ci.matchAll(/^ {2}[a-z0-9_-]+:$/gm)].map((m) => m.index ?? 0);
+  const laneStart = Math.max(...laneStarts.filter((i) => i < stepAt), -1);
+  const laneEnd = Math.min(...laneStarts.filter((i) => i > stepAt), ci.length);
+  const lane = laneStart >= 0 ? ci.slice(laneStart, laneEnd) : "";
+  ok(stepAt > 0 && lane.length > 500, `the CI lane running this gate was located  [${lane.length} chars]`);
+  ok(/GRANT pg_read_all_stats TO/.test(lane),
+    "…and that lane grants pg_read_all_stats, so the back-dating half actually runs in CI");
+}
 
 const TAG = `late-arrival-${crypto.randomBytes(4).toString("hex")}`;
 

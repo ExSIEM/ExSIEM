@@ -49,7 +49,7 @@ import { db, pool } from "./db";
 import { createChildLogger } from "./logger";
 import { openZip, type ZipArchive } from "./lib/zipArchive";
 import {
-  applyAdvisoryBatch, ensureOsvMirrorSchema, pruneArchive, readMirrorStates, recountArchive, trimAdvisory, writeMirrorState,
+  applyAdvisoryBatch, classifyAdvisory, ensureOsvMirrorSchema, pruneArchive, readMirrorStates, recountArchive, writeMirrorState,
   type MirrorStateRow, type TrimmedAdvisory,
 } from "./osvMirrorStore";
 import {
@@ -83,6 +83,13 @@ export interface ArchiveReport {
   records?: number;
   stored?: number;
   removed?: number;
+  /**
+   * Records this archive carried that could not be READ (EXSIEM-106-003). Not
+   * the same thing as `removed`: a skipped record is never deleted, because we
+   * do not know what it said. Reported so an operator sees upstream damage
+   * under the fail-closed threshold, instead of only when it trips.
+   */
+  skipped?: number;
   asOf?: string;
 }
 
@@ -148,7 +155,41 @@ function setProgress(archive: string, phase: string, records = 0): void {
 
 // ── Ingest ─────────────────────────────────────────────────────────────────────
 
-interface IngestOutcome { records: number; stored: number; removed: number; watermarkMs: number }
+interface IngestOutcome { records: number; stored: number; removed: number; skipped: number; watermarkMs: number }
+
+/**
+ * HOW MUCH OF AN ARCHIVE MAY BE UNREADABLE BEFORE THE SYNC IS A FAILURE
+ * (EXSIEM-106-003).
+ *
+ * There was no answer to this question. An entry that would not JSON-parse was
+ * `log.warn`'d and skipped, uncounted; a record that parsed but could not be
+ * read was turned into a DELETE. Either way the archive was then stamped
+ * `syncedAt: now`, so a mirror that had read a tenth of Ubuntu's advisories
+ * reported itself current and complete, and a connected manager stopped asking
+ * api.osv.dev because its local copy looked fresh.
+ *
+ * Two numbers, because neither alone is right: a handful of bad records in a
+ * 90,000-entry archive is upstream noise and must not stop an upgrade, while
+ * "1%" of a 200-record archive is two records and would stop on noise. Both
+ * must be exceeded.
+ */
+const SKIP_FAIL_FLOOR = Math.max(1, Number(process.env.OSV_MIRROR_MAX_SKIPPED ?? 50));
+const SKIP_FAIL_FRACTION = Math.min(1, Math.max(0, Number(process.env.OSV_MIRROR_MAX_SKIPPED_FRACTION ?? 0.01)));
+
+/** Thrown so the archive keeps its previous `syncedAt` instead of claiming to be current. */
+export class IncompleteArchiveError extends Error {
+  constructor(readonly archive: string, readonly skipped: number, readonly records: number, readonly examples: readonly string[]) {
+    super(`${archive}: ${skipped} of ${skipped + records} records could not be read `
+      + `(over the ${SKIP_FAIL_FLOOR}-record / ${(SKIP_FAIL_FRACTION * 100).toFixed(1)}% limit) — `
+      + `nothing is stamped as current. First reasons: ${examples.join("; ")}`);
+    this.name = "IncompleteArchiveError";
+  }
+}
+
+function tooIncomplete(skipped: number, records: number): boolean {
+  const seen = skipped + records;
+  return skipped >= SKIP_FAIL_FLOOR && seen > 0 && skipped / seen > SKIP_FAIL_FRACTION;
+}
 
 class Ingestor {
   private upserts: TrimmedAdvisory[] = [];
@@ -156,6 +197,9 @@ class Ingestor {
   records = 0;
   stored = 0;
   removed = 0;
+  /** Records we could not read. Never deleted, always counted (EXSIEM-106-003). */
+  skipped = 0;
+  readonly skipReasons: string[] = [];
   watermarkMs = 0;
 
   constructor(
@@ -165,13 +209,48 @@ class Ingestor {
     private readonly emptyArchive: boolean,
   ) {}
 
-  async add(raw: unknown, fallbackId: string): Promise<void> {
+  /**
+   * The advisory is GONE upstream — a delta listed it and the file answered 404.
+   *
+   * This used to be spelled by handing `add()` a synthesised `{ id, modified }`
+   * with no `affected` array and relying on trimAdvisory's null to become a
+   * delete. That is the same null a damaged record produced, which is why the
+   * two could not be told apart (EXSIEM-106-003). A removal the upstream asked
+   * for is said here, in one word, and nothing has to infer it.
+   */
+  async remove(id: string, modifiedMs: number): Promise<void> {
     this.records++;
+    if (Number.isFinite(modifiedMs) && modifiedMs > this.watermarkMs) this.watermarkMs = modifiedMs;
+    if (!this.emptyArchive) this.deletes.push(id);
+    if (this.upserts.length + this.deletes.length >= BATCH_ADVISORIES) await this.flush();
+  }
+
+  /** Counts a record this archive could not be read at all (bad JSON, before classify). */
+  noteUnreadable(reason: string): void {
+    this.skipped++;
+    if (this.skipReasons.length < 5) this.skipReasons.push(reason);
+  }
+
+  async add(raw: unknown, fallbackId: string): Promise<void> {
     const rec = raw !== null && typeof raw === "object" ? raw as Record<string, unknown> : {};
+    const verdict = classifyAdvisory(raw, this.prefixes, this.archive);
+    // EXSIEM-106-003: a record we could not READ is not a record that says
+    // "remove this advisory". It used to be: every non-keep verdict became a
+    // delete, so a damaged entry removed real coverage and the mirror then
+    // answered "no known vulnerability" for that package. It is counted here
+    // and nowhere near `deletes`, and it does not advance `records` or the
+    // watermark either — a record we cannot read tells us nothing about how
+    // current this archive is.
+    if (verdict.kind === "malformed") {
+      this.noteUnreadable(`${fallbackId}: ${verdict.reason}`);
+      return;
+    }
+    this.records++;
     const modified = Date.parse(String(rec.modified ?? ""));
     if (Number.isFinite(modified) && modified > this.watermarkMs) this.watermarkMs = modified;
-    const trimmed = trimAdvisory(raw, this.prefixes, this.archive);
-    if (trimmed) this.upserts.push(trimmed);
+    if (verdict.kind === "keep") this.upserts.push(verdict.advisory);
+    // Withdrawn upstream, or naming no package in a mirrored ecosystem: both are
+    // a real "stop holding this", which is what a delete means.
     else if (!this.emptyArchive) this.deletes.push(typeof rec.id === "string" && rec.id ? rec.id : fallbackId);
     if (this.upserts.length + this.deletes.length >= BATCH_ADVISORIES) await this.flush();
   }
@@ -188,7 +267,14 @@ class Ingestor {
 
   async done(): Promise<IngestOutcome> {
     await this.flush();
-    return { records: this.records, stored: this.stored, removed: this.removed, watermarkMs: this.watermarkMs };
+    if (this.skipped > 0) {
+      log.warn(`osv mirror: ${this.archive}: ${this.skipped} of ${this.skipped + this.records} records could not be read`,
+        { examples: this.skipReasons });
+    }
+    if (tooIncomplete(this.skipped, this.records)) {
+      throw new IncompleteArchiveError(this.archive, this.skipped, this.records, this.skipReasons);
+    }
+    return { records: this.records, stored: this.stored, removed: this.removed, skipped: this.skipped, watermarkMs: this.watermarkMs };
   }
 }
 
@@ -208,7 +294,10 @@ async function ingestZip(zip: ZipArchive, archive: string, prefixes: readonly st
       // One unreadable record is reported and skipped; a damaged ARCHIVE (CRC,
       // truncation) is a ZipFormatError and does throw, because the rest of the
       // file is then not trustworthy either.
-      if (err instanceof SyntaxError) { log.warn(`osv mirror: ${entry.name} is not valid JSON; skipped`); continue; }
+      // EXSIEM-106-003: counted, not just logged. It used to `continue` with no
+      // record of it anywhere, so an archive whose entries were mostly
+      // unreadable still stamped itself current.
+      if (err instanceof SyntaxError) { ing.noteUnreadable(`${entry.name}: not valid JSON`); continue; }
       throw err;
     }
     await ing.add(parsed, entry.name.replace(/^.*\//, "").replace(/\.json$/i, ""));
@@ -310,7 +399,10 @@ async function syncDelta(archive: string, prefixes: string[], watermark: Date, c
       const row = changed[cursor++];
       try {
         const res = await fetchFn(`${cfg.baseUrl}/${encodeURIComponent(archive)}/${encodeURIComponent(row.id)}.json`, { signal: AbortSignal.timeout(RECORD_TIMEOUT_MS) });
-        if (res.status === 404) { await ing.add({ id: row.id, modified: new Date(row.modifiedMs).toISOString() }, row.id); continue; }
+        // Gone upstream. Said outright rather than encoded as a record with no
+        // `affected` array, which used to be indistinguishable from a damaged
+        // one (EXSIEM-106-003).
+        if (res.status === 404) { await ing.remove(row.id, row.modifiedMs); continue; }
         if (!res.ok) throw new Error(`${row.id} answered HTTP ${res.status}`);
         const body = await res.text();
         if (body.length > RECORD_MAX_BYTES) throw new Error(`${row.id} is larger than ${RECORD_MAX_BYTES} bytes`);
@@ -383,12 +475,25 @@ export async function syncArchive(
       advisoryCount: counts.advisories, affectedCount: counts.affected,
       ...(upstream ? { upstreamModified: upstream } : {}),
     });
-    return { archive, outcome: "synced", mode, records: out.records, stored: out.stored, removed: out.removed, asOf: now.toISOString() };
+    return { archive, outcome: "synced", mode, records: out.records, stored: out.stored, removed: out.removed, skipped: out.skipped, asOf: now.toISOString() };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     log.warn(`osv mirror: ${archive} sync failed: ${message}`);
-    // The previous data stays in place and keeps answering until it ages out.
-    await writeMirrorState(archive, { lastError: message.slice(0, 500) }).catch(() => undefined);
+    // The previous `syncedAt` stays, so the archive does not claim to be current
+    // over a run that did not finish, and the data it already holds keeps
+    // answering until it ages out.
+    //
+    // EXSIEM-106-003: the COUNTS are re-read, which they were not. A full sync
+    // writes into the live tables as it reads the archive, so a run that fails
+    // part-way has changed what is stored — and the state row went on reporting
+    // the previous run's advisory_count. The mirror's own description of how much
+    // it holds has to be the amount it actually holds, or the status screen and
+    // every freshness decision are reading a number about a different database.
+    const counts = await recountArchive(archive).catch(() => null);
+    await writeMirrorState(archive, {
+      lastError: message.slice(0, 500),
+      ...(counts ? { advisoryCount: counts.advisories, affectedCount: counts.affected } : {}),
+    }).catch(() => undefined);
     return { archive, outcome: "failed", detail: message };
   }
 }
@@ -456,11 +561,15 @@ export async function importDirectory(cfg: OsvMirrorConfig, prefixes: string[], 
     const info = await lstat(path).catch(() => null);
     if (!info || !info.isFile()) { reports.push({ archive: name, outcome: "skipped", detail: "not a regular file" }); continue; }
     let zip: ZipArchive | null = null;
+    // Hoisted so the catch below knows WHICH archive a part-way import touched
+    // (EXSIEM-106-003); null until the file's bucket is settled.
+    let archiveOfFile: string | null = null;
     try {
       zip = await openZip(path);
       const inferred = await inferArchive(zip, name);
       if ("error" in inferred) { reports.push({ archive: name, outcome: "failed", detail: inferred.error }); continue; }
       const archive = inferred.archive;
+      archiveOfFile = archive;
       const mine = prefixes.filter((p) => archiveForEcosystem(p).toLowerCase() === archive.toLowerCase());
       if (mine.length === 0) {
         reports.push({ archive, outcome: "skipped", detail: `${name}: no ${archive} ecosystem is mirrored (set OSV_MIRROR_ECOSYSTEMS, or register a host that runs it)` });
@@ -484,11 +593,22 @@ export async function importDirectory(cfg: OsvMirrorConfig, prefixes: string[], 
         mode: "import", prefixes: mine, lastError: null, upstreamModified: signature,
         advisoryCount: counts.advisories, affectedCount: counts.affected,
       });
-      reports.push({ archive, outcome: "synced", mode: "import", records: out.records, stored: out.stored, removed: out.removed, asOf: asOfMs > 0 ? new Date(asOfMs).toISOString() : undefined, detail: name });
+      reports.push({ archive, outcome: "synced", mode: "import", records: out.records, stored: out.stored, removed: out.removed, skipped: out.skipped, asOf: asOfMs > 0 ? new Date(asOfMs).toISOString() : undefined, detail: name });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       log.warn(`osv mirror: import of ${name} failed: ${message}`);
-      reports.push({ archive: name, outcome: "failed", detail: message });
+      // EXSIEM-106-003: an import that ingested part of a file before failing —
+      // including on the unreadable-records threshold — has changed the live
+      // tables, so the state's counts are re-read here as they are on the
+      // network path. `syncedAt` is untouched, so the archive keeps whatever
+      // age it had and does not claim this run.
+      const counts = archiveOfFile ? await recountArchive(archiveOfFile).catch(() => null) : null;
+      if (archiveOfFile && counts) {
+        await writeMirrorState(archiveOfFile, {
+          lastError: message.slice(0, 500), advisoryCount: counts.advisories, affectedCount: counts.affected,
+        }).catch(() => undefined);
+      }
+      reports.push({ archive: archiveOfFile ?? name, outcome: "failed", detail: message });
     } finally {
       await zip?.close().catch(() => undefined);
     }

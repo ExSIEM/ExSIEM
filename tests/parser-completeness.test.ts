@@ -41,6 +41,8 @@ interface Expect {
   protocol?:      RegExp | string;
   action?:        RegExp | string;
   hostname?:      string;
+  /** A value that must NOT be in `hostname` — see the CloudTrail case (EXSIEM-106-007). */
+  hostnameNot?:   RegExp | string;
   application?:   RegExp | string;
   messageHas?:    string[];
   iocsHave?:      string[];
@@ -75,6 +77,12 @@ async function check(label: string, line: string, expect: Expect, parseLogLine: 
   want("protocol",      r.protocol);
   want("action",        r.action);
   want("hostname",      r.hostname);
+  if (expect.hostnameNot !== undefined) {
+    const h = String(r.hostname ?? "");
+    const bad = expect.hostnameNot instanceof RegExp ? expect.hostnameNot.test(h) : h === String(expect.hostnameNot);
+    ok(!bad, `[${label}] hostname must NOT be ${expect.hostnameNot instanceof RegExp ? expect.hostnameNot.source : expect.hostnameNot} (got ${JSON.stringify(r.hostname)})`);
+    if (bad) allOk = false;
+  }
   want("application",   r.application);
   if (expect.messageHas) {
     for (const sub of expect.messageHas) {
@@ -307,7 +315,16 @@ async function main(): Promise<void> {
       // `message` and in `fields.operation`.
       action: "block",
       messageHas: ["AttachUserPolicy"],
-      hostname: "123456789012",
+      // EXSIEM-106-007. This used to read `hostname: "123456789012"` — the gate was
+      // pinning a DEFECT. recipientAccountId is an AWS account number, not a machine:
+      // promoting it to `hostname` put a twelve-digit account where the asset column,
+      // host grouping and every rule that groups by host expect an emitter. The parser
+      // was corrected to carry it as fields.accountId and leave hostname empty, and this
+      // gate kept failing the corrected behaviour. It asserts the account id where it
+      // actually belongs now, and keeps the no-account-as-host regression explicitly, so
+      // a future parser cannot quietly put it back.
+      fieldsHave: { accountId: "123456789012" },
+      hostnameNot: "123456789012",
       level: /warn|error/,
     }, parseLogLine);
 

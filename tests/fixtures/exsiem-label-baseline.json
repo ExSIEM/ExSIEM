@@ -1,5 +1,5 @@
 {
-  "note": "Test files that predate the ExSIEM label policy (CLAUDE.md). Written by tests/exsiem-label-policy.test.ts --write. This list may only SHRINK: a file added from now on must carry the label instead of being added here.",
+  "note": "Test files that predate the ExSIEM label policy (CLAUDE.md). Written by tests/exsiem-label-policy.test.ts --write, which may only REMOVE entries: a file added from now on must carry the label, and --write refuses rather than exempting it (EXSIEM-106-006).",
   "exempt": [
     "tests/a-dotted-number-is-not-always-an-address.test.ts",
     "tests/a-failed-sign-in-must-say-failed.test.ts",

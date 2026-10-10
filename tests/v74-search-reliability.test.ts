@@ -18,13 +18,7 @@ process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-secret-at-least
 if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "x".repeat(64);
 
 import { randomUUID } from "crypto";
-import { readFileSync } from "fs";
-import { dirname, join } from "path";
-import { fileURLToPath } from "url";
 import { readRouteSource } from "./_route-source";
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const read = (rel: string) => readFileSync(join(__dirname, "..", rel), "utf8");
 
 let passed = 0, failed = 0;
 function ok(cond: boolean, msg: string) {
@@ -153,7 +147,18 @@ async function main() {
     // performAiLogSearch ends where the bounds validator begins; the heuristic
     // translator that used to sit between them now lives in
     // server/nlHeuristicTranslator.ts (2026-10-08).
-    const perform = routes.slice(routes.indexOf("async function performAiLogSearch"), routes.indexOf("function validateExplicitSearchBounds"));
+    // EXSIEM-106-008: the end anchor used to be `function
+    // validateExplicitSearchBounds`, which moved to
+    // server/routes/searchWindowContract.ts — and indexOf returning -1 does not
+    // fail, it makes slice() run to one character before the end of the source,
+    // so every pin below would have kept passing against the WHOLE file. That is
+    // the exact "assertion scoped file-wide" shape CLAUDE.md names, so the
+    // anchors are asserted found before anything is asserted about the slice.
+    const _performAt = routes.indexOf("async function performAiLogSearch");
+    const _performEnd = routes.indexOf("function buildThreatAnalysis(result: any)");
+    ok(_performAt > 0 && _performEnd > _performAt,
+      `performAiLogSearch's body was located before anything is pinned in it  [${_performAt}..${_performEnd}]`);
+    const perform = routes.slice(_performAt, _performEnd);
     ok(/aiGenerated && _hasExplicitDates/.test(perform),
       "FS-006: model-generated ExQL is augmented with the analyst's explicit dates");
     ok(/after \$\{filters\.startDate\}/.test(perform) && /before \$\{filters\.endDate\}/.test(perform),

@@ -63,6 +63,68 @@ console.log("\n=== the stripper removes comments and nothing else ===");
   ok(strip(once) === once, "stripping twice changes nothing the second time");
 }
 
+// ── EXSIEM-106-011: the scan's one prerequisite, said out loud ─────────────
+//
+// The scan mirrors "the working tree minus ignored files", which it reads from
+// `git ls-files -co --exclude-standard` — so it needs a git repository.
+// Unpacked from a release ZIP there is none, and it used to die on a raw git
+// error from a tool whose job has nothing to do with version control; the
+// 2.1374.0 retest spent a prerequisite round finding out that a temporary index
+// fixed it. Driven here for real: the tool is copied OUT of this repository, so
+// its ROOT is a directory with no .git, and it must refuse with the remedy
+// before doing any work.
+//
+// DUMMY_DB is declared HERE rather than beside the scan below that also uses it:
+// `const` is hoisted but not initialised, so reading it from a section that runs
+// earlier in the file throws a ReferenceError — which execFileSync's catch then
+// reported as an empty child output, and this section failed on its own harness
+// while the tool was doing exactly the right thing.
+const DUMMY_DB = process.env.DATABASE_URL || "postgres://ci:ci@127.0.0.1:5432/ci_import_only";
+console.log("\n=== the prerequisite is stated, not discovered ===");
+{
+  const { mkdtempSync, mkdirSync, copyFileSync, rmSync, symlinkSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const outside = mkdtempSync(join(tmpdir(), "comment-scan-nogit-"));
+  try {
+    mkdirSync(join(outside, "tools"), { recursive: true });
+    for (const f of ["comment-only-assertions.mjs", "strip-comments.mjs"]) {
+      copyFileSync(join(ROOT, "tools", f), join(outside, "tools", f));
+    }
+    // node_modules, because the tool imports esbuild at module load — before it
+    // reaches the git call. NODE_PATH does not apply to ESM resolution, so
+    // without this the tool dies on ERR_MODULE_NOT_FOUND and the assertions
+    // below would be passing or failing on the wrong thing entirely (the first
+    // version of this section did exactly that). It is also the faithful shape
+    // of the case: an unpacked release ZIP with `npm install` already run, which
+    // is where the 2.1374.0 retest hit this.
+    symlinkSync(join(ROOT, "node_modules"), join(outside, "node_modules"));
+    let text = "", status = 0;
+    try {
+      // stdio explicitly: execFileSync lets the child's stderr go to the
+      // PARENT's stderr unless stdio is given, and the refusal is written to
+      // stderr — so without this `e.stderr` can come back null, the assertions
+      // below read an empty string, and the gate fails on its own plumbing
+      // rather than on the tool. (It did.)
+      text = execFileSync("node", [join(outside, "tools/comment-only-assertions.mjs"), "--files", "tests/smoke.test.ts"],
+        { cwd: outside, encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"],
+          env: { ...process.env, DATABASE_URL: DUMMY_DB } });
+    } catch (e: any) {
+      // e.message too: when a child is killed rather than exiting, stdout and
+      // stderr can both be null and the message is the only account of it.
+      text = `${e.stdout ?? ""}${e.stderr ?? ""}${e.stdout || e.stderr ? "" : `\n${e.message ?? e}`}`;
+      status = e.status ?? -1;
+    }
+    ok(status !== 0, `outside a repository the scan refuses rather than guessing  [exit ${status}]`);
+    ok(/not a git repository/.test(text), `…repeating git's own reason  [${(text.split("\n")[0] ?? "").slice(0, 110)}]`);
+    ok(/git init -q && git add -A/.test(text), "…and naming the one command that fixes it, a LOCAL index that commits nothing");
+    ok(/not falling back to a directory walk on purpose/.test(text),
+      "…and saying why it does not just walk the directory: the file set would depend on how it was started");
+    ok(!/mirrored \d+ working-tree file\(s\)/.test(text), "…and it stops before mirroring anything");
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+  }
+}
+
 console.log("\n=== the ratchet ===");
 const baseline = JSON.parse(readFileSync(BASELINE, "utf8")) as { measured: Record<string, number> };
 const files = Object.keys(baseline.measured);
@@ -77,7 +139,6 @@ ok(files.length > 0, `${files.length} test file(s) are measured by the baseline`
 // child crashed, the scan measured nothing, and the ratchet below read the
 // missing count as 0 and passed. That is the defect this whole file is about,
 // and it was in this file.
-const DUMMY_DB = process.env.DATABASE_URL || "postgres://ci:ci@127.0.0.1:5432/ci_import_only";
 let out: string;
 let scanExit = 0;
 try {

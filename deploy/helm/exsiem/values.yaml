@@ -219,9 +219,21 @@ persistence:
 # Runs `node tools/db-push.cjs --force` (the same applier deploy/entrypoint.sh
 # and both Compose stacks use; idempotent, fails closed) as an init container
 # before the app starts, so a fresh database gets its schema and an upgrade
-# gets its additive changes. Two pods pushing the same brand-new schema at
-# once can trip over each other's DDL and restart — install with
-# replicaCount: 1 the first time against an empty database, then scale.
+# gets its additive changes.
+#
+# EXSIEM-106-005. This note used to end "Two pods pushing the same brand-new
+# schema at once can trip over each other's DDL and restart — install with
+# replicaCount: 1 the first time against an empty database, then scale", which
+# was an operator working around a missing lock, and it understated the damage:
+# the chain snapshots the index catalogue, pushes, restores what the push
+# dropped and then RECORDS A FINGERPRINT that makes every later upgrade skip the
+# push, so two interleaved copies can mark an unapplied push as done.
+# tools/db-push.cjs now takes a session-level advisory lock around the WHOLE
+# chain, so the second pod waits and then finds the work already recorded. Any
+# replicaCount is safe against an empty database, and the lock covers the
+# Compose and installer paths too. MIGRATION_CHAIN_LOCK_WAIT_MS bounds the wait
+# (default 900 s), after which the waiting copy fails loudly having applied
+# nothing.
 migration:
   enabled: true
   command:
@@ -315,7 +327,20 @@ probes:
     failureThreshold: 3
   readiness:
     enabled: true
-    path: /api/health
+    # EXSIEM-106-005. This was /api/health, which answers 200 while the database
+    # answers and ingest is not critical — and nothing else. /api/readiness is
+    # the endpoint that carries the readiness CONTRACT: 503 until the built-in
+    # correlation rules are loaded (server/routes/health.ts, F-001) and 503 when
+    # ingest capacity is critical.
+    #
+    # F-001 is the reason: on a fresh install the pipeline's rule cache starts
+    # empty, and telemetry accepted in that window is PERSISTED BUT NEVER
+    # CORRELATED. The fix for it already lived in /api/readiness; pointing the
+    # Service's readiness gate at /api/health reopened it in Kubernetes, where
+    # every rollout adds pods that join rotation while their rules load. The
+    # startup probe's own 30×10 s budget says out loud that "rule seeding on
+    # first boot can take a while" — that is the window this probe now covers.
+    path: /api/readiness
     periodSeconds: 10
     timeoutSeconds: 5
     failureThreshold: 3

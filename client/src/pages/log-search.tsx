@@ -883,15 +883,23 @@ export default function LogSearchPage() {
    * and the tenant scope. One builder, because the narrow path, the refetch
    * after Create Offense and the "hits by tenant" chip each used to assemble
    * their own subset — a narrowed search sent `timeRange: "custom"` without
-   * its dates, which the server reads as the last 24 hours, and dropped the
-   * category and source filters, so the rows that came back were not the rows
+   * its dates, which the server read as the last 24 hours then and refuses
+   * now, and dropped the category and source filters, so the rows that came
+   * back were not the rows
    * the analyst had just been looking at.
    */
   /**
-   * A custom range with neither bound filled. The server reads `custom` with
-   * no dates as the last 24 hours (see the fallback pinned in
-   * tests/log-search-narrow-keeps-the-window.test.ts), so sending it would
-   * run a search the page could not describe truthfully — refuse it instead.
+   * A custom range with neither bound filled — an incomplete window, and the
+   * page could not describe truthfully what running it would search.
+   *
+   * EXSIEM-106-008: this used to say "the server reads `custom` with no dates
+   * as the last 24 hours", and so did the toast below. That had stopped being
+   * true: the route injected no bound at all, and what the analyst got then
+   * depended on the SHAPE of their query — an implicit last-24h base for a
+   * pipe-first query, an unbounded whole-table scan for anything else. The
+   * route now answers an incomplete custom range with a 400
+   * (INCOMPLETE_CUSTOM_RANGE), so this is the page refusing early and saying
+   * why, not the page papering over a silent server default.
    */
   const unboundedCustomRange = () =>
     timeRange === "custom" && !localInputToIso(customStartDate) && !localInputToIso(customEndDate);
@@ -1007,8 +1015,8 @@ export default function LogSearchPage() {
     if (view.range !== timeRange) setTimeRange(view.range);
     // A restored custom range used to feed THIS run only: the From/To inputs
     // stayed blank, so the next narrow or tenant chip sent `custom` with no
-    // dates, which the server reads as the last 24 hours. Put the bounds
-    // back in the inputs the next request is built from.
+    // dates — an incomplete window (EXSIEM-106-008). Put the bounds back in
+    // the inputs the next request is built from.
     if (view.range === "custom") {
       setCustomStartDate(isoToLocalInput(view.from));
       setCustomEndDate(isoToLocalInput(view.to));
@@ -1032,6 +1040,17 @@ export default function LogSearchPage() {
     setTenantScope(view.scope as typeof tenantScope);
     const tenants = view.tenants ? view.tenants.split(",").filter(Boolean) : [];
     setSelectedTenants(new Set(tenants));
+    // EXSIEM-106-008: a link written before every sending site was guarded can
+    // carry `range=custom` with both bounds empty — the one request shape the
+    // route refuses. The check is on the DECODED link, not component state,
+    // because that is what this run sends. The controls above are already
+    // restored, so the From/To inputs the message points at are on screen and
+    // one fill away from a run; the alternative is a 400 the analyst would have
+    // to read out of the network tab.
+    if (view.range === "custom" && !view.from && !view.to) {
+      toast({ title: "This link's custom range has no dates", description: "The link records a custom time range but neither bound, so it names no window. Fill in From or To, or pick a preset, and search again.", variant: "destructive" });
+      return;
+    }
     searchMutation.mutate({
       query: q,
       timeRange: view.range,
@@ -1082,7 +1101,7 @@ export default function LogSearchPage() {
    */
   const runSearch = (query: string, scopeOverride?: { scopeAll?: true; tenantIds?: string[] }) => {
     if (unboundedCustomRange()) {
-      toast({ title: "Custom range needs a From or To", description: "Fill in at least one bound of the custom range, or pick a preset — a custom range with no dates would silently run over the last 24 hours.", variant: "destructive" });
+      toast({ title: "Custom range needs a From or To", description: "Fill in at least one bound of the custom range, or pick a preset — a custom range with no dates names no window, and the server refuses it.", variant: "destructive" });
       return;
     }
     const fields: SearchRunFields = scopeOverride
@@ -1103,6 +1122,14 @@ export default function LogSearchPage() {
     const q = query.trim();
     if (!q) return;
     const preset = presetRangeOf(q);
+    // EXSIEM-106-008: a stored query whose text carries no preset range runs on
+    // the page's own Time Range — which can be a custom one with neither bound,
+    // the request the route now refuses. Only the preset-less case can reach it;
+    // a preset overrides the picker two lines down.
+    if (!preset && unboundedCustomRange()) {
+      toast({ title: "Custom range needs a From or To", description: "This saved search names no time range of its own, so it runs on the range above — fill in a bound of the custom range, or pick a preset.", variant: "destructive" });
+      return;
+    }
     setExqlText(q);
     setSearchMode("search");
     if (preset) setTimeRange(preset);

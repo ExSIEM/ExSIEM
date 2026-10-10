@@ -152,17 +152,38 @@ export function backfillHashFields(result: NormalizedLog, line: string): void {
   // ExQL routes, so a rule written on `file.hash.sha256` matched nothing and an
   // intel join had no column to join on.
   //
-  // The process side is filled only where the record names a process, because
-  // "the hash of this file" and "the hash of the process image" are two claims.
-  // See _rawHashFields.
-  const hasProcess = Boolean(
-    result.fields?.processName || result.fields?.processPath || result.fields?.process_name
-    || result.fields?.commandLine,
-  );
-  const hashes = _rawHashFields(line, hasProcess);
+  // The process side is filled only where the record scopes the hash TO the
+  // process, because "the hash of this file" and "the hash of the process
+  // image" are two claims. That used to be decided here, from whether the
+  // parsed record happened to name a process anywhere — which says nothing
+  // about the hash, and promoted a dropped file's hash onto the process that
+  // dropped it (EXSIEM-106-004). The decision is _rawHashFields' now, from the
+  // record's own words; see the evidence it reads.
+  const hashes = _rawHashFields(line);
   if (!hashes) return;
   result.fields = result.fields ?? {};
   for (const [k, v] of Object.entries(hashes)) {
     if (result.fields[k] === undefined) result.fields[k] = v;
   }
+}
+
+/**
+ * Every post-parse backfill, in the order they must run.
+ *
+ * The six passes used to be listed one per line at the single call site in
+ * server/logParsers.ts, which is a 12,000-line file the module-size ratchet is trying to
+ * shrink — so each new pass cost that file another line, and the fifth and sixth of them
+ * pushed it over its cap. The sequence belongs next to the passes it sequences, not in
+ * the dispatcher: a seventh pass is now one line HERE and none there.
+ *
+ * Each pass fills only what the parser left empty, so the order matters where two could
+ * claim the same field and is otherwise free.
+ */
+export function applyPostParseBackfills(result: NormalizedLog, line: string): void {
+  backfillHostnameFromHeader(result, line);
+  backfillSourcePort(result, line);
+  backfillCloudFields(result, line);
+  backfillEventSeverity(result, line);
+  backfillRuleFields(result, line);
+  backfillHashFields(result, line);
 }

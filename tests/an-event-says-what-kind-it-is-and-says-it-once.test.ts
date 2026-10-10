@@ -96,7 +96,7 @@ const records: Rec[] = [];
     for (const c of arr) {
       const line = typeof c === "string" ? c : (c?.line ?? c?.raw ?? c?.input);
       if (typeof line !== "string") continue;
-      let p: any = null;
+      let p: any;
       try { p = parseLogLine(line); } catch { continue; }
       if (!p) continue;
       let np: any;
@@ -306,7 +306,7 @@ const read = (line: string) => {
       owners.set(spelling, a);
     }
   }
-  const at = (np: any, path: string) => {
+  const _at = (np: any, path: string) => {
     let cur: any = np;
     for (const seg of path.split(".")) cur = cur?.[seg];
     return cur;
@@ -341,7 +341,7 @@ const read = (line: string) => {
       if (!_labelValueAlreadyStored(r.np, k, v)) continue;
       const want = String(v).toLowerCase();
       checked++;
-      let got = "";
+      let got: string;
       try { got = String((resolveEntryField as any)(entry, k) ?? ""); } catch { got = "<throw>"; }
       if (got.toLowerCase() !== want) {
         lost++;

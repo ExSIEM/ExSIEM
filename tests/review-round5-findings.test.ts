@@ -149,7 +149,21 @@ async function main() {
     const inst = read("install.sh");
     ok(/PathExists=\/var\/lib\/exsiem\/update\.request/.test(inst) && /exsiem-update\.service/.test(inst) && /\[UPDATE\] EXIT/.test(inst), "self-update runs through a root-owned path unit (NoNewPrivileges makes sudo impossible)");
     ok(/PathExists=\$\{INSTALL_DIR\}\/tls-staging\/apply\.request/.test(inst) && !/cat > \/etc\/sudoers\.d\/exsiem-cert/.test(inst), "the cert UI uses a path unit, not a sudoers entry");
-    ok(/git config --global --add safe\.directory "\$INSTALL_DIR"/.test(inst), "exsiem-update trusts the service-user-owned checkout for root's git");
+    // EXSIEM-106-001. This assertion used to require the OPPOSITE — that
+    // exsiem-update ran `git config --global --add safe.directory "$INSTALL_DIR"`
+    // — and its own message said what that meant: "exsiem-update trusts the
+    // service-user-owned checkout for root's git". $INSTALL_DIR is chowned to
+    // the service account, so root git operations there execute whatever that
+    // account put in .git/hooks/*, .git/config (core.fsmonitor,
+    // credential.helper, core.pager) and .gitattributes filter/diff drivers.
+    // The gate was pinning the vulnerability. Root now reads the HEAD commit as
+    // TEXT and clones into a root-owned staging area with hooks and helpers
+    // disabled; tests/update-root-git-hook-refusal.test.ts owns the behaviour,
+    // planting real post-merge/post-checkout hooks and proving they do not run.
+    ok(!/git config --global --add safe\.directory/.test(inst),
+      "root never adds the service-user-owned checkout to git's safe.directory");
+    ok(/core\.hooksPath=\/dev\/null/.test(inst) && /credential\.helper=/.test(inst) && /protocol\.ext\.allow=never/.test(inst),
+      "…and every root git invocation runs with hooks, credential helpers and ext transports disabled");
     ok(/if \[\[ -L "\$INSTALL_DIR\/\.env" \]\]; then die/.test(inst) && /cp -P "\$INSTALL_DIR\/\.env"/.test(inst), "the update snapshot never copies .env through a symlink");
     ok(/existing_cluster_key=\$\(grep '\^CLUSTER_KEY='/.test(inst) && /CLUSTER_KEY="\$existing_cluster_key"/.test(inst) && /\.env\.bak\.\$\(date/.test(inst), "a manager re-install keeps CLUSTER_KEY and backs the old .env up");
     ok(!/^\/var\/log\/exsiem\/\*\.log \{/m.test(inst), "logrotate no longer double-rotates winston's /var/log/exsiem files");

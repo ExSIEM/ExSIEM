@@ -44,7 +44,8 @@
  *
  * #StumpIndustriesLLC;)
  */
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -82,11 +83,28 @@ const files = testFiles();
 const unlabelled = files.filter((f) => !isLabelled(f));
 
 if (process.argv.includes("--write")) {
+  // EXSIEM-106-006. The first version of this wrote `exempt: unlabelled` — the CURRENT
+  // unlabelled set — so adding an unlabelled test file and running --write quietly
+  // exempted it, and the only thing saying otherwise was the note in the file. That is a
+  // write path that loosens what the check pins, which this repository has already been
+  // burned by once (the lint ratchet's --write, which now refuses a raised cap). The
+  // exemption list is pre-policy history: --write may REMOVE entries that no longer need
+  // excusing and nothing else.
+  const previous: string[] = JSON.parse(readFileSync(BASELINE, "utf8")).exempt ?? [];
+  const wasExempt = new Set(previous);
+  const wouldAdd = unlabelled.filter((f) => !wasExempt.has(f));
+  if (wouldAdd.length > 0) {
+    console.log(`Refusing to write ${BASELINE}.`);
+    console.log(`${wouldAdd.length} test file(s) carry no ExSIEM label and are not pre-policy. --write exempts nothing new; put "${LABEL_TS}" on line 1 (shell: "${LABEL_SH}") instead:`);
+    for (const f of wouldAdd) console.log(`  - ${f}`);
+    process.exit(1);
+  }
+  const kept = previous.filter((f) => unlabelled.includes(f));
   writeFileSync(BASELINE, JSON.stringify({
-    note: "Test files that predate the ExSIEM label policy (CLAUDE.md). Written by tests/exsiem-label-policy.test.ts --write. This list may only SHRINK: a file added from now on must carry the label instead of being added here.",
-    exempt: unlabelled,
+    note: "Test files that predate the ExSIEM label policy (CLAUDE.md). Written by tests/exsiem-label-policy.test.ts --write, which may only REMOVE entries: a file added from now on must carry the label, and --write refuses rather than exempting it (EXSIEM-106-006).",
+    exempt: kept,
   }, null, 2) + "\n");
-  console.log(`Wrote ${BASELINE}: ${unlabelled.length} exempt of ${files.length} test files.`);
+  console.log(`Wrote ${BASELINE}: ${kept.length} exempt of ${files.length} test files (${previous.length - kept.length} no longer needed excusing).`);
   process.exit(0);
 }
 
@@ -111,6 +129,30 @@ const gone = [...exempt].filter((f) => !present.has(f));
 ok(gone.length === 0, gone.length === 0 ? "every exempt file still exists" : `${gone.length} baseline entry(ies) name a file that is gone — run --write: ${gone.join(", ")}`);
 const nowLabelled = [...exempt].filter((f) => present.has(f) && isLabelled(f));
 ok(nowLabelled.length === 0, nowLabelled.length === 0 ? "no exempt file has quietly become labelled" : `${nowLabelled.length} baseline entry(ies) are now labelled — run --write to lock the gain in: ${nowLabelled.join(", ")}`);
+
+console.log("\n=== --write may only remove entries, never exempt a new file ===");
+{
+  // EXSIEM-106-006: a write path that can loosen what the check pins is not a ratchet.
+  // Driven for real in a child process, against a planted unlabelled file, because the
+  // first version of this gate carried a note saying the list may only shrink and
+  // nothing that made it so.
+  const planted = join(ROOT, "tests", "zz-label-policy-write-proof.test.ts");
+  const before = readFileSync(BASELINE, "utf8");
+  let out: string; let exit = 0;   // no dead initialiser: the lint ratchet counts one (third time this session)
+  try {
+    writeFileSync(planted, "/**\n * Unlabelled on purpose, for the --write refusal proof.\n */\nprocess.exit(0);\n");
+    try {
+      out = execFileSync(process.execPath, ["--import", "tsx", fileURLToPath(import.meta.url), "--write"],
+        { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120_000 });
+    } catch (e: any) { exit = e.status ?? 1; out = String(e.stdout ?? "") + String(e.stderr ?? ""); }
+    ok(exit !== 0, `--write EXITS NON-ZERO when an unlabelled file is not pre-policy (exit ${exit})`);
+    ok(/Refusing to write/.test(out) && /zz-label-policy-write-proof/.test(out), "…saying it refuses, and naming the file to label");
+    ok(readFileSync(BASELINE, "utf8") === before, "…and leaving the baseline byte-identical");
+  } finally {
+    rmSync(planted, { force: true });
+    writeFileSync(BASELINE, before);
+  }
+}
 
 console.log("\n=== the nine files the 2.1366.0 retest named are labelled ===");
 for (const stem of [

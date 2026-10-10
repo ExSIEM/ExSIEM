@@ -802,6 +802,39 @@ for (const sig of ["SIGINT", "SIGTERM"]) {
   say(`  ${results.length - failures.length} passed, ${failures.length} failed  (${secs}s)`);
   say(`${"=".repeat(60)}`);
 
+  // WHERE THE TIME WENT (EXSIEM-106-009).
+  //
+  // The 2.1374.0 assessment reports the full runner as "too slow for reliable
+  // release completion", and the only thing this summary used to say about time
+  // was one wall-clock total. A release engineer whose run is interrupted by a
+  // time limit cannot act on that: they do not know whether 400 files each cost
+  // a little or four cost almost all of it, and the per-file PASS lines scroll
+  // past in the thousands. Every file's duration was already measured and then
+  // discarded here.
+  //
+  // So: the slowest files, what share of the run they are, and — under --jobs —
+  // the sum of file time against wall-clock, which is the only honest way to
+  // read a parallel run's total.
+  if (results.length > 1) {
+    const byMs = [...results].sort((a, b) => b.ms - a.ms);
+    const fileMs = results.reduce((n, r) => n + r.ms, 0);
+    const show = byMs.slice(0, Math.min(15, byMs.length));
+    const shown = show.reduce((n, r) => n + r.ms, 0);
+    say(`\nSlowest files (${show.length} of ${results.length}, ${(shown / 1000).toFixed(1)}s = `
+      + `${fileMs > 0 ? Math.round((shown / fileMs) * 100) : 0}% of ${(fileMs / 1000).toFixed(1)}s of file time):`);
+    for (const r of show) {
+      say(`  ${(r.ms / 1000).toFixed(1).padStart(7)}s  ${r.file}${r.code !== 0 ? `  (exit ${r.code})` : ""}`);
+    }
+    if (jobs > 1) {
+      say(`  --jobs ${jobs}: ${(fileMs / 1000).toFixed(1)}s of file time in ${secs}s wall clock `
+        + `(${(fileMs / Math.max(1, Date.now() - started)).toFixed(1)}× parallel). `
+        + `The per-file kill timeout is ${(timeoutMs / 1000).toFixed(0)}s (--timeout).`);
+    } else {
+      say(`  One job: file time IS wall clock. --jobs N runs N at a time; `
+        + `the per-file kill timeout is ${(timeoutMs / 1000).toFixed(0)}s (--timeout).`);
+    }
+  }
+
   if (failures.length) {
     say("\nFailing files:");
     for (const f of failures) say(`  - ${f.file} (exit ${f.code})`);
