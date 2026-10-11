@@ -2,15 +2,18 @@
  * The post-parse backfills parseLogLine applies after a vendor parser has
  * returned: a hostname read from the syslog header the parser did not, a source
  * port read from the line the parser left in `fields` nowhere, the `cloud.*`
- * tenancy section, and a numeric severity. They lived inline in parseLogLine;
+ * tenancy section, a numeric severity, the rule that fired, the file hashes and
+ * the `email.*` section. They lived inline in parseLogLine;
  * they are here so that server/logParsers.ts — at its module-size ceiling —
  * stops growing by a comment block each time one more field is filled "in one
  * place". The logic and its reasoning are verbatim; parseLogLine calls them in
  * the same order, at the same point.
  */
 import type { NormalizedLog } from "./common";
+import { ecsCategoriesForHouseCategory } from "@shared/logCategory";
 import { safePort, _SYSLOG_HOST_BSD, _SYSLOG_HOST_5424, _SYSLOG_HOST_ISO, _RAW_SOURCE_PORT,
-  _rawCloudFields, _RAW_EVENT_SEVERITY, _rawRuleFields, _rawHashFields, normalizeRuleFields } from "./common";
+  _rawCloudFields, _RAW_EVENT_SEVERITY, _rawRuleFields, _rawHashFields, normalizeRuleFields,
+  _rawEmailFields } from "./common";
 
 export function backfillHostnameFromHeader(result: NormalizedLog, line: string): void {
   // `hostname` is a GROUPING ENTITY — asset views, "which machine", every
@@ -186,4 +189,31 @@ export function applyPostParseBackfills(result: NormalizedLog, line: string): vo
   backfillEventSeverity(result, line);
   backfillRuleFields(result, line);
   backfillHashFields(result, line);
+  backfillEmailFields(result, line);
+}
+
+export function backfillEmailFields(result: NormalizedLog, line: string): void {
+  // WHO SENT IT, TO WHOM, ABOUT WHAT. The `email.*` section was populated on 3,
+  // 6, 5 and 2 of the 3,255 corpus records (from, to, subject, message id)
+  // while 105 records are email records and 40 name a sender in their own line.
+  // Phishing triage, BEC detection and mail exfiltration all pivot on exactly
+  // these four, and every one resolved to "" on all but a handful.
+  //
+  // See _rawEmailFields for why this one needs a WITNESS where the cloud and
+  // rule harvests did not: `from`, `to`, `sender`, `subject` and `message_id`
+  // are generic keys that PingFederate uses for a SAML subject, Suricata for a
+  // TLS certificate subject, Windows for the audit Subject block, NATS for a
+  // message topic, WatchGuard for its own log id and Docker for an image. The
+  // witness admits 87 records and refuses 15, and the 15 are those.
+  //
+  // The house category is half the witness, which is why `email_threat` had to
+  // reach shared/logCategory's table: five Barracuda records are email records
+  // and nothing here could tell.
+  const isEmailRecord = (ecsCategoriesForHouseCategory(result.category) ?? []).includes("email");
+  const email = _rawEmailFields(line, isEmailRecord);
+  if (!email) return;
+  result.fields = result.fields ?? {};
+  for (const [k, v] of Object.entries(email)) {
+    if (result.fields[k] === undefined) result.fields[k] = v;
+  }
 }

@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1379.0] - 2026-10-11
+
+### Fixed
+
+- **The `email.*` section was empty.** `email.from.address` on 3 of 3,255 corpus records, `email.to.address` on 6, `email.subject` on 5, `email.message_id` on 2 — while 105 records are email records and 40 name a sender in their own line, 37 a recipient, 25 a subject, 23 a message id. Phishing triage, BEC detection and mail exfiltration all pivot on these four. Now 36 / 32 / 18 / 16.
+- **…behind a witness, because the keys are generic.** `from`, `to`, `sender`, `subject` and `message_id` are each used for something else by products with nothing to do with mail: PingFederate's SAML subject (shaped exactly like an address), Suricata's TLS certificate subject, the Windows audit `Subject:` block, a NATS message topic, WatchGuard's own log id, a Pub/Sub message id, a Docker image. A record must witness itself — an address-shaped value under a from/to key, or a house category that maps to ECS `email`. 87 admitted, 15 refused, and the 15 are those.
+- **`email_threat` was missing from the ECS category table**, so five Barracuda records had no `event.category` *and* the email harvest could not tell they were email records. One missing table row cost two columns.
+- **An address list was stored as one address.** The read site wrapped a string in a one-element array instead of splitting it, so a `To:` naming three people matched none of them. (No corpus record names more than one recipient — this half is pinned by a probe, not by corpus evidence.)
+- **An address is not its quotes.** `proofpoint-tap-syslog` kept the quote characters and RFC 5322 brackets on its sender and Message-ID, so one product spelled both differently from every other — one entity, two grouping keys. Fixed at the read site and in the parser, because the parser's own fields are what a rule naming `sender` resolves through.
+- **A Message-ID bracket strip that could not fail** — the harvest stripped the delimiters twice, and removing either left the gate green. The redundant one is gone and the gate now covers the one that does the work.
+- **The label ratchet was measuring the wrong thing**, counting every label so that filling an array column tripped it. It now counts only labels that could be duplicates.
+
+### Added
+
+- `tests/an-email-record-names-who-sent-it.test.ts` names all fifteen refusals as live probes and checks every stored address is address-shaped and present in its own record.
+
 ## [2.1378.0] - 2026-10-11
 
 ### Fixed
