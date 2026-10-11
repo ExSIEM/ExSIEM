@@ -791,9 +791,30 @@ Explorer-only execution path.
   the engine's columns and then ExNorm (`top 10 destination ports` →
   `top 10 dest_port`, `count by event id` → `count by event_id`), and an
   unresolvable phrase is emitted as-is so the engine refuses it with its own
-  "unknown field — did you mean" answer rather than the translator guessing
-  a column. Every rule is pinned by `tests/nl-search-heuristic.test.ts`,
+  "cannot group by that — did you mean" answer rather than the translator
+  guessing a column. Every rule is pinned by `tests/nl-search-heuristic.test.ts`,
   which reads each answer back through `parseExQLQuery`.
+- **The field it resolves to is one the engine can GROUP BY.** "hosts",
+  "machines", "devices" and "servers" become `host.name`; "domains" and "fqdns"
+  become `dns.question.name`; "sites" become `url.domain`; "countries" become
+  `source.geo.country_iso_code`; "tenants" and "customers" become `tenantId`.
+  They used to become `hostname`, `domain`, `country` and `tenant` — names the
+  engine accepts in a `where` filter but cannot group by, so "top 10 hosts with
+  the most failed logins" answered one unlabelled bucket. The translator and the
+  engine's own "group by X instead" warning read the same table
+  ([§8](#8-stats-functions)), and the gate asserts they agree.
+- **"by day", "per hour", "by week", "by month", "per minute" are TIME
+  BUCKETS**, so they become a `timechart` of that width and nothing else.
+  Previously only "by day" and "by hour" were recognised as charts — and the
+  by-phrase was *also* resolved as a field, where every word is noise, which
+  returned `sourceIp`: "show me events by day" ran
+  `count by sourceIp | timechart span=1d count`, grouping by a column the
+  analyst never named. A phrase of pure noise now keeps the analyst's own words
+  so the engine can refuse them by name.
+- **"top N X by Y" keeps its N.** `top` takes one field, so two dimensions
+  become `count by X, Y | sort count desc | head N`. The N and the ordering
+  used to be dropped, leaving every pair in engine order under the heading the
+  analyst asked a "top 5" question for.
 - **How the response says who answered.** `queryOrigin` is `ai` (the model's
   query), `learned-cache` (a learned translation of the same words, no model
   call) or `heuristic` (the built-in translator, or the input was ExQL);

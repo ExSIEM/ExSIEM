@@ -157,12 +157,24 @@ async function main(): Promise<void> {
     const a = pipe(p, "top");
     ok(a?.field === "port" && a?.n === 10, `a field named in prose resolves (destination ports → ${String(a?.field)}): ${exql}`);
   }
-  ok(pipe(tr("top 10 domains queried").p, "top")?.field === "domain", "top 10 domains queried → domain, not source IP");
+  // WAS `=== "domain"`, which is not a field a log row carries: the engine
+  // accepts `domain` in a `where` filter as a text shortcut over several
+  // columns, so `top 5 domain` answered ONE unlabelled bucket holding every
+  // matched row. This assertion pinned that. The DNS question name is where the
+  // ingest pipeline puts a queried domain.
+  ok(pipe(tr("top 10 domains queried").p, "top")?.field === "np.dns.question.name",
+    "top 10 domains queried → the DNS question name, which groups");
   ok(JSON.stringify(pipe(tr("count by event id").p, "stats")?.byFields ?? pipe(tr("count by event id").p, "count")) .includes("np.winlog.event_id"), "count by event id → the Windows event id (ExNorm)");
   {
     const { exql, p } = tr("top 5 processes by host");
     const a = pipe(p, "stats");
-    ok(JSON.stringify(a?.byFields) === JSON.stringify(["np.process.name", "hostname"]), `two dimensions become a two-field count: ${exql}`);
+    // Second key WAS `hostname` — see above. And the N was dropped entirely:
+    // `top 5 processes by host` became `count by process_name, hostname` with no
+    // ordering and no limit, so "top 5" returned every pair in engine order.
+    ok(JSON.stringify(a?.byFields) === JSON.stringify(["np.process.name", "np.host.name"]),
+      `two dimensions become a two-field count: ${exql}`);
+    ok(pipe(p, "sort")?.field === "count" && pipe(p, "sort")?.direction === "desc" && pipe(p, "head")?.n === 5,
+      `…ordered by the count and cut to the N the analyst asked for: ${exql}`);
   }
   ok(pipe(tr("rare 5 user agents").p, "rare")?.field === "np.user_agent.original", "rare 5 user agents → the User-Agent header, not the user column, and no agents source");
   {
@@ -209,9 +221,75 @@ async function main(): Promise<void> {
   ok(/after 2026-07-01/.test(tr("failed logins", { startDate: "2026-07-01", endDate: "2026-07-02" }).exql), "custom dates become after/before");
   ok(has(tr("failed logins", { timeRange: "24h", logLevel: "warn" }).p, "level", "warn"), "the Level dropdown applies when the question names none");
   ok(minutes(tr("failed logins", { timeRange: "7d" }).p) === 7 * 24 * 60, "the Time Range dropdown applies when the question names none");
-  ok(T.resolveNlField("processes") === "process_name" && T.resolveNlField("user agent") === "user_agent" && T.resolveNlField("hosts") === "hostname",
+  ok(T.resolveNlField("processes") === "process_name" && T.resolveNlField("user agent") === "user_agent" && T.resolveNlField("hosts") === "host.name",
     "resolveNlField: plurals, multi-word spellings, engine columns");
   ok(T.resolveNlField("frobnications") === "frobnications", "an unresolvable phrase is passed through for the engine to refuse, never guessed");
+
+  // ── Every field this translator can emit is one the ENGINE can group by ──
+  //
+  // The whole point of resolving a phrase through the engine's columns is lost
+  // if the column it lands on cannot be grouped. Four of them could not:
+  // `hostname`, `domain`, `country` and `tenant` are accepted in a `where`
+  // filter (as text shortcuts over several columns, or as another source's
+  // field) and none is a column a log row carries one value of, so the engine
+  // answered one unlabelled bucket holding every matched row — for
+  // "top 10 hosts with the most failed logins", "top 5 domains queried",
+  // "which countries", "breakdown by tenant" and every spelling of them.
+  //
+  // Asserted against the engine's own check rather than a list copied here, so
+  // a new phrase mapping cannot quietly point at an ungroupable column.
+  {
+    const ungroupable: string[] = [];
+    for (const phrase of ["hosts", "host", "hostnames", "machines", "devices", "servers", "computers",
+                          "systems", "boxes", "nodes", "domains", "fqdns", "sites", "websites",
+                          "countries", "country", "geo", "locations", "nations", "tenants", "customers",
+                          "orgs", "organizations", "users", "accounts", "logins", "processes",
+                          "user agents", "destination ports", "source ports", "event ids", "categories",
+                          "levels", "severities", "actions", "verdicts", "protocols", "log sources",
+                          "techniques", "threat scores", "ips", "source ips", "destination ips"]) {
+      const field = T.resolveNlField(phrase);
+      const w = E.validateExQL(`last 7d | count by ${field}`).warnings
+        .filter((x: string) => /^Cannot (?:group|dedup|read) /.test(x));
+      if (w.length) ungroupable.push(`${phrase} → ${field}`);
+    }
+    ok(ungroupable.length === 0,
+      `every phrase the translator resolves lands on a groupable field  [${ungroupable.join("; ") || "all groupable"}]`);
+  }
+  // …and the four say the same thing the engine's own warning recommends, so an
+  // analyst who types the word and an analyst who gets corrected by the engine
+  // are sent to the same column.
+  {
+    const { LOG_GROUPABLE_ALTERNATE } = await import("../server/exqlGroupKeyWarnings");
+    const agree = (phrase: string, word: string) => T.resolveNlField(phrase) === LOG_GROUPABLE_ALTERNATE[word];
+    ok(agree("hosts", "host") && agree("domains", "domain") && agree("countries", "country") && agree("tenants", "tenant"),
+      `the translator and the engine's "group by X instead" name the same field  [${T.resolveNlField("hosts")}, ${T.resolveNlField("domains")}, ${T.resolveNlField("countries")}, ${T.resolveNlField("tenants")}]`);
+  }
+
+  // ── A phrase of pure noise is not a column ──
+  //
+  // resolveNlField ended with `if (words.length === 0) return "sourceIp"`, which
+  // contradicted its own docstring: "by event count", "top 5 events" and
+  // "events by day" grouped by the source IP, a column the analyst never named,
+  // with no warning. Now the analyst's own words go to the engine, which
+  // refuses them by name.
+  ok(T.resolveNlField("event count") === "event_count", "an all-noise phrase keeps the analyst's words");
+  ok(T.resolveNlField("by the") === "source", "…and a phrase of pure grammar falls back to the engine's own default");
+  ok(!/sourceIp/.test(tr("show me events by day").exql) && !/sourceIp/.test(tr("count events by hour").exql),
+    `"by day" / "by hour" never invent a source-IP grouping  [${tr("show me events by day").exql}]`);
+
+  // ── "by <time unit>" is a bucket, not a field ──
+  {
+    for (const [nl, span] of [["show me events by day", 1440], ["count events by hour", 60],
+                              ["events by week", 10080], ["events by month", 43200],
+                              ["events per minute", 1]] as const) {
+      const { exql, p } = tr(nl);
+      ok(pipe(p, "timechart")?.spanMinutes === span && !pipe(p, "count") && !pipe(p, "stats"),
+        `${JSON.stringify(nl)} → a ${span}-minute bucket and nothing else: ${exql}`);
+    }
+    const { exql, p } = tr("how many events per day last week");
+    ok(pipe(p, "timechart")?.spanMinutes === 1440 && !pipe(p, "count"),
+      `"how many … per day" is the chart, not a total AND a chart: ${exql}`);
+  }
   ok(T.extractTimeToken("in the last 90 minutes").token === "last 90m" && T.extractTimeToken("over the past two weeks").token === "last 2w", "time tokens use the engine's units");
   {
     const { exql, p } = tr("errors between 2026-07-01 and 2026-07-02");
