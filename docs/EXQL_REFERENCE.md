@@ -343,7 +343,7 @@ execution notes read directly from the implementation:
 | `rare` | `rare N <field>` | Least-frequent instead of most-frequent |
 | `count` | `count by <field>` | `count` alone = total row count; `count as alias`; multi-field `count by f1,f2` delegates to `multistats` |
 | `stats` | `stats [fn](<field>) by <groupField>` | Accepts comma- or space-separated multi-function lists (`stats count avg(x) max(x)`); more than one function auto-routes to `multistats`. No `by` = one aggregate row over all matches |
-| `sort` | `sort <field> [asc\|desc]` | `+field`/plain = asc, `-field` = desc; `NULLS LAST` on both directions |
+| `sort` | `sort <field> [asc\|desc]` | `+field`/plain = asc, `-field` = desc; `NULLS LAST` on both directions. A key that is NOT a database column (an `eval`/`risk` field, a `np.*` payload path) is ordered in memory over a bounded pool of up to 50,000 matching rows — with `head N` that is still the top N of the match set, and when the pool cannot hold the match set the result says so |
 | `head` / `tail` | `head N` / `tail N` | Non-numeric `N` defaults to 10; `0` or negative is clamped to **0 rows returned while `totalCount` still reports the full match count** — see [§15](#15-gotchas) |
 | `limit` | `limit N` | Aliases directly to a `head` pipe — not a distinct pipe type at runtime |
 | `sample` | `sample N` | Random N-row sample; default 100 |
@@ -891,6 +891,10 @@ A short list of behaviors that are easy to get bitten by:
 - **`m` means minutes in a time range, not months.** `bin`'s `span=` uses
   the opposite convention (`M` = month, `m` = minute, case-sensitive) —
   don't assume the two use the same letter for the same unit.
+- **`sort` by a computed field reads a pool, not the whole match set.** Up to
+  50,000 matching rows are ordered in memory; past that the result carries a
+  warning saying the top and bottom are the extremes of a sample. Sorting by a
+  real column has no such bound — it is ordered in SQL.
 - **`.` is both a field-path separator and the concatenation operator.** A
   dotted name wins when it resolves to a field; otherwise the dot concatenates
   (see [§8](#8-stats-functions)).

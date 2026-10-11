@@ -90,6 +90,7 @@ import { pipelineComputedFieldNames } from "./exqlComputedFields";
 import { SECURITY_LOG_DB_FIELDS, FIELD_TO_DB_COL, LOG_GROUPABLE_FIELDS } from "./exqlLogColumns";
 import { ungroupableKeyFindings, emptyBucketWarning } from "./exqlGroupKeyWarnings";
 import { hydratePayloadFields, payloadFieldRefs, isAggregatableJsonbPath, jsonbNumericExpr, dottedFieldEnd } from "./exqlPayloadFields";
+import { computedSortSampleWarning } from "./exqlComputedSort";
 import { groupTopRare, countOrSum } from "./exqlComputedGrouping";
 import { parseTimeRange, resolveTimeRange, buildTimeRange, EXQL_PIPE_FIRST_RX, type ExqlTimeRange } from "./exqlTimeWindow";
 import { whereLeaves, leafFieldToken, EXQL_WHERE_FIELD_RX } from "./exqlWhereLeaves";
@@ -3051,11 +3052,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       // transaction [by] <field> [maxspan=5m] [maxevents=100]
       case "transaction": {
         // Accept both "transaction by source" and "transaction source" (without by).
-        // `[\w.]` and not `\w`: a dotted ECS/ExNorm field is a FIELD NAME, and
-        // `\w+` truncated it at the first dot — `transaction by host.name` became
-        // `transaction by host`, which normalizes to the `hostname` text shortcut
-        // and groups every matched row into one transaction. The engine's own
-        // recommended host field is dotted, so this was not an edge case.
+        // `[\w.]` and not `\w`: `\w+` truncated a dotted field at the first dot, so
+        // `transaction by host.name` grouped every row into ONE transaction.
         const byM = seg.match(/\bby\s+([\w.]+)/i) || seg.match(/^transaction\s+([\w.]+)(?:\s|$)/i);
         const spanM = seg.match(/maxspan=(\d+)(s|m|h|d)/i);
         const evM = seg.match(/maxevents=(\d+)/i);
@@ -3421,11 +3419,8 @@ export async function executeExQL(query: string, tenantId: string | null, offset
   {
     const v = validateExQL(query);
     // MERGED, never assigned. `res.warnings = v.warnings` DESTROYED whatever the
-    // engine had already reported. Measured: `last 90d | boguscmd 1 | count by
-    // level` returned ONE warning — the unknown command — and dropped the
-    // partial-tier notice that says the counts undercount older data, the one
-    // warning tests/exql-aggregation-coverage.test.ts exists to protect, lost to
-    // any query that also had a typo.
+    // engine had reported: `last 90d | boguscmd 1 | count by level` returned ONE
+    // warning and dropped the partial-tier undercount notice (a typo cost it).
     const engineWarnings = res.warnings ?? [];
     const emptyBucket = res.success ? emptyBucketWarning(res.rows ?? [], new Set(v.ungroupableGroupKeys)) : null;
     const all = [...engineWarnings, ...v.warnings, ...(emptyBucket ? [emptyBucket] : [])];
@@ -3439,6 +3434,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
   // the returned array — downstream tier merges and paging re-slice `rows` into
   // new arrays, which would drop a property riding along with them.
   let _analysisBasis: ExQLAnalysisBasis | undefined;
+  let sortSampleWarning: string | null = null;
   const _applyPP = (r: any[], pipes: Pipe[], lateWheres?: Filter[]): any[] => {
     const out = applyPostProcessing(r, pipes, lateWheres);
     const b = readAnalysisBasis(out);
@@ -4346,6 +4342,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const rawSortField = sortPipe?.args.field;
         const sortFieldIsDB = rawSortField && SECURITY_LOG_DB_FIELDS.has(rawSortField);
+        // Sorted in memory, so the fetch draws a POOL: see exqlComputedSort.ts.
+        const sortIsComputed = !!(sortPipe && !sortFieldIsDB && rawSortField);
         const sortField = sortFieldIsDB ? rawSortField : "timestamp";
         // NULLS LAST on BOTH directions: a nullable DB field (threatScore/port/…)
         // sorted `desc` gets Postgres' default NULLS FIRST, so `sort threatScore
@@ -4403,7 +4401,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           computedWheres.length > 0 ||
           !!(iocPipeAhead && iocVirtualWheres.length > 0)
         )) || !!(preMultistatsPipeAhead && iocPipeAhead && iocVirtualWheres.length > 0);
-        const needsPool = (iocPipeAhead && iocVirtualWheres.length > 0) || dedupPipeAhead || computedWheres.length > 0 || txPipeAhead || multistatsPipeAhead || inMemStatsPipeAhead;
+        const needsPool = (iocPipeAhead && iocVirtualWheres.length > 0) || dedupPipeAhead || computedWheres.length > 0 || txPipeAhead || multistatsPipeAhead || inMemStatsPipeAhead || sortIsComputed;
         const dedupIsComputedField = dedupPipeAhead && !SECURITY_LOG_DB_FIELDS.has(dedupPipeAhead.args.field);
         const statsWithComputedWherePool = !!aggPipe && computedWheres.length > 0;
         const eventstatsWherePool = parsed.pipes.some(p => p.type === "eventstats");
@@ -4416,7 +4414,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // materialize hundreds of MB of security_logs rows (incl. rawPayload) per
             // request and amplify under concurrency (memory-pressure DoS surface).
             ? 50000
-          : inMemStatsPipeAhead || dedupIsComputedField
+          : inMemStatsPipeAhead || dedupIsComputedField || sortIsComputed
             ? Math.min(50000, Math.max(statsPoolBase * 50, 10000))
           : skipDbAgg
             ? Math.min(2000, Math.max(requestedLimit * 20, 500))
@@ -4514,6 +4512,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // Add computed 'severity' field (security_logs stores level not severity)
         const LEVEL_TO_SEV: Record<string, string> = { critical: "critical", error: "high", warn: "medium", info: "low", debug: "informational" };
         rows = rows.map(r => ({ ...r, severity: LEVEL_TO_SEV[r.level?.toLowerCase()] ?? r.level ?? null }));
+        if (sortIsComputed && rows.length >= fetchLimit) sortSampleWarning = computedSortSampleWarning(String(sortPipe!.args.rawField ?? rawSortField), rows.length, totalCount);
         // Skip dedup pipe in applyPostProcessing when SQL-level DISTINCT ON already handled it.
         // Also skip stats/multistats when ioclookup+skipDbAgg: aggregation runs after ioclookup enrichment.
         const pipesForProcessing = useDistinctOnDedup
@@ -6068,6 +6067,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       ...(_analysis ? { analysis: _analysis, projectionApplied: true } : {}),
       ...(fanoutMeta ? { fanout: fanoutMeta } : {}),
       ...(queryPlan ? { plan: queryPlan } : {}),
+      ...(sortSampleWarning ? { warnings: [sortSampleWarning] } : {}),
     };
 
     // Store in result cache for non-live sources (alerts, offenses, iocs, assets, rules, users)
