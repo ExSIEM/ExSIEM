@@ -136,6 +136,33 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1378.0 ─────────────────────────────────────────────────────────────
+  // THE MICROSOFT 365 CONSENT AND TOKEN CLUSTER, measured against eleven real Entra ID
+  // and Microsoft 365 audit records before anything was touched. FOUR WITHDRAWALS, all
+  // four unfirable, and one gap closed that mattered more than any of them.
+  //
+  // The library held FOUR rules for OAuth consent. Two read what Entra writes and fire;
+  // two could not. One wanted a judgement in English — `OAuth.*app.*excessive
+  // .*permission`, `OAuth.*dangerous.*scope.*grant` — and the other wanted the literal
+  // string "OAuth", which an Entra consent record does not contain at all: it writes
+  // `Consent to application` and `ConsentAction.Permissions`.
+  "OAuth Application with Excessive Permissions Granted": null,
+  "OAuth Application Excessive Scope Grant": null,
+  // And TWO rules for token replay that asked a single record to state a comparison
+  // across two. The provider publishes that verdict — `riskEventType: anomalousToken`,
+  // `tokenIssuerAnomaly`, `invalid_grant` — and `OAuth Token Abuse - Refresh Token
+  // Reuse` reads it. The interception rule is not replaceable at all: an authorization
+  // code is stolen between two parties that log nothing here.
+  "OAuth Token Theft and Replay": null,
+  "OAuth Token Theft via Authorization Code Interception": null,
+  //
+  // NOT retired, and the note in the 2.1142.0 block below says why: `Azure Suspicious
+  // OAuth Application Consent` looks like a subset of `Azure AD OAuth Application
+  // Consent Granted` on its message regex, and is not, because its first condition is
+  // a field gate on category "AuditLogs" that invariant 579 pins by name. It was
+  // withdrawn once on that comparison and the withdrawal had to be reversed. Both fire
+  // on an illicit consent, which is two alerts for one event — recorded as a known
+  // cost rather than fixed by deleting the field-gated one a second time.
   // ── 2.1377.0 ─────────────────────────────────────────────────────────────
   // THE AWS DISK-IMAGE AND CREDENTIAL CLUSTER, measured against eleven real CloudTrail
   // and GuardDuty records before anything was touched.

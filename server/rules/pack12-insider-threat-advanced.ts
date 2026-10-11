@@ -953,21 +953,18 @@ export const RULES_PACK12: SeedRule[] = [
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1484.002"],
   },
-  {
-    name: "OAuth Application with Excessive Permissions Granted",
-    description: "Detects OAuth applications being granted excessive or dangerous permissions by users.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(OAuth.*app.*excessive.*permission|OAuth.*consent.*mail\\.readwrite|OAuth.*app.*user.*impersonation.*grant|OAuth.*dangerous.*scope.*grant|OAuth.*full.*access.*grant.*anomaly|OAuth.*app.*admin.*consent.*all)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "OAuth App Granted Excessive Permissions",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1528"],
-  },
+  // "OAuth Application with Excessive Permissions Granted" was WITHDRAWN here. Six
+  // wildcard chains, every one of which needed the record to render a JUDGEMENT in
+  // English: `OAuth.*app.*excessive.*permission`, `OAuth.*dangerous.*scope.*grant`,
+  // `OAuth.*full.*access.*grant.*anomaly`. Entra ID writes `Consent to application`
+  // with the scopes in `ConsentAction.Permissions`, and never the words "excessive",
+  // "dangerous" or "anomaly" — deciding a scope is excessive is the SIEM's job, which
+  // is the job `Azure AD OAuth Application Consent Granted` does by reading the scope
+  // list. Measured on four real consent records (a user consent to Mail.Read +
+  // Mail.Send + Files.ReadWrite.All, a delegated grant for AllPrincipals, an
+  // application permission assignment, and a benign User.Read sign-in app), this rule
+  // fired on none of them while two other rules fired on the first.
+  // Declared in RETIRED_RULE_NAMES.
   {
     name: "Cross-Tenant Application Abuse",
     description: "Detects multi-tenant OAuth/SAML application abuse for credential bypass or unauthorized cross-tenant access.",

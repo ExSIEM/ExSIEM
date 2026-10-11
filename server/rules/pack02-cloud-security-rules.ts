@@ -1520,21 +1520,19 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
   // ── Threat Intelligence & IOC Matching ────────────────────────────────────
 
   // ── Authentication Advanced Attacks ──────────────────────────────────────
-  {
-    name: "OAuth Token Theft and Replay",
-    description: "Detects suspicious OAuth token usage from unexpected IP addresses or user agents indicating token theft and replay attacks.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(oauth[^\\n]{0,100}token[^\\n]{0,100}reuse[^\\n]{0,100}different[^\\n]{0,100}ip|token[^\\n]{0,100}replay[^\\n]{0,100}detected|access[^\\n]{0,100}token[^\\n]{0,100}anomalous[^\\n]{0,100}location|refresh[^\\n]{0,100}token[^\\n]{0,100}unexpected[^\\n]{0,100}client)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "OAuth Token Theft and Replay Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1528"],
-  },
+  // "OAuth Token Theft and Replay" was WITHDRAWN here. All four chains asked the log
+  // to have already reached the conclusion — `token.*reuse.*different.*ip`,
+  // `token.*replay.*detected`, `token.*anomalous.*location`,
+  // `refresh.*token.*unexpected.*client`. A token being replayed from somewhere else
+  // is a comparison across two events, which is either a threshold rule's job or the
+  // identity provider's; it is never a phrase in a single record.
+  //
+  // The provider does publish it, and a rule already reads that: `OAuth Token Abuse -
+  // Refresh Token Reuse` keys on `invalid_grant`, `riskEventType: anomalousToken` and
+  // `tokenIssuerAnomaly` — the values Entra ID Protection actually writes when it
+  // decides a token was replayed. Two names for one finding, one of which cannot fire,
+  // is a worse position than one name that can.
+  // Declared in RETIRED_RULE_NAMES.
   {
     name: "Certificate-Based Authentication Anomaly",
     description: "Detects anomalous use of client certificates including expired certificates, unexpected issuers, or certificates used from new locations.",
