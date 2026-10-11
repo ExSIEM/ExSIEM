@@ -3,6 +3,88 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1380.0] - 2026-10-11
+
+### Fixed
+
+- **The finding that costs small businesses money had no rule, and the rule named for
+  it could not fire.** `DMARC/SPF/DKIM Failure on Internal Domain Spoof` wanted
+  `SPF.*fail.*corporate.*sender`, `DKIM.*fail.*company.*domain`. A mail gateway writes
+  `dmarc=fail` and `compauth=fail reason=001`; it has no idea which domain is
+  "corporate" and never writes the word. Measured on eleven real mail, DNS and proxy
+  records, a spoof of the owner's address to the accounts-payable clerk and a supplier's
+  genuinely misconfigured invoice mail reached the **same** generic alert — and those
+  need different answers. One is fraud in progress; the other is a phone call to the
+  supplier's IT.
+
+  **The discriminator was inside the record all along: the From domain equals the
+  recipient domain.** Mail claiming to be from inside, arriving from outside, failing
+  the aligned check. That is a comparison between two fields of one record, which a
+  back-reference does — `@(domain)` … `@\1` — and it needs no list of the customer's
+  domains, which this product does not have. It resolves across four vendor shapes that
+  spell every field differently:
+
+  ```
+  postfix     from=<ceo@corp.example> to=<ap@corp.example>   dmarc=fail compauth=fail
+  M365 trace  SenderAddress / RecipientAddress               AuthenticationResults: …
+  Barracuda   envelope_from / rcpt   reason="sender spoof"   (no dkim field at all)
+  Mimecast    senderAddress / recipientAddress               "dmarc":"reject"
+  ```
+
+  Renamed to **`Somebody Is Sending Mail as Your Own Domain`**. The verdict half
+  deliberately requires the authoritative check and not a bare SPF softfail: internal
+  mail that is forwarded breaks SPF routinely while DKIM survives to prove it is
+  genuine, and a rule keyed on that would fire on the mail room.
+
+- **Mimecast was dropping the three fields that say the mail was forged.** A receipt
+  record carrying `"spf":"fail","dkim":"none","dmarc":"reject"` on a message from the
+  owner's address to the accounts-payable clerk composed to `verdict=hold
+  ceo@corp.example → ap@corp.example subj: "RE: payment"`. The spam score and the hold
+  reason survived; the one sentence a responder needs — *this did not come from us* —
+  was nowhere in it. Both spellings are read, because the SIEM feed capitalises what the
+  policy log does not.
+
+- **`Homograph Domain Attack` asked a proxy to name the technique.** Seven chains
+  wanting `homograph.*domain.*detect`, `punycode.*phishing`, `xn--.*lookalike.*domain`.
+  A proxy writes the URL; "lookalike" is a comparison against the domains the business
+  uses. `xn--` **is** in the record, so the rule is renamed to what it can see —
+  **`Someone Reached a Sign-In Page on a Punycode Domain`** — with the credential path
+  carrying the weight, because plenty of the web is legitimately internationalised. An
+  IDN homepage, an IDN article and a static asset on an IDN site all stay quiet.
+
+- **`Typosquatted Internal Domain Resolution` is withdrawn, and the missing capability
+  named.** Its finding is a string distance between the queried name and the domains
+  this business actually uses, and the product holds no list of those domains — so
+  unlike the two above there is no observable half to rewrite onto. The same inventory
+  `AWS Elastic IP Reassigned to Unknown Instance` wanted in 2.1377.0 is the gap.
+
+### Two of my own, both caught by measurement
+
+The punycode rule's first draft matched its proxy record perfectly in a scratch test,
+and **`isSafeRegexShape` rejected it** — which raises no error: the condition is skipped
+and the rule ships silently dead. Only re-probing caught it, still MISSing the record it
+was written for. A nested quantifier and an overlapping wander were the rejected parts;
+the host and the path are two conditions now, and invariant 932 asserts the shape gate
+**accepts** every pattern it reads.
+
+And a new decoy took the false-positive rate from 0.00% to 0.10% at 100/100. The
+template was a supplier's mail failing SPF, DKIM and DMARC, filed `clean` while the same
+sentence admitted a rule fires on it. The rule is right — mail failing all three has no
+authenticated relationship to the domain it claims — so the template is `policy` now,
+with the reason recorded. What it must never do is reach the rule named for somebody
+impersonating this business, and the gate asserts that.
+
+### Measured
+
+Efficacy 1454 → **1459/1459**. False positives **0.00%** over 98,600 clean events;
+threshold-bench FPs **0**; multiplicity **1.39** at coverage **1324**. Prose chains
+**285 → 283**. PROVEN 780 → **783**; high-severity UNTESTED debt 342 → **339**.
+
+New gate **932**, and **fourteen** mutations shown red and restored — two of them green at
+first. One claim had no record only it could stop, until internal forwarded mail was
+added; the other injected text that ended the TypeScript string early, so the gate read
+a truncated pattern and passed. Five scenarios and seven decoys added.
+
 ## [2.1379.0] - 2026-10-11
 
 ### Fixed
