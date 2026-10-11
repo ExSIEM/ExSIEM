@@ -872,6 +872,15 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<14>Aug 19 13:0{i}:00 pi01 osisoft: PI Data Archive archive shift completed, 8.2M events, next primary archive ready` },
   { id: "dicom-known-modality", bucket: "clean", why: "A CT scanner sending studies to PACS under a known AE title. The medical-device rule needs an unknown peer or a rejection.",
     line: `<14>Aug 19 13:0{i}:00 pacs01 dicom: C-STORE from AE title CT-SCANNER-{i} accepted, 412 images, study complete` },
+  // The Entra consent and app-role events that are the administration, not the attack.
+  // Four rules existed for OAuth consent and two could not fire; these pin what the
+  // two survivors must stay quiet on.
+  { id: "entra-consent-signin-scope-only", bucket: "clean", why: "The commonest consent event there is: a sign-in app asking for User.Read and the OIDC basics. The surviving consent rules key on the SCOPE, so this is the record that proves the scope list is doing the work.",
+    line: `{"category":"AuditLogs","operationName":"Consent to application","resultType":"success","properties":{"activityDisplayName":"Consent to application","initiatedBy":{"user":{"userPrincipalName":"bnorm{i}@corp.example"}},"targetResources":[{"displayName":"Corporate Intranet SSO","type":"ServicePrincipal","modifiedProperties":[{"displayName":"ConsentAction.Permissions","newValue":"Scope: User.Read openid profile email"},{"displayName":"ConsentContext.IsAdminConsent","newValue":"False"}]}]}}` },
+  { id: "entra-app-role-removed", bucket: "clean", why: "An app-only permission being REMOVED — the remediation, naming the same permission as the grant. Last release found a rule firing on the un-sharing of a public snapshot for exactly this reason.",
+    line: `{"category":"AuditLogs","operationName":"Remove app role assignment from service principal","resultType":"success","properties":{"targetResources":[{"displayName":"Reporting Connector {i}","modifiedProperties":[{"displayName":"AppRole.Value","newValue":"Mail.ReadWrite"}]}]}}` },
+  { id: "entra-app-owner-removed", bucket: "clean", why: "…and an application owner being removed, which is the offboarding. The rule reads `Add owner to application`, so the verb is the whole distinction.",
+    line: `{"category":"AuditLogs","operationName":"Remove owner from application","resultType":"success","properties":{"targetResources":[{"displayName":"Reporting Connector {i}","type":"Application","modifiedProperties":[{"displayName":"Application.Owner","newValue":"contractor{i}@corp.example"}]}]}}` },
   { id: "aad-consent-internal-app", bucket: "clean", why: "Consent granted to an internal single-tenant app. The cross-tenant rule needs a multi-tenant or foreign-tenant qualifier.",
     line: `{"activityDisplayName":"Consent to application","targetResources":[{"displayName":"Corp Internal Timesheets {i}","type":"ServicePrincipal"}]}` },
 
