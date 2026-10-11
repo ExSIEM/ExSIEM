@@ -1757,6 +1757,8 @@ jobs:
         run: npx tsx tests/a-field-survives-its-own-spelling.test.ts
       - name: A typed column holds a value of its type (safeProto accepted 25 of 36 non-values, safePort turned an address into its first octet)
         run: npx tsx tests/a-typed-column-holds-a-value-of-its-type.test.ts
+      - name: An email record names who sent it (the email.* section was on 3, 6, 5 and 2 of 3,255 records; a bare harvest on from/subject/message_id hits a SAML subject and a TLS certificate)
+        run: npx tsx tests/an-email-record-names-who-sent-it.test.ts
       - name: An event says what kind it is and says it once (event.category was on 66 of 3,255 records; 380 labels duplicated the column that already held them)
         run: npx tsx tests/an-event-says-what-kind-it-is-and-says-it-once.test.ts
       - name: The rule that fired and the file it names (rule.id was empty and all twelve rule.name values were firewall rule numbers; every hash column was empty)
@@ -3047,6 +3049,14 @@ jobs:
         run: npx tsx tests/exql-search.test.ts
       - name: ExQL long-range aggregation coverage (honest partial-tier warning, not a silent undercount)
         run: npx tsx tests/exql-aggregation-coverage.test.ts
+      - name: "ExQL grouping over a computed field counts rows, not groups (`count by`/`top`/`rare` after eval/rex/bin)"
+        run: npx tsx tests/exql-count-by-is-not-one-per-group.test.ts
+      - name: "ExQL reports a grouping key that cannot group (where-only shortcut, other source's field, empty payload path) instead of one unlabelled bucket"
+        run: npx tsx tests/exql-grouping-key-is-reported.test.ts
+      - name: "A dotted ECS/ExNorm field works in every pipe (parser keeps the whole name; the row pipes read the payload; a statistic is that statistic)"
+        run: npx tsx tests/exql-dotted-field-in-every-pipe.test.ts
+      - name: "`sort <computed field> | head N` is the top N of the match set, not the newest N sorted (and says so when the pool cannot hold the match set)"
+        run: npx tsx tests/exql-computed-sort-is-not-the-newest-n.test.ts
       - name: ExQL long-range count fan-out (CH partial-count merge + push-down filter guard)
         run: npx tsx tests/exql-count-fanout.test.ts
       - name: ExQL multi-tier `tail N` end-selection (oldest-N across the CH/cold fan-out)

@@ -204,6 +204,18 @@ const FIELD_PHRASE_NOISE = new Set([
 ]);
 
 /**
+ * The subset of FIELD_PHRASE_NOISE that is pure grammar — words that cannot be
+ * part of ANY field name. "count", "events" and "day" are noise around a field
+ * name but are also things an analyst may mean, so an all-noise phrase is
+ * reported with those words in it rather than silently becoming a column.
+ */
+const FIELD_PHRASE_GRAMMAR = new Set([
+  "the", "of", "by", "per", "for", "each", "all", "in", "on", "a", "an", "and", "or", "with", "from", "to",
+  "which", "what", "who", "that", "this", "these", "those", "show", "me", "find", "list",
+  "had", "has", "have", "were", "was", "are", "is", "did", "do", "does",
+]);
+
+/**
  * The engine's own columns and their everyday names. Checked before ExNorm
  * so "host" means the hostname column and "ip" the source IP column, as the
  * rest of the product reads them.
@@ -217,18 +229,29 @@ const ENGINE_FIELD_PHRASES: ReadonlyArray<[RegExp, string]> = [
   [/^(?:dest(?:ination)?|dst|target)[\s_-]*ports?$/, "dest_port"],
   [/^(?:source|src)[\s_-]*ports?$/, "src_port"],
   [/^ports?$/, "port"],
-  [/^(?:host|hosts|hostnames?|machines?|devices?|servers?|computers?|systems?|boxes?|nodes?)$/, "hostname"],
+  // THE TARGET IS A FIELD THE ENGINE CAN GROUP BY, not the word an analyst
+  // happens to use for it. These four used to resolve to `hostname`, `domain`,
+  // `country` and `tenant` — all of which the engine accepts in a `where` filter
+  // (as a text shortcut over several columns) and NONE of which is a column a
+  // log row carries one value of, so `top 10 hosts` answered one unlabelled
+  // bucket holding every matched row. The replacements are the normalized paths
+  // the ingest pipeline actually writes (server/logNormalizer.ts puts every
+  // hostname spelling at `host.name`), and they are the same fields the engine's
+  // own warning recommends — tests/nl-search-heuristic.test.ts asserts the two
+  // tables agree, so the NL path and the warning cannot drift.
+  [/^(?:host|hosts|hostnames?|machines?|devices?|servers?|computers?|systems?|boxes?|nodes?)$/, "host.name"],
   [/^(?:users?|usernames?|user[\s_-]*names?|accounts?|account[\s_-]*names?|logins?|identities|people|employees?|analysts?)$/, "user"],
   [/^(?:categor(?:y|ies)|event[\s_-]*categor(?:y|ies)|types?)$/, "category"],
   [/^(?:levels?|severit(?:y|ies)|log[\s_-]*levels?)$/, "level"],
   [/^(?:actions?|verdicts?|dispositions?|results?)$/, "action"],
   [/^(?:protocols?|proto|transports?)$/, "protocol"],
   [/^(?:sources?|log[\s_-]*sources?|products?|vendors?|devices?\s+types?|sensors?|feeds?)$/, "source"],
-  [/^(?:domains?|fqdns?|sites?|hostnames?\s+queried)$/, "domain"],
-  [/^(?:countr(?:y|ies)|geo|geolocation|locations?|nations?)$/, "country"],
+  [/^(?:sites?|websites?)$/, "url.domain"],
+  [/^(?:domains?|fqdns?|hostnames?\s+queried)$/, "dns.question.name"],
+  [/^(?:countr(?:y|ies)|geo|geolocation|locations?|nations?)$/, "source.geo.country_iso_code"],
   [/^(?:threat[\s_-]*scores?|risk[\s_-]*scores?|scores?)$/, "threatScore"],
   [/^(?:techniques?|ttps?|mitre(?:\s+techniques?)?|attack\s+techniques?)$/, "mitreTechnique"],
-  [/^(?:tenants?|customers?|orgs?|organi[sz]ations?)$/, "tenant"],
+  [/^(?:tenants?|customers?|orgs?|organi[sz]ations?)$/, "tenantId"],
 ];
 
 function singular(word: string): string[] {
@@ -249,7 +272,19 @@ function singular(word: string): string[] {
 export function resolveNlField(phrase: string): string {
   const raw = phrase.toLowerCase().replace(/[^a-z0-9\s_.-]/g, " ").split(/\s+/).filter(Boolean);
   const words = raw.filter((w) => !FIELD_PHRASE_NOISE.has(w));
-  if (words.length === 0) return "sourceIp";
+  if (words.length === 0) {
+    // NEVER sourceIp. This line used to return it, which contradicted the
+    // docstring directly above and made "by event count", "top 5 events" and
+    // "events by day" group by the source IP — a column the analyst never named,
+    // reported with no warning. Every word of the phrase is in
+    // FIELD_PHRASE_NOISE here, so there is nothing to resolve; hand the
+    // analyst's own content words to the engine and let it answer "cannot group
+    // by that" with its did-you-mean. A phrase of pure grammar ("by the", "per")
+    // names nothing at all, and `source` is both the engine's own default for
+    // `top`/`rare` and a real groupable column.
+    const own = raw.filter((w) => !FIELD_PHRASE_GRAMMAR.has(w));
+    return own.length ? own.join("_") : "source";
+  }
   // Longest spans first, each tried against the engine's columns and then
   // ExNorm before any shorter span — so "user agents" is the User-Agent
   // header, not the user column its first word happens to name.
@@ -486,6 +521,16 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   // ── Aggregations. The field is resolved through the engine and ExNorm. ──
   const afterBy = /\b(?:by|per|for\s+each)\b/i.test(rest) ? rest.split(/\b(?:by|per|for\s+each)\b/i).slice(1).join(" ") : "";
   const beforeBy = afterBy ? rest.split(/\b(?:by|per|for\s+each)\b/i)[0] : rest;
+  // "by day", "per hour", "for each week" name a TIME BUCKET, not a field. They
+  // were passed to resolveNlField, whose every word is noise, which returned
+  // `sourceIp` — so "show me events by day" became
+  // `count by sourceIp | timechart span=1d count`: a grouping by a column the
+  // analyst never named, in front of the chart they asked for. The timechart
+  // emission below owns these phrases; the aggregation above must not claim them.
+  const TIME_BUCKET_BY = /^(?:the\s+|each\s+|every\s+|calendar\s+)*(?:minute|minutes|hour|hours|hourly|day|days|daily|week|weeks|weekly|month|months|monthly)(?:\s+of\s+(?:the\s+)?(?:day|week|month|year))?\s*$/i;
+  const byIsTimeBucket = afterBy.trim() !== "" && TIME_BUCKET_BY.test(afterBy.trim());
+  /** The by-phrase as a GROUP FIELD: empty when it is really a time bucket. */
+  const groupBy = byIsTimeBucket ? "" : afterBy;
   const metric = /\b(?:threat|risk)\s*score/i.test(rest) ? "threatScore" : /\bbytes?\b/i.test(rest) ? "bytes" : null;
   const statFn = metric && (
     /\b(?:average|avg|mean)\b/i.test(rest) ? "avg" : /\b(?:sum|total)\b/i.test(rest) ? "sum"
@@ -503,7 +548,16 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   if (topMatch) {
     const field = resolveNlField(topMatch[2]);
     const n = topMatch[1] ?? "10";
-    pipes.push(afterBy ? `count by ${field}, ${resolveNlField(afterBy)}` : `top ${n} ${field}`);
+    if (groupBy) {
+      // "top 3 users by country" USED to become `count by user, country` — the
+      // N silently dropped and no ordering, so the analyst got every pair in
+      // whatever order the engine returned and had to find the top three by eye.
+      // `top` cannot take two fields, so the ordering and the limit are spelled
+      // out: this is what `top N` means, over a pair of keys.
+      pipes.push(`count by ${field}, ${resolveNlField(groupBy)}`, "sort count desc", `head ${n}`);
+    } else {
+      pipes.push(`top ${n} ${field}`);
+    }
   } else if (rareMatch) {
     pipes.push(`rare ${rareMatch[1] ?? "10"} ${resolveNlField(rareMatch[2])}`);
   } else if (mostMatch) {
@@ -511,21 +565,33 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   } else if (whichMatch) {
     pipes.push(`top 10 ${resolveNlField(whichMatch[1])}`);
   } else if (statFn && metric) {
-    pipes.push(`stats ${statFn}(${metric}) by ${afterBy ? resolveNlField(afterBy) : "category"}`);
+    pipes.push(`stats ${statFn}(${metric}) by ${groupBy ? resolveNlField(groupBy) : "category"}`);
   } else if (/\b(?:unique|distinct|different)\b/i.test(rest)) {
     const subject = beforeBy.replace(/\b(?:unique|distinct|different)\b/i, " ");
-    pipes.push(afterBy ? `stats distinct(${resolveNlField(subject)}) by ${resolveNlField(afterBy)}` : `dedup ${resolveNlField(subject)}`);
-  } else if (countByMatch) {
+    pipes.push(groupBy ? `stats distinct(${resolveNlField(subject)}) by ${resolveNlField(groupBy)}` : `dedup ${resolveNlField(subject)}`);
+  } else if (countByMatch && !byIsTimeBucket) {
     pipes.push(`count by ${resolveNlField(countByMatch[1])}`);
   } else if (howManyBy) {
-    pipes.push(afterBy ? `count by ${resolveNlField(afterBy)}` : "count");
-  } else if (afterBy && /\b(?:events?|logs?|activity|hits|counts?|totals?|volume|breakdown|commands?|sessions?|connections?|requests?|queries|executions?|attempts?|detections?|alerts?|log[io]ns?|logons?|failures?|blocks?|denials?|downloads?|uploads?|changes?|accesses|traffic)\b/i.test(beforeBy)) {
-    pipes.push(`count by ${resolveNlField(afterBy)}`);
+    // "how many events per day" asks for the chart, not a total AND a chart:
+    // this used to emit a bare `count` in front of the timechart below.
+    if (groupBy) pipes.push(`count by ${resolveNlField(groupBy)}`);
+    else if (!byIsTimeBucket) pipes.push("count");
+  } else if (groupBy && /\b(?:events?|logs?|activity|hits|counts?|totals?|volume|breakdown|commands?|sessions?|connections?|requests?|queries|executions?|attempts?|detections?|alerts?|log[io]ns?|logons?|failures?|blocks?|denials?|downloads?|uploads?|changes?|accesses|traffic)\b/i.test(beforeBy)) {
+    pipes.push(`count by ${resolveNlField(groupBy)}`);
   }
 
+  // The engine's span units: `m` is MINUTES here (bin's `M` is months — see
+  // docs/EXQL_REFERENCE.md §15). Each span below was executed to confirm the
+  // bucket width it produces: 1m→1, 1h→60, 1d→1440, 1w→10080, 30d→43200 minutes.
   if (/\b(?:timeline|chronolog|sequence\s+of\s+events|in\s+order)\b/i.test(q)) pipes.push("timeline");
-  else if (/\b(?:over\s+time|trend|histogram|hourly|per\s+hour|by\s+hour)\b/i.test(q)) pipes.push("timechart span=1h count");
-  else if (/\b(?:daily|per\s+day|by\s+day|day\s+by\s+day)\b/i.test(q)) pipes.push("timechart span=1d count");
+  else if (/\b(?:over\s+time|trend|histogram|hourly|per\s+hour|by\s+hour|each\s+hour)\b/i.test(q)) pipes.push("timechart span=1h count");
+  else if (/\b(?:daily|per\s+day|by\s+day|day\s+by\s+day|each\s+day)\b/i.test(q)) pipes.push("timechart span=1d count");
+  // "by week" and "by month" reached neither branch, so a question that named a
+  // bucket this code did not know produced no chart at all — and, before the
+  // time-bucket guard above, a `count by sourceIp` in its place.
+  else if (/\b(?:weekly|per\s+week|by\s+week|each\s+week|week\s+by\s+week)\b/i.test(q)) pipes.push("timechart span=1w count");
+  else if (/\b(?:monthly|per\s+month|by\s+month|each\s+month|month\s+by\s+month)\b/i.test(q)) pipes.push("timechart span=30d count");
+  else if (/\b(?:per\s+minute|by\s+minute|minute\s+by\s+minute|each\s+minute)\b/i.test(q)) pipes.push("timechart span=1m count");
 
   // ── The literal evidence found above, as its own filters. A hostname-shaped
   // token after "on" / "host" / "server" is the host column; everything else

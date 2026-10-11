@@ -132,6 +132,11 @@ const ECS_CATEGORY_BY_HOUSE: Readonly<Record<string, readonly string[]>> = {
   database: ["database"],
   email: ["email"],
   email_security: ["email"],
+  // `email_threat` is the house category Barracuda and two others write, and it
+  // was absent from this table — so five email records got no ECS category, and
+  // the email harvest, which reads this table as half its witness, did not see
+  // them as email records either.
+  email_threat: ["email"],
   file: ["file"],
   storage: ["file"],
   process: ["process"],

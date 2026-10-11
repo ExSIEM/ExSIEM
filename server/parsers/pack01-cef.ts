@@ -4221,7 +4221,10 @@ export function cloudTrailSemanticMarkers(obj: any): string {
       for (const dir of ["add", "remove"]) {
         const side = (perm as any)[dir];
         if (side == null) continue;
-        let s = ""; try { s = JSON.stringify(side); } catch { s = ""; }
+        // `let s: string`, not `let s = ""`: both paths below assign, so an
+        // initializer here is a finding the lint ratchet counts (it took this
+        // file to 7 against a baseline of 6 and turned main red).
+        let s: string; try { s = JSON.stringify(side); } catch { s = ""; }
         m.push(`${kind}Permission=${dir}`);
         if (/"group"\s*:\s*"all"/.test(s)) { m.push("group=all"); m.push("public"); }
         for (const uid of s.matchAll(/"userId"\s*:\s*"(\d{12})"/g)) {

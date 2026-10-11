@@ -343,7 +343,7 @@ execution notes read directly from the implementation:
 | `rare` | `rare N <field>` | Least-frequent instead of most-frequent |
 | `count` | `count by <field>` | `count` alone = total row count; `count as alias`; multi-field `count by f1,f2` delegates to `multistats` |
 | `stats` | `stats [fn](<field>) by <groupField>` | Accepts comma- or space-separated multi-function lists (`stats count avg(x) max(x)`); more than one function auto-routes to `multistats`. No `by` = one aggregate row over all matches |
-| `sort` | `sort <field> [asc\|desc]` | `+field`/plain = asc, `-field` = desc; `NULLS LAST` on both directions |
+| `sort` | `sort <field> [asc\|desc]` | `+field`/plain = asc, `-field` = desc; `NULLS LAST` on both directions. A key that is NOT a database column (an `eval`/`risk` field, a `np.*` payload path) is ordered in memory over a bounded pool of up to 50,000 matching rows — with `head N` that is still the top N of the match set, and when the pool cannot hold the match set the result says so |
 | `head` / `tail` | `head N` / `tail N` | Non-numeric `N` defaults to 10; `0` or negative is clamped to **0 rows returned while `totalCount` still reports the full match count** — see [§15](#15-gotchas) |
 | `limit` | `limit N` | Aliases directly to a `head` pipe — not a distinct pipe type at runtime |
 | `sample` | `sample N` | Random N-row sample; default 100 |
@@ -472,6 +472,107 @@ usable anywhere a `fn(field)` is accepted — `stats`, `multistats`,
 `values`/`stddev`/`variance`/`avg` round to 4 decimal places. Non-numeric
 values are excluded from numeric aggregates but still counted by
 `count`/`distinct`/`values`/`list`/`first`/`last`/`mode`.
+
+### A dotted field works in every pipe
+
+`host.name`, `process.command_line`, `http.response.status_code`,
+`dns.question.name` — every ECS/ExNorm field name ([§9](#9-field-names-and-normalization))
+resolves to a path inside the `normalized_payload` column, and it is usable in
+**any** pipe, not only the ones that aggregate in SQL:
+
+```
+sysmon last 24h | dedup host.name | table host.name,timestamp
+sysmon last 24h | eval who = host.name + "/" + process.name | count by who
+web last 6h | stats avg(http.response.status_code) by host.name
+web last 6h | urldecode url.original as u | where u contains "select"
+endpoint last 24h | len process.command_line as n | sort n desc
+logs last 7d | bin http.response.status_code span=100 as b | count by b
+```
+
+Two things to know:
+
+- **`.` is also this grammar's string-concatenation operator**
+  (`eval x = level . "-" . action`). A dotted name is read as a FIELD when it
+  resolves to one, and as concatenation when it does not — so `host.name` is the
+  host and `level.action` is `"info" + "allow"`. Put spaces around the operator
+  when you mean concatenation of two field values.
+- **A numeric statistic over a payload field skips non-numeric values.** The
+  payload holds whatever the sender put there, so `avg`, `sum`, the percentiles,
+  `stddev`, `variance` and `range` read only values that look like numbers;
+  everything else is NULL to them, exactly like a numeric column with NULLs.
+  `avg` over a text field is therefore `null`, not a row count.
+
+### Grouping by a field the table has no column for
+
+`count by`, `top N`, `rare N` and `stats … by` all accept a field that no
+source column provides — anything a `eval`, `rex`, `bin`, `extract` or `risk`
+pipe computed earlier in the same query. That is the normal way to group by
+something the schema does not store:
+
+```
+logs last 24h | eval hour = strftime(timestamp, "%H") | count by hour
+auth last 24h | rex field=message "for (?<who>[a-z_]+) from" | top 10 who
+logs last 7d  | bin threatScore span=10 as score_range | count by score_range
+```
+
+The grouping is done in memory, after those pipes have run, so the counts are
+over the same rows a `stats count by` on the computed field reports — the two
+agree by construction. One consequence worth knowing: `count by` over a
+computed field cannot push down to SQL, so it reads rows up to the engine's
+in-memory ceiling ([§11](#11-row-limits-and-pagination)) rather than
+aggregating in the database. Group by a real column when one exists and the
+query spans a long window.
+
+### A name that cannot group says so
+
+Not every field name the engine accepts in a `where` filter can be grouped by.
+`hostname`, `domain`, `country` and `host` are **text shortcuts** that search
+several columns at once ([§4](#4-shortcuts)) — useful in a filter, but a
+shortcut has no single value per row, so grouping by one puts every matched row
+in a single unlabelled bucket. The same is true of a field belonging to another
+source (`title`, `riskScore`, `role`, `loginAttempts`), and of a name that
+resolves to nothing at all.
+
+The engine reports each of these rather than returning the bucket silently, and
+names the field to use instead:
+
+```
+logs last 24h | count by hostname
+  ⚠ Cannot group by "hostname" in count by — it is accepted in a `where`
+    filter … but no log row carries it as a single column, so every matched row
+    falls into a single unlabelled bucket instead of being grouped; group by
+    "host.name" instead.
+```
+
+| You typed | Group by this instead |
+|---|---|
+| `host`, `hostname`, `machine`, `device`, `server`, `node` | `host.name` |
+| `domain`, `fqdn` | `dns.question.name` |
+| `site`, `website` | `url.domain` |
+| `country`, `geo`, `location` | `source.geo.country_iso_code` |
+| `tenant`, `customer`, `org` | `tenantId` |
+
+The warning covers `count by`, `top`, `rare`, `stats … by`, `timechart … by`,
+`eventstats`/`streamstats`, `transaction by` and `dedup`, and the field a
+statistic reads as well as the field rows are grouped by — `stats
+distinct(hostname) by message` answers `0`, which reads as a measurement, so it
+is reported too. `dedup` gets its own wording because its failure is worse than
+an empty chart: every row has the same empty key, so the query returns ONE row
+and `totalCount` agrees.
+
+A second warning covers the case nothing static can predict — the field
+resolves (`np.host.name`, `threatScore`) but no row in the matched set carries
+a value, so the one bucket is the whole result:
+
+```
+⚠ Grouped by "np.host.name", but no row in the matched set carries a value for
+  it — the single bucket holds all 120 matched rows rather than being a
+  grouping.
+```
+
+Warnings from the engine and from validation are **merged**, never replaced, so
+a query with a typo still carries the partial-tier undercount notice
+([§11](#11-row-limits-and-pagination)).
 
 ---
 
@@ -719,9 +820,30 @@ Explorer-only execution path.
   the engine's columns and then ExNorm (`top 10 destination ports` →
   `top 10 dest_port`, `count by event id` → `count by event_id`), and an
   unresolvable phrase is emitted as-is so the engine refuses it with its own
-  "unknown field — did you mean" answer rather than the translator guessing
-  a column. Every rule is pinned by `tests/nl-search-heuristic.test.ts`,
+  "cannot group by that — did you mean" answer rather than the translator
+  guessing a column. Every rule is pinned by `tests/nl-search-heuristic.test.ts`,
   which reads each answer back through `parseExQLQuery`.
+- **The field it resolves to is one the engine can GROUP BY.** "hosts",
+  "machines", "devices" and "servers" become `host.name`; "domains" and "fqdns"
+  become `dns.question.name`; "sites" become `url.domain`; "countries" become
+  `source.geo.country_iso_code`; "tenants" and "customers" become `tenantId`.
+  They used to become `hostname`, `domain`, `country` and `tenant` — names the
+  engine accepts in a `where` filter but cannot group by, so "top 10 hosts with
+  the most failed logins" answered one unlabelled bucket. The translator and the
+  engine's own "group by X instead" warning read the same table
+  ([§8](#8-stats-functions)), and the gate asserts they agree.
+- **"by day", "per hour", "by week", "by month", "per minute" are TIME
+  BUCKETS**, so they become a `timechart` of that width and nothing else.
+  Previously only "by day" and "by hour" were recognised as charts — and the
+  by-phrase was *also* resolved as a field, where every word is noise, which
+  returned `sourceIp`: "show me events by day" ran
+  `count by sourceIp | timechart span=1d count`, grouping by a column the
+  analyst never named. A phrase of pure noise now keeps the analyst's own words
+  so the engine can refuse them by name.
+- **"top N X by Y" keeps its N.** `top` takes one field, so two dimensions
+  become `count by X, Y | sort count desc | head N`. The N and the ordering
+  used to be dropped, leaving every pair in engine order under the heading the
+  analyst asked a "top 5" question for.
 - **How the response says who answered.** `queryOrigin` is `ai` (the model's
   query), `learned-cache` (a learned translation of the same words, no model
   call) or `heuristic` (the built-in translator, or the input was ExQL);
@@ -769,6 +891,17 @@ A short list of behaviors that are easy to get bitten by:
 - **`m` means minutes in a time range, not months.** `bin`'s `span=` uses
   the opposite convention (`M` = month, `m` = minute, case-sensitive) —
   don't assume the two use the same letter for the same unit.
+- **`sort` by a computed field reads a pool, not the whole match set.** Up to
+  50,000 matching rows are ordered in memory; past that the result carries a
+  warning saying the top and bottom are the extremes of a sample. Sorting by a
+  real column has no such bound — it is ordered in SQL.
+- **`.` is both a field-path separator and the concatenation operator.** A
+  dotted name wins when it resolves to a field; otherwise the dot concatenates
+  (see [§8](#8-stats-functions)).
+- **A `where` field is not necessarily a groupable field.** `where hostname =
+  dc-01` works (it is a multi-column text shortcut); `count by hostname`
+  cannot, and the engine now says so and names `host.name`. See
+  [§8](#8-stats-functions).
 - **Every source but the 12 first-class ones is `logs` in disguise.**
   `firewall`, `auth`, `dns`, and the ~150 other virtual sources are filters
   on `logs`, not separate tables — `source=firewall` and the virtual

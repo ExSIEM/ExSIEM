@@ -1972,6 +1972,131 @@ const _CLOUD_PLACEHOLDER = /^(?:v1|x|n\/?a|none|null|unknown|test|example|\d{1,2
  * normalised across vendors, so this reads the value and converts nothing. A
  * decimal point is allowed because GuardDuty grades 1-8.9.
  */
+/**
+ * WHO SENT IT, TO WHOM, ABOUT WHAT — the `email.*` section, which was empty.
+ *
+ *     email.from.address  3    email.to.address  6
+ *     email.subject       5    email.message_id  2        of 3,255 records
+ *
+ * 105 records are email records by parser or category, and 40 name a sender in
+ * their own line, 37 a recipient, 25 a subject and 23 a message id. Phishing
+ * triage, BEC detection and exfiltration-by-mail all pivot on exactly these
+ * four: group by sender domain, count distinct recipients of one subject,
+ * follow a Message-ID across the gateway and the mailbox. Every one resolved to
+ * "" on all but a handful.
+ *
+ * Same shape as the cloud section, the source port and the rule columns: the
+ * ExNorm ingest lists already name these keys, and almost no parser hands them
+ * over. What is different here is that THE KEYS ARE GENERIC — `from`, `to`,
+ * `sender`, `subject`, `message_id` — and each one is used for something that
+ * is not an email by products that have nothing to do with mail. A bare harvest
+ * on those names is not a near-miss, it is wrong on records it has no business
+ * touching:
+ *
+ *   · `pingfederate` sends `subject="jdoe@example.com"` — a SAML/OIDC SUBJECT,
+ *     the authenticated principal. It is shaped exactly like an address, so
+ *     "the value looks like an email" is not a usable witness either.
+ *   · `suricata` sends `subject="CN=www.example.com"` — a TLS CERTIFICATE
+ *     subject, on a `tls` record.
+ *   · `snare-windows` and `parseWindowsProcessCreateJson` carry the Windows
+ *     audit `Subject:` block — the subject ACCOUNT — on 4625 and 4688.
+ *   · `nats-server-json` and `parseNatsSyslog` send `subject=NTS-9001`, which
+ *     in NATS is a message TOPIC.
+ *   · `watchguard` sends `msg_id="3000-0148"`, its own log message id, on five
+ *     firewall and IDS records; `parseGCPPubSubJson` sends `msgid=1`.
+ *   · `docker-event` sends `from=nginx:1.25` — an IMAGE.
+ *
+ * SO THE RECORD MUST WITNESS ITSELF AS AN EMAIL RECORD, two ways, and the
+ * subject and the message id are read only once it has:
+ *
+ *   1. It names an EMAIL-ADDRESS-SHAPED value under a from/to key. Docker's
+ *      `nginx:1.25` fails that and so does any identifier.
+ *   2. Or its house category is one that maps to ECS `email`, which is the
+ *      table in shared/logCategory — so a Barracuda `email_threat` record, a
+ *      Proofpoint `email_security` record and an Office 365 `email` record are
+ *      read even when the sender sits under a spelling no list knows, while
+ *      every product above is refused because its category is `firewall`,
+ *      `tls`, `authentication`, `process`, `message_broker`, `cloud` or
+ *      `system`.
+ *
+ * Measured, the witness admits 87 records and refuses 15 — and all 15 of the
+ * refusals are the cases listed above, which is why they are listed.
+ *
+ * Case-folded, because the spellings in use are not one casing: `From`,
+ * `Sender`, `SenderAddress`, `fromAddress`, `senderAddress`, `To`,
+ * `RecipientAddress`, `Rcpt`, `Recipients`, `Subject`, `MessageId`,
+ * `messageID`, `MsgId`, `msgid`. The lesson is the source port's: a spelling
+ * list that does not admit the casings in use is a chokepoint doing less than
+ * its comment claims.
+ */
+const _EMAIL_ADDRESS =
+  /^[^\s@<>",;]{1,96}@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/;
+
+/** A quoted value, an angle-bracketed address, or a bare token. */
+const _emailKey = (keys: string): RegExp => new RegExp(
+  `(?:^|[\\s\\t,{"])(?:${keys})"?\\s*[=:]\\s*(?:"<?([^">]{1,160})>?"|<([^>]{1,160})>|([^"'\\s,}\\]]{1,160}))`,
+  "gi",
+);
+
+const _RAW_EMAIL_FROM = _emailKey("email\\.from(?:\\.address)?|sender_?address|from_?address|mail_from|envelope_from|sender_?email|sender|from");
+const _RAW_EMAIL_TO = _emailKey("email\\.to(?:\\.address)?|recipient_?address|to_?address|mail_to|envelope_to|recipients?|rcpt|to");
+const _RAW_EMAIL_SUBJECT = _emailKey("email_?subject|mail_?subject|subject");
+const _RAW_EMAIL_MESSAGE_ID = _emailKey("email\\.message_id|internet_?message_?id|message_?id|msg_?id");
+
+/** Every distinct email address a key family names, in the order stated. */
+function _addressesUnder(re: RegExp, line: string): string[] {
+  const out: string[] = [];
+  re.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(line)) !== null) {
+    const v = (m[1] ?? m[2] ?? m[3] ?? "").trim();
+    if (!v || !_EMAIL_ADDRESS.test(v)) continue;
+    const lower = v.toLowerCase();
+    if (!out.includes(lower)) out.push(lower);
+    if (out.length >= 16) break;   // an ECS list, not a mailing list dump
+  }
+  return out;
+}
+
+function _firstUnder(re: RegExp, line: string): string | undefined {
+  re.lastIndex = 0;
+  const m = re.exec(line);
+  const v = (m?.[1] ?? m?.[2] ?? m?.[3] ?? "").trim();
+  return v || undefined;
+}
+
+/**
+ * The `email.*` values a line states, under the ECS-dotted keys so each one
+ * reaches exactly one column. `isEmailRecord` is the house-category half of the
+ * witness; the address half is decided here.
+ */
+export function _rawEmailFields(line: string, isEmailRecord: boolean): Record<string, string> | undefined {
+  if (!line) return undefined;
+  const from = _addressesUnder(_RAW_EMAIL_FROM, line);
+  const to = _addressesUnder(_RAW_EMAIL_TO, line);
+  if (!from.length && !to.length && !isEmailRecord) return undefined;
+  const out: Record<string, string> = {};
+  if (from.length) out["email.from.address"] = from.join(", ");
+  if (to.length) out["email.to.address"] = to.join(", ");
+  const subject = _firstUnder(_RAW_EMAIL_SUBJECT, line);
+  // A subject is prose and may be anything, so the only shapes refused are the
+  // ones that are plainly not a subject: a serialiser artifact and a bare
+  // placeholder.
+  if (subject && subject.length <= 500 && !/^(?:[{[]|v1|x|n\/a|none|null|-)$/i.test(subject)) {
+    out["email.subject"] = subject;
+  }
+  const msgId = _firstUnder(_RAW_EMAIL_MESSAGE_ID, line);
+  // The RFC 5322 angle brackets DELIMIT the id; they are not part of it, and the
+  // capture above drops them in both the quoted (`"<x@y>"`) and bare (`<x@y>`)
+  // forms. A second `.replace()` here was redundant for every shape the capture
+  // admits — removing it left this file's section 8 green, which is the test for
+  // a line that cannot fail — so the behaviour lives in the capture alone.
+  if (msgId && msgId.length <= 200 && !/^(?:[{[]|v1|x|n\/a|none|null|-|\d{1,3})$/.test(msgId)) {
+    out["email.message_id"] = msgId;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 export const _RAW_EVENT_SEVERITY =
   /(?:^|[\s,{"[])(?:severity|sev|event\.severity|severity_id|Severity)"?\s*[=:]\s*"?(\d{1,3}(?:\.\d{1,2})?)(?=["\s,}\]]|$)/;
 
