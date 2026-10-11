@@ -3911,6 +3911,21 @@ export function parseMimecast(obj: any): NormalizedLog | null {
   const _mcTo = String(obj.recipientAddress ?? obj.Rcpt ?? obj.recipient ?? "");
   const _mcSubj = String(obj.subject ?? obj.Subject ?? "");
   const _mcSpamScore = obj.SpamScore ?? obj.spamScore ?? obj.spam_score;
+  // THE AUTHENTICATION RESULTS, which decide whether the mail was FORGED, were
+  // dropped whole. A Mimecast receipt record carrying `"spf":"fail","dkim":"none",
+  // "dmarc":"reject"` on a message from the owner's address to the accounts-payable
+  // clerk composed to `verdict=hold ceo@corp.example → ap@corp.example subj: "RE:
+  // payment"` — the one sentence a responder needs ("this did not come from us")
+  // nowhere in it. For an email-security product's own log that is the equivalent of
+  // dropping the verdict: the spam score and the hold reason survived, and the three
+  // fields that say the sender is not who they claim did not.
+  //
+  // Both spellings, because the SIEM feed capitalises what the policy log does not —
+  // the same split this parser already handles for Sender, Rcpt and SpamScore.
+  const _mcAuth = [["spf", obj.Spf ?? obj.spf], ["dkim", obj.Dkim ?? obj.dkim],
+                   ["dmarc", obj.Dmarc ?? obj.dmarc]]
+    .filter(([, v]) => typeof v === "string" && v)
+    .map(([k, v]) => `${k}=${String(v).slice(0, 24)}`).join(" ");
   return {
     timestamp: obj.datetime || obj.received ? vendorTime(obj.datetime || obj.received) : new Date(),
     // `route` is inbound/outbound — a DIRECTION, not a verdict — and it was tested
@@ -3935,6 +3950,7 @@ export function parseMimecast(obj: any): NormalizedLog | null {
               // ordinary delivery even to someone looking straight at it.
               !obj.status && _mcVerdict ? `verdict=${_mcVerdict}` : "",
               _mcFrom || _mcTo ? `${_mcFrom} → ${_mcTo}` : "",
+              _mcAuth,
               _mcSubj ? `subj: "${_mcSubj}"` : "",
               obj.attachmentName || obj.attachments ? `attachment=${obj.attachmentName || obj.attachments}` : "",
               _mcSpamScore ? `spamScore=${_mcSpamScore}` : "",

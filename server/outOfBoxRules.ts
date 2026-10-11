@@ -136,6 +136,30 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1379.0 ─────────────────────────────────────────────────────────────
+  // THE MAIL-SPOOFING CLUSTER, measured against eleven real mail-gateway, DNS and proxy
+  // records before anything was touched. TWO RENAMES AND ONE WITHDRAWAL.
+  //
+  // "DMARC/SPF/DKIM Failure on Internal Domain Spoof" was named for the finding that
+  // costs small businesses money and could not fire: its chains wanted
+  // `SPF.*fail.*corporate.*sender` and `DKIM.*fail.*company.*domain`, and a mail
+  // gateway has no idea which domain is "corporate". Measured, a spoof of the owner's
+  // address to the accounts-payable clerk and a supplier's genuinely misconfigured
+  // invoice mail reached the SAME generic alert. The discriminator was in the record
+  // all along — the From domain EQUALS the recipient domain — which a back-reference
+  // compares without any list of the customer's domains.
+  "DMARC/SPF/DKIM Failure on Internal Domain Spoof": "Somebody Is Sending Mail as Your Own Domain",
+  // "Homograph Domain Attack" asked a proxy to name the technique. `xn--` is in the
+  // record; "lookalike" is a comparison against the domains the business uses, which
+  // this product does not hold. Renamed to the half it can see: a punycode host asking
+  // somebody for a password.
+  "Homograph Domain Attack": "Someone Reached a Sign-In Page on a Punycode Domain",
+  // "Typosquatted Internal Domain Resolution" wanted the same comparison with no
+  // observable half at all — a string distance between the queried name and domains
+  // this product does not know. Withdrawn, and the missing capability named: an asset
+  // or domain inventory, the same one `AWS Elastic IP Reassigned to Unknown Instance`
+  // wanted in 2.1377.0.
+  "Typosquatted Internal Domain Resolution": null,
   // ── 2.1378.0 ─────────────────────────────────────────────────────────────
   // THE MICROSOFT 365 CONSENT AND TOKEN CLUSTER, measured against eleven real Entra ID
   // and Microsoft 365 audit records before anything was touched. FOUR WITHDRAWALS, all

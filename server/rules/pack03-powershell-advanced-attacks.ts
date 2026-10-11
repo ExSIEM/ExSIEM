@@ -1629,17 +1629,45 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
   // state: a subject claiming a conversation the recipient is already in, beside a
   // sender that cannot prove it is who the From says. Declared in RETIRED_RULE_NAMES.
   {
-    name: "DMARC/SPF/DKIM Failure on Internal Domain Spoof",
-    description: "Detects emails failing DMARC, SPF, or DKIM checks while purporting to be from internal corporate domains.",
+    name: "Somebody Is Sending Mail as Your Own Domain",
+    description: "A message that claims to come from your own domain, addressed to your own domain, which failed the authentication check that would prove it. That is the shape of invoice fraud and of the 'urgent wire transfer' mail sent in the owner's name — and the only way to tell it from an ordinary supplier whose mail server is misconfigured. An unaligned bulk sender you use legitimately (a newsletter tool sending as you) produces the same record, which is a tuning decision rather than a defect.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DMARC.*fail.*internal.*domain|SPF.*fail.*corporate.*sender|DKIM.*fail.*company.*domain|email.*spoof.*internal.*fail.*auth)" },
+      // WHAT THIS REPLACED: four chains asking the log to say `DMARC.*fail.*internal
+      // .*domain`, `SPF.*fail.*corporate.*sender`, `DKIM.*fail.*company.*domain`. A
+      // mail gateway writes `dmarc=fail` and `compauth=fail reason=001`; it has no idea
+      // which domain is "corporate" and never writes the word. So the rule was
+      // unfirable, and the finding it is named for — the one that costs small
+      // businesses money — had no rule at all.
+      //
+      // Measured on six real mail records before anything was touched. A spoof of the
+      // owner's address to the accounts-payable clerk and a supplier's genuinely
+      // misconfigured invoice mail reached the SAME generic alert, `Email Header
+      // Spoofing Detection`, which reports that some message failed some check. The
+      // two need different answers: one is fraud in progress, the other is a phone
+      // call to the supplier's IT.
+      //
+      // THE DISCRIMINATOR IS IN THE RECORD, with no configuration: the From domain
+      // EQUALS the recipient domain. Mail claiming to be from inside, arriving from
+      // outside, failing the aligned check. That is a comparison between two fields of
+      // one record, which a back-reference does: `@(domain)` … `@\1`. It resolves
+      // across four vendor shapes that spell every field differently — postfix
+      // Authentication-Results, a Microsoft 365 message trace, Barracuda's
+      // `envelope_from`/`rcpt`, and Mimecast's JSON — and needs no list of the
+      // customer's domains, which this product does not have.
+      //
+      // The verdict half deliberately requires the AUTHORITATIVE check — `dmarc=fail`,
+      // `dmarc: reject`, `compauth=fail`, or the gateway's own spoof verdict — and not
+      // a bare SPF softfail. Internal mail that is forwarded or relayed fails SPF
+      // routinely, and a rule keyed on that would fire on the mail room.
+      { field: "message", operator: "regex", value: "(?i)(?:dmarc\"?\\s*[=:]\\s*\"?(?:fail|reject|quarantine)|compauth\\s*=\\s*fail|sender[\\s_-]?spoof|\\bimpostor)" },
+      { field: "message", operator: "regex", value: "(?i)(?:from|sender|envelope_from|header_from)\\w{0,8}[\"\\s=:<]{1,4}[^\\n@]{1,40}@([a-z0-9][a-z0-9.-]{1,60}\\.[a-z]{2,24})\\b[^\\n]{0,240}(?:\\bto\\b|rcpt|recipient)\\w{0,8}[\"\\s=:<\\[]{1,4}[^\\n@]{1,40}@\\1\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "high",
     outputCategory: "Phishing",
-    alertTitle: "Internal Domain Email Spoofing Detected",
+    alertTitle: "Mail Claiming to Be From Your Own Domain Failed Its Check",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1566.001"],
   },

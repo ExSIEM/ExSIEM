@@ -26498,6 +26498,147 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 932. The discriminator was in the record: From domain == To domain ─────
+//
+// Eleven real mail-gateway, DNS and proxy records probed against the whole library
+// before anything was touched. `DMARC/SPF/DKIM Failure on Internal Domain Spoof` was
+// named for the finding that costs small businesses money — somebody sending mail as
+// the owner — and could not fire: its chains wanted `SPF.*fail.*corporate.*sender` and
+// `DKIM.*fail.*company.*domain`, and a mail gateway has no idea which domain is
+// "corporate". Measured, a spoof of the owner's address to the accounts-payable clerk
+// and a supplier's genuinely misconfigured invoice mail reached the SAME generic alert.
+//
+// The discriminator needed no configuration and no domain list: the From domain EQUALS
+// the recipient domain. Mail claiming to be from inside, arriving from outside, failing
+// the aligned check. That is a comparison between two fields of one record, which a
+// back-reference does — `@(domain)` … `@\1` — and it resolves across four vendor shapes
+// that spell every field differently.
+{
+  const compile932 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `932: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `932: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      // THE ASSERTION THIS BATCH EARNED. The punycode rule's first draft matched its
+      // record perfectly in a scratch test and was REJECTED here — which raises no
+      // error: the condition is skipped and the rule ships silently dead. Only the
+      // re-probe caught it, still missing the record it was written for.
+      ok(isSafeRegexShape("(?i)" + cleaned),
+        `932: "${name}" has a pattern the shape gate ACCEPTS, so it is not silently skipped  [${cleaned.slice(0, 60)}…]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const own = compile932("server/rules/pack03-powershell-advanced-attacks.ts", "Somebody Is Sending Mail as Your Own Domain");
+  const puny = compile932("server/rules/pack13-kubernetes-container-advanced.ts", "Someone Reached a Sign-In Page on a Punycode Domain");
+  const generic = compile932("server/rules/pack11-cryptocurrency-blockchain-security.ts", "Email Header Spoofing Detection");
+
+  // MAIL SENT AS THE BUSINESS, in the four shapes measured.
+  for (const [line, want, why] of [
+    ['Authentication-Results: mx1.corp.example; spf=fail (sender IP is 203.0.113.9) smtp.mailfrom=corp.example; dkim=none; dmarc=fail action=oreject header.from=corp.example; compauth=fail reason=001 from=<ceo@corp.example> to=<ap@corp.example> subject="Urgent wire transfer"', true,
+      "a wire-transfer request sent as the owner to the accounts-payable clerk"],
+    ['{"Operation":"MessageTrace","SenderAddress":"ceo@corp.example","RecipientAddress":"ap@corp.example","AuthenticationResults":"spf=fail; dkim=none; dmarc=fail action=quarantine header.from=corp.example; compauth=fail reason=001"}', true,
+      "…and the Microsoft 365 message trace, which names the fields differently"],
+    ['barracuda: inbound action=quarantine reason="sender spoof" envelope_from=ceo@corp.example header_from=ceo@corp.example rcpt=payroll@corp.example spf=fail dmarc=fail', true,
+      "…and a gateway stating the spoof verdict itself, with no dkim field at all"],
+    // Mimecast as the record ACTUALLY arrives. The first draft of this case used the
+    // parser's COMPOSED message, which renders the pair as `ceo@corp.example →
+    // ap@corp.example` with no `from=`/`to=` labels for the pattern to anchor on — so
+    // the case failed while the live probe passed on both ingest paths, because a
+    // positive condition reads the raw record too. The gate now says which text it is
+    // asserting about.
+    ['{"vendor":"mimecast","eventType":"receipt","senderAddress":"ceo@corp.example","recipientAddress":"ap@corp.example","spf":"fail","dkim":"none","dmarc":"reject","subject":"RE: payment","action":"hold"}', true,
+      "…and Mimecast's JSON, whose authentication results the parser used to drop"],
+    // THE RECORD THE DOMAIN COMPARISON IS FOR, and the whole reason the rule exists
+    // separately from the generic one: a supplier failing every check on THEIR domain.
+    ['Authentication-Results: mx1.corp.example; spf=fail smtp.mailfrom=invoices.supplier-example.net; dkim=fail header.d=supplier-example.net; dmarc=fail header.from=supplier-example.net from=<billing@supplier-example.net> to=<ap@corp.example> subject="Invoice 4471"', false,
+      "a supplier's misconfigured invoice mail, which is a phone call to their IT and not fraud here"],
+    // THE RECORD THE VERDICT HALF IS FOR: internal mail matches domains by definition.
+    ['Authentication-Results: mx1.corp.example; spf=pass smtp.mailfrom=corp.example; dkim=pass header.d=corp.example; dmarc=pass header.from=corp.example from=<jdoe@corp.example> to=<bnorm@corp.example> subject="Lunch"', false,
+      "…and ordinary internal mail, where the domains match and every check passes"],
+    ['proofpoint: from=<newsletter@mailchimpapp.example> to=<bnorm@corp.example> spf=softfail dkim=pass dmarc=pass header.from=mailchimpapp.example', false,
+      "…and a legitimate bulk sender with a soft SPF failure, which is most marketing mail"],
+    // THE RECORD ONLY THE VERDICT HALF CAN STOP, added after the mutation pass: every
+    // quiet case above is held by the domain comparison, so admitting a bare SPF
+    // softfail as a verdict changed no behaviour. INTERNAL FORWARDED MAIL is the case
+    // that matters — the domains match by definition, the relay breaks SPF, and DKIM
+    // survives to say the mail is genuine. It is also what the description claims this
+    // rule avoids, so it belongs in the gate rather than in the prose.
+    ['Authentication-Results: mx1.corp.example; spf=softfail smtp.mailfrom=corp.example; dkim=pass header.d=corp.example; dmarc=pass header.from=corp.example from=<jdoe@corp.example> to=<bnorm@corp.example> subject="Fwd: contract"', false,
+      "…and internal mail that was FORWARDED, where the relay breaks SPF and DKIM still proves it is ours"],
+  ] as Array<[string, boolean, string]>) {
+    ok(own.fires(line) === want, `932: the own-domain rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // Pinned in source, because no behavioural case can prove WHICH mechanism did it: the
+  // domain equality is a back-reference, not two independent domain patterns that would
+  // match any two addresses.
+  ok(own.pos.some((r) => /@\\1\\b/.test(r.source) || /@\\1/.test(r.source)),
+    "932: …and the domains are compared by back-reference, so two different domains cannot satisfy it");
+  ok(!own.pos.some((r) => /corporate|company|internal/i.test(r.source)),
+    "932: …and nothing asks the gateway which domain is `corporate`, which it does not know");
+
+  // A SIGN-IN PAGE ON A PUNYCODE HOST.
+  for (const [line, want, why] of [
+    ['[ProxySG] https://xn--corp-exampl-8za.com/login client=10.0.0.31', true,
+      "a sign-in page reached on a punycode lookalike host"],
+    ['squid: GET https://xn--rnicrosoft-xyz.com/owa/auth/logon.aspx HTTP/1.1', true,
+      "…and a webmail logon page on another one"],
+    ['squid: GET https://xn--bcher-kva.example/katalog/2026/neuheiten HTTP/1.1 200', false,
+      "an article on a legitimate internationalised site, which asks for nothing"],
+    ['squid: GET https://xn--bcher-kva.example/static/app.js HTTP/1.1 200', false,
+      "…and a static asset from it, which is most requests any site makes"],
+    ['squid: GET https://corp.example/login HTTP/1.1 200', false,
+      "…and an ordinary sign-in page on an ASCII domain, which is every working day"],
+    ['DNS query: xn--corp-exampl-8za.com A from 10.0.0.31', false,
+      "…and the DNS lookup alone, where nobody has been asked for anything yet"],
+  ] as Array<[string, boolean, string]>) {
+    ok(puny.fires(line) === want, `932: the punycode rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE GENERIC RULE KEEPS ITS GROUND, and the division of labour is the point: it
+  // owns any mail with no authenticated relationship to the domain it claims, which
+  // includes the supplier the own-domain rule must ignore.
+  ok(generic.fires('Authentication-Results: spf=fail smtp.mailfrom=invoices.supplier-example.net; dkim=fail header.d=supplier-example.net; dmarc=fail header.from=supplier-example.net'),
+    "932: the generic header rule still owns the supplier failing all three checks");
+  ok(!generic.fires('Authentication-Results: spf=fail smtp.mailfrom=corp.example; dkim=pass header.d=corp.example; dmarc=fail'),
+    "932: …and still stays quiet on forwarded mail, where SPF breaks and DKIM survives");
+
+  // THE PARSER: the three fields that say whether the mail was forged.
+  {
+    const mc = read("server/parsers/pack02-sonicwall.ts");
+    const at = mc.indexOf("const _mcAuth = [");
+    ok(at >= 0, "932: the Mimecast parser composes the authentication triplet");
+    const blk = mc.slice(at, at + 420);
+    ok(/obj\.Spf \?\? obj\.spf/.test(blk) && /obj\.Dkim \?\? obj\.dkim/.test(blk) && /obj\.Dmarc \?\? obj\.dmarc/.test(blk),
+      "932: …reading both spellings, because the SIEM feed capitalises what the policy log does not");
+    ok(/_mcAuth,/.test(mc),
+      "932: …and the triplet reaches the message, where a responder and a negation can both read it");
+  }
+
+  // The withdrawal and the two renames are declared, so no row is orphaned.
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    const rules = stripComments(readRuleSource());
+    for (const [from, to] of [
+      ["DMARC/SPF/DKIM Failure on Internal Domain Spoof", "Somebody Is Sending Mail as Your Own Domain"],
+      ["Homograph Domain Attack", "Someone Reached a Sign-In Page on a Punycode Domain"],
+    ]) {
+      ok(new RegExp(`"${from}":\\s*"${to}"`).test(oob),
+        `932: "${from}" is declared RENAMED to "${to}", so the row keeps its id and its alerts`);
+      ok(!rules.includes(`name: "${from}"`), `932: …and "${from}" is gone from the packs`);
+      ok(rules.includes(`name: "${to}"`), `932: …and "${to}" is what the packs now ship`);
+    }
+    ok(/"Typosquatted Internal Domain Resolution":\s*null/.test(oob),
+      "932: the typosquat rule is declared withdrawn, so its rows are withdrawn rather than orphaned");
+    ok(!rules.includes('name: "Typosquatted Internal Domain Resolution"'),
+      "932: …and it is gone from the packs, because a string distance against domains this product does not hold has no observable half");
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

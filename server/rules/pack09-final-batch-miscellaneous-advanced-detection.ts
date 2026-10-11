@@ -11,21 +11,22 @@ import type { SeedRule } from "./types";
 
 export const RULES_PACK09: SeedRule[] = [
   // ── Final Batch - Miscellaneous Advanced Detection ────────────────────────
-  {
-    name: "Typosquatted Internal Domain Resolution",
-    description: "Detects DNS resolution of domains that closely resemble internal corporate domains.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(internal.*domain.*typosquat|DNS.*internal.*lookalike|corporate.*domain.*similar.*resolve|internal.*hostname.*spoof.*DNS|typosquat.*corporate.*internal.*DNS)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Command and Control",
-    alertTitle: "Internal Domain Typosquatting DNS Resolution",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1568.001"],
-  },
+  // "Typosquatted Internal Domain Resolution" was WITHDRAWN here, and the reason is a
+  // capability rather than a pattern. Its five chains wanted the record to say
+  // `typosquat`, `lookalike` or `similar` — a resolver writes the name that was queried
+  // and nothing else — but no rewrite exists either, because the finding is a STRING
+  // DISTANCE between the queried name and the domains this business actually uses, and
+  // this product holds no list of those domains. Measured, a real query for
+  // `corp-example.com` next to a tenant whose domain is `corp.example` reached nothing,
+  // and could not have: nothing in the record, or in the product, knows which of the
+  // two is ours.
+  //
+  // Stated as a named gap rather than papered over: an asset or domain inventory —
+  // which the product would also need for `AWS Elastic IP Reassigned to Unknown
+  // Instance`, withdrawn in 2.1377.0 for the same want — is the missing piece. Until
+  // it exists, the half that IS observable is a punycode host asking for a password,
+  // which `Someone Reached a Sign-In Page on a Punycode Domain` now reads.
+  // Declared in RETIRED_RULE_NAMES.
   {
     name: "Threat Actor Reconnaissance via Job Postings",
     description: "Detects correlation between technical job postings and subsequent targeted attacks on posted technologies.",

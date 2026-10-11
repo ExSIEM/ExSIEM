@@ -875,6 +875,36 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // The Entra consent and app-role events that are the administration, not the attack.
   // Four rules existed for OAuth consent and two could not fire; these pin what the
   // two survivors must stay quiet on.
+  // THE MAIL THAT FAILS AUTHENTICATION AND IS NOT A SPOOF OF THIS BUSINESS. The whole
+  // point of the From-domain-equals-recipient-domain test is to separate these.
+  // BUCKETED `policy`, and measured into it: filed `clean` first and it took the
+  // false-positive rate from 0.00% to 0.10% at 100/100. `Email Header Spoofing
+  // Detection` fires, and it is RIGHT to — mail failing SPF, DKIM and DMARC together
+  // has no authenticated relationship to the domain it claims, which is that rule's
+  // stated reasoning and why it requires all three. This is simply the commonest shape
+  // of that alert: a small supplier who never configured their sending domain. Whether
+  // a business wants to hear about unauthenticated inbound mail is a tuning decision,
+  // so it is policy rather than noise. What it must NOT do is reach the rule named for
+  // somebody impersonating THIS business, and the gate asserts that.
+  { id: "mail-supplier-auth-fail-own-domain", bucket: "policy", why: "A supplier's invoice mail failing SPF, DKIM and DMARC on THEIR OWN domain — a misconfigured sender rather than an impersonation of us. The generic header rule alerts by design; the own-domain spoof rule must not.",
+    line: `<134>Oct 11 08:0{i}:00 mx1 postfix/cleanup[2251]: 8C3D4E5F: Authentication-Results: mx1.corp.example; spf=fail smtp.mailfrom=invoices.supplier-example.net; dkim=fail header.d=supplier-example.net; dmarc=fail header.from=supplier-example.net from=<billing@supplier-example.net> to=<ap@corp.example> subject="Invoice 44{i}"` },
+  { id: "mail-newsletter-softfail-other-domain", bucket: "clean", why: "…and a legitimate bulk sender on its own domain with a soft SPF failure and DMARC passing. A rule keyed on a bare softfail would fire on most marketing mail in existence.",
+    line: `<134>Oct 11 08:0{i}:00 mx1 proofpoint: msg=99{i} from=<newsletter@mailchimpapp.example> to=<bnorm@corp.example> spf=softfail smtp.mailfrom=mailchimpapp.example dkim=pass header.d=mailchimpapp.example dmarc=pass header.from=mailchimpapp.example subject="October newsletter"` },
+  { id: "mail-internal-all-checks-pass", bucket: "clean", why: "…and ordinary internal mail, where the From domain and the recipient domain match and every check passes. The verdict half of the rule is the whole distinction.",
+    line: `<134>Oct 11 08:0{i}:00 mx1 postfix/cleanup[2250]: 7B2C3D4E: Authentication-Results: mx1.corp.example; spf=pass smtp.mailfrom=corp.example; dkim=pass header.d=corp.example; dmarc=pass header.from=corp.example from=<jdoe@corp.example> to=<bnorm{i}@corp.example> subject="Lunch"` },
+  // BUCKETED `policy`, and the rule's own description says so: a newsletter tool sending
+  // AS the business TO the business, without SPF/DKIM alignment configured, writes the
+  // same record as a spoof. It is also worth telling the customer about, because while
+  // it is true anybody can forge their domain — so this is a tuning decision, not noise.
+  { id: "mail-own-domain-bulk-sender-unaligned", bucket: "policy", why: "A sanctioned bulk sender mailing as the company to the company with DMARC failing because alignment was never configured. Indistinguishable from a spoof in the record, and genuinely worth fixing.",
+    line: `<134>Oct 11 09:0{i}:00 mx1 postfix/cleanup[2260]: 9D4E5F6A: Authentication-Results: mx1.corp.example; spf=fail smtp.mailfrom=sendgrid.example; dkim=none; dmarc=fail header.from=corp.example from=<news@corp.example> to=<staff{i}@corp.example> subject="Company update"` },
+  // Internationalised domains being browsed, which is not a phishing hit.
+  { id: "web-idn-site-homepage", bucket: "clean", why: "A legitimate internationalised domain's homepage. Punycode on its own is how much of the non-English web is written; the credential path is the discriminator.",
+    line: `<134>Oct 11 10:0{i}:00 proxy1 squid[771]: 1762848000.1 102 10.0.0.3{i} TCP_MISS/200 8211 GET https://xn--bcher-kva.example/ HTTP/1.1 - HIER_DIRECT/203.0.113.80 text/html` },
+  { id: "web-idn-site-article", bucket: "clean", why: "…and an article on the same site, several path segments deep and asking for nothing.",
+    line: `<134>Oct 11 10:1{i}:00 proxy1 squid[771]: 1762848600.1 98 10.0.0.3{i} TCP_MISS/200 14022 GET https://xn--bcher-kva.example/katalog/2026/neuheiten HTTP/1.1 - HIER_DIRECT/203.0.113.80 text/html` },
+  { id: "web-idn-site-static-asset", bucket: "clean", why: "…and a static asset from it, which is most of the requests any site generates.",
+    line: `<134>Oct 11 10:2{i}:00 proxy1 squid[771]: 1762849200.1 12 10.0.0.3{i} TCP_MISS/200 44120 GET https://xn--bcher-kva.example/static/app-{i}.js HTTP/1.1 - HIER_DIRECT/203.0.113.80 application/javascript` },
   { id: "entra-consent-signin-scope-only", bucket: "clean", why: "The commonest consent event there is: a sign-in app asking for User.Read and the OIDC basics. The surviving consent rules key on the SCOPE, so this is the record that proves the scope list is doing the work.",
     line: `{"category":"AuditLogs","operationName":"Consent to application","resultType":"success","properties":{"activityDisplayName":"Consent to application","initiatedBy":{"user":{"userPrincipalName":"bnorm{i}@corp.example"}},"targetResources":[{"displayName":"Corporate Intranet SSO","type":"ServicePrincipal","modifiedProperties":[{"displayName":"ConsentAction.Permissions","newValue":"Scope: User.Read openid profile email"},{"displayName":"ConsentContext.IsAdminConsent","newValue":"False"}]}]}}` },
   { id: "entra-app-role-removed", bucket: "clean", why: "An app-only permission being REMOVED — the remediation, naming the same permission as the grant. Last release found a rule firing on the un-sharing of a public snapshot for exactly this reason.",

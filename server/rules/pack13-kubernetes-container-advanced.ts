@@ -1046,17 +1046,42 @@ export const RULES_PACK13: SeedRule[] = [
     mitreTechniqueIds: ["T1557"],
   },
   {
-    name: "Homograph Domain Attack",
-    description: "Detects use of internationalized domain names (IDN) for homograph phishing attacks.",
+    name: "Someone Reached a Sign-In Page on a Punycode Domain",
+    description: "A browser reached a credential-collection page — /login, /owa, /account, a password reset — on a punycode (xn--) host. Punycode is how a domain built from non-ASCII characters is written on the wire, and it is what makes a lookalike domain possible: rnicrosoft, cοrp with a Greek omicron. Browsing an internationalised site is NOT this; the sign-in path is the discriminator, and a business that legitimately uses an internationalised domain will want to tune it.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(homograph.*domain.*detect|IDN.*spoof.*detect|punycode.*phishing|xn--.*lookalike.*domain|unicode.*domain.*spoof|homoglyph.*attack.*detect|internationalized.*domain.*trick)" },
+      // WHAT THIS REPLACED: seven chains needing the log to name the technique —
+      // `homograph.*domain.*detect`, `punycode.*phishing`, `xn--.*lookalike.*domain`,
+      // `homoglyph.*attack.*detect`. A proxy writes the URL. It does not know the
+      // domain is a lookalike, and "lookalike" is a comparison against the domains
+      // the business actually uses, which this product does not hold.
+      //
+      // Measured: a real proxy line for `GET https://xn--corp-exampl-8za.com/login`
+      // reached nothing in the library, and neither did the DNS query that preceded it.
+      //
+      // `xn--` IS in the record, which is why the rule is renamed to what it can see.
+      // On its own it is not a finding — plenty of the world's web is legitimately
+      // internationalised — so the CREDENTIAL PATH carries the weight: somebody was
+      // asked for a password by a host whose name is written in punycode. Measured
+      // against the benign side too: an IDN homepage, an IDN article page and a static
+      // asset on an IDN site all stay quiet, because none of them asks for a password.
+      // TWO CONDITIONS RATHER THAN ONE, and the reason is worth recording because it
+      // is invisible when it goes wrong. The first draft put the host and the path in
+      // a single pattern with a `[^\s"]{0,120}` gap between them. It matched the real
+      // proxy line perfectly in a scratch test — and `isSafeRegexShape` REJECTED it,
+      // which does not raise an error: the condition is skipped and the rule ships
+      // silently dead. The re-probe is what caught it, still MISSing the record it was
+      // written for. The nested quantifier `(?:\.[a-z0-9-]{1,40}){1,3}` and the
+      // overlapping wander were the rejected parts; flattening the host to one class
+      // and splitting the path into its own condition is accepted.
+      { field: "message", operator: "regex", value: "(?i)(?:https?://|host[=:\\s]|\\bCONNECT\\s)xn--[a-z0-9.-]{4,80}\\.[a-z]{2,24}\\b" },
+      { field: "message", operator: "regex", value: "(?i)/(?:login|signin|sign-in|account|verify|secure|auth|password|reset|owa|sso|portal|wallet|billing|invoice|payment)\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "high",
     outputCategory: "Initial Access",
-    alertTitle: "Homograph Domain Attack Detected",
+    alertTitle: "Someone Reached a Sign-In Page on a Punycode Domain",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1583.001"],
   },

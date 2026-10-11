@@ -23,7 +23,18 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of this batch: 287 → 285. Two left the class, and two more went with
+// The count as of this batch: 285 → 283. Two left the class and one was withdrawn, and
+// the interesting one is a rule that was named for the right finding and asked the
+// wrong source for it. `DMARC/SPF/DKIM Failure on Internal Domain Spoof` wanted
+// `SPF.*fail.*corporate.*sender`; a mail gateway has no idea which domain is
+// "corporate". The discriminator was inside the record all along — the From domain
+// EQUALS the recipient domain, which a back-reference compares — so the rule that
+// separates somebody impersonating this business from a supplier's misconfigured mail
+// server needs no list of the customer's domains. Its sibling wanted a proxy to say
+// `homograph`, when `xn--` is right there; the third wanted a string distance against
+// domains this product does not hold, and had no observable half at all.
+//
+// Before that: 287 → 285. Two left the class, and two more went with
 // them for a reason the audit cannot see: the library held FOUR rules for OAuth
 // consent and TWO for token replay, and on eleven real Entra ID and Microsoft 365
 // records two of the consent rules and both token rules fired on nothing. One wanted a
@@ -129,7 +140,7 @@ import { execFileSync } from "child_process";
 // extension install and the USB mass-storage transfer, both rewritten onto
 // evidence — and "Browser Extension Persistence Installation", a third prose
 // rule, was withdrawn outright rather than rewritten.
-const BASELINE = 285;
+const BASELINE = 283;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
