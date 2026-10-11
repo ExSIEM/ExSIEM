@@ -87,6 +87,8 @@ import {
 import { backfillJoinSourceIp } from "./exqlJoinEvidence";
 import { applyUrldecode, applyBase64decode, applyLen, applySplit, applyCoalesce, applyConcatv, applyReplace } from "./exqlRowTransforms";
 import { pipelineComputedFieldNames } from "./exqlComputedFields";
+import { SECURITY_LOG_DB_FIELDS, FIELD_TO_DB_COL, LOG_GROUPABLE_FIELDS } from "./exqlLogColumns";
+import { ungroupableKeyFindings, emptyBucketWarning } from "./exqlGroupKeyWarnings";
 import { groupTopRare, countOrSum } from "./exqlComputedGrouping";
 import { parseTimeRange, resolveTimeRange, buildTimeRange, EXQL_PIPE_FIRST_RX, type ExqlTimeRange } from "./exqlTimeWindow";
 import { whereLeaves, leafFieldToken, EXQL_WHERE_FIELD_RX } from "./exqlWhereLeaves";
@@ -3047,8 +3049,13 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       }
       // transaction [by] <field> [maxspan=5m] [maxevents=100]
       case "transaction": {
-        // Accept both "transaction by source" and "transaction source" (without by)
-        const byM = seg.match(/\bby\s+(\w+)/i) || seg.match(/^transaction\s+(\w+)(?:\s|$)/i);
+        // Accept both "transaction by source" and "transaction source" (without by).
+        // `[\w.]` and not `\w`: a dotted ECS/ExNorm field is a FIELD NAME, and
+        // `\w+` truncated it at the first dot — `transaction by host.name` became
+        // `transaction by host`, which normalizes to the `hostname` text shortcut
+        // and groups every matched row into one transaction. The engine's own
+        // recommended host field is dotted, so this was not an edge case.
+        const byM = seg.match(/\bby\s+([\w.]+)/i) || seg.match(/^transaction\s+([\w.]+)(?:\s|$)/i);
         const spanM = seg.match(/maxspan=(\d+)(s|m|h|d)/i);
         const evM = seg.match(/maxevents=(\d+)/i);
         const swM = seg.match(/\bstartswith\s*=\s*"([^"]+)"/i) || seg.match(/\bstartswith\s*=\s*'([^']+)'/i) || seg.match(/\bstartswith\s*=\s*(\S+)/i);
@@ -3316,68 +3323,6 @@ const BLADE_SOURCE_WHERE_FIELDS: Record<string, ReadonlySet<string>> = {
   agents: AGENTS_WHERE_FIELDS,
 };
 
-// Actual columns that exist on the security_logs table — used to distinguish computed pipe
-// outputs (riskScore from risk pipe, running_count from streamstats, etc.) from real DB columns.
-const SECURITY_LOG_DB_FIELDS = new Set([
-  "id", "timestamp", "source", "level", "message", "sourceIp", "destinationIp",
-  "port", "protocol", "action", "user", "category", "threatScore", "tenantId",
-  "storageTier", "aiPriorityScore", "isSecurityRelevant", "createdAt",
-  "iocs", "objectKey", "encryptionKeyId", "compressionFormat",
-  "aiTriageModel", "aiTriagedAt", "sourceAgentType", "sourceAgentId",
-  "ingestBatchId", "rawPayload", "normalizedPayload",
-]);
-
-const FIELD_TO_DB_COL: Record<string, string> = {
-  sourceIp:           "source_ip",
-  destinationIp:      "destination_ip",
-  threatScore:        "threat_score",
-  aiPriorityScore:    "ai_priority_score",
-  isSecurityRelevant: "is_security_relevant",
-  storageTier:        "storage_tier",
-  tenantId:           "tenant_id",
-  createdAt:          "created_at",
-  aiTriageModel:      "ai_triage_model",
-  aiTriagedAt:        "ai_triaged_at",
-  compressionFormat:  "compression_format",
-  encryptionKeyId:    "encryption_key_id",
-  ingestBatchId:      "ingest_batch_id",
-  normalizedPayload:  "normalized_payload",
-  objectKey:          "object_key",
-  rawPayload:         "raw_payload",
-  sourceAgentId:      "source_agent_id",
-  sourceAgentType:    "source_agent_type",
-  riskScore:          "risk_score",
-  riskLevel:          "risk_level",
-  anomalyType:        "anomaly_type",
-  anomalyCategory:    "anomaly_category",
-  anomalyCount:       "anomaly_count",
-  assignedTo:         "assigned_to",
-  threatLevel:        "threat_level",
-  isActive:           "is_active",
-  isEnabled:          "is_enabled",
-  ruleType:           "rule_type",
-  outputSeverity:     "output_severity",
-  triggerCount:       "trigger_count",
-  lastTriggered:      "last_triggered",
-  assetType:          "asset_type",
-  ipAddress:          "ip_address",
-  macAddress:         "mac_address",
-  operatingSystem:    "operating_system",
-  lastSeen:           "last_seen",
-  discoveredAt:       "discovered_at",
-  firstName:          "first_name",
-  lastName:           "last_name",
-  mfaEnabled:         "mfa_enabled",
-  lastLoginAt:        "last_login_at",
-  loginAttempts:      "login_attempts",
-  triggerType:        "trigger_type",
-  executionCount:     "execution_count",
-  successCount:       "success_count",
-  failureCount:       "failure_count",
-  lastExecutedAt:     "last_executed_at",
-  agentVersion:       "agent_version",
-};
-
 const JSONB_PATH_RE = /^[a-zA-Z_][a-zA-Z0-9_.]{0,200}$/;
 
 /**
@@ -3465,12 +3410,25 @@ function clientSafeExqlError(err: unknown): string {
 
 export async function executeExQL(query: string, tenantId: string | null, offset = 0, execOpts?: ExQLExecuteOptions): Promise<ExQLResult> {
   const res = await _executeExQLCore(query, tenantId, offset, execOpts);
-  // Surface non-fatal validation warnings (unknown command / where-field that
-  // the engine ignored) on every successful result, regardless of which source
-  // path built it.
-  if (res.success) {
+  // Surface non-fatal validation warnings (unknown command, where-field or
+  // grouping key the engine could not honour) on every result, from whichever
+  // source path built it — INCLUDING A FAILED ONE. `timechart span=1h count by
+  // hostname` does not return an empty grouping: it reaches SQL and dies with
+  // `column "hostname" does not exist`, and that raw Postgres message was all
+  // the analyst got, with no hint that `host.name` is the field they wanted.
+  // These warnings are facts about the query text, as true when it failed.
+  {
     const v = validateExQL(query);
-    if (v.warnings.length) res.warnings = v.warnings;
+    // MERGED, never assigned. `res.warnings = v.warnings` DESTROYED whatever the
+    // engine had already reported. Measured: `last 90d | boguscmd 1 | count by
+    // level` returned ONE warning — the unknown command — and dropped the
+    // partial-tier notice that says the counts undercount older data, the one
+    // warning tests/exql-aggregation-coverage.test.ts exists to protect, lost to
+    // any query that also had a typo.
+    const engineWarnings = res.warnings ?? [];
+    const emptyBucket = res.success ? emptyBucketWarning(res.rows ?? [], new Set(v.ungroupableGroupKeys)) : null;
+    const all = [...engineWarnings, ...v.warnings, ...(emptyBucket ? [emptyBucket] : [])];
+    if (all.length) res.warnings = [...new Set(all)];
   }
   return res;
 }
@@ -9756,6 +9714,8 @@ export interface ExQLValidation {
   warnings: string[];
   unknownCommands: string[];
   unknownFields: string[];
+  /** Group keys that cannot group on this source — named so the runtime check doesn't repeat them. */
+  ungroupableGroupKeys: string[];
   /**
    * Pipe segments whose arguments the parser would silently mis-handle — e.g.
    * `head -1` / `head 0` (clamped to 0: returns no rows while totalCount still
@@ -9788,7 +9748,7 @@ export function validateExQL(query: string): ExQLValidation {
   const unknownFields: string[] = [];
   const argErrors: string[] = [];
   const suggestions: Record<string, string> = {};
-  if (!query || !query.trim()) return { valid: true, warnings, unknownCommands, unknownFields, argErrors, suggestions };
+  if (!query || !query.trim()) return { valid: true, warnings, unknownCommands, unknownFields, argErrors, suggestions, ungroupableGroupKeys: [] };
 
   const trimmed = query.trim();
   const segments = splitPipesSafe(trimmed);
@@ -9892,9 +9852,27 @@ export function validateExQL(query: string): ExQLValidation {
       }
     }
   }
+  // A grouping key that cannot group was reported by NOTHING: `count by hostname`
+  // answered one null-keyed bucket holding every matched row, `success: true`, no
+  // warning (server/exqlGroupKeyWarnings.ts has the measured evidence). Warnings
+  // only — `valid` stays true, because the query runs and returns real rows; it is
+  // the grouping that is not a grouping.
+  const ungroupableGroupKeys: string[] = [];
+  for (const f of ungroupableKeyFindings(parsedForValidation.pipes, {
+    source: parsedForValidation.source,
+    normalizeField,
+    logColumns: LOG_GROUPABLE_FIELDS,
+    isJsonbPath: (n) => (n.startsWith("np.") || n.startsWith("rp.")) && JSONB_PATH_RE.test(n.slice(3)),
+    computed: computedFields,
+    isWhereField: (name) => ALLOWED_EXQL_FIELDS.has(name) || ALLOWED_EXQL_FIELDS.has(normalizeField(name)),
+    suggest: (name) => closest(name, FIELD_SUGGESTION_POOL),
+  })) {
+    ungroupableGroupKeys.push(f.field);
+    warnings.push(f.warning);
+  }
   return {
     valid: unknownCommands.length === 0 && unknownFields.length === 0 && argErrors.length === 0,
-    warnings, unknownCommands, unknownFields, argErrors, suggestions,
+    warnings, unknownCommands, unknownFields, argErrors, suggestions, ungroupableGroupKeys,
   };
 }
 

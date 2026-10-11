@@ -488,15 +488,62 @@ logs last 7d  | bin threatScore span=10 as score_range | count by score_range
 
 The grouping is done in memory, after those pipes have run, so the counts are
 over the same rows a `stats count by` on the computed field reports — the two
-agree by construction. Two consequences worth knowing:
+agree by construction. One consequence worth knowing: `count by` over a
+computed field cannot push down to SQL, so it reads rows up to the engine's
+in-memory ceiling ([§11](#11-row-limits-and-pagination)) rather than
+aggregating in the database. Group by a real column when one exists and the
+query spans a long window.
 
-- Group by a name nothing resolves to (`count by frobnicate`) and you get one
-  bucket holding every matched row, not an error. The number in it is the real
-  row count; the missing key is the signal.
-- `count by` over a computed field cannot push down to SQL, so it reads rows up
-  to the engine's in-memory ceiling ([§11](#11-row-limits-and-pagination))
-  rather than aggregating in the database. Group by a real column when one
-  exists and the query spans a long window.
+### A name that cannot group says so
+
+Not every field name the engine accepts in a `where` filter can be grouped by.
+`hostname`, `domain`, `country` and `host` are **text shortcuts** that search
+several columns at once ([§4](#4-shortcuts)) — useful in a filter, but a
+shortcut has no single value per row, so grouping by one puts every matched row
+in a single unlabelled bucket. The same is true of a field belonging to another
+source (`title`, `riskScore`, `role`, `loginAttempts`), and of a name that
+resolves to nothing at all.
+
+The engine reports each of these rather than returning the bucket silently, and
+names the field to use instead:
+
+```
+logs last 24h | count by hostname
+  ⚠ Cannot group by "hostname" in count by — it is accepted in a `where`
+    filter … but no log row carries it as a single column, so every matched row
+    falls into a single unlabelled bucket instead of being grouped; group by
+    "host.name" instead.
+```
+
+| You typed | Group by this instead |
+|---|---|
+| `host`, `hostname`, `machine`, `device`, `server`, `node` | `host.name` |
+| `domain`, `fqdn` | `dns.question.name` |
+| `site`, `website` | `url.domain` |
+| `country`, `geo`, `location` | `source.geo.country_iso_code` |
+| `tenant`, `customer`, `org` | `tenantId` |
+
+The warning covers `count by`, `top`, `rare`, `stats … by`, `timechart … by`,
+`eventstats`/`streamstats`, `transaction by` and `dedup`, and the field a
+statistic reads as well as the field rows are grouped by — `stats
+distinct(hostname) by message` answers `0`, which reads as a measurement, so it
+is reported too. `dedup` gets its own wording because its failure is worse than
+an empty chart: every row has the same empty key, so the query returns ONE row
+and `totalCount` agrees.
+
+A second warning covers the case nothing static can predict — the field
+resolves (`np.host.name`, `threatScore`) but no row in the matched set carries
+a value, so the one bucket is the whole result:
+
+```
+⚠ Grouped by "np.host.name", but no row in the matched set carries a value for
+  it — the single bucket holds all 120 matched rows rather than being a
+  grouping.
+```
+
+Warnings from the engine and from validation are **merged**, never replaced, so
+a query with a typo still carries the partial-tier undercount notice
+([§11](#11-row-limits-and-pagination)).
 
 ---
 
@@ -794,6 +841,10 @@ A short list of behaviors that are easy to get bitten by:
 - **`m` means minutes in a time range, not months.** `bin`'s `span=` uses
   the opposite convention (`M` = month, `m` = minute, case-sensitive) —
   don't assume the two use the same letter for the same unit.
+- **A `where` field is not necessarily a groupable field.** `where hostname =
+  dc-01` works (it is a multi-column text shortcut); `count by hostname`
+  cannot, and the engine now says so and names `host.name`. See
+  [§8](#8-stats-functions).
 - **Every source but the 12 first-class ones is `logs` in disguise.**
   `firewall`, `auth`, `dns`, and the ~150 other virtual sources are filters
   on `logs`, not separate tables — `source=firewall` and the virtual

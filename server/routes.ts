@@ -426,7 +426,7 @@ class ExQLExecutionFailure extends Error {
     message: string,
     readonly code?: string,
     readonly exqlSource?: string,
-    readonly supportedFields?: string[],
+    readonly supportedFields?: string[], readonly warnings?: string[],
   ) {
     super(message);
     this.name = "ExQLExecutionFailure";
@@ -606,7 +606,7 @@ async function performAiLogSearch(query: string, filters: {
   if (!result.success) {
     throw new ExQLExecutionFailure(
       result.error || "The query could not be executed.",
-      result.errorCode, result.errorSource, result.supportedFields,
+      result.errorCode, result.errorSource, result.supportedFields, result.warnings,
     );
   }
 
@@ -10739,7 +10739,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           error: error.message,
           ...(error.code ? { code: error.code } : {}),
           ...(error.exqlSource ? { source: error.exqlSource } : {}),
-          ...(error.supportedFields ? { supportedFields: error.supportedFields } : {}),
+          ...(error.supportedFields ? { supportedFields: error.supportedFields } : {}), ...(error.warnings?.length ? { warnings: error.warnings } : {}),
         });
       }
       routeLog.error(`AI log search error: ${error?.message ?? String(error)}`, { stack: error?.stack });
