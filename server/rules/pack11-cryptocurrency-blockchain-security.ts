@@ -1840,19 +1840,18 @@ export const RULES_PACK11: SeedRule[] = [
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1552.004"],
   },
-  {
-    name: "OAuth Token Theft via Authorization Code Interception",
-    description: "Detects OAuth authorization code interception and token theft attacks.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(OAuth.*code.*intercept|OAuth.*authori[sz]ation.*code.*steal|PKCE.*bypass.*OAuth|OAuth.*token.*replay|OAuth.*redirect.*URI.*hijack|OAuth.*implicit.*flow.*token.*steal)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "OAuth Authorization Code Interception Attack",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1528"],
-  },
+  // "OAuth Token Theft via Authorization Code Interception" was WITHDRAWN here, and it
+  // is the clearest case of the class: six unbounded chains naming an ATTACK TECHNIQUE
+  // — `OAuth.*code.*intercept`, `PKCE.*bypass.*OAuth`, `OAuth.*redirect.*URI.*hijack`,
+  // `OAuth.*implicit.*flow.*token.*steal`. An authorization code is intercepted in the
+  // browser or on the wire, between two parties neither of which writes a log line to
+  // this product; the identity provider sees a successful code redemption and nothing
+  // else. There is no record to read, so there is no rule to write.
+  //
+  // What IS observable, and already owned: a redemption the provider itself flags —
+  // `riskEventType: anomalousToken`, `tokenIssuerAnomaly`, `invalid_grant` on a reused
+  // refresh token — which `OAuth Token Abuse - Refresh Token Reuse` reads. Deliberately
+  // NOT replaced with a rule on `AADSTS50011` (redirect URI mismatch): that is what a
+  // developer sees all day while configuring an app, and it would be an alert cannon.
+  // Declared in RETIRED_RULE_NAMES.
 ];

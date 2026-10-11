@@ -23,7 +23,16 @@
 
 import { execFileSync } from "child_process";
 
-// The count as of this batch: 291 → 287. Four left the class, and the two headline
+// The count as of this batch: 287 → 285. Two left the class, and two more went with
+// them for a reason the audit cannot see: the library held FOUR rules for OAuth
+// consent and TWO for token replay, and on eleven real Entra ID and Microsoft 365
+// records two of the consent rules and both token rules fired on nothing. One wanted a
+// judgement in English; the other wanted the literal string `OAuth`, which an Entra
+// consent record does not contain at all — it writes `Consent to application` with the
+// scopes in `ConsentAction.Permissions`. Requiring a vocabulary the vendor does not use
+// is the same defect as requiring a conclusion it does not reach, and harder to see.
+//
+// Before that: 291 → 287. Four left the class, and the two headline
 // rules are opposite failures of one kind — a pattern that looks like it reads a field
 // and does not. `ModifySnapshotAttribute.*add.*userId` was satisfied by
 // `sourceIPAddress` ("add") and `userIdentity` ("userId"), two fields present on EVERY
@@ -120,7 +129,7 @@ import { execFileSync } from "child_process";
 // extension install and the USB mass-storage transfer, both rewritten onto
 // evidence — and "Browser Extension Persistence Installation", a third prose
 // rule, was withdrawn outright rather than rewritten.
-const BASELINE = 287;
+const BASELINE = 285;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

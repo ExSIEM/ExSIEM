@@ -3,6 +3,95 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1378.0] - 2026-10-11
+
+### Fixed
+
+- **Four rules for one consent, two of which could not fire.** Eleven real Entra ID and
+  Microsoft 365 audit records probed against the whole library before anything was
+  touched. The library held **four** rules for OAuth consent and **two** for token
+  replay; on the measured records, two of the consent rules and both token rules fired
+  on nothing at all.
+
+  The two unfirable consent rules failed in different ways, and the second is worth
+  naming as a class. `OAuth Application with Excessive Permissions Granted` wanted a
+  **judgement** in English — `OAuth.*app.*excessive.*permission`,
+  `OAuth.*dangerous.*scope.*grant`, `OAuth.*full.*access.*grant.*anomaly` — which is
+  the SIEM's job, not the record's. `OAuth Application Excessive Scope Grant` wanted
+  the literal string **`OAuth`**, and an Entra consent record does not contain it:
+
+  ```
+  Consent to application
+    ConsentAction.Permissions = "Scope: Mail.Read Mail.Send Files.ReadWrite.All offline_access"
+    ConsentContext.IsAdminConsent = "True"
+  ```
+
+  Requiring a vocabulary the vendor does not use is the same defect as requiring a
+  conclusion it does not reach, and it is **harder to see**, because the words look
+  plausible. `Azure AD OAuth Application Consent Granted` reads the scope list, which
+  is what makes the judgement, and it fires on all three consent shapes measured here.
+
+- **Two rules asked one record to state a comparison across two.** `OAuth Token Theft
+  and Replay` and `OAuth Token Theft via Authorization Code Interception`:
+  `token.*replay.*detected`, `token.*reuse.*different.*ip`, `OAuth.*code.*intercept`,
+  `PKCE.*bypass.*OAuth`. A token being replayed from somewhere else is a comparison
+  between two events, which is a threshold rule's job or the identity provider's — it
+  is never a phrase in a single record. An authorization code is worse than that: it is
+  intercepted in the browser or on the wire, between two parties neither of which
+  writes a line to this product. The provider *does* publish its verdict, and `OAuth
+  Token Abuse - Refresh Token Reuse` reads it — `riskEventType: anomalousToken`,
+  `tokenIssuerAnomaly`, `invalid_grant`. Deliberately **not** replaced with a rule on
+  `AADSTS50011` (redirect URI mismatch): that is what a developer sees all day while
+  configuring an app, and it would be an alert cannon.
+
+### A rule I wrote this batch and deleted
+
+The probe also showed the **application-permission** form reaching no consent rule:
+
+```
+Add app role assignment to service principal
+  AppRole.Value = "Mail.ReadWrite"          ← app-only access to EVERY mailbox
+  AppRole.AllowedMemberTypes = "Application"
+```
+
+That is the quietest durable foothold in Microsoft 365 — no user consents to it, no
+user is present when it is used, and it survives every password reset and MFA enrolment
+in the organisation. So a rule was written for it, with its own scope list, its own
+removal exclusion and a title that says what happened.
+
+Then `Service Principal / App Registration Abuse` was read properly, and it already
+covers that record with the same scope list — **and** records a lesson the replacement
+would have had to relearn: its window is **300** characters rather than the 80 chosen
+here, because the parsed message puts the permission beside the operation while the raw
+record carries the whole `targetResources` array in between. At 80 it fires on one
+ingest path and misses the other, and coverage that depends on how a customer ships
+their logs is not coverage. The new rule was deleted rather than shipped: a second rule
+on the same evidence with a nicer title is exactly what the four withdrawals above are
+for. Invariant 931 now pins the 300 so it cannot be shrunk back.
+
+### The reversal is a gate now, not a comment
+
+`Azure Suspicious OAuth Application Consent` looks like a strict subset of the survivor
+on its message regex. It was retired on that comparison in an earlier release and the
+retirement **had to be reversed**: its first condition is a field gate on category
+`AuditLogs` — the outcome of a real fix about which Azure field carries AAD audit
+events — and invariant 579 pins it by name. Until now that reversal lived only in a
+source comment, which is how a mistake gets made a third time. Invariant 931 asserts
+the rule is absent from `RETIRED_RULE_NAMES` and present in the packs. Both consent
+rules firing on one illicit grant is two alerts for one event; that is recorded as a
+known cost rather than fixed by deleting the field-gated one again.
+
+### Measured
+
+Efficacy 1454 → **1454/1454**. False positives **0.00%** over 98,100 clean events;
+threshold-bench FPs **0**; multiplicity **1.38** at coverage **1319**. Prose chains
+**287 → 285**. PROVEN 779 → **780**; high-severity UNTESTED debt 346 → **342**.
+
+New gate **931**, and **ten** mutations shown red and restored. Three decoys added for
+what the survivors must stay quiet on: the commonest consent event there is (a sign-in
+app asking for `User.Read`), an app-only permission being **removed**, and an
+application owner being removed.
+
 ## [2.1377.0] - 2026-10-10
 
 ### Fixed

@@ -440,21 +440,26 @@ export const RULES_PACK06: SeedRule[] = [
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1098.001"],
   },
-  {
-    name: "OAuth Application Excessive Scope Grant",
-    description: "Detects OAuth applications being granted excessive permissions (read all mail, full access).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(OAuth[^\\n]{0,100}consent[^\\n]{0,100}mail\\.read[^\\n]{0,100}all|OAuth[^\\n]{0,100}app[^\\n]{0,100}full[^\\n]{0,100}access[^\\n]{0,100}grant|OAuth[^\\n]{0,100}delegation[^\\n]{0,100}excessive[^\\n]{0,100}scope|MS[^\\n]{0,100}Graph[^\\n]{0,100}full[^\\n]{0,100}access[^\\n]{0,100}consent|OAuth[^\\n]{0,100}phishing[^\\n]{0,100}consent[^\\n]{0,100}grant)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "OAuth Application Excessive Permission Grant",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1098.003"],
-  },
+  // "OAuth Application Excessive Scope Grant" was WITHDRAWN here — the THIRD rule in
+  // the library for one finding, and the second of the three that could not fire. Its
+  // five chains each required the literal word `OAuth` in the record, then `consent`,
+  // then a scope, each within 100 characters: an Entra ID consent record does not
+  // contain the string "OAuth" at all. It writes `Consent to application` and
+  // `ConsentAction.Permissions`; the protocol's name appears only in the
+  // `Add OAuth2PermissionGrant` operation, which is a different event. Requiring a
+  // vocabulary the vendor does not use is the same defect as requiring a judgement it
+  // does not make, and it is less visible, because the words look plausible.
+  //
+  // `Azure AD OAuth Application Consent Granted` reads the scopes a user consents to,
+  // and the APPLICATION-permission form — `Add app role assignment to service
+  // principal` carrying `Mail.ReadWrite`, which is app-only access to every mailbox in
+  // the tenant — is read by `Service Principal / App Registration Abuse`. Checked
+  // rather than assumed: a separate rule for that form was written during this batch
+  // and then deleted, because that one already covers the record, and its window is
+  // 300 characters rather than 80 for a reason the replacement would have had to
+  // relearn — the parsed message puts the permission a few characters from the
+  // operation while the raw record carries the whole targetResources array in between.
+  // Declared in RETIRED_RULE_NAMES.
 
   // ── Industrial Control Systems / OT ───────────────────────────────────────
   {

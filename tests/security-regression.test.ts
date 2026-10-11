@@ -26384,6 +26384,120 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 931. Four rules for one consent, two of which could not fire ────────────
+//
+// Eleven real Entra ID and Microsoft 365 audit records probed against the whole
+// library before anything was touched. The library held FOUR rules for OAuth consent
+// and TWO for token replay; on the measured records, two of the consent rules and both
+// token rules fired on nothing at all.
+//
+// The two unfirable consent rules failed in different ways, and the second is the one
+// worth naming as a class: one wanted a JUDGEMENT in English
+// (`OAuth.*app.*excessive.*permission`), while the other wanted the literal string
+// `OAuth`, which an Entra consent record does not contain — it writes `Consent to
+// application` and `ConsentAction.Permissions`. Requiring a vocabulary the vendor does
+// not use is the same defect as requiring a conclusion it does not reach, and it is
+// harder to see, because the words look plausible.
+{
+  const compile931 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `931: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `931: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      ok(isSafeRegexShape("(?i)" + cleaned),
+        `931: "${name}" has a pattern the shape gate accepts, so it is not silently skipped`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const consent = compile931("server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts", "Azure AD OAuth Application Consent Granted");
+  const token = compile931("server/rules/pack01-gaps-found-by-sweeping-the-library-for-security.ts", "OAuth Token Abuse - Refresh Token Reuse");
+  const spn = compile931("server/rules/pack13-kubernetes-container-advanced.ts", "Service Principal / App Registration Abuse");
+
+  // THE SURVIVING CONSENT RULE, on the records the withdrawn two could not read.
+  for (const [line, want, why] of [
+    ['Consent to application Success target=Mail Reader Pro ConsentAction.Permissions=Scope: Mail.Read Mail.Send Files.ReadWrite.All offline_access ConsentContext.IsAdminConsent=True', true,
+      "a user consenting an app to read and send their mail and write every file"],
+    ['Add delegated permission grant target=Mail Reader Pro DelegatedPermissionGrant.Scope=Mail.ReadWrite Mail.Send offline_access DelegatedPermissionGrant.ConsentType=AllPrincipals', true,
+      "…and the delegated grant that does it for every user in the tenant at once"],
+    // The window is checked with a REALISTICALLY long app name, because that is what
+    // pushes the scope away from the word `consent`. Measured before touching it: it
+    // still fires, so the window was left alone rather than widened on a hunch.
+    ['Consent to application target=Contoso Enterprise Document Collaboration and Workflow Automation Suite for Microsoft 365 ConsentAction.Permissions=Scope: Mail.Read Files.ReadWrite.All offline_access', true,
+      "…and the same with a vendor-length application name between the verb and the scope"],
+    // THE COMMONEST CONSENT EVENT THERE IS. The scope list is what separates the two.
+    ['Consent to application target=Corporate Intranet SSO ConsentAction.Permissions=Scope: User.Read openid profile email ConsentContext.IsAdminConsent=False', false,
+      "a sign-in app asking for User.Read and the OIDC basics, which is most consents ever granted"],
+  ] as Array<[string, boolean, string]>) {
+    ok(consent.fires(line) === want, `931: the consent rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // Pinned in source: the withdrawn rules asked for the word `OAuth`, and the survivor
+  // deliberately does not, because the vendor does not write it.
+  ok(!consent.pos.some((r) => /OAuth/i.test(r.source)),
+    "931: …and the survivor does not require the string `OAuth`, which an Entra consent record never contains");
+
+  // THE SURVIVING TOKEN RULE reads the provider's verdict, which is the only place a
+  // comparison across two events exists.
+  for (const [line, want, why] of [
+    ['riskEventType=anomalousToken user=jdoe@corp.example riskLevel=high detectedDateTime=2026-10-10T08:00:00Z', true,
+      "Entra ID Protection's own verdict that a token was anomalous"],
+    ['AADSTS70008 oauth error=invalid_grant refresh token expired or revoked client_id=eeee1111', true,
+      "…and a refresh token redemption refused as invalid_grant, which is what reuse looks like"],
+    ['OK sign-in: jdoe@corp.example via Microsoft Office clientApp=Browser token acquired', false,
+      "…and an ordinary successful sign-in, where a token is issued every time"],
+  ] as Array<[string, boolean, string]>) {
+    ok(token.fires(line) === want, `931: the token-reuse rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE APPLICATION-PERMISSION FORM — app-only access to every mailbox, granted by an
+  // administrator with no user involved. A second rule for it was written during this
+  // batch and DELETED: this one already covers the record, and its 300-character window
+  // is the reason. At 80 it fires on the parsed rendering and misses the pushed one,
+  // and coverage that depends on how a customer ships their logs is not coverage.
+  for (const [line, want, why] of [
+    ['Add app role assignment to service principal target=Reporting Connector AppRole.Value=Mail.ReadWrite AppRole.AllowedMemberTypes=Application', true,
+      "an app role granting app-only access to every mailbox, in the parsed rendering"],
+    ['{"operationName":"Add app role assignment to service principal","resultType":"success","callerIpAddress":"45.9.148.99","properties":{"targetResources":[{"displayName":"evil-app","type":"ServicePrincipal","modifiedProperties":[{"displayName":"AppRole.Value","newValue":"Mail.ReadWrite"}]}]}}', true,
+      "…and in the pushed rendering, where the whole targetResources array sits in between"],
+    ['Remove app role assignment from service principal target=Reporting Connector AppRole.Value=Mail.ReadWrite', false,
+      "…and stays quiet when the same permission is REMOVED, which is the remediation"],
+    ['Add app role assignment to service principal target=Okta SSO AppRole.Value=User.Read.All', false,
+      "…and on a directory read-only role, which is what every SSO connector is given"],
+  ] as Array<[string, boolean, string]>) {
+    ok(spn.fires(line) === want, `931: the service-principal rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  ok(spn.pos.some((r) => /Add app role assignment\[\^\\n\]\{0,300\}/.test(r.source)),
+    "931: …and its window stays at 300, because the pushed rendering puts the permission that far from the operation");
+
+  // THE FOUR WITHDRAWALS, declared so no row is orphaned.
+  {
+    const oob = read("server/outOfBoxRules.ts");
+    const rules = stripComments(readRuleSource());
+    for (const name of ["OAuth Application with Excessive Permissions Granted",
+                        "OAuth Application Excessive Scope Grant",
+                        "OAuth Token Theft and Replay",
+                        "OAuth Token Theft via Authorization Code Interception"]) {
+      ok(new RegExp(`"${name}":\\s*null`).test(oob),
+        `931: "${name}" is declared withdrawn, so its rows are withdrawn rather than orphaned`);
+      ok(!rules.includes(`name: "${name}"`), `931: …and "${name}" is gone from the packs`);
+    }
+    // AND THE ONE THAT MUST NOT BE WITHDRAWN. `Azure Suspicious OAuth Application
+    // Consent` was retired once as a subset of the survivor on its message regex, and
+    // the retirement had to be reversed: its FIRST condition is a field gate on
+    // category "AuditLogs", the outcome of a real fix about which Azure field carries
+    // AAD audit events, and invariant 579 pins it by name. Until now that reversal
+    // lived only in a source comment, which is how a mistake gets made a third time.
+    ok(!/"Azure Suspicious OAuth Application Consent"\s*:/.test(oob),
+      "931: `Azure Suspicious OAuth Application Consent` is NOT retired — it was once, on a message-regex comparison, and the reversal is now a gate rather than a comment");
+    ok(rules.includes('name: "Azure Suspicious OAuth Application Consent"'),
+      "931: …and it is still in the packs, with the category field gate invariant 579 pins");
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
