@@ -473,6 +473,35 @@ usable anywhere a `fn(field)` is accepted — `stats`, `multistats`,
 values are excluded from numeric aggregates but still counted by
 `count`/`distinct`/`values`/`list`/`first`/`last`/`mode`.
 
+### A dotted field works in every pipe
+
+`host.name`, `process.command_line`, `http.response.status_code`,
+`dns.question.name` — every ECS/ExNorm field name ([§9](#9-field-names-and-normalization))
+resolves to a path inside the `normalized_payload` column, and it is usable in
+**any** pipe, not only the ones that aggregate in SQL:
+
+```
+sysmon last 24h | dedup host.name | table host.name,timestamp
+sysmon last 24h | eval who = host.name + "/" + process.name | count by who
+web last 6h | stats avg(http.response.status_code) by host.name
+web last 6h | urldecode url.original as u | where u contains "select"
+endpoint last 24h | len process.command_line as n | sort n desc
+logs last 7d | bin http.response.status_code span=100 as b | count by b
+```
+
+Two things to know:
+
+- **`.` is also this grammar's string-concatenation operator**
+  (`eval x = level . "-" . action`). A dotted name is read as a FIELD when it
+  resolves to one, and as concatenation when it does not — so `host.name` is the
+  host and `level.action` is `"info" + "allow"`. Put spaces around the operator
+  when you mean concatenation of two field values.
+- **A numeric statistic over a payload field skips non-numeric values.** The
+  payload holds whatever the sender put there, so `avg`, `sum`, the percentiles,
+  `stddev`, `variance` and `range` read only values that look like numbers;
+  everything else is NULL to them, exactly like a numeric column with NULLs.
+  `avg` over a text field is therefore `null`, not a row count.
+
 ### Grouping by a field the table has no column for
 
 `count by`, `top N`, `rare N` and `stats … by` all accept a field that no
@@ -862,6 +891,9 @@ A short list of behaviors that are easy to get bitten by:
 - **`m` means minutes in a time range, not months.** `bin`'s `span=` uses
   the opposite convention (`M` = month, `m` = minute, case-sensitive) —
   don't assume the two use the same letter for the same unit.
+- **`.` is both a field-path separator and the concatenation operator.** A
+  dotted name wins when it resolves to a field; otherwise the dot concatenates
+  (see [§8](#8-stats-functions)).
 - **A `where` field is not necessarily a groupable field.** `where hostname =
   dc-01` works (it is a multi-column text shortcut); `count by hostname`
   cannot, and the engine now says so and names `host.name`. See

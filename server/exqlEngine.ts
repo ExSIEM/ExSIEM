@@ -89,6 +89,7 @@ import { applyUrldecode, applyBase64decode, applyLen, applySplit, applyCoalesce,
 import { pipelineComputedFieldNames } from "./exqlComputedFields";
 import { SECURITY_LOG_DB_FIELDS, FIELD_TO_DB_COL, LOG_GROUPABLE_FIELDS } from "./exqlLogColumns";
 import { ungroupableKeyFindings, emptyBucketWarning } from "./exqlGroupKeyWarnings";
+import { hydratePayloadFields, payloadFieldRefs, isAggregatableJsonbPath, jsonbNumericExpr, dottedFieldEnd } from "./exqlPayloadFields";
 import { groupTopRare, countOrSum } from "./exqlComputedGrouping";
 import { parseTimeRange, resolveTimeRange, buildTimeRange, EXQL_PIPE_FIRST_RX, type ExqlTimeRange } from "./exqlTimeWindow";
 import { whereLeaves, leafFieldToken, EXQL_WHERE_FIELD_RX } from "./exqlWhereLeaves";
@@ -2554,8 +2555,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         const direction = rawSortArg.startsWith("-") ? "desc"
           : rawSortArg.startsWith("+") ? "asc"
           : (parts[2] || "asc").toLowerCase();
-        const field = normalizeField(rawSortArg.replace(/^[+-]/, ""));
-        pipes.push({ type: "sort", args: { field, direction } });
+        const typed = rawSortArg.replace(/^[+-]/, "");
+        pipes.push({ type: "sort", args: { field: normalizeField(typed), direction, rawField: typed } });
         break;
       }
       case "head":   { const hn = parseInt(parts[1]); pipes.push({ type: "head",   args: { n: Math.max(0, isNaN(hn) ? 10 : hn) } }); break; }
@@ -2586,7 +2587,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         // count — dropping the user's other aggregations with no error. Tokenize
         // on the known function keywords so a bare `stats count by field` (one
         // function) still falls through to the single-aggregation path below.
-        const STAT_FN_RE = /\b(count|sum|avg|mean|min|max|median|mode|stddev|std|variance|range|values|list|first|last|sumsq|dc|distinct|p\d{1,3})\b(?:\s*\(\s*(\w+)\s*\))?(?:\s+as\s+(\w+))?/gi;
+        const STAT_FN_RE = /\b(count|sum|avg|mean|min|max|median|mode|stddev|std|variance|range|values|list|first|last|sumsq|dc|distinct|p\d{1,3})\b(?:\s*\(\s*([\w.]+)\s*\))?(?:\s+as\s+(\w+))?/gi;
         const fns: Array<{ fn: string; field?: string; as: string }> = [];
         let fnTok: RegExpExecArray | null;
         while ((fnTok = STAT_FN_RE.exec(rawFnPart)) !== null) {
@@ -2604,7 +2605,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         // Strip trailing " as alias" so "avg(score) as a" parses as fn=avg fnField=score
         const fnPart = rawFnPart.replace(/\s+as\s+\w+$/i, "").trim();
         const fnAlias = rawFnPart.match(/\bas\s+(\w+)$/i)?.[1];
-        const fnMatch = fnPart.match(/^(\w+)(?:\((\w+)\))?$/);
+        const fnMatch = fnPart.match(/^(\w+)(?:\(([\w.]+)\))?$/);
         const fn = fnMatch?.[1] || "count";
         const fnField = fnMatch?.[2] ? normalizeField(fnMatch[2]) : undefined;
         if (byIdx < 0) {
@@ -2717,14 +2718,14 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         // extract field=fieldname pattern='regex'  (pattern= variant)
         // extract "regex"                          (bare — applies to message, uses named groups)
         // extract pattern from field as name       (unquoted pattern)
-        const fromSyntax = seg.match(/extract\s+["']([^"']+)["']\s+from\s+(\w+)(?:\s+as\s+(\w+))?/i);
-        const fieldSyntax = seg.match(/extract\s+field=["']?(\w+)["']?\s+(?:pattern=)?["']([^"']+)["'](?:\s+as\s+(\w+))?/i);
+        const fromSyntax = seg.match(/extract\s+["']([^"']+)["']\s+from\s+([\w.]+)(?:\s+as\s+(\w+))?/i);
+        const fieldSyntax = seg.match(/extract\s+field=["']?([\w.]+)["']?\s+(?:pattern=)?["']([^"']+)["'](?:\s+as\s+(\w+))?/i);
         const bareSyntax = seg.match(/^extract\s+["']([^"']+)["']\s*$/i);
         // Unquoted fallback: extract PATTERN from FIELD [as NAME]  or  extract field=FIELD PATTERN [as NAME]
         const unquotedFromSyntax = !fromSyntax && !fieldSyntax && !bareSyntax
-          ? seg.match(/extract\s+(\S+)\s+from\s+(\w+)(?:\s+as\s+(\w+))?/i) : null;
+          ? seg.match(/extract\s+(\S+)\s+from\s+([\w.]+)(?:\s+as\s+(\w+))?/i) : null;
         const unquotedFieldSyntax = !fromSyntax && !fieldSyntax && !bareSyntax && !unquotedFromSyntax
-          ? seg.match(/extract\s+field=(\w+)\s+(\S+)(?:\s+as\s+(\w+))?/i) : null;
+          ? seg.match(/extract\s+field=([\w.]+)\s+(\S+)(?:\s+as\s+(\w+))?/i) : null;
         if (fromSyntax) {
           pipes.push({ type: "extract", args: { pattern: fromSyntax[1], field: normalizeField(fromSyntax[2]), as: fromSyntax[3] || "extracted" } });
         } else if (fieldSyntax) {
@@ -2763,7 +2764,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       }
       // streamstats count(field) as alias by groupField
       case "streamstats": {
-        const ssMatch = seg.match(/streamstats\s+(\w+)\((\w+)\)\s+as\s+(\w+)(?:\s+by\s+(\w+))?/i);
+        const ssMatch = seg.match(/streamstats\s+(\w+)\(([\w.]+)\)\s+as\s+(\w+)(?:\s+by\s+([\w.]+))?/i);
         if (ssMatch) {
           pipes.push({ type: "streamstats", args: {
             fn: ssMatch[1].toLowerCase(), fnField: normalizeField(ssMatch[2]),
@@ -2771,7 +2772,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           }});
         } else {
           // streamstats count as alias by field  (no parens)
-          const ss2 = seg.match(/streamstats\s+(\w+)\s+as\s+(\w+)(?:\s+by\s+(\w+))?/i);
+          const ss2 = seg.match(/streamstats\s+(\w+)\s+as\s+(\w+)(?:\s+by\s+([\w.]+))?/i);
           if (ss2) {
             pipes.push({ type: "streamstats", args: {
               fn: ss2[1].toLowerCase(), fnField: undefined,
@@ -2779,7 +2780,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
             }});
           } else {
             // streamstats count [by field] — no 'as' alias, default to 'running_count'
-            const ss3 = seg.match(/streamstats\s+(\w+)(?:\s+by\s+(\w+))?$/i);
+            const ss3 = seg.match(/streamstats\s+(\w+)(?:\s+by\s+([\w.]+))?$/i);
             if (ss3) {
               pipes.push({ type: "streamstats", args: {
                 fn: ss3[1].toLowerCase(), fnField: undefined,
@@ -2793,7 +2794,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       // eventstats avg(field) as alias by groupField — like streamstats but appended to ALL rows
       case "eventstats": {
         // eventstats fn(field) as name [by field]
-        const esMatch = seg.match(/eventstats\s+(\w+)\((\w+)\)\s+as\s+(\w+)(?:\s+by\s+(\w+))?/i);
+        const esMatch = seg.match(/eventstats\s+(\w+)\(([\w.]+)\)\s+as\s+(\w+)(?:\s+by\s+([\w.]+))?/i);
         if (esMatch) {
           pipes.push({ type: "eventstats", args: {
             fn: esMatch[1].toLowerCase(), fnField: normalizeField(esMatch[2]),
@@ -2802,7 +2803,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           break;
         }
         // eventstats count as name [by field] — count without field argument
-        const esCountMatch = seg.match(/eventstats\s+count\s+as\s+(\w+)(?:\s+by\s+(\w+))?/i);
+        const esCountMatch = seg.match(/eventstats\s+count\s+as\s+(\w+)(?:\s+by\s+([\w.]+))?/i);
         if (esCountMatch) {
           pipes.push({ type: "eventstats", args: {
             fn: "count", fnField: undefined,
@@ -2822,24 +2823,24 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       case "rex": {
         // Support single and double quotes; also field= syntax; mode=sed
         const modeMatch = seg.match(/mode=sed/i);
-        const rexMatch = seg.match(/rex\s+(?:mode=sed\s+)?(?:field=["']?(\w+)["']?\s+)?["']([^"']+)["']/i)
-          || seg.match(/rex\s+["']([^"']+)["'](?:\s+from\s+(\w+))?/i);
+        const rexMatch = seg.match(/rex\s+(?:mode=sed\s+)?(?:field=["']?([\w.]+)["']?\s+)?["']([^"']+)["']/i)
+          || seg.match(/rex\s+["']([^"']+)["'](?:\s+from\s+([\w.]+))?/i);
         // Fallback: unquoted pattern — rex field=F pattern  or  rex pattern from F
         const rexUnquoted = !rexMatch
-          ? (seg.match(/rex\s+field=(\w+)\s+(.+)/i) || seg.match(/rex\s+(.+?)(?:\s+from\s+(\w+))?$/i))
+          ? (seg.match(/rex\s+field=([\w.]+)\s+(.+)/i) || seg.match(/rex\s+(.+?)(?:\s+from\s+([\w.]+))?$/i))
           : null;
         if (rexMatch) {
           let field = "message", pattern = "";
           // Detect: field= prefix form vs bare-pattern form
           if (seg.match(/rex\s+(?:mode=sed\s+)?field=/i)) {
-            const m = seg.match(/rex\s+(?:mode=sed\s+)?field=["']?(\w+)["']?\s+["']([^"']+)["']/i);
+            const m = seg.match(/rex\s+(?:mode=sed\s+)?field=["']?([\w.]+)["']?\s+["']([^"']+)["']/i);
             field = m ? normalizeField(m[1]) : "message";
             pattern = m ? m[2] : rexMatch[2] || rexMatch[1];
           } else {
             // rexMatch from first regex: group1=field(undef), group2=pattern
             // rexMatch from second regex (||): group1=pattern
             pattern = rexMatch[2] || rexMatch[1];
-            const fromM = seg.match(/\bfrom\s+(\w+)/i);
+            const fromM = seg.match(/\bfrom\s+([\w.]+)/i);
             if (fromM) field = normalizeField(fromM[1]);
           }
           pipes.push({ type: "rex", args: { pattern, field, sedMode: !!modeMatch } });
@@ -2856,7 +2857,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       }
       // delta field [as newField] — compute difference between consecutive rows
       case "delta": {
-        const deltaMatch = seg.match(/delta\s+(\w+)(?:\s+as\s+(\w+))?/i);
+        const deltaMatch = seg.match(/delta\s+([\w.]+)(?:\s+as\s+(\w+))?/i);
         if (deltaMatch) {
           pipes.push({ type: "delta", args: { field: normalizeField(deltaMatch[1]), as: deltaMatch[2] || `delta_${deltaMatch[1]}` }});
         }
@@ -2864,7 +2865,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       }
       // accum field [as newField] — running total across rows
       case "accum": {
-        const accumMatch = seg.match(/accum\s+(\w+)(?:\s+as\s+(\w+))?/i);
+        const accumMatch = seg.match(/accum\s+([\w.]+)(?:\s+as\s+(\w+))?/i);
         if (accumMatch) {
           pipes.push({ type: "accum", args: { field: normalizeField(accumMatch[1]), as: accumMatch[2] || `accum_${accumMatch[1]}` }});
         }
@@ -2922,12 +2923,12 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       // OR: replace "old" with "new" in field
       // OR: replace field s/pattern/replacement/[flags]  (sed-style)
       case "replace": {
-        const sedMatch = seg.match(/replace\s+(\w+)\s+s\/([^\/]+)\/([^\/]*)\/([gi]*)?/i);
+        const sedMatch = seg.match(/replace\s+([\w.]+)\s+s\/([^\/]+)\/([^\/]*)\/([gi]*)?/i);
         // Arrow syntax: replace field val1->val2 [val3->val4] ...
-        const arrowMatch = !sedMatch && seg.match(/replace\s+(\w+)\s+([\w.*]+->[^,\s]+(?:\s*,\s*[\w.*]+->[^,\s]+)*)/i);
+        const arrowMatch = !sedMatch && seg.match(/replace\s+([\w.]+)\s+([\w.*]+->[^,\s]+(?:\s*,\s*[\w.*]+->[^,\s]+)*)/i);
         const replaceMatch = !sedMatch && !arrowMatch && (
-          seg.match(/replace\s+(\w+)\s+pattern="?([^"]+)"?\s+with="?([^"]+)"?/i)
-          || seg.match(/replace\s+"([^"]+)"\s+with\s+"([^"]+)"\s+in\s+(\w+)/i)
+          seg.match(/replace\s+([\w.]+)\s+pattern="?([^"]+)"?\s+with="?([^"]+)"?/i)
+          || seg.match(/replace\s+"([^"]+)"\s+with\s+"([^"]+)"\s+in\s+([\w.]+)/i)
         );
         if (sedMatch) {
           pipes.push({ type: "replace", args: {
@@ -4555,9 +4556,15 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         }
         // Apply in-memory sort for computed/non-DB fields (e.g. riskScore from risk pipe)
         if (sortPipe && !sortFieldIsDB && rawSortField) {
-          const sf = rawSortField, asc2 = sortPipe.args.direction === "asc";
+          // The sort key can be a payload path, and these rows are still raw here
+          // (hydration runs later for this shape). The TYPED spelling is tried too:
+          // a `table`/`fields` projection renames the column to what the analyst
+          // wrote, so `sort host.name | table host.name` sorted by a replaced key.
+          rows = hydratePayloadFields(rows, payloadFieldRefs([sortPipe], normalizeField));
+          const sf = rawSortField, sfRaw = sortPipe.args.rawField ?? rawSortField;
+          const asc2 = sortPipe.args.direction === "asc";
           rows.sort((a, b) => {
-            const av = a[sf], bv = b[sf];
+            const av = a[sf] ?? a[sfRaw], bv = b[sf] ?? b[sfRaw];
             if (av === null || av === undefined) return 1;
             if (bv === null || bv === undefined) return -1;
             const diff = typeof av === "number" && typeof bv === "number" ? av - bv : String(av).localeCompare(String(bv));
@@ -4638,9 +4645,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         }
         // In-memory aggregation for skipDbAgg without ioclookup (e.g. bin+top, bin+stats).
         // This is a SECOND pass: applyPostProcessing already groups top/count/rare in
-        // memory, so the rows arriving here are usually one per group already — which
-        // is why the count below sums rather than counts. The pass still earns its
-        // place: it re-applies the N limit and the top/rare ordering after slicing.
+        // memory, so these rows are usually one per group — hence the count below SUMS.
+        // It still earns its place: it re-applies the N limit and the ordering.
         if (skipDbAgg && aggPipe && !iocPipeAhead && (aggPipe.type === "top" || aggPipe.type === "count" || aggPipe.type === "rare")) {
           const fn: string = (aggPipe.args.fn || "count").toLowerCase();
           const fnField: string | undefined = aggPipe.args.fnField;
@@ -4667,9 +4673,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 // Avoid Math.min/max(...vals) spread — stack-overflows at ~100 k.
                 case "min": aggVal = vals.length ? vals.reduce((a, b) => a < b ? a : b) : 0; break;
                 case "max": aggVal = vals.length ? vals.reduce((a, b) => a > b ? a : b) : 0; break;
-                // A COUNT OVER ROWS THAT ARE ALREADY COUNTS IS A SUM: each group here
-                // is one aggregate row, so `g.length` was 1 for every bucket. See
-                // server/exqlComputedGrouping.ts.
+                // A COUNT OVER ROWS THAT ARE ALREADY COUNTS IS A SUM: each group here is
+                // one aggregate row, so `g.length` was 1 per bucket. exqlComputedGrouping.
                 default: aggVal = countOrSum(g, aggLabel); break;
               }
               return { [byField]: k === "__null__" ? null : k, [aggLabel]: aggVal };
@@ -6177,6 +6182,10 @@ export function readAnalysisBasis(rows: any[]): ExQLAnalysisBasis | undefined {
 }
 
 function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]): any[] {
+  // A dotted ECS/ExNorm field resolves to a path INSIDE normalized_payload, which
+  // a fetched row carries as an object — so every pipe below read undefined for it.
+  // The referenced paths are copied onto the rows here; see exqlPayloadFields.
+  rows = hydratePayloadFields(rows, payloadFieldRefs(pipes, normalizeField));
   // Normalize a `count` pipe into the equivalent `stats count` so the in-memory
   // aggregation machinery below handles it. The DB-aggregation sources
   // (logs/alerts/offenses/iocs/assets) strip the agg pipe before calling this, so
@@ -7331,10 +7340,12 @@ function tokenizeExpr(expr: string): string[] {
       continue;
     }
 
-    // Identifiers and keywords
+    // Identifiers. A dotted ECS/ExNorm field is ONE identifier when it resolves to
+    // a field; `.` is otherwise concat, which made `host.name` the word "hostname".
     if (/[a-zA-Z_]/.test(expr[i])) {
       let j = i;
       while (j < expr.length && /[\w]/.test(expr[j])) j++;
+      j = dottedFieldEnd(expr, i, j, (n) => { const f = normalizeField(n); return f.startsWith("np.") || f.startsWith("rp.") || ALLOWED_EXQL_FIELDS.has(f); });
       tokens.push(expr.slice(i, j));
       i = j;
       continue;
@@ -9387,9 +9398,16 @@ async function executeAggregation(
     const fn2: string = (pipe.args.fn || "count").toLowerCase();
     // Only use fnField if it's a real DB field — eval-computed fields (e.g. "risk") are not DB columns
     const rawFnField = pipe.args.fnField;
-    const isDbField = rawFnField && ALLOWED_EXQL_FIELDS.has(rawFnField) && SECURITY_LOG_DB_FIELDS.has(rawFnField);
+    // A `np.`/`rp.` payload path IS aggregatable in SQL (see exqlPayloadFields):
+    // requiring a column here made `avg(http.response.status_code)` answer `count`.
+    const isDbField = rawFnField && (isAggregatableJsonbPath(rawFnField)
+      || (ALLOWED_EXQL_FIELDS.has(rawFnField) && SECURITY_LOG_DB_FIELDS.has(rawFnField)));
     const fld = isDbField ? safeField(rawFnField, "source") : null;
-    const fldSql = fld ? fieldSqlExpr(fld) : null;
+    const fldSqlRaw = fld ? fieldSqlExpr(fld) : null;
+    // A numeric aggregate over a text extraction needs the guarded cast.
+    const fldSql = fldSqlRaw && isAggregatableJsonbPath(fld ?? undefined)
+      && !["values", "list", "first", "last", "mode", "dc", "distinct", "distinct_count", "min", "max"].includes(fn2)
+      ? jsonbNumericExpr(fldSqlRaw) : fldSqlRaw;
     const alias = pipe.args.fnAlias || (rawFnField ? `${fn2}_${rawFnField}` : "count");
     let aggExpr2: any;
     // Arbitrary percentile p<N> (p25/p75/p80/…). The tokenizer accepts p\d{1,3} and the
@@ -9448,9 +9466,15 @@ async function executeAggregation(
   const aggFn: string = (pipe.args.fn || "count").toLowerCase();
   // Only use fnField if it's a real DB column; eval-computed fields are post-SQL and can't be aggregated in SQL
   const rawAggFnField = pipe.args.fnField;
-  const isAggFieldDb = rawAggFnField && ALLOWED_EXQL_FIELDS.has(rawAggFnField) && SECURITY_LOG_DB_FIELDS.has(rawAggFnField);
+  // As in the total-only branch: a payload path is aggregatable, and the groupField
+  // fallback answered `dc(host.name) by level` with dc(LEVEL).
+  const isAggFieldDb = rawAggFnField && (isAggregatableJsonbPath(rawAggFnField)
+    || (ALLOWED_EXQL_FIELDS.has(rawAggFnField) && SECURITY_LOG_DB_FIELDS.has(rawAggFnField)));
   const aggField = isAggFieldDb ? safeField(rawAggFnField, groupField) : groupField;
-  const aggSql = fieldSqlExpr(aggField);
+  const aggSqlRaw = fieldSqlExpr(aggField);
+  const aggSql = isAggregatableJsonbPath(aggField)
+    && !["values", "list", "first", "last", "mode", "dc", "distinct", "min", "max"].includes((pipe.args.fn || "count").toLowerCase())
+    ? jsonbNumericExpr(aggSqlRaw) : aggSqlRaw;
   const limit = Math.min(Math.max(1, pipe.args.n || 50), 1000);
   const isRare = pipe.type === "rare";
 
@@ -9853,10 +9877,8 @@ export function validateExQL(query: string): ExQLValidation {
     }
   }
   // A grouping key that cannot group was reported by NOTHING: `count by hostname`
-  // answered one null-keyed bucket holding every matched row, `success: true`, no
-  // warning (server/exqlGroupKeyWarnings.ts has the measured evidence). Warnings
-  // only — `valid` stays true, because the query runs and returns real rows; it is
-  // the grouping that is not a grouping.
+  // answered one null-keyed bucket, `success: true` (see exqlGroupKeyWarnings).
+  // Warnings only — the query runs; it is the grouping that is not a grouping.
   const ungroupableGroupKeys: string[] = [];
   for (const f of ungroupableKeyFindings(parsedForValidation.pipes, {
     source: parsedForValidation.source,

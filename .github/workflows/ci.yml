@@ -3051,6 +3051,8 @@ jobs:
         run: npx tsx tests/exql-count-by-is-not-one-per-group.test.ts
       - name: "ExQL reports a grouping key that cannot group (where-only shortcut, other source's field, empty payload path) instead of one unlabelled bucket"
         run: npx tsx tests/exql-grouping-key-is-reported.test.ts
+      - name: "A dotted ECS/ExNorm field works in every pipe (parser keeps the whole name; the row pipes read the payload; a statistic is that statistic)"
+        run: npx tsx tests/exql-dotted-field-in-every-pipe.test.ts
       - name: ExQL long-range count fan-out (CH partial-count merge + push-down filter guard)
         run: npx tsx tests/exql-count-fanout.test.ts
       - name: ExQL multi-tier `tail N` end-selection (oldest-N across the CH/cold fan-out)
