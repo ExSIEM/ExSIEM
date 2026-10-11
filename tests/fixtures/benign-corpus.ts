@@ -875,6 +875,33 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // The Entra consent and app-role events that are the administration, not the attack.
   // Four rules existed for OAuth consent and two could not fire; these pin what the
   // two survivors must stay quiet on.
+  // A NIGHTLY BACKUP RUN, which is what `Ransomware Pre-Deployment Reconnaissance`
+  // counts three of. Each of these matches one of its branches — `vssadmin.*list
+  // .*shadows`, `net.*use.*backup.*server`, `Get-ItemProperty.*backup` — and all three
+  // are what a backup product and its monitoring script do every night on the same
+  // host, inside one 30-minute window. Added to let the threshold bench answer whether
+  // that fills the window, which no single-event bench can see.
+  // The READ-ONLY twin of each verb added this release. Reading a service's state,
+  // querying the change journal or getting recovery options changes nothing, and each
+  // of these is one word away from the record that now raises a critical.
+  { id: "vss-service-state-queried", bucket: "clean", why: "Reading the Volume Shadow Copy service's state. `sc query` is what every monitoring agent runs; `sc config … start= disabled` is the one that matters.",
+    line: `<13>Oct 11 11:1{i}:00 SRV-FS1 Sysmon: Process Create: Image: C:\\Windows\\System32\\sc.exe CommandLine: sc query VSS ParentImage: C:\\Windows\\System32\\cmd.exe User: CORP\\itadmin` },
+  { id: "usn-journal-queried", bucket: "clean", why: "…and querying the NTFS change journal rather than deleting it. Backup and indexing products read it constantly.",
+    line: `<13>Oct 11 11:2{i}:00 SRV-FS1 Sysmon: Process Create: Image: C:\\Windows\\System32\\fsutil.exe CommandLine: fsutil usn queryjournal C: ParentImage: C:\\Windows\\System32\\taskeng.exe User: NT AUTHORITY\\SYSTEM` },
+  { id: "recoveros-options-read", bucket: "clean", why: "…and reading the recovery options with `wmic recoveros get`, which an inventory script does. `set` is the destructive verb.",
+    line: `<13>Oct 11 11:3{i}:00 WS-0{i}0 Sysmon: Process Create: Image: C:\\Windows\\System32\\wmic.exe CommandLine: wmic recoveros get DebugInfoType,AutoReboot ParentImage: C:\\Windows\\System32\\cmd.exe User: CORP\\itadmin` },
+  { id: "shadowcopies-enumerated-powershell", bucket: "clean", why: "…and listing shadow copies in PowerShell without removing them. The `Remove-` verb is what the widened branch reads.",
+    line: `<13>Oct 11 11:4{i}:00 SRV-FS1 Sysmon: Process Create: Image: C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe CommandLine: powershell -c Get-WmiObject Win32_Shadowcopy | Select-Object ID,InstallDate ParentImage: C:\\Windows\\System32\\taskeng.exe User: NT AUTHORITY\\SYSTEM` },
+  { id: "backup-task-created", bucket: "clean", why: "…and a backup task being CREATED, which names the same task and the same tool as the deletion that is now caught.",
+    line: `<13>Oct 11 11:5{i}:00 SRV-FS1 Sysmon: Process Create: Image: C:\\Windows\\System32\\schtasks.exe CommandLine: schtasks /create /tn "NightlyBackup{i}" /tr C:\\scripts\\backup.cmd /sc daily /st 03:00 ParentImage: C:\\Windows\\System32\\cmd.exe User: CORP\\itadmin` },
+  { id: "backup-agent-enumerates-shadows", bucket: "clean", why: "A backup agent enumerating shadow copies before it takes one. Read-only, SYSTEM-scheduled, and the first thing every backup product on Windows does.",
+    line: `<13>Oct 11 03:0{i}:00 SRV-FS1 Sysmon: Process Create: Image: C:\\Windows\\System32\\vssadmin.exe CommandLine: vssadmin list shadows /for=C: ParentImage: C:\\Program Files\\Veeam\\Backup\\VeeamAgent.exe User: NT AUTHORITY\\SYSTEM` },
+  { id: "backup-job-maps-backup-share", bucket: "clean", why: "…and the job mapping the backup share it writes to. `net use` against a host called backup-server is the most ordinary line in a backup script.",
+    line: `<13>Oct 11 03:1{i}:00 SRV-FS1 Sysmon: Process Create: Image: C:\\Windows\\System32\\net.exe CommandLine: net use Z: \\\\backup-server\\archive /persistent:no ParentImage: C:\\Windows\\System32\\taskeng.exe User: NT AUTHORITY\\SYSTEM` },
+  { id: "backup-monitor-reads-registry", bucket: "clean", why: "…and the monitoring script reading the backup product's own registry key to report last-run status. Read-only, and it runs on a schedule beside the job.",
+    line: `<13>Oct 11 03:2{i}:00 SRV-FS1 Sysmon: Process Create: Image: C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe CommandLine: powershell -c Get-ItemProperty 'HKLM:\\SOFTWARE\\Veeam\\Veeam Backup and Replication' | Select LastResult ParentImage: C:\\Windows\\System32\\taskeng.exe User: NT AUTHORITY\\SYSTEM` },
+  { id: "vss-shadowstorage-grown-by-admin", bucket: "clean", why: "An administrator REMOVING the cap on shadow storage — `/maxsize=unbounded` destroys nothing and is the fix for a store too small to hold a restore point. The shrink to a number is the destructive one.",
+    line: `<13>Oct 11 11:0{i}:00 SRV-FS1 Sysmon: Process Create: Image: C:\\Windows\\System32\\vssadmin.exe CommandLine: vssadmin resize shadowstorage /for=C: /on=C: /maxsize=unbounded ParentImage: C:\\Windows\\System32\\cmd.exe User: CORP\\itadmin` },
   // THE MAIL THAT FAILS AUTHENTICATION AND IS NOT A SPOOF OF THIS BUSINESS. The whole
   // point of the From-domain-equals-recipient-domain test is to separate these.
   // BUCKETED `policy`, and measured into it: filed `clean` first and it took the

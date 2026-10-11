@@ -337,7 +337,12 @@ export const RULES_PACK04: SeedRule[] = [
       //
       // `\bsdelete` stays as a bare name because the tool has one purpose; the
       // others take a flag, since `wipe` and `shred` are also ordinary English.
-      { field: "message", operator: "regex", value: "(?i)(\\bsdelete|secure[\\s_-]?delete|\\bBleachBit|anti-forensic|\\bEraser\\.exe|\\bEraser[^\\n]{0,40}(secure|--task|--erase)|cipher(\\.exe)?[^\\n]{0,10}/w[:\\s]|\\b(srm|wipe)\\b[^\\n]{0,10}-[a-z]{1,3}[fru]|CCleaner[^\\n]{0,20}(automated|/AUTO)|\\bshred\\b[^\\n]{0,20}-[a-z]{0,3}u)" },
+      // `fsutil usn deletejournal /D` DESTROYS THE RECORD OF WHAT CHANGED. The NTFS
+      // change journal is how a responder reconstructs which files an encryptor touched
+      // and in what order, and deleting it is a documented pre-encryption step —
+      // measured, it reached nothing in the library. The read-only `usn queryjournal`
+      // and `behavior query` forms stay quiet.
+      { field: "message", operator: "regex", value: "(?i)(\\bsdelete|secure[\\s_-]?delete|fsutil[^\\n]{0,20}usn[^\\n]{0,20}deletejournal|\\bBleachBit|anti-forensic|\\bEraser\\.exe|\\bEraser[^\\n]{0,40}(secure|--task|--erase)|cipher(\\.exe)?[^\\n]{0,10}/w[:\\s]|\\b(srm|wipe)\\b[^\\n]{0,10}-[a-z]{1,3}[fru]|CCleaner[^\\n]{0,20}(automated|/AUTO)|\\bshred\\b[^\\n]{0,20}-[a-z]{0,3}u)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

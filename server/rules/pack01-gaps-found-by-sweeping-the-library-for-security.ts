@@ -847,7 +847,27 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // The bcdedit branches moved out to "Windows Boot Configuration Modified",
       // which is named for them. One `bcdedit /set recoveryenabled no` was
       // raising this rule, the BCD rule and its duplicate all at once.
-      { field: "message", operator: "regex", value: "(?i)(vssadmin[^\\n]{0,40}delete[^\\n]{0,20}shadow|wmic[^\\n]{0,40}shadowcopy[^\\n]{0,20}delete|wbadmin[^\\n]{0,30}delete[^\\n]{0,30}(\\bcatalog|\\bbackup)|Windows[^\\n]{0,20}Backup[^\\n]{0,20}catalog[^\\n]{0,20}delet|Remove-VolumeShadowCopy|Win32_ShadowCopy[^\\n]{0,20}Delete|diskshadow[^\\n]{0,20}delete|reagentc[^\\n]{0,10}/disable|diskpart[^\\n]{0,20}automount[^\\n]{0,10}disable)" },
+      // THE RESIZE IS A DELETION WITHOUT THE WORD, and it was the one branch missing.
+      // `vssadmin resize shadowstorage /for=C: /on=C: /maxsize=401MB` shrinks the
+      // store below what the existing copies occupy, and Windows then discards every
+      // one of them — the same outcome as `delete shadows`, with no `delete` verb for
+      // a rule to match. Measured against the whole library: a real record of it
+      // reached NOTHING, while the deletion beside it raised this rule immediately.
+      //
+      // A NUMERIC size is required, which is the discriminator rather than caution.
+      // `/maxsize=unbounded` is what an administrator types to FIX a shadow store
+      // that was too small, and it destroys nothing; a number is the shrink. A resize
+      // with no `/maxsize` at all sets nothing and stays quiet too.
+      //
+      // AND THE WMI BRANCH WAS BEING BYPASSED BY SPELLING. It read
+      // `Win32_ShadowCopy[^\n]{0,20}Delete`, which is the `wmic` form — but the
+      // PowerShell form is `Get-WmiObject Win32_Shadowcopy | Remove-WmiObject`, and
+      // `Get-CimInstance … | Remove-CimInstance` on anything modern. Measured, both
+      // reached nothing while `wmic shadowcopy delete` beside them fired, so the rule
+      // covered the intent for one of the two ways anybody writes it. `Remove-` now
+      // satisfies the same branch, and enumerating the copies without removing them
+      // (`| Select-Object ID,InstallDate`) still stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(vssadmin[^\\n]{0,40}delete[^\\n]{0,20}shadow|wmic[^\\n]{0,40}shadowcopy[^\\n]{0,20}delete|wbadmin[^\\n]{0,30}delete[^\\n]{0,30}(\\bcatalog|\\bbackup)|Windows[^\\n]{0,20}Backup[^\\n]{0,20}catalog[^\\n]{0,20}delet|Remove-VolumeShadowCopy|Win32_Shadowcopy[^\\n]{0,30}(Delete|Remove-)|diskshadow[^\\n]{0,20}delete|reagentc[^\\n]{0,10}/disable|diskpart[^\\n]{0,20}automount[^\\n]{0,10}disable|vssadmin[^\\n]{0,30}resize[^\\n]{0,20}shadowstorage[^\\n]{0,40}maxsize[=\\s]{1,3}\\d)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,

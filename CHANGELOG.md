@@ -3,6 +3,84 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1381.0] - 2026-10-11
+
+### Fixed
+
+- **Six ways to destroy recovery that nothing read, each one word from a record that
+  already fired.** Twenty-three real Windows records — Sysmon process creates, Defender
+  events and a 4698 with its `TaskContent` XML — probed against the whole library before
+  anything was touched. The ransomware-precursor ground was in good shape: `vssadmin
+  delete shadows`, `wbadmin delete catalog`, bcdedit, Defender tampering and `net stop
+  "Veeam Backup Service"` were all read. These were not:
+
+  ```
+  vssadmin resize shadowstorage /maxsize=401MB     → MISS   shrink = deletion, no delete verb
+  Get-WmiObject Win32_Shadowcopy | Remove-WmiObject → MISS   the PowerShell spelling
+  sc config VSS start= disabled                     → MISS   no new copy can be made at all
+  net stop SQLWriter                                → MISS   no consistent database snapshot
+  schtasks /delete /tn "VeeamNightlyBackup"         → MISS   the job, not the service
+  wmic recoveros set AutoReboot = False             → MISS   bcdedit's instruction, no bcdedit
+  fsutil usn deletejournal /D C:                    → MISS   the record of what was encrypted
+  ```
+
+  Each went to the rule already named for it rather than into a new rule, and each
+  arrived with its **read-only twin** in the benign corpus, because the verb is the whole
+  distinction: `sc query VSS`, `fsutil usn queryjournal`, `wmic recoveros get`,
+  `Get-WmiObject … | Select-Object`, and a backup task being *created*.
+
+  Two of these deserve naming. The WMI branch read `Win32_ShadowCopy…Delete`, which is
+  the `wmic` spelling — so the rule covered its own intent for **one of the two ways
+  anybody writes it**. And the resize requires a NUMERIC size, because
+  `/maxsize=unbounded` is what an administrator types to *fix* a shadow store too small
+  to hold a restore point; a number is the shrink.
+
+- **A shell test that the parent process was satisfying.** `Suspicious Scheduled Task
+  Created` states its own standard in a comment — *"Requiring the task CONTENT to name a
+  shell … is what turns the event into a finding"* — and the implementation did not hold
+  it. Sysmon ends every Process Create with `ParentImage: C:\Windows\System32\cmd.exe`,
+  which is on virtually every command anybody runs from a console, and `cmd\.exe` is in
+  the marker list. So **any `schtasks /create` run from a console passed the shell test
+  through the parent field.** Measured on the clean corpus: a nightly backup task being
+  created fired it 100 times out of 100, and the only shell in the record was the console
+  that typed it. Same class as the CloudTrail chain fixed in 2.1377.0, where
+  `sourceIPAddress` supplied the "add" and `userIdentity` the "userId".
+
+  The fix needed two things learned the hard way. It is **two conditions**, because a
+  tempered gap placed directly after an alternation group is rejected by the shape gate —
+  and a rejected pattern ships the rule *dead* rather than erroring. And the marker test
+  is **anchored at the start of the record**, because unanchored the engine simply begins
+  the gap after `ParentImage:` and finds the shell anyway, which is how the first version
+  of this fix still fired on the backup task.
+
+### Two things that did not reproduce, stated rather than fixed
+
+`Ransomware Pre-Deployment Reconnaissance` counts three of `vssadmin list shadows`,
+`net use …backup-server…` and `Get-ItemProperty …backup` in thirty minutes, which is what
+a backup product and its monitoring script do every night on one host. That looked like a
+critical waiting to fire on a quiet week, so the traffic was added to the benign corpus
+and the threshold bench asked. **The rule never appears in its firing list** — across the
+sweep and two isolated re-runs, the only threshold alerts are the three pre-existing
+policy-classified templates. The decoys stay as permanent guards on that window; the rule
+is untouched.
+
+A 4698 regression appeared briefly and was **my own fabricated record**: Windows carries
+the task action inside `TaskContent` XML, which the parser does read and does surface as
+`taskCommand=`. On a real-shaped 4698 the malicious task fires and an installer's updater
+stays quiet. No parser defect, and none claimed.
+
+### Measured
+
+Efficacy 1459 → **1466/1466**. False positives **0.00%** over 99,500 clean events — by way
+of 0.10%, which was a decoy of mine catching the pre-existing scheduled-task defect;
+threshold-bench FPs **0**; multiplicity **1.38** at coverage **1331**. Prose chains
+**283** (unchanged — no prose rule was touched). PROVEN **783**; high-severity
+UNTESTED debt **339**.
+
+New gate **933**, and **thirteen** mutations shown red and restored, including both halves of
+the scheduled-task fix: dropping the anchor and dropping the tempering each put the
+nightly backup task back on the wire. Seven scenarios and nine decoys added.
+
 ## [2.1380.0] - 2026-10-11
 
 ### Fixed

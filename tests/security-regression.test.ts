@@ -26639,6 +26639,124 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 933. Six ways to destroy recovery, and a shell test the parent satisfied ─
+//
+// Twenty-three real Windows records — Sysmon process creates, Defender events and a
+// 4698 with its TaskContent XML — probed against the whole library before anything was
+// touched. The ransomware-precursor ground was in good shape: `vssadmin delete
+// shadows`, `wbadmin delete catalog`, bcdedit, Defender tampering and `net stop
+// "Veeam Backup Service"` were all read. Six techniques that reach the same outcome
+// were not, and each is one word away from a record that already fired.
+{
+  const compile933 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `933: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `933: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      ok(isSafeRegexShape("(?i)" + cleaned),
+        `933: "${name}" has a pattern the shape gate ACCEPTS, so it is not silently skipped  [${cleaned.length} chars]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const shadow = compile933("server/rules/pack01-gaps-found-by-sweeping-the-library-for-security.ts", "Shadow Copy Deletion");
+  const backup = compile933("server/rules/pack02-cloud-security-rules.ts", "Backup Service or Job Disabled or Deleted");
+  const boot = compile933("server/rules/pack02-cloud-security-rules.ts", "Windows Boot Configuration Modified");
+  const forensic = compile933("server/rules/pack04-security-tools-abuse.ts", "Anti-Forensics Tool Detected");
+  const task = compile933("server/rules/pack02-cloud-security-rules.ts", "Suspicious Scheduled Task Created");
+
+  // RECOVERY DESTROYED — and for every destructive verb, its read-only twin.
+  for (const [line, want, why] of [
+    ['vssadmin.exe resize shadowstorage /for=C: /on=C: /maxsize=401MB', true,
+      "shadow storage SHRUNK, which makes Windows discard every copy with no delete verb"],
+    ['powershell -c Get-WmiObject Win32_Shadowcopy | Remove-WmiObject', true,
+      "…and the PowerShell spelling of shadow deletion, which the wmic-shaped branch could not see"],
+    ['Get-CimInstance Win32_ShadowCopy | Remove-CimInstance', true,
+      "…and the CIM spelling of the same thing"],
+    ['vssadmin.exe delete shadows /all /quiet', true,
+      "…and the original form, unchanged"],
+    ['vssadmin resize shadowstorage /for=C: /on=C: /maxsize=unbounded', false,
+      "the administrator REMOVING the cap, which destroys nothing and is the fix for a store too small"],
+    ['vssadmin resize shadowstorage /for=C: /on=C:', false,
+      "…and a resize that sets no size at all"],
+    ['powershell -c Get-WmiObject Win32_Shadowcopy | Select-Object ID,InstallDate', false,
+      "…and enumerating the copies without removing them"],
+    ['vssadmin list shadows /for=C: parent=C:\\Program Files\\Veeam\\Backup\\VeeamAgent.exe', false,
+      "…and the backup agent listing them, which is the first thing every backup product does"],
+  ] as Array<[string, boolean, string]>) {
+    ok(shadow.fires(line) === want, `933: the recovery-destroyed rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE WINDOWS-NATIVE WRITERS, which every small business has whether or not it
+  // bought a backup product, and the job that can be deleted instead of stopped.
+  for (const [line, want, why] of [
+    ['sc config VSS start= disabled', true,
+      "the Volume Shadow Copy service disabled, so no new copy can be made at all"],
+    ['net stop SQLWriter /y', true,
+      "…and the SQL writer stopped, so the database cannot be snapshotted consistently"],
+    ['schtasks /delete /tn "VeeamNightlyBackup" /f', true,
+      "…and the backup JOB deleted rather than the service stopped"],
+    ['net stop "Veeam Backup Service" /y', true,
+      "…and the vendor service, which already worked and must keep working"],
+    ['sc query VSS', false,
+      "reading a service's state, which every monitoring agent does"],
+    ['schtasks /create /tn "NightlyBackup" /tr C:\\scripts\\backup.cmd /sc daily', false,
+      "…and a backup task being CREATED, which names the same tool and the same task"],
+  ] as Array<[string, boolean, string]>) {
+    ok(backup.fires(line) === want, `933: the backup-disabled rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // Recovery inhibited without bcdedit, and the change journal destroyed.
+  ok(boot.fires('wmic.exe recoveros set AutoReboot = False'),
+    "933: the boot-configuration rule reads `wmic recoveros set`, which is the same instruction without bcdedit");
+  ok(!boot.fires('wmic recoveros get DebugInfoType,AutoReboot'),
+    "933: …and stays quiet on the `get` verb, which an inventory script runs");
+  ok(forensic.fires('fsutil usn deletejournal /D C:'),
+    "933: the anti-forensics rule reads the NTFS change journal being deleted, which is the record of what an encryptor touched");
+  for (const [line, why] of [
+    ['fsutil usn queryjournal C:', "querying the journal, which backup and indexing products do constantly"],
+    ['fsutil behavior query disablelastaccess', "…and reading a filesystem behaviour setting"],
+  ] as Array<[string, string]>) {
+    ok(!forensic.fires(line), `933: …and stays quiet on ${why}`);
+  }
+
+  // THE SHELL TEST THE PARENT PROCESS WAS SATISFYING. The rule's own comment states
+  // the standard — the TASK CONTENT must name a shell — and `ParentImage:
+  // …\cmd.exe` is on virtually every command run from a console, with `cmd\.exe` in
+  // the marker list. Measured on the clean corpus at 100/100 before the fix.
+  for (const [line, want, why] of [
+    ['<13>Oct 11 11:50:00 SRV-FS1 Sysmon: Process Create: CommandLine: schtasks /create /tn "NightlyBackup1" /tr C:\\scripts\\backup.cmd /sc daily /st 03:00 ParentImage: C:\\Windows\\System32\\cmd.exe', false,
+      "a nightly backup task created from a console, where the only shell in the record is the console that typed it"],
+    ['schtasks /create /tn "NightlyBackup1" /tr C:\\scripts\\backup.cmd /sc daily parent=C:\\Windows\\System32\\cmd.exe', false,
+      "…and the same in the composed `parent=` spelling"],
+    ['CommandLine: schtasks /create /tn "AcmeUpdater" /tr "C:\\Program Files\\Acme\\upd.exe" ParentImage: C:\\Windows\\System32\\msiexec.exe', false,
+      "…and an installer registering its updater, which is what the API is for"],
+    ['[EventID 4698] Scheduled task created — user=itadmin | taskName=\\AcmeUpdate taskCommand=C:\\Program Files\\Acme\\upd.exe', false,
+      "…and the 4698 form of that, as the parser composes it from the TaskContent XML"],
+    // AND THE TASK CONTENT THAT DOES NAME ONE.
+    ['CommandLine: schtasks /create /tn "Updater" /tr "powershell -w hidden -enc SQBFAFgA" /sc minute ParentImage: C:\\Windows\\System32\\cmd.exe', true,
+      "a task whose ACTION is an encoded shell, which is the finding"],
+    ['CommandLine: schtasks /create /tn "Sync" /tr C:\\Users\\jdoe\\AppData\\Local\\x.exe /sc hourly ParentImage: C:\\Windows\\explorer.exe', true,
+      "…and one that runs from AppData"],
+    ['[EventID 4698] Scheduled task created — user=jdoe | taskName=\\Updater taskCommand=C:\\Users\\Public\\a.exe', true,
+      "…and the 4698 form whose task command runs from a world-writable path"],
+    ['jdoe : crontab -e  entry added: */5 * * * * /tmp/.x.sh', true,
+      "…and the Linux form, which is why the rule reads `tmp` and not only `temp`"],
+  ] as Array<[string, boolean, string]>) {
+    ok(task.fires(line) === want, `933: the scheduled-task rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // Pinned in source: the marker test is ANCHORED and tempered against the parent
+  // field. Unanchored, the engine simply begins the gap after `ParentImage:` and finds
+  // the shell anyway — which is how the first version of this fix still fired on the
+  // backup task, and no behavioural case distinguishes the two spellings once fixed.
+  ok(task.pos.some((r) => /\^\(\?:\(\?!pare\)\[\^\\n\]\)\{0,\d+\}/.test(r.source)),
+    "933: …and the marker must appear BEFORE the parent-process field, anchored at the start of the record");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

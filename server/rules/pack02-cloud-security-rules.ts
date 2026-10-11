@@ -949,7 +949,29 @@ export const RULES_PACK02: SeedRule[] = [
       // installer ever creates. Requiring the task CONTENT to name a shell, a
       // world-writable path or a URL is what turns the event into a finding, and
       // it is the same test this rule already applied to the schtasks form.
-      { field: "message", operator: "regex", value: "(?i)((schtasks[^\\n]{0,40}/?create|at\\.exe[^\\n]{0,20}add|New-ScheduledTask|Register-ScheduledTask|crontab\\s+-e|cron[^\\n]{0,10}added)[^\\n]{0,300}(\\btemp|/tmp/|\\bappdata|programdata|%public%|\\\\Users\\\\Public|http:|https:|\\\\\\\\|\\bpowershell|cmd\\.exe|\\bwscript|\\bcscript|\\bmshta|\\brundll32)|Task\\s+Scheduler[^\\n]{0,30}new[^\\n]{0,20}task|(?:^|Event\\s?ID\\D{0,4}|EventID=)4698\\b[^\\n]{0,300}(?:\\\\Users\\\\Public|\\\\AppData|\\\\Temp\\\\|%public%|\\bpowershell|cmd\\.exe|\\bmshta|\\brundll32|https?:))" },
+      // THE SHELL TEST WAS BEING SATISFIED BY THE PARENT PROCESS, NOT THE TASK. The
+      // comment above states the rule's own standard — "Requiring the task CONTENT to
+      // name a shell … is what turns the event into a finding" — and the implementation
+      // did not hold it. Sysmon's Process Create record ends with `ParentImage:
+      // C:\Windows\System32\cmd.exe`, which is on virtually every command anybody runs
+      // from a console, and `cmd\.exe` is in the marker list. So ANY `schtasks /create`
+      // run from a console satisfied the test through the parent field.
+      //
+      // Measured on the clean corpus: a nightly backup task being CREATED —
+      // `schtasks /create /tn "NightlyBackup" /tr C:\scripts\backup.cmd /sc daily` —
+      // fired this rule 100 times out of 100, and the only shell in the record was the
+      // console that typed it. Same class as the CloudTrail chain fixed in 2.1377.0,
+      // where `sourceIPAddress` supplied the "add" and `userIdentity` the "userId": a
+      // pattern that looks like it reads one field and is satisfied by another.
+      //
+      // Split into two conditions because one would not survive the shape gate — a
+      // tempered gap directly after an alternation group is rejected, and a rejected
+      // pattern ships the rule dead rather than erroring. The second condition is
+      // ANCHORED at the start of the record on purpose: unanchored, the engine simply
+      // begins the gap after `ParentImage:` and finds the shell anyway, which is how
+      // the first version of this fix still fired on the backup task.
+      { field: "message", operator: "regex", value: "(?i)(schtasks[^\\n]{0,40}/?create|at\\.exe[^\\n]{0,20}add|New-ScheduledTask|Register-ScheduledTask|crontab\\s+-e|cron[^\\n]{0,10}added|(?:^|Event\\s?ID\\D{0,4}|EventID=)4698\\b)" },
+      { field: "message", operator: "regex", value: "(?i)^(?:(?!pare)[^\\n]){0,400}(\\btemp|/tmp/|\\bappdata|programdata|%public%|\\\\Users\\\\Public|http:|https:|\\bpowershell|cmd\\.exe|\\bwscript|\\bcscript|\\bmshta|\\brundll32)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2064,7 +2086,20 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
       // The first branch is the service-control command naming a backup product; the
       // second is the vendor's own "agent stopped"; the third keeps the job/schedule
       // ground the old rule claimed but could not reach.
-      { field: "message", operator: "regex", value: "(?i)(((net|sc)[^\\n]{0,6}(stop|delete|config)|Stop-Service|taskkill|Set-Service)[^\\n]{0,60}\\b(veeam|acronis|commvault|networker|netbackup|rubrik|cohesity|datto|backupexec|bacula|arcserve|shadowprotect)|(veeam|commvault|acronis|netbackup|rubrik|cohesity|datto)[^\\n]{0,50}(service|agent)[^\\n]{0,40}(stopp|disabl|halt)|backup[^\\n]{0,24}(job|schedule|polic|plan|service)[^\\n]{0,40}(disabl|delet|remov|suspend)|(Disable|Remove)-VBR\\w{0,12})" },
+      // THE WINDOWS-NATIVE WRITERS WERE NOT IN THE VENDOR LIST, and they are the ones
+      // every small business has whether or not it bought a backup product. `sc config
+      // VSS start= disabled` stops any new shadow copy being made at all, and `net stop
+      // SQLWriter` stops the database being snapshotted consistently — measured, both
+      // reached NOTHING while `net stop "Veeam Backup Service"` beside them fired
+      // immediately. A `sc query VSS` stays quiet, because reading a service's state is
+      // not changing it.
+      //
+      // AND THE JOB CAN BE DELETED INSTEAD OF STOPPED. `schtasks /delete /tn
+      // "VeeamNightlyBackup" /f` removes the schedule rather than the service, so there
+      // is nothing running to stop; the existing branch wanted the word `backup` BEFORE
+      // the verb and this record has it after. `schtasks /create` of a backup task stays
+      // quiet, which is the same distinction in the other direction.
+      { field: "message", operator: "regex", value: "(?i)(((net|sc)[^\\n]{0,6}(stop|delete|config)|Stop-Service|taskkill|Set-Service)[^\\n]{0,60}\\b(veeam|acronis|commvault|networker|netbackup|rubrik|cohesity|datto|backupexec|bacula|arcserve|shadowprotect|sqlwriter|\\bvss\\b)|(veeam|commvault|acronis|netbackup|rubrik|cohesity|datto)[^\\n]{0,50}(service|agent)[^\\n]{0,40}(stopp|disabl|halt)|backup[^\\n]{0,24}(job|schedule|polic|plan|service)[^\\n]{0,40}(disabl|delet|remov|suspend)|schtasks[^\\n]{0,8}/delete[^\\n]{0,40}backup|(Disable|Remove)-VBR\\w{0,12})" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2339,7 +2374,12 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
       // were each unique to it, and each was re-checked against this pattern
       // before the retirement was written. `bcdedit /enum` stays quiet — reading
       // the boot store is not modifying it.
-      { field: "message", operator: "regex", value: "(?i)(bcdedit[^\\n]{0,60}(\\bset|\\bmodify|\\bdelete|deletevalue)|bcdedit[^\\n]{0,60}(\\bsafeboot|nointegritychecks|testsigning|recoveryenabled|bootstatuspolicy)|BCD[^\\n]{0,20}(\\bmodif|\\btamper|store[^\\n]{0,20}modif)|bootloader[^\\n]{0,20}chang|Boot[^\\n]{0,20}Configuration[^\\n]{0,20}Data[^\\n]{0,20}tamper)" },
+      // `wmic recoveros set` IS THE SAME INSTRUCTION WITHOUT bcdedit. It writes the
+      // recovery options the boot configuration holds — `AutoReboot = False` keeps a
+      // machine sitting at the failure instead of attempting repair — and measured, a
+      // real record of it reached nothing while the bcdedit form beside it fired. The
+      // `get` verb stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(bcdedit[^\\n]{0,60}(\\bset|\\bmodify|\\bdelete|deletevalue)|bcdedit[^\\n]{0,60}(\\bsafeboot|nointegritychecks|testsigning|recoveryenabled|bootstatuspolicy)|BCD[^\\n]{0,20}(\\bmodif|\\btamper|store[^\\n]{0,20}modif)|wmic[^\\n]{0,20}recoveros[^\\n]{0,10}set|bootloader[^\\n]{0,20}chang|Boot[^\\n]{0,20}Configuration[^\\n]{0,20}Data[^\\n]{0,20}tamper)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
