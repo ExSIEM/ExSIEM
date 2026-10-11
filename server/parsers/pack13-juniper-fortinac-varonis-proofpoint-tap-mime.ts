@@ -2804,7 +2804,22 @@ export function parseProofpointTAPSyslog(line: string): NormalizedLog | null {
   const malwareScore = line.match(/\bmalware_?[Ss]core=(\d{1,3})\b/i)?.[1];
   const phishScore = line.match(/\bphish_?[Ss]core=(\d{1,3})\b/i)?.[1];
   const senderIp = line.match(/\bsender_?IP=([0-9a-fA-F.:]+)/i)?.[1];
-  const messageId = line.match(/\bmessage_?ID=([^\s,;]+)/i)?.[1];
+  // The quote characters and the RFC 5322 angle brackets are DELIMITERS, and
+  // this parser kept them: `sender="billing@invoice-secure.example"` reached
+  // `email.from.address` as `"billing@invoice-secure.example"` and
+  // `messageID="<a1b2c3@invoice-secure.example>"` reached the message id
+  // column the same way, so this one product spelled a sender and a Message-ID
+  // differently from every other product that names the same two things — one
+  // entity, two grouping keys, which is the split this repo has now fixed in
+  // six columns. Stripped here as well as at the read site, because the
+  // parser's own `fields` are what a rule naming `sender` or `messageId`
+  // resolves through, and leaving the raw form there kept the second spelling
+  // alive in the label bag beside the clean column.
+  const unwrap = (v: string | undefined): string | undefined => {
+    const t = v?.trim().replace(/^["'<]+|[">']+$/g, "").trim();
+    return t || undefined;
+  };
+  const messageId = unwrap(line.match(/\bmessage_?ID=([^\s,;]+)/i)?.[1]);
   const score = Math.max(Number(malwareScore ?? -1), Number(phishScore ?? -1));
   const quarantined = /quarantine|blocked|discard/i.test(disposition ?? "");
   return {
@@ -2828,8 +2843,8 @@ export function parseProofpointTAPSyslog(line: string): NormalizedLog | null {
     user: safeUser(recipient),
     action: quarantined ? "block" : undefined,
     fields: {
-      ...(sender ? { sender: sender.slice(0, 200) } : {}),
-      ...(recipient ? { recipient: recipient.slice(0, 200) } : {}),
+      ...(unwrap(sender) ? { sender: unwrap(sender)!.slice(0, 200) } : {}),
+      ...(unwrap(recipient) ? { recipient: unwrap(recipient)!.slice(0, 200) } : {}),
       ...(subject ? { subject: subject.slice(0, 200) } : {}),
       ...(classification ? { threatType: classification.slice(0, 64) } : {}),
       ...(threatType && !classification ? { threatType: threatType.slice(0, 64) } : {}),

@@ -3588,6 +3588,48 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "The parser-field label backstop copies every `fields` key under its own name, for custom fields the pick lists do not know. A field already filed under its ECS name is not one of those, so 380 label entries stood beside the column holding the same value \u2014 `sourcePort`, `userDomain`, `accountId`, `ruleId`, `cloud_region`, `ruleName`, `cloudProvider`, `cloud_service` and 17 more key names. 4,607 label entries -> 4,227. THE NAIVE VERSIONS OF THIS BROKE DETECTION, and only a before/after measurement of resolveEntryField over the whole corpus showed it. (a) Dropping by KEY NAME \u2014 the key appears in some ingest list \u2014 would have removed 716, but on 186 the column holds a DIFFERENT value because the ingest pick stops at the first spelling it finds (a record with `action=blocked result=failure` files `blocked` and the label is the only copy of `failure`: 151 records in that shape), and on 157 more the column is EMPTY and the label is the only copy at all. (b) Dropping on the VALUE test alone still changed resolveEntryField's answer on 17 records: `domain` (\"CORP\", \"CONTOSO\"), `recipients`, `disposition` and `destinationHost` are INGEST-ONLY spellings, and an ingest list is for reading a raw record while resolveExNormField is what a rule condition and a groupBy resolve a name through. (c) Adding the query-side test left 3: `recipients` owns an ARRAY field, and grouping resolves through scalarKey, which rejects arrays on purpose because a group key must be an entity, so on an array field the label IS the scalar resolution. (d) Adding the array test left 1: `accountName` reached `user.name`, which HAS a flat column its parser left empty, and resolveViaExNorm deliberately does not read the payload for a field with a column. All four conditions together remove 380 and change resolution on nothing. Every loss above was silent."
+    },
+    {
+      "id": "the-email-section-was-empty-on-every-record",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "email.from.address on 3 of 3,255 corpus records, email.to.address on 6, email.subject on 5, email.message_id on 2 \u2014 while 105 records are email records by parser or category and 40 name a sender in their own line, 37 a recipient, 25 a subject, 23 a message id. Phishing triage, BEC detection and exfiltration-by-mail all pivot on exactly these four: group by sender domain, count distinct recipients of one subject, follow a Message-ID from the gateway to the mailbox. Same shape as the cloud section, the source port and the rule columns \u2014 the ingest lists already name the keys and almost no parser hands them over. from 3 -> 36, to 6 -> 32, subject 5 -> 18, message_id 2 -> 16; every stored address verified address-shaped and present in its own record. WHAT IS DIFFERENT HERE is that the keys are GENERIC, so this harvest needs a witness the others did not. See the next entry."
+    },
+    {
+      "id": "a-bare-email-harvest-reads-a-saml-subject-and-a-tls-certificate",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`from`, `to`, `sender`, `subject` and `message_id` are each used for something that is not an email, by products with nothing to do with mail, so harvesting them by name is not a near-miss \u2014 it is wrong on records it has no business touching. Measured, fifteen corpus records: pingfederate `subject=\"jdoe@example.com\"` (a SAML/OIDC subject \u2014 shaped exactly like an address, which is why \"the value looks like an email\" is not a usable witness either), suricata `subject=\"CN=www.example.com\"` (a TLS certificate subject), snare-windows and parseWindowsProcessCreateJson (the Windows audit `Subject:` block, on a 4625 and a 4688), nats-server-json and parseNatsSyslog `subject=NTS-9001` (a message TOPIC), watchguard `msg_id=\"3000-0148\"` (its own log id, on five firewall and IDS records), parseGCPPubSubJson `msgid=1`, parseJFrogArtifactoryJson `subject=x`, parseTrellixATDJson `subject={`, docker-event `from=nginx:1.25` (an IMAGE). THE RECORD MUST WITNESS ITSELF, two ways: an email-address-SHAPED value under a from/to key, or a house category that maps to ECS `email`. The first admits the Symantec DLP incident (`MessageType=SMTP Sender=insider@example.com Subject=\"card list\"`, filed under house category `security`); the second admits Barracuda, Proofpoint, Office 365 and Cofense records whose sender sits under a spelling no list knows. Together they admit 87 and refuse 15, and the 15 are exactly the list above. The subject and the message id are read only once the record has witnessed itself."
+    },
+    {
+      "id": "email_threat-was-missing-from-the-ecs-category-table",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`email_threat` is the house category Barracuda and two other parsers write, and it was absent from the house-to-ECS category table added last release \u2014 so five email records got no `event.category`, AND the email harvest, which reads that table as half its witness, could not tell they were email records. One missing table row cost two columns. event.category 1068 -> 1073."
+    },
+    {
+      "id": "an-address-list-was-stored-as-one-address",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`email.from.address` and `email.to.address` are ECS ARRAYS because a message has more than one recipient, and \"count distinct recipients of this subject\" is the question the array answers \u2014 but the read site used `strList`, which wraps a string in a one-element array rather than splitting it, so a `To:` naming three people arrived as ONE value matching none of them. RFC 5322 separates an address list with commas and several gateways write semicolons, so both are now read. STATED PLAINLY: no corpus record names more than one recipient, so this half is pinned by a probe rather than by corpus evidence \u2014 it is here because a real mail log does, and because the harvest collects every address a line states and had no way to pass them through a string-typed fields map otherwise."
+    },
+    {
+      "id": "proofpoint-stored-an-address-with-its-quotes",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "proofpoint-tap-syslog extracts `sender=\"billing@invoice-secure.example\"` keeping the quote characters, so `email.from.address` held `\"billing@invoice-secure.example\"` on two records while every other product spells the same sender without them \u2014 one sender, two grouping keys, the split this repo has now fixed in six columns. Found by asserting every stored address is address-shaped, not by reading the parser. Trimmed at the read site rather than in that parser, because the next one to keep its delimiters would otherwise do the same and because it is the same chokepoint the address-list splitting needs. 0 stored addresses now carry a quote, a bracket or a space."
+    },
+    {
+      "id": "a-second-message-id-bracket-strip-could-not-fail",
+      "severity": "low",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "My own decoration, caught by sabotaging it. The harvest stripped the RFC 5322 angle brackets from a Message-ID twice \u2014 once in the capture (`\"<?([^\">]+)>?\"` and a `<\u2026>` branch) and again with a `.replace(/^<|>$/g, \"\")`. Removing the `.replace()` left the gate GREEN, which is this repo's own test for a line that cannot fail, and removing the capture's handling instead left it green too: each sufficed alone for every shape the capture admits. The `.replace()` is gone and the gate now goes red when the capture's handling does. The behaviour itself is worth having: the brackets delimit the id rather than belonging to it, and storing them made one Message-ID two spellings, so a correlation from the gateway's `<x@y>` to the mailbox's `x@y` found nothing \u2014 4 of the 102 rule-field resolution changes this round are that canonicalisation, and the other 98 are fields that resolved to \"\" before."
     }
   ]
 }

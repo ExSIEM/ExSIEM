@@ -1362,8 +1362,36 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const eventId = str(eventIdRaw);
   const eventCode = str(pick(raw, I["event.code"]));
 
-  const emailFrom = strList(pick(raw, I["email.from.address"]));
-  const emailTo = strList(pick(raw, I["email.to.address"]));
+  // AN ADDRESS LIST IS A LIST. `email.from.address` and `email.to.address` are
+  // ECS arrays because a message has more than one recipient, and "count
+  // distinct recipients of this subject" is the question the array answers —
+  // but `strList` wraps a string in a one-element array rather than splitting
+  // it, so a `To:` naming three people arrived as one value that matched none
+  // of them. RFC 5322 separates an address list with commas, and semicolons
+  // are what several gateways write, so both are read.
+  //
+  // AND AN ADDRESS IS NOT ITS QUOTES. proofpoint-tap-syslog extracts
+  // `sender="billing@invoice-secure.example"` keeping the quote characters, so
+  // the column held `"billing@invoice-secure.example"` on two records while
+  // every other product spells the same sender without them — one sender, two
+  // grouping keys, which is the split this repo has fixed in five other
+  // columns. Trimmed here rather than in that parser because the next one to
+  // keep its delimiters would otherwise do the same, and because it is the
+  // same chokepoint the splitting needs.
+  const addressList = (v: unknown): string[] | undefined => {
+    const raw0 = strList(v);
+    if (!raw0) return undefined;
+    const out: string[] = [];
+    for (const one of raw0) {
+      for (const part of String(one).split(/[,;]/)) {
+        const t = part.trim().replace(/^["'<]+|[">']+$/g, "").trim();
+        if (t && !out.includes(t)) out.push(t);
+      }
+    }
+    return out.length > 0 ? out : undefined;
+  };
+  const emailFrom = addressList(pick(raw, I["email.from.address"]));
+  const emailTo = addressList(pick(raw, I["email.to.address"]));
   const emailSubject = str(pick(raw, I["email.subject"]));
   const emailMsgId = str(pick(raw, I["email.message_id"]));
 
