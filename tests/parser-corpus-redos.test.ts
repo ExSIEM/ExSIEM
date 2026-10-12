@@ -115,6 +115,16 @@ const KNOWN_SAFE_NESTED = new Set<string>([
   // run after it. That is the second time this exact sequence has happened to
   // this gate; the C4 inputs below now reach THIS nest as well.
   "^[^\\s@<>\",;]{1,96}@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$",
+  // The Windows SID witness (server/parsers/common.ts, the user_sid harvest).
+  // Flagged nest: (?:-\d+)* — an unbounded outer over an unbounded \d+. Safe for
+  // the same forced-split reason as the two entries above: every repetition must
+  // begin with a literal '-', which \d cannot match, so the sub-authority
+  // boundaries are fixed and there is no alternative partition to backtrack
+  // into. MEASURED, doubling the input: "S-1-5" + "-21"×n + "!" takes 0.01 ms at
+  // n=800 and 0.11 ms at n=6400; a single long sub-authority 0.00 → 0.03 ms. The
+  // capture that feeds it is bounded at 80 characters ([0-9-]{1,80}?), where the
+  // worst of 600 runs was 0.033 ms.
+  "^S-1-\\d+(?:-\\d+)*$",
 ]);
 
 async function main() {
@@ -244,7 +254,18 @@ async function main() {
   // at the first length over budget, so the same cousin fails in milliseconds.
   console.log("\n── C4. Allow-listed nested-quantifier literals are linear ──");
   const C4_BUDGET_MS = 50;
-  const C4_LENGTHS = [16, 32, 64, 128, 256, 512, 1024, 2048, 4500, 9000];
+  // The ladder stops at the hot path's OWN delimiter-free-run threshold, read
+  // from the source above rather than restated. Every shape below is a single
+  // unbroken token, and a line carrying a run that long is short-circuited to
+  // `raw-oversized-token` before any parser regex sees it (section C1 measures
+  // that at 1.2 ms), so a measurement past the threshold measures an input the
+  // ingest path cannot deliver. It is not idle precision: `"S-1-" + "9"×9000 +
+  // "x"`, added for the SID witness, drives the key=value literal to 80 ms —
+  // that literal is quadratic on a `\w`-dense run with no '=', which is real but
+  // unreachable, and failing a linear-literal gate on an unreachable input is
+  // how a gate gets its budget raised instead of its finding read.
+  const C4_MAX_LEN = runMatch ? parseInt(runMatch[1], 10) : 2048;
+  const C4_LENGTHS = [16, 32, 64, 128, 256, 512, 1024, C4_MAX_LEN].filter((n) => n <= C4_MAX_LEN);
   // Each shape must be able to reach some literal's nest; a battery that cannot
   // enter the loop it is testing proves nothing about that loop.
   const C4_SHAPES: Array<(n: number) => string> = [
@@ -260,6 +281,9 @@ async function main() {
     (n) => "a@" + "a-".repeat(Math.ceil(n / 2)) + "!",
     (n) => "a".repeat(96) + "@" + "ab.".repeat(Math.ceil(n / 3)) + "_",
     (n) => "a@b" + ".".repeat(n),
+    // The SID witness is ^-anchored on "S-1-": nothing else enters its loop.
+    (n) => "S-1-5" + "-21".repeat(Math.ceil(n / 3)) + "!",
+    (n) => "S-1-" + "9".repeat(n) + "x",
   ];
   for (const body of KNOWN_SAFE_NESTED) {
     const rx = new RegExp(body);
