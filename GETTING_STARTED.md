@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - **Docker option:** Docker 20+ and Docker Compose v2+
-- **Direct install:** Node.js 20+, PostgreSQL 14+
+- **Direct install:** Node.js 22.9+ (the npm scripts use `--env-file-if-exists`), PostgreSQL 14+
 - **RAM:** 2 GB minimum, 4 GB recommended
 - **Disk:** 5 GB minimum, plus the local vulnerability database the install starts downloading in the background — about 1 GB on the wire and about 0.8 GB of PostgreSQL for the starter set (Ubuntu 22.04/24.04/26.04, Debian, Alpine, Rocky, AlmaLinux, Red Hat, SUSE, openSUSE), and up to 0.8 GB of temporary space while Ubuntu downloads; `OSV_MIRROR_ENABLED=false` switches it off ([sizes and the offline procedure](docs/CONFIGURATION.md#the-local-vulnerability-data-mirror))
 
@@ -17,17 +17,15 @@ cd exsiem-fixed
 bash scripts/quickstart.sh
 ```
 
-`scripts/quickstart.sh` handles everything: secrets, database, migration, health check. When it prints the green success box, open **http://localhost:5000**.
+`scripts/quickstart.sh` writes `.env` with fresh secrets, validates the compose file and starts the stack. It returns as soon as the containers are up — follow `docker compose logs -f exsiem` until the app reports it is listening, then open **http://localhost:5000**.
 
 ### What happens under the hood
 
-1. Generates secure random `DB_PASSWORD` and `SESSION_SECRET`
-2. Creates `.env` with those secrets
-3. Builds the ExSIEM Docker image (first run ~3 min, cached thereafter)
-4. Starts PostgreSQL 16 and ExSIEM
-5. Runs `drizzle-kit push` to create all database tables
-6. Waits for the health endpoint to respond
-7. Prints the URL
+1. Generates random `POSTGRES_PASSWORD`, `CLICKHOUSE_PASSWORD`, `REDIS_PASSWORD`, `SESSION_SECRET` and `FIELD_ENCRYPTION_KEY`
+2. Writes `.env` (mode 600) with those secrets — back it up; the encryption key cannot be regenerated without losing every encrypted field
+3. Validates the compose configuration (`docker compose config -q`)
+4. Builds the ExSIEM image (first run ~3 min, cached thereafter) and starts PostgreSQL 16, ClickHouse, Redis, the one-shot `migrate` job (`drizzle-kit push`, which creates the tables) and ExSIEM, detached
+5. Prints the URL and the first-admin note. It does not wait for the health endpoint — watch the logs until the app is up
 
 ### Manual Docker
 
@@ -76,8 +74,8 @@ cp .env.example .env
 # DATABASE_URL=postgresql://exsiem:changeme_strong_password@localhost:5432/exsiem_db
 # SESSION_SECRET=$(openssl rand -base64 64)
 # FIELD_ENCRYPTION_KEY=$(openssl rand -base64 32)  <- stored credentials, forensic
-#     signatures and the audit seal chain; falls back to SESSION_SECRET, which
-#     means rotating that one invalidates every existing signature and seal
+#     signatures and the audit seal chain. Its own key: in production the server
+#     refuses to start when it is unset or equal to SESSION_SECRET
 # PUBLIC_BASE_URL=https://siem.example.com  <- the address OTHER devices reach you
 #     at: endpoint agents and phones alike. Unset, ExSIEM falls back to this host's
 #     own DNS name or LAN address when you are browsing on the box itself, so it
@@ -112,6 +110,9 @@ npm start                # starts on port 5000
 
 ### Run as a systemd service (production)
 
+Run this from the clone directory, as the user who ran the steps above: the unit
+runs that user (step 3b gave the backup directory to them) from this checkout.
+
 ```bash
 sudo tee /etc/systemd/system/exsiem.service << EOF
 [Unit]
@@ -120,9 +121,9 @@ After=network.target postgresql.service
 
 [Service]
 Type=simple
-User=www-data
-WorkingDirectory=/opt/exsiem
-EnvironmentFile=/opt/exsiem/.env
+User=$(id -un)
+WorkingDirectory=$(pwd)
+EnvironmentFile=$(pwd)/.env
 ExecStart=/usr/bin/node dist/index.js
 Restart=always
 RestartSec=5
@@ -140,7 +141,7 @@ sudo systemctl status exsiem
 
 ## Installing with pnpm
 
-The commands above use npm. This repository also ships `pnpm-lock.yaml` and `pnpm-workspace.yaml`, and `pnpm install --no-frozen-lockfile` is a supported path — it needs no manual approval step:
+The commands above use npm. This repository also ships `pnpm-lock.yaml` and `pnpm-workspace.yaml`, and `pnpm install --frozen-lockfile` is a supported path — it needs no manual approval step:
 
 ```bash
 pnpm --version                      # must satisfy engines.pnpm in package.json
@@ -191,7 +192,9 @@ So the decision is committed to `pnpm-workspace.yaml` instead of left to whoever
 git clone https://github.com/arkus626/exsiem-fixed.git
 cd exsiem-fixed
 cp .env.example .env
-# Fill in DATABASE_URL and SESSION_SECRET
+# Set DATABASE_URL, SESSION_SECRET and FIELD_ENCRYPTION_KEY (openssl rand -base64 32 — its own
+# key, never the session secret), BACKUP_DIR (step 3b above) and PUBLIC_BASE_URL (the address
+# other machines reach you at)
 npm install
 npm run db:push
 npm run dev              # TypeScript hot-reload on http://localhost:5000
@@ -232,7 +235,7 @@ fetch('/api/demo/seed', {
 # First get a session cookie by logging in via curl:
 curl -c cookies.txt -X POST http://localhost:5000/api/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"username":"your@email.com","password":"yourpassword"}'
+  -d '{"email":"your@email.com","password":"yourpassword"}'
 
 # Then seed demo data:
 curl -b cookies.txt -X POST http://localhost:5000/api/demo/seed \
@@ -267,8 +270,10 @@ echo '<86>Mar 28 10:20:01 web-prod sshd[1234]: Accepted publickey for admin from
 
 **REST API:**
 ```bash
-curl -b cookies.txt -X POST http://localhost:5000/api/logs/ingest \
-  -H "Content-Type: application/json" \
+# /api/logs/ingest is a machine endpoint: it takes a log source's API key
+# (Settings → Log Sources), not a browser session — a cookie gets a 401
+curl -X POST http://localhost:5000/api/logs/ingest \
+  -H "X-API-Key: <log source API key>" -H "Content-Type: application/json" \
   -d '{"raw":"Mar 28 10:15:22 server sshd[1234]: Failed password for root from 192.0.2.45"}'
 ```
 
@@ -425,14 +430,14 @@ echo '<134>Jan 1 00:00:01 test sshd: Failed password for root from 1.2.3.4' | nc
 
 ```bash
 # Change in docker-compose.yml or pass env var:
-SYSLOG_UDP_PORT=5515 npm start
+SYSLOG_PORT=5515 npm start        # UDP and TCP; SYSLOG_TCP_PORT moves TCP on its own
 ```
 
 ### Docker container unhealthy
 
 ```bash
 docker compose logs exsiem | tail -50
-docker exec exsiem curl -s http://localhost:5000/api/health
+docker exec exsiem-app wget -qO- http://localhost:5000/api/health   # the container is exsiem-app; the image has wget, not curl
 ```
 
 ---

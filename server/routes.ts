@@ -101,6 +101,7 @@ import { AiCacheService } from "./aiCacheService";
 import { CacheService } from "./cacheService";
 import { PerformanceMonitor } from "./middleware/performance-monitoring";
 import { aiModelProvider } from './aiModelProvider';
+import { isTaskAllowedForUser } from './aiTaskAcl';
 import { enqueueNarrativeGeneration } from './incidentNarrativeEngine';
 import { batchLogWriter } from './batchLogWriter';
 import { getPipelineStats, normalizeAiThreat } from './realtimePipeline';
@@ -851,7 +852,7 @@ async function performFluentbitLogProcessing(uploadedFile: UploadedFile, tenant:
 
     if (activeModels.length === 0) {
       routeLog.warn("No active AI models found, falling back to rule-based analysis");
-      return await performRuleBasedAnalysis(uploadedFile, tenant);
+      return await performRuleBasedAnalysis(uploadedFile, tenant, logContent);
     }
 
     const insights = [];
@@ -890,8 +891,8 @@ async function performFluentbitLogProcessing(uploadedFile: UploadedFile, tenant:
 
     // If no AI models worked, fall back to rule-based analysis
     if (insights.length === 0) {
-      routeLog.warn("All AI models failed, falling back to rule-based analysis");
-      const ruleBasedInsights = await performRuleBasedAnalysis(uploadedFile, tenant);
+      routeLog.warn("No AI model produced findings, falling back to rule-based analysis");
+      const ruleBasedInsights = await performRuleBasedAnalysis(uploadedFile, tenant, logContent);
       insights.push(...ruleBasedInsights);
     }
 
@@ -923,7 +924,7 @@ async function performRealAIProcessing(uploadedFile: UploadedFile, tenant: Tenan
 
     if (activeModels.length === 0) {
       routeLog.warn("No active AI models found, falling back to rule-based analysis");
-      return await performRuleBasedAnalysis(uploadedFile, tenant);
+      return await performRuleBasedAnalysis(uploadedFile, tenant, logContent ?? "");
     }
 
     // Use provided content or generate a summary for the AI
@@ -965,8 +966,8 @@ async function performRealAIProcessing(uploadedFile: UploadedFile, tenant: Tenan
 
     // If no AI models worked, fall back to rule-based analysis
     if (insights.length === 0) {
-      routeLog.warn("All AI models failed, falling back to rule-based analysis");
-      const ruleBasedInsights = await performRuleBasedAnalysis(uploadedFile, tenant);
+      routeLog.warn("No AI model produced findings, falling back to rule-based analysis");
+      const ruleBasedInsights = await performRuleBasedAnalysis(uploadedFile, tenant, content);
       insights.push(...ruleBasedInsights);
     }
 
@@ -989,89 +990,43 @@ async function performRealAIProcessing(uploadedFile: UploadedFile, tenant: Tenan
 async function callAIModel(model: any, logContent: string, filename: string, tenantId?: string | null) {
   const prompt = `${COMPREHENSIVE_THREAT_PROMPT}
 
---- LOGS FROM: ${filename} ---
+--- LOGS FROM: ${String(filename ?? "").replace(/[^\w.\- ]+/g, "_").slice(0, 120)} ---
 ${logContent.substring(0, 8000)}
 --- END LOGS ---`;
 
   // Enforce the tenant's monthly AI-token budget, mirroring the realtime pipeline
-  // and aiModelProvider paths. This upload path called the model directly, skipping
-  // isOverBudget/recordUsage — so a tenant past its cap still incurred live API cost
-  // and that spend was never counted. Over cap → fall back to rule-based; otherwise
-  // accrue an estimate after the call (callAIForAnalysis returns no usage).
+  // and aiModelProvider paths (this path called the model directly, so a tenant
+  // past its cap still incurred live API cost that was never counted). Over cap, or
+  // when the call fails, this returns success:false and the CALLER runs the
+  // rule-based fallback once, under its own name. It used to return the rule-based
+  // result as a success, so three failing models saved the same heuristic findings
+  // three times, each labelled with a model's name, raising "AI:" offenses (2026-10-12).
   if (tenantId && await aiIsOverBudget(tenantId)) {
-    return aiPerformRuleBasedAnalysis(logContent);
+    return { success: false, threats: [], isRuleBased: true, error: "tenant is over its monthly AI token budget" };
   }
 
   const result = await callAIForAnalysis(model, prompt);
   if (tenantId) aiRecordUsage(tenantId, aiEstimateTokens(prompt) + 256).catch(() => {});
 
   if (!result.success || result.isRuleBased) {
-    routeLog.info(`[AI] Falling back to rule-based analysis for model ${model.modelType}/${model.name}: ${result.error ?? "unsupported type"}`);
-    return aiPerformRuleBasedAnalysis(logContent);
+    routeLog.info(`[AI] Model ${model.modelType}/${model.name} gave no analysis: ${result.error ?? "unsupported type"}`);
+    return { success: false, threats: [], isRuleBased: true, error: result.error ?? "unsupported model type" };
   }
 
   return result;
 }
 
-// Enhanced rule-based analysis when AI models are not available
-async function performEnhancedRuleAnalysis(logContent: string) {
-  const threats = [];
-  const lines = logContent.split('\n');
-
-  // Count failed logins
-  const failedLogins = lines.filter((line: any) => line.includes('FAILED LOGIN')).length;
-  if (failedLogins >= 3) {
-    threats.push({
-      title: "Brute Force Attack Detected",
-      description: `${failedLogins} failed login attempts detected from suspicious IP addresses`,
-      category: "threat_detection",
-      severity: failedLogins >= 10 ? "critical" : "high",
-      confidence: "90.0",
-      threatScore: failedLogins >= 10 ? "9.0" : "7.5",
-      iocCount: 1,
-      mispTags: ["brute-force", "authentication-abuse"]
-    });
-  }
-
-  // Check for blocked connections
-  const blockedConnections = lines.filter((line: any) => line.includes('BLOCKED')).length;
-  if (blockedConnections > 0) {
-    threats.push({
-      title: "Malicious Network Activity",
-      description: `${blockedConnections} connections blocked to suspicious domains/IPs`,
-      category: "threat_detection",
-      severity: "medium",
-      confidence: "85.0",
-      threatScore: "6.5",
-      iocCount: blockedConnections,
-      mispTags: ["network-activity", "blocked-connection"]
-    });
-  }
-
-  // Check for large data transfers
-  const dataTransfers = lines.filter((line: any) => line.includes('Large data transfer')).length;
-  if (dataTransfers > 0) {
-    threats.push({
-      title: "Potential Data Exfiltration",
-      description: "Unusual large data transfers detected to external IPs",
-      category: "incident_response",
-      severity: "critical",
-      confidence: "80.0",
-      threatScore: "8.0",
-      iocCount: dataTransfers,
-      mispTags: ["data-exfiltration", "suspicious-transfer"]
-    });
-  }
-
-  return { success: true, threats };
-}
-
-// Rule-based analysis fallback
-async function performRuleBasedAnalysis(uploadedFile: UploadedFile, tenant: Tenant) {
-  const ruleAnalysis = await performEnhancedRuleAnalysis("Sample security log content");
-  return Promise.all(ruleAnalysis.threats.map((threat: any) =>
+// Rule-based analysis fallback for the forwarder paths. It runs on the LOGS and
+// completes the file: it used to run a local heuristic on the literal string
+// "Sample security log content" (so it found nothing, ever) and, with no model
+// enabled, returned before the file ever left "processing" (2026-10-12).
+async function performRuleBasedAnalysis(uploadedFile: UploadedFile, tenant: Tenant, logContent: string) {
+  const ruleAnalysis = aiPerformRuleBasedAnalysis(logContent);
+  const insights = await Promise.all(ruleAnalysis.threats.map((threat: any) =>
     storage.createAiInsight({ ...threat, aiModel: "rule-based-engine", fileId: uploadedFile.id, tenantId: tenant.id, emailSent: false })
   ));
+  await storage.updateFileStatus(uploadedFile.id, "completed");
+  return insights;
 }
 
 // Automatically create offense for critical threats
@@ -7357,8 +7312,9 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
 
       const uploadedFile = await storage.createUploadedFile(fileData);
 
-      // Perform real AI processing and threat detection
-      await performRealAIProcessing(uploadedFile, tenant);
+      // Analyse the FILE: without the third argument the model was handed the
+      // string "[No content available for <name>]" and the upload was discarded.
+      await performRealAIProcessing(uploadedFile, tenant, file.buffer?.toString("utf8"));
 
       res.status(201).json({
         message: "Log file uploaded successfully",
@@ -13420,9 +13376,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       // caller-controlled: the request field is now accepted-and-ignored, and
       // every record below carries `resolvedModel` (built after activeModel
       // selection) or the explicit template identity.
-      const { summaryType = "remediation" } = req.body;
+      const summaryType: string = typeof req.body?.summaryType === "string" && /^[a-z_]{1,40}$/.test(req.body.summaryType) ? req.body.summaryType : "remediation";
       const tenantId = (req as any).tenantId;
-      const userId = req.user?.claims?.sub;
+      const userId = req.user?.id ?? req.user?.claims?.sub; // local-auth users carry id, not claims; with claims only, the per-user restrictions below never saw them
       
       // Verify offense exists and belongs to tenant
       const offense = await storage.getOffense(offenseId);
@@ -13460,7 +13416,9 @@ Please provide a comprehensive ${summaryType} summary with specific actionable r
       // (Scope models to this tenant — see other getAiModels(tenantId) call sites for
       // the cross-tenant API-key bleed this prevents.)
       const aiModels = await storage.getAiModels(tenantId);
-      const activeModel = aiModels.find((m: any) => m.isEnabled);
+      // The row the AI plane would use for THIS user and task — the incident_response assignment, honouring the per-user model and task restrictions — not the first enabled row, which ignored all three (2026-10-12). Denied, or nothing usable → the template.
+      const taskClient = (userId && !(await isTaskAllowedForUser(userId, "incident_response"))) ? null : await aiModelProvider.getClientForTask(tenantId, "incident_response", { userId, allowEnvironmentFallback: false }).catch(() => null);
+      const activeModel = taskClient?.modelId ? (aiModels.find((m: any) => m.id === taskClient.modelId) ?? await storage.getAiModel(taskClient.modelId)) : undefined; // a platform-wide row is not in the tenant's list; the plane already applied the tenant lock
       const cacheModelKey = activeModel?.name ?? "template";
       // The single execution-provenance identity (V73-AI-002): resolved once
       // from the model that will actually be invoked, frozen, and used in the
@@ -13550,7 +13508,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
             modelType: activeModel.modelType || "openai",
             name: activeModel.name,
             endpoint: activeModel.endpoint || undefined,
-            apiKey: activeModel.apiKey || undefined,
+            apiKey: activeModel.apiKey || undefined, headers: (activeModel as any).headers || undefined,
           }, aiPrompt);
 
           if (!result.success || result.isRuleBased) {
@@ -13604,8 +13562,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
       const responseTime = Date.now() - startTime;
 
-      // Cache the response
-      await aiCacheService.cacheResponse(
+      // Cache a MODEL's answer only: a template written under the model's name came back as "model" on every hit for 24h, long after the model had recovered (2026-10-12).
+      if (aiResponse.generatedBy === "model") await aiCacheService.cacheResponse(
         contextQuery,
         aiResponse.summary,
         "offense",
@@ -17017,7 +16975,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           widgets: analysis.widgets,
         },
         reasoning: analysis.reasoning,
-        dataSourcesUsed: analysis.dataSourcesUsed,
+        dataSourcesUsed: analysis.dataSourcesUsed, generatedBy: analysis.generatedBy, modelInvoked: analysis.modelInvoked, // the preview says who designed it, as ai-generate does
       });
 
     } catch (error: any) {
@@ -18011,7 +17969,7 @@ Be specific, actionable, and concise. Use security terminology.`;
             ...parsed.data.draft.playbook,
             explanation: parsed.data.draft.explanation,
             steps: parsed.data.draft.steps,
-          });
+          }, undefined, undefined, (existing as any).executionPolicy ?? null); // the stored boundary governs a refinement too
         } else {
           draft = await refinePlaybookDraft(parsed.data.instruction, {
             playbook: existing as any,
@@ -18019,7 +17977,7 @@ Be specific, actionable, and concise. Use security terminology.`;
               ...s,
               actionConfig: redactActionConfigSecrets(decryptActionConfigSecrets(s.actionConfig || {})),
             })),
-          }, { tenantId, userId });
+          }, { tenantId, userId, policy: (existing as any).executionPolicy ?? null });
         }
       } catch (genErr: any) {
         return res.status(422).json({ message: genErr?.message ?? "Refinement failed" });

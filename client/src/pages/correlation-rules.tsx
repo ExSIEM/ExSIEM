@@ -51,6 +51,8 @@ interface CorrelationRule {
   description: string;
   ruleLogic: any;
   conditions?: any[];
+  // The window the engine runs, in minutes (the column); ruleLogic.timeWindow mirrors it since 2026-10-12.
+  timeWindowMinutes?: number;
   severity: string;
   category: string;
   mitreAttackIds: string[];
@@ -125,7 +127,7 @@ const OPERATOR_LABEL: Record<string, string> = {
 
 // Render a created rule's actual match logic as one compact line so it's readable
 // without opening the editor. Mirrors how the edit path reads the rule
-// (rule.conditions ?? ruleLogic.conditions; ruleLogic.timeWindow is minutes).
+// (rule.conditions ?? ruleLogic.conditions; the window is the engine's column, in minutes).
 function summarizeRuleLogic(rule: CorrelationRule): string {
   const rl = rule.ruleLogic || {};
   const conditions: any[] = (rule.conditions?.length ? rule.conditions : rl.conditions) || [];
@@ -140,7 +142,7 @@ function summarizeRuleLogic(rule: CorrelationRule): string {
   const logic = parts.length ? parts.join(" AND ") : "no conditions set";
   const meta: string[] = [];
   const threshold = Number(rl.threshold);
-  const win = Number(rl.timeWindow);
+  const win = Number(rule.timeWindowMinutes ?? rl.timeWindow);
   if (Number.isFinite(threshold) && threshold > 1) {
     meta.push(`≥ ${threshold} events`);
     if (Number.isFinite(win) && win > 0) meta.push(`in ${win}m`);
@@ -586,6 +588,10 @@ export default function CorrelationRules() {
       mitreAttackIds: rule.mitreAttackIds?.join(', ') || "",
       ruleLogic: {
         ...ruleLogicData,
+        // The window the engine runs (minutes). Shipped rules carry no
+        // ruleLogic.timeWindow, so this field opened BLANK on 1,300 rules and
+        // a save wrote 5 back; the seeder's copy was in seconds (2026-10-12).
+        timeWindow: rule.timeWindowMinutes ?? ruleLogicData.timeWindow ?? 5,
         conditions: withConditionKeys(existingConditions),
         // Always "" on save: the server refuses a non-empty one, and a
         // legacy expression is inert anyway (notice below).

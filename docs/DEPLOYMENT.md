@@ -266,8 +266,9 @@ SQL
 
 ```bash
 cd /opt/exsiem
-sudo -u exsiem npm install --production
+sudo -u exsiem npm ci                 # the full install: db:push needs drizzle-kit, a devDependency
 sudo -u exsiem npm run db:push
+sudo -u exsiem npm run build          # the unit below runs dist/index.js
 ```
 
 ### 5. Systemd Service
@@ -284,7 +285,7 @@ Type=simple
 User=exsiem
 WorkingDirectory=/opt/exsiem
 EnvironmentFile=/opt/exsiem/.env
-ExecStart=/usr/bin/node --experimental-vm-modules dist/server/index.js
+ExecStart=/usr/bin/node dist/index.js
 Restart=always
 RestartSec=10
 LimitNOFILE=1000000

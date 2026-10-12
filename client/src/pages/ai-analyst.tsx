@@ -169,8 +169,12 @@ export default function AIAnalystPage() {
       // evidence from the DEFAULT tenant while the shell named the selected
       // workspace — an analyst reads the result as being about the tenant on
       // screen, so the wrong-tenant answer is worse than no answer.
+      // The offense scope rides along ONLY for an Offense analysis. The selected
+      // offense is restored from sessionStorage, so a "General" question used to
+      // be silently scoped to whatever offense was last picked, and its actions
+      // wrote "AI: …" entries to that offense's timeline (2026-10-12).
       const response = await apiRequest('/api/ai-analyst/investigate', 'POST', {
-        query: data.query, offenseId: data.offenseId,
+        query: data.query, offenseId: data.type === 'offense' ? data.offenseId : undefined,
       });
       
       if (!response.ok) {

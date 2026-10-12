@@ -127,7 +127,9 @@ console.log("\n=== V71-SOAR-001: drafts may reference only fields the executor h
       `contract field '${f}' appears in the engine's alert hydration`);
   }
   const gen = readFileSync(join(ROOT, "server", "soarPlaybookGenerator.ts"), "utf8");
-  ok(/allowedTriggerFields\(seedEntityType\)/.test(gen) && /blockingErrors\.push/.test(gen),
+  // 2026-10-12: the seed is derived from the draft's own triggerType when the
+  // caller names none, so an alert-triggered draft is checked too.
+  ok(/allowedTriggerFields\(triggerSeed\)/.test(gen) && /blockingErrors\.push/.test(gen),
     "validateDraft checks every {{triggerData.*}} against the contract; unknowns become BLOCKING errors on the draft");
   ok(/repaired to \{\{triggerData\.\$\{alias\}\}\}/.test(gen),
     "…with the unambiguous alias (message → description) repaired in place, not blocked");

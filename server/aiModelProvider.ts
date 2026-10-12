@@ -106,6 +106,45 @@ const LOCAL_MODEL_TYPES = new Set([
   'transformers', 'onnx', 'tensorrt',
 ]);
 
+/**
+ * An anthropic row talks to the native Messages API unless the operator pointed
+ * it at a gateway of their own. The UI's Anthropic preset fills the endpoint
+ * with https://api.anthropic.com/v1/messages, and a row carrying that was
+ * treated as a custom endpoint and driven through the OpenAI SDK, which posted
+ * to /v1/messages/chat/completions: the Test button passed (it speaks the native
+ * format) and every real inference failed (2026-10-12).
+ */
+export function usesNativeAnthropic(modelType: string | null | undefined, endpoint?: string | null): boolean {
+  if (modelType !== 'anthropic') return false;
+  const e = String(endpoint ?? '').trim();
+  return !e || /^https?:\/\/api\.anthropic\.com(\/|$)/i.test(e);
+}
+
+/**
+ * The OpenAI-compatible base a stored endpoint actually serves. Ollama's native
+ * chat path (the UI's Local preset, http://host:11434/api/chat) and a bare host
+ * (the onboarding wizard's http://127.0.0.1:11434) both mean "this Ollama", whose
+ * OpenAI-compatible API lives under /v1; the SDK appended /chat/completions to
+ * them as stored and got a 404 on every call while the Test button, which speaks
+ * Ollama's native format, passed. Google's Gemini REST root (the UI's Google
+ * preset, …/v1beta/models) likewise maps to its OpenAI-compatible surface
+ * (2026-10-12). Anything else is returned as normalised.
+ */
+export function openAiCompatibleBaseFor(modelType: string, normalized: string): string {
+  try {
+    const u = new URL(normalized);
+    const path = u.pathname.replace(/\/+$/, '');
+    if (modelType === 'google' && /(^|\.)generativelanguage\.googleapis\.com$/i.test(u.hostname) && !/\/openai$/i.test(path)) {
+      return 'https://generativelanguage.googleapis.com/v1beta/openai/';
+    }
+    if ((LOCAL_MODEL_TYPES.has(modelType) || u.port === '11434') && (path === '' || /^\/api(\/chat)?$/i.test(path))) {
+      u.pathname = '/v1'; u.search = ''; u.hash = '';
+      return u.toString().replace(/\/+$/, '');
+    }
+  } catch { /* not a URL: the guard upstream already judged it; leave it */ }
+  return normalized;
+}
+
 // Domain lock — prepended to the system prompt of EVERY AI call. Constrains the
 // model to a cybersecurity-only role (security engineer / analyst / threat
 // researcher) so the SIEM's AI can't be repurposed as a general chatbot, and
@@ -344,7 +383,7 @@ export class AIModelProvider {
       // actually stored) and BEFORE returning — createOpenAIClient keys its
       // client cache on this value, so the cache identity is the effective
       // target rather than the pre-normalization spelling.
-      if (isAllowedFetchUrl(endpoint, modelType)) return normalizeOpenAiCompatibleBaseUrl(endpoint);
+      if (isAllowedFetchUrl(endpoint, modelType)) return openAiCompatibleBaseFor(modelType, normalizeOpenAiCompatibleBaseUrl(endpoint));
       // A stored endpoint the guard now rejects (the row was re-typed after
       // validation, or the guard tightened) has NO sensible default for a local /
       // custom / gateway model type: the `default` arm below is api.openai.com,
@@ -462,7 +501,7 @@ export class AIModelProvider {
       ? apiKey
       : (LOCAL_MODEL_TYPES.has(modelType) ? 'local-no-auth' : '');
     const extraHeaders = modelHeaders(headers);
-    if (modelType === 'anthropic' && !endpoint) {
+    if (usesNativeAnthropic(modelType, endpoint)) {
       return { kind: 'anthropic', sdk: this.createAnthropicClient(key, extraHeaders) };
     }
     const baseURL = this.getBaseUrl(modelType, endpoint);
@@ -526,8 +565,12 @@ export class AIModelProvider {
       // would deny too, having its own guard.
       if (acl.status === "unavailable") return null;
 
-      if (assignments.length > 0) {
-        const assignment = assignments.sort((a, b) => (a.priority || 999) - (b.priority || 999))[0];
+      // Every enabled assignment in priority order, not only the first: a
+      // priority-1 row whose model is disabled, has no credentials or is denied
+      // to this user used to skip the priority-2 row entirely and drop to the
+      // generic fallback — any enabled model — which is the one thing an operator
+      // who wrote a second assignment was trying not to get (2026-10-12).
+      for (const assignment of assignments.sort((a, b) => (a.priority || 999) - (b.priority || 999))) {
         const model = await storage.getAiModel(assignment.modelId);
 
         // Tenant lock: only use a model the tenant actually owns or a platform-
@@ -711,7 +754,7 @@ export class AIModelProvider {
         ? model.apiKey
         : 'local-no-auth';
 
-      if (model.modelType === 'anthropic' && !model.endpoint) {
+      if (usesNativeAnthropic(model.modelType, model.endpoint)) {
         const client = this.createAnthropicClient(effectiveKey, modelHeaders(model.headers));
         await client.messages.create({
           model: modelName,
@@ -1159,7 +1202,7 @@ export class AIModelProvider {
 
     const lockedMessages = this.applyDomainLock(messages);
 
-    if (model.modelType === 'anthropic' && !model.endpoint) {
+    if (usesNativeAnthropic(model.modelType, model.endpoint)) {
       const client = this.createAnthropicClient(effectiveKey, modelHeaders(model.headers));
       const systemContent = lockedMessages.find(m => m.role === 'system')?.content;
       const nonSystemMessages = lockedMessages.filter(m => m.role !== 'system');

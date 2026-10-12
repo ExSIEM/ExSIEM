@@ -787,6 +787,7 @@ export default function AiTaskAssignmentsPage() {
             {activeDetail?.unassigned && (
               <div className="rounded-md bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 p-3">
                 <p className="text-xs font-medium text-amber-800 dark:text-amber-200">If no model is assigned</p>
+                <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">The task still runs, on the tenant's default model — any enabled model, local first, within the caller's model restrictions. Only when no model is enabled at all:</p>
                 <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">{activeDetail.unassigned}</p>
               </div>
             )}

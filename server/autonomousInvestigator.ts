@@ -398,7 +398,8 @@ interface AIAnalysisOutput {
  */
 async function runAIAnalysis(
   tenantId: string,
-  contextText: string
+  contextText: string,
+  userId?: string | null
 ): Promise<(AIAnalysisOutput & { modelUsed: string | null }) | null> {
   try {
     const result = await aiModelProvider.chat(
@@ -413,7 +414,9 @@ async function runAIAnalysis(
       // Per-investigation, high-value reasoning — auto-escalate to the next
       // enabled model on failure so an autonomous investigation isn't abandoned
       // because one model is down.
-      { tenantId, taskType: "threat_analysis_high", temperature: 0.15, maxTokens: 2000, selfHeal: true }
+      // userId: the per-user model and task restrictions apply here as on every
+      // other surface; the call used to name no user (2026-10-12).
+      { tenantId, userId, taskType: "threat_analysis_high", temperature: 0.15, maxTokens: 2000, selfHeal: true }
     );
 
     if (!result?.content) return null;
@@ -440,7 +443,8 @@ async function runAIAnalysis(
 async function runInvestigation(
   triggeredBy: "alert" | "offense",
   triggerId: string,
-  tenantId: string
+  tenantId: string,
+  userId?: string | null
 ): Promise<InvestigationReport> {
   const t0 = Date.now();
   const reportId = generateId();
@@ -681,7 +685,7 @@ async function runInvestigation(
         .join("\n"),
     ].join("\n");
 
-    const aiOutput = await runAIAnalysis(tenantId, contextSummary);
+    const aiOutput = await runAIAnalysis(tenantId, contextSummary, userId);
 
     // ── Step 9: Build final report ────────────────────────────────────────
 
@@ -693,18 +697,21 @@ async function runInvestigation(
       : undefined;
     const confidence = aiConf ?? baseConfidence;
 
-    const finalRemediationSteps = aiOutput?.remediationSteps?.length
-      ? aiOutput.remediationSteps
-      : buildRemediationSteps(iocMatches.length, attackPhases, entitySeverity, affectedAssets);
+    // Shape-checked: only `summary` and `rootCause` were, so a string in
+    // remediationSteps passed `.length` and reached the report as a list of
+    // characters (2026-10-12).
+    const stringList = (v: unknown): string[] | null =>
+      Array.isArray(v) && v.length > 0 && v.every((s) => typeof s === "string" && s.trim()) ? (v as string[]).map((s) => s.slice(0, 500)) : null;
+    const finalRemediationSteps = stringList(aiOutput?.remediationSteps)
+      ?? buildRemediationSteps(iocMatches.length, attackPhases, entitySeverity, affectedAssets);
 
-    const finalRecommendedPlaybooks = aiOutput?.recommendedPlaybooks?.length
-      ? aiOutput.recommendedPlaybooks
-      : recommendPlaybooks(attackPhases, entitySeverity, iocMatches.length);
+    const finalRecommendedPlaybooks = stringList(aiOutput?.recommendedPlaybooks)
+      ?? recommendPlaybooks(attackPhases, entitySeverity, iocMatches.length);
 
     const logPatternText = allLogText.substring(0, 2000);
 
     const attackerProfile =
-      aiOutput?.attackerProfile ||
+      (typeof aiOutput?.attackerProfile === "string" && aiOutput.attackerProfile.trim() ? aiOutput.attackerProfile.slice(0, 2000) : null) ??
       classifyAttackerProfile(mitreMapping.length, iocMatches.length, confidence, logPatternText);
 
     const summary =
@@ -838,10 +845,11 @@ async function runInvestigation(
  */
 export async function investigateAlert(
   alertId: string,
-  tenantId: string
+  tenantId: string,
+  userId?: string | null
 ): Promise<InvestigationReport> {
   log.info("Starting alert investigation", { alertId, tenantId });
-  return runInvestigation("alert", alertId, tenantId);
+  return runInvestigation("alert", alertId, tenantId, userId);
 }
 
 /**
@@ -849,10 +857,11 @@ export async function investigateAlert(
  */
 export async function investigateOffense(
   offenseId: string,
-  tenantId: string
+  tenantId: string,
+  userId?: string | null
 ): Promise<InvestigationReport> {
   log.info("Starting offense investigation", { offenseId, tenantId });
-  return runInvestigation("offense", offenseId, tenantId);
+  return runInvestigation("offense", offenseId, tenantId, userId);
 }
 
 /**

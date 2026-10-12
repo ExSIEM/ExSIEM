@@ -118,9 +118,9 @@ At 500K EPS you cannot AI-analyze every log. The **AI Analysis Sampler** (`serve
 2. **Probabilistic sampling** — `error=100%`, `warn=20%`, `info=3%`, `debug=0.5%` (configurable per tenant).
 3. **Rate cap** — Max 20 AI calls/second/tenant by default (configurable).
 
-### GPU vs CPU Routing
+### Which model answers
 
-The AI Load Balancer classifies models into a **GPU pool** (Ollama, vLLM, llamafile with local endpoints) and a **CPU pool** (OpenAI, Anthropic, custom endpoints). Heavy tasks — multi-log correlation, threat hunting, report generation — are routed to GPU models first. Lightweight tasks — single-log classification, scoring — go to CPU models first to preserve GPU capacity.
+The AI plane (`server/aiModelProvider.ts`) picks the model per task from the tenant's task assignments (Settings → AI Task Assignments), honouring per-user model and task restrictions and the monthly token budget, and prefers local models in the default fallback. There is no separate GPU/CPU pool routing: `aiAnalysisSampler`'s pool builder has no runtime caller.
 
 ---
 
@@ -262,7 +262,7 @@ Supported formats: CSV, TXT, JSON, NDJSON, syslog.
 
 ## AI Analysis Pipeline
 
-ExSIEM supports any AI model via a unified routing layer (`server/aiService.ts`):
+ExSIEM supports any AI model through the AI plane (`server/aiModelProvider.ts`); the upload/forwarder analysis and the offense summary call `server/aiService.ts` directly with the credentials of the row the plane resolved:
 
 | Model Type | Example | Notes |
 |---|---|---|
@@ -270,9 +270,9 @@ ExSIEM supports any AI model via a unified routing layer (`server/aiService.ts`)
 | `vllm` | Any HuggingFace model | GPU-accelerated inference server |
 | `llamafile` | `mistral-7b-instruct` | Single-file local model |
 | `openai` | `gpt-4o`, `gpt-4o-mini` | Cloud — requires API key |
-| `anthropic` | `claude-sonnet-4-5` | Cloud — requires API key |
+| `anthropic` | `claude-sonnet-4-6` | Cloud — requires API key |
 | `google` | `gemini-1.5-pro` | Cloud — requires API key |
-| `azure` | Any Azure OpenAI deployment | Enterprise cloud |
+| Azure OpenAI | a deployment URL registered as `openai` or `custom_api` | there is no `azure` model type in the schema |
 | `custom_api` | Any OpenAI-compatible endpoint | Self-hosted or third-party |
 
 **Ollama quickstart (local GPU/CPU):**

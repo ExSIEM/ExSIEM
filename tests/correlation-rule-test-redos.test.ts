@@ -51,18 +51,20 @@ function main() {
   ok(/.*a.*b/i.test(cap("a".repeat(10_000_000).slice(0, 10) + "b" + "a".repeat(10_000_000))) === false ||
      /.*a.*b/i.test("xaxb") === true, "a real 'a...b' still matches within the capped window");
 
-  // ── Source invariant (revert-gate): both regex cases slice to 4096 ──
+  // ── Source invariant (revert-gate): the route evaluates through the engine, whose regex cases slice to 4096 ──
+  // 2026-10-12: the route's own 60-line matcher (which carried the cap) is gone;
+  // it now compiles and evaluates through server/ruleEvaluator.ts, so the cap
+  // that protects it is the engine's. Pin both halves.
   {
     const src = readFileSync(join(process.cwd(), "server/routes/productionSiem.ts"), "utf8");
-    const anchor = src.indexOf('case "regex":        matched = cond.regex?.test(');
-    ok(anchor > 0, "found the correlation-rule test endpoint's regex evaluation");
-    const block = src.slice(anchor, anchor + 400);
-    ok(/cond\.regex\?\.test\(fieldValue\.length > 4096 \? fieldValue\.slice\(0, 4096\) : fieldValue\)/.test(block),
-      "the `regex` case caps fieldValue at 4096 before .test()");
-    ok((block.match(/fieldValue\.slice\(0, 4096\)/g) || []).length >= 2,
-      "both `regex` and `not_regex` cases apply the 4096 cap");
-    ok(!/matched = cond\.regex\?\.test\(fieldValue\) \?\? false; break;\s*\n\s*case "not_regex":\s*matched = !\(cond\.regex\?\.test\(fieldValue\) \?\? false\)/.test(src),
-      "the old un-capped `test(fieldValue)` form is gone");
+    const route = src.slice(src.indexOf('router.post("/correlation-rules/:id/test"'), src.indexOf("// ===== LOG SEARCH & RETRIEVAL ====="));
+    ok(route.length > 500, "found the correlation-rule test endpoint");
+    ok(/compileRuleBody\(body\)/.test(route) && /compileConditionChecks\(body\)/.test(route) && /matches\(compiled, entry\)/.test(route),
+      "the route compiles and evaluates through the production evaluator — no hand-written operator table");
+    ok(!/case "regex":/.test(route) && !/new RegExp\(/.test(route), "…and builds no RegExp of its own");
+    const engine = readFileSync(join(process.cwd(), "server/realtimePipeline.ts"), "utf8");
+    ok((engine.match(/s\.length > 4096 \? s\.slice\(0, 4096\) : s/g) || []).length >= 2,
+      "the engine's regex and not_regex cases cap their input at 4096 before .test()");
   }
 
   console.log("");

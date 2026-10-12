@@ -111,7 +111,21 @@ export const RULES_PACK03: SeedRule[] = [
       // alerts at two severities and an analyst had to decide which was true. The
       // credential path is the finding; an instance reading its own instance-id
       // is what cloud-init does on every boot.
-      { field: "message", operator: "regex", value: "(?i)(169\\.254\\.169\\.254[^\\n]{0,60}(latest/meta-data/iam|security-credentials|latest/api/token)|(\\bcurl|\\bwget|Invoke-WebRequest|python-requests|Go-http|\\bpowershell)[^\\n]{0,80}169\\.254\\.169\\.254|169\\.254\\.169\\.254[^\\n]{0,80}(\\bcurl|\\bwget|python-requests|Go-http|\\bpowershell)|metadata\\.google\\.internal[^\\n]{0,60}(service-accounts|\\btoken)|\\bIMDSv1\\b[^\\n]{0,40}(\\bcredential|\\btoken|\\bsteal)|(instance[\\s_-]?profile|EC2[\\s_-]?role)[^\\n]{0,30}credential[^\\n]{0,30}(\\btheft|\\bstolen|\\bexfil))" },
+      // TWO PATH-FREE BRANCHES REMOVED, and they were the ones that fired. They read
+      // `(curl|wget|Invoke-WebRequest|…)` within 80 characters of 169.254.169.254 — any
+      // HTTP client reaching the metadata address, whatever it asked for. On a cloud
+      // instance that is boot and every monitoring cycle: `instance-id`, `ami-id`,
+      // `placement/availability-zone`. Measured on the clean corpus, `curl -s
+      // http://169.254.169.254/latest/meta-data/instance-id` raised this rule — named
+      // "IMDS Abuse" — 100 times out of 100, and `Server-Side Request Forgery` beside
+      // it, for a request every instance makes about itself.
+      //
+      // Nothing is lost: the surviving branch reads the address followed by a
+      // CREDENTIAL-bearing path (`iam`, `security-credentials`, `latest/api/token`),
+      // which is the only order a URL can be written in, and the gate's existing IMDS
+      // cases all use that path. The GCP equivalent and the IMDSv1 scanner verdict are
+      // untouched. What stopped firing is an instance asking its own name.
+      { field: "message", operator: "regex", value: "(?i)(169\\.254\\.169\\.254[^\\n]{0,60}(latest/meta-data/iam|security-credentials|latest/api/token)|metadata\\.google\\.internal[^\\n]{0,60}(service-accounts|\\btoken)|\\bIMDSv1\\b[^\\n]{0,40}(\\bcredential|\\btoken|\\bsteal)|(instance[\\s_-]?profile|EC2[\\s_-]?role)[^\\n]{0,30}credential[^\\n]{0,30}(\\btheft|\\bstolen|\\bexfil))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

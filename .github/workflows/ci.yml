@@ -420,6 +420,19 @@ jobs:
       # do, with the model mocked.
       - name: Natural-language surfaces (SOAR triggers fire, rule drafts validated before apply, analyst says who planned)
         run: npx tsx tests/nl-surfaces-contracts.test.ts
+      # The AI reply parser invents no threat from prose; upload/forwarder
+      # fallbacks are labelled rule-based; the offense summary names its model
+      # and caches only a model's answer.
+      - name: AI analysis says who found it
+        run: npx tsx tests/ai-analysis-says-who-found-it.test.ts
+      # The correlation window is minutes in the API, the editor, the card,
+      # ruleLogic and the engine's column, and every reader sees the column.
+      - name: Correlation window is one unit
+        run: npx tsx tests/correlation-window-one-unit.test.ts
+      # The install documents describe commands that run: compose pass-through,
+      # the PM2 file, the login field, the ports, the secrets each path needs.
+      - name: Install documents say what runs
+        run: npx tsx tests/install-docs-say-what-runs.test.ts
       # Source-aware discovery registers only ExQL-queryable, typed, capped
       # fields; the extraction/inference machinery is pure and pinned here.
       - name: Field discovery (path extraction, type inference, exclusions, cap, route wiring)

@@ -1691,13 +1691,15 @@ function prepareRule(row: RuleRow, tenantId: string): PreparedRule {
       const r = compileConditionRegex(value);
       regex = r.regex;
       if (!r.regex) {
-        // Only a POSITIVE regex being uncompilable makes the rule inert: a
-        // `not_regex` with regex undefined evaluates `!regexTest(undefined, s)`
-        // which is permissive, so the rule still fires — it just stops excluding.
-        // Reporting that as "inert" would be false; reporting nothing would hide
-        // a silently-disabled exclusion. So: inert for regex, warning for not_regex.
-        if (operator === "regex") { inert = true; inertReason = r.inertReason; inertReasons.push(`condition ${i} (${field} regex): ${r.inertReason}`); }
-        else { inertReasons.push(`condition ${i} (${field} not_regex): ${r.inertReason} — the exclusion silently does nothing, so this rule fires on cases it was written to ignore`); }
+        // Either operator being refused makes the rule inert. The engine fails
+        // CLOSED on a refused not_regex (realtimePipeline compileRule: the check
+        // is `() => false`, V89-003), so the rule never fires; this report used
+        // to say it "still fires — it just stops excluding", which described the
+        // permissive behaviour that V89-003 removed (2026-10-12).
+        inert = true; inertReason = r.inertReason;
+        inertReasons.push(operator === "regex"
+          ? `condition ${i} (${field} regex): ${r.inertReason}`
+          : `condition ${i} (${field} not_regex): ${r.inertReason} — the engine refuses the pattern, the condition never matches, and this rule never fires until it is fixed`);
       }
     }
     conditionMeta.push({ index: i, field, operator, inert, inertReason });

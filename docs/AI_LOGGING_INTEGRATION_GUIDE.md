@@ -1,5 +1,7 @@
 # AI Logging Integration Guide
 
+> **Status (2026-10-12):** the middleware this guide describes, `server/middleware/ai-logging.ts`, is not wired into the server — nothing imports it, and `OffenseSummaryLogger` is not what the offense summary route uses. The live inference record is the `ai_inference_events` table, written by the AI plane (`server/aiModelProvider.ts`) for every call that goes through it. Treat the examples below as a design, not as what runs.
+
 This guide demonstrates how to integrate the comprehensive AI logging middleware with ExSIEM's existing AI services and endpoints.
 
 ## Overview

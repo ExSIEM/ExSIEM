@@ -85,6 +85,8 @@ export interface AIResultMessage {
   mitreTechnique: string;
   confidence: number;
   recommendedAction: string;
+  /** False when the circuit was open, the tenant was over budget or the group failed and the heuristics scored it. */
+  aiUsed?: boolean;
 }
 
 // ── Client ────────────────────────────────────────────────────────────────────

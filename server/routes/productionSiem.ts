@@ -28,6 +28,7 @@ import { createChildLogger } from "../logger";
 import { encryptWebhookEndpoint, decryptWebhookEndpoint, requestTenantId } from "../security";
 import { encryptConfigSecrets } from "../integrationRoutes";
 import { isSafeRegex } from "../customParserEngine";
+import { compileRuleBody, compileConditionChecks, matches, entryFromRawLine, loadReferenceSetsIfUsed } from "../ruleEvaluator";
 import { registerRuleEvaluationRoutes } from "./ruleEvaluationRoutes";
 import { registerCorrelationRuleListRoutes } from "./correlationRuleListRoutes";
 import { presentCorrelationRule } from "../correlationRulePresenter";
@@ -251,8 +252,8 @@ const alertEscalateSchema = z.object({ escalatedTo: z.string().max(255).optional
 // edit (server/correlationRuleLogic.ts).
 const ruleLogicSchema = z.object({
   conditions: z.array(z.record(z.unknown())).optional().default([]).superRefine(refineRuleConditions),
-  timeWindow: z.number().optional().default(300),
-  threshold: z.number().optional().default(1),
+  timeWindow: z.number().int().min(1).max(10080).optional(),
+  threshold: z.number().int().min(1).optional(),
   groupBy: z.string().max(100).nullable().optional(),
   uniqueField: z.string().max(100).nullable().optional(),
   customExpression: customExpressionSchema,
@@ -266,7 +267,7 @@ const correlationRuleSchema = z.object({
   severity: z.enum(['critical', 'high', 'medium', 'low']).optional().default('medium'),
   category: z.string().max(100).optional().default('threat_detection'),
   conditions: z.array(z.record(z.unknown())).optional().default([]).superRefine(refineRuleConditions),
-  timeWindow: z.number().int().min(1).max(86400).optional().default(300),
+  timeWindow: z.number().int().min(1).max(10080).optional(),
   threshold: z.number().int().min(1).optional().default(1),
   mitreTechniqueIds: z.array(z.string()).optional(),
   mitreAttackIds: z.array(z.string()).optional(),
@@ -1235,85 +1236,46 @@ router.post("/correlation-rules/:id/test", isAuthenticated, enforceTenantIsolati
 
     if (!rule) return res.status(404).json({ error: "Rule not found" });
 
-    // Accept: { log: {...} }, { logSample: "raw string" }, or the body itself as a log object
-    let sampleLog: Record<string, string>;
+    // Accept: { log: {...} }, { logSample: "raw string" }, or the body itself as a log object.
+    // A raw line is parsed and normalised exactly as ingest would (entryFromRawLine);
+    // an object is taken as the stored row it claims to be.
+    const now = new Date();
+    let entry: any;
     if (req.body?.log && typeof req.body.log === "object") {
-      sampleLog = req.body.log;
+      entry = { ...req.body.log, tenantId };
     } else if (typeof req.body?.logSample === "string") {
-      // Parse raw log string: extract key=value pairs; full line always stays as "message"
-      const raw = req.body.logSample.split("\n")[0]; // use first line for server-side test
-      sampleLog = { message: raw };
-      const kv = /(\w+)=["']?([^"'\s,;]+)["']?/g;
-      let m: RegExpExecArray | null;
-      while ((m = kv.exec(raw)) !== null) {
-        const k = m[1].toLowerCase();
-        if (k !== "message") sampleLog[k] = m[2]; // never override full message
-      }
+      entry = entryFromRawLine(req.body.logSample.split("\n")[0], tenantId, now);
     } else if (req.body && typeof req.body === "object" && Object.keys(req.body).length > 0) {
-      sampleLog = req.body as Record<string, string>;
+      entry = { ...(req.body as Record<string, unknown>), tenantId };
     } else {
       return res.status(400).json({ error: "Provide { log: {...} } or { logSample: 'raw log line' }" });
     }
 
-    // Compile the rule's conditions the same way realtimePipeline does
-    const conditions: any[] = (rule.conditions as any[]) || [];
-    const ruleLogic: any = (rule.ruleLogic as any) || {};
-
-    function safeRegex(pattern: string): RegExp | undefined {
-      if (!pattern) return undefined;
-      const cleaned = pattern.replace(/^\(\?[imsx]+\)/i, "");
-      // Use the canonical ReDoS guard (nested-quantifier walk + 500-char cap),
-      // matching realtimePipeline — a naked new RegExp on an unsafe rule pattern
-      // backtracks catastrophically when tested against a crafted log line.
-      if (!isSafeRegex(cleaned)) return undefined;
-      try { return new RegExp(cleaned, "i"); } catch { return undefined; }
+    // The PRODUCTION evaluator (server/ruleEvaluator.ts): the compiled rule and
+    // operator table the engine fires on, and the per-condition checks the
+    // unsaved-rule tester shows. This route carried a 60-line matcher of its own
+    // that disagreed with the engine — an unknown operator matched as `contains`,
+    // contains_any / in_referenceset and their negations fell into that default,
+    // a missing field fell back to the message, a refused not_regex evaluated
+    // TRUE, and no payload or ExNorm field resolved — so "match" here and "fires"
+    // in production were different questions (2026-10-12). The engine's own
+    // regex evaluation caps its input at 4 KB, which is what kept this route safe.
+    const body: any = { ...rule, tenantId };
+    let compiled: ReturnType<typeof compileRuleBody>;
+    let checks: ReturnType<typeof compileConditionChecks>;
+    try {
+      compiled = compileRuleBody(body);
+      checks = compileConditionChecks(body);
+    } catch (err: any) {
+      return res.status(400).json({ error: "Rule cannot be evaluated", message: err?.message ?? String(err) });
     }
-
-    const compiled = conditions.map((c: any) => ({
-      field: c.field || "message",
-      operator: c.operator || "contains",
-      value: c.value || "",
-      regex: c.operator === "regex" || c.operator === "not_regex" ? safeRegex(c.value) : undefined,
-    }));
-
-    // Evaluate each condition
-    const results = compiled.map((cond: any) => {
-      const raw = (sampleLog as any)[cond.field];
-      const fieldValue = String(raw ?? sampleLog.message ?? "");
-      const lower = fieldValue.toLowerCase();
-      const condLower = cond.value.toLowerCase();
-      let matched = false;
-      switch (cond.operator) {
-        case "contains":     matched = lower.includes(condLower); break;
-        case "not_contains": matched = !lower.includes(condLower); break;
-        case "equals":       matched = fieldValue === cond.value; break;
-        case "not_equals":   matched = fieldValue !== cond.value; break;
-        case "starts_with":  matched = lower.startsWith(condLower); break;
-        case "ends_with":    matched = lower.endsWith(condLower); break;
-        // Cap the regex input at 4 KB, mirroring the ingest hot path
-        // (realtimePipeline.ts). safeRegex/isSafeRegex intentionally PERMITS degree-2
-        // greedy patterns (e.g. `.*a.*b`) because the call-site is expected to bound
-        // input length — that O(n^2) is super-quadratic on a ~10 MB attacker-supplied
-        // sampleLog.message, freezing the shared event loop for every tenant. This
-        // test endpoint never capped, breaking the invariant; a detection marker
-        // appears well within 4 KB.
-        case "regex":        matched = cond.regex?.test(fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue) ?? false; break;
-        case "not_regex":    matched = !(cond.regex?.test(fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue) ?? false); break;
-        case "gt":           matched = Number(fieldValue) > Number(cond.value); break;
-        case "lt":           matched = Number(fieldValue) < Number(cond.value); break;
-        case "gte":          matched = Number(fieldValue) >= Number(cond.value); break;
-        case "lte":          matched = Number(fieldValue) <= Number(cond.value); break;
-        case "in":           matched = cond.value.split(",").map((v: string) => v.trim().toLowerCase()).includes(lower); break;
-        case "not_in":       matched = !cond.value.split(",").map((v: string) => v.trim().toLowerCase()).includes(lower); break;
-        case "exists":       matched = raw !== undefined && raw !== null && raw !== ""; break;
-        case "not_exists":   matched = raw === undefined || raw === null || raw === ""; break;
-        default:             matched = lower.includes(condLower);
-      }
-      return { field: cond.field, operator: cond.operator, value: cond.value, fieldValue, matched };
+    await loadReferenceSetsIfUsed(body);
+    const results = checks.map((check) => {
+      const v = check(entry);
+      return { field: v.field, operator: v.operator, value: v.value, fieldValue: String(entry[v.field] ?? entry.normalizedPayload?.[v.field] ?? ""), matched: v.pass };
     });
-
-    const allMatch = results.every((r: any) => r.matched);
-    const threshold = ruleLogic.threshold || 1;
+    const allMatch = matches(compiled, entry);
+    const threshold = compiled.threshold;
 
     res.json({
       ruleId: rule.id,
@@ -1324,7 +1286,7 @@ router.post("/correlation-rules/:id/test", isAuthenticated, enforceTenantIsolati
       wouldFire: allMatch && threshold <= 1,
       threshold,
       timeWindowMinutes: rule.timeWindowMinutes,
-      groupBy: ruleLogic.groupBy || null,
+      groupBy: compiled.groupByField ?? null,
       conditions: results,
       note: threshold > 1
         ? `Rule requires ${threshold} matches within ${rule.timeWindowMinutes} min window — single-event test shows condition match only`
@@ -2499,7 +2461,7 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
       // The refusals the engine's limits dictate (server/correlationRuleValidation.ts),
       // then the MITRE id shape; an id the library does not know is a warning on the response.
       const d = validation.data as any;
-      const refusal = unsupportedRuleRefusal(d.conditions?.length ? d.conditions : d.ruleLogic?.conditions, d.groupBy, d.uniqueField)
+      const refusal = unsupportedRuleRefusal(d.conditions?.length ? d.conditions : d.ruleLogic?.conditions, d.groupBy ?? d.ruleLogic?.groupBy, d.uniqueField ?? d.ruleLogic?.uniqueField) // nested too: the editor sends grouping only inside ruleLogic (2026-10-12)
         ?? techniqueIdRefusal(d.mitreTechniqueIds ?? d.mitreAttackIds);
       if (refusal) return res.status(400).json(refusal);
     }
@@ -2531,9 +2493,9 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
     // one must not have its edit overridden by the stale mirror.
     const nestedThresholdSent = req.body?.ruleLogic?.threshold !== undefined;
     const explicitThreshold = (req.body?.threshold !== undefined && !nestedThresholdSent) ? threshold : undefined;
-    const baseLogic: any = ruleLogic
-      ? { ...ruleLogic }
-      : { conditions: conditions ?? [], timeWindow: timeWindow ?? 5, customExpression: "" };
+    // One unit, one number: the window is MINUTES (the engine reads time_window_minutes), a nested-only value reaches the column, and ruleLogic.timeWindow mirrors the column so every reader agrees (2026-10-12).
+    const windowMinutes: number = timeWindow ?? ruleLogic?.timeWindow ?? 5;
+    const baseLogic: any = { ...(ruleLogic ?? { conditions: conditions ?? [], customExpression: "" }), timeWindow: windowMinutes };
     if (explicitThreshold !== undefined || baseLogic.threshold === undefined) {
       baseLogic.threshold = explicitThreshold ?? threshold ?? 1;
     }
@@ -2547,7 +2509,7 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
       outputSeverity: severity || 'medium',
       outputCategory: category || 'threat_detection',
       mitreTechniqueIds: mitreTechniqueIds || mitreAttackIds || [],
-      timeWindowMinutes: timeWindow || ruleLogic?.timeWindow || 5,
+      timeWindowMinutes: windowMinutes,
       conditions: (conditions?.length ? conditions : null) ?? ruleLogic?.conditions ?? [],
       ruleLogic: persistedRuleLogic || null,
     }).returning();
@@ -2589,7 +2551,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
       // The refusals the engine's limits dictate (server/correlationRuleValidation.ts),
       // then the MITRE id shape; an id the library does not know is a warning on the response.
       const d = validation.data as any;
-      const refusal = unsupportedRuleRefusal(d.conditions?.length ? d.conditions : d.ruleLogic?.conditions, d.groupBy, d.uniqueField)
+      const refusal = unsupportedRuleRefusal(d.conditions?.length ? d.conditions : d.ruleLogic?.conditions, d.groupBy ?? d.ruleLogic?.groupBy, d.uniqueField ?? d.ruleLogic?.uniqueField) // nested too: the editor sends grouping only inside ruleLogic (2026-10-12)
         ?? techniqueIdRefusal(d.mitreTechniqueIds ?? d.mitreAttackIds);
       if (refusal) return res.status(400).json(refusal);
     }
@@ -2620,8 +2582,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
     // Same as create: an edit that changes only the grouping must reach ruleLogic.
     // When the payload sends groupBy/uniqueField WITHOUT a ruleLogic, the stored
     // ruleLogic is the base — merging onto `undefined` would drop whatever else
-    // it holds (conditions, timeWindow) and turn a grouping edit into a partial
-    // wipe. Read it only in that case, so the common path keeps one round-trip.
+    // it holds (conditions, timeWindow) and turn a grouping edit into a partial wipe.
     // The row as it is BEFORE this change: the version history diffs against
     // it, and a rule that predates the history (seeded, or older than this
     // feature) gets its baseline captured from it on first edit.
@@ -2631,7 +2592,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
     if (!previousRow) {
       return res.status(404).json({ error: "Rule not found" });
     }
-    if (ruleLogic !== undefined || groupBy !== undefined || uniqueField !== undefined || threshold !== undefined) {
+    if (ruleLogic !== undefined || groupBy !== undefined || uniqueField !== undefined || threshold !== undefined || timeWindow !== undefined) {
       // A PATCH merges INTO the stored ruleLogic: a key the client did not send
       // (sigmaId, provenance, suppressedUntil, the threshold beside a grouping
       // edit) survives; null clears; a value replaces.
@@ -2641,6 +2602,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
       if (threshold !== undefined && req.body?.ruleLogic?.threshold === undefined) {
         base = { ...(base && typeof base === "object" ? base : {}), threshold };
       }
+      if (updateFields.timeWindowMinutes !== undefined) base = { ...(base && typeof base === "object" ? base : {}), timeWindow: updateFields.timeWindowMinutes }; // the column, mirrored
       updateFields.ruleLogic = mergeGroupingIntoRuleLogic(base, groupBy, uniqueField);
     }
 
@@ -4924,8 +4886,8 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
     // Build search conditions from query text
     const conditions: any[] = [eq(securityLogs.tenantId, tenantId)];
 
-    // Parse structured query tokens: severity:high, source:firewall, ip:10.0.0.1
-    const tokens = query.match(/(\w+):(\S+)/g) || [];
+    // Structured tokens are the KNOWN names only (severity:high, source:firewall, ip:10.0.0.1): `(\w+):` matched a time ("10:15"), a URL or a MAC, forcing structured mode and silently dropping the token (2026-10-12).
+    const tokens = query.match(/\b(?:severity|level|source|ip|src|category|cat|after|before):(\S+)/gi) || [];
     let freeText = query;
 
     // ── V71-AI-003: genuinely AI-assisted for natural language ──────────────

@@ -881,6 +881,28 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // are what a backup product and its monitoring script do every night on the same
   // host, inside one 30-minute window. Added to let the threshold bench answer whether
   // that fills the window, which no single-event bench can see.
+  // THE LINUX SERVER DOING ITS JOB. Each of these is the benign twin of a record that
+  // now raises an alert, and the discriminator is named in the rule beside it.
+  { id: "curl-pipe-sh-vendor-installer", bucket: "clean", why: "The documented way to install Docker, and rustup and nvm say the same thing: HTTPS to a named domain. An administrator doing that is not a finding, which is why the rule requires plain HTTP or a bare IP address.",
+    line: `<13>Oct 12 12:0{i}:00 web1 audit[1300]: type=EXECVE msg=audit(1762860000.{i}:920): argc=3 a0="bash" a1="-c" a2="curl -fsSL https://get.docker.com | sh" exe="/usr/bin/bash" auid=1001` },
+  { id: "curl-pipe-sh-rustup", bucket: "clean", why: "…and the Rust toolchain installer, the same shape over HTTPS to a named host.",
+    line: `<13>Oct 12 12:1{i}:00 web1 audit[1301]: type=EXECVE msg=audit(1762860600.{i}:921): argc=3 a0="bash" a1="-c" a2="curl -sSf https://sh.rustup.rs | sh -s -- -y" exe="/usr/bin/bash" auid=1001` },
+  { id: "curl-fetch-no-pipe", bucket: "clean", why: "…and a plain fetch over plain HTTP to a file, with no pipe into a shell at all, which is most of what curl is used for. The first version of this decoy used the cloud metadata address and found a different defect — see imds-instance-id-fetch.",
+    line: `<13>Oct 12 12:2{i}:00 web1 audit[1302]: type=EXECVE msg=audit(1762861200.{i}:922): argc=5 a0="curl" a1="-s" a2="http://repo.corp.example/pkg/app-{i}.tar.gz" a3="-o" a4="/tmp/app.tar.gz" exe="/usr/bin/curl" auid=1001` },
+  { id: "imds-instance-id-fetch", bucket: "clean", why: "An instance asking the metadata service for its own name. Every cloud instance does this at boot and in every monitoring cycle, and it raised `Cloud Instance Metadata Service (IMDS) Abuse` 100/100 until the two path-free branches were removed — the surviving branch needs a credential-bearing path.",
+    line: `<13>Oct 12 12:3{i}:00 web1 audit[1310]: type=EXECVE msg=audit(1762862000.{i}:925): argc=5 a0="curl" a1="-s" a2="http://169.254.169.254/latest/meta-data/instance-id" a3="-o" a4="/tmp/id" exe="/usr/bin/curl" auid=4294967295` },
+  { id: "authorized-keys-by-ansible", bucket: "clean", why: "Config management deploying an SSH key, which is how keys are meant to arrive. The acting binary is the distinction between this and somebody editing the file by hand.",
+    line: `<13>Oct 12 03:0{i}:00 web1 audit[1230]: type=PATH msg=audit(1762822800.{i}:910): item=0 name="/home/deploy/.ssh/authorized_keys" inode=229{i} mode=0100600 ouid=1002 nametype=NORMAL exe="/usr/bin/ansible-playbook" comm="ansible" auid=0 key="ssh_keys"` },
+  { id: "authorized-keys-read-by-sshd", bucket: "clean", why: "…and sshd READING authorized_keys, which happens on every single key-based login on every server.",
+    line: `<13>Oct 12 09:1{i}:00 web1 audit[1250]: type=PATH msg=audit(1762848540.{i}:912): item=0 name="/home/jdoe/.ssh/authorized_keys" nametype=NORMAL exe="/usr/sbin/sshd" comm="sshd" auid=4294967295` },
+  { id: "systemd-unit-installed-by-dpkg", bucket: "clean", why: "A package installing its own systemd unit. Every `apt upgrade` does this, and without the package-manager exclusion it raised a HIGH titled 'Malicious Systemd Service Unit Created'.",
+    line: `<13>Oct 12 03:1{i}:00 web1 audit[1231]: type=PATH msg=audit(1762823100.{i}:911): item=0 name="/etc/systemd/system/node_exporter.service" inode=450{i} mode=0100644 ouid=0 nametype=CREATE exe="/usr/bin/dpkg" comm="dpkg" auid=0` },
+  { id: "systemctl-enable-on-linux", bucket: "policy", why: "Enabling a systemd unit, which `Systemd Service Persistence on Linux` alerts on by design — a unit being enabled is worth seeing on a server. What it must NOT do is raise a Windows service-installation alert, which it did until the Linux branch was removed from that rule.",
+    line: `<13>Oct 12 09:0{i}:00 web1 audit[1227]: type=EXECVE msg=audit(1762848330.{i}:907): argc=4 a0="systemctl" a1="enable" a2="--now" a3="node_exporter.service" exe="/usr/bin/systemctl" auid=0 uid=0` },
+  // auditd file-watch volume, for the threshold question no single-event bench can see:
+  // `Abnormal Data Access Volume by User` matches a PATH record and counts 100 per user.
+  { id: "auditd-path-watch-routine", bucket: "clean", why: "An auditd file watch reporting ordinary config reads. A busy server emits these continuously, and the volumetric access rule matches the shape — so the threshold bench is what decides whether a normal day fills its window.",
+    line: `<13>Oct 12 13:{i}0:00 web1 audit[14{i}0]: type=PATH msg=audit(1762866000.{i}:93{i}): item=0 name="/etc/hosts" inode=99{i} mode=0100644 ouid=0 nametype=NORMAL exe="/usr/sbin/nginx" comm="nginx" auid=4294967295` },
   // The READ-ONLY twin of each verb added this release. Reading a service's state,
   // querying the change journal or getting recovery options changes nothing, and each
   // of these is one word away from the record that now raises a critical.

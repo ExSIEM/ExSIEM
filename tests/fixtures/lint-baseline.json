@@ -1,9 +1,9 @@
 {
-  "total": 3369,
+  "total": 3367,
   "byRule": {
     "@typescript-eslint/no-floating-promises": 400,
     "@typescript-eslint/no-misused-promises": 1944,
-    "@typescript-eslint/no-unused-vars": 843,
+    "@typescript-eslint/no-unused-vars": 842,
     "eqeqeq": 3,
     "no-async-promise-executor": 1,
     "no-case-declarations": 2,
@@ -13,7 +13,7 @@
     "no-loss-of-precision": 1,
     "no-sparse-arrays": 3,
     "no-unused-vars": 25,
-    "no-useless-assignment": 80,
+    "no-useless-assignment": 79,
     "no-useless-catch": 2,
     "prefer-const": 59
   },
@@ -134,7 +134,7 @@
     "client/src/pages/suppression-rules.tsx": 3,
     "client/src/pages/system-health.tsx": 8,
     "client/src/pages/tenants.tsx": 11,
-    "client/src/pages/threat-hunting.tsx": 28,
+    "client/src/pages/threat-hunting.tsx": 27,
     "client/src/pages/threat-intel.tsx": 13,
     "client/src/pages/threat-rules.tsx": 2,
     "client/src/pages/ueba.tsx": 12,
@@ -284,7 +284,7 @@
     "server/routes/ori.ts": 16,
     "server/routes/performance.ts": 9,
     "server/routes/playbooks.ts": 18,
-    "server/routes/productionSiem.ts": 226,
+    "server/routes/productionSiem.ts": 225,
     "server/routes/referenceSets.ts": 16,
     "server/routes/reportTemplates.ts": 12,
     "server/routes/retentionPolicies.ts": 16,

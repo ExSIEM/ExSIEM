@@ -17,9 +17,11 @@
  * Run: npx tsx tests/upload-ai-threat-clamp.test.ts
  */
 if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgresql://t:t@localhost:5432/t";
-if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "x".repeat(48);
+// A repeated-character stub is now refused at import as low-entropy (securityHardening); a random one is not.
+if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = randomBytes(32).toString("hex");
 if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "0".repeat(64);
 
+import { randomBytes } from "crypto";
 import { readFileSync } from "fs";
 import { join } from "path";
 import { readRouteSource } from "./_route-source";

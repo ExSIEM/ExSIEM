@@ -123,7 +123,7 @@ export function extractAssistantText(data: any): string {
   return "";
 }
 
-function parseThreatsFromContent(content: string): ThreatInsight[] {
+export function parseThreatsFromContent(content: string): ThreatInsight[] {
   // Strip markdown code fences if present
   let cleaned = content.replace(/```json?\s*/gi, "").replace(/```\s*/g, "").trim();
 
@@ -158,26 +158,15 @@ function parseThreatsFromContent(content: string): ThreatInsight[] {
     }
   } catch {}
 
-  // Try 4: Extract structured threat info from plain text (only if high-confidence keywords present)
-  const threatKeywords = /(?:critical|high|malicious|exploit|ransomware|trojan|c2|exfiltration|credential.?dump|brute.?force|lateral.?movement)/i;
-  if (content.length > 50 && threatKeywords.test(content)) {
-    // Determine severity from content
-    const severity = /critical|ransomware|credential.?dump/i.test(content) ? "critical"
-      : /high|exploit|trojan|c2|exfiltration/i.test(content) ? "high"
-      : /malicious|brute.?force|lateral/i.test(content) ? "medium" : "low";
-
-    return [{
-      title: "AI Threat Detection",
-      description: content.substring(0, 800),
-      category: "threat_detection",
-      severity,
-      confidence: "70.0",
-      threatScore: severity === "critical" ? "9.0" : severity === "high" ? "7.0" : "5.0",
-      iocCount: 0,
-      mispTags: ["ai-analysis"],
-    }];
-  }
-
+  // No structured threats in the reply. A "Try 4" used to live here that turned
+  // ANY reply over 50 characters containing high/critical/exploit/c2/brute force…
+  // into one threat titled "AI Threat Detection", severity read off the
+  // keywords — so the prose "No critical or high severity threats were
+  // identified" became a critical finding at score 9.0, the offense summary
+  // served it as model analysis at confidence 0.9 (around the synthesis guard),
+  // and the upload path auto-created a critical offense from it. A plain-text
+  // reply is prose: the caller gets it as rawContent and judges prose as prose
+  // (2026-10-12).
   return [];
 }
 

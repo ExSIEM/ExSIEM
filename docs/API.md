@@ -485,7 +485,7 @@ Natural-language search across logs (analyst+, AI rate limit; queries are audit-
 
 `POST /api/logs/search`, `POST /api/log-search`, and `POST /api/siem/logs/search` are `307` redirects to this endpoint.
 
-`POST /api/siem/ai-log-search` is the older **token-and-intent search**, kept for API callers: a `severity:` / `source:` / `ip:` / `category:` / `after:` / `before:` DSL inside the query string runs exactly (`mode: "structured"`); a token-less sentence of three or more words is translated by the tenant's `log_search` model into a strict JSON filter (`mode: "ai"`, `modelInvoked: true`, `normalizedFilters`, `interpretation`), with model-inferred `source`/`category` facets relaxed on a zero result and the evidence returned as a marked fallback (`queryRewrite`, `fallbackRows`); when no model answers, a literal substring search runs and the response says so (`mode: "literal_fallback"`). It does not use ExQL, the ExNorm fields or the built-in translator — new integrations should call `POST /api/logs/ai-search` above, which the Log Search page uses.
+`POST /api/siem/ai-log-search` is the older **token-and-intent search**, kept for API callers: a `severity:` / `source:` / `ip:` / `category:` / `after:` / `before:` DSL inside the query string runs exactly (`mode: "structured"`); a token-less sentence of three or more words is translated by the tenant's `log_search` model into a strict JSON filter (`mode: "ai"`, `modelInvoked: true`, `normalizedFilters`, `interpretation`), with model-inferred `source`/`category` facets relaxed on a zero result and the evidence returned as a marked fallback (`queryRewrite`, `fallbackRows`); when no model answers, a literal substring search runs and the response says so (`mode: "literal_fallback"`). It does not use ExQL, the ExNorm fields or the built-in translator; `dateRange` and `storageBackend` are accepted for compatibility and ignored (only the local database is searched, over the window the intent names). New integrations should call `POST /api/logs/ai-search` above, which the Log Search page uses.
 
 ### Saved Searches
 
@@ -590,7 +590,7 @@ POST   /api/siem/correlation-rules/ai-generate     — draft a rule from natural
 POST   /api/siem/correlation-rules/:id/suppress    — attach a suppression window (content_developer+)
 ```
 
-**Create request:** `{ "name" (required), "description"?, "ruleType"?: "threshold|sequence|aggregation|pattern_match|baseline_deviation", "severity"?: "medium", "category"?, "conditions"?: [...], "timeWindow"?: 1–86400 (seconds, default 300), "threshold"?, "groupBy"?, "uniqueField"?, "mitreTechniqueIds"?, "ruleLogic"? }`. Conditions using `regex`/`not_regex` operators are rejected unless the pattern passes the ReDoS safety check (rules run on the ingest hot path).
+**Create request:** `{ "name" (required), "description"?, "ruleType"?: "threshold|sequence|aggregation|pattern_match|baseline_deviation", "severity"?: "medium", "category"?, "conditions"?: [...], "timeWindow"?: 1–10080 (MINUTES — stored as `timeWindowMinutes`, the column the engine reads; `ruleLogic.timeWindow` is accepted too and means the same; omitted → 5), "threshold"?, "groupBy"?, "uniqueField"?, "mitreTechniqueIds"?, "ruleLogic"? }`. Conditions using `regex`/`not_regex` operators are rejected unless the pattern passes the ReDoS safety check (rules run on the ingest hot path).
 
 `threshold`, `groupBy` and `uniqueField` may be given at the top level or inside `ruleLogic` — the engine compiles from `ruleLogic`, and the server folds the top-level values into it (synthesising a `ruleLogic` when none is sent). A top-level and nested `groupBy`/`uniqueField` that disagree are a `400 Conflicting grouping`; for `threshold` an explicitly sent nested value wins. On `PATCH`, grouping fields merge into the stored `ruleLogic` (patching one does not erase the other), and `null` clears a grouping field. Every read (`GET` list, `GET /:id`, and the create/patch responses) mirrors `threshold`, `groupBy` and `uniqueField` to the top level.
 
@@ -734,7 +734,7 @@ DELETE /api/offenses/:id     — delete
 
 ```
 GET  /api/offenses/:offenseId/logs         — associated logs
-POST /api/offenses/:offenseId/ai-summary   — AI summary + recommended actions + IOCs + MITRE techniques
+POST /api/offenses/:offenseId/ai-summary   — markdown risk assessment + recommended actions: { summary, generatedBy: "model"|"template", model, modelInvoked, cached }; the model is the incident_response assignment for the calling user, the template when none is usable
 ```
 
 **Notes** (analyst+ to write):

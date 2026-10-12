@@ -595,9 +595,13 @@ function EvidenceTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () => voi
   });
 
   const analyzeMutation = useMutation({
-    mutationFn: () => apiJson<{ analysis: string }>(`/api/threat-hunts/${hunt.id}/analyze`, "POST", {}),
+    mutationFn: () => apiJson<{ analysis: string; analysisSource?: "model" | "rule-based"; fallbackReason?: string | null }>(`/api/threat-hunts/${hunt.id}/analyze`, "POST", {}),
     onSuccess: (data) => {
-      toast({ title: "Analysis complete", description: "AI analysis has been generated." });
+      // Say who wrote it. The toast used to read "AI analysis has been
+      // generated" for the rule-based fallback too (2026-10-12).
+      toast(data.analysisSource === "rule-based"
+        ? { title: "Analysis complete (rule-based)", description: `No model wrote this — ${data.fallbackReason ?? "the built-in summary ran instead"}.` }
+        : { title: "Analysis complete", description: "The assigned model's assessment has been saved to the hunt." });
       queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts", hunt.id] });
       onUpdate();
     },
@@ -762,7 +766,15 @@ function EvidenceTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () => voi
         )}
 
         {hunt.aiAnalysis && !analyzeMutation.isPending && (
-          <div className="bg-muted/50 rounded-md p-3 border">
+          <div className="bg-muted/50 rounded-md p-3 border space-y-2">
+            {/* The stored text carries no source field; the rule-based fallback
+                writes its own heading, which is the one durable marker. */}
+            {hunt.aiAnalysis.startsWith("## Threat Hunt Analysis (Rule-Based)") && (
+              <div className="text-xs rounded border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200" data-testid="hunt-analysis-rule-based-notice">
+                <span className="font-medium">Written by the built-in rule-based summary, not a model.</span>{" "}
+                Counts and relevance over the evidence you collected; run Analyze again once a model is assigned to threat analysis for a model's assessment.
+              </div>
+            )}
             <pre className="text-xs whitespace-pre-wrap font-sans leading-relaxed">
               {hunt.aiAnalysis}
             </pre>

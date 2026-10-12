@@ -1852,7 +1852,20 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // observable is a request PARAMETER whose VALUE points at the cloud
       // metadata service, at loopback, or at a non-HTTP scheme -- and a health
       // check FROM 127.0.0.1 is not a request TO it.
-      { field: "message", operator: "regex", value: "(?i)([?&][a-z_]{0,16}(url|uri|target|dest|redirect|src|feed|proxy|callback|host)\\s{0,2}=\\s{0,2}[^\\n\"&\\s]{0,20}(169\\.254\\.169\\.254|metadata\\.google\\.internal|127\\.0\\.0\\.1|\\blocalhost|\\[::1\\]|0\\.0\\.0\\.0|file:|dict:|gopher:|ldap:)|(169\\.254\\.169\\.254|metadata\\.google\\.internal)[^\\n]{0,60}(latest/meta-data|computeMetadata|instance/service-acc)|\\bSSRF\\b[^\\n]{0,24}(attempt|block|detect|payload|attack)|(block|deny|alert|waf)[^\\n]{0,24}\\bSSRF\\b|server[\\s_-]side[\\s_-]request[\\s_-]forger)" },
+      // THE METADATA BRANCH NEEDED A CREDENTIAL PATH, and did not have one. It read the
+      // metadata address followed by `latest/meta-data` — ANY metadata path — so an
+      // instance asking its own `instance-id`, which every cloud instance does at boot
+      // and in every monitoring cycle, was reported as a forged server-side request.
+      // Nothing in that shape says a request was forged: branch one does, because it
+      // reads the address inside a `?url=`/`?target=` PARAMETER, which is what SSRF
+      // looks like. Measured on the clean corpus at 100/100, found by the same decoy
+      // that found the matching over-breadth in `Cloud Instance Metadata Service (IMDS)
+      // Abuse` — two rules, one shape, same release.
+      //
+      // Now reads the paths that carry credentials: `security-credentials`,
+      // `latest/api/token`, GCP's `instance/service-accounts`. `latest/meta-data/iam`
+      // was dropped as redundant, since the IAM path contains `security-credentials`.
+      { field: "message", operator: "regex", value: "(?i)([?&][a-z_]{0,16}(url|uri|target|dest|redirect|src|feed|proxy|callback|host)\\s{0,2}=\\s{0,2}[^\\n\"&\\s]{0,20}(169\\.254\\.169\\.254|metadata\\.google\\.internal|127\\.0\\.0\\.1|\\blocalhost|\\[::1\\]|0\\.0\\.0\\.0|file:|dict:|gopher:|ldap:)|(169\\.254\\.169\\.254|metadata\\.google\\.internal)[^\\n]{0,60}(security-credentials|latest/api/token|instance/service-acc)|\\bSSRF\\b[^\\n]{0,24}(attempt|block|detect|payload|attack)|(block|deny|alert|waf)[^\\n]{0,24}\\bSSRF\\b|server[\\s_-]side[\\s_-]request[\\s_-]forger)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

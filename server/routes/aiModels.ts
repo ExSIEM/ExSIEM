@@ -23,7 +23,6 @@ import { isAllowedFetchUrl, isLoopbackEndpoint } from "../routes/shared";
 import { SecurityEvents, apiLimiter, assertTenantAccess, auditLog, enforceTenantIsolation } from "../security";
 import { storage } from "../storage";
 import { insertAiModelSchema } from "@shared/schema";
-import { claudeService } from "../claudeService";
 import { isUsableCompletion, buildOpenAIChatTokenParams, normalizeOpenAiCompatibleBaseUrl, aiModelProvider } from "../aiModelProvider";
 import { isOverBudget } from "../aiTokenBudget";
 import { guardedFetch } from "../lib/ssrfGuard";
@@ -86,17 +85,20 @@ async function testAiModel(model: any) {
   const startTime = Date.now();
   
   try {
-    if (model.modelType === "claude-sonnet-4.5" || model.name?.includes("claude")) {
-      // Test Claude Sonnet 4.5 connectivity
-      const testResult = await claudeService.testConnection();
-
-      return {
-        success: testResult.success,
-        message: testResult.message,
-        responseTime: testResult.responseTime,
-        modelInfo: testResult.modelInfo
-      };
-    } else if (model.endpoint) {
+    // A provider-native row with no endpoint is tested against the provider's
+    // own API, the way inference uses it. A model merely NAMED "claude…" used to
+    // be sent to claudeService.testConnection(), which tests whatever the
+    // platform-wide fallback resolves — never this row's key or endpoint — and
+    // wrote that verdict into THIS row's health, which gates Ask AI (2026-10-12).
+    const PROVIDER_TEST_ENDPOINTS: Record<string, string> = {
+      anthropic: "https://api.anthropic.com/v1/messages",
+      openai: "https://api.openai.com/v1/chat/completions",
+      google: "https://generativelanguage.googleapis.com/v1beta/models",
+    };
+    if (!model.endpoint && PROVIDER_TEST_ENDPOINTS[String(model.modelType)]) {
+      model = { ...model, endpoint: PROVIDER_TEST_ENDPOINTS[String(model.modelType)] };
+    }
+    if (model.endpoint) {
       // Any model configured with an endpoint gets a real connectivity test —
       // local runtimes (Ollama, vLLM, llamafile, …) AND endpoint-configured
       // cloud APIs (OpenAI, Anthropic, Google, Azure, custom). Previously only
@@ -169,8 +171,11 @@ async function testAiModel(model: any) {
         // never pass the configuration test.
         let testEndpoint = model.endpoint.replace(/\/+$/, '');
         const ollamaPath = (() => { try { return new URL(testEndpoint).pathname; } catch { return testEndpoint; } })();
+        // A discovered or installed Ollama row stores its OpenAI-compatible base
+        // (…/v1); appending the native path to THAT made …/v1/api/chat, a 404
+        // that marked a healthy local model "error" and hid Ask AI (2026-10-12).
         if (!/\/api\/chat$/i.test(ollamaPath)) {
-          testEndpoint = testEndpoint.replace(/\/api$/i, '') + '/api/chat';
+          testEndpoint = testEndpoint.replace(/\/(api|v1)$/i, '') + '/api/chat';
         }
         requestBody = {
           model: modelName,
@@ -198,8 +203,9 @@ async function testAiModel(model: any) {
         if (!testEndpoint.includes('/models/')) {
           // Normalize base URL - strip trailing slashes and version paths
           let baseUrl = testEndpoint.replace(/\/$/, '');
-          // Remove existing version path if present to avoid duplication
-          baseUrl = baseUrl.replace(/\/v1(beta)?$/, '');
+          // Remove an existing version path — and the UI preset's trailing
+          // /models, which doubled into …/v1beta/models/v1beta/models/<m> (2026-10-12).
+          baseUrl = baseUrl.replace(/\/v1(beta)?(\/models|\/openai)?$/, '');
           testEndpoint = `${baseUrl}/v1beta/models/${modelName}:generateContent`;
         }
         // Google uses x-goog-api-key header

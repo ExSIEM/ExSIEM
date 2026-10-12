@@ -64,7 +64,7 @@ accepts convenient aliases — see [the API section](#creating-rules-via-the-api
 | `ruleType` | enum | `threshold`, `pattern_match`, `sequence`, `aggregation`, `baseline_deviation`. See [Rule types](#rule-types). |
 | `conditions` | array | List of `{ field, operator, value }` match clauses, AND-combined. |
 | `ruleLogic` | object | `{ threshold, groupBy, uniqueField }` for volumetric detection. |
-| `timeWindowMinutes` | int (1–1440) | Rolling window for threshold counting. Defaults to 5. |
+| `timeWindow` (stored as `timeWindowMinutes`) | int (1–10080, **minutes**) | Rolling window for threshold counting, and the re-fire cooldown of an ungrouped rule. Defaults to 5. `ruleLogic.timeWindow` is accepted too and means the same; every read mirrors the stored column into both places. |
 | `outputSeverity` | enum | `critical`, `high`, `medium`, `low` — severity of the raised alert. |
 | `outputCategory` | string | Category label on the alert (e.g. `Brute Force`, `Lateral Movement`). |
 | `alertTitle` | string | Title shown on the generated alert. |
@@ -86,9 +86,10 @@ accepts convenient aliases — see [the API section](#creating-rules-via-the-api
   targeted from one source = password spray).
 - **`sequence`** — Ordered multi-stage detection. The condition/threshold model
   applies; author sequences as staged rules feeding an offense/attack-chain.
-- **`baseline_deviation`** — Accepted by the API for UEBA-style rules whose
-  scoring is driven by the behavioral-analytics engine rather than a static
-  threshold.
+- **`baseline_deviation`** — Accepted and stored, but nothing consumes the
+  type: the engine ignores `ruleType` altogether and runs every rule as the
+  same condition/threshold match. Author a behavioural detection as a
+  threshold rule with `groupBy`/`uniqueField`.
 
 For most hand-authored content you will use `threshold` (volumetric) or
 `pattern_match` (single-shot signature).
@@ -109,7 +110,7 @@ complete):
 | `not_equals` | field does not exactly equal `value` | case-sensitive |
 | `starts_with` | field starts with `value` | case-insensitive |
 | `ends_with` | field ends with `value` | case-insensitive |
-| `regex` | field matches the regex `value` | case-insensitive if `(?i)`; input capped at 4 KB |
+| `regex` | field matches the regex `value` | always case-insensitive (every pattern is compiled with the `i` flag; a leading `(?i)`/`(?s)`/`(?m)` group is stripped and `s`/`m` are not honoured); input capped at 4 KB |
 | `not_regex` | field does **not** match the regex | same cap |
 | `gt` / `lt` / `gte` / `lte` | numeric compare (`field <op> value`) | both sides coerced to Number; non-numeric → no match |
 | `in` | field equals one of a comma-separated list | case-insensitive; e.g. `value: "4624,4625,4634"` |
@@ -122,10 +123,10 @@ complete):
 | `not_exists` | field is absent, null, or empty | ignores `value` |
 
 Notes:
-- The default (unknown operator) falls back to case-insensitive `contains`.
-- If a condition names a field that isn't present on the event, the engine
-  falls back to matching against `message`, so a `message`-field rule always
-  has data to test.
+- An unknown operator never matches: the engine logs the rule as effectively
+  disabled when it compiles it (it used to alias to `contains`).
+- A condition on a field the event does not carry does not match — there is no
+  fallback to `message`. Write a `message` condition when you mean the message.
 
 ---
 
@@ -408,11 +409,10 @@ The API accepts convenient aliases and maps them to stored columns:
 | `timeWindow` or `ruleLogic.timeWindow` | `timeWindowMinutes` |
 | `mitreAttackIds` (alias) or `mitreTechniqueIds` | `mitreTechniqueIds` |
 
-> Note: the value you send as `timeWindow` is stored **verbatim** as
-> `timeWindowMinutes` — there is no seconds→minutes conversion. Send the number
-> of **minutes** you want (e.g. `5` for a five-minute window). Always set it
-> explicitly: if omitted, the request-schema default is large, so an unset
-> window will not behave as a short one.
+> Note: `timeWindow` is **minutes** and is stored as `timeWindowMinutes` with
+> no conversion (`5` is a five-minute window). Omit it and the rule runs on a
+> five-minute window; `ruleLogic.timeWindow` is accepted too and means the same
+> thing (the request schema used to default a missing window to 300 minutes).
 
 Example:
 
@@ -456,9 +456,10 @@ real-time-evaluated content.
 ## Creating rules in the UI
 
 Open **Correlation Rules** in the app. The rule editor exposes the same model:
-name, rule type, conditions (field / operator / value rows, AND-combined),
-threshold + group-by, time window (in minutes), severity, category, and MITRE
-mapping. The **AI Generate** button drafts a rule from a plain-language
+name, conditions (field / operator / value rows, AND-combined), threshold,
+group-by and distinct field, time window (in minutes), severity, category, and
+MITRE mapping (there is no rule-type control: the engine runs every type the
+same way). The **AI Generate** button drafts a rule from a plain-language
 description that you then review and save. Use **Test** / **Backtest** before
 enabling.
 

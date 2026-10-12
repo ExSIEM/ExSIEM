@@ -951,61 +951,34 @@ Content-Type: application/json
 
 **Request Body (optional):**
 ```json
-{
-  "focusAreas": ["timeline", "impact", "remediation"],
-  "includeIOCs": true,
-  "includeMITRE": true
-}
+{ "summaryType": "remediation" }
 ```
+`summaryType` is one word (`remediation` by default) that titles the template
+fallback. There are no `focusAreas`, `includeIOCs` or `includeMITRE` options:
+the route returns one markdown document, not a structured object.
 
 **Response:**
 ```json
 {
-  "summary": {
-    "executiveSummary": "Critical malware incident affecting production database server with potential for data compromise",
-    "threatAssessment": {
-      "riskLevel": "high",
-      "impactScore": 8.5,
-      "urgency": "immediate",
-      "businessImpact": "Database operations compromised, potential data breach"
-    },
-    "timeline": [
-      {
-        "timestamp": "2025-01-15T08:30:00Z",
-        "event": "Initial malware detection by antivirus",
-        "significance": "high"
-      },
-      {
-        "timestamp": "2025-01-15T09:15:00Z",
-        "event": "Multiple additional malware samples detected",
-        "significance": "critical"
-      }
-    ],
-    "iocAnalysis": [
-      {
-        "ioc": "hash:d41d8cd98f00b204e9800998ecf8427e",
-        "type": "Hash",
-        "threatLevel": "critical",
-        "context": "Known trojan associated with data theft"
-      }
-    ],
-    "mitreMapping": {
-      "tactics": ["Initial Access", "Execution", "Persistence"],
-      "techniques": ["T1566", "T1059", "T1053"],
-      "description": "Attack follows typical enterprise compromise pattern"
-    },
-    "recommendations": [
-      "Immediate server isolation and forensic imaging",
-      "Network segmentation to prevent lateral movement",
-      "Full malware analysis and IOC extraction",
-      "Review backup integrity before system rebuild"
-    ]
-  },
-  "generatedAt": "2025-01-15T12:00:00Z",
-  "aiModel": "gpt-4",
-  "confidence": 0.92
+  "summary": "## Remediation Analysis: Malware on prod-db-01\n\n**Risk Assessment:** …\n\n**Recommended actions:** …",
+  "generatedBy": "model",
+  "model": { "id": "…", "runtimeName": "llama3.1:8b", "displayName": "Llama 3.1 8B" },
+  "modelInvoked": true,
+  "confidence": 0.75,
+  "cached": false,
+  "tokensUsed": 2140,
+  "estimatedCost": 0.002,
+  "responseTime": 1830
 }
 ```
+
+`generatedBy` is `"model"` when the model named in `model` wrote the summary
+and `"template"` when the deterministic evidence template did (no usable model,
+over budget, the model refused or answered with something that is not a
+report); then `model` is `null`, `modelInvoked` is `false` and `confidence` is
+`null`. The model is the tenant's **incident_response** task assignment for the
+calling user, so per-user model and task restrictions apply. Only a model's
+answer is cached (24 h); a template answer is recomputed on every call.
 
 ## Implementation Examples
 
