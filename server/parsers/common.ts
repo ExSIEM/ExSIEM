@@ -2097,6 +2097,122 @@ export function _rawEmailFields(line: string, isEmailRecord: boolean): Record<st
   return Object.keys(out).length ? out : undefined;
 }
 
+/**
+ * FIVE COLUMNS THAT WERE EMPTY ON EVERY RECORD, and what each key is also used
+ * for.
+ *
+ *     dns.question.name 0   dns.question.type 0   dns.response_code 0
+ *     user.id 0   vulnerability.score.base 0   cloud.project.id 0
+ *
+ * Of the 91 ExNorm fields with an ingest list, 41 were populated on none of the
+ * 3,255 corpus records. Most of those 41 are simply not in the corpus; these
+ * six are named by it — 6 records name a DNS query, 15 a query type, 9 a
+ * response code, 8 a user SID, 8 a CVSS score, 14 a GCP project — and the
+ * values never reached `flat`, the same shape as the cloud, rule, hash and
+ * email sections before them.
+ *
+ * EVERY ONE OF THESE KEYS IS ALSO USED FOR SOMETHING ELSE, and the corpus is
+ * where that was found rather than guessed:
+ *
+ *   · `queryName=jdoe` — the synthetic template's USER, not a DNS name. So a
+ *     DNS name must be hostname-shaped, which means it must contain a dot;
+ *     `jdoe` does not.
+ *   · `response_code=403`, `=200`, `=406` — HTTP STATUS CODES, on three
+ *     records. A DNS response code is a small registry of names, so only those
+ *     names are read: a number under that key is not an rcode however plausible
+ *     `0` looks beside `NOERROR`.
+ *   · `record_type=login_credential` — a Keeper Security VAULT ENTRY kind. The
+ *     RR types are a registry too, so the same answer applies.
+ *   · `CVSS=3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H` — a CVSS VECTOR STRING,
+ *     not a score, on three records, beside `CVSS={` and `cvss=[{` which are
+ *     JSON openers. A base score is a number in 0.0-10.0 and nothing else is
+ *     read as one.
+ *   · `S-1-0-0` — the NULL SID, which Windows writes on a 4625 to mean there
+ *     was no subject. Storing it as `user.id` manufactures a user that groups
+ *     across every failed logon on the estate, which is the same defect as an
+ *     AWS account number in the hostname column, so it is refused by name.
+ *
+ * REFUSED FOR WANT OF EVIDENCE, not because it is worthless: the ten records
+ * whose query type is a NUMERIC RR code (`RecordType=25`, `=50`, `=6`, `=15`).
+ * Those are real code points — 1 is A, 28 is AAAA, 15 is MX — but `RecordType`
+ * is not in this column's ingest list, nothing in the corpus says which
+ * product's registry those numbers index, and a wrong mapping would put `KEY`
+ * on a record that asked for `MX`. Mapping them needs a record that names both
+ * the number and the name, and the corpus has none.
+ */
+const _DNS_RCODES = new Set([
+  "NOERROR", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED",
+  "YXDOMAIN", "YXRRSET", "NXRRSET", "NOTAUTH", "NOTZONE", "BADVERS",
+]);
+const _DNS_QTYPES = new Set([
+  "A", "AAAA", "AFSDB", "ANY", "CAA", "CERT", "CNAME", "DNAME", "DNSKEY", "DS", "HINFO",
+  "HTTPS", "KEY", "LOC", "MX", "NAPTR", "NS", "NSEC", "NSEC3", "NULL", "OPT", "PTR",
+  "RRSIG", "SOA", "SPF", "SRV", "SSHFP", "SVCB", "TKEY", "TLSA", "TSIG", "TXT", "URI",
+]);
+/** The well-known SIDs that name no particular account. */
+const _NULL_SIDS = new Set(["S-1-0-0", "S-1-0", "S-1-5-7"]);
+
+const _RAW_DNS_NAME =
+  /(?:^|[\s\t,{"])(?:query_?name|QueryName|qname|rrname|dns_?query|dns_?name)"?\s*[=:]\s*"?([A-Za-z0-9_](?:[A-Za-z0-9._*-]{0,252}[A-Za-z0-9.])?)/i;
+// The captures below are deliberately PERMISSIVE — any token — so that the
+// VOCABULARY does the refusing. The first version narrowed the character class
+// instead (`[A-Za-z][A-Za-z0-9]{0,9}`), which happened to exclude the corpus's
+// `response_code=403` and `record_type=login_credential` before the vocabulary
+// was consulted at all: sabotaging either set left the gate green, which is
+// this repo's test for a line that cannot fail. A closed registry is the real
+// rule here and an incidental character class is a brittle stand-in for it, so
+// the rule is the one that runs.
+const _RAW_DNS_TYPE =
+  /(?:^|[\s\t,{"])(?:query_?type|QueryType|qtype|rrtype|record_?type)"?\s*[=:]\s*"?([^"\s,}\]]{1,24})(?=["\s,}\]]|$)/i;
+const _RAW_DNS_RCODE =
+  /(?:^|[\s\t,{"])(?:rcode|dns_?rcode|response_?code|QueryResponseCode)"?\s*[=:]\s*"?([^"\s,}\]]{1,24})(?=["\s,}\]]|$)/i;
+const _RAW_USER_SID =
+  /(?:^|[\s\t,{"])(?:SubjectUserSid|TargetUserSid|user_?sid|UserSid|SidString|user\.id)"?\s*[=:]\s*"?(S-1-[0-9-]{1,80}?)(?=["\s,}\]]|$)/;
+const _RAW_CVSS =
+  /(?:^|[\s\t,{"])(?:cvss_?score|cvss_?base_?score|base_?score)"?\s*[=:]\s*"?(\d{1,2}(?:\.\d{1,2})?)(?=["\s,}\]]|$)/i;
+const _RAW_CLOUD_PROJECT =
+  /(?:^|[\s\t,{"])(?:project_?id)"?\s*[=:]\s*"?([A-Za-z0-9](?:[A-Za-z0-9._-]{2,62})?)(?=["\s,}\]]|$)/i;
+
+/**
+ * The values these six columns are named with, under the `fields` keys their
+ * own ingest lists read. Each candidate is shape- or vocabulary-guarded; see
+ * the note above for which key is also used for what.
+ */
+export function _rawRegistryAdjacentFields(line: string): Record<string, string | number> | undefined {
+  if (!line) return undefined;
+  const out: Record<string, string | number> = {};
+
+  const dnsName = _RAW_DNS_NAME.exec(line)?.[1];
+  // A DNS name is a hostname, so it has a dot. The trailing root dot Route 53
+  // Resolver writes (`suspicious-domain.example.com.`) is the zone separator,
+  // not part of the name, and leaving it on made one name two grouping keys.
+  if (dnsName && dnsName.includes(".")) {
+    const n = dnsName.replace(/\.+$/, "").toLowerCase();
+    if (n.includes(".")) out["dns.question.name"] = n;
+  }
+  const qtype = _RAW_DNS_TYPE.exec(line)?.[1]?.toUpperCase();
+  if (qtype && _DNS_QTYPES.has(qtype)) out["dns.question.type"] = qtype;
+  const rcode = _RAW_DNS_RCODE.exec(line)?.[1]?.toUpperCase();
+  if (rcode && _DNS_RCODES.has(rcode)) out["dns.response_code"] = rcode;
+
+  const sid = _RAW_USER_SID.exec(line)?.[1]?.replace(/-+$/, "");
+  if (sid && /^S-1-\d+(?:-\d+)*$/.test(sid) && !_NULL_SIDS.has(sid.toUpperCase())) out["user_sid"] = sid;
+
+  const cvss = _RAW_CVSS.exec(line)?.[1];
+  if (cvss) {
+    const n = Number(cvss);
+    if (Number.isFinite(n) && n >= 0 && n <= 10) out["cvss_score"] = n;
+  }
+  // The three-character minimum lives in _RAW_CLOUD_PROJECT's own length
+  // requirement, which is what excludes the corpus's `project_id=42`. A second
+  // `!/^\d{1,2}$/` guard here was unreachable — removing it left the gate green,
+  // this repo's test for a line that cannot fail — so the rule is in one place.
+  const project = _RAW_CLOUD_PROJECT.exec(line)?.[1];
+  if (project) out["project_id"] = project;
+
+  return Object.keys(out).length ? out : undefined;
+}
+
 export const _RAW_EVENT_SEVERITY =
   /(?:^|[\s,{"[])(?:severity|sev|event\.severity|severity_id|Severity)"?\s*[=:]\s*"?(\d{1,3}(?:\.\d{1,2})?)(?=["\s,}\]]|$)/;
 

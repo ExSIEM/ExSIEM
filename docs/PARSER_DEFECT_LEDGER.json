@@ -3630,6 +3630,41 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "My own decoration, caught by sabotaging it. The harvest stripped the RFC 5322 angle brackets from a Message-ID twice \u2014 once in the capture (`\"<?([^\">]+)>?\"` and a `<\u2026>` branch) and again with a `.replace(/^<|>$/g, \"\")`. Removing the `.replace()` left the gate GREEN, which is this repo's own test for a line that cannot fail, and removing the capture's handling instead left it green too: each sufficed alone for every shape the capture admits. The `.replace()` is gone and the gate now goes red when the capture's handling does. The behaviour itself is worth having: the brackets delimit the id rather than belonging to it, and storing them made one Message-ID two spellings, so a correlation from the gateway's `<x@y>` to the mailbox's `x@y` found nothing \u2014 4 of the 102 rule-field resolution changes this round are that canonicalisation, and the other 98 are fields that resolved to \"\" before."
+    },
+    {
+      "id": "url-extension-was-empty-while-35-urls-named-one",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Of the 91 ExNorm fields with an ingest list, 41 were populated on NONE of the 3,255 corpus records. `url.extension` was one, while 35 of the 89 URLs name one. It answers a whole class of question on its own: executables fetched over HTTP (three records each for payload.exe, setup.exe, x.exe), `.php` requested on a static site, `wp-login.php` probed across a fleet, a `.csv` or `.pdf` leaving through a proxy. Without the column each of those is a substring scan over the URL, which is neither groupable nor indexable. Derived in resolveUrl from the last PATH segment after the query and fragment are removed, so `/pay.php?id=1&next=/a.jpg` is a `php` request and a dot inside the query is not an extension; 1-8 alphanumerics and never purely numeric, so `/api/v1.2` yields nothing rather than `2`. 0 -> 35: php 15, exe 7, html 7, and one each of pdf/jsp/csv/cgi/gif/aspx. RECORDED, NOT GUARDED AGAINST: a path whose last segment is a dotted NAME rather than a filename (`/users/john.doe` would yield `doe`). No corpus URL has that shape, and the alternative is a pass-list of file extensions thousands long that would drop the real ones it does not know."
+    },
+    {
+      "id": "six-named-columns-were-empty-and-every-key-is-reused",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Six more of those 41 are named by the corpus and reached no column: dns.question.name (6 records name a query), dns.question.type (15), dns.response_code (9), user.id (8 name a Windows SID), vulnerability.score.base (8 name a CVSS score), cloud.project.id (14 name a GCP project). Harvested the way the cloud, rule, hash and email sections were. EVERY ONE OF THE SIX KEYS IS ALSO USED FOR SOMETHING ELSE, found in the corpus rather than guessed: `queryName=jdoe` is the synthetic template's USER, so a DNS name must contain a dot; `response_code=403`/`200`/`406` are HTTP STATUS CODES on three records, so only the rcode registry's names are read and a number under that key is refused however plausible `0` looks beside `NOERROR`; `record_type=login_credential` is a Keeper Security VAULT ENTRY kind; `CVSS=3.1/AV:N/AC:L/...` is a CVSS VECTOR STRING on three records beside `CVSS={` and `cvss=[{` which are JSON openers, so a base score is a number in 0..10 and nothing else; `S-1-0-0` is the Windows NULL SID, written on a 4625 to mean there was NO subject, and storing it as user.id manufactures a user that groups every failed logon on the estate together \u2014 the same defect as an AWS account number in the hostname column; `project_id=42` is a placeholder. Results: dns name 0 -> 5, type 0 -> 4, rcode 0 -> 1, user.id 0 -> 7, cvss 0 -> 4, project 0 -> 13, every value audited against its own record. The Route 53 root dot (`suspicious-domain.example.com.`) is stripped: it delimits the zone rather than belonging to the name, and leaving it made one name two grouping keys."
+    },
+    {
+      "id": "numeric-rr-type-codes-refused-for-want-of-a-registry-witness",
+      "severity": "low",
+      "status": "dismissed",
+      "hasRealisticFixture": true,
+      "note": "NOT FIXED, deliberately. Ten corpus records state a query type as a NUMERIC RR code (`RecordType=25`, `=50`, `=6`, `=15`, `=1`, `=14`, `=30`, `=28`, `=11`). These are real code points \u2014 1 is A, 28 is AAAA, 15 is MX \u2014 and mapping them would raise dns.question.type from 4 to 14. But `RecordType` is not in that column's ingest list, nothing in the corpus names both a number and its type name on the same record, and a wrong mapping would put `KEY` on a record that asked for `MX`: a confident wrong value in a column with a small known vocabulary, which is the shape this repo refused for `externalId` as an event id. Mapping them needs a record that witnesses the registry, and the corpus has none."
+    },
+    {
+      "id": "three-latent-ingest-list-traps-stated-as-not-reproducing",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "STATED AS NOT REPRODUCING, with the evidence, and guarded anyway. `registry.value` reads the bare spelling `EventType`, which is Sysmon's registry operation but which CloudTrail sends as `AwsConsoleSignIn` on 52 records; `registry.data.strings` reads `Details`, Sysmon's registry data, which GitLab, Slack and Keycloak send as a JSON OBJECT on 13; `log.syslog.priority` reads bare `priority`, which GCP sends as `1000` \u2014 a value no syslog PRI can take, the field being 0..191. None of the three fires today: no parser emits those names into `fields`, a probe over all 3,255 records confirms all three columns are empty, and that is why they are empty rather than wrong. The new gate pins that they stay empty and that any stored syslog priority is within 0..191, so the day a parser emits one of those names the gate says so instead of the column quietly filling with a sign-in event type, a JSON object or an impossible PRI."
+    },
+    {
+      "id": "two-more-guards-that-could-not-fail",
+      "severity": "low",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "My own decoration, twice, both caught by sabotaging the lines individually. (a) The DNS query-type and response-code captures narrowed the CHARACTER CLASS (`[A-Za-z][A-Za-z0-9]{0,9}`) before the registry was consulted, so the corpus's `response_code=403` and `record_type=login_credential` were excluded by the shape and sabotaging either registry left the gate GREEN. A closed registry is the real rule and an incidental character class is a brittle stand-in, so the captures are now permissive and the registries do the refusing \u2014 sabotaging the rcode registry now reddens 6 assertions. (b) A `!/^\\d{1,2}$/` check on the GCP project was unreachable, because _RAW_CLOUD_PROJECT's own length requirement already excludes a two-character value; it is gone and the gate reddens when that requirement is widened instead. Also pinned the query-type registry at BOTH layers \u2014 the harvest's and the normalizer read site's \u2014 since each refused the Keeper value alone and an assertion only one satisfies cannot fail for the other."
     }
   ]
 }

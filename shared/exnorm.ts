@@ -540,7 +540,7 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
       // A bare `query` is NOT listed (XN-002): Zeek and dnsmasq use it for the
       // question, database audit logs for the statement. server/logNormalizer.ts
       // reads it only when the record itself says which — see resolveBareQuery.
-      ingest: ["dns.question.name", "qname", "dns_query", "query_name", "queryName", "rrname", "dns_name"] }),
+      ingest: ["dns.question.name", "qname", "dns_query", "query_name", "queryName", "QueryName", "rrname", "dns_name"] }),
   f("dns.question.type", "dns_query_type", "DNS Query Type", "string", ["dns"],
     "The record type asked for: A, AAAA, TXT, MX.",
     { cim: "query_type", aliases: ["qtype", "query_type", "queryType", "record_type", "rrtype"],

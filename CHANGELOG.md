@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1382.0] - 2026-10-12
+
+### Fixed
+
+- **`url.extension` was empty while 35 of the 89 URLs name one.** It answers a class of question on its own — executables fetched over HTTP (three records each for `payload.exe`, `setup.exe`, `x.exe`), `.php` requested on a static site, `wp-login.php` probed across a fleet — and without it each of those is a substring scan over the URL, neither groupable nor indexable. Derived from the last path segment after the query and fragment, so `/pay.php?id=1&next=/a.jpg` is a `php` request; never purely numeric, so `/api/v1.2` yields nothing rather than `2`.
+- **Six more named-but-empty columns**: `dns.question.name` 0 → 5, `dns.question.type` 0 → 4, `dns.response_code` 0 → 1, `user.id` 0 → 7, `vulnerability.score.base` 0 → 4, `cloud.project.id` 0 → 13.
+- **…and every one of those six keys is also used for something else**, found in the corpus rather than guessed: `queryName=jdoe` is a *user*; `response_code=403`/`200`/`406` are HTTP statuses; `record_type=login_credential` is a password-vault entry kind; `CVSS=3.1/AV:N/…` is a CVSS *vector string*, not a score; `S-1-0-0` is the Windows NULL SID, which names no account and would group every failed logon on the estate together. Each is refused by the registry or shape its column actually has.
+- **The Route 53 root dot is a separator.** `suspicious-domain.example.com.` was one name with two spellings.
+- **Three latent ingest-list traps, stated as not reproducing and guarded anyway.** `registry.value` reads bare `EventType`, which CloudTrail sends as `AwsConsoleSignIn` on 52 records; `registry.data.strings` reads `Details`, which GitLab and Slack send as a JSON object; `log.syslog.priority` reads bare `priority`, which GCP sends as `1000` — impossible for a PRI. None fires today, because no parser emits those names; the gate now pins that they stay empty.
+- **Two more guards that could not fail.** The DNS captures narrowed their character class before the registry was consulted, so sabotaging either registry left the gate green; and a `project_id` length check was unreachable. The registries now do the refusing, and the redundant check is gone.
+
+### Added
+
+- `tests/seven-columns-that-were-empty-on-every-record.test.ts` runs all six trap values as live probes and pins the query-type registry at both the harvest and the read site.
+
 ## [2.1381.0] - 2026-10-11
 
 ### Fixed
