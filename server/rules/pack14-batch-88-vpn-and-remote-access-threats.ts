@@ -1392,7 +1392,16 @@ export const RULES_PACK14: SeedRule[] = [
       // The six trailing branches went with it: every one was a strict subset of
       // the 7045 alternative at the front, so none of them could ever be the
       // reason this rule fired. Length spent on them bought nothing.
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(7045|4697)\\b|EventID=7045|ServiceFileName[^\\n]{0,60}(\\\\Temp\\\\|\\\\Users\\\\Public\\\\|/tmp/)|service was installed in the system|Service Start Type[\\s:=]{0,4}auto|sc(?:\\.exe)?[^\\n]{0,20}create[^\\n]{0,70}binPath|New-Service|systemctl[^\\n]{0,20}enable[^\\n]{0,10}--now)" },
+      // AND THE LINUX BRANCH IS GONE. `systemctl[^\n]{0,20}enable[^\n]{0,10}--now` sat in a
+      // rule titled "Windows Service Installed (7045)", described as Windows EventID
+      // 7045/4697, so a `systemctl enable --now` on a Linux web server raised a Windows
+      // service-installation alert. Measured on a real auditd EXECVE record, it fired
+      // this rule AND `Systemd Service Persistence on Linux` — which is named for that
+      // event, reads the same command, and keeps it. The surviving branches are all
+      // Windows; the note above says six trailing branches were removed for being
+      // subsets of 7045, and this one survived because it is not a subset of anything
+      // here. It is a different operating system.
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(7045|4697)\\b|EventID=7045|ServiceFileName[^\\n]{0,60}(\\\\Temp\\\\|\\\\Users\\\\Public\\\\|/tmp/)|service was installed in the system|Service Start Type[\\s:=]{0,4}auto|sc(?:\\.exe)?[^\\n]{0,20}create[^\\n]{0,70}binPath|New-Service)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
