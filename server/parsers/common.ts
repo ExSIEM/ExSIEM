@@ -3,6 +3,7 @@
 // Declarations are byte-verbatim from the original file; only `export` was added.
 
 import { firstDnsRcode, firstDnsRrType } from "../dnsRegistries";
+import { cvssBaseScore, dnsQuestionName, usableSid } from "../ingestValueGuards";
 
 /**
  * ExSIEM Security Log Parser Library v0.2.3
@@ -2143,8 +2144,6 @@ export function _rawEmailFields(line: string, isEmailRecord: boolean): Record<st
  * the number and the name, and the corpus has none.
  */
 
-/** The well-known SIDs that name no particular account. */
-const _NULL_SIDS = new Set(["S-1-0-0", "S-1-0", "S-1-5-7"]);
 
 const _RAW_DNS_NAME =
   /(?:^|[\s\t,{"])(?:query_?name|QueryName|qname|rrname|dns_?query|dns_?name)"?\s*[=:]\s*"?([A-Za-z0-9_](?:[A-Za-z0-9._*-]{0,252}[A-Za-z0-9.])?)/i;
@@ -2188,27 +2187,20 @@ export function _rawRegistryAdjacentFields(line: string): Record<string, string 
   if (!line) return undefined;
   const out: Record<string, string | number> = {};
 
-  const dnsName = _RAW_DNS_NAME.exec(line)?.[1];
-  // A DNS name is a hostname, so it has a dot. The trailing root dot Route 53
-  // Resolver writes (`suspicious-domain.example.com.`) is the zone separator,
-  // not part of the name, and leaving it on made one name two grouping keys.
-  if (dnsName && dnsName.includes(".")) {
-    const n = dnsName.replace(/\.+$/, "").toLowerCase();
-    if (n.includes(".")) out["dns.question.name"] = n;
-  }
+  // The dot requirement, the root-dot strip and the case fold are
+  // dnsQuestionName's, shared with the ingest read site that had none of them.
+  const dnsName = dnsQuestionName(_RAW_DNS_NAME.exec(line)?.[1]);
+  if (dnsName) out["dns.question.name"] = dnsName;
   const qtype = firstDnsRrType([...line.matchAll(_RAW_DNS_TYPE)].map((m) => m[1]));
   if (qtype) out["dns.question.type"] = qtype;
   const rcode = firstDnsRcode([...line.matchAll(_RAW_DNS_RCODE)].map((m) => m[1]));
   if (rcode) out["dns.response_code"] = rcode;
 
-  const sid = _RAW_USER_SID.exec(line)?.[1]?.replace(/-+$/, "");
-  if (sid && /^S-1-\d+(?:-\d+)*$/.test(sid) && !_NULL_SIDS.has(sid.toUpperCase())) out["user_sid"] = sid;
+  const sid = usableSid(_RAW_USER_SID.exec(line)?.[1]);
+  if (sid) out["user_sid"] = sid;
 
-  const cvss = _RAW_CVSS.exec(line)?.[1];
-  if (cvss) {
-    const n = Number(cvss);
-    if (Number.isFinite(n) && n >= 0 && n <= 10) out["cvss_score"] = n;
-  }
+  const cvss = cvssBaseScore(_RAW_CVSS.exec(line)?.[1]);
+  if (cvss !== undefined) out["cvss_score"] = cvss;
   // The three-character minimum lives in _RAW_CLOUD_PROJECT's own length
   // requirement, which is what excludes the corpus's `project_id=42`. A second
   // `!/^\d{1,2}$/` guard here was unreachable — removing it left the gate green,

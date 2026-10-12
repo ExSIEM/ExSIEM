@@ -7,6 +7,7 @@
 import { EXNORM_INGEST as I, EXNORM_PASSTHROUGH_FIELDS, resolveExNormField } from "@shared/exnorm";
 import { ecsCategoriesForHouseCategory } from "@shared/logCategory";
 import { firstDnsRcode, firstDnsRrType } from "./dnsRegistries";
+import { cloudProjectId as guardCloudProjectId, cvssBaseScore, dnsQuestionName, firstUserId } from "./ingestValueGuards";
 
 const normLog = { warn: (msg: string, meta?: unknown) => console.warn(`[logNormalizer] ${msg}`, meta ?? "") };
 
@@ -1283,7 +1284,12 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const regValueName = str(pick(raw, I["registry.value"]));
 
   const bareQuery = resolveBareQuery(raw);
-  const dnsQueryName = str(pick(raw, I["dns.question.name"])) ?? bareQuery.dns;
+  // SHAPED, as the harvest shapes it (server/ingestValueGuards.ts): lower-cased,
+  // root dot removed, and dotted — `query_name=jdoe` is the synthetic
+  // template's USER, and `Suspicious-Domain.Example.com.` was three grouping
+  // keys for one question across the two read paths. `bareQuery.dns` is already
+  // shape-checked by resolveBareQuery.
+  const dnsQueryName = dnsQuestionName(pick(raw, I["dns.question.name"])) ?? bareQuery.dns;
   // A DNS QUERY TYPE HAS A CLOSED VOCABULARY, and this column's ingest list
   // reads the bare spelling `record_type` — which on a Keeper Security record
   // is `record_type=login_credential`, a vault entry kind. The RR types are a
@@ -1363,7 +1369,9 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const cloudServiceName =
     cloudServiceNameRaw && /^[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+){1,5}$/.test(cloudServiceNameRaw)
       ? cloudServiceNameRaw : undefined;
-  const cloudProjectId = str(pick(raw, I["cloud.project.id"]));
+  // Shaped, as the harvest shapes it: `project_id={` is a JSON opener and
+  // `project_id=42` is not an identifier.
+  const cloudProjectId = guardCloudProjectId(pick(raw, I["cloud.project.id"]));
   const cloudResourceId = str(pick(raw, ["resource_id", "cloud.resource.id"]));
   const cloudResourceType = str(pick(raw, ["resourceType", "cloud.resource.type"]));
 
@@ -1382,7 +1390,12 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const targetUserDomain = str(pick(raw, I["user.target.domain"]));
   const subjectUserName = str(pick(raw, ["SubjectUserName"]));
   const subjectUserDomain = str(pick(raw, ["SubjectDomainName"]));
-  const subjectUserSid = str(pick(raw, I["user.id"]));
+  // KEY-AWARE (see firstUserId): the NULL SID `S-1-0-0` is Windows saying there
+  // was no subject, and storing it manufactures one user that groups every
+  // failed logon on the estate; `user_sid=jdoe@corp.example` is a mis-mapped
+  // field. A non-SID under the canonical `user.id` still lands — ECS `user.id`
+  // is a generic identifier.
+  const subjectUserSid = firstUserId((I["user.id"] ?? []).map((k) => [k, getNestedValue(raw, k)] as const));
   const targetUserSid = str(pick(raw, ["TargetUserSid"]));
   const userDomain = str(pick(raw, I["user.domain"]));
 
@@ -1412,7 +1425,9 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
 
   const vulnId = str(pick(raw, I["vulnerability.id"]));
   const vulnSeverity = str(pick(raw, I["vulnerability.severity"]));
-  const vulnScore = num(pick(raw, I["vulnerability.score.base"]));
+  // A CVSS base score is on the 0.0–10.0 scale; `base_score=50126` is an error
+  // code and `CVSS=3.1/AV:N/…` is a vector string, both refused by the harvest.
+  const vulnScore = cvssBaseScore(pick(raw, I["vulnerability.score.base"]));
 
   const eventSeverity = num(pick(raw, I["event.severity"]));
   const eventCreated = str(pick(raw, ["timestamp", "event.created", "@timestamp", "time", "EventTime"]));

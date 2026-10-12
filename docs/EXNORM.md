@@ -294,10 +294,15 @@ copy — and a hand-picked selection omits whatever the picker did not think of.
 
 | XNV-004 | The response code is the same closed registry, and the guard was applied at ONE of the two read sites. The raw harvest checked its own copy and refused everything that is not an rcode name; `doNormalize` read the same key with a bare `str(pick(...))` and stored whatever arrived — `{rcode: "AccessDenied"}`, `{rcode: 50126}` (an AADSTS error), `{rcode: "0x534"}` (a Windows error), `{rcode: 0}` and `{rcode: 3, rcode_name: "NXDOMAIN"}` all became DNS response codes, on a field whose description is "NOERROR, NXDOMAIN, SERVFAIL". Nine corpus records are the Azure AD `rCode` shape. `count by dns.response_code` answered with `NXDOMAIN` and `3` as two grouping keys for one answer. `rcode_name` was unread at both sites, for the same key-prefix reason as `qtype_name`. | Fixed. `DNS_RCODES` joins the shared module, both read sites use it with the first-known-value semantics, and `rcode_name` joins the ingest list. A value outside the registry is now refused at ingest as it always was in the harvest — including a bare number, which is a behaviour change stated rather than slipped in: it was being stored, and storing it is what made one answer two keys. |
 
+| XNV-005 | The guard-at-one-read-site problem is not the registries': EVERY shape guard the 2.1382.0 harvest added was applied to the harvest alone, and `doNormalize` — the read site the JSON ingress routes use, which is the path most real traffic takes — read the same keys with a bare `str(pick(…))`. So `{queryName: "jdoe"}` became a DNS question, `{SubjectUserSid: "S-1-0-0"}` a user (the NULL SID: one account that groups every failed logon on the estate), `{user_sid: "jdoe@corp.example"}` a user id that is not a SID, `{base_score: "50126"}` a CVSS score on a 0–10 scale, `{project_id: "{"}` a cloud project, and `{query_name: "Suspicious-Domain.Example.com."}` a third grouping key for a name the harvest canonicalises to `suspicious-domain.example.com`. | Fixed. The rules are `server/ingestValueGuards.ts` and both read sites call them — including the harvest, which now shares rather than owns them. `user.id` is key-aware: a value under a key that NAMES a SID must be one, while a non-SID under the canonical `user.id` still lands, because ECS `user.id` is a generic identifier and refusing a cloud IAM id would lose real data. A value that looks like a SID is held to the SID rule under every key. |
+
 Pinned by `tests/exnorm-model.test.ts` (section 5 — the closed-vocabulary probes
-and every refusal) and `tests/seven-columns-that-were-empty-on-every-record.test.ts`
-(section 3 — the registry is read from its module rather than copied, and both
-read sites are exercised through their own entry points).
+and every refusal; a field whose guard was missing passed the OPAQUE probe, so
+the probe convention is what makes a missing guard visible) and
+`tests/seven-columns-that-were-empty-on-every-record.test.ts` (section 3 — each
+registry is read from its module rather than copied; section 9 — the two read
+sites are given the same twelve values and must agree on every one, stored value
+included, so a site that canonicalises differently is a disagreement too).
 
 ## The API
 

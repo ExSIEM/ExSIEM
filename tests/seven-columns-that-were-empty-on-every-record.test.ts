@@ -362,6 +362,60 @@ const count = (path: string) => records.filter((r) => {
   ok(pris.every((n) => n >= 0 && n <= 191), `8: every stored syslog priority is a PRI (${pris.filter((n) => n < 0 || n > 191).join(", ")})`);
 }
 
+// ── 9. ONE RULE, BOTH READ SITES ─────────────────────────────────────────
+//
+// Every guard in section 3-7 was applied to the HARVEST only. `doNormalize`
+// reads the same keys off the raw record for the JSON ingress routes with a
+// bare `str(pick(…))`, so each trap walked straight into the column by that
+// path: `query_name=jdoe` became a DNS question, `SubjectUserSid=S-1-0-0` a
+// user, `base_score=50126` a CVSS score, `project_id={` a project, and
+// `Suspicious-Domain.Example.com.` a third grouping key for a name the harvest
+// had already canonicalised. The rules now live in
+// server/ingestValueGuards.ts and BOTH sites call them; this section is what
+// stops them diverging again.
+{
+  const ingest = (rec: Record<string, unknown>, path: string) =>
+    at(normalizeLog({ some_marker_zz: "m", EventID: "4625", ...rec }).normalizedPayload, path);
+  // [raw key, value, column, the harvest line that carries the same pair]
+  const pairs: [string, string, string, string][] = [
+    ["queryName", "jdoe", "dns.question.name", "queryName=jdoe"],
+    ["query_name", "Suspicious-Domain.Example.com.", "dns.question.name", "query_name=Suspicious-Domain.Example.com."],
+    ["query_name", "good.example.com", "dns.question.name", "query_name=good.example.com"],
+    ["user_sid", "S-1-0-0", "user.id", "user_sid=S-1-0-0"],
+    ["user_sid", "jdoe@corp.example", "user.id", "user_sid=jdoe@corp.example"],
+    ["user_sid", "S-1-5-21-1-2-3-1105", "user.id", "user_sid=S-1-5-21-1-2-3-1105"],
+    ["cvss_score", "50126", "vulnerability.score.base", "cvss_score=50126"],
+    ["cvss_score", "7.5", "vulnerability.score.base", "cvss_score=7.5"],
+    ["rcode", "AccessDenied", "dns.response_code", "rcode=AccessDenied"],
+    ["rcode", "NXDOMAIN", "dns.response_code", "rcode=NXDOMAIN"],
+    ["query_type", "AXFR", "dns.question.type", "query_type=AXFR"],
+    ["record_type", "login_credential", "dns.question.type", "record_type=login_credential"],
+  ];
+  const HARVEST_KEY: Record<string, string> = { "user.id": "user_sid", "vulnerability.score.base": "cvss_score" };
+  const disagree: string[] = [];
+  for (const [key, value, column, line] of pairs) {
+    const got = ingest({ [key]: value }, column);
+    const hv = _rawRegistryAdjacentFields(line)?.[HARVEST_KEY[column] ?? column];
+    // Compared as "stored or refused", and on the stored VALUE, so a site that
+    // canonicalises differently is a disagreement too.
+    if (String(got ?? "∅") !== String(hv ?? "∅")) disagree.push(`${line} → ingest ${JSON.stringify(got)} vs harvest ${JSON.stringify(hv)}`);
+  }
+  ok(disagree.length === 0, `9: the two read sites agree on every value (${disagree.join("; ")})`);
+  // And each trap is refused at the ingest site specifically — the site that
+  // had no guard at all, so a regression there cannot hide behind the harvest.
+  ok(ingest({ queryName: "jdoe" }, "dns.question.name") === undefined, "9: a user name is not a DNS question at ingest");
+  ok(ingest({ query_name: "A.Example.com." }, "dns.question.name") === "a.example.com", "9: …and a question is canonicalised at ingest");
+  ok(ingest({ SubjectUserSid: "S-1-0-0" }, "user.id") === undefined, "9: the NULL SID is refused at ingest");
+  ok(ingest({ base_score: "50126" }, "vulnerability.score.base") === undefined, "9: an error code is not a CVSS score at ingest");
+  ok(ingest({ project_id: "{" }, "cloud.project.id") === undefined, "9: a JSON opener is not a project id at ingest");
+  ok(ingest({ project_id: "42" }, "cloud.project.id") === undefined, "9: …nor a two-digit number");
+  ok(ingest({ project_id: "my-prod-project" }, "cloud.project.id") === "my-prod-project", "9: …while a real project id lands");
+  // A non-SID under the CANONICAL user.id is not a mis-map: ECS user.id is a
+  // generic identifier, and refusing it would lose a cloud IAM id outright.
+  ok(ingest({ "user.id": "AIDAEXAMPLEUSERID" }, "user.id") === "AIDAEXAMPLEUSERID",
+    "9: a non-SID under the canonical user.id still lands");
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFailures:"); fails.forEach((f) => console.log(`  - ${f}`)); process.exit(1); }
 console.log("\n✅ seven columns that were empty on every record");
