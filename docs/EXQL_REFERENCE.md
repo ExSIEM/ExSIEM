@@ -627,6 +627,19 @@ whose leading segment is a known ECS family (`source.geo.city_name`,
 what makes the whole field catalog (`server/dataFieldCatalog.ts`) queryable
 without a hand-written alias for every field.
 
+**Case in a payload path is data, and the catalog's spelling wins.** The
+normalizer stores a vendor's key verbatim, so Windows EventData lives at
+`winlog.event_data.SubjectUserName` — the spelling the catalog advertises.
+Type it in any case you like (`…subjectusername` works) and it resolves to the
+catalogued path; a dotted path the catalog does *not* carry keeps the case you
+typed, because only the sender knows how it spells its own keys. 101 of the
+1,068 catalogued fields carry upper case — the whole 4624/4625/4688/4698 set
+(`SubjectUserName`, `TargetUserName`, `LogonType`, `NewProcessName`,
+`CommandLine`, `ObjectName`, `ServiceName`, `TaskName`, …) — and the result
+column is labelled with the path that was read, so `count by
+winlog.event_data.LogonType` comes back under
+`np.winlog.event_data.LogonType`.
+
 Anything that matches none of the above passes through unchanged — an
 unknown field doesn't error in `where`, it just fails closed (matches
 nothing) and surfaces as a warning rather than a hard rejection.

@@ -103,7 +103,7 @@ import { escapeLike } from "./storage";
 import { isSafeRegex } from "./customParserEngine";
 import { clickhouse, CH_RAW_TTL_DAYS } from "./clickhouseClient";
 import { canonicalIpVariants } from "./threatIntelHub";
-import { ECS_DOTTED_FIELD_FAMILIES, DOTLESS_NON_SCALAR_CATALOG_FIELDS } from "./dataFieldCatalog";
+import { ECS_DOTTED_FIELD_FAMILIES, DOTLESS_NON_SCALAR_CATALOG_FIELDS, canonicalCatalogFieldName } from "./dataFieldCatalog";
 import { EXNORM_FIELDS, resolveExNormField, isExNormCanonical } from "@shared/exnorm";
 
 const CH_FANOUT_DAYS = parseInt(process.env.CH_FANOUT_DAYS ?? "30", 10);
@@ -3246,7 +3246,9 @@ function normalizeField(field: string): string {
   // (server/dataFieldCatalog.ts) queryable without a per-field alias entry.
   if (lower.includes(".") && JSONB_PATH_RE.test(lower)) {
     const family = lower.slice(0, lower.indexOf("."));
-    if (ECS_DOTTED_FIELD_FAMILIES.has(family)) return "np." + lower;
+    // CASE IS DATA here: `np.` + the LOWERCASED path read a key no record has —
+    // see canonicalCatalogFieldName, whose spelling wins for a name it knows.
+    if (ECS_DOTTED_FIELD_FAMILIES.has(family)) return "np." + (canonicalCatalogFieldName(lower) ?? field);
   }
   // ExNorm (shared/exnorm.ts): any spelling the model knows — `ip_src`,
   // `SourceAddress`, `dest_port`, `cmdline`, `EventID` — resolves to the field's
@@ -4342,8 +4344,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const rawSortField = sortPipe?.args.field;
         const sortFieldIsDB = rawSortField && SECURITY_LOG_DB_FIELDS.has(rawSortField);
-        // Sorted in memory, so the fetch draws a POOL: see exqlComputedSort.ts.
-        const sortIsComputed = !!(sortPipe && !sortFieldIsDB && rawSortField);
+              const sortIsComputed = !!(sortPipe && !sortFieldIsDB && rawSortField);  // pooled: exqlComputedSort.ts
         const sortField = sortFieldIsDB ? rawSortField : "timestamp";
         // NULLS LAST on BOTH directions: a nullable DB field (threatScore/port/…)
         // sorted `desc` gets Postgres' default NULLS FIRST, so `sort threatScore
@@ -9876,9 +9877,8 @@ export function validateExQL(query: string): ExQLValidation {
       }
     }
   }
-  // A grouping key that cannot group was reported by NOTHING: `count by hostname`
-  // answered one null-keyed bucket, `success: true` (see exqlGroupKeyWarnings).
-  // Warnings only — the query runs; it is the grouping that is not a grouping.
+  // A grouping key that cannot group was reported by NOTHING (see
+  // exqlGroupKeyWarnings). Warnings only — the query runs and returns rows.
   const ungroupableGroupKeys: string[] = [];
   for (const f of ungroupableKeyFindings(parsedForValidation.pipes, {
     source: parsedForValidation.source,

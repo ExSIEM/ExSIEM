@@ -1369,6 +1369,27 @@ export function isCataloguedField(fieldName: string): boolean {
   return BUILT_IN_FIELDS_BY_NAME.has(String(fieldName ?? "").toLowerCase());
 }
 
+/**
+ * The catalogue's OWN spelling of a field name, matched case-insensitively.
+ *
+ * CASE IS DATA in a normalized-payload path. The normalizer stores a vendor's
+ * key verbatim — `eventData[k] = String(v)` in server/logNormalizer.ts — so
+ * Windows EventData lives at `winlog.event_data.SubjectUserName`, the spelling
+ * this catalogue advertises and the one a 4624 record actually carries. A
+ * consumer that lowercases the path therefore reads a key that is not there.
+ *
+ * ExQL did exactly that: `normalizeField` built `np.` + the LOWERCASED name for
+ * every dotted family, so 101 of the fields below — the whole
+ * 4624/4625/4688/4698 set, SubjectUserName, TargetUserName, LogonType,
+ * NewProcessName, CommandLine, ObjectName, ServiceName, TaskName — resolved to
+ * `np.winlog.event_data.subjectusername` and matched NOTHING, while the rule
+ * engine (resolveEntryField, which uses the text as typed) resolved them. Same
+ * catalogue, same family whitelist, two different answers.
+ */
+export function canonicalCatalogFieldName(fieldName: string): string | undefined {
+  return BUILT_IN_FIELDS_BY_NAME.get(String(fieldName ?? "").toLowerCase())?.fieldName;
+}
+
 /** The declared shape of a catalogued field, defaulting to scalar for names the
  *  catalog does not carry (custom parser fields, vendor labels). */
 export function fieldValueShape(fieldName: string): FieldValueShape {
