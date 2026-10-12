@@ -87,14 +87,16 @@ import {
 import { backfillJoinSourceIp } from "./exqlJoinEvidence";
 import { applyUrldecode, applyBase64decode, applyLen, applySplit, applyCoalesce, applyConcatv, applyReplace } from "./exqlRowTransforms";
 import { pipelineComputedFieldNames } from "./exqlComputedFields";
-import { SECURITY_LOG_DB_FIELDS, FIELD_TO_DB_COL, LOG_GROUPABLE_FIELDS } from "./exqlLogColumns";
+import { SECURITY_LOG_DB_FIELDS, LOG_GROUPABLE_FIELDS } from "./exqlLogColumns";
+import { dbColName, fieldSqlExpr } from "./exqlFieldSql";
 import { ungroupableKeyFindings, emptyBucketWarning } from "./exqlGroupKeyWarnings";
 import { hydratePayloadFields, payloadFieldRefs, isAggregatableJsonbPath, jsonbNumericExpr, dottedFieldEnd } from "./exqlPayloadFields";
 import { computedSortSampleWarning } from "./exqlComputedSort";
 import { groupTopRare, countOrSum } from "./exqlComputedGrouping";
 import { parseTimeRange, resolveTimeRange, buildTimeRange, EXQL_PIPE_FIRST_RX, type ExqlTimeRange } from "./exqlTimeWindow";
 import { whereLeaves, leafFieldToken, EXQL_WHERE_FIELD_RX } from "./exqlWhereLeaves";
-import { unquoteLiteral, closest, splitPipesSafe } from "./exqlTextHelpers";
+import { unquoteLiteral, closest, splitPipesSafe, isEscapedAt } from "./exqlTextHelpers";
+import { patternSites, refusedPatternWarnings } from "./exqlPatternRefusals";
 import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
 import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
 import { eq, and, or, desc, asc, sql, gte, lte, ne, ilike, not, inArray } from "drizzle-orm";
@@ -103,7 +105,7 @@ import { escapeLike } from "./storage";
 import { isSafeRegex } from "./customParserEngine";
 import { clickhouse, CH_RAW_TTL_DAYS } from "./clickhouseClient";
 import { canonicalIpVariants } from "./threatIntelHub";
-import { ECS_DOTTED_FIELD_FAMILIES, DOTLESS_NON_SCALAR_CATALOG_FIELDS } from "./dataFieldCatalog";
+import { ECS_DOTTED_FIELD_FAMILIES, DOTLESS_NON_SCALAR_CATALOG_FIELDS, canonicalCatalogFieldName } from "./dataFieldCatalog";
 import { EXNORM_FIELDS, resolveExNormField, isExNormCanonical } from "@shared/exnorm";
 
 const CH_FANOUT_DAYS = parseInt(process.env.CH_FANOUT_DAYS ?? "30", 10);
@@ -961,7 +963,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   for (let i = 0; i < normalised.length; i++) {
     const c = normalised[i];
     if (!inQ && (c === '"' || c === "'")) { inQ = c; seg += c; }
-    else if (inQ && c === inQ && normalised[i - 1] !== "\\") { inQ = null; seg += c; }
+    else if (inQ && c === inQ && !isEscapedAt(normalised, i)) { inQ = null; seg += c; }
     else if (!inQ && c === "|") { const t = seg.trim(); if (t) segments.push(t); seg = ""; }
     else { seg += c; }
   }
@@ -3246,7 +3248,9 @@ function normalizeField(field: string): string {
   // (server/dataFieldCatalog.ts) queryable without a per-field alias entry.
   if (lower.includes(".") && JSONB_PATH_RE.test(lower)) {
     const family = lower.slice(0, lower.indexOf("."));
-    if (ECS_DOTTED_FIELD_FAMILIES.has(family)) return "np." + lower;
+    // CASE IS DATA here: `np.` + the LOWERCASED path read a key no record has —
+    // see canonicalCatalogFieldName, whose spelling wins for a name it knows.
+    if (ECS_DOTTED_FIELD_FAMILIES.has(family)) return "np." + (canonicalCatalogFieldName(lower) ?? field);
   }
   // ExNorm (shared/exnorm.ts): any spelling the model knows — `ip_src`,
   // `SourceAddress`, `dest_port`, `cmdline`, `EventID` — resolves to the field's
@@ -3353,9 +3357,6 @@ function safeField(field: string, fallback = "timestamp"): string {
   return ALLOWED_EXQL_FIELDS.has(field) ? field : fallback;
 }
 
-function dbColName(field: string): string {
-  return FIELD_TO_DB_COL[field] ?? field;
-}
 
 // ── Query Result Cache ───────────────────────────────────────────────────────
 // Short-lived (10 s) result cache for identical queries from polling dashboards.
@@ -4342,8 +4343,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const rawSortField = sortPipe?.args.field;
         const sortFieldIsDB = rawSortField && SECURITY_LOG_DB_FIELDS.has(rawSortField);
-        // Sorted in memory, so the fetch draws a POOL: see exqlComputedSort.ts.
-        const sortIsComputed = !!(sortPipe && !sortFieldIsDB && rawSortField);
+              const sortIsComputed = !!(sortPipe && !sortFieldIsDB && rawSortField);  // pooled: exqlComputedSort.ts
         const sortField = sortFieldIsDB ? rawSortField : "timestamp";
         // NULLS LAST on BOTH directions: a nullable DB field (threatScore/port/…)
         // sorted `desc` gets Postgres' default NULLS FIRST, so `sort threatScore
@@ -8978,19 +8978,6 @@ function buildAlertCondition(filter: Filter): any {
 }
 
 // Build a raw SQL fragment for a field that may be a JSONB path (np.* / rp.*)
-function fieldSqlExpr(field: string): string {
-  if (field.startsWith("np.")) {
-    const rawPath = field.slice(3).replace(/\./g, ",");
-    if (!/^[a-zA-Z0-9_,]+$/.test(rawPath)) return `"source"`;
-    return `normalized_payload #>> '{${rawPath}}'`;
-  }
-  if (field.startsWith("rp.")) {
-    const rawPath = field.slice(3).replace(/\./g, ",");
-    if (!/^[a-zA-Z0-9_,]+$/.test(rawPath)) return `"source"`;
-    return `raw_payload #>> '{${rawPath}}'`;
-  }
-  return `"${dbColName(field)}"`;
-}
 
 /**
  * Warn when an aggregation's time range starts before the warm-retention
@@ -9876,9 +9863,13 @@ export function validateExQL(query: string): ExQLValidation {
       }
     }
   }
-  // A grouping key that cannot group was reported by NOTHING: `count by hostname`
-  // answered one null-keyed bucket, `success: true` (see exqlGroupKeyWarnings).
-  // Warnings only — the query runs; it is the grouping that is not a grouping.
+  // A grouping key that cannot group was reported by NOTHING (see
+  // exqlGroupKeyWarnings). Warnings only — the query runs and returns rows.
+  // A pattern safeRegex() refuses makes its predicate match nothing, silently —
+  // see server/exqlPatternRefusals.ts for why that reads as a no-match.
+  for (const w of refusedPatternWarnings(
+    patternSites(pipeSegs.flatMap((seg) => /^\s*where\b/i.test(seg) ? whereLeaves(seg.trim().replace(/^where\s+/i, "")) : []),
+      parsedForValidation.pipes, unquoteLiteral), (pat) => safeRegex(pat) !== null)) warnings.push(w);
   const ungroupableGroupKeys: string[] = [];
   for (const f of ungroupableKeyFindings(parsedForValidation.pipes, {
     source: parsedForValidation.source,

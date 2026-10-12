@@ -540,15 +540,25 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
       // A bare `query` is NOT listed (XN-002): Zeek and dnsmasq use it for the
       // question, database audit logs for the statement. server/logNormalizer.ts
       // reads it only when the record itself says which — see resolveBareQuery.
-      ingest: ["dns.question.name", "qname", "dns_query", "query_name", "queryName", "rrname", "dns_name"] }),
+      ingest: ["dns.question.name", "qname", "dns_query", "query_name", "queryName", "QueryName", "rrname", "dns_name"] }),
   f("dns.question.type", "dns_query_type", "DNS Query Type", "string", ["dns"],
     "The record type asked for: A, AAAA, TXT, MX.",
     { cim: "query_type", aliases: ["qtype", "query_type", "queryType", "record_type", "rrtype"],
-      ingest: ["qtype", "query_type", "dns.question.type", "rrtype", "record_type"] }),
+      // `qtype_name` is Zeek's own spelling for the PRESENTATION name: its
+      // dns.log carries `qtype` as the numeric code point and `qtype_name` as
+      // the name, and this list read only the number — which the RR-type
+      // registry refuses, so every Zeek DNS record had an empty query type
+      // while two of the shipped parsers built their message text out of that
+      // very key. The read site takes the first spelling the registry knows,
+      // so the number no longer shadows the name.
+      ingest: ["qtype_name", "query_type_name", "qtype", "query_type", "dns.question.type", "rrtype", "record_type"] }),
   f("dns.response_code", "dns_rcode", "DNS Response Code", "string", ["dns"],
     "The response code: NOERROR, NXDOMAIN, SERVFAIL.",
     { cim: "reply_code", aliases: ["rcode", "dns_response_code", "reply_code"],
-      ingest: ["rcode", "dns.response_code", "dns_rcode"] }),
+      // `rcode_name` is Zeek's spelling for the presentation name, beside a
+      // numeric `rcode` — the same pair as the query type above, and this list
+      // read only the number.
+      ingest: ["rcode_name", "rcode", "dns.response_code", "dns_rcode"] }),
 
   // ── Email ─────────────────────────────────────────────────────────────────
   f("email.from.address", "email_from", "From", "array", ["email"],

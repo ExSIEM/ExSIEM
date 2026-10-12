@@ -92,14 +92,27 @@ const PROBE = "exnorm-probe-7f2a";
 // purpose: the HTTP response status takes only 100..599 (2.1370.0 — an NTSTATUS
 // `0xC000006A` and an Istio `response_code: 1` had been stored as HTTP statuses),
 // so that field probes with a real status and section 5 pins the refusal.
-const INT_PROBE: Record<string, string> = { "http.response.status_code": "403" };
+// …and a CVSS base score is on the 0.0–10.0 scale, so 4625 is not one (2.1383.0
+// — `base_score=50126`, an error code, had been stored as a severity score).
+const INT_PROBE: Record<string, string> = { "http.response.status_code": "403", "vulnerability.score.base": "7.5" };
 const intProbe = (f: { name: string }): string => INT_PROBE[f.name] ?? "4625";
 // The string probe is an opaque token. One string field refuses it on purpose:
 // a cloud service name is a DOTTED API identifier (s3.amazonaws.com), because
 // its ingest list carries the bare spelling `serviceName`, which on a Windows
 // service-installation event names wuauserv — so that field probes with a real
 // service name and section 5 pins the refusal (main, 2026-10-08).
-const STR_PROBE: Record<string, string> = { "cloud.service.name": "s3.amazonaws.com" };
+// …and the DNS query type takes only the RR-type registry, because its ingest
+// list carries `record_type`, which on a Keeper Security record is a vault
+// entry kind, and `qtype`, which on one firewall record is a verdict (2.1382.0).
+// It probes with a real RR type and section 5 pins both refusals.
+// A DNS question is a dotted name (`queryName=jdoe` is a user), and a value
+// under a key that names a Windows SID must be one (`S-1-0-0` is Windows saying
+// there was no subject). Both shapes are server/ingestValueGuards.ts, and both
+// are pinned in section 5.
+const STR_PROBE: Record<string, string> = {
+  "cloud.service.name": "s3.amazonaws.com", "dns.question.type": "AXFR", "dns.response_code": "NXDOMAIN",
+  "dns.question.name": "probe.example.com", "user.id": "S-1-5-21-1004336348-1177238915-682003330-1105",
+};
 const strProbe = (f: { name: string }): string => STR_PROBE[f.name] ?? PROBE;
 const getByPath = (o: any, p: string): unknown => p.split(".").reduce((c: any, k) => (c == null ? undefined : c[k]), o);
 
@@ -272,6 +285,39 @@ async function main(): Promise<void> {
       const svc = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", ...rec }).normalizedPayload, "cloud.service.name");
       ok(svc({ serviceName: "wuauserv" }) === undefined, "a bare Windows service name sent as serviceName is refused as a cloud service (not a dotted API identifier)");
       ok(svc({ serviceName: "s3.amazonaws.com" }) === "s3.amazonaws.com", "…while a real cloud service identifier lands");
+      const qt = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", ...rec }).normalizedPayload, "dns.question.type");
+      ok(qt({ record_type: "login_credential" }) === undefined, "a Keeper vault entry kind sent as record_type is refused as a DNS query type");
+      ok(qt({ qtype: "direct-ip" }) === undefined, "…and a firewall verdict sent as qtype is refused too");
+      ok(qt({ qtype_name: "TXT" }) === "TXT", "…while Zeek's own qtype_name lands (the corpus's DNS-tunnelling record)");
+      ok(qt({ qtype: 28, qtype_name: "AAAA" }) === "AAAA", "…and a numeric qtype beside it does not shadow the name Zeek writes");
+      ok(qt({ query_type: "AXFR" }) === "AXFR", "…and a zone transfer is a query type (two shipped rules hunt it)");
+      // The response code is the same closed registry, and until 2.1383.0 this
+      // read site applied no guard at all while its own raw harvest did.
+      const rc = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", ...rec }).normalizedPayload, "dns.response_code");
+      ok(rc({ rcode: "AccessDenied" }) === undefined, "an Azure AD sign-in error sent as rcode is refused as a DNS response code");
+      ok(rc({ rcode: 50126 }) === undefined, "…and so is an AADSTS error number");
+      ok(rc({ rcode: "0x534" }) === undefined, "…and a Windows error code");
+      ok(rc({ rcode: 0 }) === undefined, "…and a bare 0, however plausible it looks beside NOERROR");
+      ok(rc({ rcode: 3, rcode_name: "NXDOMAIN" }) === "NXDOMAIN", "…while Zeek's rcode_name is read past the numeric rcode before it");
+      ok(rc({ rcode: "nxdomain" }) === "NXDOMAIN", "…and a registry name lands, upper-cased");
+      // THE OTHER FOUR GUARDS THE HARVEST HAD AND THIS READ SITE DID NOT.
+      const qn = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", ...rec }).normalizedPayload, "dns.question.name");
+      ok(qn({ queryName: "jdoe" }) === undefined, "a user name sent as queryName is refused as a DNS question");
+      ok(qn({ query_name: "Suspicious-Domain.Example.com." }) === "suspicious-domain.example.com",
+        "…and a question is one grouping key: root dot removed, case folded");
+      const uid = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", EventID: "4625", ...rec }).normalizedPayload, "user.id");
+      ok(uid({ SubjectUserSid: "S-1-0-0" }) === undefined, "the NULL SID is refused rather than manufacturing a user");
+      ok(uid({ user_sid: "jdoe@corp.example" }) === undefined, "…and a value that is not a SID under a key that names one");
+      ok(uid({ SubjectUserSid: "S-1-5-21-1-2-3-1105" }) === "S-1-5-21-1-2-3-1105", "…while a real SID lands");
+      ok(uid({ "user.id": "AIDAEXAMPLEUSERID" }) === "AIDAEXAMPLEUSERID", "…and a non-SID under the CANONICAL user.id still lands (ECS generic identifier)");
+      const vs = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", ...rec }).normalizedPayload, "vulnerability.score.base");
+      ok(vs({ base_score: "50126" }) === undefined, "an error code sent as base_score is refused as a CVSS score");
+      ok(vs({ cvss_score: "3.1/AV:N/AC:L/PR:N" }) === undefined, "…and a CVSS vector string is not a score");
+      ok(vs({ cvss: "7.5" }) === 7.5, "…while a score on the 0–10 scale lands");
+      const pid = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", ...rec }).normalizedPayload, "cloud.project.id");
+      ok(pid({ project_id: "{" }) === undefined, "a JSON opener sent as project_id is refused");
+      ok(pid({ project_id: "42" }) === undefined, "…and a two-digit number is not an identifier");
+      ok(pid({ project_id: "my-prod-project" }) === "my-prod-project", "…while a real project id lands");
       ok(String(at({ "sc-status": "403" })) === "403", "…while a real status lands");
     }
     const nothing = norm.normalizeLog({ some_marker_zz: "m" }).normalizedPayload;

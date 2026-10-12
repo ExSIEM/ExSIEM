@@ -230,6 +230,25 @@ places wildcards work:
 are quote-aware, so a literal `|`, `AND`, or `OR` inside a quoted value is
 not mis-tokenized.
 
+**Inside a quoted value, `\\` is one backslash** (and `\"`/`\'` an embedded
+quote). A value may contain — and end with — a backslash, which Windows paths
+do constantly: `where message contains 'HKLM\\SOFTWARE\\'` is a search for
+`HKLM\SOFTWARE\`, and the pipes after it run normally.
+
+That unescaping happens **before** a `regex` operand reaches the pattern
+engine, so a regex that must match a literal backslash needs **four**:
+
+```
+windows last 24h | where message regex 'run(once)?\\\\key'   ← matches RunOnce\Key
+windows last 24h | where message contains 'CurrentVersion\\'   ← two is one backslash
+```
+
+Two in a regex arrive as one, which is an invalid escape, and the query is
+refused rather than silently answering zero. A pattern the engine cannot
+compile — or whose shape its ReDoS guard rejects — is reported the same way:
+the predicate matches nothing and the result says so, because "0 results" and
+"your pattern was refused" are opposite instructions.
+
 ---
 
 ## 4. Shortcuts
@@ -626,6 +645,19 @@ whose leading segment is a known ECS family (`source.geo.city_name`,
 `cloud.provider`, `tls.client.ja3`, …) routes to `np.<path>` too. This is
 what makes the whole field catalog (`server/dataFieldCatalog.ts`) queryable
 without a hand-written alias for every field.
+
+**Case in a payload path is data, and the catalog's spelling wins.** The
+normalizer stores a vendor's key verbatim, so Windows EventData lives at
+`winlog.event_data.SubjectUserName` — the spelling the catalog advertises.
+Type it in any case you like (`…subjectusername` works) and it resolves to the
+catalogued path; a dotted path the catalog does *not* carry keeps the case you
+typed, because only the sender knows how it spells its own keys. 101 of the
+1,068 catalogued fields carry upper case — the whole 4624/4625/4688/4698 set
+(`SubjectUserName`, `TargetUserName`, `LogonType`, `NewProcessName`,
+`CommandLine`, `ObjectName`, `ServiceName`, `TaskName`, …) — and the result
+column is labelled with the path that was read, so `count by
+winlog.event_data.LogonType` comes back under
+`np.winlog.event_data.LogonType`.
 
 Anything that matches none of the above passes through unchanged — an
 unknown field doesn't error in `where`, it just fails closed (matches

@@ -34,6 +34,7 @@
  *
  * #StumpIndustriesLLC;)
  */
+import { isEscapedAt } from "./exqlTextHelpers";
 
 /** A window that moves with the clock: `last N<unit>` or a named calendar range. */
 export type RelativeWindowSpec =
@@ -92,7 +93,7 @@ function firstTopLevelPipe(s: string): number {
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (!inQ && (c === '"' || c === "'")) inQ = c;
-    else if (inQ && c === inQ && s[i - 1] !== "\\") inQ = null;
+    else if (inQ && c === inQ && !isEscapedAt(s, i)) inQ = null;
     else if (!inQ && c === "|") return i;
   }
   return -1;
@@ -119,7 +120,7 @@ export function maskQuotedLiterals(s: string): string {
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (!inQ && (c === '"' || c === "'")) { inQ = c; out += c; }
-    else if (inQ && c === inQ && s[i - 1] !== "\\") { inQ = null; out += c; }
+    else if (inQ && c === inQ && !isEscapedAt(s, i)) { inQ = null; out += c; }
     else if (inQ) out += " ";
     else out += c;
   }

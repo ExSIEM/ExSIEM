@@ -76,6 +76,9 @@ const records: Rec[] = [];
     for (const c of arr) {
       const line = typeof c === "string" ? c : (c?.line ?? c?.raw ?? c?.input);
       if (typeof line !== "string") continue;
+      // `let p: any`, not `= null`: the catch `continue`s, so the initializer is
+      // dead and the lint ratchet counts it (this file took the ratchet over its
+      // baseline and `main` has been red on it since ac97c8e).
       let p: any;
       try { p = parseLogLine(line); } catch { continue; }
       if (!p) continue;

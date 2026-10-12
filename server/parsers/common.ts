@@ -2,6 +2,9 @@
 // single-writer memo state used by every parser pack and by the dispatch barrel.
 // Declarations are byte-verbatim from the original file; only `export` was added.
 
+import { firstDnsRcode, firstDnsRrType } from "../dnsRegistries";
+import { cvssBaseScore, dnsQuestionName, usableSid } from "../ingestValueGuards";
+
 /**
  * ExSIEM Security Log Parser Library v0.2.3
  *
@@ -2094,6 +2097,117 @@ export function _rawEmailFields(line: string, isEmailRecord: boolean): Record<st
   if (msgId && msgId.length <= 200 && !/^(?:[{[]|v1|x|n\/a|none|null|-|\d{1,3})$/.test(msgId)) {
     out["email.message_id"] = msgId;
   }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/**
+ * FIVE COLUMNS THAT WERE EMPTY ON EVERY RECORD, and what each key is also used
+ * for.
+ *
+ *     dns.question.name 0   dns.question.type 0   dns.response_code 0
+ *     user.id 0   vulnerability.score.base 0   cloud.project.id 0
+ *
+ * Of the 91 ExNorm fields with an ingest list, 41 were populated on none of the
+ * 3,255 corpus records. Most of those 41 are simply not in the corpus; these
+ * six are named by it — 6 records name a DNS query, 15 a query type, 9 a
+ * response code, 8 a user SID, 8 a CVSS score, 14 a GCP project — and the
+ * values never reached `flat`, the same shape as the cloud, rule, hash and
+ * email sections before them.
+ *
+ * EVERY ONE OF THESE KEYS IS ALSO USED FOR SOMETHING ELSE, and the corpus is
+ * where that was found rather than guessed:
+ *
+ *   · `queryName=jdoe` — the synthetic template's USER, not a DNS name. So a
+ *     DNS name must be hostname-shaped, which means it must contain a dot;
+ *     `jdoe` does not.
+ *   · `response_code=403`, `=200`, `=406` — HTTP STATUS CODES, on three
+ *     records. A DNS response code is a small registry of names, so only those
+ *     names are read: a number under that key is not an rcode however plausible
+ *     `0` looks beside `NOERROR`.
+ *   · `record_type=login_credential` — a Keeper Security VAULT ENTRY kind. The
+ *     RR types are a registry too, so the same answer applies.
+ *   · `CVSS=3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H` — a CVSS VECTOR STRING,
+ *     not a score, on three records, beside `CVSS={` and `cvss=[{` which are
+ *     JSON openers. A base score is a number in 0.0-10.0 and nothing else is
+ *     read as one.
+ *   · `S-1-0-0` — the NULL SID, which Windows writes on a 4625 to mean there
+ *     was no subject. Storing it as `user.id` manufactures a user that groups
+ *     across every failed logon on the estate, which is the same defect as an
+ *     AWS account number in the hostname column, so it is refused by name.
+ *
+ * REFUSED FOR WANT OF EVIDENCE, not because it is worthless: the ten records
+ * whose query type is a NUMERIC RR code (`RecordType=25`, `=50`, `=6`, `=15`).
+ * Those are real code points — 1 is A, 28 is AAAA, 15 is MX — but `RecordType`
+ * is not in this column's ingest list, nothing in the corpus says which
+ * product's registry those numbers index, and a wrong mapping would put `KEY`
+ * on a record that asked for `MX`. Mapping them needs a record that names both
+ * the number and the name, and the corpus has none.
+ */
+
+
+const _RAW_DNS_NAME =
+  /(?:^|[\s\t,{"])(?:query_?name|QueryName|qname|rrname|dns_?query|dns_?name)"?\s*[=:]\s*"?([A-Za-z0-9_](?:[A-Za-z0-9._*-]{0,252}[A-Za-z0-9.])?)/i;
+// The captures below are deliberately PERMISSIVE — any token — so that the
+// VOCABULARY does the refusing. The first version narrowed the character class
+// instead (`[A-Za-z][A-Za-z0-9]{0,9}`), which happened to exclude the corpus's
+// `response_code=403` and `record_type=login_credential` before the vocabulary
+// was consulted at all: sabotaging either set left the gate green, which is
+// this repo's test for a line that cannot fail. A closed registry is the real
+// rule here and an incidental character class is a brittle stand-in for it, so
+// the rule is the one that runs. The registry itself is server/dnsRegistries.ts,
+// shared with the normalizer's copy of this same guard.
+//
+// GLOBAL, AND EVERY MATCH IS CONSIDERED, because one record carries the query
+// type twice: Zeek writes `"qtype":28,"qtype_name":"AAAA"`, and the numeric code
+// point comes FIRST in the line. Stopping at the first match stops at `28`,
+// which the registry then refuses — so the record named its own query type in
+// full and the column came back empty. `firstDnsRrType` takes the first
+// candidate the registry RECOGNISES, which does not depend on key order.
+const _RAW_DNS_TYPE =
+  /(?:^|[\s\t,{"])(?:qtype_?name|query_?type_?name|query_?type|QueryType|qtype|rrtype|record_?type)"?\s*[=:]\s*"?([^"\s,}\]]{1,24})(?=["\s,}\]]|$)/gi;
+// `rcode_name` first, and GLOBAL, for the reason _RAW_DNS_TYPE is: Zeek writes
+// `"rcode":3,"rcode_name":"NXDOMAIN"` and the number comes first in the line.
+// `rcode` alone cannot match the name's key — the `[=:]` that follows fails at
+// `_name` — so the presentation name was not read at all, at either site.
+const _RAW_DNS_RCODE =
+  /(?:^|[\s\t,{"])(?:rcode_?name|dns_?rcode_?name|rcode|dns_?rcode|response_?code|QueryResponseCode)"?\s*[=:]\s*"?([^"\s,}\]]{1,24})(?=["\s,}\]]|$)/gi;
+const _RAW_USER_SID =
+  /(?:^|[\s\t,{"])(?:SubjectUserSid|TargetUserSid|user_?sid|UserSid|SidString|user\.id)"?\s*[=:]\s*"?(S-1-[0-9-]{1,80}?)(?=["\s,}\]]|$)/;
+const _RAW_CVSS =
+  /(?:^|[\s\t,{"])(?:cvss_?score|cvss_?base_?score|base_?score)"?\s*[=:]\s*"?(\d{1,2}(?:\.\d{1,2})?)(?=["\s,}\]]|$)/i;
+const _RAW_CLOUD_PROJECT =
+  /(?:^|[\s\t,{"])(?:project_?id)"?\s*[=:]\s*"?([A-Za-z0-9](?:[A-Za-z0-9._-]{2,62})?)(?=["\s,}\]]|$)/i;
+
+/**
+ * The values these six columns are named with, under the `fields` keys their
+ * own ingest lists read. Each candidate is shape- or vocabulary-guarded; see
+ * the note above for which key is also used for what.
+ */
+export function _rawRegistryAdjacentFields(line: string): Record<string, string | number> | undefined {
+  if (!line) return undefined;
+  const out: Record<string, string | number> = {};
+
+  // The dot requirement, the root-dot strip and the case fold are
+  // dnsQuestionName's, shared with the ingest read site that had none of them.
+  const dnsName = dnsQuestionName(_RAW_DNS_NAME.exec(line)?.[1]);
+  if (dnsName) out["dns.question.name"] = dnsName;
+  const qtype = firstDnsRrType([...line.matchAll(_RAW_DNS_TYPE)].map((m) => m[1]));
+  if (qtype) out["dns.question.type"] = qtype;
+  const rcode = firstDnsRcode([...line.matchAll(_RAW_DNS_RCODE)].map((m) => m[1]));
+  if (rcode) out["dns.response_code"] = rcode;
+
+  const sid = usableSid(_RAW_USER_SID.exec(line)?.[1]);
+  if (sid) out["user_sid"] = sid;
+
+  const cvss = cvssBaseScore(_RAW_CVSS.exec(line)?.[1]);
+  if (cvss !== undefined) out["cvss_score"] = cvss;
+  // The three-character minimum lives in _RAW_CLOUD_PROJECT's own length
+  // requirement, which is what excludes the corpus's `project_id=42`. A second
+  // `!/^\d{1,2}$/` guard here was unreachable — removing it left the gate green,
+  // this repo's test for a line that cannot fail — so the rule is in one place.
+  const project = _RAW_CLOUD_PROJECT.exec(line)?.[1];
+  if (project) out["project_id"] = project;
+
   return Object.keys(out).length ? out : undefined;
 }
 

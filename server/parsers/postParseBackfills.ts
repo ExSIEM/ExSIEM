@@ -13,7 +13,7 @@ import type { NormalizedLog } from "./common";
 import { ecsCategoriesForHouseCategory } from "@shared/logCategory";
 import { safePort, _SYSLOG_HOST_BSD, _SYSLOG_HOST_5424, _SYSLOG_HOST_ISO, _RAW_SOURCE_PORT,
   _rawCloudFields, _RAW_EVENT_SEVERITY, _rawRuleFields, _rawHashFields, normalizeRuleFields,
-  _rawEmailFields } from "./common";
+  _rawEmailFields, _rawRegistryAdjacentFields } from "./common";
 
 export function backfillHostnameFromHeader(result: NormalizedLog, line: string): void {
   // `hostname` is a GROUPING ENTITY — asset views, "which machine", every
@@ -190,6 +190,7 @@ export function applyPostParseBackfills(result: NormalizedLog, line: string): vo
   backfillRuleFields(result, line);
   backfillHashFields(result, line);
   backfillEmailFields(result, line);
+  backfillNamedButEmptyColumns(result, line);
 }
 
 export function backfillEmailFields(result: NormalizedLog, line: string): void {
@@ -214,6 +215,27 @@ export function backfillEmailFields(result: NormalizedLog, line: string): void {
   if (!email) return;
   result.fields = result.fields ?? {};
   for (const [k, v] of Object.entries(email)) {
+    if (result.fields[k] === undefined) result.fields[k] = v;
+  }
+}
+
+export function backfillNamedButEmptyColumns(result: NormalizedLog, line: string): void {
+  // SIX COLUMNS THAT WERE EMPTY ON EVERY RECORD. Of the 91 ExNorm fields with
+  // an ingest list, 41 were populated on none of the 3,255 corpus records; most
+  // of those are simply not in the corpus, but these six are named by it — the
+  // DNS question name, type and response code, the Windows user SID, the CVSS
+  // base score and the GCP project — and the values never reached `flat`, the
+  // same shape as the cloud, rule, hash and email sections before them.
+  //
+  // See _rawRegistryAdjacentFields for what each of these keys is ALSO used
+  // for, which is the whole difficulty: a user name under `queryName`, HTTP
+  // status codes under `response_code`, a vault entry kind under `record_type`,
+  // CVSS vector strings under `CVSS`, and the Windows NULL SID, which names no
+  // account and would group every failed logon on the estate together.
+  const extra = _rawRegistryAdjacentFields(line);
+  if (!extra) return;
+  result.fields = result.fields ?? {};
+  for (const [k, v] of Object.entries(extra)) {
     if (result.fields[k] === undefined) result.fields[k] = v;
   }
 }

@@ -6,6 +6,8 @@
 // lists now live, so a spelling added to the model is read at ingest too.
 import { EXNORM_INGEST as I, EXNORM_PASSTHROUGH_FIELDS, resolveExNormField } from "@shared/exnorm";
 import { ecsCategoriesForHouseCategory } from "@shared/logCategory";
+import { firstDnsRcode, firstDnsRrType } from "./dnsRegistries";
+import { cloudProjectId as guardCloudProjectId, cvssBaseScore, dnsQuestionName, firstUserId } from "./ingestValueGuards";
 
 const normLog = { warn: (msg: string, meta?: unknown) => console.warn(`[logNormalizer] ${msg}`, meta ?? "") };
 
@@ -125,6 +127,8 @@ export interface NormalizedPayload {
     query?: string;
     scheme?: string;
     port?: number;
+    /** The file extension of the last path segment — see _urlExtension. */
+    extension?: string;
   };
   user_agent?: { original?: string; name?: string; os?: { name?: string } };
   threat?: {
@@ -417,7 +421,7 @@ function resolveHash(raw: Record<string, unknown>, own: "process" | "file"): Has
 // question; a database sibling key or a SQL-shaped value makes it the
 // statement; a record that says both, or neither, keeps it in the raw payload
 // unlifted — an empty field cannot be counted, a fabricated one is.
-const _DNS_CONTEXT_KEYS = ["qtype", "query_type", "queryType", "rrtype", "record_type", "rcode", "dns_rcode", "rrname", "dns_query",
+const _DNS_CONTEXT_KEYS = ["qtype", "qtype_name", "query_type", "query_type_name", "queryType", "rrtype", "record_type", "rcode", "dns_rcode", "rrname", "dns_query",
   "dns_name", "query_name", "queryName", "answers", "answer", "rdata", "qclass", "dns.question.name", "dns.question.type",
   "dns.response_code", "dns.answers"];
 const _DB_CONTEXT_KEYS = ["database", "db_name", "dbName", "database_name", "db", "sql", "statement", "db_statement",
@@ -621,6 +625,15 @@ function resolveFilePath(raw: Record<string, unknown>): { path?: string; name?: 
   return { path: fp, name, directory, extension };
 }
 
+/** The file extension of a URL path's last segment, where it has one. */
+function _urlExtension(pathname: string): string | undefined {
+  const last = pathname.split("/").pop() ?? "";
+  const m = /\.([A-Za-z0-9]{1,8})$/.exec(last);
+  if (!m) return undefined;
+  const ext = m[1].toLowerCase();
+  return /^\d+$/.test(ext) ? undefined : ext;
+}
+
 function resolveUrl(raw: Record<string, unknown>): NormalizedPayload["url"] {
   const original = str(pick(raw, I["url.original"]));
   if (!original) return undefined;
@@ -659,6 +672,28 @@ function resolveUrl(raw: Record<string, unknown>): NormalizedPayload["url"] {
       query: parsed.search ? parsed.search.slice(1) : undefined,
       scheme: hasScheme ? parsed.protocol.replace(":", "") : undefined,
       port: parsed.port ? parseInt(parsed.port, 10) : undefined,
+      // WHAT WAS REQUESTED, by type. `url.extension` was empty on all 3,255
+      // records while 35 of the 89 URLs name one, and it is the column that
+      // answers a whole class of question on its own: executables fetched over
+      // HTTP (`payload.exe`, `setup.exe`, `x.exe` — three records each here),
+      // `.php` requested on a static site, `wp-login.php` probed across a
+      // fleet, a `.csv` or `.pdf` leaving through a proxy. Asking any of those
+      // without the column means a substring scan over the URL, which is
+      // neither groupable nor indexable.
+      //
+      // Derived from the last PATH segment, after the query and fragment are
+      // gone — `/pay.php?id=1` is a `php` request, and a `.` inside the query
+      // string is not an extension. Guarded: 1-8 alphanumerics, and never a
+      // purely numeric one, so `/api/v1.2` yields nothing rather than `2`.
+      //
+      // RECORDED, NOT GUARDED AGAINST: a path whose last segment is a dotted
+      // NAME rather than a filename — `/users/john.doe` would yield `doe`. No
+      // corpus URL has that shape (all 35 candidates are php, html, exe, pdf,
+      // jsp, csv, cgi, gif, aspx), and the alternative is a pass-list of file
+      // extensions, which is thousands long and would drop the real ones it
+      // does not know. The trade is the one the protocol pass-list makes in
+      // reverse, and it is stated here rather than left to look accidental.
+      extension: _urlExtension(parsed.pathname),
     };
   } catch {
     return { original };
@@ -1249,9 +1284,39 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const regValueName = str(pick(raw, I["registry.value"]));
 
   const bareQuery = resolveBareQuery(raw);
-  const dnsQueryName = str(pick(raw, I["dns.question.name"])) ?? bareQuery.dns;
-  const dnsQueryType = str(pick(raw, I["dns.question.type"]));
-  const dnsRcode = str(pick(raw, I["dns.response_code"]));
+  // SHAPED, as the harvest shapes it (server/ingestValueGuards.ts): lower-cased,
+  // root dot removed, and dotted — `query_name=jdoe` is the synthetic
+  // template's USER, and `Suspicious-Domain.Example.com.` was three grouping
+  // keys for one question across the two read paths. `bareQuery.dns` is already
+  // shape-checked by resolveBareQuery.
+  const dnsQueryName = dnsQuestionName(pick(raw, I["dns.question.name"])) ?? bareQuery.dns;
+  // A DNS QUERY TYPE HAS A CLOSED VOCABULARY, and this column's ingest list
+  // reads the bare spelling `record_type` — which on a Keeper Security record
+  // is `record_type=login_credential`, a vault entry kind. The RR types are a
+  // registry, not free text, so a value outside it is not a query type however
+  // it arrived. (Latent today: no parser emits `record_type` into `fields`, so
+  // the column is empty rather than wrong — stated here because the guard is
+  // what keeps it that way, not because the defect reproduced.) The registry
+  // itself is server/dnsRegistries.ts, shared with the raw harvest's copy of this
+  // same guard — it was written twice and the two could drift.
+  //
+  // EVERY SPELLING IS CONSIDERED, not just the first one present. One record
+  // carries the query type twice — Zeek writes `qtype: 28` beside
+  // `qtype_name: "AAAA"` — and `pick` stops at the first non-empty value, so a
+  // NUMERIC code point under a spelling earlier in the list refuses the whole
+  // read and the field comes back empty on a record that named its type in
+  // full (`{query_type: 28, rrtype: "AAAA"}` → nothing). Putting `qtype_name`
+  // first in the list fixes Zeek's own shape and nothing else; taking the first
+  // candidate the registry RECOGNISES does not depend on the order at all.
+  const dnsQueryType = firstDnsRrType((I["dns.question.type"] ?? []).map((k) => getNestedValue(raw, k)));
+  // AND THE SAME CLOSED VOCABULARY, which this read site did not apply at all.
+  // The raw harvest checked the rcode registry and refused everything else;
+  // here a bare `str(pick(...))` stored whatever arrived under `rcode`, so an
+  // Azure AD sign-in error (`50126`, `AccessDenied`, `0x534`) and Zeek's
+  // numeric `3` all became DNS response codes — the field whose own
+  // description is "NOERROR, NXDOMAIN, SERVFAIL". `NXDOMAIN` and `3` were two
+  // grouping keys for one answer.
+  const dnsRcode = firstDnsRcode((I["dns.response_code"] ?? []).map((k) => getNestedValue(raw, k)));
   const dnsAnswersRaw = pick(raw, ["dns.answers", "answer", "rdata"]);
   const dnsAnswers = Array.isArray(dnsAnswersRaw)
     ? (dnsAnswersRaw as unknown[]).map((a) => {
@@ -1304,7 +1369,9 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const cloudServiceName =
     cloudServiceNameRaw && /^[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+){1,5}$/.test(cloudServiceNameRaw)
       ? cloudServiceNameRaw : undefined;
-  const cloudProjectId = str(pick(raw, I["cloud.project.id"]));
+  // Shaped, as the harvest shapes it: `project_id={` is a JSON opener and
+  // `project_id=42` is not an identifier.
+  const cloudProjectId = guardCloudProjectId(pick(raw, I["cloud.project.id"]));
   const cloudResourceId = str(pick(raw, ["resource_id", "cloud.resource.id"]));
   const cloudResourceType = str(pick(raw, ["resourceType", "cloud.resource.type"]));
 
@@ -1323,7 +1390,12 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const targetUserDomain = str(pick(raw, I["user.target.domain"]));
   const subjectUserName = str(pick(raw, ["SubjectUserName"]));
   const subjectUserDomain = str(pick(raw, ["SubjectDomainName"]));
-  const subjectUserSid = str(pick(raw, I["user.id"]));
+  // KEY-AWARE (see firstUserId): the NULL SID `S-1-0-0` is Windows saying there
+  // was no subject, and storing it manufactures one user that groups every
+  // failed logon on the estate; `user_sid=jdoe@corp.example` is a mis-mapped
+  // field. A non-SID under the canonical `user.id` still lands — ECS `user.id`
+  // is a generic identifier.
+  const subjectUserSid = firstUserId((I["user.id"] ?? []).map((k) => [k, getNestedValue(raw, k)] as const));
   const targetUserSid = str(pick(raw, ["TargetUserSid"]));
   const userDomain = str(pick(raw, I["user.domain"]));
 
@@ -1353,7 +1425,9 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
 
   const vulnId = str(pick(raw, I["vulnerability.id"]));
   const vulnSeverity = str(pick(raw, I["vulnerability.severity"]));
-  const vulnScore = num(pick(raw, I["vulnerability.score.base"]));
+  // A CVSS base score is on the 0.0–10.0 scale; `base_score=50126` is an error
+  // code and `CVSS=3.1/AV:N/…` is a vector string, both refused by the harvest.
+  const vulnScore = cvssBaseScore(pick(raw, I["vulnerability.score.base"]));
 
   const eventSeverity = num(pick(raw, I["event.severity"]));
   const eventCreated = str(pick(raw, ["timestamp", "event.created", "@timestamp", "time", "EventTime"]));

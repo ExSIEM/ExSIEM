@@ -12,7 +12,7 @@ already uses. It invents no second vocabulary: every canonical name in the model
 is a catalog field (or one of the typed columns of `security_logs`), with the
 catalog's own data type, and a CI gate holds it there.
 
-The model ships **15 data models**, **124 fields**, **788 spellings** and **559 ingest keys**.
+The model ships **15 data models**, **124 fields**, **788 spellings** and **563 ingest keys**.
 Those four numbers are recomputed from `shared/exnorm.ts`
 by `tests/exnorm-model.test.ts`, which also proves every spelling and every
 ingest key against the running engines — see [The gate](#the-gate).
@@ -276,6 +276,33 @@ disposition had claimed could not happen:
 |---|---|---|
 | EXSIEM-104-001 (High) | A conflicting IP incidentally present in a structured event's free-text message silently won the typed `source_ip` column over a valid, authoritative structured `source.ip` — an analyst searching `sourceIp = "<structured IP>"` got zero rows while `sourceIp = "<incidental text IP>"` returned the event. `destination_ip`/`user`/`action`/`port`/`protocol` had no fallback to the structured value at all, so a structured-only `destination.ip` (nothing in the text to parse) was simply dropped from the column. | Reproduced. `preferStructuredIp()` (`server/lib/pushIngestRow.ts`) keeps the structured value whenever it is present and a well-formed IP (`net.isIP`), falling back to the parser only when structured is absent or malformed — never the reverse. The same structured-wins precedence now applies to `user`/`action`/`port`/`protocol` (no IP-format validation needed for free-text scalars). Pinned end-to-end (real route, real Postgres, real ExQL via `executeExQL`) by `tests/exsiem-104-001-structured-ip-wins-over-parsed-text.test.ts`. |
 | EXSIEM-104-002 (Low, supply chain) | Production dependencies included `braces@3.0.3` (CVE-2026-93687, stack-exhaustion DoS, no patch at audit time) via `tailwindcss-animate → tailwindcss → chokidar → braces`. `tailwindcss-animate` is a build-time Tailwind config plugin (`tailwind.config.ts`'s `plugins: […]`), never imported at runtime, exactly like its already-correctly-classified sibling `@tailwindcss/typography` — it had simply been left under `dependencies` instead of `devDependencies`. | Fixed. Moved to `devDependencies`; both lockfiles regenerated. `pnpm audit --prod` now reports zero advisories. Pinned by `tests/exsiem-104-002-tailwindcss-animate-not-runtime.test.ts`. |
+
+## Vocabulary Guard, 2.1383.0: the RR-type registry was a hand-picked subset
+
+`dns.question.type` is vocabulary-guarded, and rightly so: its ingest list
+carries `record_type`, which on a Keeper Security record is a vault entry kind,
+and `qtype`, which on one firewall record in the corpus is a verdict. The guard
+refuses both. It was written as a 33-entry hand-picked selection, twice —
+`server/logNormalizer.ts` and `server/parsers/common.ts` each held a verbatim
+copy — and a hand-picked selection omits whatever the picker did not think of.
+
+| ID | Finding | Disposition |
+|---|---|---|
+| XNV-001 | The selection omitted `AXFR` and `IXFR` — zone transfer, the one DNS query type this product's own detection content hunts for by name (`server/rules/pack06-supply-chain-third-party-risk.ts`, `server/rules/pack13-kubernetes-container-advanced.ts`, `server/mitreAttackLibrary.ts`, and the ISC BIND parser's own detector keywords). Both rules match on the `message` text, which is what is left when the structured field cannot hold the value: `where dns.question.type = AXFR` answered nothing on every record. | Fixed. The registry moved to `server/dnsRrTypes.ts`, is the published RR TYPE / QTYPE registry rather than a selection from it, and both read sites import the one copy. Nine registry names are deliberately left out and that module says which and why. |
+| XNV-002 | Zeek's `dns.log` carries the query type twice — `qtype` as the numeric code point, `qtype_name` as the presentation name — and the ingest list read only the number, which the registry refuses. Every Zeek DNS record therefore had an empty query type, while two shipped parsers built their message text out of `qtype_name` itself. One corpus record is a DNS-tunnelling query (`qtype_name: "TXT"`, a random label under `invoice-payments-secure.example`, NXDOMAIN): of 21 corpus records naming a query-type key, 4 populated the field and this was the only one wrongly empty — the other 4 misses are the vault kind, the firewall verdict and two synthetic non-types, all correctly refused. | Fixed. `qtype_name` and `query_type_name` join the ingest list, and both read sites take the first spelling the registry RECOGNISES rather than the first spelling present — otherwise `qtype: 28` still shadows `qtype_name: "AAAA"` on the same record, whatever the list order. |
+| XNV-003 | Numeric RR codes (`RecordType=15`) stay refused, for the reason recorded in `_rawRegistryAdjacentFields`: nothing on such a record says which product's registry the number indexes, and a wrong mapping would file `KEY` on a record that asked for `MX`. | Not a defect; left as is. The refusal needs no mapping now, because the vendor that writes the number writes the name beside it and the name is what is read. |
+
+| XNV-004 | The response code is the same closed registry, and the guard was applied at ONE of the two read sites. The raw harvest checked its own copy and refused everything that is not an rcode name; `doNormalize` read the same key with a bare `str(pick(...))` and stored whatever arrived — `{rcode: "AccessDenied"}`, `{rcode: 50126}` (an AADSTS error), `{rcode: "0x534"}` (a Windows error), `{rcode: 0}` and `{rcode: 3, rcode_name: "NXDOMAIN"}` all became DNS response codes, on a field whose description is "NOERROR, NXDOMAIN, SERVFAIL". Nine corpus records are the Azure AD `rCode` shape. `count by dns.response_code` answered with `NXDOMAIN` and `3` as two grouping keys for one answer. `rcode_name` was unread at both sites, for the same key-prefix reason as `qtype_name`. | Fixed. `DNS_RCODES` joins the shared module, both read sites use it with the first-known-value semantics, and `rcode_name` joins the ingest list. A value outside the registry is now refused at ingest as it always was in the harvest — including a bare number, which is a behaviour change stated rather than slipped in: it was being stored, and storing it is what made one answer two keys. |
+
+| XNV-005 | The guard-at-one-read-site problem is not the registries': EVERY shape guard the 2.1382.0 harvest added was applied to the harvest alone, and `doNormalize` — the read site the JSON ingress routes use, which is the path most real traffic takes — read the same keys with a bare `str(pick(…))`. So `{queryName: "jdoe"}` became a DNS question, `{SubjectUserSid: "S-1-0-0"}` a user (the NULL SID: one account that groups every failed logon on the estate), `{user_sid: "jdoe@corp.example"}` a user id that is not a SID, `{base_score: "50126"}` a CVSS score on a 0–10 scale, `{project_id: "{"}` a cloud project, and `{query_name: "Suspicious-Domain.Example.com."}` a third grouping key for a name the harvest canonicalises to `suspicious-domain.example.com`. | Fixed. The rules are `server/ingestValueGuards.ts` and both read sites call them — including the harvest, which now shares rather than owns them. `user.id` is key-aware: a value under a key that NAMES a SID must be one, while a non-SID under the canonical `user.id` still lands, because ECS `user.id` is a generic identifier and refusing a cloud IAM id would lose real data. A value that looks like a SID is held to the SID rule under every key. |
+
+Pinned by `tests/exnorm-model.test.ts` (section 5 — the closed-vocabulary probes
+and every refusal; a field whose guard was missing passed the OPAQUE probe, so
+the probe convention is what makes a missing guard visible) and
+`tests/seven-columns-that-were-empty-on-every-record.test.ts` (section 3 — each
+registry is read from its module rather than copied; section 9 — the two read
+sites are given the same twelve values and must agree on every one, stored value
+included, so a site that canonicalises differently is a disagreement too).
 
 ## The API
 

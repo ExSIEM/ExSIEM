@@ -1770,6 +1770,8 @@ jobs:
         run: npx tsx tests/a-field-survives-its-own-spelling.test.ts
       - name: A typed column holds a value of its type (safeProto accepted 25 of 36 non-values, safePort turned an address into its first octet)
         run: npx tsx tests/a-typed-column-holds-a-value-of-its-type.test.ts
+      - name: Seven columns that were empty on every record (41 of 91 ingest fields were populated on none of the 3,255; these seven are named by it)
+        run: npx tsx tests/seven-columns-that-were-empty-on-every-record.test.ts
       - name: An email record names who sent it (the email.* section was on 3, 6, 5 and 2 of 3,255 records; a bare harvest on from/subject/message_id hits a SAML subject and a TLS certificate)
         run: npx tsx tests/an-email-record-names-who-sent-it.test.ts
       - name: An event says what kind it is and says it once (event.category was on 66 of 3,255 records; 380 labels duplicated the column that already held them)
@@ -3070,6 +3072,14 @@ jobs:
         run: npx tsx tests/exql-dotted-field-in-every-pipe.test.ts
       - name: "`sort <computed field> | head N` is the top N of the match set, not the newest N sorted (and says so when the pool cannot hold the match set)"
         run: npx tsx tests/exql-computed-sort-is-not-the-newest-n.test.ts
+      - name: "A catalogued payload field is read at the spelling the catalogue advertises (101 mixed-case paths; search and the rule engine agree on all 1,011)"
+        run: npx tsx tests/a-catalogued-field-keeps-its-case.test.ts
+      - name: "A quoted value may end in a backslash — the pipes, the time token and the boolean leaves after it all survive"
+        run: npx tsx tests/a-quoted-value-may-end-in-a-backslash.test.ts
+      - name: "A regex the engine refused is reported as a refusal, not answered as a no-match"
+        run: npx tsx tests/a-refused-pattern-is-not-a-no-match.test.ts
+      - name: "Every shipped Explorer template EXECUTES (validation is a parse; one of the 352 refused at runtime)"
+        run: npx tsx tests/every-shipped-template-executes.test.ts
       - name: ExQL long-range count fan-out (CH partial-count merge + push-down filter guard)
         run: npx tsx tests/exql-count-fanout.test.ts
       - name: ExQL multi-tier `tail N` end-selection (oldest-N across the CH/cold fan-out)
