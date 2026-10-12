@@ -125,6 +125,8 @@ export interface NormalizedPayload {
     query?: string;
     scheme?: string;
     port?: number;
+    /** The file extension of the last path segment — see _urlExtension. */
+    extension?: string;
   };
   user_agent?: { original?: string; name?: string; os?: { name?: string } };
   threat?: {
@@ -621,6 +623,27 @@ function resolveFilePath(raw: Record<string, unknown>): { path?: string; name?: 
   return { path: fp, name, directory, extension };
 }
 
+/** The file extension of a URL path's last segment, where it has one. */
+/**
+ * The DNS resource-record types, so a value outside the registry cannot reach
+ * `dns.question.type`. The common ones plus the ones that carry detection
+ * signal: TXT and NULL for tunnelling, ANY for amplification, SRV and PTR for
+ * enumeration.
+ */
+const _DNS_RR_TYPES = new Set([
+  "A", "AAAA", "AFSDB", "ANY", "CAA", "CERT", "CNAME", "DNAME", "DNSKEY", "DS", "HINFO",
+  "HTTPS", "KEY", "LOC", "MX", "NAPTR", "NS", "NSEC", "NSEC3", "NULL", "OPT", "PTR",
+  "RRSIG", "SOA", "SPF", "SRV", "SSHFP", "SVCB", "TKEY", "TLSA", "TSIG", "TXT", "URI",
+]);
+
+function _urlExtension(pathname: string): string | undefined {
+  const last = pathname.split("/").pop() ?? "";
+  const m = /\.([A-Za-z0-9]{1,8})$/.exec(last);
+  if (!m) return undefined;
+  const ext = m[1].toLowerCase();
+  return /^\d+$/.test(ext) ? undefined : ext;
+}
+
 function resolveUrl(raw: Record<string, unknown>): NormalizedPayload["url"] {
   const original = str(pick(raw, I["url.original"]));
   if (!original) return undefined;
@@ -659,6 +682,28 @@ function resolveUrl(raw: Record<string, unknown>): NormalizedPayload["url"] {
       query: parsed.search ? parsed.search.slice(1) : undefined,
       scheme: hasScheme ? parsed.protocol.replace(":", "") : undefined,
       port: parsed.port ? parseInt(parsed.port, 10) : undefined,
+      // WHAT WAS REQUESTED, by type. `url.extension` was empty on all 3,255
+      // records while 35 of the 89 URLs name one, and it is the column that
+      // answers a whole class of question on its own: executables fetched over
+      // HTTP (`payload.exe`, `setup.exe`, `x.exe` — three records each here),
+      // `.php` requested on a static site, `wp-login.php` probed across a
+      // fleet, a `.csv` or `.pdf` leaving through a proxy. Asking any of those
+      // without the column means a substring scan over the URL, which is
+      // neither groupable nor indexable.
+      //
+      // Derived from the last PATH segment, after the query and fragment are
+      // gone — `/pay.php?id=1` is a `php` request, and a `.` inside the query
+      // string is not an extension. Guarded: 1-8 alphanumerics, and never a
+      // purely numeric one, so `/api/v1.2` yields nothing rather than `2`.
+      //
+      // RECORDED, NOT GUARDED AGAINST: a path whose last segment is a dotted
+      // NAME rather than a filename — `/users/john.doe` would yield `doe`. No
+      // corpus URL has that shape (all 35 candidates are php, html, exe, pdf,
+      // jsp, csv, cgi, gif, aspx), and the alternative is a pass-list of file
+      // extensions, which is thousands long and would drop the real ones it
+      // does not know. The trade is the one the protocol pass-list makes in
+      // reverse, and it is stated here rather than left to look accidental.
+      extension: _urlExtension(parsed.pathname),
     };
   } catch {
     return { original };
@@ -1250,7 +1295,16 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
 
   const bareQuery = resolveBareQuery(raw);
   const dnsQueryName = str(pick(raw, I["dns.question.name"])) ?? bareQuery.dns;
-  const dnsQueryType = str(pick(raw, I["dns.question.type"]));
+  // A DNS QUERY TYPE HAS A CLOSED VOCABULARY, and this column's ingest list
+  // reads the bare spelling `record_type` — which on a Keeper Security record
+  // is `record_type=login_credential`, a vault entry kind. The RR types are a
+  // registry, not free text, so a value outside it is not a query type however
+  // it arrived. (Latent today: no parser emits `record_type` into `fields`, so
+  // the column is empty rather than wrong — stated here because the guard is
+  // what keeps it that way, not because the defect reproduced.)
+  const dnsQueryTypeRaw = str(pick(raw, I["dns.question.type"]));
+  const dnsQueryType = dnsQueryTypeRaw && _DNS_RR_TYPES.has(dnsQueryTypeRaw.toUpperCase())
+    ? dnsQueryTypeRaw.toUpperCase() : undefined;
   const dnsRcode = str(pick(raw, I["dns.response_code"]));
   const dnsAnswersRaw = pick(raw, ["dns.answers", "answer", "rdata"]);
   const dnsAnswers = Array.isArray(dnsAnswersRaw)
