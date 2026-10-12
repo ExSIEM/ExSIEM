@@ -88,6 +88,33 @@ const KNOWN_SAFE_NESTED = new Set<string>([
   // this gate had been failing on main — unseen, because the security-gate lane
   // was already failing at an earlier step and a job stops there.
   "(?:^|[\\s,{\"])(eventSource|serviceName|cloud_service)\"?\\s*[=:]\\s*\"?([a-z][a-z0-9-]*(?:\\.[a-z0-9-]+){1,5})(?=[\"\\s,}\\]]|$)",
+  // The email-address witness (_EMAIL_ADDRESS, server/parsers/common.ts). The
+  // flagged nest is (?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+ — an
+  // unbounded outer + over a group holding an unbounded inner *, which is the
+  // shape that CAN be exponential. It is not here, for two independent reasons:
+  //
+  //   · every outer repetition must begin with a literal '.', and neither
+  //     [A-Za-z0-9] nor [A-Za-z0-9-] can match '.', so the split points between
+  //     labels are FORCED — there is no alternative partition to backtrack into;
+  //   · inside one label, [A-Za-z0-9-]*[A-Za-z0-9] is followed by '.' or $, so a
+  //     failure is resolved in a single linear pass over that label.
+  //
+  // The '@' position is forced too: the prefix class [^\s@<>",;] excludes '@',
+  // so there is exactly one way to split address and domain.
+  //
+  // MEASURED (node, this container), doubling the input and watching the time
+  // double — linear, not exponential:
+  //     dot-dense  "a@" + "a."×n + "!"      n=800 0.01ms   n=6400 0.09ms
+  //     hyphen     "a@" + "a-"×n + "!"      n=800 0.01ms   n=6400 0.06ms
+  //     96-char local part + "ab."×n + "_"  n=800 0.03ms   n=6400 0.20ms
+  // and at the REAL bound — _addressesUnder only tests captures of at most 160
+  // characters — the worst of 600 runs was 0.062ms.
+  //
+  // Added by the email-section harvest (ac97c8e) and never allow-listed, so this
+  // gate had been failing on main, and with it the nine security-gate steps that
+  // run after it. That is the second time this exact sequence has happened to
+  // this gate; the C4 inputs below now reach THIS nest as well.
+  "^[^\\s@<>\",;]{1,96}@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$",
 ]);
 
 async function main() {
@@ -200,28 +227,55 @@ async function main() {
   console.log(`  C3 many-short-token line: ${t3.toFixed(1)}ms`);
   ok(t3 < 1000, `16 KB many-short-token line parses in <1000ms (${t3.toFixed(1)}ms)`);
 
-  // C4: the two allow-listed nested-quantifier literals must be genuinely linear.
+  // C4: EVERY allow-listed nested-quantifier literal must be genuinely linear.
+  // (It said "the two" while there were four, which is how a stale count reads
+  // when the list grows — the loop below has always covered the whole set.)
+  //
+  // SHORT-INPUT-FIRST, AND BAIL. This loop used to run one fixed 9,000-character
+  // input per shape, which means an allow-listed literal that is actually
+  // exponential does not FAIL here — it HANGS, and the lane dies on its
+  // timeout-minutes with no finding to read. Demonstrated while adding the email
+  // entry below: swapping it for the exponential cousin `(?:[A-Za-z0-9-]+)+` ran
+  // past 120 seconds and had to be killed. That is the same lesson
+  // tests/correlation-regex-budget-terminates.test.ts records about the runtime
+  // probe — "a pattern whose cost explodes with input length trips the budget
+  // while the input is still tiny" — which this gate had never learned. Each
+  // shape is now a FUNCTION of length, walked shortest-first, and the walk stops
+  // at the first length over budget, so the same cousin fails in milliseconds.
   console.log("\n── C4. Allow-listed nested-quantifier literals are linear ──");
+  const C4_BUDGET_MS = 50;
+  const C4_LENGTHS = [16, 32, 64, 128, 256, 512, 1024, 2048, 4500, 9000];
+  // Each shape must be able to reach some literal's nest; a battery that cannot
+  // enter the loop it is testing proves nothing about that loop.
+  const C4_SHAPES: Array<(n: number) => string> = [
+    (n) => "<13>1 " + "[".repeat(n),
+    (n) => "k=" + "v ".repeat(Math.ceil(n / 2)),
+    (n) => "k=" + "v".repeat(n) + " ".repeat(n),
+    (n) => 'cloud_service="' + "a.".repeat(Math.ceil(n / 2)),
+    (n) => "cloud_service=" + "a".repeat(n),
+    (n) => "serviceName=" + "a.".repeat(Math.ceil(n / 2)) + "!",
+    // The email witness is ^-anchored: an input that does not open with a local
+    // part and '@' never enters its dotted-label loop at all.
+    (n) => "a@" + "a.".repeat(Math.ceil(n / 2)) + "!",
+    (n) => "a@" + "a-".repeat(Math.ceil(n / 2)) + "!",
+    (n) => "a".repeat(96) + "@" + "ab.".repeat(Math.ceil(n / 3)) + "_",
+    (n) => "a@b" + ".".repeat(n),
+  ];
   for (const body of KNOWN_SAFE_NESTED) {
     const rx = new RegExp(body);
-    // Generic shapes plus the two the dotted-label entry needs: a repetition
-    // count far past its {1,5} bound, and one long unbroken label. A set of
-    // inputs that does not reach a pattern's own nest proves nothing about it.
-    const adversarial = [
-      "<13>1 " + "[".repeat(9000),
-      "k=" + "v ".repeat(4500),
-      "k=" + "v".repeat(9000) + " ".repeat(9000),
-      'cloud_service="' + "a.".repeat(4500),
-      "cloud_service=" + "a".repeat(9000),
-      "serviceName=" + "a.".repeat(3000) + "!",
-    ];
-    let worst = 0;
-    for (const s of adversarial) {
-      const t = process.hrtime.bigint();
-      rx.test(s);
-      worst = Math.max(worst, Number(process.hrtime.bigint() - t) / 1e6);
+    let worst = 0, worstAt = "";
+    outer: for (const shape of C4_SHAPES) {
+      for (const n of C4_LENGTHS) {
+        const input = shape(n);
+        const t0 = process.hrtime.bigint();
+        rx.test(input);
+        const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+        if (ms > worst) { worst = ms; worstAt = `${input.slice(0, 24)}… n=${n}`; }
+        if (ms > C4_BUDGET_MS) break outer;   // cost already explodes — stop growing it
+      }
     }
-    ok(worst < 50, `allow-listed literal stays linear on adversarial input (${worst.toFixed(2)}ms) — /${body.slice(0, 48)}…/`);
+    ok(worst < C4_BUDGET_MS,
+      `allow-listed literal stays linear on adversarial input (${worst.toFixed(2)}ms${worst > C4_BUDGET_MS ? ` at ${worstAt}` : ""}) — /${body.slice(0, 48)}…/`);
   }
 
   console.log("\n═══════════════════════════════════════════════════");
