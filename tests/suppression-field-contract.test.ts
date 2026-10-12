@@ -49,6 +49,12 @@ async function main() {
   } = await import("../client/src/lib/ruleBuilderOptions.ts");
   const { isSuppressionField: engineAccepts, SUPPRESSION_ALERT_FIELDS, shouldSuppress } =
     await import("../server/suppressionEngine.ts") as any;
+  // GROUND TRUTH FOR THE LEVEL VOCABULARY, read from the column the suppression
+  // alert's `level` actually comes from. `buildSuppressionAlert(triggerLog)`
+  // copies it off the log, so the four enum members are the only values a
+  // condition on `level` can ever meet.
+  const { securityLogs } = await import("@shared/schema") as any;
+  const LEVELS: string[] = securityLogs.level.enumValues;
 
   const suppressionValues = SUPPRESSION_FIELDS.map((f: any) => f.value);
   const correlationValues = CORRELATION_FIELDS.map((f: any) => f.value);
@@ -64,8 +70,22 @@ async function main() {
     "`severity` is gone from FIELD_VALUE_SUGGESTIONS — it was the reported one");
   ok(valueSuggestionsFor("severity").length === 0,
     "…so typing `severity` gets no encouraging value list");
-  ok(valueSuggestionsFor("level").includes("warning"),
-    "`level` still suggests `warning`, which is what the operator actually wanted");
+  // `warning` IS NOT A LEVEL, and this assertion used to require it. The store's
+  // enum is error/warn/info/debug (shared/schema.ts) and `buildSuppressionAlert`
+  // copies `level` straight off the trigger log, so `level equals warning` could
+  // never match anything — offering it was the same defect as the `severity`
+  // suggestion two lines up, one spelling further on. 21481d9 removed it and
+  // this gate, pinning the old list, went red on the fix. The rule is now the
+  // ENUM rather than a copy of one value from it.
+  ok(LEVELS.length >= 3 && LEVELS.includes("warn"),
+    `the level vocabulary is read from the column (${LEVELS.join("/")})`);
+  const offered = valueSuggestionsFor("level");
+  const notReal = offered.filter((v: string) => !LEVELS.includes(v));
+  ok(notReal.length === 0,
+    `every value suggested for \`level\` is one the store can hold (${notReal.join(", ") || "all real"})`,
+    "a suggestion the column cannot hold is a wrong answer with autocomplete — B53-UI-001, one spelling on");
+  ok(offered.includes("warn"),
+    "…and the warning level an operator redirected from `severity` is still offered, under the name the store uses");
 
   // ── 2. The client's notion of a valid field is the engine's ────────────────
   console.log("\n=== client and engine agree on what a suppression field is ===");
@@ -116,9 +136,13 @@ async function main() {
     id: "r1", tenantId: "t", name: "n", isActive: true, conditions,
     suppressDurationMinutes: 0, expiresAt: null,
   }];
-  const warnAlert = { message: "disk almost full", level: "warning", category: "system", source: "host1" };
+  // THE LEVEL THE PIPELINE ACTUALLY PRODUCES. This fixture said `warning`, which
+  // the column cannot hold, so the section proved a suppression that could never
+  // fire on a real alert — the engine's `contains` was exercised against a shape
+  // nothing emits.
+  const warnAlert = { message: "disk almost full", level: "warn", category: "system", source: "host1" };
   const errAlert = { message: "disk failure", level: "error", category: "system", source: "host1" };
-  const levelWarn = [{ field: "level", operator: "contains", value: "warning" }];
+  const levelWarn = [{ field: "level", operator: "contains", value: "warn" }];
 
   ok(shouldSuppress(warnAlert, rule(levelWarn)).suppressed === true,
     "the redirected rule suppresses the warning it was written for");
