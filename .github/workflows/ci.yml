@@ -4048,9 +4048,25 @@ jobs:
         run: |
           git ls-files '*.sh' install.sh uninstall.sh watch_seclogs logs_collect generate_seclogs mock_seclogs installer_test.sh \
             | sort -u | while read -r f; do bash -n "$f" || { echo "::error::bash -n failed: $f"; exit 1; }; done
+      # PINNED, with its checksum verified, for the reason
+      # tests/workflow-actions-sha-pinned.test.ts gives about `uses:` tags one
+      # layer up: `apt-get install shellcheck` installs whatever the runner
+      # image happens to ship, and a scanner that changes under you fails the
+      # lane on a commit that did not touch a shell script. Measured over the 35
+      # scripts this step reads: 0.9.0 (what the image ships today) reports
+      # nothing, 0.10.0 reports 24 SC2319 — so this lane was one image bump away
+      # from red for every session at once, with nothing in the diff to explain
+      # it. See the commit for what the 0.10.0 upgrade costs.
       - name: ShellCheck (severity=warning, every shell script)
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y shellcheck -qq
+          set -euo pipefail
+          SHELLCHECK_VERSION=0.9.0
+          SHELLCHECK_SHA256=700324c6dd0ebea0117591c6cc9d7350d9c7c5c287acbad7630fa17b1d4d9e2f
+          curl -sSfL -o shellcheck.tar.xz "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          echo "${SHELLCHECK_SHA256}  shellcheck.tar.xz" | sha256sum -c -
+          tar -xJf shellcheck.tar.xz "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
+          sudo install -m 0755 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" /usr/local/bin/shellcheck
+          shellcheck --version
           git ls-files '*.sh' install.sh uninstall.sh watch_seclogs logs_collect generate_seclogs mock_seclogs installer_test.sh \
             | sort -u | xargs shellcheck -S warning
       - name: Rendered nginx templates parse (installs nginx for tests/nginx-proxy-hardening.test.ts)
