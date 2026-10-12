@@ -233,7 +233,7 @@ sudo usermod -aG docker exsiem
 sudo su - exsiem
 
 # Clone repository
-git clone https://github.com/Arkus626/ExSIEM-fixed.git
+git clone https://github.com/ExSIEM/ExSIEM-fixed.git
 cd ExSIEM-fixed
 
 # Copy the environment template to deploy/.env — Compose reads .env from the
@@ -730,6 +730,6 @@ For ongoing operation, see:
 ## Support
 
 For deployment support:
-- Check the [Issues](https://github.com/Arkus626/ExSIEM-fixed/issues) page
+- Check the [Issues](https://github.com/ExSIEM/ExSIEM-fixed/issues) page
 - Review [troubleshooting](#troubleshooting) section above
 - Join the community discussions

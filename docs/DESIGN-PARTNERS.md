@@ -74,7 +74,7 @@ regression gate on every change. The engineering log is public in the
 curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 
 # Or Docker on any host:
-git clone https://github.com/Arkus626/ExSIEM-fixed.git && cd ExSIEM-fixed
+git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
 bash scripts/quickstart.sh
 ```
 
@@ -107,5 +107,5 @@ shadow mode and judge it on behavior.
 
 ## Contact
 
-Open an issue or discussion on GitHub: **github.com/Arkus626/ExSIEM-fixed** — or
+Open an issue or discussion on GitHub: **github.com/ExSIEM/ExSIEM-fixed** — or
 reach the maintainer directly (contact in the repo profile).

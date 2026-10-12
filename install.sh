@@ -46,7 +46,7 @@ DB_USER="${EXSIEM_DB_USER:-exsiem_user}"
 DB_PASSWORD=""
 NGINX_AVAILABLE="/etc/nginx/sites-available"
 NGINX_ENABLED="/etc/nginx/sites-enabled"
-GITHUB_REPO="https://github.com/Arkus626/ExSIEM-fixed.git"
+GITHUB_REPO="https://github.com/ExSIEM/ExSIEM-fixed.git"
 MIN_DISK_GB=10
 MIN_RAM_MB=2048
 
@@ -279,7 +279,7 @@ on_error() {
         print_error "  3. Validate state:  sudo bash ${INSTALL_DIR:-/opt/exsiem}/tools/validate-install.sh"
         print_error "  4. Auto-fix gaps:   sudo bash ${INSTALL_DIR:-/opt/exsiem}/tools/validate-install.sh --fix"
     fi
-    print_error "  5. File an issue:   https://github.com/Arkus626/ExSIEM-fixed/issues"
+    print_error "  5. File an issue:   https://github.com/ExSIEM/ExSIEM-fixed/issues"
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] [FATAL] Installation failed on line $1" >> "$INSTALL_LOG"
 }
 trap 'on_error $LINENO' ERR
@@ -4539,7 +4539,7 @@ if [[ -z "$SRC_DIR" ]]; then
     # post-merge/post-checkout; the others close the exec vectors that live in
     # repository configuration rather than in hooks.
     _git_safe=(git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c credential.helper= -c protocol.ext.allow=never)
-    "${_git_safe[@]}" clone --depth 1 "https://github.com/Arkus626/ExSIEM-fixed.git" "$_stage" 2>/dev/null \
+    "${_git_safe[@]}" clone --depth 1 "https://github.com/ExSIEM/ExSIEM-fixed.git" "$_stage" 2>/dev/null \
         || die "Could not clone from GitHub (the repo may be private). Download the new release and re-run:  sudo exsiem-update --source /path/to/ExSIEM-fixed-main"
     # The rollback point is the commit we are LEAVING, read from the install tree
     # without git (see _head_commit). What we just cloned is where we are going,
@@ -5112,7 +5112,7 @@ if [[ -n "$COMMIT" ]]; then
         chmod 700 "$_rb_stage_root"
         _rb_stage="$_rb_stage_root/repo"
         _rb_git=(git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c credential.helper= -c protocol.ext.allow=never)
-        if "${_rb_git[@]}" clone --no-checkout "https://github.com/Arkus626/ExSIEM-fixed.git" "$_rb_stage" 2>/dev/null \
+        if "${_rb_git[@]}" clone --no-checkout "https://github.com/ExSIEM/ExSIEM-fixed.git" "$_rb_stage" 2>/dev/null \
            && "${_rb_git[@]}" -C "$_rb_stage" checkout --detach "$COMMIT" 2>/dev/null \
            && [[ -f "$_rb_stage/package.json" && -d "$_rb_stage/server" ]]; then
             # Same exclusions the update's sync uses: customer state stays put.

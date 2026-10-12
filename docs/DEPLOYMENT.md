@@ -242,7 +242,7 @@ sudo chown exsiem:exsiem /opt/exsiem
 ### 3. Clone and Configure
 
 ```bash
-sudo -u exsiem git clone https://github.com/Arkus626/ExSIEM-fixed.git /opt/exsiem
+sudo -u exsiem git clone https://github.com/ExSIEM/ExSIEM-fixed.git /opt/exsiem
 cd /opt/exsiem
 
 # Create .env file

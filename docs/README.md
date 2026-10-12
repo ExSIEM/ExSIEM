@@ -128,7 +128,7 @@ The AI plane (`server/aiModelProvider.ts`) picks the model per task from the ten
 
 ```bash
 # 1. Clone the repo
-git clone https://github.com/Arkus626/ExSIEM-fixed.git
+git clone https://github.com/ExSIEM/ExSIEM-fixed.git
 cd ExSIEM-fixed
 
 # 2. Copy and edit the environment file

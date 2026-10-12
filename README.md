@@ -199,7 +199,7 @@ exists only as `--allow-plaintext`, for a lab.
 **Docker Compose** (any host with Docker — generates secrets for you):
 
 ```bash
-git clone https://github.com/Arkus626/ExSIEM-fixed.git && cd ExSIEM-fixed
+git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
 bash scripts/quickstart.sh        # writes .env with fresh secrets, then: docker compose up -d --build
 ```
 
@@ -6794,7 +6794,7 @@ ExSIEM runs the same AI control plane on-premise, in the cloud, or against **sep
 > You also need **Node.js 22+**. (macOS: `brew install postgresql@16 && brew services start postgresql@16`.)
 
 ```bash
-git clone https://github.com/Arkus626/ExSIEM-fixed.git
+git clone https://github.com/ExSIEM/ExSIEM-fixed.git
 cd ExSIEM-fixed
 cp .env.example .env   # fill in DATABASE_URL (points at the Postgres above) + SESSION_SECRET
 # SESSION_SECRET and FIELD_ENCRYPTION_KEY must each be >= 32 characters with >= 8 distinct
@@ -11267,7 +11267,7 @@ into that agreement). Contributions are accepted under the GPLv2 — see
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Bug reports and PRs welcome at https://github.com/Arkus626/ExSIEM-fixed/issues.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Bug reports and PRs welcome at https://github.com/ExSIEM/ExSIEM-fixed/issues.
 
 ---
 
