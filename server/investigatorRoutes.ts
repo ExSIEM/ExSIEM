@@ -51,7 +51,7 @@ export function registerInvestigatorRoutes(
     _running.add(`alert:${tenantId}:${alertId}`);
     try {
       log.info("Autonomous investigation triggered", { type: "alert", alertId, tenantId });
-      const report = await investigateAlert(alertId, tenantId);
+      const report = await investigateAlert(alertId, tenantId, req.user?.id ?? req.user?.claims?.sub ?? null);
       res.json(report);
     } catch (err: any) {
       log.error(`Alert investigation failed for alert ${alertId}: ${err.message ?? String(err)}`, { stack: err.stack });
@@ -72,7 +72,7 @@ export function registerInvestigatorRoutes(
     _running.add(`offense:${tenantId}:${offenseId}`);
     try {
       log.info("Autonomous investigation triggered", { type: "offense", offenseId, tenantId });
-      const report = await investigateOffense(offenseId, tenantId);
+      const report = await investigateOffense(offenseId, tenantId, req.user?.id ?? req.user?.claims?.sub ?? null);
       res.json(report);
     } catch (err: any) {
       log.error(`Offense investigation failed for offense ${offenseId}: ${err.message ?? String(err)}`, { stack: err.stack });

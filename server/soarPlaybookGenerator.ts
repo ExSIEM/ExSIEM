@@ -330,7 +330,11 @@ export async function refinePlaybookDraft(
     playbook: Record<string, any>;
     steps: Array<Record<string, any>>;
   },
-  opts: { tenantId: string; userId?: string | null },
+  // `policy`: the playbook's STORED execution policy. A refinement used to be
+  // generated and validated with no policy at all, so a playbook saved as
+  // "local only" could be refined into one that notifies or reaches out
+  // (2026-10-12).
+  opts: { tenantId: string; userId?: string | null; policy?: ExecutionPolicy | null },
 ): Promise<GeneratedPlaybookDraft> {
   const currentJson = JSON.stringify({
     name: current.playbook.name,
@@ -374,7 +378,7 @@ export async function refinePlaybookDraft(
   } catch {
     throw new Error("The AI model's response was not valid JSON — try rephrasing the change");
   }
-  return validateDraft(raw, (response as any)?.modelUsed);
+  return validateDraft(raw, (response as any)?.modelUsed, undefined, opts.policy ?? null);
 }
 
 // Exported for tests. Tolerant of fenced output.
@@ -468,18 +472,24 @@ export function validateDraft(raw: any, modelUsed?: string, seedEntityType?: "of
     // etc.); anything else unknown becomes a BLOCKING error on the draft —
     // the V71 reproduction shipped a message reference the dry run then had
     // to reject after the draft was already saved and presented as executable.
-    if (seedEntityType) {
-      const allowed = new Set(allowedTriggerFields(seedEntityType));
+    // The trigger contract applies to ANY alert_based / offense_based draft, not
+    // only one seeded from an offense: an alert-triggered draft using
+    // {{triggerData.sourceIp}} (which alerts do not hydrate) used to report
+    // isValid: true because nothing named its seed (2026-10-12).
+    const triggerSeed: "offense" | "alert" | undefined = seedEntityType
+      ?? (String(raw.triggerType ?? "") === "offense_based" ? "offense" : String(raw.triggerType ?? "") === "alert_based" ? "alert" : undefined);
+    if (triggerSeed) {
+      const allowed = new Set(allowedTriggerFields(triggerSeed));
       const repair = (v: any): any => {
         if (typeof v === "string") {
           return v.replace(/\{\{\s*triggerData\.(\w+)\s*\}\}/g, (whole, field) => {
             if (allowed.has(field)) return whole;
             const alias = TRIGGER_FIELD_ALIASES[field];
             if (alias && allowed.has(alias)) {
-              warnings.push(`Step "${s.name ?? actionType}": {{triggerData.${field}}} is not in the ${seedEntityType} trigger context — repaired to {{triggerData.${alias}}}.`);
+              warnings.push(`Step "${s.name ?? actionType}": {{triggerData.${field}}} is not in the ${triggerSeed} trigger context — repaired to {{triggerData.${alias}}}.`);
               return `{{triggerData.${alias}}}`;
             }
-            blockingErrors.push(`Step "${s.name ?? actionType}": {{triggerData.${field}}} is not a field the ${seedEntityType} trigger hydrates (allowed: ${[...allowed].join(", ")}) — this template cannot resolve at execution.`);
+            blockingErrors.push(`Step "${s.name ?? actionType}": {{triggerData.${field}}} is not a field the ${triggerSeed} trigger hydrates (allowed: ${[...allowed].join(", ")}) — this template cannot resolve at execution.`);
             return whole;
           });
         }

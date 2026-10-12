@@ -1,6 +1,6 @@
 # ExSIEM Configuration Reference
 
-All configuration is done via environment variables. For Docker, pass them with `-e` or `--env-file`. For systemd (Ubuntu install), edit `/opt/exsiem/.env`.
+All configuration is done via environment variables. The Docker stacks read them from the `.env` beside the compose file and pass the documented settings through explicitly — a setting the compose file does not list never reaches the container, so for anything else add it to the `environment:` block or pass `-e`. For systemd (Ubuntu install), edit `/opt/exsiem/.env`.
 
 ---
 
@@ -11,6 +11,8 @@ All configuration is done via environment variables. For Docker, pass them with 
 | `DATABASE_URL` | PostgreSQL connection string | `postgresql://exsiem:password@localhost/exsiem_db` |
 | `SESSION_SECRET` | Random string for session signing (min 32 chars) | `openssl rand -base64 64` |
 | `FIELD_ENCRYPTION_KEY` | Key for stored-credential encryption and tamper-evident signing — see below. **Min 32 characters with at least 8 distinct characters, and never the same value as `SESSION_SECRET`**; production refuses to boot without it, on a weaker value (same rule as `SESSION_SECRET`), or when the two are equal | `openssl rand -base64 32` |
+
+The Docker stacks need their service passwords in the `.env` beside the compose file as well: `POSTGRES_PASSWORD`, `CLICKHOUSE_PASSWORD` and `REDIS_PASSWORD` for the quick-start stack (`scripts/quickstart.sh` generates them), `DB_PASSWORD`, `CLICKHOUSE_PASSWORD` and `REDIS_PASSWORD` for `deploy/` (from `deploy/.env.production`). Compose refuses to start without them, and a template placeholder left in place is refused at boot.
 
 ### `FIELD_ENCRYPTION_KEY`
 
@@ -127,6 +129,7 @@ INGEST_FAST_COMMIT=true   # ~7.6% faster ingest; loses up to ~0.5s of logs on an
 | `OIDC_DOMAINS` | (none) | Comma-separated domains to enable OIDC SSO (e.g., `your-domain.com`) |
 | `CLUSTER_WORKERS` | `auto` | Worker processes. `auto` (or unset) sizes from CPU cores, capped at 8 in production: each worker holds its own database pools, and an unbounded count on a high-core host exhausted PostgreSQL's `max_connections` at boot. A number sets it explicitly — bounded by what PostgreSQL can hold, not by cores. |
 | `TRUSTED_PROXY_HOPS` | `1` | Trusted reverse-proxy hops in front of the app. Decides how `req.ip` is derived, which drives per-IP rate limiting, API-key IP allowlists and the first-admin registration "must come from the local network" gate. Behind the documented nginx install leave `1`; behind N chained proxies or a cloud load balancer set N; exposed directly with no proxy set `0` — with a non-zero value and no real proxy, a client can forge `req.ip` through `X-Forwarded-For`. `install.sh` writes it explicitly per mode (`1` for standalone and manager, `0` for an ingest node); `deploy/docker-compose.yml` passes `0` and the Caddy TLS overlay `1` — see [Reverse Proxy and TLS](#reverse-proxy-and-tls). It has no bearing on the `Secure` cookie flag, which follows `X-Forwarded-Proto` on its own. |
+| `EXSIEM_ALLOW_REMOTE_REGISTRATION` | `false` | The first admin registers from the local or a private network only, so a stranger who finds a fresh install on the internet cannot claim it; a caller from a public address sees the ordinary login page. Set `true` to allow that first registration from anywhere — only for a host nobody else can reach before you do (the one-time bootstrap token printed to the server log is still required). |
 | `COOKIE_SECURE` | *(unset)* | Leave unset for a normal HTTPS deployment: in production the session cookie is automatically marked `Secure`. Set `false` only on a plain-HTTP install with no TLS terminator, and never ship a copied `.env` that still says so. |
 | `AUTH_USER_CACHE_TTL_MS` | `5000` | How long (ms) an authenticated request may reuse the user row read for the previous one instead of re-reading it, so `isAuthenticated` does not hit the database on every request. A deactivation or role change takes effect within this window; the primary deactivation control (the user PATCH handler destroys the user's sessions) stays immediate. `0` disables the cache. |
 | `WORKER_INDEX` | *(set by the cluster primary)* | The slot a forked worker was given; it suffixes that worker's log files and spool lanes so workers never share a file. Not an operator setting — a process without it (the primary, or a single-process server) keeps the plain filenames. |
@@ -236,7 +239,8 @@ client-certificate fingerprint. Bearer-only agents, the default, are unaffected.
 
 | Variable | Default | Description |
 |---|---|---|
-| `SYSLOG_PORT` | `5514` | UDP and TCP port for syslog ingestion. Note: ports below 1024 require root. Default 5514 works without root. |
+| `SYSLOG_PORT` | `5514` | UDP port for syslog ingestion, and the TCP port unless `SYSLOG_TCP_PORT` is set. Note: ports below 1024 require root. Default 5514 works without root. |
+| `SYSLOG_TCP_PORT` | *(= `SYSLOG_PORT`)* | TCP syslog on its own port. The Log Sources "How to send logs" card reports the port that is actually bound. |
 | `SYSLOG_TRUSTED_NETWORKS` | *(unset)* | Comma/space-separated CIDRs (explicit prefix length required) that may send syslog **without** a matching Log Sources row, in addition to the built-in private/reserved set. **Behaviour changed in 2.1246.0** (Build 84 audit, EX84-003): an unmatched sender used to be accepted from anywhere and filed into the default tenant, and `deploy/docker-compose.yml` publishes 5514 on all interfaces while `install.sh` opens it in UFW — so on an internet-facing host anyone could inject forged telemetry and pollute source inventory. Unmatched senders are now accepted only from private/reserved space (RFC1918, loopback, IPv6 ULA, link-local, CGNAT) unless listed here. This **adds** to that set rather than replacing it, so admitting one cloud range cannot silently cut off LAN collectors. Every refusal increments `untrustedDropped` in the `[Syslog diag]` line and logs once per sender per minute — nothing is dropped silently. |
 | `SYSLOG_REQUIRE_SOURCE_MATCH` | `0` | Set `1` for the strictest posture: any sender with no Log Sources row is dropped **wherever it comes from**, ignoring `SYSLOG_TRUSTED_NETWORKS`. Auto-discovery never runs in this mode, so nothing is ever registered from traffic. |
 | `EXSIEM_SYSLOG_AUTODISCOVER` | `true` | First event from a syslog sender no Log Sources row covers registers one automatically (named by the sender's socket address, typed by listener protocol, marked auto-discovered). Set `false` to disable. Rows an admin disabled are never re-created or re-enabled by traffic, and strict deployments (`SYSLOG_REQUIRE_SOURCE_MATCH=1`) drop unmatched traffic before discovery can run, so nothing auto-registers there. |
@@ -383,7 +387,7 @@ parses + MITRE-matches each line, and batch-writes to ClickHouse. It reads:
 | `LOCAL_AI_ENDPOINTS` | *(unset)* | Comma-separated extra endpoints local AI discovery scans besides the well-known local ports. |
 | `AI_ALLOWED_LOCAL_HOSTS` | *(unset)* | Comma-separated hostnames trusted as local AI endpoints by exact match. Only loopback literals (`localhost`, `127.x`, `::1`) are trusted on their own; a private-network AI host must be listed here or its endpoint is refused as a rebinding risk. |
 
-**AI models are also configurable via the UI** (Settings → AI Models). The UI config is stored in the database and takes precedence over environment variables for model-specific settings.
+**AI models are also configurable via the UI** (Settings → AI Models). The UI config is stored in the database and takes precedence over environment variables for model-specific settings. The endpoint shapes the console presets write all work for the Test button and for inference alike: Anthropic `https://api.anthropic.com/v1/messages` (native SDK), Google `…/v1beta/models` (mapped to Gemini's OpenAI-compatible `…/v1beta/openai/`), Ollama `http://host:11434/api/chat`, `http://host:11434` or `http://host:11434/v1` (all mean the OpenAI-compatible `/v1`), an OpenAI-compatible `…/v1` or `…/v1/chat/completions`, and an Azure deployment URL with its `api-version` query. A gateway of your own is used as written.
 
 ### Ollama Configuration
 
@@ -859,7 +863,7 @@ disclosed and re-take the backup under the current release.
 
 ### `BACKUP_DIR` on a from-source install
 
-`install.sh` creates `/var/lib/exsiem/backups` owned by the service user and writes an explicit `BACKUP_DIR` into `.env`, and `deploy/docker-compose.yml` mounts the `app_backups` volume there (the image creates the directory for uid 1001, so a fresh volume inherits it). A **from-source** deployment does neither, so the default path exists only as root-owned territory (or not at all) and the first backup fails its write preflight with `EACCES`.
+`install.sh` writes an explicit `BACKUP_DIR` into `.env` (`<install dir>-backups`, e.g. `/opt/exsiem-backups`) and creates it owned by the service user, and `deploy/docker-compose.yml` mounts the `app_backups` volume there (the image creates the directory for uid 1001, so a fresh volume inherits it). A **from-source** deployment does neither, so the default path exists only as root-owned territory (or not at all) and the first backup fails its write preflight with `EACCES`.
 
 Before first run, either create the default path for the account ExSIEM runs as, or set `BACKUP_DIR` to one you own:
 

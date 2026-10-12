@@ -108,9 +108,8 @@ secrets:
   # Cookie-signing key. `openssl rand -base64 64`. Required.
   sessionSecret: ""
   # Master key for every credential at rest, the audit seal and agent-action
-  # signatures. `openssl rand -base64 32`. Required — without it the server
-  # falls back to SESSION_SECRET, and rotating the session secret then
-  # invalidates every audit seal.
+  # signatures. `openssl rand -base64 32`. Required, and its own value: the
+  # server refuses to start when it is unset or equal to SESSION_SECRET.
   fieldEncryptionKey: ""
   # AES-256-GCM key for cold-tier files (`openssl rand -hex 32`). Only needed
   # once a storage bucket has encryption enabled.

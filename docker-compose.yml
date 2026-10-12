@@ -1,7 +1,7 @@
 # ExSIEM quick-start stack (plain HTTP — see DEPLOYMENT.md for the TLS topology)
 # Usage:
-#   Quick start:  docker compose up -d
-#   With .env:    cp .env.example .env && docker compose up -d
+#   Quick start:  bash scripts/quickstart.sh   (writes .env with the passwords this file requires, then up -d --build)
+#   Existing .env: docker compose up -d        (.env.example alone is not enough: it declares no POSTGRES/CLICKHOUSE/REDIS password)
 #   View logs:    docker compose logs -f exsiem
 #   Stop:         docker compose down
 #   Destroy data: docker compose down -v
@@ -188,6 +188,25 @@ services:
       # gate and per-IP rate limits). If you place nginx/Caddy/Traefik in front,
       # set this to the number of trusted proxy hops (usually 1).
       TRUSTED_PROXY_HOPS: "0"
+      # Settings the install documents tell a Docker user to put in .env. This
+      # block is explicit — there is no env_file — so a setting not listed here
+      # never reaches the container however carefully .env was edited; that is
+      # how PUBLIC_BASE_URL, a first-run setting, was silently ignored
+      # (2026-10-12). An unset value passes through empty, which each of these
+      # reads as unset.
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      EXSIEM_ALLOW_REMOTE_REGISTRATION: ${EXSIEM_ALLOW_REMOTE_REGISTRATION:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+      SENDGRID_API_KEY: ${SENDGRID_API_KEY:-}
+      SYSLOG_TRUSTED_NETWORKS: ${SYSLOG_TRUSTED_NETWORKS:-}
+      SYSLOG_REQUIRE_SOURCE_MATCH: ${SYSLOG_REQUIRE_SOURCE_MATCH:-}
+      GEOIP_PUBLIC_FALLBACK: ${GEOIP_PUBLIC_FALLBACK:-}
+      GEOIP_PROVIDER_URL: ${GEOIP_PROVIDER_URL:-}
+      EXSIEM_OFFLINE: ${EXSIEM_OFFLINE:-}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
       # Durable state, on named volumes (audit M-08). Both defaults are wrong
       # for a container: the spool's is <cwd>/.ingest-spool — the writable layer
       # a recreate discards, taking ACKNOWLEDGED events with it — and the

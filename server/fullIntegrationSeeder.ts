@@ -652,7 +652,8 @@ export function buildCorrelationRules(tenantId: string, userId: string) {
     id: r.id, tenantId: r.tenantId, name: r.name, description: r.description,
     ruleType: r.ruleType, isEnabled: r.isEnabled,
     conditions: r.conditions,
-    ruleLogic: { conditions: r.conditions, timeWindow: r.timeWindow, threshold: r.threshold },
+    // ruleLogic.timeWindow is MINUTES like the column (the editor read it raw, so a 300-second seed opened as 300 minutes).
+    ruleLogic: { conditions: r.conditions, timeWindow: Math.max(1, Math.round((r.timeWindow ?? 300) / 60)), threshold: r.threshold },
     timeWindowMinutes: Math.max(1, Math.round((r.timeWindow ?? 300) / 60)),
     outputSeverity: r.severity,
     mitreTechniqueIds: r.mitreTechniqueIds,

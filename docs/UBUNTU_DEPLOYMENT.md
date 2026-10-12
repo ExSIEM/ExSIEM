@@ -236,18 +236,23 @@ sudo su - exsiem
 git clone https://github.com/Arkus626/ExSIEM-fixed.git
 cd ExSIEM-fixed
 
-# Copy environment template
-cp deploy/.env.production .env
+# Copy the environment template to deploy/.env — Compose reads .env from the
+# directory of the compose file it is given (deploy/), not from the repo root
+cp deploy/.env.production deploy/.env
 
-# Generate secure passwords
+# Generate secure passwords and keys
 DB_PASSWORD=$(openssl rand -base64 32 | tr -d '/')
 SESSION_SECRET=$(openssl rand -base64 64 | tr -d '/')
+FIELD_ENCRYPTION_KEY=$(openssl rand -base64 32 | tr -d '/')
 REDIS_PASSWORD=$(openssl rand -base64 32 | tr -d '/')
+CLICKHOUSE_PASSWORD=$(openssl rand -base64 32 | tr -d '/')
 
-# Update .env file with generated passwords
-sed -i "s/YOUR_DB_PASSWORD/$DB_PASSWORD/g" .env
-sed -i "s/YOUR_SUPER_SECURE_SESSION_SECRET_HERE/$SESSION_SECRET/g" .env
-sed -i "s/YOUR_REDIS_PASSWORD/$REDIS_PASSWORD/g" .env
+# Replace every placeholder — one left in place is refused at boot
+sed -i "s/YOUR_DB_PASSWORD/$DB_PASSWORD/g" deploy/.env
+sed -i "s/YOUR_SUPER_SECURE_SESSION_SECRET_HERE/$SESSION_SECRET/g" deploy/.env
+sed -i "s/YOUR_FIELD_ENCRYPTION_KEY_HERE/$FIELD_ENCRYPTION_KEY/g" deploy/.env
+sed -i "s/YOUR_REDIS_PASSWORD/$REDIS_PASSWORD/g" deploy/.env
+sed -i "s/change_me_clickhouse/$CLICKHOUSE_PASSWORD/g" deploy/.env
 ```
 
 ### Step 4: Deploy with Docker Compose (with TLS)

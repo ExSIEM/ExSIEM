@@ -167,7 +167,10 @@ async function main() {
     ok(normalizeOpenAiCompatibleBaseUrl("http://host/api/chat") === "http://host/api/chat", "a non-OpenAI path (Ollama) is left untouched");
 
     const provider = read("server/aiModelProvider.ts");
-    ok(/isAllowedFetchUrl\(endpoint, modelType\)\) return normalizeOpenAiCompatibleBaseUrl\(endpoint\)/.test(provider),
+    // 2026-10-12: the normalised base then passes through openAiCompatibleBaseFor,
+    // which maps a local runtime's native path / bare host and Google's REST root
+    // onto the OpenAI-compatible surface each actually serves (still after the guard).
+    ok(/isAllowedFetchUrl\(endpoint, modelType\)\) return openAiCompatibleBaseFor\(modelType, normalizeOpenAiCompatibleBaseUrl\(endpoint\)\)/.test(provider),
       "getBaseUrl normalizes AFTER the SSRF guard and before the client cache key");
     const routes = readRouteSource();
     ok(/let testEndpoint = normalizeOpenAiCompatibleBaseUrl\(model\.endpoint\)/.test(routes),

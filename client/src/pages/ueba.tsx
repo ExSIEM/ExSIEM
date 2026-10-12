@@ -1366,10 +1366,23 @@ function BladeNaturalLanguageSearch() {
           {results && (
             <div className="border-t pt-3 space-y-2">
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-sm">
+                <div className="flex items-center gap-2 text-sm flex-wrap">
                   <Badge>{results.resultCount || 0} results</Badge>
                   {results.exqlQuery && (
                     <code className="text-[10px] bg-muted px-2 py-0.5 rounded font-mono">{results.exqlQuery}</code>
+                  )}
+                  {/* The route says how the question was read and whether the
+                      answer is reliable; this card used to show neither
+                      (2026-10-12). */}
+                  {results.naturalLanguage && results.queryOrigin === "heuristic" && (
+                    <span className="text-[10px] text-amber-700 dark:text-amber-300" data-testid="blade-nl-fallback">
+                      {results.aiFallbackReason === "model-rejected"
+                        ? "model answer rejected — built-in translation ran"
+                        : "no model answered — built-in translation ran"}
+                    </span>
+                  )}
+                  {Array.isArray(results.warnings) && results.warnings.length > 0 && (
+                    <span className="text-[10px] text-amber-700 dark:text-amber-300" title={results.warnings.join("\n")}>{results.warnings[0]}</span>
                   )}
                 </div>
                 <Button variant="ghost" size="sm" onClick={() => { setResults(null); setQuery(""); }}>
@@ -1385,7 +1398,11 @@ function BladeNaturalLanguageSearch() {
                   ))}
                 </div>
               ) : (
-                <p className="text-xs text-muted-foreground">No matching anomalies.</p>
+                <p className="text-xs text-muted-foreground">
+                  {typeof results.exqlQuery === "string" && !/^blade:anomalies\b/i.test(results.exqlQuery)
+                    ? "No matching events. The query ran against the logs, not the BLADE anomaly store — ask for \"anomalies\" to search detections."
+                    : "No matching anomalies."}
+                </p>
               )}
             </div>
           )}

@@ -187,6 +187,51 @@ async function main(): Promise<void> {
       "the response never says no model was invoked when one was");
   }
 
+  // ───────────────────────────────────────────────────────────────────────
+  console.log("\n=== 6. the deferred items (2026-10-12): scope, tokens, hunts, refinements, previews ===");
+  {
+    const page = read("client/src/pages/ai-analyst.tsx");
+    ok(/offenseId: data\.type === 'offense' \? data\.offenseId : undefined/.test(page), "the AI Analyst page scopes to an offense only for an Offense analysis");
+
+    const ps = read("server/routes/productionSiem.ts");
+    ok(/const tokens = query\.match\(\/\\b\(\?:severity\|level\|source\|ip\|src\|category\|cat\|after\|before\):\(\\S\+\)\/gi\) \|\| \[\];/.test(ps),
+      "the older search route reads only its known tokens — a time or URL no longer forces structured mode");
+
+    const I = await import("../server/lib/nlSearchIntent");
+    ok(I.parseNlSearchIntent(JSON.stringify({ lastHours: 2160, freeText: "ssh" })).intent?.lastHours === 2160, "an intent may name a 90-day window (the 30-day cap made it a literal fallback)");
+
+    const th = read("server/threatHuntingRoutes.ts");
+    ok(/userId, taskType: "threat_analysis_high"/.test(th) && /analysisSource: "model"/.test(th) && /analysisSource: "rule-based"/.test(th) && /res\.json\(\{ analysis, analysisSource, fallbackReason \}\)/.test(th),
+      "hunt analysis names the user for the model ACL and says who wrote the text");
+    const thPage = read("client/src/pages/threat-hunting.tsx");
+    ok(/data-testid="hunt-analysis-rule-based-notice"/.test(thPage) && /Analysis complete \(rule-based\)/.test(thPage), "the hunt page says when the rule-based summary wrote the analysis");
+
+    const gen = read("server/soarPlaybookGenerator.ts");
+    ok(/policy\?: ExecutionPolicy \| null \},\n\): Promise<GeneratedPlaybookDraft>/.test(gen) && /return validateDraft\(raw, \(response as any\)\?\.modelUsed, undefined, opts\.policy \?\? null\);/.test(gen),
+      "a refinement is validated under the playbook's stored execution policy");
+    const routes = read("server/routes.ts");
+    const refine = slice(routes, 'app.post("/api/soar/playbooks/:id/ai-refine"', "if (parsed.data.apply !== true)");
+    ok(/\(existing as any\)\.executionPolicy \?\? null\); \/\/ the stored boundary/.test(refine) && /policy: \(existing as any\)\.executionPolicy \?\? null \}\);/.test(refine),
+      "…for both the apply re-validation and the model refinement");
+    const G = await import("../server/soarPlaybookGenerator");
+    const alertDraft = G.validateDraft({ name: "x", triggerType: "alert_based", category: "incident_response", steps: [
+      { name: "block", actionType: "block_ip", actionConfig: { ip: "{{triggerData.sourceIp}}" }, onSuccess: "continue", onFailure: "stop", stepOrder: 1 },
+    ] });
+    ok(alertDraft.isValid === false && alertDraft.blockingErrors.some((e) => /triggerData\.sourceIp/.test(e)),
+      `an alert-triggered draft that reads sourceIp, which alerts never hydrate, is refused (${alertDraft.blockingErrors[0] ?? "no error"})`);
+    const offenseDraft = G.validateDraft({ name: "x", triggerType: "offense_based", category: "incident_response", steps: [
+      { name: "block", actionType: "block_ip", actionConfig: { ip: "{{triggerData.sourceIp}}" }, onSuccess: "continue", onFailure: "stop", stepOrder: 1 },
+    ] });
+    ok(!offenseDraft.blockingErrors.some((e) => /triggerData\.sourceIp/.test(e)), "…while the same field on an offense-triggered draft is allowed (offenses hydrate sourceIp; alerts do not)");
+
+    const preview = slice(routes, 'app.post("/api/custom-dashboards/ai-preview"', "});\n  });");
+    ok(/generatedBy: analysis\.generatedBy, modelInvoked: analysis\.modelInvoked/.test(preview), "the dashboard preview says who designed it, as ai-generate does");
+    ok(/keyword templates, no model call/.test(read("README.md")), "README no longer calls ai-regenerate AI regeneration");
+    ok(/`dateRange` and `storageBackend` are accepted for compatibility and ignored/.test(read("docs/API.md")), "the API reference says which request fields the older route ignores");
+    const ueba = read("client/src/pages/ueba.tsx");
+    ok(/data-testid="blade-nl-fallback"/.test(ueba) && /not the BLADE anomaly store/.test(ueba), "the BLADE card shows the fallback reason and does not call log rows anomalies");
+  }
+
   console.log(`\n${failed ? "❌" : "✅"} nl-surfaces-contracts: ${passed} passed, ${failed} failed`);
   if (failed) { console.log("FAILURES:\n - " + failures.join("\n - ")); process.exit(1); }
   process.exit(0);

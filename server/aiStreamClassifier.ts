@@ -23,6 +23,7 @@ import { createChildLogger } from "./logger";
 import { isAllowedFetchUrl } from "./security";
 import { clickhouse, type CHSecurityLog } from "./clickhouseClient";
 import { kafka, TOPICS, type AIResultMessage } from "./kafkaClient";
+import { isOverBudget, recordUsage, estimateTokens } from "./aiTokenBudget";
 
 const aiLog = createChildLogger("ai-classifier");
 
@@ -224,6 +225,32 @@ class AIStreamClassifier {
   // grow memory. Tunable via AI_CLASSIFY_MAX_QUEUE.
   private readonly maxQueue = Math.max(this.batchSize, parseInt(process.env.AI_CLASSIFY_MAX_QUEUE ?? "50000", 10) || 50000);
   private stats = { processed: 0, aiCalls: 0, heuristicOnly: 0, errors: 0, dropped: 0 };
+  // The budget verdict is cached per tenant for 30 s and usage is accumulated
+  // and written every 15 s: one database round trip per tenant per flush would
+  // scale with ingest, and the budget is a monthly figure (bounded: the cache
+  // is cleared past 10,000 tenants, the accumulator drains on its timer).
+  private budgetCache = new Map<string, { over: boolean; until: number }>();
+  private pendingUsage = new Map<string, number>();
+  private usageTimer: NodeJS.Timeout | null = null;
+  private async overBudget(tenantId: string): Promise<boolean> {
+    const hit = this.budgetCache.get(tenantId);
+    if (hit && hit.until > Date.now()) return hit.over;
+    const over = await isOverBudget(tenantId).catch(() => false);
+    if (this.budgetCache.size >= 10_000) this.budgetCache.clear();
+    this.budgetCache.set(tenantId, { over, until: Date.now() + 30_000 });
+    return over;
+  }
+  private charge(tenantId: string, tokens: number): void {
+    this.pendingUsage.set(tenantId, (this.pendingUsage.get(tenantId) ?? 0) + tokens);
+    if (this.usageTimer) return;
+    this.usageTimer = setTimeout(() => {
+      this.usageTimer = null;
+      const due = Array.from(this.pendingUsage.entries());
+      this.pendingUsage.clear();
+      for (const [t, n] of due) recordUsage(t, n).catch(() => {});
+    }, 15_000);
+    this.usageTimer.unref?.();
+  }
 
   enqueue(log: LogForClassification): Promise<ClassificationResult> {
     return new Promise((resolve, reject) => {
@@ -302,8 +329,18 @@ class AIStreamClassifier {
       let serviceOutage = false;
       await Promise.all(Array.from(byTenant.values()).map(async (idxs) => {
         const sub = idxs.map(i => batch[i]);
+        const groupTenant = sub[0]?.tenantId || null;
         try {
+          // The tenant's monthly AI budget governs this path as it does every
+          // other model call (aiTokenBudget): over its cap, the group is scored
+          // by the heuristics and no prompt is sent; a call that ran is charged.
+          // This classifier dialled OLLAMA_BASE_URL outside the budget (2026-10-12).
+          if (groupTenant && await this.overBudget(groupTenant)) {
+            idxs.forEach((origIdx, i2) => { grouped[origIdx] = heuristicClassify(sub[i2].message, sub[i2].level); });
+            return;
+          }
           const subResults = await callOllamaClassify(sub);
+          if (groupTenant) this.charge(groupTenant, estimateTokens(sub.map((l) => l.message.slice(0, 300)).join("\n")) + 64 * sub.length);
           idxs.forEach((origIdx, j) => { grouped[origIdx] = subResults[j]; rowAiUsed[origIdx] = true; });
         } catch (err: any) {
           const msg = err?.message ?? String(err);
@@ -361,6 +398,8 @@ class AIStreamClassifier {
       mitreTechnique:     result.mitreTechnique,
       confidence:         result.confidence,
       recommendedAction:  result.recommendedAction,
+      // Heuristic scores were published indistinguishably from model scores (2026-10-12).
+      aiUsed:             result.aiUsed,
     };
 
     // Write to Kafka for downstream consumers. Skip the PROVISIONAL heuristic

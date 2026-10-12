@@ -9,7 +9,7 @@ plain-HTTP quick-start stack on an untrusted network.
 
 | Mode | Command | TLS | Use for |
 |------|---------|-----|---------|
-| **Lab / quick start (HTTP)** | `docker compose up -d` (repo root) | none | local evaluation, an isolated VLAN — it keeps its data (see below), it just has no TLS |
+| **Lab / quick start (HTTP)** | `bash scripts/quickstart.sh` (repo root — it writes the `.env` the compose file requires, then runs `docker compose up -d --build`) | none | local evaluation, an isolated VLAN — it keeps its data (see below), it just has no TLS |
 | **Production (HTTPS, turnkey)** | `docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tls.yml up -d` | Caddy, automatic | real deployments |
 | **VM / bare-metal** | `sudo bash install.sh --tls-self-signed` (or `--tls-cert <crt> --tls-key <key>`) | nginx + a generated or your own cert; plain HTTP only with `--allow-plaintext`, lab only | non-Docker hosts (see steps below) |
 | **Kubernetes** | `helm upgrade --install exsiem deploy/helm/exsiem …` | your Ingress controller | clusters — bring your own PostgreSQL, see [Kubernetes (Helm)](#kubernetes-helm) |
@@ -23,7 +23,8 @@ the proxy). TLS is turnkey:
 
 ```bash
 cd deploy
-cp .env.production .env        # set POSTGRES/SESSION/FIELD secrets (openssl rand ...)
+cp .env.production .env        # replace EVERY placeholder: DB_PASSWORD (and PGPASSWORD), SESSION_SECRET, FIELD_ENCRYPTION_KEY,
+                               # REDIS_PASSWORD, CLICKHOUSE_PASSWORD (openssl rand -base64 32 each) — one left in place is refused at boot
 
 # Self-signed, locally-trusted cert — instant HTTPS, no cert files (default):
 docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d
@@ -122,14 +123,15 @@ helm upgrade --install exsiem deploy/helm/exsiem -n siem \
   --set ingress.enabled=true --set 'ingress.hosts[0].host=siem.example.com'
 ```
 
-Install with `replicaCount: 1` the first time against an empty database (two
-pods pushing the same brand-new schema can trip over each other's DDL), then
-scale. What must be set, and why:
+Any `replicaCount` is safe on first install: the migrate init container takes a
+cluster-wide advisory lock around the whole schema push, so a second pod waits
+and then finds the work recorded (`values.yaml`, EXSIEM-106-005). What must be
+set, and why:
 
 | Value | Why |
 |---|---|
 | `image.repository` | No published image; point at the one you built. The tag defaults to the chart's `appVersion`, which tracks `VERSION`. |
-| `DATABASE_URL`, `SESSION_SECRET`, `FIELD_ENCRYPTION_KEY` — Secret keys, or `postgresql.externalUrl` / `secrets.sessionSecret` / `secrets.fieldEncryptionKey` | Required. `FIELD_ENCRYPTION_KEY` is the master key for every credential at rest and the audit seal; without it the server falls back to `SESSION_SECRET`, and rotating the session secret then invalidates every audit seal. |
+| `DATABASE_URL`, `SESSION_SECRET`, `FIELD_ENCRYPTION_KEY` — Secret keys, or `postgresql.externalUrl` / `secrets.sessionSecret` / `secrets.fieldEncryptionKey` | Required. `FIELD_ENCRYPTION_KEY` is the master key for every credential at rest and the audit seal; it must be its own value — the server refuses to start in production when it is unset or equal to `SESSION_SECRET`. |
 | `config.publicBaseUrl` | `PUBLIC_BASE_URL` — the mobile-app QR code and every agent installer are minted from it. Unset, the app guesses per request, and on a pod network the guess is a pod IP. |
 | `config.trustedProxyHops` | `TRUSTED_PROXY_HOPS` — `1` behind an Ingress controller (default), `0` if clients reach the Service directly. |
 | `ingress.*` with `tls` | Production means HTTPS; phones cannot enable offense alerts from a plain-HTTP origin. |
@@ -363,10 +365,10 @@ sudo -u postgres psql
 ```
 
 ```sql
-CREATE DATABASE exsiem;
 CREATE USER exsiem_user WITH PASSWORD 'your_secure_password_here';
-GRANT ALL PRIVILEGES ON DATABASE exsiem TO exsiem_user;
-ALTER USER exsiem_user CREATEDB;
+-- OWNER matters: on PostgreSQL 15+ (16 on Ubuntu 24.04, 18 on 26.04) a non-owner cannot
+-- create tables in the public schema, so `npm run db:push` would fail with "permission denied".
+CREATE DATABASE exsiem OWNER exsiem_user;
 \q
 ```
 
@@ -408,15 +410,19 @@ DATABASE_URL=postgresql://exsiem_user:your_secure_password_here@localhost:5432/e
 SESSION_SECRET=generate_a_secure_random_string_here          # openssl rand -base64 64
 FIELD_ENCRYPTION_KEY=generate_a_separate_random_string_here  # openssl rand -base64 32
 PUBLIC_BASE_URL=https://siem.yourdomain.com
-OIDC_CLIENT_ID=your-oidc-client-id
-OIDC_DOMAINS=yourdomain.com
+BACKUP_DIR=/var/lib/exsiem/backups          # create it 0700 for the service user first (GETTING_STARTED.md, step 3b)
 NODE_ENV=production
+# Optional SSO — leave these unset to use the built-in login. A non-empty OIDC_DOMAINS switches OIDC on.
+# OIDC_CLIENT_ID=your-oidc-client-id
+# ISSUER_URL=https://login.example.com
+# OIDC_DOMAINS=yourdomain.com
 ```
 
 - **`FIELD_ENCRYPTION_KEY`** anchors stored-credential encryption, forensic-export
-  signatures, signed agent actions and the audit seal chain. It falls back to
-  `SESSION_SECRET`, so set it separately — otherwise rotating the session secret
-  invalidates every existing forensic signature and audit seal.
+  signatures, signed agent actions and the audit seal chain. It must be its own key:
+  in production the server refuses to start when it is unset or equal to
+  `SESSION_SECRET` (one shared key would let a session-secret rotation invalidate
+  every forensic signature and audit seal).
 - **`PUBLIC_BASE_URL`** is the address other devices reach this instance at, used for
   the mobile install QR code and for the callback address baked into every endpoint
   installer. Behind a reverse proxy it should be the public HTTPS URL, not the app's
@@ -447,7 +453,7 @@ sudo npm install -g pm2
 
 ### Start Application
 ```bash
-pm2 start ecosystem.config.js
+pm2 start ecosystem.config.cjs   # runs the build from the step above (dist/index.js) with .env
 pm2 save
 pm2 startup
 ```
@@ -553,7 +559,7 @@ sudo nano /etc/logrotate.d/exsiem
 
 ### Database Security
 ```bash
-sudo nano /etc/postgresql/12/main/postgresql.conf
+sudo nano /etc/postgresql/16/main/postgresql.conf   # 16 on Ubuntu 24.04, 18 on 26.04
 ```
 
 Ensure these settings:
@@ -658,7 +664,7 @@ Add:
 1. Visit `https://yourdomain.com`
 2. Verify login functionality
 3. Test file upload
-4. Check security dashboard at `/security`
+4. Check the security dashboard at `/security-dashboard`
 5. Verify all API endpoints respond correctly
 
 ### Monitor Logs
@@ -676,7 +682,7 @@ sudo tail -f /var/log/syslog
 ### Performance Testing
 ```bash
 # Test response time
-curl -w "@curl-format.txt" -o /dev/null -s "https://yourdomain.com"
+curl -o /dev/null -s -w "total %{time_total}s  first byte %{time_starttransfer}s\n" "https://yourdomain.com"
 
 # Memory usage
 pm2 monit
@@ -747,6 +753,7 @@ contract: `docs/CONFIGURATION.md` → "High-Throughput Ingest".
    cd /opt/exsiem
    git checkout previous-commit-hash
    npm install
+   npm run build
    pm2 restart exsiem
    ```
 
@@ -764,6 +771,7 @@ contract: `docs/CONFIGURATION.md` → "High-Throughput Ingest".
 cd /opt/exsiem
 git pull origin main
 npm install
+npm run db:push           # applies any schema change the release carries
 npm run build
 pm2 restart exsiem
 ```

@@ -130,7 +130,9 @@ export const CORRELATION_OPERATORS: OperatorOption[] = [
 // rejected the rule at submit time (B53-UI-001). A suggestion for a field that
 // does not exist is not a hint, it is a wrong answer with autocomplete.
 export const FIELD_VALUE_SUGGESTIONS: Record<string, string[]> = {
-  level:       ["critical", "error", "warning", "warn", "info", "debug", "notice"],
+  // Only what the store holds (shared/schema.ts level enum; parsers/common.ts):
+  // `level equals critical` or `warning` could never match (2026-10-12).
+  level:       ["error", "warn", "info", "debug"],
   action:      ["allow", "deny", "block", "drop", "accept", "reject", "alert"],
   protocol:    ["tcp", "udp", "icmp", "http", "https", "dns", "ssh", "smtp"],
   category:    ["authentication", "network", "endpoint", "malware", "firewall", "ids", "dns", "web", "email", "cloud"],

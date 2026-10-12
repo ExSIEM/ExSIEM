@@ -200,20 +200,26 @@ export function registerReadinessRoutes(app: Express): void {
       const env = process.env;
       const on = (v: string | undefined, dflt = true) => v === undefined ? dflt : !/^(0|false|off|no)$/i.test(v);
       const syslogPort = parseInt(env.SYSLOG_PORT ?? "5514", 10) || 5514;
+      // TCP has its own setting (syslogServer.ts: SYSLOG_TCP_PORT, falling back
+      // to SYSLOG_PORT). This card said TCP ran on SYSLOG_PORT whatever the
+      // operator had set, said Beats was off while the receiver defaults ON
+      // (beatsReceiver.ts), and advertised a syslog TLS port no listener serves
+      // — an operator pointed rsyslog at a port that was not open (2026-10-12).
+      const syslogTcpPort = parseInt(env.SYSLOG_TCP_PORT ?? "", 10) || syslogPort;
       const listeners = {
         host,
         baseUrl: base,
         syslog: {
           enabled: on(env.SYSLOG_ENABLED),
-          udp: syslogPort, tcp: syslogPort,
-          tls: on(env.SYSLOG_TLS_ENABLED, false) ? (parseInt(env.SYSLOG_TLS_PORT ?? "6514", 10) || 6514) : null,
+          udp: syslogPort, tcp: syslogTcpPort,
+          tls: null as number | null, // there is no syslog TLS listener; Beats over TLS is the encrypted transport
         },
         otlp: {
           http: base ? `${base}/v1/logs` : null,
           grpc: parseInt(env.OTLP_GRPC_PORT ?? "4317", 10) || 4317,
         },
         hec: { url: base ? `${base}/services/collector/event` : null, note: "Splunk HEC-compatible; authenticate with a log source's token as `Authorization: Splunk <token>`" },
-        beats: { enabled: on(env.BEATS_ENABLED, false), port: parseInt(env.BEATS_PORT ?? "5044", 10) || 5044 },
+        beats: { enabled: on(env.BEATS_ENABLED, true), port: parseInt(env.BEATS_PORT ?? "5044", 10) || 5044 },
         netflow: { port: parseInt(env.NETFLOW_PORT ?? "2055", 10) || 2055 },
         agent: { installUrl: base ? `${base}/api/agent/install` : null, page: "/agents" },
       };

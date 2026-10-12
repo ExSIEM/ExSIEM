@@ -122,7 +122,14 @@ async function ensureTableExists() {
 
 // ── Helper: AI Analysis ───────────────────────────────────────────────────────
 
-async function generateAiAnalysis(hunt: ThreatHunt): Promise<string> {
+/**
+ * The analysis text and WHO wrote it. The route used to return the text alone,
+ * so a rule-based fallback (no model assigned, over budget, provider down) was
+ * distinguishable only by its own heading; and the model call named no user,
+ * so per-user model restrictions never applied here (2026-10-12).
+ */
+async function generateAiAnalysis(hunt: ThreatHunt, userId?: string | null): Promise<{ analysis: string; analysisSource: "model" | "rule-based"; fallbackReason: string | null }> {
+  let fallbackReason: string | null = "no model answered (none assigned to threat analysis, over the monthly budget, or denied for this user)";
   const evidence = (hunt.evidenceItems as any[]) ?? [];
   const queries = (hunt.queries as any[]) ?? [];
   const hypothesis = hunt.hypothesis;
@@ -159,10 +166,11 @@ Provide:
         { role: "system", content: "You are a threat hunting analyst. Produce a concise, structured security assessment." },
         { role: "user", content: prompt },
       ],
-      { tenantId: (hunt as any).tenantId ?? null, taskType: "threat_analysis_high", temperature: 0.2, maxTokens: 1024 },
+      { tenantId: (hunt as any).tenantId ?? null, userId, taskType: "threat_analysis_high", temperature: 0.2, maxTokens: 1024 },
     );
-    if (ai?.content) return ai.content;
+    if (ai?.content) return { analysis: ai.content, analysisSource: "model", fallbackReason: null };
   } catch (err) {
+    fallbackReason = `model call failed: ${(err as any)?.message ?? String(err)}`;
     log.warn(`AI hunt analysis failed, falling back to rule-based: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
   }
 
@@ -188,7 +196,7 @@ Provide:
     verdict = "Likely False Positive — insufficient evidence to support hypothesis";
   }
 
-  return `## Threat Hunt Analysis (Rule-Based)
+  return { analysisSource: "rule-based", fallbackReason, analysis: `## Threat Hunt Analysis (Rule-Based)
 
 **Hypothesis Assessment:** ${hypothesis}
 
@@ -212,7 +220,7 @@ ${totalEvidence < 3
   ? "- Expand query scope to gather more data\n- Check additional log sources\n- Review time range for the hunt"
   : highRelevanceCount >= 3
   ? "- Escalate to offense creation\n- Isolate affected assets\n- Notify SOC team for containment"
-  : "- Continue evidence gathering\n- Cross-reference with threat intelligence\n- Widen the investigation scope"}`;
+  : "- Continue evidence gathering\n- Cross-reference with threat intelligence\n- Widen the investigation scope"}` };
 }
 
 // ── Execute Hunt Query ────────────────────────────────────────────────────────
@@ -764,14 +772,16 @@ export function registerThreatHuntingRoutes(app: any) {
         .set({ status: "analyzing", updatedAt: new Date() })
         .where(and(eq(threatHunts.id, id), eq(threatHunts.tenantId, tenantId)));
 
-      const analysis = await generateAiAnalysis(hunt);
+      const { analysis, analysisSource, fallbackReason } = await generateAiAnalysis(hunt, req.user?.id ?? req.user?.claims?.sub ?? null);
 
       await db
         .update(threatHunts)
         .set({ aiAnalysis: analysis, status: "evidence_gathering", updatedAt: new Date() })
         .where(and(eq(threatHunts.id, id), eq(threatHunts.tenantId, tenantId)));
 
-      return res.json({ analysis });
+      // analysisSource says who wrote it; a rule-based text also carries its
+      // own "(Rule-Based)" heading, which is what the page reads back later.
+      return res.json({ analysis, analysisSource, fallbackReason });
     } catch (err) {
       log.error(`POST /api/threat-hunts/:id/analyze failed: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
       return res.status(500).json({ error: "Analysis failed" });

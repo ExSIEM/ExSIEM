@@ -39,9 +39,10 @@ Then register the first admin at `/register`. Registration is accepted only
 from a loopback or private address as the app sees it (`TRUSTED_PROXY_HOPS`
 decides how); `kubectl port-forward svc/exsiem 5000:5000` always qualifies.
 
-Install with `replicaCount: 1` the first time against an **empty** database:
-two pods pushing the same brand-new schema can trip over each other's DDL.
-Scale afterwards.
+Any `replicaCount` is safe on first install against an **empty** database: the
+migrate init container takes a cluster-wide advisory lock around the whole
+schema push, so a second pod waits and then finds the work recorded
+(`values.yaml`, EXSIEM-106-005).
 
 ## What must be set
 
@@ -49,7 +50,7 @@ Scale afterwards.
 |---|---|---|
 | Secret key `DATABASE_URL` (or `postgresql.externalUrl`) | `DATABASE_URL` | The database. Required. |
 | Secret key `SESSION_SECRET` (or `secrets.sessionSecret`) | `SESSION_SECRET` | Cookie signing. The server refuses to boot without it. |
-| Secret key `FIELD_ENCRYPTION_KEY` (or `secrets.fieldEncryptionKey`) | `FIELD_ENCRYPTION_KEY` | Master key for credentials at rest, the audit seal and agent-action signatures. Without it the server falls back to `SESSION_SECRET`, and rotating the session secret then invalidates every audit seal. |
+| Secret key `FIELD_ENCRYPTION_KEY` (or `secrets.fieldEncryptionKey`) | `FIELD_ENCRYPTION_KEY` | Master key for credentials at rest, the audit seal and agent-action signatures. Its own value: the server refuses to start when it is unset or equal to `SESSION_SECRET`. |
 | `config.publicBaseUrl` | `PUBLIC_BASE_URL` | The mobile-app QR code and every agent installer are minted from it. Unset, the app guesses per request — on a pod network, a pod IP. |
 | `config.trustedProxyHops` | `TRUSTED_PROXY_HOPS` | `1` behind one Ingress controller (default). `0` if clients reach the Service directly. Wrong in either direction is a security or a rate-limit problem. |
 | `persistence.*` | `BACKUP_DIR`, `INGEST_SPOOL_DIR` | The in-app Backup & Recovery dashboard writes to `<mountPath>/backups`; the durable ingest spool (what keeps acked events across a SIGTERM) lives in `<mountPath>/spool`. |

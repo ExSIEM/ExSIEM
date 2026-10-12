@@ -127,12 +127,19 @@ async function main() {
 
     const dispatched = new Set<string>();
     for (const m of corpus.matchAll(/taskType:\s*["']([a-z_]+)["']/g)) dispatched.add(m[1]);
-    // The four severity bands are chosen by score rather than named at the call
-    // site, so the router is their dispatch site.
+    // The severity router (getThreatAnalysisTask) picks a band by score — but
+    // it is reached only when a caller sends taskType "threat_analysis" or a
+    // threatScore in its chat()/getClientForTask() options, and no caller does
+    // (2026-10-12 audit: every live caller names threat_analysis_high). The
+    // router's returns used to be counted as dispatch sites, which is what let
+    // three idle bands read as live. They count only when such a caller exists.
     const router = corpus.match(/getThreatAnalysisTask\([^)]*\):\s*AiTaskType\s*\{[\s\S]{0,400}?\n  \}/)?.[0] ?? "";
-    for (const m of router.matchAll(/return '([a-z_]+)'/g)) dispatched.add(m[1]);
-    ok(router.length > 0 && dispatched.has("threat_analysis_critical") && dispatched.has("threat_analysis_low"),
-      "the severity router counts as the dispatch site for the threat_analysis_* bands");
+    const scoredCaller = /\{[^{}]*\btaskType:[^{}]*\bthreatScore:[^{}]*\}|\{[^{}]*\bthreatScore:[^{}]*\btaskType:[^{}]*\}/.test(corpus)
+      || /taskType:\s*["']threat_analysis["']/.test(corpus);
+    if (scoredCaller) for (const m of router.matchAll(/return '([a-z_]+)'/g)) dispatched.add(m[1]);
+    ok(router.length > 0, "the severity router was found");
+    ok(scoredCaller === dispatched.has("threat_analysis_critical"),
+      scoredCaller ? "a caller passes a score, so the router's bands count as dispatched" : "no caller passes a score or the generic task, so the router's bands are NOT dispatched");
 
     const claimedRouted = new Set<string>(ROUTED_TASK_TYPES);
     const wrongTrue = [...claimedRouted].filter((t) => !dispatched.has(t));

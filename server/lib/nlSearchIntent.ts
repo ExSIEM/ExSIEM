@@ -37,8 +37,8 @@ export const nlSearchIntentSchema = z.object({
   user: z.string().min(1).max(100).optional(),
   /** Distinctive message keywords, e.g. "Failed password". */
   freeText: z.string().min(1).max(200).optional(),
-  /** Relative time window: only events from the last N hours (max 30 days). */
-  lastHours: z.number().min(0).max(720).optional(),
+  /** Relative time window: only events from the last N hours (max one year — a cap of 30 days made "last 90 days" fail validation and fall back to a literal match of the whole sentence). */
+  lastHours: z.number().min(0).max(8760).optional(),
   /** One sentence: how the query was understood (shown to the operator). */
   interpretation: z.string().max(300).optional(),
 }).strict();

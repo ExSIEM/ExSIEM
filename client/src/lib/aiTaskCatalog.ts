@@ -59,7 +59,11 @@ export interface AiTaskGuide {
   controls: string;
   /** The Details popup: exactly which behaviour the assignment drives. */
   details: string;
-  /** What happens with no model assigned. Every task degrades to something. */
+  /**
+   * What happens with NO MODEL ENABLED AT ALL. Without an assignment the task
+   * still runs on the tenant's default model (any enabled model, local first):
+   * the page says so above this text (2026-10-12). Every task degrades to something.
+   */
   unassigned: string;
   /**
    * True when a code path actually requests this task type. False means the
@@ -157,10 +161,11 @@ ${DEFER}`,
     phase: "Phase 2 — Analyze (low)",
     controls: "AI triage of low-severity events.",
     details:
-      "Quick first-pass triage on low-severity events (threat score under 4) — checks for known false-positive patterns and flags anything worth escalating. Selected automatically by score, so a small, fast, cheap model belongs here.",
+      "Meant for quick first-pass triage of low-severity events (threat score under 4). No code path requests this task type today: every live caller names threat_analysis_high, and nothing passes a threat score to the model router that would pick this band — so an assignment here saves, passes its health test and sits idle.",
+
     unassigned:
       "Low-severity events are handled by rules and heuristics without AI commentary.",
-    routed: true,
+    routed: false,
     templates: [
       {
         name: "Fast First-Pass Triage (recommended)",
@@ -181,10 +186,11 @@ ${DEFER}`,
     phase: "Phase 2 — Analyze (medium)",
     controls: "Standard AI investigation of medium-severity events.",
     details:
-      "Analyses medium-severity events (threat score 4–6) with surrounding context, related events, likely MITRE ATT&CK techniques and recommended actions. This is the default when no threat score is supplied, so it carries more traffic than its band suggests.",
+      "Meant for medium-severity events (threat score 4–6) with surrounding context and likely MITRE ATT&CK techniques. No code path requests this task type today: every live caller names threat_analysis_high, and nothing passes a threat score to the model router that would pick this band — so an assignment here saves, passes its health test and sits idle.",
+
     unassigned:
       "Medium events rely on correlation-rule severity without AI enrichment.",
-    routed: true,
+    routed: false,
     templates: [
       {
         name: "SOC Analyst Investigation (recommended)",
@@ -246,10 +252,11 @@ ${DEFER}`,
     phase: "Phase 2 — Analyze (critical)",
     controls: "Critical-incident AI assessment & briefing.",
     details:
-      "Highest-stakes analysis (threat score 9–10): immediate severity confirmation, compromised-asset identification, containment recommendations, and an executive-level briefing. Selected automatically by score.",
+      "Meant for the highest-stakes analysis (threat score 9–10): severity confirmation, compromised-asset identification, containment recommendations, an executive briefing. No code path requests this task type today: every live caller names threat_analysis_high, and nothing passes a threat score to the model router that would pick this band — so an assignment here saves, passes its health test and sits idle.",
+
     unassigned:
       "Critical events still raise alerts and offenses via rules, without an AI briefing.",
-    routed: true,
+    routed: false,
     templates: [
       {
         name: "Critical Incident Lead (recommended)",

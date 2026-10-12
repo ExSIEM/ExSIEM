@@ -363,7 +363,7 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
   const checks: ((log: BatchLogEntry, lc: Record<string, string>) => boolean)[] = [];
   for (const c of r.conditions) {
     const field = c.field || "message";
-    const value = c.value || "";
+    const value = String(c.value ?? "");
     const cLower = value.toLowerCase();
     // Resolve a lowercased field value for the string ops. buildLowerCache only
     // pre-lowers 9 standard fields; for anything else `lc[field]` is undefined.
@@ -534,7 +534,11 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         break;
       }
       case "in": {
-        const set = new Set(value.toLowerCase().split(",").map(v => v.trim()));
+        // parseAnyList: the Sigma importer stores a value list as a JSON array
+        // (robust to commas inside values) and a plain comma list is accepted too;
+        // splitting on commas alone turned `["svc_a","svc_b"]` into the members
+        // `["svc_a"` and `"svc_b"]`, so an imported `not filter` excluded nothing (2026-10-12).
+        const set = new Set(parseAnyList(value));
         // Use lcVal (raw-field fallback), not lc[field] — for a non-cached field
         // (port, destinationPort, payload fields) lc[field] is undefined → "", so
         // `in` never matched and `not_in` was `!set.has("")` === true for EVERY log
@@ -543,7 +547,7 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         break;
       }
       case "not_in": {
-        const set = new Set(value.toLowerCase().split(",").map(v => v.trim()));
+        const set = new Set(parseAnyList(value));
         checks.push((log, lc) => !set.has(lcVal(log, lc)));
         break;
       }
@@ -1306,7 +1310,10 @@ async function refreshCorrelationRules(): Promise<void> {
         conditions: (conditions as any[]).map((c: any) => ({
           field: c.field || "message",
           operator: c.operator || "contains",
-          value: c.value || "",
+          // A number or boolean from the API (`port equals 3389`) threw at
+          // .toLowerCase() below, so the rule was skipped at compile while the
+          // backtest — which stringifies — showed matches (2026-10-12).
+          value: typeof c.value === "string" ? c.value : (c.value == null ? "" : String(c.value)),
           // Compile for BOTH regex operators. not_regex previously got
           // regex: undefined, so its compiled check `!(rx?.test(..) ?? false)`
           // was always true — the exclusion never excluded anything and rules
@@ -1894,11 +1901,11 @@ export function firstConditionCountClause(firstCond: CompiledRule["conditions"][
       // persists: a silent detection blackout for any first-condition in/not_in
       // rule with threshold > 1. ARRAY[$1,$2,…]::text[] parametrizes each element
       // (no manual PG-literal escaping needed) — matching this file's contains_any.
-      const parts = v.split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+      const parts = parseAnyList(v);
       return parts.length ? sql`AND lower(${col}) = ANY(ARRAY[${sql.join(parts.map(p => sql`${p}`), sql`, `)}]::text[])` : sql``;
     }
     case "not_in": {
-      const parts = v.split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+      const parts = parseAnyList(v);
       return parts.length ? sql`AND (${col} IS NULL OR NOT (lower(${col}) = ANY(ARRAY[${sql.join(parts.map(p => sql`${p}`), sql`, `)}]::text[])))` : sql``;
     }
     case "contains_any": {
@@ -2804,8 +2811,8 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
     case "lt":  { const a = Number(resolvedRaw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a < b; }
     case "gte": { const a = Number(resolvedRaw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a >= b; }
     case "lte": { const a = Number(resolvedRaw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a <= b; }
-    case "in":            return cond.value.split(",").map(v => v.trim().toLowerCase()).includes(posLower);
-    case "not_in":        return !cond.value.split(",").map(v => v.trim().toLowerCase()).includes(lower);
+    case "in":            return parseAnyList(cond.value).includes(posLower);
+    case "not_in":        return !parseAnyList(cond.value).includes(lower);
     case "contains_any":        return parseAnyList(cond.value).some(n => posLower.includes(n));
     case "not_contains_any":    return !parseAnyList(cond.value).some(n => lower.includes(n));
     case "in_referenceset":     return referenceSetHas(String((log as any).tenantId ?? ""), cond.value.toLowerCase().trim(), posLower);
