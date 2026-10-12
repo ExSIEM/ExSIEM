@@ -2,6 +2,8 @@
 // single-writer memo state used by every parser pack and by the dispatch barrel.
 // Declarations are byte-verbatim from the original file; only `export` was added.
 
+import { firstDnsRrType } from "../dnsRrTypes";
+
 /**
  * ExSIEM Security Log Parser Library v0.2.3
  *
@@ -2144,11 +2146,6 @@ const _DNS_RCODES = new Set([
   "NOERROR", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED",
   "YXDOMAIN", "YXRRSET", "NXRRSET", "NOTAUTH", "NOTZONE", "BADVERS",
 ]);
-const _DNS_QTYPES = new Set([
-  "A", "AAAA", "AFSDB", "ANY", "CAA", "CERT", "CNAME", "DNAME", "DNSKEY", "DS", "HINFO",
-  "HTTPS", "KEY", "LOC", "MX", "NAPTR", "NS", "NSEC", "NSEC3", "NULL", "OPT", "PTR",
-  "RRSIG", "SOA", "SPF", "SRV", "SSHFP", "SVCB", "TKEY", "TLSA", "TSIG", "TXT", "URI",
-]);
 /** The well-known SIDs that name no particular account. */
 const _NULL_SIDS = new Set(["S-1-0-0", "S-1-0", "S-1-5-7"]);
 
@@ -2161,9 +2158,17 @@ const _RAW_DNS_NAME =
 // was consulted at all: sabotaging either set left the gate green, which is
 // this repo's test for a line that cannot fail. A closed registry is the real
 // rule here and an incidental character class is a brittle stand-in for it, so
-// the rule is the one that runs.
+// the rule is the one that runs. The registry itself is server/dnsRrTypes.ts,
+// shared with the normalizer's copy of this same guard.
+//
+// GLOBAL, AND EVERY MATCH IS CONSIDERED, because one record carries the query
+// type twice: Zeek writes `"qtype":28,"qtype_name":"AAAA"`, and the numeric code
+// point comes FIRST in the line. Stopping at the first match stops at `28`,
+// which the registry then refuses — so the record named its own query type in
+// full and the column came back empty. `firstDnsRrType` takes the first
+// candidate the registry RECOGNISES, which does not depend on key order.
 const _RAW_DNS_TYPE =
-  /(?:^|[\s\t,{"])(?:query_?type|QueryType|qtype|rrtype|record_?type)"?\s*[=:]\s*"?([^"\s,}\]]{1,24})(?=["\s,}\]]|$)/i;
+  /(?:^|[\s\t,{"])(?:qtype_?name|query_?type_?name|query_?type|QueryType|qtype|rrtype|record_?type)"?\s*[=:]\s*"?([^"\s,}\]]{1,24})(?=["\s,}\]]|$)/gi;
 const _RAW_DNS_RCODE =
   /(?:^|[\s\t,{"])(?:rcode|dns_?rcode|response_?code|QueryResponseCode)"?\s*[=:]\s*"?([^"\s,}\]]{1,24})(?=["\s,}\]]|$)/i;
 const _RAW_USER_SID =
@@ -2190,8 +2195,8 @@ export function _rawRegistryAdjacentFields(line: string): Record<string, string 
     const n = dnsName.replace(/\.+$/, "").toLowerCase();
     if (n.includes(".")) out["dns.question.name"] = n;
   }
-  const qtype = _RAW_DNS_TYPE.exec(line)?.[1]?.toUpperCase();
-  if (qtype && _DNS_QTYPES.has(qtype)) out["dns.question.type"] = qtype;
+  const qtype = firstDnsRrType([...line.matchAll(_RAW_DNS_TYPE)].map((m) => m[1]));
+  if (qtype) out["dns.question.type"] = qtype;
   const rcode = _RAW_DNS_RCODE.exec(line)?.[1]?.toUpperCase();
   if (rcode && _DNS_RCODES.has(rcode)) out["dns.response_code"] = rcode;
 

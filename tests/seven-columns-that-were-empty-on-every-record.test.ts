@@ -66,6 +66,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const { parseLogLine } = await import("../server/logParsers");
 const { normalizeParsedLine } = await import("../server/logNormalizer");
 const { _rawRegistryAdjacentFields } = await import("../server/parsers/common");
+const { DNS_RR_TYPES } = await import("../server/dnsRrTypes");
+const { normalizeLog } = await import("../server/logNormalizer");
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -190,13 +192,62 @@ const count = (path: string) => records.filter((r) => {
     `3: …refused by the harvest itself (got ${JSON.stringify(_rawRegistryAdjacentFields(keeperLine))})`);
   ok(_rawRegistryAdjacentFields('{"rrtype":"A","rrname":"x.example.com"}')?.["dns.question.type"] === "A",
     `3: …while a real RR type passes it (got ${JSON.stringify(_rawRegistryAdjacentFields('{"rrtype":"A","rrname":"x.example.com"}'))})`);
+  // ZONE TRANSFER IS A QUERY TYPE (XNV-001). The 33-entry hand-picked selection
+  // this guard shipped with omitted AXFR and IXFR, so the one DNS query type
+  // this product's own rules hunt for by name could not be stored, and both
+  // rules were left matching on message text. Pinned at BOTH read sites,
+  // because each refuses a value alone and an assertion only one of them
+  // satisfies cannot fail for the other.
+  for (const qt of ["AXFR", "IXFR"]) {
+    const z = read(`2026-07-02T14:23:11Z ns1 vendorapp: query_name=example.com query_type=${qt} rcode=REFUSED`);
+    ok(z.np?.dns?.question?.type === qt,
+      `3: a ${qt} zone transfer is a query type (got ${JSON.stringify(z.np?.dns?.question?.type)})`);
+    ok(_rawRegistryAdjacentFields(`query_type=${qt} query_name=example.com`)?.["dns.question.type"] === qt,
+      `3: …and the harvest's own registry knows it too`);
+    ok(normalizeLog({ some_marker_zz: "m", query_type: qt }).normalizedPayload?.dns?.question?.type === qt,
+      `3: …and so does the ingest read site`);
+  }
+  // ZEEK WRITES THE NAME BESIDE THE NUMBER (XNV-002), and the number came first
+  // in the line, so a reader that stopped at the first spelling it found stopped
+  // at a value the registry refuses — on a record that named its type in full.
+  const zeek = '{"ts":1786198951.8,"id.orig_h":"10.44.2.117","id.resp_h":"10.44.0.53","query":"xj9f3c1b2d8e7a.invoice-payments-secure.example","qtype":16,"qtype_name":"TXT","rcode_name":"NXDOMAIN"}';
+  ok(read(zeek).np?.dns?.question?.type === "TXT",
+    `3: Zeek's qtype_name is read past the numeric qtype before it (got ${JSON.stringify(read(zeek).np?.dns?.question?.type)})`);
+  ok(_rawRegistryAdjacentFields(zeek)?.["dns.question.type"] === "TXT",
+    `3: …in the harvest, which scans the line left to right (got ${JSON.stringify(_rawRegistryAdjacentFields(zeek)?.["dns.question.type"])})`);
+  // At the ingest read site the Zeek shape is also covered by putting
+  // `qtype_name` first in the list, so the assertion that can only pass on the
+  // candidate SCAN is a numeric under a spelling the list reads EARLIER than
+  // the name: `query_type` precedes `rrtype`, and no order fixes that pair.
+  ok(normalizeLog({ some_marker_zz: "m", qtype: 28, qtype_name: "AAAA" }).normalizedPayload?.dns?.question?.type === "AAAA",
+    `3: …and at the ingest read site`);
+  ok(normalizeLog({ some_marker_zz: "m", query_type: 28, rrtype: "AAAA" }).normalizedPayload?.dns?.question?.type === "AAAA",
+    `3: …where a numeric under an EARLIER spelling no longer refuses the whole read (got ${JSON.stringify(normalizeLog({ some_marker_zz: "m", query_type: 28, rrtype: "AAAA" }).normalizedPayload?.dns?.question?.type)})`);
+  // THE CORPUS RECORD THAT WAS WRONGLY EMPTY: the DNS-tunnelling query. Read out
+  // of the corpus rather than restated, so it cannot pass against a copy.
+  const tunnel = records.find((r) => /"qtype_name"\s*:\s*"TXT"/.test(r.line));
+  ok(tunnel !== undefined, "3: the corpus's Zeek DNS-tunnelling record is still there");
+  ok(tunnel === undefined || tunnel.np?.dns?.question?.type === "TXT",
+    `3: …and its query type now lands (got ${JSON.stringify(tunnel?.np?.dns?.question?.type)})`);
+  // ONE REGISTRY, NOT THREE. Both read sites refuse and admit the same values;
+  // a set that drifts in either file is what XNV-001 was.
+  const drift = ["AXFR", "IXFR", "NSEC3PARAM", "OPENPGPKEY", "A", "TXT", "login_credential", "direct-ip", "v1"]
+    .filter((v) => (_rawRegistryAdjacentFields(`query_type=${v} query_name=a.example.com`)?.["dns.question.type"] !== undefined)
+      !== (normalizeLog({ some_marker_zz: "m", query_type: v }).normalizedPayload?.dns?.question?.type !== undefined));
+  ok(drift.length === 0, `3: the harvest and the ingest read site agree on every value (${drift.join(", ")})`);
+  // A FIREWALL VERDICT UNDER `qtype` is still not a query type — the other
+  // corpus record this guard exists for.
+  ok(read("2026-07-02T14:23:11Z fw-01 vendorapp: qtype=direct-ip action=allow src_ip=203.0.113.5").np?.dns?.question?.type === undefined,
+    "3: a firewall verdict under qtype is refused");
   // …and the numeric RR codes, refused for want of evidence about the registry.
   const numeric = read("2026-07-02T14:23:11Z dns-01 msdns: QueryName=a.example.com RecordType=15");
   ok(numeric.np?.dns?.question?.type === undefined,
     `3: a numeric RR code is refused rather than mapped on a guess (got ${JSON.stringify(numeric.np?.dns?.question?.type)})`);
-  // Every stored type and rcode is in its registry.
-  const QT = new Set(["A", "AAAA", "ANY", "CNAME", "DNSKEY", "DS", "HTTPS", "MX", "NS", "NULL",
-    "PTR", "SOA", "SRV", "SVCB", "TLSA", "TXT", "CAA", "NAPTR", "SSHFP", "URI"]);
+  // Every stored type and rcode is in its registry — READ FROM THE REGISTRY,
+  // not from a copy of it. This assertion used to carry its own 20-entry set,
+  // which is the third copy of a list that already existed twice in server/ and
+  // is how all three came to disagree (XNV-001).
+  const QT = DNS_RR_TYPES;
   const RC = new Set(["NOERROR", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED"]);
   const types = records.map((r) => r.np?.dns?.question?.type).filter((v): v is string => typeof v === "string" && v !== "");
   const codes = records.map((r) => r.np?.dns?.response_code).filter((v): v is string => typeof v === "string" && v !== "");

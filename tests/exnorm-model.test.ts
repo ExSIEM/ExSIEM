@@ -99,7 +99,11 @@ const intProbe = (f: { name: string }): string => INT_PROBE[f.name] ?? "4625";
 // its ingest list carries the bare spelling `serviceName`, which on a Windows
 // service-installation event names wuauserv — so that field probes with a real
 // service name and section 5 pins the refusal (main, 2026-10-08).
-const STR_PROBE: Record<string, string> = { "cloud.service.name": "s3.amazonaws.com" };
+// …and the DNS query type takes only the RR-type registry, because its ingest
+// list carries `record_type`, which on a Keeper Security record is a vault
+// entry kind, and `qtype`, which on one firewall record is a verdict (2.1382.0).
+// It probes with a real RR type and section 5 pins both refusals.
+const STR_PROBE: Record<string, string> = { "cloud.service.name": "s3.amazonaws.com", "dns.question.type": "AXFR" };
 const strProbe = (f: { name: string }): string => STR_PROBE[f.name] ?? PROBE;
 const getByPath = (o: any, p: string): unknown => p.split(".").reduce((c: any, k) => (c == null ? undefined : c[k]), o);
 
@@ -272,6 +276,12 @@ async function main(): Promise<void> {
       const svc = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", ...rec }).normalizedPayload, "cloud.service.name");
       ok(svc({ serviceName: "wuauserv" }) === undefined, "a bare Windows service name sent as serviceName is refused as a cloud service (not a dotted API identifier)");
       ok(svc({ serviceName: "s3.amazonaws.com" }) === "s3.amazonaws.com", "…while a real cloud service identifier lands");
+      const qt = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", ...rec }).normalizedPayload, "dns.question.type");
+      ok(qt({ record_type: "login_credential" }) === undefined, "a Keeper vault entry kind sent as record_type is refused as a DNS query type");
+      ok(qt({ qtype: "direct-ip" }) === undefined, "…and a firewall verdict sent as qtype is refused too");
+      ok(qt({ qtype_name: "TXT" }) === "TXT", "…while Zeek's own qtype_name lands (the corpus's DNS-tunnelling record)");
+      ok(qt({ qtype: 28, qtype_name: "AAAA" }) === "AAAA", "…and a numeric qtype beside it does not shadow the name Zeek writes");
+      ok(qt({ query_type: "AXFR" }) === "AXFR", "…and a zone transfer is a query type (two shipped rules hunt it)");
       ok(String(at({ "sc-status": "403" })) === "403", "…while a real status lands");
     }
     const nothing = norm.normalizeLog({ some_marker_zz: "m" }).normalizedPayload;

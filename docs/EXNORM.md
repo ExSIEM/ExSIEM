@@ -12,7 +12,7 @@ already uses. It invents no second vocabulary: every canonical name in the model
 is a catalog field (or one of the typed columns of `security_logs`), with the
 catalog's own data type, and a CI gate holds it there.
 
-The model ships **15 data models**, **124 fields**, **788 spellings** and **559 ingest keys**.
+The model ships **15 data models**, **124 fields**, **788 spellings** and **562 ingest keys**.
 Those four numbers are recomputed from `shared/exnorm.ts`
 by `tests/exnorm-model.test.ts`, which also proves every spelling and every
 ingest key against the running engines — see [The gate](#the-gate).
@@ -276,6 +276,26 @@ disposition had claimed could not happen:
 |---|---|---|
 | EXSIEM-104-001 (High) | A conflicting IP incidentally present in a structured event's free-text message silently won the typed `source_ip` column over a valid, authoritative structured `source.ip` — an analyst searching `sourceIp = "<structured IP>"` got zero rows while `sourceIp = "<incidental text IP>"` returned the event. `destination_ip`/`user`/`action`/`port`/`protocol` had no fallback to the structured value at all, so a structured-only `destination.ip` (nothing in the text to parse) was simply dropped from the column. | Reproduced. `preferStructuredIp()` (`server/lib/pushIngestRow.ts`) keeps the structured value whenever it is present and a well-formed IP (`net.isIP`), falling back to the parser only when structured is absent or malformed — never the reverse. The same structured-wins precedence now applies to `user`/`action`/`port`/`protocol` (no IP-format validation needed for free-text scalars). Pinned end-to-end (real route, real Postgres, real ExQL via `executeExQL`) by `tests/exsiem-104-001-structured-ip-wins-over-parsed-text.test.ts`. |
 | EXSIEM-104-002 (Low, supply chain) | Production dependencies included `braces@3.0.3` (CVE-2026-93687, stack-exhaustion DoS, no patch at audit time) via `tailwindcss-animate → tailwindcss → chokidar → braces`. `tailwindcss-animate` is a build-time Tailwind config plugin (`tailwind.config.ts`'s `plugins: […]`), never imported at runtime, exactly like its already-correctly-classified sibling `@tailwindcss/typography` — it had simply been left under `dependencies` instead of `devDependencies`. | Fixed. Moved to `devDependencies`; both lockfiles regenerated. `pnpm audit --prod` now reports zero advisories. Pinned by `tests/exsiem-104-002-tailwindcss-animate-not-runtime.test.ts`. |
+
+## Vocabulary Guard, 2.1383.0: the RR-type registry was a hand-picked subset
+
+`dns.question.type` is vocabulary-guarded, and rightly so: its ingest list
+carries `record_type`, which on a Keeper Security record is a vault entry kind,
+and `qtype`, which on one firewall record in the corpus is a verdict. The guard
+refuses both. It was written as a 33-entry hand-picked selection, twice —
+`server/logNormalizer.ts` and `server/parsers/common.ts` each held a verbatim
+copy — and a hand-picked selection omits whatever the picker did not think of.
+
+| ID | Finding | Disposition |
+|---|---|---|
+| XNV-001 | The selection omitted `AXFR` and `IXFR` — zone transfer, the one DNS query type this product's own detection content hunts for by name (`server/rules/pack06-supply-chain-third-party-risk.ts`, `server/rules/pack13-kubernetes-container-advanced.ts`, `server/mitreAttackLibrary.ts`, and the ISC BIND parser's own detector keywords). Both rules match on the `message` text, which is what is left when the structured field cannot hold the value: `where dns.question.type = AXFR` answered nothing on every record. | Fixed. The registry moved to `server/dnsRrTypes.ts`, is the published RR TYPE / QTYPE registry rather than a selection from it, and both read sites import the one copy. Nine registry names are deliberately left out and that module says which and why. |
+| XNV-002 | Zeek's `dns.log` carries the query type twice — `qtype` as the numeric code point, `qtype_name` as the presentation name — and the ingest list read only the number, which the registry refuses. Every Zeek DNS record therefore had an empty query type, while two shipped parsers built their message text out of `qtype_name` itself. One corpus record is a DNS-tunnelling query (`qtype_name: "TXT"`, a random label under `invoice-payments-secure.example`, NXDOMAIN): of 21 corpus records naming a query-type key, 4 populated the field and this was the only one wrongly empty — the other 4 misses are the vault kind, the firewall verdict and two synthetic non-types, all correctly refused. | Fixed. `qtype_name` and `query_type_name` join the ingest list, and both read sites take the first spelling the registry RECOGNISES rather than the first spelling present — otherwise `qtype: 28` still shadows `qtype_name: "AAAA"` on the same record, whatever the list order. |
+| XNV-003 | Numeric RR codes (`RecordType=15`) stay refused, for the reason recorded in `_rawRegistryAdjacentFields`: nothing on such a record says which product's registry the number indexes, and a wrong mapping would file `KEY` on a record that asked for `MX`. | Not a defect; left as is. The refusal needs no mapping now, because the vendor that writes the number writes the name beside it and the name is what is read. |
+
+Pinned by `tests/exnorm-model.test.ts` (section 5 — the closed-vocabulary probe
+and both refusals) and `tests/seven-columns-that-were-empty-on-every-record.test.ts`
+(section 3 — the registry is read from its module rather than copied, and both
+read sites are exercised through their own entry points).
 
 ## The API
 

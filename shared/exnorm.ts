@@ -544,7 +544,14 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
   f("dns.question.type", "dns_query_type", "DNS Query Type", "string", ["dns"],
     "The record type asked for: A, AAAA, TXT, MX.",
     { cim: "query_type", aliases: ["qtype", "query_type", "queryType", "record_type", "rrtype"],
-      ingest: ["qtype", "query_type", "dns.question.type", "rrtype", "record_type"] }),
+      // `qtype_name` is Zeek's own spelling for the PRESENTATION name: its
+      // dns.log carries `qtype` as the numeric code point and `qtype_name` as
+      // the name, and this list read only the number — which the RR-type
+      // registry refuses, so every Zeek DNS record had an empty query type
+      // while two of the shipped parsers built their message text out of that
+      // very key. The read site takes the first spelling the registry knows,
+      // so the number no longer shadows the name.
+      ingest: ["qtype_name", "query_type_name", "qtype", "query_type", "dns.question.type", "rrtype", "record_type"] }),
   f("dns.response_code", "dns_rcode", "DNS Response Code", "string", ["dns"],
     "The response code: NOERROR, NXDOMAIN, SERVFAIL.",
     { cim: "reply_code", aliases: ["rcode", "dns_response_code", "reply_code"],

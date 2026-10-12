@@ -6,6 +6,7 @@
 // lists now live, so a spelling added to the model is read at ingest too.
 import { EXNORM_INGEST as I, EXNORM_PASSTHROUGH_FIELDS, resolveExNormField } from "@shared/exnorm";
 import { ecsCategoriesForHouseCategory } from "@shared/logCategory";
+import { firstDnsRrType } from "./dnsRrTypes";
 
 const normLog = { warn: (msg: string, meta?: unknown) => console.warn(`[logNormalizer] ${msg}`, meta ?? "") };
 
@@ -419,7 +420,7 @@ function resolveHash(raw: Record<string, unknown>, own: "process" | "file"): Has
 // question; a database sibling key or a SQL-shaped value makes it the
 // statement; a record that says both, or neither, keeps it in the raw payload
 // unlifted — an empty field cannot be counted, a fabricated one is.
-const _DNS_CONTEXT_KEYS = ["qtype", "query_type", "queryType", "rrtype", "record_type", "rcode", "dns_rcode", "rrname", "dns_query",
+const _DNS_CONTEXT_KEYS = ["qtype", "qtype_name", "query_type", "query_type_name", "queryType", "rrtype", "record_type", "rcode", "dns_rcode", "rrname", "dns_query",
   "dns_name", "query_name", "queryName", "answers", "answer", "rdata", "qclass", "dns.question.name", "dns.question.type",
   "dns.response_code", "dns.answers"];
 const _DB_CONTEXT_KEYS = ["database", "db_name", "dbName", "database_name", "db", "sql", "statement", "db_statement",
@@ -624,18 +625,6 @@ function resolveFilePath(raw: Record<string, unknown>): { path?: string; name?: 
 }
 
 /** The file extension of a URL path's last segment, where it has one. */
-/**
- * The DNS resource-record types, so a value outside the registry cannot reach
- * `dns.question.type`. The common ones plus the ones that carry detection
- * signal: TXT and NULL for tunnelling, ANY for amplification, SRV and PTR for
- * enumeration.
- */
-const _DNS_RR_TYPES = new Set([
-  "A", "AAAA", "AFSDB", "ANY", "CAA", "CERT", "CNAME", "DNAME", "DNSKEY", "DS", "HINFO",
-  "HTTPS", "KEY", "LOC", "MX", "NAPTR", "NS", "NSEC", "NSEC3", "NULL", "OPT", "PTR",
-  "RRSIG", "SOA", "SPF", "SRV", "SSHFP", "SVCB", "TKEY", "TLSA", "TSIG", "TXT", "URI",
-]);
-
 function _urlExtension(pathname: string): string | undefined {
   const last = pathname.split("/").pop() ?? "";
   const m = /\.([A-Za-z0-9]{1,8})$/.exec(last);
@@ -1301,10 +1290,19 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   // registry, not free text, so a value outside it is not a query type however
   // it arrived. (Latent today: no parser emits `record_type` into `fields`, so
   // the column is empty rather than wrong — stated here because the guard is
-  // what keeps it that way, not because the defect reproduced.)
-  const dnsQueryTypeRaw = str(pick(raw, I["dns.question.type"]));
-  const dnsQueryType = dnsQueryTypeRaw && _DNS_RR_TYPES.has(dnsQueryTypeRaw.toUpperCase())
-    ? dnsQueryTypeRaw.toUpperCase() : undefined;
+  // what keeps it that way, not because the defect reproduced.) The registry
+  // itself is server/dnsRrTypes.ts, shared with the raw harvest's copy of this
+  // same guard — it was written twice and the two could drift.
+  //
+  // EVERY SPELLING IS CONSIDERED, not just the first one present. One record
+  // carries the query type twice — Zeek writes `qtype: 28` beside
+  // `qtype_name: "AAAA"` — and `pick` stops at the first non-empty value, so a
+  // NUMERIC code point under a spelling earlier in the list refuses the whole
+  // read and the field comes back empty on a record that named its type in
+  // full (`{query_type: 28, rrtype: "AAAA"}` → nothing). Putting `qtype_name`
+  // first in the list fixes Zeek's own shape and nothing else; taking the first
+  // candidate the registry RECOGNISES does not depend on the order at all.
+  const dnsQueryType = firstDnsRrType((I["dns.question.type"] ?? []).map((k) => getNestedValue(raw, k)));
   const dnsRcode = str(pick(raw, I["dns.response_code"]));
   const dnsAnswersRaw = pick(raw, ["dns.answers", "answer", "rdata"]);
   const dnsAnswers = Array.isArray(dnsAnswersRaw)
