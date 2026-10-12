@@ -54,10 +54,40 @@ export function splitPipesSafe(query: string): string[] {
   for (let i = 0; i < query.length; i++) {
     const c = query[i];
     if (!inQ && (c === '"' || c === "'")) { inQ = c; seg += c; }
-    else if (inQ && c === inQ && query[i - 1] !== "\\") { inQ = null; seg += c; }
+    else if (inQ && c === inQ && !isEscapedAt(query, i)) { inQ = null; seg += c; }
     else if (!inQ && c === "|") { const t = seg.trim(); if (t) segments.push(t); seg = ""; }
     else seg += c;
   }
   const tail = seg.trim(); if (tail) segments.push(tail);
   return segments;
+}
+
+/**
+ * Is the character at `i` ESCAPED — preceded by an odd number of backslashes?
+ *
+ * Every quote-aware scanner in the ExQL front end used to ask
+ * `s[i - 1] !== "\\"`, which reads the SECOND backslash of a `\\` pair as an
+ * escape and so never closes a quoted value that ends in one. A Windows path
+ * ends in a backslash constantly, and the consequences differed per scanner:
+ *
+ *   · splitPipesSafe (and parseExQL's own copy): `where message = 'C:\\' | count`
+ *     parsed as ONE pipe whose value was `'C:\\' | count` — every pipe after the
+ *     literal silently dropped, and the filter looking for text that includes
+ *     " | count";
+ *   · maskQuotedLiterals: the mask ran to the end of the query, so
+ *     parseTimeRange could not see a `last 24h` that followed such a value and
+ *     the window silently defaulted — the same class of defect M-102-01
+ *     recorded in the other direction;
+ *   · splitTopLevel / balanced (exqlWhereLeaves): a boolean leaf after such a
+ *     value was never split out, so the validator read the wrong field and
+ *     skipped the rest of the clause;
+ *   · firstTopLevelPipe (exqlTimeWindow): the base segment swallowed the pipes.
+ *
+ * Parity is the whole trick: `\\'` closes (two backslashes = one literal
+ * backslash, quote unescaped) while `\'` does not (an escaped quote).
+ */
+export function isEscapedAt(s: string, i: number): boolean {
+  let n = 0;
+  for (let j = i - 1; j >= 0 && s[j] === "\\"; j--) n++;
+  return n % 2 === 1;
 }

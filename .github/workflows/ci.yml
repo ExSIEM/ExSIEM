@@ -3061,6 +3061,12 @@ jobs:
         run: npx tsx tests/exql-computed-sort-is-not-the-newest-n.test.ts
       - name: "A catalogued payload field is read at the spelling the catalogue advertises (101 mixed-case paths; search and the rule engine agree on all 1,011)"
         run: npx tsx tests/a-catalogued-field-keeps-its-case.test.ts
+      - name: "A quoted value may end in a backslash — the pipes, the time token and the boolean leaves after it all survive"
+        run: npx tsx tests/a-quoted-value-may-end-in-a-backslash.test.ts
+      - name: "A regex the engine refused is reported as a refusal, not answered as a no-match"
+        run: npx tsx tests/a-refused-pattern-is-not-a-no-match.test.ts
+      - name: "Every shipped Explorer template EXECUTES (validation is a parse; one of the 352 refused at runtime)"
+        run: npx tsx tests/every-shipped-template-executes.test.ts
       - name: ExQL long-range count fan-out (CH partial-count merge + push-down filter guard)
         run: npx tsx tests/exql-count-fanout.test.ts
       - name: ExQL multi-tier `tail N` end-selection (oldest-N across the CH/cold fan-out)

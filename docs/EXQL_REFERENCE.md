@@ -230,6 +230,25 @@ places wildcards work:
 are quote-aware, so a literal `|`, `AND`, or `OR` inside a quoted value is
 not mis-tokenized.
 
+**Inside a quoted value, `\\` is one backslash** (and `\"`/`\'` an embedded
+quote). A value may contain — and end with — a backslash, which Windows paths
+do constantly: `where message contains 'HKLM\\SOFTWARE\\'` is a search for
+`HKLM\SOFTWARE\`, and the pipes after it run normally.
+
+That unescaping happens **before** a `regex` operand reaches the pattern
+engine, so a regex that must match a literal backslash needs **four**:
+
+```
+windows last 24h | where message regex 'run(once)?\\\\key'   ← matches RunOnce\Key
+windows last 24h | where message contains 'CurrentVersion\\'   ← two is one backslash
+```
+
+Two in a regex arrive as one, which is an invalid escape, and the query is
+refused rather than silently answering zero. A pattern the engine cannot
+compile — or whose shape its ReDoS guard rejects — is reported the same way:
+the predicate matches nothing and the result says so, because "0 results" and
+"your pattern was refused" are opposite instructions.
+
 ---
 
 ## 4. Shortcuts

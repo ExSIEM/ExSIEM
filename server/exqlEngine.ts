@@ -87,14 +87,16 @@ import {
 import { backfillJoinSourceIp } from "./exqlJoinEvidence";
 import { applyUrldecode, applyBase64decode, applyLen, applySplit, applyCoalesce, applyConcatv, applyReplace } from "./exqlRowTransforms";
 import { pipelineComputedFieldNames } from "./exqlComputedFields";
-import { SECURITY_LOG_DB_FIELDS, FIELD_TO_DB_COL, LOG_GROUPABLE_FIELDS } from "./exqlLogColumns";
+import { SECURITY_LOG_DB_FIELDS, LOG_GROUPABLE_FIELDS } from "./exqlLogColumns";
+import { dbColName, fieldSqlExpr } from "./exqlFieldSql";
 import { ungroupableKeyFindings, emptyBucketWarning } from "./exqlGroupKeyWarnings";
 import { hydratePayloadFields, payloadFieldRefs, isAggregatableJsonbPath, jsonbNumericExpr, dottedFieldEnd } from "./exqlPayloadFields";
 import { computedSortSampleWarning } from "./exqlComputedSort";
 import { groupTopRare, countOrSum } from "./exqlComputedGrouping";
 import { parseTimeRange, resolveTimeRange, buildTimeRange, EXQL_PIPE_FIRST_RX, type ExqlTimeRange } from "./exqlTimeWindow";
 import { whereLeaves, leafFieldToken, EXQL_WHERE_FIELD_RX } from "./exqlWhereLeaves";
-import { unquoteLiteral, closest, splitPipesSafe } from "./exqlTextHelpers";
+import { unquoteLiteral, closest, splitPipesSafe, isEscapedAt } from "./exqlTextHelpers";
+import { patternSites, refusedPatternWarnings } from "./exqlPatternRefusals";
 import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
 import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
 import { eq, and, or, desc, asc, sql, gte, lte, ne, ilike, not, inArray } from "drizzle-orm";
@@ -961,7 +963,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   for (let i = 0; i < normalised.length; i++) {
     const c = normalised[i];
     if (!inQ && (c === '"' || c === "'")) { inQ = c; seg += c; }
-    else if (inQ && c === inQ && normalised[i - 1] !== "\\") { inQ = null; seg += c; }
+    else if (inQ && c === inQ && !isEscapedAt(normalised, i)) { inQ = null; seg += c; }
     else if (!inQ && c === "|") { const t = seg.trim(); if (t) segments.push(t); seg = ""; }
     else { seg += c; }
   }
@@ -3355,9 +3357,6 @@ function safeField(field: string, fallback = "timestamp"): string {
   return ALLOWED_EXQL_FIELDS.has(field) ? field : fallback;
 }
 
-function dbColName(field: string): string {
-  return FIELD_TO_DB_COL[field] ?? field;
-}
 
 // ── Query Result Cache ───────────────────────────────────────────────────────
 // Short-lived (10 s) result cache for identical queries from polling dashboards.
@@ -8979,19 +8978,6 @@ function buildAlertCondition(filter: Filter): any {
 }
 
 // Build a raw SQL fragment for a field that may be a JSONB path (np.* / rp.*)
-function fieldSqlExpr(field: string): string {
-  if (field.startsWith("np.")) {
-    const rawPath = field.slice(3).replace(/\./g, ",");
-    if (!/^[a-zA-Z0-9_,]+$/.test(rawPath)) return `"source"`;
-    return `normalized_payload #>> '{${rawPath}}'`;
-  }
-  if (field.startsWith("rp.")) {
-    const rawPath = field.slice(3).replace(/\./g, ",");
-    if (!/^[a-zA-Z0-9_,]+$/.test(rawPath)) return `"source"`;
-    return `raw_payload #>> '{${rawPath}}'`;
-  }
-  return `"${dbColName(field)}"`;
-}
 
 /**
  * Warn when an aggregation's time range starts before the warm-retention
@@ -9879,6 +9865,11 @@ export function validateExQL(query: string): ExQLValidation {
   }
   // A grouping key that cannot group was reported by NOTHING (see
   // exqlGroupKeyWarnings). Warnings only — the query runs and returns rows.
+  // A pattern safeRegex() refuses makes its predicate match nothing, silently —
+  // see server/exqlPatternRefusals.ts for why that reads as a no-match.
+  for (const w of refusedPatternWarnings(
+    patternSites(pipeSegs.flatMap((seg) => /^\s*where\b/i.test(seg) ? whereLeaves(seg.trim().replace(/^where\s+/i, "")) : []),
+      parsedForValidation.pipes, unquoteLiteral), (pat) => safeRegex(pat) !== null)) warnings.push(w);
   const ungroupableGroupKeys: string[] = [];
   for (const f of ungroupableKeyFindings(parsedForValidation.pipes, {
     source: parsedForValidation.source,

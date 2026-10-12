@@ -18,6 +18,7 @@
  *
  * #StumpIndustriesLLC;)
  */
+import { isEscapedAt } from "./exqlTextHelpers";
 
 /**
  * The parser's field-path grammar (`@?[\w.]+` in parseWhereClause). The
@@ -35,7 +36,7 @@ function splitTopLevel(s: string, keyword: string): string[] {
   let depth = 0, start = 0, i = 0, quote = "";
   while (i < s.length) {
     const ch = s[i];
-    if (quote) { if (ch === quote && s[i - 1] !== "\\") quote = ""; i++; continue; }
+    if (quote) { if (ch === quote && !isEscapedAt(s, i)) quote = ""; i++; continue; }
     if (ch === '"' || ch === "'") { quote = ch; i++; continue; }
     if (ch === "(") { depth++; i++; continue; }
     if (ch === ")") { depth--; i++; continue; }
@@ -68,7 +69,7 @@ function balanced(s: string): boolean {
   let depth = 0, quote = "";
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
-    if (quote) { if (ch === quote && s[i - 1] !== "\\") quote = ""; continue; }
+    if (quote) { if (ch === quote && !isEscapedAt(s, i)) quote = ""; continue; }
     if (ch === '"' || ch === "'") { quote = ch; continue; }
     if (ch === "(") depth++;
     else if (ch === ")") { depth--; if (depth < 0) return false; }
