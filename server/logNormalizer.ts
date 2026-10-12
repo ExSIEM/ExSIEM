@@ -6,7 +6,7 @@
 // lists now live, so a spelling added to the model is read at ingest too.
 import { EXNORM_INGEST as I, EXNORM_PASSTHROUGH_FIELDS, resolveExNormField } from "@shared/exnorm";
 import { ecsCategoriesForHouseCategory } from "@shared/logCategory";
-import { firstDnsRrType } from "./dnsRrTypes";
+import { firstDnsRcode, firstDnsRrType } from "./dnsRegistries";
 
 const normLog = { warn: (msg: string, meta?: unknown) => console.warn(`[logNormalizer] ${msg}`, meta ?? "") };
 
@@ -1291,7 +1291,7 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   // it arrived. (Latent today: no parser emits `record_type` into `fields`, so
   // the column is empty rather than wrong — stated here because the guard is
   // what keeps it that way, not because the defect reproduced.) The registry
-  // itself is server/dnsRrTypes.ts, shared with the raw harvest's copy of this
+  // itself is server/dnsRegistries.ts, shared with the raw harvest's copy of this
   // same guard — it was written twice and the two could drift.
   //
   // EVERY SPELLING IS CONSIDERED, not just the first one present. One record
@@ -1303,7 +1303,14 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   // first in the list fixes Zeek's own shape and nothing else; taking the first
   // candidate the registry RECOGNISES does not depend on the order at all.
   const dnsQueryType = firstDnsRrType((I["dns.question.type"] ?? []).map((k) => getNestedValue(raw, k)));
-  const dnsRcode = str(pick(raw, I["dns.response_code"]));
+  // AND THE SAME CLOSED VOCABULARY, which this read site did not apply at all.
+  // The raw harvest checked the rcode registry and refused everything else;
+  // here a bare `str(pick(...))` stored whatever arrived under `rcode`, so an
+  // Azure AD sign-in error (`50126`, `AccessDenied`, `0x534`) and Zeek's
+  // numeric `3` all became DNS response codes — the field whose own
+  // description is "NOERROR, NXDOMAIN, SERVFAIL". `NXDOMAIN` and `3` were two
+  // grouping keys for one answer.
+  const dnsRcode = firstDnsRcode((I["dns.response_code"] ?? []).map((k) => getNestedValue(raw, k)));
   const dnsAnswersRaw = pick(raw, ["dns.answers", "answer", "rdata"]);
   const dnsAnswers = Array.isArray(dnsAnswersRaw)
     ? (dnsAnswersRaw as unknown[]).map((a) => {

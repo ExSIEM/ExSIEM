@@ -66,7 +66,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const { parseLogLine } = await import("../server/logParsers");
 const { normalizeParsedLine } = await import("../server/logNormalizer");
 const { _rawRegistryAdjacentFields } = await import("../server/parsers/common");
-const { DNS_RR_TYPES } = await import("../server/dnsRrTypes");
+const { DNS_RR_TYPES, DNS_RCODES } = await import("../server/dnsRegistries");
 const { normalizeLog } = await import("../server/logNormalizer");
 
 let passed = 0, failed = 0;
@@ -175,6 +175,24 @@ const count = (path: string) => records.filter((r) => {
     ok(r.np?.dns?.response_code === undefined,
       `3: response_code=${code} is not a DNS rcode (got ${JSON.stringify(r.np?.dns?.response_code)})`);
   }
+  // THE RCODE GUARD WAS APPLIED AT ONE READ SITE OF TWO (XNV-004). The harvest
+  // refused everything outside the registry; the ingest read site stored
+  // whatever arrived under `rcode`, which is where Azure AD's sign-in errors
+  // live on nine corpus records.
+  for (const junk of ["AccessDenied", "0x534", "50126", "0", "BR"]) {
+    ok(normalizeLog({ some_marker_zz: "m", rcode: junk }).normalizedPayload?.dns?.response_code === undefined,
+      `3: rcode=${junk} is not a DNS response code at the ingest read site (got ${JSON.stringify(normalizeLog({ some_marker_zz: "m", rcode: junk }).normalizedPayload?.dns?.response_code)})`);
+    ok(_rawRegistryAdjacentFields(`rcode=${junk} query_name=a.example.com`)?.["dns.response_code"] === undefined,
+      `3: …and the harvest refuses it too`);
+  }
+  // Zeek writes the name beside the number, and the number comes first.
+  const zrc = '{"query":"a.example.com","rcode":3,"rcode_name":"NXDOMAIN"}';
+  ok(read(zrc).np?.dns?.response_code === "NXDOMAIN",
+    `3: Zeek's rcode_name is read past the numeric rcode before it (got ${JSON.stringify(read(zrc).np?.dns?.response_code)})`);
+  ok(normalizeLog({ some_marker_zz: "m", rcode: 3, rcode_name: "NXDOMAIN" }).normalizedPayload?.dns?.response_code === "NXDOMAIN",
+    "3: …at the ingest read site as well");
+  ok(_rawRegistryAdjacentFields(zrc)?.["dns.response_code"] === "NXDOMAIN",
+    `3: …and in the harvest, which scans the line left to right (got ${JSON.stringify(_rawRegistryAdjacentFields(zrc)?.["dns.response_code"])})`);
   const good = read("2026-07-02T14:23:11Z gw-01 vendorapp: query_name=a.example.com rcode=NXDOMAIN");
   ok(good.np?.dns?.response_code === "NXDOMAIN",
     `3: …and a name from the registry is (got ${JSON.stringify(good.np?.dns?.response_code)})`);
@@ -248,7 +266,8 @@ const count = (path: string) => records.filter((r) => {
   // which is the third copy of a list that already existed twice in server/ and
   // is how all three came to disagree (XNV-001).
   const QT = DNS_RR_TYPES;
-  const RC = new Set(["NOERROR", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED"]);
+  // Read from the registry, not from a copy — as for QT above.
+  const RC = DNS_RCODES;
   const types = records.map((r) => r.np?.dns?.question?.type).filter((v): v is string => typeof v === "string" && v !== "");
   const codes = records.map((r) => r.np?.dns?.response_code).filter((v): v is string => typeof v === "string" && v !== "");
   ok(types.every((t) => QT.has(t)), `3: every stored query type is an RR type (${types.filter((t) => !QT.has(t)).join(", ")})`);

@@ -555,7 +555,10 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
   f("dns.response_code", "dns_rcode", "DNS Response Code", "string", ["dns"],
     "The response code: NOERROR, NXDOMAIN, SERVFAIL.",
     { cim: "reply_code", aliases: ["rcode", "dns_response_code", "reply_code"],
-      ingest: ["rcode", "dns.response_code", "dns_rcode"] }),
+      // `rcode_name` is Zeek's spelling for the presentation name, beside a
+      // numeric `rcode` — the same pair as the query type above, and this list
+      // read only the number.
+      ingest: ["rcode_name", "rcode", "dns.response_code", "dns_rcode"] }),
 
   // ── Email ─────────────────────────────────────────────────────────────────
   f("email.from.address", "email_from", "From", "array", ["email"],

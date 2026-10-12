@@ -12,7 +12,7 @@ already uses. It invents no second vocabulary: every canonical name in the model
 is a catalog field (or one of the typed columns of `security_logs`), with the
 catalog's own data type, and a CI gate holds it there.
 
-The model ships **15 data models**, **124 fields**, **788 spellings** and **562 ingest keys**.
+The model ships **15 data models**, **124 fields**, **788 spellings** and **563 ingest keys**.
 Those four numbers are recomputed from `shared/exnorm.ts`
 by `tests/exnorm-model.test.ts`, which also proves every spelling and every
 ingest key against the running engines — see [The gate](#the-gate).
@@ -292,8 +292,10 @@ copy — and a hand-picked selection omits whatever the picker did not think of.
 | XNV-002 | Zeek's `dns.log` carries the query type twice — `qtype` as the numeric code point, `qtype_name` as the presentation name — and the ingest list read only the number, which the registry refuses. Every Zeek DNS record therefore had an empty query type, while two shipped parsers built their message text out of `qtype_name` itself. One corpus record is a DNS-tunnelling query (`qtype_name: "TXT"`, a random label under `invoice-payments-secure.example`, NXDOMAIN): of 21 corpus records naming a query-type key, 4 populated the field and this was the only one wrongly empty — the other 4 misses are the vault kind, the firewall verdict and two synthetic non-types, all correctly refused. | Fixed. `qtype_name` and `query_type_name` join the ingest list, and both read sites take the first spelling the registry RECOGNISES rather than the first spelling present — otherwise `qtype: 28` still shadows `qtype_name: "AAAA"` on the same record, whatever the list order. |
 | XNV-003 | Numeric RR codes (`RecordType=15`) stay refused, for the reason recorded in `_rawRegistryAdjacentFields`: nothing on such a record says which product's registry the number indexes, and a wrong mapping would file `KEY` on a record that asked for `MX`. | Not a defect; left as is. The refusal needs no mapping now, because the vendor that writes the number writes the name beside it and the name is what is read. |
 
-Pinned by `tests/exnorm-model.test.ts` (section 5 — the closed-vocabulary probe
-and both refusals) and `tests/seven-columns-that-were-empty-on-every-record.test.ts`
+| XNV-004 | The response code is the same closed registry, and the guard was applied at ONE of the two read sites. The raw harvest checked its own copy and refused everything that is not an rcode name; `doNormalize` read the same key with a bare `str(pick(...))` and stored whatever arrived — `{rcode: "AccessDenied"}`, `{rcode: 50126}` (an AADSTS error), `{rcode: "0x534"}` (a Windows error), `{rcode: 0}` and `{rcode: 3, rcode_name: "NXDOMAIN"}` all became DNS response codes, on a field whose description is "NOERROR, NXDOMAIN, SERVFAIL". Nine corpus records are the Azure AD `rCode` shape. `count by dns.response_code` answered with `NXDOMAIN` and `3` as two grouping keys for one answer. `rcode_name` was unread at both sites, for the same key-prefix reason as `qtype_name`. | Fixed. `DNS_RCODES` joins the shared module, both read sites use it with the first-known-value semantics, and `rcode_name` joins the ingest list. A value outside the registry is now refused at ingest as it always was in the harvest — including a bare number, which is a behaviour change stated rather than slipped in: it was being stored, and storing it is what made one answer two keys. |
+
+Pinned by `tests/exnorm-model.test.ts` (section 5 — the closed-vocabulary probes
+and every refusal) and `tests/seven-columns-that-were-empty-on-every-record.test.ts`
 (section 3 — the registry is read from its module rather than copied, and both
 read sites are exercised through their own entry points).
 

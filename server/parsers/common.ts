@@ -2,7 +2,7 @@
 // single-writer memo state used by every parser pack and by the dispatch barrel.
 // Declarations are byte-verbatim from the original file; only `export` was added.
 
-import { firstDnsRrType } from "../dnsRrTypes";
+import { firstDnsRcode, firstDnsRrType } from "../dnsRegistries";
 
 /**
  * ExSIEM Security Log Parser Library v0.2.3
@@ -2142,10 +2142,7 @@ export function _rawEmailFields(line: string, isEmailRecord: boolean): Record<st
  * on a record that asked for `MX`. Mapping them needs a record that names both
  * the number and the name, and the corpus has none.
  */
-const _DNS_RCODES = new Set([
-  "NOERROR", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED",
-  "YXDOMAIN", "YXRRSET", "NXRRSET", "NOTAUTH", "NOTZONE", "BADVERS",
-]);
+
 /** The well-known SIDs that name no particular account. */
 const _NULL_SIDS = new Set(["S-1-0-0", "S-1-0", "S-1-5-7"]);
 
@@ -2158,7 +2155,7 @@ const _RAW_DNS_NAME =
 // was consulted at all: sabotaging either set left the gate green, which is
 // this repo's test for a line that cannot fail. A closed registry is the real
 // rule here and an incidental character class is a brittle stand-in for it, so
-// the rule is the one that runs. The registry itself is server/dnsRrTypes.ts,
+// the rule is the one that runs. The registry itself is server/dnsRegistries.ts,
 // shared with the normalizer's copy of this same guard.
 //
 // GLOBAL, AND EVERY MATCH IS CONSIDERED, because one record carries the query
@@ -2169,8 +2166,12 @@ const _RAW_DNS_NAME =
 // candidate the registry RECOGNISES, which does not depend on key order.
 const _RAW_DNS_TYPE =
   /(?:^|[\s\t,{"])(?:qtype_?name|query_?type_?name|query_?type|QueryType|qtype|rrtype|record_?type)"?\s*[=:]\s*"?([^"\s,}\]]{1,24})(?=["\s,}\]]|$)/gi;
+// `rcode_name` first, and GLOBAL, for the reason _RAW_DNS_TYPE is: Zeek writes
+// `"rcode":3,"rcode_name":"NXDOMAIN"` and the number comes first in the line.
+// `rcode` alone cannot match the name's key — the `[=:]` that follows fails at
+// `_name` — so the presentation name was not read at all, at either site.
 const _RAW_DNS_RCODE =
-  /(?:^|[\s\t,{"])(?:rcode|dns_?rcode|response_?code|QueryResponseCode)"?\s*[=:]\s*"?([^"\s,}\]]{1,24})(?=["\s,}\]]|$)/i;
+  /(?:^|[\s\t,{"])(?:rcode_?name|dns_?rcode_?name|rcode|dns_?rcode|response_?code|QueryResponseCode)"?\s*[=:]\s*"?([^"\s,}\]]{1,24})(?=["\s,}\]]|$)/gi;
 const _RAW_USER_SID =
   /(?:^|[\s\t,{"])(?:SubjectUserSid|TargetUserSid|user_?sid|UserSid|SidString|user\.id)"?\s*[=:]\s*"?(S-1-[0-9-]{1,80}?)(?=["\s,}\]]|$)/;
 const _RAW_CVSS =
@@ -2197,8 +2198,8 @@ export function _rawRegistryAdjacentFields(line: string): Record<string, string 
   }
   const qtype = firstDnsRrType([...line.matchAll(_RAW_DNS_TYPE)].map((m) => m[1]));
   if (qtype) out["dns.question.type"] = qtype;
-  const rcode = _RAW_DNS_RCODE.exec(line)?.[1]?.toUpperCase();
-  if (rcode && _DNS_RCODES.has(rcode)) out["dns.response_code"] = rcode;
+  const rcode = firstDnsRcode([...line.matchAll(_RAW_DNS_RCODE)].map((m) => m[1]));
+  if (rcode) out["dns.response_code"] = rcode;
 
   const sid = _RAW_USER_SID.exec(line)?.[1]?.replace(/-+$/, "");
   if (sid && /^S-1-\d+(?:-\d+)*$/.test(sid) && !_NULL_SIDS.has(sid.toUpperCase())) out["user_sid"] = sid;

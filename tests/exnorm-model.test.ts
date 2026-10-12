@@ -103,7 +103,7 @@ const intProbe = (f: { name: string }): string => INT_PROBE[f.name] ?? "4625";
 // list carries `record_type`, which on a Keeper Security record is a vault
 // entry kind, and `qtype`, which on one firewall record is a verdict (2.1382.0).
 // It probes with a real RR type and section 5 pins both refusals.
-const STR_PROBE: Record<string, string> = { "cloud.service.name": "s3.amazonaws.com", "dns.question.type": "AXFR" };
+const STR_PROBE: Record<string, string> = { "cloud.service.name": "s3.amazonaws.com", "dns.question.type": "AXFR", "dns.response_code": "NXDOMAIN" };
 const strProbe = (f: { name: string }): string => STR_PROBE[f.name] ?? PROBE;
 const getByPath = (o: any, p: string): unknown => p.split(".").reduce((c: any, k) => (c == null ? undefined : c[k]), o);
 
@@ -282,6 +282,15 @@ async function main(): Promise<void> {
       ok(qt({ qtype_name: "TXT" }) === "TXT", "…while Zeek's own qtype_name lands (the corpus's DNS-tunnelling record)");
       ok(qt({ qtype: 28, qtype_name: "AAAA" }) === "AAAA", "…and a numeric qtype beside it does not shadow the name Zeek writes");
       ok(qt({ query_type: "AXFR" }) === "AXFR", "…and a zone transfer is a query type (two shipped rules hunt it)");
+      // The response code is the same closed registry, and until 2.1383.0 this
+      // read site applied no guard at all while its own raw harvest did.
+      const rc = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", ...rec }).normalizedPayload, "dns.response_code");
+      ok(rc({ rcode: "AccessDenied" }) === undefined, "an Azure AD sign-in error sent as rcode is refused as a DNS response code");
+      ok(rc({ rcode: 50126 }) === undefined, "…and so is an AADSTS error number");
+      ok(rc({ rcode: "0x534" }) === undefined, "…and a Windows error code");
+      ok(rc({ rcode: 0 }) === undefined, "…and a bare 0, however plausible it looks beside NOERROR");
+      ok(rc({ rcode: 3, rcode_name: "NXDOMAIN" }) === "NXDOMAIN", "…while Zeek's rcode_name is read past the numeric rcode before it");
+      ok(rc({ rcode: "nxdomain" }) === "NXDOMAIN", "…and a registry name lands, upper-cased");
       ok(String(at({ "sc-status": "403" })) === "403", "…while a real status lands");
     }
     const nothing = norm.normalizeLog({ some_marker_zz: "m" }).normalizedPayload;

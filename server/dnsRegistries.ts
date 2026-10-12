@@ -1,5 +1,5 @@
 /**
- * THE DNS RR TYPE REGISTRY, IN ONE PLACE.
+ * THE DNS REGISTRIES, IN ONE PLACE: the RR TYPEs and the RCODEs.
  *
  * `dns.question.type` is vocabulary-guarded at two independent read sites —
  * the raw harvest in `server/parsers/common.ts` and the ingest read site in
@@ -68,6 +68,50 @@ export function firstDnsRrType(candidates: readonly unknown[]): string | undefin
     if (typeof c !== "string" && typeof c !== "number") continue;
     const up = String(c).trim().toUpperCase();
     if (DNS_RR_TYPES.has(up)) return up;
+  }
+  return undefined;
+}
+
+/**
+ * THE DNS RESPONSE CODES.
+ *
+ * The same guard as the RR types above, and it had the same two holes, plus a
+ * third that is worse: THE INGEST READ SITE HAD NO GUARD AT ALL. The raw
+ * harvest in `server/parsers/common.ts` checked its own copy of this registry
+ * and refused everything that is not an rcode name — its docblock states the
+ * rule outright, "a number under that key is not an rcode however plausible
+ * `0` looks beside `NOERROR`" — while `doNormalize` read the same key with a
+ * bare `str(pick(...))` and stored whatever arrived. Measured at that read
+ * site, before this module:
+ *
+ *     { rcode: "AccessDenied" }            →  dns.response_code "AccessDenied"
+ *     { rcode: "0x534" }                   →  "0x534"   (a Windows error code)
+ *     { rcode: 50126 }                     →  "50126"   (an AADSTS error code)
+ *     { rcode: 0 }                         →  "0"
+ *     { rcode: 3, rcode_name: "NXDOMAIN" } →  "3"       (the name was RIGHT THERE)
+ *
+ * Azure AD sign-in records carry exactly those values under `rCode`, and nine
+ * corpus records are that shape. The field's own description is "The response
+ * code: NOERROR, NXDOMAIN, SERVFAIL", so `count by dns.response_code` was
+ * answering with `NXDOMAIN` and `3` as two grouping keys for one answer —
+ * the defect class 62789b8 fixed for `CORP\mallory` and `mallory`.
+ *
+ * Numeric codes stay refused rather than mapped, for the reason the RR types
+ * give: the vendor that writes the number writes the name beside it.
+ */
+export const DNS_RCODES: ReadonlySet<string> = new Set([
+  "BADALG", "BADCOOKIE", "BADKEY", "BADMODE", "BADNAME", "BADSIG", "BADTIME",
+  "BADTRUNC", "BADVERS", "DSOTYPENI", "FORMERR", "NOERROR", "NOTAUTH",
+  "NOTIMP", "NOTZONE", "NXDOMAIN", "NXRRSET", "REFUSED", "SERVFAIL",
+  "YXDOMAIN", "YXRRSET",
+]);
+
+/** The first candidate value that IS an rcode name, upper-cased. */
+export function firstDnsRcode(candidates: readonly unknown[]): string | undefined {
+  for (const c of candidates) {
+    if (typeof c !== "string" && typeof c !== "number") continue;
+    const up = String(c).trim().toUpperCase();
+    if (DNS_RCODES.has(up)) return up;
   }
   return undefined;
 }
