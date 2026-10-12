@@ -37,7 +37,7 @@ import { fileURLToPath } from "url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const { parseLogLine } = await import("../server/logParsers");
 const { normalizeParsedLine, normalizeLog } = await import("../server/logNormalizer");
-const { NETWORK_TRANSPORTS, networkDirection, networkTransport } = await import("../server/ingestValueGuards");
+const { NETWORK_TRANSPORTS, HTTP_METHODS, networkDirection, networkTransport, eventOutcome } = await import("../server/ingestValueGuards");
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -55,6 +55,7 @@ const DIRECTIONS = new Set(["inbound", "outbound", "ingress", "egress", "interna
 {
   const dir = join(ROOT, "tests/fixtures/parser-corpus");
   const transports = new Map<string, number>(), directions = new Map<string, number>();
+  const outcomes = new Map<string, number>(), methods = new Map<string, number>();
   let records = 0;
   for (const f of readdirSync(dir).filter((n) => n.endsWith(".json"))) {
     const d = JSON.parse(readFileSync(join(dir, f), "utf8"));
@@ -66,7 +67,8 @@ const DIRECTIONS = new Set(["inbound", "outbound", "ingress", "egress", "interna
       if (!p) continue;
       records++;
       const np = normalizeParsedLine(p, undefined, line) as any;
-      for (const [path, into] of [["network.transport", transports], ["network.direction", directions]] as const) {
+      for (const [path, into] of [["network.transport", transports], ["network.direction", directions],
+        ["event.outcome", outcomes], ["http.request.method", methods]] as const) {
         const v = at(np, path);
         if (v !== undefined && v !== null && v !== "") into.set(String(v), (into.get(String(v)) ?? 0) + 1);
       }
@@ -89,6 +91,26 @@ const DIRECTIONS = new Set(["inbound", "outbound", "ingress", "egress", "interna
   }
   const dupes = [...folded.entries()].filter(([, vs]) => vs.length > 1);
   ok(dupes.length === 0, `1: no direction is stored under two spellings (${dupes.map(([c, vs]) => `${c}: ${vs.join("/")}`).join("; ")})`);
+
+  // The same two properties for the other two published vocabularies, read off
+  // the corpus rather than restated: ECS's three outcomes and the IANA HTTP
+  // method registry.
+  const OUTCOMES = new Set(["success", "failure", "unknown"]);
+  ok(outcomes.size >= 1 && methods.size >= 1,
+    `1: the corpus stores outcomes and methods to check (${[...outcomes.keys()].join("/")} | ${[...methods.keys()].join("/")})`);
+  const badO = [...outcomes.keys()].filter((v) => !OUTCOMES.has(v));
+  ok(badO.length === 0, `1: every stored event.outcome is one of ECS's three (${badO.join(", ")})`);
+  const badM = [...methods.keys()].filter((v) => !HTTP_METHODS.has(v));
+  ok(badM.length === 0, `1: every stored http.request.method is in the IANA registry (${badM.join(", ")})`);
+  const foldedO = new Map<string, string[]>();
+  for (const v of outcomes.keys()) {
+    const c = eventOutcome(v) ?? v;
+    foldedO.set(c, [...(foldedO.get(c) ?? []), v]);
+  }
+  const dupO = [...foldedO.entries()].filter(([, vs]) => vs.length > 1);
+  ok(dupO.length === 0, `1: no outcome is stored under two spellings (${dupO.map(([c, vs]) => `${c}: ${vs.join("/")}`).join("; ")})`);
+  const dupM = [...methods.keys()].filter((v) => v !== v.toUpperCase());
+  ok(dupM.length === 0, `1: every stored method is upper-cased, so GET and get are one key (${dupM.join(", ")})`);
 }
 
 // ── 2. The transport is not the protocol ─────────────────────────────────

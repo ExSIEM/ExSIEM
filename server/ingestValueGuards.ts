@@ -182,3 +182,135 @@ export function networkDirection(v: unknown): string | undefined {
   if (typeof v !== "string") return undefined;
   return DIRECTION_SPELLINGS[v.trim().toLowerCase()];
 }
+
+/**
+ * ECS'S THREE OUTCOMES, AND ONE KEY PER OUTCOME.
+ *
+ * `event.outcome` is the field an analyst reaches for first — `where
+ * event.outcome = "failure"` — and it was stored exactly as the record spelled
+ * it whenever the Windows event-id table did not infer one:
+ *
+ *     { outcome: "Success" } → "Success"
+ *     { outcome: "success" } → "success"
+ *     { outcome: "SUCCESS" } → "SUCCESS"
+ *
+ * Three grouping keys for one outcome, and the inference writes the lower-case
+ * form while plenty of vendors write the capitalised one, so a single estate
+ * held both. `count by event.outcome` reported them apart and
+ * `event.outcome = "failure"` missed every record that said `Failure`.
+ *
+ * ECS defines exactly three values, so anything else is not an outcome:
+ * `{ outcome: "200" }` and `{ outcome: "allowed" }` were stored as well.
+ * NOTHING IS LOST BY REFUSING THEM — `outcome` also feeds `event.action` and
+ * the typed `action` column, and it always has, so `allowed` and `blocked`
+ * remain exactly where ECS says that kind of value belongs. Measured: with the
+ * outcome refused, `event.action` and `action` still hold `allowed`.
+ *
+ * The spellings folded below are the vendor forms; a verdict word is not among
+ * them, because an action is not an outcome.
+ */
+const OUTCOME_SPELLINGS: Record<string, string> = {
+  success: "success", succeeded: "success", successful: "success",
+  failure: "failure", failed: "failure", fail: "failure",
+  unknown: "unknown",
+};
+
+/** The outcome in ECS's vocabulary, or undefined when it is not one. */
+export function eventOutcome(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  return OUTCOME_SPELLINGS[v.trim().toLowerCase()];
+}
+
+/**
+ * THE HTTP METHOD REGISTRY.
+ *
+ * `http.request.method` read the bare key `method`, which is one of the most
+ * overloaded keys in logging, and stored whatever it found. Two defects:
+ *
+ *   · THE CASE WAS THE RECORD'S. `GET`, `get` and `Get` were three grouping
+ *     keys for one method. The corpus stores `GET` ×39 and `POST` ×29, so a
+ *     vendor writing the lower-case form added a second key to an estate that
+ *     already had the upper.
+ *   · A JSON-RPC OR GCP METHOD NAME IS NOT AN HTTP METHOD. From the corpus,
+ *     under the bare `method` key the ingest list reads: `tools/call`,
+ *     `tools/list`, `resources/read`, `sampling/createMessage` (MCP over
+ *     JSON-RPC), and under `methodName`, `SetIamPolicy` and
+ *     `google.cloud.bigquery.v2.JobService.InsertJob`. 51 corpus records name a
+ *     method-ish key and store nothing today because no parser lifts it into
+ *     `fields` — but the JSON ingress routes read the raw record, and
+ *     `{ method: "tools/call" }` became an HTTP request method there.
+ *
+ * The list is the IANA HTTP Method Registry, which is a published registry
+ * rather than a selection from one, plus `PURGE` and `BAN` — the two
+ * unregistered cache-invalidation methods that Varnish and its kin write into
+ * real web logs, named here so the exception is visible rather than implied.
+ */
+export const HTTP_METHODS: ReadonlySet<string> = new Set([
+  "ACL", "BAN", "BASELINE-CONTROL", "BIND", "CHECKIN", "CHECKOUT", "CONNECT",
+  "COPY", "DELETE", "GET", "HEAD", "LABEL", "LINK", "LOCK", "MERGE",
+  "MKACTIVITY", "MKCALENDAR", "MKCOL", "MKREDIRECTREF", "MKWORKSPACE", "MOVE",
+  "OPTIONS", "ORDERPATCH", "PATCH", "POST", "PRI", "PROPFIND", "PROPPATCH",
+  "PURGE", "PUT", "REBIND", "REPORT", "SEARCH", "TRACE", "UNBIND",
+  "UNCHECKOUT", "UNLINK", "UNLOCK", "UPDATE", "UPDATEREDIRECTREF",
+  "VERSION-CONTROL",
+]);
+
+/** The request method, upper-cased, when it is one. */
+export function httpRequestMethod(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const s = v.trim().toUpperCase();
+  return HTTP_METHODS.has(s) ? s : undefined;
+}
+
+/**
+ * THE SYSLOG FACILITY KEYWORDS.
+ *
+ * Latent rather than reproduced: `log.syslog.facility.name` is populated on no
+ * corpus record, so the column is empty rather than wrong. It reads the bare
+ * key `facility`, and `{ facility: "my-facility" }` was stored — the facilities
+ * are RFC 5424's closed list of 24 keywords, so the day a source sends its own
+ * word under that key, this says so instead of storing it. Pinned for the same
+ * reason the three latent ingest-list traps in the owner gate's section 8 are.
+ */
+const SYSLOG_FACILITIES: ReadonlySet<string> = new Set([
+  "kern", "user", "mail", "daemon", "auth", "syslog", "lpr", "news", "uucp",
+  "cron", "authpriv", "ftp", "ntp", "security", "console", "solaris-cron",
+  "local0", "local1", "local2", "local3", "local4", "local5", "local6", "local7",
+]);
+
+/** The facility keyword, lower-cased, when it is one. */
+export function syslogFacilityName(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const s = v.trim().toLowerCase();
+  return SYSLOG_FACILITIES.has(s) ? s : undefined;
+}
+
+/**
+ * THE CANONICALISER FOR A FIELD, BY CANONICAL NAME.
+ *
+ * `_labelValueAlreadyStored` drops a residual label when the column that owns
+ * the key already holds THAT value, compared case-insensitively. Once a column
+ * canonicalises what it stores, a plain string comparison stops matching: the
+ * column holds `inbound` and the label still holds the vendor's `Incoming`, so
+ * the label was kept — a second spelling of a fact the column already states,
+ * which is the duplication these guards exist to remove. The de-duplicable
+ * label ceiling in tests/an-event-says-what-kind-it-is-and-says-it-once.test.ts
+ * caught it: it rose by exactly the two corpus records that say `Incoming`.
+ *
+ * Nothing is lost by dropping those labels. `resolveEntryField` consults the
+ * label bag LAST, and a rule naming `direction` resolves through
+ * `resolveExNormField` to `network.direction` and reads the column, which holds
+ * the canonical value — so the label was never the only way to it.
+ *
+ * A value the canonicaliser REFUSES is not affected: it is not in the column,
+ * so the comparison still fails and the label stays as the only copy.
+ */
+export const CANONICAL_BY_FIELD: Readonly<Record<string, (v: unknown) => string | number | undefined>> = {
+  "dns.question.name": dnsQuestionName,
+  "event.outcome": eventOutcome,
+  "http.request.method": httpRequestMethod,
+  "log.syslog.facility.name": syslogFacilityName,
+  "network.direction": networkDirection,
+  "network.transport": networkTransport,
+  "vulnerability.score.base": cvssBaseScore,
+};

@@ -8,7 +8,8 @@ import { EXNORM_INGEST as I, EXNORM_PASSTHROUGH_FIELDS, resolveExNormField } fro
 import { ecsCategoriesForHouseCategory } from "@shared/logCategory";
 import { firstDnsRcode, firstDnsRrType } from "./dnsRegistries";
 import { cloudProjectId as guardCloudProjectId, cvssBaseScore, dnsQuestionName, firstUserId,
-  networkDirection as canonicalDirection, networkTransport } from "./ingestValueGuards";
+  networkDirection as canonicalDirection, networkTransport,
+  eventOutcome, httpRequestMethod, syslogFacilityName, CANONICAL_BY_FIELD } from "./ingestValueGuards";
 
 const normLog = { warn: (msg: string, meta?: unknown) => console.warn(`[logNormalizer] ${msg}`, meta ?? "") };
 
@@ -981,6 +982,14 @@ export function _labelValueAlreadyStored(np: NormalizedPayload, key: string, val
   if (queryable.column) return false;
   const want = String(value).toLowerCase();
   for (const field of fields) {
+    // COMPARED CANONICALLY WHERE THE COLUMN CANONICALISES. Otherwise the label
+    // keeps the vendor's spelling of a value the column already holds in its
+    // canonical form — `Incoming` beside `network.direction: inbound` — which is
+    // a second spelling of one fact, the thing these guards remove. A value the
+    // canonicaliser refuses is unaffected: it is not in the column, so the
+    // comparison still fails and the label stays as the only copy.
+    const canon = CANONICAL_BY_FIELD[field]?.(value);
+    const canonWant = canon === undefined ? undefined : String(canon).toLowerCase();
     let cur: unknown = np;
     for (const seg of field.split(".")) {
       if (cur === null || typeof cur !== "object") { cur = undefined; break; }
@@ -988,7 +997,10 @@ export function _labelValueAlreadyStored(np: NormalizedPayload, key: string, val
     }
     if (cur === undefined || cur === null || cur === "") continue;
     const seen = Array.isArray(cur) ? cur : [cur];
-    for (const one of seen) if (String(one).toLowerCase() === want) return true;
+    for (const one of seen) {
+      const got = String(one).toLowerCase();
+      if (got === want || (canonWant !== undefined && got === canonWant)) return true;
+    }
   }
   return false;
 }
@@ -1226,7 +1238,12 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   // An explicit outcome, when the source states one. `outcome` also feeds the
   // action above (it always has); this is the same value under the ECS name
   // an analyst searching `outcome = failure` reads.
-  const outcomeRaw = str(pick(raw, I["event.outcome"]));
+  // ECS's THREE values, case folded — `Success`, `success` and `SUCCESS` were
+  // three grouping keys for one outcome, and the inference below writes the
+  // lower-case form. A verdict word (`allowed`, `blocked`) is not an outcome
+  // and is refused here; it still reaches `event.action` and the `action`
+  // column from this same key, which is where ECS puts it.
+  const outcomeRaw = eventOutcome(pick(raw, I["event.outcome"]));
   // THE ACTOR FAMILY. Google Workspace, Okta and Dropbox all name the person in
   // an `actor` object and nowhere else — `actor.email`, `actor.alternateId`,
   // `actor.user.email` — so a record POSTed to the ingest API resolved `user`
@@ -1326,7 +1343,10 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
       })
     : dnsAnswersRaw ? [{ data: str(dnsAnswersRaw) }] : undefined;
 
-  const httpMethod = str(pick(raw, I["http.request.method"]));
+  // The IANA method registry, upper-cased: `GET`/`get`/`Get` were three keys,
+  // and the bare `method` key this list reads carries `tools/call` on an MCP
+  // record and `google.cloud.…InsertJob` on a GCP one.
+  const httpMethod = httpRequestMethod(pick(raw, I["http.request.method"]));
   // An HTTP response status is a three-digit code in 100..599, and the ingest
   // list that fills this integer column includes the bare spelling `statusCode`.
   // On a Windows 4776 credential-validation record that key is an NTSTATUS:
@@ -1476,7 +1496,7 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const dbStatement = str(pick(raw, I["database.query"])) ?? bareQuery.statement;
   const dbType = str(pick(raw, I["database.system"]));
 
-  const syslogFacility = str(pick(raw, I["log.syslog.facility.name"]));
+  const syslogFacility = syslogFacilityName(pick(raw, I["log.syslog.facility.name"]));
   const syslogSeverity = str(pick(raw, I["log.syslog.severity.name"]));
   const syslogPriority = toInt(pick(raw, I["log.syslog.priority"]));
 

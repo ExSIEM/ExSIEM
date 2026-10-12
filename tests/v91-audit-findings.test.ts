@@ -235,9 +235,30 @@ console.log("\n=== V91-CORRELATION: grouping survives the schema and reaches the
   // the refusal block instead of three — tests/mitre-coverage-rolls-up-
   // subtechniques.test.ts); both fields travel through it unchanged.
   const crv = read("server/correlationRuleValidation.ts");
-  ok(/unsupportedRuleRefusal\([\s\S]{0,160}d\.groupBy, d\.uniqueField\)/.test(siem)
+  // READ THE ARGUMENT LIST, NOT A COPY OF ITS SPELLING. This pinned the literal
+  // text `d.groupBy, d.uniqueField)`, and on 2026-10-12 the handlers correctly
+  // widened to read the nested shape the editor sends —
+  // `d.groupBy ?? d.ruleLogic?.groupBy, …` — which left the gate red on a fix.
+  // The property is that EVERY call hands the guard both grouping fields,
+  // whatever accessor reaches them, which is also stricter than before: the old
+  // regex was satisfied by one matching call anywhere in the file.
+  const refusalArgs = (src: string): string[] => {
+    const out: string[] = [];
+    const needle = "unsupportedRuleRefusal(";
+    for (let i = src.indexOf(needle); i >= 0; i = src.indexOf(needle, i + 1)) {
+      let depth = 0, j = i + needle.length - 1;
+      for (; j < src.length; j++) {
+        if (src[j] === "(") depth++;
+        else if (src[j] === ")" && --depth === 0) break;
+      }
+      out.push(src.slice(i + needle.length, j));
+    }
+    return out;
+  };
+  const calls = refusalArgs(siem);
+  ok(calls.length >= 1 && calls.every((a) => /\bgroupBy\b/.test(a) && /\buniqueField\b/.test(a))
      && /unsupportedRuleFieldUses\(conditions, groupBy, uniqueField\)/.test(crv),
-    "the V87-001 guard is still handed both fields");
+    `the V87-001 guard is still handed both fields (${calls.length} call site(s): ${calls.map((a) => (/\bgroupBy\b/.test(a) ? "groupBy" : "NO groupBy") + "/" + (/\buniqueField\b/.test(a) ? "uniqueField" : "NO uniqueField")).join(", ")})`);
   const cat = read("server/dataFieldCatalog.ts");
   ok(/\[\["groupBy", groupBy\], \["uniqueField", uniqueField\]\]/.test(cat),
     "…and the catalogue still refuses a non-groupable field for either slot");

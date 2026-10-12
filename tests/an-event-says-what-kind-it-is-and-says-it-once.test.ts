@@ -75,6 +75,7 @@ const { normalizeParsedLine, _labelValueAlreadyStored } = await import("../serve
 const { resolveEntryField } = await import("../server/realtimePipeline");
 const { EXNORM_INGEST, resolveExNormField } = await import("@shared/exnorm");
 const { ECS_EVENT_CATEGORIES, ecsCategoriesForHouseCategory } = await import("@shared/logCategory");
+const { CANONICAL_BY_FIELD } = await import("../server/ingestValueGuards");
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -354,10 +355,25 @@ const read = (line: string) => {
       // where only 1 was real.
       if (!_labelValueAlreadyStored(r.np, k, v)) continue;
       const want = String(v).toLowerCase();
+      // OR ITS CANONICAL FORM, read from the canonicaliser table rather than
+      // restated here. A column that canonicalises what it stores answers this
+      // name with the canonical spelling — `direction: "Incoming"` on two
+      // Exchange records resolves to `network.direction: inbound` — and that is
+      // the SAME fact, not the failure this section exists to catch. The
+      // failure is a name that resolved to a value before and to "" after,
+      // which 17 records once did; that is still caught, because "" matches
+      // neither form. A rule written against the vendor's spelling was already
+      // wrong on the four corpus records that say `inbound`, which is the
+      // defect the canonicalisation fixed.
+      const canon = Object.entries(CANONICAL_BY_FIELD)
+        .filter(([f]) => (owners.get(k) ?? []).includes(f))
+        .map(([, fn]) => fn(v))
+        .find((x) => x !== undefined);
+      const allowed = new Set([want, ...(canon === undefined ? [] : [String(canon).toLowerCase()])]);
       checked++;
       let got: string;
       try { got = String((resolveEntryField as any)(entry, k) ?? ""); } catch { got = "<throw>"; }
-      if (got.toLowerCase() !== want) {
+      if (!allowed.has(got.toLowerCase())) {
         lost++;
         if (ex.length < 6) ex.push(`${r.p.parserUsed} (${r.file}): ${k} stated ${JSON.stringify(String(v))}, resolves to ${JSON.stringify(got)}`);
       }
