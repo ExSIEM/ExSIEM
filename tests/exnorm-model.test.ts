@@ -112,6 +112,9 @@ const intProbe = (f: { name: string }): string => INT_PROBE[f.name] ?? "4625";
 const STR_PROBE: Record<string, string> = {
   "cloud.service.name": "s3.amazonaws.com", "dns.question.type": "AXFR", "dns.response_code": "NXDOMAIN",
   "dns.question.name": "probe.example.com", "user.id": "S-1-5-21-1004336348-1177238915-682003330-1105",
+  // A direction is one of ECS's own seven values — `dir` is usually a DIRECTORY
+  // and `Incoming` and `inbound` were two grouping keys for one direction.
+  "network.direction": "inbound",
 };
 const strProbe = (f: { name: string }): string => STR_PROBE[f.name] ?? PROBE;
 const getByPath = (o: any, p: string): unknown => p.split(".").reduce((c: any, k) => (c == null ? undefined : c[k]), o);
@@ -318,6 +321,13 @@ async function main(): Promise<void> {
       ok(pid({ project_id: "{" }) === undefined, "a JSON opener sent as project_id is refused");
       ok(pid({ project_id: "42" }) === undefined, "…and a two-digit number is not an identifier");
       ok(pid({ project_id: "my-prod-project" }) === "my-prod-project", "…while a real project id lands");
+      const dir = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", ...rec }).normalizedPayload, "network.direction");
+      ok(dir({ dir: "/var/log/nginx" }) === undefined, "a directory path sent as dir is refused as a network direction");
+      ok(dir({ direction: "Incoming" }) === "inbound", "…and Incoming is the same direction as inbound, not a second one");
+      ok(dir({ direction: "0" }) === undefined, "…while a bare 0 is not mapped: vendors disagree on which direction it numbers");
+      const tp = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", ...rec }).normalizedPayload, "network.transport");
+      ok(tp({ proto: "http" }) === undefined, "an application protocol is not a transport");
+      ok(tp({ proto: "tcp" }) === "tcp", "…while a transport is");
       ok(String(at({ "sc-status": "403" })) === "403", "…while a real status lands");
     }
     const nothing = norm.normalizeLog({ some_marker_zz: "m" }).normalizedPayload;
