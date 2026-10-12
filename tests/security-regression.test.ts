@@ -25842,6 +25842,17 @@ function goCaseWords(src: string, probe: string): string[] {
       "the backup agent walking the same share"],
     ["crowdstrike falcon: file scan /srv/share/customers/row_0443.pdf result=clean", false,
       "…and the antivirus scanning it"],
+    // AND THE RECORDS THE AUDITD BRANCH USED TO COUNT. A PATH record is written for
+    // every watched operation, not a read, and the grouping key is the user — so every
+    // root-run auditd record on the box fell into one bucket and a hundred of anything
+    // root did in an hour raised a HIGH. Found by the threshold bench on a decoy
+    // written for the authorized-keys rule, not by reading this one.
+    ['type=PATH name="/home/deploy/.ssh/authorized_keys" nametype=NORMAL exe="/usr/bin/ansible-playbook" comm="ansible" auid=0', false,
+      "Ansible deploying an SSH key, which is a write and is not data being read"],
+    ['type=PATH name="/etc/systemd/system/node_exporter.service" nametype=CREATE exe="/usr/bin/dpkg" comm="dpkg" auid=0', false,
+      "…and a package manager creating a unit file, on a server with a watch on /etc"],
+    ['type=PATH name="/home/jdoe/.ssh/authorized_keys" nametype=NORMAL exe="/usr/sbin/sshd" comm="sshd"', false,
+      "…and sshd reading a key file, which happens on every key-based login"],
   ] as Array<[string, boolean, string]>) {
     ok(vol.fires(line) === want, `927: the per-user access-volume rule ${want ? "counts" : "does not count"} ${why}`);
   }
@@ -25871,7 +25882,10 @@ function goCaseWords(src: string, probe: string): string[] {
   {
     const src = read("server/rules/pack10-industry-vertical-manufacturing.ts");
     const at = src.indexOf('name: "Abnormal Data Access Volume by User"');
-    ok(/threshold: 100, groupBy: "user"/.test(src.slice(at, at + 3000)),
+    // Sliced to the rule's own `ruleLogic`, not a fixed character count: a fixed window
+    // made this pin fail the moment the rule gained a comment, which is a gate that
+    // measures prose length rather than the thing it claims to protect.
+    ok(/threshold: 100, groupBy: "user"/.test(src.slice(at, src.indexOf("alertTitle", at))),
       "927: the per-user volume rule still counts to 100 per user — the pattern matches one read, so the threshold is the whole detection");
     const src2 = read("server/rules/pack08-data-discovery-classification.ts");
     const at2 = src2.indexOf('name: "High Volume of HTTPS POST to Single External IP"');
