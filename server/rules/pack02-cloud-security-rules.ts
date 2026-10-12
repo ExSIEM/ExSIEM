@@ -2223,7 +2223,7 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
       // dropped outright: that is what sshd logs on an ORDINARY successful key
       // login, not on a key being added. `.*modified` is replaced by the append
       // itself, since a public key landing in the file is the observable event.
-      { field: "message", operator: "regex", value: "(?i)(authori[sz]ed_keys[^\\n]{0,120}(?:>>|\\btee\\s+-a|\\bappend|\\bmodif|\\bwritten|\\bcreated|\\bchanged|\\bupdated)|(?:>>|\\btee\\s+-a|\\bsyscall=(?:82|87|257|263|316))[^\\n]{0,120}authori[sz]ed_keys|ssh-(?:rsa|ed25519|dss|ecdsa)[^\\n]{0,30}AAAA[^\\n]{0,300}authori[sz]ed_keys|authori[sz]ed_keys[^\\n]{0,160}ssh-(?:rsa|ed25519|dss|ecdsa)[^\\n]{0,20}AAAA)" },
+      { field: "message", operator: "regex", value: "(?i)(authori[sz]ed_keys[^\\n]{0,120}(?:>>|\\btee\\s+-a|\\bappend|\\bmodif|\\bwritten|\\bcreated|\\bchanged|\\bupdated)|(?:>>|\\btee\\s+-a|\\bsyscall=(?:82|87|257|263|316))[^\\n]{0,120}authori[sz]ed_keys|ssh-(?:rsa|ed25519|dss|ecdsa)[^\\n]{0,30}AAAA[^\\n]{0,300}authori[sz]ed_keys|authori[sz]ed_keys[^\\n]{0,160}ssh-(?:rsa|ed25519|dss|ecdsa)[^\\n]{0,20}AAAA|authori[sz]ed_keys[^\\n]{0,160}(?:exe|comm)=\"?[^\"\\n]{0,30}\\b(?:vi|vim|nano|tee|sed|bash|sh|zsh|python\\d?|perl|cp|mv|scp)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

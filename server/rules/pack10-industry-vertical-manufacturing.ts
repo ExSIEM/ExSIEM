@@ -1174,7 +1174,23 @@ export const RULES_PACK10: SeedRule[] = [
       // a hundred of. Grouping is by `user`, so a hundred files opened by one person
       // inside the window is the finding — the shape of a mass copy off a file share,
       // which is how a departing employee and a ransomware crew both start.
-      { field: "message", operator: "regex", value: "(?i)((?:type=PATH|type=OPEN)[^\\n]{0,120}name=|\\bsmbd?\\b[^\\n]{0,60}(?:open|read|get)|(?:file|object|blob|document)[\\s_-]?(?:read|open|download|access|get)\\b|\\bGetObject\\b|\\bFileAccessed\\b|\\bFileDownloaded\\b|EventID[\"'=:\\s]{1,4}462[34]\\b|\\baccessmask\\b)" },
+      //
+      // AND THE AUDITD BRANCH NOW HAS TO NAME DATA. It read `type=PATH … name=` — ANY
+      // auditd PATH record with a filename — and a PATH record is written for every
+      // watched operation, not just a read: creates, renames, chmods, config management
+      // walking /etc. The threshold bench caught it on a decoy written for an unrelated
+      // rule: Ansible deploying an SSH key under `auid=0` counted toward this rule, and
+      // because the grouping key is the user, every root-run auditd record on the box
+      // falls into ONE bucket — a hundred of anything root does in an hour raised a HIGH
+      // "Abnormal Data Access Volume Detected". On a server with a watch on /etc or
+      // /home that is a continuous alert.
+      //
+      // The branch now requires the named file to look like DATA (an office, archive,
+      // image, mail-store, database or text extension), which is what "data access
+      // volume" means and what the share record this rule was rewritten for carries:
+      // `/srv/share/customers/row_0441.pdf`. `authorized_keys`, a `.service` unit and a
+      // cron file are not data being read, and they no longer count.
+      { field: "message", operator: "regex", value: "(?i)((?:type=PATH|type=OPEN)[^\\n]{0,120}name=\"?[^\"\\n]{0,90}\\.(?:pdf|docx?|xlsx?|pptx?|csv|tsv|zip|rar|7z|gz|jpe?g|png|txt|rtf|pst|msg|eml|sql|dmp|bak|mdb)\\b|\\bsmbd?\\b[^\\n]{0,60}(?:open|read|get)|(?:file|object|blob|document)[\\s_-]?(?:read|open|download|access|get)\\b|\\bGetObject\\b|\\bFileAccessed\\b|\\bFileDownloaded\\b|EventID[\"'=:\\s]{1,4}462[34]\\b|\\baccessmask\\b)" },
       // The records that are not a person reading a file: a backup or an indexer
       // walking the share, and a WRITE rather than a read. Both would otherwise bury
       // the finding, because a backup reads every file there is.
