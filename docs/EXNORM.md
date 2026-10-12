@@ -296,13 +296,18 @@ copy — and a hand-picked selection omits whatever the picker did not think of.
 
 | XNV-005 | The guard-at-one-read-site problem is not the registries': EVERY shape guard the 2.1382.0 harvest added was applied to the harvest alone, and `doNormalize` — the read site the JSON ingress routes use, which is the path most real traffic takes — read the same keys with a bare `str(pick(…))`. So `{queryName: "jdoe"}` became a DNS question, `{SubjectUserSid: "S-1-0-0"}` a user (the NULL SID: one account that groups every failed logon on the estate), `{user_sid: "jdoe@corp.example"}` a user id that is not a SID, `{base_score: "50126"}` a CVSS score on a 0–10 scale, `{project_id: "{"}` a cloud project, and `{query_name: "Suspicious-Domain.Example.com."}` a third grouping key for a name the harvest canonicalises to `suspicious-domain.example.com`. | Fixed. The rules are `server/ingestValueGuards.ts` and both read sites call them — including the harvest, which now shares rather than owns them. `user.id` is key-aware: a value under a key that NAMES a SID must be one, while a non-SID under the canonical `user.id` still lands, because ECS `user.id` is a generic identifier and refusing a cloud IAM id would lose real data. A value that looks like a SID is held to the SID rule under every key. |
 
+| XNV-006 | Two more fields were stored exactly as the record spelled them. `network.transport` was assigned `transport: protocol` — the same value as `network.protocol`, unconditionally — so it carried no information of its own and held the identical 24-value corpus distribution, application protocols included: `http` ×36, `https` ×15, `kerberos` ×7, `dns` ×6, `ssl/tls` ×5, and `modbus`, `s7`, `ethernet/ip`. Its description is "The transport-layer protocol: tcp, udp" and `server/dataFieldCatalog.ts` offers tcp/udp/icmp as its samples, so `network.transport = "tcp"` missed every record whose source named the layer-7 protocol. `network.direction` held `inbound` ×4 beside `Incoming` ×2 — one direction counted as two — and its ingest list reads `dir`, which in most logs is a DIRECTORY: `{dir: "/var/log/nginx"}` stored that path as the direction a connection went. | Fixed. Both vocabularies are in `server/ingestValueGuards.ts`: the transport-layer protocol names, and ECS's own direction values with the vendor spellings attested in logs folded onto them (`Incoming`→`inbound`, `rx`→`inbound`, `tx`→`outbound`). After: transport holds 3 values (tcp ×151, udp ×21, icmp ×3), direction holds 2 (inbound ×6, outbound ×1). `network.protocol` is unchanged — its own description says "as the source named it: tcp, udp, icmp, http, dns", so it promises both layers and was not in breach. NOT INFERRED: a record naming only `http` leaves the transport empty rather than filling in `tcp`, because DNS runs over both and HTTP/3 is UDP. A bare `0`/`1` direction is not mapped either — vendors disagree on which it numbers. |
+
 Pinned by `tests/exnorm-model.test.ts` (section 5 — the closed-vocabulary probes
 and every refusal; a field whose guard was missing passed the OPAQUE probe, so
 the probe convention is what makes a missing guard visible) and
 `tests/seven-columns-that-were-empty-on-every-record.test.ts` (section 3 — each
 registry is read from its module rather than copied; section 9 — the two read
 sites are given the same twelve values and must agree on every one, stored value
-included, so a site that canonicalises differently is a disagreement too).
+included, so a site that canonicalises differently is a disagreement too) and
+`tests/one-direction-is-one-grouping-key.test.ts` (the vocabularies read from
+their module and the stored values read from the corpus, so neither half can
+pass against a stale copy of the other).
 
 ## The API
 

@@ -7,7 +7,8 @@
 import { EXNORM_INGEST as I, EXNORM_PASSTHROUGH_FIELDS, resolveExNormField } from "@shared/exnorm";
 import { ecsCategoriesForHouseCategory } from "@shared/logCategory";
 import { firstDnsRcode, firstDnsRrType } from "./dnsRegistries";
-import { cloudProjectId as guardCloudProjectId, cvssBaseScore, dnsQuestionName, firstUserId } from "./ingestValueGuards";
+import { cloudProjectId as guardCloudProjectId, cvssBaseScore, dnsQuestionName, firstUserId,
+  networkDirection as canonicalDirection, networkTransport } from "./ingestValueGuards";
 
 const normLog = { warn: (msg: string, meta?: unknown) => console.warn(`[logNormalizer] ${msg}`, meta ?? "") };
 
@@ -1407,7 +1408,9 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const dstBytes = num(pick(raw, I["destination.bytes"]));
   const networkBytes = num(pick(raw, I["network.bytes"]));
   const networkPackets = num(pick(raw, I["network.packets"]));
-  const networkDirection = str(pick(raw, I["network.direction"]));
+  // Canonicalised, not stored verbatim: `dir` is usually a DIRECTORY, and
+  // `Incoming` and `inbound` were two grouping keys for one direction.
+  const networkDirection = canonicalDirection(pick(raw, I["network.direction"]));
   const communityId = str(pick(raw, I["network.community_id"]));
   const vlanId = str(pick(raw, I["network.vlan.id"]));
   const networkInterface = str(pick(raw, I["network.interface.name"]));
@@ -1570,7 +1573,9 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   if (protocol || networkDirection || networkBytes || networkPackets || communityId || vlanId || networkInterface) {
     np.network = {
       protocol,
-      transport: protocol,
+      // NOT `protocol` — see networkTransport. The two were the same value, so
+      // this column held `http`, `kerberos` and `modbus` as transports.
+      transport: networkTransport(protocol),
       direction: networkDirection,
       bytes: networkBytes,
       packets: networkPackets,

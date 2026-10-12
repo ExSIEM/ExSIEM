@@ -113,3 +113,72 @@ export function cloudProjectId(v: unknown): string | undefined {
   const s = String(v).trim();
   return /^[A-Za-z0-9][A-Za-z0-9._-]{2,62}$/.test(s) ? s : undefined;
 }
+
+/**
+ * THE TRANSPORT-LAYER PROTOCOLS.
+ *
+ * `network.transport` was assigned `transport: protocol` — the SAME value as
+ * `network.protocol`, unconditionally — so it carried no information of its own
+ * and held whatever layer the source happened to name. Over the corpus both
+ * fields hold the identical 24-value distribution, application protocols
+ * included: `http` ×36, `https` ×15, `kerberos` ×7, `dns` ×6, `ssl/tls` ×5,
+ * and `modbus`, `s7`, `ethernet/ip`.
+ *
+ * Its own description is "The transport-layer protocol: tcp, udp", and
+ * server/dataFieldCatalog.ts offers `tcp`, `udp`, `icmp` as its sample values.
+ * So `network.transport = "tcp"` — the obvious way to ask for TCP flows —
+ * missed every record whose source named the layer-7 protocol instead, and
+ * `count by network.transport` answered with application protocols.
+ *
+ * `network.protocol` keeps the value as it is: its own description says "as the
+ * source named it: tcp, udp, icmp, http, dns", so it promises both layers and
+ * is not in breach. Only the transport's promise was.
+ *
+ * NOT INFERRED. A record naming only `http` leaves the transport EMPTY rather
+ * than filling in `tcp`: DNS runs over both, HTTP/3 is UDP, and a guess in a
+ * column an analyst filters on is worse than a gap they can see.
+ */
+export const NETWORK_TRANSPORTS: ReadonlySet<string> = new Set([
+  "ah", "dccp", "esp", "gre", "icmp", "icmp6", "igmp", "ipip", "ipv6-icmp",
+  "sctp", "tcp", "udp", "udplite",
+]);
+
+/** The named protocol, but only when it names a transport. */
+export function networkTransport(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const s = v.trim().toLowerCase();
+  if (NETWORK_TRANSPORTS.has(s)) return s;
+  // The two spellings of ICMPv6 that ECS and iana differ on are one transport.
+  if (s === "ipv6_icmp" || s === "icmpv6") return "ipv6-icmp";
+  return undefined;
+}
+
+/**
+ * ONE DIRECTION, ONE KEY.
+ *
+ * `network.direction` was stored verbatim from `direction`, `dir` or
+ * `network.direction`, which gave two defects at once:
+ *
+ *   · `dir` IS USUALLY A DIRECTORY. `{ dir: "/var/log/nginx" }` stored
+ *     `/var/log/nginx` as the direction a connection went, and
+ *     `C:\\Windows\\Temp` likewise.
+ *   · ONE DIRECTION ARRIVED UNDER SEVERAL NAMES. The corpus holds `inbound` ×4
+ *     and `Incoming` ×2 — the same direction, counted as two — and vendors also
+ *     write `in`/`out` and `rx`/`tx`.
+ *
+ * The values are ECS's own vocabulary; the spellings below it are the vendor
+ * forms attested in logs. A bare `0`/`1` is NOT mapped: some vendors number
+ * inbound first and others outbound, and nothing on the record says which.
+ */
+const DIRECTION_SPELLINGS: Record<string, string> = {
+  inbound: "inbound", incoming: "inbound", in: "inbound", rx: "inbound", received: "inbound",
+  outbound: "outbound", outgoing: "outbound", out: "outbound", tx: "outbound", sent: "outbound",
+  ingress: "ingress", egress: "egress",
+  internal: "internal", external: "external", unknown: "unknown",
+};
+
+/** The direction in ECS's vocabulary, or undefined when it is not one. */
+export function networkDirection(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  return DIRECTION_SPELLINGS[v.trim().toLowerCase()];
+}

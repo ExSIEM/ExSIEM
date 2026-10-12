@@ -1759,6 +1759,8 @@ jobs:
         run: npx tsx tests/a-typed-column-holds-a-value-of-its-type.test.ts
       - name: Seven columns that were empty on every record (41 of 91 ingest fields were populated on none of the 3,255; these seven are named by it)
         run: npx tsx tests/seven-columns-that-were-empty-on-every-record.test.ts
+      - name: One direction is one grouping key (network.transport was a copy of network.protocol and held http/kerberos/modbus; Incoming and inbound were two keys; `dir` is usually a directory)
+        run: npx tsx tests/one-direction-is-one-grouping-key.test.ts
       - name: An email record names who sent it (the email.* section was on 3, 6, 5 and 2 of 3,255 records; a bare harvest on from/subject/message_id hits a SAML subject and a TLS certificate)
         run: npx tsx tests/an-email-record-names-who-sent-it.test.ts
       - name: An event says what kind it is and says it once (event.category was on 66 of 3,255 records; 380 labels duplicated the column that already held them)
