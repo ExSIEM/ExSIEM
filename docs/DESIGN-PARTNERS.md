@@ -41,6 +41,9 @@ production code paths end-to-end):
 | Detection latency, event in → alert queryable | 13.7 ms p50 |
 | False positives over a benign day, 1,276 rules | 0.00 % |
 
+Which of these transfer to your hardware, and what to measure before promising more:
+[WHAT-TO-PROMISE.md](WHAT-TO-PROMISE.md).
+
 **Depth you can audit**: 3,888 parsers, 1,319 ATT&CK-mapped detection rules, 52
 SOAR playbooks, UEBA, Sigma import, OTLP in/out, Splunk HEC/CEF/LEEF egress,
 multi-tenancy, compliance packs — and every line of it is open source, developed

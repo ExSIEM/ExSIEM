@@ -11,7 +11,8 @@ run of 2026-09-26) are kept at the end for the record, because their hardware di
 from this box and their numbers do not transfer to it.
 
 Read the [honesty notes](#honesty-notes--read-before-quoting-these-numbers) before quoting
-anything below. Four of the figures in this campaign were produced *wrong* on the first
+anything below, and [docs/WHAT-TO-PROMISE.md](docs/WHAT-TO-PROMISE.md) before turning any
+of it into a spec sheet or an SLA for hardware this campaign did not run on. Four of the figures in this campaign were produced *wrong* on the first
 pass — by harnesses measuring half of a path, or a topology the runbook says not to run —
 and the fixes are part of the commit that published this file. They are described in
 [what this campaign found](#what-this-campaign-found).

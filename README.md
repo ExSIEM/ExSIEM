@@ -31,6 +31,10 @@ pricing, no license key.
 | Single-event false positives over a benign day | **0.00 %** over 100,300 events, 1,276 rules; threshold rules: 0 of 215 fire |
 | 50 analysts working the case queue at once (humanlike pace, 4 vCPU shared with PostgreSQL) | 25 analysts open a case in **28 ms p50 / 81 ms p95**, 50 in 201 / 481 ms; 0 errors; 50 simultaneous "Take next" → 50 distinct cases. The per-tenant API quota that capped this at ~40 analysts is skipped on single-organisation installs and defaults to 10,000/min where tenants share a server |
 
+Writing a spec sheet or an SLA from these? [docs/WHAT-TO-PROMISE.md](docs/WHAT-TO-PROMISE.md)
+says which of them are properties you can promise on any hardware, which are floors measured
+on a weaker box than yours, and what to measure before quoting anything about a GPU.
+
 Need more than ~25k EPS on one node? `SYSLOG_STAGING_TABLE=true` switches batch
 ingest to an unlogged staging table with a background drain — measured 7.6×
 ingest throughput on the same host, at the cost of a bounded crash-loss window
@@ -267,8 +271,9 @@ More: **[full Ubuntu / multi-node install](#install-on-ubuntu)** (manager/ingest
 roles, air-gapped mode, TLS) · **[Kubernetes with Helm](DEPLOYMENT.md#kubernetes-helm)**
 (`deploy/helm/exsiem` — bring your own PostgreSQL; the three secrets, `PUBLIC_BASE_URL`
 and the data volume are what you must decide) · **[Development setup](#development-setup)** ·
-**[Benchmarks](BENCHMARKS.md)** · **[Become a design partner](docs/DESIGN-PARTNERS.md)** ·
-**[Changelog](CHANGELOG.md)**
+**[Benchmarks](BENCHMARKS.md)** · **[What you can promise](docs/WHAT-TO-PROMISE.md)** (which
+figures transfer to your hardware, which to measure first) ·
+**[Become a design partner](docs/DESIGN-PARTNERS.md)** · **[Changelog](CHANGELOG.md)**
 
 ---
 
