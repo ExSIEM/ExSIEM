@@ -645,10 +645,11 @@ export const RULES_PACK11: SeedRule[] = [
   },
   {
     name: "Ransomware Pre-Deployment Reconnaissance",
-    description: "Detects pre-ransomware-deployment reconnaissance activities including shadow copy enumeration and backup identification.",
+    description: "Detects pre-ransomware-deployment reconnaissance activities including shadow copy enumeration and backup identification — from an interactive or unknown parent. A backup product (Veeam, Backup Exec, Acronis, Commvault, NetBackup, the Windows backup engine) and a scheduled task (taskeng/svchost parent) enumerate shadow copies, map the backup share and read the backup product's registry key as a matter of routine; counted tenant-wide, three such lines in thirty minutes fired this critical on an attack-free day (threshold false-positive benchmark, 2026-10-13). Those parents are excluded when they run from their installed location (a backup product under Program Files, the task engine under System32 — the parsed message carries the parent as parent=, the raw Sysmon line as ParentImage:); a copy dropped in a user or temp directory is not. Their DESTRUCTIVE commands are still caught by Shadow Copy Deletion and the recovery-destruction rules.",
     ruleType: "sequence",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(vssadmin.*list.*shadows|Get-ItemProperty.*backup|net.*use.*backup.*server|wmic.*shadowcopy.*query|wbadmin.*list.*backup|vssadmin.*delete.*shadows|bcdedit.*recovery.*delete)" },
+      { field: "message", operator: "not_regex", value: "(?i)(?:ParentImage\\W{0,4}|parent=)[A-Za-z]:\\\\(?:Windows\\\\System32\\\\(?:taskeng|svchost|wbengine)|Program Files(?: \\(x86\\))?\\\\[^\\r\\n:\"=]{0,160}\\\\(?:VeeamAgent|Veeam\\.Backup\\.\\w+|VeeamBackupSvc|BackupExec|beremote|Acronis\\w*|cvd|bpbkar|NetBackup\\w*))\\.exe" },
     ],
     ruleLogic: { threshold: 3 },
     timeWindowMinutes: 30,

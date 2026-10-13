@@ -6,6 +6,15 @@
  * Drives the REAL hot path: batchLogWriter.enqueue() → batched COPY into
  * security_logs (+ ClickHouse JSONEachRow insert when CLICKHOUSE_URL is set).
  *
+ * SYSLOG_STAGING_TABLE=true measures the whole shipped path, not half of it:
+ * COPY lands in the unlogged security_logs_staging table and the staging
+ * flusher (server/stagingFlusher.ts, which only server/index.ts used to start)
+ * moves rows into security_logs. `eps` is end-to-end — the rows are counted
+ * in security_logs after staging drains — and `stagingCopyEps` is the rate at
+ * which COPY alone accepted them. Before this the worker never started the
+ * flusher, so the 2026-10-13 campaign measured 43,100 "EPS" with 100,000 rows
+ * reported as silent loss: every one of them was sitting in staging.
+ *
  * Args: <tenantId> <total> <chunk> <timeMode>
  *   timeMode "recent" — timestamps now-ish (hot data)
  *   timeMode "spread:<minDays>:<maxDays>" — timestamps uniformly minDays..maxDays ago
@@ -19,7 +28,10 @@ process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
 import { db } from "../server/db";
 import { batchLogWriter } from "../server/batchLogWriter";
 import { clickhouse } from "../server/clickhouseClient";
+import { startStagingFlusher, stopStagingFlusher } from "../server/stagingFlusher";
 import { sql } from "drizzle-orm";
+
+const STAGING = process.env.SYSLOG_STAGING_TABLE === "true";
 
 const [tenant, totalArg, chunkArg, timeMode, cleanArg] = process.argv.slice(2);
 const TOTAL = parseInt(totalArg ?? "100000", 10);
@@ -80,10 +92,29 @@ async function count(): Promise<number> {
   return Number((r.rows ?? r)[0]?.n ?? 0);
 }
 
+async function stagingBacklog(t: string): Promise<number> {
+  const r: any = await db.execute(sql`SELECT count(*) n FROM security_logs_staging WHERE tenant_id = ${t}`);
+  return Number((r.rows ?? r)[0]?.n ?? 0);
+}
+
+// Wait for the flusher to move this tenant's staging rows into security_logs.
+// Bounded: a flusher that stalls is reported as loss, not waited on forever.
+async function awaitStagingDrained(t: string, maxMs: number): Promise<void> {
+  const deadline = Date.now() + maxMs;
+  while ((await stagingBacklog(t)) > 0) {
+    if (Date.now() > deadline) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
 async function main() {
   // The server normally creates the CH table at boot (index.ts); a standalone
   // worker must do it itself or every dual-write silently falls back to PG.
   if (clickhouse.isEnabled) await (clickhouse as any).initSchema();
+  // Same for the staging table (server/dbOptimize.ts creates it at boot): without
+  // it the writer's COPY silently falls back to the indexed path and the run
+  // measures the default mode under the staging mode's name.
+  if (STAGING) await db.execute(sql.raw(`CREATE UNLOGGED TABLE IF NOT EXISTS security_logs_staging (LIKE security_logs)`));
   await db.execute(sql`INSERT INTO tenants (id, name, contact_email) VALUES (${tenant}, ${tenant}, ${tenant + "@local"}) ON CONFLICT (id) DO NOTHING`);
   await db.execute(sql`INSERT INTO tenants (id, name, contact_email) VALUES ('bench-warmup', 'bench-warmup', 'w@local') ON CONFLICT (id) DO NOTHING`);
 
@@ -93,6 +124,12 @@ async function main() {
   await batchLogWriter.flushAll();
   await db.execute(sql`DELETE FROM security_logs WHERE tenant_id = 'bench-warmup'`);
   if (CLEAN_FIRST) await db.execute(sql`DELETE FROM security_logs WHERE tenant_id = ${tenant}`);
+  if (STAGING) {
+    await db.execute(sql`DELETE FROM security_logs_staging WHERE tenant_id = 'bench-warmup'`);
+    if (CLEAN_FIRST) await db.execute(sql`DELETE FROM security_logs_staging WHERE tenant_id = ${tenant}`);
+    // The production drain runs concurrently with ingest; so does this one.
+    startStagingFlusher();
+  }
 
   const before = await count();
   let accepted = 0, dropped = 0;
@@ -106,14 +143,19 @@ async function main() {
     await batchLogWriter.flushAll(); // sustained throughput under backpressure, not RAM buffering
   }
   await batchLogWriter.flushAll();
+  const copyElapsed = (now() - t0) / 1000;
+  // Staging mode: the number is not "in" until the flusher has moved it.
+  if (STAGING) await awaitStagingDrained(tenant, 120_000);
   const elapsed = (now() - t0) / 1000;
   const persisted = (await count()) - before;
   const stats = batchLogWriter.getStats();
+  if (STAGING) stopStagingFlusher();
 
   console.log("RESULT:" + JSON.stringify({
     tenant, total: TOTAL, accepted, dropped, persisted,
     elapsedSec: +elapsed.toFixed(2),
     eps: Math.round(accepted / Math.max(0.001, elapsed)),
+    ...(STAGING ? { staging: true, stagingCopySec: +copyElapsed.toFixed(2), stagingCopyEps: Math.round(accepted / Math.max(0.001, copyElapsed)), stagingLeft: await stagingBacklog(tenant) } : {}),
     clickhouse: !!process.env.CLICKHOUSE_URL,
     writerPeakEps: Math.round(stats.peakEps ?? 0),
     silentLoss: persisted < accepted ? accepted - persisted : 0,

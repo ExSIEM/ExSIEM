@@ -442,6 +442,12 @@ jobs:
       # Ask AI availability and the task test say why a call is refused.
       - name: AI plane escalation and availability
         run: npx tsx tests/ai-plane-escalation-and-availability.test.ts
+      # The benchmark harnesses measure the shipped path: the cluster drill
+      # declares DB_CLUSTER_NODE_COUNT to every node, the ingest worker runs the
+      # staging flusher and counts after staging drains, the case bench creates
+      # the gamification table the resolve path credits into.
+      - name: Benchmark harnesses run the shipped path
+        run: npx tsx tests/bench-harnesses-run-the-shipped-path.test.ts
       # Source-aware discovery registers only ExQL-queryable, typed, capped
       # fields; the extraction/inference machinery is pure and pinned here.
       - name: Field discovery (path extraction, type inference, exclusions, cap, route wiring)

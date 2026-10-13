@@ -34,10 +34,12 @@ production code paths end-to-end):
 
 | Claim | Measured |
 |---|---|
-| Sustained ingest on a 4-vCPU VM, zero-loss verified | 19,025 events/s (~1.6B/day) |
-| Cold storage footprint (AES-256-GCM encrypted Parquet) | 41.4 bytes/event (17.6× compression) |
+| Sustained ingest on one 4-vCPU node sharing its box with PostgreSQL, zero-loss verified | 7,363 events/s (~640M/day; 19,025 on the earlier 2.583.0 VM — different hardware) |
+| Cold storage footprint (AES-256-GCM encrypted Parquet) | 41.5 bytes/event (17.6× compression) |
 | Cost to retain 1 **billion** events for a month, S3 list price | $0.95 |
-| 95-day investigation across all three tiers | ~0.7 s p50 |
+| 95-day investigation across all three tiers | 0.46–0.66 s p50 |
+| Detection latency, event in → alert queryable | 13.7 ms p50 |
+| False positives over a benign day, 1,276 rules | 0.00 % |
 
 **Depth you can audit**: 3,888 parsers, 1,319 ATT&CK-mapped detection rules, 52
 SOAR playbooks, UEBA, Sigma import, OTLP in/out, Splunk HEC/CEF/LEEF egress,

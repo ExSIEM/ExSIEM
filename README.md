@@ -22,12 +22,14 @@ pricing, no license key.
 
 | | Measured |
 |---|---|
-| Sustained ingest (4-vCPU VM, zero-loss verified) | **19,025 events/s** (~1.6B events/day) |
-| Cold-tier footprint (encrypted Parquet, BROTLI) | **41.4 bytes/event · 17.6× compression** |
+| Sustained ingest (one node, 4-vCPU container sharing its box with PostgreSQL, zero loss verified) | **7,363 events/s** (~640M events/day; the 2.583.0 VM measured 19,025 — different hardware, see BENCHMARKS.md) |
+| Cold-tier footprint (encrypted Parquet, BROTLI) | **41.5 bytes/event · 17.6× compression** |
 | Cost of retaining **1 billion events for a month** (S3 list price) | **$0.95** (Glacier IR: $0.17) |
-| 95-day investigation across all three tiers (download + decrypt + merge) | **719–745 ms p50** |
-| Recent-window search | **4 ms p50** |
-| 50 analysts working the case queue at once (humanlike pace, 4 vCPU) | **15 ms p50 / 47 ms p95** to open a case, 0 errors, 50 simultaneous "Take next" → 50 distinct cases. The per-tenant API quota that capped this at ~40 analysts is skipped on single-organisation installs and defaults to 10,000/min where tenants share a server |
+| 95-day investigation across all three tiers (download + decrypt + merge) | **458–661 ms p50** |
+| Recent-window search | **15 ms p50** |
+| Detection latency, event in → alert queryable (unloaded) | **13.7 ms p50 · 21.6 ms p95**, 150/150 detected |
+| Single-event false positives over a benign day | **0.00 %** over 100,300 events, 1,276 rules; threshold rules: 0 of 215 fire |
+| 50 analysts working the case queue at once (humanlike pace, 4 vCPU shared with PostgreSQL) | 25 analysts open a case in **28 ms p50 / 81 ms p95**, 50 in 201 / 481 ms; 0 errors; 50 simultaneous "Take next" → 50 distinct cases. The per-tenant API quota that capped this at ~40 analysts is skipped on single-organisation installs and defaults to 10,000/min where tenants share a server |
 
 Need more than ~25k EPS on one node? `SYSLOG_STAGING_TABLE=true` switches batch
 ingest to an unlogged staging table with a background drain — measured 7.6×

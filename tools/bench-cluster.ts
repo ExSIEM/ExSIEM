@@ -81,6 +81,10 @@ const MARKER = "@@BENCH@@"; // stdout IPC prefix (stdout is line-buffered and or
 const nowMs = () => Number(process.hrtime.bigint() / 1000000n);
 
 /** Env every node process needs to behave as a real cluster member. */
+// How many node processes the orchestrator spawns — set in main() before the
+// first spawn so every node declares the topology it is part of.
+let FLEET_NODES = 1;
+
 function nodeEnv(nodeId: number, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   return {
     ...process.env,
@@ -90,6 +94,13 @@ function nodeEnv(nodeId: number, extra: Record<string, string> = {}): NodeJS.Pro
     // measure something operators are told not to run.
     CLUSTER_LEADER_ELECTION: "true",
     INGEST_QUEUE_MODE: "pg",
+    // Every node sizes its pools inside max_connections × 0.85 ÷ nodes
+    // (server/db.ts, B39-P1-01). Left undeclared, each of 4 nodes claimed the
+    // whole 85% of a stock 100-connection server — 4 × 70 = 280 slots — and
+    // the 2026-10-13 capacity run died of "sorry, too many clients already"
+    // mid-drain. That is the outage the setting exists to prevent, and a drill
+    // that omits it measures a topology the runbook tells operators not to run.
+    DB_CLUSTER_NODE_COUNT: process.env.DB_CLUSTER_NODE_COUNT ?? String(FLEET_NODES),
     // Poll fast so the failover drill finishes in seconds instead of minutes. This
     // shortens the DETECTION interval only; it does not change the mechanism under
     // test (advisory-lock acquisition), and the measured failover time is reported
@@ -370,6 +381,7 @@ function auditLeaderSingularity(events: Ev[]): { maxConcurrent: number; violatio
 async function main(): Promise<void> {
   const NODES = parseInt(process.argv[2] ?? "4", 10);
   const PER_NODE = parseInt(process.argv[3] ?? "20000", 10);
+  FLEET_NODES = Math.max(1, NODES);
 
   if (!process.env.DATABASE_URL) {
     console.log("⚠️  DATABASE_URL not set — skipping cluster benchmark.");
@@ -388,6 +400,7 @@ async function main(): Promise<void> {
   console.log(`  host cores        : ${os.cpus().length}   mem: ${(os.totalmem() / 1e9).toFixed(1)} GB`);
   console.log(`  nodes             : ${NODES}   events/node: ${PER_NODE.toLocaleString()}   total: ${(NODES * PER_NODE).toLocaleString()}`);
   console.log(`  leader poll       : ${nodeEnv(0).CLUSTER_LEADER_POLL_MS} ms`);
+  console.log(`  DB_CLUSTER_NODE_COUNT: ${nodeEnv(0).DB_CLUSTER_NODE_COUNT} (each node sizes its pools inside max_connections × 0.85 ÷ nodes)`);
   console.log("───────────────────────────────────────────────────────────────");
 
   await q(sql`INSERT INTO tenants (id, name, contact_email) VALUES (${TENANT}, ${TENANT}, ${TENANT + "@local"}) ON CONFLICT (id) DO NOTHING`);

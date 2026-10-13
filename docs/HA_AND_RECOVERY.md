@@ -187,7 +187,16 @@ INGEST_SPOOL_ENABLED=true
 DATABASE_URL=<primary>
 DATABASE_REPLICA_URL=<replica>         # optional read offload + read HA
 DB_MAX_CONNECTIONS=<postgres max_connections>   # sized for all nodes combined
+DB_CLUSTER_NODE_COUNT=<number of nodes>         # on EVERY node — see below
 ```
+
+`DB_CLUSTER_NODE_COUNT` is not optional on a multi-node install. Each node sizes
+its pools inside `max_connections × 0.85 ÷ nodes`; left undeclared, every node
+claims the whole 85% and together they oversubscribe the server ("sorry, too
+many clients already" mid-ingest — the B39 live audit, and the 2026-10-13
+four-node drill before the harness declared it). It is also the replay guard's
+authoritative pod count (`docs/CONFIGURATION.md`). A declared topology that
+cannot fit the measured ceiling refuses to start rather than failing under load.
 
 **Air-gapped** — additionally: install offline (`install.sh --offline`, validates a pre-installed PostgreSQL and fails fast before host mutation), and the world-atlas map + `pg_trgm` bootstrap ship in-repo, so no outbound calls are needed.
 
@@ -201,6 +210,8 @@ The single-node bench in §7 cannot answer the questions that actually matter fo
 DATABASE_URL=postgres://…  npx tsx tools/bench-cluster.ts 3 5000      # 3 nodes × 5k events
 BENCH_SKIP_FAILOVER=1 npx tsx tools/bench-cluster.ts 4 20000          # capacity phases only
 ```
+
+Every spawned node declares `DB_CLUSTER_NODE_COUNT` (the fleet size, or the value in your environment), so the drill runs the topology §9 prescribes. Its first four-node run on a stock 100-connection server did not — four nodes × 70 budgeted slots — and died of `sorry, too many clients already` with the drain timing out: the exact outage the setting prevents. Declared, the same four nodes fit that server at 20 slots each and starved instead (connect timeouts, the threshold-waiter queue filling, `DETECTION LOST` logged, drain timed out); at `max_connections = 300` (63 slots per node) every run completed — the 2026-10-13 figures in [BENCHMARKS.md](../BENCHMARKS.md) §7 are from that server. Size `max_connections` for the fleet (≈ 70 slots per single-worker node ÷ 0.85, plus the superuser reserve) or front PostgreSQL with PgBouncer before adding nodes.
 
 Separate OS processes are the point: leadership is a PostgreSQL **session** advisory lock on a pinned connection, so failover depends on PostgreSQL noticing a dead backend. The drill uses `SIGKILL`, not `SIGTERM` — `SIGTERM` would run the graceful `stopLeaderElection()` unlock, which is the easy case. The hard case is a node that dies without unlocking, and each node runs in its own **process group** so the kill reaches the real worker (killing only the launcher pid leaves an orphan holding the lock, which makes the drill silently prove nothing).
 
