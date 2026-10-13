@@ -125,6 +125,14 @@ complete):
 Notes:
 - An unknown operator never matches: the engine logs the rule as effectively
   disabled when it compiles it (it used to alias to `contains`).
+- A list field (`email_from`, `email_to`, `event_type`, `event_category`,
+  `host_ip`, `registry_data`, `attachment_name`, `tags`, and the catalogued
+  dotted names behind them) matches by **member** with the positive operators;
+  a negation or a grouping on a list is refused at save, because vendor-supplied
+  list content must never satisfy a negation and suppress an alert.
+- A `regex` / `not_regex` pattern is judged by the engine's own safety gate
+  (nested-quantifier shape plus an execution budget, with the input capped at
+  4 KB). The multi-anchor `a.*b.*c` shape the shipped rules use is accepted.
 - A condition on a field the event does not carry does not match — there is no
   fallback to `message`. Write a `message` condition when you mean the message.
 

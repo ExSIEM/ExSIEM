@@ -569,7 +569,7 @@ GET   /api/siem/alerts/sla/metrics        — SLA compliance metrics
 GET   /api/siem/alerts/sla/breaches       — current SLA breaches
 ```
 
-**Create request:** `{ "title" (required), "severity": "critical|high|medium|low|informational" (required), "category": "malware|intrusion|phishing|dos|data_exfil|policy_violation|reconnaissance|other" (required), "description"?, "sourceRuleId"?, "mitreTechniqueIds"?, "threatScore"?: 0–100, "confidenceScore"?: 0–100 }`. Identical alerts within the last hour are deduplicated — you get `200` with `"deduplicated": true` instead of a new `201`.
+**Create request:** `{ "title" (required), "severity": "critical|high|medium|low|informational" (required), "category": "malware|intrusion|phishing|dos|data_exfil|policy_violation|reconnaissance|other" (required), "description"?, "sourceRuleId"?, "mitreTechniqueIds"?, "threatScore"?: 0–10 (the scale the correlation engine writes: critical 9, high 7, medium 5, low 3), "confidenceScore"?: 0–100 }`. Identical alerts within the last hour are deduplicated — you get `200` with `"deduplicated": true` instead of a new `201`.
 
 Status lifecycle: `new → acknowledged → investigating → escalated → resolved | closed | false_positive`. Lifecycle timestamps (`acknowledgedAt`, `resolvedAt`, `closedAt`) are stamped automatically; reopening clears `resolvedAt`.
 

@@ -21,6 +21,7 @@
  * Adding a field: append it to its family block. The gate test enforces unique
  * names, valid categories/types, and that ecs-standard entries carry an ECS path.
  */
+import { resolveExNormField } from "@shared/exnorm";
 import type { DataFieldCategory, DataFieldDataType } from "@shared/schema";
 
 export interface BuiltInDataField {
@@ -1393,7 +1394,13 @@ export function canonicalCatalogFieldName(fieldName: string): string | undefined
 /** The declared shape of a catalogued field, defaulting to scalar for names the
  *  catalog does not carry (custom parser fields, vendor labels). */
 export function fieldValueShape(fieldName: string): FieldValueShape {
-  const f = BUILT_IN_FIELDS_BY_NAME.get(fieldName.toLowerCase());
+  // By the catalogue name, or by an ExNorm short name / alias that resolves to
+  // one: `email_from` IS email.from.address, a list. Judged as a scalar, the
+  // save guard let `email_from not_contains "@corp.com"` through, and the
+  // engine then matched every event on it (2026-10-13).
+  const en = resolveExNormField(fieldName);
+  const f = BUILT_IN_FIELDS_BY_NAME.get(fieldName.toLowerCase())
+    ?? (en && !en.column ? BUILT_IN_FIELDS_BY_NAME.get(en.name.toLowerCase()) : undefined);
   if (!f) return "scalar";
   return f.dataType === "array" ? "array" : f.dataType === "object" ? "object" : "scalar";
 }

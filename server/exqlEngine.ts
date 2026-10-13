@@ -3844,8 +3844,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               )); break;
             case "_virtual_threats":
               _pushVCond(or(
-                ilike(securityLogs.category, "%threat%"), ilike(securityLogs.level, "critical"),
-                ilike(securityLogs.level, "high"),
+                ilike(securityLogs.category, "%threat%"), eq(securityLogs.level, "error"), // the enum is error/warn/info/debug: `critical`/`high` matched nothing (2026-10-13)
                 ilike(securityLogs.source, "%misp%"), ilike(securityLogs.source, "%opencti%"),
                 ilike(securityLogs.source, "%threatconnect%"), ilike(securityLogs.source, "%anomali%"),
                 ilike(securityLogs.source, "%recorded_future%"), ilike(securityLogs.source, "%virustotal%"),

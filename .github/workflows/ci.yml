@@ -433,6 +433,15 @@ jobs:
       # the PM2 file, the login field, the ports, the secrets each path needs.
       - name: Install documents say what runs
         run: npx tsx tests/install-docs-say-what-runs.test.ts
+      # List fields match by member under their ExNorm short names, the save-time
+      # regex gate is the engine's, backtest and live agree at threshold 1, one
+      # alert score scale, ExQL compares level to stored values only.
+      - name: Rule engine reads what the picker offers
+        run: npx tsx tests/short-names-regex-gate-and-score-scale.test.ts
+      # A task's assignments are an ordered list that self-heal stays inside;
+      # Ask AI availability and the task test say why a call is refused.
+      - name: AI plane escalation and availability
+        run: npx tsx tests/ai-plane-escalation-and-availability.test.ts
       # Source-aware discovery registers only ExQL-queryable, typed, capped
       # fields; the extraction/inference machinery is pure and pinned here.
       - name: Field discovery (path extraction, type inference, exclusions, cap, route wiring)

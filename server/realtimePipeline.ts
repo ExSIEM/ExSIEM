@@ -608,8 +608,8 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
   // closure at all. Negations are never widened (see matchNonScalarCondition).
   for (let i = 0; i < r.conditions.length && i < checks.length; i++) {
     const c = r.conditions[i];
-    const field = c.field || "message";
-    if (!usesNonScalarSemantics(field)) continue;
+    const field = nonScalarCatalogName(c.field || "message");
+    if (!field) continue;
     const op = c.operator;
     const value = c.value || "";
     const rx = c.regex;
@@ -2297,8 +2297,22 @@ function matchNonScalarCondition(
 /** Whether a condition needs the member/existence path at all. Decided ONCE at
  *  compile time from the catalog, so a rule on any of the other ~1,016 fields
  *  pays nothing on the ingest hot path. */
-function usesNonScalarSemantics(field: string): boolean {
-  return NON_SCALAR_CATALOG_FIELDS.has((field || "").toLowerCase());
+/**
+ * The catalogue spelling of a non-scalar field, from the catalogue name itself
+ * OR from any ExNorm short name / alias that resolves to one. `email_from`,
+ * `email_to`, `event_type`, `event_category`, `host_ip`, `registry_data`,
+ * `attachment_name` and `tags` are array fields the picker offers by their short
+ * names; member semantics were keyed on the dotted catalogue names only, so the
+ * short spelling went down the scalar path, where resolveViaExNorm scalarises
+ * an array to "" — `email_from contains "@evil.test"` never matched, and the
+ * negation that was supposed to be refused matched every event (2026-10-13).
+ */
+export function nonScalarCatalogName(field: string): string | undefined {
+  const lower = (field || "").toLowerCase();
+  if (NON_SCALAR_CATALOG_FIELDS.has(lower)) return field;
+  const en = resolveExNormField(field);
+  if (en && !en.column && NON_SCALAR_CATALOG_FIELDS.has(en.name.toLowerCase())) return en.name;
+  return undefined;
 }
 
 /**
@@ -2777,8 +2791,8 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
   // a threshold rule matches once and then counts zero survivors forever. Same
   // helper, same additive placement: the scalar switch below decides first, and
   // the member/existence path is consulted only when it said no.
-  if (usesNonScalarSemantics(cond.field)
-      && matchNonScalarCondition(log, cond.field, cond.operator, cond.value, cond.regex, String((log as any).tenantId ?? ""))) {
+  const nsField = nonScalarCatalogName(cond.field);
+  if (nsField && matchNonScalarCondition(log, nsField, cond.operator, cond.value, cond.regex, String((log as any).tenantId ?? ""))) {
     return true;
   }
   switch (cond.operator) {
@@ -3997,7 +4011,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
         ${evidenceLogIds.length
             ? sql`ARRAY[${sql.join(evidenceLogIds.map((id) => sql`${id}`), sql`, `)}]::text[]`
             : sql`ARRAY[]::text[]`},
-        ${rule.severity === "critical" ? 9.0 : rule.severity === "high" ? 7.0 : 5.0},
+        ${rule.severity === "critical" ? 9.0 : rule.severity === "high" ? 7.0 : rule.severity === "medium" ? 5.0 : 3.0},
         ${fingerprint},
         1,
         ${isSimulated ? sql`'["simulated"]'::jsonb` : sql`'[]'::jsonb`},

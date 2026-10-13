@@ -2477,10 +2477,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // (refineRuleConditions: the same isSafeRegex gate plus the inert-condition
   // refusals — tests/rule-save-refuses-inert-logic.test.ts); both arrays must
   // still run it.
+  // 2026-10-13: the gate inside the refinement is the ENGINE's (realtimePipeline
+  // .safeRegex: the nested-quantifier shape walk plus an execution budget), not
+  // customParserEngine.isSafeRegex, whose extra quantifier-count limit refused
+  // the multi-anchor shape ~1,700 shipped rules use and left them un-savable
+  // (tests/short-names-regex-gate-and-score-scale.test.ts). Both arrays still
+  // run it, and a nested quantifier is still refused.
   const crv = stripComments(read("server/correlationRuleValidation.ts"));
-  ok(/\(operator === "regex" \|\| operator === "not_regex"\) && !isSafeRegex\(value\)/.test(crv)
+  ok(/\(operator === "regex" \|\| operator === "not_regex"\) && safeRegex\(value\) === undefined/.test(crv)
      && (ps.match(/superRefine\(refineRuleConditions\)/g) || []).length >= 2,
-    "productionSiem.ts: both conditions and ruleLogic.conditions must run the isSafeRegex refinement (refineRuleConditions), else a ReDoS pattern bypasses via ruleLogic.conditions");
+    "productionSiem.ts: both conditions and ruleLogic.conditions must run the regex-safety refinement (refineRuleConditions, the engine's safeRegex), else a ReDoS pattern bypasses via ruleLogic.conditions");
 }
 
 // ── 159. Sigma-import dedup key must be a bounded walk, not JSON.stringify(DAG) ────
