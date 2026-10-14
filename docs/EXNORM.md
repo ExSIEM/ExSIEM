@@ -339,7 +339,7 @@ pass against a stale copy of the other).
 Four audits ran against 2.1383.0 at once — the model itself, the ingest paths, the
 query and rule side, and the storage tiers — each reproducing its findings against
 the running code. The table is the ledger: what each found, and what the fixes that
-followed (the three commits after 2.1384.0) did about it. Gates: `tests/exql-reads-a-field-the-same-way-everywhere.test.ts`
+followed did about it. Gates: `tests/exql-reads-a-field-the-same-way-everywhere.test.ts`
 (query side) and `tests/a-record-normalizes-the-same-whatever-shipped-it.test.ts`
 (ingest side), both shown red with the fixes reverted.
 
