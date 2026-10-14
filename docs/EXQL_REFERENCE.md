@@ -163,11 +163,21 @@ Supported operators: `=`, `!=`, `>=`, `<=`, `>`, `<`, and the text operators
 `source=logs` is a special no-op — dropped as a leftover UI placeholder
 (`server/exqlEngine.ts:1913-1920`).
 
-A `field=value` where the field is **not** in that allowlist doesn't error —
+Any **ExNorm spelling** (`shared/exnorm.ts`) is a field here too — `ip_src=…`,
+`dest_port=3389`, `EventID=4625` — and so is any **canonical dotted name**, the
+model's own (`destination.ip=10.0.0.5`, `user.name=jdoe`) or a catalogued ECS
+path (`cloud.provider=aws`), which routes to the typed column when the field has
+one and to the normalized document otherwise. The base segment reads a dotted
+name whole: until 2.1384.0 it captured only the last segment, so
+`destination.ip=X` filtered the *source* column (the `ip` alias) and left
+`destination.` behind as a message keyword. An OR of two filters on one field
+collapses to one `in` whether or not the query opens with a routing word
+(`logs level=error OR level=warn` used to keep only `warn`).
+
+A `field=value` where the field is **not** known to any of those doesn't error —
 it becomes a literal `message contains "field=value"` search
 (`server/exqlEngine.ts:1949-1962`). This is how CEF/syslog-style pairs like
-`EventID=4625` end up working as full-text search even though `EventID`
-isn't a real column.
+`Foo=bar` end up working as full-text search even though `Foo` isn't a field.
 
 ### Quoted phrases and free text
 
@@ -439,6 +449,16 @@ Three pipes deserve more than a table cell:
 
 ## 7. Where operators
 
+A `where` field token is `@?[\w.]+`, plus a `-` **only inside a spelling ExNorm
+defines** (`fw-action`, `c-ip`, `sc-status`, `cs-uri-stem`, `User-Agent`). A leaf
+the grammar cannot read is a **parse error and the query is refused** with the
+leaf named; until 2.1384.0 such a leaf was dropped and the query ran without it,
+so `where fw-action = deny` returned every row of the tenant. Every operator
+below means the same thing on a typed column and on a normalized-document path
+(`cmdline`, `process.name`, `event_id`, …): the document path used to treat
+`not_regex`, `in`, `not_in`, `ilike`, `between` and the underscore-less
+`startswith`/`endswith` as an equality match.
+
 `EXQL_SYNTAX_HELP.operators` (`server/exqlEngine.ts:10270-10286`):
 
 | Operator | Meaning |
@@ -615,11 +635,12 @@ unchanged. The alias table:
 | `user`, `username`, `account`, `uname`, `entity` | `user` |
 | `action`, `act` | `action` |
 | `hostname`, `host`, `fqdn` | `hostname` |
+| `destination` | `destinationIp` |
 | `message`, `msg`, `log`, `description` | `message` |
 | `timestamp`, `time`, `ts`, `datetime` | `timestamp` |
 | `status`, `state` | `status` |
 | `protocol`, `proto` | `protocol` |
-| `port`, `src_port`, `srcport`, `dst_port`, `dstport`, `ipport` | `port` |
+| `port`, `dst_port`, `dstport`, `ipport` | `port` (`src_port`/`srcport` read `np.source.port`) |
 | `riskscore` | `riskScore` |
 | `threatscore`, `threat_score` | `threatScore` |
 | `isactive` | `isActive` |
@@ -629,7 +650,7 @@ unchanged. The alias table:
 | `assignedto` | `assignedTo` |
 | `ipaddress` | `ipAddress` |
 | `ostype`, `os` | `operatingSystem` |
-| `appname`, `proc`, `vendor`, `product` | `source` |
+| `appname`, `vendor`, `product` | `source` (`proc` is ExNorm's `process.name`) |
 | `confidence`, `type`, `criticality`, `department`, `owner`, `name` | unchanged (already canonical) |
 
 > `entity` used to map to a non-existent `"username"` column and threw a SQL

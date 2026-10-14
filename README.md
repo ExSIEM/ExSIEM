@@ -8716,7 +8716,7 @@ The catalog is the curated vocabulary, **not a storage ceiling**: every event ke
 
 ### ExNorm — one field, every spelling
 
-A field is only normalized if you can find it without knowing how one parser happened to spell it. **ExNorm** (`shared/exnorm.ts`) is ExSIEM's normalized data model — what Splunk's CIM and Elastic's ECS are to those products — and it is one declaration per field: the canonical ECS name, a CIM-style short name, the typed column or normalized path the value lives in, and every other spelling that means the same thing. **15 data models**, **124 fields** and **788 spellings**, matched without regard to case or separators, so `ip_src`, `IpSrc`, `IP-SRC`, `src_ip`, `srcip`, `SourceAddress`, `c_ip`, `client_ip` and `remote_addr` are all `source.ip`:
+A field is only normalized if you can find it without knowing how one parser happened to spell it. **ExNorm** (`shared/exnorm.ts`) is ExSIEM's normalized data model — what Splunk's CIM and Elastic's ECS are to those products — and it is one declaration per field: the canonical ECS name, a CIM-style short name, the typed column or normalized path the value lives in, and every other spelling that means the same thing. **15 data models**, **124 fields** and **787 spellings**, matched without regard to case or separators, so `ip_src`, `IpSrc`, `IP-SRC`, `src_ip`, `srcip`, `SourceAddress`, `c_ip`, `client_ip` and `remote_addr` are all `source.ip`:
 
 ```
 logs ip_src=203.0.113.9 last 1h                          # the base segment knows it

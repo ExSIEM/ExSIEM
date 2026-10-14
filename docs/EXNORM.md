@@ -12,7 +12,7 @@ already uses. It invents no second vocabulary: every canonical name in the model
 is a catalog field (or one of the typed columns of `security_logs`), with the
 catalog's own data type, and a CI gate holds it there.
 
-The model ships **15 data models**, **124 fields**, **788 spellings** and **563 ingest keys**.
+The model ships **15 data models**, **124 fields**, **787 spellings** and **563 ingest keys**.
 Those four numbers are recomputed from `shared/exnorm.ts`
 by `tests/exnorm-model.test.ts`, which also proves every spelling and every
 ingest key against the running engines — see [The gate](#the-gate).
@@ -64,20 +64,29 @@ Every entry in `EXNORM_FIELDS` (`shared/exnorm.ts`) declares:
 3. The field's **target** is its typed column when it has one, else its path in
    the normalized document (`np.<name>`).
 
-In ExQL the resolution sits **last**: the engine's long-standing alias map, the
-dotless catalogued non-scalars (`tags`, `labels`) and the dotted-family routing
-run first, so no spelling ExQL already gave a meaning changes meaning. Two
-consequences worth knowing:
+In ExQL the engine's long-standing alias map runs first, so no spelling it already
+gave a meaning changes meaning; then, for a field that **has a typed column**, ExNorm
+resolves **every** spelling of it — short name, alias and the canonical dotted name
+alike — to that column; the dotless catalogued non-scalars (`tags`, `labels`) and the
+dotted-family routing to the normalized document come after. Two consequences worth
+knowing:
 
-- For a column-backed field, the **short name and aliases read the column** and
-  the **canonical dotted name reads the normalized document** (`src_ip` →
-  `source_ip`; `source.ip` → `normalized_payload → source → ip`). For a parsed
-  event the two hold the same value; the client's field table shows both when
-  they differ, because a disagreement is evidence.
+- For a column-backed field, **every spelling reads the column**: `src_ip`,
+  `SourceAddress` and `source.ip` all compile to `source_ip`; `user`, `account_name`
+  and `user.name` to `user`; `level` and `log.level` to `level`; `@timestamp` to
+  `timestamp`. Until 2.1384.0 the canonical name read the normalized document
+  instead (`source.ip` → `normalized_payload → source → ip`), which gave `user`
+  and `user.name` different answers on one Windows logon row, read a path nothing
+  writes for the column-only fields (`log.level`, `@timestamp`), and routed the
+  one spelling the long-range tiers cannot evaluate. The rule engine follows the
+  same rule for conditions, `groupBy` and `uniqueField`
+  (`tests/exql-reads-a-field-the-same-way-everywhere.test.ts`).
 - `hostname`, `host`, `fqdn`, `port`, `severity`, `ip`, `status` and the rest of
   the legacy map keep their meanings. Where a model spelling would have collided
   with one, the model leaves that spelling out rather than change it (`src_host`
   is the log source column and is therefore not an alias of `source.domain`).
+  `proc` is no longer in that map: it is ExNorm's `process.name` at ingest, in
+  rules and in ExQL.
 
 ## Where it applies
 

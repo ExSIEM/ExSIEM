@@ -362,7 +362,7 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
   f("process.name", "process_name", "Process Name", "string", ["endpoint"],
     "The process the event is about.",
     { cim: "process_name",
-      aliases: ["proc_name", "processName", "ProcessName", "NewProcessName", "image", "Image", "process"],
+      aliases: ["proc_name", "processName", "ProcessName", "NewProcessName", "image", "Image", "process", "proc"],
       ingest: ["process", "proc", "proc_name", "process_name", "ProcessName", "NewProcessName", "Image", "image", "processName", "process.name"] }),
   f("process.executable", "process_path", "Process Path", "string", ["endpoint"],
     "The full path of the process image.",
@@ -497,7 +497,10 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
       ingest: ["sc-status", "status_code", "response_code", "http.response.status_code", "http_status", "httpStatus", "statusCode", "http_status_code", "sc_status"] }),
   f("http.request.referrer", "referrer", "Referrer", "string", ["web"],
     "The Referer header of the request.",
-    { cim: "http_referrer", aliases: ["referer", "http_referer", "http_referrer", "request_referrer", "cs(Referer)", "cs_referer"],
+    // `cs(Referer)` and `cs(User-Agent)` stay INGEST keys (IIS writes them) but are
+    // no longer aliases: no grammar reads a parenthesised field, so they counted
+    // as spellings an analyst could type and could not be typed anywhere.
+    { cim: "http_referrer", aliases: ["referer", "http_referer", "http_referrer", "request_referrer", "cs_referer"],
       ingest: ["referer", "referrer", "http_referer", "http_referrer", "cs(Referer)", "http.request.referrer"] }),
   f("url.original", "url", "URL", "string", ["web"],
     "The URL as it appeared in the event.",
@@ -529,7 +532,7 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
   f("user_agent.original", "user_agent", "User Agent", "string", ["web"],
     "The User-Agent header of the request.",
     { cim: "http_user_agent",
-      aliases: ["useragent", "userAgent", "UserAgent", "User-Agent", "http_user_agent", "cs(User-Agent)", "cs_user_agent", "ua"],
+      aliases: ["useragent", "userAgent", "UserAgent", "User-Agent", "http_user_agent", "cs_user_agent", "ua"],
       ingest: ["cs(User-Agent)", "user_agent", "http_user_agent", "useragent", "userAgent", "UserAgent", "User-Agent", "user_agent.original"] }),
 
   // ── DNS ───────────────────────────────────────────────────────────────────

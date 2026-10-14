@@ -448,6 +448,12 @@ jobs:
       # the gamification table the resolve path credits into.
       - name: Benchmark harnesses run the shipped path
         run: npx tsx tests/bench-harnesses-run-the-shipped-path.test.ts
+      # One spelling, one field: the base segment reads a dotted name whole, a
+      # hyphenated ExNorm spelling parses in where, an unreadable leaf refuses
+      # the query, every operator is implemented on a document path, and the
+      # canonical name of a column-backed field reads the column on both engines.
+      - name: ExQL reads a field the same way everywhere
+        run: npx tsx tests/exql-reads-a-field-the-same-way-everywhere.test.ts
       # Source-aware discovery registers only ExQL-queryable, typed, capped
       # fields; the extraction/inference machinery is pure and pinned here.
       - name: Field discovery (path extraction, type inference, exclusions, cap, route wiring)

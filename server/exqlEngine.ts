@@ -308,6 +308,8 @@ interface ParsedQuery {
   pipes: Pipe[];
   timeRange?: ExqlTimeRange;
   limit: number;
+  /** `where` leaves the grammar could not read. Non-empty → executeExQL refuses the query. */
+  parseErrors?: string[];
 }
 
 interface Filter {
@@ -1863,7 +1865,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   const kvVal = (m: RegExpMatchArray, offset: number) => m[offset] ?? m[offset + 1] ?? m[offset + 2] ?? "";
   // A spelling ExNorm knows is a real field here too, so `ip_src=10.0.0.5` or
   // `dest_port=3389` filter the column rather than searching the message text.
-  const kvKnown = (field: string): boolean => KV_ALLOWED_FIELDS.has(field) || resolveExNormField(field) !== undefined;
+  const kvKnown = (field: string): boolean => KV_ALLOWED_FIELDS.has(field) || resolveExNormField(field) !== undefined
+    // A catalogued dotted path (cloud.provider, source.geo.city_name) is a field
+    // here exactly as it is in `where`: it routes to the normalized document.
+    || (field.includes(".") && normalizeField(field).startsWith("np."));
 
   // M-102-01 (Differential Hotfix Assessment, 2026-10-01): every scan below —
   // the OR-branch split, the `field op value` comparison scan, the
@@ -1884,7 +1889,14 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   const orKvMap = new Map<string, string[]>(); // normalizedField → [value, ...]
   if (/\bOR\b/i.test(_kvScanSegment)) {
     const orParts = _kvScanSegment.split(/\s+OR\s+/i);
-    const kvRx = /^(\w+)\s*(=|!=|>=|<=|>|<)\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))$/;
+    // `[\w.]+`, not `\w+`: a canonical dotted name is one token. `\w+` captured
+    // only the LAST segment, so `destination.ip=X` filtered `source_ip` (the
+    // `ip` alias) and left "destination." behind as a message keyword (2026-10-14).
+    // An optional leading routing word: the FIRST OR branch still carries the
+    // source token (`logs level=error OR level=warn`), and an anchored match
+    // refused it — the branch was lost and the query ran as `level = warn`
+    // alone, silently narrowing an OR to its last value (2026-10-14).
+    const kvRx = /^(?:[A-Za-z]+\s+)?(@?[\w.]+)\s*(=|!=|>=|<=|>|<)\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))$/;
     for (const part of orParts) {
       const pm = part.trim().match(kvRx);
       if (pm && kvKnown(pm[1].toLowerCase())) {
@@ -1901,7 +1913,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // Comparison operators: field = value, field >= value, etc. (only when no OR detected for that field)
   const kvMatches = orKvMap.size === 0
-    ? _kvScanSegment.matchAll(/(\w+)\s*(=|!=|>=|<=|>|<)\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/g)
+    ? _kvScanSegment.matchAll(/(@?[\w.]+)\s*(=|!=|>=|<=|>|<)\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/g)
     : ([] as RegExpMatchArray[]).values() as ReturnType<typeof baseSegment.matchAll>;
   for (const m of kvMatches) {
     const field = m[1].toLowerCase();
@@ -1934,7 +1946,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // their expression was ignored.
   // `in_referenceset` / `not_in_referenceset` sit ahead of `in` / `not_in` so
   // the alternation cannot stop at the shorter spelling.
-  const kvTextMatches = _kvScanSegment.matchAll(/(\w+)\s+(in_referenceset|not_in_referenceset|contains|not_contains|starts_with|startswith|ends_with|endswith|not_regex|regex|in|not_in)\s+(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/gi);
+  const kvTextMatches = _kvScanSegment.matchAll(/(@?[\w.]+)\s+(in_referenceset|not_in_referenceset|contains|not_contains|starts_with|startswith|ends_with|endswith|not_regex|regex|in|not_in)\s+(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/gi);
   for (const m of kvTextMatches) {
     const field = m[1].toLowerCase();
     if (kvKnown(field)) {
@@ -1947,7 +1959,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // This handles Windows EventID=4625, key=value syslog pairs, CEF field=value, etc.
   // Only fires when the field is NOT in KV_ALLOWED_FIELDS (already handled above).
   if (orKvMap.size === 0) {
-    const unkKvRx = /\b([A-Za-z]\w+)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/g;
+    const unkKvRx = /\b([A-Za-z][\w.]+)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/g;
     for (const m of _kvScanSegment.matchAll(unkKvRx)) {
       const field = m[1].toLowerCase();
       if (!kvKnown(field)) {
@@ -1978,8 +1990,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     const stripShortcuts = (s: string) => {
       const original = s.trim();
       const structural = original
-        .replace(/\w+:[^\s]+/g, "")
-        .replace(/\w+\s*[=!><]+\s*(?:"[^"]*"|'[^']*'|[^"\s]+)/g, "")
+        .replace(/[\w.]+:[^\s]+/g, "")
+        .replace(/[\w.]+\s*[=!><]+\s*(?:"[^"]*"|'[^']*'|[^"\s]+)/g, "")
         .replace(/\blast\s+\d+\s*\w+/gi, "")
         .replace(/\b(today|yesterday|this\s+week|this\s+month)\b/gi, "")
         .replace(/\b(AND|OR|NOT)\b/gi, "")
@@ -1989,7 +2001,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       // text — keep it verbatim even when the word doubles as a routing keyword
       // ("powershell", "windows", "ssh"). Stripping those silently dropped a leg
       // of a keyword OR/AND search (e.g. "mimikatz OR powershell" lost powershell).
-      if (!/\w+:[^\s]+|\w+\s*[=!><]+/.test(original)) return structural;
+      if (!/[\w.]+:[^\s]+|[\w.]+\s*[=!><]+/.test(original)) return structural;
       // Otherwise a surviving routing word is a routing prefix that accompanied
       // the shortcut (e.g. "logs level:error") and should be removed. Opaque
       // observables are masked across the word-list strips so a routing word
@@ -2048,8 +2060,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
   const _kwStructural = stripDeclaredShortcuts(baseSegment)
     // strip field=value / field op value patterns first — before word-level strips eat the value token
-    .replace(/\w+\s*[=!><]+\s*(?:"[^"]*"|'[^']*'|[^"\s|]+)/g, "")
-    .replace(/\w+\s+(?:in_referenceset|not_in_referenceset|contains|not_contains|in|regex|starts_with|ends_with)\s+(?:"[^"]*"|'[^']*'|[^"\s|]+)/gi, "")
+    .replace(/[\w.]+\s*[=!><]+\s*(?:"[^"]*"|'[^']*'|[^"\s|]+)/g, "")
+    .replace(/[\w.]+\s+(?:in_referenceset|not_in_referenceset|contains|not_contains|in|regex|starts_with|ends_with)\s+(?:"[^"]*"|'[^']*'|[^"\s|]+)/gi, "")
     // strip ALL colon-shortcut patterns first (BEFORE word-level strips eat the prefix word)
     .replace(/\buser:\S+/g, "")
     .replace(/\bip:\S+/g, "")
@@ -2287,6 +2299,12 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // ── Parse pipes ──
   const pipes: Pipe[] = [];
+  // A `where` leaf the grammar could not read. It used to be DROPPED and the
+  // query ran without it — `where fw-action = deny` returned every row of the
+  // tenant with a warning nobody reads at execution time (2026-10-14). A filter
+  // that silently does not filter is the worst outcome; executeExQL refuses
+  // the query instead and says which leaf.
+  const parseErrors: string[] = [];
   for (const seg of pipeSegments) {
     const parts = seg.trim().split(/\s+/);
     const cmd = parts[0].toLowerCase();
@@ -2294,7 +2312,19 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     switch (cmd) {
       case "where": {
         // Parse a single where sub-clause → Filter | null
+        // A field token may carry "-" only when ExNorm knows the spelling
+        // (`fw-action`, `c-ip`, `sc-status`, `cs-uri-stem`, `User-Agent`): the
+        // model declares them, `count by` and the rule engine read them, and the
+        // where grammar refused them at the first "-". Any other hyphenated
+        // token is still not a field.
+        const WHERE_FIELD = String.raw`(@?[\w.]+(?:-[\w.]+)*)`;
+        const hyphenatedUnknown = (tok: string) => tok.includes("-") && !resolveExNormField(tok);
         const parseWhereClause = (clause: string): Filter | null => {
+          const f = parseWhereLeaf(clause);
+          if (f === null && clause.trim()) parseErrors.push(clause.trim());
+          return f;
+        };
+        const parseWhereLeaf = (clause: string): Filter | null => {
           // Strip surrounding parens
           clause = clause.trim();
           while (clause.startsWith("(") && clause.endsWith(")")) clause = clause.slice(1, -1).trim();
@@ -2330,11 +2360,14 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
             const negOp = negated[inner.operator];
             return negOp ? { ...inner, operator: negOp } : inner;
           }
-          const bMatch = clause.match(/^(@?[\w.]+)\s+between\s+(['"]?)([^'"]+?)\2\s+and\s+(['"]?)([^'"]+?)\4$/i);
+          const bMatch = clause.match(new RegExp(`^${WHERE_FIELD}\\s+between\\s+(['"]?)([^'"]+?)\\2\\s+and\\s+(['"]?)([^'"]+?)\\4$`, "i"));
+          if (bMatch && hyphenatedUnknown(bMatch[1])) return null;
           if (bMatch) { const nf = normalizeField(bMatch[1]); return { field: nf, rawField: bMatch[1] !== nf ? bMatch[1] : undefined, operator: "between", value: bMatch[3].trim(), value2: bMatch[5].trim() }; }
-          const nMatch = clause.match(/^(@?[\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
+          const nMatch = clause.match(new RegExp(`^${WHERE_FIELD}\\s+(is_null|is_not_null|is\\s+null|is\\s+not\\s+null)\\s*$`, "i"));
+          if (nMatch && hyphenatedUnknown(nMatch[1])) return null;
           if (nMatch) { const nf = normalizeField(nMatch[1]); return { field: nf, rawField: nMatch[1] !== nf ? nMatch[1] : undefined, operator: nMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null", value: "" }; }
-          const wMatch = clause.match(/^(@?[\w.]+)\s*(=~|!~|==|!=|>=|<=|>|<|=|not\s+ilike|not\s+like|ilike|like|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in_referenceset|in_referenceset|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
+          const wMatch = clause.match(new RegExp(`^${WHERE_FIELD}\\s*(=~|!~|==|!=|>=|<=|>|<|=|not\\s+ilike|not\\s+like|ilike|like|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in_referenceset|in_referenceset|not_in|in)\\s*(['"]?)(.+?)\\3\\s*$`, "i"));
+          if (wMatch && hyphenatedUnknown(wMatch[1])) return null;
           if (wMatch) {
             const nf = normalizeField(wMatch[1]);
             const rawOp = wMatch[2].toLowerCase().replace(/\s+/g, "_");
@@ -2360,7 +2393,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           // Accept the colon form with the same alias map as everything else
           // (src → sourceIp); numeric/IP-shaped values compare exact, text
           // values match contains — the base-filter semantics.
-          const cMatch = clause.match(/^(@?[\w.]+):(?:(['"])(.+?)\2|(\S+))$/);
+          const cMatch = clause.match(new RegExp(`^${WHERE_FIELD}:(?:(['"])(.+?)\\2|(\\S+))$`));
+          if (cMatch && hyphenatedUnknown(cMatch[1])) return null;
           if (cMatch) {
             const nf = normalizeField(cMatch[1]);
             const val = cMatch[3] !== undefined ? unquoteLiteral(cMatch[3].trim(), cMatch[2]) : cMatch[4].trim();
@@ -3082,7 +3116,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       // multisort field1 [asc|desc], field2 [asc|desc]
       case "multisort": {
         const fields: Array<{ field: string; dir: 1 | -1 }> = [];
-        for (const m of seg.matchAll(/(\w+)\s*(desc|asc)?/gi)) {
+        for (const m of seg.matchAll(/([\w.]+)\s*(desc|asc)?/gi)) {
           if (m[1].toLowerCase() === "multisort") continue;
           fields.push({ field: normalizeField(m[1]), dir: (m[2]?.toLowerCase() === "desc" ? -1 : 1) });
         }
@@ -3107,8 +3141,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       // join source=<src> on <field> [keep f1,f2] — enriches left rows with matching right-source rows
       // Example: logs | join source=alerts on sourceIp keep severity,message
       case "join": {
-        const onM = seg.match(/on\s+(\w+)/i);
-        const keepM = seg.match(/keep\s+([\w,\s]+)/i);
+        const onM = seg.match(/on\s+([\w.]+)/i);
+        const keepM = seg.match(/keep\s+([\w.,\s]+)/i);
         const srcM = seg.match(/source\s*=\s*(\w+)/i);
         if (onM) {
           const keepFields = keepM ? keepM[1].split(",").map(f => normalizeField(f.trim())).filter(Boolean) : [];
@@ -3119,10 +3153,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       }
       // regex field="pattern" — filter rows where field matches regex pattern
       case "regex": {
-        const rxM = seg.match(/regex\s+(\w+)\s*=\s*"([^"]+)"/i)
-          || seg.match(/regex\s+(\w+)\s*=\s*'([^']+)'/i)
-          || seg.match(/regex\s+(\w+)\s+"([^"]+)"/i)
-          || seg.match(/regex\s+(\w+)\s+'([^']+)'/i)
+        const rxM = seg.match(/regex\s+([\w.]+)\s*=\s*"([^"]+)"/i)
+          || seg.match(/regex\s+([\w.]+)\s*=\s*'([^']+)'/i)
+          || seg.match(/regex\s+([\w.]+)\s+"([^"]+)"/i)
+          || seg.match(/regex\s+([\w.]+)\s+'([^']+)'/i)
           || seg.match(/regex\s+"([^"]+)"/i)
           || seg.match(/regex\s+'([^']+)'/i);
         if (rxM) {
@@ -3156,7 +3190,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         const steps: Array<Record<string, string>> = [];
         for (const m of seg.matchAll(/\[([^\]]+)\]/g)) {
           const step: Record<string, string> = {};
-          for (const kv of m[1].matchAll(/(\w+)="?([^"\s]+)"?/g)) {
+          for (const kv of m[1].matchAll(/([\w.]+)="?([^"\s]+)"?/g)) {
             step[normalizeField(kv[1])] = kv[2];
           }
           if (Object.keys(step).length > 0) steps.push(step);
@@ -3171,6 +3205,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     source,
     filters,
     pipes,
+    ...(parseErrors.length > 0 ? { parseErrors } : {}),
     timeRange: buildTimeRange(start, end, relative, implicitBase),
     limit: 1000,
   };
@@ -3230,11 +3265,27 @@ function normalizeField(field: string): string {
     // DESTINATION port (the column is dst ?? src); ExNorm routes them to
     // np.source.port, the value they name.
     dst_port: "port", dstport: "port", ipport: "port",
-    // Syslog source field aliases
-    appname: "source", proc: "source", vendor: "source", product: "source",
+    // Syslog source field aliases. `proc` is not here: ExNorm reads it as
+    // process.name at ingest and in rules, and ExQL read it as the log SOURCE —
+    // one spelling, two fields (2026-10-14).
+    appname: "source", vendor: "source", product: "source",
+    // `destination` was in KV_ALLOWED_FIELDS and mapped nowhere, so
+    // `destination=10.0.0.1` fell through safeField() to the timestamp column
+    // and threw `value.toISOString is not a function`.
+    destination: "destinationIp",
   };
   const lower = field.toLowerCase();
   if (map[lower]) return map[lower];
+  // ExNorm first, for any spelling of a field that HAS a typed column — the
+  // canonical name included. `user.name`, `source.ip`, `log.level` and
+  // `@timestamp` used to fall through to the dotted-family rule below and
+  // read the normalized document (`np.user.name`) while `user`, `src_ip` and
+  // `level` read the indexed column: the same field, two answers (nothing
+  // writes `np.log.level` at all), and the document path is the one the
+  // long-range tiers cannot evaluate. docs/EXNORM.md promised the column
+  // for every spelling; now it is (2026-10-14).
+  const enCol = resolveExNormField(field);
+  if (enCol?.column) return enCol.column;
   // Catalogued non-scalars with no dot (`tags`, `labels`) live at the root of the
   // normalized tree, so the dotted-family rule below could never reach them and
   // both were reported "unknown field" by a validator reading the same catalogue
@@ -3468,6 +3519,12 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
     // Reference-set filters are resolved here, for THIS tenant, on a clone of
     // the (cross-tenant, cached) parse — see withReferenceSetsResolved.
     const parsed = await withReferenceSetsResolved(parseExQL(query), tenantId);
+    if (parsed.parseErrors && parsed.parseErrors.length > 0) {
+      return {
+        success: false, query, rows: [], totalCount: 0, executionMs: 0, columns: [],
+        error: `where clause cannot be parsed: ${parsed.parseErrors.map((l) => `"${l}"`).join(", ")} — a field path may contain only letters, digits, "_" and "." (a leading @ as in @timestamp is allowed; a "-" only inside a spelling ExNorm defines, such as fw-action). The query was refused rather than run without the clause.`,
+      };
+    }
     let rows: any[] = [];
     let totalCount = 0;
     let fanoutMeta: { enabled: boolean; pgRows: number; chRows: number } | undefined;
@@ -8530,6 +8587,13 @@ function applyWhereOrWith(pipes: Pipe[], compile: (f: Filter) => any, conditions
 // payloads), aborting the whole query → the hunt silently returns nothing. This
 // guards the cast: rows whose value isn't a plain number yield NULL (unmatched),
 // and a non-numeric literal makes the comparison impossible → match nothing.
+/** `in` / `not_in` list terms: brackets stripped, split on `|` or `,`, quotes removed. The column path's rule. */
+function inListTerms(value: string): string[] {
+  const raw = String(value ?? "").replace(/^[\[(]|[\])]$/g, "").trim();
+  const sep = raw.includes("|") ? "|" : ",";
+  return raw.split(sep).map((t) => t.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+}
+
 function numericCompare(expr: any, op: ">" | "<" | ">=" | "<=", value: any): any {
   const num = Number(value);
   if (value === "" || value === null || value === undefined || !Number.isFinite(num)) return sql`1=0`;
@@ -8542,6 +8606,9 @@ function numericCompare(expr: any, op: ">" | "<" | ">=" | "<=", value: any): any
   }
   return sql`1=0`;
 }
+
+/** The SQL one filter compiles to — exported for tests/exql-reads-a-field-the-same-way-everywhere.test.ts. */
+export function _buildConditionForTests(filter: Filter): any { return buildCondition(securityLogs, filter); }
 
 function buildCondition(table: any, filter: Filter): any {
   // mitreTechnique is not a DB column — search in message field.
@@ -8608,7 +8675,57 @@ function buildCondition(table: any, filter: Filter): any {
       }
       case "in_referenceset":
       case "not_in_referenceset": return referenceSetMembershipJsonSql(jsonNode, jsonExpr, filter);
-      default: return anyMember(escapeLike(filter.value));
+      // The operators below used to fall to the DEFAULT, which treated any
+      // operator it did not know as equality: `not_regex foo` on a document
+      // field compiled to a POSITIVE `ILIKE 'foo'`, `in a,b` to `ILIKE 'a,b'`
+      // (never matches), `startswith` (the underscore-less spelling) to an
+      // exact match. Every operator the column path implements is implemented
+      // here with the same NULL-inclusive negation semantics (2026-10-14).
+      case "startswith": return anyMember(escapeLike(filter.value) + "%");
+      case "endswith":   return anyMember("%" + escapeLike(filter.value));
+      case "like":
+      case "ilike":      return anyMember(filter.value);
+      case "not_like":
+      case "not_ilike":  return noMember(filter.value);
+      case "not_regex": {
+        if (!safeRegex(filter.value)) return sql`1=0`;
+        return sql`(${jsonExpr} IS NULL OR NOT (CASE WHEN jsonb_typeof(${jsonNode}) = 'array'
+          THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jsonNode}) AS _m(v) WHERE _m.v ~* ${filter.value})
+          ELSE ${jsonExpr} ~* ${filter.value} END))`;
+      }
+      case "in":
+      case "in_numeric": {
+        const terms = inListTerms(filter.value);
+        if (terms.length === 0) return sql`1=1`;
+        return or(...terms.map((t) => anyMember(escapeLike(t))))!;
+      }
+      case "not_in":
+      case "not_in_numeric": {
+        const terms = inListTerms(filter.value);
+        if (terms.length === 0) return sql`1=1`;
+        return sql`(${jsonExpr} IS NULL OR NOT (${or(...terms.map((t) => anyMember(escapeLike(t))))!}))`;
+      }
+      case "or_contains": {
+        const terms = filter.value.split(",").map((t) => t.trim()).filter(Boolean);
+        if (terms.length === 0) return sql`1=1`;
+        return or(...terms.map((t) => anyMember("%" + escapeLike(t) + "%")))!;
+      }
+      case "not_or_contains": {
+        const terms = filter.value.split(",").map((t) => t.trim()).filter(Boolean);
+        if (terms.length === 0) return sql`1=1`;
+        return sql`(${jsonExpr} IS NULL OR NOT (${or(...terms.map((t) => anyMember("%" + escapeLike(t) + "%")))!}))`;
+      }
+      case "between": {
+        const v2 = filter.value2 ?? filter.value;
+        return sql`(${numericCompare(jsonExpr, ">=", filter.value)} AND ${numericCompare(jsonExpr, "<=", v2)})`;
+      }
+      case "not_between": {
+        const v2 = filter.value2 ?? filter.value;
+        return sql`(${jsonExpr} IS NULL OR ${numericCompare(jsonExpr, "<", filter.value)} OR ${numericCompare(jsonExpr, ">", v2)})`;
+      }
+      // An operator this branch does not implement matches NOTHING. The old
+      // default matched as equality, which is how a negation became a match.
+      default: return sql`1=0`;
     }
   }
 
@@ -9822,9 +9939,9 @@ export function validateExQL(query: string): ExQLValidation {
       for (const leaf of whereLeaves(seg.trim().replace(/^where\s+/i, ""))) {
         const raw = leafFieldToken(leaf);
         if (!raw || unknownFields.includes(raw)) continue;
-        if (!EXQL_WHERE_FIELD_RX.test(raw)) {
+        if (!EXQL_WHERE_FIELD_RX.test(raw) && !(raw.includes("-") && resolveExNormField(raw))) {
           unknownFields.push(raw);
-          warnings.push(`Field "${raw}" in where cannot be parsed — a field path may contain only letters, digits, "_" and "." (a leading @ as in @timestamp is allowed); the clause was ignored, so it filtered nothing.`);
+          warnings.push(`Field "${raw}" in where cannot be parsed — a field path may contain only letters, digits, "_" and "." (a leading @ as in @timestamp is allowed; a "-" only inside a spelling ExNorm defines, such as fw-action); the query is refused rather than run without the clause.`);
           continue;
         }
         // EXQL-BLADE-001: a BLADE source's executor only ever recognizes its

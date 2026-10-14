@@ -24,7 +24,7 @@
 
 import { batchLogWriter, type BatchLogEntry, type LogPriority } from "./batchLogWriter";
 import { ECS_DOTTED_FIELD_FAMILIES, NON_SCALAR_CATALOG_FIELDS } from "./dataFieldCatalog";
-import { resolveExNormField, isExNormCanonical } from "@shared/exnorm";
+import { resolveExNormField } from "@shared/exnorm";
 import { aiAnalysisSampler } from "./aiAnalysisSampler";
 import { callAIForAnalysis, performRuleBasedAnalysis, type AIModelConfig } from "./aiService";
 import { isOverBudget, recordUsage } from "./aiTokenBudget";
@@ -1242,14 +1242,17 @@ export function normalizeGroupByField(gb: string | null | undefined): string | n
   // authored with groupBy:"userId" must still resolve to the `user` column).
   const legacy = ownGet(GROUPBY_FIELD_ALIASES, gb) ?? ownGet(GROUPBY_FIELD_ALIASES, gb.toLowerCase());
   if (legacy) return legacy;
-  // ExNorm (shared/exnorm.ts): a short name or alias the model maps to a typed
-  // column — `ip_src`, `dest_port`, `act`, `account_name` — groups on that
-  // column. The canonical dotted name (`source.ip`) is left as written and
-  // keeps reading the normalized document through the catalogued tier, exactly
-  // as ExQL routes it; a spelling that maps to a document path is resolved by
-  // the ExNorm tier in resolveEntryField below.
+  // ExNorm (shared/exnorm.ts): ANY spelling the model maps to a typed column —
+  // `ip_src`, `dest_port`, `act`, `account_name`, and the canonical `source.ip`,
+  // `user.name`, `log.level`, `@timestamp` — reads that column. The canonical
+  // name used to be left as written and read the normalized document, which
+  // gave `user equals jdoe` and `user.name equals jdoe` different answers on
+  // one 4624 row and made `@timestamp exists` false (nothing writes the
+  // document path for a column-only field). Same rule as ExQL's normalizeField
+  // (2026-10-14). A spelling that maps to a document path is resolved by the
+  // ExNorm tier in resolveEntryField below.
   const en = resolveExNormField(gb);
-  return en?.column && !isExNormCanonical(en, gb) ? en.column : gb;
+  return en?.column ? en.column : gb;
 }
 
 // Whitelist: normalized field name → real security_logs column (SQL-safe literal).
