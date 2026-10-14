@@ -753,6 +753,25 @@ that may under-report and mark itself `countIsLowerBound`/
 that needs a load-bearing exact count — an export, a report — passes
 `{ exactCounts: true }` to get the unbounded scan instead.
 
+**Document fields on the historical tiers.** A predicate on a document-backed
+field (`where process.name = cmd.exe`, `winlog.event_id = 4624`,
+`event.outcome != success` — every spelling that resolves to a `normalized_payload`
+path) is evaluated on the ClickHouse and cold-Parquet rows against the normalized
+document those tiers now store (ClickHouse `normalized_payload`, the Parquet column
+of the same name), with the hot tier's semantics: an array node matches when any
+member does, a negation when no member does, and a missing path satisfies a
+negation only. The document is read only when the query has such a predicate or
+a pipe that references a document field (`| table process.name`), in which case the
+historical rows carry it as `normalizedPayload` like hot rows do; the display pipes
+themselves still run before the tier merge and are not re-applied to historical
+rows (recorded as open in [docs/EXNORM.md](EXNORM.md)). A historical row that carries
+no document — written before 2026-10-14, or by a writer that produces none — cannot
+be evaluated and is **refused**, not passed: the plan's `reason` says how many and
+against which fields, and `plan.incomplete` is set. Until then every `np.*`
+residual was skipped on those tiers and such a query returned the historical window
+unfiltered while the plan said the filters were re-applied. Column-backed fields
+(`user`, `source.ip`, `event.action`, …) are pushed down and were never affected.
+
 ---
 
 ## 12. The HTTP API

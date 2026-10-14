@@ -461,6 +461,13 @@ jobs:
       # Sigma importer maps to the field rather than to message.
       - name: A record normalizes the same whatever shipped it
         run: npx tsx tests/a-record-normalizes-the-same-whatever-shipped-it.test.ts
+      # A document predicate holds on every tier: the normalized document reaches
+      # ClickHouse and comes back from Parquet under the name the writer uses,
+      # the residual pass evaluates np.* against it with the hot tier's array
+      # and negation semantics, and a row with no document is refused and
+      # counted in the plan rather than passed unevaluated.
+      - name: A document predicate holds on every tier
+        run: npx tsx tests/a-document-predicate-holds-on-every-tier.test.ts
       # Source-aware discovery registers only ExQL-queryable, typed, capped
       # fields; the extraction/inference machinery is pure and pinned here.
       - name: Field discovery (path extraction, type inference, exclusions, cap, route wiring)

@@ -90,7 +90,7 @@ import { pipelineComputedFieldNames } from "./exqlComputedFields";
 import { SECURITY_LOG_DB_FIELDS, LOG_GROUPABLE_FIELDS } from "./exqlLogColumns";
 import { dbColName, fieldSqlExpr } from "./exqlFieldSql";
 import { ungroupableKeyFindings, emptyBucketWarning } from "./exqlGroupKeyWarnings";
-import { hydratePayloadFields, payloadFieldRefs, isAggregatableJsonbPath, jsonbNumericExpr, dottedFieldEnd } from "./exqlPayloadFields";
+import { hydratePayloadFields, payloadFieldRefs, readPayloadPath, isAggregatableJsonbPath, jsonbNumericExpr, dottedFieldEnd } from "./exqlPayloadFields";
 import { computedSortSampleWarning } from "./exqlComputedSort";
 import { groupTopRare, countOrSum } from "./exqlComputedGrouping";
 import { parseTimeRange, resolveTimeRange, buildTimeRange, EXQL_PIPE_FIRST_RX, type ExqlTimeRange } from "./exqlTimeWindow";
@@ -4873,6 +4873,23 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             ...parsed.filters,
             ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as unknown as Filter),
           ];
+          // The residuals that read the normalized document (`np.<path>`, the
+          // labels map aside), and whether anything in the query reads it — a
+          // document predicate, or a pipe that references a document field
+          // (`| table process.name`). Only then is the document asked for: on
+          // every tier it is the widest column after the raw line and sits
+          // outside the fast projection. Before 2026-10-14 nothing asked for it,
+          // filterTierRows skipped every `np.*` residual, and a 95-day
+          // `where process.name = cmd.exe` returned the historical window
+          // UNFILTERED while the plan said the filters were re-applied.
+          // For a referencing pipe the document rides the returned tier rows
+          // (`normalizedPayload`, as on a hot row); the display pipes themselves
+          // run before this merge (_applyPP above) and are not re-applied to
+          // tier rows — a pre-existing gap recorded in docs/EXNORM.md.
+          const tierDocumentFilters = documentTierFilters(tierResidualFilters);
+          const tierNeedsDocument = tierDocumentFilters.length > 0
+            || payloadFieldRefs(parsed.pipes, normalizeField).some(r => r.column === "normalizedPayload");
+          const tierDocumentStats: TierDocumentStats = { refusedNoDocument: 0 };
           // `ip:X` (single address) pushes an equal-valued sourceIp/destinationIp
           // PAIR meaning "X as source OR destination". The historical tiers accept
           // only a single source_ip push-down, so forwarding sourceIp=X there would
@@ -4974,6 +4991,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 port: portFilter,
                 search: searchFilter,
                 customFields: Object.keys(customFieldPush).length > 0 ? customFieldPush : undefined,
+                withNormalized: tierNeedsDocument,
                 // Full page window under global offset paging (F-004); the CH
                 // fetch cap still applies — a deeper page than the cap can serve
                 // is reported in the plan below rather than silently wrong.
@@ -5061,11 +5079,17 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 // apply residual np.labels.* operators and the UI can render
                 // the fields the query asked about.
                 ...(r.custom_fields ? { customFields: r.custom_fields } : {}),
+                // The normalized document, when the query reads it (selected on
+                // demand, see withNormalized above): JSON text from the column,
+                // parsed once here so document predicates and the pipes that
+                // project document fields read the same object the hot tier
+                // hands back.
+                ...(tierNeedsDocument ? { normalizedPayload: tierDocument(r) } : {}),
               }));
             // Re-apply the query's non-pushed-down filters (action/port/user/protocol/…)
             // in memory — CH only received level/source/sourceIp/search, so without this
             // a long-range `action:denied` returned every historical row unfiltered.
-            const chFiltered = filterTierRows(chFresh, tierResidualFilters);
+            const chFiltered = filterTierRows(chFresh, tierResidualFilters, tierDocumentStats);
             rows = sliceTierSelection(sortMergedTierRows(rows.concat(chFiltered)), tierMergeNeed);
             // CH's count() only applied the pushed-down predicates (level/source/
             // sourceIp/search), so when residual filters are present (action/port/
@@ -5168,6 +5192,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   endTime: coldEnd,
                   limit: coldGapWanted,
                   order: coldFetchOrder,
+                  withNormalized: tierNeedsDocument,
                   textContains: gSearch as string | undefined,
                   filters: {
                     level: gLevel as string | undefined,
@@ -5197,8 +5222,9 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                     message: r.message,
                     iocs: r.iocs,
                     storageTier: r.storage_tier ?? r.storageTier ?? "cold",
+                    ...(tierNeedsDocument ? { normalizedPayload: tierDocument(r) } : {}),
                   }));
-                const gapFiltered = filterTierRows(gapNorm, tierResidualFilters);
+                const gapFiltered = filterTierRows(gapNorm, tierResidualFilters, tierDocumentStats);
                 if (gapFiltered.length > 0) {
                   rows = sliceTierSelection(sortMergedTierRows(rows.concat(gapFiltered)), tierMergeNeed);
                   totalCount += gapFiltered.length;
@@ -5231,6 +5257,10 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 log.warn(`cold-tier gap-fill after CH fan-out failed: ${String(gapErr)}`);
               }
             }
+            // Rows the historical tiers handed back without a document could not
+            // be evaluated against a document predicate and are not in the
+            // result; the plan says how many, and marks the answer incomplete.
+            noteDocumentRefusals(queryPlan, tierDocumentStats, tierDocumentFilters);
           } else if (_fanoutNeedsTenant) {
             queryPlan = {
               tiers: ["hot_warm"],
@@ -5271,6 +5301,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 endTime: parsed.timeRange?.end ?? null,
                 limit: coldOnlyWanted,
                 order: coldFetchOrder,
+                withNormalized: tierNeedsDocument,
                 textContains: searchFilter as string | undefined,
                 filters: {
                   level: levelFilter as string | undefined,
@@ -5300,12 +5331,13 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 message: r.message,
                 iocs: r.iocs,
                 storageTier: r.storage_tier ?? r.storageTier ?? "cold",
+                ...(tierNeedsDocument ? { normalizedPayload: tierDocument(r) } : {}),
               }));
               // Re-apply non-pushed-down filters (action/port/user/protocol/…) in
               // memory — the cold reader only received level/source/source_ip/category/
               // search, so without this a long-range `action:denied` merged in every
               // cold row regardless of the filter and inflated totalCount.
-              const coldFiltered = filterTierRows(normalized, tierResidualFilters);
+              const coldFiltered = filterTierRows(normalized, tierResidualFilters, tierDocumentStats);
               // Dedup cold rows against the PG (hot/warm) rows already in `rows`.
               // searchColdTier scans ALL tiers in log_object_references, so during/
               // after a warm→cold transition a row can exist in BOTH Postgres (still
@@ -5346,6 +5378,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                     ...(cold.filesTruncated ? { filesTruncated: true, filesTruncatedCount: cold.filesTruncatedCount ?? 0 } : {}) },
                 ],
               };
+              noteDocumentRefusals(queryPlan, tierDocumentStats, tierDocumentFilters);
             } catch (err: any) {
               log.warn(`cold-tier fan-out failed: ${err?.message ?? String(err)}`);
             }
@@ -8418,12 +8451,82 @@ function ipInCidr(ip: string, cidr: string): boolean {
 // `logs last 90d action:denied` (or port:/user:/protocol:) returned EVERY historical
 // row regardless of the filter — over-inclusive, wrong results, inflated totals.
 // Exported for tests (tests/exql-custom-field-fanout.test.ts).
-export function filterTierRows(rows: any[], filters: Filter[]): any[] {
+/** How many historical rows a document predicate refused because the row carried no document. */
+export interface TierDocumentStats { refusedNoDocument: number }
+
+/**
+ * The residual filters that read the normalized document: `np.<path>`, the
+ * labels map aside (`np.labels.*` reads the custom_fields map, see
+ * filterTierRows). Every spelling of a document-backed ExNorm field — the
+ * canonical name, the CIM short name, the aliases — resolves to such a path
+ * (normalizeField), so this is the whole set.
+ */
+export function documentTierFilters(filters: Filter[]): Filter[] {
+  return filters.filter(f => typeof f.field === "string" && f.field.startsWith("np.") && f.field.length > 3 && !f.field.startsWith("np.labels."));
+}
+
+/**
+ * One document predicate against one row's document, with the hot tier's
+ * array semantics (buildCondition's `np.` branch): a positive operator holds
+ * when ANY member of an array node satisfies it, a negation when NO member
+ * does, and a path the document lacks satisfies a negation only — the same
+ * NULL-inclusive complement the SQL path applies. Reads the path the way the
+ * pipes do (readPayloadPath), so `where` and `table` agree on the value.
+ */
+export function documentFilterMatches(doc: unknown, f: Filter): boolean {
+  const v = readPayloadPath(doc, f.field.slice(3));
+  const one = (x: unknown) => applyInMemoryFilter({ [f.field]: x }, f);
+  if (!Array.isArray(v)) return one(v);
+  if (v.length === 0) return one(undefined);
+  return isNegatedFilterOperator(f.operator) ? v.every(one) : v.some(one);
+}
+
+/**
+ * The normalized document on a historical-tier row. ClickHouse and Parquet
+ * hand it back as JSON text in `normalized_payload` ('' when the row has none —
+ * written before the column existed, or by a writer that produces no
+ * document); legacy NDJSON rows carry the object. Anything unreadable is no
+ * document.
+ */
+export function tierDocument(r: any): Record<string, unknown> | undefined {
+  const v = r?.normalized_payload ?? r?.normalizedPayload;
+  if (v == null || v === "") return undefined;
+  if (typeof v === "object") return Array.isArray(v) ? undefined : v;
+  if (typeof v !== "string") return undefined;
+  try {
+    const o = JSON.parse(v);
+    return o != null && typeof o === "object" && !Array.isArray(o) ? o : undefined;
+  } catch { return undefined; }
+}
+
+/**
+ * Say in the plan what a document predicate could not evaluate. A row with no
+ * document is REFUSED rather than passed: passing it is the over-inclusion
+ * this replaces (every historical row, presented as filtered); refusing it
+ * silently would hide that older rows exist which the predicate never saw. So
+ * the count and the fields go in the reason, and the answer is marked
+ * incomplete, since a refused row might have matched.
+ */
+export function noteDocumentRefusals(plan: ExQLResult["plan"] | undefined, stats: TierDocumentStats, filters: Filter[]): void {
+  if (!plan || stats.refusedNoDocument === 0) return;
+  const fields = [...new Set(filters.map(f => f.field.slice(3)))].join(", ");
+  const n = stats.refusedNoDocument;
+  plan.reason += `; ${n} historical row${n === 1 ? "" : "s"} carried no normalized document and could not be evaluated against ${fields} — not in the result (rows written before the document reached this tier, or by a writer that produces none)`;
+  plan.incomplete = true;
+}
+
+export function filterTierRows(rows: any[], filters: Filter[], documentStats?: TierDocumentStats): any[] {
   // `_cidr` (net:/cidr:/ip:X/N) isn't a verbatim row field — applied below as an
   // in-memory subnet containment over either IP. Without this a long-range
   // `net:10.0.0.0/24` returned every historical row regardless of subnet.
   const cidrFilters = filters.filter(f => f.field === "_cidr");
   const safe = filters.filter(f => SAFE_TIER_FILTER_FIELDS.has(f.field));
+  // Document predicates (`np.<path>`): evaluated against the row's normalized
+  // document with the hot tier's semantics (documentFilterMatches). A row
+  // without a document cannot satisfy one and is refused and counted — the
+  // caller puts the count in the plan. Before this they were skipped, so a
+  // long-range `where process.name = cmd.exe` returned every historical row.
+  const documentFilters = documentTierFilters(filters);
   // Custom-field predicates (np.labels.<name>). Applied against the row's
   // customFields map — present on CH rows when the query filtered on custom
   // fields (the column is selected on demand). Rows WITHOUT the map pass
@@ -8432,7 +8535,7 @@ export function filterTierRows(rows: any[], filters: Filter[]): any[] {
   // than wrongly excluding when a tier can't answer a predicate.
   const labelFilters = filters.filter(f =>
     typeof f.field === "string" && f.field.startsWith("np.labels.") && f.field.length > 10);
-  if (safe.length === 0 && cidrFilters.length === 0 && labelFilters.length === 0) return rows;
+  if (safe.length === 0 && cidrFilters.length === 0 && labelFilters.length === 0 && documentFilters.length === 0) return rows;
 
   // The `ip:X` shortcut pushes an equal-valued sourceIp/destinationIp PAIR meaning
   // "X as source OR destination" — the hot/warm SQL path OR-joins it. Applied as a
@@ -8470,6 +8573,14 @@ export function filterTierRows(rows: any[], filters: Filter[]): any[] {
         const key = lf.field.slice(10);
         if (!applyInMemoryFilter({ [lf.field]: (r.customFields as Record<string, unknown>)[key] }, lf)) return false;
       }
+    }
+    if (documentFilters.length > 0) {
+      const doc = r.normalizedPayload;
+      if (doc == null || typeof doc !== "object") {
+        if (documentStats) documentStats.refusedNoDocument++;
+        return false;
+      }
+      for (const df of documentFilters) if (!documentFilterMatches(doc, df)) return false;
     }
     return true;
   });
