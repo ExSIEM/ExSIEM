@@ -3,6 +3,137 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1385.0] - 2026-10-14
+
+### Detection — the Microsoft 365 tenant
+
+Fifteen Entra and Exchange records — device code, Temporary Access Pass, federation
+settings, consent, GDAP, `elevateAccess`, app secrets, Security Defaults, cross-tenant
+access, PIM, mailbox audit bypass, mailbox delegation — were probed against the whole
+rule library before anything was touched. Eleven were already covered, several by rules
+written in earlier passes. Four reached nothing. Then the **benign** counterparts were
+probed, which is where the worse finding was: two rules alert on an ordinary working day.
+
+**Four records nothing read.**
+
+- **A device-code sign-in is now read at all.** Device-code phishing is the commonest
+  Entra account takeover in the field: the victim is sent a genuine Microsoft page and a
+  short code, so there is no credential to guess, no lookalike domain to block, and the
+  sign-in that results is a *success* from the attacker's machine. No rule in the library
+  read the authentication protocol. The new rule reads the protocol **and the client**,
+  because device code is a legitimate grant for input-constrained devices: a warehouse
+  scanner enrolling through the Intune Company Portal is what it was designed for, and
+  `az login --use-device-code` on a headless build server is an ordinary engineering
+  workflow. Azure CLI and PowerShell app ids were considered and deliberately left out
+  for that reason. What has no routine explanation is the **Windows authentication
+  broker** — the client that acquires a device's Primary Refresh Token — being driven
+  through a flow whose purpose is to authenticate on a different machine. The broker
+  signing in the ordinary way is in the benign corpus, because it does that on every
+  Windows device all day; so is the pending poll (`errorCode 50199`), which is what a
+  victim produces while still reading the mail.
+
+- **A partner being given administrative control of the tenant.** `Approve delegated
+  admin relationship request` reached nothing, in any spelling, although it is the
+  broadest grant a tenant can make: the partner's own staff get roles here, and the audit
+  trail for what they do lives in *their* tenant. One compromised reseller reaches every
+  customer at once. Both sides of the handshake are read, legacy DAP included.
+  Terminating or declining a relationship shares every noun with the grant and stays
+  quiet — that is in the corpus too.
+
+- **Security Defaults switched off**, and **an authentication method disabled
+  tenant-wide**. Both remove a control from every account at once. Three rules looked as
+  though they should have read them and none does: the conditional-access rule is scoped
+  to conditional-access policies, which Security Defaults is not; the per-user MFA rule
+  needs an MFA noun beside the verb and is about one account. Adding a branch to the
+  conditional-access rule would have been the same mistake as the `systemctl` branch
+  removed from "Windows Service Installed (7045)" last release — the alert would name a
+  policy type the record is not. The authentication-method branch requires the record's
+  **new** value, because these records carry both states and a pattern reading
+  `policy … disabled` matches a method being *enabled* just as well.
+
+### Two rules that fired on an ordinary working day
+
+- **`Azure MFA Registration from Suspicious Location` fired on 100% of MFA enrolments,
+  at critical.** A previous release made this rule reachable by naming the address field
+  as vendors spell it. That fixed the wrong half: `\w{0,10}ipAddress` is satisfied by the
+  field being **present**, and every Entra audit record carries
+  `initiatedBy.user.ipAddress`. Measured — a new starter enrolling the Authenticator app
+  from the office address fired it on both ingest paths, as did the same record carrying
+  `countryOrRegion: US`. The rule next door had already made this call and written it
+  down: `Device Registration for MFA Bypass` reads an *admin* registering a method on
+  someone else's account and says of the self-service case that "a user enrolling their
+  own MFA is a new starter, and a rule that fires on that is noise every Monday". Two
+  rules on one event reaching opposite conclusions, and the louder one was wrong.
+
+  The location requirement is now a **verdict about the location** rather than a field
+  name: Okta's Behavior Detection returning New Geo-Location POSITIVE, Entra Identity
+  Protection's `unfamiliarFeatures`, or a product saying new/unusual/anomalous country in
+  so many words. POSITIVE is required because those behaviours are evaluated on every
+  sign-in and come back NEGATIVE all day — the corpus already had two decoys for exactly
+  that, and now has a third.
+
+- **`Password Spray` counted three more Entra interrupt codes as guesses at a password.**
+  The negation already excluded ten of them with the reasoning recorded; these three were
+  missing. `50199` (CmsiInterrupt) is also what the device-code flow emits while it
+  waits, so every device-code sign-in in the estate fed a **critical** rule whose
+  threshold is ten distinct users; `50173` (FreshTokenNeeded) is what a password change
+  produces for every one of that user's clients; `50143` is a session mismatch. Measured
+  on three benign records from one office address: all three were counted.
+
+### An honest loss of one scenario
+
+`MFA method registered from an unexpected country` is now reported as **MISSED** by the
+efficacy suite, and the scenario is left in place saying so. Nothing in that record names
+a country — it is a user registering a phone-app method with an address attached — and
+the only rule that "detected" it was the one that also fired on every new employee.
+Self-service registration cannot be told from a new starter without a per-tenant
+geo baseline, which the engine does not have; the fix is a home-country reference set,
+not a broader rule, and the comment above the scenario says so to whoever reads the
+number next. The Okta form, where the identity provider *has* said the location is new,
+replaces the companion scenario and is detected.
+
+### A rule two sessions fixed on the same day
+
+`Ransomware Pre-Deployment Reconnaissance` counts three of anything in its pattern inside
+thirty minutes, TENANT-WIDE, at critical — and `vssadmin list shadows /for=C:` is the
+first thing every Windows backup product does. Three servers each taking their nightly
+backup was therefore "Pre-Ransomware Deployment Reconnaissance". Another session found it
+from the same threshold-bench finding on the same day, and this release is the merge of
+both answers rather than a contest between them.
+
+**Their exclusion, kept verbatim**, because it is stricter: it requires the backup
+product or the task engine to be running *from its installed location* (Program Files,
+System32), so a copy of `VeeamAgent.exe` dropped in a temp directory is not excused. The
+exclusion this branch had read the product's name anywhere in the acting or parent field,
+which would have excused that copy.
+
+**Two branches removed, which is this branch's half**, and both were measured rather than
+judged: `Get-ItemProperty.*backup` matched a monitoring script asking when the last backup
+ran, on a record with **no parent at all** — a PowerShell transcript carries none, so the
+parent exclusion cannot reach it; and `wbadmin.*list.*backup` matches **no real
+invocation**, because Windows Server Backup's subcommands are `get versions`, `get items`
+and `get status`, never `list`. `net use … backup-server` was restored after an earlier
+revision of this branch removed it: mapping the backup share from an unknown parent is
+real reconnaissance, the routine case carries the task engine as its parent, and removing
+it would have discarded a detection the other session had just made sound.
+
+The remaining branches no longer cross a whole log line. Removing the two-token branches
+left the rule with nothing but `A.*B.*C` chains, which tipped it into the prose-chain
+audit's class — 284 against a baseline of 283, a count that may only shrink. Bounding the
+gaps answered that without an argument about the baseline, and an unanchored `.*X.*Y` is
+the degree-2 shape this repository's own ReDoS notes measure at seconds per line.
+Measured after all of it: **0 of 1,058** benign templates can feed the rule, and the three
+attack cases still fire, including ransomware naming Veeam in a path while destroying its
+backups.
+
+The intermittency is recorded rather than explained. Before the fix the rule fired in one
+run of three; afterwards one unnamed rule fired in one run of twelve, and the three
+`policy` alerts were identical in every run. The efficacy replay was the obvious suspect —
+1,472 attack records through the live pipeline immediately before the bench — and a
+direct test of that sequence came back clean twice, so it is not the explanation. What is
+not in doubt is the pattern-level exposure, which is measured from source rather than from
+a replay: three benign templates matched this rule before and none does now.
+
 ## [2.1384.0] - 2026-10-14
 
 ### Fixed
