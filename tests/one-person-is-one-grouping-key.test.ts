@@ -178,9 +178,13 @@ console.log("\none person is one grouping key\n");
   const np = normalizeParsedLine(parseLogLine(line) as any, undefined, line);
   const WANT: Array<[string, unknown]> = [
     ["user.name", "helpdesk1"],
-    ["user.domain", "CORP"],
+    // Canonical, not as the record spelled it: an AD/NetBIOS domain is
+    // case-insensitive, and `CORP` from fourteen Windows parsers beside `corp`
+    // from another source was one domain filed as two. See
+    // tests/one-entity-one-spelling-where-the-spec-says-so.test.ts.
+    ["user.domain", "corp"],
     ["user.target.name", "svc_backup"],
-    ["user.target.domain", "ACME"],
+    ["user.target.domain", "acme"],
   ];
   for (const [p, v] of WANT) ok(get(np, p) === v, `5: normalized ${p} = ${JSON.stringify(v)} (got ${JSON.stringify(get(np, p))})`);
 }
