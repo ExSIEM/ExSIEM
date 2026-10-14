@@ -115,6 +115,12 @@ const STR_PROBE: Record<string, string> = {
   // A direction is one of ECS's own seven values — `dir` is usually a DIRECTORY
   // and `Incoming` and `inbound` were two grouping keys for one direction.
   "network.direction": "inbound",
+  // …and three more published vocabularies: ECS's three outcomes, the IANA HTTP
+  // method registry, and RFC 5424's facility keywords. Each was stored as the
+  // record spelled it, so `Success`/`success`/`SUCCESS` and `GET`/`get`/`Get`
+  // were three grouping keys apiece.
+  "event.outcome": "failure", "http.request.method": "POST",
+  "log.syslog.facility.name": "authpriv",
 };
 const strProbe = (f: { name: string }): string => STR_PROBE[f.name] ?? PROBE;
 const getByPath = (o: any, p: string): unknown => p.split(".").reduce((c: any, k) => (c == null ? undefined : c[k]), o);
@@ -328,6 +334,24 @@ async function main(): Promise<void> {
       const tp = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", ...rec }).normalizedPayload, "network.transport");
       ok(tp({ proto: "http" }) === undefined, "an application protocol is not a transport");
       ok(tp({ proto: "tcp" }) === "tcp", "…while a transport is");
+      const oc = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", ...rec }).normalizedPayload, "event.outcome");
+      ok(oc({ outcome: "Success" }) === "success" && oc({ outcome: "SUCCESS" }) === "success",
+        "Success, SUCCESS and success are ONE outcome, not three grouping keys");
+      ok(oc({ outcome: "allowed" }) === undefined, "…while a verdict word is not an outcome at all");
+      {
+        // …and refusing it loses nothing: the same key feeds event.action, which
+        // is where ECS puts a verdict.
+        const np: any = norm.normalizeLog({ some_marker_zz: "m", outcome: "allowed" }).normalizedPayload;
+        ok(getByPath(np, "event.action") === "allowed", "…because it still reaches event.action from the same key");
+      }
+      const hm = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", ...rec }).normalizedPayload, "http.request.method");
+      ok(hm({ method: "get" }) === "GET" && hm({ method: "Get" }) === "GET", "get, Get and GET are ONE method");
+      ok(hm({ method: "tools/call" }) === undefined, "…while a JSON-RPC method name is not an HTTP method");
+      ok(hm({ method: "google.cloud.bigquery.v2.JobService.InsertJob" }) === undefined, "…nor a GCP audit methodName");
+      ok(hm({ method: "PURGE" }) === "PURGE", "…and a cache-invalidation method a real proxy writes still lands");
+      const fac = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", ...rec }).normalizedPayload, "log.syslog.facility.name");
+      ok(fac({ facility: "my-facility" }) === undefined, "a word of the source's own is not a syslog facility");
+      ok(fac({ facility: "AuthPriv" }) === "authpriv", "…while a keyword from RFC 5424 lands, case folded");
       ok(String(at({ "sc-status": "403" })) === "403", "…while a real status lands");
     }
     const nothing = norm.normalizeLog({ some_marker_zz: "m" }).normalizedPayload;

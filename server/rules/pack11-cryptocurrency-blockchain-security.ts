@@ -645,59 +645,36 @@ export const RULES_PACK11: SeedRule[] = [
   },
   {
     name: "Ransomware Pre-Deployment Reconnaissance",
-    description: "Three shadow-copy enumerations or destructions inside thirty minutes, where the acting process is not a backup product. Backup IDENTIFICATION is deliberately not read: asking which backups exist is how an administrator checks them, and no single record tells that apart from an attacker finding them.",
+    description: "Three shadow-copy enumerations, destructions or backup-share maps inside thirty minutes, from an interactive or unknown parent. A backup product (Veeam, Backup Exec, Acronis, Commvault, NetBackup, the Windows backup engine) and a scheduled task (taskeng/svchost parent) enumerate shadow copies and map the backup share as a matter of routine; counted tenant-wide, three such lines in thirty minutes fired this critical on an attack-free day (threshold false-positive benchmark, 2026-10-13). Those parents are excluded when they run from their installed location — a copy dropped in a user or temp directory is not. Their DESTRUCTIVE commands are still caught by Shadow Copy Deletion and the recovery-destruction rules. Backup IDENTIFICATION is deliberately not read: asking which backups exist is how an administrator checks them.",
     ruleType: "sequence",
     conditions: [
-      // THREE BRANCHES REMOVED, AND TWO OF THEM WERE MEASURED FIRING. This rule counts
-      // three matches inside thirty minutes, TENANT-WIDE, at critical, so one benign
-      // template at an ordinary rate fills its window by itself.
+      // TWO SESSIONS FOUND THIS RULE ON THE SAME DAY, FROM THE SAME BENCH FINDING, and
+      // this is the merge of both answers. The parent-process exclusion below is the
+      // other session's and is kept verbatim, because it is stricter than the one this
+      // branch had: it requires the backup product or the task engine to be running
+      // FROM ITS INSTALLED LOCATION (Program Files, System32), so a copy of
+      // VeeamAgent.exe dropped in a temp directory is not excused. The two branches
+      // removed here are this branch's contribution, and both were measured:
       //
-      //   net.*use.*backup.*server      `net use Z: \\backup-server\archive` — the most
-      //                                 ordinary line in a backup script. Proven by the
-      //                                 threshold bench: this template alone tipped the
-      //                                 rule, which is why it fired in one run of three.
-      //   Get-ItemProperty.*backup      ANY registry read whose path mentions backup. A
-      //                                 monitoring script asking when the last backup
-      //                                 ran matched it.
-      //   wbadmin.*list.*backup         matches no real invocation at all. Windows
-      //                                 Server Backup's subcommands are `get versions`,
-      //                                 `get items` and `get status` — never `list` — so
-      //                                 this branch could not fire on the product it
-      //                                 names, and the spelling that WOULD fire
-      //                                 (`wbadmin get versions`) is an administrator
-      //                                 checking backups from a prompt, where the
-      //                                 backup-product exclusion cannot help because
-      //                                 the acting process is cmd.
+      //   Get-ItemProperty.*backup   ANY registry read whose path mentions backup. A
+      //                              monitoring script asking when the last backup ran
+      //                              matched it — and a PowerShell transcript carries no
+      //                              parent at all, so the exclusion below cannot reach
+      //                              it. Proven on a parentless record.
+      //   wbadmin.*list.*backup      matches no real invocation. Windows Server Backup's
+      //                              subcommands are `get versions`, `get items` and
+      //                              `get status` — never `list` — so the branch could
+      //                              not fire on the product it names, and the spelling
+      //                              that WOULD fire is an administrator checking
+      //                              backups from a prompt.
       //
-      // What is left is shadow-copy activity, which is the signal this rule is named
-      // for. Backup identification is not separable from backup administration in one
-      // record, so the description no longer claims it.
-      { field: "message", operator: "regex", value: "(?i)(vssadmin.*list.*shadows|wmic.*shadowcopy.*query|vssadmin.*delete.*shadows|bcdedit.*recovery.*delete)" },
-      // A BACKUP PRODUCT IS NOT THE ATTACKER — the third rule in three releases to need
-      // this said in its own vocabulary. `vssadmin list shadows /for=C:` is the FIRST
-      // THING every Windows backup product does, read-only and SYSTEM-scheduled, and
-      // this rule counts three of anything in its pattern inside thirty minutes,
-      // TENANT-WIDE, at CRITICAL. Three servers each taking their nightly backup is
-      // therefore "Pre-Ransomware Deployment Reconnaissance", and a nightly job across
-      // three volumes on one server is too.
-      //
-      // Measured honestly, and the measurement is worth recording because it is
-      // marginal rather than certain: on the shipped benign corpus this fired in ONE of
-      // THREE runs of the same templates — once in the release sweep and not in two
-      // re-runs, with and without a reseed, so the cooldown is not the explanation. A
-      // rule that sits one event either side of its own threshold on an ordinary day
-      // will fire on a busy one, which is why this is a defect and not noise in the
-      // instrument. The previous release recorded this same rule as never appearing in
-      // the threshold bench's firing list; adding thirteen benign templates was enough
-      // to tip it, which is the clearest statement of how little headroom it had.
-      //
-      // The product must be the ACTING or PARENT process, not merely mentioned: a
-      // ransomware operator deliberately names Veeam while destroying its backups, and
-      // a record whose command line contains `veeam` must not become unreadable. The
-      // destructive branches (`vssadmin delete shadows`, `bcdedit recovery delete`) are
-      // owned at threshold 1 by `Shadow Copy Deletion` and `Windows Boot Configuration
-      // Modified`, so nothing is lost where the same exclusion applies there.
-      { field: "message", operator: "not_regex", value: "(?i)(?:ParentImage|ParentProcess|\\bImage|\\bexe|\\bcomm|process_?name)[\"'=:\\s][^\\n]{0,80}\\b(?:veeam|acronis|backupexec|commvault|networker|bacula|restic|veritas|datto|shadowprotect|altaro|nakivo|macrium|arcserve|cohesity|rubrik|wbengine|sqlwriter)\\b" },
+      // `net use … backup-server` is KEPT, where an earlier revision of this branch
+      // removed it: mapping the backup share from an unknown parent is real
+      // reconnaissance, and the routine case carries the task engine as its parent,
+      // which the exclusion reads. Removing it would have thrown away a detection the
+      // other session had just made sound.
+      { field: "message", operator: "regex", value: "(?i)(vssadmin.*list.*shadows|net.*use.*backup.*server|wmic.*shadowcopy.*query|vssadmin.*delete.*shadows|bcdedit.*recovery.*delete)" },
+      { field: "message", operator: "not_regex", value: "(?i)(?:ParentImage\\W{0,4}|parent=)[A-Za-z]:\\\\(?:Windows\\\\System32\\\\(?:taskeng|svchost|wbengine)|Program Files(?: \\(x86\\))?\\\\[^\\r\\n:\"=]{0,160}\\\\(?:VeeamAgent|Veeam\\.Backup\\.\\w+|VeeamBackupSvc|BackupExec|beremote|Acronis\\w*|cvd|bpbkar|NetBackup\\w*))\\.exe" },
     ],
     ruleLogic: { threshold: 3 },
     timeWindowMinutes: 30,

@@ -59,7 +59,7 @@ import { claudeService } from "../claudeService";
 import { aiModelProvider, AI_TASK_TYPES, type AITaskType } from "../aiModelProvider";
 import { parseNlSearchIntent, NL_SEARCH_SYSTEM_PROMPT, levelTokenToStored } from "../lib/nlSearchIntent";
 import { executeNlIntentSearch, type NlSearchOutcome } from "../nlSearchExecutor";
-import { getBudgetStatus, setMonthlyBudget } from "../aiTokenBudget";
+import { getBudgetStatus, setMonthlyBudget, isOverBudget } from "../aiTokenBudget"; import { isTaskAllowedForUser } from "../aiTaskAcl";
 import {
   logIngestionSources,
   alerts,
@@ -226,7 +226,7 @@ const alertCreateSchema = z.object({
   category: z.enum(['malware', 'intrusion', 'phishing', 'dos', 'data_exfil', 'policy_violation', 'reconnaissance', 'other']),
   sourceRuleId: z.string().uuid().optional(),
   mitreTechniqueIds: z.array(z.string()).optional(),
-  threatScore: z.number().min(0).max(100).optional(),
+  threatScore: z.number().min(0).max(10).optional(), // the column is 0–10 (shared/schema.ts); 0–100 was stored raw beside the pipeline's 9/7/5 (2026-10-13)
   confidenceScore: z.number().min(0).max(100).optional(),
 });
 
@@ -5286,11 +5286,9 @@ router.post("/ai-task-assignments/:taskType/test", isAuthenticated, requireAdmin
     const latencyMs = Date.now() - startedAt;
 
     if (!result?.content) {
-      return res.json({
-        success: false,
-        latencyMs,
-        message: "No model answered for this task. Assign an enabled model, or check the endpoint / API key.",
-      });
+      // chat() returns null for a budget or task-restriction denial as well as for a dead endpoint; "check the API key" sent an operator to the wrong place (2026-10-13).
+      const denied = userId && !(await isTaskAllowedForUser(userId, taskType)) ? "your account is not allowed to use this task (AI task restrictions)" : tenantId && await isOverBudget(tenantId) ? "the tenant is over its monthly AI token budget" : null;
+      return res.json({ success: false, latencyMs, message: denied ? `No model was called: ${denied}.` : "No model answered for this task. Assign an enabled model, or check the endpoint / API key." });
     }
     return res.json({
       success: true,

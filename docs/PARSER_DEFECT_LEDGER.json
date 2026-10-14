@@ -3665,6 +3665,27 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "My own decoration, twice, both caught by sabotaging the lines individually. (a) The DNS query-type and response-code captures narrowed the CHARACTER CLASS (`[A-Za-z][A-Za-z0-9]{0,9}`) before the registry was consulted, so the corpus's `response_code=403` and `record_type=login_credential` were excluded by the shape and sabotaging either registry left the gate GREEN. A closed registry is the real rule and an incidental character class is a brittle stand-in, so the captures are now permissive and the registries do the refusing \u2014 sabotaging the rcode registry now reddens 6 assertions. (b) A `!/^\\d{1,2}$/` check on the GCP project was unreachable, because _RAW_CLOUD_PROJECT's own length requirement already excludes a two-character value; it is gone and the gate reddens when that requirement is widened instead. Also pinned the query-type registry at BOTH layers \u2014 the harvest's and the normalizer read site's \u2014 since each refused the Keeper value alone and an assertion only one satisfies cannot fail for the other."
+    },
+    {
+      "id": "one-machine-seen-by-three-sensors-was-two-assets",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Swept across every string column in the normalised payload, 47 concepts in the 3,255-record corpus are stored under more than one spelling \u2014 the defect this repo has fixed six times one column at a time. THE SPLITS ARE CROSS-SOURCE, which is both what makes them worth fixing and what rules out fixing them parser by parser: `WEB01` comes from the Azure parser while `web01` comes from authlog and syslog3164-bsd (one machine, three sensors, two assets \u2014 \"everything that happened on web01\" returns the Linux records and misses the Azure ones); `FIN-WS-2214.corp.example` comes from Sysmon and Cisco AMP while `fin-ws-2214.corp.example` comes from Defender (three endpoint products on one workstation, split in two, which is precisely the correlation a SIEM exists to do); `CORP` comes from fourteen Windows-family parsers. Folded where the SPECIFICATION says case does not distinguish: hostnames (`host.name`, `host.hostname`, `source.domain`, `destination.domain`) because RFC 4343 makes DNS case-insensitive; `user.domain` because an AD/NetBIOS domain is; the DOMAIN HALF of an email principal because RFC 5321 \u00a72.4 makes the domain case-insensitive and the local part NOT; and `file.extension`, matching what url.extension already does. 232 records canonicalised, 47 split concepts down to 38. THE VENDOR'S CASING IS NOT LOST: only the normalised ECS column changes, and the parser's own flat `hostname` column is untouched on all 3,255 records, so an asset view still shows `WIN10-FIN-04` while the column correlation reads holds one value per machine."
+    },
+    {
+      "id": "a-bare-username-and-an-api-name-are-not-folded",
+      "severity": "medium",
+      "status": "dismissed",
+      "hasRealisticFixture": true,
+      "note": "NOT FIXED, deliberately, and pinned so a later round does not 'finish the job'. (a) A BARE USERNAME: `APPUSER` and `appuser` differ on 18 records, but a Unix account is case-SENSITIVE and those may be two accounts. Grouping is unaffected either way \u2014 resolveGroupKey already lower-cases \u2014 so what splits is the distinct count, and merging two real accounts to fix a count is the worse trade. (b) `event.action`: eight concepts differ, but the column holds two kinds of thing \u2014 the house verdict vocabulary AND 49 distinct cloud API names where the casing IS the identifier (`ConsoleLogin`, `AssumeRole`, `GetObject`, `MailItemsAccessed`, `MICROSOFT.COMPUTE/VIRTUALMACHINES/WRITE`). Lower-casing destroys the identifier and breaks any rule matching one. Collapsing separators as well would be worse still: the Windows event-id table deliberately writes hyphenated action names (`dns-query`, `logon-failed`, `ntlm-authentication`) that other gates pin by literal. Both refusals are sabotage-tested: over-folding the principal reddens 2 assertions and over-folding the action reddens 1."
+    },
+    {
+      "id": "the-fold-was-checked-against-the-rule-engine-before-shipping",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "A canonicalisation changes what rules see, so the rule side was measured rather than assumed. `evaluateCondition` lower-cases BOTH sides for `contains`, `starts_with` and `ends_with`, and `resolveGroupKey` lower-cases for grouping, so neither is affected by the fold. But `equals`, `not_equals` and `regex` compare case-SENSITIVELY (`posValue === cond.value`), so a rule matching `FIN-DC-01` by literal would change verdict \u2014 and a sweep of the shipped rule set found NO condition doing an exact or regex match on a host- or domain-like field with an upper-case literal, so no shipped rule changes. The gate keeps it that way, because the next such rule would otherwise be broken silently by the fold rather than loudly at review. Stated plainly: a USER-authored `equals \"WEB01\"` would stop matching \u2014 it was already matching 1 record of 16 before this, which is the same defect seen from the rule side. Over the whole corpus 71 field resolutions changed, every one a case-fold of a hostname or domain, and none became empty."
     }
   ]
 }

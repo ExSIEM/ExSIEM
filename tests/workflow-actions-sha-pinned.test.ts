@@ -98,6 +98,60 @@ console.log("\n── the pins are maintained, not just set ──");
     `…on a schedule (got ${JSON.stringify(gha?.schedule?.interval)})`);
 }
 
+console.log("\n── and the TOOLS a workflow installs at run time ──");
+{
+  // THE SAME ARGUMENT, ONE LAYER DOWN. A `uses:` tag is "a pointer its
+  // publisher can move"; `apt-get install -y shellcheck` is a pointer the
+  // RUNNER IMAGE moves, on GitHub's schedule rather than this repository's. The
+  // failure is worse than an action's, because it lands on whichever commit
+  // happens to be pushed after the image rolls: measured over the 35 scripts
+  // ci.yml scans, shellcheck 0.9.0 reports nothing and 0.10.0 reports 24
+  // SC2319, so the lane would have gone red for every session at once with
+  // nothing in the diff to explain it.
+  //
+  // So a scanner is installed the way gitleaks is: a release pinned by version
+  // with its checksum verified, or a package manager given an exact version.
+  const SCANNERS = ["shellcheck", "gitleaks", "semgrep", "trivy", "hadolint", "checkov", "grype", "syft"];
+  const runText = (f: string): string => {
+    // Every `run:` body, taken from the parsed YAML so a spelling the line scan
+    // does not recognise cannot hide an install.
+    const doc: any = loadYaml(readFileSync(join(WF_DIR, f), "utf8"));
+    const out: string[] = [];
+    for (const job of Object.values<any>(doc?.jobs ?? {})) {
+      for (const step of job?.steps ?? []) if (typeof step?.run === "string") out.push(step.run);
+    }
+    return out.join("\n");
+  };
+  let installs = 0;
+  for (const f of files) {
+    const text = runText(f);
+    for (const tool of SCANNERS) {
+      // An install, not a mere mention: the tool name next to a package
+      // manager, or a release tarball fetched for it.
+      const apt = new RegExp(`apt(?:-get)?\\s+install[^\\n]*\\b${tool}\\b`, "i").test(text);
+      const pip = new RegExp(`pip3?\\s+install[^\\n]*\\b${tool}\\b`, "i").test(text);
+      const rel = new RegExp(`releases/download[^\\n]*${tool}`, "i").test(text);
+      if (!apt && !pip && !rel) continue;
+      installs++;
+      // apt has no pin that survives an image bump: the package VERSION string
+      // is the image's, so `=x.y.z-1` breaks on the next image rather than
+      // pinning to anything this repository reviewed.
+      ok(!apt, `${f}: ${tool} is not installed from apt (an image-managed version is not a pin)`);
+      if (pip) {
+        ok(new RegExp(`\\b${tool}==\\d+\\.\\d+`, "i").test(text),
+          `${f}: ${tool} is pip-installed at an exact version (${tool}==X.Y.Z)`);
+      }
+      if (rel) {
+        const ver = new RegExp(`${tool}_?VERSION=\\d+\\.\\d+`, "i").test(text);
+        const sha = new RegExp(`${tool}_?SHA256=[0-9a-f]{64}`, "i").test(text) && /sha256sum\s+-c/.test(text);
+        ok(ver, `${f}: ${tool}'s release is pinned by version (a ${tool.toUpperCase()}_VERSION)`);
+        ok(sha, `${f}: …and its checksum is declared and VERIFIED (sha256sum -c)`);
+      }
+    }
+  }
+  ok(installs >= 2, `${installs} run-time scanner install(s) were checked — the gate is looking at something`);
+}
+
 console.log(`\n  Action pinning: ${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("\nFAILURES:\n - " + fails.join("\n - ")); process.exit(1); }
 console.log("✅ Every third-party action runs at a reviewed commit, and Dependabot keeps those commits current.");

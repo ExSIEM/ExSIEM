@@ -391,8 +391,14 @@ async function main() {
   });
   const { registerRoutes } = await import("../server/routes");
   const { ensureCaseTables, registerCaseRoutes } = await import("../server/caseRoutes");
+  // Resolving a case credits the analyst through soc_analyst_metrics, a table
+  // registerSOCGamificationRoutes creates at server boot and registerRoutes does
+  // not. Without it every resolve in the 2026-10-13 run logged a failed credit
+  // (off the request path, so the latencies were real — the side effect was not).
+  const { ensureTables: ensureSocGamificationTables } = await import("../server/socGamificationRoutes");
   const { pool: serverPool } = await import("../server/db");
   await ensureCaseTables();
+  await ensureSocGamificationTables();
   await registerRoutes(app as any);
   registerCaseRoutes(app as any);
   const server = app.listen(0, "127.0.0.1");

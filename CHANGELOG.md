@@ -3,6 +3,23 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1384.0] - 2026-10-14
+
+### Fixed
+
+- **One machine seen by three sensors was two assets.** Swept across every string column, 47 concepts in the 3,255-record corpus were stored under more than one spelling. The splits are *cross-source*, which is what makes them worth fixing and what rules out fixing them parser by parser: `WEB01` comes from the Azure parser while `web01` comes from authlog and syslog3164-bsd, so "everything that happened on web01" returned the Linux records and missed the Azure ones; `FIN-WS-2214.corp.example` comes from Sysmon and Cisco AMP while Defender writes it lower-cased — three endpoint products on one workstation, split in two.
+- **Folded where the specification says case does not distinguish**: hostnames (`host.name`, `host.hostname`, `source.domain`, `destination.domain`) because RFC 4343 makes DNS case-insensitive; `user.domain` and `user.target.domain` because an AD/NetBIOS domain is; the *domain half* of an email principal because RFC 5321 §2.4 makes the domain case-insensitive and the local part not; and `file.extension`, matching what `url.extension` already does. 232 records canonicalised.
+- **The vendor's casing is not lost.** Only the normalised ECS column changes — the parser's own flat `hostname` is untouched on all 3,255 records, so an asset view still shows `WIN10-FIN-04` while the column correlation reads holds one value per machine.
+
+### Deliberately not changed
+
+- **A bare username.** `APPUSER` and `appuser` differ on 18 records, but a Unix account is case-sensitive and those may be two accounts. Grouping already folds case, so what splits is a distinct count — and merging two real accounts to fix a count is the worse trade.
+- **`event.action`.** Eight concepts differ, but the column holds both the house verdict vocabulary and 49 cloud API names where the casing *is* the identifier (`ConsoleLogin`, `AssumeRole`, `GetObject`). Collapsing separators would be worse still: the Windows event-id table writes hyphenated action names that other gates pin by literal.
+
+### Verified
+
+- The rule engine was measured, not assumed. `contains`/`starts_with`/`ends_with` and grouping already fold both sides; `equals`, `not_equals` and `regex` do not — and no shipped rule does an exact or regex match on a host- or domain-like field with an upper-case literal, so no shipped rule changes verdict.
+
 ## [2.1383.0] - 2026-10-12
 
 ### Detection — the Linux server path

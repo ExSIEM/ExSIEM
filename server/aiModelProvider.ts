@@ -523,78 +523,80 @@ export class AIModelProvider {
     return 'threat_analysis_low';
   }
 
+  /**
+   * Every usable assignment for the task, in priority order: the rows an
+   * operator wrote for THIS task, filtered to enabled assignments, enabled
+   * models the tenant may use, usable credentials and the caller's model ACL.
+   * getClientForTask takes the first; chat()'s self-heal escalates along the
+   * rest and no further — it used to append every enabled model, which reached
+   * a model whose assignment an operator had DISABLED to stop traffic to it
+   * (data residency, a compromised key) (2026-10-13). Null when the ACL could
+   * not be read: an unanswered allowlist denies.
+   *
+   * The severity subtype is derived from threatScore ONLY for a generic
+   * 'threat_analysis' request, or when a score is actually supplied. A
+   * `startsWith('threat_analysis')` match also caught callers that already named
+   * a subtype, and getThreatAnalysisTask defaults to medium when no score is
+   * present — so threat_analysis_high with no score was silently served the
+   * MEDIUM assignment. The explicit subtype is honoured.
+   *
+   * The assignment's OWN enable flag is honoured, filtered here rather than in
+   * storage.getAiTaskAssignments because the admin list and by-id routes share
+   * that method and must still see a disabled row to re-enable it. A legacy
+   * null counts as enabled (the column defaults true).
+   */
+  async assignedConfigsForTask(
+    tenantId: string,
+    taskType: AiTaskType,
+    options?: { threatScore?: number; userId?: string | null }
+  ): Promise<AIClientConfig[] | null> {
+    const actualTask =
+      ((taskType as string) === 'threat_analysis' ||
+       (taskType.startsWith('threat_analysis') && options?.threatScore != null))
+        ? this.getThreatAnalysisTask(options?.threatScore)
+        : taskType;
+    const assignments = (await storage.getAiTaskAssignments(tenantId, actualTask))
+      .filter((a: any) => a?.isEnabled !== false);
+    const acl = await getModelAclState(options?.userId);
+    // An unreadable ACL denies. Returning here (rather than falling through to
+    // getFallbackClient) keeps the reason precise in the log; the fallback
+    // would deny too, having its own guard.
+    if (acl.status === "unavailable") return null;
+    const out: AIClientConfig[] = [];
+    for (const assignment of assignments.sort((a, b) => (a.priority || 999) - (b.priority || 999))) {
+      const model = await storage.getAiModel(assignment.modelId);
+      // Tenant lock: only a model the tenant owns or a platform-wide (null-tenant)
+      // model — never another tenant's private model, even if an assignment
+      // somehow references its id.
+      const modelTenantOk = model && (model.tenantId == null || model.tenantId === tenantId);
+      // Per-user allowlist: a restricted user can't use a model outside their
+      // grant, even if it's assigned to the task — the next assignment is tried.
+      const modelUserOk = model != null && aclFilter(acl, [model], (m) => m.id).length === 1;
+      if (model && modelTenantOk && modelUserOk && model.isEnabled && this.hasUsableCredentials(model)) {
+        out.push({
+          client: this.buildClient(model.apiKey, model.modelType, model.endpoint, model.headers),
+          model: model.name,
+          maxTokens: assignment.maxTokens || model.maxTokens || 4096,
+          temperature: assignment.temperature ?? model.temperature ?? 0.7,
+          modelName: model.displayName,
+          modelType: model.modelType,
+          systemPrompt: assignment.systemPrompt,
+          modelId: model.id,
+        });
+      }
+    }
+    return out;
+  }
+
   async getClientForTask(
     tenantId: string,
     taskType: AiTaskType,
     options?: { threatScore?: number; userId?: string | null; allowEnvironmentFallback?: boolean }
   ): Promise<AIClientConfig | null> {
     try {
-      // Derive the severity subtype from threatScore ONLY for a generic
-      // 'threat_analysis' request, or when a score is actually supplied. The
-      // previous `startsWith('threat_analysis')` also matched callers that
-      // already named a specific subtype (threat_analysis_high/critical/…), and
-      // getThreatAnalysisTask defaults to 'threat_analysis_medium' when no score
-      // is present — so a threat_analysis_high request with no score (every real
-      // caller: agenticAI, autonomousInvestigator, threat-hunt, routes) was
-      // silently served the MEDIUM assignment, a quality/safety downgrade on the
-      // highest-severity path. Honor the explicit subtype.
-      const actualTask =
-        ((taskType as string) === 'threat_analysis' ||
-         (taskType.startsWith('threat_analysis') && options?.threatScore != null))
-          ? this.getThreatAnalysisTask(options?.threatScore)
-          : taskType;
-
-      // Honour the assignment's OWN enable flag. Only `model.isEnabled` was ever
-      // checked, so an assignment toggled off through
-      // PATCH /api/siem/ai-task-assignments/:id kept routing: the API returned
-      // isEnabled:false and the UI showed it disabled while inference carried on.
-      // Worse, selection is `sort(by priority)[0]`, so a DISABLED priority-1 row
-      // SHADOWED an enabled priority-2 row for the same task — an operator
-      // stopping traffic to a cloud model (data residency, compromised key) kept
-      // shipping offence and log content to it.
-      //
-      // Filtered HERE rather than in storage.getAiTaskAssignments, because the
-      // admin list and by-id routes (productionSiem.ts) share that method and must
-      // still see a disabled row — otherwise it could never be re-enabled.
-      // Tolerates a legacy null as enabled (the column defaults true).
-      const assignments = (await storage.getAiTaskAssignments(tenantId, actualTask))
-        .filter((a: any) => a?.isEnabled !== false);
-      const acl = await getModelAclState(options?.userId);
-      // An unreadable ACL denies. Returning here (rather than falling through to
-      // getFallbackClient) keeps the reason precise in the log; the fallback
-      // would deny too, having its own guard.
-      if (acl.status === "unavailable") return null;
-
-      // Every enabled assignment in priority order, not only the first: a
-      // priority-1 row whose model is disabled, has no credentials or is denied
-      // to this user used to skip the priority-2 row entirely and drop to the
-      // generic fallback — any enabled model — which is the one thing an operator
-      // who wrote a second assignment was trying not to get (2026-10-12).
-      for (const assignment of assignments.sort((a, b) => (a.priority || 999) - (b.priority || 999))) {
-        const model = await storage.getAiModel(assignment.modelId);
-
-        // Tenant lock: only use a model the tenant actually owns or a platform-
-        // wide (null-tenant) model — never another tenant's private model, even
-        // if an assignment somehow references its id. This guarantees a tenant's
-        // AI traffic never flows to a different tenant's endpoint/key.
-        const modelTenantOk = model && (model.tenantId == null || model.tenantId === tenantId);
-        // Per-user allowlist: a restricted user can't use a model outside their
-        // grant, even if it's assigned to the task — fall through to fallback.
-        const modelUserOk = model != null && aclFilter(acl, [model], (m) => m.id).length === 1;
-        if (model && modelTenantOk && modelUserOk && model.isEnabled && this.hasUsableCredentials(model)) {
-          return {
-            client: this.buildClient(model.apiKey, model.modelType, model.endpoint, model.headers),
-            model: model.name,
-            maxTokens: assignment.maxTokens || model.maxTokens || 4096,
-            temperature: assignment.temperature ?? model.temperature ?? 0.7,
-            modelName: model.displayName,
-            modelType: model.modelType,
-            systemPrompt: assignment.systemPrompt,
-            modelId: model.id,
-          };
-        }
-      }
-
+      const assigned = await this.assignedConfigsForTask(tenantId, taskType, options);
+      if (assigned === null) return null;
+      if (assigned.length > 0) return assigned[0];
       return this.getFallbackClient(tenantId, options?.userId, options?.allowEnvironmentFallback);
     } catch (error) {
       aiLog.error(`Error getting AI client for task: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
@@ -693,7 +695,7 @@ export class AIModelProvider {
           model: process.env.CLAUDE_MODEL || 'claude-sonnet-4-6',
           maxTokens: 2000,
           temperature: 0.1,
-          modelName: 'Claude Sonnet 4.6 (Environment)',
+          modelName: `${process.env.CLAUDE_MODEL || 'Claude Sonnet 4.6'} (Environment)`, // the override, when there is one, is the model that answers
           modelType: 'anthropic'
         };
       }
@@ -732,7 +734,7 @@ export class AIModelProvider {
           model: process.env.CLAUDE_MODEL || 'claude-sonnet-4-6',
           maxTokens: 2000,
           temperature: 0.1,
-          modelName: 'Claude Sonnet 4.6 (Fallback)',
+          modelName: `${process.env.CLAUDE_MODEL || 'Claude Sonnet 4.6'} (Fallback)`,
           modelType: 'anthropic'
         };
       }
@@ -997,7 +999,13 @@ export class AIModelProvider {
     // self-heal adds the remaining enabled models as escalation targets.
     const candidates: AIClientConfig[] = [primary];
     if (options?.selfHeal) {
-      const extra = await this.listEnabledConfigs(options.tenantId, options.userId);
+      // Escalation stays inside the task's assignments when it has any (see
+      // assignedConfigsForTask); only a task with no assignment escalates across
+      // every enabled model. A single assignment therefore means single-shot.
+      const assigned = options.tenantId && options.taskType
+        ? (await this.assignedConfigsForTask(options.tenantId, options.taskType, { threatScore: options.threatScore, userId: options.userId })) ?? []
+        : [];
+      const extra = assigned.length > 0 ? assigned : await this.listEnabledConfigs(options.tenantId, options.userId);
       for (const c of extra) {
         if (c.model !== primary.model && !candidates.some(x => x.model === c.model)) candidates.push(c);
       }

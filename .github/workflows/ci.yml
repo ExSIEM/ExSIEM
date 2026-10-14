@@ -433,6 +433,21 @@ jobs:
       # the PM2 file, the login field, the ports, the secrets each path needs.
       - name: Install documents say what runs
         run: npx tsx tests/install-docs-say-what-runs.test.ts
+      # List fields match by member under their ExNorm short names, the save-time
+      # regex gate is the engine's, backtest and live agree at threshold 1, one
+      # alert score scale, ExQL compares level to stored values only.
+      - name: Rule engine reads what the picker offers
+        run: npx tsx tests/short-names-regex-gate-and-score-scale.test.ts
+      # A task's assignments are an ordered list that self-heal stays inside;
+      # Ask AI availability and the task test say why a call is refused.
+      - name: AI plane escalation and availability
+        run: npx tsx tests/ai-plane-escalation-and-availability.test.ts
+      # The benchmark harnesses measure the shipped path: the cluster drill
+      # declares DB_CLUSTER_NODE_COUNT to every node, the ingest worker runs the
+      # staging flusher and counts after staging drains, the case bench creates
+      # the gamification table the resolve path credits into.
+      - name: Benchmark harnesses run the shipped path
+        run: npx tsx tests/bench-harnesses-run-the-shipped-path.test.ts
       # Source-aware discovery registers only ExQL-queryable, typed, capped
       # fields; the extraction/inference machinery is pure and pinned here.
       - name: Field discovery (path extraction, type inference, exclusions, cap, route wiring)
@@ -1770,6 +1785,8 @@ jobs:
         run: npx tsx tests/a-field-survives-its-own-spelling.test.ts
       - name: A typed column holds a value of its type (safeProto accepted 25 of 36 non-values, safePort turned an address into its first octet)
         run: npx tsx tests/a-typed-column-holds-a-value-of-its-type.test.ts
+      - name: One entity one spelling where the spec says so (Azure's WEB01 and authlog's web01 were two assets; 47 concepts were stored under more than one spelling)
+        run: npx tsx tests/one-entity-one-spelling-where-the-spec-says-so.test.ts
       - name: Seven columns that were empty on every record (41 of 91 ingest fields were populated on none of the 3,255; these seven are named by it)
         run: npx tsx tests/seven-columns-that-were-empty-on-every-record.test.ts
       - name: One direction is one grouping key (network.transport was a copy of network.protocol and held http/kerberos/modbus; Incoming and inbound were two keys; `dir` is usually a directory)
@@ -4048,9 +4065,25 @@ jobs:
         run: |
           git ls-files '*.sh' install.sh uninstall.sh watch_seclogs logs_collect generate_seclogs mock_seclogs installer_test.sh \
             | sort -u | while read -r f; do bash -n "$f" || { echo "::error::bash -n failed: $f"; exit 1; }; done
+      # PINNED, with its checksum verified, for the reason
+      # tests/workflow-actions-sha-pinned.test.ts gives about `uses:` tags one
+      # layer up: `apt-get install shellcheck` installs whatever the runner
+      # image happens to ship, and a scanner that changes under you fails the
+      # lane on a commit that did not touch a shell script. Measured over the 35
+      # scripts this step reads: 0.9.0 (what the image ships today) reports
+      # nothing, 0.10.0 reports 24 SC2319 — so this lane was one image bump away
+      # from red for every session at once, with nothing in the diff to explain
+      # it. See the commit for what the 0.10.0 upgrade costs.
       - name: ShellCheck (severity=warning, every shell script)
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y shellcheck -qq
+          set -euo pipefail
+          SHELLCHECK_VERSION=0.9.0
+          SHELLCHECK_SHA256=700324c6dd0ebea0117591c6cc9d7350d9c7c5c287acbad7630fa17b1d4d9e2f
+          curl -sSfL -o shellcheck.tar.xz "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          echo "${SHELLCHECK_SHA256}  shellcheck.tar.xz" | sha256sum -c -
+          tar -xJf shellcheck.tar.xz "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
+          sudo install -m 0755 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" /usr/local/bin/shellcheck
+          shellcheck --version
           git ls-files '*.sh' install.sh uninstall.sh watch_seclogs logs_collect generate_seclogs mock_seclogs installer_test.sh \
             | sort -u | xargs shellcheck -S warning
       - name: Rendered nginx templates parse (installs nginx for tests/nginx-proxy-hardening.test.ts)

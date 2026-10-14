@@ -2477,10 +2477,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // (refineRuleConditions: the same isSafeRegex gate plus the inert-condition
   // refusals — tests/rule-save-refuses-inert-logic.test.ts); both arrays must
   // still run it.
+  // 2026-10-13: the gate inside the refinement is the ENGINE's (realtimePipeline
+  // .safeRegex: the nested-quantifier shape walk plus an execution budget), not
+  // customParserEngine.isSafeRegex, whose extra quantifier-count limit refused
+  // the multi-anchor shape ~1,700 shipped rules use and left them un-savable
+  // (tests/short-names-regex-gate-and-score-scale.test.ts). Both arrays still
+  // run it, and a nested quantifier is still refused.
   const crv = stripComments(read("server/correlationRuleValidation.ts"));
-  ok(/\(operator === "regex" \|\| operator === "not_regex"\) && !isSafeRegex\(value\)/.test(crv)
+  ok(/\(operator === "regex" \|\| operator === "not_regex"\) && safeRegex\(value\) === undefined/.test(crv)
      && (ps.match(/superRefine\(refineRuleConditions\)/g) || []).length >= 2,
-    "productionSiem.ts: both conditions and ruleLogic.conditions must run the isSafeRegex refinement (refineRuleConditions), else a ReDoS pattern bypasses via ruleLogic.conditions");
+    "productionSiem.ts: both conditions and ruleLogic.conditions must run the regex-safety refinement (refineRuleConditions, the engine's safeRegex), else a ReDoS pattern bypasses via ruleLogic.conditions");
 }
 
 // ── 159. Sigma-import dedup key must be a bounded walk, not JSON.stringify(DAG) ────
@@ -27084,12 +27090,14 @@ function goCaseWords(src: string, probe: string): string[] {
       "…and ransomware naming Veeam in the path while destroying its backups"],
     ['<13>Oct 11 03:01:00 SRV-FS1 Sysmon: Process Create: Image: C:\\Windows\\System32\\vssadmin.exe CommandLine: vssadmin list shadows /for=C: ParentImage: C:\\Program Files\\Veeam\\Backup\\VeeamAgent.exe User: NT AUTHORITY\\SYSTEM', false,
       "the backup agent enumerating shadows before it takes one, which is the decoy that tipped the bench"],
-    ['Sysmon: Process Create: Image: C:\\Windows\\System32\\wbadmin.exe CommandLine: wbadmin get versions ParentImage: C:\\Program Files\\Windows Server Backup\\wbengine.exe', false,
-      "…and Windows Server Backup's own engine doing the same thing"],
-    // THE THREE BRANCHES THAT WENT. Two were measured firing on the benign corpus; the
-    // third could not fire on the product it named.
-    ['<13>Oct 11 03:13:00 SRV-FS1 Sysmon: Process Create: Image: C:\\Windows\\System32\\net.exe CommandLine: net use Z: \\\\backup-server\\archive /persistent:no', false,
-      "a backup job mapping the share it writes to, which is the template that tipped the bench"],
+    ['Sysmon: Process Create: Image: C:\\Windows\\System32\\vssadmin.exe CommandLine: vssadmin list shadows ParentImage: C:\\Windows\\System32\\taskeng.exe', false,
+      "…and a scheduled task doing it, where the task engine runs from System32"],
+    // THE TWO BRANCHES THAT WENT. One was measured firing on a PARENTLESS record, which
+    // the parent exclusion cannot reach; the other could not fire on the product it named.
+    ['<13>Oct 11 03:13:00 SRV-FS1 Sysmon: Process Create: Image: C:\\Windows\\System32\\net.exe CommandLine: net use Z: \\\\backup-server\\archive /persistent:no ParentImage: C:\\Windows\\System32\\taskeng.exe User: NT AUTHORITY\\SYSTEM', false,
+      "a backup job mapping the share it writes to, from the task engine — the branch is KEPT and the parent is what excuses it"],
+    ['Sysmon: Process Create: Image: C:\\Windows\\System32\\net.exe CommandLine: net use Z: \\\\backup-server\\archive ParentImage: C:\\Users\\jdoe\\AppData\\Local\\Temp\\run.exe', true,
+      "…and the same map from a dropper in Temp, which is what keeping that branch buys"],
     ['<13>Oct 11 08:21:00 SRV-FS1 PowerShell: Get-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\WindowsBackup\\Status" -Name LastSuccess', false,
       "…and a monitoring script asking when the last backup ran, which `Get-ItemProperty.*backup` matched"],
     ['<13>Oct 11 08:11:00 SRV-FS1 Sysmon: Process Create: Image: C:\\Windows\\System32\\wbadmin.exe CommandLine: wbadmin get versions -backupTarget:\\\\nas1\\backups ParentImage: C:\\Windows\\System32\\cmd.exe User: CORP\\itadmin', false,
@@ -27100,8 +27108,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // Pinned in source, because the quiet cases above would also pass if someone widened
   // the pattern in a way that happened to miss these exact three records.
   for (const [frag, why] of [
-    ["net.*use", "mapping a share called backup-server, which is what a backup script does"],
-    ["Get-ItemProperty", "any registry read whose path mentions backup"],
+    ["Get-ItemProperty", "any registry read whose path mentions backup, which a PARENTLESS PowerShell transcript matched"],
     ["wbadmin", "a product whose subcommands are `get versions`/`get items`/`get status`, never `list`"],
   ] as Array<[string, string]>) {
     ok(!recon.raw.some((r) => r.includes(frag)),
@@ -27109,6 +27116,12 @@ function goCaseWords(src: string, probe: string): string[] {
   }
   ok(recon.raw.some((r) => /vssadmin\.\*list\.\*shadows/.test(r)),
     "935: …while shadow-copy enumeration, which the rule is named for, stays");
+  ok(recon.raw.some((r) => /net\.\*use\.\*backup\.\*server/.test(r)),
+    "935: …and so does mapping the backup share, which the parent exclusion is what makes safe");
+  // The exclusion must read the parent's INSTALLED LOCATION, not just its name: a copy
+  // of VeeamAgent.exe dropped in a temp directory is not a backup product running.
+  ok(recon.neg.some((r) => /Program Files/.test(r.source) && /System32/.test(r.source)),
+    "935: …and a backup product is excused only when it runs from where it was installed");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

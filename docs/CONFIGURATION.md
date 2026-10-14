@@ -314,10 +314,13 @@ database crashes are lost — the exposure is bounded by the drain lag (rows
 become query-visible after at most `STAGING_FLUSH_MS` plus drain time). Rows
 already drained to `security_logs` have normal WAL durability. This is the
 same class of trade purpose-built log stores make by default; ExSIEM keeps it
-opt-in. Worth it past ~25k sustained EPS. Measured on one 4-vCPU host, same
-corpus and batching: 9.5k EPS default path → 72k EPS staging path (see the
-staging-mode appendix in [BENCHMARKS.md](../BENCHMARKS.md) for method and
-caveats).
+opt-in. It buys burst absorption and sender latency, not a higher sustained
+ceiling: measured on one 4-vCPU host, same corpus and batching, COPY accepted
+41–43k rows/s into staging against 6.9–7.6k on the direct path, but the drain
+into the indexed `security_logs` table ran at the direct path's rate, so end to
+end the mode persisted 3.9–6.7k EPS — no more than the default path on that
+host (see [BENCHMARKS.md](../BENCHMARKS.md) §2 for method and caveats; an
+earlier appendix quoted 72k EPS, which was the COPY-only half of that path).
 
 | Variable | Default | Description |
 |---|---|---|

@@ -25,6 +25,7 @@ import { storage } from "../storage";
 import { insertAiModelSchema } from "@shared/schema";
 import { isUsableCompletion, buildOpenAIChatTokenParams, normalizeOpenAiCompatibleBaseUrl, aiModelProvider } from "../aiModelProvider";
 import { isOverBudget } from "../aiTokenBudget";
+import { isTaskAllowedForUser } from "../aiTaskAcl";
 import { guardedFetch } from "../lib/ssrfGuard";
 import { extractAssistantText } from "../aiService";
 import { createChildLogger } from "../logger";
@@ -454,6 +455,9 @@ app.get("/api/logs/ai-search-available", isAuthenticated, apiLimiter, enforceTen
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req as any).user?.id ?? (req as any).user?.claims?.sub; // per-user ACL, same extraction as /api/logs/ai-search
+    // The task restriction as well as the model one: chat() denies a user whose
+    // grant omits log_search, so Ask AI lit up for them and then fell back (2026-10-13).
+    if (userId && !(await isTaskAllowedForUser(userId, "log_search"))) return res.json({ available: false, reason: "task-restricted" });
     const client = await aiModelProvider.getClientForTask(tenantId, "log_search", { userId });
     let unhealthy = false;
     if (client?.modelId) {
