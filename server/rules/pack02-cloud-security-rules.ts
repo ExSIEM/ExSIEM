@@ -515,6 +515,124 @@ export const RULES_PACK02: SeedRule[] = [
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1556.006"],
   },
+  {
+    name: "Somebody Signed In With a Device Code",
+    description: "A successful sign-in that used the OAuth device-code flow against the Windows authentication broker — the client that holds a device's Primary Refresh Token. Device-code phishing works by sending a victim a real Microsoft sign-in page and a short code, so the sign-in that results is genuine, from the attacker's machine, and carries no failed password. Device-code sign-ins by Azure CLI or PowerShell are deliberately NOT read here: `az login --use-device-code` on a headless server is an ordinary engineering workflow.",
+    ruleType: "pattern_match",
+    conditions: [
+      // MEASURED AS A GAP. A successful Entra sign-in carrying
+      // `"authenticationProtocol":"deviceCode"` and `appDisplayName: Microsoft
+      // Authentication Broker` was probed against the whole library and reached
+      // NOTHING. Device-code phishing is the commonest Entra account-takeover
+      // technique in the field: the victim is sent a genuine Microsoft page and a
+      // nine-character code, so there is no credential to guess, no lookalike domain
+      // to block, and the resulting sign-in is a SUCCESS from an address the user has
+      // never used. None of the sign-in rules read the protocol at all.
+      //
+      // The protocol is in the vendor's document rather than the composed message, and
+      // a positive condition on `message` searches message AND the raw line, so this
+      // reads it on both ingest paths. The third branch is for products that flatten
+      // the flow into prose.
+      { field: "message", operator: "regex", value: "(?i)(authenticationProtocol[\"':\\s]{1,4}\"?deviceCode|grant_?type[\"'=:\\s]{1,4}\"?(?:urn:ietf:params:oauth:grant-type:)?device_?code|\\bdevice[\\s_-]?code\\b[^\\n]{0,24}(?:\\bflow|\\bgrant|\\bauth|sign[\\s_-]?in))" },
+      // THE CLIENT IS THE DISCRIMINATOR, and the reason this is not an alert cannon.
+      // Device code is a legitimate flow for input-constrained devices, and the corpus
+      // proves it: a warehouse scanner signing in through the Intune Company Portal is
+      // the shape it was designed for, and it stays quiet here. What has no routine
+      // explanation is the AUTHENTICATION BROKER — the client that acquires a device's
+      // Primary Refresh Token — being driven through a flow whose whole purpose is to
+      // authenticate on a machine other than the one the user is holding. That pairing
+      // is what the published phishing kits use.
+      //
+      // Azure CLI, Azure PowerShell and Visual Studio Code were considered and left
+      // out on purpose: engineers run `az login --use-device-code` on headless servers
+      // every day, and reading those app ids would raise an alert on each one. The app
+      // GUIDs are matched beside the display names because a tenant exporting raw
+      // sign-in logs gets the id, not the name.
+      { field: "message", operator: "regex", value: "(?i)(Microsoft[\\s_-]Authentication[\\s_-]Broker|29d9ed98-a469-4536-ade2-f981bc1d605e|Microsoft[\\s_-]Device[\\s_-]Registration[\\s_-]Client|01cb2876-7ebd-4aa4-9cc9-d28bd4d359a9)" },
+      // A PENDING DEVICE CODE IS NOT A SIGN-IN. The flow polls while it waits, and
+      // every poll is logged as a failure with errorCode 50199 (CmsiInterrupt) or
+      // 70016 (authorization_pending). Those are the records a victim produces while
+      // reading the phishing mail, and alerting on them would fire on the attempt
+      // rather than the takeover — and on every abandoned attempt forever. The same
+      // three codes were simultaneously removed from `Password Spray`, which had been
+      // counting them as guesses at a password.
+      { field: "message", operator: "not_regex", value: "(?i)((errorCode=|resultType[\"':\\s]{1,4}\"?)(50199|70016|50059|65001|50125)\\b|authorization_pending|\\bFAILED\\b[\\s_-]sign[\\s_-]?in)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Initial Access",
+    alertTitle: "A Device-Code Sign-In Reached the Authentication Broker",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1078.004"],
+  },
+  {
+    name: "An Outside Partner Was Given Administrative Control of This Tenant",
+    description: "A delegated administration relationship with an outside partner was created or approved, which hands that partner's staff administrative roles in this tenant. This is how a Microsoft reseller legitimately supports a customer, and also how an attacker who has compromised one partner reaches every tenant that partner serves. Terminating a relationship is not read here.",
+    ruleType: "pattern_match",
+    conditions: [
+      // MEASURED AS A GAP. `Approve delegated admin relationship request` was probed
+      // against the whole library and reached NOTHING — no rule in the library reads
+      // partner delegated administration in any spelling, although it is the single
+      // broadest grant a tenant can make: the partner's own staff get roles here, and
+      // the audit trail for what they do lives in THEIR tenant, not this one. One
+      // compromised reseller reaches every customer at once, which is what made the
+      // 2020 and 2023 campaigns against Microsoft partners effective.
+      //
+      // Both sides of the handshake are read: the customer approving a request, and
+      // the relationship being created. Legacy DAP (`Add partner`) is included because
+      // tenants that never migrated still carry it, and it is strictly more powerful.
+      { field: "message", operator: "regex", value: "(?i)((\\bapprov|\\baccept|\\bcreat|\\badd|\\bactivat)[a-z]{0,4}[^\\n]{0,32}(delegated[\\s_-]admin|partner[\\s_-]relationship|delegated[\\s_-]administrative)|delegated[\\s_-]admin(?:istrator)?[\\s_-]relationship[^\\n]{0,40}(\\bapproved|\\bcreated|\\bactive)|\\bGDAP\\b[^\\n]{0,40}(\\bapprov|\\bcreat|\\bgrant|\\bactiv))" },
+      // THE OPPOSITE EVENT MUST NOT RAISE THIS ALERT. `Terminate delegated admin
+      // relationship` and the expiry notices share every noun with the grant, and a
+      // customer cutting a partner loose is the good news. The same mistake is already
+      // recorded elsewhere in this library as a rule that fired on the state it exists
+      // to protect — `rules:healthy` exists because of that class.
+      { field: "message", operator: "not_regex", value: "(?i)(\\bterminat|\\bremov|\\brevok|\\bdelet|\\bexpir|\\bdeclin|\\breject|\\bend(?:ed|ing)?\\b)[a-z]{0,4}[^\\n]{0,32}(delegated[\\s_-]admin|partner[\\s_-]relationship)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Initial Access",
+    alertTitle: "An Outside Partner Now Has Administrative Control",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1199"],
+  },
+  {
+    name: "Tenant-Wide Authentication Policy Weakened",
+    description: "Security Defaults switched off, or an authentication method disabled for the whole tenant. Both remove a control from every account at once, which is quieter than disabling MFA on one user and affects everyone. Enabling a method or turning Security Defaults on is not read here.",
+    ruleType: "pattern_match",
+    conditions: [
+      // MEASURED AS A GAP, twice. `Disable Security Defaults` and
+      // `Authentication Methods Policy Updated` (Microsoft Authenticator switched from
+      // enabled to disabled) were both probed against the whole library and reached
+      // NOTHING. Three rules looked like they should have read them and none does:
+      // `Azure AD Conditional Access Policy Disabled` is scoped to conditional-access
+      // policies, which Security Defaults is not; `MFA Requirement Removed from a User
+      // Account` needs an MFA noun beside the verb and is about one account; and the
+      // Okta tenant-wide case it does cover is written in Okta's vocabulary.
+      //
+      // Adding a branch to the conditional-access rule was the wrong fix for the same
+      // reason a `systemctl` branch was removed from "Windows Service Installed (7045)"
+      // last release: the alert title would then name a policy type the record is not.
+      //
+      // DIRECTION IS REQUIRED, not just the words. An authentication-methods policy
+      // record carries both the old and the new state, so `policy … disabled` matches
+      // a method being ENABLED just as well — the record reads
+      // `"oldValue":"\"state\":\"disabled\"","newValue":"\"state\":\"enabled\""` — and a
+      // tenant turning Authenticator ON would have raised this. The branch therefore
+      // requires `newValue` between the policy and the word, which is the only part of
+      // the record that says which way it went.
+      { field: "message", operator: "regex", value: "(?i)((\\bdisabl|\\bdeactivat|turn\\w{0,3}[\\s_-]off)[a-z]{0,4}[^\\n]{0,24}security[\\s_-]?defaults|security[\\s_-]?defaults[^\\n]{0,60}(\\bdisabled\\b|\\bfalse\\b|\\boff\\b)|authentication[\\s_-]?methods?[\\s_-]?polic[a-z]{0,3}[^\\n]{0,160}newValue[^\\n]{0,48}disabl)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Defense Evasion",
+    alertTitle: "An Authentication Control Was Switched Off for the Whole Tenant",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1556.006"],
+  },
 
   // ── Email / Phishing Detection Rules ──────────────────────────────────────
   {

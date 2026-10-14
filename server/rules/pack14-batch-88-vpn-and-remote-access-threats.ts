@@ -1711,7 +1711,33 @@ export const RULES_PACK14: SeedRule[] = [
       // rule different from "somebody enrolled MFA" and is the reason it can sit
       // at critical: every new employee registers a method, and only the ones
       // arriving from somewhere unexpected are worth waking a person for.
-      { field: "message", operator: "regex", value: "(?i)((\\bregist|\\badd|\\bupdat)[a-z]{0,4}[^\\n]{0,24}(security\\s?info|strongauthentication|MFA (?:\\bmethod|\\bdevice))[^\\n]{0,300}(countryOrRegion|\\blocation|\\b\\w{0,10}ipAddress)|(countryOrRegion|\\blocation|\\b\\w{0,10}ipAddress)[^\\n]{0,300}(\\bregist|\\badd)[a-z]{0,4}[^\\n]{0,24}(security\\s?info|strongauthentication|MFA (?:\\bmethod|\\bdevice)))" },
+      // AND THE LOCATION HALF WAS STILL NOT A LOCATION. The fix above made the rule
+      // reachable; it did not make it true. `\w{0,10}ipAddress` is satisfied by the
+      // PRESENCE OF THE FIELD, and every Entra audit record carries
+      // `initiatedBy.user.ipAddress` — so this rule, at CRITICAL, fired on 100% of MFA
+      // enrolments. Measured: a new starter registering the Authenticator app from the
+      // office address fired it on both ingest paths, as did the same record carrying
+      // `countryOrRegion: US`. An address is not a suspicious address, and the comment
+      // above says exactly why that matters: "every new employee registers a method".
+      //
+      // The rule next door had already made this call and written it down.
+      // `Device Registration for MFA Bypass` reads an ADMIN registering a method on
+      // somebody else's account and says of the self-service case: "a user enrolling
+      // their own MFA is a new starter, and a rule that fires on that is noise every
+      // Monday... 'User registered security info' stays quiet." Two rules on one event
+      // reaching opposite conclusions, and the one at the higher severity was wrong.
+      //
+      // So the location requirement is now a VERDICT about the location, not a field
+      // name: Okta's Behavior Detection returning New Geo-Location POSITIVE, Entra
+      // Identity Protection's unfamiliarFeatures, or a product saying new/unusual/
+      // anomalous country in so many words. POSITIVE is required because those
+      // behaviours are evaluated on every sign-in and come back NEGATIVE all day — two
+      // benign decoys in the corpus exist for exactly that. Only the identity provider
+      // holds the geo baseline this rule's name claims to read; where it has said so,
+      // this is a critical finding, and where nothing has said so, this rule now has
+      // nothing to add over the two rules that already read the registration itself.
+      { field: "message", operator: "regex", value: "(?i)((\\bregist|\\badd|\\bupdat|\\bactivat|\\benroll)[a-z]{0,4}[^\\n]{0,24}(security\\s?info|strongauthentication|MFA (?:\\bmethod|\\bdevice)|authentication\\s?method)|user\\.mfa\\.factor\\.(activate|enroll|update))" },
+      { field: "message", operator: "regex", value: "(?i)(new[\\s_-]?geo[\\s_-]?location[\"'=:\\s]{1,4}(?:\\\\?\")?positive|unfamiliarFeatures|(?:new|unusual|unexpected|anomalous|unfamiliar|impossible)[\\s_-]{0,2}(?:country|geo|location|travel)[^\\n]{0,24}(?:positive|true|high|detected|flagged)|(?:risk|threat)\\w{0,8}[\\s_-]{0,2}(?:level)?[\"'=:\\s]{1,4}\"?high[^\\n]{0,80}(?:country|geo|location))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
