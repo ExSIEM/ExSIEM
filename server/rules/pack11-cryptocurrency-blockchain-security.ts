@@ -673,7 +673,7 @@ export const RULES_PACK11: SeedRule[] = [
       // reconnaissance, and the routine case carries the task engine as its parent,
       // which the exclusion reads. Removing it would have thrown away a detection the
       // other session had just made sound.
-      { field: "message", operator: "regex", value: "(?i)(vssadmin.*list.*shadows|net.*use.*backup.*server|wmic.*shadowcopy.*query|vssadmin.*delete.*shadows|bcdedit.*recovery.*delete)" },
+      { field: "message", operator: "regex", value: "(?i)(vssadmin[^\\n]{0,24}list[^\\n]{0,24}shadows|net[^\\n]{0,8}use[^\\n]{0,40}backup[\\s_.-]{0,2}server|wmic[^\\n]{0,24}shadowcopy[^\\n]{0,24}query|vssadmin[^\\n]{0,24}delete[^\\n]{0,24}shadows|bcdedit[^\\n]{0,40}recovery[^\\n]{0,24}delete)" },
       { field: "message", operator: "not_regex", value: "(?i)(?:ParentImage\\W{0,4}|parent=)[A-Za-z]:\\\\(?:Windows\\\\System32\\\\(?:taskeng|svchost|wbengine)|Program Files(?: \\(x86\\))?\\\\[^\\r\\n:\"=]{0,160}\\\\(?:VeeamAgent|Veeam\\.Backup\\.\\w+|VeeamBackupSvc|BackupExec|beremote|Acronis\\w*|cvd|bpbkar|NetBackup\\w*))\\.exe" },
     ],
     ruleLogic: { threshold: 3 },

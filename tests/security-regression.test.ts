@@ -27114,14 +27114,26 @@ function goCaseWords(src: string, probe: string): string[] {
     ok(!recon.raw.some((r) => r.includes(frag)),
       `935: …and the recon rule no longer reads ${why}`);
   }
-  ok(recon.raw.some((r) => /vssadmin\.\*list\.\*shadows/.test(r)),
+  // Token ORDER inside one alternation branch, not a particular gap spelling: `|` and
+  // `)` are excluded from the gaps so the tokens must belong to the same branch. Written
+  // this way because the first version pinned the literal `.*` and failed the moment the
+  // wildcards were bounded — a pin on an incidental spelling, not on the claim.
+  ok(recon.raw.some((r) => /vssadmin[^|)]*list[^|)]*shadows/.test(r)),
     "935: …while shadow-copy enumeration, which the rule is named for, stays");
-  ok(recon.raw.some((r) => /net\.\*use\.\*backup\.\*server/.test(r)),
+  ok(recon.raw.some((r) => /net[^|)]*use[^|)]*backup[^|)]*server/.test(r)),
     "935: …and so does mapping the backup share, which the parent exclusion is what makes safe");
   // The exclusion must read the parent's INSTALLED LOCATION, not just its name: a copy
   // of VeeamAgent.exe dropped in a temp directory is not a backup product running.
   ok(recon.neg.some((r) => /Program Files/.test(r.source) && /System32/.test(r.source)),
     "935: …and a backup product is excused only when it runs from where it was installed");
+  // NO BRANCH CROSSES THE WHOLE LINE. Removing the two-token branches left this rule
+  // with nothing but `A.*B.*C` chains, which tipped it into the prose-chain audit's
+  // class — a count that may only shrink. Bounding the gaps answered that without an
+  // argument about the baseline, and it is the better pattern anyway: an unanchored
+  // `.*X.*Y` is the degree-2 shape this repo's own ReDoS notes measure at seconds per
+  // line, tamed only by the required-literal prefilter.
+  ok(recon.raw.every((r) => !r.includes(".*")),
+    "935: …and no branch of it crosses the whole line with `.*`, which is both a prose chain and the degree-2 ReDoS shape");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
