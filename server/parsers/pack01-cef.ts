@@ -36,6 +36,13 @@ const _CEF_APP_PROTOCOLS = new Set([
   "mysql", "mssql", "oracle", "postgres", "postgresql", "redis", "mongodb", "kerberos",
   "radius", "tacacs", "icmp", "tcp", "udp", "tls", "ssl", "ipsec", "pptp", "l2tp",
 ]);
+/**
+ * The sudo/doas authentication-failure vocabulary, read off the shipped rule
+ * library's own sudo-abuse rule rather than invented here.
+ */
+const _SUDO_FAILURE =
+  /\buser NOT in sudoers\b|\bis not allowed to execute\b|\bcommand not allowed\b|\b\d{1,2} incorrect password attempts?\b|pam_unix\(sudo(?:-i)?:auth\)[^\n]{0,70}authentication failure|\ba password is required\b|\bno tty present\b|\bdoas\b[^\n]{0,50}(?:failed|denied|not permitted)/i;
+
 function _cefProgram(v: string | undefined): string | undefined {
   const s = typeof v === "string" ? v.trim() : "";
   if (!s) return undefined;
@@ -733,7 +740,21 @@ export function parseAuthLog(line: string): NormalizedLog | null {
   // (sshd/sudo) contains "failure", which /failed/ missed — so a failed privilege
   // escalation was logged at level "info" while the same line was classified
   // action:"login_failed" below.
-  const isFailed = /fail|invalid|error|denied/i.test(body);
+  // `incorrect`, and the rest of the SUDO FAILURE VOCABULARY, were missing — and
+  // a failed sudo is the canonical Linux privilege-escalation-failure line.
+  // `bob : 3 incorrect password attempts ; … ; COMMAND=/bin/cat /etc/shadow`
+  // contains none of fail/invalid/error/denied, so it was graded `level: info`
+  // and reached `event.outcome` with nothing: an attempt to read the shadow
+  // file, recorded as routine.
+  //
+  // The vocabulary is not invented here. The shipped rule library already
+  // enumerates it — pack14's sudo-abuse rule lists `user NOT in sudoers`,
+  // `is not allowed to execute`, `command not allowed`, `N incorrect password
+  // attempts`, `pam_unix(sudo:auth) … authentication failure`, `a password is
+  // required`, `no tty present` and the doas forms — so this reads the
+  // detection content's own list rather than guessing one.
+  const isSudoFailure = _SUDO_FAILURE.test(body);
+  const isFailed = isSudoFailure || /fail|invalid|error|denied/i.test(body);
   // Pick a username with priority: sshd "for invalid user X from", sshd
   // "for X from", sudo "username : TTY=", systemd "Session N of user X",
   // PAM "for user X by Y" (PAM's su:session), and finally a /user|for X/
@@ -833,6 +854,13 @@ export function parseAuthLog(line: string): NormalizedLog | null {
     fields: {
       ...(escalationTarget ? { targetUser: escalationTarget.slice(0, 64) } : {}),
       ...(sudoCmd ? { commandLine: sudoCmd.slice(0, 500) } : {}),
+      // A sudo line's `action` is the COMMAND (`sudo: /bin/cat /etc/shadow`),
+      // which is what that branch is for — so the failure branches below it
+      // never run and `_deriveOutcome`, which reads the action, has nothing to
+      // work with. The outcome is stated here instead, and only for the sudo
+      // failure vocabulary: a `session_closed` line that happens to contain the
+      // word "error" is not an authentication failure.
+      ...(isSudoFailure ? { outcome: "failure" } : {}),
     },
     rawLine: line,
     parserUsed: "authlog",
