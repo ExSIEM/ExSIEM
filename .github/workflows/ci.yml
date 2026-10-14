@@ -1785,6 +1785,8 @@ jobs:
         run: npx tsx tests/a-field-survives-its-own-spelling.test.ts
       - name: A typed column holds a value of its type (safeProto accepted 25 of 36 non-values, safePort turned an address into its first octet)
         run: npx tsx tests/a-typed-column-holds-a-value-of-its-type.test.ts
+      - name: The brute force rule can see a failed login (it read prose and reached 9 of 93 authentication failures; 1,220 of 1,249 shipped rules match on message alone)
+        run: npx tsx tests/the-brute-force-rule-can-see-a-failed-login.test.ts
       - name: One entity one spelling where the spec says so (Azure's WEB01 and authlog's web01 were two assets; 47 concepts were stored under more than one spelling)
         run: npx tsx tests/one-entity-one-spelling-where-the-spec-says-so.test.ts
       - name: Seven columns that were empty on every record (41 of 91 ingest fields were populated on none of the 3,255; these seven are named by it)
