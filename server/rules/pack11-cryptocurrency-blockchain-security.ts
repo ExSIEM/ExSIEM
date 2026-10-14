@@ -645,10 +645,35 @@ export const RULES_PACK11: SeedRule[] = [
   },
   {
     name: "Ransomware Pre-Deployment Reconnaissance",
-    description: "Detects pre-ransomware-deployment reconnaissance activities including shadow copy enumeration and backup identification — from an interactive or unknown parent. A backup product (Veeam, Backup Exec, Acronis, Commvault, NetBackup, the Windows backup engine) and a scheduled task (taskeng/svchost parent) enumerate shadow copies, map the backup share and read the backup product's registry key as a matter of routine; counted tenant-wide, three such lines in thirty minutes fired this critical on an attack-free day (threshold false-positive benchmark, 2026-10-13). Those parents are excluded when they run from their installed location (a backup product under Program Files, the task engine under System32 — the parsed message carries the parent as parent=, the raw Sysmon line as ParentImage:); a copy dropped in a user or temp directory is not. Their DESTRUCTIVE commands are still caught by Shadow Copy Deletion and the recovery-destruction rules.",
+    description: "Three shadow-copy enumerations, destructions or backup-share maps inside thirty minutes, from an interactive or unknown parent. A backup product (Veeam, Backup Exec, Acronis, Commvault, NetBackup, the Windows backup engine) and a scheduled task (taskeng/svchost parent) enumerate shadow copies and map the backup share as a matter of routine; counted tenant-wide, three such lines in thirty minutes fired this critical on an attack-free day (threshold false-positive benchmark, 2026-10-13). Those parents are excluded when they run from their installed location — a copy dropped in a user or temp directory is not. Their DESTRUCTIVE commands are still caught by Shadow Copy Deletion and the recovery-destruction rules. Backup IDENTIFICATION is deliberately not read: asking which backups exist is how an administrator checks them.",
     ruleType: "sequence",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vssadmin.*list.*shadows|Get-ItemProperty.*backup|net.*use.*backup.*server|wmic.*shadowcopy.*query|wbadmin.*list.*backup|vssadmin.*delete.*shadows|bcdedit.*recovery.*delete)" },
+      // TWO SESSIONS FOUND THIS RULE ON THE SAME DAY, FROM THE SAME BENCH FINDING, and
+      // this is the merge of both answers. The parent-process exclusion below is the
+      // other session's and is kept verbatim, because it is stricter than the one this
+      // branch had: it requires the backup product or the task engine to be running
+      // FROM ITS INSTALLED LOCATION (Program Files, System32), so a copy of
+      // VeeamAgent.exe dropped in a temp directory is not excused. The two branches
+      // removed here are this branch's contribution, and both were measured:
+      //
+      //   Get-ItemProperty.*backup   ANY registry read whose path mentions backup. A
+      //                              monitoring script asking when the last backup ran
+      //                              matched it — and a PowerShell transcript carries no
+      //                              parent at all, so the exclusion below cannot reach
+      //                              it. Proven on a parentless record.
+      //   wbadmin.*list.*backup      matches no real invocation. Windows Server Backup's
+      //                              subcommands are `get versions`, `get items` and
+      //                              `get status` — never `list` — so the branch could
+      //                              not fire on the product it names, and the spelling
+      //                              that WOULD fire is an administrator checking
+      //                              backups from a prompt.
+      //
+      // `net use … backup-server` is KEPT, where an earlier revision of this branch
+      // removed it: mapping the backup share from an unknown parent is real
+      // reconnaissance, and the routine case carries the task engine as its parent,
+      // which the exclusion reads. Removing it would have thrown away a detection the
+      // other session had just made sound.
+      { field: "message", operator: "regex", value: "(?i)(vssadmin[^\\n]{0,24}list[^\\n]{0,24}shadows|net[^\\n]{0,8}use[^\\n]{0,40}backup[\\s_.-]{0,2}server|wmic[^\\n]{0,24}shadowcopy[^\\n]{0,24}query|vssadmin[^\\n]{0,24}delete[^\\n]{0,24}shadows|bcdedit[^\\n]{0,40}recovery[^\\n]{0,24}delete)" },
       { field: "message", operator: "not_regex", value: "(?i)(?:ParentImage\\W{0,4}|parent=)[A-Za-z]:\\\\(?:Windows\\\\System32\\\\(?:taskeng|svchost|wbengine)|Program Files(?: \\(x86\\))?\\\\[^\\r\\n:\"=]{0,160}\\\\(?:VeeamAgent|Veeam\\.Backup\\.\\w+|VeeamBackupSvc|BackupExec|beremote|Acronis\\w*|cvd|bpbkar|NetBackup\\w*))\\.exe" },
     ],
     ruleLogic: { threshold: 3 },

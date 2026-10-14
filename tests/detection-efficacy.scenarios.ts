@@ -628,7 +628,16 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1562.007", desc: "GCP firewall opened to 0.0.0.0/0 with the CIDR before the direction", line: '{"resource":{"type":"gce_firewall_rule"},"jsonPayload":{"sourceRanges":"0.0.0.0/0","direction":"INGRESS","allowed":"tcp:3389"},"logName":"projects/p/logs/cloudaudit.googleapis.com%2Factivity"}' },
   { technique: "T1548", desc: "setcap cap_setuid on the python interpreter", line: '<85>Aug  3 12:00:00 lnx01 bash: setcap cap_setuid+ep /usr/bin/python3.11' },
   { technique: "T1055.001", desc: "Unsigned DLL reflectively loaded out of Temp", line: '<13>Aug  3 12:00:00 WIN01 Sysmon: EventID=7 Image loaded: ImageLoaded: C:\\Users\\bob\\AppData\\Local\\Temp\\7z9d1\\payload.dll Signed: false Image: C:\\Users\\bob\\Downloads\\invoice.exe' },
-  { technique: "T1098.005", desc: "MFA method registered from a new country", line: '{"category":"AuditLogs","operationName":"User registered security info","result":"success","targetResources":[{"userPrincipalName":"bob@corp.com"}],"initiatedBy":{"user":{"ipAddress":"203.0.113.9"}},"additionalDetails":[{"key":"countryOrRegion","value":"RU"}]}' },
+  // RECORD REPLACED, TECHNIQUE KEPT. This was an Entra `User registered security info`
+  // carrying `countryOrRegion: RU`, and the only rule that detected it —
+  // `Azure MFA Registration from Suspicious Location` — also fired on every new starter
+  // enrolling the Authenticator app from the office, because its "location" test was
+  // satisfied by an `ipAddress` field being PRESENT. A detector that fires on every
+  // instance of the benign case detects nothing, so the rule now requires the identity
+  // provider's own verdict about the location, and the scenario carries a record that
+  // has one. Nothing can tell self-registration from RU apart from a new starter in
+  // Lagos without a per-tenant geo baseline, which the engine does not have.
+  { technique: "T1098.005", desc: "MFA factor enrolled while Okta's own behaviour detection says the location is new", line: '{"eventType":"user.mfa.factor.activate","outcome":{"result":"SUCCESS"},"actor":{"alternateId":"bob@corp.com"},"client":{"ipAddress":"203.0.113.9","geographicalContext":{"country":"Nigeria"}},"debugContext":{"debugData":{"behaviors":"{New Geo-Location=POSITIVE, New Device=POSITIVE}"}}}' },
   { technique: "T1578", desc: "EC2 instance launched in a region the company never uses", line: '{"eventVersion":"1.08","eventSource":"ec2.amazonaws.com","eventName":"RunInstances","awsRegion":"ap-east-1","userIdentity":{"userName":"attacker"},"requestParameters":{"instanceType":"g5.12xlarge"}}' },
   { technique: "T1003.002", desc: "SAM hive saved out with reg.exe", line: '<13>Aug  3 12:00:00 WIN01 Sysmon: Process Create: Image: C:\\Windows\\System32\\reg.exe CommandLine: reg.exe save HKLM\\SAM C:\\Users\\Public\\sam.hiv User: CORP\\attacker' },
   // ── Seventeenth pass: one scenario per folded family ──────────────────────
@@ -1770,6 +1779,17 @@ export const SCENARIOS: Scenario[] = [
   // record of the change, so the same attack went unreported for anyone who used
   // the portal or the Graph API instead of PowerShell.
   { technique: "T1484.002", desc: "Entra domain converted to Federated — Golden SAML backdoor installed", line: "{\"category\":\"AuditLogs\",\"operationName\":\"Update domain\",\"resultType\":\"success\",\"callerIpAddress\":\"45.9.148.99\",\"properties\":{\"targetResources\":[{\"displayName\":\"corp.com\",\"modifiedProperties\":[{\"displayName\":\"AuthenticationType\",\"oldValue\":\"Managed\",\"newValue\":\"Federated\"}]}]}}" },
+  // EXPECTED TO MISS, AND LEFT IN THE SUITE SAYING SO. Nothing in this record names a
+  // country: it is a user registering a phone-app method, with an address attached. It
+  // was "detected" by `Azure MFA Registration from Suspicious Location`, whose location
+  // test was satisfied by an address FIELD being present — so that rule fired on 100% of
+  // enrolments, including every new starter, at critical. Making it quiet is what turned
+  // this scenario into a miss, and widening it again to recover the number would restore
+  // a rule that alerts on every new employee. Self-service registration cannot be told
+  // from a new starter without a per-tenant geo baseline the engine does not have; the
+  // same release added the Okta form, where the identity provider HAS said the location
+  // is new, and that one is detected. Fix this by giving the engine a home-country
+  // reference set, not by broadening the rule.
   { technique: "T1098.005", desc: "MFA method registered from an unexpected country", line: "{\"category\":\"AuditLogs\",\"operationName\":\"User registered security info\",\"resultType\":\"success\",\"callerIpAddress\":\"45.9.148.99\",\"properties\":{\"targetResources\":[{\"userPrincipalName\":\"victim@corp.com\",\"modifiedProperties\":[{\"displayName\":\"StrongAuthenticationPhoneAppDetail\",\"newValue\":\"attacker-device\"}]}]}}" },
   { technique: "T1556.006", desc: "Admin deleting another user's registered MFA method", line: "{\"category\":\"AuditLogs\",\"operationName\":\"Admin deleted security info\",\"resultType\":\"success\",\"callerIpAddress\":\"45.9.148.99\",\"properties\":{\"targetResources\":[{\"userPrincipalName\":\"ceo@corp.example\"}]}}" },
   { technique: "T1485", desc: "Log Analytics workspace deleted, taking the log history with it", line: "{\"category\":\"Administrative\",\"operationName\":\"Microsoft.OperationalInsights/workspaces/delete\",\"resultType\":\"Success\",\"caller\":\"mallory@corp.com\",\"callerIpAddress\":\"45.9.148.99\",\"resourceId\":\"/subscriptions/abc/workspaces/law-prod\"}" },
@@ -2254,4 +2274,12 @@ export const SCENARIOS: Scenario[] = [
   // that no corpus line had ever reached.
   { technique: "T1505.003", desc: "A file-integrity monitor reading PHP that executes request input", line: "<13>Oct  3 13:00:00 web1 ossec: File modified: '/var/www/html/wp-content/uploads/2026/10/thumb.php' content: <?php @eval($_POST['cmd']); ?>" },
   { technique: "T1505.003", desc: "…and a code scanner naming shell_exec on request input in a served file", line: "<13>Oct  3 13:01:00 web1 clamav-scan: /var/www/html/includes/cfg.php: PHP.Webshell FOUND — shell_exec($_REQUEST['c'])" },
+
+  // The Microsoft 365 tenant, from the four records that reached nothing at all. Each
+  // was probed against the whole library first; the benign counterpart of each is in
+  // the false-positive corpus, because every one of these has one that looks similar.
+  { technique: "T1078.004", desc: "A device-code sign-in that reached the Windows authentication broker — the phishing flow, where the sign-in itself is genuine", line: "{\"time\":\"2026-10-14T09:00:00Z\",\"category\":\"SignInLogs\",\"properties\":{\"userPrincipalName\":\"jdoe@corp.com\",\"authenticationProtocol\":\"deviceCode\",\"appDisplayName\":\"Microsoft Authentication Broker\",\"clientAppUsed\":\"Mobile Apps and Desktop clients\",\"ipAddress\":\"203.0.113.45\",\"location\":{\"countryOrRegion\":\"NG\"},\"resultType\":\"0\",\"isInteractive\":true}}" },
+  { technique: "T1199", desc: "An outside partner's delegated administration over the tenant approved, which hands that partner's staff roles here", line: "{\"time\":\"2026-10-14T09:04:00Z\",\"category\":\"AuditLogs\",\"properties\":{\"activityDisplayName\":\"Approve delegated admin relationship request\",\"targetResources\":[{\"displayName\":\"Contoso IT Partner\",\"type\":\"Other\"}],\"initiatedBy\":{\"user\":{\"userPrincipalName\":\"owner@corp.com\"}},\"result\":\"success\"}}" },
+  { technique: "T1556.006", desc: "Security Defaults switched off, which removes MFA from every account at once", line: "{\"time\":\"2026-10-14T09:08:00Z\",\"category\":\"AuditLogs\",\"properties\":{\"activityDisplayName\":\"Disable Security Defaults\",\"targetResources\":[{\"displayName\":\"Security Defaults\"}],\"initiatedBy\":{\"user\":{\"userPrincipalName\":\"attacker@corp.com\"}},\"result\":\"success\"}}" },
+  { technique: "T1556.006", desc: "…and the Authenticator app disabled tenant-wide, where only the new value says which way it went", line: "{\"time\":\"2026-10-14T09:12:00Z\",\"category\":\"AuditLogs\",\"properties\":{\"activityDisplayName\":\"Authentication Methods Policy Updated\",\"targetResources\":[{\"displayName\":\"Microsoft Authenticator\",\"modifiedProperties\":[{\"displayName\":\"AuthenticationMethodPolicy\",\"oldValue\":\"\\\"state\\\":\\\"enabled\\\"\",\"newValue\":\"\\\"state\\\":\\\"disabled\\\"\"}]}],\"initiatedBy\":{\"user\":{\"userPrincipalName\":\"attacker@corp.com\"}},\"result\":\"success\"}}" },
 ];

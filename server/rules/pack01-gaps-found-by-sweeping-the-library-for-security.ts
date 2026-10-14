@@ -425,7 +425,22 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // the parser's spelling is inert for every customer using the other path —
       // measured here: 500121 was still counted as a spray attempt on the pushed
       // path while being correctly excluded on the parsed one.
-      { field: "message", operator: "not_regex", value: "(?i)(errorCode=|resultType[\"':\\s]{1,4}\"?)(50058|50072|50074|50076|50079|50097|50125|50129|50140|50158|500121|53000|53001|53002|53003|53004)\\b" },
+      //
+      // THREE MORE OF THE SAME CLASS, found by replaying Entra sign-ins written for
+      // an unrelated probe. Each is an interrupt or a re-authentication demand, and
+      // each was counted as an attempt to guess a password:
+      //
+      //   50199  CmsiInterrupt — additional confirmation required. This is also what
+      //          the DEVICE CODE flow emits while it waits for the user to finish, so
+      //          every device-code sign-in in the estate fed this rule.
+      //   50173  FreshTokenNeeded — the grant was revoked or the password was changed,
+      //          so the client must authenticate again. The password-change deadline
+      //          case the paragraph above describes, in Entra's own vocabulary.
+      //   50143  Session mismatch — reauthentication required.
+      //
+      // Measured on three benign records from one office address: all three were
+      // counted, and ten distinct users is this rule's threshold, at CRITICAL.
+      { field: "message", operator: "not_regex", value: "(?i)(errorCode=|resultType[\"':\\s]{1,4}\"?)(50058|50072|50074|50076|50079|50097|50125|50129|50140|50143|50158|50173|50199|500121|53000|53001|53002|53003|53004)\\b" },
       // THE SAME ARGUMENT, IN WINDOWS' VOCABULARY. Entra says it in a numeric
       // errorCode and was excluded above; Windows says it in the Status of a
       // 4625, and was not. Measured: a 4625 carrying `Status: 0xC0000193` — a
