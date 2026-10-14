@@ -66,11 +66,15 @@ console.log("=== a Windows logon, flat (NXLog) and nested (Winlogbeat), lands th
   const flat = norm({ EventID: 4624, Channel: "Security", TargetUserName: "jsmith", TargetDomainName: "CORP", SubjectUserName: "DC01$", SubjectDomainName: "CORP", LogonType: 10, IpAddress: "10.0.0.5", IpPort: 51515, WorkstationName: "WS-07" });
   ok(flat.r.sourceIp === "10.0.0.5" && flat.np.source?.ip === "10.0.0.5", `IpAddress is source.ip on the column and in the document  [${flat.r.sourceIp} / ${flat.np.source?.ip}]`);
   ok(flat.np.source?.port === 51515 && flat.np.destination?.port === undefined, `IpPort is the SOURCE port  [${JSON.stringify(flat.np.source)}]`);
-  ok(flat.np.source?.domain === "WS-07", `WorkstationName is source.domain  [${flat.np.source?.domain}]`);
+  // Hostnames and AD/NetBIOS domains are folded to lower case since 2.1384.0 (one
+  // machine seen by three sensors is one asset; DNS and AD are case-insensitive),
+  // so the canonical form is the folded one. The vendor's casing stays on the
+  // flat `hostname` column.
+  ok(flat.np.source?.domain === "ws-07", `WorkstationName is source.domain, folded  [${flat.np.source?.domain}]`);
   const ecs = norm({ user: { name: "alice", target: { name: "svc_backup" } } });
   ok(ecs.r.user === "alice" && ecs.np.user?.name === "alice" && ecs.np.user?.target?.name === "svc_backup", `a record that states user.name keeps it beside a target  [${JSON.stringify(ecs.np.user)}]`);
-  ok(flat.r.user === "jsmith" && flat.np.user?.name === "jsmith" && flat.np.user?.domain === "CORP",
-    `user and user.name are the account that logged on, with its domain  [column ${flat.r.user}, document ${JSON.stringify(flat.np.user)}]`);
+  ok(flat.r.user === "jsmith" && flat.np.user?.name === "jsmith" && flat.np.user?.domain === "corp",
+    `user and user.name are the account that logged on, with its domain (folded)  [column ${flat.r.user}, document ${JSON.stringify(flat.np.user)}]`);
   ok(flat.np.user?.effective?.name === "DC01$", `the subject account, when it is not the user, is user.effective.name  [${flat.np.user?.effective?.name}]`);
   const nested = norm({ "@timestamp": "2026-10-14T01:02:03Z", winlog: { event_id: 4624, channel: "Security", event_data: { TargetUserName: "jsmith", TargetDomainName: "CORP", SubjectUserName: "-", LogonType: "10", IpAddress: "10.0.0.5", IpPort: "51515" } } });
   ok(nested.r.sourceIp === "10.0.0.5" && nested.r.user === "jsmith" && nested.np.winlog?.logon_type === 10 && nested.np.source?.port === 51515,
@@ -80,7 +84,7 @@ console.log("=== a Windows logon, flat (NXLog) and nested (Winlogbeat), lands th
   ok(dash.np.user?.name === "jdoe" && dash.r.user === "jdoe" && dash.r.sourceIp === undefined && dash.np.user?.effective === undefined,
     `"-" is no value: a 4625's "-" subject is not a user and "-" is not an address  [${JSON.stringify(dash.np.user)} / ${dash.r.sourceIp}]`);
   const dom = norm({ User: "CORP\\jsmith", CommandLine: "whoami" });
-  ok(dom.r.user === "jsmith" && dom.np.user?.name === "jsmith" && dom.np.user?.domain === "CORP", `DOMAIN\\user is split into user.name and user.domain  [${JSON.stringify(dom.np.user)}]`);
+  ok(dom.r.user === "jsmith" && dom.np.user?.name === "jsmith" && dom.np.user?.domain === "corp", `DOMAIN\\user is split into user.name and user.domain, the domain folded  [${JSON.stringify(dom.np.user)}]`);
   const upn = norm({ user: "jdoe@corp.local" });
   ok(upn.r.user === "jdoe@corp.local" && upn.np.user?.domain === undefined, "a UPN or email is the identity and is not split");
 }
@@ -102,7 +106,7 @@ console.log("=== a process path is the executable; the name is its basename ==="
   const np: any = normalizeParsedLine(parsed, line);
   ok(np?.process?.name === "vssadmin.exe" && np?.process?.executable === "C:\\Windows\\System32\\vssadmin.exe" && np?.process?.parent?.executable === "C:\\Program Files\\Veeam\\Backup\\VeeamAgent.exe",
     `the same Sysmon event as a TEXT line through the parser chain lands identically  [${JSON.stringify(np?.process)}]`);
-  ok(np?.user?.name === "SYSTEM" && np?.user?.domain === "NT AUTHORITY", `…with NT AUTHORITY\\SYSTEM split  [${JSON.stringify(np?.user)}]`);
+  ok(np?.user?.name === "SYSTEM" && np?.user?.domain === "nt authority", `…with NT AUTHORITY\\SYSTEM split, the domain folded and the account kept as written  [${JSON.stringify(np?.user)}]`);
   ok(resolveExNormField("Image")?.name === "process.executable" && resolveExNormField("ParentImage")?.name === "process.parent.executable" && resolveExNormField("process_name")?.name === "process.name",
     "the model says so too: Image is process.executable, ParentImage is process.parent.executable");
 }
@@ -132,7 +136,7 @@ console.log("=== every spelling a field declares lands at ingest; vendor keys th
     [{ SourceIp: "1.1.1.1" }, (np, r) => r.sourceIp, "1.1.1.1", "Sysmon 3 SourceIp"],
     [{ DestinationPort: 4444 }, (np, r) => r.port, 4444, "Sysmon 3 DestinationPort"],
     [{ DestinationHostname: "evil.example" }, (np) => np.destination?.domain, "evil.example", "Sysmon 3 DestinationHostname"],
-    [{ Computer: "WS-01" }, (np) => np.host?.name, "WS-01", "Windows Computer"],
+    [{ Computer: "WS-01" }, (np) => np.host?.name, "ws-01", "Windows Computer (host.name is folded; DNS is case-insensitive)"],
     [{ AccountName: "bob" }, (np, r) => r.user, "bob", "Windows AccountName"],
     [{ dest: "2.2.2.2" }, (np, r) => r.destinationIp, "2.2.2.2", "CIM dest"],
     [{ clientip: "3.3.3.3" }, (np, r) => r.sourceIp, "3.3.3.3", "CIM clientip"],

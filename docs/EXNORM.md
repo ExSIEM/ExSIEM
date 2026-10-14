@@ -76,7 +76,7 @@ knowing:
 - For a column-backed field, **every spelling reads the column**: `src_ip`,
   `SourceAddress` and `source.ip` all compile to `source_ip`; `user`, `account_name`
   and `user.name` to `user`; `level` and `log.level` to `level`; `@timestamp` to
-  `timestamp`. Until 2.1384.0 the canonical name read the normalized document
+  `timestamp`. Before the 2026-10-14 audit the canonical name read the normalized document
   instead (`source.ip` → `normalized_payload → source → ip`), which gave `user`
   and `user.name` different answers on one Windows logon row, read a path nothing
   writes for the column-only fields (`log.level`, `@timestamp`), and routed the
@@ -190,7 +190,7 @@ shared fails too, so the list cannot rot. What is declared:
 | Raw key | Fields | Why it is safe |
 |---|---|---|
 | `outcome` | `event.action`, `event.outcome` | An explicit outcome is the event's result under its ECS name and, as it always was, the verdict the action column carries for sources that state nothing else. |
-| `TargetUserName` | `user.name`, `user.target.name` | On a Windows record the target account is the account the event is about — the logon, the account created — so it is `user.name` (and the typed `user` column) unless the record states a user under an explicit key; the subject account, when it is not the user, is `user.effective.name`. Until 2.1384.0 the document preferred the subject and the column the target, so `user` and `user.name` named different people on one 4624 row (XN7-03). |
+| `TargetUserName` | `user.name`, `user.target.name` | On a Windows record the target account is the account the event is about — the logon, the account created — so it is `user.name` (and the typed `user` column) unless the record states a user under an explicit key; the subject account, when it is not the user, is `user.effective.name`. Before the 2026-10-14 audit the document preferred the subject and the column the target, so `user` and `user.name` named different people on one 4624 row (XN7-03). |
 | `EventCode`, `event_code`, `event.code` | `event.code`, `winlog.event_id` | Splunk's EventCode is the Windows event id; one number, two true names. |
 
 One key is handled by context rather than by a list. A bare `query` is the DNS
@@ -338,8 +338,8 @@ pass against a stale copy of the other).
 
 Four audits ran against 2.1383.0 at once — the model itself, the ingest paths, the
 query and rule side, and the storage tiers — each reproducing its findings against
-the running code. The table is the ledger: what each found, and what 2.1384.0 did
-about it. Gates: `tests/exql-reads-a-field-the-same-way-everywhere.test.ts`
+the running code. The table is the ledger: what each found, and what the fixes that
+followed (the three commits after 2.1384.0) did about it. Gates: `tests/exql-reads-a-field-the-same-way-everywhere.test.ts`
 (query side) and `tests/a-record-normalizes-the-same-whatever-shipped-it.test.ts`
 (ingest side), both shown red with the fixes reverted.
 
