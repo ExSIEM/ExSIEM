@@ -623,8 +623,65 @@ function resolveFilePath(raw: Record<string, unknown>): { path?: string; name?: 
   const name = lastSlash >= 0 ? fp.slice(lastSlash + 1) : fp;
   const directory = lastSlash >= 0 ? fp.slice(0, lastSlash) : undefined;
   const dotIdx = name.lastIndexOf(".");
-  const extension = dotIdx > 0 ? name.slice(dotIdx + 1) : undefined;
+  const extension = dotIdx > 0 ? name.slice(dotIdx + 1).toLowerCase() : undefined;
   return { path: fp, name, directory, extension };
+}
+
+/**
+ * ONE ENTITY, ONE SPELLING — for the identifiers whose SPECIFICATION says case
+ * does not distinguish them.
+ *
+ * Swept across every string column, 47 concepts in the corpus are stored under
+ * more than one spelling. They are the defect this repo has already fixed six
+ * times one column at a time, and `canonicalDirection` below records the same
+ * reasoning for `network.direction`: "`Incoming` and `inbound` were two
+ * grouping keys for one direction".
+ *
+ * WHAT IS FOLDED, and the rule that makes it safe:
+ *
+ *   · HOSTNAMES. RFC 4343: DNS is case-insensitive, so `WEB01` and `web01` are
+ *     the same host by specification, as are `FIN-WS-2214.corp.example` and its
+ *     lower-cased twin. 2 concepts, 20 records — an asset view showing one
+ *     machine twice, and a host-keyed correlation that joins neither half.
+ *   · WINDOWS DOMAINS. An AD/NetBIOS domain is case-insensitive. `CORP` and
+ *     `corp` are one domain; 2 concepts, 51 records.
+ *   · THE DOMAIN HALF OF AN EMAIL PRINCIPAL. RFC 5321 §2.4: the domain is
+ *     case-insensitive, the local part is NOT. `jdoe@example.com` and
+ *     `jdoe@EXAMPLE.COM` are one person; 2 concepts, 34 records. The local part
+ *     is left exactly as stated, which is why this is not a lower-case of the
+ *     whole value.
+ *   · FILE EXTENSIONS, matching what `url.extension` already does — `exe` and
+ *     `EXE` are one type; 1 concept, 29 records.
+ *
+ * WHAT IS NOT FOLDED, and why each refusal is deliberate:
+ *
+ *   · A BARE USERNAME. `APPUSER` and `appuser` differ on 18 records, but a Unix
+ *     account is case-SENSITIVE and those may be two accounts. The house
+ *     already folds case when it builds a GROUP KEY (`resolveGroupKey` lower-
+ *     cases), so grouping is unaffected; what splits is the distinct count and
+ *     the display, and merging two real accounts to fix that is the worse
+ *     trade.
+ *   · `event.action`. 8 concepts differ there, but the column holds TWO kinds
+ *     of thing: the house verdict vocabulary, and 49 distinct cloud API names
+ *     where the casing IS the identifier — `ConsoleLogin`, `AssumeRole`,
+ *     `GetObject`, `MailItemsAccessed`, `MICROSOFT.COMPUTE/VIRTUALMACHINES/
+ *     WRITE`. Lower-casing those destroys the identifier and breaks any rule
+ *     matching one. Collapsing separators as well would be worse still: the
+ *     Windows event-id table deliberately writes hyphenated action names
+ *     (`dns-query`, `logon-failed`, `ntlm-authentication`) that gates pin by
+ *     literal. The split is real and it stays, because every available fix
+ *     costs more than it buys.
+ */
+function foldHostname(v: string | undefined): string | undefined {
+  return v === undefined ? undefined : v.toLowerCase();
+}
+
+/** Lower-cases the domain half of an email-form principal, never the local part. */
+function foldPrincipalDomain(v: string | undefined): string | undefined {
+  if (v === undefined) return undefined;
+  const at = v.lastIndexOf("@");
+  if (at <= 0 || at === v.length - 1) return v;
+  return v.slice(0, at) + "@" + v.slice(at + 1).toLowerCase();
 }
 
 /** The file extension of a URL path's last segment, where it has one. */
@@ -1252,7 +1309,7 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   // `file_id` resolved through the raw-payload tier and the person who shared
   // the document did not. Last in the list, so a record carrying both an
   // explicit `user` and an `actor` still prefers the explicit one.
-  const userRaw = str(pick(raw, I["user.name"]));
+  const userRaw = foldPrincipalDomain(str(pick(raw, I["user.name"])));
 
   const threatScoreRaw = pick(raw, ["threat_score", "risk_score", "severity_score", "priority"]);
   const threatScore = clampThreatScore(threatScoreRaw);
@@ -1408,7 +1465,11 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const activityId = str(pick(raw, I["winlog.activity_id"]));
 
   const targetUserName = str(pick(raw, I["user.target.name"]));
-  const targetUserDomain = str(pick(raw, I["user.target.domain"]));
+  // The TARGET's domain folds with the subject's: both are AD/NetBIOS domains
+  // and case does not distinguish either. Folding one and not the other left
+  // `CORP` and `corp` as one domain on the subject side and two on the target
+  // side — an inconsistency in this very change, which the identity gate caught.
+  const targetUserDomain = foldHostname(str(pick(raw, I["user.target.domain"])));
   const subjectUserName = str(pick(raw, ["SubjectUserName"]));
   const subjectUserDomain = str(pick(raw, ["SubjectDomainName"]));
   // KEY-AWARE (see firstUserId): the NULL SID `S-1-0-0` is Windows saying there
@@ -1418,12 +1479,18 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   // is a generic identifier.
   const subjectUserSid = firstUserId((I["user.id"] ?? []).map((k) => [k, getNestedValue(raw, k)] as const));
   const targetUserSid = str(pick(raw, ["TargetUserSid"]));
-  const userDomain = str(pick(raw, I["user.domain"]));
+  const userDomain = foldHostname(str(pick(raw, I["user.domain"])));
 
   const srcMac = str(pick(raw, I["source.mac"]));
   const dstMac = str(pick(raw, I["destination.mac"]));
-  const srcHostname = str(pick(raw, I["source.domain"]));
-  const dstHostname = str(pick(raw, I["destination.domain"]));
+  // The PEER hostnames get the same fold as the asset's, and for the same
+  // reason: DNS does not distinguish case, so `WIN10-ENG-05` reaching
+  // `source.domain` from one sensor and `win10-eng-05` from another is one
+  // machine filed as two. Two corpus values carry upper case today and nothing
+  // is split yet — folding here closes the class rather than a known loss,
+  // which is the same trade `_USER_PLACEHOLDER` records for its own list.
+  const srcHostname = foldHostname(str(pick(raw, I["source.domain"])));
+  const dstHostname = foldHostname(str(pick(raw, I["destination.domain"])));
   const srcBytes = num(pick(raw, I["source.bytes"]));
   const dstBytes = num(pick(raw, I["destination.bytes"]));
   const networkBytes = num(pick(raw, I["network.bytes"]));
@@ -1722,8 +1789,8 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
 
   if (hostName || hostOs || hostId || hostIp) {
     np.host = {
-      name: hostName,
-      hostname: hostName,
+      name: foldHostname(hostName),
+      hostname: foldHostname(hostName),
       id: hostId,
       ip: hostIp,
       os: hostOs ? { name: hostOs } : undefined,

@@ -292,7 +292,10 @@ const read = (line: string) => {
   ok(r.np?.cloud?.service?.name === undefined,
     `8: a Windows service is not a cloud service (got ${JSON.stringify(r.np?.cloud?.service?.name)})`);
   // …and the record keeps everything that makes it the PsExec signal.
-  ok(r.np?.host?.hostname === "FIN-DC-01", `8: the domain controller is still the host (${JSON.stringify(r.np?.host?.hostname)})`);
+  // Lower-case because DNS is case-insensitive and the ECS column is
+  // canonical; the parser's own flat `hostname` still carries what the vendor
+  // wrote. See tests/one-entity-one-spelling-where-the-spec-says-so.test.ts.
+  ok(r.np?.host?.hostname === "fin-dc-01", `8: the domain controller is still the host (${JSON.stringify(r.np?.host?.hostname)})`);
   ok(Number(r.np?.winlog?.event_id) === 7045, `8: …and it is still event 7045 (${JSON.stringify(r.np?.winlog?.event_id)})`);
   // Over the corpus: every cloud service name is a dotted API identifier.
   const svcs = records
