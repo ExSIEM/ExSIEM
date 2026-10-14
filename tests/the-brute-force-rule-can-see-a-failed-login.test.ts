@@ -92,7 +92,7 @@ const entries: Entry[] = [];
     for (const c of arr) {
       const line = typeof c === "string" ? c : (c?.line ?? c?.raw ?? c?.input);
       if (typeof line !== "string") continue;
-      let p: any = null;
+      let p: any;
       try { p = parseLogLine(line); } catch { continue; }
       if (!p) continue;
       let np: any;
