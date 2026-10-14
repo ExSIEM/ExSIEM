@@ -27063,6 +27063,32 @@ function goCaseWords(src: string, probe: string): string[] {
   ] as Array<[string, boolean, string]>) {
     ok(spray.fires(line) === want, `935: the password-spray rule ${want ? "counts" : "does not count"} ${why}`);
   }
+
+  // AND A RULE THE THRESHOLD BENCH CAUGHT ON ITS WAY OUT. `Ransomware Pre-Deployment
+  // Reconnaissance` counts three of anything in its pattern inside thirty minutes,
+  // TENANT-WIDE, at critical — and `vssadmin list shadows` is the first thing every
+  // Windows backup product does. Three servers taking their nightly backup was
+  // therefore "Pre-Ransomware Deployment Reconnaissance". It fired in ONE of THREE runs
+  // of the same benign corpus, with and without a reseed: a rule sitting that close to
+  // its own threshold on a quiet day fires on a busy one.
+  const recon = compile935("server/rules/pack11-cryptocurrency-blockchain-security.ts", "Ransomware Pre-Deployment Reconnaissance");
+  for (const [line, want, why] of [
+    ['Sysmon: Process Create: Image: C:\\Windows\\System32\\vssadmin.exe CommandLine: vssadmin list shadows ParentImage: C:\\Users\\jdoe\\AppData\\Local\\Temp\\invoice.exe User: CORP\\jdoe', true,
+      "shadow enumeration from a dropper in Temp, which is the reconnaissance this rule is for"],
+    ['Sysmon: CommandLine: vssadmin delete shadows /all /quiet ParentImage: C:\\Windows\\System32\\cmd.exe', true,
+      "…and the destruction half, run from cmd"],
+    // THE EVASION THE NEGATION MUST NOT OPEN. Ransomware names Veeam while destroying
+    // its backups, so the product has to be the ACTING or PARENT process — not merely
+    // a string somewhere in the command line.
+    ['Sysmon: CommandLine: vssadmin delete shadows /all /quiet C:\\Veeam\\Backups ParentImage: C:\\Users\\Public\\enc.exe', true,
+      "…and ransomware naming Veeam in the path while destroying its backups"],
+    ['<13>Oct 11 03:01:00 SRV-FS1 Sysmon: Process Create: Image: C:\\Windows\\System32\\vssadmin.exe CommandLine: vssadmin list shadows /for=C: ParentImage: C:\\Program Files\\Veeam\\Backup\\VeeamAgent.exe User: NT AUTHORITY\\SYSTEM', false,
+      "the backup agent enumerating shadows before it takes one, which is the decoy that tipped the bench"],
+    ['Sysmon: Process Create: Image: C:\\Windows\\System32\\wbadmin.exe CommandLine: wbadmin get versions ParentImage: C:\\Program Files\\Windows Server Backup\\wbengine.exe', false,
+      "…and Windows Server Backup's own engine doing the same thing"],
+  ] as Array<[string, boolean, string]>) {
+    ok(recon.fires(line) === want, `935: the ransomware-recon rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
 }
 
 console.log("\n═══════════════════════════════════════════════════");

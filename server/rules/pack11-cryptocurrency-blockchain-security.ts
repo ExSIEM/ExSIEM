@@ -649,6 +649,31 @@ export const RULES_PACK11: SeedRule[] = [
     ruleType: "sequence",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(vssadmin.*list.*shadows|Get-ItemProperty.*backup|net.*use.*backup.*server|wmic.*shadowcopy.*query|wbadmin.*list.*backup|vssadmin.*delete.*shadows|bcdedit.*recovery.*delete)" },
+      // A BACKUP PRODUCT IS NOT THE ATTACKER — the third rule in three releases to need
+      // this said in its own vocabulary. `vssadmin list shadows /for=C:` is the FIRST
+      // THING every Windows backup product does, read-only and SYSTEM-scheduled, and
+      // this rule counts three of anything in its pattern inside thirty minutes,
+      // TENANT-WIDE, at CRITICAL. Three servers each taking their nightly backup is
+      // therefore "Pre-Ransomware Deployment Reconnaissance", and a nightly job across
+      // three volumes on one server is too.
+      //
+      // Measured honestly, and the measurement is worth recording because it is
+      // marginal rather than certain: on the shipped benign corpus this fired in ONE of
+      // THREE runs of the same templates — once in the release sweep and not in two
+      // re-runs, with and without a reseed, so the cooldown is not the explanation. A
+      // rule that sits one event either side of its own threshold on an ordinary day
+      // will fire on a busy one, which is why this is a defect and not noise in the
+      // instrument. The previous release recorded this same rule as never appearing in
+      // the threshold bench's firing list; adding thirteen benign templates was enough
+      // to tip it, which is the clearest statement of how little headroom it had.
+      //
+      // The product must be the ACTING or PARENT process, not merely mentioned: a
+      // ransomware operator deliberately names Veeam while destroying its backups, and
+      // a record whose command line contains `veeam` must not become unreadable. The
+      // destructive branches (`vssadmin delete shadows`, `bcdedit recovery delete`) are
+      // owned at threshold 1 by `Shadow Copy Deletion` and `Windows Boot Configuration
+      // Modified`, so nothing is lost where the same exclusion applies there.
+      { field: "message", operator: "not_regex", value: "(?i)(?:ParentImage|ParentProcess|\\bImage|\\bexe|\\bcomm|process_?name)[\"'=:\\s][^\\n]{0,80}\\b(?:veeam|acronis|backupexec|commvault|networker|bacula|restic|veritas|datto|shadowprotect|altaro|nakivo|macrium|arcserve|cohesity|rubrik|wbengine|sqlwriter)\\b" },
     ],
     ruleLogic: { threshold: 3 },
     timeWindowMinutes: 30,
