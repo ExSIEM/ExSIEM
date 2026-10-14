@@ -115,6 +115,9 @@ const STR_PROBE: Record<string, string> = {
   // A direction is one of ECS's own seven values — `dir` is usually a DIRECTORY
   // and `Incoming` and `inbound` were two grouping keys for one direction.
   "network.direction": "inbound",
+  // The transport is a closed vocabulary too (tcp, udp, icmp, …); it reads its
+  // own keys since 2026-10-14 (`transport` used to feed network.protocol).
+  "network.transport": "udp",
   // …and three more published vocabularies: ECS's three outcomes, the IANA HTTP
   // method registry, and RFC 5424's facility keywords. Each was stored as the
   // record spelled it, so `Success`/`success`/`SUCCESS` and `GET`/`get`/`Get`
@@ -349,7 +352,7 @@ async function main(): Promise<void> {
         // …and refusing it loses nothing: the same key feeds event.action, which
         // is where ECS puts a verdict.
         const np: any = norm.normalizeLog({ some_marker_zz: "m", outcome: "allowed" }).normalizedPayload;
-        ok(getByPath(np, "event.action") === "allowed", "…because it still reaches event.action from the same key");
+        ok(getByPath(np, "event.action") === "allow", "…because it still reaches event.action from the same key (folded to the verdict vocabulary: allowed → allow)");
       }
       const hm = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", ...rec }).normalizedPayload, "http.request.method");
       ok(hm({ method: "get" }) === "GET" && hm({ method: "Get" }) === "GET", "get, Get and GET are ONE method");

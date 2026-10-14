@@ -4340,7 +4340,10 @@ export function parseCloudTrail(obj: any): NormalizedLog | null {
     // cloud storage, and it could not fire.
     fields: {
       operation: String(obj.eventName ?? ""),
-      outcome: obj.errorCode ? "failure" : "success",
+      // isError already counts a ConsoleLogin "Failure" (it has no errorCode);
+      // keying the outcome on errorCode alone made a failed console login a
+      // success in event.outcome (2026-10-14).
+      outcome: isError ? "failure" : "success",
       ...(typeof obj.requestParameters?.bucketName === "string" && obj.requestParameters.bucketName
         ? { bucket: obj.requestParameters.bucketName } : {}),
       // The DETECTION identity of the object. It used to be the first 200

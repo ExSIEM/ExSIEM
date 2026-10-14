@@ -12,7 +12,7 @@ already uses. It invents no second vocabulary: every canonical name in the model
 is a catalog field (or one of the typed columns of `security_logs`), with the
 catalog's own data type, and a CI gate holds it there.
 
-The model ships **15 data models**, **124 fields**, **787 spellings** and **563 ingest keys**.
+The model ships **15 data models**, **126 fields**, **794 spellings** and **589 ingest keys**.
 Those four numbers are recomputed from `shared/exnorm.ts`
 by `tests/exnorm-model.test.ts`, which also proves every spelling and every
 ingest key against the running engines — see [The gate](#the-gate).
@@ -53,7 +53,9 @@ Every entry in `EXNORM_FIELDS` (`shared/exnorm.ts`) declares:
 1. **A flat spelling** (no dot) is **folded** — lowercased, every non-alphanumeric
    character dropped — and looked up. `ip_src`, `IpSrc`, `ip-src`, `IP_SRC` and
    `ipsrc` are one key. The gate refuses a model where two fields fold onto the
-   same key.
+   same key. A flat spelling of a **canonical dotted name** folds onto the field
+   too (`host_name`, `winlog_event_id`, `user_target_name`, `file_hash_sha256`):
+   a declared alias always wins over that derived one (XN7-13, 2026-10-14).
 2. **A dotted spelling** is matched **only against a canonical name**, exactly
    (case-insensitively). Dotted names are ECS paths and precise by construction;
    folding one would let a catalogued path the model does not define
@@ -87,6 +89,17 @@ knowing:
   is the log source column and is therefore not an alias of `source.domain`).
   `proc` is no longer in that map: it is ExNorm's `process.name` at ingest, in
   rules and in ExQL.
+
+At **ingest**, a field's declared `ingest` keys are read first, in priority order,
+and then **every other spelling the field declares** — its short name and its
+aliases — lowest priority, unless the spelling is listed in
+`EXNORM_SEARCH_ONLY_INGEST` with the reason its raw-key meaning is ambiguous
+(`file_hash`, `dir`, `message_id`). Search was fold-matched and ingest
+exact-matched, and the two had drifted: 140 declared aliases resolved in a
+`where` clause and never landed from a record — Sysmon 3's `SourceIp` and
+`DestinationPort`, Windows `Computer` and `AccountName`, CIM `dest` and
+`clientip`, PAN `srcuser` (XN7-11, 2026-10-14). Ingest stays exact-match: an
+alias lands under its declared spelling, not every case and separator variant of it.
 
 ## Where it applies
 
@@ -177,7 +190,7 @@ shared fails too, so the list cannot rot. What is declared:
 | Raw key | Fields | Why it is safe |
 |---|---|---|
 | `outcome` | `event.action`, `event.outcome` | An explicit outcome is the event's result under its ECS name and, as it always was, the verdict the action column carries for sources that state nothing else. |
-| `TargetUserName` | `user.name`, `user.target.name` | On a Windows logon the target account is the account the event is about: the target by definition, and the user when no subject account outranks it. |
+| `TargetUserName` | `user.name`, `user.target.name` | On a Windows record the target account is the account the event is about — the logon, the account created — so it is `user.name` (and the typed `user` column) unless the record states a user under an explicit key; the subject account, when it is not the user, is `user.effective.name`. Until 2.1384.0 the document preferred the subject and the column the target, so `user` and `user.name` named different people on one 4624 row (XN7-03). |
 | `EventCode`, `event_code`, `event.code` | `event.code`, `winlog.event_id` | Splunk's EventCode is the Windows event id; one number, two true names. |
 
 One key is handled by context rather than by a list. A bare `query` is the DNS
@@ -321,6 +334,40 @@ included, so a site that canonicalises differently is a disagreement too) and
 their module and the stored values read from the corpus, so neither half can
 pass against a stale copy of the other).
 
+## Audit, 2026-10-14: four read-only audits of one tree
+
+Four audits ran against 2.1383.0 at once — the model itself, the ingest paths, the
+query and rule side, and the storage tiers — each reproducing its findings against
+the running code. The table is the ledger: what each found, and what 2.1384.0 did
+about it. Gates: `tests/exql-reads-a-field-the-same-way-everywhere.test.ts`
+(query side) and `tests/a-record-normalizes-the-same-whatever-shipped-it.test.ts`
+(ingest side), both shown red with the fixes reverted.
+
+| Finding | What was wrong | Disposition |
+|---|---|---|
+| Query D1 (High) | The base segment read a field with `\w+`: `destination.ip=X` filtered the **source** column and left `destination.` as a keyword; every canonical name failed this way. | **Fixed.** `[\w.]+` in every base-segment scan; a catalogued dotted path is a field there as in `where`; an OR behind a routing word no longer loses its first branch. |
+| Query D2 (High) | Twelve hyphenated spellings (`fw-action`, `c-ip`, `sc-status`, …) parsed to null in `where` and the leaf was dropped: the query ran unfiltered. | **Fixed.** A `-` parses inside a spelling ExNorm defines; any unreadable leaf refuses the query with the leaf named; the two parenthesised IIS spellings are ingest keys only. |
+| Query D3 (High) | On a document path `not_regex`, `in`, `not_in`, `ilike`, `between` and `startswith` fell to a default that matched as equality — a negation became a positive match. | **Fixed.** Every operator implemented on the document path with the column path's NULL-inclusive negation; an unimplemented operator matches nothing. |
+| Query D4 / Storage F5 / XN7-03 (High) | `user` held the target account and `np.user.name` the subject; `user.name` and `user` disagreed on one 4624 row; a 4625's `-` became a user. | **Fixed.** One rule on both paths: an explicitly stated user, else the Windows target, else the subject; the subject, when not the user, is `user.effective.name`; `-` is no value; `DOMAIN\user` is split. |
+| Query D5 / Storage F4 (Medium) | The canonical name of a column-backed field read the document (`log.level` → a path nothing writes; `@timestamp exists` false in rules). | **Fixed.** Every spelling of a column-backed field reads the column, on both engines (see [How a spelling is resolved](#how-a-spelling-is-resolved)). |
+| Query D7, D8, G4 (Medium) | `destination=X` threw; `\| regex <canonical>`, `multisort`, `join on`, `sequence` split dotted names; `proc` was the log source in ExQL and process.name at ingest. | **Fixed.** |
+| XN7-01/02/04/05/07/08 (High) | `status`→action, `uid`→user, `gid`→rule id, `from`/`to`→mail, `EventType`→registry value, `path`→URL, `domain`→user domain, `category`→rule category, `message_id`→mail id, `transport`→protocol, `s-port`/`ipport`→the wrong end. | **Fixed.** Each key removed from the list that misread it; `transport` reads `network.transport`; `IpPort` is the source port. |
+| XN7-06 (High) | Sysmon `Image` and 4688 `NewProcessName` (paths) were filed as `process.name`, so `process_name = powershell.exe` missed every Sysmon record. | **Fixed.** A path is `process.executable` and its basename the name, under whichever key it arrives; `process.parent.executable` added. |
+| Ingest: Windows keys (High) | `IpAddress`, the most common Windows source-address key, was not an ingest spelling; Winlogbeat's nested `winlog.event_data` was not read at all. | **Fixed.** `IpAddress`/`IpPort`/`WorkstationName`, Sysmon 3's `SourceIp`/`DestinationPort`/`DestinationHostname`, Zeek's `id.orig_h`/`id.resp_h`/ports/bytes read; nested `event_data` keys are read as fallbacks behind the record's own. |
+| XN7-11, XN7-13 (Medium) | 140 declared aliases resolved at search and never landed at ingest; 45 flat spellings of canonical names resolved nowhere. | **Fixed.** Every declared spelling is read at ingest (lowest priority, `EXNORM_SEARCH_ONLY_INGEST` excepted); a flat canonical spelling folds onto its field. |
+| Ingest vocabulary (Medium) | `deny`/`DENY`/`denied`/`drop`/`reject`/`blocked` were six stored verdicts on a JSON record; protocol `6` stayed `6`; port 70000 stayed in the document. | **Fixed.** The parsers' verdict vocabulary applies to JSON records; IANA protocol numbers and case fold; a port outside 0..65535 is no port on either path. |
+| Sigma importer (High) | `CommandLine`, `Image`, `ParentImage`, `DestinationPort`, `dst_port`, `EventID`, `LogonType` folded into `message`; `DestinationPort: 4444` matched any 4444 in the text. | **Fixed.** Mapped through ExNorm; a plain value on a precise field is exact (a number `equals`, a string an anchored case-insensitive regex); unknown spellings still fall to `message`; the exporter writes the Sigma spelling back. |
+| Ingest D1 (High) | The cluster forward receiver kept seven columns and discarded the destination, port, protocol, action, user, IOCs and the normalized document. | **Fixed.** Everything the forwarder sends is kept. |
+| Ingest D5, D6; CloudTrail (Medium) | OTLP read `server.address` as the source; the generic text route let the poster's address override the parsed one; a failed `ConsoleLogin` was `event.outcome: success`. | **Fixed.** |
+| XN7-10 (Docs) | The model reference was said to still list bare `sha256`/`md5`/`sha1` as process-hash aliases. | **Did not reproduce**: the rows already read "not a bare `sha256`". |
+| XN7-09 (Low) | `process` is an alias of `process.name` while CIM's `process` is the command line; `signature_id` is `event.code` while `rule.id` declares that CIM name. | **Deliberate, documented here**: a raw `process` key is a program name far more often than a command line, and CIM's `signature_id` is primarily the Windows event code. |
+| Storage F1–F3 / Query D6 (High) | The normalized document never reaches ClickHouse, the cold reader cannot read it back, and `filterTierRows` drops every `np.*` predicate on long-range rows — a 95-day `where user.name = …` returns unfiltered historical rows while the plan says the filters were re-applied. | **Open, next.** The fix is in three parts (a document column in ClickHouse, the cold reader selecting it, the residual filter evaluating `np.*` against the document and refusing rows that have none, with the plan saying so). Column-backed fields are unaffected by D5's fix: every spelling of them is now pushed down. |
+| Ingest D2, D4 (High) | `/api/siem/logs/ingest/batch` never runs `normalizeLog`; HEC, OTLP, Beats, the agent, OCSF and file_watch serialize a structured record into `message` and rely on the parser re-extracting it. | **Open.** Structural: one shared path for structured records (the generic route's merge) is the fix; recorded here rather than widened into this release. |
+| Ingest G1; level tables (Medium) | The pollers write no normalized document; six level tables disagree (`err`, `crit`, `notice`). | **Open.** |
+| Parser gaps (Medium) | Zeek conn fields, Sysmon `SourcePort`, 4624 `IpPort` from the *text* parsers, PAN source port/bytes/rule are not emitted as fields. | **Open** (the JSON spellings now land; the text parsers do not emit them). |
+| Storage F6 / Query G2 (Medium) | The `port` column is `dst ?? src`, and a parser's `port` is filed as the destination. | **Open**; documented at the column. |
+| Storage F7, F8; Query G1, G3; nits | Field discovery is not ExNorm-aware and labels crowd its cap; staging and queue moves are positional; `user` case, IP `contains`, timestamp and duration units, the natural-language translator's routing words. | **Open.** |
+
 ## The API
 
 | Method | Path | Returns |
@@ -363,7 +410,7 @@ query will do.
 ## The gate
 
 `tests/exnorm-model.test.ts` (DB-free, in `ci.yml`) asks the real engines, not
-the model, six things:
+the model, nine things:
 
 1. The model is well-formed — unique names and short names, no folded-spelling
    collisions, no dotted alias, every model non-empty.
@@ -477,12 +524,13 @@ Process execution: name, path, pid, command line, the parent process and image h
 | Field | Short name | Stored in | Other spellings |
 |---|---|---|---|
 | `user.name` | `user` | column `user` | `username`, `user_name`, `userName`, `uname`, `account`, `account_name`, `accountName`, `AccountName`, `SubjectUserName`, `subject_user_name`, `suser`, `sourceUserName`, `src_user`, `usr`, `principal`, `upn`, `user_principal_name`, `userPrincipalName` |
-| `process.name` | `process_name` | `np.process.name` | `proc_name`, `processName`, `ProcessName`, `NewProcessName`, `image`, `Image`, `process` |
-| `process.executable` | `process_path` | `np.process.executable` | `exe`, `executable`, `process_exe`, `image_path`, `ImagePath`, `process_executable` |
+| `process.name` | `process_name` | `np.process.name` | `proc_name`, `processName`, `ProcessName`, `process`, `proc` — the basename; a path arriving under any of these is filed as the executable and its basename becomes the name |
+| `process.executable` | `process_path` | `np.process.executable` | `exe`, `executable`, `process_exe`, `image_path`, `ImagePath`, `process_executable`, `Image`, `NewProcessName` (Sysmon's Image and 4688's NewProcessName are paths — XN7-06) |
 | `process.pid` | `pid` | `np.process.pid` | `process_id`, `ProcessId`, `processId`, `NewProcessId`, `process_pid` |
 | `process.command_line` | `cmdline` | `np.process.command_line` | `command_line`, `CommandLine`, `commandLine`, `ProcessCommandLine`, `cmd_line`, `process_command_line` |
 | `process.working_directory` | `cwd` | `np.process.working_directory` | `working_directory`, `CurrentDirectory`, `current_directory`, `workingDirectory` |
-| `process.parent.name` | `parent_process` | `np.process.parent.name` | `ParentProcessName`, `parentProcess`, `parent_process_name`, `ParentImage`, `parentImage`, `parent_image`, `parent_name` |
+| `process.parent.name` | `parent_process` | `np.process.parent.name` | `ParentProcessName`, `parentProcess`, `parent_process_name`, `parent_name` — the basename, as for `process.name` |
+| `process.parent.executable` | `parent_process_path` | `np.process.parent.executable` | `ParentImage`, `parentImage`, `parent_image`, `parent_exe`, `parent_executable`, `parent_process_exe` |
 | `process.parent.pid` | `ppid` | `np.process.parent.pid` | `parent_pid`, `ParentProcessId`, `parentProcessId`, `parent_process_id` |
 | `process.parent.command_line` | `parent_cmdline` | `np.process.parent.command_line` | `ParentCommandLine`, `parent_command_line`, `parentCommandLine` |
 | `process.hash.sha256` | `process_sha256` | `np.process.hash.sha256` | `process_hash_sha256`, `image_sha256`, `processHashSha256` — **not** a bare `sha256`, which is unscoped (EXSIEM-106-004) |
@@ -590,6 +638,7 @@ The Windows event log envelope: event id, channel, provider, record id, activity
 | `event.code` | `event_code` | `np.event.code` | `EventCode`, `signature_id` |
 | `event.provider` | `provider` | `np.event.provider` | `event_provider`, `eventProvider` |
 | `winlog.logon_type` | `logon_type` | `np.winlog.logon_type` | `LogonType`, `logonType`, `logontype`, `logon_type_id` |
+| `service.name` | `service_name` | `np.service.name` | `ServiceName`, `svc_name` — a Windows service installed (7045) or started; a cloud API's `serviceName` is `cloud.service.name` |
 | `winlog.logon_type_name` | `logon_type_name` | `np.winlog.logon_type_name` | `LogonTypeName`, `logonTypeName` |
 | `host.name` | `computer_name` | `np.host.name` | `ComputerName`, `computerName`, `computer`, `machine_name`, `MachineName`, `machineName`, `dvchost`, `devname`, `device_name`, `deviceName`, `dvc`, `endpoint_name` |
 | `winlog.event_id` | `event_id` | `np.winlog.event_id` | `EventID`, `eventId`, `eventid`, `EventId`, `win_event_id`, `windows_event_id` |

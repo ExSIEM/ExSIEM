@@ -3264,7 +3264,9 @@ function normalizeField(field: string): string {
     // `srcport` used to land here too, so a source-port filter read the
     // DESTINATION port (the column is dst ?? src); ExNorm routes them to
     // np.source.port, the value they name.
-    dst_port: "port", dstport: "port", ipport: "port",
+    // `ipport` is not here any more: Windows 4624's IpPort is the logon's SOURCE
+    // port, and ExNorm reads it as source.port (XN7-07, 2026-10-14).
+    dst_port: "port", dstport: "port",
     // Syslog source field aliases. `proc` is not here: ExNorm reads it as
     // process.name at ingest and in rules, and ExQL read it as the log SOURCE —
     // one spelling, two fields (2026-10-14).

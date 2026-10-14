@@ -35,6 +35,7 @@
  */
 import yaml from "js-yaml";
 import crypto from "node:crypto";
+import { resolveExNormField } from "@shared/exnorm";
 
 export interface ExportableRule {
   id: string;
@@ -65,12 +66,43 @@ export interface SigmaExportResult {
   notes: string[];
 }
 
-/** ExSIEM condition field → Sigma key. Inverse of the importer's mapField for the classic names. */
+/**
+ * ExSIEM condition field → Sigma key. Inverse of the importer's mapField: the
+ * classic column names, then the Sigma-conventional spelling of an ExNorm
+ * field the rule names (by column, short name, alias or canonical name).
+ * Anything else is exported as written; the importer resolves it back
+ * through ExNorm.
+ */
 const FIELD_TO_SIGMA: Record<string, string> = {
   user: "User",
   sourceIp: "src_ip",
   destinationIp: "dst_ip",
+  port: "dst_port",
 };
+const CANONICAL_TO_SIGMA: Record<string, string> = {
+  "process.command_line": "CommandLine",
+  "process.executable": "Image",
+  "process.parent.executable": "ParentImage",
+  "process.parent.command_line": "ParentCommandLine",
+  "winlog.event_id": "EventID",
+  "winlog.logon_type": "LogonType",
+  "user.target.name": "TargetUserName",
+  "source.port": "SourcePort",
+  "destination.port": "DestinationPort",
+  "url.original": "cs-uri-stem",
+  "dns.question.name": "QueryName",
+  "file.path": "TargetFilename",
+  "registry.key": "TargetObject",
+  "registry.data.strings": "Details",
+  "service.name": "ServiceName",
+  "host.name": "ComputerName",
+};
+function sigmaKeyFor(field: string): string {
+  if (FIELD_TO_SIGMA[field]) return FIELD_TO_SIGMA[field];
+  const en = resolveExNormField(field);
+  if (en) return CANONICAL_TO_SIGMA[en.name] ?? (en.column ? FIELD_TO_SIGMA[en.column] ?? en.column : en.short);
+  return field;
+}
 
 const TACTIC_ID_TO_TAG: Record<string, string> = {
   TA0001: "attack.initial_access",
@@ -181,7 +213,7 @@ export function correlationRuleToSigma(rule: ExportableRule): SigmaExportResult 
   };
 
   for (const c of conds) {
-    const sField = FIELD_TO_SIGMA[c.field] ?? c.field;
+    const sField = sigmaKeyFor(c.field);
     const v = c.value;
     switch (c.operator) {
       case "contains": addSel(`${sField}|contains`, String(v ?? "")); break;
@@ -301,7 +333,7 @@ export function correlationRuleToSigma(rule: ExportableRule): SigmaExportResult 
 
   let correlation: Record<string, unknown> | null = null;
   if (threshold > 1) {
-    const groupBy = typeof rl.groupBy === "string" && rl.groupBy ? [FIELD_TO_SIGMA[rl.groupBy] ?? rl.groupBy] : undefined;
+    const groupBy = typeof rl.groupBy === "string" && rl.groupBy ? [sigmaKeyFor(rl.groupBy)] : undefined;
     correlation = {
       title: `${rule.name} (${threshold} events in ${timeWindow}m)`,
       id: crypto.createHash("sha1").update(`${doc.id}:correlation`).digest("hex").slice(0, 8) + "-exsiem-corr",

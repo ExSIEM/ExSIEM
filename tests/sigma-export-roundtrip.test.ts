@@ -97,7 +97,7 @@ ok(Array.isArray(sel["message|contains|all"]) && sel["message|contains|all"].len
 ok(sel["User"] === "admin", `user equals → User: admin (got ${sel["User"]})`);
 ok(sel["src_ip|startswith"] === "10." && sel["dst_ip|endswith"] === ".1", "starts_with / ends_with → |startswith / |endswith on the classic names");
 ok(typeof sel["action|re"] === "string" && sel["action|re"].startsWith("(?i)"), `regex → |re with the engine's case-insensitivity made explicit (${sel["action|re"]})`);
-ok(Array.isArray(sel["port"]) && sel["port"].join(",") === "22,3389", `in → value list (${JSON.stringify(sel["port"])})`);
+ok(Array.isArray(sel["dst_port"]) && sel["dst_port"].join(",") === "22,3389", `in → value list under Sigma's dst_port (${JSON.stringify(sel["dst_port"])})`);
 ok(Array.isArray(sel["message|contains"]) && sel["message|contains"].length === 2, `contains_any → |contains list (${JSON.stringify(sel["message|contains"])})`);
 ok(sel["threatScore|gte"] === 70, `gte → |gte (got ${sel["threatScore|gte"]})`);
 const filters = Object.keys(d.detection).filter((k) => k.startsWith("filter_"));
@@ -131,7 +131,7 @@ const edited = JSON.parse(JSON.stringify(d));
 edited.detection.selection["User"] = "root";
 const editedBack = convertSigmaToCorrelationRule(edited, TENANT);
 const editedKeys = byKey(editedBack.conditions as any);
-ok(editedKeys.some((k) => k === "user|contains|root"), `the edited value is what imports (has user root: ${editedKeys.some((k) => /root/.test(k))})`);
+ok(editedKeys.some((k) => k === "user|regex|(?i)^root$"), `the edited value is what imports, as Sigma's exact case-insensitive equality (has user root: ${editedKeys.some((k) => /root/.test(k))})`);
 ok(!editedKeys.some((k) => /\|admin$/.test(k)), "…and the stale native value does not");
 ok((editedBack.ruleLogic as any).threshold === 5 && (editedBack.ruleLogic as any).groupBy === "user", "engine-only settings still restored from x-exsiem after an edit");
 
@@ -167,9 +167,9 @@ level: low
 ok(JSON.stringify(negatedSelectionNames("selection and not filter_user and not filter_cmd")) === JSON.stringify(["filter_user", "filter_cmd"]), "negatedSelectionNames reads the names after each `not`");
 const filtered = convertSigmaToCorrelationRule(parseSigmaYaml(sigmaText), TENANT);
 const fk = byKey(filtered.conditions as any);
-ok(fk.includes("message|contains|whoami"), "the positive selection is there");
+ok(fk.includes("cmdline|contains|whoami"), "the positive selection is there, on the command-line field");
 ok(fk.includes("user|not_equals|SYSTEM"), `User: SYSTEM under not → user not_equals SYSTEM (exact, not not_contains) — got ${fk.filter((k) => k.startsWith("user|")).join(" ; ")}`);
-ok(fk.includes("message|not_contains|healthcheck"), "CommandLine|contains under not → message not_contains");
+ok(fk.includes("cmdline|not_contains|healthcheck"), "CommandLine|contains under not → cmdline not_contains");
 ok(fk.includes('user|not_in|["svc_a","svc_b"]'), `a negated value list → not_in (got ${fk.filter((k) => k.includes("not_in")).join(" ; ")})`);
 ok(!fk.some((k) => /\|x$|\|y$/.test(k)), "a multi-key filter (NOT(a AND b)) is dropped, not mangled into a wrong condition");
 const cat = convertSigmaToCorrelationRule(parseSigmaYaml(`
@@ -182,7 +182,7 @@ detection:
   condition: selection
 `), TENANT);
 const ck = byKey(cat.conditions as any);
-ok(ck.includes("action|contains|deny"), `a catalogued field name is kept as itself (got ${ck.join(" ; ")})`);
+ok(ck.includes("action|regex|(?i)^deny$"), `a catalogued field name is kept as itself, with Sigma's exact equality (got ${ck.join(" ; ")})`);
 ok(ck.includes("message|contains|zzz"), "an unknown field still folds into message");
 
 console.log("\n── 6. bulk export and helpers ──");

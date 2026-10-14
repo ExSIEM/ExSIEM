@@ -10,6 +10,7 @@
 import yaml from 'js-yaml';
 import { db } from './db';
 import { isCataloguedField } from "./dataFieldCatalog";
+import { resolveExNormField } from "@shared/exnorm";
 import { detectionHash } from "./sigmaExporter";
 import { recordInitialVersions, type RuleVersionActor } from "./ruleVersioning";
 import { correlationRules, securityLogs, RULE_CONDITION_OPERATORS } from '@shared/schema';
@@ -149,6 +150,16 @@ function boundedKey(value: unknown, maxNodes = 20000, maxDepth = 24): string {
  * Map a Sigma field name to an ExSIEM field name.
  */
 function mapField(sigmaField: string): string {
+  // ExNorm first (shared/exnorm.ts): a Sigma field the model knows becomes the
+  // field it names — `CommandLine` the command line, `Image` the executable
+  // path, `DestinationPort`/`dst_port` the port column, `EventID` the event
+  // id, `LogonType` the logon type. Every one of these used to fold into
+  // `message`, so `DestinationPort: 4444` matched any 4444 in the text (a pid,
+  // a byte count) and `Image|endswith` could not tell the image from the
+  // parent (2026-10-14). A column-backed field is spelled as the column, the
+  // way rules written by hand spell it; a document field by its short name.
+  const en = resolveExNormField(sigmaField);
+  if (en) return en.column ?? en.short;
   const fieldMap: Record<string, string> = {
     CommandLine: 'message',
     EventID: 'message',
@@ -305,8 +316,13 @@ function parseFieldModifier(
       // Anchor on a dedicated column (the glob describes the whole field value); leave
       // unanchored on `message` (which carries surrounding args/paths), mirroring the
       // recall-favoring fallback the startswith/endswith branches use for message.
-      const frag = sigmaGlobToRegex(strVal);
-      const rx = exsiemField === 'message' ? `(?i)${frag}` : `(?i)^${frag}$`;
+      // A leading or trailing `*` is Sigma's "anything before/after": on a
+      // precise field it drops the matching anchor instead of becoming `^.*`,
+      // which with an inner `*` made a degree-3 pattern the ReDoS gate refuses
+      // (`*Invoke-*Expression*` imported as unsafe, 2026-10-14).
+      const leading = /^\*/.test(strVal), trailing = /\*$/.test(strVal);
+      const frag = sigmaGlobToRegex(strVal.replace(/^\*+/, "").replace(/\*+$/, ""));
+      const rx = exsiemField === 'message' ? `(?i)${frag}` : `(?i)${leading ? "" : "^"}${frag}${trailing ? "" : "$"}`;
       if (!isSafeRegex(rx.replace(/^\(\?[imsx]+\)/i, ""))) {
         throw new Error(`Unsafe glob-derived regex for field '${exsiemField}' (ReDoS risk)`);
       }
@@ -321,15 +337,37 @@ function parseFieldModifier(
       if (strVal.trim() === "") {
         throw new Error(`Sigma value for field '${fieldName}' is empty: the correlation engine cannot express "exactly empty", and a substring match on '' would fire on every event. Rewrite the selection before importing.`);
       }
-      // Plain literal equality → substring match (recall-favoring for message-flattened
-      // fields). EventID and other non-glob values land here unchanged.
-      //
-      // Inside a NEGATED selection ("selection and not filter") the direction
-      // flips: a filter that is too wide SUPPRESSES alerts, so plain equality is
-      // kept exact there (`equals`, negated to `not_equals`) rather than widened
-      // to a substring — `not (User contains SYSTEM)` would also silence
-      // SYSTEMADMIN, which the Sigma author never said.
-      conditions.push({ field: exsiemField, operator: mode === 'negative' ? 'equals' : 'contains', value: strVal });
+      if (exsiemField !== 'message' && mode !== 'negative') {
+        // ON A PRECISE FIELD, Sigma `Field: value` is what Sigma says it is: exact,
+        // case-insensitive equality. The substring match below was the right
+        // recall-favouring choice when every field was `message`; on the field
+        // itself it is wrong in both directions — `EventID: 1` contains-matched
+        // 10, 11 and 4624, `DestinationPort: 44` matched 4444 (2026-10-14). A
+        // number is an exact `equals`; a string is an anchored case-insensitive
+        // regex (the engine's `equals` is case-sensitive, and `Image:
+        // C:\windows\system32\cmd.exe` must match the path as logged). A
+        // negated selection keeps the exact `equals` the branch below gives it,
+        // so a value list under `not` still collapses to `not_in`.
+        if (/^-?\d+(?:\.\d+)?$/.test(strVal.trim())) {
+          conditions.push({ field: exsiemField, operator: 'equals', value: strVal.trim() });
+        } else {
+          const rx = `(?i)^${sigmaGlobToRegex(strVal)}$`;
+          if (!isSafeRegex(rx.replace(/^\(\?[imsx]+\)/i, ""))) {
+            throw new Error(`Unsafe literal-derived regex for field '${exsiemField}' (ReDoS risk)`);
+          }
+          conditions.push({ field: exsiemField, operator: 'regex', value: rx });
+        }
+      } else {
+        // Plain literal equality on `message` → substring match (recall-favoring
+        // for a field that carries the whole line).
+        //
+        // Inside a NEGATED selection ("selection and not filter") the direction
+        // flips: a filter that is too wide SUPPRESSES alerts, so plain equality is
+        // kept exact there (`equals`, negated to `not_equals`) rather than widened
+        // to a substring — `not (User contains SYSTEM)` would also silence
+        // SYSTEMADMIN, which the Sigma author never said.
+        conditions.push({ field: exsiemField, operator: mode === 'negative' ? 'equals' : 'contains', value: strVal });
+      }
     }
   }
 

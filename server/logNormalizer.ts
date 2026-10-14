@@ -5,6 +5,7 @@
 // already loads @shared/logCategory through — which is where this file's key
 // lists now live, so a spelling added to the model is read at ingest too.
 import { EXNORM_INGEST as I, EXNORM_PASSTHROUGH_FIELDS, resolveExNormField } from "@shared/exnorm";
+import { normalizeAction as canonicalAction } from "./parsers/common";
 import { ecsCategoriesForHouseCategory } from "@shared/logCategory";
 import { firstDnsRcode, firstDnsRrType } from "./dnsRegistries";
 import { cloudProjectId as guardCloudProjectId, cvssBaseScore, dnsQuestionName, firstUserId,
@@ -14,6 +15,8 @@ import { cloudProjectId as guardCloudProjectId, cvssBaseScore, dnsQuestionName, 
 const normLog = { warn: (msg: string, meta?: unknown) => console.warn(`[logNormalizer] ${msg}`, meta ?? "") };
 
 export interface NormalizedPayload {
+  /** The service the event is about: a Windows service installed or started. */
+  service?: { name?: string };
   event?: {
     id?: string;
     code?: string;
@@ -269,6 +272,10 @@ function pick(obj: Record<string, unknown>, keys: readonly string[] | undefined)
   for (const k of keys) {
     const val = getNestedValue(obj, k);
     if (val === undefined || val === null || val === "") continue;
+    // "-" is how nginx, IIS and Windows write "no value" (an anonymous
+    // request's user, referrer and agent; a 4625's SubjectUserName). It was
+    // stored as the value and became a user grouping key (XN7-03, 2026-10-14).
+    if (val === "-") continue;
     // A plain OBJECT is never a value: `{ process: { name: "x" } }` carries the
     // process under a key this list also names (`process`), and taking the
     // object here turned it into the string "[object Object]" and shadowed the
@@ -328,6 +335,60 @@ function num(v: unknown): number | undefined {
 function toInt(v: unknown): number | undefined {
   const n = num(v);
   return n !== undefined ? Math.trunc(n) : undefined;
+}
+
+/** A TCP/UDP port, or nothing: 70000 is not a port, and the column already refused it while the document kept it. */
+function toPort(v: unknown): number | undefined {
+  const n = toInt(v);
+  return n !== undefined && n >= 0 && n <= 65535 ? n : undefined;
+}
+
+/** IANA protocol numbers a firewall writes instead of the name; everything else lower-cased, as the parsers emit it. */
+const PROTOCOL_NUMBERS: Record<string, string> = { "1": "icmp", "6": "tcp", "17": "udp", "47": "gre", "50": "esp", "51": "ah", "58": "ipv6-icmp", "89": "ospf", "132": "sctp" };
+function canonicalProtocol(v: string | undefined): string | undefined {
+  if (!v) return undefined;
+  return PROTOCOL_NUMBERS[v] ?? v.toLowerCase();
+}
+
+/**
+ * `DOMAIN\user` is two fields. Only the backslash form is split: a UPN or
+ * email (`jdoe@corp.local`) IS the identity for Okta, Google and Entra, and
+ * splitting it would merge jdoe@a.com with jdoe@b.com under one user.
+ */
+function splitDomainUser(v: string | undefined): { name?: string; domain?: string } {
+  if (!v) return {};
+  const bs = v.indexOf("\\");
+  if (bs > 0 && bs < v.length - 1) return { name: v.slice(bs + 1), domain: v.slice(0, bs) };
+  return { name: v };
+}
+
+/**
+ * ECS: process.executable is the full path, process.name its basename. A
+ * record may name either or both under keys the model reads as the name
+ * (Windows 4688's ProcessName is a path; Splunk's process_name is a name), so
+ * the value decides: a path is the executable and yields the name.
+ */
+function splitProcessPath(nameRaw: string | undefined, exeRaw: string | undefined): { name?: string; executable?: string } {
+  const isPath = (x: string) => /[\\/]/.test(x);
+  const base = (x: string) => x.split(/[\\/]/).filter(Boolean).pop();
+  const executable = exeRaw ?? (nameRaw && isPath(nameRaw) ? nameRaw : undefined);
+  const name = nameRaw && !isPath(nameRaw) ? nameRaw : (executable ? base(executable) : nameRaw);
+  return { name: name || undefined, executable };
+}
+
+/**
+ * Winlogbeat and the Elastic Agent nest a Windows event's data under
+ * `winlog.event_data` (NXLog and the Windows parsers flatten it). The ingest
+ * lists read flat keys, so a nested record lost its TargetUserName, LogonType
+ * and IpAddress entirely (2026-10-14). The nested keys are read as fallbacks:
+ * the record's own top-level keys win on a collision.
+ */
+function hoistWindowsEventData(raw: Record<string, unknown>): Record<string, unknown> {
+  const ed = (getNestedValue(raw, "winlog.event_data") ?? raw.event_data ?? raw.EventData) as unknown;
+  if (!ed || typeof ed !== "object" || Array.isArray(ed)) return raw;
+  const merged: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(ed as Record<string, unknown>)) if (!_DANGEROUS_KEYS.has(k)) merged[k] = v;
+  return Object.assign(merged, raw);
 }
 
 const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b/g;
@@ -1209,7 +1270,13 @@ export function normalizeParsedLine(
   }
 }
 
-function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolean; parser?: string; houseCategory?: string }): NormalizedLogResult {
+// user.name's ingest keys minus the Windows subject/target pair, which have
+// their own precedence (target, then subject) below an explicitly stated user.
+const USER_NAME_EXPLICIT_KEYS: readonly string[] = (I["user.name"] ?? []).filter((k) => k !== "SubjectUserName" && k !== "TargetUserName");
+
+function doNormalize(rawIn: Record<string, unknown>, opts?: { skipIocScan?: boolean; parser?: string; houseCategory?: string }): NormalizedLogResult {
+  // The record as the readers see it; `rawIn` is what is stored as raw_payload.
+  const raw = hoistWindowsEventData(rawIn);
   // pick() is CASE-SENSITIVE — getNestedValue does a plain `obj[path]` — so every
   // spelling a producer might send has to appear here literally. The source list
   // carried camelCase `sourceIp`; the destination list did not, and neither
@@ -1229,12 +1296,19 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   // each declared key through this function and proves it lands.
   const sourceIp = str(pick(raw, I["source.ip"]));
   const destinationIp = str(pick(raw, I["destination.ip"]));
-  const srcPort = toInt(pick(raw, I["source.port"]));
-  const dstPort = toInt(pick(raw, I["destination.port"]));
+  const srcPort = toPort(pick(raw, I["source.port"]));
+  const dstPort = toPort(pick(raw, I["destination.port"]));
   const port = dstPort ?? srcPort;
-  const protocol = str(pick(raw, I["network.protocol"]));
+  const protocol = canonicalProtocol(str(pick(raw, I["network.protocol"])));
+  // A stated transport (Zeek, FortiGate) outranks one derived from the protocol.
+  const transportRaw = str(pick(raw, I["network.transport"]));
 
-  const actionRaw = str(pick(raw, I["event.action"]));
+  // The verdict vocabulary the parsers already emit (allow / block / fail /
+  // detect / quarantine / challenge): deny, denied, DENY, drop, reject and
+  // blocked were six stored values for one verdict on a JSON record while the
+  // same words on a text line became `block` (2026-10-14). A value the
+  // vocabulary does not know passes through as written.
+  const actionRaw = canonicalAction(str(pick(raw, I["event.action"])));
   // An explicit outcome, when the source states one. `outcome` also feeds the
   // action above (it always has); this is the same value under the ECS name
   // an analyst searching `outcome = failure` reads.
@@ -1253,6 +1327,9 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   // the document did not. Last in the list, so a record carrying both an
   // explicit `user` and an `actor` still prefers the explicit one.
   const userRaw = str(pick(raw, I["user.name"]));
+  // The user the record STATES under a key that is not the Windows pair: an
+  // ECS `user.name` beside a `user.target.name` is the user, not the target.
+  const userExplicit = str(pick(raw, USER_NAME_EXPLICIT_KEYS));
 
   const threatScoreRaw = pick(raw, ["threat_score", "risk_score", "severity_score", "priority"]);
   const threatScore = clampThreatScore(threatScoreRaw);
@@ -1277,7 +1354,8 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
     ? inferFromEventId(eventIdRaw, channel, { parser: opts?.parser, provider: eventProvider })
     : undefined;
 
-  const processName = str(pick(raw, I["process.name"]));
+  const { name: processName, executable: processExecutable } =
+    splitProcessPath(str(pick(raw, I["process.name"])), str(pick(raw, I["process.executable"])));
   const processPid = toInt(pick(raw, I["process.pid"]));
   const processParentPid = toInt(pick(raw, I["process.parent.pid"]));
   const processCommandLineRaw = pick(raw, I["process.command_line"]);
@@ -1285,8 +1363,8 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const processArgs = Array.isArray(processCommandLineRaw)
     ? (processCommandLineRaw as unknown[]).map((a) => String(a))
     : processCommandLine ? [processCommandLine] : undefined;
-  const processParentName = str(pick(raw, I["process.parent.name"]));
-  const processParentExe = str(pick(raw, ["ParentImage", "parent_process"]));
+  const { name: processParentName, executable: processParentExe } =
+    splitProcessPath(str(pick(raw, I["process.parent.name"])), str(pick(raw, I["process.parent.executable"])));
   const processParentCmd = str(pick(raw, I["process.parent.command_line"]));
   const processCwd = str(pick(raw, I["process.working_directory"]));
   const processHashes = resolveHash(raw, "process");
@@ -1496,6 +1574,7 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   const dbStatement = str(pick(raw, I["database.query"])) ?? bareQuery.statement;
   const dbType = str(pick(raw, I["database.system"]));
 
+  const serviceName = str(pick(raw, I["service.name"]));
   const syslogFacility = syslogFacilityName(pick(raw, I["log.syslog.facility.name"]));
   const syslogSeverity = str(pick(raw, I["log.syslog.severity.name"]));
   const syslogPriority = toInt(pick(raw, I["log.syslog.priority"]));
@@ -1547,9 +1626,19 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
   if (Object.keys(eventSection).length > 0) np.event = eventSection;
 
   const userSection: NormalizedPayload["user"] = {};
-  const effectiveName = subjectUserName ?? userRaw;
-  if (effectiveName) userSection.name = effectiveName;
-  if (userDomain) userSection.domain = userDomain;
+  // ONE USER, ON BOTH PATHS. user.name is the account the event is about: the
+  // target account on a Windows record (the logon, the account created), else
+  // the subject, else the record's user key — the same choice the typed `user`
+  // column makes below. The document used to prefer the SUBJECT, so `user`
+  // and `user.name` held different people on one 4624 row and a 4625's "-"
+  // became a user (XN7-03, D4, F5, 2026-10-14). The acting account, when it
+  // is not the user, is user.effective.name; DOMAIN\user is split so the
+  // domain is user.domain, as it is for every other Windows spelling.
+  const userIdentity = splitDomainUser(userExplicit ?? targetUserName ?? subjectUserName ?? userRaw);
+  const userFromTarget = !userExplicit && !!targetUserName;
+  const userDomainResolved = (userFromTarget ? targetUserDomain : undefined) ?? userIdentity.domain ?? userDomain;
+  if (userIdentity.name) userSection.name = userIdentity.name;
+  if (userDomainResolved) userSection.domain = userDomainResolved;
   if (subjectUserSid) userSection.id = subjectUserSid;
   if (targetUserName || targetUserDomain || targetUserSid) {
     userSection.target = {
@@ -1558,7 +1647,7 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
       id: targetUserSid,
     };
   }
-  if (subjectUserName && (targetUserName || userRaw)) {
+  if (subjectUserName && subjectUserName !== userIdentity.name && (targetUserName || userRaw)) {
     userSection.effective = {
       name: subjectUserName,
       domain: subjectUserDomain,
@@ -1590,12 +1679,12 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
     };
   }
 
-  if (protocol || networkDirection || networkBytes || networkPackets || communityId || vlanId || networkInterface) {
+  if (protocol || transportRaw || networkDirection || networkBytes || networkPackets || communityId || vlanId || networkInterface) {
     np.network = {
       protocol,
       // NOT `protocol` — see networkTransport. The two were the same value, so
       // this column held `http`, `kerberos` and `modbus` as transports.
-      transport: networkTransport(protocol),
+      transport: networkTransport(transportRaw) ?? networkTransport(protocol),
       direction: networkDirection,
       bytes: networkBytes,
       packets: networkPackets,
@@ -1611,7 +1700,7 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
       name: processName,
       pid: processPid,
       ppid: processParentPid,
-      executable: processName,
+      executable: processExecutable,
       command_line: processCommandLine,
       args: processArgs,
       args_count: processArgs?.length,
@@ -1767,11 +1856,13 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
     };
   }
 
+  if (serviceName) np.service = { name: serviceName };
+
   // Whatever the readers above did not fill, by canonical ECS name (XNF-004).
   applyCanonicalPassthrough(raw, np as unknown as Record<string, unknown>);
 
   const resolvedAction = inference?.action ?? actionRaw;
-  const resolvedUser = targetUserName ?? userRaw;
+  const resolvedUser = userIdentity.name;
 
   return {
     sourceIp,
@@ -1782,7 +1873,7 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
     user: resolvedUser,
     threatScore,
     iocs: iocs.length > 0 ? iocs : undefined,
-    rawPayload: raw,
+    rawPayload: rawIn,
     normalizedPayload: np,
   };
 }

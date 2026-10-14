@@ -640,7 +640,7 @@ unchanged. The alias table:
 | `timestamp`, `time`, `ts`, `datetime` | `timestamp` |
 | `status`, `state` | `status` |
 | `protocol`, `proto` | `protocol` |
-| `port`, `dst_port`, `dstport`, `ipport` | `port` (`src_port`/`srcport` read `np.source.port`) |
+| `port`, `dst_port`, `dstport` | `port` (`src_port`/`srcport`/`ipport` read `np.source.port` — Windows IpPort is the logon's source port) |
 | `riskscore` | `riskScore` |
 | `threatscore`, `threat_score` | `threatScore` |
 | `isactive` | `isActive` |
