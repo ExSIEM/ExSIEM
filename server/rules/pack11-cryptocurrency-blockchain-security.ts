@@ -645,10 +645,34 @@ export const RULES_PACK11: SeedRule[] = [
   },
   {
     name: "Ransomware Pre-Deployment Reconnaissance",
-    description: "Detects pre-ransomware-deployment reconnaissance activities including shadow copy enumeration and backup identification.",
+    description: "Three shadow-copy enumerations or destructions inside thirty minutes, where the acting process is not a backup product. Backup IDENTIFICATION is deliberately not read: asking which backups exist is how an administrator checks them, and no single record tells that apart from an attacker finding them.",
     ruleType: "sequence",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vssadmin.*list.*shadows|Get-ItemProperty.*backup|net.*use.*backup.*server|wmic.*shadowcopy.*query|wbadmin.*list.*backup|vssadmin.*delete.*shadows|bcdedit.*recovery.*delete)" },
+      // THREE BRANCHES REMOVED, AND TWO OF THEM WERE MEASURED FIRING. This rule counts
+      // three matches inside thirty minutes, TENANT-WIDE, at critical, so one benign
+      // template at an ordinary rate fills its window by itself.
+      //
+      //   net.*use.*backup.*server      `net use Z: \\backup-server\archive` — the most
+      //                                 ordinary line in a backup script. Proven by the
+      //                                 threshold bench: this template alone tipped the
+      //                                 rule, which is why it fired in one run of three.
+      //   Get-ItemProperty.*backup      ANY registry read whose path mentions backup. A
+      //                                 monitoring script asking when the last backup
+      //                                 ran matched it.
+      //   wbadmin.*list.*backup         matches no real invocation at all. Windows
+      //                                 Server Backup's subcommands are `get versions`,
+      //                                 `get items` and `get status` — never `list` — so
+      //                                 this branch could not fire on the product it
+      //                                 names, and the spelling that WOULD fire
+      //                                 (`wbadmin get versions`) is an administrator
+      //                                 checking backups from a prompt, where the
+      //                                 backup-product exclusion cannot help because
+      //                                 the acting process is cmd.
+      //
+      // What is left is shadow-copy activity, which is the signal this rule is named
+      // for. Backup identification is not separable from backup administration in one
+      // record, so the description no longer claims it.
+      { field: "message", operator: "regex", value: "(?i)(vssadmin.*list.*shadows|wmic.*shadowcopy.*query|vssadmin.*delete.*shadows|bcdedit.*recovery.*delete)" },
       // A BACKUP PRODUCT IS NOT THE ATTACKER — the third rule in three releases to need
       // this said in its own vocabulary. `vssadmin list shadows /for=C:` is the FIRST
       // THING every Windows backup product does, read-only and SYSTEM-scheduled, and

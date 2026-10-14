@@ -27086,9 +27086,29 @@ function goCaseWords(src: string, probe: string): string[] {
       "the backup agent enumerating shadows before it takes one, which is the decoy that tipped the bench"],
     ['Sysmon: Process Create: Image: C:\\Windows\\System32\\wbadmin.exe CommandLine: wbadmin get versions ParentImage: C:\\Program Files\\Windows Server Backup\\wbengine.exe', false,
       "…and Windows Server Backup's own engine doing the same thing"],
+    // THE THREE BRANCHES THAT WENT. Two were measured firing on the benign corpus; the
+    // third could not fire on the product it named.
+    ['<13>Oct 11 03:13:00 SRV-FS1 Sysmon: Process Create: Image: C:\\Windows\\System32\\net.exe CommandLine: net use Z: \\\\backup-server\\archive /persistent:no', false,
+      "a backup job mapping the share it writes to, which is the template that tipped the bench"],
+    ['<13>Oct 11 08:21:00 SRV-FS1 PowerShell: Get-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\WindowsBackup\\Status" -Name LastSuccess', false,
+      "…and a monitoring script asking when the last backup ran, which `Get-ItemProperty.*backup` matched"],
+    ['<13>Oct 11 08:11:00 SRV-FS1 Sysmon: Process Create: Image: C:\\Windows\\System32\\wbadmin.exe CommandLine: wbadmin get versions -backupTarget:\\\\nas1\\backups ParentImage: C:\\Windows\\System32\\cmd.exe User: CORP\\itadmin', false,
+      "…and an administrator checking which backups exist, typed at a prompt"],
   ] as Array<[string, boolean, string]>) {
     ok(recon.fires(line) === want, `935: the ransomware-recon rule ${want ? "fires on" : "stays quiet on"} ${why}`);
   }
+  // Pinned in source, because the quiet cases above would also pass if someone widened
+  // the pattern in a way that happened to miss these exact three records.
+  for (const [frag, why] of [
+    ["net.*use", "mapping a share called backup-server, which is what a backup script does"],
+    ["Get-ItemProperty", "any registry read whose path mentions backup"],
+    ["wbadmin", "a product whose subcommands are `get versions`/`get items`/`get status`, never `list`"],
+  ] as Array<[string, string]>) {
+    ok(!recon.raw.some((r) => r.includes(frag)),
+      `935: …and the recon rule no longer reads ${why}`);
+  }
+  ok(recon.raw.some((r) => /vssadmin\.\*list\.\*shadows/.test(r)),
+    "935: …while shadow-copy enumeration, which the rule is named for, stays");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
