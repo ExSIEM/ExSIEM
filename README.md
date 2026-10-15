@@ -11268,10 +11268,7 @@ _Consolidated from commit history between v1.3.0 and v2.3.0 (intermediate versio
 ExSIEM is **free and open source** under the **GNU General Public License v2.0**
 ([LICENSE](LICENSE)). You may run, study, modify, and redistribute the whole
 product under the GPLv2, with no "enterprise-only" code and no feature gating
-(see [LICENSING.md](LICENSING.md)). `LICENSE` holds the GPLv2 text and nothing
-else, so licence detectors read it as GPL-2.0 rather than as "Other"; the
-copyright notice and the Free Software Notice are in [NOTICE](NOTICE), which is
-the file to edit when the copyright range changes.
+(see [LICENSING.md](LICENSING.md)).
 
 Development is funded through **optional** paid offerings — managed hosting
 (**ExSIEM Cloud**) and the **ExSIEM ULA** ([ULA.md](ULA.md)), a dual-licensing
