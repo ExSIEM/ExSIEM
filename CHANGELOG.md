@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1388.0] - 2026-10-15
+
+### Fixed
+
+- **`event.type` was inferred by the Windows event-id table alone.** The field is declared in `shared/exnorm.ts` as "The ECS type list INFERRED for the event: start, end, creation, denied, …", and `server/dataFieldCatalog.ts` offers `start`, `end`, `creation` and `denied` as its sample values in the field picker. Nothing inferred it. The Windows/Sysmon event-id table in the normalizer was the only writer — the same single writer `event.category` had before 2.1384.0 — so the column was filled on 65 of the 1,277 non-synthetic corpus records, and `denied`, the value the picker suggests, was stored on one.
+
+  Measured through the real compiled matcher (`compileRule` + `buildLowerCache`, what a saved rule runs): `event.type contains denied` 2 → 309 records, `allowed` 0 → 152, `connection` 2 → 117, `exists` 78 → 552, across 244 parsers. `event.category`'s reach is unchanged at 205 / 153 / 737, and against a worktree control the only field the change touches is `event.type` — 1,853 records, every one from no value to a value, with no existing value overwritten.
+
+  The verdict is read **after** `normalizeAction` has folded it, so no vendor English is parsed here: `blocked`, `DENY`, `drop`, `reject`, `reset-both`, `discard`, `terminated`, FortiWeb's `Alert_Deny`, PAN-OS's `block-url` and Purview's `BlockAccess` are all the single token `block` by then, whose ECS word is `denied`; `permit`, `accepted`, `granted`, `authorized` and `established` are all `allow`, i.e. `allowed`; and `teardown` — which `normalizeAction` deliberately keeps out of `block` — is `end`. `connection` comes from the record's shape rather than a word: a `network` house category naming both endpoints, which is ECS's own firewall example, `event.category: ["network"]` with `event.type: ["connection", "denied"]`, and the reason the field is a list.
+
+  Refused, each because mapping it would invent an answer: `detect` (41 records — an observation is not a verdict, the line `_deriveOutcome` already draws for `event.outcome`), `quarantine` (24 — ECS has no quarantine type and both candidates overclaim), bare `fail` (26 — "a `quarantine_failed` is a failed quarantine"), and the lifecycle verbs `create`/`delete`/`modify` (9+8+3 — `normalizeAction` passes those through unfolded, so matching them would be regexing vendor English in the one module that exists to avoid it). Where the event-id table recognised the event it still wins: three corpus records carry a mapped verdict and keep the table's answer, Defender 1116 and AppLocker 8004 among them.
+
+  Gated by `tests/an-event-says-whether-it-was-allowed-or-denied.test.ts`, shown to fail on five separate sabotages.
+
 ## [2.1387.0] - 2026-10-15
 
 ### Detection — the hypervisor
