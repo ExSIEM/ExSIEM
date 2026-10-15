@@ -27136,6 +27136,152 @@ function goCaseWords(src: string, probe: string): string[] {
     "935: …and no branch of it crosses the whole line with `.*`, which is both a prose chain and the degree-2 ReDoS shape");
 }
 
+// ── 936. The hypervisor, which for a small business is the whole estate ──────────
+//
+// Fifteen real ESXi and vCenter records — SSH enabled, root login, power-off, forced
+// kill, VIB install, lockdown mode, account creation, syslog config, VMDK encryption,
+// shell timeout, permission grant, datastore download — probed against the whole
+// library before anything was touched. Eleven were covered or partly covered. The five
+// here reached nothing, and every one of them has a maintenance twin that must stay
+// quiet, because on a host the crew and the administrator use the same binaries as root.
+{
+  const compile936 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `936: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [], raw: string[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `936: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      ok(isSafeRegexShape(cleaned),
+        `936: "${name}" has a pattern the shape gate ACCEPTS, so it is not silently skipped  [${cleaned.length} chars]`);
+      if (!m[1]) raw.push(cleaned);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, raw, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const P02 = "server/rules/pack02-cloud-security-rules.ts";
+  const ransom = compile936("server/rules/pack11-cryptocurrency-blockchain-security.ts", "vSphere/ESXi Ransomware Targeting");
+  const shell = compile936(P02, "Hypervisor Shell or SSH Access Enabled");
+  const syslog = compile936(P02, "The Hypervisor's Log Destination Was Cleared");
+  const vib = compile936(P02, "An Unsigned Package Was Installed on the Hypervisor");
+  const vcperm = compile936(P02, "Administrator Was Granted Over the Whole Virtual Estate");
+
+  // THE ENCRYPTION STEP. ESXi ships no toolchain, so the crews use the host's openssl.
+  for (const [line, want, why] of [
+    ["<166>Oct 14 09:09:00 esx01 shell[2302]: [root]: openssl enc -aes-256-cbc -in /vmfs/volumes/datastore1/prod-dc01/prod-dc01-flat.vmdk -out /vmfs/volumes/datastore1/prod-dc01/prod-dc01.vmdk.crypt -k S3cret", true,
+      "openssl against a flat VMDK, which is how it is actually done on a host"],
+    ["<166>Oct 14 09:30:00 esx01 shell: [root]: ls -l /vmfs/volumes/datastore1/prod-dc01/prod-dc01.vmdk.locked", true,
+      "…and a virtual disk left carrying a ransom extension"],
+    // THE CASE ONLY THE CRYPTO-TOOL BRANCH CAN SATISFY. Found by deleting that branch
+    // and watching the suite stay green: the openssl line above is ALSO caught by the
+    // ransom-extension branch, because its output is named `.vmdk.crypt`. An archive
+    // under a password leaves no such extension and says "encrypt" nowhere.
+    ["<166>Oct 14 09:31:00 esx01 shell: [root]: 7za a -p/vmfs/volumes/ds1/prod-dc01.7z /vmfs/volumes/ds1/prod-dc01/prod-dc01-flat.vmdk", true,
+      "…and a virtual disk archived under a password, which leaves no ransom extension behind"],
+    // THE RECORDS THE DATASTORE/DISK REQUIREMENT IS FOR.
+    ['<166>Oct 14 10:04:00 esx01 shell: [root]: openssl req -new -x509 -days 365 -keyout /etc/vmware/ssl/rui.key -out /etc/vmware/ssl/rui.crt', false,
+      "the host's own certificate work, which names no datastore and no disk"],
+    ["<166>Oct 14 10:05:00 esx01 shell: [root]: vim-cmd vmsvc/power.off 17", false,
+      "one VM powered off, which is a Tuesday"],
+  ] as Array<[string, boolean, string]>) {
+    ok(ransom.fires(line) === want, `936: the ESXi ransomware rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // The mass power-off loop is NOT read, by two sessions' decision, and the reason has
+  // to survive: `for v in $(vim-cmd vmsvc/getallvms …)` is also how a host is evacuated
+  // before patching. Pinned so nobody adds `getallvms` to a threshold-1 critical.
+  ok(!ransom.fires("<166>Oct 14 09:03:05 esx01 shell[2212]: [root]: for v in $(vim-cmd vmsvc/getallvms | awk 'NR>1{print $1}'); do vim-cmd vmsvc/power.off $v; done"),
+    "936: …and the inventory-walk power-off loop stays quiet, because evacuating a host for patching looks identical");
+  ok(!ransom.raw.some((r) => /getallvms/.test(r)),
+    "936: …and `getallvms` is not a qualifier in it, which at threshold 1 critical would alert on every maintenance window");
+
+  // THE AUDIT CHANNEL THE HOST ITSELF WRITES. `vobd` was not a hypervisor marker, so
+  // ESXi's own audit event for the very fact this rule is named for could not satisfy it.
+  for (const [line, want, why] of [
+    ["<166>Oct 14 09:00:05 esx01 vobd: [GenericCorrelator] 3458122us: [esx.audit.ssh.enabled] SSH access has been enabled", true,
+      "the vobd audit event for SSH being enabled on a host called esx01"],
+    ["<166>Oct 14 09:00:01 esx01 Hostd: info hostd[2098457] [Originator@6876 sub=Vimsvc.ha-eventmgr] Event 142 : SSH login enabled", true,
+      "…and the hostd spelling, which already worked and must keep working"],
+    ["<166>Oct 14 09:06:00 esx01 vobd: [GenericCorrelator] 3999us: [esx.audit.lockdownmode.disabled] Lockdown mode disabled", true,
+      "…and lockdown mode disabled, which this rule already owned and could not reach"],
+    ["<166>Oct 14 09:00:00 esx01 shell[2211]: [root]: vim-cmd hostsvc/enable_ssh", true,
+      "…and the shell command on a host called esx01, where the hostname is the only hypervisor marker on the line"],
+    ["<166>Oct 14 10:10:00 esx01 vobd: [GenericCorrelator] 91us: [esx.audit.ssh.disabled] SSH access has been disabled", false,
+      "…and the same channel reporting SSH switched off again"],
+  ] as Array<[string, boolean, string]>) {
+    ok(shell.fires(line) === want, `936: the hypervisor shell/SSH rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  ok(shell.raw.some((r) => /vobd/.test(r)),
+    "936: …and `vobd`, the daemon that writes ESXi's audit events, is a recognised hypervisor marker");
+  // One alert per event: the log-destination rule must NOT also read lockdown mode,
+  // which this rule already owns. The first draft of it did, and two rules on one event
+  // is a second alert saying the same thing.
+  ok(!syslog.fires("<166>Oct 14 09:06:00 esx01 vobd: [GenericCorrelator] 3999us: [esx.audit.lockdownmode.disabled] Lockdown mode disabled"),
+    "936: …and the log-destination rule leaves lockdown mode to it, so one event raises one alert");
+
+  // THE LOG DESTINATION, where only the value says which way it went.
+  for (const [line, want, why] of [
+    ["<166>Oct 14 09:08:00 esx01 shell[2301]: [root]: esxcli system syslog config set --loghost=''", true,
+      "the syslog destination emptied, after which the host's log lives only until it reboots"],
+    ['<166>Oct 14 09:08:00 esx01 shell[2301]: [root]: esxcli system syslog config set --loghost=""', true,
+      "…and the double-quoted spelling of the same thing"],
+    ["<166>Oct 14 10:30:00 esx01 shell[2411]: [root]: esxcli system syslog config set --loghost=udp://10.0.0.20:514", false,
+      "…and one being pointed AT a collector, which is the same command with a value"],
+  ] as Array<[string, boolean, string]>) {
+    ok(syslog.fires(line) === want, `936: the log-destination rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // CODE BELOW EVERY GUEST. A VIB runs as part of the hypervisor.
+  for (const [line, want, why] of [
+    ["<166>Oct 14 09:05:00 esx01 esxupdate: INFO: esxcli software vib install -v /tmp/evil.vib --no-sig-check --force", true,
+      "a VIB installed with its signature check skipped"],
+    ["<166>Oct 14 09:05:00 esx01 esxupdate: INFO: localcli software vib install -v /tmp/x.vib --force", true,
+      "…and the localcli spelling, which works when hostd is deliberately stopped"],
+    ["<166>Oct 14 10:40:00 esx01 esxupdate: INFO: esxcli software vib install -d /vmfs/volumes/ds1/VMware-ESXi-8.0U2-depot.zip", false,
+      "an ordinary signed patch depot, because the flag is the finding and not the install"],
+    ["<166>Oct 14 10:41:00 esx01 esxupdate: INFO: esxcli software vib install -v /tmp/x.vib --no-sig-check --dry-run", false,
+      "…and a dry run, which stages nothing"],
+    // AND THE BYPASS THE DRY-RUN EXCLUSION USED TO OPEN. `--dry-run=false` says it is
+    // NOT a dry run, and the first version of the exclusion read the flag's NAME, so
+    // appending it made an unsigned install unreadable. Found by the mutation pass.
+    ["<166>Oct 14 10:42:00 esx01 esxupdate: INFO: esxcli software vib install -v /tmp/evil.vib --no-sig-check --dry-run=false", true,
+      "…and an unsigned install carrying `--dry-run=false`, which is not a dry run at all"],
+    ["<166>Oct 14 10:50:00 esx01 esxupdate: ERROR: esxcli software vib install --no-sig-check failed: could not stage depot", false,
+      "…and an install that failed, which changed nothing on the host"],
+  ] as Array<[string, boolean, string]>) {
+    ok(vib.fires(line) === want, `936: the unsigned-VIB rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE WHOLE ESTATE IN ONE GRANT, and the three grants that are not that.
+  for (const [line, want, why] of [
+    ['{"vcenter":"vc01","eventType":"PermissionAddedEvent","message":"Permission created for CORP\\\\contractor on Datacenters with role Administrator, propagating"}', true,
+      "Administrator on the datacenter, propagating down to every VM, datastore and host"],
+    ["vc01 vpxd: Permission added for user CORP\\\\svc_new on folder /Datacenters/Prod with role Administrator propagate=true", true,
+      "…and vpxd's own syslog spelling of it"],
+    ['{"eventType":"PermissionAddedEvent","message":"Permission created for CORP\\\\veeamsvc on Datacenters with role VeeamBackupRole, propagating"}', false,
+      "a backup product installing its own role at setup, which is how permissions normally appear"],
+    ['{"eventType":"PermissionAddedEvent","message":"Permission created for CORP\\\\monitor on Datacenters with role Read-only, propagating"}', false,
+      "…and monitoring granted Read-only"],
+    ['{"eventType":"PermissionRemovedEvent","message":"Permission removed for CORP\\\\contractor on Datacenters with role Administrator"}', false,
+      "…and the same grant being taken away, which shares every noun with it"],
+    // THE RECORD THE NEGATION IS ACTUALLY FOR. The three cases above are all declined
+    // by the positive condition, so deleting the negation left the suite green — the
+    // mutation pass said so. An attempted grant that FAILED satisfies the positive in
+    // full, and only the negation stops it.
+    ['vc01 vpxd: Permission added for user CORP\\\\svc_new on folder /Datacenters/Prod with role Administrator — failed: no permission to modify the parent', false,
+      "…and an attempted Administrator grant that was REFUSED, which the positive condition matches in full"],
+    // AND THE PROMOTION THE NEGATION MUST NOT SWALLOW. `\bread[\s_-]?only\b` was in it
+    // until the mutation pass showed it could never matter — the positive requires the
+    // role to BE Administrator — and where it could matter it would be wrong, because a
+    // role changed FROM Read-only TO Administrator is the finding itself.
+    ['vc01 vpxd: Permission updated for user CORP\\\\contractor on Datacenters with role Administrator (was Read-only) propagate=true', true,
+      "…and a principal promoted from Read-only to Administrator, which names both roles"],
+  ] as Array<[string, boolean, string]>) {
+    ok(vcperm.fires(line) === want, `936: the vCenter-permission rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

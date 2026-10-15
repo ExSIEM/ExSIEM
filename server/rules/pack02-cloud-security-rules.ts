@@ -57,6 +57,106 @@ export const RULES_PACK02: SeedRule[] = [
     mitreTechniqueIds: ["T1489"],
   },
   {
+    name: "The Hypervisor's Log Destination Was Cleared",
+    description: "An ESXi host's syslog destination was emptied. The host then keeps its log only in a ramdisk that does not survive a reboot, so everything that happens next — and much of what happened before — is gone the moment the host restarts. Pointing syslog AT a collector is the same command with a different value, and is not read here.",
+    ruleType: "pattern_match",
+    conditions: [
+      // MEASURED AS A GAP. `esxcli system syslog config set --loghost=''` was probed
+      // against the whole library and reached NOTHING. It does not belong in a rule
+      // that already exists: `Cloud Logging Disabled or Deleted` is scoped to cloud
+      // control-plane vocabulary — StopLogging, DeleteTrail, diagnosticSettings/delete —
+      // and an ESXi shell command is not that; putting it there would title an ESXi
+      // finding as a cloud one, the same mistake as the `systemctl` branch removed from
+      // "Windows Service Installed (7045)" two releases ago.
+      //
+      // LOCKDOWN MODE IS DELIBERATELY NOT HERE, and finding that out is why this rule is
+      // narrower than its first draft. `[esx.audit.lockdownmode.disabled]` also reached
+      // nothing on the probe, so the draft covered it — and `Hypervisor Shell or SSH
+      // Access Enabled` turned out to carry `lockdown[\s_-]?mode … disabl` already. It
+      // missed only because `vobd`, the daemon that writes ESXi's own audit events, was
+      // not in its list of hypervisor markers; fixing that one token made it fire. Two
+      // rules on one event would have been a second alert saying the same thing, which
+      // the multiplicity bench measures and `rules:healthy` would have reported.
+      //
+      // DIRECTION IS THE WHOLE CLAIM. `--loghost=''` and `--loghost=udp://10.0.0.20:514`
+      // are the same command and only the value says which happened, so an empty value
+      // is required, in the spellings a host and a config-management tool write it.
+      { field: "message", operator: "regex", value: "(?i)syslog[^\\n]{0,40}(?:config[^\\n]{0,20})?(?:set[^\\n]{0,20})?--?loghost[\\s=]{1,3}(?:\"\"|''|<?none>?|\\s*$)" },
+      { field: "message", operator: "regex", value: "(?i)(\\besx[\\w-]{0,14}|\\bvCenter\\b|\\bvSphere\\b|\\bhostd\\b|\\bvobd\\b|\\bvpxa\\b|\\bvpxd\\b|\\bvmkernel\\b)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Defense Evasion",
+    alertTitle: "A Hypervisor Host Stopped Shipping Its Logs",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1562.001"],
+  },
+  {
+    name: "Administrator Was Granted Over the Whole Virtual Estate",
+    description: "A vCenter permission was created with the Administrator role on a datacenter, folder or the root object, propagating down. That is every VM, every datastore and every host in one grant — the console equivalent of handing over the business. A read-only grant, a backup product's own role, and a permission being removed are not read here.",
+    ruleType: "pattern_match",
+    conditions: [
+      // MEASURED AS A GAP. vCenter's `PermissionAddedEvent` — "Permission created for
+      // CORP\\contractor on Datacenters with role Administrator, propagating" — was
+      // probed against the whole library and reached NOTHING. The library reads this
+      // technique in three other vocabularies (`Azure Global Administrator Role
+      // Assigned`, `GCP Privileged IAM Role Granted`, AWS admin policy attachment) and
+      // not in the one that governs the hypervisors a small business actually owns.
+      //
+      // THE ROLE IS THE FINDING, not the grant. vCenter permissions are created all the
+      // time: a backup product installs its own role at setup, monitoring gets
+      // Read-only, and an operator gets Virtual Machine Power User. Administrator on a
+      // datacenter or the root folder is the one that is equivalent to owning the
+      // estate, so the role name is required beside the event rather than inferred
+      // from it. `propagate` is read where present because a non-propagating grant on
+      // one VM is a smaller thing than the same grant on everything beneath a folder.
+      { field: "message", operator: "regex", value: "(?i)(permission[^\\n]{0,24}(?:\\badded|\\bcreated|\\bupdated|\\bgranted)|PermissionAdded|PermissionUpdated|\\bgrant\\w{0,3}[^\\n]{0,24}permission)[^\\n]{0,120}\\brole[\\s:=]{1,3}\"?(?:Administrator|Admin)\\b" },
+      { field: "message", operator: "not_regex", value: "(?i)(\\bremoved\\b|\\bdeleted\\b|\\brevoked\\b|PermissionRemoved|\\bfailed\\b|\\bdenied\\b|no[\\s_-]permission)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Privilege Escalation",
+    alertTitle: "Administrator Was Granted Over the Whole Virtual Estate",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1098"],
+  },
+  {
+    name: "An Unsigned Package Was Installed on the Hypervisor",
+    description: "A VIB was installed on an ESXi host with its signature check skipped or forced. A VIB runs as part of the hypervisor itself, below every guest and below every endpoint agent in the business, and `--no-sig-check` is how an unsigned one gets on. VMware's own patches are signed, so ordinary patching never needs the flag.",
+    ruleType: "pattern_match",
+    conditions: [
+      // MEASURED AS A GAP. `esxcli software vib install -v /tmp/evil.vib
+      // --no-sig-check --force` was probed against the whole library and reached
+      // NOTHING — not the hypervisor rules, not the package-manager rules, not the
+      // unsigned-binary rules, which read Windows Authenticode and Linux package
+      // signatures and know nothing of VIBs.
+      //
+      // This is the most privileged persistence available on a virtualised estate:
+      // code inside the hypervisor survives guest rebuilds, is invisible to every
+      // in-guest agent, and reads the memory of every VM. The flag is the finding —
+      // VMware signs its own patches, and VMware Lifecycle Manager never passes
+      // `--no-sig-check`, so a normal patch run is quiet by construction. `--force`
+      // is read beside it because it is the other half of the same bypass, and both
+      // spellings (`-f`, `--force`) appear in the published write-ups.
+      //
+      // THE DRY-RUN EXCLUSION HAD TO BE NARROWED, and the mutation pass is what said
+      // so: `dry[\s_-]?run` excused `--dry-run=false`, which states the opposite — it
+      // is NOT a dry run — so appending that flag would have made an unsigned install
+      // unreadable. It now excuses a dry run only where the value does not deny it.
+      { field: "message", operator: "regex", value: "(?i)(vib[\\s_-]{0,2}install|software[\\s_-]{0,2}vib|localcli[^\\n]{0,30}vib)[^\\n]{0,120}(--no-sig-check|--?force\\b|--maintenance-mode\\s+false)" },
+      { field: "message", operator: "not_regex", value: "(?i)(\\bfailed\\b|\\berror\\b|\\bdenied\\b|signature[\\s_-]verification[\\s_-]ok|dry[\\s_-]?run(?![\\s=:]{1,3}(?:false|0|no))\\b)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Persistence",
+    alertTitle: "An Unsigned Package Was Installed on the Hypervisor",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1543"],
+  },
+  {
     name: "Network Device Administrator Account Created",
     description: "A new administrative account was created on a firewall, router or switch. The library reads admin login FAILURES on these devices, their config being exported, and default credentials being used — and not somebody granting themselves a permanent way back in. An account added at the highest privilege level is how an intruder survives the password reset that follows an incident.",
     ruleType: "pattern_match",
@@ -2152,7 +2252,19 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
       // tail because hosts are named esxi01 and esxi-prod-02, and a bare
       // \bESXi\b fails on both: the first draft missed `vim-cmd
       // hostsvc/enable_ssh` on esxi01 for exactly that reason.
-      { field: "message", operator: "regex", value: "(?i)(\\bESXi[\\w-]{0,14}|\\bvCenter\\b|\\bvSphere\\b|\\bhostd\\b|\\bvpxa\\b|\\bvpxd\\b|\\bvmkernel\\b|\\bProxmox\\b|\\bpvedaemon\\b|\\bpveproxy\\b|Hyper-V|\\bXenServer\\b|\\bNutanix\\b|\\bAHV\\b)" },
+      // AND THE AUDIT CHANNEL THE HOST ITSELF WRITES WAS NOT IN THE LIST. ESXi records
+      // its own security audit through `vobd`, as `[esx.audit.ssh.enabled] SSH access
+      // has been enabled` — the canonical form of the very event this rule is named
+      // for. It missed, on both ingest paths, because `vobd` is not a hypervisor marker
+      // here and the line contains no other one: a host called `esx01` does not match
+      // `\bESXi`, which needs the letter i. The hostd spelling of the same fact fired,
+      // so the rule looked healthy while the vendor's own audit event went unread.
+      //
+      // `\besx[\w-]` replaces `\bESXi[\w-]` for the same reason the comment below
+      // records for the tail: hosts are named esx01 and esx-prod-02 at least as often
+      // as esxi01, and the scoping condition is ANDed with the shell/SSH vocabulary
+      // below, so widening it cannot fire on its own.
+      { field: "message", operator: "regex", value: "(?i)(\\besx[\\w-]{0,14}|\\bvCenter\\b|\\bvSphere\\b|\\bhostd\\b|\\bvobd\\b|\\bvmkwarning\\b|\\bvpxa\\b|\\bvpxd\\b|\\bvmkernel\\b|\\bProxmox\\b|\\bpvedaemon\\b|\\bpveproxy\\b|Hyper-V|\\bXenServer\\b|\\bNutanix\\b|\\bAHV\\b)" },
       { field: "message", operator: "regex", value: "(?i)((?:TSM-)?SSH\\b[^\\n]{0,70}(?:\\benabl|\\bstarted|\\bturned\\s+on|session\\s+was\\s+opened)|vim-cmd\\s+hostsvc/(?:enable|start)_(?:ssh|esx_shell)|esxcli\\s+system[^\\n]{0,60}(?:TSM|shell)|ESXi\\s?Shell[^\\n]{0,50}(?:\\benabl|\\bstarted|\\baccess)|\\bDCUI\\b[^\\n]{0,50}\\benabl|Shell[\\s_-]?access[^\\n]{0,40}\\benabl|lockdown[\\s_-]?mode[^\\n]{0,40}(?:\\bdisabl|\\bexit|\\bnormal))" },
     ],
     ruleLogic: { threshold: 1 },

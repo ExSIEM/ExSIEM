@@ -2876,4 +2876,28 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `{"time":"2026-10-14T11:3{i}:00Z","category":"AuditLogs","properties":{"activityDisplayName":"Enable Security Defaults","targetResources":[{"displayName":"Security Defaults"}],"initiatedBy":{"user":{"userPrincipalName":"itadmin{i}@corp.example"}},"result":"success"}}` },
   { id: "entra-app-owner-added-by-admin", bucket: "policy", why: "An IT administrator adding an owner to an application registration. `Service Principal / App Registration Abuse` fires here BY DESIGN and reads the same record whether the actor is an administrator or an attacker — app ownership is a real escalation path and also routine administration, so this is a tuning choice rather than a defect, and it sits in the policy bucket with the reason stated rather than being quietly narrowed.",
     line: `{"time":"2026-10-14T11:4{i}:00Z","category":"AuditLogs","properties":{"activityDisplayName":"Add owner to application","targetResources":[{"displayName":"Payroll Connector","type":"Application"}],"initiatedBy":{"user":{"userPrincipalName":"itadmin{i}@corp.example","ipAddress":"198.51.100.2{i}"}},"result":"success"}}` },
+
+  // ── The hypervisor's maintenance twins. Every ESXi command added to the attack
+  // suite this release has one, which is the whole difficulty of this estate: the
+  // ransomware crew and the administrator use the same binaries as root.
+  { id: "esxi-openssl-host-certificate", bucket: "clean", why: "An administrator regenerating the host's own certificate. `openssl` on an ESXi host is ordinary — the ransomware branch requires it beside a datastore path or a virtual disk, and this names neither.",
+    line: `<166>Oct 14 10:0{i}:00 esx0{i} shell[240{i}]: [root]: openssl req -new -x509 -days 365 -keyout /etc/vmware/ssl/rui.key -out /etc/vmware/ssl/rui.crt -subj "/CN=esx0{i}.corp.example"` },
+  { id: "esxi-ssh-disabled-again", bucket: "clean", why: "…and the same vobd audit channel reporting SSH switched back OFF after a maintenance window. The channel is now read, so the direction has to carry the claim.",
+    line: `<166>Oct 14 10:1{i}:00 esx0{i} vobd: [GenericCorrelator] 9{i}us: [esx.audit.ssh.disabled] SSH access has been disabled` },
+  { id: "esxi-lockdown-enabled", bucket: "clean", why: "…and lockdown mode being turned ON, which is a host being hardened.",
+    line: `<166>Oct 14 10:2{i}:00 esx0{i} vobd: [GenericCorrelator] 9{i}us: [esx.audit.lockdownmode.enabled] Lockdown mode enabled` },
+  { id: "esxi-syslog-pointed-at-collector", bucket: "clean", why: "The syslog destination being SET, which is the same command as clearing it with a different value. Only the value says which way it went — and getting a host to ship its logs is the opposite of the finding.",
+    line: `<166>Oct 14 10:3{i}:00 esx0{i} shell[241{i}]: [root]: esxcli system syslog config set --loghost=udp://10.0.0.20:514` },
+  { id: "esxi-signed-patch-depot", bucket: "clean", why: "An ordinary patch run from a signed VMware depot. The new rule reads the signature-check BYPASS, not the install, so routine patching is quiet by construction.",
+    line: `<166>Oct 14 10:4{i}:00 esx0{i} esxupdate: INFO: esxcli software vib install -d /vmfs/volumes/ds1/VMware-ESXi-8.0U2-depot.zip` },
+  { id: "esxi-vib-dry-run", bucket: "clean", why: "…and an administrator asking what a VIB WOULD do. A dry run stages nothing, so it is excused — but only where the flag's value does not deny it: `--dry-run=false` is not a dry run, and reading the flag's name alone was a bypass an attacker could append.",
+    line: `<166>Oct 14 10:5{i}:00 esx0{i} esxupdate: INFO: esxcli software vib install -v /tmp/patch{i}.vib --no-sig-check --dry-run` },
+  { id: "esxi-vib-install-failed", bucket: "clean", why: "…and an attempted install that FAILED, which changed nothing on the host.",
+    line: `<166>Oct 14 10:5{i}:00 esx0{i} esxupdate: ERROR: esxcli software vib install --no-sig-check failed: could not stage depot` },
+  { id: "vcenter-permission-backup-role", bucket: "clean", why: "A backup product installing its own vCenter role at setup. Permissions are created constantly on a working vCenter; the Administrator ROLE is what the new rule reads.",
+    line: `{"vcenter":"vc0{i}","eventType":"PermissionAddedEvent","message":"Permission created for CORP\\\\veeamsvc on Datacenters with role VeeamBackupRole, propagating","userName":"CORP\\\\itadmin{i}"}` },
+  { id: "vcenter-permission-readonly-monitor", bucket: "clean", why: "…and monitoring being granted Read-only, which is the grant a monitoring product documents.",
+    line: `{"vcenter":"vc0{i}","eventType":"PermissionAddedEvent","message":"Permission created for CORP\\\\monitor{i} on Datacenters with role Read-only, propagating","userName":"CORP\\\\itadmin{i}"}` },
+  { id: "vcenter-permission-removed", bucket: "clean", why: "…and an Administrator permission being REMOVED, which shares every noun with the grant and is the good news.",
+    line: `{"vcenter":"vc0{i}","eventType":"PermissionRemovedEvent","message":"Permission removed for CORP\\\\contractor{i} on Datacenters with role Administrator","userName":"CORP\\\\itadmin{i}"}` },
 ];

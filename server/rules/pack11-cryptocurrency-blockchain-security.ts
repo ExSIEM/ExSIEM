@@ -1167,7 +1167,32 @@ export const RULES_PACK11: SeedRule[] = [
       // kill --type=soft` on a hung guest are what an administrator does on a
       // Tuesday; the attack is doing it to ALL of them, so the branch requires
       // "all", "every", or a two-digit VM count beside the command.
-      { field: "message", operator: "regex", value: "(?i)(ESXiArgs|Cheerscrypt|/vmfs/volumes/[^\\n]{0,70}(encrypt|\\.args\\b)|\\.vmdk[^\\n]{0,40}(encrypt|\\.args\\b)|encrypt\\w{0,4}[^\\n]{0,40}\\.vmdk\\b|(esxcli[^\\n]{0,40}vm[\\s_-]?process[\\s_-]?kill|vim-cmd[^\\n]{0,20}vmsvc/power\\.off)[^\\n]{0,60}(\\ball\\b|\\bevery\\b|\\d{2,}[^\\n]{0,12}(VM|virtual))|(ESXi|vSphere)[^\\n]{0,40}ransomware)" },
+      // AND THE ENCRYPTION STEP ITSELF, which none of the above read. ESXi ships no
+      // package manager and no toolchain, so the crews use what is already on the host:
+      // `openssl enc` against the flat VMDK, in place. Probed against the real shape —
+      // `openssl enc -aes-256-cbc -in /vmfs/volumes/datastore1/prod-dc01/
+      // prod-dc01-flat.vmdk -out …/prod-dc01.vmdk.crypt` — and it reached NOTHING, here
+      // or anywhere else in the library. The existing artefact branches look close but
+      // miss it: the command says `enc`, not `encrypt`, and the output extension is
+      // `.crypt` rather than `.args`, 41 characters past the `.vmdk` the branch anchors
+      // on.
+      //
+      // Two things are read now, and both are artefacts rather than judgements: a
+      // crypto tool named beside a VMFS path or a virtual disk, and a virtual disk with
+      // a ransom extension appended. Nothing legitimate encrypts a running estate's
+      // flat disks in place — vSphere's own VM encryption is a vCenter operation that
+      // never shells out to openssl, and the host's certificate work (`openssl req`,
+      // `openssl x509`) names no datastore, which is what keeps the benign decoy quiet.
+      //
+      // The mass POWER-OFF loop is deliberately still not read, and this is the second
+      // session to decide that. `for v in $(vim-cmd vmsvc/getallvms …); do vim-cmd
+      // vmsvc/power.off $v; done` is also exactly how an administrator evacuates a host
+      // before patching it, which is why the qualifier below requires "all"/"every" in
+      // words and why `Hypervisor Mass Forced VM Termination` counts only `--type=force`
+      // kills. Adding `getallvms` as a qualifier at threshold 1 CRITICAL would alert on
+      // every maintenance window. What makes the power-off an attack is the encryption
+      // that follows, and that is now the thing being read.
+      { field: "message", operator: "regex", value: "(?i)(ESXiArgs|Cheerscrypt|/vmfs/volumes/[^\\n]{0,70}(encrypt|\\.args\\b)|\\.vmdk[^\\n]{0,40}(encrypt|\\.args\\b)|encrypt\\w{0,4}[^\\n]{0,40}\\.vmdk\\b|(?:openssl|gpg|7za?|\\bccrypt)\\s[^\\n]{0,60}(?:/vmfs/|\\.vmdk\\b)|\\.vmdk[\\w.]{0,12}\\.(?:crypt|locked|encrypted|enc|ezcrypt|vmdkk)\\b|(esxcli[^\\n]{0,40}vm[\\s_-]?process[\\s_-]?kill|vim-cmd[^\\n]{0,20}vmsvc/power\\.off)[^\\n]{0,60}(\\ball\\b|\\bevery\\b|\\d{2,}[^\\n]{0,12}(VM|virtual))|(ESXi|vSphere)[^\\n]{0,40}ransomware)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
