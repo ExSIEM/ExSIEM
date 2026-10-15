@@ -1817,6 +1817,10 @@ jobs:
         run: npx tsx tests/an-email-record-names-who-sent-it.test.ts
       - name: An event says what kind it is and says it once (event.category was on 66 of 3,255 records; 380 labels duplicated the column that already held them)
         run: npx tsx tests/an-event-says-what-kind-it-is-and-says-it-once.test.ts
+      - name: An event says whether it was allowed or denied (event.type was inferred by the Windows event-id table alone, so a rule asking for a denial reached 2 of 1,277 records)
+        run: npx tsx tests/an-event-says-whether-it-was-allowed-or-denied.test.ts
+      - name: The program that wrote the line (process.pid was on 2 of 1,277 records and process.name on 44, while 96 name both in the syslog TAG the header patterns were already consuming)
+        run: npx tsx tests/the-program-that-wrote-the-line.test.ts
       - name: The rule that fired and the file it names (rule.id was empty and all twelve rule.name values were firewall rule numbers; every hash column was empty)
         run: npx tsx tests/the-rule-that-fired-and-the-file-it-names.test.ts
       - name: A cloud record names its tenant (the whole cloud.* section was empty on 3,255 records and CloudTrail stored the AWS account id as a hostname)
@@ -4119,6 +4123,8 @@ jobs:
       - run: npm ci
       - name: Installer nginx templates pass nginx -t
         run: npx tsx tests/nginx-proxy-hardening.test.ts
+      - name: 'No root-written scratch file sits at a predictable path (EXSIEM-108-002: a planted /tmp/drizzle-push.log failed the install; a zero `grep -c` was "0\n0"; PM2 printed its usage banner into the uninstall log)'
+        run: npx tsx tests/root-writes-no-predictable-temp-file.test.ts
       - name: 'A credential in a query string (HEC/webhook ?token=) reaches no access log — nginx logs the path only, the app redacts by key (MEDIUM #11 + sweep)'
         run: npx tsx tests/credential-in-query-string-never-logged.test.ts
       - name: security-scan.yml is wired as it claims (pinned scanners, an allowlist that still points at real files, fingerprints gitleaks will honour)

@@ -234,11 +234,24 @@ for _arg in "$@"; do
     fi
 done
 
+# ROOT-WRITTEN SCRATCH FILES GO IN A PRIVATE DIRECTORY, NOT AT FIXED /tmp PATHS.
+# A fixed path in a world-writable sticky directory is pre-creatable by any local
+# user. The 2.1388.0 assessment reproduced an install FAILURE that way
+# (EXSIEM-108-002): a file planted at the old fixed /tmp/drizzle-push.log that
+# could not write made the schema push report failure and exit 1. The worse case
+# it did not attempt is a SYMLINK there — `>` follows one, so the root shell's
+# redirect would have truncated whatever it pointed at, and `touch` plus
+# `chmod 600` on the install-log fallback would have chmod'd the target.
+# mktemp -d is unguessable and 0700. It is NOT removed on exit: the installer
+# prints these paths when a step fails and the operator needs to read them.
+EXSIEM_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/exsiem-install.XXXXXXXX")"
+chmod 700 "$EXSIEM_TMPDIR" 2>/dev/null || true
+
 INSTALLER_LOG_DIR="/var/log/exsiem-installer"
 INSTALL_LOG="$INSTALLER_LOG_DIR/install.log"
 if [[ -z "${_SUPPRESS_LOG:-}" ]]; then
     mkdir -p "$INSTALLER_LOG_DIR" 2>/dev/null || true
-    touch "$INSTALL_LOG" 2>/dev/null || INSTALL_LOG="/tmp/exsiem-install.log"
+    touch "$INSTALL_LOG" 2>/dev/null || INSTALL_LOG="$EXSIEM_TMPDIR/install.log"
     # 0600: the captured output includes the DATABASE_URL (with password) and
     # the CLUSTER_KEY, so the install log must not be world-readable.
     chmod 600 "$INSTALL_LOG" 2>/dev/null || true
@@ -1447,7 +1460,7 @@ install_nodejs() {
         print_warning "Package managers failed — trying direct binary download..."
         local node_url="https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-x64.tar.xz"
         local node_sha256="22982235e1b71fa8850f82edd09cdae7e3f32df1764a9ec298c72d25ef2c164f"
-        local node_tar="/tmp/node22.tar.xz"
+        local node_tar="$EXSIEM_TMPDIR/node22.tar.xz"
         if curl -fsSL --max-time 120 "$node_url" -o "$node_tar" 2>/dev/null; then
             # Verify checksum before extracting
             local actual_sha256
@@ -1926,7 +1939,8 @@ SQL
     # the fresh block appended after them.
     sed -i '/^# >>> ExSIEM tuning (managed) >>>$/,/^# <<< ExSIEM tuning (managed) <<<$/d' "$pg_conf" 2>/dev/null || true
     local _legacy_blocks
-    _legacy_blocks=$(grep -c '^# ── ExSIEM Database Node tuning\|^# ExSIEM SIEM Performance Tuning' "$pg_conf" 2>/dev/null || echo 0)
+    _legacy_blocks=$(grep -c '^# ── ExSIEM Database Node tuning\|^# ExSIEM SIEM Performance Tuning' "$pg_conf" 2>/dev/null || true)
+    [[ "$_legacy_blocks" =~ ^[0-9]+$ ]] || _legacy_blocks=0
     if [[ "${_legacy_blocks:-0}" -gt 0 ]]; then
         print_warning "postgresql.conf carries ${_legacy_blocks} tuning block(s) from older ExSIEM versions."
         print_warning "  They are overridden by the block appended now (PostgreSQL is last-wins), but"
@@ -2520,7 +2534,7 @@ setup_application() {
             print_warning "Offline mode: node_modules is missing/incomplete. npm will install strictly from the local cache (--offline) and fail if any package isn't cached. Ship a vendored node_modules (or a pre-populated npm cache) with the offline bundle."
         fi
         print_status "Installing dependencies (this may take a few minutes)..."
-        local _npm_log="/tmp/exsiem-npm-install.log"
+        local _npm_log="$EXSIEM_TMPDIR/npm-install.log"
         # Corporate networks and cloud sandboxes often run a TLS-intercepting
         # egress proxy whose CA is in the system bundle but not in Node's
         # built-in store. Without NODE_EXTRA_CA_CERTS, npm fails every fetch
@@ -2586,7 +2600,7 @@ setup_application() {
     else
         print_status "Rebuilding node_modules/.bin symlinks..."
         # Capture stderr to a log instead of /dev/null so failures are debuggable.
-        local _rebuild_log="/tmp/exsiem-npm-rebuild.log"
+        local _rebuild_log="$EXSIEM_TMPDIR/npm-rebuild.log"
         local _node_extra_ca=""
         [[ -f /etc/ssl/certs/ca-certificates.crt ]] && _node_extra_ca="/etc/ssl/certs/ca-certificates.crt"
         # Redirect runs as this root shell, not the sudo'd user — log path writable; intentional.
@@ -3276,16 +3290,17 @@ init_database() {
     # ── Pre-flight: prove the EXACT DATABASE_URL works before Drizzle ──────────
     # Catches port/password/host divergence with a clear message instead of an
     # opaque drizzle hang/failure.
-    # Redirect runs as this root shell, not the sudo'd user — /tmp log writable; intentional.
+    # Redirect runs as this root shell, not the sudo'd user — intentional. The
+    # target is under EXSIEM_TMPDIR (0700), not a fixed /tmp path (EXSIEM-108-002).
     # shellcheck disable=SC2024
     if ! sudo -u "$SERVICE_USER" -E HOME="$INSTALL_DIR" PGPASSFILE="$pgpass_file" \
-            psql "$db_url" -v ON_ERROR_STOP=1 -tAc "SELECT 1" >/tmp/db-smoke.log 2>&1; then
+            psql "$db_url" -v ON_ERROR_STOP=1 -tAc "SELECT 1" >"$EXSIEM_TMPDIR/db-smoke.log" 2>&1; then
         print_error "Cannot connect with the configured DATABASE_URL before schema init."
         print_error "  DATABASE_URL : ${_redacted_url}"
         print_error "  resolved DB  : host=${DB_HOST} port=${DB_PORT} db=${DB_NAME} user=${DB_USER}"
         print_error "  pg_isready   : $(pg_isready -h "${DB_HOST}" -p "${DB_PORT}" 2>&1)"
-        print_error "  psql smoke   : $(tail -1 /tmp/db-smoke.log 2>/dev/null)"
-        print_error "Fix the DB connection (often a wrong port) and re-run. Logs: /tmp/db-smoke.log"
+        print_error "  psql smoke   : $(tail -1 "$EXSIEM_TMPDIR/db-smoke.log" 2>/dev/null)"
+        print_error "Fix the DB connection (often a wrong port) and re-run. Logs: $EXSIEM_TMPDIR/db-smoke.log"
         exit 1
     fi
 
@@ -3338,20 +3353,21 @@ init_database() {
     [[ "$_dk_timeout" =~ ^[0-9]+$ ]] || _dk_timeout=1800
     print_status "Applying schema via drizzle-kit (introspects ${DB_NAME} first; minutes on a populated database, up to ${_dk_timeout}s)..."
     local _dk_rc=0
-    # Redirect runs as this root shell, not the sudo'd user — /tmp log writable; intentional.
+    # Redirect runs as this root shell, not the sudo'd user — intentional. The
+    # target is under EXSIEM_TMPDIR (0700), not a fixed /tmp path (EXSIEM-108-002).
     # shellcheck disable=SC2024
     sudo -u "$SERVICE_USER" -E HOME="$INSTALL_DIR" \
         PATH="$INSTALL_DIR/node_modules/.bin:$PATH" \
         PGPASSFILE="$pgpass_file" \
         DATABASE_URL="$db_url" \
-        timeout "$_dk_timeout" node "$INSTALL_DIR/tools/db-push.cjs" --force >/tmp/drizzle-push.log 2>&1 || _dk_rc=$?
-    cat /tmp/drizzle-push.log
+        timeout "$_dk_timeout" node "$INSTALL_DIR/tools/db-push.cjs" --force >"$EXSIEM_TMPDIR/drizzle-push.log" 2>&1 || _dk_rc=$?
+    cat "$EXSIEM_TMPDIR/drizzle-push.log"
     if [[ $_dk_rc -ne 0 ]]; then
         print_error "schema push (tools/db-push.cjs) failed (exit $_dk_rc)$( [[ $_dk_rc -eq 124 ]] && echo " — TIMED OUT after ${_dk_timeout}s" )"
         print_error "  DATABASE_URL : ${_redacted_url}"
         print_error "  resolved DB  : host=${DB_HOST} port=${DB_PORT} db=${DB_NAME} user=${DB_USER}"
         print_error "  pg_isready   : $(pg_isready -h "${DB_HOST}" -p "${DB_PORT}" 2>&1)"
-        print_error "  Drizzle log  : /tmp/drizzle-push.log"
+        print_error "  Drizzle log  : $EXSIEM_TMPDIR/drizzle-push.log"
         if [[ $_dk_rc -eq 124 ]]; then
             # A timeout is a budget, not a verdict. Say which, and how to widen it.
             print_error ""
@@ -3372,15 +3388,16 @@ init_database() {
     # GIN indexes can't be created and warm-tier text search falls back to
     # full-table seq-scan. Created at install time so the runtime ALTER in
     # dbOptimize is just a safety net, not load-bearing.
-    # Redirect runs as this root shell, not the sudo'd user — /tmp log writable; intentional.
+    # Redirect runs as this root shell, not the sudo'd user — intentional. The
+    # target is under EXSIEM_TMPDIR (0700), not a fixed /tmp path (EXSIEM-108-002).
     # shellcheck disable=SC2024
     sudo -u "$SERVICE_USER" -E HOME="$INSTALL_DIR" PGPASSFILE="$pgpass_file" \
         DATABASE_URL="$db_url" psql "$db_url" -v ON_ERROR_STOP=0 -c "CREATE EXTENSION IF NOT EXISTS pg_trgm" \
-        >/tmp/exsiem-pgtrgm.log 2>&1 || true
-    if grep -qE "CREATE EXTENSION|already exists" /tmp/exsiem-pgtrgm.log; then
+        >"$EXSIEM_TMPDIR/pgtrgm.log" 2>&1 || true
+    if grep -qE "CREATE EXTENSION|already exists" "$EXSIEM_TMPDIR/pgtrgm.log"; then
         print_success "pg_trgm extension enabled"
     else
-        print_warning "Could not enable pg_trgm — substring search will fall back to seq-scan. Run \`CREATE EXTENSION pg_trgm\` manually as a superuser. Log: /tmp/exsiem-pgtrgm.log"
+        print_warning "Could not enable pg_trgm — substring search will fall back to seq-scan. Run \`CREATE EXTENSION pg_trgm\` manually as a superuser. Log: $EXSIEM_TMPDIR/pgtrgm.log"
     fi
 
     # Apply supplemental SQL migration files (indexes, new tables not in Drizzle schema).
@@ -3391,7 +3408,7 @@ init_database() {
     # The 0001+ files use CREATE/ALTER ... IF NOT EXISTS and layer on top safely.
     local mig_dirs=("$INSTALL_DIR/migrations" "$INSTALL_DIR/server/migrations")
     local _mig_failed=0
-    local _mig_log="/tmp/exsiem-sql-migrations.log"
+    local _mig_log="$EXSIEM_TMPDIR/sql-migrations.log"
     : > "$_mig_log"
     for mig_dir in "${mig_dirs[@]}"; do
         [[ -d "$mig_dir" ]] || continue
@@ -4931,10 +4948,12 @@ if [[ "$STATUS" == "healthy" ]]; then
             VLOG="$BACKUP_DIR/validate.log"
             if EXSIEM_URL="http://127.0.0.1:${APP_PORT}" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
                bash "$INSTALL_DIR/tools/validate-install.sh" --fix > "$VLOG" 2>&1; then
-                PASSED=$(grep -c "✓" "$VLOG" 2>/dev/null || echo 0)
+                PASSED=$(grep -c "✓" "$VLOG" 2>/dev/null || true)
+                [[ "$PASSED" =~ ^[0-9]+$ ]] || PASSED=0
                 log "Validator: $PASSED checks passed"
             else
-                FAILED=$(grep -c "❌" "$VLOG" 2>/dev/null || echo 0)
+                FAILED=$(grep -c "❌" "$VLOG" 2>/dev/null || true)
+                [[ "$FAILED" =~ ^[0-9]+$ ]] || FAILED=0
                 warn "Validator: $FAILED check(s) failed — see $VLOG"
             fi
         fi
@@ -5499,17 +5518,19 @@ display_summary() {
     if [[ -x "$INSTALL_DIR/tools/validate-install.sh" ]]; then
         echo ""
         print_step "Install self-verification"
-        local _vlog="/tmp/exsiem-validate.log"
+        local _vlog="$EXSIEM_TMPDIR/validate.log"
         # Pass EXSIEM_URL so the validator hits the configured port, not :5000.
         # Run with --fix so we auto-remediate before reporting.
         if EXSIEM_URL="http://127.0.0.1:${APP_PORT}" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
            bash "$INSTALL_DIR/tools/validate-install.sh" --fix > "$_vlog" 2>&1; then
             local _passed
-            _passed=$(grep -c "✓" "$_vlog" 2>/dev/null || echo 0)
+            _passed=$(grep -c "✓" "$_vlog" 2>/dev/null || true)
+            [[ "$_passed" =~ ^[0-9]+$ ]] || _passed=0
             print_success "Validator: $_passed checks passed (see $_vlog for details)"
         else
             local _failed
-            _failed=$(grep -c "❌" "$_vlog" 2>/dev/null || echo 0)
+            _failed=$(grep -c "❌" "$_vlog" 2>/dev/null || true)
+            [[ "$_failed" =~ ^[0-9]+$ ]] || _failed=0
             print_warning "Validator: $_failed check(s) failed — inspect $_vlog"
             print_warning "   Re-run: sudo bash $INSTALL_DIR/tools/validate-install.sh"
         fi
