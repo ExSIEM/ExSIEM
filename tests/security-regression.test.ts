@@ -16478,6 +16478,16 @@ function goCaseWords(src: string, probe: string): string[] {
   // Same canonicalisation, or the diagnostic cries wolf on every rule.
   ok(/Canonical key order before comparing/.test(eff) && /Object\.keys\(v\)\.sort\(\)/.test(eff),
     "…comparing with canonical key order (a raw diff reported all 70,317 rows stale when one was)");
+  // AND IT CAN ACTUALLY RESEED, which it could not. This file had no argv handling at
+  // all, so `--reseed` — the form the probe documents, and the form three release sweeps
+  // in this repo used — was silently dropped and the run measured whatever the database
+  // held. The staleness diagnostic above exists to explain that AFTER the fact; being
+  // able to prevent it is better. A flag that does nothing is the same defect as a gate
+  // that cannot fail, so an unknown argument is refused rather than ignored.
+  ok(/process\.argv/.test(eff) && /--reseed/.test(eff) && /seedOutOfBoxRules/.test(eff),
+    "detection-efficacy implements --reseed, so a measurement can be made current on purpose");
+  ok(/unknown argument/.test(eff) && /process\.exit\(2\)/.test(eff),
+    "…and refuses an argument it does not recognise, because a dropped flag measures the wrong tree silently");
   // resolveRuleLibrary's shape predicate changes which same-named rules merge, so
   // resolving without it compares against a different library entirely.
   ok(/resolveRuleLibrary\(OUT_OF_BOX_RULES as any, isSafeRegexShape\)/.test(eff),
@@ -27323,8 +27333,14 @@ function goCaseWords(src: string, probe: string): string[] {
   for (const [line, want, why] of [
     ["<134>Oct 15 09:06:00 DiskStation WinFileService: Event: rename, Path: /volume1/share/Q3-report.xlsx, New path: /volume1/share/Q3-report.xlsx.ciphered, User: attacker, IP: 203.0.113.9", true,
       "a spreadsheet renamed to a named family's extension on a share"],
-    ["<134>Oct 15 09:07:00 DiskStation WinFileService: Event: create, Path: /volume1/share/!!!READ_ME.txt, User: attacker", true,
-      "…and the ransom note appearing beside the data, which is the artefact left even when rename logging is off"],
+    // THE RANSOM NOTE IS NOT READ HERE, and a draft of this rule read it badly. The
+    // ground belongs to `Ransomware Ransom Note Dropped on Multiple Directories`, which
+    // requires HOW_TO / RESTORE / RECOVER plus an extension and deliberately excludes the
+    // bare stem; the draft accepted `README.txt` and fired on the corpus's
+    // `readme-in-source-tree` decoy 100 times out of 100. The behavioural cases all
+    // passed — the false-positive bench is what caught it.
+    ["<134>Oct 15 09:07:00 DiskStation WinFileService: Event: create, Path: /volume1/share/README.txt, User: jdoe", false,
+      "a README on a share, because every source tree has one and another rule owns the note"],
     // THE RECORDS THE NEGATION IS FOR: a product naming the family is describing the
     // attack, not performing it, and those records belong to the verdict rules.
     ["<134>Oct 15 11:20:00 DiskStation AntiVirus: Threat name: Ransom.Win32.DeadBolt, action: quarantined, file: /volume1/share/old/x.deadbolt", false,
@@ -27333,6 +27349,25 @@ function goCaseWords(src: string, probe: string): string[] {
       "…and an ordinary rename, because telling unusual from ordinary needs a baseline this rule does not have"],
   ] as Array<[string, boolean, string]>) {
     ok(ransom.fires(line) === want, `937: the share-ransom rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // AND A DELETION ATTRIBUTED TO THE POLICY IS THE POLICY WORKING. `Backup or Snapshot
+  // Protection Removed` means "the retention policy was deleted", and a NAS expiring one
+  // snapshot reads the same to it — snapshot noun, policy noun, delete verb. Measured at
+  // 100/100 on the clean corpus, by a decoy written for the rule below rather than for
+  // this one, which is how a new decoy pays for itself.
+  {
+    const backup = compile937("server/rules/pack08-data-discovery-classification.ts", "Backup or Snapshot Protection Removed");
+    for (const [line, want, why] of [
+      ["<134>Sep 23 09:20:01 nas01 Snapshot: Snapshot schedule [daily-prod] of shared folder [finance] was disabled by admin", true,
+        "the schedule itself disabled, which is what makes ransomware pay"],
+      ["<13>Sep 14 08:00:11 nas01 synology: Snapshot retention policy for share finance set to 0 by admin", true,
+        "…and retention wound down to zero, which deletes what is already there"],
+      ["<134>Oct 15 03:01:00 DiskStation System: SYSTEM: Snapshot [daily-2026-10-01] of shared folder [data] was deleted by [system] due to retention policy.", false,
+        "…and one snapshot expiring BECAUSE of the policy, which every NAS does forever"],
+    ] as Array<[string, boolean, string]>) {
+      ok(backup.fires(line) === want, `937: the backup-protection rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+    }
   }
 
   // THE FILE STORE, AND THE BACKUPS OF THE FILE STORE, IN THE SAME PLACE.
@@ -27416,6 +27451,156 @@ function goCaseWords(src: string, probe: string): string[] {
     "937: …and it reads the TRANSITION into accept, not just a policy that already says accept");
   ok(fw.neg.some((r) => /\\bdeny\\b\(\?!/.test(r.source)),
     "937: …and its negation no longer swallows `deny->accept`, which is a token's presence read as its direction");
+}
+
+// ── 938. A failed sign-in that nobody was guessing at ───────────────────────────
+//
+// Found by an instrument, not by reading: the hour tools/bench-threshold-false-positives.ts
+// began filling the normalized payload production fills, both `Brute Force` rules fired
+// on an attack-free day — at HIGH and at CRITICAL, grouped by source address — and the
+// traffic that did it was Entra's `50199`, the CmsiInterrupt every device-code sign-in
+// emits while it waits for the user. Those two rules read `event.outcome` and `category`
+// instead of a regex on purpose (9 of 93 authentication failures reached the prose
+// version), and the column they trusted was answering `failure` for three different
+// things: a credential that was refused, a control that blocked the sign-in, and an
+// interrupt that is not an answer at all.
+//
+// Three fixes, in three different places, because they are three different defects.
+{
+  // ── The parser: an interrupt is not a failure, so the column has no answer ──
+  const outcomeOf = (line: string) => {
+    const p: any = parseLogLine(line);
+    return { outcome: p?.fields?.outcome, action: p?.action, cat: p?.category, msg: String(p?.message ?? "") };
+  };
+  const signIn = (code: string, desc: string) =>
+    `{"time":"2026-10-15T13:00:00Z","category":"SignInLogs","operationName":"Sign-in activity","properties":`
+    + `{"userPrincipalName":"u@corp.example","clientAppUsed":"Browser","resultType":"${code}","resultDescription":"${desc}","ipAddress":"198.51.100.20"}}`;
+
+  for (const [code, why] of [
+    ["50199", "CmsiInterrupt, which every device-code sign-in emits while it waits"],
+    ["50058", "interaction required on a silent token refresh — raised by every user, all day"],
+    ["50074", "a strong-authentication challenge, which the client then answers"],
+    ["50173", "FreshTokenNeeded: sign in again because the grant was revoked"],
+    ["50143", "a session mismatch asking for re-authentication"],
+  ] as Array<[string, string]>) {
+    const r = outcomeOf(signIn(code, "interaction required"));
+    ok(r.outcome === undefined,
+      `938: Entra ${code} carries NO outcome — ${why}  [outcome=${JSON.stringify(r.outcome)}]`);
+    // THE ACTION IS PART OF THE SAME FIX. _deriveOutcome reads an action carrying a
+    // `failed`/`failure` token as the outcome whatever the event was about, so leaving
+    // this at `sign_in_failure` refills the column that was just cleared.
+    ok(r.action === "sign_in_interrupted",
+      `938: …and its action says interrupted, so _deriveOutcome does not put the failure back  [action=${r.action}]`);
+  }
+  // Both ingest shapes. The Graph export states the code as a NUMBER in
+  // status.errorCode; diagnostic settings as a STRING in resultType. A set keyed on
+  // one spelling is inert for every customer on the other path, and that exact
+  // asymmetry shipped once before in the password-spray negation.
+  ok(outcomeOf(`{"category":"SignInLogs","properties":{"userPrincipalName":"u@corp.example","status":{"errorCode":50074,"failureReason":"Strong auth required"},"ipAddress":"10.0.0.1","appDisplayName":"Office 365"}}`).outcome === undefined,
+    "938: …read from status.errorCode as a number too, not just resultType as a string");
+
+  // WHAT IS STILL A FAILURE, because it is one. A Conditional Access block refused the
+  // sign-in and the user denying an MFA prompt refused it; neither is a credential
+  // guess, but that is a statement about brute force and belongs in those rules, not in
+  // a parser reporting the wrong outcome.
+  for (const [code, why] of [
+    ["53003", "Conditional Access BLOCKED the sign-in — refused, so `failure` is true"],
+    ["500121", "the user DENIED the MFA prompt, which refused the sign-in"],
+    ["50126", "an invalid password: the credential guess itself"],
+  ] as Array<[string, string]>) {
+    ok(outcomeOf(signIn(code, "refused")).outcome === "failure", `938: Entra ${code} is still a failure — ${why}`);
+  }
+  ok(outcomeOf(signIn("0", "ok")).outcome === "success", "938: …and a successful sign-in still says success");
+  // The message is deliberately untouched: `FAILED` there has come to mean "not a
+  // success", and two shipped rules use `^FAILED sign-in` as exactly that negation.
+  ok(/^FAILED sign-in/.test(outcomeOf(signIn("50199", "CmsiInterrupt")).msg),
+    "938: the interrupt still composes as `FAILED sign-in`, which two rules read as `not a success`");
+  ok(/errorCode=50199/.test(outcomeOf(signIn("50199", "CmsiInterrupt")).msg),
+    "938: …and still names the code, which is what tells the classes apart");
+
+  // ── The Windows parser: the rendered 4625 dropped the reason it failed ──────
+  const RENDERED = (sub: string) =>
+    `<13>Oct 15 13:20 DC01 Microsoft-Windows-Security-Auditing: 4625 An account failed to log on.`
+    + ` Account For Which Logon Failed: Account Name: jdoe Failure Information: Failure Reason: ...`
+    + ` Status: 0xC000006D Sub Status: ${sub} Logon Type: 2 Source Network Address: 10.0.0.31 Workstation Name: WS07`;
+  {
+    const m = outcomeOf(RENDERED("0xC000006A")).msg;
+    ok(/subStatus=0xC000006A/.test(m),
+      `938: a RENDERED 4625 surfaces its Sub Status, which is the only code that says why it failed  [${m}]`);
+    ok(/status=0xC000006D/.test(m) && !/\bstatus=0xC000006A/.test(m),
+      "938: …and `status` still holds the status, not the sub status — the two keys collide on `\\bStatus`");
+    ok(/logonType=2/.test(m), "938: …and `Logon Type` comes back with it — the most-used predicate in Windows content");
+    ok(/workstation=WS07/.test(m), "938: …and `Workstation Name`, by the same spelling rule");
+  }
+
+  // ── The rules: a failure nobody guessed at must not count as a brute force ──
+  // The predicate is the WHOLE rule as the engine runs it: the parsed outcome and
+  // category from the real ingest path, AND the negations read out of source. A gate
+  // that checked only the regexes would have passed while the column refilled.
+  const bf938 = (name: string) => {
+    const src = read("server/rules/pack01-gaps-found-by-sweeping-the-library-for-security.ts")
+      .replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `938: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "not_regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[1] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `938: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      ok(isSafeRegexShape(cleaned),
+        `938: "${name}" has a pattern the shape gate ACCEPTS, so it is not silently skipped`);
+      neg.push(new RegExp(cleaned, "i"));
+    }
+    ok(neg.length === 2, `938: "${name}" carries both negations — the Entra codes and the Windows account states  [${neg.length}]`);
+    ok(/"event.outcome", operator: "equals", value: "failure"/.test(blk),
+      `938: …and still asks the COLUMN whether it failed, not a vendor's English`);
+    return (line: string) => {
+      const p: any = parseLogLine(line);
+      return p?.fields?.outcome === "failure"
+        && String(p?.category ?? "").includes("auth")
+        && !neg.some((r) => r.test(String(p?.message ?? "")));
+    };
+  };
+  const bf5 = bf938("Brute Force - 5 Failed Logins in 5 Minutes");
+  const bf20 = bf938("Brute Force - 20 Failed Logins in 10 Minutes (Critical)");
+
+  for (const [line, want, why] of [
+    [signIn("50126", "Invalid username or password"), true,
+      "an invalid password, which is the guess itself"],
+    [`<13>Oct 15 13:20 DC01 Microsoft-Windows-Security-Auditing: 4625 An account failed to log on. Account Name: jdoe Status: 0xC000006D Sub Status: 0xC000006A Logon Type: 3 Source Network Address: 10.0.0.31`, true,
+      "…and a 4625 whose sub status is 0xC000006A, a bad password"],
+    [signIn("50199", "CmsiInterrupt - user interaction required"), false,
+      "the device-code interrupt that fired both rules on an attack-free day"],
+    [signIn("53003", "Access has been blocked by Conditional Access policies."), false,
+      "a Conditional Access block — one per IMAP poll from a whole office behind one address"],
+    [signIn("500121", "Authentication failed during strong authentication request."), false,
+      "an MFA prompt the user denied, which means the password was RIGHT"],
+    [RENDERED("0xC0000071"), false,
+      "a 4625 whose password EXPIRED, arriving through a gateway every session shares"],
+    [RENDERED("0xC0000072"), false,
+      "…and one whose account the administrator DISABLED"],
+    [`{"category":"SignInLogs","properties":{"userPrincipalName":"u@corp.example","resultType":"50053","resultDescription":"Account is locked","ipAddress":"198.51.100.20"}}`, true,
+      "…while the LOCKOUT a spray produces still counts, because that is the attack's own evidence"],
+  ] as Array<[string, boolean, string]>) {
+    ok(bf5(line) === want, `938: the 5-in-5 brute-force rule ${want ? "counts" : "does not count"} ${why}`);
+    ok(bf20(line) === want, `938: the 20-in-10 brute-force rule ${want ? "counts" : "does not count"} ${why}`);
+  }
+
+  // THE PAIR MUST STAY IN LOCKSTEP, and this is the invariant that would have caught
+  // the original miss: the password-spray rule was given these exclusions a release
+  // earlier and the two brute-force rules were not, because they read a different
+  // field. Only the threshold and the window should ever differ between these two.
+  {
+    const src = read("server/rules/pack01-gaps-found-by-sweeping-the-library-for-security.ts")
+      .replace(/^[ \t]*\/\/[^\n]*$/gm, "").replace(/[ \t]+/g, " ");
+    const condOf = (name: string) => {
+      const at = src.indexOf(`name: "${name}"`);
+      return src.slice(src.indexOf("conditions: [", at), src.indexOf("ruleLogic", at)).replace(/\s+/g, "");
+    };
+    ok(condOf("Brute Force - 5 Failed Logins in 5 Minutes")
+       === condOf("Brute Force - 20 Failed Logins in 10 Minutes (Critical)"),
+      "938: the two brute-force rules recognise a failed login IDENTICALLY — only the threshold and the window differ");
+  }
 }
 
 console.log("\n═══════════════════════════════════════════════════");

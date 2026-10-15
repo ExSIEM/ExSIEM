@@ -95,6 +95,30 @@ async function main(): Promise<void> {
   const pg = (await import("pg")).default;
   const rp = await import("../server/realtimePipeline");
   const { parseLogLine } = await import("../server/logParsers");
+  // ── The payload production stores, not a hand-made one ─────────────────────
+  //
+  // This bench built every event — benign templates and the positive control alike —
+  // from `parseLogLine` output and stored `{ raw }` as the payload. Production does one
+  // more step, `normalizeParsedLine`, which is where ECS-shaped fields such as
+  // `event.outcome` come from; only tools/rule-firing-probe.ts did that, so any rule
+  // reading a normalized field was invisible to this harness.
+  //
+  // It stopped being hypothetical in 2.1386.0, when `Brute Force - 5 Failed Logins in
+  // 5 Minutes` was correctly moved onto `event.outcome equals failure`. Production and
+  // the probe both fire on a textbook `Failed password for admin from <ip>`; this
+  // bench's own POSITIVE CONTROL went silent — sixty failed logins from one address,
+  // detected by nothing. The bench refused to report its zero, which is exactly right,
+  // and that refusal is the only reason the harness defect was visible at all.
+  const { normalizeParsedLine } = await import("../server/logNormalizer");
+  // `resolveEntryField` reads entry.normalizedPayload, and fetchThresholdCandidates
+  // selects the normalized_payload COLUMN — neither of which this bench ever filled, so
+  // an ECS-shaped condition resolved to "" on both the live event and the hydrated row.
+  const normOf = (p: any, raw: string): Record<string, unknown> | null => {
+    try {
+      const np = normalizeParsedLine(p as any, undefined, raw) as any;
+      return np && typeof np === "object" ? np : null;
+    } catch { return null; }
+  };
   const { BENIGN_TEMPLATES } = await import("../tests/fixtures/benign-corpus");
 
   console.log("\n═══════════════════════════════════════════════════════════════");
@@ -157,7 +181,7 @@ async function main(): Promise<void> {
     const flush = async () => {
       if (!ph.length) return;
       await c.query(
-        `INSERT INTO security_logs (id, tenant_id, timestamp, source, level, category, message, source_ip, destination_ip, "user", action, protocol, port, raw_payload) VALUES ` + ph.join(","),
+        `INSERT INTO security_logs (id, tenant_id, timestamp, source, level, category, message, source_ip, destination_ip, "user", action, protocol, port, raw_payload, normalized_payload) VALUES ` + ph.join(","),
         vals);
       vals = []; ph = [];
     };
@@ -168,15 +192,16 @@ async function main(): Promise<void> {
       const id = randomUUID();
       const row = [id, TENANT, ts, p?.source ?? "unknown", p?.level ?? "info", p?.category ?? "general",
                    p?.message ?? "", p?.sourceIp ?? null, p?.destinationIp ?? null, p?.user ?? null,
-                   p?.action ?? null, p?.protocol ?? null, p?.port ?? null, JSON.stringify({ raw })];
-      ph.push("(" + row.map((_, k) => `$${n * 14 + k + 1}`).join(",") + ")");
+                   p?.action ?? null, p?.protocol ?? null, p?.port ?? null, JSON.stringify({ raw }),
+                   JSON.stringify(normOf(p, raw))];
+      ph.push("(" + row.map((_, k) => `$${n * 15 + k + 1}`).join(",") + ")");
       vals.push(...row); n++;
       if (ph.length >= CHUNK) { await flush(); n = 0; }
       last = { id, tenantId: TENANT, timestamp: ts, source: p?.source ?? "unknown",
                level: p?.level ?? "info", category: p?.category ?? "general", message: p?.message ?? "",
                sourceIp: p?.sourceIp ?? null, destinationIp: p?.destinationIp ?? null,
                user: p?.user ?? null, action: p?.action ?? null, protocol: p?.protocol ?? null,
-               port: p?.port ?? null, rawPayload: { raw } };
+               port: p?.port ?? null, rawPayload: { raw }, normalizedPayload: normOf(p, raw) ?? undefined };
     }
     await flush();
     if (last) lastPerTemplate.push({ tpl, last });
@@ -305,16 +330,16 @@ async function main(): Promise<void> {
       const ts = new Date(now - 120_000 + i * 1000);
       rows2.push([id, TENANT, ts, p?.source ?? "sshd", p?.level ?? "info", p?.category ?? "auth",
                   p?.message ?? raw, CTL, null, p?.user ?? null, p?.action ?? null, null, null,
-                  JSON.stringify({ raw })]);
+                  JSON.stringify({ raw }), JSON.stringify(normOf(p, raw))]);
       ctlLast = { id, tenantId: TENANT, timestamp: ts, source: p?.source ?? "sshd",
                   level: p?.level ?? "info", category: p?.category ?? "auth",
                   message: p?.message ?? raw, sourceIp: CTL, destinationIp: null,
                   user: p?.user ?? null, action: p?.action ?? null, protocol: null, port: null,
-                  rawPayload: { raw } };
+                  rawPayload: { raw }, normalizedPayload: normOf(p, raw) ?? undefined };
     }
-    const ph2 = rows2.map((r, k) => "(" + r.map((_: any, j: number) => `$${k * 14 + j + 1}`).join(",") + ")");
+    const ph2 = rows2.map((r, k) => "(" + r.map((_: any, j: number) => `$${k * 15 + j + 1}`).join(",") + ")");
     await c.query(
-      `INSERT INTO security_logs (id, tenant_id, timestamp, source, level, category, message, source_ip, destination_ip, "user", action, protocol, port, raw_payload) VALUES ` + ph2.join(","),
+      `INSERT INTO security_logs (id, tenant_id, timestamp, source, level, category, message, source_ip, destination_ip, "user", action, protocol, port, raw_payload, normalized_payload) VALUES ` + ph2.join(","),
       rows2.flat());
     const before = Number((await c.query(`SELECT COUNT(*)::int n FROM alerts WHERE tenant_id=$1`, [TENANT])).rows[0].n);
     for (const r of rules) {

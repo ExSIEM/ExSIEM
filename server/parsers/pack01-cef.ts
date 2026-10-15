@@ -1966,9 +1966,34 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
   // image path on a 4697/7045 is the payload a new-service persistence rule inspects.
   const bits: string[] = [];
   const push = (k: string, v?: string) => { if (v && v !== "-") bits.push(`${k}=${v}`); };
+  // THE RENDERED SPELLING, WHICH IS THE ONE WINDOWS ITSELF WRITES. Every pattern
+  // here was built from the EventData key — `SubStatus`, `LogonType`,
+  // `WorkstationName` — and the rendered event description spells those labels
+  // with a space: `Sub Status:`, `Logon Type:`, `Workstation Name:`. The space
+  // breaks `\b${name}`, so on the text shape — which is what an agent forwarding
+  // the description as syslog ships, and what the corpus's own 4625 looks like —
+  // those fields were not read at all. Measured on this tree before the change:
+  //
+  //   4625 … Failure Reason: Unknown user name or bad password.
+  //          Status: 0xC000006D Sub Status: 0xC000006A … Logon Type: 2
+  //     -> [EventID 4625] Account failed to log on — user=jdoe | status=0xC000006D
+  //
+  // One field survived, and it is the worthless one: 0xC000006D is Windows'
+  // generic "logon failure". The SUB status is the reason — 0xC000006A bad
+  // password, 0xC0000064 no such user, 0xC0000072 account disabled, 0xC0000234
+  // locked out — so a rendered 4625 could not distinguish a password guess from
+  // a disabled account from a lockout, on the single most common security event
+  // Windows writes. `Logon Type` went the same way, and it is the most-used
+  // predicate in Windows detection content (the comment above says so).
+  //
+  // This was already found once and patched at ONE call site: 7045's
+  // `Service Name:`, with the space handled by a second regex beside it. Two
+  // call sites in, the reader is the thing that is wrong, so it is fixed here
+  // and the dozens of other keys come back with it.
+  const _spaced = (name: string) => name.replace(/(?<=[a-z0-9])(?=[A-Z])/g, "\\s?");
   const dataOrKv = (name: string) =>
     line.match(new RegExp(`<Data\\s+Name=["']${name}["']>([^<]+)</Data>`, "i"))?.[1]
-    ?? line.match(new RegExp(`\\b${name}(?:\\s*[=:]\\s*|\\s+)([^\\s,;<>]+)`, "i"))?.[1];
+    ?? line.match(new RegExp(`\\b${_spaced(name)}(?:\\s*[=:]\\s*|\\s+)([^\\s,;<>]+)`, "i"))?.[1];
 
   // ── 7045 / 4697 service image path ─────────────────────────────────────────
   // The SCM binPath is the payload of a service-install persistence event
@@ -2077,6 +2102,13 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
   if (eid === "4625") {
     // SubStatus carries the real reason (0xC0000064 no such user, 0xC000006A bad
     // password, 0xC0000234 locked out) — Status alone is the generic 0xC000006D.
+    //
+    // The two keys collide on `\bStatus` and they do not collide in practice: there
+    // is no word boundary inside `SubStatus=`, so the KV shape is unambiguous, and
+    // the rendered description states `Status:` BEFORE `Sub Status:`, so the first
+    // match is the right one. A lookbehind guard was written for this and removed
+    // again — no record either shape can produce made it change an answer, and an
+    // assertion that cannot fail is the thing this repo refuses to ship.
     push("status", dataOrKv("Status"));
     push("subStatus", dataOrKv("SubStatus"));
   }

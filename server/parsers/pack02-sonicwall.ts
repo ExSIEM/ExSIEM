@@ -2371,6 +2371,48 @@ export function parseWindowsDefenderText(line: string): NormalizedLog | null {
 // 52. Azure AD / Entra ID Sign-In Logs (JSON)
 // ══════════════════════════════════════════════════════════════════════════════
 
+/**
+ * The Entra error codes that mean the sign-in was INTERRUPTED, not refused.
+ *
+ * Entra's own portal files a sign-in under one of three statuses — Success,
+ * Failure, **Interrupted** — and this parser only had two. Every non-zero
+ * resultType became `outcome: failure`, which put the third class into the one
+ * column that answers "did the credential fail". The cost was measured by
+ * tools/bench-threshold-false-positives.ts the day it started filling the
+ * normalized payload: both `Brute Force` rules — which read `event.outcome`
+ * and `category`, deliberately, because no regex is 55 vendors' sentence for a
+ * failed login — fired on an attack-free hour, at HIGH and at CRITICAL,
+ * grouped by source address. The traffic that did it was `50199`, the
+ * CmsiInterrupt every device-code sign-in emits while it waits for the user,
+ * arriving from one office NAT.
+ *
+ * Each code below is a DEMAND FOR MORE INTERACTION, which the client then
+ * supplies: interaction on a silent token refresh (50058, 50140), an MFA
+ * challenge or enrolment (50072, 50074, 50076, 50079, 50158), a device
+ * requirement (50097, 50129), a password-reset interrupt (50125), or a
+ * re-authentication (50143, 50173, 50199). None of them says anything about
+ * the credential presented, so the honest answer to "did it work" is ECS's
+ * third value, `unknown`.
+ *
+ * WHAT IS DELIBERATELY NOT HERE: 53000–53004 (Conditional Access BLOCKED the
+ * sign-in) and 500121 (the user DENIED the MFA prompt, which means the password
+ * was right). Both are real failures of the sign-in and `failure` is the true
+ * answer for them — they are not a credential guess either, but that is a
+ * statement about brute force, so the two brute-force rules exclude them by
+ * code in their own conditions rather than having this parser misreport the
+ * outcome. A fix in the wrong place is still a wrong field.
+ *
+ * The MESSAGE is left alone: it keeps `FAILED sign-in: … errorCode=50199`,
+ * because `FAILED` there has come to mean "not a success" and two shipped rules
+ * use it as exactly that negation (pack04's and pack05's `^FAILED sign-in`),
+ * which an interrupt must keep satisfying. The code itself is in the message
+ * for any rule that needs to tell the classes apart, and three already do.
+ */
+export const _AAD_INTERRUPT_CODES = new Set([
+  "50058", "50072", "50074", "50076", "50079", "50097",
+  "50125", "50129", "50140", "50143", "50158", "50173", "50199",
+]);
+
 export function parseAzureADSignIn(obj: any): NormalizedLog | null {
   // Accept both the bare Graph shape and the Azure Monitor envelope where
   // the sign-in payload is wrapped in obj.properties.
@@ -2402,6 +2444,14 @@ export function parseAzureADSignIn(obj: any): NormalizedLog | null {
   const rtFailed = rt !== "" && rt !== "0" && !/^(none|success)$/i.test(rt);
   const failed = (p.status?.errorCode !== 0 && p.status?.errorCode !== undefined) || rtFailed;
   const errCode = p.status?.errorCode ?? (rtFailed ? rt : undefined);
+  // Interrupted, in Entra's own vocabulary — see _AAD_INTERRUPT_CODES. Read from
+  // whichever shape stated the code, because the Graph export puts a NUMBER in
+  // status.errorCode and the diagnostic-settings export a STRING in resultType,
+  // and a set keyed on one spelling is inert for every customer on the other
+  // path. That exact asymmetry shipped once already, in the password-spray
+  // negation, and was found by replaying the same record down both routes.
+  const interrupted = failed && errCode !== undefined
+    && _AAD_INTERRUPT_CODES.has(String(errCode).trim());
   const failureReason = p.status?.failureReason || p.resultDescription || "";
   // The protocol the client spoke. Entra records it on every sign-in and it was
   // dropped, which left the library unable to see legacy authentication at all:
@@ -2468,7 +2518,7 @@ export function parseAzureADSignIn(obj: any): NormalizedLog | null {
     sourceIp: safeIp(p.ipAddress), user, hostname: p.deviceDetail?.displayName,
     action: hasHighRisk || hasMedRisk
       ? (riskEventTypes[0] ?? `risky_sign_in_${riskLevelAgg || riskLevelDuring || riskState}`)
-      : (failed ? "sign_in_failure" : "sign_in_success"),
+      : (interrupted ? "sign_in_interrupted" : failed ? "sign_in_failure" : "sign_in_success"),
     // `failed` is read from `status.errorCode` — Entra's authoritative,
     // machine-readable answer to whether the sign-in worked — and it was spent
     // on the word FAILED in the message and nowhere else. When the sign-in is
@@ -2476,7 +2526,20 @@ export function parseAzureADSignIn(obj: any): NormalizedLog | null {
     // altogether: `risky_sign_in_high` on a message reading "FAILED sign-in"
     // left the column that answers "did it work" empty on exactly the records
     // an analyst triages first. State it where it is asked for.
-    fields: { outcome: failed ? "failure" : "success" },
+    // NO OUTCOME for an interrupt, which is how this house spells ECS's third
+    // value: normalizeOutcomeFields deliberately discards `unknown` — "where the
+    // record does not say whether the attempt succeeded, the column has no
+    // answer, and an empty field says so honestly" — so the decision is stated
+    // here, at the source, rather than written and then thrown away downstream.
+    // The same judgement normalizeAction's own docstring already records for an
+    // MFA `challenge`: a prompt is not a terminal outcome.
+    //
+    // THE `action` ABOVE IS PART OF THIS FIX, not a tidy-up. Leaving it at
+    // `sign_in_failure` would have refilled the column immediately: _deriveOutcome
+    // reads an action carrying a `failed`/`failure` token as the outcome whatever
+    // the event was about, so the field cleared here comes straight back as
+    // `failure` and the brute-force rules count the interrupt again.
+    fields: { outcome: interrupted ? undefined : failed ? "failure" : "success" },
     application: p.appDisplayName,
     rawLine: JSON.stringify(obj),
     parserUsed: "azure-ad",

@@ -1297,7 +1297,19 @@ export const RULES_PACK08: SeedRule[] = [
       // The opposite direction, which uses all the same nouns: a schedule being
       // created, enabled or lengthened is somebody improving the recovery
       // position, and a completed run is the schedule working.
-      { field: "message", operator: "not_regex", value: "(?i)(\\benabl\\w{0,3}|\\bcreated\\b|\\bre-?enabl|\\brestored\\b|\\bincreas\\w{0,3}|\\bextend\\w{0,2}|\\bcompleted\\b|\\bsucceeded\\b|\\bfailed\\b|\\bexpired\\s+normally)" },
+      // AND A DELETION ATTRIBUTED TO THE POLICY IS THE POLICY WORKING. This rule means
+      // "the retention policy was deleted"; `Snapshot [daily-2026-10-01] of shared folder
+      // [data] was deleted by [system] due to retention policy` reads the same to it —
+      // snapshot noun, policy noun, delete verb — and that is a NAS doing what it was
+      // configured to do, continuously, forever. Measured at 100/100 on the clean corpus,
+      // found by a decoy written for a different rule in the same release.
+      //
+      // The separation is the construction, not the vocabulary: a deletion that names the
+      // policy as its REASON ("due to", "as per", "according to") is expiry, while a
+      // policy that is itself the OBJECT of the verb is the finding. Both scenarios this
+      // rule is proven on — a schedule disabled, and retention wound down to zero — say
+      // the latter and are untouched.
+      { field: "message", operator: "not_regex", value: "(?i)(\\benabl\\w{0,3}|\\bcreated\\b|\\bre-?enabl|\\brestored\\b|\\bincreas\\w{0,3}|\\bextend\\w{0,2}|\\bcompleted\\b|\\bsucceeded\\b|\\bfailed\\b|\\bexpired\\s+normally|(?:due[\\s_-]to|as[\\s_-]per|according[\\s_-]to|\\bper)[\\s_-]{0,2}(?:the[\\s_-])?(?:retention|snapshot|backup|lifecycle|rotation)[\\s_-]?(?:polic\\w{0,3}|schedul\\w{0,2}|rule|window)|\\bexpir\\w{0,4}|aged[\\s_-]?out)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

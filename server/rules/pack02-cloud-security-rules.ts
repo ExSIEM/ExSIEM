@@ -109,10 +109,16 @@ export const RULES_PACK02: SeedRule[] = [
       // THE EXTENSION LIST IS DELIBERATELY NAMED, not inferred. A generic "renamed to
       // something unusual" cannot be written without a baseline of what this business's
       // extensions are, and a list of real families' extensions needs none: nothing
-      // legitimately renames a spreadsheet to `.deadbolt`. The ransom NOTE is read
-      // beside it because it is the other artefact every family leaves, and it appears
-      // even when the rename log is not enabled.
-      { field: "message", operator: "regex", value: "(?i)(\\.(?:deadbolt|ciphered|crypted|encrypted|locky|wncry|wnry|qlocker|ech0raix|eCh0raix|ryk|conti|lockbit|basta|akira|phobos|0x0)\\b|\\brename[^\\n]{0,80}\\.(?:crypt|locked|enc)\\b|(?:!!!|_|\\b)(?:READ[\\s_-]?ME|HOW[\\s_-]?TO[\\s_-]?DECRYPT|DECRYPT[\\s_-]?(?:MY|YOUR)[\\s_-]?FILES|RECOVER[\\s_-]?(?:MY|YOUR)[\\s_-]?FILES|RESTORE[\\s_-]?FILES)[^\\n]{0,12}\\.(?:txt|html?|hta))" },
+      // legitimately renames a spreadsheet to `.deadbolt`.
+      //
+      // A RANSOM-NOTE BRANCH WAS DRAFTED HERE AND REMOVED, because the ground is already
+      // owned and the draft was worse at it. `Ransomware Ransom Note Dropped on Multiple
+      // Directories` requires HOW_TO / RESTORE / RECOVER plus an extension and
+      // deliberately excludes the bare `README` stem, with a `readme-in-source-tree`
+      // decoy holding that in place. This draft accepted `README.txt` and fired on that
+      // decoy 100 times out of 100 — every source tree has one. The false-positive bench
+      // is what said so, after the behavioural cases had all passed.
+      { field: "message", operator: "regex", value: "(?i)(\\.(?:deadbolt|ciphered|crypted|encrypted|locky|wncry|wnry|qlocker|ech0raix|eCh0raix|ryk|conti|lockbit|basta|akira|phobos|0x0)\\b|\\brename[^\\n]{0,80}\\.(?:crypt|locked|enc)\\b)" },
       // A SCANNER QUARANTINING ONE OF THOSE FILES IS NOT THE ATTACK. Every antivirus
       // and every backup report names the extension it found, and a signature feed
       // names the families outright — those records describe the attack rather than

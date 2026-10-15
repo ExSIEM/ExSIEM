@@ -379,6 +379,48 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     conditions: [
       { field: "event.outcome", operator: "equals", value: "failure" },
       { field: "category", operator: "contains", value: "auth" },
+      // A FAILED SIGN-IN THAT IS NOT A GUESS AT A PASSWORD. Reading the columns
+      // instead of the prose took this rule from 9 of 93 authentication failures
+      // to 94 — and it also handed it every OTHER kind of non-success, which the
+      // threshold bench made visible the hour it began filling the normalized
+      // payload: both brute-force rules fired on an attack-free day, grouped by
+      // source address, at HIGH and at CRITICAL.
+      //
+      // The interrupt class — a silent token refresh, an MFA challenge, a
+      // re-authentication — is fixed where the defect is, in the Entra parser,
+      // which now answers `unknown` for those codes (_AAD_INTERRUPT_CODES): they
+      // are not a failure of anything and no rule should see one. What is left
+      // here is the class that genuinely FAILED without a credential being
+      // guessed, and that this rule must not count:
+      //
+      //   53000-53004  Conditional Access BLOCKED the sign-in. The control
+      //                working. A policy that blocks legacy authentication
+      //                writes one of these per IMAP poll, so thirty staff behind
+      //                one office address produce them continuously — measured
+      //                at 20 inside ten minutes, which is this rule's critical
+      //                sibling exactly.
+      //   500121       the user DENIED the MFA prompt, which means the password
+      //                was RIGHT. A worse finding than a brute force, and the
+      //                MFA-fatigue rules own it.
+      //
+      // BOTH SPELLINGS, because there are two ingest paths: a parsed record
+      // composes `errorCode=`, a record POSTed to the ingest API keeps the
+      // vendor's `"resultType": "53003"`. The interrupt codes are listed as well
+      // even though the parser now excludes them by outcome — the pushed path
+      // does not run that parser, and a rule that is only correct on one route is
+      // only correct for some customers.
+      { field: "message", operator: "not_regex", value: "(?i)(errorCode=|resultType[\"':\\s]{1,4}\"?)(50058|50072|50074|50076|50079|50097|50125|50129|50140|50143|50158|50173|50199|500121|53000|53001|53002|53003|53004)\\b" },
+      // THE SAME ARGUMENT IN WINDOWS' VOCABULARY, and the same one its
+      // password-spray sibling already carries. A 4625 whose Status is
+      // 0xC0000071 is a password that EXPIRED, 0xC0000072 an account the
+      // administrator DISABLED, 0xC0000193 an account that expired: in all three
+      // the platform refused the ACCOUNT and the credential presented is beside
+      // the point. Through a Remote Desktop Gateway every session shares one
+      // address, so a ninety-day expiry policy lands this rule's whole threshold
+      // on one Monday morning. A real guess is 0xC000006A (bad password) or
+      // 0xC0000064 (no such user) and both are untouched; the refused-account
+      // case has its own rule, `Disabled or Expired Account Still Being Used`.
+      { field: "message", operator: "not_regex", value: "(?i)Status[\"':=\\s]{1,4}0xC0000(?:072|071|193)\\b" },
     ],
     ruleLogic: { threshold: 5, groupBy: "sourceIp" },
     timeWindowMinutes: 5,
@@ -399,6 +441,14 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     conditions: [
       { field: "event.outcome", operator: "equals", value: "failure" },
       { field: "category", operator: "contains", value: "auth" },
+      // The same two negations as its 5-in-5 sibling, carried across for the
+      // same reason the column change was: only the threshold and the window
+      // should differ between these rules, so only they do. This one is the
+      // reason the pair mattered — it is CRITICAL, and twenty Conditional Access
+      // blocks from one office address inside ten minutes is a policy working,
+      // not an attack. The argument for each code is written out above.
+      { field: "message", operator: "not_regex", value: "(?i)(errorCode=|resultType[\"':\\s]{1,4}\"?)(50058|50072|50074|50076|50079|50097|50125|50129|50140|50143|50158|50173|50199|500121|53000|53001|53002|53003|53004)\\b" },
+      { field: "message", operator: "not_regex", value: "(?i)Status[\"':=\\s]{1,4}0xC0000(?:072|071|193)\\b" },
     ],
     ruleLogic: { threshold: 20, groupBy: "sourceIp" },
     timeWindowMinutes: 10,

@@ -63,7 +63,43 @@ async function staleBuiltinCount(): Promise<number> {
   return stale;
 }
 
+// ── `--reseed`, AND A REFUSAL TO IGNORE ANYTHING ELSE ────────────────────────
+//
+// This file had NO argv handling at all, so `tsx tests/detection-efficacy.test.ts
+// --reseed` — the form the probe documents and three release sweeps in this repo's
+// history used — was silently ignored. The run then measured whatever the database
+// happened to hold, which is the exact failure the staleness check below exists to
+// explain after the fact. It misled two batches in one day: a scenario reported as
+// MISSED whose rule was simply absent from the snapshot, and two false positives that
+// went on being reported after the fix because no reseed had reached the rules.
+//
+// A flag that does nothing is the same defect as a gate that cannot fail, so unknown
+// arguments are now refused rather than dropped. `tools/bench-false-positives.ts`
+// reseeds UNCONDITIONALLY for the same reason and its header records the same incident
+// from the other direction — a stale database once scored 14.67% and named ten noisy
+// rules that source had already repaired.
+const ARGS = process.argv.slice(2);
+const RESEED = ARGS.includes("--reseed");
+{
+  const unknown = ARGS.filter((a) => a !== "--reseed");
+  if (unknown.length) {
+    console.error(`\n✗ unknown argument(s): ${unknown.join(", ")}`);
+    console.error(`  usage: tsx tests/detection-efficacy.test.ts [--reseed]`);
+    console.error(`  Refusing rather than ignoring: a flag that is dropped silently makes`);
+    console.error(`  the run measure a database that may have nothing to do with this tree.`);
+    process.exit(2);
+  }
+}
+
 (async () => {
+  if (RESEED) {
+    const t0 = Date.now();
+    const { seedOutOfBoxRules } = await import("../server/outOfBoxRules");
+    const { seedCloudDetectionRules } = await import("../server/cloudDetectionRules");
+    await seedOutOfBoxRules();
+    await seedCloudDetectionRules(process.env.BENCH_TENANT ?? "default");
+    console.log(`  reseeded built-in + cloud rules from source (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
+  }
   const ok = await ensureRulesLoaded(60_000);
   if (!ok) { console.error("rules failed to load"); process.exit(1); }
 
