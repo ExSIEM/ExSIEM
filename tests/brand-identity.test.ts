@@ -56,9 +56,26 @@ console.log("\n=== the two names are distinct, and neither is empty ===");
 
 console.log("\n=== the copyright notice is pinned to LICENSE, not to the wall clock ===");
 {
-  const license = read("LICENSE");
-  ok(license.includes(BRAND_COPYRIGHT_NOTICE),
-    `LICENSE carries the notice verbatim ("${BRAND_COPYRIGHT_NOTICE}") — extending the range means editing both`);
+  // THE NOTICE LIVES IN NOTICE, NOT IN LICENSE, and that is not a preference.
+  // Measured with licensee 10.1.0 — the gem behind GitHub's About sidebar, SPDX
+  // scanners and distribution packaging — the canonical GPL-2.0 text alone
+  // scores 100.00% against GPL-2.0; the same text with this notice above it
+  // scores 95.56% against a 98% threshold and the project reports as "Other".
+  // So LICENSE holds the licence and nothing else, and NOTICE is the file the
+  // owner edits. Extending the range still means editing both NOTICE and
+  // shared/brand.ts.
+  const notice = read("NOTICE");
+  ok(notice.includes(BRAND_COPYRIGHT_NOTICE),
+    `NOTICE carries the notice verbatim ("${BRAND_COPYRIGHT_NOTICE}") — extending the range means editing both`);
+  {
+    // …and LICENSE stays machine-readable, which is what put the notice here.
+    const license = read("LICENSE");
+    ok(/^\s*GNU GENERAL PUBLIC LICENSE\s*$/m.test(license.split("\n").slice(0, 2).join("\n")),
+      "LICENSE opens with the licence heading — no preamble above it, or the detector refuses the file");
+    const vendorProse = ["ExSIEM", BRAND_VENDOR, "exsiem.com", "paid services"].filter((t) => license.includes(t));
+    ok(vendorProse.length === 0,
+      `LICENSE carries the licence and nothing else (found: ${vendorProse.join(", ") || "nothing"})`);
+  }
   ok(BRAND_COPYRIGHT_UNTIL >= BRAND_COPYRIGHT_SINCE, "the range does not run backwards");
   ok(brandCopyright() === `© ${BRAND_COPYRIGHT_SINCE}–${BRAND_COPYRIGHT_UNTIL} ${BRAND_VENDOR}`,
     `the default UI copyright matches the pinned range (${brandCopyright()})`);
@@ -244,6 +261,7 @@ console.log("\n=== the house tag is present, and stays out of the two places it 
 
   // ── Guard 2: never in legal text. ─────────────────────────────────────────
   ok(!read("LICENSE").includes(BRAND_HASHTAG), "no house tag in LICENSE");
+  ok(!read("NOTICE").includes(BRAND_HASHTAG), "…nor in NOTICE, which is the Free Software Notice");
   const eula = read("client/src/components/EulaModal.tsx");
   const eulaText = eula.slice(eula.indexOf("const EULA_TEXT"), eula.indexOf("export function") >>> 0 || eula.length);
   ok(!eulaText.includes(BRAND_HASHTAG),

@@ -1,29 +1,3 @@
-ExSIEM — Security Information and Event Management Platform
-Copyright (C) 2019-2026 Stump Industries, LLC
-
-ExSIEM is free software: you can redistribute it and/or modify it under the
-terms of the GNU General Public License, version 2, as published by the Free
-Software Foundation, reproduced in full below.
-
-ExSIEM is distributed in the hope that it will be useful, but WITHOUT ANY
-WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
-PARTICULAR PURPOSE. See the GNU General Public License below for more details.
-
-----------------------------------------------------------------------
- ExSIEM is, and remains, 100% free and open source under this license.
- Every part of this repository is licensed to you under the GPLv2 — you
- may run, study, modify, and redistribute it freely under its terms.
-
- We fund development through OPTIONAL paid services: managed hosting
- (ExSIEM Cloud) and support subscriptions. These are services offered
- alongside the software; they do NOT change or restrict the license of
- the code, and you never need our permission to use, modify, or
- redistribute ExSIEM.
-
- Hosting & support: https://exsiem.example  /  legal@stumpindustries.example
-----------------------------------------------------------------------
-
-
 GNU GENERAL PUBLIC LICENSE
 Version 2, June 1991
 

@@ -10154,11 +10154,16 @@ function goCaseWords(src: string, probe: string): string[] {
   // owner changes it — 2024-2026 became 2019-2026 in `ea492b85`, which turned this
   // assertion red on `main` and left the four OTHER surfaces carrying the old range.
   // What must hold is that they all agree with LICENSE and name the vendor.
-  const notice = read("LICENSE").match(/Copyright \(C\) (\d{4}-\d{4}) Stump Industries, LLC/);
-  ok(notice !== null, "LICENSE carries a Stump Industries copyright notice naming a year range");
+  // Read from NOTICE, which is where the notice moved: LICENSE now holds the
+  // GPL-2.0 text and nothing else, because a copyright line above it scored
+  // 95.56% with licensee against a 98% threshold and the repository reported as
+  // "Other" rather than GPL-2.0. NOTICE is the file the owner edits, and these
+  // four surfaces must still agree with it.
+  const notice = read("NOTICE").match(/Copyright \(C\) (\d{4}-\d{4}) Stump Industries, LLC/);
+  ok(notice !== null, "NOTICE carries a Stump Industries copyright notice naming a year range");
   for (const f of ["README.md", "LICENSING.md", "ULA.md", "client/index.html"]) {
     ok(read(f).includes(`Copyright (C) ${notice?.[1]} Stump Industries, LLC`),
-      `${f} carries the same copyright range as LICENSE  [${notice?.[1]}]`);
+      `${f} carries the same copyright range as NOTICE  [${notice?.[1]}]`);
   }
   // shared/brand.ts is the FIFTH surface, and it was the one left behind: the
   // four above were aligned with LICENSE in 2.1376.0 while BRAND_COPYRIGHT_SINCE
