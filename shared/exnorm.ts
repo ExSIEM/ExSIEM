@@ -174,8 +174,15 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
     { aliases: ["eventType"] }),
   f("event.code", "event_code", "Event Code", "string", ["event", "windows"],
     "The source's identification code for the event.",
+    // `signatureId` is CEF header field 5, deviceEventClassId — which the CEF
+    // specification defines as the identifier for the event TYPE, stable across
+    // wording changes, and which this entry's own `cim: signature_id` already
+    // equates with this column. 38 corpus records state one (Snort/Suricata
+    // SIDs, FMC's `1:58722`, F5 ASM support ids, FortiGate `00013`, and the
+    // class names PAN-OS and Cortex XDR put in that slot) and it reached
+    // neither this column nor rule.id on 35 of them.
     { cim: "signature_id", aliases: ["EventCode", "signature_id"],
-      ingest: ["EventCode", "event_code", "event.code"] }),
+      ingest: ["EventCode", "event_code", "event.code", "signatureId", "signature_id"] }),
   f("event.severity", "event_severity", "Event Severity (numeric)", "integer", ["event"],
     "The numeric severity the source assigned, on the source's own scale.",
     { cim: "severity_id", aliases: ["severity_id"],

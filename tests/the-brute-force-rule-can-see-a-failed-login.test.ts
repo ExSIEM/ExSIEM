@@ -62,7 +62,8 @@ import { fileURLToPath } from "url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const { parseLogLine } = await import("../server/logParsers");
 const { normalizeParsedLine } = await import("../server/logNormalizer");
-const { resolveEntryField } = await import("../server/realtimePipeline");
+const rp = await import("../server/realtimePipeline");
+const { resolveEntryField, compileRule, buildLowerCache, _compileRuleRegexForTests } = rp;
 const oob = await import("../server/outOfBoxRules");
 const parserEngine = await import("../server/customParserEngine");
 
@@ -111,24 +112,53 @@ ok(entries.length > 3000, `0: the corpus parsed (${entries.length} entries)`);
 const R = (e: Entry, f: string): string => {
   try { return String((resolveEntryField as any)(e, f) ?? ""); } catch { return ""; }
 };
-// evaluateCondition's semantics for the operators these rules use.
-const matches = (e: Entry, c: any): boolean => {
-  const v = R(e, String(c.field));
-  const want = String(c.value ?? "");
-  switch (String(c.operator)) {
-    case "equals": return v === want;
-    case "contains": return v.toLowerCase().includes(want.toLowerCase());
-    case "regex": {
-      try {
-        const re = new RegExp(want.replace(/^\(\?i\)/, ""), /^\(\?i\)/.test(want) ? "i" : "");
-        return re.test(v);
-      } catch { return false; }
-    }
-    default: return false;
-  }
+// THE REAL MATCHER, NOT AN EMULATION OF IT.
+//
+// This used to re-implement evaluateCondition's semantics for "the operators
+// these rules use" — equals, contains, regex — with `default: return false`
+// underneath. That default is a false-alarm generator, and it fired: when a
+// later round added two `not_regex` suppressions to both brute-force rules
+// (the Conditional Access and MFA-denial exclusions), every operator the switch
+// did not know evaluated to false, the AND collapsed, and this gate reported
+// the rules matching 0 of 3,255 records. Nothing was wrong with the rules —
+// measured through compileRule they still match 94, which is this section's own
+// floor. A gate that cannot fail is not protection; a gate that fails for a
+// reason it invented is worse, because the next person spends the round
+// chasing it.
+//
+// So the rules are run through compileRule + buildLowerCache, which IS the
+// pipeline. One thing the caller must do that the engine does not: a regex
+// operator's pattern is compiled through the safety gate when the rule is
+// LOADED and reaches compileRule as `c.regex`. Handing it a raw condition
+// leaves `c.regex` undefined, and the not_regex branch then correctly refuses
+// to invert "there is no regex" — `checks.push(() => false)`, the V89-003
+// behaviour — which looks exactly like the rule matching nothing. Compile it
+// here the way the loader does.
+const prepared = (c: any) => (/regex/.test(String(c.operator))
+  ? { ...c, regex: (_compileRuleRegexForTests as any)(c.value) }
+  : c);
+const ruleHits = (r: any): Entry[] => {
+  const match = (compileRule as any)({
+    ...r, id: String(r.id ?? "r"), tenantId: "t",
+    conditions: (r.conditions ?? []).map(prepared),
+  });
+  return entries.filter((e) => {
+    try { return match(e as any, (buildLowerCache as any)(e)); } catch { return false; }
+  });
 };
-const ruleHits = (r: any): Entry[] =>
-  entries.filter((e) => (r.conditions ?? []).every((c: any) => matches(e, c)));
+// …and a condition whose regex the safety gate REFUSES is a real defect, not a
+// measurement artefact, so it is checked rather than silently counted as zero.
+{
+  const bad: string[] = [];
+  for (const r of rules) {
+    for (const c of r.conditions ?? []) {
+      if (!/regex/.test(String(c.operator))) continue;
+      if (!(_compileRuleRegexForTests as any)(c.value)) bad.push(`${r.name}: ${c.operator} ${c.field}`);
+    }
+  }
+  ok(bad.length === 0,
+    `0: every regex condition in the library compiles through the safety gate (${bad.join("; ")})`);
+}
 
 // ── 1. The two brute-force rules reach the failed logins ──────────────────
 {
@@ -161,13 +191,32 @@ const ruleHits = (r: any): Entry[] =>
     `2: every one of them is still matched (${lost.length} lost: ${lost.slice(0, 3).map((e) => `${e.parser}: ${String(e.message).slice(0, 50)}`).join(" | ")})`);
 }
 
-// ── 3. The rules read columns, not prose ──────────────────────────────────
+// ── 3. The rules ASK in columns; they may still SUPPRESS in prose ─────────
+// The invariant is about the question, not the field. A positive operator on
+// `message` is the rule asking an analyst's sentence — the defect this whole
+// file exists for, where one regex has to be every vendor's English. A
+// NEGATION on `message` is the opposite: it narrows a match the columns already
+// made, and the thing it excludes (an Entra `errorCode=53003`, a 4625 whose
+// Status is 0xC0000072) has no column of its own to be excluded by.
+//
+// The first version of this check forbade the field outright, and when a later
+// round added exactly those two suppressions it went red on a correct change.
+// Over-broad, and recorded here because the cost of an assertion that is
+// stricter than the rule it encodes is a round spent proving the code was fine.
+const POSITIVE_ON_MESSAGE = (c: any) =>
+  String(c.field) === "message" && !/^not_/.test(String(c.operator));
 {
   const targets = rules.filter((r) => /^Brute Force - (5|20) Failed Logins/.test(String(r.name)));
   for (const r of targets) {
-    const fields = (r.conditions ?? []).map((c: any) => String(c.field));
-    ok(!fields.includes("message"),
-      `3: "${r.name}" no longer matches on message (${fields.join(", ")})`);
+    const conds = (r.conditions ?? []) as any[];
+    const asked = conds.filter(POSITIVE_ON_MESSAGE);
+    ok(asked.length === 0,
+      `3: "${r.name}" asks no question of message (${asked.map((c) => `${c.operator} ${String(c.value).slice(0, 40)}`).join("; ") || conds.map((c: any) => `${c.field} ${c.operator}`).join(", ")})`);
+    // …and at least one condition reads a column the normalizer fills, so the
+    // rule cannot become all-suppression and no question.
+    ok(conds.some((c: any) => String(c.field) !== "message" && !/^not_/.test(String(c.operator))),
+      `3: "${r.name}" still asks a positive question of a column`);
+    const fields = conds.map((c: any) => String(c.field));
     ok(fields.includes("event.outcome") && fields.some((f: string) => /category/.test(f)),
       `3: …it reads the outcome and the category (${fields.join(", ")})`);
   }

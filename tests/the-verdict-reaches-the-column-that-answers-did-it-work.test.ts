@@ -236,8 +236,18 @@ console.log("\nthe verdict reaches the column that answers did it work\n");
   const at = src.indexOf('name: "Brute Force - 5 Failed Logins in 5 Minutes"');
   ok(at > 0, "7: the brute-force rule is in the library");
   const blk = src.slice(at, src.indexOf("ruleLogic", at));
-  ok(!/field:\s*"message"/.test(blk),
-    "7: …and it no longer matches on message, so the outcome column is reachable from it");
+  // THE QUESTION, NOT THE FIELD. This forbade `field: "message"` outright, and
+  // a later round added two `not_regex` suppressions on message — the Entra
+  // Conditional Access codes and the 4625 account-state codes — which is a
+  // correct change this assertion called a regression. A POSITIVE operator on
+  // message is the rule asking an analyst's sentence, which is the defect; a
+  // NEGATION narrows a match the columns already made, and what it excludes has
+  // no column of its own. Only the first is forbidden.
+  const asked = [...blk.matchAll(/field:\s*"message"\s*,\s*operator:\s*"([a-z_]+)"/g)]
+    .map((m) => m[1])
+    .filter((op) => !op.startsWith("not_"));
+  ok(asked.length === 0,
+    `7: …and it asks no question of message, so the outcome column is reachable from it (${asked.join(", ")})`);
   ok(/field:\s*"event\.outcome"/.test(blk) && /field:\s*"category"/.test(blk),
     "7: …it asks the outcome and the category instead");
 

@@ -1659,7 +1659,25 @@ function doNormalize(rawIn: Record<string, unknown>, opts?: { skipIocScan?: bool
 
   const eventSection: NormalizedPayload["event"] = {};
   if (eventId) eventSection.id = eventId;
-  if (eventCode) eventSection.code = eventCode;
+  // …and when the source states no code under its own name, the Windows/Sysmon
+  // EVENT ID is one. ECS's definition of event.code is "Identification code for
+  // this event … to identify messages unambiguously, regardless of message
+  // language or wording adjustments over time. An example of this is the
+  // Windows Event ID", and its documented example value is `4648`. This column
+  // was empty on all 1,277 non-synthetic corpus records while 109 of them state
+  // an identification code, because the Windows id resolves to `event.id` —
+  // which the ExNorm model does not declare at all, and which ECS defines as a
+  // UNIQUE per-event id, not a class code. A rule asking the documented
+  // question, `event.code = "4625"`, matched nothing; `eventId = "4625"` found
+  // the five records.
+  //
+  // event.id KEEPS the value as well. Moving it would be the correct ECS
+  // reading and a breaking one: `eventId`, `EventID` and `event.id` resolve on
+  // 68 records today and are what the shipped rules and the field picker have
+  // been using. Re-pointing them needs the false-positive bench, which needs a
+  // live database this container does not have. This fills the column ECS says
+  // the question belongs in and leaves the existing answer working.
+  if (eventCode || eventId) eventSection.code = eventCode ?? eventId;
   if (inference?.action ?? actionRaw) eventSection.action = inference?.action ?? actionRaw;
   if (inference?.outcome ?? outcomeRaw) eventSection.outcome = inference?.outcome ?? outcomeRaw;
   // The Windows/Sysmon event-id table was the ONLY thing that ever wrote this
