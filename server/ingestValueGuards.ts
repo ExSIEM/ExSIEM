@@ -314,3 +314,87 @@ export const CANONICAL_BY_FIELD: Readonly<Record<string, (v: unknown) => string 
   "network.transport": networkTransport,
   "vulnerability.score.base": cvssBaseScore,
 };
+
+/**
+ * THE ECS TYPE OF AN EVENT THE RECORD ALREADY STATED.
+ *
+ * `event.type` is declared in the model as "The ECS type list INFERRED for the
+ * event: start, end, creation, denied, …" and server/dataFieldCatalog.ts
+ * advertises `start`, `end`, `creation`, `denied` as its sample values. Nothing
+ * inferred it. The one writer was the Windows/Sysmon event-id table, so the
+ * column was filled on 65 of 1,277 non-synthetic corpus records — the same
+ * shape `event.category` was in before 2.1384.0 (66 records, from the same
+ * table) — and `denied`, which the catalog offers an analyst in the field
+ * picker, was stored on exactly ONE record of the corpus.
+ *
+ * This reads the verdict the record ALREADY CARRIES. `event.action` has been
+ * folded to a closed vocabulary by normalizeAction before it gets here, so
+ * `block`, `blocked`, `deny`, `denied`, `drop`, `reject`, `reset`, `discard`,
+ * `terminated`, `Alert_Deny`, `block-url` and `BlockAccess` are all the single
+ * token `block` at this point — and ECS's own word for that verdict is
+ * `denied`. `allow` (which the same vocabulary folds `permit`, `accept`,
+ * `granted`, `authorized`, `established` into) is ECS's `allowed`. Nothing is
+ * parsed out of vendor English here; the fold already happened.
+ *
+ * `connection` comes from the record's shape, not a word: an event the house
+ * category files under `network` that names BOTH endpoints is a connection,
+ * which is ECS's own firewall example — `event.category: ["network"]` with
+ * `event.type: ["connection", "denied"]`. That pairing is why this returns a
+ * list rather than one value.
+ *
+ * WHAT IS REFUSED, and why each would be inventing an answer:
+ *
+ *   · `detect` (41 records) — an observation is not a verdict. This is the
+ *     same line _deriveOutcome already draws for event.outcome: a product
+ *     reporting that it SAW something has not allowed or denied it.
+ *   · `quarantine` (24) — ECS has no quarantine type, and the two candidates
+ *     both overclaim: the file was contained after the fact, not denied at the
+ *     gate.
+ *   · bare `fail` (26) — the repo's own argument, from _deriveOutcome: "a
+ *     `quarantine_failed` is a failed quarantine". A failure says the action
+ *     did not complete, not that anything was denied. `login_failed` IS mapped,
+ *     because that value names a denied authentication specifically.
+ *   · a lifecycle verb in the raw action (`create`, `delete`, `modify`, 9+8+3
+ *     records) — those are vendor nouns that normalizeAction passes through
+ *     UNFOLDED, so matching them here would be regexing vendor English in the
+ *     one place this module exists to avoid. ECS `creation`/`deletion`/`change`
+ *     stay empty until a fold exists for them.
+ *
+ * Fills an empty column only. Where the event-id table recognised the event it
+ * knows more than a verdict does — Sysmon 1 is a process `start` — and keeps
+ * the column, exactly as event.category's house table is outranked by it.
+ */
+export const ECS_EVENT_TYPES: readonly string[] = [
+  "access", "admin", "allowed", "change", "connection", "creation", "deletion",
+  "denied", "end", "error", "group", "indicator", "info", "installation",
+  "protocol", "start", "user",
+];
+
+/** The canonical verdict an ECS event type, for the verdicts that name one. */
+export const ECS_TYPE_BY_VERDICT: Readonly<Record<string, string>> = {
+  allow: "allowed",
+  block: "denied",
+  login_failed: "denied",
+  // A teardown is how a session normally ENDS — the reason normalizeAction
+  // keeps it out of `block` is the reason it is `end` here.
+  teardown: "end",
+};
+
+/**
+ * The ECS `event.type` list a record's own canonical verdict and shape state,
+ * or undefined when they state none.
+ *
+ * `action` must already have passed through normalizeAction; `categories` is
+ * the resolved ECS `event.category` list.
+ */
+export function ecsEventTypes(
+  action: unknown,
+  categories: readonly string[] | undefined,
+  hasBothEndpoints: boolean,
+): string[] | undefined {
+  const types: string[] = [];
+  if (categories?.includes("network") && hasBothEndpoints) types.push("connection");
+  const verdict = typeof action === "string" ? ECS_TYPE_BY_VERDICT[action.trim()] : undefined;
+  if (verdict) types.push(verdict);
+  return types.length > 0 ? types : undefined;
+}

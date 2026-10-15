@@ -1857,11 +1857,11 @@ export function extractTimestamp(line: string): string {
 // Nexus switches, Firepower FMC, Proofpoint TAP, CyberArk and Guardium in the
 // corpus alone.
 export const _SYSLOG_HOST_BSD =
-  /^(?:<\d{1,3}>)?\s*(?:\d{4}\s+)?\w{3}\s+\d{1,2}\s+(?:\d{4}\s+)?\d{2}:\d{2}:\d{2}\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+(?:(?:emerg|alert|crit|critical|err|error|warning|warn|notice|info|debug)\s+)?\S+?(?:\[\d+\])?:\s/i;
+  /^(?:<\d{1,3}>)?\s*(?:\d{4}\s+)?\w{3}\s+\d{1,2}\s+(?:\d{4}\s+)?\d{2}:\d{2}:\d{2}\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+(?:(?:emerg|alert|crit|critical|err|error|warning|warn|notice|info|debug)\s+)?(?<tag>\S+?)(?:\[(?<pid>\d+)\])?:\s/i;
 export const _SYSLOG_HOST_5424 =
-  /^<\d{1,3}>1\s+\S+\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+\S+\s+\S+\s+\S+/;
+  /^<\d{1,3}>1\s+\S+\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+(?<tag>\S+)\s+(?<pid>\S+)\s+\S+/;
 export const _SYSLOG_HOST_ISO =
-  /^(?:<\d{1,3}>)?\s*\d{4}-\d{2}-\d{2}[T ][\d:.]{8,26}(?:Z|[+-]\d{2}:?\d{2})?\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+\S+?(?:\[\d+\])?:\s/;
+  /^(?:<\d{1,3}>)?\s*\d{4}-\d{2}-\d{2}[T ][\d:.]{8,26}(?:Z|[+-]\d{2}:?\d{2})?\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+(?<tag>\S+?)(?:\[(?<pid>\d+)\])?:\s/;
 
 /**
  * The SOURCE port, as the record spells it.
