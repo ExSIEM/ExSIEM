@@ -3,6 +3,120 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1387.0] - 2026-10-15
+
+### Detection — the hypervisor
+
+For a small business the ESXi host is not part of the estate, it *is* the estate: every
+server, including the domain controller and the file server, is a file on a datastore.
+Fifteen real ESXi and vCenter records — SSH enabled, root login, power-off, forced kill,
+VIB install, lockdown mode, account creation, syslog config, VMDK encryption, shell
+timeout, permission grant, datastore download — were probed against the whole rule
+library before anything was touched. Eleven were covered. Five reached nothing.
+
+- **The encryption step itself.** `openssl enc -aes-256-cbc -in …/prod-dc01-flat.vmdk
+  -out …/prod-dc01.vmdk.crypt` reached **nothing**, anywhere in the library. That is how
+  it is done on a host: ESXi ships no package manager and no toolchain, so the crews use
+  the openssl that is already there. The existing artefact branches look as though they
+  should have caught it and miss by a hair — the command says `enc`, not `encrypt`, and
+  the output extension is `.crypt` rather than `.args`, 41 characters past the `.vmdk`
+  the branch anchors on. Two artefacts are read now, both observable rather than
+  judgements: a crypto tool named beside a datastore path or a virtual disk, and a disk
+  left carrying a ransom extension. The host's own certificate work (`openssl req`,
+  `openssl x509`) names neither and is in the benign corpus.
+
+- **ESXi's own audit channel was not a hypervisor marker.** `vobd` writes
+  `[esx.audit.ssh.enabled] SSH access has been enabled` — the canonical form of the
+  event `Hypervisor Shell or SSH Access Enabled` is named for — and it missed on both
+  ingest paths, because `vobd` was not in that rule's marker list and a host called
+  `esx01` does not match `\bESXi`, which needs the letter i. The hostd spelling of the
+  same fact fired, so the rule looked healthy while the vendor's own audit event went
+  unread. Hosts are named `esx01` and `esx-prod-02` at least as often as `esxi01`.
+
+- **Lockdown mode was already owned, and the first draft of this release got that
+  wrong.** `[esx.audit.lockdownmode.disabled]` also reached nothing on the probe, so a
+  new rule covered it — and the shell/SSH rule turned out to carry `lockdown … disabl`
+  already, missing for the same one-token reason. Fixing the marker made it fire, and
+  the new rule narrowed to the fact nobody owned. Two rules on one event would have been
+  a second alert saying the same thing; the gate now pins that one event raises one.
+
+- **New rule: the host's syslog destination emptied.** After `esxcli system syslog config
+  set --loghost=''` the host keeps its log only in a ramdisk that does not survive a
+  reboot, so everything that happens next — and much of what happened before — is gone.
+  It does not belong in `Cloud Logging Disabled or Deleted`, which is cloud
+  control-plane vocabulary; putting it there would title an ESXi finding as a cloud one.
+  Direction is the whole claim, because `--loghost=''` and `--loghost=udp://…:514` are
+  the same command and only the value says which happened.
+
+- **New rule: an unsigned VIB installed.** A VIB runs as part of the hypervisor, below
+  every guest and below every endpoint agent in the business; it survives guest
+  rebuilds and can read the memory of every VM. Nothing in the library knew what a VIB
+  was — not the hypervisor rules, not the package-manager rules, not the unsigned-binary
+  rules, which read Windows Authenticode and Linux package signatures. VMware signs its
+  own patches, so the bypass flag is the finding and ordinary patching is quiet by
+  construction.
+
+- **New rule: vCenter Administrator granted on a datacenter, propagating.** Every VM,
+  every datastore and every host in one grant. The library reads this technique in three
+  other vocabularies (Entra, GCP, AWS) and not in the one that governs the hypervisors a
+  small business actually owns. The ROLE is the finding, not the grant: permissions are
+  created constantly — a backup product installs its own role at setup, monitoring gets
+  Read-only — so the role name is required beside the event.
+
+**The mass power-off loop is still deliberately not read**, and this is the second
+session to decide that. `for v in $(vim-cmd vmsvc/getallvms …); do vim-cmd
+vmsvc/power.off $v; done` is also exactly how an administrator evacuates a host before
+patching it, which is why the existing qualifier requires "all" or "every" in words and
+why `Hypervisor Mass Forced VM Termination` counts only `--type=force` kills. Adding
+`getallvms` as a qualifier to a threshold-1 critical rule would alert on every
+maintenance window. What makes the power-off an attack is the encryption that follows,
+and that is now the thing being read — the gate pins both halves of the decision so the
+reasoning survives the next person to look at the number.
+
+### Two defects in this release's own work
+
+Both were found by the mutation pass, by reverting each claim and requiring the gate to
+go red:
+
+- **`--dry-run=false` excused an unsigned VIB install.** The exclusion read the flag's
+  NAME, so appending nine characters that state the opposite — it is *not* a dry run —
+  made a signature-check bypass unreadable. It now excuses a dry run only where the
+  value does not deny it, and the bypass is a gate case.
+
+- **A negation term that could never matter, and would have been wrong if it did.**
+  `\bread[\s_-]?only\b` sat behind a positive condition that already requires the role to
+  BE Administrator, so it was decoration — and where it could bite it would have
+  swallowed the finding, because `role Administrator (was Read-only)` is a promotion.
+  Removed, with that promotion now a gate case.
+
+A third trial was **removed rather than fixed**: the term it mutated no longer exists in
+the rule, and the `new != old` guard stopped it reporting green on an injection that
+changed nothing. That is the failure mode which twice this session cleared a claim that
+was in fact untested, so the trials now assert the text actually changed, and a
+dry-check of every anchor runs before the expensive pass — it caught two more injections
+that had hit the escaped-quote trap.
+
+### Measured
+
+Gate **13,127/0** on the merged tree, **12/12** mutations red. Efficacy **1476/1477**.
+False-positive rate **0.00%** over **102,700** clean events, with nine new decoys — the
+host's certificate work, SSH disabled again, lockdown mode enabled, syslog pointed at a
+collector, a signed patch depot, a dry run, a failed install, a backup product's own
+vCenter role, a Read-only grant and a permission removed. Threshold bench clean in three
+consecutive runs. Multiplicity **1.39** over **1,342** detected techniques. Ledger: 1,311
+rules, PROVEN **790**, UNTESTED 518, dead 0, noisy 0. Prose chains 283; parser universe
+1,695/0; tsc clean.
+
+**One scenario read as missed and was not:** the vCenter rule was in the library and
+absent from the compiled snapshot, so the first efficacy run reported its scenario as
+undetected. An explicit seed inserted it and it fires on both ingest paths. That is the
+staleness the efficacy gate warns about in its own failure path, and the reason the
+number here was re-measured rather than reported.
+
+Not exercised here: a live ESXi host, Docker, or any real provider key. Every record
+above is a realistic vendor line replayed through this machine's pipeline, not a capture
+from a production host.
+
 ## [2.1386.0] - 2026-10-14
 
 ### Fixed
