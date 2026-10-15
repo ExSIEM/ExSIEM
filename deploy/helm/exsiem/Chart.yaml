@@ -11,7 +11,7 @@ version: 0.1.0
 # template time, so this is a literal — tests/helm-chart.test.ts fails the
 # suite when it disagrees with VERSION. tools/release-notes.mjs writes this
 # line in the same pass that writes VERSION; never edit it by hand.
-appVersion: "2.1388.0"
+appVersion: "2.1389.0"
 # No kubeVersion constraint on purpose: `helm template` with no cluster assumes
 # v1.20 and would refuse to render. The chart targets Kubernetes >= 1.25
 # (autoscaling/v2; mixed-protocol LoadBalancer Services need >= 1.26).

@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1389.0] - 2026-10-15
+
+### Fixed
+
+- **The syslog TAG names the program, and the header patterns threw it away.** `process.pid` was populated on 2 of the 1,277 non-synthetic corpus records and `process.name` on 44, while 96 of those records name both outright in the syslog header — in the TAG field RFC 3164 §4.1.3 defines for exactly this: `sshd[48221]`, `haproxy[1847]`, `radiusd[1122]`, `slapd[901]`, `named[8842]`, `mysqld[4412]`, `filterlog[48221]`, `chronyd[812]`, `systemd[1]`, across 48 distinct programs. The three syslog header patterns were already *consuming* that slot to find the hostname and discarding it, so the groups are named rather than a fourth copy of the timestamp shapes being added; RFC 5424's separate APP-NAME and PROCID fields are read the same way, and capture group 1 of all three patterns is still the host.
+
+  Measured through the real compiled matcher (`compileRule` + `buildLowerCache`, what a saved rule runs): `process.name exists` 44 → 131, `process.pid exists` 2 → 89, `process.name equals "sshd"` 1 → 10. Against a worktree control, 87 records gain both fields together and nothing else changes.
+
+  Four refusals, each found by reading what the sweep produced rather than assumed. **The bare-tag form** — the same slot matches `tag:` with no pid on 131 further records, and there the tag is usually the vendor (`RT_FLOW` is a Juniper event class; `EPOEvents`, `CyberArk`, `ESET`, `CheckPoint`, `PulseSecure`, `Brocade`, `AOS-CX`, `WatchGuard`, `AWSMacie`, `AWSInspector`, `ProofpointTAP` are products), so a bracketed numeric pid is the discriminator and all 48 tags it admits are daemons, at the recorded cost of `kernel` ×15, `charon` ×5 and `sudo` ×2. **A `/` in the tag** — `postfix/smtpd` and Barracuda's `inbound/pass` are the real program names, but the normalizer's `splitProcessPath` reads any `/` as a path separator and keeps the basename, so the first attempt stored `process.name = "pass"`; 7 records give up the column rather than hold a mangled value. **The pair is atomic** — `sec-gw harfanglab[1123]` has the parser naming `procdump.exe`, the binary the EDR caught, while 1123 is the agent's pid, and the first attempt filled that pid alone, pairing a name and a pid from two different processes. **The tag shape**, RFC 3164's 32-character bound, which over this corpus refuses exactly one record, the 34-character provider `Microsoft-Windows-Windows-Defender[1116]`; the Cisco mnemonics and NetApp's bracket construct are excluded by the pid requirement instead, and the comment and the gate say so rather than crediting the shape with work it does not do.
+
+  There is no `tag === result.source` guard. The first attempt had one, copied from the hostname backfill beside it, and it was wrong: `source == hostname` is forbidden because a machine must not be named after the vendor, but a program sharing the product's name is the ordinary case — haproxy logs are written by haproxy, as are consul's, redis's, exim's, sendmail's, dnsmasq's and snmpd's. It cost 38 of the 96 records.
+
+  Gated by `tests/the-program-that-wrote-the-line.test.ts`, shown to fail on six separate sabotages, including one that shifts capture group 1 of the shared header patterns.
+
 ## [2.1388.0] - 2026-10-15
 
 ### Fixed
