@@ -4119,6 +4119,8 @@ jobs:
       - run: npm ci
       - name: Installer nginx templates pass nginx -t
         run: npx tsx tests/nginx-proxy-hardening.test.ts
+      - name: 'No root-written scratch file sits at a predictable path (EXSIEM-108-002: a planted /tmp/drizzle-push.log failed the install; a zero `grep -c` was "0\n0"; PM2 printed its usage banner into the uninstall log)'
+        run: npx tsx tests/root-writes-no-predictable-temp-file.test.ts
       - name: 'A credential in a query string (HEC/webhook ?token=) reaches no access log — nginx logs the path only, the app redacts by key (MEDIUM #11 + sweep)'
         run: npx tsx tests/credential-in-query-string-never-logged.test.ts
       - name: security-scan.yml is wired as it claims (pinned scanners, an allowlist that still points at real files, fingerprints gitleaks will honour)

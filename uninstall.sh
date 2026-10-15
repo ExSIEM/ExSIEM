@@ -438,11 +438,18 @@ stop_pm2() {
     local u
     for u in "${pm2_users[@]}"; do
         # -H sets HOME so PM2 finds the right per-user state dir.
-        sudo -u "$u" -H pm2 delete exsiem     2>/dev/null || true
-        sudo -u "$u" -H pm2 delete all        2>/dev/null || true
-        sudo -u "$u" -H pm2 save --force      2>/dev/null || true   # overwrite dump so nothing is restored
-        sudo -u "$u" -H pm2 unstartup systemd 2>/dev/null || true
-        sudo -u "$u" -H pm2 kill              2>/dev/null || true   # stop the per-user PM2 daemon
+        # BOTH streams, not just stderr. PM2 prints its USAGE BANNER on stdout
+        # when a subcommand is not recognised or has nothing to act on, so
+        # `2>/dev/null` alone let "PM2 is a Production Process Manager…",
+        # "$ pm2 start app.js" and "http://pm2.io/" into the uninstall
+        # transcript of a host that had no ExSIEM PM2 service — which is what
+        # the 2.1388.0 assessment read as a failure (EXSIEM-108-005). These are
+        # best-effort teardown calls whose only contract is `|| true`.
+        sudo -u "$u" -H pm2 delete exsiem     >/dev/null 2>&1 || true
+        sudo -u "$u" -H pm2 delete all        >/dev/null 2>&1 || true
+        sudo -u "$u" -H pm2 save --force      >/dev/null 2>&1 || true   # overwrite dump so nothing is restored
+        sudo -u "$u" -H pm2 unstartup systemd >/dev/null 2>&1 || true
+        sudo -u "$u" -H pm2 kill              >/dev/null 2>&1 || true   # stop the per-user PM2 daemon
     done
 
     # Remove PM2's boot unit (created by `pm2 startup`) so the saved process
