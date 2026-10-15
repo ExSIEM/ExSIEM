@@ -645,10 +645,36 @@ export const RULES_PACK11: SeedRule[] = [
   },
   {
     name: "Ransomware Pre-Deployment Reconnaissance",
-    description: "Detects pre-ransomware-deployment reconnaissance activities including shadow copy enumeration and backup identification.",
+    description: "Three shadow-copy enumerations, destructions or backup-share maps inside thirty minutes, from an interactive or unknown parent. A backup product (Veeam, Backup Exec, Acronis, Commvault, NetBackup, the Windows backup engine) and a scheduled task (taskeng/svchost parent) enumerate shadow copies and map the backup share as a matter of routine; counted tenant-wide, three such lines in thirty minutes fired this critical on an attack-free day (threshold false-positive benchmark, 2026-10-13). Those parents are excluded when they run from their installed location — a copy dropped in a user or temp directory is not. Their DESTRUCTIVE commands are still caught by Shadow Copy Deletion and the recovery-destruction rules. Backup IDENTIFICATION is deliberately not read: asking which backups exist is how an administrator checks them.",
     ruleType: "sequence",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vssadmin.*list.*shadows|Get-ItemProperty.*backup|net.*use.*backup.*server|wmic.*shadowcopy.*query|wbadmin.*list.*backup|vssadmin.*delete.*shadows|bcdedit.*recovery.*delete)" },
+      // TWO SESSIONS FOUND THIS RULE ON THE SAME DAY, FROM THE SAME BENCH FINDING, and
+      // this is the merge of both answers. The parent-process exclusion below is the
+      // other session's and is kept verbatim, because it is stricter than the one this
+      // branch had: it requires the backup product or the task engine to be running
+      // FROM ITS INSTALLED LOCATION (Program Files, System32), so a copy of
+      // VeeamAgent.exe dropped in a temp directory is not excused. The two branches
+      // removed here are this branch's contribution, and both were measured:
+      //
+      //   Get-ItemProperty.*backup   ANY registry read whose path mentions backup. A
+      //                              monitoring script asking when the last backup ran
+      //                              matched it — and a PowerShell transcript carries no
+      //                              parent at all, so the exclusion below cannot reach
+      //                              it. Proven on a parentless record.
+      //   wbadmin.*list.*backup      matches no real invocation. Windows Server Backup's
+      //                              subcommands are `get versions`, `get items` and
+      //                              `get status` — never `list` — so the branch could
+      //                              not fire on the product it names, and the spelling
+      //                              that WOULD fire is an administrator checking
+      //                              backups from a prompt.
+      //
+      // `net use … backup-server` is KEPT, where an earlier revision of this branch
+      // removed it: mapping the backup share from an unknown parent is real
+      // reconnaissance, and the routine case carries the task engine as its parent,
+      // which the exclusion reads. Removing it would have thrown away a detection the
+      // other session had just made sound.
+      { field: "message", operator: "regex", value: "(?i)(vssadmin[^\\n]{0,24}list[^\\n]{0,24}shadows|net[^\\n]{0,8}use[^\\n]{0,40}backup[\\s_.-]{0,2}server|wmic[^\\n]{0,24}shadowcopy[^\\n]{0,24}query|vssadmin[^\\n]{0,24}delete[^\\n]{0,24}shadows|bcdedit[^\\n]{0,40}recovery[^\\n]{0,24}delete)" },
+      { field: "message", operator: "not_regex", value: "(?i)(?:ParentImage\\W{0,4}|parent=)[A-Za-z]:\\\\(?:Windows\\\\System32\\\\(?:taskeng|svchost|wbengine)|Program Files(?: \\(x86\\))?\\\\[^\\r\\n:\"=]{0,160}\\\\(?:VeeamAgent|Veeam\\.Backup\\.\\w+|VeeamBackupSvc|BackupExec|beremote|Acronis\\w*|cvd|bpbkar|NetBackup\\w*))\\.exe" },
     ],
     ruleLogic: { threshold: 3 },
     timeWindowMinutes: 30,
@@ -1141,7 +1167,32 @@ export const RULES_PACK11: SeedRule[] = [
       // kill --type=soft` on a hung guest are what an administrator does on a
       // Tuesday; the attack is doing it to ALL of them, so the branch requires
       // "all", "every", or a two-digit VM count beside the command.
-      { field: "message", operator: "regex", value: "(?i)(ESXiArgs|Cheerscrypt|/vmfs/volumes/[^\\n]{0,70}(encrypt|\\.args\\b)|\\.vmdk[^\\n]{0,40}(encrypt|\\.args\\b)|encrypt\\w{0,4}[^\\n]{0,40}\\.vmdk\\b|(esxcli[^\\n]{0,40}vm[\\s_-]?process[\\s_-]?kill|vim-cmd[^\\n]{0,20}vmsvc/power\\.off)[^\\n]{0,60}(\\ball\\b|\\bevery\\b|\\d{2,}[^\\n]{0,12}(VM|virtual))|(ESXi|vSphere)[^\\n]{0,40}ransomware)" },
+      // AND THE ENCRYPTION STEP ITSELF, which none of the above read. ESXi ships no
+      // package manager and no toolchain, so the crews use what is already on the host:
+      // `openssl enc` against the flat VMDK, in place. Probed against the real shape —
+      // `openssl enc -aes-256-cbc -in /vmfs/volumes/datastore1/prod-dc01/
+      // prod-dc01-flat.vmdk -out …/prod-dc01.vmdk.crypt` — and it reached NOTHING, here
+      // or anywhere else in the library. The existing artefact branches look close but
+      // miss it: the command says `enc`, not `encrypt`, and the output extension is
+      // `.crypt` rather than `.args`, 41 characters past the `.vmdk` the branch anchors
+      // on.
+      //
+      // Two things are read now, and both are artefacts rather than judgements: a
+      // crypto tool named beside a VMFS path or a virtual disk, and a virtual disk with
+      // a ransom extension appended. Nothing legitimate encrypts a running estate's
+      // flat disks in place — vSphere's own VM encryption is a vCenter operation that
+      // never shells out to openssl, and the host's certificate work (`openssl req`,
+      // `openssl x509`) names no datastore, which is what keeps the benign decoy quiet.
+      //
+      // The mass POWER-OFF loop is deliberately still not read, and this is the second
+      // session to decide that. `for v in $(vim-cmd vmsvc/getallvms …); do vim-cmd
+      // vmsvc/power.off $v; done` is also exactly how an administrator evacuates a host
+      // before patching it, which is why the qualifier below requires "all"/"every" in
+      // words and why `Hypervisor Mass Forced VM Termination` counts only `--type=force`
+      // kills. Adding `getallvms` as a qualifier at threshold 1 CRITICAL would alert on
+      // every maintenance window. What makes the power-off an attack is the encryption
+      // that follows, and that is now the thing being read.
+      { field: "message", operator: "regex", value: "(?i)(ESXiArgs|Cheerscrypt|/vmfs/volumes/[^\\n]{0,70}(encrypt|\\.args\\b)|\\.vmdk[^\\n]{0,40}(encrypt|\\.args\\b)|encrypt\\w{0,4}[^\\n]{0,40}\\.vmdk\\b|(?:openssl|gpg|7za?|\\bccrypt)\\s[^\\n]{0,60}(?:/vmfs/|\\.vmdk\\b)|\\.vmdk[\\w.]{0,12}\\.(?:crypt|locked|encrypted|enc|ezcrypt|vmdkk)\\b|(esxcli[^\\n]{0,40}vm[\\s_-]?process[\\s_-]?kill|vim-cmd[^\\n]{0,20}vmsvc/power\\.off)[^\\n]{0,60}(\\ball\\b|\\bevery\\b|\\d{2,}[^\\n]{0,12}(VM|virtual))|(ESXi|vSphere)[^\\n]{0,40}ransomware)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

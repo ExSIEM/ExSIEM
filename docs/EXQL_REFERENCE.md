@@ -163,11 +163,21 @@ Supported operators: `=`, `!=`, `>=`, `<=`, `>`, `<`, and the text operators
 `source=logs` is a special no-op — dropped as a leftover UI placeholder
 (`server/exqlEngine.ts:1913-1920`).
 
-A `field=value` where the field is **not** in that allowlist doesn't error —
+Any **ExNorm spelling** (`shared/exnorm.ts`) is a field here too — `ip_src=…`,
+`dest_port=3389`, `EventID=4625` — and so is any **canonical dotted name**, the
+model's own (`destination.ip=10.0.0.5`, `user.name=jdoe`) or a catalogued ECS
+path (`cloud.provider=aws`), which routes to the typed column when the field has
+one and to the normalized document otherwise. The base segment reads a dotted
+name whole: before the 2026-10-14 audit it captured only the last segment, so
+`destination.ip=X` filtered the *source* column (the `ip` alias) and left
+`destination.` behind as a message keyword. An OR of two filters on one field
+collapses to one `in` whether or not the query opens with a routing word
+(`logs level=error OR level=warn` used to keep only `warn`).
+
+A `field=value` where the field is **not** known to any of those doesn't error —
 it becomes a literal `message contains "field=value"` search
 (`server/exqlEngine.ts:1949-1962`). This is how CEF/syslog-style pairs like
-`EventID=4625` end up working as full-text search even though `EventID`
-isn't a real column.
+`Foo=bar` end up working as full-text search even though `Foo` isn't a field.
 
 ### Quoted phrases and free text
 
@@ -439,6 +449,16 @@ Three pipes deserve more than a table cell:
 
 ## 7. Where operators
 
+A `where` field token is `@?[\w.]+`, plus a `-` **only inside a spelling ExNorm
+defines** (`fw-action`, `c-ip`, `sc-status`, `cs-uri-stem`, `User-Agent`). A leaf
+the grammar cannot read is a **parse error and the query is refused** with the
+leaf named; before the 2026-10-14 audit such a leaf was dropped and the query ran without it,
+so `where fw-action = deny` returned every row of the tenant. Every operator
+below means the same thing on a typed column and on a normalized-document path
+(`cmdline`, `process.name`, `event_id`, …): the document path used to treat
+`not_regex`, `in`, `not_in`, `ilike`, `between` and the underscore-less
+`startswith`/`endswith` as an equality match.
+
 `EXQL_SYNTAX_HELP.operators` (`server/exqlEngine.ts:10270-10286`):
 
 | Operator | Meaning |
@@ -615,11 +635,12 @@ unchanged. The alias table:
 | `user`, `username`, `account`, `uname`, `entity` | `user` |
 | `action`, `act` | `action` |
 | `hostname`, `host`, `fqdn` | `hostname` |
+| `destination` | `destinationIp` |
 | `message`, `msg`, `log`, `description` | `message` |
 | `timestamp`, `time`, `ts`, `datetime` | `timestamp` |
 | `status`, `state` | `status` |
 | `protocol`, `proto` | `protocol` |
-| `port`, `src_port`, `srcport`, `dst_port`, `dstport`, `ipport` | `port` |
+| `port`, `dst_port`, `dstport` | `port` (`src_port`/`srcport`/`ipport` read `np.source.port` — Windows IpPort is the logon's source port) |
 | `riskscore` | `riskScore` |
 | `threatscore`, `threat_score` | `threatScore` |
 | `isactive` | `isActive` |
@@ -629,7 +650,7 @@ unchanged. The alias table:
 | `assignedto` | `assignedTo` |
 | `ipaddress` | `ipAddress` |
 | `ostype`, `os` | `operatingSystem` |
-| `appname`, `proc`, `vendor`, `product` | `source` |
+| `appname`, `vendor`, `product` | `source` (`proc` is ExNorm's `process.name`) |
 | `confidence`, `type`, `criticality`, `department`, `owner`, `name` | unchanged (already canonical) |
 
 > `entity` used to map to a non-existent `"username"` column and threw a SQL
@@ -731,6 +752,25 @@ that may under-report and mark itself `countIsLowerBound`/
 `plan.totalCountIsLowerBound` so the UI can render "at least N". A caller
 that needs a load-bearing exact count — an export, a report — passes
 `{ exactCounts: true }` to get the unbounded scan instead.
+
+**Document fields on the historical tiers.** A predicate on a document-backed
+field (`where process.name = cmd.exe`, `winlog.event_id = 4624`,
+`event.outcome != success` — every spelling that resolves to a `normalized_payload`
+path) is evaluated on the ClickHouse and cold-Parquet rows against the normalized
+document those tiers now store (ClickHouse `normalized_payload`, the Parquet column
+of the same name), with the hot tier's semantics: an array node matches when any
+member does, a negation when no member does, and a missing path satisfies a
+negation only. The document is read only when the query has such a predicate or
+a pipe that references a document field (`| table process.name`), in which case the
+historical rows carry it as `normalizedPayload` like hot rows do; the display pipes
+themselves still run before the tier merge and are not re-applied to historical
+rows (recorded as open in [docs/EXNORM.md](EXNORM.md)). A historical row that carries
+no document — written before 2026-10-14, or by a writer that produces none — cannot
+be evaluated and is **refused**, not passed: the plan's `reason` says how many and
+against which fields, and `plan.incomplete` is set. Until then every `np.*`
+residual was skipped on those tiers and such a query returned the historical window
+unfiltered while the plan said the filters were re-applied. Column-backed fields
+(`user`, `source.ip`, `event.action`, …) are pushed down and were never affected.
 
 ---
 

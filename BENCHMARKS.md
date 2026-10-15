@@ -1,21 +1,57 @@
-# ExSIEM End-to-End Cross-Tier Benchmark
+# ExSIEM Benchmarks
 
-**Version benchmarked:** 2.583.0 · **Date:** 2026-07-26 · **Harness:** [`tools/bench-cross-tier.ts`](tools/bench-cross-tier.ts)
+**Version benchmarked:** 2.1383.0 · **Date:** 2026-10-13 · **Harnesses:** every benchmark
+script the repository ships, run back to back on one quiet box from a single shell script.
 
-This is a **reproducible, single-command benchmark of the real production code paths** — not a
-microbenchmark and not a simulation. One run drives:
+This document reports what the shipped code paths measured — not microbenchmarks of
+isolated functions, not simulations. Each section names the harness that produced it so
+the run can be repeated with one command; the figures are what those harnesses printed.
+Earlier campaigns (2.583.0 on 2026-07-26, the staging appendix of 2026-08-26, the case
+run of 2026-09-26) are kept at the end for the record, because their hardware differs
+from this box and their numbers do not transfer to it.
 
-1. **Sustained ingest** through the production batch writer (`batchLogWriter` → batched
-   PostgreSQL COPY, plus the ClickHouse dual-write) with zero-loss verification.
-2. **The real storage tiering cycle** (hot → warm → cold): columnar Parquet export with
-   per-column BROTLI compression, **AES-256-GCM encryption-at-rest**, uploaded over HTTP
-   with SigV4 headers to an S3-compatible object store, then deleted from PostgreSQL.
-3. **Real ExQL investigations** that fan out across PostgreSQL + ClickHouse + the remote
-   cold tier (download → decrypt → decode → merge), including the tail/oldest-first
-   paths that specifically select rows only the cold tier holds.
-4. **Storage-footprint accounting** per tier, priced at public cloud list prices.
+Read the [honesty notes](#honesty-notes--read-before-quoting-these-numbers) before quoting
+anything below, and [docs/WHAT-TO-PROMISE.md](docs/WHAT-TO-PROMISE.md) before turning any
+of it into a spec sheet or an SLA for hardware this campaign did not run on. Four of the figures in this campaign were produced *wrong* on the first
+pass — by harnesses measuring half of a path, or a topology the runbook says not to run —
+and the fixes are part of the commit that published this file. They are described in
+[what this campaign found](#what-this-campaign-found).
 
-Run it yourself:
+## Environment (one box, every harness)
+
+| | |
+|---|---|
+| Hardware | 4 vCPU (Intel Xeon @ 2.80 GHz), 15 GB RAM — a cloud container, **not** a tuned server |
+| PostgreSQL | 16.13, stock configuration (`shared_buffers` 128 MB, `max_connections` 100), on the **same** box as the application |
+| Node | v22.22.2 |
+| ClickHouse | real ClickHouse engine via chdb 4.4.0 behind `tools/ch-dev-server.py` (see honesty notes) |
+| Object store | `tools/s3-shim.mjs` — local S3-compatible endpoint behind the real SigV4 + path-style client code (see honesty notes) |
+| Schema | `node tools/db-push.cjs --force` on an empty database (150 tables), then each harness's own setup |
+| `security_logs` | carries **25 indexes** on this tree; every COPY maintains all of them |
+| Method | one script ran every harness in sequence with nothing else on the box; numbers are what each harness printed |
+
+## At a glance
+
+| What | Measured | Harness |
+|---|---|---|
+| Sustained single-node ingest, zero loss | **7,363 events/s** (100k events, 0 dropped, 100,000 persisted) | `tests/ingestion-load.bench.ts` |
+| Ingest, PG-only / PG + ClickHouse / PG + CH over 500k | 6,824 / 5,080 / 3,477 events/s, 0 loss each | `tools/bench-cross-tier.ts` |
+| Staging-table ingest mode, end to end | COPY accepts 100k rows in **2.4 s (~41,600/s)**; visible in `security_logs` at **3,864–6,688 events/s** — the drain into the indexed table is the ceiling, not the COPY | `tools/bench-ingest-worker.ts` |
+| Cold-tier footprint | **41.5 bytes/event · 17.6× compression** (500k rows → 20.7 MB encrypted Parquet) | `tools/bench-cross-tier.ts` |
+| Cost of retaining 1 billion events for a month | **$0.95** S3 Standard · **$0.17** Glacier IR (list prices) | `tools/bench-cross-tier.ts` |
+| 95-day investigation across all three tiers | **458–661 ms p50** (download + decrypt + merge) | `tools/bench-cross-tier.ts` |
+| Recent-window search | **15 ms p50** | `tools/bench-cross-tier.ts` |
+| Parser median | **141.5 µs per line** (~7,066 lines/s per core), p95 704 µs | `tools/bench-parsers.mjs` |
+| Correlation engine with the literal prefilter | **95,054 events/s**, 2.6× the full scan, prefilter proven sound on 20,000 events | `tools/bench-rules.ts` |
+| Detection latency, event in → alert queryable | **13.7 ms p50 · 21.6 ms p95 · 28.8 ms max**, 150/150 detected | `tools/bench-detect-latency.ts` |
+| Single-event false positives over a benign day | **0.00 %** over 100,300 clean events, 1,276 rules | `tools/bench-false-positives.ts` |
+| Threshold rules over a benign day | **0 of 215 fire** on 62,580 benign events (32 rules exercised; positive control fired) — after fixing the one that did | `tools/bench-threshold-false-positives.ts` |
+| Alerts per detected attack event | **1.39 mean**, 1,329 detected | `tools/bench-alert-multiplicity.ts` |
+| Four-node cluster: exactly-once drain, one leader, unclean failover | 100,000 / 100,000 persisted, 0 duplicates, never > 1 leader, survivor promoted **1.34 s** after `SIGKILL`; 3,574 events/s aggregate on one shared box — on a server sized for four nodes (see section 7 for the stock-server failures) | `tools/bench-cluster.ts` |
+| 50 analysts working the case queue, humanlike pace | 25 analysts open a case in **28 ms p50 / 81 ms p95**, 50 analysts in 201 / 481 ms; 0 errors; 50 simultaneous "Take next" → 50 distinct cases; counters exact | `tools/bench-case-analysts.ts` |
+| BLADE baseline builder | **69–72× faster** than the two-pass version at n ≥ 1,000 | `tests/blade-perf.bench.ts` |
+
+## 1. Cross-tier end to end — ingest, tiering, three-tier queries, economics
 
 ```bash
 pip install chdb                       # embedded ClickHouse for the dev CH server
@@ -23,62 +59,72 @@ createdb exsiem_bench && DATABASE_URL=postgresql://…/exsiem_bench node tools/d
 DATABASE_URL=postgresql://…/exsiem_bench npx tsx tools/bench-cross-tier.ts 100000 500000
 ```
 
-## Environment
+One run drives the production batch writer (`batchLogWriter` → batched PostgreSQL COPY,
+plus the ClickHouse dual-write) with zero-loss verification; the real hot → warm → cold
+tiering cycle (columnar Parquet, per-column BROTLI, **AES-256-GCM at rest**, SigV4 upload
+to an S3-compatible store, rows then deleted from PostgreSQL); real ExQL investigations
+that fan out across PostgreSQL + ClickHouse + the cold tier; and per-tier footprint
+accounting at public list prices. Dataset: 600,000 events — 100k recent plus 500k
+8–97 days old — in a realistic mixed corpus (sshd failures, ASA denies, web access, DNS,
+UFW), average raw message ≈ 207 bytes.
 
-| | |
-|---|---|
-| Hardware | 4 vCPU (Intel Xeon @ 2.10GHz), 16 GB RAM — a small cloud VM, **not** a tuned server |
-| Dataset | 600,000 events: 100k recent (hot) + 500k historical (8–97 days old), realistic mixed corpus (sshd auth failures, ASA firewall denies, web access, DNS, UFW) — avg raw message ≈ 207 bytes |
-| Postgres | 16, stock configuration |
-| ClickHouse | real ClickHouse engine via chdb behind `tools/ch-dev-server.py` (see honesty notes) |
-| Object store | `tools/s3-shim.mjs` — local S3-compatible endpoint behind the real SigV4 + path-style client code (see honesty notes) |
-
-## Results
-
-### Ingest (sustained, zero-loss verified)
+### Ingest (sustained, zero loss verified)
 
 | Configuration | Events | Sustained EPS | Silent loss |
 |---|---:|---:|---:|
-| PostgreSQL COPY only | 100,000 | **19,025 events/s** | 0 |
-| PG + ClickHouse dual-write | 100,000 | 9,651 events/s ¹ | 0 |
-| PG + CH dual-write, 500k sustained | 500,000 | 6,348 events/s ¹ | 0 |
+| PostgreSQL COPY only | 100,000 | **6,824 events/s** | 0 |
+| PG + ClickHouse dual-write | 100,000 | 5,080 events/s ¹ | 0 |
+| PG + CH dual-write, 500k sustained | 500,000 | 3,477 events/s ¹ | 0 |
 
 ¹ Dual-write numbers are a **floor**: the dev CH server serializes every insert behind a
-single embedded session (its own docstring says "throughput through this shim is a floor,
-not a benchmark"). A real `clickhouse-server` ingests asynchronously and in parallel.
+single embedded session. A real `clickhouse-server` ingests asynchronously and in parallel.
 
-Every configuration verifies **persisted = accepted** — the writer's zero-drop SLO held
-throughout (the same invariant `exsiem_ingest_dropped_total` monitors in production).
+Every configuration verified **persisted = accepted** — the writer's zero-drop SLO held
+(the invariant `exsiem_ingest_dropped_total` monitors in production).
 
-19k EPS on 4 stock vCPUs ≈ **1.6 billion events/day on a small VM** before any scale-out.
+**This is 2.8× lower than the 19,025 events/s the 2.583.0 run measured**, and 1.4× lower
+than the 9,516 events/s of the 2026-08-26 container. Three things are known to differ and
+this campaign did not separate them: the hardware (that VM's PostgreSQL was not sharing
+4 vCPUs with the ClickHouse shim and the object-store shim at the same time; this box's
+single-node harness, with nothing else running, reached 7,363), the index count on
+`security_logs` (25 on this tree, each maintained by every COPY), and the per-event work
+the writer now does. A same-host A/B against the 2.583.0 tree was **not** run. Quote the
+zero-loss property and the ratios between configurations; do not quote the absolute EPS
+as a regression or as a capacity figure without a run on your own hardware.
 
-### Storage tiering (the real hot→warm→cold cycle)
+### Storage tiering (the real hot → warm → cold cycle)
 
 | | |
 |---|---:|
-| Rows tiered warm→cold | 500,000 |
+| Rows tiered warm → cold | 500,000 |
 | Parquet objects produced | 100 (encrypted AES-256-GCM, BROTLI columnar) |
 | Bytes on object store | **20.7 MB** |
 | Same rows as NDJSON (uncompressed) | 364.9 MB |
 | **Compression ratio** | **17.6×** |
-| **Cold bytes per event** | **41.4 B** |
-| PostgreSQL footprint before → after | 457.8 MB → 65.5 MB (tiered rows physically deleted) |
-| Tiering throughput | 1,478 rows/s end-to-end (Parquet encode + BROTLI + encrypt + HTTP upload + PG delete) |
+| **Cold bytes per event** | **41.5 B** |
+| PostgreSQL footprint before → after | 619.5 MB → 167.1 MB (tiered rows physically deleted; no `VACUUM FULL`) |
+| Tiering throughput | 920 rows/s end to end (Parquet encode + BROTLI + encrypt + HTTP upload + PG delete), 543 s for 500k rows |
+| ClickHouse long-range tier | 562,327 rows, 86.7 MB on disk |
 
-### Query latency (real ExQL, p50/p95 of 4 warm runs)
+The compression ratio and bytes-per-event match the 2.583.0 run to the decimal (17.6×,
+41.4 B then) — these are properties of the format, not the box, and they transfer.
+Tiering throughput was 1,478 rows/s on that VM; it is CPU-bound (BROTLI + AES) and shares
+this box with PostgreSQL.
+
+### Query latency (real ExQL, p50 / p95 of 4 warm runs)
 
 | Investigation | Tiers consulted | p50 | p95 |
 |---|---|---:|---:|
-| Recent window (`logs last 4h level:error \| head 100`) | hot_warm | **4 ms** | 7 ms |
-| 95-day search (`logs last 95d level:error \| head 100`) | hot_warm + clickhouse | **81 ms** | 81 ms |
-| 95-day needle (`"Failed password" action:denied`) | hot_warm + clickhouse | 196 ms | 211 ms |
-| 95-day **tail** (oldest rows — cold tier must serve) | hot_warm + clickhouse + **cold_parquet** | 745 ms | 766 ms |
-| 95-day oldest-first head (`sort timestamp asc`) | hot_warm + clickhouse + **cold_parquet** | 719 ms | 727 ms |
-| 95-day source-IP pivot (2 matching rows in 600k) | hot_warm + clickhouse | 802 ms | 840 ms |
+| Recent window (`logs last 4h level:error \| head 100`) | hot_warm | **15 ms** | 16 ms |
+| 95-day search (`logs last 95d level:error \| head 100`) | hot_warm + clickhouse | **94 ms** | 101 ms |
+| 95-day needle (`"Failed password" action:denied`) | hot_warm + clickhouse | 295 ms | 306 ms |
+| 95-day **tail** (oldest rows — the cold tier must serve) | hot_warm + clickhouse + **cold_parquet** | 661 ms | 711 ms |
+| 95-day oldest-first head (`sort timestamp asc`) | hot_warm + clickhouse + **cold_parquet** | 458 ms | 622 ms |
+| 95-day source-IP pivot (2 matching rows in 600k) | hot_warm + clickhouse | 532 ms | 572 ms |
 
-The three-tier queries include downloading the relevant encrypted Parquet objects from the
-object store, decrypting, decoding, and merging into display order — sub-second for a
-95-day investigation on this hardware.
+The three-tier queries download the relevant encrypted Parquet objects from the object
+store, decrypt, decode and merge into display order — still under a second for a
+95-day investigation on a 4-vCPU box that is also hosting the database.
 
 ### Storage economics (measured bytes × public list prices)
 
@@ -88,206 +134,465 @@ these are **our measured bytes** at **public prices**.
 
 | Tier | Bytes/event | **USD per BILLION events retained, per month** |
 |---|---:|---:|
-| Cold: Parquet on S3 Standard | 41.4 B | **$0.95** |
-| Cold: Parquet on S3 Glacier IR | 41.4 B | **$0.17** |
-| Hot: PostgreSQL on EBS gp3 | 655 B ² | $52.41 |
+| Cold: Parquet on S3 Standard | 41.5 B | **$0.95** |
+| Cold: Parquet on S3 Glacier IR | 41.5 B | **$0.17** |
+| Hot: PostgreSQL on EBS gp3 | 1,671 B ² | $133.69 |
 
-² Hot bytes/event includes all indexes; measured after `VACUUM FULL` on the 100k-row hot set.
+² Hot bytes/event includes all 25 indexes and the dead tuples the tiering delete left
+behind, measured **without** `VACUUM FULL`. The 2.583.0 run compacted first and reported
+655 B/event ($52.41); the true steady-state figure sits between the two and depends on
+autovacuum keeping up. The cold-tier figures do not have this caveat.
 
-What that means in practice: an install ingesting **1 billion events/month** (≈385 EPS
-average) that keeps 7 days hot and **a full year cold** pays roughly **$11–12/month** in
-cold storage at S3 list price — the searchable long-term retention that ingest-priced
-SIEMs make cost-prohibitive is effectively free here. Storage is decoupled from compute:
-retention length stops being a licensing decision.
+An install ingesting **1 billion events/month** (≈385 EPS average) that keeps 7 days hot
+and **a full year cold** pays roughly **$11–12/month** in cold storage at S3 list price.
+Storage is decoupled from compute: retention length stops being a licensing decision.
 
-## What this run proved beyond the numbers
-
-The FIRST execution of this benchmark caught a **critical product defect** that 1,214
-source-level regression invariants had never seen: the batch writer's COPY path wrote
-`storage_tier` as NULL (COPY bypasses the column's `'hot'` default), and the tiering
-engine matches `storage_tier = 'hot'` — so **every batch-ingested log was permanently
-exempt from the retention lifecycle**: no rawPayload stripping, no cold export, no purge.
-Fixed in this release (both write paths + the transition now heals NULL-tier backlogs).
-That is exactly why this benchmark exists and runs the real pipeline instead of mocks.
-
-## Honesty notes — read before quoting these numbers
-
-- **ClickHouse runs behind a dev shim.** `tools/ch-dev-server.py` embeds the real
-  ClickHouse engine (chdb) — storage format and query semantics are genuine — but its
-  HTTP front door serializes inserts. Dual-write ingest EPS is a floor; CH query latency
-  through the shim is not representative of a production `clickhouse-server`.
-- **The object store is local.** `tools/s3-shim.mjs` exercises the full client path
-  (SigV4 signing, path-style URLs, HTTP round-trips, SSRF-guarded fetch) but sits on
-  local disk — cold-query latency excludes WAN round-trips to real S3 (typically
-  +50–200 ms per object fetch, amortized by the per-query object cap).
-- **Small hardware, mid-size dataset.** 600k events on 4 vCPUs. Numbers scale with
-  hardware; bytes-per-event and compression ratios are the most transferable figures,
-  wall-clock EPS the least. Petabyte-scale claims require a petabyte-scale run — this
-  benchmark is designed so that run is the same command on bigger iron.
-- **Synthetic (but realistic) corpus.** Five real log shapes with realistic cardinality;
-  real-world compression ratios will vary with log mix (repetitive machine logs often
-  compress better than this corpus, free-text worse).
-
----
-
-## Case management under concurrent analysts (measured 2026-09-26)
-
-The question this answers: *what happens when a whole SOC works the case queue at
-once?* `tools/bench-case-analysts.ts` boots the real Express app in-process, seeds
-one tenant with N analysts (distinct users) and 2,000 cases (30% offense-linked,
-0–6 timeline rows and 0–3 evidence rows each), and drives the same requests the
-Cases and Case Detail pages issue: queue + summary tiles + assignee list on mount,
-open a case, comment, take next, change status/priority, search, assign, page,
-resolve. Every write goes through the real routes, so every open rescores the
-case, every comment bumps the counters, and every take-next contends on
-`FOR UPDATE SKIP LOCKED`.
+## 2. Single-node ingest capacity and the staging-table mode
 
 ```bash
-DATABASE_URL=… npx tsx tools/bench-case-analysts.ts --quota 0 --profiles 10,25,50 --cases 2000 --seconds 20 --think-ms 300 --diag
+DATABASE_URL=… npx tsx tests/ingestion-load.bench.ts 100000 5000
+DATABASE_URL=… npx tsx tools/bench-ingest-worker.ts bench-staging 100000 5000 recent 1
+SYSLOG_STAGING_TABLE=true DATABASE_URL=… npx tsx tools/bench-ingest-worker.ts bench-staging 100000 5000 recent 1
+```
+
+| Path | Sustained EPS | Verified rows | Notes |
+|---|---:|---:|---|
+| Default (indexed `security_logs`, WAL), `ingestion-load.bench.ts` | **7,363** | 100,000 / 100,000 | 13.58 s wall; chunk p50 / p95 679 / 928 ms per 5,000; 0 dropped, 0 spooled |
+| Default (indexed `security_logs`, WAL), `bench-ingest-worker.ts`, two runs | 7,630 · 6,871 | 100,000 / 100,000 | 13.1 s · 14.6 s wall |
+| `SYSLOG_STAGING_TABLE=true` — COPY into the unlogged staging table | **40,473 · 42,739** | — | 2.47 s · 2.34 s: what the writer *accepts* |
+| `SYSLOG_STAGING_TABLE=true` — **end to end**, rows visible in `security_logs` | **6,688 · 3,864** | 100,000 / 100,000 | 14.95 s · 25.88 s wall; staging empty at the end; the flusher moved the rows in two cycles (≈21k, then ≈79k in one CTE) |
+
+Two runs of each, in alternation, same corpus, staging table and flusher present. The
+staging mode does what its contract says — the writer accepts a 100k burst in 2.4 s
+instead of 13 s, because the COPY lands in a table with no indexes — but the rows are not
+*in* until the flusher's `INSERT … SELECT` has carried them into the 25-index table, and
+that move runs at the same rate the direct COPY did. **On a box where the index-maintained
+table is the bottleneck, staging mode buys burst absorption and nothing else**: sustained
+end-to-end throughput is the same ceiling, and the second staging run was *slower* end to
+end (the drain's 500 ms interval and 4 s per-cycle budget interact with a single large
+batch). The 2026-08-26 appendix's 72,109 EPS was the COPY-only figure — a real number
+about a real half of the path, and not a throughput the mode sustains. Rows still in
+staging at a PostgreSQL crash are lost; that durability trade is the mode's contract
+(`docs/CONFIGURATION.md` → "High-Throughput Ingest").
+
+## 3. Parsers
+
+```bash
+npx esbuild server/logParsers.ts --bundle --platform=node --format=esm --outfile=/tmp/parsers-standalone.mjs
+node tools/bench-parsers.mjs            # 32 representative line shapes, 500 iterations each, in-process
+node tools/bench-affinity.mjs           # parser-affinity cache: cold vs warm, 10,000 iterations
+```
+
+| | Per line | Lines/s per core |
+|---|---:|---:|
+| Median shape | **141.5 µs** | ~7,066 |
+| Mean | 249.8 µs | ~4,003 |
+| p95 shape | 704.4 µs (`kv-format`) | ~1,419 |
+| Slowest | 1,091.8 µs (`json-deeply-nested`) | ~915 |
+| Fastest | 58.7 µs (`gelf`) | ~17,043 |
+
+The cheap shapes are the structured ones with an early structural gate (GELF, iptables,
+LEEF, Fortinet KV, Snort, RFC 5424: 59–83 µs). The expensive ones are JSON that has to be
+parsed before the vendor can be decided (`json-minimal` 520 µs, `json-deeply-nested`
+1,092 µs) and the generic key=value fallback (704 µs), which walks the whole chain.
+
+**Parser affinity** (the per-source cache that remembers which parser last matched):
+
+| Case | Cold µs | Warm µs | Speed-up |
+|---|---:|---:|---:|
+| Early-chain vendor (Fortinet KV, gate #9) | 102.6 | 57.9 | 1.8× |
+| Late-chain vendor (HiddenLayer, gate #1042 of ~1,169) | 184.2 | 78.1 | 2.4× |
+| Keyword-less key=value (generic fallback, full-chain worst case) | 638.7 | 116.1 | **5.5×** |
+| Ugly bare syslog app line (late web-access gate) | 99.4 | 86.3 | 1.2× |
+| LEEF (structural early gate — expected no change) | 101.8 | 113.4 | 0.9× |
+
+43,912 hits, 0 misses, 0 divergences over the run. The cache pays most where the chain
+is longest, and costs a few microseconds where a structural gate already short-circuits.
+
+## 4. Correlation engine and the literal prefilter
+
+```bash
+DATABASE_URL=… npx tsx tools/bench-rules.ts 20000
 ```
 
 | | |
-|---|---|
-| Hardware | 4 vCPU / 16 GB container, Node 22, **one** server worker (production runs up to 8) |
-| Postgres | 16, stock, on the **same** box; `pg_test_fsync` ≈ 0.2 ms per commit |
-| Transport | loopback HTTP; latencies are end-to-end as the browser would see them minus the network |
-| Method | nearest-rank percentiles, ms; 20 s per timed scenario; analysts start staggered over 2 s |
+|---|---:|
+| Rules loaded (tenant `default`) | 1,276 |
+| Prefilter path | **95,054 events/s** — p50 0.010 ms, p95 0.016 ms, p99 0.039 ms |
+| Full scan (every rule, every event) | 35,965 events/s — p50 0.022 ms, p95 0.044 ms, p99 0.072 ms |
+| Speed-up | **2.6×** |
+| Rules evaluated per event | 26.0 of 1,276 (2.04 %) |
+| …of which always-evaluate (no sound literal to extract) | **327** |
+| Soundness | ✅ prefilter match set == full-scan match set on all 20,000 events |
 
-### Humanlike pace — one action every ~0.45 s per analyst (≈225 requests/min each, a fast clicker)
+The floor dominates: 327 rules carry no literal the prefilter can prove absent, so they run
+on every event whatever it says. Engine-side work (SIMD, porting the stage) cannot beat
+that; the win is content-side — give those rules an extractable literal.
+
+## 5. Detection latency — event arrival to alert queryable
+
+```bash
+DATABASE_URL=… npx tsx tools/bench-detect-latency.ts
+```
+
+| | |
+|---|---:|
+| Samples / detected | 150 / **150** |
+| Rules loaded | 2,510 (single-event shapes proven: 4 of 6 probe shapes, 4 rules) |
+| min / mean | 7.6 ms / 14.3 ms |
+| **p50 / p95 / p99** | **13.7 ms / 21.6 ms / 24.2 ms** |
+| max | 28.8 ms |
+
+Measured enqueue → alert `SELECT`-able, including the alert's database commit and a 1 ms
+poll. This is **unloaded** latency: probes are issued serially, so it is the floor. The
+immediate path is budgeted (`IMMEDIATE_EVAL_BUDGET`, ~1,000 EPS); past that, evaluation
+defers to the batch lanes and latency rises to the lane flush interval (10 ms critical …
+100 ms low). Single-event rules only — threshold, sequence and aggregation rules are
+bounded by their own window and are not represented here.
+
+## 6. Detection noise
+
+### Single-event false positives over a benign day
+
+```bash
+DATABASE_URL=… npx tsx tools/bench-false-positives.ts
+```
+
+1,043 benign templates (web, DNS, firewall, auth, endpoint, cloud, mail, database,
+monitoring — real vendor line shapes, curated) × 100 variants each, against 1,276 rules.
+
+| | |
+|---|---:|
+| Clean events | 100,300 |
+| **False-positive rate** | **0.00 %** |
+| Baseline (`tests/fixtures/false-positive-baseline.json`) | 0 % over 89,200 — ✅ noise did not increase |
+
+Rules do fire on the **policy** bucket — traffic a given SOC may or may not want alerted:
+a DLP override, a `net use` to an admin share, `sudo` with the wrong password, a migration
+that drops a table, a Lambda deploy, a USB stick, a security group opened to the world.
+Those are tuning choices, listed by the harness, and are not counted as false positives.
+
+### Threshold rules over a benign day
+
+```bash
+DATABASE_URL=… npx tsx tools/bench-threshold-false-positives.ts
+```
+
+The single-event rate says nothing about rules that count. This harness replays the same
+benign templates at 60 events per hour per template for an hour (62,580 events, timestamps
+spread evenly — the rate is an assumption about a small estate; `BENIGN_EVENTS_PER_HOUR`
+models a different one), with a positive control (60 failed logins from one IP) to prove
+the instrument can fire.
+
+| | First pass (tree as found) | After the fix |
+|---|---:|---:|
+| Threshold rules | 209 | 215 |
+| Rules that saw matching traffic | 32 (15.3 %) | 32 (14.9 %) |
+| **Fired on attack-free traffic** | **1** — "Ransomware Pre-Deployment Reconnaissance" (critical), on the Veeam agent's `vssadmin list shadows` | **0** |
+| Fired on policy traffic (tuning choices) | 3 | 3 — a nightly `pg_dump` by the backup account, an admin-share attribute read, a service-account offboarding |
+| Positive control | fired ✅ | fired ✅ |
+| Baseline (`tests/fixtures/threshold-fp-baseline.json`) | 0 → **red** | 0 → ✅ green |
+
+The result is a claim about the 32 rules that saw traffic; 183 were never exercised by this
+corpus and this harness says nothing about them. The one that fired is item 1 of
+[what this campaign found](#what-this-campaign-found): the rule's second condition now
+excludes a backup product or the task engine as the parent process, and the same run
+proves the exclusion does not blind the rule — the positive control and the policy fires
+are unchanged.
+
+### Alerts per attack event
+
+```bash
+DATABASE_URL=… npx tsx tools/bench-alert-multiplicity.ts
+```
+
+Replays the detection-efficacy scenario set and counts how many rules fire on each
+detected event — one attack, how many things to triage.
+
+| | |
+|---|---:|
+| Detected events | 1,329 |
+| **Alerts per detected event** | **1.39 mean** (baseline 1.48 — ✅ did not increase, coverage did not drop) |
+| Worst single events | 5 alerts: an EDR sensor uninstall; Responder answering mDNS/LLMNR for WPAD |
+| Rule pairs that co-fire on ≥ 80 % of their joint events | 3 — two PowerShell download-cradle rules (2/2), two "new service installed" rules (4/5), two Fortinet SSL-VPN rules (4/5) |
+
+Two rules on one event is not automatically wrong — an EDR's own verdict and a
+behavioural rule are different evidence. The co-firing pairs are the ones to judge.
+
+## 7. Multi-node cluster drill — exactly-once drain, one leader, unclean failover
+
+```bash
+DATABASE_URL=… BENCH_SKIP_FAILOVER=1 npx tsx tools/bench-cluster.ts 1 20000
+DATABASE_URL=… BENCH_SKIP_FAILOVER=1 npx tsx tools/bench-cluster.ts 4 20000
+DATABASE_URL=… npx tsx tools/bench-cluster.ts 4 25000       # + SIGKILL the leader mid-drain
+```
+
+Each node is a real OS process in its own process group running the shipped primitives
+(`leaderElection`, `ingestQueue`, `ingestQueueDrain`, `batchLogWriter`) against one
+shared PostgreSQL, configured exactly as `docs/HA_AND_RECOVERY.md` §9 prescribes —
+including, from this campaign on, `DB_CLUSTER_NODE_COUNT` (see
+[what this campaign found](#what-this-campaign-found)).
+
+| Run | Server | Nodes × events | Durable enqueue | Persisted / distinct | Aggregate end to end | Leaders | Failover |
+|---|---|---|---:|---:|---:|---:|---|
+| capacity | `max_connections` 300 | 1 × 20,000 | 20,000 in 0.65 s (30,581 EPS) | 20,000 / 20,000 | **2,558 events/s** | 1 | — |
+| capacity | `max_connections` 300 | 4 × 20,000 | 80,000 in 0.98 s (81,384 EPS) | 80,000 / 80,000 | **3,125 events/s** | 1, never more | — |
+| **unclean failover** | `max_connections` 300 | 4 × 25,000 | 100,000 in 1.35 s (73,910 EPS) | 100,000 / 100,000 | **3,574 events/s** | 1 at boot, 1 after | leader `SIGKILL`ed mid-drain, **node0 promoted in 1,342 ms** (1,000 ms poll); 0 duplicates, 0 lost |
+| capacity, first pass | stock 100, nodes **undeclared** | 4 × 20,000 | 80,000 | — | ❌ `sorry, too many clients already`; drain timed out at 300 s | 1 | — |
+| capacity, declared | stock 100 (20 slots/node) | 4 × 20,000 | 80,000 | — | ❌ per-node pools starved: `timeout exceeded when trying to connect`, threshold-waiter queues full, **`DETECTION LOST` logged**; drain timed out | 1 | — |
+| failover, declared | stock 100 (20 slots/node) | 4 × 25,000 | 100,000 | — | ❌ same starvation | 1 | not reached |
+
+**The correctness properties held every time the run completed**: every enqueued event was
+persisted exactly once across four concurrently draining nodes, there was never more than
+one leader at any instant (every transition replayed), and an unclean `SIGKILL` of the
+leader — not a graceful unlock — was followed by a survivor taking the session advisory
+lock within about one poll interval. Those are properties of the code and the harness
+asserts them; the throughput is recorded, never asserted.
+
+**The stock server could not run this topology, and the product said so.** On a
+100-connection PostgreSQL, four undeclared nodes oversubscribed the server (first pass);
+four *declared* nodes fit — 20 slots each — but 14 main connections per node is not
+enough for the drain → correlation → threshold-check path under an 80,000-event burst:
+`pg` connect timeouts, the per-tenant threshold-waiter queue filling (1,000 waiting keys,
+2,000 dirty recounts), and the pipeline's own `DETECTION LOST — … detection-completeness
+SLO breach` error, which is the loud failure the budget is designed to produce instead of
+silent loss. Raising `max_connections` to 300 (the `docs/CONFIGURATION.md` tuned block
+says 200+; §9's multi-node block says to size it for all nodes combined) gave each node
+63 slots and every run completed. Size the database for the fleet before adding nodes,
+or put PgBouncer in front; `DB_CLUSTER_NODE_COUNT` makes a topology that cannot fit
+refuse to start in production rather than fail like this under load.
+
+**Scale-out is not what this measures.** One node did 2,558 events/s end to end; four
+nodes on the same 4 vCPUs did 3,125 — every node shares one host's CPU and one
+PostgreSQL, so the drain → COPY path saturates the shared database exactly as expected,
+and the harness prints that caveat itself. A true horizontal figure needs one member per
+host against a database with headroom. The 2.1008.0-era run on a different box reported
+~7,000 events/s for the same shapes; the difference is the box.
+
+During the 4-node capacity run on the sized server, 17 `saveAIInsights batch insert
+error` lines were logged (the pipeline's AI-insight annotations for brute-force
+detections, not ingested events — persisted = enqueued held). The log line carries the
+query but not PostgreSQL's cause, and the same insert succeeds when run by hand; this is
+recorded here as observed and unexplained.
+
+## 8. Case management under concurrent analysts
+
+```bash
+DATABASE_URL=… npx tsx tools/bench-case-analysts.ts --quota 0 --profiles 10,25,50 --cases 2000 --seconds 20 --think-ms 300 --diag
+DATABASE_URL=… npx tsx tools/bench-case-analysts.ts --quota 0 --profiles 10,25,50 --cases 2000 --seconds 20 --think-ms 0 --diag
+```
+
+The question this answers: *what happens when a whole SOC works the case queue at once?*
+The harness boots the real Express app in-process, seeds one tenant with N analysts
+(distinct users) and 2,000 cases (30 % offense-linked, 0–6 timeline rows and 0–3 evidence
+rows each), and drives the requests the Cases and Case Detail pages issue: queue + summary
+tiles + assignee list on mount, open a case, comment, take next, change status/priority,
+search, assign, page, resolve. Every write goes through the real routes, so every open
+rescores the case, every comment bumps the counters, every take-next contends on
+`FOR UPDATE SKIP LOCKED`, and every resolve credits the analyst's metrics. One server
+worker (production runs up to 8), PostgreSQL on the same box, loopback HTTP, nearest-rank
+percentiles in ms, 20 s per timed scenario, analysts staggered over 2 s.
+
+### Humanlike pace — one action every ~0.45 s per analyst (a fast clicker)
 
 | Analysts | req/s | Open case p50 / p95 | Comment | Queue page | Take next | Status / priority | Search |
 |---:|---:|---|---|---|---|---|---|
-| 10 | 38 | **10 / 20** | 8 / 15 | 11 / 34 | 11 / 15 | 11 / 20 | 27 / 39 |
-| 25 | 93 | **9 / 21** | 8 / 18 | 10 / 18 | 10 / 21 | 9 / 21 | 28 / 47 |
-| 50 | 183 | **15 / 47** | 15 / 43 | 14 / 32 | 12 / 42 | 16 / 44 | 41 / 69 |
+| 10 | 34 | **23 / 124** ³ | 21 / 119 | 27 / 273 | 30 / 65 | 25 / 134 | 47 / 86 |
+| 25 | 86 | **28 / 81** | 28 / 85 | 29 / 64 | 33 / 98 | 28 / 79 | 91 / 657 |
+| 50 | 114 | **201 / 481** | 173 / 457 | 120 / 324 | 207 / 457 | 223 / 487 | 334 / 533 |
 
-Zero server errors, zero transport errors, no DB-pool waiting at any size.
+³ The 10-analyst profile runs first and carries the warm-up (JIT, plan cache, cold
+buffers): its p50s are the lowest of the run and its p95s are not representative — the
+25-analyst row is the one to quote for a small SOC.
+
+Zero server errors, zero transport errors at every size. At 50 analysts the box is already
+saturating (event-loop lag p95 129 ms, up to 5 queries waiting for a connection), which is
+why the 50-row is 7× the 25-row rather than 2×.
 
 ### Saturation — no think time at all (the ceiling of this box)
 
 | Analysts | req/s | Open case p50 / p95 | Comment | Queue page | Take next | Status / priority | Search |
 |---:|---:|---|---|---|---|---|---|
-| 10 | 241 | 49 / 75 | 41 / 62 | 29 / 46 | 45 / 68 | 41 / 67 | 56 / 78 |
-| 25 | 279 | 120 / 160 | 96 / 128 | 59 / 82 | 101 / 144 | 95 / 137 | 88 / 124 |
-| 50 | 306 | 250 / 320 | 195 / 258 | 112 / 164 | 95 / 142 | 181 / 254 | 162 / 222 |
+| 10 | 110 | 102 / 161 | 88 / 137 | 64 / 110 | 101 / 148 | 105 / 156 | 129 / 304 |
+| 25 | 106 | 308 / 461 | 231 / 401 | 141 / 236 | 236 / 356 | 255 / 443 | 322 / 504 |
+| 50 | 118 | 586 / 768 | 450 / 639 | 278 / 831 | 458 / 657 | 458 / 686 | 469 / 639 |
 
-Throughput plateaus at **~300 requests/s** whatever the analyst count — that is the
-4-vCPU box saturating (Postgres CPU on the queue page's `SELECT` + `COUNT(*)`, plus
-WAL commits), not a lock or a pool limit: event-loop lag stayed under 60 ms and the
-50-connection pool never queued more than 18 requests. Latency under saturation is
-queueing, and it scales with hardware.
+Throughput plateaus at **~110–120 requests/s** whatever the analyst count — this 4-vCPU
+box saturating on the queue page's `SELECT … FROM cases` and its `COUNT(*)` for
+`X-Total-Count`, plus WAL commits on the activity inserts and counter updates — not a lock
+or a pool limit: the 50-connection pool queued at most 17 requests and event-loop lag
+stayed under 62 ms at p95 (one 615 ms spike). The 2026-09-26 box reached ~300 req/s on
+the same harness; latency under saturation is queueing, and it scales with hardware.
 
 ### Concurrency correctness — the part a single-user test cannot show
 
 | Scenario | 10 | 25 | 50 |
 |---|---|---|---|
-| **Everyone presses "Take next" in the same instant** — distinct cases handed out | 10 / 10 | 25 / 25 | 50 / 50 |
-| …p95 of that press | 65 ms | 120 ms | 133 ms |
-| **Everyone opens the SAME hot case at once** (5 rounds) — p50 / p95 | 28 / 30 ms | 60 / 70 ms | 116 / 132 ms |
-| `activity_count` / `evidence_count` vs the real rows after ~40,000 concurrent writes | exact | exact | exact |
+| **Everyone presses "Take next" in the same instant** — distinct cases handed out, all reflected in `assigned_to` | 10 / 10 | 25 / 25 | 50 / 50 |
+| …p95 of that press | 392 ms | 220 ms | 282 ms |
+| **Everyone opens the SAME hot case at once** (5 rounds) — p50 / p95 | 73 / 90 ms | 165 / 178 ms | 251 / 299 ms |
+| …vs opening different cases under saturation — p50 / p95 | 108 / 160 ms | 340 / 475 ms | 571 / 813 ms |
+| `activity_count` / `evidence_count` vs the real rows after the run's concurrent writes | exact | exact | exact |
+| 50 idle analysts polling the queue page (200 req/min, forever) — queue p95 | | | 497 ms, 194 queries waiting for a connection at the poll instant |
 
 `FOR UPDATE SKIP LOCKED` held at 50 simultaneous presses: no two analysts were handed
-the same case, and every hand-out was reflected in `assigned_to`. Opening the same
-case as 50 people — which rescores it and reconciles its SLA on every read — was
-*faster* than opening 50 different ones under the same load (132 vs 320 ms p95): the
-row-level serialisation is short and the row is hot in cache.
-
-### The limit you would have hit first: the per-tenant API quota (changed because of this run)
-
-Every request is counted against `TENANT_DEFAULT_QUOTA` — **1,000 requests/minute
-per tenant when this was measured** (see [docs/CONFIGURATION.md](docs/CONFIGURATION.md)).
-For a single-organisation install that was the **whole SOC's** budget, and the UI
-spends it on its own: the Cases page polls the queue and the summary every 30 s
-(4/min per open tab), a Case page polls the case every 30 s and its SOAR runs
-every 15 s (6/min). Measured with the quota at that default:
-
-| Pace | Analysts | Demand | Admitted | Rejected with `429 tenant_quota_exceeded` |
-|---|---:|---:|---:|---|
-| fast clicker (0.45 s) | 10 | ~2,400 /min | 505 in 20 s | 288 (36%) |
-| fast clicker | 25 | ~9,000 /min | 529 in 20 s | 2,460 (**82%**) |
-| human (one action per ~4.5 s, ≈26 req/min each) | 25 | ~650 /min | ~600 in 60 s | 44 (7%, the run straddled a window boundary) |
-| human | 50 | ~1,300 /min | 565 in 60 s | 837 (**60%**) |
-
-Once the budget is spent, **every analyst in the tenant** is refused for the rest
-of the minute ("Retry after 41s"); the query client retries 429s, so the console
-shows spinners rather than errors. Rule of thumb from these numbers: budget
-**≈25 requests/min per active analyst plus 4–6/min per idle open tab**, so a
-1,000/min default supported roughly **35–40 active analysts** — while the hardware
-above was nowhere near its ceiling when the quota tripped.
-
-**What changed because of this measurement:** a single-organisation install
-(deployment shape `single_org`, or a lone tenant with no shape chosen) now skips
-the tenant quota entirely — with one tenant there is nobody to be fair to, and the
-per-user, per-IP and per-API-key limits remain — and the default for servers that
-tenants share is **10,000/min**. A shared (MSSP) server still caps a tenant whose
-`api_quota_per_minute` is `NULL` at that default; set the column (superadmin,
-`PATCH /api/tenants/:id`; `0` = unlimited) to override per tenant.
+the same case. Opening the same case as 50 people — which rescores it and reconciles its
+SLA on every read — was again *faster* than opening 50 different ones (299 vs 813 ms
+p95): the row-level serialisation is short and the row is hot in cache. The idle-polling
+row is the one to read before sizing: 50 open tabs are 200 requests a minute with nobody
+clicking, and they arrive together.
 
 ### What the wait-event sampler saw
 
-`--diag` samples `pg_stat_activity` every 100 ms. Under load the busiest sessions
-were the queue page's `SELECT … FROM cases` and its `COUNT(*)` for `X-Total-Count`
-(both scale with the tenant's case count — 2,000 here), then WAL commits on
-`case_activities` inserts and the counter/score updates. Two things worth knowing:
+With the gamification table present (it was missing in the first pass — item 4 of
+[what this campaign found](#what-this-campaign-found)), the 2026-09-26 observation
+reproduces: after the queue page's `SELECT` and `COUNT(*)`, the next most common thing
+in `pg_stat_activity` under saturation was the resolve credit's transaction sitting
+`idle in transaction` across `begin` → `select soc_analyst_metrics` → `update` →
+`insert soc_scored_actions` (roughly 90 of 150 samples carried one). It never failed a
+request here; it is pool pressure a burst of resolves does not need, and the
+`POST /api/cases/:id/activities` full-timeline read noted then is unchanged.
 
-- **Gamification credit holds a connection idle-in-transaction.** During saturation
-  ~30% of samples showed a `soc_scored_actions` / `soc_analyst_metrics` transaction
-  sitting `idle in transaction` — the fire-and-forget resolve credit awaits JS work
-  inside an open transaction. It never failed a request here, but it is pool
-  pressure a burst of resolves does not need.
-- **`POST /api/cases/:id/activities` reads the whole timeline to return one row.**
-  It selects every activity on the case with no `LIMIT` and answers with the first.
-  Invisible with the 0–6 rows seeded here; a case with thousands of timeline rows
-  pays for all of them on every comment.
+### The limit you would have hit first: the per-tenant API quota (changed by the 2026-09-26 run)
 
-### Honesty notes
+Every request is counted against `TENANT_DEFAULT_QUOTA`. When the case benchmark first
+ran, the default was **1,000 requests/minute per tenant** — the whole SOC's budget on a
+single-organisation install, and the UI spends it on its own (the Cases page polls the
+queue and summary every 30 s, a Case page polls the case every 30 s and its SOAR runs
+every 15 s). At that default, 25 fast clickers saw **82 %** of their requests refused with
+`429 tenant_quota_exceeded`, and 50 analysts at a human pace saw 60 % — while the hardware
+was nowhere near its ceiling. Rule of thumb from that run: **≈25 requests/min per active
+analyst plus 4–6/min per idle open tab**, so 1,000/min supported roughly 35–40 analysts.
 
-- **One box, one worker.** Node and Postgres shared 4 vCPUs, and the app ran a
-  single worker; a production cluster runs up to 8 and a separate database host,
-  so the ~300 req/s ceiling is a floor. The tenant quota is counted fleet-wide and
-  does **not** grow with workers.
-- **Loopback, stubbed session.** No TLS, no WAN, and the session middleware was
-  replaced by a per-request header so each simulated analyst is a distinct DB
-  user; `isAuthenticated`'s cached user lookup and tenant-policy read still ran.
-- **Small estate.** 2,000 cases with short timelines. The queue query's cost
-  grows with the tenant's case count; re-run with `--cases 100000` before quoting
-  these numbers for a large backlog.
-- **No SLA sweeper.** The once-a-minute breach sweep and stale-score rescore that
-  production runs were not started; they add a bounded background write per minute.
-- **Run on a quiet box.** The first attempt ran alongside a full `tsc` and
-  reported 600–1,300 ms writes; on an idle box the same sequence measured 22–26 ms.
-  The tool cannot tell the difference — you have to.
+**What changed:** a single-organisation install (deployment shape `single_org`, or a lone
+tenant with no shape chosen) skips the tenant quota entirely — the per-user, per-IP and
+per-API-key limits remain — and the default for servers that tenants share is
+**10,000/min**. A shared (MSSP) server still caps a tenant whose `api_quota_per_minute` is
+`NULL` at that default; set the column (superadmin, `PATCH /api/tenants/:id`; `0` =
+unlimited) to override per tenant. This campaign ran with `--quota 0` so the hardware,
+not the quota, is what the tables above measure.
 
-## Appendix: staging-mode ingest (measured 2026-08-26)
+## 9. BLADE microbench
 
-A separate measurement of the `SYSLOG_STAGING_TABLE=true` ingest mode, run
-outside the main harness above (different host, smaller corpus — do not compare
-its absolute numbers against the tables above; the paired comparison on the
-same host is the result).
+```bash
+npx tsx tests/blade-perf.bench.ts
+```
 
-**Method:** `tools/bench-ingest-worker.ts` (the same deterministic 100k-event
-mixed corpus and 5,000-row batching the main harness uses, PG-only, no
-ClickHouse dual-write), run twice on one host — once against the default
-indexed `security_logs` COPY path, once with `SYSLOG_STAGING_TABLE=true`
-writing to the unlogged staging table. Row counts verified persisted =
-accepted in the target table for both runs.
+| `buildBaseline` (single-pass mean / stddev / min / max) | Two-pass | Single-pass | Speed-up |
+|---|---:|---:|---:|
+| n = 10 | 1.023 µs | 0.266 µs | 3.8× |
+| n = 100 | 15.1 µs | 0.437 µs | 34.6× |
+| n = 1,000 | 245.7 µs | 3.41 µs | **72.1×** |
+| n = 10,000 | 3,302.6 µs | 47.8 µs | 69.1× |
 
-| Configuration | Sustained EPS | Verified rows |
-|---|---:|---:|
-| Default path (indexed `security_logs`, WAL) | 9,516 | 100,000 / 100,000 |
-| `SYSLOG_STAGING_TABLE=true` (unlogged staging) | 72,109 | 100,000 / 100,000 |
+Detector inner loop: `port_scan` over 10,000 synthetic logs, 3,251 µs per call.
 
-**Honesty notes:**
+## What this campaign found
 
-- Host was a 4-vCPU / 15 GB container with stock PostgreSQL 16 — a *different,
-  slower* environment than the VM in the tables above (its default-path number
-  is 9.5k EPS vs 19k above). Only the 7.6× *ratio* between the two paired runs
-  transfers; neither absolute number does.
-- The staging run measures acceptance into the staging table. Rows become
-  query-visible only after the background drain (≤ `STAGING_FLUSH_MS` + drain
-  time), and rows still in staging at a PostgreSQL crash are lost — that
-  durability trade is the mode's contract (see `docs/CONFIGURATION.md` →
-  "High-Throughput Ingest"), not a hidden cost of the number.
-- Sustained drain throughput on this host was not separately measured; the
-  drain's own ceiling (lanes × per-lane rate) bounds what the mode sustains
-  *end-to-end* over long runs.
+Running every harness on one tree found one detection defect and three harnesses that
+were measuring something other than the shipped path. All four are fixed in the commit
+that published this file, each with a gate.
+
+1. **A critical threshold rule fired on a backup product doing its job.** "Ransomware
+   Pre-Deployment Reconnaissance" (critical, 3 matches in 30 minutes, counted tenant-wide)
+   matched three routine lines the benign corpus added in 2.1366.0 — a Veeam agent listing
+   shadow copies before it takes one, a scheduled job mapping the backup share, a monitor
+   reading the backup product's registry key — so a normal night fired a P1. The threshold
+   benchmark had been red on `main` since that corpus change. The rule now excludes a
+   parent that is a backup product under `Program Files` or the task engine under
+   `System32`, on both surfaces the engine reads (the parsed `parent=` and the raw
+   `ParentImage:`); a copy dropped in a user or temp directory is not excluded, and the
+   destructive verbs are still caught by the shadow-copy-deletion rules. The first
+   attempt at the exclusion used `\S*` for the path and could not cross the space in
+   `Program Files` — the benchmark caught that too.
+2. **The cluster drill ran a topology the runbook forbids.** Four nodes that never declared
+   `DB_CLUSTER_NODE_COUNT` each claimed the whole 85 % of a stock 100-connection server
+   (4 × 70 = 280 slots) and the capacity run died of `sorry, too many clients already`
+   mid-drain; a second attempt got through with the same error in its log. The harness
+   now declares the fleet size to every node — 20 slots each, 80 of 97 — and
+   `docs/HA_AND_RECOVERY.md` §9 lists the setting it had omitted.
+3. **Staging-mode ingest reported 43,100 EPS with every row lost.** `bench-ingest-worker.ts`
+   never started the staging flusher (only the real server did), so all 100,000 rows sat
+   in `security_logs_staging` and none reached `security_logs`. The worker now runs the
+   flusher alongside ingest, as production does, and reports the end-to-end rate beside
+   the COPY-only one (section 2).
+4. **Every case resolve logged a failed analyst credit** because `soc_analyst_metrics` is
+   created at server boot by a registration the case harness never called. Off the request
+   path, so the latencies were real; the side effect was not. The harness creates it now.
+
+`tests/bench-harnesses-run-the-shipped-path.test.ts` pins 2–4.
+
+## Honesty notes — read before quoting these numbers
+
+- **One box for everything.** PostgreSQL, the application, the ClickHouse shim and the
+  object-store shim shared 4 vCPUs. Every throughput figure is a single-host saturation
+  point, not a capacity claim; the ratios between configurations and the correctness
+  properties (zero loss, exactly-once, one leader, 0.00 % noise) are what transfer.
+- **ClickHouse runs behind a dev shim.** `tools/ch-dev-server.py` embeds the real engine
+  (chdb) — storage format and query semantics are genuine — but its HTTP front door
+  serializes inserts. Dual-write EPS is a floor; CH query latency through the shim is not
+  representative of a production `clickhouse-server`.
+- **The object store is local.** `tools/s3-shim.mjs` exercises the full client path (SigV4
+  signing, path-style URLs, HTTP round trips, SSRF-guarded fetch) but sits on local disk —
+  cold-query latency excludes WAN round trips to real S3 (typically +50–200 ms per object
+  fetch, amortized by the per-query object cap).
+- **Hot bytes/event were measured without `VACUUM FULL`**, unlike the 2.583.0 run. Both
+  figures are stated above.
+- **Synthetic (but realistic) corpora.** Five real log shapes for ingest; curated vendor
+  lines for the detection harnesses. Real compression ratios vary with log mix; real
+  estates see techniques and bespoke applications the corpora omit, so the noise figures
+  are lower bounds on noise, not guarantees.
+- **The detection-latency figure is unloaded**, the threshold-noise rate is an assumed
+  60 events/hour/template, and threshold rules are excluded from the single-event noise
+  and multiplicity figures by construction. Each harness prints these caveats itself.
+- **Not run in this campaign:** `tools/bench-hec-ingest.mjs` and `tools/page-perf-scan.mjs`
+  need a running server with a browser session; the database-failover drill and a true
+  one-member-per-host scale-out run need more than one box. The first 4-node capacity run
+  and the first staging pair are reported above as failures, not folded into the tables.
+
+---
+
+## Earlier campaigns, for the record
+
+Kept because their hardware differs from the box above; compare ratios, not absolutes.
+
+### 2.583.0 — the first end-to-end cross-tier run (2026-07-26)
+
+4 vCPU (Intel Xeon @ 2.10 GHz) / 16 GB VM, PostgreSQL 16 stock, same harness and dataset
+as section 1.
+
+| | Measured |
+|---|---|
+| Ingest PG-only / PG + CH / PG + CH over 500k | 19,025 / 9,651 / 6,348 events/s, 0 loss |
+| Tiering | 500,000 rows → 100 objects, 20.7 MB, **17.6×**, 41.4 B/event, 1,478 rows/s; PG 457.8 → 65.5 MB |
+| Queries p50 | recent 4 ms · 95d search 81 ms · needle 196 ms · tail 745 ms · oldest-first 719 ms · source-IP pivot 802 ms |
+| Economics | $0.95 / $0.17 per billion events-month cold; hot 655 B/event after `VACUUM FULL`, $52.41 |
+
+That first execution caught a critical product defect 1,214 source-level invariants had
+never seen: the batch writer's COPY path wrote `storage_tier` as NULL, so every
+batch-ingested log was permanently exempt from the retention lifecycle. Fixed in 2.583.0.
+That is why this benchmark runs the real pipeline instead of mocks.
+
+### Staging-mode ingest (2026-08-26)
+
+4 vCPU / 15 GB container, stock PostgreSQL 16, `tools/bench-ingest-worker.ts`, 100k events:
+default path 9,516 events/s; `SYSLOG_STAGING_TABLE=true` 72,109 events/s **into the
+staging table**. That harness did not run the flusher, so the second figure was COPY
+acceptance only — the same half-measurement this campaign corrected (section 2). The
+7.6× ratio between them is the cost of maintaining the indexes, and still holds as a
+statement about COPY alone.
+
+### Case management under concurrent analysts (2026-09-26)
+
+4 vCPU / 16 GB container, Node 22, one worker, PostgreSQL 16 stock on the same box,
+`pg_test_fsync` ≈ 0.2 ms per commit.
+
+| Pace | Analysts | req/s | Open case p50 / p95 |
+|---|---:|---:|---|
+| humanlike (0.45 s) | 10 / 25 / 50 | 38 / 93 / 183 | 10 / 20 · 9 / 21 · 15 / 47 ms |
+| saturation (no think time) | 10 / 25 / 50 | 241 / 279 / 306 | 49 / 75 · 120 / 160 · 250 / 320 ms |
+
+That run is the one that measured the 1,000/min tenant quota refusing 60–82 % of a SOC's
+requests and changed the default (section 8). Its wait-event sampler also recorded that the
+gamification credit held a connection idle-in-transaction during ~30 % of saturation
+samples, and that posting a case activity read the whole timeline to return one row.

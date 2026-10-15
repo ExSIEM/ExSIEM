@@ -192,7 +192,10 @@ export function simulateFirings(rule: CompiledRule, matchedAscending: BatchLogEn
     const last = lastFired.get(groupValue);
     if (last !== undefined && Math.abs(t - last) < windowMs) continue;
 
-    const count = rule.uniqueField ? b.distinct.size : b.entries.length - b.head;
+    // The engine skips the count gate at threshold ≤ 1 (fireIfThresholdMet):
+    // one matching event fires, uniqueField or not. Requiring a resolvable
+    // distinct value here reported 0 firings for a rule live had fired (2026-10-13).
+    const count = threshold <= 1 ? 1 : (rule.uniqueField ? b.distinct.size : b.entries.length - b.head);
     if (count < threshold) continue;
     lastFired.set(groupValue, t);
     firings.push({

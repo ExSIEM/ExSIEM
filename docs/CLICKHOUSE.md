@@ -38,6 +38,15 @@ none of them.
 - Codecs: `timestamp` `DoubleDelta, ZSTD(1)` (near-monotonic within a part →
   deltas-of-deltas ≈ 0); `message`/`raw_line` `ZSTD(3)` (log text is highly
   repetitive — a large slice of $/PB at scale).
+- `normalized_payload String` — the normalized document (the ExNorm ECS tree,
+  [docs/EXNORM.md](EXNORM.md)) as JSON text, `''` when the row has none; added
+  2026-10-14 and reconciled onto existing tables with `ADD COLUMN IF NOT EXISTS`.
+  Selected on demand (`CHQueryOptions.withNormalized`), only when a query has a
+  document predicate (`where process.name = …`) or projects a document field, so
+  the entity-pivot projections below stay covering for everything else. Rows
+  written before the column existed read as no document: a long-range document
+  predicate refuses them and the plan says how many
+  (`tests/a-document-predicate-holds-on-every-tier.test.ts`).
 - Skip indexes: bloom on `source`/`source_ip`, `tokenbf_v1` on `message`.
 - **Pivot projections** (`proj_by_source_ip`, `proj_by_user`) — alternate sort orders
   maintained inside the same parts, so "everything from IP X / user Y over 90 days"

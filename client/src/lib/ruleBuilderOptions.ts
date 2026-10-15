@@ -61,7 +61,8 @@ export const CORRELATION_FIELDS: FieldOption[] = [
   { value: "user",           label: "user",           description: "Username associated with the event" },
   { value: "hostname",       label: "hostname",       description: "Host where the event occurred" },
   { value: "threatScore",    label: "threatScore",    description: "Numeric threat score (0-100)" },
-  { value: "event_type",     label: "event_type",     description: "Event type (login, connection, ...)" },
+  // ECS event.type is a LIST (start, end, creation, deletion, access, change, allowed, denied, …): it matches by member, and the old "login, connection" copy named values no record carries (2026-10-13).
+  { value: "event_type",     label: "event_type",     description: "Event type — ECS event.type list: start, end, creation, deletion, access, change, allowed, denied, …" },
   { value: "process_name",   label: "process_name",   description: "Process name" },
   { value: "parent_process", label: "parent_process", description: "Parent process name" },
   // Every ExNorm short name (shared/exnorm.ts) the engine resolves — cmdline,
@@ -136,7 +137,7 @@ export const FIELD_VALUE_SUGGESTIONS: Record<string, string[]> = {
   action:      ["allow", "deny", "block", "drop", "accept", "reject", "alert"],
   protocol:    ["tcp", "udp", "icmp", "http", "https", "dns", "ssh", "smtp"],
   category:    ["authentication", "network", "endpoint", "malware", "firewall", "ids", "dns", "web", "email", "cloud"],
-  event_type:  ["login", "logout", "connection", "transfer", "process", "file", "dns_query", "alert"],
+  event_type:  ["start", "end", "creation", "deletion", "access", "change", "allowed", "denied", "connection", "error", "info"],
   threatScore: ["50", "70", "80", "90", "100"],
   port:        ["22", "80", "443", "3389", "445", "53", "25", "8080"],
 };

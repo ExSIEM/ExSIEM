@@ -288,6 +288,11 @@ export interface CHSecurityLog {
   // and ParsedLog.Fields on the Go lane. Map column so ad-hoc ClickHouse SQL
   // can filter with custom_fields['key'] = 'value' at any scale.
   custom_fields?: Record<string, string>;
+  // The normalized document (the ExNorm ECS tree) as JSON text; '' when the row
+  // has none. The hot tier holds it as JSONB. Without it here a long-range
+  // `where process.name = …` had nothing on this tier to evaluate against, so
+  // the predicate was dropped and every historical row came back (2026-10-14).
+  normalized_payload?: string;
 }
 
 export interface CHQueryOptions {
@@ -314,6 +319,12 @@ export interface CHQueryOptions {
   // entity-pivot fast path — a query filtering on custom fields cannot use those
   // projections anyway.
   customFields?: Record<string, string>;
+  // SELECT the normalized_payload column too; rows then carry
+  // `normalized_payload` (JSON text, '' when the row has none). Asked for only
+  // when the query has a document predicate or projects a document field: the
+  // column is the widest after raw_line and, like custom_fields, outside
+  // _PROJECTION_COLS.
+  withNormalized?: boolean;
   // Compute the exact `total` alongside the rows. Default true (back-compat).
   // Set FALSE when the caller will discard it: the count is an UNBOUNDED scan of
   // the whole filtered range — with a `search` term it reads the entire message
@@ -749,6 +760,7 @@ class ClickHouseService {
           ai_confidence:      l.ai_confidence || 0,
           ai_action:          l.ai_action || "",
           custom_fields:      l.custom_fields || {},
+          normalized_payload: l.normalized_payload || "",
         })),
         format: "JSONEachRow",
       });
@@ -855,7 +867,7 @@ class ClickHouseService {
                  source, level, category, message,
                  source_ip, dest_ip, port, protocol, action, user, hostname,
                  application, parser_used, ai_threat_score, ai_category,
-                 ai_mitre_technique, ai_confidence, ai_action${cfPredicates > 0 ? ", custom_fields" : ""}
+                 ai_mitre_technique, ai_confidence, ai_action${cfPredicates > 0 ? ", custom_fields" : ""}${opts.withNormalized ? ", normalized_payload" : ""}
           FROM security_logs
           WHERE ${where}
           ORDER BY ${orderBy} ${orderDir}
@@ -1764,6 +1776,10 @@ class ClickHouseService {
             -- LowCardinality: a tenant's parsers define a small fixed key set,
             -- repeated across millions of rows.
             custom_fields Map(LowCardinality(String), String) DEFAULT map() CODEC(ZSTD(1)),
+            -- The normalized document (the ExNorm ECS tree) as JSON text; ''
+            -- when the row has none. Read on demand (CHQueryOptions.
+            -- withNormalized) so a document predicate holds on this tier.
+            normalized_payload String DEFAULT '' CODEC(ZSTD(3)),
             INDEX idx_source source TYPE bloom_filter(0.01) GRANULARITY 1,
             -- ngrambf_v1 on the SAME expression the search predicate uses
             -- (lowerUTF8(message)), or the planner cannot match them and the
@@ -1880,6 +1896,18 @@ class ClickHouseService {
         });
       } catch (cfErr) {
         chLog.warn(`security_logs custom_fields column reconcile skipped: ${(cfErr as any)?.message ?? String(cfErr)}`);
+      }
+
+      // Same reconcile for the normalized document column. Rows written before
+      // it existed read as '' — no document — and a long-range document
+      // predicate refuses them and says so in the plan, rather than passing
+      // them unevaluated.
+      try {
+        await this.client.command({
+          query: `ALTER TABLE security_logs ADD COLUMN IF NOT EXISTS normalized_payload String DEFAULT '' CODEC(ZSTD(3))`,
+        });
+      } catch (npErr) {
+        chLog.warn(`security_logs normalized_payload column reconcile skipped: ${(npErr as any)?.message ?? String(npErr)}`);
       }
 
       // Same reconcile for the dest_ip skip index on an ALREADY-existing table:

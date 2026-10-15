@@ -461,7 +461,10 @@ console.log("\na typed column holds a value of its type\n");
   };
   const named = read("shost=WKS-RL01 dhost=malware.example.com");
   ok(String(named.p?.parserUsed) === "cef", `12: the probe line reaches the CEF parser (${named.p?.parserUsed})`);
-  ok(named.np?.source?.domain === "WKS-RL01", `12: shost reaches source.domain (${JSON.stringify(named.np?.source?.domain)})`);
+  // Lower-case: a peer hostname is canonicalised like the asset's, DNS being
+  // case-insensitive. The assertion still pins that shost REACHES the column,
+  // which is what this section is for.
+  ok(named.np?.source?.domain === "wks-rl01", `12: shost reaches source.domain (${JSON.stringify(named.np?.source?.domain)})`);
   ok(named.np?.destination?.domain === "malware.example.com",
     `12: dhost reaches destination.domain (${JSON.stringify(named.np?.destination?.domain)})`);
   // The hyphen-separated MAC is listed on purpose. The colon form is already

@@ -22,6 +22,7 @@ export interface OtlpLogEntry {
   category: string;
   message: string;
   sourceIp?: string;
+  destinationIp?: string;
   user?: string;
   rawPayload: any;
 }
@@ -193,7 +194,12 @@ export function otlpLogsToEntries(body: any): OtlpLogEntry[] {
       for (const r of records) {
         const attrs = attrsToObject(r?.attributes ?? []);
         const merged = { ...resourceAttrs, ...attrs };
-        const sourceIp = first(merged, ["client.address", "source.address", "source.ip", "net.peer.ip", "net.sock.peer.addr", "server.address"]);
+        // Semconv: client.* / source.* / net.peer.* is the peer that connected;
+        // server.address is the DESTINATION. It used to be read as the source
+        // when nothing else was present, so a record carrying only the server it
+        // reached was filed as coming from it (D5, 2026-10-14).
+        const sourceIp = first(merged, ["client.address", "source.address", "source.ip", "net.peer.ip", "net.sock.peer.addr"]);
+        const destinationIp = first(merged, ["server.address", "destination.address", "destination.ip", "net.sock.host.addr"]);
         const user = first(merged, ["enduser.id", "user.name", "user.id"]);
         const traceId = r?.traceId ?? r?.trace_id;
         const spanId = r?.spanId ?? r?.span_id;
@@ -205,6 +211,7 @@ export function otlpLogsToEntries(body: any): OtlpLogEntry[] {
           category: scopeName ? String(scopeName).slice(0, 255) : "otlp",
           message: bodyToMessage(r?.body),
           sourceIp: sourceIp != null ? String(sourceIp) : undefined,
+          destinationIp: destinationIp != null ? String(destinationIp) : undefined,
           user: user != null ? String(user) : undefined,
           rawPayload: {
             otlp: true,
@@ -318,7 +325,12 @@ export function otlpMetricsToEntries(body: any): OtlpLogEntry[] {
         for (const dp of points) {
           const attrs = attrsToObject(dp?.attributes ?? []);
           const merged = { ...resourceAttrs, ...attrs };
-          const sourceIp = first(merged, ["client.address", "source.address", "source.ip", "net.peer.ip", "net.sock.peer.addr", "server.address"]);
+          // Semconv: client.* / source.* / net.peer.* is the peer that connected;
+          // server.address is the DESTINATION. It used to be read as the source
+          // when nothing else was present, so a record carrying only the server it
+          // reached was filed as coming from it (D5, 2026-10-14).
+          const sourceIp = first(merged, ["client.address", "source.address", "source.ip", "net.peer.ip", "net.sock.peer.addr"]);
+          const destinationIp = first(merged, ["server.address", "destination.address", "destination.ip", "net.sock.host.addr"]);
           const user = first(merged, ["enduser.id", "user.name", "user.id"]);
 
           out.push({
@@ -328,6 +340,7 @@ export function otlpMetricsToEntries(body: any): OtlpLogEntry[] {
             category: scopeName ? String(scopeName).slice(0, 255) : "otlp.metric",
             message: metricPointMessage(name, unit, spec.type, dp),
             sourceIp: sourceIp != null ? String(sourceIp) : undefined,
+            destinationIp: destinationIp != null ? String(destinationIp) : undefined,
             user: user != null ? String(user) : undefined,
             rawPayload: {
               otlp: true,
@@ -427,7 +440,12 @@ export function otlpTracesToEntries(body: any): OtlpLogEntry[] {
       for (const sp of spans) {
         const attrs = attrsToObject(sp?.attributes ?? []);
         const merged = { ...resourceAttrs, ...attrs };
-        const sourceIp = first(merged, ["client.address", "source.address", "source.ip", "net.peer.ip", "net.sock.peer.addr", "server.address"]);
+        // Semconv: client.* / source.* / net.peer.* is the peer that connected;
+        // server.address is the DESTINATION. It used to be read as the source
+        // when nothing else was present, so a record carrying only the server it
+        // reached was filed as coming from it (D5, 2026-10-14).
+        const sourceIp = first(merged, ["client.address", "source.address", "source.ip", "net.peer.ip", "net.sock.peer.addr"]);
+        const destinationIp = first(merged, ["server.address", "destination.address", "destination.ip", "net.sock.host.addr"]);
         const user = first(merged, ["enduser.id", "user.name", "user.id"]);
         const status = sp?.status;
         const isError = spanIsError(status);
@@ -455,6 +473,7 @@ export function otlpTracesToEntries(body: any): OtlpLogEntry[] {
           category: scopeName ? String(scopeName).slice(0, 255) : "otlp.trace",
           message: `${name}${isError ? " [ERROR]" : ""}${statusMsg}`,
           sourceIp: sourceIp != null ? String(sourceIp) : undefined,
+          destinationIp: destinationIp != null ? String(destinationIp) : undefined,
           user: user != null ? String(user) : undefined,
           rawPayload: {
             otlp: true,

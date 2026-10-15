@@ -12,7 +12,7 @@
 ## Option 1: Docker (Recommended — ~5 minutes)
 
 ```bash
-git clone https://github.com/arkus626/exsiem-fixed.git
+git clone https://github.com/ExSIEM/ExSIEM-fixed.git
 cd exsiem-fixed
 bash scripts/quickstart.sh
 ```
@@ -66,7 +66,7 @@ CREATE DATABASE exsiem_db OWNER exsiem;
 SQL
 
 # 3. Clone repo and configure
-git clone https://github.com/arkus626/exsiem-fixed.git
+git clone https://github.com/ExSIEM/ExSIEM-fixed.git
 cd exsiem-fixed
 cp .env.example .env
 
@@ -189,7 +189,7 @@ So the decision is committed to `pnpm-workspace.yaml` instead of left to whoever
 ## Option 3: Development
 
 ```bash
-git clone https://github.com/arkus626/exsiem-fixed.git
+git clone https://github.com/ExSIEM/ExSIEM-fixed.git
 cd exsiem-fixed
 cp .env.example .env
 # Set DATABASE_URL, SESSION_SECRET and FIELD_ENCRYPTION_KEY (openssl rand -base64 32 — its own

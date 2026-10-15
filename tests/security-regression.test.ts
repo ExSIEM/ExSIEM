@@ -2477,10 +2477,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // (refineRuleConditions: the same isSafeRegex gate plus the inert-condition
   // refusals — tests/rule-save-refuses-inert-logic.test.ts); both arrays must
   // still run it.
+  // 2026-10-13: the gate inside the refinement is the ENGINE's (realtimePipeline
+  // .safeRegex: the nested-quantifier shape walk plus an execution budget), not
+  // customParserEngine.isSafeRegex, whose extra quantifier-count limit refused
+  // the multi-anchor shape ~1,700 shipped rules use and left them un-savable
+  // (tests/short-names-regex-gate-and-score-scale.test.ts). Both arrays still
+  // run it, and a nested quantifier is still refused.
   const crv = stripComments(read("server/correlationRuleValidation.ts"));
-  ok(/\(operator === "regex" \|\| operator === "not_regex"\) && !isSafeRegex\(value\)/.test(crv)
+  ok(/\(operator === "regex" \|\| operator === "not_regex"\) && safeRegex\(value\) === undefined/.test(crv)
      && (ps.match(/superRefine\(refineRuleConditions\)/g) || []).length >= 2,
-    "productionSiem.ts: both conditions and ruleLogic.conditions must run the isSafeRegex refinement (refineRuleConditions), else a ReDoS pattern bypasses via ruleLogic.conditions");
+    "productionSiem.ts: both conditions and ruleLogic.conditions must run the regex-safety refinement (refineRuleConditions, the engine's safeRegex), else a ReDoS pattern bypasses via ruleLogic.conditions");
 }
 
 // ── 159. Sigma-import dedup key must be a bounded walk, not JSON.stringify(DAG) ────
@@ -15405,7 +15411,10 @@ function goCaseWords(src: string, probe: string): string[] {
   // The legitimate half of the old contract: the operation is not lost.
   ok((lp.match(/fields: \{ operation:/g) ?? []).length >= 3,
     "…and each keeps the operation queryable in fields.operation rather than dropping it");
-  ok(/outcome: obj\.errorCode \? "failure" : "success"/.test(lp),
+  // `isError` counts an errorCode AND a ConsoleLogin "Failure" (which has none);
+  // the outcome used to key on errorCode alone, so a failed console login was
+  // a success (2026-10-14).
+  ok(/outcome: isError \? "failure" : "success"/.test(lp),
     "…with fields.outcome recording the verdict independently of `action`");
 
   // Pre-populating `fields` was all-or-nothing.
@@ -20102,17 +20111,31 @@ function goCaseWords(src: string, probe: string): string[] {
   const pack14b = read("server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts")
     .replace(/^[ \t]*\/\/[^\n]*$/gm, "");
   const regAt = pack14b.indexOf('name: "Azure MFA Registration from Suspicious Location"');
-  const regPat = /value: "((?:[^"\\]|\\.)*)"/.exec(pack14b.slice(regAt, pack14b.indexOf("ruleLogic", regAt)));
-  ok(regAt > 0 && !!regPat, "870: the MFA-registration rule and its pattern were actually read");
-  const regRe = new RegExp((JSON.parse('"' + regPat![1] + '"') as string).replace(/^\(\?[imsx]+\)/i, ""), "i");
-  ok(regRe.test('User registered security info ok callerIpAddress=45.9.148.99'),
-    "870: MFA registration reads callerIpAddress, which is how Azure spells the field");
-  ok(regRe.test('"operationName":"User registered security info","callerIpAddress":"45.9.148.99"'),
+  ok(regAt > 0, "870: the MFA-registration rule was actually located");
+  // READ ALL OF THE RULE'S CONDITIONS, not the first one. When this gate was written
+  // the rule had a single pattern whose second half was the location test, so testing
+  // that one pattern was testing the rule. 935 split it in two — the registration
+  // event, and the identity provider's VERDICT about the location — because naming the
+  // address field was satisfied by the field being present, and the rule therefore
+  // fired on 100% of enrolments. Reading the first pattern alone now answers a question
+  // about half a rule: it matches every enrolment by design, and the second condition
+  // is what keeps the joiner quiet. The invariant below is unchanged and still the
+  // reason this rule can sit at critical; only the mechanism moved.
+  const regBlk = pack14b.slice(regAt, pack14b.indexOf("ruleLogic", regAt));
+  const regRes = [...regBlk.matchAll(/operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)]
+    .map((m) => new RegExp((JSON.parse('"' + m[1] + '"') as string).replace(/^\(\?[imsx]+\)/i, ""), "i"));
+  ok(regRes.length >= 2, `870: …and all of its positive conditions were read  [${regRes.length}]`);
+  const regFires = (l: string) => regRes.every((r) => r.test(l));
+  ok(regFires('okta: user.mfa.factor.activate actor=bob@corp.com behaviors="{New Geo-Location=POSITIVE}" country=Nigeria callerIpAddress=45.9.148.99'),
+    "870: MFA registration fires where the identity provider has said the location is new");
+  ok(regFires('{"operationName":"User registered security info","callerIpAddress":"45.9.148.99","riskEventType":"unfamiliarFeatures","riskLevel":"high"}'),
     "870: …in the raw record too, which is the surface a positive message test is widened to");
   // The location requirement is what keeps this at critical without paging on
   // every new joiner, so it must not be quietly deleted to make the rule fire.
-  ok(!regRe.test("User registered security info success target=newjoiner@corp.com"),
+  ok(!regFires("User registered security info success target=newjoiner@corp.com"),
     "870: …and an enrolment with no location stays quiet — every joiner does that");
+  ok(!regFires('{"operationName":"User registered security info","callerIpAddress":"45.9.148.99"}'),
+    "870: …and an enrolment that merely CARRIES an address stays quiet, because every Entra audit record carries one");
 
   // Azure Activity Logs are immutable, which was read as "the log store cannot
   // be attacked". What an attacker destroys is where the logs were EXPORTED:
@@ -26905,6 +26928,366 @@ function goCaseWords(src: string, probe: string): string[] {
     "934: …and the IMDS rule no longer reads any HTTP client beside the address, with nothing about what it asked for");
   ok(ssrf.raw.some((r) => /security-credentials\|latest\/api\/token/.test(r)),
     "934: …and the SSRF rule's metadata branch requires a credential-bearing path, which is what makes it a finding");
+}
+
+// ── 935. The Microsoft 365 tenant: four records nothing read, and two rules that ──
+//        fired on an ordinary working day
+//
+// Fifteen Entra and Exchange records — device code, Temporary Access Pass, federation,
+// consent, GDAP, elevateAccess, app secrets, Security Defaults, cross-tenant, PIM,
+// mailbox audit bypass, mailbox delegation — probed against the whole library first.
+// Eleven were already covered. Four reached nothing, and probing the BENIGN
+// counterparts found two rules alerting on every ordinary day.
+{
+  const compile935 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `935: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [], raw: string[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `935: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      ok(isSafeRegexShape(cleaned),
+        `935: "${name}" has a pattern the shape gate ACCEPTS, so it is not silently skipped  [${cleaned.length} chars]`);
+      if (!m[1]) raw.push(cleaned);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, raw, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const P02 = "server/rules/pack02-cloud-security-rules.ts";
+  const dcode = compile935(P02, "Somebody Signed In With a Device Code");
+  const partner = compile935(P02, "An Outside Partner Was Given Administrative Control of This Tenant");
+  const tenant = compile935(P02, "Tenant-Wide Authentication Policy Weakened");
+  const mfaloc = compile935("server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts", "Azure MFA Registration from Suspicious Location");
+  const spray = compile935("server/rules/pack01-gaps-found-by-sweeping-the-library-for-security.ts", "Password Spray - Failed Logins to Multiple Accounts");
+
+  // DEVICE-CODE PHISHING. The sign-in that results is genuine and successful, so there
+  // is no failed password anywhere in the estate to count.
+  for (const [line, want, why] of [
+    ['{"category":"SignInLogs","properties":{"userPrincipalName":"jdoe@corp.com","authenticationProtocol":"deviceCode","appDisplayName":"Microsoft Authentication Broker","ipAddress":"203.0.113.45","resultType":"0"}}', true,
+      "a successful device-code sign-in through the authentication broker"],
+    ['entra: sign-in user=jdoe@corp.com grant_type=urn:ietf:params:oauth:grant-type:device_code app="Microsoft Authentication Broker" result=success', true,
+      "…and the OAuth grant-type spelling of the same flow"],
+    // THE RECORDS THE CLIENT CONDITION IS FOR. Device code is a legitimate grant for
+    // input-constrained devices, and both of these are it.
+    ['{"category":"SignInLogs","properties":{"userPrincipalName":"scanner1@corp.com","authenticationProtocol":"deviceCode","appDisplayName":"Microsoft Intune Company Portal","resultType":"0"}}', false,
+      "a warehouse scanner enrolling through the Intune Company Portal, which is what the grant is for"],
+    ['{"category":"SignInLogs","properties":{"userPrincipalName":"devops@corp.com","authenticationProtocol":"deviceCode","appDisplayName":"Microsoft Azure CLI","resultType":"0"}}', false,
+      "…and `az login --use-device-code` on a headless server, which engineers run daily"],
+    // AND THE RECORD THE PROTOCOL CONDITION IS FOR. The broker is not a rare client:
+    // it refreshes the Primary Refresh Token on every Windows device in the estate,
+    // all day, over an ordinary protocol. The pairing is the finding, not the client.
+    ['{"category":"SignInLogs","properties":{"userPrincipalName":"jdoe@corp.com","authenticationProtocol":"oAuth2","appDisplayName":"Microsoft Authentication Broker","ipAddress":"198.51.100.20","resultType":"0"}}', false,
+      "…and the broker refreshing a token the ordinary way, which every Windows device does continuously"],
+    // AND THE RECORD THE NEGATION IS FOR: the flow polls while it waits, and every poll
+    // is a failure. Alerting on those fires on the attempt, not the takeover.
+    ['{"category":"SignInLogs","properties":{"userPrincipalName":"jdoe@corp.com","authenticationProtocol":"deviceCode","appDisplayName":"Microsoft Authentication Broker","resultType":"50199","resultDescription":"CmsiInterrupt - device code authorization pending"}}', false,
+      "…and a device code still pending, which is what a victim reading the mail produces"],
+  ] as Array<[string, boolean, string]>) {
+    ok(dcode.fires(line) === want, `935: the device-code rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  ok(!dcode.raw.some((r) => /Azure[\\\s_-]*(?:CLI|PowerShell)/i.test(r)),
+    "935: …and the device-code rule never names Azure CLI or PowerShell, because headless `az login` is a normal workflow");
+
+  // A PARTNER WITH ADMINISTRATIVE CONTROL, and the opposite event.
+  for (const [line, want, why] of [
+    ['{"category":"AuditLogs","properties":{"activityDisplayName":"Approve delegated admin relationship request","targetResources":[{"displayName":"Contoso IT Partner"}]}}', true,
+      "a customer approving a partner's delegated administration"],
+    ['entra audit: Create delegated admin relationship partner="Contoso IT" roles="Global Administrator" result=success', true,
+      "…and the relationship being created, which is the other side of the handshake"],
+    ['{"category":"AuditLogs","properties":{"activityDisplayName":"Terminate delegated admin relationship","targetResources":[{"displayName":"Contoso IT Partner"}]}}', false,
+      "a customer ENDING it, which shares every noun with the grant and is the good news"],
+    ['entra audit: delegated admin relationship expired for partner "Contoso IT"', false,
+      "…and one lapsing on its own"],
+    // AND THE RECORD THE NEGATION IS FOR, rather than the two above, which the positive
+    // condition already declines. A termination carries the relationship's PRIOR state,
+    // so the flattened record reads `delegated admin relationship status=active` — which
+    // satisfies the positive branch looking for an active relationship. Only the
+    // negation tells this from the grant. Found by mutating the negation away and
+    // watching the suite stay green, which means the two cases above were holding for a
+    // different reason than the one being claimed.
+    ['entra audit: Terminate delegated admin relationship status=active->terminated partner="Contoso IT" by owner@corp.com', false,
+      "…and the termination record that still names the relationship as active, which the positive condition does match"],
+  ] as Array<[string, boolean, string]>) {
+    ok(partner.fires(line) === want, `935: the partner-delegation rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // A CONTROL SWITCHED OFF FOR EVERYONE, and the same record going the other way.
+  for (const [line, want, why] of [
+    ['{"category":"AuditLogs","properties":{"activityDisplayName":"Disable Security Defaults","targetResources":[{"displayName":"Security Defaults"}]}}', true,
+      "Security Defaults switched off, which takes MFA off every account at once"],
+    ['{"category":"AuditLogs","properties":{"activityDisplayName":"Authentication Methods Policy Updated","targetResources":[{"displayName":"Microsoft Authenticator","modifiedProperties":[{"displayName":"AuthenticationMethodPolicy","oldValue":"\\"state\\":\\"enabled\\"","newValue":"\\"state\\":\\"disabled\\""}]}]}}', true,
+      "…and the Authenticator app disabled tenant-wide"],
+    ['{"category":"AuditLogs","properties":{"activityDisplayName":"Enable Security Defaults","targetResources":[{"displayName":"Security Defaults"}]}}', false,
+      "a tenant switching Security Defaults ON"],
+    ['{"category":"AuditLogs","properties":{"activityDisplayName":"Authentication Methods Policy Updated","targetResources":[{"displayName":"Microsoft Authenticator","modifiedProperties":[{"displayName":"AuthenticationMethodPolicy","oldValue":"\\"state\\":\\"disabled\\"","newValue":"\\"state\\":\\"enabled\\""}]}]}}', false,
+      "…and a method being ENABLED, where the record carries both states and only the new value says which way it went"],
+  ] as Array<[string, boolean, string]>) {
+    ok(tenant.fires(line) === want, `935: the tenant-policy rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // Pinned in source: the alert title names the whole tenant, so a conditional-access
+  // branch does not belong here and the direction may not be dropped.
+  ok(tenant.raw.some((r) => /newValue/.test(r)),
+    "935: …and the authentication-method branch reads the NEW value, which is the only part of the record that says which way it went");
+
+  // THE RULE THAT FIRED ON EVERY NEW STARTER. Its location test was satisfied by an
+  // address field being PRESENT, and every Entra audit record carries one.
+  for (const [line, want, why] of [
+    ['{"eventType":"user.mfa.factor.activate","outcome":{"result":"SUCCESS"},"actor":{"alternateId":"bob@corp.com"},"client":{"ipAddress":"203.0.113.9","geographicalContext":{"country":"Nigeria"}},"debugContext":{"debugData":{"behaviors":"{New Geo-Location=POSITIVE, New Device=POSITIVE}"}}}', true,
+      "a factor enrolled where Okta's behaviour detection says the location is new"],
+    ['aad01 identityprotection: User registered security info user=bob@corp.com riskEventType=unfamiliarFeatures riskLevel=high', true,
+      "…and Entra Identity Protection saying the same thing in its own vocabulary"],
+    ['{"category":"AuditLogs","operationName":"User registered security info","targetResources":[{"userPrincipalName":"newhire@corp.com"}],"initiatedBy":{"user":{"ipAddress":"198.51.100.20"}}}', false,
+      "a new starter enrolling the Authenticator app from the office, which fired this at CRITICAL"],
+    ['{"category":"AuditLogs","operationName":"User registered security info","initiatedBy":{"user":{"ipAddress":"198.51.100.20"}},"additionalDetails":[{"key":"countryOrRegion","value":"US"}]}', false,
+      "…and the same enrolment with the office's own country resolved"],
+    ['{"eventType":"user.mfa.factor.activate","outcome":{"result":"SUCCESS"},"debugContext":{"debugData":{"behaviors":"{New Geo-Location=NEGATIVE, New Device=NEGATIVE}"}},"client":{"ipAddress":"10.0.0.31"}}', false,
+      "…and Okta evaluating the behaviours and reporting nothing new, which is what they do all day"],
+  ] as Array<[string, boolean, string]>) {
+    ok(mfaloc.fires(line) === want, `935: the MFA-registration-location rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  ok(!mfaloc.raw.some((r) => /ipAddress\|/.test(r) || /\\w\{0,10\}ipAddress/.test(r)),
+    "935: …and the presence of an address FIELD is no longer what satisfies this rule's location requirement");
+
+  // THREE MORE INTERRUPT CODES THAT WERE COUNTED AS GUESSES AT A PASSWORD.
+  //
+  // THESE ARE THE PARSED SPELLING ON PURPOSE. A first version of these cases used the
+  // vendor's raw document, and every quiet case passed with the interrupt codes removed
+  // from the negation — because Entra's own `resultDescription` for an interrupt
+  // contains no failure vocabulary at all, so the rule's POSITIVE condition declined
+  // them and the negation was never consulted. What makes these records reach this rule
+  // is the Entra parser composing `FAILED sign-in: … errorCode=50199`, which is exactly
+  // how the live probe found the defect. A gate that cannot see the mechanism cannot
+  // protect it, and the mutation pass is what said so.
+  for (const [line, want, why] of [
+    ['FAILED sign-in: user1@corp.com via Microsoft Office errorCode=50126 (Invalid username or password)', true,
+      "50126, which is the credential guess this rule exists for"],
+    ['Aug 31 09:10:01 web1 sshd[1]: Failed password for invalid user admin from 203.0.113.9 port 22 ssh2', true,
+      "…and an SSH failure, which carries no Entra code at all"],
+    ['FAILED sign-in: user1@corp.com via Microsoft Teams errorCode=50199 (CmsiInterrupt - user interaction required)', false,
+      "50199, an interrupt, which is also what every device-code sign-in emits while it waits"],
+    ['FAILED sign-in: user2@corp.com via Office365 Shell WCSS-Client errorCode=50173 (FreshTokenNeeded - the grant was revoked)', false,
+      "…and 50173, which is what a password change produces for every one of that user's clients"],
+    ['FAILED sign-in: user3@corp.com via Microsoft Office errorCode=50143 (Session mismatch - reauthentication required)', false,
+      "…and 50143, a session mismatch, which says nothing about a credential"],
+    // The pushed path keeps the vendor's own spelling, so the negation carries both.
+    ['{"category":"SignInLogs","properties":{"userPrincipalName":"user4@corp.com","resultType":"50199","resultDescription":"Authentication failed: CmsiInterrupt - additional confirmation required"}}', false,
+      "…and the raw document's `resultType` spelling, which is what a record POSTed to the ingest API carries"],
+  ] as Array<[string, boolean, string]>) {
+    ok(spray.fires(line) === want, `935: the password-spray rule ${want ? "counts" : "does not count"} ${why}`);
+  }
+
+  // AND A RULE THE THRESHOLD BENCH CAUGHT ON ITS WAY OUT. `Ransomware Pre-Deployment
+  // Reconnaissance` counts three of anything in its pattern inside thirty minutes,
+  // TENANT-WIDE, at critical — and `vssadmin list shadows` is the first thing every
+  // Windows backup product does. Three servers taking their nightly backup was
+  // therefore "Pre-Ransomware Deployment Reconnaissance". It fired in ONE of THREE runs
+  // of the same benign corpus, with and without a reseed: a rule sitting that close to
+  // its own threshold on a quiet day fires on a busy one.
+  const recon = compile935("server/rules/pack11-cryptocurrency-blockchain-security.ts", "Ransomware Pre-Deployment Reconnaissance");
+  for (const [line, want, why] of [
+    ['Sysmon: Process Create: Image: C:\\Windows\\System32\\vssadmin.exe CommandLine: vssadmin list shadows ParentImage: C:\\Users\\jdoe\\AppData\\Local\\Temp\\invoice.exe User: CORP\\jdoe', true,
+      "shadow enumeration from a dropper in Temp, which is the reconnaissance this rule is for"],
+    ['Sysmon: CommandLine: vssadmin delete shadows /all /quiet ParentImage: C:\\Windows\\System32\\cmd.exe', true,
+      "…and the destruction half, run from cmd"],
+    // THE EVASION THE NEGATION MUST NOT OPEN. Ransomware names Veeam while destroying
+    // its backups, so the product has to be the ACTING or PARENT process — not merely
+    // a string somewhere in the command line.
+    ['Sysmon: CommandLine: vssadmin delete shadows /all /quiet C:\\Veeam\\Backups ParentImage: C:\\Users\\Public\\enc.exe', true,
+      "…and ransomware naming Veeam in the path while destroying its backups"],
+    ['<13>Oct 11 03:01:00 SRV-FS1 Sysmon: Process Create: Image: C:\\Windows\\System32\\vssadmin.exe CommandLine: vssadmin list shadows /for=C: ParentImage: C:\\Program Files\\Veeam\\Backup\\VeeamAgent.exe User: NT AUTHORITY\\SYSTEM', false,
+      "the backup agent enumerating shadows before it takes one, which is the decoy that tipped the bench"],
+    ['Sysmon: Process Create: Image: C:\\Windows\\System32\\vssadmin.exe CommandLine: vssadmin list shadows ParentImage: C:\\Windows\\System32\\taskeng.exe', false,
+      "…and a scheduled task doing it, where the task engine runs from System32"],
+    // THE TWO BRANCHES THAT WENT. One was measured firing on a PARENTLESS record, which
+    // the parent exclusion cannot reach; the other could not fire on the product it named.
+    ['<13>Oct 11 03:13:00 SRV-FS1 Sysmon: Process Create: Image: C:\\Windows\\System32\\net.exe CommandLine: net use Z: \\\\backup-server\\archive /persistent:no ParentImage: C:\\Windows\\System32\\taskeng.exe User: NT AUTHORITY\\SYSTEM', false,
+      "a backup job mapping the share it writes to, from the task engine — the branch is KEPT and the parent is what excuses it"],
+    ['Sysmon: Process Create: Image: C:\\Windows\\System32\\net.exe CommandLine: net use Z: \\\\backup-server\\archive ParentImage: C:\\Users\\jdoe\\AppData\\Local\\Temp\\run.exe', true,
+      "…and the same map from a dropper in Temp, which is what keeping that branch buys"],
+    ['<13>Oct 11 08:21:00 SRV-FS1 PowerShell: Get-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\WindowsBackup\\Status" -Name LastSuccess', false,
+      "…and a monitoring script asking when the last backup ran, which `Get-ItemProperty.*backup` matched"],
+    ['<13>Oct 11 08:11:00 SRV-FS1 Sysmon: Process Create: Image: C:\\Windows\\System32\\wbadmin.exe CommandLine: wbadmin get versions -backupTarget:\\\\nas1\\backups ParentImage: C:\\Windows\\System32\\cmd.exe User: CORP\\itadmin', false,
+      "…and an administrator checking which backups exist, typed at a prompt"],
+  ] as Array<[string, boolean, string]>) {
+    ok(recon.fires(line) === want, `935: the ransomware-recon rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // Pinned in source, because the quiet cases above would also pass if someone widened
+  // the pattern in a way that happened to miss these exact three records.
+  for (const [frag, why] of [
+    ["Get-ItemProperty", "any registry read whose path mentions backup, which a PARENTLESS PowerShell transcript matched"],
+    ["wbadmin", "a product whose subcommands are `get versions`/`get items`/`get status`, never `list`"],
+  ] as Array<[string, string]>) {
+    ok(!recon.raw.some((r) => r.includes(frag)),
+      `935: …and the recon rule no longer reads ${why}`);
+  }
+  // Token ORDER inside one alternation branch, not a particular gap spelling: `|` and
+  // `)` are excluded from the gaps so the tokens must belong to the same branch. Written
+  // this way because the first version pinned the literal `.*` and failed the moment the
+  // wildcards were bounded — a pin on an incidental spelling, not on the claim.
+  ok(recon.raw.some((r) => /vssadmin[^|)]*list[^|)]*shadows/.test(r)),
+    "935: …while shadow-copy enumeration, which the rule is named for, stays");
+  ok(recon.raw.some((r) => /net[^|)]*use[^|)]*backup[^|)]*server/.test(r)),
+    "935: …and so does mapping the backup share, which the parent exclusion is what makes safe");
+  // The exclusion must read the parent's INSTALLED LOCATION, not just its name: a copy
+  // of VeeamAgent.exe dropped in a temp directory is not a backup product running.
+  ok(recon.neg.some((r) => /Program Files/.test(r.source) && /System32/.test(r.source)),
+    "935: …and a backup product is excused only when it runs from where it was installed");
+  // NO BRANCH CROSSES THE WHOLE LINE. Removing the two-token branches left this rule
+  // with nothing but `A.*B.*C` chains, which tipped it into the prose-chain audit's
+  // class — a count that may only shrink. Bounding the gaps answered that without an
+  // argument about the baseline, and it is the better pattern anyway: an unanchored
+  // `.*X.*Y` is the degree-2 shape this repo's own ReDoS notes measure at seconds per
+  // line, tamed only by the required-literal prefilter.
+  ok(recon.raw.every((r) => !r.includes(".*")),
+    "935: …and no branch of it crosses the whole line with `.*`, which is both a prose chain and the degree-2 ReDoS shape");
+}
+
+// ── 936. The hypervisor, which for a small business is the whole estate ──────────
+//
+// Fifteen real ESXi and vCenter records — SSH enabled, root login, power-off, forced
+// kill, VIB install, lockdown mode, account creation, syslog config, VMDK encryption,
+// shell timeout, permission grant, datastore download — probed against the whole
+// library before anything was touched. Eleven were covered or partly covered. The five
+// here reached nothing, and every one of them has a maintenance twin that must stay
+// quiet, because on a host the crew and the administrator use the same binaries as root.
+{
+  const compile936 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `936: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [], raw: string[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `936: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      ok(isSafeRegexShape(cleaned),
+        `936: "${name}" has a pattern the shape gate ACCEPTS, so it is not silently skipped  [${cleaned.length} chars]`);
+      if (!m[1]) raw.push(cleaned);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, raw, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const P02 = "server/rules/pack02-cloud-security-rules.ts";
+  const ransom = compile936("server/rules/pack11-cryptocurrency-blockchain-security.ts", "vSphere/ESXi Ransomware Targeting");
+  const shell = compile936(P02, "Hypervisor Shell or SSH Access Enabled");
+  const syslog = compile936(P02, "The Hypervisor's Log Destination Was Cleared");
+  const vib = compile936(P02, "An Unsigned Package Was Installed on the Hypervisor");
+  const vcperm = compile936(P02, "Administrator Was Granted Over the Whole Virtual Estate");
+
+  // THE ENCRYPTION STEP. ESXi ships no toolchain, so the crews use the host's openssl.
+  for (const [line, want, why] of [
+    ["<166>Oct 14 09:09:00 esx01 shell[2302]: [root]: openssl enc -aes-256-cbc -in /vmfs/volumes/datastore1/prod-dc01/prod-dc01-flat.vmdk -out /vmfs/volumes/datastore1/prod-dc01/prod-dc01.vmdk.crypt -k S3cret", true,
+      "openssl against a flat VMDK, which is how it is actually done on a host"],
+    ["<166>Oct 14 09:30:00 esx01 shell: [root]: ls -l /vmfs/volumes/datastore1/prod-dc01/prod-dc01.vmdk.locked", true,
+      "…and a virtual disk left carrying a ransom extension"],
+    // THE CASE ONLY THE CRYPTO-TOOL BRANCH CAN SATISFY. Found by deleting that branch
+    // and watching the suite stay green: the openssl line above is ALSO caught by the
+    // ransom-extension branch, because its output is named `.vmdk.crypt`. An archive
+    // under a password leaves no such extension and says "encrypt" nowhere.
+    ["<166>Oct 14 09:31:00 esx01 shell: [root]: 7za a -p/vmfs/volumes/ds1/prod-dc01.7z /vmfs/volumes/ds1/prod-dc01/prod-dc01-flat.vmdk", true,
+      "…and a virtual disk archived under a password, which leaves no ransom extension behind"],
+    // THE RECORDS THE DATASTORE/DISK REQUIREMENT IS FOR.
+    ['<166>Oct 14 10:04:00 esx01 shell: [root]: openssl req -new -x509 -days 365 -keyout /etc/vmware/ssl/rui.key -out /etc/vmware/ssl/rui.crt', false,
+      "the host's own certificate work, which names no datastore and no disk"],
+    ["<166>Oct 14 10:05:00 esx01 shell: [root]: vim-cmd vmsvc/power.off 17", false,
+      "one VM powered off, which is a Tuesday"],
+  ] as Array<[string, boolean, string]>) {
+    ok(ransom.fires(line) === want, `936: the ESXi ransomware rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // The mass power-off loop is NOT read, by two sessions' decision, and the reason has
+  // to survive: `for v in $(vim-cmd vmsvc/getallvms …)` is also how a host is evacuated
+  // before patching. Pinned so nobody adds `getallvms` to a threshold-1 critical.
+  ok(!ransom.fires("<166>Oct 14 09:03:05 esx01 shell[2212]: [root]: for v in $(vim-cmd vmsvc/getallvms | awk 'NR>1{print $1}'); do vim-cmd vmsvc/power.off $v; done"),
+    "936: …and the inventory-walk power-off loop stays quiet, because evacuating a host for patching looks identical");
+  ok(!ransom.raw.some((r) => /getallvms/.test(r)),
+    "936: …and `getallvms` is not a qualifier in it, which at threshold 1 critical would alert on every maintenance window");
+
+  // THE AUDIT CHANNEL THE HOST ITSELF WRITES. `vobd` was not a hypervisor marker, so
+  // ESXi's own audit event for the very fact this rule is named for could not satisfy it.
+  for (const [line, want, why] of [
+    ["<166>Oct 14 09:00:05 esx01 vobd: [GenericCorrelator] 3458122us: [esx.audit.ssh.enabled] SSH access has been enabled", true,
+      "the vobd audit event for SSH being enabled on a host called esx01"],
+    ["<166>Oct 14 09:00:01 esx01 Hostd: info hostd[2098457] [Originator@6876 sub=Vimsvc.ha-eventmgr] Event 142 : SSH login enabled", true,
+      "…and the hostd spelling, which already worked and must keep working"],
+    ["<166>Oct 14 09:06:00 esx01 vobd: [GenericCorrelator] 3999us: [esx.audit.lockdownmode.disabled] Lockdown mode disabled", true,
+      "…and lockdown mode disabled, which this rule already owned and could not reach"],
+    ["<166>Oct 14 09:00:00 esx01 shell[2211]: [root]: vim-cmd hostsvc/enable_ssh", true,
+      "…and the shell command on a host called esx01, where the hostname is the only hypervisor marker on the line"],
+    ["<166>Oct 14 10:10:00 esx01 vobd: [GenericCorrelator] 91us: [esx.audit.ssh.disabled] SSH access has been disabled", false,
+      "…and the same channel reporting SSH switched off again"],
+  ] as Array<[string, boolean, string]>) {
+    ok(shell.fires(line) === want, `936: the hypervisor shell/SSH rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  ok(shell.raw.some((r) => /vobd/.test(r)),
+    "936: …and `vobd`, the daemon that writes ESXi's audit events, is a recognised hypervisor marker");
+  // One alert per event: the log-destination rule must NOT also read lockdown mode,
+  // which this rule already owns. The first draft of it did, and two rules on one event
+  // is a second alert saying the same thing.
+  ok(!syslog.fires("<166>Oct 14 09:06:00 esx01 vobd: [GenericCorrelator] 3999us: [esx.audit.lockdownmode.disabled] Lockdown mode disabled"),
+    "936: …and the log-destination rule leaves lockdown mode to it, so one event raises one alert");
+
+  // THE LOG DESTINATION, where only the value says which way it went.
+  for (const [line, want, why] of [
+    ["<166>Oct 14 09:08:00 esx01 shell[2301]: [root]: esxcli system syslog config set --loghost=''", true,
+      "the syslog destination emptied, after which the host's log lives only until it reboots"],
+    ['<166>Oct 14 09:08:00 esx01 shell[2301]: [root]: esxcli system syslog config set --loghost=""', true,
+      "…and the double-quoted spelling of the same thing"],
+    ["<166>Oct 14 10:30:00 esx01 shell[2411]: [root]: esxcli system syslog config set --loghost=udp://10.0.0.20:514", false,
+      "…and one being pointed AT a collector, which is the same command with a value"],
+  ] as Array<[string, boolean, string]>) {
+    ok(syslog.fires(line) === want, `936: the log-destination rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // CODE BELOW EVERY GUEST. A VIB runs as part of the hypervisor.
+  for (const [line, want, why] of [
+    ["<166>Oct 14 09:05:00 esx01 esxupdate: INFO: esxcli software vib install -v /tmp/evil.vib --no-sig-check --force", true,
+      "a VIB installed with its signature check skipped"],
+    ["<166>Oct 14 09:05:00 esx01 esxupdate: INFO: localcli software vib install -v /tmp/x.vib --force", true,
+      "…and the localcli spelling, which works when hostd is deliberately stopped"],
+    ["<166>Oct 14 10:40:00 esx01 esxupdate: INFO: esxcli software vib install -d /vmfs/volumes/ds1/VMware-ESXi-8.0U2-depot.zip", false,
+      "an ordinary signed patch depot, because the flag is the finding and not the install"],
+    ["<166>Oct 14 10:41:00 esx01 esxupdate: INFO: esxcli software vib install -v /tmp/x.vib --no-sig-check --dry-run", false,
+      "…and a dry run, which stages nothing"],
+    // AND THE BYPASS THE DRY-RUN EXCLUSION USED TO OPEN. `--dry-run=false` says it is
+    // NOT a dry run, and the first version of the exclusion read the flag's NAME, so
+    // appending it made an unsigned install unreadable. Found by the mutation pass.
+    ["<166>Oct 14 10:42:00 esx01 esxupdate: INFO: esxcli software vib install -v /tmp/evil.vib --no-sig-check --dry-run=false", true,
+      "…and an unsigned install carrying `--dry-run=false`, which is not a dry run at all"],
+    ["<166>Oct 14 10:50:00 esx01 esxupdate: ERROR: esxcli software vib install --no-sig-check failed: could not stage depot", false,
+      "…and an install that failed, which changed nothing on the host"],
+  ] as Array<[string, boolean, string]>) {
+    ok(vib.fires(line) === want, `936: the unsigned-VIB rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE WHOLE ESTATE IN ONE GRANT, and the three grants that are not that.
+  for (const [line, want, why] of [
+    ['{"vcenter":"vc01","eventType":"PermissionAddedEvent","message":"Permission created for CORP\\\\contractor on Datacenters with role Administrator, propagating"}', true,
+      "Administrator on the datacenter, propagating down to every VM, datastore and host"],
+    ["vc01 vpxd: Permission added for user CORP\\\\svc_new on folder /Datacenters/Prod with role Administrator propagate=true", true,
+      "…and vpxd's own syslog spelling of it"],
+    ['{"eventType":"PermissionAddedEvent","message":"Permission created for CORP\\\\veeamsvc on Datacenters with role VeeamBackupRole, propagating"}', false,
+      "a backup product installing its own role at setup, which is how permissions normally appear"],
+    ['{"eventType":"PermissionAddedEvent","message":"Permission created for CORP\\\\monitor on Datacenters with role Read-only, propagating"}', false,
+      "…and monitoring granted Read-only"],
+    ['{"eventType":"PermissionRemovedEvent","message":"Permission removed for CORP\\\\contractor on Datacenters with role Administrator"}', false,
+      "…and the same grant being taken away, which shares every noun with it"],
+    // THE RECORD THE NEGATION IS ACTUALLY FOR. The three cases above are all declined
+    // by the positive condition, so deleting the negation left the suite green — the
+    // mutation pass said so. An attempted grant that FAILED satisfies the positive in
+    // full, and only the negation stops it.
+    ['vc01 vpxd: Permission added for user CORP\\\\svc_new on folder /Datacenters/Prod with role Administrator — failed: no permission to modify the parent', false,
+      "…and an attempted Administrator grant that was REFUSED, which the positive condition matches in full"],
+    // AND THE PROMOTION THE NEGATION MUST NOT SWALLOW. `\bread[\s_-]?only\b` was in it
+    // until the mutation pass showed it could never matter — the positive requires the
+    // role to BE Administrator — and where it could matter it would be wrong, because a
+    // role changed FROM Read-only TO Administrator is the finding itself.
+    ['vc01 vpxd: Permission updated for user CORP\\\\contractor on Datacenters with role Administrator (was Read-only) propagate=true', true,
+      "…and a principal promoted from Read-only to Administrator, which names both roles"],
+  ] as Array<[string, boolean, string]>) {
+    ok(vcperm.fires(line) === want, `936: the vCenter-permission rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
 }
 
 console.log("\n═══════════════════════════════════════════════════");

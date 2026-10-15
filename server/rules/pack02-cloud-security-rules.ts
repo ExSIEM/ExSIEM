@@ -57,6 +57,106 @@ export const RULES_PACK02: SeedRule[] = [
     mitreTechniqueIds: ["T1489"],
   },
   {
+    name: "The Hypervisor's Log Destination Was Cleared",
+    description: "An ESXi host's syslog destination was emptied. The host then keeps its log only in a ramdisk that does not survive a reboot, so everything that happens next — and much of what happened before — is gone the moment the host restarts. Pointing syslog AT a collector is the same command with a different value, and is not read here.",
+    ruleType: "pattern_match",
+    conditions: [
+      // MEASURED AS A GAP. `esxcli system syslog config set --loghost=''` was probed
+      // against the whole library and reached NOTHING. It does not belong in a rule
+      // that already exists: `Cloud Logging Disabled or Deleted` is scoped to cloud
+      // control-plane vocabulary — StopLogging, DeleteTrail, diagnosticSettings/delete —
+      // and an ESXi shell command is not that; putting it there would title an ESXi
+      // finding as a cloud one, the same mistake as the `systemctl` branch removed from
+      // "Windows Service Installed (7045)" two releases ago.
+      //
+      // LOCKDOWN MODE IS DELIBERATELY NOT HERE, and finding that out is why this rule is
+      // narrower than its first draft. `[esx.audit.lockdownmode.disabled]` also reached
+      // nothing on the probe, so the draft covered it — and `Hypervisor Shell or SSH
+      // Access Enabled` turned out to carry `lockdown[\s_-]?mode … disabl` already. It
+      // missed only because `vobd`, the daemon that writes ESXi's own audit events, was
+      // not in its list of hypervisor markers; fixing that one token made it fire. Two
+      // rules on one event would have been a second alert saying the same thing, which
+      // the multiplicity bench measures and `rules:healthy` would have reported.
+      //
+      // DIRECTION IS THE WHOLE CLAIM. `--loghost=''` and `--loghost=udp://10.0.0.20:514`
+      // are the same command and only the value says which happened, so an empty value
+      // is required, in the spellings a host and a config-management tool write it.
+      { field: "message", operator: "regex", value: "(?i)syslog[^\\n]{0,40}(?:config[^\\n]{0,20})?(?:set[^\\n]{0,20})?--?loghost[\\s=]{1,3}(?:\"\"|''|<?none>?|\\s*$)" },
+      { field: "message", operator: "regex", value: "(?i)(\\besx[\\w-]{0,14}|\\bvCenter\\b|\\bvSphere\\b|\\bhostd\\b|\\bvobd\\b|\\bvpxa\\b|\\bvpxd\\b|\\bvmkernel\\b)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Defense Evasion",
+    alertTitle: "A Hypervisor Host Stopped Shipping Its Logs",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1562.001"],
+  },
+  {
+    name: "Administrator Was Granted Over the Whole Virtual Estate",
+    description: "A vCenter permission was created with the Administrator role on a datacenter, folder or the root object, propagating down. That is every VM, every datastore and every host in one grant — the console equivalent of handing over the business. A read-only grant, a backup product's own role, and a permission being removed are not read here.",
+    ruleType: "pattern_match",
+    conditions: [
+      // MEASURED AS A GAP. vCenter's `PermissionAddedEvent` — "Permission created for
+      // CORP\\contractor on Datacenters with role Administrator, propagating" — was
+      // probed against the whole library and reached NOTHING. The library reads this
+      // technique in three other vocabularies (`Azure Global Administrator Role
+      // Assigned`, `GCP Privileged IAM Role Granted`, AWS admin policy attachment) and
+      // not in the one that governs the hypervisors a small business actually owns.
+      //
+      // THE ROLE IS THE FINDING, not the grant. vCenter permissions are created all the
+      // time: a backup product installs its own role at setup, monitoring gets
+      // Read-only, and an operator gets Virtual Machine Power User. Administrator on a
+      // datacenter or the root folder is the one that is equivalent to owning the
+      // estate, so the role name is required beside the event rather than inferred
+      // from it. `propagate` is read where present because a non-propagating grant on
+      // one VM is a smaller thing than the same grant on everything beneath a folder.
+      { field: "message", operator: "regex", value: "(?i)(permission[^\\n]{0,24}(?:\\badded|\\bcreated|\\bupdated|\\bgranted)|PermissionAdded|PermissionUpdated|\\bgrant\\w{0,3}[^\\n]{0,24}permission)[^\\n]{0,120}\\brole[\\s:=]{1,3}\"?(?:Administrator|Admin)\\b" },
+      { field: "message", operator: "not_regex", value: "(?i)(\\bremoved\\b|\\bdeleted\\b|\\brevoked\\b|PermissionRemoved|\\bfailed\\b|\\bdenied\\b|no[\\s_-]permission)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Privilege Escalation",
+    alertTitle: "Administrator Was Granted Over the Whole Virtual Estate",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1098"],
+  },
+  {
+    name: "An Unsigned Package Was Installed on the Hypervisor",
+    description: "A VIB was installed on an ESXi host with its signature check skipped or forced. A VIB runs as part of the hypervisor itself, below every guest and below every endpoint agent in the business, and `--no-sig-check` is how an unsigned one gets on. VMware's own patches are signed, so ordinary patching never needs the flag.",
+    ruleType: "pattern_match",
+    conditions: [
+      // MEASURED AS A GAP. `esxcli software vib install -v /tmp/evil.vib
+      // --no-sig-check --force` was probed against the whole library and reached
+      // NOTHING — not the hypervisor rules, not the package-manager rules, not the
+      // unsigned-binary rules, which read Windows Authenticode and Linux package
+      // signatures and know nothing of VIBs.
+      //
+      // This is the most privileged persistence available on a virtualised estate:
+      // code inside the hypervisor survives guest rebuilds, is invisible to every
+      // in-guest agent, and reads the memory of every VM. The flag is the finding —
+      // VMware signs its own patches, and VMware Lifecycle Manager never passes
+      // `--no-sig-check`, so a normal patch run is quiet by construction. `--force`
+      // is read beside it because it is the other half of the same bypass, and both
+      // spellings (`-f`, `--force`) appear in the published write-ups.
+      //
+      // THE DRY-RUN EXCLUSION HAD TO BE NARROWED, and the mutation pass is what said
+      // so: `dry[\s_-]?run` excused `--dry-run=false`, which states the opposite — it
+      // is NOT a dry run — so appending that flag would have made an unsigned install
+      // unreadable. It now excuses a dry run only where the value does not deny it.
+      { field: "message", operator: "regex", value: "(?i)(vib[\\s_-]{0,2}install|software[\\s_-]{0,2}vib|localcli[^\\n]{0,30}vib)[^\\n]{0,120}(--no-sig-check|--?force\\b|--maintenance-mode\\s+false)" },
+      { field: "message", operator: "not_regex", value: "(?i)(\\bfailed\\b|\\berror\\b|\\bdenied\\b|signature[\\s_-]verification[\\s_-]ok|dry[\\s_-]?run(?![\\s=:]{1,3}(?:false|0|no))\\b)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Persistence",
+    alertTitle: "An Unsigned Package Was Installed on the Hypervisor",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1543"],
+  },
+  {
     name: "Network Device Administrator Account Created",
     description: "A new administrative account was created on a firewall, router or switch. The library reads admin login FAILURES on these devices, their config being exported, and default credentials being used — and not somebody granting themselves a permanent way back in. An account added at the highest privilege level is how an intruder survives the password reset that follows an incident.",
     ruleType: "pattern_match",
@@ -512,6 +612,124 @@ export const RULES_PACK02: SeedRule[] = [
     outputSeverity: "high",
     outputCategory: "Defense Evasion",
     alertTitle: "Azure Conditional Access Policy Disabled",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1556.006"],
+  },
+  {
+    name: "Somebody Signed In With a Device Code",
+    description: "A successful sign-in that used the OAuth device-code flow against the Windows authentication broker — the client that holds a device's Primary Refresh Token. Device-code phishing works by sending a victim a real Microsoft sign-in page and a short code, so the sign-in that results is genuine, from the attacker's machine, and carries no failed password. Device-code sign-ins by Azure CLI or PowerShell are deliberately NOT read here: `az login --use-device-code` on a headless server is an ordinary engineering workflow.",
+    ruleType: "pattern_match",
+    conditions: [
+      // MEASURED AS A GAP. A successful Entra sign-in carrying
+      // `"authenticationProtocol":"deviceCode"` and `appDisplayName: Microsoft
+      // Authentication Broker` was probed against the whole library and reached
+      // NOTHING. Device-code phishing is the commonest Entra account-takeover
+      // technique in the field: the victim is sent a genuine Microsoft page and a
+      // nine-character code, so there is no credential to guess, no lookalike domain
+      // to block, and the resulting sign-in is a SUCCESS from an address the user has
+      // never used. None of the sign-in rules read the protocol at all.
+      //
+      // The protocol is in the vendor's document rather than the composed message, and
+      // a positive condition on `message` searches message AND the raw line, so this
+      // reads it on both ingest paths. The third branch is for products that flatten
+      // the flow into prose.
+      { field: "message", operator: "regex", value: "(?i)(authenticationProtocol[\"':\\s]{1,4}\"?deviceCode|grant_?type[\"'=:\\s]{1,4}\"?(?:urn:ietf:params:oauth:grant-type:)?device_?code|\\bdevice[\\s_-]?code\\b[^\\n]{0,24}(?:\\bflow|\\bgrant|\\bauth|sign[\\s_-]?in))" },
+      // THE CLIENT IS THE DISCRIMINATOR, and the reason this is not an alert cannon.
+      // Device code is a legitimate flow for input-constrained devices, and the corpus
+      // proves it: a warehouse scanner signing in through the Intune Company Portal is
+      // the shape it was designed for, and it stays quiet here. What has no routine
+      // explanation is the AUTHENTICATION BROKER — the client that acquires a device's
+      // Primary Refresh Token — being driven through a flow whose whole purpose is to
+      // authenticate on a machine other than the one the user is holding. That pairing
+      // is what the published phishing kits use.
+      //
+      // Azure CLI, Azure PowerShell and Visual Studio Code were considered and left
+      // out on purpose: engineers run `az login --use-device-code` on headless servers
+      // every day, and reading those app ids would raise an alert on each one. The app
+      // GUIDs are matched beside the display names because a tenant exporting raw
+      // sign-in logs gets the id, not the name.
+      { field: "message", operator: "regex", value: "(?i)(Microsoft[\\s_-]Authentication[\\s_-]Broker|29d9ed98-a469-4536-ade2-f981bc1d605e|Microsoft[\\s_-]Device[\\s_-]Registration[\\s_-]Client|01cb2876-7ebd-4aa4-9cc9-d28bd4d359a9)" },
+      // A PENDING DEVICE CODE IS NOT A SIGN-IN. The flow polls while it waits, and
+      // every poll is logged as a failure with errorCode 50199 (CmsiInterrupt) or
+      // 70016 (authorization_pending). Those are the records a victim produces while
+      // reading the phishing mail, and alerting on them would fire on the attempt
+      // rather than the takeover — and on every abandoned attempt forever. The same
+      // three codes were simultaneously removed from `Password Spray`, which had been
+      // counting them as guesses at a password.
+      { field: "message", operator: "not_regex", value: "(?i)((errorCode=|resultType[\"':\\s]{1,4}\"?)(50199|70016|50059|65001|50125)\\b|authorization_pending|\\bFAILED\\b[\\s_-]sign[\\s_-]?in)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Initial Access",
+    alertTitle: "A Device-Code Sign-In Reached the Authentication Broker",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1078.004"],
+  },
+  {
+    name: "An Outside Partner Was Given Administrative Control of This Tenant",
+    description: "A delegated administration relationship with an outside partner was created or approved, which hands that partner's staff administrative roles in this tenant. This is how a Microsoft reseller legitimately supports a customer, and also how an attacker who has compromised one partner reaches every tenant that partner serves. Terminating a relationship is not read here.",
+    ruleType: "pattern_match",
+    conditions: [
+      // MEASURED AS A GAP. `Approve delegated admin relationship request` was probed
+      // against the whole library and reached NOTHING — no rule in the library reads
+      // partner delegated administration in any spelling, although it is the single
+      // broadest grant a tenant can make: the partner's own staff get roles here, and
+      // the audit trail for what they do lives in THEIR tenant, not this one. One
+      // compromised reseller reaches every customer at once, which is what made the
+      // 2020 and 2023 campaigns against Microsoft partners effective.
+      //
+      // Both sides of the handshake are read: the customer approving a request, and
+      // the relationship being created. Legacy DAP (`Add partner`) is included because
+      // tenants that never migrated still carry it, and it is strictly more powerful.
+      { field: "message", operator: "regex", value: "(?i)((\\bapprov|\\baccept|\\bcreat|\\badd|\\bactivat)[a-z]{0,4}[^\\n]{0,32}(delegated[\\s_-]admin|partner[\\s_-]relationship|delegated[\\s_-]administrative)|delegated[\\s_-]admin(?:istrator)?[\\s_-]relationship[^\\n]{0,40}(\\bapproved|\\bcreated|\\bactive)|\\bGDAP\\b[^\\n]{0,40}(\\bapprov|\\bcreat|\\bgrant|\\bactiv))" },
+      // THE OPPOSITE EVENT MUST NOT RAISE THIS ALERT. `Terminate delegated admin
+      // relationship` and the expiry notices share every noun with the grant, and a
+      // customer cutting a partner loose is the good news. The same mistake is already
+      // recorded elsewhere in this library as a rule that fired on the state it exists
+      // to protect — `rules:healthy` exists because of that class.
+      { field: "message", operator: "not_regex", value: "(?i)(\\bterminat|\\bremov|\\brevok|\\bdelet|\\bexpir|\\bdeclin|\\breject|\\bend(?:ed|ing)?\\b)[a-z]{0,4}[^\\n]{0,32}(delegated[\\s_-]admin|partner[\\s_-]relationship)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Initial Access",
+    alertTitle: "An Outside Partner Now Has Administrative Control",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1199"],
+  },
+  {
+    name: "Tenant-Wide Authentication Policy Weakened",
+    description: "Security Defaults switched off, or an authentication method disabled for the whole tenant. Both remove a control from every account at once, which is quieter than disabling MFA on one user and affects everyone. Enabling a method or turning Security Defaults on is not read here.",
+    ruleType: "pattern_match",
+    conditions: [
+      // MEASURED AS A GAP, twice. `Disable Security Defaults` and
+      // `Authentication Methods Policy Updated` (Microsoft Authenticator switched from
+      // enabled to disabled) were both probed against the whole library and reached
+      // NOTHING. Three rules looked like they should have read them and none does:
+      // `Azure AD Conditional Access Policy Disabled` is scoped to conditional-access
+      // policies, which Security Defaults is not; `MFA Requirement Removed from a User
+      // Account` needs an MFA noun beside the verb and is about one account; and the
+      // Okta tenant-wide case it does cover is written in Okta's vocabulary.
+      //
+      // Adding a branch to the conditional-access rule was the wrong fix for the same
+      // reason a `systemctl` branch was removed from "Windows Service Installed (7045)"
+      // last release: the alert title would then name a policy type the record is not.
+      //
+      // DIRECTION IS REQUIRED, not just the words. An authentication-methods policy
+      // record carries both the old and the new state, so `policy … disabled` matches
+      // a method being ENABLED just as well — the record reads
+      // `"oldValue":"\"state\":\"disabled\"","newValue":"\"state\":\"enabled\""` — and a
+      // tenant turning Authenticator ON would have raised this. The branch therefore
+      // requires `newValue` between the policy and the word, which is the only part of
+      // the record that says which way it went.
+      { field: "message", operator: "regex", value: "(?i)((\\bdisabl|\\bdeactivat|turn\\w{0,3}[\\s_-]off)[a-z]{0,4}[^\\n]{0,24}security[\\s_-]?defaults|security[\\s_-]?defaults[^\\n]{0,60}(\\bdisabled\\b|\\bfalse\\b|\\boff\\b)|authentication[\\s_-]?methods?[\\s_-]?polic[a-z]{0,3}[^\\n]{0,160}newValue[^\\n]{0,48}disabl)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Defense Evasion",
+    alertTitle: "An Authentication Control Was Switched Off for the Whole Tenant",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1556.006"],
   },
@@ -2034,7 +2252,19 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
       // tail because hosts are named esxi01 and esxi-prod-02, and a bare
       // \bESXi\b fails on both: the first draft missed `vim-cmd
       // hostsvc/enable_ssh` on esxi01 for exactly that reason.
-      { field: "message", operator: "regex", value: "(?i)(\\bESXi[\\w-]{0,14}|\\bvCenter\\b|\\bvSphere\\b|\\bhostd\\b|\\bvpxa\\b|\\bvpxd\\b|\\bvmkernel\\b|\\bProxmox\\b|\\bpvedaemon\\b|\\bpveproxy\\b|Hyper-V|\\bXenServer\\b|\\bNutanix\\b|\\bAHV\\b)" },
+      // AND THE AUDIT CHANNEL THE HOST ITSELF WRITES WAS NOT IN THE LIST. ESXi records
+      // its own security audit through `vobd`, as `[esx.audit.ssh.enabled] SSH access
+      // has been enabled` — the canonical form of the very event this rule is named
+      // for. It missed, on both ingest paths, because `vobd` is not a hypervisor marker
+      // here and the line contains no other one: a host called `esx01` does not match
+      // `\bESXi`, which needs the letter i. The hostd spelling of the same fact fired,
+      // so the rule looked healthy while the vendor's own audit event went unread.
+      //
+      // `\besx[\w-]` replaces `\bESXi[\w-]` for the same reason the comment below
+      // records for the tail: hosts are named esx01 and esx-prod-02 at least as often
+      // as esxi01, and the scoping condition is ANDed with the shell/SSH vocabulary
+      // below, so widening it cannot fire on its own.
+      { field: "message", operator: "regex", value: "(?i)(\\besx[\\w-]{0,14}|\\bvCenter\\b|\\bvSphere\\b|\\bhostd\\b|\\bvobd\\b|\\bvmkwarning\\b|\\bvpxa\\b|\\bvpxd\\b|\\bvmkernel\\b|\\bProxmox\\b|\\bpvedaemon\\b|\\bpveproxy\\b|Hyper-V|\\bXenServer\\b|\\bNutanix\\b|\\bAHV\\b)" },
       { field: "message", operator: "regex", value: "(?i)((?:TSM-)?SSH\\b[^\\n]{0,70}(?:\\benabl|\\bstarted|\\bturned\\s+on|session\\s+was\\s+opened)|vim-cmd\\s+hostsvc/(?:enable|start)_(?:ssh|esx_shell)|esxcli\\s+system[^\\n]{0,60}(?:TSM|shell)|ESXi\\s?Shell[^\\n]{0,50}(?:\\benabl|\\bstarted|\\baccess)|\\bDCUI\\b[^\\n]{0,50}\\benabl|Shell[\\s_-]?access[^\\n]{0,40}\\benabl|lockdown[\\s_-]?mode[^\\n]{0,40}(?:\\bdisabl|\\bexit|\\bnormal))" },
     ],
     ruleLogic: { threshold: 1 },

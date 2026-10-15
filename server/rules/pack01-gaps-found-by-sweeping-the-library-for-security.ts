@@ -361,8 +361,24 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     name: "Brute Force - 5 Failed Logins in 5 Minutes",
     description: "Detects potential brute force attacks based on multiple failed authentication attempts from the same source",
     ruleType: "threshold",
+    // THE COLUMNS, NOT THE PROSE. This rule read `message` for the words
+    // "failed login" ADJACENT, and measured against the 3,255-record corpus it
+    // reached 9 of the 93 records that are an authentication failure by column
+    // — because those 93 come from 55 different parsers and carry 81 distinct
+    // message prefixes. "Authentication failure for user jdoe", "An account
+    // failed to log on", "sign-in failure", "Invalid credentials supplied":
+    // one regex cannot be every vendor's sentence, which is the whole reason
+    // the normalizer fills `event.outcome` and `category` in the first place.
+    //
+    // 9 -> 94. The prose condition is replaced rather than kept alongside,
+    // because the conditions of a threshold rule are ANDed — keeping both would
+    // have made the rule stricter, not broader. Measured before replacing: of
+    // the 9 the regex matched, 8 are in the structured set, and the 1 that was
+    // not is a failed sudo whose outcome the authlog parser did not state —
+    // fixed in the same change, so nothing the regex reached is lost.
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bfailed|\\binvalid|\\bincorrect)\\s+(\\blogin|\\blogon|\\bauth|\\bpassword)" },
+      { field: "event.outcome", operator: "equals", value: "failure" },
+      { field: "category", operator: "contains", value: "auth" },
     ],
     ruleLogic: { threshold: 5, groupBy: "sourceIp" },
     timeWindowMinutes: 5,
@@ -376,8 +392,13 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     name: "Brute Force - 20 Failed Logins in 10 Minutes (Critical)",
     description: "Aggressive brute force attack with high volume of failed attempts",
     ruleType: "threshold",
+    // Same change as its 5-in-5 sibling above, and for the same measurement:
+    // the prose regex reached 9 of 93 authentication failures. Only the
+    // threshold and window differ between the two rules, so only they should
+    // differ in how they recognise a failed login.
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bfailed|\\binvalid)\\s+(\\blogin|\\blogon|\\bauth|\\bpassword)" },
+      { field: "event.outcome", operator: "equals", value: "failure" },
+      { field: "category", operator: "contains", value: "auth" },
     ],
     ruleLogic: { threshold: 20, groupBy: "sourceIp" },
     timeWindowMinutes: 10,
@@ -425,7 +446,22 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // the parser's spelling is inert for every customer using the other path —
       // measured here: 500121 was still counted as a spray attempt on the pushed
       // path while being correctly excluded on the parsed one.
-      { field: "message", operator: "not_regex", value: "(?i)(errorCode=|resultType[\"':\\s]{1,4}\"?)(50058|50072|50074|50076|50079|50097|50125|50129|50140|50158|500121|53000|53001|53002|53003|53004)\\b" },
+      //
+      // THREE MORE OF THE SAME CLASS, found by replaying Entra sign-ins written for
+      // an unrelated probe. Each is an interrupt or a re-authentication demand, and
+      // each was counted as an attempt to guess a password:
+      //
+      //   50199  CmsiInterrupt — additional confirmation required. This is also what
+      //          the DEVICE CODE flow emits while it waits for the user to finish, so
+      //          every device-code sign-in in the estate fed this rule.
+      //   50173  FreshTokenNeeded — the grant was revoked or the password was changed,
+      //          so the client must authenticate again. The password-change deadline
+      //          case the paragraph above describes, in Entra's own vocabulary.
+      //   50143  Session mismatch — reauthentication required.
+      //
+      // Measured on three benign records from one office address: all three were
+      // counted, and ten distinct users is this rule's threshold, at CRITICAL.
+      { field: "message", operator: "not_regex", value: "(?i)(errorCode=|resultType[\"':\\s]{1,4}\"?)(50058|50072|50074|50076|50079|50097|50125|50129|50140|50143|50158|50173|50199|500121|53000|53001|53002|53003|53004)\\b" },
       // THE SAME ARGUMENT, IN WINDOWS' VOCABULARY. Entra says it in a numeric
       // errorCode and was excluded above; Windows says it in the Status of a
       // 4625, and was not. Measured: a 4625 carrying `Status: 0xC0000193` — a

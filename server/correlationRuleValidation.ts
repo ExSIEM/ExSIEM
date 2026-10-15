@@ -21,9 +21,8 @@
  * reads compileRule's `case` labels from source and requires the two to agree.
  */
 import { z } from "zod";
-import { isSafeRegex } from "./customParserEngine";
 import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
-import { rejectedRegexConditions } from "./realtimePipeline";
+import { rejectedRegexConditions, safeRegex } from "./realtimePipeline";
 import { reportTechniqueIds, unknownTechniqueWarning } from "./mitreTechniqueIds";
 
 /** Every operator realtimePipeline.compileRule has a case for. */
@@ -64,7 +63,13 @@ export function inertConditionIssues(conds: unknown): ConditionIssue[] {
       out.push({ index, field, operator, message: `Condition ${index} (${field} ${operator}): the value is empty, so this condition ${effect}. Give it a value or remove it.` });
       return;
     }
-    if ((operator === "regex" || operator === "not_regex") && !isSafeRegex(value)) {
+    // The ENGINE's gate (realtimePipeline.safeRegex: the nested-quantifier shape
+    // walk plus an execution budget), not customParserEngine.isSafeRegex, whose
+    // extra quantifier-count limit refuses `login.*from.*different.*country` —
+    // the shape ~1,700 shipped rules use, safe at the engine's 4 KB cap — so a
+    // shipped rule could not be re-saved from the editor after a one-field edit
+    // (2026-10-13). The restore route already judged by the engine's gate.
+    if ((operator === "regex" || operator === "not_regex") && safeRegex(value) === undefined) {
       out.push({ index, field, operator, message: `Condition ${index}: unsafe or invalid regex pattern` });
     }
   });

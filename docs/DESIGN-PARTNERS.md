@@ -34,12 +34,17 @@ production code paths end-to-end):
 
 | Claim | Measured |
 |---|---|
-| Sustained ingest on a 4-vCPU VM, zero-loss verified | 19,025 events/s (~1.6B/day) |
-| Cold storage footprint (AES-256-GCM encrypted Parquet) | 41.4 bytes/event (17.6× compression) |
+| Sustained ingest on one 4-vCPU node sharing its box with PostgreSQL, zero-loss verified | 7,363 events/s (~640M/day; 19,025 on the earlier 2.583.0 VM — different hardware) |
+| Cold storage footprint (AES-256-GCM encrypted Parquet) | 41.5 bytes/event (17.6× compression) |
 | Cost to retain 1 **billion** events for a month, S3 list price | $0.95 |
-| 95-day investigation across all three tiers | ~0.7 s p50 |
+| 95-day investigation across all three tiers | 0.46–0.66 s p50 |
+| Detection latency, event in → alert queryable | 13.7 ms p50 |
+| False positives over a benign day, 1,276 rules | 0.00 % |
 
-**Depth you can audit**: 3,888 parsers, 1,319 ATT&CK-mapped detection rules, 52
+Which of these transfer to your hardware, and what to measure before promising more:
+[WHAT-TO-PROMISE.md](WHAT-TO-PROMISE.md).
+
+**Depth you can audit**: 3,888 parsers, 1,325 ATT&CK-mapped detection rules, 52
 SOAR playbooks, UEBA, Sigma import, OTLP in/out, Splunk HEC/CEF/LEEF egress,
 multi-tenancy, compliance packs — and every line of it is open source, developed
 through 500+ adversarially-reviewed pull requests with a 1,219-invariant security
@@ -74,7 +79,7 @@ regression gate on every change. The engineering log is public in the
 curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 
 # Or Docker on any host:
-git clone https://github.com/Arkus626/ExSIEM-fixed.git && cd ExSIEM-fixed
+git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
 bash scripts/quickstart.sh
 ```
 
@@ -107,5 +112,5 @@ shadow mode and judge it on behavior.
 
 ## Contact
 
-Open an issue or discussion on GitHub: **github.com/Arkus626/ExSIEM-fixed** — or
+Open an issue or discussion on GitHub: **github.com/ExSIEM/ExSIEM-fixed** — or
 reach the maintainer directly (contact in the repo profile).

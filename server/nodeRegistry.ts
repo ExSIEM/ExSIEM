@@ -645,7 +645,10 @@ export function registerNodeRegistryRoutes(app: Express): void {
         return "info";
       };
 
-      const rows = logs.map((entry) => {
+      const rows = logs.map((entryIn) => {
+        // The forwarder sends the writer's full entry; the declared body type
+        // names only the seven columns this receiver used to keep.
+        const entry = entryIn as Record<string, any>;
         // Coerce a malformed/Invalid-Date timestamp to now. An Invalid Date is
         // truthy, so `entry.timestamp ? new Date(...)` alone would let it through
         // and Drizzle's toISOString() would throw RangeError, failing the whole
@@ -661,6 +664,19 @@ export function registerNodeRegistryRoutes(app: Express): void {
           category: entry.category ?? "forwarded",
           message: entry.message ?? "",
           sourceIp: entry.sourceIp,
+          // The node already parsed, normalized and scored the row before
+          // forwarding it; this receiver kept only seven of its columns and
+          // threw away the destination, port, protocol, action, user, IOCs and
+          // the whole normalized document (D1, 2026-10-14). Everything the
+          // forwarder sent is kept, port-clamped as the writer would.
+          destinationIp: typeof entry.destinationIp === "string" ? entry.destinationIp : undefined,
+          port: Number.isInteger(Number(entry.port)) && Number(entry.port) >= 0 && Number(entry.port) <= 65535 ? Number(entry.port) : undefined,
+          protocol: typeof entry.protocol === "string" ? entry.protocol.slice(0, 50) : undefined,
+          action: typeof entry.action === "string" ? entry.action.slice(0, 100) : undefined,
+          user: typeof entry.user === "string" ? entry.user.slice(0, 255) : undefined,
+          threatScore: typeof entry.threatScore === "number" ? entry.threatScore : undefined,
+          iocs: Array.isArray(entry.iocs) ? entry.iocs.filter((x: unknown) => typeof x === "string").slice(0, 200) : undefined,
+          normalizedPayload: entry.normalizedPayload && typeof entry.normalizedPayload === "object" && !Array.isArray(entry.normalizedPayload) ? entry.normalizedPayload : undefined,
           rawPayload: entry.rawPayload ?? {},
           sourceAgentType: "direct_api" as const,
           ingestBatchId: randomUUID(),

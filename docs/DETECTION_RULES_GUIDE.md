@@ -125,6 +125,14 @@ complete):
 Notes:
 - An unknown operator never matches: the engine logs the rule as effectively
   disabled when it compiles it (it used to alias to `contains`).
+- A list field (`email_from`, `email_to`, `event_type`, `event_category`,
+  `host_ip`, `registry_data`, `attachment_name`, `tags`, and the catalogued
+  dotted names behind them) matches by **member** with the positive operators;
+  a negation or a grouping on a list is refused at save, because vendor-supplied
+  list content must never satisfy a negation and suppress an alert.
+- A `regex` / `not_regex` pattern is judged by the engine's own safety gate
+  (nested-quantifier shape plus an execution budget, with the input capped at
+  4 KB). The multi-anchor `a.*b.*c` shape the shipped rules use is accepted.
 - A condition on a field the event does not carry does not match — there is no
   fallback to `message`. Write a `message` condition when you mean the message.
 
@@ -583,4 +591,19 @@ condition (`not_equals`, `not_contains`, `not_regex`, `not_in`) instead of being
 dropped — and equality inside a negation stays exact, since a widened filter
 suppresses alerts; and a field name the data-field catalogue knows (`action`,
 `event.outcome`, `source`) is kept as itself rather than folded into `message`.
+
+**A Sigma field name is mapped through ExNorm** (`shared/exnorm.ts`), so a rule
+lands on the field it names: `CommandLine` → `cmdline`, `Image` →
+`process_path`, `ParentImage` → `parent_process_path`, `DestinationPort` and
+`dst_port` → the `port` column, `EventID` → `event_id`, `LogonType` →
+`logon_type`, `ServiceName` → `service_name`, `User` → the `user` column. Before
+the 2026-10-14 audit every one of these folded into `message`, so `DestinationPort: 4444`
+matched any 4444 in the text (a pid, a byte count) and `Image|endswith` could not
+tell the image from its parent. On such a field a plain `Field: value` is what
+Sigma says it is — exact, case-insensitive — not a substring: a number is
+`equals`, a string an anchored case-insensitive regex. A spelling ExNorm does
+not know (`OriginalFileName`, `Hashes`) still falls to `message`, where the
+substring match remains the recall-favouring choice. The exporter writes the
+Sigma-conventional spelling back (`cmdline` → `CommandLine`, `process_path` →
+`Image`), so a round trip is exact.
 

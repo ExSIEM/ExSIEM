@@ -690,20 +690,27 @@ pm2 monit
 
 ### High-EPS ingest (staging-table mode)
 
-Past roughly 25k sustained events/sec on one node, enable staging-table
-ingest in `.env`:
+When senders are being held back by index maintenance on `security_logs`
+(bursts, many agents flushing at once), enable staging-table ingest in `.env`:
 
 ```bash
 SYSLOG_STAGING_TABLE=true
 ```
 
 COPY then lands in an unlogged, index-free staging table and a background
-drain moves rows into the indexed `security_logs` table (measured 9.5k →
-72k EPS on the same 4-vCPU host — see BENCHMARKS.md). The trade-off: rows
-still in staging when PostgreSQL crashes are lost (unlogged tables are
-truncated by crash recovery), and new rows become query-visible after a
-short drain lag (≤ ~1s at defaults). Tuning knobs and the full durability
-contract: `docs/CONFIGURATION.md` → "High-Throughput Ingest".
+drain moves rows into the indexed `security_logs` table. Measured on one
+4-vCPU host (BENCHMARKS.md §2): COPY accepts **41–43k rows/s** into staging
+against 6.9–7.6k on the direct path, so a 100k-row burst is taken in 2.4 s
+instead of 13 s — but the drain then pays the index maintenance the COPY
+skipped, at the direct path's rate, so **end to end the mode persisted
+3.9–6.7k EPS on that host, no more than the default path**. What it buys is
+burst absorption and sender latency, not a higher sustained ceiling; that
+ceiling is the indexed table, and scaling it means a faster disk, fewer
+indexes, or more database. The trade-off: rows still in staging when
+PostgreSQL crashes are lost (unlogged tables are truncated by crash
+recovery), and new rows become query-visible after a short drain lag
+(≤ ~1s at defaults). Tuning knobs and the full durability contract:
+`docs/CONFIGURATION.md` → "High-Throughput Ingest".
 
 ## Troubleshooting
 

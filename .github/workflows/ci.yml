@@ -433,6 +433,41 @@ jobs:
       # the PM2 file, the login field, the ports, the secrets each path needs.
       - name: Install documents say what runs
         run: npx tsx tests/install-docs-say-what-runs.test.ts
+      # List fields match by member under their ExNorm short names, the save-time
+      # regex gate is the engine's, backtest and live agree at threshold 1, one
+      # alert score scale, ExQL compares level to stored values only.
+      - name: Rule engine reads what the picker offers
+        run: npx tsx tests/short-names-regex-gate-and-score-scale.test.ts
+      # A task's assignments are an ordered list that self-heal stays inside;
+      # Ask AI availability and the task test say why a call is refused.
+      - name: AI plane escalation and availability
+        run: npx tsx tests/ai-plane-escalation-and-availability.test.ts
+      # The benchmark harnesses measure the shipped path: the cluster drill
+      # declares DB_CLUSTER_NODE_COUNT to every node, the ingest worker runs the
+      # staging flusher and counts after staging drains, the case bench creates
+      # the gamification table the resolve path credits into.
+      - name: Benchmark harnesses run the shipped path
+        run: npx tsx tests/bench-harnesses-run-the-shipped-path.test.ts
+      # One spelling, one field: the base segment reads a dotted name whole, a
+      # hyphenated ExNorm spelling parses in where, an unreadable leaf refuses
+      # the query, every operator is implemented on a document path, and the
+      # canonical name of a column-backed field reads the column on both engines.
+      - name: ExQL reads a field the same way everywhere
+        run: npx tsx tests/exql-reads-a-field-the-same-way-everywhere.test.ts
+      # A record normalizes the same whatever shipped it: Windows IpAddress and
+      # nested event_data land, a process path is the executable and its basename
+      # the name, user and user.name agree, wrong-meaning keys are gone, every
+      # declared spelling is read at ingest, one verdict vocabulary, and the
+      # Sigma importer maps to the field rather than to message.
+      - name: A record normalizes the same whatever shipped it
+        run: npx tsx tests/a-record-normalizes-the-same-whatever-shipped-it.test.ts
+      # A document predicate holds on every tier: the normalized document reaches
+      # ClickHouse and comes back from Parquet under the name the writer uses,
+      # the residual pass evaluates np.* against it with the hot tier's array
+      # and negation semantics, and a row with no document is refused and
+      # counted in the plan rather than passed unevaluated.
+      - name: A document predicate holds on every tier
+        run: npx tsx tests/a-document-predicate-holds-on-every-tier.test.ts
       # Source-aware discovery registers only ExQL-queryable, typed, capped
       # fields; the extraction/inference machinery is pure and pinned here.
       - name: Field discovery (path extraction, type inference, exclusions, cap, route wiring)
@@ -1770,6 +1805,10 @@ jobs:
         run: npx tsx tests/a-field-survives-its-own-spelling.test.ts
       - name: A typed column holds a value of its type (safeProto accepted 25 of 36 non-values, safePort turned an address into its first octet)
         run: npx tsx tests/a-typed-column-holds-a-value-of-its-type.test.ts
+      - name: The brute force rule can see a failed login (it read prose and reached 9 of 93 authentication failures; 1,220 of 1,249 shipped rules match on message alone)
+        run: npx tsx tests/the-brute-force-rule-can-see-a-failed-login.test.ts
+      - name: One entity one spelling where the spec says so (Azure's WEB01 and authlog's web01 were two assets; 47 concepts were stored under more than one spelling)
+        run: npx tsx tests/one-entity-one-spelling-where-the-spec-says-so.test.ts
       - name: Seven columns that were empty on every record (41 of 91 ingest fields were populated on none of the 3,255; these seven are named by it)
         run: npx tsx tests/seven-columns-that-were-empty-on-every-record.test.ts
       - name: One direction is one grouping key (network.transport was a copy of network.protocol and held http/kerberos/modbus; Incoming and inbound were two keys; `dir` is usually a directory)

@@ -3,6 +3,280 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1387.0] - 2026-10-15
+
+### Detection — the hypervisor
+
+For a small business the ESXi host is not part of the estate, it *is* the estate: every
+server, including the domain controller and the file server, is a file on a datastore.
+Fifteen real ESXi and vCenter records — SSH enabled, root login, power-off, forced kill,
+VIB install, lockdown mode, account creation, syslog config, VMDK encryption, shell
+timeout, permission grant, datastore download — were probed against the whole rule
+library before anything was touched. Eleven were covered. Five reached nothing.
+
+- **The encryption step itself.** `openssl enc -aes-256-cbc -in …/prod-dc01-flat.vmdk
+  -out …/prod-dc01.vmdk.crypt` reached **nothing**, anywhere in the library. That is how
+  it is done on a host: ESXi ships no package manager and no toolchain, so the crews use
+  the openssl that is already there. The existing artefact branches look as though they
+  should have caught it and miss by a hair — the command says `enc`, not `encrypt`, and
+  the output extension is `.crypt` rather than `.args`, 41 characters past the `.vmdk`
+  the branch anchors on. Two artefacts are read now, both observable rather than
+  judgements: a crypto tool named beside a datastore path or a virtual disk, and a disk
+  left carrying a ransom extension. The host's own certificate work (`openssl req`,
+  `openssl x509`) names neither and is in the benign corpus.
+
+- **ESXi's own audit channel was not a hypervisor marker.** `vobd` writes
+  `[esx.audit.ssh.enabled] SSH access has been enabled` — the canonical form of the
+  event `Hypervisor Shell or SSH Access Enabled` is named for — and it missed on both
+  ingest paths, because `vobd` was not in that rule's marker list and a host called
+  `esx01` does not match `\bESXi`, which needs the letter i. The hostd spelling of the
+  same fact fired, so the rule looked healthy while the vendor's own audit event went
+  unread. Hosts are named `esx01` and `esx-prod-02` at least as often as `esxi01`.
+
+- **Lockdown mode was already owned, and the first draft of this release got that
+  wrong.** `[esx.audit.lockdownmode.disabled]` also reached nothing on the probe, so a
+  new rule covered it — and the shell/SSH rule turned out to carry `lockdown … disabl`
+  already, missing for the same one-token reason. Fixing the marker made it fire, and
+  the new rule narrowed to the fact nobody owned. Two rules on one event would have been
+  a second alert saying the same thing; the gate now pins that one event raises one.
+
+- **New rule: the host's syslog destination emptied.** After `esxcli system syslog config
+  set --loghost=''` the host keeps its log only in a ramdisk that does not survive a
+  reboot, so everything that happens next — and much of what happened before — is gone.
+  It does not belong in `Cloud Logging Disabled or Deleted`, which is cloud
+  control-plane vocabulary; putting it there would title an ESXi finding as a cloud one.
+  Direction is the whole claim, because `--loghost=''` and `--loghost=udp://…:514` are
+  the same command and only the value says which happened.
+
+- **New rule: an unsigned VIB installed.** A VIB runs as part of the hypervisor, below
+  every guest and below every endpoint agent in the business; it survives guest
+  rebuilds and can read the memory of every VM. Nothing in the library knew what a VIB
+  was — not the hypervisor rules, not the package-manager rules, not the unsigned-binary
+  rules, which read Windows Authenticode and Linux package signatures. VMware signs its
+  own patches, so the bypass flag is the finding and ordinary patching is quiet by
+  construction.
+
+- **New rule: vCenter Administrator granted on a datacenter, propagating.** Every VM,
+  every datastore and every host in one grant. The library reads this technique in three
+  other vocabularies (Entra, GCP, AWS) and not in the one that governs the hypervisors a
+  small business actually owns. The ROLE is the finding, not the grant: permissions are
+  created constantly — a backup product installs its own role at setup, monitoring gets
+  Read-only — so the role name is required beside the event.
+
+**The mass power-off loop is still deliberately not read**, and this is the second
+session to decide that. `for v in $(vim-cmd vmsvc/getallvms …); do vim-cmd
+vmsvc/power.off $v; done` is also exactly how an administrator evacuates a host before
+patching it, which is why the existing qualifier requires "all" or "every" in words and
+why `Hypervisor Mass Forced VM Termination` counts only `--type=force` kills. Adding
+`getallvms` as a qualifier to a threshold-1 critical rule would alert on every
+maintenance window. What makes the power-off an attack is the encryption that follows,
+and that is now the thing being read — the gate pins both halves of the decision so the
+reasoning survives the next person to look at the number.
+
+### Two defects in this release's own work
+
+Both were found by the mutation pass, by reverting each claim and requiring the gate to
+go red:
+
+- **`--dry-run=false` excused an unsigned VIB install.** The exclusion read the flag's
+  NAME, so appending nine characters that state the opposite — it is *not* a dry run —
+  made a signature-check bypass unreadable. It now excuses a dry run only where the
+  value does not deny it, and the bypass is a gate case.
+
+- **A negation term that could never matter, and would have been wrong if it did.**
+  `\bread[\s_-]?only\b` sat behind a positive condition that already requires the role to
+  BE Administrator, so it was decoration — and where it could bite it would have
+  swallowed the finding, because `role Administrator (was Read-only)` is a promotion.
+  Removed, with that promotion now a gate case.
+
+A third trial was **removed rather than fixed**: the term it mutated no longer exists in
+the rule, and the `new != old` guard stopped it reporting green on an injection that
+changed nothing. That is the failure mode which twice this session cleared a claim that
+was in fact untested, so the trials now assert the text actually changed, and a
+dry-check of every anchor runs before the expensive pass — it caught two more injections
+that had hit the escaped-quote trap.
+
+### Measured
+
+Gate **13,127/0** on the merged tree, **12/12** mutations red. Efficacy **1476/1477**.
+False-positive rate **0.00%** over **102,700** clean events, with nine new decoys — the
+host's certificate work, SSH disabled again, lockdown mode enabled, syslog pointed at a
+collector, a signed patch depot, a dry run, a failed install, a backup product's own
+vCenter role, a Read-only grant and a permission removed. Threshold bench clean in three
+consecutive runs. Multiplicity **1.39** over **1,342** detected techniques. Ledger: 1,311
+rules, PROVEN **790**, UNTESTED 518, dead 0, noisy 0. Prose chains 283; parser universe
+1,695/0; tsc clean.
+
+**One scenario read as missed and was not:** the vCenter rule was in the library and
+absent from the compiled snapshot, so the first efficacy run reported its scenario as
+undetected. An explicit seed inserted it and it fires on both ingest paths. That is the
+staleness the efficacy gate warns about in its own failure path, and the reason the
+number here was re-measured rather than reported.
+
+Not exercised here: a live ESXi host, Docker, or any real provider key. Every record
+above is a realistic vendor line replayed through this machine's pipeline, not a capture
+from a production host.
+
+## [2.1386.0] - 2026-10-14
+
+### Fixed
+
+- **The detection library reads prose, not the columns.** Measured over the library the seeder inserts: 1,249 correlation rules, 1,483 conditions, of which **1,450 match on `message`** and 1,220 of the rules match on `message` alone. The entire structured surface is named by five conditions. `Brute Force - 5 Failed Logins in 5 Minutes` asked for "failed" and "login" *adjacent* and reached **9 of the 93** corpus records that are an authentication failure by column — those 93 come from 55 parsers carrying 81 distinct message prefixes ("Authentication failure for user jdoe", "An account failed to log on", "sign-in failure"), and one regex cannot be every vendor's sentence. Both brute-force rules now read `event.outcome` and `category`: **9 records across 4 parsers → 94 across 55**, 86 of them resolving the group key.
+- **A failed sudo was recorded as routine.** `sudo: bob : 3 incorrect password attempts ; … ; COMMAND=/bin/cat /etc/shadow` reached storage at `level: info` with no outcome at all. Two causes in one line: a sudo line's `action` is the *command*, so the parser's failure branches never run and the outcome derivation has nothing to read; and the level test looked for fail/invalid/error/denied, none of which appears in "3 incorrect password attempts". The vocabulary that fixes it is read from the shipped rule library's own sudo-abuse rule rather than invented.
+
+### Notes
+
+- The regex was **replaced, not kept alongside** — a threshold rule's conditions are ANDed, so keeping both would have made the rule stricter. The overlap was measured first: of the 9 the regex matched, 8 are in the structured set, and the 1 that was not is the sudo record above, fixed in the same change so nothing is lost.
+- A gate that had recorded this as debt ("closing it needs the false-positive bench and therefore a database") is re-pointed: it was closed without a bench, because reading the columns asks the question the normalizer already answered.
+
+## [2.1385.0] - 2026-10-14
+
+### Detection — the Microsoft 365 tenant
+
+Fifteen Entra and Exchange records — device code, Temporary Access Pass, federation
+settings, consent, GDAP, `elevateAccess`, app secrets, Security Defaults, cross-tenant
+access, PIM, mailbox audit bypass, mailbox delegation — were probed against the whole
+rule library before anything was touched. Eleven were already covered, several by rules
+written in earlier passes. Four reached nothing. Then the **benign** counterparts were
+probed, which is where the worse finding was: two rules alert on an ordinary working day.
+
+**Four records nothing read.**
+
+- **A device-code sign-in is now read at all.** Device-code phishing is the commonest
+  Entra account takeover in the field: the victim is sent a genuine Microsoft page and a
+  short code, so there is no credential to guess, no lookalike domain to block, and the
+  sign-in that results is a *success* from the attacker's machine. No rule in the library
+  read the authentication protocol. The new rule reads the protocol **and the client**,
+  because device code is a legitimate grant for input-constrained devices: a warehouse
+  scanner enrolling through the Intune Company Portal is what it was designed for, and
+  `az login --use-device-code` on a headless build server is an ordinary engineering
+  workflow. Azure CLI and PowerShell app ids were considered and deliberately left out
+  for that reason. What has no routine explanation is the **Windows authentication
+  broker** — the client that acquires a device's Primary Refresh Token — being driven
+  through a flow whose purpose is to authenticate on a different machine. The broker
+  signing in the ordinary way is in the benign corpus, because it does that on every
+  Windows device all day; so is the pending poll (`errorCode 50199`), which is what a
+  victim produces while still reading the mail.
+
+- **A partner being given administrative control of the tenant.** `Approve delegated
+  admin relationship request` reached nothing, in any spelling, although it is the
+  broadest grant a tenant can make: the partner's own staff get roles here, and the audit
+  trail for what they do lives in *their* tenant. One compromised reseller reaches every
+  customer at once. Both sides of the handshake are read, legacy DAP included.
+  Terminating or declining a relationship shares every noun with the grant and stays
+  quiet — that is in the corpus too.
+
+- **Security Defaults switched off**, and **an authentication method disabled
+  tenant-wide**. Both remove a control from every account at once. Three rules looked as
+  though they should have read them and none does: the conditional-access rule is scoped
+  to conditional-access policies, which Security Defaults is not; the per-user MFA rule
+  needs an MFA noun beside the verb and is about one account. Adding a branch to the
+  conditional-access rule would have been the same mistake as the `systemctl` branch
+  removed from "Windows Service Installed (7045)" last release — the alert would name a
+  policy type the record is not. The authentication-method branch requires the record's
+  **new** value, because these records carry both states and a pattern reading
+  `policy … disabled` matches a method being *enabled* just as well.
+
+### Two rules that fired on an ordinary working day
+
+- **`Azure MFA Registration from Suspicious Location` fired on 100% of MFA enrolments,
+  at critical.** A previous release made this rule reachable by naming the address field
+  as vendors spell it. That fixed the wrong half: `\w{0,10}ipAddress` is satisfied by the
+  field being **present**, and every Entra audit record carries
+  `initiatedBy.user.ipAddress`. Measured — a new starter enrolling the Authenticator app
+  from the office address fired it on both ingest paths, as did the same record carrying
+  `countryOrRegion: US`. The rule next door had already made this call and written it
+  down: `Device Registration for MFA Bypass` reads an *admin* registering a method on
+  someone else's account and says of the self-service case that "a user enrolling their
+  own MFA is a new starter, and a rule that fires on that is noise every Monday". Two
+  rules on one event reaching opposite conclusions, and the louder one was wrong.
+
+  The location requirement is now a **verdict about the location** rather than a field
+  name: Okta's Behavior Detection returning New Geo-Location POSITIVE, Entra Identity
+  Protection's `unfamiliarFeatures`, or a product saying new/unusual/anomalous country in
+  so many words. POSITIVE is required because those behaviours are evaluated on every
+  sign-in and come back NEGATIVE all day — the corpus already had two decoys for exactly
+  that, and now has a third.
+
+- **`Password Spray` counted three more Entra interrupt codes as guesses at a password.**
+  The negation already excluded ten of them with the reasoning recorded; these three were
+  missing. `50199` (CmsiInterrupt) is also what the device-code flow emits while it
+  waits, so every device-code sign-in in the estate fed a **critical** rule whose
+  threshold is ten distinct users; `50173` (FreshTokenNeeded) is what a password change
+  produces for every one of that user's clients; `50143` is a session mismatch. Measured
+  on three benign records from one office address: all three were counted.
+
+### An honest loss of one scenario
+
+`MFA method registered from an unexpected country` is now reported as **MISSED** by the
+efficacy suite, and the scenario is left in place saying so. Nothing in that record names
+a country — it is a user registering a phone-app method with an address attached — and
+the only rule that "detected" it was the one that also fired on every new employee.
+Self-service registration cannot be told from a new starter without a per-tenant
+geo baseline, which the engine does not have; the fix is a home-country reference set,
+not a broader rule, and the comment above the scenario says so to whoever reads the
+number next. The Okta form, where the identity provider *has* said the location is new,
+replaces the companion scenario and is detected.
+
+### A rule two sessions fixed on the same day
+
+`Ransomware Pre-Deployment Reconnaissance` counts three of anything in its pattern inside
+thirty minutes, TENANT-WIDE, at critical — and `vssadmin list shadows /for=C:` is the
+first thing every Windows backup product does. Three servers each taking their nightly
+backup was therefore "Pre-Ransomware Deployment Reconnaissance". Another session found it
+from the same threshold-bench finding on the same day, and this release is the merge of
+both answers rather than a contest between them.
+
+**Their exclusion, kept verbatim**, because it is stricter: it requires the backup
+product or the task engine to be running *from its installed location* (Program Files,
+System32), so a copy of `VeeamAgent.exe` dropped in a temp directory is not excused. The
+exclusion this branch had read the product's name anywhere in the acting or parent field,
+which would have excused that copy.
+
+**Two branches removed, which is this branch's half**, and both were measured rather than
+judged: `Get-ItemProperty.*backup` matched a monitoring script asking when the last backup
+ran, on a record with **no parent at all** — a PowerShell transcript carries none, so the
+parent exclusion cannot reach it; and `wbadmin.*list.*backup` matches **no real
+invocation**, because Windows Server Backup's subcommands are `get versions`, `get items`
+and `get status`, never `list`. `net use … backup-server` was restored after an earlier
+revision of this branch removed it: mapping the backup share from an unknown parent is
+real reconnaissance, the routine case carries the task engine as its parent, and removing
+it would have discarded a detection the other session had just made sound.
+
+The remaining branches no longer cross a whole log line. Removing the two-token branches
+left the rule with nothing but `A.*B.*C` chains, which tipped it into the prose-chain
+audit's class — 284 against a baseline of 283, a count that may only shrink. Bounding the
+gaps answered that without an argument about the baseline, and an unanchored `.*X.*Y` is
+the degree-2 shape this repository's own ReDoS notes measure at seconds per line.
+Measured after all of it: **0 of 1,058** benign templates can feed the rule, and the three
+attack cases still fire, including ransomware naming Veeam in a path while destroying its
+backups.
+
+The intermittency is recorded rather than explained. Before the fix the rule fired in one
+run of three; afterwards one unnamed rule fired in one run of twelve, and the three
+`policy` alerts were identical in every run. The efficacy replay was the obvious suspect —
+1,472 attack records through the live pipeline immediately before the bench — and a
+direct test of that sequence came back clean twice, so it is not the explanation. What is
+not in doubt is the pattern-level exposure, which is measured from source rather than from
+a replay: three benign templates matched this rule before and none does now.
+
+## [2.1384.0] - 2026-10-14
+
+### Fixed
+
+- **One machine seen by three sensors was two assets.** Swept across every string column, 47 concepts in the 3,255-record corpus were stored under more than one spelling. The splits are *cross-source*, which is what makes them worth fixing and what rules out fixing them parser by parser: `WEB01` comes from the Azure parser while `web01` comes from authlog and syslog3164-bsd, so "everything that happened on web01" returned the Linux records and missed the Azure ones; `FIN-WS-2214.corp.example` comes from Sysmon and Cisco AMP while Defender writes it lower-cased — three endpoint products on one workstation, split in two.
+- **Folded where the specification says case does not distinguish**: hostnames (`host.name`, `host.hostname`, `source.domain`, `destination.domain`) because RFC 4343 makes DNS case-insensitive; `user.domain` and `user.target.domain` because an AD/NetBIOS domain is; the *domain half* of an email principal because RFC 5321 §2.4 makes the domain case-insensitive and the local part not; and `file.extension`, matching what `url.extension` already does. 232 records canonicalised.
+- **The vendor's casing is not lost.** Only the normalised ECS column changes — the parser's own flat `hostname` is untouched on all 3,255 records, so an asset view still shows `WIN10-FIN-04` while the column correlation reads holds one value per machine.
+
+### Deliberately not changed
+
+- **A bare username.** `APPUSER` and `appuser` differ on 18 records, but a Unix account is case-sensitive and those may be two accounts. Grouping already folds case, so what splits is a distinct count — and merging two real accounts to fix a count is the worse trade.
+- **`event.action`.** Eight concepts differ, but the column holds both the house verdict vocabulary and 49 cloud API names where the casing *is* the identifier (`ConsoleLogin`, `AssumeRole`, `GetObject`). Collapsing separators would be worse still: the Windows event-id table writes hyphenated action names that other gates pin by literal.
+
+### Verified
+
+- The rule engine was measured, not assumed. `contains`/`starts_with`/`ends_with` and grouping already fold both sides; `equals`, `not_equals` and `regex` do not — and no shipped rule does an exact or regex match on a host- or domain-like field with an upper-case literal, so no shipped rule changes verdict.
+
 ## [2.1383.0] - 2026-10-12
 
 ### Detection — the Linux server path
