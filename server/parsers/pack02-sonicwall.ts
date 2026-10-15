@@ -2539,7 +2539,11 @@ export function parseAzureADSignIn(obj: any): NormalizedLog | null {
     // reads an action carrying a `failed`/`failure` token as the outcome whatever
     // the event was about, so the field cleared here comes straight back as
     // `failure` and the brute-force rules count the interrupt again.
-    fields: { outcome: interrupted ? undefined : failed ? "failure" : "success" },
+    // The key is OMITTED rather than set to undefined, because `fields` is typed
+    // `Record<string, string | number>` and an explicit undefined does not satisfy
+    // it — tsc catches that, and it is the right complaint: "the column has no
+    // answer" is an absent key, not a key holding nothing.
+    fields: interrupted ? {} : { outcome: failed ? "failure" : "success" },
     application: p.appDisplayName,
     rawLine: JSON.stringify(obj),
     parserUsed: "azure-ad",

@@ -3,6 +3,107 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1390.0] - 2026-10-15
+
+### A failed sign-in that nobody was guessing at
+
+This one was found by an instrument rather than by reading. `tools/bench-threshold-false-positives.ts`
+never filled `normalized_payload`, so for every release it has existed it measured a world in
+which no threshold rule could read a normalised field. The hour it started filling the column
+production fills, its positive control fired for the first time — and so did both `Brute Force`
+rules, on an attack-free day, grouped by source address, at HIGH and at CRITICAL.
+
+The traffic that did it was Entra `50199`: CmsiInterrupt, the record every device-code sign-in
+emits while it waits for the user to finish, and the one a silent token refresh raises all day for
+everybody. Those two rules read `event.outcome` and `category` on purpose — a prose regex reached
+9 of 93 authentication failures, because 93 records from 55 parsers carry 81 distinct message
+prefixes — and the column they trusted was answering `failure` for three different things:
+
+* a credential that was **refused** — `50126`, a bad password, which is the attack;
+* a control that **blocked** the sign-in — `53003`, Conditional Access working;
+* an **interrupt**, which is not an answer at all.
+
+Entra's own portal files sign-ins under Success, Failure and **Interrupted**. This parser had two.
+
+**The parser, where the column was wrong.** Thirteen codes are now read as interrupts and carry no
+outcome at all: interaction required on a silent refresh (`50058`, `50140`), an MFA challenge or
+enrolment (`50072`, `50074`, `50076`, `50079`, `50158`), a device requirement (`50097`, `50129`), a
+password-reset interrupt (`50125`), and a re-authentication (`50143`, `50173`, `50199`). None says
+anything about the credential presented, and this house already spells ECS's third value as an empty
+field — `normalizeOutcomeFields` discards `unknown` because "where the record does not say whether
+the attempt succeeded, the column has no answer, and an empty field says so honestly". The same
+judgement `normalizeAction` already records for an MFA `challenge`.
+
+Read from **both** shapes, because there are two ingest paths and they spell the code differently:
+the Graph export puts a number in `status.errorCode`, diagnostic settings a string in `resultType`.
+A set keyed on one spelling is inert for every customer on the other route, and that exact asymmetry
+shipped once before in the password-spray negation.
+
+The sign-in's `action` moves with it, to `sign_in_interrupted`. That is part of the fix and not a
+tidy-up: `_deriveOutcome` reads an action carrying a `failed` token as the outcome whatever the event
+was about, so leaving it at `sign_in_failure` refilled the column that had just been cleared. The
+**message** is deliberately untouched — it still reads `FAILED sign-in: … errorCode=50199`, because
+`FAILED` there has come to mean "not a success" and two shipped rules use `^FAILED sign-in` as
+exactly that negation.
+
+**The two rules, for what genuinely failed.** A Conditional Access block refused the sign-in and a
+user denying an MFA prompt refused it; `failure` is true for both, so the parser does not
+misreport them. But neither is a credential guess, and that is a statement about brute force:
+
+* `53000`–`53004` — Conditional Access blocked it. A policy that blocks legacy authentication
+  writes one of these **per IMAP poll**, so thirty staff behind one office address produce them
+  continuously. Measured: twenty inside ten minutes, which is the critical rule's threshold exactly.
+* `500121` — the user denied the MFA prompt, which means the password was **right**. A worse finding
+  than a brute force, and the MFA-fatigue rules own it.
+* Windows `0xC0000071` / `0xC0000072` / `0xC0000193` — a password that expired, an account the
+  administrator disabled, an account that expired. In all three the platform refused the **account**
+  and the credential is beside the point. Through a Remote Desktop Gateway every session shares one
+  address, so a ninety-day expiry policy lands the whole threshold on one Monday morning.
+  `Disabled or Expired Account Still Being Used` owns that record.
+
+`0xC000006A` (bad password) and `0xC0000064` (no such user) are untouched, as is `50053`, the lockout
+a spray produces — that is the attack's own evidence. The two rules now carry identical conditions,
+and a new invariant holds them in lockstep: it was the password-spray rule being given these
+exclusions a release earlier, while its brute-force siblings read a different field and were missed,
+that let this ship at all.
+
+**The rendered 4625, which dropped the reason it failed.** Found while writing the Windows half of
+the above. Every field in the Windows parser was read by its EventData key — `SubStatus`,
+`LogonType`, `WorkstationName` — and the description Windows itself writes spells those labels with
+a space: `Sub Status:`, `Logon Type:`, `Workstation Name:`. The space breaks the key, so on the text
+shape every one of them was simply absent. Measured on this tree before the change:
+
+```
+4625 … Failure Reason: Unknown user name or bad password.
+       Status: 0xC000006D  Sub Status: 0xC000006A  …  Logon Type: 2  Workstation Name: WS07
+  ->  [EventID 4625] Account failed to log on — user=jdoe | status=0xC000006D
+```
+
+One field survived and it is the worthless one: `0xC000006D` is Windows' generic "logon failure".
+The **sub** status is the reason — `0xC000006A` bad password, `0xC0000064` no such user, `0xC0000072`
+account disabled, `0xC0000234` locked out — so a text-shaped 4625, which is what an agent forwarding
+the event description as syslog ships, could not tell a password guess from a disabled account on
+the single most common security event Windows writes. `Logon Type` went with it, and the comment
+directly above that code calls it the most-used predicate in Windows detection content.
+
+This had been found once already and patched at one call site, with a second regex beside it for
+7045's `Service Name:`. Two call sites in, the reader is the thing that is wrong, so the fix is in
+the reader and the dozens of other keys come back with it.
+
+A lookbehind guard against `\bStatus` matching the `Status` inside `Sub Status` was written for this
+and then **removed**: no record either shape can produce made it change an answer, and an assertion
+that cannot fail is the thing this repo refuses to ship.
+
+**Shown, not asserted.** Gate 938 in `tests/security-regression.test.ts` pins all three fixes, and
+its predicate is the whole rule as the engine runs it — the parsed outcome and category from the
+real ingest path, AND the negations read out of source. A gate that checked only the regexes would
+have passed while the column refilled underneath it. Ten mutations were injected and every one went
+red against a green baseline.
+
+Three decoys join the benign corpus, and they come from **one address** on purpose: every decoy
+before them varies its source per copy, which means a threshold rule grouped by `sourceIp` can never
+accumulate on any of them. A small business has exactly one public address.
+
 ## [2.1389.0] - 2026-10-15
 
 ### Fixed

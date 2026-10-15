@@ -7,9 +7,9 @@
     "policy": 3,
     "dead": 0,
     "untested": 520,
-    "accumulatesOnBenign": 23,
+    "accumulatesOnBenign": 24,
     "attackLines": 1482,
-    "benignEvents": 3225,
+    "benignEvents": 3234,
     "disabled": [
       {
         "name": "Credential Theft Followed by Privileged Action",
@@ -824,7 +824,7 @@
     "Memory Forensics Countermeasures": "UNTESTED",
     "Memory Forensics Tool Executed": "UNTESTED",
     "Metasploit Framework Activity Detected": "PROVEN",
-    "MFA Bypass or OTP Fatigue Attack": "PROVEN",
+    "MFA Bypass or OTP Fatigue Attack": "PROVEN+accumulates",
     "MFA Bypass Using Legacy Authentication Protocol": "PROVEN",
     "MFA Bypass via OTP Bot": "PROVEN",
     "MFA Fatigue Attack Detected": "PROVEN",

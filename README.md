@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1389.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,328 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1390.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,328 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -288,7 +288,9 @@ figures transfer to your hardware, which to measure first) ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1389.0)** — **The syslog header names the program; the parsers read past it.** `process.pid` was filled on 2 of 1,277 records and `process.name` on 44, while 96 state both in the RFC 3164 TAG — `sshd[48221]`, `haproxy[1847]`, `slapd[901]`, `systemd[1]` — which the three header patterns were already consuming to find the hostname and discarding. 44 → 131 and 2 → 89, across 48 programs, with the name and the pid written together or not at all.
+> **Latest (2.1390.0)** — **an Entra interrupt is not a failed password, and a rendered 4625 now says why it failed.** The hour the threshold bench began filling the normalised payload production fills, both `Brute Force` rules fired on an attack-free day — at HIGH and at CRITICAL — on the Entra interrupt every device-code sign-in emits while it waits. Fixed in the parser, where the column was wrong, and in the two rules, for the blocks and denied prompts that are failures but nobody's guess. Windows' rendered `Sub Status:` is read at last: the only code a text-shaped 4625 carried was the generic one that says nothing.
+
+> **2.1389.0** — **The syslog header names the program; the parsers read past it.** `process.pid` was filled on 2 of 1,277 records and `process.name` on 44, while 96 state both in the RFC 3164 TAG — `sshd[48221]`, `haproxy[1847]`, `slapd[901]`, `systemd[1]` — which the three header patterns were already consuming to find the hostname and discarding. 44 → 131 and 2 → 89, across 48 programs, with the name and the pid written together or not at all.
 
 > **2.1388.0** — **The field picker offered "denied" and the column held it once.** `event.type` is declared in the model as inferred and the catalogue suggests `start`, `end`, `creation`, `denied` to an analyst — but the Windows event-id table was the only thing that ever wrote it, so a saved rule asking `event.type contains denied` reached 2 of 1,277 records. It now reads the verdict the record already stated, after the vendor's spelling has been folded: 2 → 309 denied, 0 → 152 allowed, 2 → 117 connection, across 244 parsers.
 
