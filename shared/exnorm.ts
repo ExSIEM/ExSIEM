@@ -159,7 +159,9 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
     "What the source did or observed: allow, block, login, process-created.",
     { column: "action", cim: "action",
       aliases: ["act", "event_action", "eventAction", "fw-action", "fw_action", "deviceAction"],
-      ingest: ["action", "act", "fw-action", "event_action", "event.action", "outcome", "status", "result", "disposition"] }),
+      // `status` is not here: nginx/Apache JSON `status:200` became the ACTION
+      // and http.response.status_code stayed empty (XN7-01, 2026-10-14).
+      ingest: ["action", "act", "fw-action", "event_action", "event.action", "outcome", "result", "disposition"] }),
   f("event.outcome", "outcome", "Outcome", "string", ["event", "authentication"],
     "Whether the action succeeded or failed, where the source says so explicitly.",
     { aliases: ["event_outcome", "eventOutcome"],
@@ -219,14 +221,18 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
       // `host.ip` was in this list for years and is not any more (XN-001): an
       // ECS record's host.ip is the asset's own address, and filing it here
       // made an endpoint look like the remote peer of its own events.
+      // IpAddress is Windows Security's spelling on 4624/4625/4648/4776 — the
+      // most common Windows source-address key, and until 2026-10-14 it landed
+      // only through the text parser; SourceIp is Sysmon 3; id.orig_h is Zeek.
       ingest: ["src", "src_ip", "srcip", "source_ip", "sourceIp", "c-ip", "remote_addr",
         "ip_src", "SourceIP", "sourceIPAddress", "SourceAddress", "sourceAddress", "client_ip", "clientIp", "ClientIP",
-        "remote_ip", "remoteIp", "caller_ip", "callerIp", "ip", "source.ip"] }),
+        "remote_ip", "remoteIp", "caller_ip", "callerIp", "IpAddress", "SourceIp", "id.orig_h", "ip", "source.ip"] }),
   f("source.port", "src_port", "Source Port", "integer", ["network_traffic"],
     "The port the connection came from.",
     { cim: "src_port",
-      aliases: ["srcport", "source_port", "sourcePort", "sport", "spt", "s_port", "client_port", "c-port", "c_port", "port_src"],
-      ingest: ["spt", "src_port", "source_port", "sourcePort", "c-port", "srcport", "sport", "s_port", "client_port", "port_src", "source.port"] }),
+      aliases: ["srcport", "source_port", "sourcePort", "sport", "spt", "s_port", "client_port", "c-port", "c_port", "port_src", "ipport", "IpPort"],
+      ingest: ["spt", "src_port", "source_port", "sourcePort", "c-port", "srcport", "sport", "s_port", "client_port", "port_src",
+        "IpPort", "SourcePort", "id.orig_p", "source.port"] }),
   f("source.mac", "src_mac", "Source MAC", "string", ["network_traffic"],
     "The MAC address of the source.",
     { cim: "src_mac", aliases: ["source_mac", "sourceMac", "smac", "mac"],
@@ -235,12 +241,13 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
   // column (the device), and the model does not change a spelling's meaning.
   f("source.domain", "src_hostname", "Source Hostname", "string", ["network_traffic"],
     "The hostname of the source, when the record names one.",
-    { aliases: ["source_hostname", "sourceHostName", "shost", "src_domain", "source_domain", "sourceDomain"],
-      ingest: ["src_hostname", "source_hostname", "shost", "sourceHostName", "src_domain", "source_domain", "source.domain"] }),
+    { aliases: ["source_hostname", "sourceHostName", "shost", "src_domain", "source_domain", "sourceDomain", "WorkstationName"],
+      ingest: ["src_hostname", "source_hostname", "shost", "sourceHostName", "src_domain", "source_domain",
+        "WorkstationName", "SourceHostname", "source.domain"] }),
   f("source.bytes", "bytes_out", "Bytes Out", "integer", ["network_traffic"],
     "Bytes sent from the source to the destination.",
     { cim: "bytes_out", aliases: ["src_bytes", "sent_bytes", "sentbyte", "bytes_sent", "out-bytes", "out_bytes", "sourceBytes"],
-      ingest: ["sent_bytes", "src_bytes", "bytes_out", "out-bytes", "sentbyte", "bytes_sent", "source_bytes", "sourceBytes", "out_bytes", "source.bytes"] }),
+      ingest: ["sent_bytes", "src_bytes", "bytes_out", "out-bytes", "sentbyte", "bytes_sent", "source_bytes", "sourceBytes", "out_bytes", "orig_bytes", "source.bytes"] }),
   f("source.geo.country_iso_code", "src_country", "Source Country", "string", ["network_traffic"],
     "The ISO country code of the source address's geolocation.",
     { cim: "src_country", aliases: ["source_country", "srccountry", "src_country_code", "sourceCountry"] }),
@@ -250,14 +257,18 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
       aliases: ["dst", "dest", "dst_ip", "dstip", "destip", "destination_ip", "destinationIp", "destIp", "dstIp", "ip_dst", "d_ip",
         "DestinationAddress", "destination_address", "destinationAddress", "DestinationIP", "server_ip", "serverIp", "target_ip", "targetIp"],
       ingest: ["dst", "dst_ip", "dstip", "destination_ip", "destinationIp", "dest_ip", "destIp",
-        "ip_dst", "dstIp", "DestinationIP", "destinationAddress", "DestinationAddress", "target_ip", "server_ip", "d_ip", "destination.ip"] }),
+        "ip_dst", "dstIp", "DestinationIP", "destinationAddress", "DestinationAddress", "target_ip", "server_ip", "d_ip",
+        "DestinationIp", "id.resp_h", "destination.ip"] }),
   f("destination.port", "dest_port", "Destination Port", "integer", ["network_traffic", "web"],
     "The port the connection went to.",
     { column: "port", cim: "dest_port",
+      // `ipport` is not here: Windows 4624's IpPort is the logon's SOURCE port
+      // (XN7-07). `s-port` (IIS server port) is not read: it folds to `sport`,
+      // a source-port alias, so ingest and search named opposite ends (XN7-02).
       aliases: ["port", "dst_port", "dstport", "dport", "dpt", "destination_port", "destinationPort", "DestinationPort", "destport",
-        "d_port", "server_port", "port_dst", "ipport"],
-      ingest: ["dpt", "dst_port", "destination_port", "destinationPort", "s-port", "dstport", "dport", "dest_port", "destport",
-        "server_port", "d_port", "port_dst", "port", "destination.port"] }),
+        "d_port", "server_port", "port_dst"],
+      ingest: ["dpt", "dst_port", "destination_port", "destinationPort", "dstport", "dport", "dest_port", "destport",
+        "server_port", "d_port", "port_dst", "DestinationPort", "id.resp_p", "port", "destination.port"] }),
   f("destination.mac", "dest_mac", "Destination MAC", "string", ["network_traffic"],
     "The MAC address of the destination.",
     { cim: "dest_mac", aliases: ["dst_mac", "destination_mac", "destinationMac", "dmac"],
@@ -268,21 +279,24 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
       aliases: ["dst_host", "dst_hostname", "dest_hostname", "destination_hostname", "destinationHostName", "dhost",
         "dst_domain", "destination_domain", "destinationDomain"],
       ingest: ["dst_hostname", "destination_hostname", "dhost", "destinationHostName", "dst_host", "dest_host",
-        "dst_domain", "destination_domain", "destinationHost", "destination.domain"] }),
+        "dst_domain", "destination_domain", "destinationHost", "DestinationHostname", "destination.domain"] }),
   f("destination.bytes", "bytes_in", "Bytes In", "integer", ["network_traffic"],
     "Bytes sent from the destination back to the source.",
     { cim: "bytes_in", aliases: ["dst_bytes", "dest_bytes", "rcvd_bytes", "rcvdbyte", "bytes_received", "in-bytes", "in_bytes", "destinationBytes"],
-      ingest: ["rcvd_bytes", "dst_bytes", "bytes_in", "in-bytes", "rcvdbyte", "bytes_received", "dest_bytes", "destination_bytes", "destinationBytes", "destination.bytes"] }),
+      ingest: ["rcvd_bytes", "dst_bytes", "bytes_in", "in-bytes", "rcvdbyte", "bytes_received", "dest_bytes", "destination_bytes", "destinationBytes", "resp_bytes", "destination.bytes"] }),
   f("destination.geo.country_iso_code", "dest_country", "Destination Country", "string", ["network_traffic"],
     "The ISO country code of the destination address's geolocation.",
     { cim: "dest_country", aliases: ["destination_country", "dstcountry", "dst_country", "destinationCountry"] }),
   f("network.protocol", "protocol", "Protocol", "string", ["network_traffic", "web", "dns"],
     "The protocol of the connection as the source named it: tcp, udp, icmp, http, dns.",
     { column: "protocol", cim: "protocol", aliases: ["proto", "ip_proto", "ipproto", "network_protocol"],
-      ingest: ["proto", "protocol", "transport", "ip_proto", "ipproto", "network.protocol"] }),
+      // `transport` reads network.transport (XN7-04): `{transport: udp, proto: dns}`
+      // used to lose the transport and keep dns as the protocol.
+      ingest: ["proto", "protocol", "ip_proto", "ipproto", "network.protocol"] }),
   f("network.transport", "transport", "Transport", "string", ["network_traffic"],
     "The transport-layer protocol: tcp, udp.",
-    { cim: "transport", aliases: ["l4_proto", "network_transport"] }),
+    { cim: "transport", aliases: ["l4_proto", "network_transport"],
+      ingest: ["transport", "l4_proto", "network_transport", "network.transport"] }),
   f("network.direction", "direction", "Direction", "string", ["network_traffic"],
     "Which way the connection went: inbound, outbound, internal, external.",
     { cim: "direction", aliases: ["network_direction", "flow_direction", "dir"],
@@ -315,7 +329,10 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
       aliases: ["username", "user_name", "userName", "uname", "account", "account_name", "accountName", "AccountName",
         "SubjectUserName", "subject_user_name", "suser", "sourceUserName", "src_user", "usr", "principal",
         "upn", "user_principal_name", "userPrincipalName"],
-      ingest: ["user", "username", "userName", "user_name", "SubjectUserName", "TargetUserName", "account", "auth_user", "cs-username", "uid",
+      // `uid` is not here: Zeek's uid is the connection id and auditd's is a
+      // number (XN7-01). A Zeek conn record used to put "CAcJw21BWUiB8dlaKb" in
+      // the user column.
+      ingest: ["user", "username", "userName", "user_name", "SubjectUserName", "TargetUserName", "account", "auth_user", "cs-username",
         "Username", "UserName", "User", "account_name", "accountName", "suser", "sourceUserName", "src_user", "usr", "principal",
         "upn", "user_principal_name", "userPrincipalName",
         // THE ACTOR FAMILY GOES LAST, and the position is the whole point. Google
@@ -330,7 +347,10 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
   f("user.domain", "user_domain", "User Domain", "string", ["authentication"],
     "The directory domain of the account.",
     { cim: "user_domain", aliases: ["UserDomain", "userDomain", "account_domain", "logon_domain"],
-      ingest: ["domain", "UserDomain", "user_domain", "userDomain", "account_domain", "logon_domain", "user.domain"] }),
+      // `domain` is not here: a proxy's or resolver's destination domain is
+      // not the account's directory (XN7-01). SubjectDomainName is the Windows
+      // subject's domain, read when the subject is the user (see logNormalizer).
+      ingest: ["UserDomain", "user_domain", "userDomain", "account_domain", "logon_domain", "SubjectDomainName", "user.domain"] }),
   f("user.id", "user_sid", "User SID / ID", "string", ["authentication"],
     "The unique identifier of the account — a Windows SID, a directory object id.",
     { aliases: ["SubjectUserSid", "userSid"],
@@ -362,11 +382,21 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
   f("process.name", "process_name", "Process Name", "string", ["endpoint"],
     "The process the event is about.",
     { cim: "process_name",
-      aliases: ["proc_name", "processName", "ProcessName", "NewProcessName", "image", "Image", "process"],
-      ingest: ["process", "proc", "proc_name", "process_name", "ProcessName", "NewProcessName", "Image", "image", "processName", "process.name"] }),
+      // Image / NewProcessName are PATHS and read process.executable (XN7-06):
+      // Sysmon's Image stored "C:\\…\\powershell.exe" as the NAME, so
+      // `process_name = powershell.exe` missed every Sysmon record. A path
+      // arriving under any of these keys still lands: the normalizer files it as
+      // the executable and takes the basename as the name (ECS).
+      aliases: ["proc_name", "processName", "ProcessName", "process", "proc"],
+      ingest: ["process", "proc", "proc_name", "process_name", "ProcessName", "processName", "process.name"] }),
   f("process.executable", "process_path", "Process Path", "string", ["endpoint"],
     "The full path of the process image.",
-    { cim: "process_path", aliases: ["exe", "executable", "process_exe", "image_path", "ImagePath", "process_executable"] }),
+    { cim: "process_path", aliases: ["exe", "executable", "process_exe", "image_path", "ImagePath", "process_executable", "Image", "NewProcessName"],
+      // ServiceFileName is a Windows 7045 service's binary; ImagePath the same
+      // on a service registration. A lower-case Docker `image` is not read: it
+      // names a container image, not a binary.
+      ingest: ["Image", "NewProcessName", "ImagePath", "ServiceFileName", "exe", "executable", "process_exe", "process_path",
+        "image_path", "process_executable", "process.executable"] }),
   f("process.pid", "pid", "Process ID", "integer", ["endpoint"],
     "The process id.",
     { cim: "process_id", aliases: ["process_id", "ProcessId", "processId", "NewProcessId", "process_pid"],
@@ -383,8 +413,12 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
   f("process.parent.name", "parent_process", "Parent Process", "string", ["endpoint"],
     "The process that started this one.",
     { cim: "parent_process_name",
-      aliases: ["ParentProcessName", "parentProcess", "parent_process_name", "ParentImage", "parentImage", "parent_image", "parent_name"],
-      ingest: ["ParentProcessName", "ParentImage", "parent_process", "parentProcess", "parent_process_name", "parent_image", "process.parent.name"] }),
+      aliases: ["ParentProcessName", "parentProcess", "parent_process_name", "parent_name"],
+      ingest: ["ParentProcessName", "parent_process", "parentProcess", "parent_process_name", "process.parent.name"] }),
+  f("process.parent.executable", "parent_process_path", "Parent Process Path", "string", ["endpoint"],
+    "The full path of the parent process image.",
+    { aliases: ["ParentImage", "parentImage", "parent_image", "parent_exe", "parent_executable", "parent_process_exe"],
+      ingest: ["ParentImage", "parentImage", "parent_image", "parent_exe", "parent_executable", "process.parent.executable"] }),
   f("process.parent.pid", "ppid", "Parent Process ID", "integer", ["endpoint"],
     "The parent process id.",
     { cim: "parent_process_id", aliases: ["parent_pid", "ParentProcessId", "parentProcessId", "parent_process_id"],
@@ -478,7 +512,9 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
   f("registry.value", "registry_value", "Registry Value Name", "string", ["registry"],
     "The name of the value that was set.",
     { cim: "registry_value_name", aliases: ["reg_value_name", "value_name", "registryValueName", "RegistryValueName"],
-      ingest: ["EventType", "registry.value", "registry_value_name", "ValueName"] }),
+      // `EventType` is not here: Sysmon 13's EventType=SetValue is the operation,
+      // and the spelling resolves to event.type at search (XN7-01).
+      ingest: ["registry.value", "registry_value_name", "ValueName"] }),
   f("registry.data.strings", "registry_data", "Registry Value Data", "array", ["registry"],
     "The data written to the value.",
     { cim: "registry_value_data", aliases: ["reg_data", "Details", "registry_value_data", "registryData"],
@@ -497,7 +533,10 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
       ingest: ["sc-status", "status_code", "response_code", "http.response.status_code", "http_status", "httpStatus", "statusCode", "http_status_code", "sc_status"] }),
   f("http.request.referrer", "referrer", "Referrer", "string", ["web"],
     "The Referer header of the request.",
-    { cim: "http_referrer", aliases: ["referer", "http_referer", "http_referrer", "request_referrer", "cs(Referer)", "cs_referer"],
+    // `cs(Referer)` and `cs(User-Agent)` stay INGEST keys (IIS writes them) but are
+    // no longer aliases: no grammar reads a parenthesised field, so they counted
+    // as spellings an analyst could type and could not be typed anywhere.
+    { cim: "http_referrer", aliases: ["referer", "http_referer", "http_referrer", "request_referrer", "cs_referer"],
       ingest: ["referer", "referrer", "http_referer", "http_referrer", "cs(Referer)", "http.request.referrer"] }),
   f("url.original", "url", "URL", "string", ["web"],
     "The URL as it appeared in the event.",
@@ -508,7 +547,8 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
       // ECS `url.full` is the same URL in absolute form; reading it here is what
       // lets a nested { url: { full } } land, and resolveUrl derives url.full
       // from it as it does for any absolute original.
-      ingest: ["url", "cs-uri-stem", "request_uri", "uri", "path", "request_url", "requestUrl", "url.original", "url.full"] }),
+      // `path` is not here: Wazuh, osquery and auditd file paths were becoming URLs (XN7-01).
+      ingest: ["url", "cs-uri-stem", "request_uri", "requestURI", "uri", "request_url", "requestUrl", "url.original", "url.full"] }),
   f("url.full", "url_full", "Full URL", "string", ["web"],
     "The absolute URL, when the event carried one.",
     { aliases: ["full_url", "absolute_url"] }),
@@ -529,7 +569,7 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
   f("user_agent.original", "user_agent", "User Agent", "string", ["web"],
     "The User-Agent header of the request.",
     { cim: "http_user_agent",
-      aliases: ["useragent", "userAgent", "UserAgent", "User-Agent", "http_user_agent", "cs(User-Agent)", "cs_user_agent", "ua"],
+      aliases: ["useragent", "userAgent", "UserAgent", "User-Agent", "http_user_agent", "cs_user_agent", "ua"],
       ingest: ["cs(User-Agent)", "user_agent", "http_user_agent", "useragent", "userAgent", "UserAgent", "User-Agent", "user_agent.original"] }),
 
   // ── DNS ───────────────────────────────────────────────────────────────────
@@ -563,12 +603,14 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
   // ── Email ─────────────────────────────────────────────────────────────────
   f("email.from.address", "email_from", "From", "array", ["email"],
     "The sender address.",
-    { cim: "src_user", aliases: ["from", "sender", "mail_from", "from_address", "sender_address", "emailFrom"],
-      ingest: ["email.from", "from", "sender", "mail_from", "from_address", "sender_address", "email.from.address"] }),
+    // bare `from`/`to` are not spellings: Palo Alto zones and Docker's image
+    // field use them, and `from: trust` was a sender address (XN7-01).
+    { cim: "src_user", aliases: ["sender", "mail_from", "from_address", "sender_address", "emailFrom"],
+      ingest: ["email.from", "sender", "mail_from", "from_address", "sender_address", "email.from.address"] }),
   f("email.to.address", "email_to", "To", "array", ["email"],
     "The recipient addresses.",
-    { cim: "recipient", aliases: ["to", "recipient", "recipients", "rcpt", "mail_to", "to_address", "emailTo"],
-      ingest: ["email.to", "to", "recipient", "rcpt", "mail_to", "to_address", "recipients", "email.to.address"] }),
+    { cim: "recipient", aliases: ["recipient", "recipients", "rcpt", "mail_to", "to_address", "emailTo"],
+      ingest: ["email.to", "recipient", "rcpt", "mail_to", "to_address", "recipients", "email.to.address"] }),
   f("email.subject", "subject", "Subject", "string", ["email"],
     "The subject line.",
     { cim: "subject", aliases: ["email_subject", "mail_subject"],
@@ -576,7 +618,8 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
   f("email.message_id", "message_id", "Message ID", "string", ["email"],
     "The Message-ID header.",
     { cim: "message_id", aliases: ["messageId", "email_message_id"],
-      ingest: ["email.message_id", "message_id", "messageId"] }),
+      // `message_id` is not here: Cisco ASA's syslog message id arrives under it (XN7-08).
+      ingest: ["email.message_id", "messageId"] }),
   f("email.attachments.file.name", "attachment_name", "Attachment Name", "array", ["email"],
     "The name of an attached file.",
     { cim: "file_name", aliases: ["attachment", "attachments", "attachment_file_name"] }),
@@ -588,7 +631,7 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
       aliases: ["ComputerName", "computerName", "computer", "machine_name", "MachineName", "machineName",
         "dvchost", "devname", "device_name", "deviceName", "dvc", "endpoint_name"],
       ingest: ["host.name", "hostname", "host", "ComputerName", "host_name", "HostName", "Hostname", "hostName",
-        "computer_name", "computerName", "computer", "machine_name", "MachineName", "machineName", "dvchost", "devname"] }),
+        "computer_name", "computerName", "computer", "Computer", "machine_name", "MachineName", "machineName", "dvchost", "devname"] }),
   f("host.id", "host_id", "Host ID", "string", ["host"],
     "The unique id of the machine: an agent id, a machine id, a cloud instance's host id.",
     { aliases: ["hostId", "machine_id", "machineId"],
@@ -646,8 +689,16 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
       ingest: ["instance_id", "instanceId", "InstanceId", "cloud.instance.id", "vm_id"] }),
   f("cloud.service.name", "cloud_service", "Cloud Service", "string", ["cloud"],
     "The service the event came from: s3.amazonaws.com, Microsoft.Compute.",
-    { aliases: ["eventSource", "event_source", "serviceName", "cloudService"],
+    // `serviceName` is read (GCP's protoPayload.serviceName arrives flattened
+    // under it) behind the dotted-identifier guard, so a Windows service name
+    // never lands here; it is not a search alias because it folds onto
+    // service.name's `ServiceName`, which is what an analyst typing it means.
+    { aliases: ["eventSource", "event_source", "cloudService"],
       ingest: ["eventSource", "cloud.service.name", "cloud_service", "serviceName"] }),
+  f("service.name", "service_name", "Service Name", "string", ["windows", "event"],
+    "The name of the service the event is about: a Windows service installed (7045) or started, a daemon a record names.",
+    { aliases: ["ServiceName", "svc_name"],
+      ingest: ["ServiceName", "service_name", "svc_name", "service.name"] }),
   f("cloud.project.id", "project_id", "Cloud Project", "string", ["cloud"],
     "The GCP project or equivalent.",
     { aliases: ["projectId", "gcp_project"],
@@ -675,7 +726,8 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
   f("rule.id", "rule_id", "Rule ID", "string", ["threat"],
     "The id of the signature or rule that fired.",
     { cim: "signature_id", aliases: ["ruleId", "RuleId", "sig_id", "alert_signature_id"],
-      ingest: ["rule_id", "rule.id", "sig_id", "gid", "alert.signature_id", "ruleId"] }),
+      // `gid` is not here: auditd's is a group id, Suricata's the generator (XN7-01).
+      ingest: ["rule_id", "rule.id", "sig_id", "alert.signature_id", "ruleId"] }),
   f("rule.name", "rule_name", "Rule Name", "string", ["threat"],
     "The name of the signature or rule that fired.",
     { cim: "signature", aliases: ["ruleName", "signature", "signature_name", "sig_name", "sig_msg", "alert_signature"],
@@ -683,7 +735,9 @@ export const EXNORM_FIELDS: readonly ExNormField[] = [
   f("rule.category", "rule_category", "Rule Category", "string", ["threat"],
     "The category the source gives the rule.",
     { aliases: ["alert_category", "signature_category", "ruleCategory"],
-      ingest: ["category", "rule_category", "alert.category", "rule.category"] }),
+      // bare `category` is not here: it is the house category column, and Azure
+      // AD's `category: SignInLogs` was becoming the DETECTION's category (XN7-05).
+      ingest: ["rule_category", "alert.category", "rule.category"] }),
   f("threat.technique.id", "mitre_technique", "MITRE Technique", "string", ["threat"],
     "The ATT&CK technique id: T1059, T1110.003.",
     { aliases: ["technique_id", "techniqueId", "mitre_technique_id", "mitreTechniqueId", "attack_technique", "mitre_id"],
@@ -757,6 +811,14 @@ const BY_FOLD: ReadonlyMap<string, ExNormField> = (() => {
       if (k && !m.has(k)) m.set(k, field);
     }
   }
+  // A FLAT spelling of a canonical dotted name — `host_name`, `winlog_event_id`,
+  // `file_hash_sha256`, `user_target_name` — is the name with its dots folded
+  // away, so it folds onto the field (XN7-13). Second pass, so a declared alias
+  // always wins over a derived one: `user_name` is user.name's own alias first.
+  for (const field of EXNORM_FIELDS) {
+    const k = foldFieldSpelling(field.name);
+    if (k && !m.has(k)) m.set(k, field);
+  }
   return m;
 })();
 
@@ -798,8 +860,39 @@ export function exnormFieldsOf(modelId: string): ExNormField[] {
  * that declare `ingest` appear; server/logNormalizer.ts reads its key lists
  * from here so a spelling added to the model is read at ingest too.
  */
+/**
+ * Spellings that resolve at SEARCH but are never read as raw-record keys.
+ * Each is a search alias whose raw-key meaning is ambiguous; the reason is
+ * the entry. Everything else a field spells is read at ingest (below).
+ */
+export const EXNORM_SEARCH_ONLY_INGEST: Readonly<Record<string, string>> = Object.freeze({
+  file_hash: "an unnamed algorithm — an md5 under this key would be stored as a sha256",
+  dir: "usually a directory, not a network direction; the direction guard would refuse it, so it is not read at all",
+  message_id: "Cisco ASA's syslog message id arrives under it (XN7-08); the mail header is read as email.message_id or messageId",
+});
+
+/**
+ * The ingest normalizer's pick lists, keyed by canonical name. A field's
+ * declared `ingest` keys come first, in priority order; then EVERY OTHER
+ * SPELLING the field declares — its short name and its aliases — lowest
+ * priority, unless listed as search-only above. Search is fold-matched and
+ * ingest exact-matched, and the two had drifted: 140 of the model's aliases
+ * resolved in a `where` clause and never landed from a record (Sysmon 3's
+ * SourceIp/DestinationPort, Windows Computer/AccountName, CIM dest/clientip,
+ * PAN srcuser, …), XN7-11, 2026-10-14. Only fields that declare an ingest
+ * list appear; the column-only fields are read by the ingest routes' row
+ * helper, and passthrough-only fields by their canonical name.
+ */
 export const EXNORM_INGEST: Readonly<Record<string, readonly string[]>> = Object.freeze(
-  Object.fromEntries(EXNORM_FIELDS.filter((x) => x.ingest).map((x) => [x.name, x.ingest!])),
+  Object.fromEntries(EXNORM_FIELDS.filter((x) => x.ingest).map((x) => {
+    const seen = new Set<string>(x.ingest!);
+    const keys = [...x.ingest!];
+    for (const sp of [x.short, ...x.aliases]) {
+      if (seen.has(sp) || sp.includes(".") || EXNORM_SEARCH_ONLY_INGEST[sp]) continue;
+      seen.add(sp); keys.push(sp);
+    }
+    return [x.name, keys];
+  })),
 );
 
 /**
@@ -831,7 +924,9 @@ export const EXNORM_SHARED_INGEST: Readonly<Record<string, { fields: readonly st
 /** Every ingest key read by more than one field, with the fields — what EXNORM_SHARED_INGEST must account for. */
 export function exnormSharedIngestKeys(): Map<string, string[]> {
   const owners = new Map<string, string[]>();
-  for (const f of EXNORM_FIELDS) for (const k of f.ingest ?? []) owners.set(k, [...(owners.get(k) ?? []), f.name]);
+  // The EFFECTIVE lists (declared keys plus the field's other spellings), so a
+  // spelling two fields share through an alias is accounted for too.
+  for (const f of EXNORM_FIELDS) for (const k of EXNORM_INGEST[f.name] ?? []) owners.set(k, [...(owners.get(k) ?? []), f.name]);
   return new Map([...owners].filter(([, fs]) => fs.length > 1));
 }
 

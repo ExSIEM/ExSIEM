@@ -592,3 +592,18 @@ dropped — and equality inside a negation stays exact, since a widened filter
 suppresses alerts; and a field name the data-field catalogue knows (`action`,
 `event.outcome`, `source`) is kept as itself rather than folded into `message`.
 
+**A Sigma field name is mapped through ExNorm** (`shared/exnorm.ts`), so a rule
+lands on the field it names: `CommandLine` → `cmdline`, `Image` →
+`process_path`, `ParentImage` → `parent_process_path`, `DestinationPort` and
+`dst_port` → the `port` column, `EventID` → `event_id`, `LogonType` →
+`logon_type`, `ServiceName` → `service_name`, `User` → the `user` column. Before
+the 2026-10-14 audit every one of these folded into `message`, so `DestinationPort: 4444`
+matched any 4444 in the text (a pid, a byte count) and `Image|endswith` could not
+tell the image from its parent. On such a field a plain `Field: value` is what
+Sigma says it is — exact, case-insensitive — not a substring: a number is
+`equals`, a string an anchored case-insensitive regex. A spelling ExNorm does
+not know (`OriginalFileName`, `Hashes`) still falls to `message`, where the
+substring match remains the recall-favouring choice. The exporter writes the
+Sigma-conventional spelling back (`cmdline` → `CommandLine`, `process_path` →
+`Image`), so a round trip is exact.
+

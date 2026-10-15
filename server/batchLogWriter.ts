@@ -258,6 +258,18 @@ export function toCustomFieldsMap(log: any): Record<string, string> {
   return out;
 }
 
+/**
+ * The normalized document as JSON text for the ClickHouse `normalized_payload`
+ * column; '' when the entry has none. The hot tier stores the same object as
+ * JSONB; this is what lets a document predicate (`where process.name = …`)
+ * hold on the long-range tier instead of being dropped there.
+ */
+export function toNormalizedPayloadText(log: any): string {
+  const np = log?.normalizedPayload;
+  if (np == null || typeof np !== "object") return "";
+  try { return JSON.stringify(np); } catch { return ""; }
+}
+
 export function toClickHouseRow(log: any) {
   return {
             // Carry the entry's id into ClickHouse so post-hoc AI enrichment can
@@ -283,6 +295,7 @@ export function toClickHouseRow(log: any) {
             raw_line:    JSON.stringify((log as any).rawPayload ?? {}),
             parser_used: (log as any).rawPayload?.parserUsed ?? "raw",
             custom_fields: toCustomFieldsMap(log),
+            normalized_payload: toNormalizedPayloadText(log),
           };
 }
 

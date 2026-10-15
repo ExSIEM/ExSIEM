@@ -100,12 +100,16 @@ const DEFAULT_LIMIT = 10_000;
  * Callers can opt back in by passing `columns: [...]` explicitly,
  * including `iocs`.
  */
-const FAST_COLUMNS = [
+export const FAST_COLUMNS = [
   "id", "timestamp", "tenant_id", "source", "level", "category",
   "source_ip", "destination_ip", "user", "action", "protocol",
   "port", "threat_score", "message", "storage_tier",
 ];
-const ALL_COLUMNS = new Set<string>([...FAST_COLUMNS, "destination_ip", "iocs", "custom_fields", "raw_payload", "hostname", "application", "threat_level", "geo", "event_id", "rule_id", "normalized", "message_hash"]);
+// Every column the writer declares (parquetColdWriter's schema), so a caller's
+// projection is restricted to names getCursor can serve. `normalized_payload`
+// was listed here as "normalized" — a name no file has — so the document could
+// not be asked for and a document predicate had nothing to read on this tier.
+const ALL_COLUMNS = new Set<string>([...FAST_COLUMNS, "destination_ip", "iocs", "custom_fields", "raw_payload", "hostname", "application", "threat_level", "geo", "event_id", "rule_id", "normalized_payload", "message_hash"]);
 
 export async function readParquetFile(
   filePath: string,

@@ -214,22 +214,37 @@ console.log("\nthe verdict reaches the column that answers did it work\n");
     `6: no derived outcome is contradicted by its own message (${contradictions.length}: ${contradictions.slice(0, 3).join(" | ")})`);
 }
 
-// ── 7. The gap this does NOT close, pinned as a number ─────────────────────
-// The shipped brute-force rules ask in English. Their regex is read from the
-// rule library rather than restated, so if someone widens it the number here
-// moves and this gate says so — and if someone narrows it, likewise.
+// ── 7. The gap this used to record as debt, now closed ────────────────────
+//
+// This section used to read the shipped brute-force rule's message REGEX out
+// of the library and count how few of the corpus's authentication failures it
+// reached — debt pinned as a number, with the note that closing it "means
+// changing a shipped threshold rule, which needs the false-positive bench and
+// therefore a database".
+//
+// It was closed a different way, which needs no bench: the rule now reads the
+// COLUMNS this file exists to fill (`event.outcome` and `category`) instead of
+// prose, so the false-positive question is the one the normalizer already
+// answered rather than a new one. 9 records across 4 parsers -> 94 across 55.
+// The reach itself is measured in
+// tests/the-brute-force-rule-can-see-a-failed-login.test.ts; what belongs here
+// is that the rule no longer asks in English, because that is what made this
+// file's work unreachable.
 {
   const src = readFileSync(join(ROOT, "server", "rules",
     "pack01-gaps-found-by-sweeping-the-library-for-security.ts"), "utf8");
   const at = src.indexOf('name: "Brute Force - 5 Failed Logins in 5 Minutes"');
   ok(at > 0, "7: the brute-force rule is in the library");
   const blk = src.slice(at, src.indexOf("ruleLogic", at));
-  const m = /value: "((?:[^"\\]|\\.)*)"/.exec(blk);
-  ok(m !== null, "7: …and its condition is a message regex");
-  const rule = new RegExp((JSON.parse('"' + (m?.[1] ?? "") + '"') as string).replace(/^\(\?i\)/, ""), "i");
+  ok(!/field:\s*"message"/.test(blk),
+    "7: …and it no longer matches on message, so the outcome column is reachable from it");
+  ok(/field:\s*"event\.outcome"/.test(blk) && /field:\s*"category"/.test(blk),
+    "7: …it asks the outcome and the category instead");
 
+  // The corpus side of the same claim, measured here rather than assumed: the
+  // records this file fills an outcome for are the ones that rule now reaches.
   const dir = join(ROOT, "tests", "fixtures", "parser-corpus");
-  let authFailures = 0, matched = 0, haveOutcome = 0;
+  let authFailures = 0, haveOutcome = 0;
   for (const f of readdirSync(dir).filter((x) => x.endsWith(".json"))) {
     let j: any;
     try { j = JSON.parse(readFileSync(join(dir, f), "utf8")); } catch { continue; }
@@ -247,19 +262,12 @@ console.log("\nthe verdict reaches the column that answers did it work\n");
         || /\b(fail(ed|ure)?|invalid|incorrect|denied|rejected|unauthorized|lockout)\b/i.test(msg);
       if (!isAuth || !saysFailed) continue;
       authFailures++;
-      if (rule.test(msg)) matched++;
       if (p.fields?.outcome === "failure") haveOutcome++;
     }
   }
   ok(authFailures >= 130, `7: the corpus states ${authFailures} authentication failures`);
-  // The structured column answers for most of them now…
   ok(haveOutcome >= 110,
-    `7: …and ${haveOutcome} of them carry outcome=failure (was 66 before this change)`);
-  // …while the rule that asks in English still sees almost none. This is DEBT,
-  // recorded as a number: closing it means changing a shipped threshold rule,
-  // which needs the false-positive bench and therefore a database.
-  ok(matched <= 12,
-    `7: the shipped brute-force regex matches ${matched} of ${authFailures} — recorded, not fixed`);
+    `7: …and ${haveOutcome} of them carry outcome=failure, which is what the rule now reads`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

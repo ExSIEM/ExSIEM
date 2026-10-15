@@ -15406,7 +15406,10 @@ function goCaseWords(src: string, probe: string): string[] {
   // The legitimate half of the old contract: the operation is not lost.
   ok((lp.match(/fields: \{ operation:/g) ?? []).length >= 3,
     "…and each keeps the operation queryable in fields.operation rather than dropping it");
-  ok(/outcome: obj\.errorCode \? "failure" : "success"/.test(lp),
+  // `isError` counts an errorCode AND a ConsoleLogin "Failure" (which has none);
+  // the outcome used to key on errorCode alone, so a failed console login was
+  // a success (2026-10-14).
+  ok(/outcome: isError \? "failure" : "success"/.test(lp),
     "…with fields.outcome recording the verdict independently of `action`");
 
   // Pre-populating `fields` was all-or-nothing.

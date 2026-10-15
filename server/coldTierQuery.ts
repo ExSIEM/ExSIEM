@@ -24,7 +24,7 @@ import { promisify } from "node:util";
 import path from "node:path";
 import fs from "node:fs/promises";
 import * as os from "node:os";
-import { searchParquetFiles, type ColdQuery, type ColdRow } from "./parquetColdReader";
+import { searchParquetFiles, FAST_COLUMNS, type ColdQuery, type ColdRow } from "./parquetColdReader";
 import { probeBloom } from "./messageBloom";
 import { createChildLogger } from "./logger";
 
@@ -50,6 +50,13 @@ export interface ColdSearchInput {
   textContains?: string;
   filters?: ColdQuery["filters"];
   columns?: string[];
+  /**
+   * Decode the normalized document too (`normalized_payload`, JSON text) on
+   * top of the fast projection. It is the widest column after raw_payload, so
+   * it is asked for only when the query has a document predicate or projects
+   * a document field. Ignored when `columns` is given explicitly.
+   */
+  withNormalized?: boolean;
   /** Max files to inspect — guard against an unbounded scan. */
   maxFiles?: number;
   /**
@@ -452,7 +459,7 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
         endTime: input.endTime ?? null,
         textContains: input.textContains,
         filters: input.filters,
-        columns: input.columns,
+        columns: input.columns ?? (input.withNormalized ? [...FAST_COLUMNS, "normalized_payload"] : undefined),
         limit: limit - rows.length,
       }, { concurrency: 4, failures: pqFail });
       // Attribute each failed file to the tier it actually lives in, like the

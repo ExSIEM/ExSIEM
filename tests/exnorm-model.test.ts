@@ -115,6 +115,9 @@ const STR_PROBE: Record<string, string> = {
   // A direction is one of ECS's own seven values — `dir` is usually a DIRECTORY
   // and `Incoming` and `inbound` were two grouping keys for one direction.
   "network.direction": "inbound",
+  // The transport is a closed vocabulary too (tcp, udp, icmp, …); it reads its
+  // own keys since 2026-10-14 (`transport` used to feed network.protocol).
+  "network.transport": "udp",
   // …and three more published vocabularies: ECS's three outcomes, the IANA HTTP
   // method registry, and RFC 5424's facility keywords. Each was stored as the
   // record spelled it, so `Success`/`success`/`SUCCESS` and `GET`/`get`/`Get`
@@ -204,9 +207,13 @@ async function main(): Promise<void> {
     }
     okAll(wrong, "every short name and alias, in every convention, executes against the field's column or path");
     okAll(unknown, "every whereable spelling passes validation (no 'unknown field')");
-    // The canonical dotted name keeps reading the ECS tree, as it always has.
-    okAll(fields.filter((f) => f.name.includes(".") && exql.resolveExQLField(f.name) !== `np.${f.name}`).map((f) => `${f.name} → ${exql.resolveExQLField(f.name)}`),
-      "every canonical dotted name still routes to np.<name> (the normalized document)");
+    // The canonical dotted name reads the field's typed column when it has one
+    // (`user.name` → user, `source.ip` → sourceIp, `log.level` → level) and the
+    // ECS tree otherwise. It used to read the tree for every field, which gave
+    // `user` and `user.name` different answers on one row and read a path
+    // nothing writes for the column-only fields (2026-10-14).
+    okAll(fields.filter((f) => f.name.includes(".") && exql.resolveExQLField(f.name) !== (f.column ?? `np.${f.name}`)).map((f) => `${f.name} → ${exql.resolveExQLField(f.name)}`),
+      "every canonical dotted name routes to the field's typed column when it has one, else to np.<name> (the normalized document)");
     // The base segment: a model spelling is a field, not free text.
     const base = exql.parseExQLQuery("logs ip_src=203.0.113.9 last 1h");
     ok(base.filters.some((x: any) => x.field === "sourceIp" && x.value === "203.0.113.9"),
@@ -228,7 +235,7 @@ async function main(): Promise<void> {
       "`src_port` reads the SOURCE port (it used to read the destination-port column)");
     ok(exql.resolveExQLField("dst_port") === "port" && exql.resolveExQLField("port") === "port", "`dst_port` and `port` keep the port column");
     ok(exql.resolveExQLField("hostname") === "hostname" && exql.resolveExQLField("host") === "hostname", "`hostname` and `host` keep their long-standing ExQL meaning");
-    ok(exql.resolveExQLField("source.ip") === "np.source.ip" && exql.resolveExQLField("src_ip") === "sourceIp", "`source.ip` reads the document, `src_ip` the column");
+    ok(exql.resolveExQLField("source.ip") === "sourceIp" && exql.resolveExQLField("src_ip") === "sourceIp", "`source.ip` and `src_ip` read the same typed column");
   }
 
   console.log("\n=== 4. the rule engine: every spelling is a condition, a groupBy and a uniqueField ===");
@@ -261,8 +268,11 @@ async function main(): Promise<void> {
     okAll(control, "a control event without the value does not match and yields no group key (fails closed)");
     okAll(group, "every spelling resolves as a groupBy / uniqueField key");
     okAll(groupCol, "every column-backed spelling groups on its typed column (SQL narrowing)");
-    ok(rtp.resolveGroupKey({ normalizedPayload: { source: { ip: "203.0.113.5" } } }, "source.ip") === "203.0.113.5",
-      "the canonical dotted name still resolves from the normalized document");
+    ok(rtp.resolveGroupKey({ sourceIp: "203.0.113.5", normalizedPayload: { source: { ip: "203.0.113.5" } } }, "source.ip") === "203.0.113.5"
+       && rtp.resolveGroupKey({ sourceIp: "203.0.113.5", normalizedPayload: {} }, "source.ip") === "203.0.113.5",
+      "the canonical dotted name of a column-backed field resolves from the typed column, as its short name does");
+    ok(rtp.resolveGroupKey({ normalizedPayload: { process: { name: "cmd.exe" } } }, "process.name") === "cmd.exe",
+      "the canonical dotted name of a document-only field still resolves from the normalized document");
   }
 
   console.log("\n=== 5. ingest: every declared key lands at the canonical path ===");
@@ -342,7 +352,7 @@ async function main(): Promise<void> {
         // …and refusing it loses nothing: the same key feeds event.action, which
         // is where ECS puts a verdict.
         const np: any = norm.normalizeLog({ some_marker_zz: "m", outcome: "allowed" }).normalizedPayload;
-        ok(getByPath(np, "event.action") === "allowed", "…because it still reaches event.action from the same key");
+        ok(getByPath(np, "event.action") === "allow", "…because it still reaches event.action from the same key (folded to the verdict vocabulary: allowed → allow)");
       }
       const hm = (rec: Record<string, unknown>) => getByPath(norm.normalizeLog({ some_marker_zz: "m", ...rec }).normalizedPayload, "http.request.method");
       ok(hm({ method: "get" }) === "GET" && hm({ method: "Get" }) === "GET", "get, Get and GET are ONE method");

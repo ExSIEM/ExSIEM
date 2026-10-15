@@ -115,7 +115,11 @@ function sigmaMatches(yaml: string, log: any): boolean | "THREW" {
     })),
     timeWindowMs: 1, threshold: 1,
   };
-  return compileRule(compiled)(log, buildLowerCache(log));
+  // The importer maps CommandLine to the command-line FIELD (2026-10-14), not
+  // to message: an event under test carries the line as its command line, the
+  // way the Sysmon and 4688 parsers deliver it.
+  const entry = log.normalizedPayload ? log : { ...log, normalizedPayload: { process: { command_line: log.message } } };
+  return compileRule(compiled)(entry, buildLowerCache(entry));
 }
 
 // `|contains` value-list is an OR: one keyword must be enough (regression: it used to
@@ -137,11 +141,17 @@ ok(sigmaMatches(
   "title: t\nlogsource: {product: windows}\ndetection:\n  keywords:\n    - mimikatz\n    - sekurlsa\n  condition: keywords",
   { tenantId: "t", message: "loaded sekurlsa module" }) === true,
   "keywords list is OR");
-// glob-bearing default value becomes a live regex (not a dead literal)
+// glob-bearing default value becomes a live regex (not a dead literal). On the
+// command-line FIELD a Sigma glob describes the whole value (anchored), so the
+// substring intent is spelled the way Sigma spells it: leading and trailing `*`.
+ok(sigmaMatches(
+  "title: t\nlogsource: {product: windows}\ndetection:\n  selection:\n    CommandLine: '*Invoke-*Expression*'\n  condition: selection",
+  { tenantId: "t", message: "powershell Invoke-SuperExpression -x" }) === true,
+  "glob value compiles to a matching regex (*Invoke-*Expression*)");
 ok(sigmaMatches(
   "title: t\nlogsource: {product: windows}\ndetection:\n  selection:\n    CommandLine: 'Invoke-*Expression'\n  condition: selection",
-  { tenantId: "t", message: "powershell Invoke-SuperExpression -x" }) === true,
-  "glob value compiles to a matching regex (Invoke-*Expression)");
+  { tenantId: "t", message: "powershell Invoke-SuperExpression -x" }) === false,
+  "…and an unwildcarded glob is anchored to the whole command line, as Sigma says");
 // sel_a or sel_b (same field) is a real OR
 ok(sigmaMatches(
   "title: t\nlogsource: {product: windows}\ndetection:\n  sel1:\n    CommandLine|contains: 'foo'\n  sel2:\n    CommandLine|contains: 'bar'\n  condition: sel1 or sel2",

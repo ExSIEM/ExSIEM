@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1386.0] - 2026-10-14
+
+### Fixed
+
+- **The detection library reads prose, not the columns.** Measured over the library the seeder inserts: 1,249 correlation rules, 1,483 conditions, of which **1,450 match on `message`** and 1,220 of the rules match on `message` alone. The entire structured surface is named by five conditions. `Brute Force - 5 Failed Logins in 5 Minutes` asked for "failed" and "login" *adjacent* and reached **9 of the 93** corpus records that are an authentication failure by column — those 93 come from 55 parsers carrying 81 distinct message prefixes ("Authentication failure for user jdoe", "An account failed to log on", "sign-in failure"), and one regex cannot be every vendor's sentence. Both brute-force rules now read `event.outcome` and `category`: **9 records across 4 parsers → 94 across 55**, 86 of them resolving the group key.
+- **A failed sudo was recorded as routine.** `sudo: bob : 3 incorrect password attempts ; … ; COMMAND=/bin/cat /etc/shadow` reached storage at `level: info` with no outcome at all. Two causes in one line: a sudo line's `action` is the *command*, so the parser's failure branches never run and the outcome derivation has nothing to read; and the level test looked for fail/invalid/error/denied, none of which appears in "3 incorrect password attempts". The vocabulary that fixes it is read from the shipped rule library's own sudo-abuse rule rather than invented.
+
+### Notes
+
+- The regex was **replaced, not kept alongside** — a threshold rule's conditions are ANDed, so keeping both would have made the rule stricter. The overlap was measured first: of the 9 the regex matched, 8 are in the structured set, and the 1 that was not is the sudo record above, fixed in the same change so nothing is lost.
+- A gate that had recorded this as debt ("closing it needs the false-positive bench and therefore a database") is re-pointed: it was closed without a bench, because reading the columns asks the question the normalizer already answered.
+
 ## [2.1385.0] - 2026-10-14
 
 ### Detection — the Microsoft 365 tenant

@@ -19498,8 +19498,12 @@ Be specific, actionable, and concise. Use security terminology.`;
               level: syslogLevel(pri),
               category: "syslog",
               message: rfc3164[5],
-              rawPayload: { raw: line, process: rfc3164[4] },
-              sourceIp: req.ip,
+              // The poster's address is a FALLBACK, not a structured source: the
+              // parser's address from the line wins, as it does on the syslog
+              // listener (parser ?? socket). `sourceIp: req.ip` here was treated
+              // as structured by preferStructuredIp and overrode the parsed one
+              // (D6, 2026-10-14).
+              rawPayload: { raw: line, process: rfc3164[4], posterIp: req.ip },
             });
           } else {
             logs.push({
@@ -19508,8 +19512,7 @@ Be specific, actionable, and concise. Use security terminology.`;
               level: "info",
               category: "raw",
               message: line,
-              rawPayload: { raw: line },
-              sourceIp: req.ip,
+              rawPayload: { raw: line, posterIp: req.ip },
             });
           }
         }
@@ -19581,7 +19584,8 @@ Be specific, actionable, and concise. Use security terminology.`;
           // message used to silently override a valid structured source_ip in
           // the one column ExQL's sourceIp filter actually reads. See
           // preferStructuredIp's own doc for the validation rationale.
-          sourceIp:        preferStructuredIp(log.sourceIp, gate.parsedFields.sourceIp),
+          sourceIp:        preferStructuredIp(log.sourceIp, gate.parsedFields.sourceIp)
+                           ?? (typeof (log.rawPayload as any)?.posterIp === "string" ? (log.rawPayload as any).posterIp : undefined),
           destinationIp:   preferStructuredIp(log.destinationIp, gate.parsedFields.destinationIp),
           user:            log.user ?? gate.parsedFields.user,
           action:          log.action ?? gate.parsedFields.action,

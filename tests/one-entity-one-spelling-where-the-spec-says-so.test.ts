@@ -96,7 +96,7 @@ const records: Rec[] = [];
     for (const c of arr) {
       const line = typeof c === "string" ? c : (c?.line ?? c?.raw ?? c?.input);
       if (typeof line !== "string") continue;
-      let p: any = null;
+      let p: any;
       try { p = parseLogLine(line); } catch { continue; }
       if (!p) continue;
       let np: any;
@@ -217,13 +217,13 @@ const valuesOf = (path: string): string[] => records
   const HOSTY = /^(host\.?(name|hostname)?|hostname|computer|dvchost|device_?name|user\.?domain|userdomain|src_?hostname|dest_?host|source\.domain|destination\.domain)$/i;
   const offenders: string[] = [];
   const walk = (dir: string): void => {
-    let ents: string[] = [];
+    let ents: string[];
     try { ents = readdirSync(dir, { withFileTypes: true }).map((d) => d.name + (d.isDirectory() ? "/" : "")); } catch { return; }
     for (const e of ents) {
       const p = join(dir, e.replace(/\/$/, ""));
       if (e.endsWith("/")) { walk(p); continue; }
       if (!/\.(ts|json)$/.test(e)) continue;
-      let txt = "";
+      let txt: string;
       try { txt = readFileSync(p, "utf8"); } catch { continue; }
       if (!/["']?operator["']?\s*:\s*["'](equals|not_equals|regex)["']/.test(txt)) continue;
       for (const m of txt.matchAll(/["']?field["']?\s*:\s*["']([^"']{1,60})["'][^}]{0,200}?["']?operator["']?\s*:\s*["'](equals|not_equals|regex)["'][^}]{0,200}?["']?value["']?\s*:\s*["']([^"']{0,80})["']/g)) {

@@ -92,8 +92,8 @@ console.log("\n=== 3. the validator reads every leaf, skips NOT, and names a pat
   const vo = validateExQL('logs | where (user = "a" OR nosuchfield = "b") AND NOT action = "x"');
   ok(vo.unknownFields.length === 1 && vo.unknownFields[0] === "nosuchfield", `…and inside parens, under OR, with a negated sibling  [${vo.unknownFields.join(",")}]`);
   const hy = validateExQL('logs | where labels.build-id = "x"');
-  ok(hy.unknownFields.includes("labels.build-id") && hy.warnings.some((w) => /cannot be parsed/.test(w) && /ignored/.test(w)),
-    `a path outside the field grammar gets a warning that says the clause was ignored  [${hy.warnings[0]}]`);
+  ok(hy.unknownFields.includes("labels.build-id") && hy.warnings.some((w) => /cannot be parsed/.test(w) && /refused/.test(w)),
+    `a path outside the field grammar gets a warning that says the query is refused  [${hy.warnings[0]}]`);
   ok(validateExQL('logs | where port between 80 and 443 AND user = "a"').unknownFields.length === 0, "`between X and Y` is one leaf, not split on its own `and`");
   ok(validateExQL('logs | where message contains "failed AND blocked"').unknownFields.length === 0, "a boolean word inside a quoted value is not a connective");
   ok(validateExQL('logs | where src:10.0.0.1 AND dst:10.0.0.2').unknownFields.length === 0, "colon leaves use the alias map (src → sourceIp)");

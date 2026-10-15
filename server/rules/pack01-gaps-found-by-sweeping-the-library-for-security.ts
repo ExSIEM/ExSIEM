@@ -361,8 +361,24 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     name: "Brute Force - 5 Failed Logins in 5 Minutes",
     description: "Detects potential brute force attacks based on multiple failed authentication attempts from the same source",
     ruleType: "threshold",
+    // THE COLUMNS, NOT THE PROSE. This rule read `message` for the words
+    // "failed login" ADJACENT, and measured against the 3,255-record corpus it
+    // reached 9 of the 93 records that are an authentication failure by column
+    // — because those 93 come from 55 different parsers and carry 81 distinct
+    // message prefixes. "Authentication failure for user jdoe", "An account
+    // failed to log on", "sign-in failure", "Invalid credentials supplied":
+    // one regex cannot be every vendor's sentence, which is the whole reason
+    // the normalizer fills `event.outcome` and `category` in the first place.
+    //
+    // 9 -> 94. The prose condition is replaced rather than kept alongside,
+    // because the conditions of a threshold rule are ANDed — keeping both would
+    // have made the rule stricter, not broader. Measured before replacing: of
+    // the 9 the regex matched, 8 are in the structured set, and the 1 that was
+    // not is a failed sudo whose outcome the authlog parser did not state —
+    // fixed in the same change, so nothing the regex reached is lost.
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bfailed|\\binvalid|\\bincorrect)\\s+(\\blogin|\\blogon|\\bauth|\\bpassword)" },
+      { field: "event.outcome", operator: "equals", value: "failure" },
+      { field: "category", operator: "contains", value: "auth" },
     ],
     ruleLogic: { threshold: 5, groupBy: "sourceIp" },
     timeWindowMinutes: 5,
@@ -376,8 +392,13 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     name: "Brute Force - 20 Failed Logins in 10 Minutes (Critical)",
     description: "Aggressive brute force attack with high volume of failed attempts",
     ruleType: "threshold",
+    // Same change as its 5-in-5 sibling above, and for the same measurement:
+    // the prose regex reached 9 of 93 authentication failures. Only the
+    // threshold and window differ between the two rules, so only they should
+    // differ in how they recognise a failed login.
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bfailed|\\binvalid)\\s+(\\blogin|\\blogon|\\bauth|\\bpassword)" },
+      { field: "event.outcome", operator: "equals", value: "failure" },
+      { field: "category", operator: "contains", value: "auth" },
     ],
     ruleLogic: { threshold: 20, groupBy: "sourceIp" },
     timeWindowMinutes: 10,
