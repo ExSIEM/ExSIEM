@@ -9,7 +9,7 @@ import { normalizeAction as canonicalAction } from "./parsers/common";
 import { ecsCategoriesForHouseCategory } from "@shared/logCategory";
 import { firstDnsRcode, firstDnsRrType } from "./dnsRegistries";
 import { cloudProjectId as guardCloudProjectId, cvssBaseScore, dnsQuestionName, firstUserId,
-  networkDirection as canonicalDirection, networkTransport,
+  networkDirection as canonicalDirection, networkTransport, ecsEventTypes,
   eventOutcome, httpRequestMethod, syslogFacilityName, CANONICAL_BY_FIELD } from "./ingestValueGuards";
 
 const normLog = { warn: (msg: string, meta?: unknown) => console.warn(`[logNormalizer] ${msg}`, meta ?? "") };
@@ -1685,6 +1685,20 @@ function doNormalize(rawIn: Record<string, unknown>, opts?: { skipIocScan?: bool
   else if (houseEcsCategory) eventSection.category = [...houseEcsCategory];
   else if (inference?.category) eventSection.category = inference.category;
   if (inference?.type) eventSection.type = inference.type;
+  // …and where the event-id table did not recognise the event, the verdict the
+  // record already stated. See ecsEventTypes: the column was filled on 65 of
+  // 1,277 corpus records by that table alone, while `denied` — a value the
+  // field picker offers — was stored on one. Reads the CANONICALISED action
+  // (eventSection.action above), so the vendor's spelling has already been
+  // folded, and the category list this same block just resolved.
+  else {
+    const ecsTypes = ecsEventTypes(
+      eventSection.action,
+      eventSection.category,
+      !!sourceIp && !!destinationIp,
+    );
+    if (ecsTypes) eventSection.type = ecsTypes;
+  }
   if (eventSeverity !== undefined) eventSection.severity = eventSeverity;
   if (inference?.dataset) eventSection.dataset = inference.dataset;
   if (inference?.module) eventSection.module = inference.module;

@@ -1817,6 +1817,8 @@ jobs:
         run: npx tsx tests/an-email-record-names-who-sent-it.test.ts
       - name: An event says what kind it is and says it once (event.category was on 66 of 3,255 records; 380 labels duplicated the column that already held them)
         run: npx tsx tests/an-event-says-what-kind-it-is-and-says-it-once.test.ts
+      - name: An event says whether it was allowed or denied (event.type was inferred by the Windows event-id table alone, so a rule asking for a denial reached 2 of 1,277 records)
+        run: npx tsx tests/an-event-says-whether-it-was-allowed-or-denied.test.ts
       - name: The rule that fired and the file it names (rule.id was empty and all twelve rule.name values were firewall rule numbers; every hash column was empty)
         run: npx tsx tests/the-rule-that-fired-and-the-file-it-names.test.ts
       - name: A cloud record names its tenant (the whole cloud.* section was empty on 3,255 records and CloudTrail stored the AWS account id as a hostname)
