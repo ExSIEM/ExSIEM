@@ -50,6 +50,89 @@ export function backfillHostnameFromHeader(result: NormalizedLog, line: string):
   }
 }
 
+/**
+ * RFC 3164 §4.1.3: the TAG is at most 32 alphanumeric characters, terminated by
+ * a non-alphanumeric — conventionally the `[` of the PID or the `:`.
+ *
+ * What this shape ACTUALLY refuses over the corpus, stated precisely because
+ * the first draft of this comment credited it with more: one record, the
+ * Windows provider relayed as `Microsoft-Windows-Windows-Defender[1116]`,
+ * which is 34 characters and names a provider rather than a process. The other
+ * non-programs the tag slot catches — Cisco's mnemonics (`%ASA-6-716002`,
+ * `%LINEPROTO-5-UPDOWN`), NetApp's `[fas8300-01:wafl.snap.delete:notice]`, and
+ * `krb5kdc[812](info)`, whose severity suffix swallows the bracket — are
+ * already excluded by the requirement below that the tag carry a bracketed
+ * numeric PID, which none of them parses as. The shape is kept because it is
+ * the spec's own bound and the thing that stops a 200-character message
+ * fragment entering the column, not because it is load-bearing for those four.
+ */
+const _SYSLOG_TAG_SHAPE = /^[A-Za-z][\w./-]{0,31}$/;
+/** Linux PID_MAX_LIMIT. 0 is the scheduler, which does not write syslog. */
+const _PID_MAX = 4194304;
+
+export function backfillProcessFromHeader(result: NormalizedLog, line: string): void {
+  // WHICH PROGRAM WROTE THE LINE. `process.pid` was populated on 2 of the 1,277
+  // non-synthetic corpus records and `process.name` on 44, while 96 records
+  // name both outright in the syslog header the parser did not read:
+  // `sshd[48221]`, `postfix/smtpd[48221]`, `haproxy[1847]`, `radiusd[1122]`,
+  // `slapd[901]`, `named`, `mysqld`, `filterlog[48221]`. Across 49 distinct
+  // programs. Filling it here rather than in 49 parsers is the same choice the
+  // hostname backfill above already makes: one place, and only where the parser
+  // left the field empty.
+  //
+  // ONLY THE BRACKETED-PID FORM. The same tag slot matches a bare `tag:` on 131
+  // further records, and there the tag is usually NOT a program: `RT_FLOW` is a
+  // Juniper event class, and `EPOEvents`, `CyberArk`, `ESET`, `CheckPoint`,
+  // `PulseSecure`, `Brocade`, `AOS-CX`, `WatchGuard`, `AWSMacie`,
+  // `AWSInspector` and `ProofpointTAP` are the VENDOR — the same thing
+  // invariant 3dt forbids for the hostname, a column named after the product
+  // this record is already attributed to. A bracketed numeric PID is the signal
+  // that the tag is a running program, and every one of the 49 it admits is a
+  // daemon. The cost of the line is real and recorded: `kernel` ×15, `sudo` ×2
+  // and `charon` ×5 are genuine programs given up for it, as is `krb5kdc[812]`,
+  // whose `(info)` suffix puts it outside the tag shape.
+  //
+  // A TAG CONTAINING `/` IS DECLINED. `postfix/smtpd`, `postfix/smtp` and
+  // Barracuda's `inbound/pass` are what those products call those programs, but
+  // the normalizer's splitProcessPath — which exists for
+  // `C:\\Windows\\System32\\cmd.exe` — reads any `/` as a path separator and
+  // keeps the basename, so the tag reached the column as `smtpd` and `pass`.
+  // `pass` is not the name of a program. Storing the full tag would mean
+  // exempting it from the one rule that makes process.name a basename
+  // everywhere else, so the 7 records are given up instead and stay empty,
+  // which is the gap an analyst can see.
+  //
+  // THERE IS NO `tag === result.source` GUARD, and the first version of this
+  // function had one, copied from the hostname backfill above. It was wrong and
+  // cost 38 of the 96 records: `source == hostname` is forbidden by invariant
+  // 3dt because a machine must not be named after the vendor, but a program
+  // SHARING the product's name is the ordinary case — haproxy logs are written
+  // by haproxy, and so are consul's, redis's, exim's, sendmail's, dnsmasq's and
+  // snmpd's. The bracketed PID is the discriminator; the vendor-tag problem it
+  // guards against belongs to the bare-tag form, which is excluded above.
+  const m = _SYSLOG_HOST_BSD.exec(line) ?? _SYSLOG_HOST_ISO.exec(line) ?? _SYSLOG_HOST_5424.exec(line);
+  const tag = m?.groups?.tag;
+  const pidRaw = m?.groups?.pid;
+  if (!tag || !pidRaw || !/^\d{1,7}$/.test(pidRaw)) return;
+  const pid = Number(pidRaw);
+  if (!(pid >= 1 && pid <= _PID_MAX)) return;
+  if (!_SYSLOG_TAG_SHAPE.test(tag) || tag.includes("/")) return;
+  // THE PAIR IS WRITTEN TOGETHER OR NOT AT ALL. The header names the program
+  // that WROTE the line; a parser that already named a process named a
+  // different one — the process the event is ABOUT. HarfangLab is the case
+  // that showed it: `sec-gw harfanglab[1123]: … rule_name=Suspicious_LSASS …`
+  // has the parser setting process.name to `procdump.exe`, the binary the EDR
+  // caught, while 1123 is the agent's pid. Filling the pid alone there puts a
+  // name and a pid belonging to two different processes in one record, which
+  // is worse than the empty column: process.pid is what an analyst pivots on
+  // to find the rest of a process's activity.
+  if (result.fields?.processName !== undefined || result.fields?.process !== undefined
+      || result.fields?.pid !== undefined) return;
+  result.fields = result.fields ?? {};
+  result.fields.processName = tag;
+  result.fields.pid = pid;
+}
+
 export function backfillSourcePort(result: NormalizedLog, line: string): void {
   // The SOURCE port, for the 23 parsers that read a line naming one and had
   // nowhere to put it. See _RAW_SOURCE_PORT for why the column was empty on 61
@@ -184,6 +267,7 @@ export function backfillHashFields(result: NormalizedLog, line: string): void {
  */
 export function applyPostParseBackfills(result: NormalizedLog, line: string): void {
   backfillHostnameFromHeader(result, line);
+  backfillProcessFromHeader(result, line);
   backfillSourcePort(result, line);
   backfillCloudFields(result, line);
   backfillEventSeverity(result, line);
