@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1390.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,328 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1391.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,328 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -288,7 +288,9 @@ figures transfer to your hardware, which to measure first) ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1390.0)** — **an Entra interrupt is not a failed password, and a rendered 4625 now says why it failed.** The hour the threshold bench began filling the normalised payload production fills, both `Brute Force` rules fired on an attack-free day — at HIGH and at CRITICAL — on the Entra interrupt every device-code sign-in emits while it waits. Fixed in the parser, where the column was wrong, and in the two rules, for the blocks and denied prompts that are failures but nobody's guess. Windows' rendered `Sub Status:` is read at last: the only code a text-shaped 4625 carried was the generic one that says nothing.
+> **Latest (2.1391.0)** — **The field picker offered an Event Code column that no record ever filled.** `event.code` — the one ECS names for a Windows Event ID, and the one the model declares with `cim: signature_id` — was empty on all 1,277 records while 109 state a code: the Windows id sat in `event.id`, and the CEF signature id travelled as a label. A rule asking `event.code = "4625"` matched nothing; it now reaches 103 records. Plus two of this repo's own gates that called a correct rule change a regression.
+
+> **2.1390.0** — **an Entra interrupt is not a failed password, and a rendered 4625 now says why it failed.** The hour the threshold bench began filling the normalised payload production fills, both `Brute Force` rules fired on an attack-free day — at HIGH and at CRITICAL — on the Entra interrupt every device-code sign-in emits while it waits. Fixed in the parser, where the column was wrong, and in the two rules, for the blocks and denied prompts that are failures but nobody's guess. Windows' rendered `Sub Status:` is read at last: the only code a text-shaped 4625 carried was the generic one that says nothing.
 
 > **2.1389.0** — **The syslog header names the program; the parsers read past it.** `process.pid` was filled on 2 of 1,277 records and `process.name` on 44, while 96 state both in the RFC 3164 TAG — `sshd[48221]`, `haproxy[1847]`, `slapd[901]`, `systemd[1]` — which the three header patterns were already consuming to find the hostname and discarding. 44 → 131 and 2 → 89, across 48 programs, with the name and the pid written together or not at all.
 
