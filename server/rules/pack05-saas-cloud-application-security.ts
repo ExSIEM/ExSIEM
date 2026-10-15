@@ -784,10 +784,27 @@ export const RULES_PACK05: SeedRule[] = [
       // Read as the product's own config syntax. Each branch is one vendor's
       // spelling of "from anywhere, to anywhere, allow", verified against a real
       // line rather than a guess at one.
-      { field: "message", operator: "regex", value: "(?i)(access-list[^\\n]{0,60}permit\\s+(ip|any|tcp|udp)\\s+any\\s+any|permit\\s+ip\\s+any\\s+any|srcaddr\\[all\\][^\\n]{0,40}dstaddr\\[all\\][^\\n]{0,40}action\\[accept\\]|source[\"'\\s:=]{1,3}any[^\\n]{0,40}destination[\"'\\s:=]{1,3}any[^\\n]{0,40}(allow|accept|permit)|iptables[^\\n]{0,80}0\\.0\\.0\\.0\\/0[^\\n]{0,60}(-j\\s+ACCEPT|--jump\\s+ACCEPT))" },
+      // AND THE SHAPE A FORTIGATE ACTUALLY WRITES WHEN A POLICY IS FLIPPED. The branch
+      // above expects `srcaddr[all] … dstaddr[all] … action[accept]`, in that order. A
+      // FortiGate editing an existing policy writes the CHANGED attribute first and
+      // records it as a TRANSITION:
+      //
+      //   cfgattr="action[deny->accept],srcaddr[all],dstaddr[all]"
+      //
+      // so the order is reversed and the value is `deny->accept`, which `action[accept]`
+      // does not match. Probed against the real record and it reached nothing — turning
+      // an existing deny rule into an any-to-any allow is the commonest way this is
+      // done, because adding a new policy is more visible in the GUI than editing one.
+      { field: "message", operator: "regex", value: "(?i)(access-list[^\\n]{0,60}permit\\s+(ip|any|tcp|udp)\\s+any\\s+any|permit\\s+ip\\s+any\\s+any|srcaddr\\[all\\][^\\n]{0,40}dstaddr\\[all\\][^\\n]{0,40}action\\[accept\\]|action\\[(?:deny|close|block|reject)[\\s-]{0,2}>\\s?accept\\][^\\n]{0,60}srcaddr\\[all\\][^\\n]{0,40}dstaddr\\[all\\]|source[\"'\\s:=]{1,3}any[^\\n]{0,40}destination[\"'\\s:=]{1,3}any[^\\n]{0,40}(allow|accept|permit)|iptables[^\\n]{0,80}0\\.0\\.0\\.0\\/0[^\\n]{0,60}(-j\\s+ACCEPT|--jump\\s+ACCEPT))" },
       // A rule being REMOVED, a DENY rule, and a hit COUNTER on an existing
       // permissive rule all carry this vocabulary and are not this event.
-      { field: "message", operator: "not_regex", value: "(?i)(\\bno\\s+access-list|\\bdelete\\b|\\bremov\\w{0,3}|\\bdeny\\b|action\\[deny\\]|\\bflush\\w{0,2}|\\bhitcount\\b|-D\\s+INPUT)" },
+      // AND THE NEGATION KILLED THE FINDING ON ITS OWN. `\bdeny\b` is here to ignore a
+      // rule that DENIES — and it matches inside `deny->accept`, which is a deny rule
+      // being turned INTO an allow rule: the opposite, and exactly what this rule
+      // exists for. Measured on the record above: even with the positive branch fixed,
+      // the negation excluded it. A token's PRESENCE is not its direction, which is the
+      // same defect as the `--dry-run=false` bypass fixed one release ago.
+      { field: "message", operator: "not_regex", value: "(?i)(\\bno\\s+access-list|\\bdelete\\b|\\bremov\\w{0,3}|\\bdeny\\b(?![\\s-]{0,2}>\\s?accept)|action\\[deny\\](?!\\s*>)|\\bflush\\w{0,2}|\\bhitcount\\b|-D\\s+INPUT)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

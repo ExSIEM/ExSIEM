@@ -936,6 +936,22 @@ export const RULES_PACK06: SeedRule[] = [
       // attacker wiping restore points does not call them EXPIRED. That word,
       // and the scheduler nouns beside it, is the separation — a caller-name
       // check cannot be, because it only ever knows the vendors already listed.
+      // A STORAGE APPLIANCE IS NOT A HYPERVISOR, and this rule's description names AWS,
+      // vSphere, Azure and Veeam — so a QNAP `[Snapshot Vault] Deleted snapshot […] of
+      // volume [DataVol1]`, which satisfies the generic snapshot branch, raises an alert
+      // naming an object the record does not contain. It is DELIBERATELY left here all
+      // the same: that record carries no actor and no retention reason, so nothing in it
+      // distinguishes a person from scheduled expiry, and what was doing the work is
+      // this rule's threshold — ten by one principal in ten minutes. A draft of
+      // 2.1388.0 excluded it and replaced the detection with nothing, which a re-probe
+      // caught. The wrong title is the smaller fault until a QNAP-aware rule can read an
+      // actor.
+      //
+      // An exclusion for the Synology and TrueNAS spellings was also drafted here and
+      // REMOVED as decoration: the mutation pass showed this rule's positive never
+      // matched those records at all — `Snapshot [daily-…] of shared folder [data] was
+      // deleted` puts more than twenty characters between the noun and the verb — so the
+      // lane was already clean and the exclusion protected nothing.
       { field: "message", operator: "not_regex", value: "(?i)(DataLifecycleManager|\\bexpir\\w{0,4}\\b|\\bretention\\b|lifecycle[\\s_-]?polic|scheduled[\\s_-]?(job|task|cleanup|deletion)|rotation[\\s_-]?polic|aged[\\s_-]?out|past[\\s_-]?retention)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user" },

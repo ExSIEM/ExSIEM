@@ -2292,4 +2292,14 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1562.001", desc: "…and the host's syslog destination emptied, so its log survives only until the next reboot", line: "<166>Oct 14 09:08:00 esx01 shell[2301]: [root]: esxcli system syslog config set --loghost=''" },
   { technique: "T1543", desc: "An unsigned VIB installed on the hypervisor — code below every guest and every endpoint agent", line: "<166>Oct 14 09:05:00 esx01 esxupdate: INFO: esxcli software vib install -v /tmp/evil.vib --no-sig-check --force" },
   { technique: "T1098", desc: "vCenter Administrator granted on the datacenter, propagating — every VM, datastore and host in one grant", line: "{\"vcenter\":\"vc01\",\"eventType\":\"PermissionAddedEvent\",\"message\":\"Permission created for CORP\\\\contractor on Datacenters with role Administrator, propagating\",\"userName\":\"CORP\\\\attacker\"}" },
+
+  // The appliances a small business actually owns: the NAS that holds every document and
+  // the firewall in front of it. Fifteen real records were probed against the whole
+  // library first; these five reached nothing. Each has a maintenance twin in the
+  // false-positive corpus.
+  { technique: "T1486", desc: "A share being encrypted over SMB — the appliance's own file service records the rename", line: "<134>Oct 15 09:06:00 DiskStation WinFileService: Event: rename, Path: /volume1/share/Q3-report.xlsx, New path: /volume1/share/Q3-report.xlsx.ciphered, User: attacker, IP: 203.0.113.9" },
+  { technique: "T1485", desc: "A shared folder deleted on the NAS, which is the file store itself", line: "<134>Oct 15 09:03:00 DiskStation System: SYSTEM: Shared folder [backup] was deleted by user [admin]." },
+  { technique: "T1485", desc: "…and a ZFS backup dataset destroyed recursively, which is the backups of it", line: "<134>Oct 15 09:10:00 truenas middlewared[3312]: zfs destroy -r tank/backups@auto-2026-10-14-0000 requested by root from 203.0.113.9" },
+  { technique: "T1561.001", desc: "An appliance reset to factory defaults, taking its accounts, rules and local logs with it", line: "<134>Oct 15 09:07:00 DiskStation System: SYSTEM: System started to reset to factory default settings." },
+  { technique: "T1562.004", desc: "A FortiGate policy flipped from deny to accept, any source to any destination", line: "<189>date=2026-10-15 time=09:14:00 devname=\"FG60F\" logid=\"0100044547\" type=\"event\" subtype=\"system\" logdesc=\"Object attribute configured\" user=\"admin\" ui=\"GUI(203.0.113.9)\" cfgpath=\"firewall.policy\" cfgobj=\"1\" cfgattr=\"action[deny->accept],srcaddr[all],dstaddr[all]\" msg=\"Edit firewall.policy 1\"" },
 ];

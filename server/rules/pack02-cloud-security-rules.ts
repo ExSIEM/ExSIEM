@@ -93,6 +93,111 @@ export const RULES_PACK02: SeedRule[] = [
     mitreTechniqueIds: ["T1562.001"],
   },
   {
+    name: "Files on a Share Are Being Renamed to a Ransom Extension",
+    description: "A file on a network share was renamed to an extension ransomware families append, or a ransom note appeared beside the data. On a NAS this is the attack in progress rather than a precursor: the share IS the business's documents, and the appliance's own file service records the rename with the account and the address that asked for it.",
+    ruleType: "pattern_match",
+    conditions: [
+      // MEASURED AS A GAP. `WinFileService: Event: rename, Path:
+      // /volume1/share/Q3-report.xlsx, New path: /volume1/share/Q3-report.xlsx.ciphered`
+      // — a Synology recording its own share being encrypted — was probed against the
+      // whole library and reached NOTHING. The ransomware rules read Windows hosts,
+      // ESXi datastores and cloud buckets; the appliance that holds a small business's
+      // documents was not among them, although QNAP and Synology shares have been the
+      // target of named campaigns (DeadBolt, Qlocker, eCh0raix) that encrypt over SMB
+      // with no code running on the NAS at all.
+      //
+      // THE EXTENSION LIST IS DELIBERATELY NAMED, not inferred. A generic "renamed to
+      // something unusual" cannot be written without a baseline of what this business's
+      // extensions are, and a list of real families' extensions needs none: nothing
+      // legitimately renames a spreadsheet to `.deadbolt`. The ransom NOTE is read
+      // beside it because it is the other artefact every family leaves, and it appears
+      // even when the rename log is not enabled.
+      { field: "message", operator: "regex", value: "(?i)(\\.(?:deadbolt|ciphered|crypted|encrypted|locky|wncry|wnry|qlocker|ech0raix|eCh0raix|ryk|conti|lockbit|basta|akira|phobos|0x0)\\b|\\brename[^\\n]{0,80}\\.(?:crypt|locked|enc)\\b|(?:!!!|_|\\b)(?:READ[\\s_-]?ME|HOW[\\s_-]?TO[\\s_-]?DECRYPT|DECRYPT[\\s_-]?(?:MY|YOUR)[\\s_-]?FILES|RECOVER[\\s_-]?(?:MY|YOUR)[\\s_-]?FILES|RESTORE[\\s_-]?FILES)[^\\n]{0,12}\\.(?:txt|html?|hta))" },
+      // A SCANNER QUARANTINING ONE OF THOSE FILES IS NOT THE ATTACK. Every antivirus
+      // and every backup report names the extension it found, and a signature feed
+      // names the families outright — those records describe the attack rather than
+      // performing it, and the rules that read verdicts own them.
+      { field: "message", operator: "not_regex", value: "(?i)(\\bquarantin|\\bsignature[\\s_-]?(?:update|feed|match)|\\bdefinition[\\s_-]?update|\\bscan[\\s_-]?(?:result|report|complete)|\\bcleaned\\b|\\bblocked\\b|\\bthreat[\\s_-]?name|\\bYARA\\b|\\bsample\\b)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Impact",
+    alertTitle: "Files on a Share Are Being Renamed to a Ransom Extension",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1486"],
+  },
+  {
+    name: "A Shared Folder or Storage Dataset Was Destroyed",
+    description: "A shared folder, volume or ZFS dataset was deleted on a storage appliance, or its snapshots were destroyed by a person rather than expiring on a schedule. On a small business's NAS that is the file store and the backups of the file store in the same place. Snapshot expiry, retention policy and the appliance's own scheduler are not read here.",
+    ruleType: "pattern_match",
+    conditions: [
+      // MEASURED AS A GAP, in three vendors' spellings. `Shared folder [backup] was
+      // deleted by user [admin]` (Synology), `Snapshot […] of shared folder [data] was
+      // deleted by user [admin]`, and `zfs destroy -r tank/backups@auto-…` (TrueNAS)
+      // all reached NOTHING. The QNAP spelling of a snapshot deletion DID fire — and it
+      // fired `Virtual Machine Mass Snapshot Deletion`, a rule whose description names
+      // AWS, vSphere, Azure and Veeam. A storage-volume snapshot is none of those, so
+      // that rule now excludes appliance vocabulary and this one owns it: the same lane
+      // correction as the `systemctl` branch removed from "Windows Service Installed
+      // (7045)", and for the same reason — an alert should name the object it is about.
+      //
+      // THE SCHEDULER IS WHAT THIS RULE HAS TO STAY OUT OF THE WAY OF. Every NAS deletes
+      // snapshots on a timer, continuously, forever, and the retention vocabulary in the
+      // second condition is the whole reason this can sit at threshold 1.
+      //
+      // A SNAPSHOT BRANCH AND A SYSTEM-ACTOR TERM WERE REMOVED AS DECORATION, both found
+      // by the mutation pass rather than by reading. A Synology snapshot record names the
+      // shared folder it belongs to — `Snapshot […] of shared folder [data] was deleted` —
+      // so the first branch already matches it and a dedicated snapshot branch asserting
+      // an actor changed nothing. And every scheduler record in the corpus names its
+      // retention reason, so excluding `by [system]` on top of that could not be shown to
+      // matter; a vendor that logs the actor without a reason is a future finding with a
+      // real record attached, not a term kept on speculation.
+      // `(?:was\s+)?` COST THIS RULE ITS LIFE in the first draft, and the only reason it
+      // did not ship dead is that the gate asks `isSafeRegexShape` per condition before
+      // the behavioural cases run. A group containing `+` followed by `?` is
+      // `\([^)]*(\+|\*)[^)]*\)(\+|\*|\?)` — one of the ReDoS shapes the engine refuses —
+      // and a refused pattern is SKIPPED rather than reported: the rule would have been
+      // enabled, matched nothing, and looked healthy. `[^\n]{0,5}` says the same thing
+      // and is accepted.
+      { field: "message", operator: "regex", value: "(?i)((?:shared[\\s_-]?folder|\\bvolume\\b|\\bdataset\\b|\\bshare\\b)[^\\n]{0,60}[^\\n]{0,5}(?:deleted|destroyed|removed|wiped)|(?:delet|destroy|remov|wip)[a-z]{0,4}[^\\n]{0,24}(?:shared[\\s_-]?folder|storage[\\s_-]?pool|\\bdataset\\b)|zfs\\s+destroy[^\\n]{0,60}|btrfs\\s+subvolume\\s+delete)" },
+      { field: "message", operator: "not_regex", value: "(?i)(\\bexpir\\w{0,4}|\\bretention\\b|\\baged[\\s_-]?out\\b|lifecycle[\\s_-]?polic|rotation[\\s_-]?polic|scheduled[\\s_-]?(?:job|task|cleanup|deletion)|\\bcron\\b|\\bfailed\\b|\\bdenied\\b|\\berror\\b|\\bno\\s+such\\b)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Impact",
+    alertTitle: "A Shared Folder or Storage Dataset Was Destroyed",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1485"],
+  },
+  {
+    name: "An Appliance Was Reset to Factory Defaults",
+    description: "A NAS, firewall, switch or router began a factory reset. Every account, every rule and every log the appliance held locally goes with it, which is both the end of an intrusion's evidence and, on a storage appliance, the end of the data. A firmware upgrade and a configuration restore are not read here.",
+    ruleType: "pattern_match",
+    conditions: [
+      // MEASURED AS A GAP. `System started to reset to factory default settings`
+      // (Synology) reached NOTHING. The library reads configuration being exported,
+      // admin accounts being created and logging being switched off on these devices —
+      // and not the one action that removes all three at once.
+      //
+      // A RESET IS NOT AN UPGRADE. Firmware upgrades and config restores mention
+      // defaults constantly ("restoring default profiles", "firmware reset to factory
+      // image"), and both are routine maintenance that a change window explains. The
+      // negation names them; what is left is the appliance saying it is clearing itself.
+      { field: "message", operator: "regex", value: "(?i)((?:reset|restor|revert|wip)[a-z]{0,4}[^\\n]{0,24}factory[\\s_-]?(?:default|setting|reset|state)|factory[\\s_-]?(?:default|reset)[^\\n]{0,24}(?:initiated|started|requested|in\\s+progress|complete)|\\berase[\\s_-]?(?:all|config)\\b|\\bwrite\\s+erase\\b|execute\\s+factoryreset)" },
+      { field: "message", operator: "not_regex", value: "(?i)(\\bfirmware[\\s_-]?(?:upgrad|updat|imag)|\\bupgrad\\w{0,3}[^\\n]{0,20}\\bfirmware|configuration[\\s_-]?(?:restore|backup)[\\s_-]?(?:from|file)|\\bfailed\\b|\\bdenied\\b|\\bcancell?ed\\b|\\bscheduled\\s+for\\b|\\bwould\\b|\\bdry[\\s_-]?run\\b|\\bhelp\\b|\\busage:)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Impact",
+    alertTitle: "An Appliance Was Reset to Factory Defaults",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1561.001"],
+  },
+  {
     name: "Administrator Was Granted Over the Whole Virtual Estate",
     description: "A vCenter permission was created with the Administrator role on a datacenter, folder or the root object, propagating down. That is every VM, every datastore and every host in one grant — the console equivalent of handing over the business. A read-only grant, a backup product's own role, and a permission being removed are not read here.",
     ruleType: "pattern_match",

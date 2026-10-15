@@ -2900,4 +2900,22 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `{"vcenter":"vc0{i}","eventType":"PermissionAddedEvent","message":"Permission created for CORP\\\\monitor{i} on Datacenters with role Read-only, propagating","userName":"CORP\\\\itadmin{i}"}` },
   { id: "vcenter-permission-removed", bucket: "clean", why: "…and an Administrator permission being REMOVED, which shares every noun with the grant and is the good news.",
     line: `{"vcenter":"vc0{i}","eventType":"PermissionRemovedEvent","message":"Permission removed for CORP\\\\contractor{i} on Datacenters with role Administrator","userName":"CORP\\\\itadmin{i}"}` },
+
+  // ── The appliance's maintenance twins. A NAS deletes snapshots forever, an
+  // administrator deletes a share they just created, and a firewall policy is edited
+  // every week — so every rule added this release has a decoy here that must stay quiet.
+  { id: "nas-snapshot-expired-by-scheduler", bucket: "clean", why: "The appliance deleting its own expired snapshot. Every NAS does this continuously and forever; the actor and the retention reason are what separate it from a person deleting the backups, which is why the new rule reads them.",
+    line: `<134>Oct 15 03:0{i}:00 DiskStation System: SYSTEM: Snapshot [daily-2026-10-0{i}] of shared folder [data] was deleted by [system] due to retention policy.` },
+  { id: "nas-share-delete-failed", bucket: "clean", why: "…and a share deletion that FAILED, which changed nothing.",
+    line: `<134>Oct 15 11:0{i}:00 DiskStation System: SYSTEM: Shared folder [archive{i}] could not be deleted: operation failed, folder in use.` },
+  { id: "nas-ordinary-rename", bucket: "clean", why: "An ordinary rename on a share. The ransom rule reads a NAMED family extension, not an unusual-looking one, because telling unusual from ordinary needs a baseline of this business's file types.",
+    line: `<134>Oct 15 11:1{i}:00 DiskStation WinFileService: Event: rename, Path: /volume1/share/notes{i}.txt, New path: /volume1/share/notes{i}-2026.txt, User: jdoe, IP: 10.0.0.3{i}` },
+  { id: "nas-antivirus-quarantines-ransom-file", bucket: "clean", why: "…and the appliance's scanner quarantining a file whose extension names a ransomware family. That record DESCRIBES the attack rather than performing it, and the rules that read verdicts own it — without this the extension list would fire on every scan report.",
+    line: `<134>Oct 15 11:2{i}:00 DiskStation AntiVirus: Threat name: Ransom.Win32.DeadBolt, action: quarantined, file: /volume1/share/old/x{i}.deadbolt` },
+  { id: "nas-firmware-upgrade-defaults", bucket: "clean", why: "A firmware upgrade mentioning defaults in passing. Upgrades and config restores say the word constantly, and both are routine maintenance a change window explains.",
+    line: `<134>Oct 15 11:3{i}:00 DiskStation System: SYSTEM: Firmware upgrade to DSM 7.2.1-69057 started, restoring default profiles for new packages.` },
+  { id: "fortigate-policy-edited-still-deny", bucket: "clean", why: "A FortiGate policy edited without opening it — the schedule changed and the action stayed deny. The new branch reads the TRANSITION into accept, so an edit that keeps the policy closed is quiet.",
+    line: `<189>date=2026-10-15 time=12:0{i}:00 devname="FG60F" logid="0100044547" type="event" subtype="system" logdesc="Object attribute configured" user="itadmin{i}" ui="GUI(10.0.0.5)" cfgpath="firewall.policy" cfgobj="{i}" cfgattr="schedule[always->business-hours]" msg="Edit firewall.policy {i}"` },
+  { id: "fortigate-policy-accept-to-deny", bucket: "clean", why: "…and one being CLOSED, which is the opposite of the finding. `\\bdeny\\b` used to exclude `deny->accept` as well, so the rule's own negation killed the detection; this decoy is what holds the direction in place.",
+    line: `<189>date=2026-10-15 time=12:1{i}:00 devname="FG60F" logid="0100044547" type="event" subtype="system" logdesc="Object attribute configured" user="itadmin{i}" ui="GUI(10.0.0.5)" cfgpath="firewall.policy" cfgobj="{i}" cfgattr="action[accept->deny],srcaddr[all],dstaddr[all]" msg="Edit firewall.policy {i}"` },
 ];

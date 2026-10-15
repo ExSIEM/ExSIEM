@@ -27285,6 +27285,139 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 937. The appliances a small business actually owns ──────────────────────────
+//
+// Fifteen real NAS and firewall records — Synology, QNAP, TrueNAS, FortiGate — probed
+// against the whole library before anything was touched. Four were covered. The rest
+// reached nothing, including a share being encrypted over SMB, which on a NAS is not a
+// precursor to the attack: the share IS the documents.
+{
+  const compile937 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `937: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [], raw: string[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `937: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      // THE SHAPE CHECK EARNED ITS KEEP THIS BATCH: the share-destruction pattern was
+      // written with `(?:was\s+)?`, a group containing `+` followed by `?`, which the
+      // engine refuses — and a refused pattern is SKIPPED, so the rule would have
+      // shipped enabled, matched nothing, and looked healthy.
+      ok(isSafeRegexShape(cleaned),
+        `937: "${name}" has a pattern the shape gate ACCEPTS, so it is not silently skipped  [${cleaned.length} chars]`);
+      if (!m[1]) raw.push(cleaned);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, raw, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+  const P02 = "server/rules/pack02-cloud-security-rules.ts";
+  const ransom = compile937(P02, "Files on a Share Are Being Renamed to a Ransom Extension");
+  const destroy = compile937(P02, "A Shared Folder or Storage Dataset Was Destroyed");
+  const reset = compile937(P02, "An Appliance Was Reset to Factory Defaults");
+  const fw = compile937("server/rules/pack05-saas-cloud-application-security.ts", "Firewall Policy Modified - Permissive Rule Added");
+  const vmsnap = compile937("server/rules/pack06-supply-chain-third-party-risk.ts", "Virtual Machine Mass Snapshot Deletion");
+
+  // A SHARE BEING ENCRYPTED OVER SMB, which no code on the NAS has to run for.
+  for (const [line, want, why] of [
+    ["<134>Oct 15 09:06:00 DiskStation WinFileService: Event: rename, Path: /volume1/share/Q3-report.xlsx, New path: /volume1/share/Q3-report.xlsx.ciphered, User: attacker, IP: 203.0.113.9", true,
+      "a spreadsheet renamed to a named family's extension on a share"],
+    ["<134>Oct 15 09:07:00 DiskStation WinFileService: Event: create, Path: /volume1/share/!!!READ_ME.txt, User: attacker", true,
+      "…and the ransom note appearing beside the data, which is the artefact left even when rename logging is off"],
+    // THE RECORDS THE NEGATION IS FOR: a product naming the family is describing the
+    // attack, not performing it, and those records belong to the verdict rules.
+    ["<134>Oct 15 11:20:00 DiskStation AntiVirus: Threat name: Ransom.Win32.DeadBolt, action: quarantined, file: /volume1/share/old/x.deadbolt", false,
+      "the appliance's own scanner quarantining a file whose extension names a family"],
+    ["<134>Oct 15 11:10:00 DiskStation WinFileService: Event: rename, Path: /volume1/share/notes.txt, New path: /volume1/share/notes-2026.txt, User: jdoe", false,
+      "…and an ordinary rename, because telling unusual from ordinary needs a baseline this rule does not have"],
+  ] as Array<[string, boolean, string]>) {
+    ok(ransom.fires(line) === want, `937: the share-ransom rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // THE FILE STORE, AND THE BACKUPS OF THE FILE STORE, IN THE SAME PLACE.
+  for (const [line, want, why] of [
+    ["<134>Oct 15 09:03:00 DiskStation System: SYSTEM: Shared folder [backup] was deleted by user [admin].", true,
+      "a shared folder deleted by an administrator"],
+    ["<134>Oct 15 09:10:00 truenas middlewared[3312]: zfs destroy -r tank/backups@auto-2026-10-14-0000 requested by root from 203.0.113.9", true,
+      "…and a ZFS backup dataset destroyed recursively"],
+    ["<134>Oct 15 09:04:00 DiskStation System: SYSTEM: Snapshot [daily-2026-10-14] of shared folder [data] was deleted by user [admin].", true,
+      "…and a share's snapshot deleted by a person — through the shared-folder branch, since a dedicated snapshot branch turned out to add nothing"],
+    // THE RECORD THE ACTOR REQUIREMENT IS FOR, and the reason this rule can sit at
+    // threshold 1: every NAS deletes snapshots on a timer, continuously, forever.
+    ["<134>Oct 15 03:01:00 DiskStation System: SYSTEM: Snapshot [daily-2026-10-01] of shared folder [data] was deleted by [system] due to retention policy.", false,
+      "the appliance deleting its own expired snapshot"],
+    ["<134>Oct 15 11:01:00 DiskStation System: SYSTEM: Shared folder [archive] could not be deleted: operation failed, folder in use.", false,
+      "…and a deletion that failed, which changed nothing"],
+  ] as Array<[string, boolean, string]>) {
+    ok(destroy.fires(line) === want, `937: the share-destruction rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // ONE EVENT, ONE ALERT, NAMING THE RIGHT OBJECT — and one deliberate exception.
+  //
+  // The Synology assertion below holds WITHOUT an exclusion, which is why the draft
+  // exclusion was reverted: this rule's positive puts at most twenty characters between
+  // `snapshot` and the verb, and Synology's record has the share name in between. The
+  // mutation pass is what distinguished "true because a lane was enforced" from "true
+  // all along" — removing the exclusion changed nothing, so it was decoration.
+  ok(!vmsnap.fires("<134>Oct 15 09:04:00 DiskStation System: SYSTEM: Snapshot [daily-2026-10-14] of shared folder [data] was deleted by user [admin]."),
+    "937: the VM snapshot rule leaves the Synology spelling alone, because a shared folder is not a virtual machine");
+  ok(!vmsnap.fires("<134>Oct 15 09:10:00 truenas middlewared[3312]: zfs destroy -r tank/backups@auto-2026-10-14-0000 requested by root"),
+    "937: …and the TrueNAS spelling too, for the same reason");
+  ok(vmsnap.fires("vCenter: RemoveSnapshot_Task completed for VM prod-dc01 by CORP\\attacker"),
+    "937: …while a vSphere snapshot deletion still reaches it");
+  // QNAP STAYS WITH THE VM RULE ON PURPOSE. Its record names no actor and no retention
+  // reason, so nothing distinguishes it from scheduled expiry; what was doing the work
+  // was that rule's threshold. The first draft of this batch excluded it and replaced it
+  // with nothing, which a re-probe caught — the wrong title is a smaller fault than a
+  // lost detection.
+  ok(vmsnap.fires("qnap: [Snapshot Vault] Deleted snapshot [backup-daily-2026-10-14] of volume [DataVol1]."),
+    "937: …and the QNAP spelling keeps the coverage it had, because excluding it detected nothing instead");
+
+  // THE APPLIANCE CLEARING ITSELF.
+  for (const [line, want, why] of [
+    ["<134>Oct 15 09:07:00 DiskStation System: SYSTEM: System started to reset to factory default settings.", true,
+      "a NAS beginning a factory reset"],
+    ["FG60F: execute factoryreset requested by admin from 203.0.113.9", true,
+      "…and a FortiGate doing the same"],
+    ["<134>Oct 15 11:30:00 DiskStation System: SYSTEM: Firmware upgrade to DSM 7.2.1-69057 started, restoring default profiles for new packages.", false,
+      "a firmware upgrade, which mentions defaults in passing and is routine maintenance"],
+    // AND THE RECORD THE NEGATION IS ACTUALLY FOR. The case above is declined by the
+    // positive condition — it never says "factory" — so deleting the negation left the
+    // suite green, which the mutation pass reported. A major-version upgrade really does
+    // reset the configuration and says so, and that record satisfies the positive in full.
+    ["FG60F: firmware image 7.4.4 installed, configuration reset to factory default as part of the upgrade", false,
+      "…and a major-version upgrade that resets the configuration as part of installing the image"],
+  ] as Array<[string, boolean, string]>) {
+    ok(reset.fires(line) === want, `937: the factory-reset rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // A POLICY FLIPPED OPEN, which the rule's own negation used to kill.
+  for (const [line, want, why] of [
+    ['date=2026-10-15 devname="FG60F" logdesc="Object attribute configured" user="admin" ui="GUI(203.0.113.9)" cfgpath="firewall.policy" cfgattr="action[deny->accept],srcaddr[all],dstaddr[all]" msg="Edit firewall.policy 1"', true,
+      "a deny policy turned into an any-to-any allow, in the attribute order a FortiGate actually writes"],
+    ['cfgattr="srcaddr[all],dstaddr[all],action[accept]" msg="Add firewall.policy 9"', true,
+      "…and a new any-to-any policy, the form that already worked"],
+    ['access-list OUTSIDE_IN extended permit ip any any', true,
+      "…and the Cisco spelling of it"],
+    // THE RECORDS THE DIRECTION REQUIREMENT IS FOR. `\bdeny\b` matched inside
+    // `deny->accept`, so the negation excluded the very finding; it must still exclude
+    // a policy being closed.
+    ['cfgattr="action[accept->deny],srcaddr[all],dstaddr[all]" msg="Edit firewall.policy 1"', false,
+      "a policy being CLOSED, which is the opposite of the finding"],
+    ['cfgattr="schedule[always->business-hours]" msg="Edit firewall.policy 2"', false,
+      "…and an edit that does not touch the action at all"],
+    ["no access-list OUTSIDE_IN extended permit ip any any", false,
+      "…and a permissive rule being removed"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fw.fires(line) === want, `937: the permissive-firewall rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  ok(fw.raw.some((r) => /deny\|close\|block\|reject/.test(r)),
+    "937: …and it reads the TRANSITION into accept, not just a policy that already says accept");
+  ok(fw.neg.some((r) => /\\bdeny\\b\(\?!/.test(r.source)),
+    "937: …and its negation no longer swallows `deny->accept`, which is a token's presence read as its direction");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
