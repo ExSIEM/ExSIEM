@@ -90,6 +90,32 @@ async function main(): Promise<void> {
 
   const rp = await import("../server/realtimePipeline");
   const { parseLogLine } = await import("../server/logParsers");
+  // ── THE PAYLOAD PRODUCTION STORES, NOT A HAND-MADE ONE ─────────────────────
+  //
+  // Every event here was built from `parseLogLine` output with `{ raw }` as the
+  // payload, which is NOT what ingest produces: ingest runs one more step,
+  // `normalizeParsedLine`, and that is where the ECS tree comes from. Without it,
+  // `resolveEntryField` loses four of its tiers — the curated PAYLOAD_FIELD_PATHS
+  // table (`process_name`, `command_line`, `event_id`, `logon_type`, `file_path`,
+  // `dns_query`, `url`, `user_agent`, `http_status`, …), the ExNorm spellings, the
+  // ~1,000 catalogued dotted paths, and the label fallback. A condition on any of
+  // them resolved to "" on every one of the 100,000+ events this bench replays, so
+  // THE RULES THAT READ THEM WERE NOT MEASURED AT ALL. A 0.00% noise floor over a
+  // corpus that cannot reach a rule is not a result about that rule.
+  //
+  // The threshold bench carried the identical defect and it was not hypothetical
+  // there: its own positive control — sixty failed logins from one address — went
+  // silent the release `Brute Force` moved onto `event.outcome`, and the two
+  // genuine false positives it had been hiding surfaced the hour it was repaired.
+  // This bench has no positive control to notice with, which is why the blindness
+  // survived here longer.
+  const { normalizeParsedLine } = await import("../server/logNormalizer");
+  const normOf = (p: any, raw: string): Record<string, unknown> | undefined => {
+    try {
+      const np = normalizeParsedLine(p as any, undefined, raw) as any;
+      return np && typeof np === "object" ? np : undefined;
+    } catch { return undefined; }
+  };
   const { BENIGN_TEMPLATES } = await import("../tests/fixtures/benign-corpus");
 
   console.log("\n═══════════════════════════════════════════════════════════════");
@@ -166,6 +192,9 @@ async function main(): Promise<void> {
         user: p?.user, action: p?.action, protocol: p?.protocol,
         application: p?.application, hostname: p?.hostname, port: p?.port,
         rawPayload: { raw }, timestamp: new Date(),
+        // See normOf above: this is the field ingest fills and four tiers of
+        // resolveEntryField read.
+        normalizedPayload: normOf(p, raw),
       };
 
       const matched = rp._fullScanMatchIds(ev);

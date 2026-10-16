@@ -106,6 +106,30 @@ const RESEED = ARGS.includes("--reseed");
   const detected: Scenario[] = [];
   const missed: Scenario[] = [];
 
+  // ── THE PAYLOAD PRODUCTION STORES ──────────────────────────────────────────
+  //
+  // The header above is right that matching a hand-built object with a tidy
+  // `message` proves nothing, and for the same reason this gate was still one step
+  // short of the protection path: ingest runs `normalizeParsedLine` after the
+  // parser, and that is where the ECS tree comes from. Without it
+  // `resolveEntryField` loses four tiers — PAYLOAD_FIELD_PATHS (`process_name`,
+  // `command_line`, `event_id`, `logon_type`, `file_path`, `dns_query`, `url`,
+  // `user_agent`, …), the ExNorm spellings, the ~1,000 catalogued dotted paths and
+  // the label fallback — so a rule reading any of them could not fire here no
+  // matter what the scenario said. Those misses would read as detection gaps and
+  // those detections as absent coverage; neither would be true of production.
+  //
+  // tools/bench-false-positives.ts gets the same repair in the same release, and
+  // tools/bench-threshold-false-positives.ts got it one release earlier, where its
+  // own positive control is what made the blindness visible.
+  const { normalizeParsedLine } = await import("../server/logNormalizer");
+  const normOf = (p: any, raw: string): Record<string, unknown> | undefined => {
+    try {
+      const np = normalizeParsedLine(p as any, undefined, raw) as any;
+      return np && typeof np === "object" ? np : undefined;
+    } catch { return undefined; }
+  };
+
   for (const s of SCENARIOS) {
     const p: any = parseLogLine(s.line);
     const ev = {
@@ -121,6 +145,7 @@ const RESEED = ARGS.includes("--reseed");
       protocol: p.protocol,
       rawPayload: { raw: s.line, parserUsed: p.parserUsed },
       timestamp: new Date(),
+      normalizedPayload: normOf(p, s.line),
     } as unknown as BatchLogEntry;
     if (_fullScanMatchIds(ev).size > 0) detected.push(s);
     else missed.push({ ...s, line: `${s.line.slice(0, 80)} | parsed.message="${String(p.message).slice(0, 70)}"` });

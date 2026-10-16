@@ -1,0 +1,43 @@
+{
+  "note": [
+    "Pass 2 of tools/rule-substring-collision-audit.mjs: rules whose short literal run",
+    "sits unanchored inside a loose chain, and hides in a word the benign corpus",
+    "actually uses. THIS LIST ONLY SHRINKS — the audit fails on any name not in it, so a",
+    "new rule cannot add one, and `--write` is refused while any listed rule still",
+    "collides, so the list cannot outlive the rules it excuses.",
+    "",
+    "WHY THESE TWELVE REMAIN, when twenty were anchored in the batch that added the",
+    "pass. In every one the run is a true MORPHEME of the hiding word, meaning the same",
+    "thing it means in the rule:",
+    "",
+    "    api   in googleapis       — googleapis IS an API endpoint",
+    "    file  in targetfilename   — targetFileName IS a file",
+    "    log   in signinlogs       — signInLogs ARE logs",
+    "    iam   in setiampolicy     — setIamPolicy IS IAM",
+    "    Group in resourcegroups   — resourceGroups ARE groups",
+    "",
+    "Anchoring those costs real coverage and fixes nothing, which is the same judgement",
+    "the audit's header already records about plurals and inflections. The twenty that",
+    "were fixed are the other kind, where the run means something else entirely: ETW in",
+    "network, ECR in secret, Tor in repository, GRE in postgres, ICS and last in",
+    "elasticsearch, APT in laptop, low in allowed, wsl in newsletter, port in reports,",
+    "reg in awsRegion, New in renewed, net in kubernetes, addr in ipAddress.",
+    "",
+    "A listed rule is a LEAD HELD OPEN, not a decision that it is safe. Judge one and",
+    "either anchor it or leave a reason beside it here."
+  ],
+  "rules": [
+    "API Key Leaked and Used from Unexpected Source",
+    "API Rate Limit Violation - Automated Scanning",
+    "AWS IAM Access Key Created",
+    "AWS MFA Not Enabled for IAM User",
+    "Group Policy Preferences Password Exposure",
+    "High Volume File Download by One User",
+    "Indicator Removal via File Deletion",
+    "Log Source Going Silent",
+    "Okta API Token Created",
+    "Private Key Material Exposed in Logs",
+    "Syslog Source IP Mismatch",
+    "Timestomping File Attribute Manipulation"
+  ]
+}

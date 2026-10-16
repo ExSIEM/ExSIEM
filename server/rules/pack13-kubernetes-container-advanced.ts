@@ -1568,7 +1568,7 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects remote registry access used for reconnaissance or lateral movement.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(remote.*registry.*access.*lateral|reg.*query.*remote.*host|regedit.*remote.*connect|WINREG.*remote.*open|\\\\\\\\.*\\\\registry|remote.*SAM.*hive.*access|remote.*SYSTEM.*hive.*access)" },
+      { field: "message", operator: "regex", value: "(?i)(remote.*registry.*access.*lateral|\\breg\\b.*query.*remote.*host|regedit.*remote.*connect|WINREG.*remote.*open|\\\\\\\\.*\\\\registry|remote.*SAM.*hive.*access|remote.*SYSTEM.*hive.*access)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1813,7 +1813,7 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects OAuth consent phishing attacks granting malicious app access",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(consent.*phish|oauth.*consent.*malicious|AAD.*consent.*suspicious|Add.*OAuth.*application.*admin|MicrosoftGraphAPI.*consent.*grant|application.*consent.*all.*users|oauth2PermissionGrant.*AllPrincipals)" },
+      { field: "message", operator: "regex", value: "(?i)(consent.*phish|oauth.*consent.*malicious|AAD.*consent.*suspicious|\\bAdd\\b.*OAuth.*application.*admin|MicrosoftGraphAPI.*consent.*grant|application.*consent.*all.*users|oauth2PermissionGrant.*AllPrincipals)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

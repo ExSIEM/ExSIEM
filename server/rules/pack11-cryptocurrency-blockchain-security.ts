@@ -498,7 +498,7 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects low-and-slow reconnaissance scans designed to evade rate-based detection by spreading probes over time.",
     ruleType: "aggregation",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(slow.*scan.*detect|low.*rate.*port.*scan|stealthy.*recon.*scan|evasive.*scan.*slow|low.*frequency.*port.*probe|slow.*scan.*evade.*detect)" },
+      { field: "message", operator: "regex", value: "(?i)(slow.*scan.*detect|\\blow\\b.*rate.*\\bport\\b.*scan|stealthy.*recon.*scan|evasive.*scan.*slow|\\blow\\b.*frequency.*\\bport\\b.*probe|slow.*scan.*evade.*detect)" },
     ],
     ruleLogic: { threshold: 50, groupBy: "src_ip" },
     timeWindowMinutes: 1440,

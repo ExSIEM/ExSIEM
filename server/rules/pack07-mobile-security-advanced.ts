@@ -1726,7 +1726,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects deletion of security-related registry keys to weaken endpoint defenses.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(registry.*security.*key.*delete|HKLM.*security.*setting.*removed|reg.*delete.*security.*provider|registry.*AV.*key.*remove|security.*software.*reg.*delete)" },
+      { field: "message", operator: "regex", value: "(?i)(registry.*security.*key.*delete|HKLM.*security.*setting.*removed|\\breg\\b.*delete.*security.*provider|registry.*AV.*key.*remove|security.*software.*\\breg\\b.*delete)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

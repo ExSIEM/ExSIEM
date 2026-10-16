@@ -231,7 +231,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects patching of ETW (Event Tracing for Windows) to blind logging infrastructure and evade detection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ETW.*patch|EtwpNotificationThread.*tamper|NtTraceControl.*bypass|ETW.*tracing.*disabled.*process|EventWrite.*patch|ntdll.*etw.*null)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bETW\\b.*patch|EtwpNotificationThread.*tamper|NtTraceControl.*bypass|\\bETW\\b.*tracing.*disabled.*process|EventWrite.*patch|ntdll.*\\betw\\b.*null)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1815,7 +1815,7 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\
     description: "Detects sudden activity from accounts dormant for 90+ days, common APT access pattern.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dormant.*account.*activity|account.*inactive.*days.*login|last.*logon.*90.*days.*activity|stale.*account.*sudden.*access|APT.*dormant.*credential.*use)" },
+      { field: "message", operator: "regex", value: "(?i)(dormant.*account.*activity|account.*inactive.*days.*login|\\blast\\b.*logon.*90.*days.*activity|stale.*account.*sudden.*access|\\bAPT\\b.*dormant.*credential.*use)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

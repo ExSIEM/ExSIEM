@@ -219,7 +219,7 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects misuse of Windows Subsystem for Linux to bypass security controls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(WSL.*security.*bypass|wsl\\.exe.*malicious|wsl.*bash.*exec.*suspicious|Windows.*Subsystem.*Linux.*abuse|wsl.*curl.*wget.*download)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bWSL\\b.*security.*bypass|wsl\\.exe.*malicious|\\bwsl\\b.*bash.*exec.*suspicious|Windows.*Subsystem.*Linux.*abuse|\\bwsl\\b.*curl.*wget.*download)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1109,7 +1109,7 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects enumeration of domain password policies to tune attack parameters.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(net.*accounts.*domain.*policy.*enum|Get-ADDefaultDomainPasswordPolicy|password.*policy.*discover.*AD|domain.*lockout.*threshold.*enum|password.*complexity.*discover)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bnet\\b.*accounts.*domain.*policy.*enum|Get-ADDefaultDomainPasswordPolicy|password.*policy.*discover.*AD|domain.*lockout.*threshold.*enum|password.*complexity.*discover)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

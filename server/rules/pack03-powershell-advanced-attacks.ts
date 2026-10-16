@@ -710,7 +710,7 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects when a user accesses an application they have never used before, which may indicate compromised credentials.",
     ruleType: "aggregation",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(first.*time.*application|new.*app.*access.*user|UEBA.*application.*anomaly|never.*accessed.*this.*app)" },
+      { field: "message", operator: "regex", value: "(?i)(first.*time.*application|\\bnew\\b.*app.*access.*user|UEBA.*application.*anomaly|never.*accessed.*this.*app)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -2161,7 +2161,7 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects GRE tunnel creation to external or unexpected destinations that could be used for C2 or data exfiltration.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GRE.*tunnel.*external|protocol.*47.*unexpected|GRE.*unauthori[sz]ed.*destination|ip.*proto.*47.*new.*destination)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bGRE\\b.*tunnel.*external|\\bprotocol\\b[^\\n]{0,30}\\b47\\b[^\\n]{0,40}unexpected|\\bGRE\\b.*unauthori[sz]ed.*destination|\\bip\\b[^\\n]{0,20}\\bproto\\w{0,3}\\b[^\\n]{0,20}\\b47\\b[^\\n]{0,40}new[^\\n]{0,30}destination)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

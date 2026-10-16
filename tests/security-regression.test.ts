@@ -27603,6 +27603,268 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 939. The word that was not the word ─────────────────────────────────────────
+//
+// `ATM Jackpotting Attack` fired, at CRITICAL, on four of six ORDINARY malware
+// detections — `batman`, `treatment` and `katmai` all contain a-t-m, and the other
+// half of its chain was "malware", the commonest word in endpoint logging. The two
+// halves arrived from unrelated places in one line.
+//
+// tools/rule-substring-collision-audit.mjs exists to catch exactly that and could
+// not: it measures the shortest string satisfying a rule's WHOLE condition, which
+// for `atm.*malware` is ten characters, over its five-character cap. Pass 2 of that
+// audit now asks the question per literal RUN, grounded in the benign corpus — a run
+// counts only if an ordinary word the corpus actually uses hides it mid-word. That
+// found thirty; twenty are anchored below and the remaining twelve, where the run is
+// a true morpheme of the hiding word (`google|api|s`), are held by a name-keyed
+// ratchet in tests/fixtures/collision-chain-baseline.json.
+{
+  const compile939 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `939: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [], raw: string[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `939: "${name}" stays inside the 500-char cap  [${cleaned.length}]`);
+      ok(isSafeRegexShape(cleaned),
+        `939: "${name}" has a pattern the shape gate ACCEPTS, so it is not silently skipped  [${cleaned.length} chars]`);
+      if (!m[1]) raw.push(cleaned);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return { pos, neg, raw, fires: (l: string) => pos.length > 0 && pos.every((r) => r.test(l)) && !neg.some((r) => r.test(l)) };
+  };
+
+  // ── The twenty anchored runs, each against the word that was hiding it ──────
+  //
+  // Every pair is the same shape: the rule must stay quiet on an ordinary line
+  // whose only connection to the technique is a letter run buried in a longer
+  // word, and must still fire when the run is actually the token. The hiding
+  // words are not invented — each is a word the benign corpus uses.
+  for (const [file, name, quiet, loud, run, word] of [
+    ["server/rules/pack05-saas-cloud-application-security.ts", "Windows ETW (Event Tracing) Patched or Disabled",
+      "Sysmon: network driver patch applied to host WS-04 during maintenance window",
+      "Sysmon: ETW provider patch applied in-memory by rundll32.exe on WS-04", "etw", "network"],
+    ["server/rules/pack12-insider-threat-advanced.ts", "Malicious Container Image Pushed to Registry",
+      "vault: secret rotated for pipeline, image push policy violation counter reset",
+      "ECR: image push policy violation — unsigned image rejected for repo billing-api", "ecr", "secret"],
+    ["server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts", "Tor Network Usage Detected",
+      "gitlab: repository mirror sync, Relay Traffic metrics collected for group platform",
+      "suricata: Tor Relay Traffic to 185.220.101.4 from 10.0.0.9", "tor", "repository"],
+    ["server/rules/pack03-powershell-advanced-attacks.ts", "GRE Tunnel to Unexpected Destination",
+      "postgres: replication tunnel external endpoint reachable, standby in sync",
+      "router01: GRE tunnel external destination 203.0.113.9 configured by admin", "gre", "postgres"],
+    ["server/rules/pack04-security-tools-abuse.ts", "ICS Network Reconnaissance Scan",
+      "elasticsearch: cluster network scan for new data nodes completed, 3 found",
+      "ICS network scan detected from 10.20.0.55 against the process VLAN", "ics", "elasticsearch"],
+    ["server/rules/pack05-saas-cloud-application-security.ts", "Long-Term Dormant Account Sudden Activity",
+      "elasticsearch: logon 90 days activity report generated for index audit-2026",
+      "last logon 90 days activity: svc_legacy signed in after 214 days idle", "last", "elasticsearch"],
+    ["server/rules/pack07-mobile-security-advanced.ts", "Registry Key Deleted for Defense Evasion",
+      "cloudtrail: awsRegion eu-west-1 delete security provider binding for role app-ci",
+      "reg delete security provider HKLM\\SOFTWARE\\Microsoft\\Windows Defender by cmd.exe", "reg", "awsregion"],
+    ["server/rules/pack04-security-tools-abuse.ts", "Unauthorized Certificate Enrollment",
+      "ADCS: Certificate renewed for host WS-04, Certificate Issued by CORP-CA, template Machine",
+      "ADCS: New Certificate Issued to svc_backup by CORP-CA, template EnrollmentAgent", "new", "renewed"],
+    ["server/rules/pack04-security-tools-abuse.ts", "Internal Network Port Scan",
+      "bi01: nightly reports scan internal host inventory, 412 rows written",
+      "ids01: port scan internal host sweep from 10.0.0.9, 240 targets", "port", "reports"],
+    ["server/rules/pack09-final-batch-miscellaneous-advanced-detection.ts", "Windows Subsystem for Linux Abuse",
+      "mail01: newsletter batch bash exec suspicious-sender filter applied, 0 blocked",
+      "WS-04: wsl bash exec suspicious payload /mnt/c/Users/Public/x.sh", "wsl", "newsletter"],
+    ["server/rules/pack11-cryptocurrency-blockchain-security.ts", "Low and Slow Network Scan",
+      "fw01: allowed at rate limit, port 443 scan protection counters nominal",
+      "ids01: low rate port scan from 198.51.100.9, one probe every 90 seconds", "low", "allowed"],
+    ["server/rules/pack09-final-batch-miscellaneous-advanced-detection.ts", "Password Policy Discovery",
+      "k8s: kubernetes service accounts domain policy enum completed for namespace prod",
+      "WS-04: net accounts domain policy enum run by cmd.exe under jdoe", "net", "kubernetes"],
+    ["server/rules/pack13-kubernetes-container-advanced.ts", "Azure AD Consent Phishing",
+      "entra: ipAddress 10.0.0.9 OAuth application admin consent reviewed by itadmin",
+      "entra: Add OAuth application admin consent for app Mailreader by jdoe", "add", "ipaddress"],
+    ["server/rules/pack12-insider-threat-advanced.ts", "Network Configuration Discovery Commands",
+      "entra: ipAddress field show enum of sign-in properties by reporting job",
+      "WS-04: ip addr show enum executed by bash under www-data", "addr", "ipaddress"],
+  ] as Array<[string, string, string, string, string, string]>) {
+    const r = compile939(file, name);
+    ok(!r.fires(quiet), `939: "${name}" stays quiet when \`${run}\` is only hiding inside \`${word}\``);
+    ok(r.fires(loud), `939: …and still fires when \`${run}\` is actually the token`);
+    // The source pin, because the behavioural pair above can be satisfied by a
+    // rewrite that happens to miss the carrier while leaving the run unanchored.
+    ok(r.raw.some((p) => new RegExp(`\\\\b${run}`, "i").test(p)),
+      `939: …and the run \`${run}\` carries a word boundary in source, not just in this test`);
+  }
+
+  // `APT` inside `laptop`, and `ot`/`ics` inside root/protocol/elasticsearch —
+  // the same rules as above reached through a DIFFERENT run, which is what the
+  // audit surfaced only once the first run was anchored.
+  {
+    const dormant = compile939("server/rules/pack05-saas-cloud-application-security.ts", "Long-Term Dormant Account Sudden Activity");
+    ok(!dormant.fires("intune: laptop fleet dormant credential use report generated for 94 devices"),
+      "939: the dormant-account rule stays quiet on a `laptop` line — a-p-t is inside it");
+    ok(dormant.fires("APT dormant credential use: svc_legacy authenticated from 203.0.113.9"),
+      "939: …and still fires when APT is the token");
+    const otRemote = compile939("server/rules/pack04-security-tools-abuse.ts", "OT Remote Access Session from IT Network");
+    ok(!otRemote.fires("sshd: root rdp relay session from corporate jump host 10.0.0.9 established"),
+      "939: the OT-remote-access rule stays quiet on `root`, because a two-letter run is worse than a three-letter one");
+    ok(otRemote.fires("OT gateway: rdp session from corporate VLAN 10.0.0.9 to PLC-LINE2"),
+      "939: …and still fires when OT is the token");
+  }
+
+  // ── The ATM rule: the finding that prompted the pass ───────────────────────
+  {
+    const atm = compile939("server/rules/pack12-insider-threat-advanced.ts", "ATM Jackpotting Attack");
+    // THE FOUR MEASURED FALSE POSITIVES. Each is an ordinary malware detection
+    // and each raised a CRITICAL financial-crime alert.
+    for (const [line, why] of [
+      ["BATMAN01 Microsoft Defender Antivirus has detected malware. Name: Trojan:Win32/Emotet Action: Quarantine",
+        "a host named BATMAN01 with a quarantined Emotet"],
+      ["clamd: /srv/share/treatment-plans/scan.doc: Win.Trojan.Emotet-9876 FOUND, malware quarantined",
+        "a clinic file server scanning a folder called treatment-plans"],
+      ["proofpoint: message blocked for user katmai@corp.example, subject \"Q4 statement\", verdict malware",
+        "a mail block for a user whose name contains a-t-m"],
+      ["KATMANDU-PC Microsoft Defender Antivirus has taken action to protect this machine from malware",
+        "…and a host named KATMANDU-PC"],
+    ] as Array<[string, string]>) {
+      ok(!atm.fires(line), `939: the ATM rule stays quiet on ${why}`);
+    }
+    // THE ATTACK, which is the malware family by name or the cash-dispensing API
+    // under a caller the vendor stack does not ship.
+    for (const [line, why] of [
+      ["Microsoft Defender Antivirus has detected malware. Name: Backdoor:Win32/Ploutus.A Path: C:\\Windows\\Temp\\P.bin", "Ploutus named by the scanner"],
+      ["SymantecEndpointProtection: Risk Found: Trojan.Tyupkin, File: C:\\Users\\Public\\tyup.exe", "…and Tyupkin"],
+      ["defender: Threat Backdoor:Win32/CutletMaker detected on terminal, action quarantine", "…and CutletMaker, which the old pattern could not name at all"],
+      ["defender: Threat name WinPot.A detected in C:\\Users\\Public\\winpot.exe, quarantined", "…and WinPot"],
+      ["xfs-agent: WFSExecute WFS_CMD_CDM_DISPENSE cassette=1 notes=40 caller=C:\\Windows\\Temp\\P.bin session=none", "the cash-dispense call made by a binary in Temp with no customer session"],
+      ["xfs-agent: MSXFS.dll loaded by unsigned process C:\\Windows\\Temp\\P.bin pid=4412", "…and the CEN/XFS middleware loaded by an unsigned process"],
+    ] as Array<[string, string]>) {
+      ok(atm.fires(line), `939: …and fires on ${why}`);
+    }
+    // THE DISPENSE CALL IS EVERY CUSTOMER WITHDRAWAL. The first draft of the new
+    // branch read it bare and fired on a legitimate supervisor cash-out by the
+    // signed vendor binary — on a live ATM that is every transaction, at CRITICAL.
+    ok(!atm.fires("xfs-agent: WFSExecute WFS_CMD_CDM_DISPENSE cassette=2 notes=20 caller=C:\\Program Files\\NCR\\APTRA\\aptra.exe session=supervisor-4471"),
+      "939: …and stays quiet on a dispense by the signed vendor application, which is every withdrawal the machine makes");
+    ok(!atm.fires("xfs-agent: MSXFS.dll loaded by signed process C:\\Program Files\\NCR\\APTRA\\aptra.exe pid=1120"),
+      "939: …and on the vendor stack loading its own middleware");
+    ok(atm.raw.some((p) => /\\bATM\\b/.test(p)) && !atm.raw.some((p) => /\|atm\./.test(p)),
+      "939: …and `ATM` is a word in source, with no bare `atm.` chain left");
+  }
+
+  // ── The audit's own two passes, and the ratchet ────────────────────────────
+  {
+    const src = read("tools/rule-substring-collision-audit.mjs");
+    const cr: any = await import("../tools/lib/collision-runs.mjs");
+    ok(/collision-runs\.mjs/.test(src) && /benign-corpus/.test(src),
+      "939: the collision audit grounds a run in a word the benign corpus actually uses, not in a splice");
+    ok(/chainControlFlagged/.test(src),
+      "939: …and pass 2 has its own positive control, because three moving parts fail as `no chains found`");
+    ok(/--write/.test(src) && /collision-chain-baseline\.json/.test(src),
+      "939: …and the remaining leads are held by a ratchet with a --write path");
+    // KEYED ON NAMES, NOT A COUNT — asserted, not grepped. A count-keyed ratchet
+    // lets a RENAMED rule inherit a retired one's exemption: twelve in, twelve out,
+    // nothing reported, nobody ever judged the new one.
+    ok(JSON.stringify(cr.newAgainstBaseline(["A", "B"], ["A", "C"])) === JSON.stringify(["B"]),
+      "939: …and the ratchet reports the name the baseline does not excuse");
+    ok(cr.newAgainstBaseline(["A", "B"], ["A", "B"]).length === 0,
+      "939: …and excuses the ones it does");
+    ok(cr.newAgainstBaseline(["A", "NEW"], ["A", "RETIRED"]).length === 1,
+      "939: …and a swap of equal size is still reported, which a count never would be");
+
+    // ── THE CLASSIFIER, ASSERTED ON WHAT IT DOES ────────────────────────────
+    //
+    // The three claims below were FIRST WRITTEN AS SOURCE GREPS and the mutation
+    // pass caught two of them being decoration within the hour: `ORDINARY_MIN_TEMPLATES`
+    // survives being set to 0 (which disables the filter), and `etw.*patch` survives
+    // deletion from the control because it also appears in the print label beside it.
+    // So the classifier moved into tools/lib/collision-runs.mjs, where it is pure and
+    // can be called. A grep over a tool is one refactor away from being a gate that
+    // cannot fail.
+    ok(/\bbranches\b/.test(cr.branches.name) || typeof cr.branches === "function",
+      "939: …and the classifier is importable, which a top-to-bottom script never was");
+    // Branch splitting, including the case that must NOT be unwrapped.
+    ok(JSON.stringify(cr.branches("(?i)(atm.*malware|\\bPloutus\\b)")) === JSON.stringify(["atm.*malware", "\\bPloutus\\b"]),
+      "939: branches() splits the top-level alternation and strips the single wrapping group");
+    ok(cr.branches("(a)|(b)").length === 2,
+      "939: …and does NOT unwrap `(a)|(b)`, whose first paren does not close at the end");
+    // Run extraction, including the quantifier case.
+    {
+      const runs = cr.literalRuns("atm.*malware");
+      ok(runs.length === 2 && runs[0].text === "atm" && runs[1].text === "malware",
+        `939: literalRuns() reads \`atm.*malware\` as two runs  [${runs.map((r: any) => r.text).join(",")}]`);
+      ok(!runs[0].boundedLeft && !runs[0].boundedRight,
+        "939: …and reports the short run as UNBOUNDED, which is the whole finding");
+      const bounded = cr.literalRuns("\\bPloutus\\b");
+      ok(bounded.length === 1 && bounded[0].boundedLeft && bounded[0].boundedRight,
+        "939: …and an anchored run as bounded both ends, so a fixed rule stops being reported");
+      // A QUANTIFIER APPLIES TO THE LAST CHARACTER, and getting that wrong reports
+      // a run one letter longer than the pattern requires — `atms` instead of `atm`,
+      // which is a different token, hidden by different words, so the classifier
+      // would go looking for the wrong thing. `craft(ed)?` was the first test case
+      // here and it proved nothing: the `(` flushes the run before the `?` is ever
+      // read, so it passed with the trim deleted.
+      ok(cr.literalRuns("atms?.*malware").some((r: any) => r.text === "atm")
+         && !cr.literalRuns("atms?.*malware").some((r: any) => r.text === "atms"),
+        `939: …and \`atms?\` leaves the run \`atm\`, not \`atms\`  [${cr.literalRuns("atms?.*malware").map((r: any) => r.text).join(",")}]`);
+    }
+    // The three requirements on a hiding word, each tested by the wrong answer it
+    // was introduced to kill.
+    {
+      const counts = new Map<string, number>([
+        ["treatment", 5], ["username", 9], ["onceonly", 1], ["fobnfoldnjipclpcfbgbhl", 7], ["network", 40],
+      ]);
+      const hide3 = cr.makeHidingWord(counts, 3);
+      ok(hide3("atm") === "treatment",
+        "939: a hiding word is one with the run MID-word — tre|atm|ent");
+      ok(hide3("user") === null,
+        "939: …and `user` in `username` is NOT one: a prefix is morphology, and anchoring it costs coverage");
+      ok(hide3("etw") === "network",
+        "939: …and `etw` inside `network` is, which is the shipped defect the control uses");
+      // TWO FILTERS, AND THEY DO DIFFERENT WORK — which the first version of this
+      // block got wrong by asserting the frequency floor excluded the Chrome
+      // extension id. It does not: 22 characters is excluded by the LENGTH cap, and
+      // the floor never gets a say. They were added in one edit and the credit was
+      // mis-assigned; each is asserted here for what it actually does.
+      ok(hide3("ipc") === null,
+        "939: …and a 22-character Chrome extension id is excluded by the LENGTH cap — no ordinary log word is that long");
+      // The floor's own job: a SHORT word that appears in one template is still an
+      // identifier, and the length cap cannot tell. This is the assertion that was
+      // decoration as a grep — `ORDINARY_MIN_TEMPLATES = 0` keeps the identifier in
+      // the source while disabling the filter completely.
+      const hide0 = cr.makeHidingWord(counts, 0);
+      ok(hide3("ceon") === null,
+        "939: …and `onceonly`, seen in ONE template, is an identifier too — the template floor is what catches that");
+      ok(hide0("ceon") === "onceonly",
+        "939: …and with the floor removed it comes straight back, so the floor is load-bearing");
+      ok(hide3("xyzzy") === null, "939: …and a run nothing hides reports nothing, which is why `AXFR` is safe");
+    }
+    // THE RATCHET CANNOT OUTLIVE ITS RULES. A baselined name that no longer
+    // matches a shipped rule is a stale exemption, and the whole point of keying
+    // on names is that a rename cannot quietly hand a new rule someone's slot.
+    const baseline = JSON.parse(read("tests/fixtures/collision-chain-baseline.json"));
+    const lib = new Set(resolveRuleLibrary(OUT_OF_BOX_RULES as any, isSafeRegexShape).map((r: any) => r.name));
+    for (const n of baseline.rules as string[]) {
+      ok(lib.has(n), `939: the baselined rule "${n}" is still in the library — a stale exemption is a lie about coverage`);
+    }
+    ok(!(baseline.rules as string[]).includes("ATM Jackpotting Attack"),
+      "939: …and the rule that prompted the pass is FIXED, not baselined");
+  }
+
+  // ── The two benches that could not see a normalised field ──────────────────
+  //
+  // tools/bench-threshold-false-positives.ts was repaired a release earlier, and
+  // its own positive control is what made the blindness visible. The other two
+  // build their events the same way and had no control to notice with, so the
+  // invariant is written here instead.
+  for (const f of ["tools/bench-false-positives.ts", "tests/detection-efficacy.test.ts"]) {
+    const src = read(f);
+    ok(/normalizeParsedLine/.test(src),
+      `939: ${f} runs the normaliser ingest runs, so a rule reading an ECS field can fire here`);
+    ok(/normalizedPayload:/.test(src),
+      `939: …and stores it as normalizedPayload, which is the field four tiers of resolveEntryField read`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

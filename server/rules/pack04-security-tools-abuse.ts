@@ -441,7 +441,7 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects anomalous certificate enrollment activity from accounts not normally requesting certificates.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(certificate.*enrolled|New.*Certificate.*Issued|CertificateServices.*request.*approved)" },
+      { field: "message", operator: "regex", value: "(?i)(certificate.*enrolled|\\bNew\\b.*Certificate.*Issued|CertificateServices.*request.*approved)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 10,
@@ -1085,7 +1085,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects remote access sessions to OT systems originating from corporate IT network segments, violating network segmentation policies.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ot[^\\n]{0,100}rdp[^\\n]{0,100}from[^\\n]{0,100}corporate|vnc[^\\n]{0,100}ot[^\\n]{0,100}it[^\\n]{0,100}network|jump[^\\n]{0,100}server[^\\n]{0,100}bypass[^\\n]{0,100}ot|ot[^\\n]{0,100}ssh[^\\n]{0,100}corporate[^\\n]{0,100}ip|ics[^\\n]{0,100}access[^\\n]{0,100}it[^\\n]{0,100}vlan)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bot\\b[^\\n]{0,100}rdp[^\\n]{0,100}from[^\\n]{0,100}corporate|vnc[^\\n]{0,100}\\bot\\b[^\\n]{0,100}\\bit\\b[^\\n]{0,100}network|jump[^\\n]{0,100}server[^\\n]{0,100}bypass[^\\n]{0,100}\\bot\\b|\\bot\\b[^\\n]{0,100}ssh[^\\n]{0,100}corporate[^\\n]{0,100}\\bip\\b|\\bics\\b[^\\n]{0,100}access[^\\n]{0,100}\\bit\\b[^\\n]{0,100}vlan)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1785,7 +1785,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects SYN or connect scans from internal hosts against multiple internal IP addresses, indicating lateral movement preparation.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SYN.*scan.*internal|port.*scan.*internal.*host|nmap.*internal.*network|connect.*scan.*multiple.*hosts)" },
+      { field: "message", operator: "regex", value: "(?i)(SYN.*scan.*internal|\\bport\\b.*scan.*internal.*host|nmap.*internal.*network|connect.*scan.*multiple.*hosts)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "source_ip", uniqueField: "destination_ip" },
     timeWindowMinutes: 5,
@@ -2023,7 +2023,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects active scanning of the OT/ICS network using tools like Redpoint, s7scan, or PLCScan targeting industrial protocols.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(redpoint.*ics|\\bs7scan|\\bPLCScan|ICS.*network.*scan|EtherScan.*OT|Nmap.*ICS.*script|ot-scan.*detected)" },
+      { field: "message", operator: "regex", value: "(?i)(redpoint.*\\bics\\b|\\bs7scan|\\bPLCScan|\\bICS\\b.*network.*scan|EtherScan.*\\bOT\\b|Nmap.*\\bICS\\b.*script|ot-scan.*detected)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

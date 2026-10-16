@@ -494,7 +494,7 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects enumeration of network configuration using multiple system commands for attack planning.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ipconfig.*\\/all|netstat.*-ano|arp.*-a.*discovery|route.*print.*discovery|netsh.*interface.*ip.*show|ip.*addr.*show.*enum|ifconfig.*-a.*discovery)" },
+      { field: "message", operator: "regex", value: "(?i)(ipconfig.*\\/all|netstat.*-ano|arp.*-a.*discovery|route.*print.*discovery|netsh.*interface.*ip.*show|\\bip\\b.*\\baddr\\b.*show.*enum|ifconfig.*-a.*discovery)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "src_ip" },
     timeWindowMinutes: 5,
@@ -633,7 +633,44 @@ export const RULES_PACK12: SeedRule[] = [
       // that did not run. This IS that union, written out -- same pattern, same
       // highest-of severity, same unioned technique ids -- so behaviour is
       // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(ATM.*jackpot.*attack|Ploutus.*ATM.*malware|Tyupkin.*ATM.*detect|ATM.*dispense.*unauthori[sz]ed|ATM.*malware.*cash.*out|jackpotting.*ATM.*XFS|ATM.*unauthori[sz]ed.*dispense))|(?:(atm.*jackpot|atm.*malware|ploutus.*atm|tyupkin.*atm|ATM.*dispense.*unauthori[sz]ed|atm.*black.*box.*attack|atm.*cash.*dispens.*attack|XFS.*ATM.*inject|NCR.*ATM.*malware|Diebold.*ATM.*attack))" },
+      //
+      // ── AND READING IT, IT FIRED ON ORDINARY MALWARE ──────────────────────
+      //
+      // `atm.*malware`, unanchored, at CRITICAL. The letters a-t-m sit inside
+      // words every estate writes, and the second half of the chain is the most
+      // common word in endpoint logging, so the two halves arrived from unrelated
+      // places in one line. Measured on this tree, four of six ROUTINE malware
+      // detections raised "ATM Jackpotting Attack":
+      //
+      //   host BATMAN01 … Defender has detected malware
+      //   /srv/share/treatment-plans/scan.doc: … malware quarantined
+      //   proofpoint: message blocked for user katmai@corp.example … verdict malware
+      //   host KATMANDU-PC … has taken action … from malware
+      //
+      // Not one of them is an ATM. `\bATM\b` everywhere, and the family names get
+      // the same treatment -- `Ploutus.*ATM.*malware` also demanded the words ATM
+      // and malware AFTER the family name, which no AV product writes: Defender
+      // says `Backdoor:Win32/Ploutus.A` and stops. The family name alone IS the
+      // finding, so it stands by itself now.
+      //
+      // THE EVIDENCE THE RULE WAS MISSING. Probed with real records, the actual
+      // jackpotting telemetry reached nothing in the library: the XFS call that
+      // pushes the cash out (`WFS_CMD_CDM_DISPENSE`) and the CEN/XFS middleware
+      // being loaded by a process that is not the ATM application. That is the
+      // attack itself rather than a word for it, so it is read here -- dispensing
+      // under a caller the vendor stack never uses, and MSXFS.dll in an unsigned
+      // or temp-path process. A supervisor-mode cash-out by a technician does not
+      // carry either shape.
+      //
+      // THE DISPENSE CALL NEEDS ITS CALLER, and the probe is what said so. A bare
+      // `WFS_CMD_CDM_DISPENSE` is EVERY CUSTOMER WITHDRAWAL the machine has ever
+      // made — the first draft of this branch fired on a legitimate supervisor
+      // cash-out by the signed NCR APTRA binary, which on a live ATM estate is
+      // every transaction, at CRITICAL. What distinguishes jackpotting is not the
+      // call, it is who makes it: a process the vendor stack does not ship, which
+      // is also exactly how the MSXFS branch below reads. A dispense by
+      // `C:\Program Files\NCR\APTRA\aptra.exe` stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(\\bATM\\b[^\\n]{0,40}(jackpot|black[\\s_-]?box)|jackpotting\\b|\\bPloutus\\b|\\bTyupkin\\b|\\bCutlet[\\s_-]?Maker\\b|\\bWinPot\\b|\\bATM\\b[^\\n]{0,40}unauthori[sz]ed[^\\n]{0,20}dispens|\\bATM\\b[^\\n]{0,40}dispens\\w{0,4}[^\\n]{0,20}unauthori[sz]ed|(WFS_CMD_CDM_DISPENSE|WFS_INF_CDM_CASH_UNIT_INFO|MSXFS\\.dll)[^\\n]{0,80}(unsigned|not[\\s_-]signed|\\\\Temp\\\\|\\\\Users\\\\Public\\\\|/tmp/|session=none))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1386,7 +1423,7 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects pushing of container images with known malware or unusual characteristics to internal registries.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*image.*malicious.*push|docker.*image.*malware.*scan.*fail|container.*registry.*push.*suspicious.*image|ECR.*image.*push.*policy.*violation|ACR.*image.*security.*fail.*push|harbor.*image.*scan.*critical)" },
+      { field: "message", operator: "regex", value: "(?i)(container.*image.*malicious.*push|docker.*image.*malware.*scan.*fail|container.*registry.*push.*suspicious.*image|\\bECR\\b.*image.*push.*policy.*violation|\\bACR\\b.*image.*security.*fail.*push|harbor.*image.*scan.*critical)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

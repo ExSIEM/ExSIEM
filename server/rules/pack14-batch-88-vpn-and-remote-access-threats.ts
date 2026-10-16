@@ -2036,7 +2036,7 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects traffic to known Tor relay nodes indicating anonymization attempts.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ET.*TOR.*Known.*Tor|Tor.*Relay.*Traffic|TOR.*node.*traffic|ET TOR|suricata.*Tor.*relay|Tor.*exit.*node)" },
+      { field: "message", operator: "regex", value: "(?i)(ET.*\\bTOR\\b.*Known.*\\bTor\\b|\\bTor\\b.*Relay.*Traffic|\\bTOR\\b.*node.*traffic|ET TOR|suricata.*\\bTor\\b.*relay|\\bTor\\b.*exit.*node)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

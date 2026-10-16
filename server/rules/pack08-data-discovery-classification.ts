@@ -613,7 +613,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects installation of new Windows services which may indicate malware persistence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})7045\\b[^\\n]{0,100}new[^\\n]{0,100}service|event[^\\n]{0,100}7045[^\\n]{0,100}service[^\\n]{0,100}install|windows[^\\n]{0,100}service[^\\n]{0,100}install[^\\n]{0,100}7045|7045[^\\n]{0,100}service[^\\n]{0,100}suspicious[^\\n]{0,100}path|new[^\\n]{0,100}service[^\\n]{0,100}installed[^\\n]{0,100}7045)" },
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})7045\\b[^\\n]{0,100}\\bnew\\b[^\\n]{0,100}service|event[^\\n]{0,100}7045[^\\n]{0,100}service[^\\n]{0,100}install|windows[^\\n]{0,100}service[^\\n]{0,100}install[^\\n]{0,100}7045|7045[^\\n]{0,100}service[^\\n]{0,100}suspicious[^\\n]{0,100}path|\\bnew\\b[^\\n]{0,100}service[^\\n]{0,100}installed[^\\n]{0,100}7045)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -206,6 +206,160 @@ for (const r of all) {
   }
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+//  PASS 2 — THE SHORT TOKEN INSIDE A CHAIN, WHICH PASS 1 CANNOT SEE
+// ══════════════════════════════════════════════════════════════════════════════
+//
+// Pass 1 measures ONE string per rule: the shortest text satisfying all of its
+// message conditions, concatenated. That is the right question for a rule whose
+// whole condition is a token — and it is blind by construction to the commonest
+// shape in this library, a loose chain:
+//
+//     (?i)(atm.*jackpot|atm.*malware|ploutus.*atm|…)
+//
+// Its shortest satisfying string is `atmmalware`, ten characters, over the cap,
+// so the rule was never probed at all. The risky part is not the whole string —
+// it is the three-character run `atm`, unanchored, which the `.*` lets arrive
+// from somewhere else in the line entirely. Measured on this tree before this
+// pass existed, `ATM Jackpotting Attack` fired at CRITICAL on four of six
+// ORDINARY malware detections:
+//
+//     host BATMAN01 … Defender has detected malware
+//     /srv/share/treatment-plans/scan.doc: … malware quarantined
+//     proofpoint: message blocked for user katmai@corp.example … verdict malware
+//     host KATMANDU-PC … has taken action … from malware
+//
+// Nothing in those lines is an ATM. `batman`, `treatment` and `katmai` each
+// contain the letters a-t-m, and that is the entire finding — which is exactly
+// what pass 1 exists to catch and could not reach.
+//
+// SO THIS PASS ASKS THE SAME QUESTION PER RUN. For each top-level alternative of
+// each positive condition, split the branch into its literal runs. If a run is
+// short, alphanumeric and carries no word boundary of its own, build a line that
+// buries THAT run inside a longer word and writes the branch's other runs as
+// ordinary words elsewhere — which is what the real estate did: the short run in
+// a hostname, the long run in the product's own sentence.
+//
+// Both of pass 1's suppression controls are kept, because either one widened
+// slightly turns this into an unconditional pass:
+//   · token-removed — the same line with the run spliced out must NOT fire, or
+//     the carrier is responsible and there is nothing here to fix;
+//   · literal-presence — the rule's own pattern must contain the run, or there
+//     is no token to anchor.
+
+// The classifier lives in tools/lib/collision-runs.mjs so gate 939 can assert what
+// it DOES rather than grep this file for identifiers — two such greps were caught
+// being decoration by the mutation pass the hour they were written. See that file.
+const { branches, literalRuns, wordTemplateCounts, makeHidingWord, newAgainstBaseline } =
+  await import(ROOT + "/tools/lib/collision-runs.mjs");
+
+const RISKY_MIN = Number(process.env.COLLIDE_CHAIN_MIN ?? "3");
+const RISKY_MAX = Number(process.env.COLLIDE_CHAIN_MAX ?? "5");
+
+// ── WHY THIS PASS IS GROUNDED IN THE BENIGN CORPUS, AND NOT IN A SPLICE ──────
+//
+// The first version of this pass spliced the short run into a made-up word the
+// way pass 1 splices into a made-up identifier, and reported FIVE HUNDRED AND
+// FORTY-NINE rules. That is the identical mistake the header above records at
+// one tier worse: "all it proved was that the regex lacks word boundaries, which
+// is true of most regexes and mostly harmless". `b-AXFR-an01` is not a word, and
+// `DNS Zone Transfer Unauthorized` was never in danger from it.
+//
+// What made the ATM rule a real finding is two facts a splice cannot test:
+//
+//   1. `atm` HIDES INSIDE ORDINARY WORDS — batman, treatment, katmai, Katmandu.
+//      `AXFR` hides inside nothing anybody writes.
+//   2. The rest of its chain is ROUTINE VOCABULARY — "malware" appears in
+//      ordinary endpoint traffic all day, so the chain completes by itself.
+//      Nothing routine says "jackpot", which is why `atm.*jackpot` is safe.
+//
+// Both are measurable against data this repo already has. tests/fixtures/benign-
+// corpus.ts is 1,000+ real routine vendor lines, so it is the ground truth for
+// "is this word ordinary" — and for the carrier word itself, which is taken FROM
+// the corpus rather than invented. A hit therefore reads: this run hides inside a
+// word the corpus actually contains, and the remainder of the chain is vocabulary
+// the corpus actually uses. Nothing is extrapolated.
+const { BENIGN_TEMPLATES: CORPUS } = await import(ROOT + "/tests/fixtures/benign-corpus.ts");
+// A WORD, NOT AN IDENTIFIER. Counting templates rather than collecting a set is
+// the difference: the corpus is full of one-off random strings — Chrome extension
+// ids, hashes, base64 — and `fobnfoldnjipclpcfbgbhl` is all letters, mid-word
+// "ipc" and all, so a set admitted it and the pass reported `Inter-Process
+// Communication Abuse` on a browser extension id. An ordinary word recurs across
+// unrelated records; an identifier appears exactly once. Three templates is the
+// cheapest test that separates them, and it needs no word list to go stale.
+const corpusWordTemplates = wordTemplateCounts(CORPUS.map((t) => t.line));
+const corpusWords = new Set(corpusWordTemplates.keys());
+const ORDINARY_MIN_TEMPLATES = Number(process.env.COLLIDE_WORD_MIN ?? "3");
+const hidingWord = makeHidingWord(corpusWordTemplates, ORDINARY_MIN_TEMPLATES);
+/** Is this run vocabulary the corpus already uses as a word of its own? */
+const isRoutine = (run) => corpusWords.has(run.toLowerCase());
+
+// The hiding word goes where a real estate put it — a hostname label, a path
+// segment, an account name. `jdoe` and the syslog frame are inert.
+const CHAIN_CARRIERS = [
+  (word, rest) => `<14>Jan  1 10:00:00 ${word}01 svc: ${rest} for user jdoe, session 4120`,
+  (word, rest) => `<85>Jan  1 10:00:00 lnx01 clamd: /srv/share/${word}/scan.doc: ${rest}`,
+  (word, rest) => `<14>Jan  1 10:00:00 app01 svc: user ${word}@corp.example — ${rest}`,
+];
+let chainProbed = 0, chainDeclinedHiding = 0, chainDeclinedRoutine = 0;
+const chainHits = new Map();
+
+for (const r of all) {
+  if (hits.has(r.name)) continue;                       // pass 1 already named it
+  const pos = (r.conditions ?? []).filter(
+    (c) => c.field === "message" && c.operator === "regex" && !String(c.operator).startsWith("not_") && c.value,
+  );
+  // One positive regex condition only. With two ANDed conditions a line has to
+  // satisfy both, and a carrier built from one branch of one of them does not —
+  // a miss there would say nothing about anchoring, so it is declined rather
+  // than reported as a pass.
+  if (pos.length !== 1) continue;
+  let named = false;
+  for (const branch of branches(pos[0].value)) {
+    if (named) break;
+    const runs = literalRuns(branch).filter((x) => /^[A-Za-z0-9]+$/.test(x.text));
+    if (runs.length < 2) continue;                      // not a chain
+    for (let k = 0; k < runs.length && !named; k++) {
+      const run = runs[k];
+      if (run.boundedLeft || run.boundedRight) continue;        // already anchored
+      if (run.text.length < RISKY_MIN || run.text.length > RISKY_MAX) continue;
+      // The branch's OTHER runs, written as ordinary words in the order the
+      // pattern wants them. Long runs are the product's own vocabulary
+      // ("malware", "dispense") and are legitimately present in the line.
+      const others = runs.filter((_, j) => j !== k).map((x) => x.text);
+      const rest = others.join(" ");
+      if (!rest) continue;
+      // Both grounding tests, before the matcher is touched. See the comment
+      // above CHAIN_CARRIERS for why a splice alone reported 549 non-findings.
+      const word = hidingWord(run.text);
+      if (!word) { chainDeclinedHiding++; continue; }
+      if (!others.every((o) => o.length <= 2 || isRoutine(o))) { chainDeclinedRoutine++; continue; }
+      chainProbed++;
+      for (const make of CHAIN_CARRIERS) {
+        const line = make(word, rest);
+        // The control replaces the hiding word with one that does NOT contain the
+        // run, keeping everything else — so a hit means the run is what carried it.
+        const bare = make("hostname", rest);
+        const fire = (m) => rp._fullScanMatchIds({
+          tenantId: "default", message: m, source: "syslog", level: "info",
+          category: "general", rawPayload: { raw: m }, timestamp: new Date(),
+        });
+        const withoutRun = fire(bare);
+        if (!fire(line).has(r.id) || withoutRun.has(r.id)) continue;
+        const literal = (r.conditions ?? []).some(
+          (c) => c.value && String(c.value).toLowerCase().includes(run.text.toLowerCase()),
+        );
+        if (!literal) continue;
+        chainHits.set(r.name, {
+          sev: r.outputSeverity ?? r.severity ?? "?", token: run.text, line, word,
+        });
+        named = true;
+        break;
+      }
+    }
+  }
+}
+
 // ── POSITIVE CONTROL — the instrument must be able to report something ───────
 //
 // This audit has two suppression controls (token-removed, and literal-presence),
@@ -225,6 +379,53 @@ const controlFlagged =
   controlRe.test(CONTROL_LINE) &&
   !controlRe.test(CARRIERS[0]("")) &&
   controlRule.conditions.some((c) => String(c.value).toLowerCase().includes(CONTROL_TOKEN));
+
+// ── AND THE SAME, FOR PASS 2 ─────────────────────────────────────────────────
+//
+// Pass 2's zero is worth even less than pass 1's without this: its classifier has
+// three moving parts of its own (branch splitting, run extraction, the carrier),
+// and a bug in ANY of them yields "no chains found" rather than an error. So the
+// pass is run end to end against a synthetic rule carrying the exact defect it
+// exists to find — an unanchored three-letter run chained to a long word — and
+// must flag it.
+//
+// THE CONTROL IS `etw`, NOT `atm`, AND THE DIFFERENCE IS WORTH RECORDING. The
+// pattern this pass was written for is `atm.*malware`, which fired at CRITICAL on
+// four of six ordinary malware detections because `batman`, `treatment` and
+// `katmai` all contain a-t-m. This pass CANNOT FIND THAT RULE, and the control is
+// what said so: its grounding is the benign corpus, and no ordinary word in the
+// corpus hides `atm` — `treatment` arrived with the decoys written for that very
+// fix and appears in too few templates to count as vocabulary. The ATM rule was
+// found by hand, with real vendor lines, and the corpus now carries the decoys
+// that hold its fix in place.
+//
+// So what this pass covers is narrower than the defect that prompted it: a run
+// hidden inside vocabulary THIS corpus demonstrably uses. `etw` inside `network`
+// is that, and it is a shipped rule's real defect — `Windows ETW Patched or
+// Disabled` fired on any line carrying "network" and "patch".
+const CHAIN_CONTROL = "(?i)(etw.*patch|\\bPloutus\\b)";
+const chainControlFlagged = (() => {
+  for (const branch of branches(CHAIN_CONTROL)) {
+    const runs = literalRuns(branch).filter((x) => /^[A-Za-z0-9]+$/.test(x.text));
+    if (runs.length < 2) continue;
+    for (let k = 0; k < runs.length; k++) {
+      const run = runs[k];
+      if (run.boundedLeft || run.boundedRight) continue;
+      if (run.text.length < RISKY_MIN || run.text.length > RISKY_MAX) continue;
+      const others = runs.filter((_, j) => j !== k).map((x) => x.text);
+      const rest = others.join(" ");
+      if (!rest) continue;
+      const word = hidingWord(run.text);
+      if (!word) continue;
+      if (!others.every((o) => o.length <= 2 || isRoutine(o))) continue;
+      const re = new RegExp(strip(CHAIN_CONTROL), "i");
+      for (const make of CHAIN_CARRIERS) {
+        if (re.test(make(word, rest)) && !re.test(make("hostname", rest))) return true;
+      }
+    }
+  }
+  return false;
+})();
 
 const RANK = { critical: 0, high: 1, medium: 2, low: 3 };
 console.log("\n═══════════════════════════════════════════════════════════════");
@@ -250,15 +451,71 @@ console.log("  The fix is a trailing \\b, never deleting the token — terse");
 console.log("  forwarders emit the bare name and nothing else.");
 console.log("───────────────────────────────────────────────────────────────");
 
+console.log("\n───────────────────────────────────────────────────────────────");
+console.log("  PASS 2 — a SHORT RUN inside a loose chain, which pass 1 cannot see");
+console.log("───────────────────────────────────────────────────────────────");
+console.log(`  chained runs probed      ${String(chainProbed).padStart(5)}  ${RISKY_MIN}-${RISKY_MAX} chars, no \\b, hiding in a word the benign corpus contains`);
+console.log(`  declined: hides nowhere  ${String(chainDeclinedHiding).padStart(5)}  no ordinary word in the corpus contains the run (\`AXFR\`)`);
+console.log(`  declined: rest not routine ${String(chainDeclinedRoutine).padStart(3)}  the chain needs a word routine traffic never writes (\`jackpot\`)`);
+console.log(`  COLLISIONS               ${String(chainHits.size).padStart(5)}  the short run arrives from somewhere else in the line\n`);
+for (const [name, v] of [...chainHits.entries()].sort((a, b) => (RANK[a[1].sev] ?? 9) - (RANK[b[1].sev] ?? 9))) {
+  console.log(`  [${v.sev}] ${name}`);
+  console.log(`        run ${JSON.stringify(v.token)} hides in ${JSON.stringify(v.word)} — ${v.line.replace(/^<\d+>\S+ +\S+ +\S+ +/, "").slice(0, 118)}`);
+}
+
 console.log(`\n  positive control (an unanchored \`\\bzmap\`): ${controlFlagged ? "FLAGGED ✅ instrument works" : "NOT FLAGGED ❌"}`);
-if (!controlFlagged) {
-  console.log("\n❌ the classifier could not flag a deliberately unanchored token, so the");
+console.log(`  positive control (a chained \`etw.*patch\`): ${chainControlFlagged ? "FLAGGED ✅ instrument works" : "NOT FLAGGED ❌"}`);
+if (!controlFlagged || !chainControlFlagged) {
+  console.log("\n❌ a classifier could not flag a deliberately unanchored token, so the");
   console.log("   count above proves nothing. Failing rather than reporting a clean result.\n");
   process.exit(1);
 }
-if (hits.size > 0) {
-  console.log(`\n❌ ${hits.size} rule(s) fire on their own token buried in an ordinary word.\n`);
+// ── THE RATCHET FOR PASS 2 ───────────────────────────────────────────────────
+//
+// Pass 1 is absolute: no rule may fire on its own token inside another word, and
+// the library satisfies that. Pass 2 arrived with a backlog of thirty, twenty of
+// which were anchored in the same batch — and the twelve that remain are the kind
+// where the run is a true morpheme of the hiding word (`google|api|s`), so
+// anchoring them would cost coverage and fix nothing.
+//
+// A found backlog gets a ratchet here, the same shape as the prose-chain, lint,
+// env-reference and ExSIEM-label ratchets: keyed on NAMES rather than a count, so
+// a new rule cannot take a retired one's slot, and refusing `--write` while a
+// listed rule still collides, so the list cannot outlive the rules it excuses.
+const BASELINE_PATH = ROOT + "/tests/fixtures/collision-chain-baseline.json";
+const { readFileSync, writeFileSync } = await import("fs");
+let baseline = { note: [], rules: [] };
+try { baseline = JSON.parse(readFileSync(BASELINE_PATH, "utf8")); } catch { /* absent → every hit is new */ }
+const baselined = new Set(baseline.rules ?? []);
+const newChain = newAgainstBaseline(chainHits.keys(), baselined);
+const goneChain = [...baselined].filter((n) => !chainHits.has(n));
+
+if (process.argv.includes("--write")) {
+  if (newChain.length) {
+    console.log(`\n❌ --write refused: ${newChain.length} rule(s) are NOT in the baseline.`);
+    console.log("   The baseline only shrinks. Anchor the run, or write the reason beside it.");
+    for (const n of newChain) console.log(`     - ${n}`);
+    process.exit(1);
+  }
+  writeFileSync(BASELINE_PATH, JSON.stringify({ ...baseline, rules: [...chainHits.keys()].sort() }, null, 2) + "\n");
+  console.log(`\n  baseline rewritten: ${chainHits.size} rule(s) (was ${baselined.size})`);
+  process.exit(0);
+}
+
+if (goneChain.length) {
+  console.log(`\n  ${goneChain.length} baselined rule(s) no longer collide — shrink the list:`);
+  for (const n of goneChain) console.log(`     - ${n}`);
+  console.log("     npx tsx tools/rule-substring-collision-audit.mjs --write");
+}
+if (hits.size > 0 || newChain.length > 0) {
+  if (hits.size) console.log(`\n❌ ${hits.size} rule(s) fire on their own token buried in an ordinary word.`);
+  if (newChain.length) {
+    console.log(`\n❌ ${newChain.length} rule(s) collide on a chained run and are NOT in the baseline:`);
+    for (const n of newChain) console.log(`     - ${n}`);
+  }
+  console.log("");
   process.exit(1);
 }
-console.log("\n✅ No shipped rule fires on its token inside another word.\n");
+if (goneChain.length) { console.log(""); process.exit(1); }
+console.log(`\n✅ No shipped rule fires on its token inside another word; ${chainHits.size} chained lead(s) held at the baseline.\n`);
 process.exit(0);
