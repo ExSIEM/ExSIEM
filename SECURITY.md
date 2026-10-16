@@ -17,7 +17,7 @@ minor release line.
 
 **Do not open a public GitHub issue for security vulnerabilities.**
 
-Email **Josh@Secdoeswork.com* with:
+Email **Josh@exsiem.com* with:
 
 - A description of the vulnerability and its impact
 - Steps to reproduce (PoC if possible)
