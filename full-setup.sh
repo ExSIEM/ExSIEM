@@ -4,7 +4,10 @@
 set -uo pipefail
 
 BASE="http://localhost:5000"
-JAR="/tmp/exsiem-setup-cookies.txt"
+# A session cookie jar: curl creates one at the process umask (0644 here), so a
+# fixed /tmp name exposed this setup session to any local user. mktemp is 0600.
+JAR="$(mktemp)"
+trap 'rm -f "$JAR"' EXIT
 TENANT_ID="f39a98cd-69e7-485f-ad9a-f93ecd6ac2fb"
 ADMIN_EMAIL="testadmin@exsiem.local"
 ADMIN_PASS="${ADMIN_PASS:-TestPass123!}"   # local demo only; override via env
@@ -268,7 +271,11 @@ step "9" "Set Up SOAR Webhook Integration"
 # ─────────────────────────────────────────────────────────────────────────────
 
 # Start a simple HTTP webhook receiver in background
-WEBHOOK_LOG="/tmp/soar-webhook-received.log"
+# mktemp, not a fixed name — the receiver appends to it as it runs and the
+# script reads it back at the end, so a planted file or symlink would have
+# decided what this test reported.
+WEBHOOK_LOG="$(mktemp)"
+SOAR_SERVER_LOG="$(mktemp)"
 python3 -c "
 import http.server, json, sys, threading
 
@@ -288,7 +295,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 server = http.server.HTTPServer(('127.0.0.1', 8888), Handler)
 server.serve_forever()
-" > /tmp/soar-server.log 2>&1 &
+" > "$SOAR_SERVER_LOG" 2>&1 &
 SOAR_PID=$!
 sleep 1
 curl -sf -X POST http://127.0.0.1:8888/test -H 'Content-Type: application/json' -d '{"test":true}' >/dev/null 2>&1 || true

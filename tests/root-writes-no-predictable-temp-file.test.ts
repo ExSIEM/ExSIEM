@@ -147,6 +147,83 @@ console.log("\n── 3. a zero count is the number 0, not \"0\\n0\" ──");
   statSync(join(ROOT, "install.sh"));
 }
 
+console.log("\n── 3b. EVERY shipped script, not just the two installers ──");
+{
+  // THE GATE'S OWN BLIND SPOT, and how it was found: EXSIEM-108-002's
+  // recommendation was "audit ALL fixed /tmp paths", and this file checked two
+  // files. Eight other shipped scripts had them, and the worst were not logs:
+  //
+  //   feature_check.sh      /tmp/{admin,alice,bob}_cookies.txt — 55 uses of
+  //                         three FIXED cookie jars holding a live ADMIN
+  //                         session. curl creates a jar at the process umask,
+  //                         measured 0644, and the script's own header documents
+  //                         running it against ANY deployment with real
+  //                         credentials, so that session was readable by every
+  //                         local user on the host.
+  //   full-setup.sh         /tmp/exsiem-setup-cookies.txt — the same, fixed.
+  //   full_e2e_test.sh      /tmp/e2e_*_$(date +%s).txt — admin and five MFA
+  //                         jars; a timestamp is guessable within a window.
+  //   multi_node_test.sh    /tmp/.pgpass-cluster-$$ — the cluster DB PASSWORD,
+  //                         written by two printfs and chmod 600'd AFTERWARDS,
+  //                         so it existed world-readable with the password
+  //                         already in it.
+  //
+  // mktemp creates 0600, and curl preserves the mode of a file that already
+  // exists — both measured. A jar must be TRUNCATED rather than removed between
+  // logins, or curl recreates it at the umask and the fix undoes itself.
+  const scripts = execFileSync("git", ["ls-files", "*.sh", "install.sh", "uninstall.sh",
+    "watch_seclogs", "logs_collect", "generate_seclogs", "mock_seclogs", "installer_test.sh"],
+    { cwd: ROOT, encoding: "utf8" }).trim().split("\n").filter(Boolean);
+  ok(scripts.length >= 20, `${scripts.length} shipped scripts in the sweep`);
+
+  // A path is an offender when the script WRITES or READS it as a real file.
+  // Exempt: comments; mktemp templates; an attacker-command corpus
+  // (art-runner/ sends `/tmp/...` strings as EVENT TEXT, which is the point);
+  // a path used only as a deliberately-nonexistent value; and
+  // tools/sandbox-postgres.sh, whose PGDATA default must be STABLE across runs
+  // for the sandbox to be restartable — mktemp there would be wrong, not safer.
+  const EXEMPT_FILES = new Set(["tools/sandbox-postgres.sh"]);
+  const offenders: string[] = [];
+  for (const f of scripts) {
+    if (EXEMPT_FILES.has(f) || f.startsWith("art-runner/")) continue;
+    const src = readFileSync(join(ROOT, f), "utf8");
+    src.split("\n").forEach((l, i) => {
+      if (/^\s*#/.test(l)) return;
+      for (const m of l.matchAll(/(^|[^A-Za-z0-9_])(\/tmp\/[A-Za-z0-9_${}.*-]+)/g)) {
+        const path = m[2];
+        // NOT `|| /mktemp/.test(l)`: that excused a fixed path merely because
+        // something ELSE on the same line used mktemp, and three jar
+        // declarations shared one line — a red-proof passed silently because of
+        // it. A mktemp template carries XXXX, which is enough on its own.
+        if (/XXXX/.test(path)) continue;
+        if (/nonexistent/.test(path)) continue;          // a value chosen BECAUSE it is absent
+        if (/grep -q|grep -c/.test(l)) continue;          // asserting about another file's text
+        offenders.push(`${f}:${i + 1} ${path}`);
+      }
+    });
+  }
+  ok(offenders.length === 0,
+    `no shipped script writes a fixed /tmp path (${offenders.slice(0, 6).join("; ") || "none"}${offenders.length > 6 ? ` +${offenders.length - 6}` : ""})`);
+
+  // The credential files specifically: a jar or a pgpass must come from mktemp.
+  const credScripts = ["feature_check.sh", "full-setup.sh", "full_e2e_test.sh", "multi_node_test.sh"];
+  for (const f of credScripts) {
+    const src = readFileSync(join(ROOT, f), "utf8");
+    // Split on `;` first: one line used to hold three declarations, so a fixed
+    // path in the first was hidden by `mktemp` in the third.
+    const decls = src.split("\n").flatMap((l) => l.split(";"))
+      .flatMap((part) => [...part.matchAll(/^\s*(?:local\s+)?(\w*(?:JAR|jar|pgpass|TMPDIR)\w*)=(.+)$/g)]);
+    const bad = decls.filter(([, , rhs]) => /\/tmp\//.test(rhs) && !/mktemp/.test(rhs));
+    ok(bad.length === 0, `${f}: every jar/pgpass path comes from mktemp (${bad.map((b) => b[1]).join(", ") || "all do"})`);
+  }
+  // …and no jar is rm'd mid-run, which would hand the mode back to the umask.
+  const fc = readFileSync(join(ROOT, "feature_check.sh"), "utf8");
+  const midRunRm = fc.split("\n").filter((l) => /^\s*rm\s+-f\s+"\$(ADMIN|ALICE|BOB)_JAR"/.test(l) && !/trap/.test(l));
+  ok(midRunRm.length === 0,
+    `feature_check.sh truncates its jars instead of removing them (${midRunRm.length} bare rm)`);
+  ok(/:\s*>"\$ADMIN_JAR"/.test(fc), "…with `: >` on the admin jar, which keeps the 0600 inode");
+}
+
 console.log("\n── 4. best-effort teardown is silent on both streams ──");
 {
   const pm2Lines = uninstall.split("\n").filter((l) => /\bpm2 \w/.test(l) && l.includes("|| true"));

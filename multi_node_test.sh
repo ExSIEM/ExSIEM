@@ -34,7 +34,10 @@ CLUSTER_KEY=""
 
 NODE_BIN=$(command -v node 2>/dev/null || echo "/opt/node22/bin/node")
 
-LOG_FILE="/tmp/exsiem-multinode-test.log"
+# mktemp rather than a fixed name: a local user could otherwise pre-create it
+# unwritable (the installer's EXSIEM-108-002 failure mode) or symlink it and take
+# the write. The path is printed in the run summary, so it stays discoverable.
+LOG_FILE="$(mktemp)"
 FAIL_COUNT=0
 PASS_COUNT=0
 STARTED_PIDS=()
@@ -204,8 +207,14 @@ EOF
 
     # Push schema to cluster DB using drizzle-kit
     log "Applying schema to cluster database..."
-    local pgpass_tmp
-    pgpass_tmp="/tmp/.pgpass-cluster-$$"
+    local pgpass_tmp cluster_push_log
+    cluster_push_log="$(mktemp)"
+    # mktemp, NOT a $$-suffixed fixed name: the two printf lines below write the
+    # cluster DB PASSWORD, and the chmod 600 came after them — so the file existed
+    # world-readable (umask 0022) while the password was already in it, and a
+    # symlink planted at the predictable name would have taken the write and the
+    # chmod. mktemp creates it 0600 before anything is written.
+    pgpass_tmp="$(mktemp)"
     printf 'localhost:5432:%s:%s:%s\n' "$CLUSTER_DB_NAME" "$CLUSTER_DB_USER" "$CLUSTER_DB_PASSWORD" > "$pgpass_tmp"
     printf 'localhost:5432:*:%s:%s\n'  "$CLUSTER_DB_USER" "$CLUSTER_DB_PASSWORD" >> "$pgpass_tmp"
     chmod 600 "$pgpass_tmp"
@@ -215,8 +224,8 @@ EOF
         DATABASE_URL="postgresql://${CLUSTER_DB_USER}:${CLUSTER_DB_PASSWORD}@localhost:5432/${CLUSTER_DB_NAME}" \
         PGPASSFILE="$pgpass_tmp" \
         PATH="$STANDALONE_DIR/node_modules/.bin:$PATH" \
-        npx drizzle-kit push --force >/tmp/drizzle-cluster.log 2>&1
-    ) && pass "Cluster DB: schema applied" || fail "Cluster DB: schema push failed (see /tmp/drizzle-cluster.log)"
+        npx drizzle-kit push --force >"$cluster_push_log" 2>&1
+    ) && pass "Cluster DB: schema applied" || fail "Cluster DB: schema push failed (see $cluster_push_log)"
 
     rm -f "$pgpass_tmp"
 

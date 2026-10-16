@@ -67,14 +67,17 @@ else
     || pg psql "$SUPER_URL" -c "DROP DATABASE IF EXISTS ${ACCEPT_DB};" >/dev/null 2>&1
   if pg psql "$SUPER_URL" -c "CREATE DATABASE ${ACCEPT_DB};" >/dev/null 2>&1; then
     echo "  Created ${ACCEPT_DB}; applying schema (db-push bootstraps pg_trgm)…"
-    if DATABASE_URL="$ACCEPT_URL" node tools/db-push.cjs --force >/tmp/acc-dbpush.log 2>&1; then
+    # mktemp: a fixed /tmp log is pre-creatable by any local user, which is how
+    # the installer's own schema push was made to fail (EXSIEM-108-002).
+    acc_push_log="$(mktemp)"
+    if DATABASE_URL="$ACCEPT_URL" node tools/db-push.cjs --force >"$acc_push_log" 2>&1; then
       echo "  Schema applied."
       step "Items 1-3: readiness gate, attack→log/alert/offense/evidence, syslog parity"
       if DATABASE_URL="$ACCEPT_URL" npx tsx tests/acceptance-e2e.test.ts; then
         E2E_OK=1
       fi
     else
-      echo "  Schema push FAILED (see /tmp/acc-dbpush.log):"; tail -20 /tmp/acc-dbpush.log
+      echo "  Schema push FAILED (see $acc_push_log):"; tail -20 "$acc_push_log"
     fi
   else
     echo "  CREATE DATABASE failed — items 1-3 cannot run."
