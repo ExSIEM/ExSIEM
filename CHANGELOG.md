@@ -3,6 +3,127 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1392.0] - 2026-10-16
+
+### The word that was not the word
+
+A host named `BATMAN01` with a quarantined Emotet raised **ATM Jackpotting Attack**, at CRITICAL.
+So did a clinic file server scanning a folder called `treatment-plans`, a mail block for a user
+called `katmai@`, and a machine named `KATMANDU-PC`. Four of six ordinary malware detections,
+measured on this tree, each producing a critical financial-crime alert about a cash machine
+nobody owns.
+
+The rule read `atm.*malware`, unanchored. The letters a-t-m sit inside `batman`, `treatment` and
+`katmai`; the other half of the chain is the most common word in endpoint logging; and the `.*`
+let the two halves arrive from unrelated places in one line.
+
+**The audit written to catch exactly this could not see it.** `tools/rule-substring-collision-audit.mjs`
+generates the shortest string satisfying a rule's **whole** condition and buries that in an
+ordinary identifier. For `atm.*malware` the shortest string is `atmmalware` — ten characters,
+over the five-character cap the tool's own header explains and defends. So the rule was never
+probed at all. The cap is right; the unit was wrong. The risky thing is not the whole string, it
+is the three-character run inside it.
+
+**Pass 2 asks the question per run, and is grounded in the corpus rather than in a splice.** For
+each top-level alternative of each condition it splits the branch into literal runs, and a run is
+a candidate only when it is 3–5 characters, carries no word boundary of its own, and sits in a
+chain. Then two tests decide, both measured against `tests/fixtures/benign-corpus.ts` — 1,000+
+real routine vendor lines, which is the only honest ground truth for "is this word ordinary":
+
+* the run must **hide inside a word the corpus actually uses**, strictly mid-word, with a letter
+  on both sides;
+* every other run in the branch must be **vocabulary the corpus already writes**, or the chain
+  cannot complete by itself.
+
+Getting those two right took three attempts, and the wrong ones are worth recording because each
+failed in a way a clean number would have hidden:
+
+1. **A splice, like pass 1 uses: 549 rules.** `b-AXFR-an01` is not a word and
+   `DNS Zone Transfer Unauthorized` was never in danger from it. That is the mistake the file's
+   own header describes — "all it proved was that the regex lacks word boundaries, which is true
+   of most regexes and mostly harmless" — one tier worse.
+2. **Corpus words, any position: 129.** Dominated by morphology: `user` in `username`, `log` in
+   `login`, `zone` in `zones`, `print` in `printer`. None is a collision; anchoring them costs
+   coverage and fixes nothing. Requiring the run to sit **mid-word** removed the class.
+3. **Mid-word, any letter run: 69.** `Inter-Process Communication Abuse` was reported on a Chrome
+   extension id, because `fobnfoldnjipclpcfbgbhl` is all letters and has `ipc` in the middle. An
+   ordinary word recurs across unrelated records; an identifier appears once. Counting templates
+   rather than collecting a set separates them, and needs no word list to go stale.
+
+**Thirty rules, and what the twenty fixes were.** In each the run means something else entirely
+from the word hiding it:
+
+| run | hides in | rule |
+|---|---|---|
+| `ETW` | **network** | Windows ETW (Event Tracing) Patched or Disabled |
+| `ECR` | **secret** | Malicious Container Image Pushed to Registry |
+| `Tor` | **repository** | Tor Network Usage Detected |
+| `GRE` | **postgres** | GRE Tunnel to Unexpected Destination |
+| `ICS`, `ot` | **elasticsearch**, **root** | ICS Network Reconnaissance Scan · OT Remote Access Session from IT Network |
+| `last`, `APT` | **elasticsearch**, **laptop** | Long-Term Dormant Account Sudden Activity |
+| `reg` | **awsRegion** | Registry Key Deleted for Defense Evasion · Remote Registry Access for Lateral Movement |
+| `New` | **renewed** | Unauthorized Certificate Enrollment |
+| `port` | **reports** | Internal Network Port Scan |
+| `wsl` | **newsletter** | Windows Subsystem for Linux Abuse |
+| `low` | **allowed** | Low and Slow Network Scan |
+| `net` | **kubernetes** | Password Policy Discovery |
+| `Add`, `addr` | **ipAddress** | Azure AD Consent Phishing · Network Configuration Discovery Commands |
+| `proto` | **ipProtocol** | GRE Tunnel to Unexpected Destination |
+| `new` | **renewed** | User Baseline Deviation · Windows Event 7045 |
+
+Two deserve naming. `Unauthorized Certificate Enrollment` was firing on **"Certificate renewed …
+Certificate Issued"**, which is the routine renewal every estate does on a schedule. And
+`Low and Slow Network Scan` read `low.*rate.*port.*scan` — `allowed` is in every firewall pass
+line there is.
+
+The twelve that remain are the other kind, where the run is a true **morpheme** of the hiding
+word and means the same thing: `google|api|s`, `target|file|name`, `signin|log|s`,
+`set|iam|policy`, `resource|group|s`. Anchoring those costs coverage and fixes nothing, so they
+are held in `tests/fixtures/collision-chain-baseline.json` — keyed on **names**, not a count, so
+a new rule cannot take a retired one's slot, and `--write` is refused while any listed rule still
+collides, so the list cannot outlive the rules it excuses. The same shape as the prose-chain,
+lint, env-reference and ExSIEM-label ratchets.
+
+**And the ATM rule got the evidence it never had.** Probed with real records, the actual
+jackpotting telemetry reached nothing in the library: `WFS_CMD_CDM_DISPENSE`, the CEN/XFS call
+that pushes the cash out, and `MSXFS.dll` being loaded by a process the vendor stack does not
+ship. The family names fared no better — `Ploutus.*ATM.*malware` demanded the words ATM and
+malware *after* the family name, and Defender writes `Backdoor:Win32/Ploutus.A` and stops, so the
+one branch that could have worked was unreachable as written. The family name alone is now the
+finding, `CutletMaker` and `WinPot` are named for the first time, and the XFS calls are read.
+
+The first draft of that read `WFS_CMD_CDM_DISPENSE` bare — and **a bare dispense call is every
+customer withdrawal the machine has ever made.** The probe caught it firing on a legitimate
+supervisor cash-out by the signed NCR APTRA binary, which on a live ATM estate is every
+transaction, at CRITICAL. What distinguishes jackpotting is not the call but who makes it, so the
+branch now requires an untrusted caller, exactly as the MSXFS branch does. Six real attack shapes
+detected, both legitimate operations quiet.
+
+**What the pass does NOT cover, said plainly.** It cannot find the ATM rule. Its grounding is the
+benign corpus and no ordinary word in the corpus hides `atm` — `treatment` arrived with the decoys
+written for this very fix and appears in too few templates to count as vocabulary. Its positive
+control is what said so, and the control is now `etw` inside `network`, which the corpus does
+hide. The ATM rule was found by hand, with real vendor lines. Gate 939 holds all of it: twenty
+anchors against the word that was hiding each one, the ATM rule against its four measured false
+positives and its six attack shapes, and the audit's own structure. Twenty-five mutations, twenty-
+five red, against a green baseline.
+
+### The two benches that could not see a normalised field
+
+`tools/bench-threshold-false-positives.ts` was repaired last release, and its positive control is
+what made the blindness visible. The other two build their events the same way:
+`parseLogLine` output with `{ raw }` as the payload, which is not what ingest produces — ingest
+runs `normalizeParsedLine` as well, and that is where the ECS tree comes from. Without it
+`resolveEntryField` loses four of its tiers: the curated path table (`process_name`,
+`command_line`, `event_id`, `logon_type`, `file_path`, `dns_query`, `url`, `user_agent`,
+`http_status`), the ExNorm spellings, the ~1,000 catalogued dotted paths and the label fallback. A
+rule reading any of them could neither fire nor be measured.
+
+Both now fill it. **And it changed neither number** — efficacy stayed at 1481/1482 and the
+false-positive rate at 0.00%, because the scenarios and decoys were already reaching their rules
+through `message` and the typed columns. That is a real result and it is reported as one: the
+repair closes a blind spot rather than fixing a defect, and the gate keeps it closed.
+
 ## [2.1391.0] - 2026-10-15
 
 ### Fixed
