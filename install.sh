@@ -1,6 +1,6 @@
 #!/bin/bash
 # ExSIEM Production Installer
-# Ubuntu 24.04 LTS or 26.04 LTS (the only supported releases)
+# Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS (the only supported releases)
 # Usage: sudo bash install.sh [--dir /custom/path] [--port 5000] [--mode standalone|manager|ingest|database]
 #   Or set env vars before running:
 #     EXSIEM_INSTALL_DIR=/srv/exsiem sudo bash install.sh
@@ -405,8 +405,8 @@ wait_for_postgres() {
 }
 
 # PostgreSQL major version of the cluster this host runs. Never hardcoded:
-# Ubuntu 24.04 ships 16 and 26.04 ships 18, and a host upgraded in place keeps
-# whatever cluster it had. The cluster registry is authoritative for what is
+# Ubuntu 22.04 ships 14, 24.04 ships 16 and 26.04 ships 18, and a host upgraded
+# in place keeps whatever cluster it had. The cluster registry is authoritative for what is
 # actually installed; the client binary and the config tree are fallbacks for
 # a half-installed host where postgresql-common is not answering yet.
 _pg_major() {
@@ -492,23 +492,37 @@ check_ubuntu() {
     fi
 
     # ExSIEM supports exactly these host releases, each opted in on purpose:
+    #   22.04 LTS (jammy)    — ships PostgreSQL 14
     #   24.04 LTS (noble)    — ships PostgreSQL 16
     #   26.04 LTS (resolute) — ships PostgreSQL 18
     #
-    # This is deliberately a LIST, not a ">= 24.04" floor. A floor silently
+    # This is deliberately a LIST, not a ">= 22.04" floor. A floor silently
     # opts every future release into a support claim nobody has tested — the
-    # interim releases (24.10, 25.04, 25.10, 26.10, …) ship newer glibc/Node/
-    # PostgreSQL combinations and are EOL nine months after release. 22.04 was
-    # dropped for exactly the mismatches an untested release brings. Widening
-    # this is a decision to test and support another release, so it is made
-    # here, on purpose, one release at a time: add the VERSION_ID below, flip
-    # the matching assertion in tests/installer-os-detection.test.sh, and
-    # update the install docs in the same commit.
+    # interim releases (22.10, 23.04, 23.10, 24.10, 25.04, 25.10, 26.10, …)
+    # ship newer glibc/Node/PostgreSQL combinations and are EOL nine months
+    # after release. Widening this is a decision to test and support another
+    # release, so it is made here, on purpose, one release at a time: add the
+    # VERSION_ID below, flip the matching assertion in
+    # tests/installer-os-detection.test.sh, and update the install docs in the
+    # same commit.
+    #
+    # 22.04 was removed once and is back on measurement, not on optimism. What
+    # the comment here used to blame — "TimescaleDB / glibc / Node mismatches" —
+    # was checked against a real jammy image: NodeSource serves the
+    # release-agnostic `nodistro` channel, glibc 2.35 clears Node 22's 2.28
+    # floor, every package this installer needs exists in the jammy archive,
+    # and nginx 1.18 takes the `listen 443 ssl http2` form this installer
+    # writes. What is genuinely different is PostgreSQL 14 instead of 16 — so
+    # the schema push, the 44 SQL migrations and a server boot were run against
+    # a live PostgreSQL 14 before this line changed. TimescaleDB is the one
+    # thing that may be absent on jammy; it is optional, and a channel or
+    # package that is missing is reported by name and the install continues on
+    # plain PostgreSQL.
     #
     # Point releases are the SAME release: VERSION_ID is "24.04" on 24.04.1
     # through 24.04.4 and "26.04" on every 26.04.x, so a whole LTS line matches.
-    local -a supported=("24.04" "26.04")
-    local supported_text="Ubuntu 24.04 LTS or 26.04 LTS"
+    local -a supported=("22.04" "24.04" "26.04")
+    local supported_text="Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS"
 
     local id="" ver="" rel
     id=$(_os_release_field ID || true)
@@ -1657,6 +1671,9 @@ install_postgresql() {
 # skips the step entirely.
 
 # The previous LTS for a codename — the only fallback channel worth trying.
+# jammy deliberately has none: focal is out of standard support, and pointing a
+# 22.04 host at a channel built for PostgreSQL 12 would be worse than having no
+# TimescaleDB, which is a supported outcome.
 _tsdb_previous_lts() {
     case "$1" in
         resolute) echo noble ;;
@@ -5659,7 +5676,7 @@ main() {
     echo -e "${BOLD}"
     echo "╔═══════════════════════════════════════════════════╗"
     echo "║     ExSIEM — Production Installer                 ║"
-    echo "║     Ubuntu 24.04 LTS / 26.04 LTS                   ║"
+    echo "║     Ubuntu 22.04 / 24.04 / 26.04 LTS              ║"
     echo "╚═══════════════════════════════════════════════════╝"
     echo -e "${NC}"
 

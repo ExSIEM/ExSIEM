@@ -47,7 +47,7 @@ docker compose logs -f exsiem   # watch startup
 
 ---
 
-## Option 2: Direct Install (Ubuntu 24.04 LTS or 26.04 LTS)
+## Option 2: Direct Install (Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS)
 
 ```bash
 # 1. Install Node.js 22 (the npm scripts use --env-file-if-exists, added in Node 22.9;

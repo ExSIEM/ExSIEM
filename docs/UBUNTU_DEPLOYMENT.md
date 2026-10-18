@@ -37,7 +37,7 @@ Choose the row that matches your expected peak ingestion volume.
 
 | Component | Requirement |
 |---|---|
-| OS | Ubuntu 24.04 LTS or 26.04 LTS, any point release (64-bit x86_64 or ARM64) |
+| OS | Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS, any point release (64-bit x86_64 or ARM64) |
 | CPU | 2 cores |
 | RAM | 4 GB |
 | Storage | 20 GB (any disk type) |
@@ -50,7 +50,7 @@ Choose the row that matches your expected peak ingestion volume.
 
 | Component | Minimum | Recommended |
 |---|---|---|
-| OS | Ubuntu 24.04 LTS or 26.04 LTS | Ubuntu 24.04 LTS or 26.04 LTS |
+| OS | Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS | Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS |
 | CPU | 4 cores | 4 cores @ 3.5 GHz+ |
 | RAM | 8 GB | 16 GB |
 | Storage | 250 GB NVMe SSD | 500 GB NVMe SSD |
@@ -65,7 +65,7 @@ Storage estimate: ~3–4 GB/day, ~120 GB/month before compression.
 
 | Component | Minimum | Recommended |
 |---|---|---|
-| OS | Ubuntu 24.04 LTS or 26.04 LTS | Ubuntu 24.04 LTS or 26.04 LTS |
+| OS | Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS | Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS |
 | CPU | 8 cores | 8 cores @ 3.8 GHz+ |
 | RAM | 32 GB | 64 GB |
 | Storage | 1 TB NVMe SSD | 2 TB NVMe SSD |
@@ -80,7 +80,7 @@ Storage estimate: ~30–40 GB/day, ~1–1.2 TB/month.
 
 | Component | Minimum | Recommended |
 |---|---|---|
-| OS | Ubuntu 24.04 LTS or 26.04 LTS | Ubuntu 24.04 LTS or 26.04 LTS |
+| OS | Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS | Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS |
 | CPU | 16 cores | 32 cores (AMD EPYC or Intel Xeon) |
 | RAM | 64 GB | 128 GB |
 | Storage — OS + app | 200 GB NVMe | 500 GB NVMe (mirrored) |
@@ -128,7 +128,7 @@ Do not use spinning HDDs for the PostgreSQL data directory above 5K EPS. SATA SS
 ### Software Prerequisites
 
 > **Single source of truth:** the platform baseline (OS / Node.js / PostgreSQL major versions)
-> is enforced by [`install.sh`](../install.sh) — `check_ubuntu()` accepts **Ubuntu 24.04 LTS or 26.04 LTS** — an
+> is enforced by [`install.sh`](../install.sh) — `check_ubuntu()` accepts **Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS** — an
 > explicit list, not a floor — and the Node.js APT repo is pinned to **`node_22.x`**. The values below mirror that
 > installer; if they ever diverge, the installer is authoritative.
 

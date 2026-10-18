@@ -59,6 +59,55 @@ ok(/map \$http_upgrade \$connection_upgrade \{\s*default\s+'';\s*"~\*\^websocket
 ok(/proxy_set_header Upgrade \$upstream_upgrade;/.test(compose) && !/proxy_set_header Upgrade \$http_upgrade;/.test(compose), "the app location forwards the filtered Upgrade");
 ok(!/proxy_set_header Connection 'upgrade';/.test(compose), "the hardcoded Connection 'upgrade' on every request is gone");
 
+console.log("\n=== the templates stay inside the nginx the OLDEST supported release ships ===");
+{
+  // `nginx -t` below runs against whatever nginx this machine has — 1.24 on a
+  // 24.04 runner — which accepts everything an older nginx does and more. So it
+  // cannot catch a directive that is only valid on a NEWER nginx than the
+  // oldest release install.sh accepts. Ubuntu 22.04 ships nginx 1.18, where
+  // `http2 on;` is not a directive at all and the whole config is refused; the
+  // installer uses the `listen … ssl http2` form, which parses everywhere.
+  const supportedBlock = /local -a supported=\(([^)]*)\)/.exec(install)?.[1] ?? "";
+  const supported = [...supportedBlock.matchAll(/"(\d+\.\d+)"/g)].map((m) => m[1]);
+  ok(supported.length > 0, `install.sh's supported-release list is readable (${supported.join(", ") || "none"})`);
+
+  // The nginx each supported release ships. An unlisted release fails here, so
+  // widening check_ubuntu cannot silently skip this check.
+  const NGINX_BY_RELEASE: Record<string, string> = { "22.04": "1.18.0", "24.04": "1.24.0", "26.04": "1.28.0" };
+  const unmapped = supported.filter((r) => !(r in NGINX_BY_RELEASE));
+  ok(unmapped.length === 0, `every supported release has a known nginx (${unmapped.join(", ") || "all mapped"})`);
+  const cmp = (a: string, b: string) =>
+    a.split(".").map(Number).reduce((acc, n, i) => acc || n - Number(b.split(".")[i] ?? 0), 0);
+  const oldest = supported.filter((r) => r in NGINX_BY_RELEASE)
+    .sort((a, b) => cmp(NGINX_BY_RELEASE[a], NGINX_BY_RELEASE[b]))[0];
+  const floor = NGINX_BY_RELEASE[oldest] ?? "1.18.0";
+  ok(floor !== "", `oldest supported release is Ubuntu ${oldest}, nginx ${floor}`);
+
+  // Directives nginx gained after 1.18, each with the version that introduced
+  // it. A template may use one only once the floor has moved past it.
+  const SINCE: Array<[string, RegExp, string]> = [
+    ["http2 on", /^\s*http2\s+(on|off)\s*;/m, "1.25.1"],
+    ["http3", /^\s*http3\s+(on|off)\s*;/m, "1.25.0"],
+    ["listen … quic", /^\s*listen\s[^;]*\bquic\b/m, "1.25.0"],
+    ["ssl_reject_handshake", /^\s*ssl_reject_handshake\s/m, "1.19.4"],
+    ["ssl_conf_command", /^\s*ssl_conf_command\s/m, "1.19.4"],
+    ["proxy_ssl_conf_command", /^\s*proxy_ssl_conf_command\s/m, "1.19.4"],
+    ["proxy_cookie_flags", /^\s*proxy_cookie_flags\s/m, "1.19.3"],
+    ["keepalive_time", /^\s*keepalive_time\s/m, "1.19.10"],
+    ["mp4_start_key_frame", /^\s*mp4_start_key_frame\s/m, "1.21.4"],
+  ];
+  for (const [i, t] of templates.entries()) {
+    const label = i === 0 ? "TLS template" : "plain template";
+    const tooNew = SINCE.filter(([, re, since]) => re.test(t) && cmp(since, floor) > 0);
+    ok(tooNew.length === 0,
+      `${label}: no directive newer than nginx ${floor}${tooNew.length ? " — " + tooNew.map(([n, , v]) => `${n} (${v}+)`).join(", ") : ""}`);
+  }
+  // …and the form that IS used must still be there, or the check above passes
+  // because the TLS listener stopped speaking HTTP/2 altogether.
+  ok(/listen\s+443\s+ssl\s+http2\s*;/.test(templates[0] ?? ""),
+    `the TLS template keeps the \`listen 443 ssl http2\` form, which parses on nginx ${floor} and newer`);
+}
+
 console.log("\n=== the rendered installer templates parse (nginx -t) ===");
 const nginxBin = spawnSync("sh", ["-c", "command -v nginx"], { encoding: "utf8" }).stdout.trim();
 if (!nginxBin) {

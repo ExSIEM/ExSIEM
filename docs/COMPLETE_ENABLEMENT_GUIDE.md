@@ -23,7 +23,7 @@ Three install paths, all documented step-by-step in
 [GETTING_STARTED.md](../GETTING_STARTED.md) and [DEPLOYMENT.md](../DEPLOYMENT.md):
 
 1. **Docker** (recommended): `docker compose up -d` — Postgres and the app, wired.
-2. **Direct install** (Ubuntu 24.04 LTS or 26.04 LTS): `sudo ./install.sh --tls-self-signed` — sets up Postgres,
+2. **Direct install** (Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS): `sudo ./install.sh --tls-self-signed` — sets up Postgres,
    Node, systemd service, nginx.
 3. **Development**: `npm install && npm run dev`.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The installer must identify a supported host WITHOUT lsb_release,
 # and must accept EXACTLY the Ubuntu LTS releases ExSIEM supports:
-# 24.04 LTS and 26.04 LTS — a list, never a floor.
+# 22.04 LTS, 24.04 LTS and 26.04 LTS — a list, never a floor.
 #
 # `lsb_release` is a python3 script shipped by the OPTIONAL `lsb-release`
 # package. Every minimal Ubuntu image — cloud, container, debootstrap — omits
@@ -20,14 +20,25 @@
 # Ubuntu 24.04 both parse to major >= 24, so dropping lsb_release without also
 # checking ID would have started ACCEPTING Fedora. That case is pinned here.
 #
-# The supported set is an explicit LIST: 24.04 LTS and 26.04 LTS. Not a
-# ">= 24.04" floor — a floor silently claims support for every future release,
-# including the interim ones (24.10, 25.04, 25.10, 26.10) that ship untested
-# glibc/Node/PostgreSQL combinations and go EOL nine months out. 26.04 was
-# added on purpose (Ubuntu 26.04 ships PostgreSQL 18, and the schema push and
-# SQL migrations were exercised against it); 26.10 and 27.04 are refused until
-# someone does the same for them. Every point release (24.04.1 … 24.04.4,
-# 26.04.x) reports the two-part VERSION_ID, so a whole LTS line matches.
+# The supported set is an explicit LIST: 22.04 LTS, 24.04 LTS and 26.04 LTS.
+# Not a ">= 22.04" floor — a floor silently claims support for every future
+# release, including the interim ones (22.10, 23.04, 24.10, 25.04, 25.10,
+# 26.10) that ship untested glibc/Node/PostgreSQL combinations and go EOL nine
+# months out. 26.04 was added on purpose (Ubuntu 26.04 ships PostgreSQL 18, and
+# the schema push and SQL migrations were exercised against it); 26.10 and
+# 27.04 are refused until someone does the same for them. Every point release
+# (22.04.x, 24.04.1 … 24.04.4, 26.04.x) reports the two-part VERSION_ID, so a
+# whole LTS line matches.
+#
+# 22.04 was dropped once and is back on measurement. The reason recorded for
+# dropping it — "TimescaleDB / glibc / Node mismatches" — was checked against a
+# real jammy image: NodeSource serves the release-agnostic `nodistro` channel,
+# glibc 2.35 clears Node 22's 2.28 floor, every package install.sh needs is in
+# the jammy archive, and nginx 1.18 accepts the `listen 443 ssl http2` form the
+# installer writes. The real difference is PostgreSQL 14 rather than 16, so the
+# schema push, the 44 SQL migrations and a server boot were run against a live
+# PostgreSQL 14.24 first: 150 tables, 44 ledgered migrations, an idempotent
+# re-run, /api/health returning healthy and no SQL error in the boot log.
 #
 # Run:  bash tests/installer-os-detection.test.sh
 set -uo pipefail
@@ -80,6 +91,17 @@ write_os_release 'ID=ubuntu' 'VERSION_ID="24.04"' 'VERSION_CODENAME=noble'
 out=$(run_check); grep -q "OK: Ubuntu 24.04 LTS" <<<"$out"; ok $? "…and is named as the LTS it is"
 
 echo
+echo "=== Ubuntu 22.04 LTS is a supported release (re-added on measurement) ==="
+# The exact /etc/os-release the ubuntu:22.04 image ships.
+write_os_release 'PRETTY_NAME="Ubuntu 22.04.5 LTS"' 'NAME="Ubuntu"' 'VERSION_ID="22.04"' \
+  'VERSION="22.04.5 LTS (Jammy Jellyfish)"' 'VERSION_CODENAME=jammy' 'ID=ubuntu' 'ID_LIKE=debian' \
+  'UBUNTU_CODENAME=jammy'
+out=$(run_check); rc=$?
+ok $rc "Ubuntu 22.04 with lsb_release absent is ACCEPTED"
+grep -q "OK: Ubuntu 22.04 LTS" <<<"$out"; ok $? "…and is named as the LTS it is"
+grep -qi "EXSIEM_ALLOW_UNSUPPORTED_OS" <<<"$out"; ok $((1-$?)) "…without telling the operator to override an 'unsupported OS' on a supported one"
+
+echo
 echo "=== Ubuntu 26.04 LTS is a supported release (opted in deliberately) ==="
 # The exact /etc/os-release an Ubuntu 26.04 (Resolute Raccoon) image ships —
 # every field, in the order the image writes them — so this pins the real
@@ -104,10 +126,18 @@ for v in 24.10 25.04 25.10; do
 done
 write_os_release 'ID=ubuntu' 'VERSION_ID="26.10"'
 out=$(run_check); [[ $? -ne 0 ]]; ok $? "Ubuntu 26.10 is refused — accepting 26.04 did not become a '>= 26.04' floor"
+# …and accepting 22.04 did not become a floor DOWNWARD, or sideways onto the
+# interim releases that sit between it and 24.04.
+write_os_release 'ID=ubuntu' 'VERSION_ID="20.04"' 'VERSION_CODENAME=focal'
+out=$(run_check); [[ $? -ne 0 ]]; ok $? "Ubuntu 20.04 is refused — re-adding 22.04 did not open the door to every older LTS"
+for v in 22.10 23.04 23.10; do
+  write_os_release 'ID=ubuntu' "VERSION_ID=\"$v\""
+  out=$(run_check); [[ $? -ne 0 ]]; ok $? "Ubuntu $v is refused (interim release between 22.04 and 24.04, never tested, EOL)"
+done
 write_os_release 'ID=ubuntu' 'VERSION_ID="27.04"'
 out=$(run_check); rc=$?
 [[ $rc -ne 0 ]]; ok $? "Ubuntu 27.04 is refused — the next release after 26.04 is opted in deliberately, not by arithmetic"
-grep -q "24.04 LTS or 26.04 LTS" <<<"$out"; ok $? "…and the refusal names BOTH supported releases, so the operator knows what to provision"
+grep -q "22.04 LTS, 24.04 LTS or 26.04 LTS" <<<"$out"; ok $? "…and the refusal names ALL THREE supported releases, so the operator knows what to provision"
 grep -q "27.04" <<<"$out"; ok $? "…and names the version actually found"
 
 # Point releases are the SAME release and must keep working.
@@ -117,14 +147,11 @@ for v in 24.04.1 24.04.4; do
 done
 write_os_release 'ID=ubuntu' 'VERSION_ID="26.04"' 'VERSION_CODENAME=resolute'
 out=$(run_check); ok $? "the 26.04 point release line (e.g. 26.04.1, VERSION_ID 26.04) is accepted"
+write_os_release 'ID=ubuntu' 'VERSION_ID="22.04"' 'VERSION_CODENAME=jammy'
+out=$(run_check); ok $? "the 22.04 point release line (e.g. 22.04.5, VERSION_ID 22.04) is accepted"
 
 echo
 echo "=== unsupported hosts are still refused ==="
-write_os_release 'ID=ubuntu' 'VERSION_ID="22.04"' 'VERSION_CODENAME=jammy'
-out=$(run_check); rc=$?
-[[ $rc -ne 0 ]]; ok $? "Ubuntu 22.04 is refused (dropped for TimescaleDB/glibc/Node mismatches)"
-grep -q "22.04" <<<"$out"; ok $? "…and the message names the version actually found"
-
 # The regression a version-only check would introduce: Fedora 41 parses to 41.
 write_os_release 'ID=fedora' 'VERSION_ID=41'
 out=$(run_check); rc=$?
@@ -218,6 +245,23 @@ done
 for f in README.md GETTING_STARTED.md DEPLOYMENT.md docs/UBUNTU_24_COMPATIBILITY.md; do
   doc_prose "$f" | grep -qE '26\.04'; ok $? "$f names Ubuntu 26.04 as a supported release"
 done
+# 22.04 is the release this repo spent years telling people NOT to use, so the
+# install docs have to say it is supported — in their own words, not only in a
+# release note quoting the old position.
+for f in README.md GETTING_STARTED.md DEPLOYMENT.md docs/UBUNTU_24_COMPATIBILITY.md; do
+  doc_prose "$f" | grep -qE '22\.04'; ok $? "$f names Ubuntu 22.04 as a supported release"
+done
+# Naming it is not enough — the old position has to be GONE. These documents
+# spent years saying 22.04 was refused, in those words, and a doc that still
+# says so while check_ubuntu accepts it sends an operator to the wrong host
+# just as surely as the reverse did.
+drift=""
+for f in "${INSTALL_DOCS[@]}"; do
+  [[ -f "$ROOT/$f" ]] || continue
+  n=$(doc_prose "$f" | grep -oiE '22\.04( LTS)? (is|are|was|were) (not supported|rejected|refused)|(not supported|rejected|refused)[^.]{0,40}22\.04( LTS)? (and|or) earlier|22\.04 and earlier[^.]{0,30}(rejected|refused|not supported)|drop(ped)? 22\.04' | wc -l)
+  [[ "$n" == "0" ]] || drift="$drift $f($n)"
+done
+[[ -z "$drift" ]]; ok $? "no install document still says 22.04 is refused${drift:+ — drift in:$drift}"
 
 echo
 echo "$passed passed, $failed failed"

@@ -32,7 +32,7 @@ By participating in this project, you agree to abide by our Code of Conduct. Ple
 - Node.js 18+ 
 - PostgreSQL 12+
 - Git
-- Ubuntu 24.04 LTS or 26.04 LTS (the releases `install.sh` accepts for production)
+- Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS (the releases `install.sh` accepts for production)
 
 ### Development Setup
 
@@ -473,7 +473,7 @@ it.
 
 ### Testing the installer on other base images (CI only)
 
-`install.sh` refuses to run unless the host is Ubuntu 24.04 LTS or 26.04 LTS — exactly
+`install.sh` refuses to run unless the host is Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS — exactly
 those releases, not "24.04 or newer" (TimescaleDB / glibc / Node version mismatches
 made older releases fail in confusing ways, and the interim releases are
 untested and short-lived). To exercise the rest of the installer in CI on a different
