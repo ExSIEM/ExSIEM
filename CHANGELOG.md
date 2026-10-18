@@ -3,6 +3,113 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1394.0] - 2026-10-18
+
+### Proving the unproven
+
+The verification ledger had **520 rules at UNTESTED**. That status is not "broken" and not
+"passing" — it means nothing in the corpus has ever reached the rule, so the suite can say
+nothing about it. The reachability audit covers a different question: it builds a record from a
+rule's own conditions and confirms the rule *can* fire. Only a real vendor line says whether it
+fires on the thing it claims to detect.
+
+So this batch writes those lines — as the product writes them, not as the rule wants them — and
+probes each against the **whole library** before adding it. That ordering is the whole method: a
+line written to satisfy a pattern proves only that the pattern matches itself, while a line
+written as the vendor emits it either reaches the rule or exposes why it cannot.
+
+**PROVEN 791 → 825. UNTESTED 520 → 486. Critical UNTESTED 16 → 15.**
+
+### Two parsers were destroying the records first
+
+Both are the collision class gate 939 is about — a short token with no word boundary — in the one
+place that audit does not look: it scans rule conditions, not parser detectors.
+
+**`gatekeeper` contains `keeper`.** `parseKeeperSecurity`'s detector was `/keeper/i`, so the
+password-manager parser claimed records belonging to two widely deployed products and flattened
+each to a message with every field empty — the content gone at ingest, for every rule downstream:
+
+```
+com.apple.syspolicy: Gatekeeper rejected application /Applications/x.app,
+no valid Developer ID signature        ->  [Keeper] event user= record_type= ip=   (category pam)
+
+kube-apiserver: admission webhook "validation.gatekeeper.sh" is not ready,
+request admitted without policy evaluation for pod default/nginx-exploit
+                                       ->  [Keeper] event user= record_type= ip=   (category pam)
+```
+
+The first is **why `macOS Gatekeeper or SIP Disabled` sat at UNTESTED**: an unsigned application
+being refused is a real security event, and the rule was never going to see one. The second loses
+the pod, the webhook, and the fact that policy evaluation was *skipped* — a Kubernetes admission
+bypass read as a password-manager audit event.
+
+The fix is a boundary, never deleting the token: there is no word boundary inside `gatekeeper`, so
+`\bkeeper\b` refuses both while Keeper's own `keeper:` program name and `keeper-gw` host label
+still carry one. The mutation pass checks both directions — removing the boundary, and deleting
+the token outright, which would stop Keeper's own records parsing.
+
+**Gatekeeper is two products.** With the misclaim fixed, the macOS record fell through to the OPA
+Gatekeeper parser, whose qualifier was `constraint|violation|policy|audit` — and Apple's own
+subsystem name, `com.apple.syspolicy`, contains "policy". Less destructive, since the message
+survives, but a code-signing refusal filed as `source: OPAGatekeeper` is still the wrong answer
+and a rule scoped by source cannot find it. The qualifier now names OPA's own vocabulary.
+
+### Forty-six new detections
+
+Every one a real vendor record. Exploit Guard's `HeapSpray`, `StackPivot` and `SimExecFlow`
+mitigations; a CrowdStrike memory scan matching a NOP sled at `0x0c0c0c0c`; a ret2libc attempt
+refused by the Linux kernel; three kube-apiserver fail-open records; `csrutil` and
+`spctl --master-disable` on macOS; WScript running a dropped `.js` out of Outlook's temp
+directory; a payload written into an NTFS alternate data stream; Prefetch wiped alongside the
+shimcache registry value; an auditd setuid syscall; script-block logging switched off by policy;
+`vaultcmd /listcreds`; `fodhelper` at high integrity and the `ms-settings` shell hijack that sets
+it up; a double-extension executable saved by the browser; Word and Excel spawning payloads;
+`steghide` embedding an archive in a photo; Responder NBT-NS poisoning as both Suricata and Snort
+report it; a Cisco GRE tunnel to an external destination; a 4887 enrolment-agent certificate with
+an administrator SAN; an Intune jailbreak refusal; a WPA2 deauthentication flood; a Lambda opened
+with a wildcard principal; an Azure blob container switched to public; a GCP service-account key
+minted for a project owner; a WinRM `CreateShell`; HTML smuggling; a phishing kit in a CMS upload
+directory; a detection rule disabled by a contractor; a log source that stopped talking;
+`xp_cmdshell` over a linked server; a wallet key found by a secret scanner; a Chainalysis
+sanctioned-cluster transfer; bulk payroll printing; and a force push to a protected branch.
+
+Two of them matter beyond their own rule: a real Cisco GRE configuration and a real Windows CA
+4887 now hold the `\bGRE\b` and `\bNew\b` anchors added last batch. An anchor is exactly the kind
+of change that quietly narrows a rule into uselessness, and these are the records that prove it
+did not.
+
+### Fifteen known gaps, kept rather than hidden
+
+Each is a real attack record that reaches **nothing** in the library today, and each stays in the
+corpus and prints as MISSED on every run:
+
+an alternate data stream being **read** rather than written · the Credential Manager through the
+WinRT `PasswordVault` API instead of `vaultcmd.exe` · `wsmprovhost.exe` on the target host ·
+the `eventvwr.exe` half of the UAC bypass · an **unsigned** DLL loaded out of System32 ·
+OneNote running an exported attachment · a web-server config change under an auditd watch ·
+`Invoke-PSImage` · a punycode lookalike domain · Workspace ONE root detection · a package from an
+unknown registry with integrity unverified · a credentialed vulnerability scan from a production
+host · 48,210 Salesforce records exported by a contractor · an MFA Conditional Access policy
+demoted to report-only · and Gatekeeper refusing an unsigned application.
+
+Deleting one would improve the ratio and lose the finding, so gate 940 pins each by its own
+record. The first version of that check counted them and allowed `<= 15` — which passes when a
+record is deleted, the one thing it exists to prevent. The mutation pass caught it, and the fix is
+the same lesson the collision ratchet learned a batch earlier: **a count cannot tell a fix from a
+deletion, and only one of those is progress.**
+
+### The efficacy floor is finally a ratchet
+
+`detection-efficacy.test.ts` says of its own floor: *"Ratchet it up as coverage improves; never
+let it fall."* It had sat at **636** while coverage reached 1,481 — a regression could have deleted
+eight hundred detections and still passed. Raised to the measured 1,527, with the rule that a
+deliberate withdrawal lowers it in the same commit that withdraws the rule.
+
+**Measured:** efficacy 1527/1542 · false positives 0.00% over 103,500 clean events, zero
+clean-bucket alerts · threshold false positives 0 with the positive control FIRED · multiplicity
+1.40 at 1,390 detected · PROVEN 825, NOISY 0, DEAD 0, UNTESTED 486 · gate 13,408 → 13,452 ·
+parser universe 1,695/0 · tsc clean · nine mutations, nine red, against a green baseline.
+
 ## [2.1393.0] - 2026-10-18
 
 ### Fixed
