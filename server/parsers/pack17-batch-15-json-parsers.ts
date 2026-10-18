@@ -866,7 +866,30 @@ export function parseAzureADSyslog(line: string): NormalizedLog | null {
 //   keeper: type=audit action=login|share|delete user=... ip=...
 export function parseKeeperSecurity(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/keeper|Keeper Security|KeeperPAM/i.test(line)) return null;
+  // `\bkeeper\b`, BECAUSE `gatekeeper` CONTAINS `keeper`. The detector was the bare
+  // token with no boundary, so this parser claimed records belonging to two widely
+  // deployed products and flattened each to a message with every field empty —
+  // every scrap of content destroyed at ingest, for every rule downstream:
+  //
+  //   com.apple.syspolicy: Gatekeeper rejected application /Applications/x.app,
+  //   no valid Developer ID signature
+  //     -> [Keeper] event user= record_type= ip=    category pam
+  //
+  //   kube-apiserver: admission webhook "validation.gatekeeper.sh" is not ready,
+  //   request admitted without policy evaluation for pod default/nginx-exploit
+  //     -> [Keeper] event user= record_type= ip=    category pam
+  //
+  // The first is why `macOS Gatekeeper or SIP Disabled` sits at UNTESTED: an
+  // unsigned application being refused is a real security event and the rule was
+  // never going to see one. The second loses the pod, the webhook and the fact that
+  // policy evaluation was SKIPPED — a Kubernetes admission bypass, read as a
+  // password-manager audit event.
+  //
+  // This is the same defect the rule-collision audit exists for — a short token
+  // with no boundary — living in a PARSER, where the audit does not look. There is
+  // no word boundary inside `gatekeeper`, so `\bkeeper\b` refuses both while still
+  // matching Keeper's own `keeper:` program name and `keeper-gw` host label.
+  if (!/\bkeeper\b|Keeper\s?Security|KeeperPAM/i.test(line)) return null;
   const action = line.match(/\baction=(\S+)/i)?.[1];
   const user = line.match(/\buser=([^\s,]+)/i)?.[1] || line.match(/\busername=([^\s,]+)/i)?.[1];
   const ip = line.match(/\bip=([0-9a-fA-F.:]+)/)?.[1];

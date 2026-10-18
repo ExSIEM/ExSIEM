@@ -2996,7 +2996,24 @@ export function parsePolarisSyslog(line: string): NormalizedLog | null {
 }
 export function parseOpaGatekeeperSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!(/gatekeeper/i.test(line) && /constraint|violation|policy|audit/i.test(line))) return null;
+  // GATEKEEPER IS TWO PRODUCTS, and the qualifier was wide enough to let the wrong
+  // one in: macOS writes its own Gatekeeper decisions under the subsystem
+  // `com.apple.syspolicy`, which CONTAINS the word "policy", so
+  //
+  //   com.apple.syspolicy: Gatekeeper rejected application /Applications/x.app,
+  //   no valid Developer ID signature
+  //
+  // satisfied both halves and an endpoint event arrived labelled
+  // `source: OPAGatekeeper`. Less destructive than the keeper-security misclaim
+  // next door — the message survives — but a macOS code-signing refusal filed as a
+  // Kubernetes admission control record is still the wrong answer, and a rule
+  // scoped by `source` cannot find it.
+  //
+  // So the second half now names OPA's own vocabulary instead of two words any log
+  // may contain. A real Gatekeeper record says `constraint`, `violation`,
+  // `admission` or `gatekeeper-system`; the Apple one says none of them.
+  if (!(/gatekeeper/i.test(line)
+        && /constraint|violation|admission|gatekeeper-system/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
   const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);

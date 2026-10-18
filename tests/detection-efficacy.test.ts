@@ -166,7 +166,7 @@ const RESEED = ARGS.includes("--reseed");
 
   // Gate: this is a protection floor. Ratchet it up as coverage improves; never
   // let it fall. A SIEM that misses most of these is not protecting anyone.
-  const FLOOR = Number(process.env.EFFICACY_FLOOR ?? "636");
+  const FLOOR = Number(process.env.EFFICACY_FLOOR ?? "1527");
   if (detected.length < FLOOR) {
     console.error(`\n❌ Detection efficacy ${detected.length}/${SCENARIOS.length} is below the required floor of ${FLOOR}`);
     // …but say WHICH failure this is. The rules come from the DATABASE, while the
