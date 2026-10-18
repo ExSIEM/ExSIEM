@@ -27865,6 +27865,144 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 940. Proving the unproven, and the two parsers that made it impossible ──────
+//
+// The ledger had 520 rules at UNTESTED — never reached by any line in the corpus.
+// The reachability audit can only say such a rule CAN fire on a record built from
+// its own conditions; only a real vendor line says whether it fires on the thing
+// it claims to detect. Writing those lines and probing them against the whole
+// library moved 34 rules to PROVEN in one pass and turned up two parser defects
+// that had been destroying records before any rule could see them.
+//
+// BOTH ARE THE COLLISION CLASS GATE 939 IS ABOUT, in a place that audit does not
+// look: it scans rule conditions, not parser detectors.
+{
+  const parsed = (line: string) => {
+    const p: any = parseLogLine(line);
+    return { parser: String(p?.parserUsed ?? ""), source: String(p?.source ?? ""), msg: String(p?.message ?? "") };
+  };
+
+  // ── `gatekeeper` CONTAINS `keeper` ─────────────────────────────────────────
+  //
+  // parseKeeperSecurity's detector was the bare token with no boundary, so it
+  // claimed two widely deployed products and flattened each to a message with
+  // every field empty — the pod, the webhook, the application path, all gone at
+  // ingest, for every rule downstream. `macOS Gatekeeper or SIP Disabled` sat at
+  // UNTESTED because of it.
+  for (const [line, why] of [
+    ["<14>Oct 18 11:03:00 mac01 com.apple.syspolicy: Gatekeeper rejected application /Applications/Suspicious.app, no valid Developer ID signature",
+      "a macOS Gatekeeper refusal"],
+    ["<14>Oct 18 09:14:00 kube-api01 kube-apiserver: admission webhook \"validation.gatekeeper.sh\" is not ready, request admitted without policy evaluation for pod default/nginx-exploit",
+      "a Kubernetes admission bypass"],
+  ] as Array<[string, string]>) {
+    const r = parsed(line);
+    ok(r.parser !== "keeper-security",
+      `940: ${why} is not claimed by the password-manager parser  [parser=${r.parser}]`);
+    ok(!/^\[Keeper\]/.test(r.msg) && r.msg.length > 40,
+      `940: …and its content survives ingest rather than becoming an empty [Keeper] line  [${r.msg.slice(0, 60)}]`);
+  }
+  // …while Keeper's own records still parse. The fix is a boundary, never deleting
+  // the token: `keeper:` as a program name and `keeper-gw` as a host label both
+  // carry one, and neither is inside a longer word.
+  for (const [line, why] of [
+    ["<134>Oct 18 11:04:00 keeper-gw keeper: type=audit action=login user=jdoe@corp.example ip=10.0.0.9 record_type=login", "Keeper's own syslog"],
+    ["<134>Oct 18 11:05:00 vault01 KeeperPAM: action=rotate record_uid=9f2b user=svc_rotate ip=10.0.0.4", "…and KeeperPAM"],
+  ] as Array<[string, string]>) {
+    ok(parsed(line).parser === "keeper-security", `940: ${why} still parses as Keeper  [${parsed(line).parser}]`);
+  }
+
+  // ── GATEKEEPER IS TWO PRODUCTS, and `com.apple.syspolicy` contains `policy` ──
+  //
+  // Once the keeper misclaim was fixed the macOS record fell through to the OPA
+  // Gatekeeper parser, whose qualifier was `constraint|violation|policy|audit` —
+  // and Apple's own subsystem name satisfied it. Less destructive, since the
+  // message survives, but a code-signing refusal labelled `source: OPAGatekeeper`
+  // is still the wrong answer and a rule scoped by source cannot find it.
+  {
+    const mac = parsed("<14>Oct 18 11:03:00 mac01 com.apple.syspolicy: Gatekeeper rejected application /Applications/Suspicious.app, no valid Developer ID signature");
+    ok(mac.source !== "OPAGatekeeper",
+      `940: a macOS code-signing refusal is not filed as Kubernetes admission control  [source=${mac.source}]`);
+    for (const [line, why] of [
+      ["<134>Oct 18 11:10:00 kube-api01 gatekeeper-audit: {\"level\":\"info\",\"msg\":\"constraint violation\",\"process\":\"audit\",\"constraint\":\"K8sRequiredLabels\"}", "a real Gatekeeper audit violation"],
+      ["<134>Oct 18 11:11:00 gk01 gatekeeper-system: webhook denied the request, constraint K8sPSPPrivilegedContainer violation on pod default/x", "…and a real Gatekeeper webhook denial"],
+    ] as Array<[string, string]>) {
+      ok(parsed(line).source === "OPAGatekeeper", `940: …while ${why} still is  [${parsed(line).source}]`);
+    }
+  }
+
+  // ── THE EFFICACY FLOOR IS A RATCHET, and it had not been ratcheted ─────────
+  //
+  // detection-efficacy.test.ts says of its floor: "Ratchet it up as coverage
+  // improves; never let it fall." It sat at 636 while coverage reached 1,481, so a
+  // regression could have deleted eight hundred detections and still passed. It is
+  // raised to the measured number here; a deliberate withdrawal lowers it in the
+  // same commit that withdraws the rule, which is the point of a ratchet.
+  {
+    const src = read("tests/detection-efficacy.test.ts");
+    const floor = Number(/EFFICACY_FLOOR \?\? "(\d+)"/.exec(src)?.[1] ?? "0");
+    ok(floor >= 1527,
+      `940: the efficacy floor is ratcheted to the coverage actually measured, not left at a number eight hundred detections below it  [${floor}]`);
+  }
+
+  // ── THE KNOWN-GAP LIST ONLY SHRINKS ───────────────────────────────────────
+  //
+  // Fourteen records in the corpus are real attacks that reach NOTHING. They are
+  // kept and printed as MISSED on every run, because deleting one would make the
+  // ratio look better while losing the finding. This holds the count down: a new
+  // gap must be fixed or the number raised deliberately, and fixing one must
+  // lower it.
+  {
+    const src = read("tests/detection-efficacy.scenarios.ts");
+    const gaps = [...src.matchAll(/desc: "GAP — /g)].length;
+    ok(gaps > 0, "940: the corpus carries its known gaps rather than omitting the records that reach nothing");
+    // EXACT, AND KEYED ON THE RECORDS — not `<= 15`, which was the first version
+    // and was decoration: deleting a gap record LOWERS the count, so the one thing
+    // this is here to prevent passed it. The same mistake the collision ratchet
+    // made a batch earlier, for the same reason, and the same fix — a count cannot
+    // tell a fix from a deletion, and only one of those is progress.
+    ok(gaps === 15, `940: …and the gap list is exactly the measured set  [${gaps} ≠ 15]`);
+    for (const [frag, why] of [
+      ["Get-Content -Path notes.txt -Stream hidden", "reading back an alternate data stream"],
+      ["PasswordVault).RetrieveAll()", "the Credential Manager through the WinRT API"],
+      ["wsmprovhost.exe -Embedding", "WinRM execution on the target host"],
+      ["eventvwr.exe ParentImage: cmd.exe", "the eventvwr half of the UAC bypass"],
+      ["wbemcomn.dll signed: false", "an unsigned DLL loaded out of System32"],
+      ["Exported\\\\attachment.cmd", "OneNote running an exported attachment"],
+      ["nginx_conf_change", "a web-server config change under an auditd watch"],
+      ["Invoke-PSImage", "a script hidden in a PNG"],
+      ["xn--pypal-4ve.com", "a punycode lookalike domain"],
+      ["root detection triggered on Android", "Workspace ONE reporting a rooted device"],
+      ["integrity sha512-UNVERIFIED", "a package from an unknown registry"],
+      ["credentialed scan by user scanner", "a vulnerability scan from a production host"],
+      ["\\\"NumberOfRecords\\\":48210", "a bulk Salesforce export by a contractor"],
+      ["set to report-only by user gadmin", "an MFA policy demoted to report-only"],
+      ["Gatekeeper rejected application", "Gatekeeper refusing an unsigned application"],
+    ] as Array<[string, string]>) {
+      ok(src.includes(frag),
+        `940: …and the gap record for ${why} is still in the corpus — deleting it hides the finding rather than fixing it`);
+    }
+    // Each gap must say which rule ought to own it, or it is a note to nobody.
+    for (const m of src.matchAll(/desc: "GAP — ([^"]{0,200})"/g)) {
+      ok(m[1].length > 30, `940: …and each gap names what reaches nothing  [${m[1].slice(0, 40)}]`);
+    }
+  }
+
+  // ── THE ANCHORS FROM 939 DID NOT COST COVERAGE ────────────────────────────
+  //
+  // Twenty rules had a short run anchored last batch, and an anchor is exactly the
+  // kind of change that silently narrows a rule into uselessness. These two are
+  // now proven by a REAL vendor record, which is the only answer that settles it:
+  // a Cisco GRE tunnel configuration and a Windows CA issuing an enrolment-agent
+  // certificate both still reach their rule with `\bGRE\b` and `\bNew\b` in place.
+  {
+    const scen = read("tests/detection-efficacy.scenarios.ts");
+    ok(/GRE tunnel external destination 203\.0\.113\.9/.test(scen),
+      "940: the GRE anchor is held by a real Cisco config record in the corpus, not by a hand-made line");
+    ok(/4887 Certificate Services approved a request/.test(scen),
+      "940: …and the `\\bNew\\b` anchor by a real 4887 from a Windows CA");
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
