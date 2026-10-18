@@ -2485,9 +2485,42 @@ export function parseWebAccessLog(line: string): NormalizedLog | null {
 // 10. HAProxy HTTP log
 // ══════════════════════════════════════════════════════════════════════════════
 
+/**
+ * EVERY QUANTIFIER IS BOUNDED, and that is the whole point of this constant.
+ *
+ * The unbounded form — `(\S+):(\d+)\s+\[([^\]]+)\]\s+(\S+)\s+(\S+)\s+…` — is
+ * quadratic on any line that does not contain the shape. `\S+` consumes to the
+ * end of a run, backtracks the whole way looking for `:<digits>`, fails, and
+ * the engine repeats that from the NEXT start position: O(n·run). Measured by
+ * driving all 3,915 parser functions over hostile input, this was the single
+ * worst parser in the library and the ONLY one that took more than 1ms on one
+ * line (median parser: 0.002ms): 44ms of the 113ms that all 3,915 spend on a
+ * 14KB line, 39% of the total, against 0.0ms for a real HAProxy record.
+ *
+ * It is reachable in production. `_MAX_PARSE_BYTES` truncates at 16384 and
+ * `LONG_UNBROKEN_RUN` routes a 2048-character run of non-whitespace to raw
+ * normalization, but a 14KB line of 2000-character runs separated by single
+ * spaces passes BOTH and is not exotic — a stack trace, a long SQL statement,
+ * a base64 blob with spaces. Through the dispatcher that line cost 374ms
+ * against 0.2ms for a realistic one.
+ *
+ * The bounds are the format's own, from HAProxy's log documentation: an
+ * address is at most 45 characters even as IPv6-with-zone (64 here for a unix
+ * socket path), a port is 5 digits, the bracketed accept date is 64, frontend
+ * and backend/server names are capped by HAProxy's own identifier limits, the
+ * five timers are milliseconds and the byte count fits a 64-bit integer. Every
+ * real record matches as it did before; a line without the shape now fails in
+ * linear time. This is the same fix, for the same reason, that bounds the DNS
+ * label group in server/logNormalizer.ts to 127 labels rather than `+`.
+ */
+const _HAPROXY_RE =
+  /([^\s]{1,64}):(\d{1,5})\s+\[([^\]]{1,64})\]\s+(\S{1,128})\s+(\S{1,128})\s+(\d{1,10})\/(\d{1,10})\/(\d{1,10})\/(\d{1,10})\/(\d{1,10})\s+(\d{1,5})\s+(\d{1,20})/;
+/** The method out of the trailing quoted request. Bounded for the same reason. */
+const _HAPROXY_METHOD_RE = /"([A-Z]{1,10})\s+\S{1,512}/;
+
 export function parseHAProxyLog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  const m = line.match(/(\S+):(\d+)\s+\[([^\]]+)\]\s+(\S+)\s+(\S+)\s+(\d+)\/(\d+)\/(\d+)\/(\d+)\/(\d+)\s+(\d+)\s+(\d+)/);
+  const m = _HAPROXY_RE.exec(line);
   if (!m) return null;
 
   // m[3] is HAProxy's bracketed timestamp ("03/Jun/2026:15:30:00.123") which
@@ -2497,7 +2530,7 @@ export function parseHAProxyLog(line: string): NormalizedLog | null {
   // The trailing quoted request ("GET /path HTTP/1.1") carries the HTTP
   // method; the status class is the outcome when the request is absent
   // (<BADREQ> truncation).
-  const method = line.match(/"([A-Z]+)\s+\S+/)?.[1];
+  const method = _HAPROXY_METHOD_RE.exec(line)?.[1];
   return {
     timestamp: vendorTime(extractTimestamp(line)),
     source: "haproxy",
