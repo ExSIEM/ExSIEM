@@ -8,9 +8,15 @@
 BASE="http://localhost:5000"
 TS=$(date +%s)
 PASS=0; FAIL=0; SKIP=0
-ADMIN_JAR=/tmp/e2e_admin_${TS}.txt
-TENANT_JAR=/tmp/e2e_tenant_${TS}.txt   # tenant admin session (for tenant-scoped writes)
-RESP=/tmp/e2e_resp_${TS}.json
+# Cookie jars and the response buffer go in a private 0700 directory. The names
+# were /tmp/e2e_*_$(date +%s).txt — a timestamp is guessable within a window, and
+# curl creates a jar world-readable at the default umask, so an admin and MFA
+# session were readable by any local user. Same class as EXSIEM-108-002.
+E2E_TMPDIR="$(mktemp -d)"
+ADMIN_JAR="$E2E_TMPDIR/admin.txt"
+TENANT_JAR="$E2E_TMPDIR/tenant.txt"    # tenant admin session (for tenant-scoped writes)
+RESP="$E2E_TMPDIR/resp.json"
+trap 'rm -rf "$E2E_TMPDIR"' EXIT
 
 red()   { printf '\033[0;31m%s\033[0m\n' "$*"; }
 green() { printf '\033[0;32m%s\033[0m\n' "$*"; }
@@ -897,7 +903,7 @@ S=$(GET /api/tenants); chk_count "Tenants managed" 1
 
 # ─── 20. Two-Factor Authentication (TOTP) ────────────────────────────────────
 hdr "20. Two-Factor Authentication (TOTP / 2FA)"
-MFA_JAR=/tmp/e2e_mfa_${TS}.txt
+MFA_JAR="$E2E_TMPDIR/mfa.txt"
 MFA_EMAIL="mfa.testuser.${TS}@redteamco.test"
 
 # Create a dedicated 2FA test user under the tenant
@@ -974,7 +980,7 @@ if [[ "$MFA_NOW" == "True" ]]; then ok "MFA status shows enabled after setup"
 else fail "MFA status not showing enabled"; fi
 
 # Test that login now requires MFA code (returns mfaRequired: true)
-MFA_LOGIN_JAR=/tmp/e2e_mfalogin_${TS}.txt
+MFA_LOGIN_JAR="$E2E_TMPDIR/mfalogin.txt"
 S=$(login /api/auth/login "{\"email\":\"${MFA_EMAIL}\",\"password\":\"MfaTest1234!\"}" "" "$MFA_LOGIN_JAR")
 MFA_REQ=$(body | python3 -c "import sys,json; print(json.load(sys.stdin).get('mfaRequired',False))" 2>/dev/null)
 if [[ "$MFA_REQ" == "True" ]]; then ok "Login returns mfaRequired:true when MFA enabled"
@@ -992,7 +998,7 @@ if [[ "$MFA_SUCCESS" == "True" ]]; then ok "Login completed after TOTP verificat
 else fail "TOTP verification failed: $(body)"; fi
 
 # Test backup code login
-MFA_BC_JAR=/tmp/e2e_mfabc_${TS}.txt
+MFA_BC_JAR="$E2E_TMPDIR/mfabc.txt"
 login /api/auth/login "{\"email\":\"${MFA_EMAIL}\",\"password\":\"MfaTest1234!\"}" "" "$MFA_BC_JAR"
 S=$(curl -sc "$MFA_BC_JAR" -sb "$MFA_BC_JAR" -s -o "$RESP" -w '%{http_code}' \
   -X POST "${BASE}/api/auth/mfa-login-verify" \
@@ -1003,7 +1009,7 @@ if [[ "$BC_USED" == "True" ]]; then ok "Backup code accepted and consumed"
 else fail "Backup code login failed: $(body)"; fi
 
 # Test invalid TOTP is rejected
-MFA_INV_JAR=/tmp/e2e_mfainv_${TS}.txt
+MFA_INV_JAR="$E2E_TMPDIR/mfainv.txt"
 login /api/auth/login "{\"email\":\"${MFA_EMAIL}\",\"password\":\"MfaTest1234!\"}" "" "$MFA_INV_JAR"
 S=$(curl -sc "$MFA_INV_JAR" -sb "$MFA_INV_JAR" -s -o "$RESP" -w '%{http_code}' \
   -X POST "${BASE}/api/auth/mfa-login-verify" \
@@ -1012,7 +1018,7 @@ if [[ "$S" == "401" ]]; then ok "Invalid TOTP code rejected (HTTP 401)"
 else fail "Invalid TOTP should return 401, got $S"; fi
 
 # Re-login as MFA user via TOTP to get a fresh authenticated session for manage operations
-MFA_MGMT_JAR=/tmp/e2e_mfamgmt_${TS}.txt
+MFA_MGMT_JAR="$E2E_TMPDIR/mfamgmt.txt"
 login /api/auth/login "{\"email\":\"${MFA_EMAIL}\",\"password\":\"MfaTest1234!\"}" "" "$MFA_MGMT_JAR"
 TOTP_MGMT=$(fresh_totp)
 curl -sc "$MFA_MGMT_JAR" -sb "$MFA_MGMT_JAR" -s -o /dev/null -X POST "${BASE}/api/auth/mfa-login-verify" \

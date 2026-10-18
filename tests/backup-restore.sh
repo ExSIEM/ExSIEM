@@ -55,10 +55,11 @@ echo "== compare per-table row counts =="
 src="$(manifest "$DATABASE_URL")"
 tgt="$(manifest "$TARGET_DATABASE_URL")"
 
-if ! diff <(echo "$src") <(echo "$tgt") > /tmp/dr-diff.txt; then
+dr_diff="$(mktemp)"
+if ! diff <(echo "$src") <(echo "$tgt") > "$dr_diff"; then
   echo "FAIL: row counts differ between source and restored target:"
   echo "  (< source, > restored)"
-  cat /tmp/dr-diff.txt
+  cat "$dr_diff"
   exit 1
 fi
 
