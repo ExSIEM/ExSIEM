@@ -50,6 +50,55 @@ GITHUB_REPO="https://github.com/ExSIEM/ExSIEM-fixed.git"
 MIN_DISK_GB=10
 MIN_RAM_MB=2048
 
+# THE BASE TOOLS THE INSTALLER ITSELF SHELLS OUT TO, as command:package pairs.
+#
+# ONE list, because there were TWO and they had already drifted:
+# preflight_checks (online) apt-installed git/rsync/curl/iproute2/msitools while
+# offline_preflight reported git/rsync/curl/ss — so an offline install never
+# checked msitools, even though the comment above that list says it covers the
+# same base tooling.
+#
+# Neither list mentioned sudo or openssl AT ALL, and neither command has a
+# `command -v` guard anywhere in this file: sudo is how the installer drops
+# privilege to SERVICE_USER and to postgres (28 call sites) and openssl issues
+# the self-signed TLS material and the per-node certificates. A lean Ubuntu
+# Server image — cloud-minimal, container or debootstrap — does not necessarily
+# carry either, so the install failed partway through, AFTER the host had been
+# changed, instead of at preflight with a list of what to install. That is the
+# same shape as the lsb_release defect in 2.1126.0: a tool that is present on a
+# developer's machine and optional on a server.
+readonly EXSIEM_BASE_TOOLS=(
+    "git:git"            # clones the application tree
+    "rsync:rsync"        # copies it into INSTALL_DIR
+    "curl:curl"          # NodeSource key, health checks, the Node tarball fallback
+    "ss:iproute2"        # port-collision probes; the same package provides `ip`
+    "sudo:sudo"          # drops privilege to SERVICE_USER and to postgres
+    "openssl:openssl"    # self-signed TLS material and issue-node-cert.sh
+    "fuser:psmisc"       # waits for the apt lock instead of racing it
+    "msibuild:msitools"  # bakes each agent's URL and key into the Windows MSI so
+                         # the Agents page hands Windows users a ready installer
+                         # (server/agentMsi.ts); without it the page falls back
+                         # to the PowerShell script and says so
+)
+
+# The PACKAGE for every base tool whose command is not on PATH, one per line.
+_missing_base_tools() {
+    local pair cmd pkg
+    for pair in "${EXSIEM_BASE_TOOLS[@]}"; do
+        cmd=${pair%%:*}; pkg=${pair#*:}
+        command -v "$cmd" &>/dev/null || printf '%s\n' "$pkg"
+    done
+}
+
+# …and the same thing phrased for a human who has to install them by hand.
+_missing_base_tools_labelled() {
+    local pair cmd pkg
+    for pair in "${EXSIEM_BASE_TOOLS[@]}"; do
+        cmd=${pair%%:*}; pkg=${pair#*:}
+        command -v "$cmd" &>/dev/null || printf '%s\n' "$cmd ($pkg)"
+    done
+}
+
 # Directory this script lives in. BASH_SOURCE is reliable for a file invocation;
 # when the script is piped (curl … | bash) it may be empty/"bash", so callers
 # also consider $PWD (see resolve_source_root). Computed defensively.
@@ -628,15 +677,7 @@ preflight_checks() {
     # fail fast, host untouched. (preflight_checks runs before offline_preflight,
     # so an apt-get here would violate both guarantees.)
     local missing=()
-    command -v git   &>/dev/null || missing+=(git)
-    command -v rsync &>/dev/null || missing+=(rsync)
-    command -v curl  &>/dev/null || missing+=(curl)
-    command -v ss    &>/dev/null || missing+=(iproute2)
-    # msitools lets the server bake each agent's URL and key into the Windows
-    # MSI so the Agents page hands Windows users an installer package with
-    # nothing to type (server/agentMsi.ts). Without it the page falls back to
-    # the PowerShell script and says so.
-    command -v msibuild &>/dev/null || missing+=(msitools)
+    mapfile -t missing < <(_missing_base_tools)
     if [[ ${#missing[@]} -gt 0 ]]; then
         if [[ "$NETWORK_OFFLINE" == "true" ]]; then
             print_warning "Offline mode: missing base tools (${missing[*]}) will be reported by the offline preflight — not installing."
@@ -1518,10 +1559,8 @@ offline_preflight() {
     # Base tooling the installer itself shells out to (git clone, rsync of the app
     # tree, curl health checks, ss port probes). Online mode apt-installs these in
     # preflight_checks; offline mode can't, so they must be present up front.
-    command -v git   &>/dev/null || missing+=("git")
-    command -v rsync &>/dev/null || missing+=("rsync")
-    command -v curl  &>/dev/null || missing+=("curl")
-    command -v ss    &>/dev/null || missing+=("ss (iproute2)")
+    local _bt
+    while IFS= read -r _bt; do [[ -n "$_bt" ]] && missing+=("$_bt"); done < <(_missing_base_tools_labelled)
 
     # PostgreSQL server + client are required in every mode.
     if ! command -v psql &>/dev/null; then

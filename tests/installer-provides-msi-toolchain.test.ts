@@ -58,8 +58,19 @@ ok(updater.length > 500, `exsiem-update is written through a quoted heredoc (${u
 
 console.log("\n── a FRESH install gets both halves ──");
 {
-  ok(/command -v msibuild &>\/dev\/null \|\| missing\+=\(msitools\)/.test(install),
-    "install.sh adds msitools to the base tools it apt-installs");
+  // Pin what the installer DOES, not how it spells it: the per-tool
+  // `command -v msibuild || missing+=(msitools)` line this used to match was
+  // folded into the shared EXSIEM_BASE_TOOLS list, and a gate that matches a
+  // spelling goes red on a correct refactor and quiet on a wrong one.
+  const baseTools = /readonly EXSIEM_BASE_TOOLS=\(([\s\S]*?)\n\)/.exec(install)?.[1] ?? "";
+  ok(/^\s*"msibuild:msitools"/m.test(baseTools),
+    "install.sh lists msibuild:msitools among the base tools");
+  // Live lines only — commenting the install out must not keep this green.
+  const preflight = install.slice(install.indexOf("preflight_checks() {"))
+    .split("\n").filter((l) => !/^\s*#/.test(l)).map((l) => l.replace(/\s#.*$/, "")).join("\n");
+  ok(/mapfile -t missing < <\(_missing_base_tools\)/.test(preflight) &&
+     /^\s*apt-get install -y "\$\{missing\[@\]\}"/m.test(preflight),
+    "…and preflight_checks apt-installs every base tool the host is missing");
   ok(/apt-get install -y "\$\{missing\[@\]\}"/.test(install),
     "…and that list is actually installed, not just reported");
   ok(/fetch-agent-msi\.sh/.test(install),
