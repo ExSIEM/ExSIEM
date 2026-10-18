@@ -268,6 +268,15 @@ echo '<86>Mar 28 10:20:01 web-prod sshd[1234]: Accepted publickey for admin from
   | nc -u localhost 5514
 ```
 
+**Beats (Filebeat / Winlogbeat)** (port 5044) is **off on a fresh install**: the
+installer writes `BEATS_ENABLED=false` into `.env`, because the listener accepts
+events from any sender that can reach it until `BEATS_SHARED_TOKEN`,
+`BEATS_TLS_CLIENT_CA` or `BEATS_REQUIRE_SOURCE_MATCH` is set. Install with
+`sudo bash install.sh --enable-beats`, or set `BEATS_ENABLED=true` together with one
+of those three and restart; an upgrade keeps whatever your `.env` already says.
+The settings are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md) under
+*Beats (Lumberjack) Receiver*.
+
 **REST API:**
 ```bash
 # /api/logs/ingest is a machine endpoint: it takes a log source's API key

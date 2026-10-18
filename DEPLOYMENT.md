@@ -140,6 +140,9 @@ set, and why:
 Syslog, NetFlow, IPFIX and Beats are exposed on a second, LoadBalancer Service
 (`<release>-ingest`) with `externalTrafficPolicy: Local` so senders keep their
 source address — the syslog trust gate and per-source attribution depend on it.
+The chart's `ingest.beats.enabled` (`BEATS_ENABLED`) defaults to `true`; on a
+network where that Service is reachable by more than your shippers, set
+`BEATS_SHARED_TOKEN` or `ingest.beats.enabled=false`.
 HEC and OTLP/HTTP use the HTTP port behind the Ingress. More than one replica
 turns on `CLUSTER_LEADER_ELECTION` automatically. Every value is documented in
 [`deploy/helm/exsiem/README.md`](deploy/helm/exsiem/README.md), and
@@ -529,6 +532,13 @@ sudo ufw allow 'Nginx Full'
 sudo ufw --force enable
 sudo ufw status
 ```
+
+The installer opens syslog's 5514 itself. It opens Beats' 5044 only when run with
+`--enable-beats`: a fresh `.env` is written with `BEATS_ENABLED=false`, because that
+listener accepts events from any sender until `BEATS_SHARED_TOKEN`,
+`BEATS_TLS_CLIENT_CA` or `BEATS_REQUIRE_SOURCE_MATCH` is set. Turn it on with one of
+those (`BEATS_ENABLED=true`, then `ufw allow from <shipper-cidr> to any port 5044`);
+an upgrade keeps the value your `.env` already has.
 
 ## Step 8: Security Hardening
 

@@ -98,6 +98,10 @@ FORCE_PULL=false        # --pull ignores any local source tree and fetches from 
 TLS_CERT_PATH=""        # --tls-cert <path> enables HTTPS via nginx
 TLS_KEY_PATH=""         # --tls-key <path>  (paired with --tls-cert)
 TLS_SERVER_NAME=""      # --tls-server-name <hostname> (optional; defaults to "_")
+ENABLE_BEATS=false      # --enable-beats: a NEW .env gets BEATS_ENABLED=true. Off by
+                        # default since the 2.1388.0 assessment (EXSIEM-108-001): the
+                        # 5044 listener accepts ANY sender until a token, client CA or
+                        # source match is set. An upgrade keeps the .env's own value.
 ENABLE_CERT_UI=false    # --enable-cert-ui installs a scoped sudoers helper so
                         # admins can replace the TLS cert from the System Health
                         # UI in one click (no SSH / nginx editing).
@@ -149,6 +153,7 @@ parse_args() {
             --enable-cert-ui)  ENABLE_CERT_UI=true;  shift ;;
             --tls-self-signed) TLS_SELF_SIGNED=true; shift ;;
             --allow-plaintext) ALLOW_PLAINTEXT=true; shift ;;
+            --enable-beats)    ENABLE_BEATS=true;    shift ;;
             --help|-h)
                 echo "Usage: sudo bash install.sh [options]"
                 echo ""
@@ -180,6 +185,12 @@ parse_args() {
                 echo "                            installer from an old download — by default a"
                 echo "                            local tree always wins, so a stale folder"
                 echo "                            reinstalls stale code."
+                echo "  --enable-beats            Turn the Beats (Filebeat/Winlogbeat) listener on in"
+                echo "                            a NEW .env (BEATS_ENABLED=true). Off by default:"
+                echo "                            until BEATS_SHARED_TOKEN, BEATS_TLS_CLIENT_CA or"
+                echo "                            BEATS_REQUIRE_SOURCE_MATCH is set, port 5044 accepts"
+                echo "                            events from ANY sender that can reach it. An upgrade"
+                echo "                            keeps the existing .env's value either way."
                 echo ""
                 echo "Deployment mode options:"
                 echo "  --mode <mode>             standalone | manager | ingest | database"
@@ -2024,12 +2035,17 @@ install_nginx() {
         ufw allow "$_ngx_profile" >/dev/null
         ufw allow 5514/udp        >/dev/null
         ufw allow 5514/tcp        >/dev/null
+        # 5044 only when the operator asked for the Beats listener (--enable-beats):
+        # a NEW .env otherwise says BEATS_ENABLED=false, and a port opened for a
+        # listener that is off is an exposure nothing serves (EXSIEM-108-001).
+        local _beats_ufw=""
+        if [[ "$ENABLE_BEATS" == "true" ]]; then ufw allow 5044/tcp >/dev/null; _beats_ufw="5044/tcp"; fi
         # Create the config dir only if it is missing; never re-mode one that exists.
         [[ -d "$(dirname "$UFW_RULES_MARKER")" ]] || install -d -o root -g root -m 0755 "$(dirname "$UFW_RULES_MARKER")"
-        { [[ -f "$UFW_RULES_MARKER" ]] && cat "$UFW_RULES_MARKER"; printf '%s\n' "$_ngx_profile" 5514/udp 5514/tcp; } \
+        { [[ -f "$UFW_RULES_MARKER" ]] && cat "$UFW_RULES_MARKER"; printf '%s\n' "$_ngx_profile" 5514/udp 5514/tcp "$_beats_ufw"; } \
             | grep -v '^$' | sort -u > "${UFW_RULES_MARKER}.tmp" && mv "${UFW_RULES_MARKER}.tmp" "$UFW_RULES_MARKER"
         chmod 0644 "$UFW_RULES_MARKER" 2>/dev/null || true
-        print_status "Firewall: '${_ngx_profile}' (${_ngx_ports}) and 5514 opened (recorded in ${UFW_RULES_MARKER})"
+        print_status "Firewall: '${_ngx_profile}' (${_ngx_ports}) and 5514${_beats_ufw:+ and 5044} opened (recorded in ${UFW_RULES_MARKER})"
         # 5514 is now reachable from anywhere this host is. A syslog sender with
         # no Log Sources row is unauthenticated — UDP source addresses are
         # spoofable — so ExSIEM accepts unmatched senders only from private and
@@ -2042,6 +2058,11 @@ install_nginx() {
         echo "     SYSLOG_TRUSTED_NETWORKS=<cidr,...>. To refuse every unmatched sender everywhere,"
         echo "     set SYSLOG_REQUIRE_SOURCE_MATCH=1. If this host faces the internet, restrict 5514"
         echo "     to your collectors: ufw delete allow 5514/udp && ufw allow from <cidr> to any port 5514"
+        if [[ "$ENABLE_BEATS" == "true" ]]; then
+            print_warning "Beats 5044 is open too (--enable-beats) and accepts events from ANY sender that can reach it"
+            echo "     until BEATS_SHARED_TOKEN, BEATS_TLS_CLIENT_CA or BEATS_REQUIRE_SOURCE_MATCH is set in"
+            echo "     ${INSTALL_DIR}/.env (docs/CONFIGURATION.md → Beats). BEATS_ENABLED=false turns it off."
+        fi
     fi
 
     # Honestly report whether nginx is actually listening — svc_start's exit code
@@ -2749,6 +2770,7 @@ create_env_config() {
     local session_secret field_enc_key cpu_count db_pool_max install_id cold_master_key
     local public_base_url _public_base_url_block _detected_host _url_scheme
     local existing_osv_ecosystems existing_osv_enabled _vuln_data_block
+    local existing_beats_enabled="" _beats_env_block _env_preexisted=false
     local existing_host="" existing_hops="" _listener_block _host_value _hops_value
 
     # On reinstall: preserve SESSION_SECRET, FIELD_ENCRYPTION_KEY,
@@ -2772,6 +2794,12 @@ create_env_config() {
         # Trimmed at the ends only: "Rocky Linux:9" has a space that is the name.
         existing_osv_ecosystems=$(grep '^OSV_MIRROR_ECOSYSTEMS=' "$INSTALL_DIR/.env" | cut -d= -f2- | head -1 | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
         existing_osv_enabled=$(grep '^OSV_MIRROR_ENABLED='       "$INSTALL_DIR/.env" | cut -d= -f2- | head -1 | tr -d '[:space:]')
+        # The Beats listener's switch outlives a re-run too, and an .env that
+        # predates the line was running with the listener ON (the code's own
+        # default) — beats_env_block keeps it on rather than silently stopping
+        # a working shipper (EXSIEM-108-001).
+        existing_beats_enabled=$(grep '^BEATS_ENABLED='          "$INSTALL_DIR/.env" | cut -d= -f2- | head -1 | tr -d '[:space:]')
+        _env_preexisted=true
         existing_cluster_key=$(grep '^CLUSTER_KEY='       "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         # Where the app listens and how many proxy hops it trusts are operator
         # decisions once made (a manager that must stay on 0.0.0.0 for its
@@ -2931,6 +2959,7 @@ OSV_MIRROR_ECOSYSTEMS=${existing_osv_ecosystems:-auto,starter}"
         _vuln_data_block="${_vuln_data_block}
 OSV_MIRROR_ENABLED=false"
     fi
+    _beats_env_block=$(beats_env_block "$_env_preexisted" "${existing_beats_enabled:-}" "$ENABLE_BEATS")
 
     case "$DEPLOY_MODE" in
 
@@ -2964,6 +2993,8 @@ DB_POOL_MAX=${db_pool_max}
 ${_listener_block}
 
 ${_vuln_data_block}
+
+${_beats_env_block}
 
 # ── Backups ───────────────────────────────────────────────────────────────────
 # Directory the in-app backup API writes to. Defaults to /var/lib/exsiem/backups
@@ -3113,6 +3144,8 @@ ${_listener_block}
 
 ${_vuln_data_block}
 
+${_beats_env_block}
+
 CLUSTER_KEY=${CLUSTER_KEY}
 EXSIEM_OFFLINE=${OFFLINE_MODE}
 EXSIEM_INSTALL_ID=${install_id}
@@ -3219,6 +3252,8 @@ CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
 
 ${_listener_block}
+
+${_beats_env_block}
 
 EXSIEM_OFFLINE=${OFFLINE_MODE}
 EXSIEM_INSTALL_ID=${install_id}
@@ -5215,6 +5250,52 @@ ROLLBACKEOF
 }
 
 # ── Final summary ──────────────────────────────────────────────────────────────
+# ── The Beats listener in a NEW .env (EXSIEM-108-001) ─────────────────────────
+# The Beats/Lumberjack listener on 5044 accepts events from ANY sender that can
+# reach it until BEATS_SHARED_TOKEN, BEATS_TLS_CLIENT_CA or
+# BEATS_REQUIRE_SOURCE_MATCH is set, and the code's own default is ON. The
+# 2.1388.0 assessment measured exactly that on a fresh install and called it
+# the first thing to fix. A fresh install therefore writes BEATS_ENABLED=false
+# unless the operator passed --enable-beats — the explicit acknowledgement the
+# report asked for. An UPGRADE keeps what the .env already said, and an .env
+# that predates the line was running with the listener on, so it keeps it:
+# stopping a working shipper's ingest under an upgrade would be a silent loss,
+# which is worse than an open port that boot names in a SECURITY line.
+#   $1  "true" when a .env already existed    $2  its BEATS_ENABLED value ("" if none)
+#   $3  "true" when --enable-beats was passed
+# Executed, not only read, by tests/a-fresh-install-does-not-open-beats.test.ts.
+beats_env_block() {
+    local preexisted="$1" existing="$2" flag="$3" value reason
+    if [[ "$flag" == "true" ]]; then
+        value=true;  reason="--enable-beats was passed to the installer"
+    elif [[ "$preexisted" == "true" ]]; then
+        case "$existing" in
+            true|false) value="$existing"; reason="this .env already said so (an upgrade keeps it)" ;;
+            *)          value=true;        reason="this .env predates the switch and was running with the listener on" ;;
+        esac
+    else
+        value=false; reason="this is a new install (sudo bash install.sh --enable-beats turns it on)"
+    fi
+    cat <<EOB
+# ── Beats (Filebeat / Winlogbeat) listener ────────────────────────────────────
+# ${value}: ${reason}.
+# On, the listener on 5044 accepts events from ANY sender that can reach it
+# until one of BEATS_SHARED_TOKEN, BEATS_TLS_CLIENT_CA or
+# BEATS_REQUIRE_SOURCE_MATCH is set — docs/CONFIGURATION.md → "Beats (Lumberjack) Receiver".
+BEATS_ENABLED=${value}
+EOB
+}
+
+# One line for the install summary, read from the .env this run wrote.
+beats_summary_line() {
+    local ip="$1"
+    if [[ -f "$INSTALL_DIR/.env" ]] && grep -q '^BEATS_ENABLED=true' "$INSTALL_DIR/.env"; then
+        echo "TCP ${ip}:5044 — accepts ANY sender until BEATS_SHARED_TOKEN / BEATS_TLS_CLIENT_CA / BEATS_REQUIRE_SOURCE_MATCH is set in ${INSTALL_DIR}/.env"
+    else
+        echo "off — set BEATS_ENABLED=true in ${INSTALL_DIR}/.env with one of BEATS_SHARED_TOKEN / BEATS_TLS_CLIENT_CA / BEATS_REQUIRE_SOURCE_MATCH, then restart"
+    fi
+}
+
 display_summary() {
     local ip
     ip=$(ip route get 8.8.8.8 2>/dev/null | sed -n '/src/{s/.*src *\([^ ]*\).*/\1/p;q}')
@@ -5264,6 +5345,7 @@ display_summary() {
         echo -e "  Node Name    → ${BOLD}${NODE_NAME}${NC}"
         echo -e "  Manager      → ${mgr_scheme}://${MANAGER_IP}:${MANAGER_PORT}$([[ "$mgr_scheme" == http ]] && echo '   (cluster TLS off — PLAINTEXT to the manager)')"
         echo -e "  Syslog       → UDP/TCP ${ip}:5514"
+        echo -e "  Beats        → $(beats_summary_line "$ip")"
         echo -e "  HTTP Ingest  → http://${ip}:${APP_PORT}/api/logs/ingest   PLAINTEXT — no proxy on an ingest node; keep collectors on a trusted network"
         echo ""
         echo -e "  Logs are forwarded to Manager automatically."
@@ -5328,6 +5410,7 @@ display_summary() {
         echo "  App port  →  http://127.0.0.1:${APP_PORT} (loopback only — nginx is its one client)"
     fi
     echo -e "  Syslog    →  UDP/TCP  ${ip}:5514"
+    echo -e "  Beats     →  $(beats_summary_line "$ip")"
     echo ""
 
     # ── Manager-specific cluster section ────────────────────────────────────
@@ -5434,6 +5517,7 @@ display_summary() {
         echo "       set PUBLIC_BASE_URL=${scheme}://<hostname> in ${INSTALL_DIR}/.env and restart."
     fi
     echo "     Syslog → ${ip}:5514 (UDP or TCP)"
+    echo "     Beats  → $(beats_summary_line "$ip")"
     echo "     HTTP   → ${app_url}"
     echo ""
     echo "  6. Connect cloud API log sources (CrowdStrike, Okta, AWS, etc.):"

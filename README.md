@@ -234,7 +234,11 @@ setup request — look there (`docker compose logs`, `journalctl`, or the
 terminal you started it from), not a browser tool. Requiring it closes a gap
 locality alone leaves open: on a shared LAN or VPC, "local network" can mean
 more than just you. Then follow **[First Steps After Install](#first-steps-after-install)**
-to point a syslog source at port 5514 and watch detections fire.
+to point a syslog source at port 5514 and watch detections fire. **Beats (Filebeat,
+Winlogbeat) is off on a fresh install** — the installer writes `BEATS_ENABLED=false`
+into `.env` because that listener accepts events from any sender until a shared token,
+client CA or source match is configured; `sudo bash install.sh --enable-beats`, or
+`BEATS_ENABLED=true` with one of those, turns it on (an upgrade keeps your value).
 
 **Vulnerability data.** A fresh install — the installer, either Compose stack, the
 Helm chart — starts downloading Linux advisories (OSV: Ubuntu 22.04/24.04/26.04,

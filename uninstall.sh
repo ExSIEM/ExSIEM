@@ -1256,6 +1256,15 @@ remove_firewall_rules() {
                             ufw delete allow "$_rule" 2>/dev/null && print_info "Removed UFW rule: allow '$_rule' (opened by install.sh)"
                         fi
                         ;;
+                    5044/tcp)
+                        # The Beats port, opened only by `install.sh --enable-beats` and
+                        # recorded here when it was. 5044 is also Logstash's, so without
+                        # the record it is never guessed — the fixed list above stays
+                        # 5514-only (EXSIEM-108-001).
+                        if ufw status 2>/dev/null | grep -q "5044/tcp"; then
+                            ufw delete allow 5044/tcp 2>/dev/null && print_info "Removed UFW rule: allow 5044/tcp (opened by install.sh --enable-beats)"
+                        fi
+                        ;;
                 esac
             done < "$_marker"
         else
