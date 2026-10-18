@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1393.0] - 2026-10-18
+
+### Fixed
+
+- **`parseHAProxyLog` was quadratic, and five sixths of the parser library had never been executed by a gate.** The parser corpus exercises 677 distinct parsers while the library implements 3,915. Those parsers cannot be tested for *correctness* without a real vendor log each — which this repo refuses to invent, two open ledger entries existing precisely because fixture-invented product markers are not evidence — but they can be tested for everything that needs no vendor schema. All 3,915 were driven directly against 18 hostile inputs (empty, blank, truncated JSON, prototype-pollution shapes, delimiter soup, control characters, bidi and BOM unicode, CRLF, negative numbers): **70,470 calls, zero throws and zero `NormalizedLog` contract violations.** The library is robust; the only finding was performance, and it was one parser.
+
+  `parseHAProxyLog` opened with every quantifier unbounded — `(\S+):(\d+)\s+\[([^\]]+)\]\s+(\S+)\s+(\S+)\s+…` — so on a line without the shape `\S+` consumed a whole run, backtracked its length looking for `:<digits>`, failed, and the engine repeated that from the next start position. Measured against every other parser on one 14 KB line: 44 ms of the 113 ms all 3,915 spend, 39% of the total, and the only parser over 1 ms — the median parser takes 0.002 ms. Driven alone it reached 1,915 ms on a 32 KB line, growing roughly fourfold per doubling across nine independent input shapes.
+
+  It is reachable in production. `_MAX_PARSE_BYTES` truncates at 16384 and `LONG_UNBROKEN_RUN` routes any 2048-character run of non-whitespace to raw normalization, but a 14 KB line of 2000-character runs separated by single spaces passes both — a stack trace, a long SQL statement, a spaced base64 blob, not an exotic attack. Through the dispatcher that line cost 374 ms against 0.2 ms for a realistic record.
+
+  Bounding every quantifier to the format's own limits (an address is 45 characters even as IPv6-with-zone, a port 5 digits, the bracketed accept date 64, the five timers milliseconds) takes the 32 KB case to 12.2 ms and makes it linear — 0.7 / 1.4 / 2.9 / 5.6 / 12.2 ms as the length doubles — with zero behaviour change: the whole 3,255-record corpus normalizes byte-identically and the field census is unchanged. This is the same fix, for the same reason, that bounds the DNS label group in the normalizer to 127 labels rather than `+`.
+
+  Deliberately not claimed: on that 14 KB line the dispatcher spends ~240 ms while the sum of all 3,915 parsers is ~113 ms, so the larger share sits in the dispatch and post-parse layer — the pre-parse scans, `_isJsonDoc`, the detector pre-checks, the backfills, the IOC sweep — and not in the parsers this gate drives. That is measured and left for its own round rather than guessed at.
+
+  Gated by `tests/every-parser-survives-a-hostile-line.test.ts`, which enumerates the library from source rather than a list, re-measures any over-budget parser before reporting it, and fails on each of five separate sabotages.
+
 ## [2.1392.0] - 2026-10-16
 
 ### The word that was not the word
