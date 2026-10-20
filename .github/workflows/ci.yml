@@ -461,6 +461,12 @@ jobs:
       # Sigma importer maps to the field rather than to message.
       - name: A record normalizes the same whatever shipped it
         run: npx tsx tests/a-record-normalizes-the-same-whatever-shipped-it.test.ts
+      # A text line lands what its JSON twin lands: Zeek conn, Sysmon 3, a 4624
+      # and PAN-OS emit the ports, byte counters, duration and rule the JSON
+      # spellings already landed, and a parser that knows which end its port is
+      # says so (a 4624's IpPort is the source port, not destination.port).
+      - name: A text line lands what its JSON twin lands
+        run: npx tsx tests/a-text-line-lands-what-its-json-twin-lands.test.ts
       # A document predicate holds on every tier: the normalized document reaches
       # ClickHouse and comes back from Parquet under the name the writer uses,
       # the residual pass evaluates np.* against it with the hot tier's array

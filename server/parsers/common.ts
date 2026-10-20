@@ -73,6 +73,14 @@ export interface NormalizedLog {
   sourceIp?: string;
   destinationIp?: string;
   port?: number;
+  /**
+   * Which end `port` is, when the parser knows. A logon's IpPort is the
+   * client's (source) port; a firewall's dport is the server's. Unset reads as
+   * destination, which is what the normalizer always assumed — so a 4624's
+   * IpPort was filed as destination.port in the document (F6/G2, 2026-10-14).
+   * The typed `port` column is unchanged either way.
+   */
+  portIs?: "source" | "destination";
   protocol?: string;
   action?: string;
   user?: string;
