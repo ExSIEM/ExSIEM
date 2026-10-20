@@ -2346,6 +2346,9 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
         timestamp: time ? winTs : sp.timestamp,
         sourceIp: sp.sourceIp ?? srcIp,
         port: sp.port ?? (ipPort && ipPort !== "0" ? safePort(ipPort) : undefined),
+        // IpPort is the CLIENT's port of a network logon: say so, or the document
+        // files it as destination.port (the specialist's own port keeps its side).
+        ...(sp.port == null && ipPort && ipPort !== "0" ? { portIs: "source" as const } : {}),
         hostname: sp.hostname ?? computer,
         user: sp.user ?? user,
         action: sp.action ?? action,
@@ -2388,6 +2391,7 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
     message: winMessage,
     sourceIp: safeIp(srcIp),
     port: ipPort && ipPort !== "0" ? safePort(ipPort) : undefined,
+    ...(ipPort && ipPort !== "0" ? { portIs: "source" as const } : {}),
     action,
     user: safeUser(user),
     hostname: computer,
@@ -2710,6 +2714,17 @@ export function parsePaloAlto(line: string): NormalizedLog | null {
       ...(panSev ? { statedSeverity: panSev } : {}),
       ...(panMiscIsUrl ? { requestUrl: panMisc.slice(0, 500) } : {}),
       ...(panMiscFile ? { fileName: panMiscFile.slice(0, 300) } : {}),
+      // The rule (column 11) and the source port (24) on every TRAFFIC and
+      // THREAT record — both layouts agree there — and on a TRAFFIC record the
+      // byte counters (31 bytes, 32 sent, 33 received) and the elapsed seconds
+      // (36). On a THREAT record column 31 is `misc`, so none of those four. The
+      // JSON PAN-OS record landed all of these; the CSV line emitted none.
+      ...((logType === "TRAFFIC" || logType === "THREAT") && fields[11]?.trim() ? { rule_name: fields[11].trim().slice(0, 120) } : {}),
+      ...((logType === "TRAFFIC" || logType === "THREAT") && /^\d{1,5}$/.test(fields[24]?.trim() ?? "") ? { src_port: Number(fields[24].trim()) } : {}),
+      ...(logType === "TRAFFIC" && /^\d+$/.test(fields[31]?.trim() ?? "") ? { bytes: Number(fields[31].trim()) } : {}),
+      ...(logType === "TRAFFIC" && /^\d+$/.test(fields[32]?.trim() ?? "") ? { bytes_sent: Number(fields[32].trim()) } : {}),
+      ...(logType === "TRAFFIC" && /^\d+$/.test(fields[33]?.trim() ?? "") ? { bytes_received: Number(fields[33].trim()) } : {}),
+      ...(logType === "TRAFFIC" && /^\d+$/.test(fields[36]?.trim() ?? "") ? { elapsed: Number(fields[36].trim()) } : {}),
     },
     rawLine: line,
     parserUsed: "paloalto",
@@ -4068,6 +4083,21 @@ export function parseZeek(line: string): NormalizedLog | null {
     : undefined;
   const zeekMethod = logTypeResolved === "http" && typeof httpMethod === "string"
     && /^[A-Za-z]{3,10}$/.test(httpMethod) ? httpMethod.toUpperCase() : undefined;
+  // The conn fields a JSON Zeek record lands and this TSV line did not: the
+  // source port on any conn-shaped record, and on conn.log the duration
+  // (off+8), orig_bytes (off+9) and resp_bytes (off+10). Only a numeric column
+  // counts — "-" is Zeek's null — and the spellings are ExNorm ingest keys, so
+  // `where source.port = …` and `destination.bytes > …` hold on both shapes.
+  const zeekConnFields: Record<string, number> = {};
+  if (connShaped) {
+    const zn = (v: string | undefined) => (v != null && /^\d+(?:\.\d+)?$/.test(v) ? Number(v) : undefined);
+    const zsp = zn(srcPort); if (zsp !== undefined) zeekConnFields.src_port = zsp;
+    if (logTypeResolved === "conn") {
+      const zd = zn(fields[off + 8]); if (zd !== undefined) zeekConnFields.duration = zd;
+      const zob = zn(fields[off + 9]); if (zob !== undefined) zeekConnFields.orig_bytes = zob;
+      const zrb = zn(fields[off + 10]); if (zrb !== undefined) zeekConnFields.resp_bytes = zrb;
+    }
+  }
 
   return {
     timestamp: vendorTime(ts * 1000),
@@ -4083,7 +4113,9 @@ export function parseZeek(line: string): NormalizedLog | null {
     // corrupted protocol analytics; the version stays in the message.
     protocol: safeProto(logTypeResolved === "http" ? "http" : logTypeResolved === "ssl" ? "tcp" : protoToken),
     action: zeekAction,
-    ...(zeekMethod ? { fields: { httpMethod: zeekMethod } } : {}),
+    ...(zeekMethod || Object.keys(zeekConnFields).length
+      ? { fields: { ...zeekConnFields, ...(zeekMethod ? { httpMethod: zeekMethod } : {}) } }
+      : {}),
     rawLine: line,
     parserUsed: `zeek-${logTypeResolved}`,
   };

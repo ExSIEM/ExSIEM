@@ -1679,6 +1679,11 @@ export function parseSysmon(line: string): NormalizedLog | null {
   const srcIp   = xField("SourceIp");
   const dstIp   = xField("DestinationIp");
   const dstPortRaw = xField("DestinationPort");
+  // Event 3's other end and the peer's name: the JSON Sysmon record lands
+  // SourcePort and DestinationHostname (both ExNorm ingest keys); the XML/text
+  // line emitted neither, so `where source.port = …` saw only one shape.
+  const srcPortRaw = xField("SourcePort");
+  const dstHostRaw = xField("DestinationHostname");
   const user    = xField("User");
   const hash    = line.match(/(?:SHA256|MD5|SHA1|IMPHASH)[=:]\s*([A-Fa-f0-9]+)/)?.[1];
   // NXLog emits `Hostname` where the EVTX XML uses `Computer`; accept both so an
@@ -1832,8 +1837,12 @@ export function parseSysmon(line: string): NormalizedLog | null {
     // …and this shape emitted NO fields at all, while its JSON sibling emits
     // eventId / processName / commandLine / parentProcess. Same product, same
     // event, two shapes, and a filter on processName saw only one of them.
-    fields: (eventId || image || cmdLine || parentImage || imageLoaded || targetObject) ? {
+    fields: (eventId || image || cmdLine || parentImage || imageLoaded || targetObject || srcPortRaw || dstHostRaw) ? {
       ...(eventId ? { eventId: Number(eventId) } : {}),
+      // `sourcePort`, the spelling the other parsers already use for this concept
+      // (parser-universe holds one spelling per concept); an ExNorm ingest key.
+      ...(srcPortRaw && /^\d{1,5}$/.test(srcPortRaw) ? { sourcePort: Number(srcPortRaw) } : {}),
+      ...(dstHostRaw && dstHostRaw !== "-" ? { DestinationHostname: String(dstHostRaw).slice(0, 253) } : {}),
       ...(image ? { processName: String(image).slice(0, 500) } : {}),
       ...(cmdLine ? { commandLine: String(cmdLine).slice(0, 500) } : {}),
       ...(parentImage ? { parentProcess: String(parentImage).slice(0, 500) } : {}),
