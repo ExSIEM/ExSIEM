@@ -27,6 +27,7 @@ import { storage, computeBatchRollupStatus } from "./storage";
 import { safeDate } from "./lib/dates";
 import { maskedFieldError, maskedConfigKey } from "./lib/secretMask";
 import { createChildLogger } from "./logger";
+import { generateOffenseTemplate } from "./offenseSummaryTemplate";
 import { promoteAgentDetectionsToAlerts, AGENT_DETECTION_CATEGORIES } from "./agentDetectionAlerts";
 import { recordAgentDecoyEvent } from "./deceptionEngine";
 
@@ -21636,45 +21637,6 @@ ${briefCtx}
   return httpServer;
 }
 
-// Helper: offense analysis template (used when no AI model is configured)
-function generateOffenseTemplate(offense: any, summaryType: string) {
-  return {
-    summary: `## ${summaryType.charAt(0).toUpperCase() + summaryType.slice(1)} Analysis: ${offense.title}
-
-**Risk Assessment:**
-- Severity: ${(offense.severity || "unknown").toUpperCase()}
-- Risk Score: ${offense.riskScore || 0}/100
-- Status: ${offense.status || "open"}
-
-**Findings:**
-- ${offense.iocCount || 0} IOCs identified
-- ${offense.logCount || 0} associated security logs
-- Category: ${offense.category || "unknown"}
-${offense.mispTags?.length ? `- MISP Tags: ${offense.mispTags.join(", ")}` : ""}
-
-**Recommended Actions:**
-1. Isolate affected systems and preserve forensic evidence
-2. Analyze all ${offense.logCount || 0} associated logs
-3. Cross-reference IOCs with threat intelligence feeds
-4. Block identified malicious IPs/domains at the firewall
-5. Patch vulnerabilities and update security controls
-
-*Note: Configure an AI model in Settings → AI Models for deeper analysis.*`,
-    // This branch is a deterministic template — it interpolates offense fields and
-    // appends a fixed action list. It is honestly labelled as such in the text
-    // above and correctly reports zero tokens/cost, but it also claimed
-    // `confidence: 0.7`, a number nothing produced. A fixed template has no
-    // confidence; saying so is more useful than a plausible decimal.
-    confidence: null,
-    modelInvoked: false,
-    // `as const` so the literal type survives: selectOffenseSummary's
-    // OffenseSummary requires "model" | "template", and a widened `string`
-    // would force a cast at the call site rather than being checked here.
-    generatedBy: "template" as const,
-    tokensUsed: 0,
-    estimatedCost: 0,
-  };
-}
 
 function convertLogsToCSV(logs: any[]): string {
   if (logs.length === 0) return '';

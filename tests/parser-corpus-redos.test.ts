@@ -181,7 +181,17 @@ async function main() {
 
   // ── B. Hot-path length-guard invariants ───────────────────────────────────
   console.log("\n── B. Ingest hot-path length guards present & ordered ──");
-  const maxBytesMatch = src.match(/const\s+_MAX_PARSE_BYTES\s*=\s*(\d+)/);
+  // The guards moved into their own bounded module (server/logParseGuards.ts)
+  // when logParsers went past the size ratchet. Read BOTH: the declarations are
+  // there, the ordering they must keep is here. Which file declares them is
+  // followed from the import rather than assumed, so another move does not make
+  // this gate quietly stop checking anything.
+  const guardsPath = /from "\.\/(logParseGuards)"/.exec(src)?.[1];
+  const guardsSrc = guardsPath ? readFileSync(resolve(__dirname_, "../server", `${guardsPath}.ts`), "utf8") : "";
+  ok(guardsSrc !== "" || /const\s+_MAX_PARSE_BYTES/.test(src),
+    `the length guards are readable${guardsPath ? ` (server/${guardsPath}.ts)` : " (declared in logParsers.ts)"}`);
+  const decl = guardsSrc || src;
+  const maxBytesMatch = decl.match(/const\s+_MAX_PARSE_BYTES\s*=\s*(\d+)/);
   ok(!!maxBytesMatch, "_MAX_PARSE_BYTES is defined");
   if (maxBytesMatch) {
     const v = parseInt(maxBytesMatch[1], 10);
@@ -196,8 +206,8 @@ async function main() {
   // that returns `parserUsed: "raw-oversized-token"`, whatever it is called.
   const guardName = /if \(([A-Za-z_][A-Za-z0-9_]*)\([^)]*\)\) \{[\s\S]{0,900}?parserUsed: "raw-oversized-token"/.exec(src)?.[1] ?? "";
   ok(guardName !== "", `the delimiter-free-run guard is identifiable from its short-circuit (${guardName || "NOT FOUND"})`);
-  const limitMatch = src.match(/const\s+_?LONG_RUN_LIMIT\s*=\s*(\d+)/)
-    ?? src.match(/const\s+LONG_UNBROKEN_RUN\s*=\s*\/\[\^\\s\]\{(\d+),\}\//);
+  const limitMatch = decl.match(/const\s+_?LONG_RUN_LIMIT\s*=\s*(\d+)/)
+    ?? decl.match(/const\s+LONG_UNBROKEN_RUN\s*=\s*\/\[\^\\s\]\{(\d+),\}\//);
   ok(!!limitMatch, "…and its threshold is a named constant");
   if (limitMatch) {
     const thr = parseInt(limitMatch[1], 10);
@@ -207,7 +217,7 @@ async function main() {
   // old `[^\s]{2048,}` literal was that a quantified negated class over an
   // adversarial line is the hazard, not the cure.
   if (guardName) {
-    const guardBody = new RegExp(`function ${guardName}\\b[\\s\\S]*?\\n\\}`).exec(src)?.[0] ?? "";
+    const guardBody = new RegExp(`function ${guardName}\\b[\\s\\S]*?\\n\\}`).exec(decl)?.[0] ?? "";
     ok(guardBody !== "", `${guardName}'s body is readable`);
     ok(guardBody !== "" && !/\/[^/\n]*\{\d+,\}?[^/\n]*\//.test(guardBody),
       `${guardName} finds the run without a quantified regex of its own`);
