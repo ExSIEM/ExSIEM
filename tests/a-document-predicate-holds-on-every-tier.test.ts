@@ -171,8 +171,8 @@ async function main(): Promise<void> {
   console.log("\n── the fan-out: every tier is asked for the document, every residual pass accounts ──");
   const src = read("server/exqlEngine.ts");
   ok((src.match(/withNormalized: tierNeedsDocument,/g) ?? []).length === 3, "ClickHouse, the cold gap-fill and the cold-only read each ask for the document when the query reads it");
-  ok(src.includes("const chFiltered = filterTierRows(chFresh, tierResidualFilters, tierDocumentStats);"), "the ClickHouse residual pass accounts refusals");
-  ok(src.includes("const gapFiltered = filterTierRows(gapNorm, tierResidualFilters, tierDocumentStats);"), "the gap-fill residual pass accounts refusals");
+  ok(src.includes("const chFiltered = shapeTierRows(filterTierRows(chFresh, tierResidualFilters, tierDocumentStats));"), "the ClickHouse residual pass accounts refusals (and the batch is then shaped by the row pipes — tests/a-display-pipe-projects-every-tier)");
+  ok(src.includes("const gapFiltered = shapeTierRows(filterTierRows(gapNorm, tierResidualFilters, tierDocumentStats));"), "the gap-fill residual pass accounts refusals (then shaped)");
   ok(src.includes("const coldFiltered = filterTierRows(normalized, tierResidualFilters, tierDocumentStats);"), "the cold-only residual pass accounts refusals");
   ok((src.match(/noteDocumentRefusals\(queryPlan, tierDocumentStats, tierDocumentFilters\);/g) ?? []).length === 2, "both plans carry the refusal note");
   ok((src.match(/\.\.\.\(tierNeedsDocument \? \{ normalizedPayload: tierDocument\(r\) \} : \{\}\),/g) ?? []).length === 3, "every tier's row shaping carries the document under the key the hot tier uses");

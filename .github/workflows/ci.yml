@@ -1741,6 +1741,10 @@ jobs:
         run: npx tsx tests/websocket-cluster-broadcast.test.ts
       - name: OpenTelemetry (OTLP) log ingestion transform
         run: npx tsx tests/otlp-ingest.test.ts
+      # Six tables graded a vendor's severity word; four disagreed (notice, crit,
+      # err, panic, severe, and "warning" spelt as itself). One vocabulary now.
+      - name: Every ingest path grades a level the same (Beats, HEC, OTLP text and the auto-normalizer delegate to the parsers' table)
+        run: npx tsx tests/every-ingest-path-grades-a-level-the-same.test.ts
       - name: OTLP embedded agent receiver (parity with server flatten/decode + HTTP behavior)
         run: npx tsx tests/otlp-agent-parity.test.ts
       - name: OTLP/gRPC receiver (:4317 unary Export, framing/trailers, auth, status mapping)
@@ -3127,6 +3131,11 @@ jobs:
         run: npx tsx tests/exql-grouping-key-is-reported.test.ts
       - name: "A dotted ECS/ExNorm field works in every pipe (parser keeps the whole name; the row pipes read the payload; a statistic is that statistic)"
         run: npx tsx tests/exql-dotted-field-in-every-pipe.test.ts
+      # A display pipe (`| table`, `| fields`) projects every tier's rows once,
+      # after the merge: hot rows into security_logs, cold rows into a Parquet
+      # object under a temporary COLD_STORAGE_PATH, real 95-day queries.
+      - name: A display pipe projects every tier (table/fields run once over the merged rows; historical rows were returned unprojected)
+        run: npx tsx tests/a-display-pipe-projects-every-tier.test.ts
       - name: "`sort <computed field> | head N` is the top N of the match set, not the newest N sorted (and says so when the pool cannot hold the match set)"
         run: npx tsx tests/exql-computed-sort-is-not-the-newest-n.test.ts
       - name: "A catalogued payload field is read at the spelling the catalogue advertises (101 mixed-case paths; search and the rule engine agree on all 1,011)"

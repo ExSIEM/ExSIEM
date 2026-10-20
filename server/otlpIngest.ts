@@ -8,12 +8,15 @@
  *                       scopeLogs:[ { scope:{name}, logRecords:[ {…} ] } ] } ] }
  *
  * and flattens every LogRecord into the shape ExSIEM's ingest pipeline expects.
- * Pure + dependency-free so it can be unit-tested in isolation. Tolerant of both
+ * Pure (its one import is the shared level vocabulary) so it can be unit-tested in isolation. Tolerant of both
  * the proto-JSON camelCase form (resourceLogs, timeUnixNano, severityNumber) and
  * the snake_case form some encoders emit.
  *
  * #StumpIndustriesLLC;)
  */
+
+// The one import: the level vocabulary every ingest path shares (pure, no I/O).
+import { normalizeLevel } from "./parsers/common";
 
 export interface OtlpLogEntry {
   timestamp: Date;
@@ -150,11 +153,12 @@ export function severityToLevel(num?: number, text?: string): "error" | "warn" |
     if (n >= 9) return "info";   // INFO (9-12)
     return "debug";              // TRACE (1-4) + DEBUG (5-8)
   }
-  const t = (text ?? "").toLowerCase();
-  if (/fatal|error|crit|emerg|alert|severe/.test(t)) return "error";
-  if (/warn/.test(t)) return "warn";
-  if (/debug|trace/.test(t)) return "debug";
-  return "info";
+  // The numeric OTLP scale above is this format's own. A severityText is a
+  // vendor word, and it takes the ONE level vocabulary every ingest path uses
+  // (parsers/common normalizeLevel): this branch matched `/error|crit|…/` as
+  // substrings and knew no `err`, `notice`, `panic` or `verbose`, so a record
+  // whose text said `err` was stored as info over OTLP and as error over Beats.
+  return normalizeLevel(text ?? "");
 }
 
 function bodyToMessage(body: any): string {

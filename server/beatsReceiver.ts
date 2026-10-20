@@ -87,6 +87,7 @@ import { lookupSourceConfig, startSourceConfigCache } from "./sourceConfigCache"
 import { resolveCertPaths } from "./tlsCert";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
 import { processIngestedLogs, authorizeIngestApiKey, type IngestableLog } from "./routes";
+import { normalizeLevel } from "./parsers/common";
 
 const log = createChildLogger("beats");
 
@@ -786,12 +787,19 @@ function firstString(...vals: unknown[]): string | undefined {
   return undefined;
 }
 
-function levelFrom(v: unknown): "error" | "warn" | "info" | "debug" {
-  const s = String(v ?? "").toLowerCase();
-  if (["emergency", "alert", "critical", "crit", "error", "fatal", "severe", "err"].includes(s)) return "error";
-  if (["warn", "warning", "notice"].includes(s)) return "warn";
-  if (["debug", "trace", "verbose"].includes(s)) return "debug";
-  return "info";
+/**
+ * ONE level vocabulary. This was a fourth hand-kept table beside the HEC, OTLP
+ * and auto-normalizer ones, and the four disagreed with the parsers' own
+ * (`notice` was warn here and info over OTLP; `crit` was error here and info
+ * over HEC; `err` was error here and info over OTLP; `panic`, `severe` and the
+ * X.733 words were unknown to all four) — so the level a record was stored
+ * under depended on which listener it arrived on. The parsers' normalizeLevel
+ * is the table 1,097 parsers already use; the Go lane's normalizeLevel is held
+ * to it by tests/loglevel-go-node-parity.test.ts, and the receivers by
+ * tests/every-ingest-path-grades-a-level-the-same.test.ts. Exported for that gate.
+ */
+export function levelFrom(v: unknown): "error" | "warn" | "info" | "debug" {
+  return normalizeLevel(v);
 }
 
 /**
