@@ -153,7 +153,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 5. exQL must use the hardened ReDoS guard, not the adjacent-quantifier hack ─
 {
-  const exql = stripComments(read("server/exqlEngine.ts"));
+  // The ExQL expression evaluator (safeRegex, the eval string cap, date arithmetic, normalizeField) lives in server/exqlExpr.ts since the module-size extraction; the pin reads both.
+  const exql = stripComments(read("server/exqlEngine.ts")) + "\n" + stripComments(read("server/exqlExpr.ts"));
   ok(/isSafeRegex\(/.test(exql),
     "exqlEngine.ts: safeRegex must delegate to the hardened isSafeRegex (nested-quantifier walker)");
 }
@@ -6792,7 +6793,8 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 458. EXQL eval string builders are output-length capped (no OOM DoS) ───────
 {
-  const ex = stripComments(read("server/exqlEngine.ts"));
+  // The ExQL expression evaluator (safeRegex, the eval string cap, date arithmetic, normalizeField) lives in server/exqlExpr.ts since the module-size extraction; the pin reads both.
+  const ex = stripComments(read("server/exqlEngine.ts")) + "\n" + stripComments(read("server/exqlExpr.ts"));
   ok(/const EXQL_MAX_EVAL_STR =/.test(ex),
     "exqlEngine must define an output-length cap for eval string builders — DoS guard");
   ok(/EXQL_MAX_EVAL_STR \/ base\.length/.test(ex) && /padStart\(Math\.min\([\s\S]*?EXQL_MAX_EVAL_STR\)/.test(ex) && /padEnd\(Math\.min\([\s\S]*?EXQL_MAX_EVAL_STR\)/.test(ex),
@@ -8998,7 +9000,8 @@ function goCaseWords(src: string, probe: string): string[] {
   // dateadd("month",1,…) added ONE MINUTE and datediff("month",…) returned MINUTES.
   // Resolve month/year explicitly (calendar-aware add; boundary-crossing diff),
   // preserving 'M'≠'m' like the bin/bucket span parser already does.
-  const eq = stripComments(read("server/exqlEngine.ts"));
+  // The ExQL expression evaluator (safeRegex, the eval string cap, date arithmetic, normalizeField) lives in server/exqlExpr.ts since the module-size extraction; the pin reads both.
+  const eq = stripComments(read("server/exqlEngine.ts")) + "\n" + stripComments(read("server/exqlExpr.ts"));
   ok(/rawUnit === "M" \|\| lu === "month" \|\| lu === "months"/.test(eq),
     "exqlEngine.ts: dateadd/datediff must resolve month ('M'/'month') distinctly from minute ('m')");
   ok(/d\.setUTCMonth\(d\.getUTCMonth\(\) \+ n\)/.test(eq),
@@ -9051,7 +9054,8 @@ function goCaseWords(src: string, probe: string): string[] {
   // generic `logs entity="admin"` emitted `WHERE "username" = 'admin'` and the query
   // FAILED (`column "username" does not exist`). Map `entity` → "user" like its
   // siblings; the UEBA blade branches match f.field === "user" so they still resolve.
-  const eq = stripComments(read("server/exqlEngine.ts"));
+  // The ExQL expression evaluator (safeRegex, the eval string cap, date arithmetic, normalizeField) lives in server/exqlExpr.ts since the module-size extraction; the pin reads both.
+  const eq = stripComments(read("server/exqlEngine.ts")) + "\n" + stripComments(read("server/exqlExpr.ts"));
   ok(/\bentity: "user",/.test(eq) && !/\bentity: "username",/.test(eq),
     "exqlEngine.ts: normalizeField must map `entity` to the real `user` column, not the phantom `username`");
 }
@@ -13316,10 +13320,12 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(!/\* 0\.002\); \/\/ ~2KB per log avg/.test(mr),
     "missingRoutes usage: the 2 KB-per-log storage guess is gone");
 
-  // A fixed template that claimed a confidence.
-  ok(!/confidence: 0\.7,/.test(rt),
+  // A fixed template that claimed a confidence. The template itself lives in
+  // server/offenseSummaryTemplate.ts since the module-size extraction.
+  const tpl = stripComments(read("server/offenseSummaryTemplate.ts"));
+  ok(!/confidence: 0\.7,/.test(rt + "\n" + tpl),
     "routes offense template: the deterministic fallback no longer reports an invented confidence");
-  ok(/generatedBy: "template"/.test(rt),
+  ok(/generatedBy: "template"/.test(rt + "\n" + tpl) && /modelInvoked: false/.test(tpl),
     "…it declares itself a template with modelInvoked:false");
 
   // A qualifier the UI never reads is the same lie from the other direction: the
