@@ -2106,9 +2106,28 @@ function resolveViaExNorm(np: any, field: string): string {
 export function resolveEntryField(entry: any, field: string): string {
   if (!entry || !field) return "";
   const mapped = normalizeGroupByField(field) ?? field;
-  if (ownGet(SECURITY_LOG_COLUMN_MAP, mapped)) {
+  // A column-backed field reads its column — every spelling of it, canonical
+  // dotted name included (2.1390.0: `user` and `user.name` must not give two
+  // answers for one row, and the column is the only surface the long-range
+  // tiers can evaluate). But an EMPTY column is not an answer. This tier used
+  // to `return ""` on one, which short-circuited every tier below it, and the
+  // day the canonical names were routed here that silently took four of the
+  // most common fields in the product with it: an event carrying its value only
+  // at `normalizedPayload.source.ip` — an agent, OTLP or webhook record whose
+  // source_ip column was never filled — resolved `source.ip` to "", so a rule
+  // on it could not fire, and the same for destination.ip, user.name and
+  // log.level. tests/catalog-fields-rule-resolution.test.ts measured it: 13/0
+  // before that change, 9/4 after.
+  //
+  // So an empty column falls through to the PARSER-CHOSEN tiers below, and no
+  // further: rawPayload and labels are vendor-controlled key surfaces, and
+  // letting those answer for a column-backed field is exactly the shadowing the
+  // note above this function forbids — `user=spoofed` in a log line must never
+  // become the group key for the `user` column, full or empty.
+  const columnBacked = ownGet(SECURITY_LOG_COLUMN_MAP, mapped) != null;
+  if (columnBacked) {
     const v = entry[mapped];
-    return v != null && v !== "" ? String(v) : "";
+    if (v != null && v !== "") return String(v);
   }
   // THE OTHER REAL COLUMNS. SECURITY_LOG_COLUMN_MAP lists only the six fields a
   // groupBy may narrow in SQL; it is not the list of columns an event carries.
@@ -2165,6 +2184,8 @@ export function resolveEntryField(entry: any, field: string): string {
       if (s !== "") return s;
     }
   }
+  // A column-backed field stops here, empty. See the note on the column tier.
+  if (columnBacked) return "";
   const rp = entry.rawPayload;
   if (rp && typeof rp === "object") {
     for (const k of [field, mapped, snakeField]) {
@@ -2348,9 +2369,12 @@ export function nonScalarCatalogName(field: string): string | undefined {
 function resolveTrustedEntryField(entry: any, field: string): string {
   if (!entry || !field) return "";
   const mapped = normalizeGroupByField(field) ?? field;
+  // Same correction as resolveEntryField: an empty column is not an answer, and
+  // this resolver already stops above the vendor-controlled tiers, so falling
+  // through costs nothing it was protecting.
   if (ownGet(SECURITY_LOG_COLUMN_MAP, mapped)) {
     const v = entry[mapped];
-    return v != null && v !== "" ? String(v) : "";
+    if (v != null && v !== "") return String(v);
   }
   // The other real columns (port, protocol, action, message, timestamp) are as
   // trusted as the mapped ones: a negation on `dest_port` must read the port

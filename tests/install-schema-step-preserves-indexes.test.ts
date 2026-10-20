@@ -33,7 +33,7 @@
  * Run:
  *   npx tsx tests/install-schema-step-preserves-indexes.test.ts
  */
-import { execFileSync } from "child_process";
+import { execFileSync, spawnSync } from "child_process";
 import { mkdtempSync, writeFileSync, chmodSync, rmSync, readFileSync, existsSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
@@ -89,18 +89,35 @@ exec "$@"
 
     const idx = script.split("\n").findIndex((l) => /^\s*timeout\s+"\$_dk_timeout"/.test(l));
     const cmdLines = script.split("\n").slice(idx - 5, idx + 1).join("\n");
+    // Every variable the extracted command reads has to be defined here, because
+    // the snippet runs under `set -u`: an undefined one aborts the shell BEFORE
+    // the command, and the assertions below then read "(nothing)" and blame the
+    // installer. EXSIEM_TMPDIR is the live case — 2.1389.0 moved the push log off
+    // a predictable /tmp path into it, and this harness went red on a correct
+    // change with no indication why.
     const prog = `#!/usr/bin/env bash
 set -uo pipefail
 export PATH="${dir}:$PATH"
 SERVICE_USER=exsiem; INSTALL_DIR="${ROOT}"; pgpass_file=/dev/null
 db_url="postgres://x@localhost/y"; _dk_rc=0; _dk_timeout=1800
+EXSIEM_TMPDIR="${dir}"
 ${cmdLines.replace(/^\s+/, "")}
 `;
     writeFileSync(join(dir, "run.sh"), prog);
-    execFileSync("bash", [join(dir, "run.sh")], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    // spawnSync, not execFileSync: the extracted command ends in `|| _dk_rc=$?`,
+    // which SWALLOWS the failure, so the script exits 0 even when `set -u` killed
+    // the expansion — execFileSync never threw and the first version of the
+    // assertion below could not fire. The diagnosis has to come from stderr,
+    // which is captured whatever the exit code.
+    const run = spawnSync("bash", [join(dir, "run.sh")], { encoding: "utf8" });
+    const runErr = String(run.stderr ?? "").trim();
 
     const recorded = existsSync(ran) ? readFileSync(ran, "utf8") : "";
     console.log(`    executed: ${recorded.trim() || "(nothing)"}`);
+    // Say WHY nothing ran. Without this the next unbound variable reads exactly
+    // like the installer having stopped calling db-push.cjs.
+    ok(recorded.trim() !== "" || runErr === "",
+      `the extracted command ran at all${recorded.trim() === "" && runErr ? ` — the shell said: ${runErr.split("\n")[0].slice(0, 120)}` : ""}`);
     ok(/db-push\.cjs/.test(recorded), "the process actually launched is tools/db-push.cjs");
     ok(!/drizzle-kit/.test(recorded), "…and drizzle-kit was never invoked directly");
     ok(/--force/.test(recorded), "…with --force preserved, which db-push.cjs forwards verbatim");

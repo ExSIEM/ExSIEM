@@ -28,12 +28,17 @@
  * parser takes 0.002ms. Driven alone it reached 1,915ms on a 32KB line.
  *
  * It was reachable in production, which is the part that made it worth a
- * round. `_MAX_PARSE_BYTES` truncates at 16384 and `LONG_UNBROKEN_RUN` routes
+ * round. `_MAX_PARSE_BYTES` truncates at 16384 and the long-run guard routes
  * any 2048-character run of non-whitespace to raw normalization — but a 14KB
  * line of 2000-character runs separated by single spaces passes both, and that
  * is a stack trace, a long SQL statement or a base64 blob with spaces, not an
- * exotic attack. Through the dispatcher such a line cost 374ms against 0.2ms
+ * exotic attack. Through the dispatcher such a line cost 133ms against 0.1ms
  * for a realistic record.
+ *
+ * (That figure was published as 374ms in 2.1393.0 and is corrected here. It
+ * had been measured with the warm-up on a short line only, so the first
+ * long-line parse paid for JIT compilation of the long-line path. Re-measured
+ * against a worktree at the pre-fix commit, warming each shape, it is 133ms.)
  *
  * Bounding every quantifier to the format's own limits took the 32KB case from
  * 1,915ms to 12.2ms and made it LINEAR (0.7 / 1.4 / 2.9 / 5.6 / 12.2 ms as the
