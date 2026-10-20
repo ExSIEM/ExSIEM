@@ -762,9 +762,10 @@ of the same name), with the hot tier's semantics: an array node matches when any
 member does, a negation when no member does, and a missing path satisfies a
 negation only. The document is read only when the query has such a predicate or
 a pipe that references a document field (`| table process.name`), in which case the
-historical rows carry it as `normalizedPayload` like hot rows do; the display pipes
-themselves still run before the tier merge and are not re-applied to historical
-rows (recorded as open in [docs/EXNORM.md](EXNORM.md)). A historical row that carries
+historical rows carry it as `normalizedPayload` like hot rows do. On such a query
+the display pipes (`| table`, `| fields`) run once, over the merged rows, and the
+row-shaping pipes (`| where`, `| eval`, `| rename`, …) run on every tier's rows, so
+a hot row and a cold row come back the same shape. A historical row that carries
 no document — written before 2026-10-14, or by a writer that produces none — cannot
 be evaluated and is **refused**, not passed: the plan's `reason` says how many and
 against which fields, and `plan.incomplete` is set. Until then every `np.*`

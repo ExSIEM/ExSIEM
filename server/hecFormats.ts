@@ -19,7 +19,7 @@
  * #StumpIndustriesLLC;)
  */
 
-import { extractTimestamp } from "./parsers/common";
+import { extractTimestamp, normalizeLevel } from "./parsers/common";
 
 /** Structural twin of routes.ts' IngestableLog (kept import-free on purpose). */
 export interface HttpIngestLog {
@@ -104,12 +104,14 @@ export function hecTime(v: any): Date {
   return isNaN(d.getTime()) ? new Date() : d;
 }
 
-export function levelFrom(v: any): "error" | "warn" | "info" | "debug" {
-  const s = String(v ?? "").toLowerCase();
-  if (["emergency", "alert", "critical", "error", "fatal", "severe", "err"].includes(s)) return "error";
-  if (["warn", "warning", "notice"].includes(s)) return "warn";
-  if (["debug", "trace", "verbose"].includes(s)) return "debug";
-  return "info";
+/**
+ * ONE level vocabulary (see beatsReceiver.levelFrom): this table lacked `crit`,
+ * so a HEC event whose severity was Splunk's own abbreviation was stored as
+ * info. It delegates to the parsers' normalizeLevel now, as every ingest path
+ * does; tests/every-ingest-path-grades-a-level-the-same.test.ts holds it there.
+ */
+export function levelFrom(v: unknown): "error" | "warn" | "info" | "debug" {
+  return normalizeLevel(v);
 }
 
 // Time keys appliances actually use, in rough order of specificity. PAN-OS

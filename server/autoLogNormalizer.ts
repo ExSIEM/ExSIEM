@@ -1,7 +1,7 @@
 import { createHash } from "crypto";
 import { aiModelProvider } from "./aiModelProvider";
 import { parseLogLine } from "./logParsers";
-import { _flexibleEventTime } from "./parsers/common";
+import { _flexibleEventTime, normalizeLevel as normalizeSharedLevel } from "./parsers/common";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("auto-normalizer");
@@ -11,7 +11,7 @@ const log = createChildLogger("auto-normalizer");
 export interface NormalizedLog {
   timestamp: string;
   source: string;
-  level: "error" | "warning" | "info" | "debug" | string;
+  level: "error" | "warn" | "info" | "debug" | string;
   category: string;
   message: string;
   sourceIp?: string;
@@ -92,14 +92,16 @@ function extractIPs(text: string): string[] {
   return text.match(IP_RE) ?? [];
 }
 
+/**
+ * ONE level vocabulary (see beatsReceiver.levelFrom). This table emitted
+ * "warning" where every stored row says "warn" — the Log Search page tells the
+ * analyst a device's "warning" is stored as `warn`, and this was the one path
+ * that said otherwise — and passed an unknown word through as the level, so a
+ * preview could show a level no stored row can have. It grades through the
+ * parsers' normalizeLevel now.
+ */
 function normalizeLevel(raw: string | undefined): NormalizedLog["level"] {
-  if (!raw) return "info";
-  const u = raw.toUpperCase();
-  if (["ERROR", "ERR", "ALERT", "EMERGENCY", "EMERG", "CRIT", "CRITICAL", "FATAL"].includes(u)) return "error";
-  if (["WARN", "WARNING"].includes(u)) return "warning";
-  if (["INFO", "NOTICE", "INFORMATIONAL"].includes(u)) return "info";
-  if (["DEBUG", "TRACE", "VERBOSE"].includes(u)) return "debug";
-  return raw.toLowerCase();
+  return normalizeSharedLevel(raw);
 }
 
 // The window this file is willing to call a time. It is the same 1990-2100 that
