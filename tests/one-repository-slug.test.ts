@@ -34,7 +34,7 @@ import { readFileSync, existsSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BRAND_REPO_OWNER, BRAND_REPO_NAME, BRAND_REPO_SLUG, BRAND_REPO_URL, BRAND_REPO_API, BRAND_REPO_ISSUES, BRAND_REPO_WIKI } from "@shared/brand";
+import { BRAND_REPO_OWNER, BRAND_REPO_NAME, BRAND_REPO_SLUG, BRAND_REPO_URL, BRAND_REPO_API, BRAND_REPO_ISSUES } from "@shared/brand";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
