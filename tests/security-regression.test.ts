@@ -6541,8 +6541,23 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/NETWORK_OFFLINE" == "true"[\s\S]{0,220}not installing/.test(inst),
     "install.sh preflight_checks must skip apt-get for missing base tools in --offline mode");
   // offline_preflight must itself account for the base tools it can no longer apt.
-  ok(/offline_preflight\(\)\s*\{[\s\S]*?command -v rsync[\s\S]*?command -v ss/.test(inst),
-    "install.sh offline_preflight must report missing base tools (git/rsync/curl/ss) — offline can't apt them");
+  //
+  // This pinned the four `command -v rsync` / `command -v ss` lines it used to
+  // carry, and went red on the correct change that removed them: those lines
+  // were a SECOND copy of preflight_checks' list and the two had already
+  // drifted — the online one apt-installed msitools, the offline one never
+  // checked it. Both now read EXSIEM_BASE_TOOLS. So pin that instead: the
+  // offline preflight must consume the shared list, and the shared list must
+  // carry the tools this assertion was written to protect. Which tools those
+  // are is read out of the array rather than restated, so adding one cannot
+  // leave this check behind again.
+  const baseTools = /readonly EXSIEM_BASE_TOOLS=\(([\s\S]*?)\n\)/.exec(inst)?.[1] ?? "";
+  const declared = new Set([...baseTools.matchAll(/"([a-z0-9_.+-]+):([a-z0-9_.+-]+)"/g)].map((m) => m[1]));
+  ok(/offline_preflight\(\)\s*\{[\s\S]*?_missing_base_tools_labelled/.test(inst),
+    "install.sh offline_preflight must report the shared base-tool list — offline can't apt them");
+  const missingFromList = ["git", "rsync", "curl", "ss"].filter((c) => !declared.has(c));
+  ok(missingFromList.length === 0,
+    `…and that list still carries the base tools (missing: ${missingFromList.join(", ") || "none"})`);
 }
 
 // ── 440. v15 F-001: threshold detections preserve ALL contributing events ──────
@@ -7574,17 +7589,24 @@ function goCaseWords(src: string, probe: string): string[] {
   const compat = read("docs/UBUNTU_24_COMPATIBILITY.md");
   ok(/Node\.js 22/.test(compat) && !/Node\.js 20 LTS \(upgraded from 18\)/.test(compat),
     "docs/UBUNTU_24_COMPATIBILITY.md must state Node.js 22, not the stale Node 20 LTS (F-010)");
-  // The phrase this used to demand — "Ubuntu 24.04 LTS or newer" — went stale the
-  // other way round, and the gate went red on main for it in 2.1128.0. check_ubuntu
-  // accepts an explicit LIST of LTS releases (24.04 and 26.04) and NOTHING else,
-  // so "or newer" was never the policy and "24.04 LTS only" stopped being it when
-  // 26.04 was opted in. The doc must name both supported releases and promise
-  // neither a floor nor a single release.
-  ok(/Ubuntu 24\.04 LTS (and|or) 26\.04 LTS/.test(compat)
-      && !/Ubuntu 20\.04\+ through 24\.04/.test(compat)
-      && !/24\.04 LTS only/.test(compat.replace(/"[^"]*"/g, ""))
-      && !/24\.04 LTS or newer/.test(compat.replace(/"[^"]*"/g, "")),
-    "docs/UBUNTU_24_COMPATIBILITY.md must list Ubuntu 24.04 LTS and 26.04 LTS (matches check_ubuntu), not 20.04+, '24.04 only' or 'or newer' (F-010)");
+  // THIRD time this assertion went stale, each time because it pinned a COPY of
+  // the supported set rather than the set. It once demanded "Ubuntu 24.04 LTS or
+  // newer" and went red on main in 2.1128.0 when that stopped being the policy;
+  // it then demanded "24.04 LTS and 26.04 LTS" and went red again when 22.04 was
+  // re-added on measurement. So read the list out of check_ubuntu and require
+  // the doc to name every release in it — a releases line that moves now moves
+  // this check with it, in either direction.
+  const supported = [...(/local -a supported=\(([^)]*)\)/.exec(read("install.sh"))?.[1] ?? "")
+    .matchAll(/"(\d+\.\d+)"/g)].map((m) => m[1]);
+  ok(supported.length >= 2, `check_ubuntu's supported list is readable (${supported.join(", ") || "none"})`);
+  const unnamed = supported.filter((r) => !new RegExp(`${r.replace(".", "\\.")}`).test(compat));
+  ok(unnamed.length === 0,
+    `docs/UBUNTU_24_COMPATIBILITY.md must name every release check_ubuntu accepts (missing: ${unnamed.join(", ") || "none"}) (F-010)`);
+  const prose = compat.replace(/"[^"]*"/g, "");
+  ok(!/Ubuntu 20\.04\+ through 24\.04/.test(compat)
+      && !/\d+\.04 LTS only/.test(prose)
+      && !/\d+\.04 LTS or newer/.test(prose),
+    "…and must promise neither a floor ('or newer') nor a single release ('only') (F-010)");
   // Finding the stale phrase turned up the worse defect underneath it: the support
   // matrix listed 20.04 and 22.04 as "Full Support / Tested" while the installer
   // exits on both. An operator reading that table provisions a host the install
