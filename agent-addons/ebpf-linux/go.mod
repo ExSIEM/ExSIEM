@@ -1,4 +1,4 @@
-module github.com/Arkus626/exsiem-fixed/agent-addons/ebpf-linux
+module github.com/ExSIEM/ExSIEM-fixed/agent-addons/ebpf-linux
 
 go 1.25.0
 

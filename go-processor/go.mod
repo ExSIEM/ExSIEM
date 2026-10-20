@@ -1,4 +1,4 @@
-module github.com/arkus626/exsiem/go-processor
+module github.com/ExSIEM/ExSIEM-fixed/go-processor
 
 go 1.22
 

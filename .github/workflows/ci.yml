@@ -1753,6 +1753,8 @@ jobs:
         run: npx tsx tests/data-export-live-delivery.test.ts
       - name: 'Brand identity (product vs vendor are distinct and pinned to shared/brand.ts; CEF/LEEF/OCSF vendor fields carry the company; the #StumpIndustriesLLC;) tag never reaches a wire field or the licence text)'
         run: npx tsx tests/brand-identity.test.ts
+      - name: 'The repository is named in ONE place (the move to the ExSIEM org updated install.sh and left the update check, the agent-MSI download, the Support/License links, both Go modules and package.json on the old owner)'
+        run: npx tsx tests/one-repository-slug.test.ts
       - name: Shipped correlation-rule regexes are ReDoS-safe (every seeded rule under budget on a 4 KB adversarial input)
         run: npx tsx tests/redos-shipped-rules.test.ts
       - name: Every shipped rule COMPILES (a pattern the shape gate rejects ships enabled and matches nothing — silently)
@@ -4133,6 +4135,8 @@ jobs:
         run: npx tsx tests/root-writes-no-predictable-temp-file.test.ts
       - name: 'A fresh install does not open the Beats listener (EXSIEM-108-001: a new .env gets BEATS_ENABLED=false unless --enable-beats; an upgrade keeps its value; the block builder is executed)'
         run: npx tsx tests/a-fresh-install-does-not-open-beats.test.ts
+      - name: 'install.sh declares every command it shells out to, in ONE list (sudo, openssl and fuser had no guard and were in neither prerequisite list; the online and offline lists had already drifted over msitools)'
+        run: npx tsx tests/installer-declares-the-tools-it-shells-out-to.test.ts
       - name: 'A credential in a query string (HEC/webhook ?token=) reaches no access log — nginx logs the path only, the app redacts by key (MEDIUM #11 + sweep)'
         run: npx tsx tests/credential-in-query-string-never-logged.test.ts
       - name: security-scan.yml is wired as it claims (pinned scanners, an allowlist that still points at real files, fingerprints gitleaks will honour)

@@ -36,7 +36,7 @@ See [DEPLOYMENT.md](DEPLOYMENT.md) for full hardware specifications including di
 1. [Key Features](#key-features)
 2. [Architecture Overview](#architecture-overview)
 3. [Quickstart (Docker)](#quickstart-docker)
-4. [Quickstart (Ubuntu 24.04 / 26.04)](#quickstart-ubuntu-2404--2604)
+4. [Quickstart (Ubuntu 22.04 / 24.04 / 26.04)](#quickstart-ubuntu-2204--2404--2604)
 5. [Log Ingestion Methods](#log-ingestion-methods)
 6. [AI Analysis Pipeline](#ai-analysis-pipeline)
 7. [Multi-Tenant Setup](#multi-tenant-setup)
@@ -151,10 +151,10 @@ docker run -d \
 
 ---
 
-## Quickstart (Ubuntu 24.04 / 26.04)
+## Quickstart (Ubuntu 22.04 / 24.04 / 26.04)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
+curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 The install script:
@@ -338,8 +338,8 @@ Every guide that ships with ExSIEM, grouped by task. Links are relative to this
 |---|---|
 | [../DEPLOYMENT.md](../DEPLOYMENT.md) | Deployment modes at a glance (lab HTTP, one-command production HTTPS via Caddy, VM `install.sh --tls-cert`), ClickHouse tier, AI provisioning, demo data |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Extended deployment reference (Docker + Ubuntu, systemd, Nginx, sizing) |
-| [UBUNTU_DEPLOYMENT.md](UBUNTU_DEPLOYMENT.md) | Step-by-step Ubuntu 24.04 / 26.04 bare-metal / VM install |
-| [UBUNTU_24_COMPATIBILITY.md](UBUNTU_24_COMPATIBILITY.md) | Ubuntu 24.04 / 26.04 LTS compatibility notes and support matrix |
+| [UBUNTU_DEPLOYMENT.md](UBUNTU_DEPLOYMENT.md) | Step-by-step Ubuntu 22.04 / 24.04 / 26.04 bare-metal / VM install |
+| [UBUNTU_24_COMPATIBILITY.md](UBUNTU_24_COMPATIBILITY.md) | Ubuntu 22.04 / 24.04 / 26.04 LTS compatibility notes and support matrix |
 | [COMPLETE_ENABLEMENT_GUIDE.md](COMPLETE_ENABLEMENT_GUIDE.md) | Every subsystem in one place: what it does, how to enable it, how to verify it — with pointers to each deep guide |
 | [CONFIGURATION.md](CONFIGURATION.md) | Every environment variable, DB pool tuning, AI model config, storage tiers |
 | [LOG_ROTATION_CONFIGURATION.md](LOG_ROTATION_CONFIGURATION.md) | Log rotation, retention, and disk-management configuration |

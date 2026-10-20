@@ -75,8 +75,8 @@ regression gate on every change. The engineering log is public in the
 ## Try it in 15 minutes
 
 ```bash
-# Ubuntu 24.04 LTS or 26.04 LTS: everything installed and configured for you
-curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
+# Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS: everything installed and configured for you
+curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 
 # Or Docker on any host:
 git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed

@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1393.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,328 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1394.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,328 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -190,10 +190,10 @@ as not reproducing, with the evidence.
 
 ## Quick Start
 
-**Ubuntu 24.04 LTS or 26.04 LTS, one command** (installs and configures everything, including PostgreSQL, and serves HTTPS from the first boot):
+**Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS, one command** (installs and configures everything, including PostgreSQL, and serves HTTPS from the first boot):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
+curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 `--tls-self-signed` generates a certificate so the first admin's password never
@@ -292,7 +292,9 @@ figures transfer to your hardware, which to measure first) ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1393.0)** — **Five sixths of the parser library had never been executed by a gate.** All 3,915 parser functions were driven directly against 18 hostile inputs — 70,470 calls, zero throws, zero contract violations. One finding: `parseHAProxyLog` was quadratic, 39% of all parser time on a 14KB line and the only parser over 1ms, where the median is 0.002ms. Bounded to the format's own limits, a 32KB line goes from 1,915ms to 12.2ms and scales linearly, with the whole corpus normalizing byte-identically.
+> **Latest (2.1394.0)** — **34 rules that had never been reached by a real log line now are, and two parsers were destroying records before any rule could see them.** The ledger had 520 rules at UNTESTED — not broken, just never touched by the corpus — so this writes the vendor lines as the products write them and probes each against the whole library first. That found `gatekeeper` CONTAINS `keeper`: the password-manager parser was claiming macOS Gatekeeper refusals and Kubernetes admission bypasses and flattening both to `[Keeper] event user= record_type= ip=`, every field empty, which is why `macOS Gatekeeper or SIP Disabled` could never fire. With that fixed the macOS record fell through to the OPA Gatekeeper parser, whose qualifier accepted the bare word `policy` — and Apple's own subsystem is `com.apple.syspolicy`. PROVEN 791 → 825. Forty-six new detections, fifteen known gaps kept in the corpus and printed on every run. The efficacy floor finally ratcheted: its own comment asked for it, and it had sat at 636 while coverage reached 1,481.
+
+> **2.1393.0** — **Five sixths of the parser library had never been executed by a gate.** All 3,915 parser functions were driven directly against 18 hostile inputs — 70,470 calls, zero throws, zero contract violations. One finding: `parseHAProxyLog` was quadratic, 39% of all parser time on a 14KB line and the only parser over 1ms, where the median is 0.002ms. Bounded to the format's own limits, a 32KB line goes from 1,915ms to 12.2ms and scales linearly, with the whole corpus normalizing byte-identically.
 
 > **2.1392.0** — **a host called BATMAN01 was raising a CRITICAL ATM jackpotting alert, and twenty rules had the same defect.** `atm.*malware`, unanchored: the letters a-t-m sit inside `batman`, `treatment` and `katmai`, the other half of the chain is the commonest word in endpoint logging, and four of six ordinary malware detections fired a financial-crime alert at CRITICAL. The audit written to catch exactly this could not see it — it measures the shortest string satisfying a rule's whole condition, and `atm.*malware` is ten characters, over its five-character cap. It now asks the question per literal run, grounded in the benign corpus: a run counts only if an ordinary word the corpus actually uses hides it mid-word. Thirty rules; twenty anchored, twelve held by a ratchet. `ETW` was hiding in **network**, `ECR` in **secret**, `Tor` in **repository**, `GRE` in **postgres**, `APT` in **laptop**, `low` in **allowed**.
 
@@ -6277,15 +6279,15 @@ ExSIEM is a **free and open-source** (GPLv2) Security Information and Event Mana
 ## Install on Ubuntu
 
 **Prerequisites — you do NOT need to install PostgreSQL (or Node.js) yourself.** The only things required up front are:
-- **Ubuntu 24.04 LTS or 26.04 LTS**, with `sudo`/root. These two releases are the whole supported set — no interim releases, no "or newer" — see the note below.
+- **Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS**, with `sudo`/root. These three releases are the whole supported set — no interim releases, no "or newer" — see the note below.
 - **Internet access** so the installer can `apt-get` its dependencies (or a configured local APT mirror on air-gapped hosts).
 
 The installer fetches and configures **PostgreSQL** for you — it is **not** bundled in the release zip and you should **not** install it beforehand. Just extract the archive and run `install.sh`; there is no separate "download SQL" step. (The one exception is the from-source **[Development Setup](#development-setup)** path below, which runs the app directly against a database you provide — that path *does* require PostgreSQL installed and running first — 16 on 24.04, 18 on 26.04, whichever the release ships.)
 
-**Ubuntu 24.04 LTS / 26.04 LTS — one command, fully automated:**
+**Ubuntu 22.04 / 24.04 / 26.04 LTS — one command, fully automated:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
+curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 Or from a downloaded copy (extract the release zip first, then run the script with `sudo` — no `chmod +x` needed when you invoke it via `bash`):
@@ -6299,9 +6301,10 @@ The installer automatically sets up everything: **Node.js 22**, **PostgreSQL** (
 
 For day-to-day upgrades, use **`sudo exsiem-update`** (installed automatically) — it pulls the latest code, rebuilds, migrates, and restarts with a rollback point. The installer is also **safe to re-run** for infrastructure changes (nginx, systemd, kernel tuning): it detects an existing install, preserves the database and all secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`), and only re-applies what changed.
 
-> **Ubuntu 24.04 LTS or 26.04 LTS required — and nothing else.** 22.04 is not supported (it ran into too many TimescaleDB / glibc / Node version mismatches), and neither are the interim releases (24.10, 25.04, 25.10, 26.10) or a future LTS. The installer matches an explicit list of releases rather than accepting "24.04 or newer": a floor silently claims support for releases nobody has tested, and the interim ones ship newer glibc/Node/PostgreSQL combinations and reach end-of-life nine months after release. Every point release (24.04.1 … 24.04.4, 26.04.x) is the same release and is accepted. 26.04 was added deliberately: it ships **PostgreSQL 18** (24.04 ships 16), and the schema push, the SQL migrations, the fresh-database smoke test and a server boot were exercised against PostgreSQL 18.3 from the 26.04 archive before the release was accepted — see [docs/UBUNTU_24_COMPATIBILITY.md](docs/UBUNTU_24_COMPATIBILITY.md) for exactly what was and was not verified. The installer detects the running PostgreSQL major version and selects the matching TimescaleDB package automatically. TimescaleDB is optional: when Timescale has not yet published an apt channel for the host's release the installer tries the previous LTS channel (same PostgreSQL builds) and warns that it did; when no channel or package exists it says so and continues on plain PostgreSQL; and after preloading the library it proves PostgreSQL came back, restoring `postgresql.conf` if it did not. `EXSIEM_SKIP_TIMESCALEDB=1` skips the step and `EXSIEM_TSDB_CODENAME=<codename>` pins the channel (see [CONTRIBUTING.md](CONTRIBUTING.md#installer-environment-overrides)). A database credential smoke test runs after setup and auto-repairs missing GRANT privileges if needed. Hostname resolution and Nginx port-80 reachability are both verified before the installer exits.
+> **Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS required — and nothing else.** The interim releases (22.10, 23.04, 23.10, 24.10, 25.04, 25.10, 26.10), every LTS older than 22.04, and a future LTS are all refused. The installer matches an explicit list of releases rather than accepting "22.04 or newer": a floor silently claims support for releases nobody has tested, and the interim ones ship newer glibc/Node/PostgreSQL combinations and reach end-of-life nine months after release. Every point release (22.04.x, 24.04.1 … 24.04.4, 26.04.x) is the same release and is accepted. **22.04 was dropped once and is back on measurement, not on optimism.** The reason recorded for dropping it — TimescaleDB / glibc / Node mismatches — was re-checked against a real 22.04 image: NodeSource serves the release-agnostic `nodistro` channel, 22.04's glibc 2.35 clears Node 22's 2.28 floor, every package the installer needs is in the 22.04 archive, and its nginx 1.18 takes the `listen 443 ssl http2` form the installer writes. What is genuinely different is **PostgreSQL 14** (24.04 ships 16, 26.04 ships 18), so the schema push, the 44 SQL migrations and a server boot were run against a live PostgreSQL 14 first — see [docs/UBUNTU_24_COMPATIBILITY.md](docs/UBUNTU_24_COMPATIBILITY.md) for exactly what was and was not verified on each release. The one thing that may be missing on 22.04 is TimescaleDB, which is optional: a channel or package Timescale has not published for a release is reported by name and the install continues on plain PostgreSQL. 26.04 was added deliberately: it ships **PostgreSQL 18** (24.04 ships 16), and the schema push, the SQL migrations, the fresh-database smoke test and a server boot were exercised against PostgreSQL 18.3 from the 26.04 archive before the release was accepted — see [docs/UBUNTU_24_COMPATIBILITY.md](docs/UBUNTU_24_COMPATIBILITY.md) for exactly what was and was not verified. The installer detects the running PostgreSQL major version and selects the matching TimescaleDB package automatically. TimescaleDB is optional: when Timescale has not yet published an apt channel for the host's release the installer tries the previous LTS channel (same PostgreSQL builds) and warns that it did; when no channel or package exists it says so and continues on plain PostgreSQL; and after preloading the library it proves PostgreSQL came back, restoring `postgresql.conf` if it did not. `EXSIEM_SKIP_TIMESCALEDB=1` skips the step and `EXSIEM_TSDB_CODENAME=<codename>` pins the channel (see [CONTRIBUTING.md](CONTRIBUTING.md#installer-environment-overrides)). A database credential smoke test runs after setup and auto-repairs missing GRANT privileges if needed. Hostname resolution and Nginx port-80 reachability are both verified before the installer exits.
 
 > **Minimal images work — there is nothing to install first.** The installer identifies the host from `/etc/os-release`, which every Ubuntu image carries. It previously relied on `lsb_release`, an *optional* package that cloud, container and debootstrap images leave out, so a genuine Ubuntu 24.04 host was refused with "Ubuntu 24.04 LTS or newer required" and pointed at an `EXSIEM_ALLOW_UNSUPPORTED_OS` override — on a fully supported OS. You do **not** need to `apt install lsb-release` before running `install.sh`.
+> The same applies to the tools the installer itself shells out to. A minimal server image need not carry `sudo` (how the installer drops privilege to the service user and to postgres), `openssl` (which issues the self-signed and per-node certificates), or `psmisc`/`fuser` (which waits for the apt lock rather than racing it) — so the installer checks for all of them in **one** list and `apt-get`s whatever is missing before it changes anything. On an **`--offline`** host it cannot, so the offline preflight names them up front, with their packages, and exits with the host untouched: `git rsync curl iproute2 sudo openssl psmisc msitools`.
 
 ---
 
@@ -6406,7 +6409,7 @@ sudo bash install.sh --mode database \
 
 ### What the Installer Does
 
-1. Checks the Ubuntu version (24.04 LTS or 26.04 LTS, nothing else) and root access
+1. Checks the Ubuntu version (22.04 LTS, 24.04 LTS or 26.04 LTS, nothing else) and root access
 2. Installs system packages: `curl`, `git`, `jq`, `ufw`, `certbot`, `nginx`
 3. Installs **Node.js 22** via NodeSource APT, falls back to Snap, then binary download for air-gapped
 4. Installs **PM2** globally for process management

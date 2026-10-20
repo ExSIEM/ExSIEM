@@ -1,6 +1,6 @@
 #!/bin/bash
 # ExSIEM Production Installer
-# Ubuntu 24.04 LTS or 26.04 LTS (the only supported releases)
+# Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS (the only supported releases)
 # Usage: sudo bash install.sh [--dir /custom/path] [--port 5000] [--mode standalone|manager|ingest|database]
 #   Or set env vars before running:
 #     EXSIEM_INSTALL_DIR=/srv/exsiem sudo bash install.sh
@@ -46,9 +46,69 @@ DB_USER="${EXSIEM_DB_USER:-exsiem_user}"
 DB_PASSWORD=""
 NGINX_AVAILABLE="/etc/nginx/sites-available"
 NGINX_ENABLED="/etc/nginx/sites-enabled"
-GITHUB_REPO="https://github.com/ExSIEM/ExSIEM-fixed.git"
+# The canonical repository, in ONE place. It is cloned from here, the generated
+# exsiem-update and exsiem-rollback scripts are handed the same value through
+# their install-time preambles (the same way APP_PORT is), and the issue link in
+# the failure message is built from it. It used to be written out with its own
+# literal in three places in this file, plus once more as an issues URL: the move
+# from the Arkus626 user to the ExSIEM organisation updated install.sh and left
+# twenty-one other places behind (see shared/brand.ts, which is now the one
+# place the owner is written, and tests/one-repository-slug.test.ts, which holds
+# this file to it). Three copies in one file is how that starts.
+GITHUB_SLUG="ExSIEM/ExSIEM-fixed"
+GITHUB_REPO="https://github.com/${GITHUB_SLUG}.git"
+GITHUB_ISSUES="https://github.com/${GITHUB_SLUG}/issues"
 MIN_DISK_GB=10
 MIN_RAM_MB=2048
+
+# THE BASE TOOLS THE INSTALLER ITSELF SHELLS OUT TO, as command:package pairs.
+#
+# ONE list, because there were TWO and they had already drifted:
+# preflight_checks (online) apt-installed git/rsync/curl/iproute2/msitools while
+# offline_preflight reported git/rsync/curl/ss — so an offline install never
+# checked msitools, even though the comment above that list says it covers the
+# same base tooling.
+#
+# Neither list mentioned sudo or openssl AT ALL, and neither command has a
+# `command -v` guard anywhere in this file: sudo is how the installer drops
+# privilege to SERVICE_USER and to postgres (28 call sites) and openssl issues
+# the self-signed TLS material and the per-node certificates. A lean Ubuntu
+# Server image — cloud-minimal, container or debootstrap — does not necessarily
+# carry either, so the install failed partway through, AFTER the host had been
+# changed, instead of at preflight with a list of what to install. That is the
+# same shape as the lsb_release defect in 2.1126.0: a tool that is present on a
+# developer's machine and optional on a server.
+readonly EXSIEM_BASE_TOOLS=(
+    "git:git"            # clones the application tree
+    "rsync:rsync"        # copies it into INSTALL_DIR
+    "curl:curl"          # NodeSource key, health checks, the Node tarball fallback
+    "ss:iproute2"        # port-collision probes; the same package provides `ip`
+    "sudo:sudo"          # drops privilege to SERVICE_USER and to postgres
+    "openssl:openssl"    # self-signed TLS material and issue-node-cert.sh
+    "fuser:psmisc"       # waits for the apt lock instead of racing it
+    "msibuild:msitools"  # bakes each agent's URL and key into the Windows MSI so
+                         # the Agents page hands Windows users a ready installer
+                         # (server/agentMsi.ts); without it the page falls back
+                         # to the PowerShell script and says so
+)
+
+# The PACKAGE for every base tool whose command is not on PATH, one per line.
+_missing_base_tools() {
+    local pair cmd pkg
+    for pair in "${EXSIEM_BASE_TOOLS[@]}"; do
+        cmd=${pair%%:*}; pkg=${pair#*:}
+        command -v "$cmd" &>/dev/null || printf '%s\n' "$pkg"
+    done
+}
+
+# …and the same thing phrased for a human who has to install them by hand.
+_missing_base_tools_labelled() {
+    local pair cmd pkg
+    for pair in "${EXSIEM_BASE_TOOLS[@]}"; do
+        cmd=${pair%%:*}; pkg=${pair#*:}
+        command -v "$cmd" &>/dev/null || printf '%s\n' "$cmd ($pkg)"
+    done
+}
 
 # Directory this script lives in. BASH_SOURCE is reliable for a file invocation;
 # when the script is piped (curl … | bash) it may be empty/"bash", so callers
@@ -303,7 +363,7 @@ on_error() {
         print_error "  3. Validate state:  sudo bash ${INSTALL_DIR:-/opt/exsiem}/tools/validate-install.sh"
         print_error "  4. Auto-fix gaps:   sudo bash ${INSTALL_DIR:-/opt/exsiem}/tools/validate-install.sh --fix"
     fi
-    print_error "  5. File an issue:   https://github.com/ExSIEM/ExSIEM-fixed/issues"
+    print_error "  5. File an issue:   ${GITHUB_ISSUES}"
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] [FATAL] Installation failed on line $1" >> "$INSTALL_LOG"
 }
 trap 'on_error $LINENO' ERR
@@ -367,8 +427,8 @@ wait_for_postgres() {
 }
 
 # PostgreSQL major version of the cluster this host runs. Never hardcoded:
-# Ubuntu 24.04 ships 16 and 26.04 ships 18, and a host upgraded in place keeps
-# whatever cluster it had. The cluster registry is authoritative for what is
+# Ubuntu 22.04 ships 14, 24.04 ships 16 and 26.04 ships 18, and a host upgraded
+# in place keeps whatever cluster it had. The cluster registry is authoritative for what is
 # actually installed; the client binary and the config tree are fallbacks for
 # a half-installed host where postgresql-common is not answering yet.
 _pg_major() {
@@ -454,23 +514,37 @@ check_ubuntu() {
     fi
 
     # ExSIEM supports exactly these host releases, each opted in on purpose:
+    #   22.04 LTS (jammy)    — ships PostgreSQL 14
     #   24.04 LTS (noble)    — ships PostgreSQL 16
     #   26.04 LTS (resolute) — ships PostgreSQL 18
     #
-    # This is deliberately a LIST, not a ">= 24.04" floor. A floor silently
+    # This is deliberately a LIST, not a ">= 22.04" floor. A floor silently
     # opts every future release into a support claim nobody has tested — the
-    # interim releases (24.10, 25.04, 25.10, 26.10, …) ship newer glibc/Node/
-    # PostgreSQL combinations and are EOL nine months after release. 22.04 was
-    # dropped for exactly the mismatches an untested release brings. Widening
-    # this is a decision to test and support another release, so it is made
-    # here, on purpose, one release at a time: add the VERSION_ID below, flip
-    # the matching assertion in tests/installer-os-detection.test.sh, and
-    # update the install docs in the same commit.
+    # interim releases (22.10, 23.04, 23.10, 24.10, 25.04, 25.10, 26.10, …)
+    # ship newer glibc/Node/PostgreSQL combinations and are EOL nine months
+    # after release. Widening this is a decision to test and support another
+    # release, so it is made here, on purpose, one release at a time: add the
+    # VERSION_ID below, flip the matching assertion in
+    # tests/installer-os-detection.test.sh, and update the install docs in the
+    # same commit.
+    #
+    # 22.04 was removed once and is back on measurement, not on optimism. What
+    # the comment here used to blame — "TimescaleDB / glibc / Node mismatches" —
+    # was checked against a real jammy image: NodeSource serves the
+    # release-agnostic `nodistro` channel, glibc 2.35 clears Node 22's 2.28
+    # floor, every package this installer needs exists in the jammy archive,
+    # and nginx 1.18 takes the `listen 443 ssl http2` form this installer
+    # writes. What is genuinely different is PostgreSQL 14 instead of 16 — so
+    # the schema push, the 44 SQL migrations and a server boot were run against
+    # a live PostgreSQL 14 before this line changed. TimescaleDB is the one
+    # thing that may be absent on jammy; it is optional, and a channel or
+    # package that is missing is reported by name and the install continues on
+    # plain PostgreSQL.
     #
     # Point releases are the SAME release: VERSION_ID is "24.04" on 24.04.1
     # through 24.04.4 and "26.04" on every 26.04.x, so a whole LTS line matches.
-    local -a supported=("24.04" "26.04")
-    local supported_text="Ubuntu 24.04 LTS or 26.04 LTS"
+    local -a supported=("22.04" "24.04" "26.04")
+    local supported_text="Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS"
 
     local id="" ver="" rel
     id=$(_os_release_field ID || true)
@@ -639,15 +713,7 @@ preflight_checks() {
     # fail fast, host untouched. (preflight_checks runs before offline_preflight,
     # so an apt-get here would violate both guarantees.)
     local missing=()
-    command -v git   &>/dev/null || missing+=(git)
-    command -v rsync &>/dev/null || missing+=(rsync)
-    command -v curl  &>/dev/null || missing+=(curl)
-    command -v ss    &>/dev/null || missing+=(iproute2)
-    # msitools lets the server bake each agent's URL and key into the Windows
-    # MSI so the Agents page hands Windows users an installer package with
-    # nothing to type (server/agentMsi.ts). Without it the page falls back to
-    # the PowerShell script and says so.
-    command -v msibuild &>/dev/null || missing+=(msitools)
+    mapfile -t missing < <(_missing_base_tools)
     if [[ ${#missing[@]} -gt 0 ]]; then
         if [[ "$NETWORK_OFFLINE" == "true" ]]; then
             print_warning "Offline mode: missing base tools (${missing[*]}) will be reported by the offline preflight — not installing."
@@ -1529,10 +1595,8 @@ offline_preflight() {
     # Base tooling the installer itself shells out to (git clone, rsync of the app
     # tree, curl health checks, ss port probes). Online mode apt-installs these in
     # preflight_checks; offline mode can't, so they must be present up front.
-    command -v git   &>/dev/null || missing+=("git")
-    command -v rsync &>/dev/null || missing+=("rsync")
-    command -v curl  &>/dev/null || missing+=("curl")
-    command -v ss    &>/dev/null || missing+=("ss (iproute2)")
+    local _bt
+    while IFS= read -r _bt; do [[ -n "$_bt" ]] && missing+=("$_bt"); done < <(_missing_base_tools_labelled)
 
     # PostgreSQL server + client are required in every mode.
     if ! command -v psql &>/dev/null; then
@@ -1629,6 +1693,9 @@ install_postgresql() {
 # skips the step entirely.
 
 # The previous LTS for a codename — the only fallback channel worth trying.
+# jammy deliberately has none: focal is out of standard support, and pointing a
+# 22.04 host at a channel built for PostgreSQL 12 would be worse than having no
+# TimescaleDB, which is a supported outcome.
 _tsdb_previous_lts() {
     case "$1" in
         resolute) echo noble ;;
@@ -4348,6 +4415,10 @@ BACKUP_ROOT="${UPDATE_STATE_DIR}"
 # Without this the health-check URL becomes 'http://127.0.0.1:/api/health'
 # (empty port) and every update would falsely fail the health check.
 APP_PORT="${APP_PORT}"
+# Same reason as APP_PORT: the clone below lives inside the single-quoted
+# UPDATEEOF heredoc, so the repository has to be baked in at install time. It
+# was a second literal copy of the URL at the top of this file.
+GITHUB_REPO="${GITHUB_REPO}"
 EOF
     cat >> "$_upd" <<'UPDATEEOF'
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
@@ -4591,7 +4662,7 @@ if [[ -z "$SRC_DIR" ]]; then
     # post-merge/post-checkout; the others close the exec vectors that live in
     # repository configuration rather than in hooks.
     _git_safe=(git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c credential.helper= -c protocol.ext.allow=never)
-    "${_git_safe[@]}" clone --depth 1 "https://github.com/ExSIEM/ExSIEM-fixed.git" "$_stage" 2>/dev/null \
+    "${_git_safe[@]}" clone --depth 1 "$GITHUB_REPO" "$_stage" 2>/dev/null \
         || die "Could not clone from GitHub (the repo may be private). Download the new release and re-run:  sudo exsiem-update --source /path/to/ExSIEM-fixed-main"
     # The rollback point is the commit we are LEAVING, read from the install tree
     # without git (see _head_commit). What we just cloned is where we are going,
@@ -5048,6 +5119,8 @@ INSTALL_DIR="\${EXSIEM_INSTALL_DIR:-${INSTALL_DIR}}"
 BACKUP_ROOT="${UPDATE_STATE_DIR}"
 SERVICE="exsiem"
 APP_PORT="${APP_PORT}"
+# Baked in for the same reason — ROLLBACKEOF below is single-quoted.
+GITHUB_REPO="${GITHUB_REPO}"
 EOF
     cat >> "$_rb" <<'ROLLBACKEOF'
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; NC='\033[0m'
@@ -5166,7 +5239,7 @@ if [[ -n "$COMMIT" ]]; then
         chmod 700 "$_rb_stage_root"
         _rb_stage="$_rb_stage_root/repo"
         _rb_git=(git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c credential.helper= -c protocol.ext.allow=never)
-        if "${_rb_git[@]}" clone --no-checkout "https://github.com/ExSIEM/ExSIEM-fixed.git" "$_rb_stage" 2>/dev/null \
+        if "${_rb_git[@]}" clone --no-checkout "$GITHUB_REPO" "$_rb_stage" 2>/dev/null \
            && "${_rb_git[@]}" -C "$_rb_stage" checkout --detach "$COMMIT" 2>/dev/null \
            && [[ -f "$_rb_stage/package.json" && -d "$_rb_stage/server" ]]; then
             # Same exclusions the update's sync uses: customer state stays put.
@@ -5704,7 +5777,7 @@ main() {
     echo -e "${BOLD}"
     echo "╔═══════════════════════════════════════════════════╗"
     echo "║     ExSIEM — Production Installer                 ║"
-    echo "║     Ubuntu 24.04 LTS / 26.04 LTS                   ║"
+    echo "║     Ubuntu 22.04 / 24.04 / 26.04 LTS              ║"
     echo "╚═══════════════════════════════════════════════════╝"
     echo -e "${NC}"
 

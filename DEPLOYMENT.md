@@ -324,7 +324,7 @@ docs/CONFIGURATION.md → Windows Agent MSI).
 
 ## Pre-Deployment Checklist
 
-- [ ] VM with Ubuntu 24.04 LTS or 26.04 LTS (minimum 4GB RAM, 20GB storage, plus about 0.8GB of PostgreSQL for the vulnerability starter set the install downloads by default — about 1GB on the wire, 0.8GB of temporary space while Ubuntu downloads — and none of it if you set `OSV_MIRROR_ENABLED=false`: [sizes](docs/CONFIGURATION.md#the-local-vulnerability-data-mirror)) — the only releases `install.sh` accepts. 24.04 is fully tested; 26.04 was verified against its PostgreSQL 18 (see [docs/UBUNTU_24_COMPATIBILITY.md](docs/UBUNTU_24_COMPATIBILITY.md))
+- [ ] VM with Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS (minimum 4GB RAM, 20GB storage, plus about 0.8GB of PostgreSQL for the vulnerability starter set the install downloads by default — about 1GB on the wire, 0.8GB of temporary space while Ubuntu downloads — and none of it if you set `OSV_MIRROR_ENABLED=false`: [sizes](docs/CONFIGURATION.md#the-local-vulnerability-data-mirror)) — the only releases `install.sh` accepts. 24.04 is fully tested; 26.04 was verified against its PostgreSQL 18 (see [docs/UBUNTU_24_COMPATIBILITY.md](docs/UBUNTU_24_COMPATIBILITY.md))
 - [ ] Domain name pointing to your VM
 - [ ] SSL certificate (Let's Encrypt recommended)
 - [ ] PostgreSQL database access
@@ -339,7 +339,7 @@ sudo apt update && sudo apt upgrade -y
 sudo apt install -y curl wget git nginx certbot python3-certbot-nginx
 ```
 
-### Install Node.js 22 LTS (Ubuntu 24.04 / 26.04)
+### Install Node.js 22 LTS (Ubuntu 22.04 / 24.04 / 26.04)
 
 The npm scripts (`npm start`, `npm run dev`, `npm test`) pass `--env-file-if-exists`,
 which Node added in 22.9 — Node 20 exits with "bad option". `install.sh` installs

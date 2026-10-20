@@ -1,19 +1,20 @@
-# Ubuntu LTS Compatibility Guide (24.04 / 26.04)
+# Ubuntu LTS Compatibility Guide (22.04 / 24.04 / 26.04)
 
 ## Overview
 
-ExSIEM supports two Ubuntu releases: **24.04 LTS**, the long-standing, fully tested baseline, and **26.04 LTS**, added deliberately after its PostgreSQL 18 was exercised against the schema (see [What was verified on 26.04](#what-was-verified-on-2604) — including what was *not*). This guide outlines the specific compatibility measures and optimizations implemented.
+ExSIEM supports three Ubuntu releases: **22.04 LTS**, re-added after its PostgreSQL 14 was exercised against the schema (see [What was verified on 22.04](#what-was-verified-on-2204)); **24.04 LTS**, the long-standing, fully tested baseline; and **26.04 LTS**, added deliberately after its PostgreSQL 18 was exercised against the schema (see [What was verified on 26.04](#what-was-verified-on-2604) — including what was *not*). This guide outlines the specific compatibility measures and optimizations implemented.
 
 ## Compatibility Features
 
 ### System Requirements
 > These values mirror the canonical installer, [`install.sh`](../install.sh). Its `check_ubuntu()`
-> gate **accepts Ubuntu 24.04 LTS and 26.04 LTS, and nothing else** (22.04 and earlier, and every interim
-> release, are rejected — TimescaleDB / glibc / Node version mismatches), and its Node.js APT repo is pinned to **`node_22.x`**. If this table ever
+> gate **accepts Ubuntu 22.04 LTS, 24.04 LTS and 26.04 LTS, and nothing else** (every LTS older than
+> 22.04, and every interim release, are rejected), and its Node.js APT repo is pinned to **`node_22.x`**. If this table ever
 > disagrees with the installer, the installer wins.
 
-- **Supported Versions**: Ubuntu 24.04 LTS and 26.04 LTS, any point release (64-bit x86_64 or ARM64)
+- **Supported Versions**: Ubuntu 22.04 LTS, 24.04 LTS and 26.04 LTS, any point release (64-bit x86_64 or ARM64)
 - **Fully Tested On**: Ubuntu 24.04.3 LTS
+- **22.04 LTS Status**: installer gate verified on a real 22.04 image; schema push, the 44 SQL migrations and a server boot verified against a live PostgreSQL 14.24; a full `install.sh` run on a booted 22.04 host is not yet on record — see below
 - **26.04 LTS Status**: installer gate, schema push, SQL migrations, the fresh-database smoke test and a server boot verified against PostgreSQL 18.3 from the 26.04 archive; a full `install.sh` run on a booted 26.04 host is not yet on record — see below
 - **Minimum Hardware**: 4GB RAM, 20GB storage
 - **Recommended Hardware**: 8GB RAM, 50GB+ storage
@@ -52,13 +53,13 @@ Ubuntu 24.04.3 detected - Fully supported and tested!
 ### 1. Quick Deploy Script
 ```bash
 # Download and run the installer (install.sh is the canonical installer)
-curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
+curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 ### 2. Ubuntu Install Script
 ```bash
 # Direct Ubuntu installation script (lives at the repo root, not deploy/)
-curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
+curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 ### 3. Docker Deployment
@@ -140,7 +141,7 @@ Those releases are not supported and the installer rejects them, so this is a
 host upgrade rather than an in-place option:
 
 1. **Backup** your current installation
-2. **Upgrade** the host to Ubuntu 24.04 LTS or 26.04 LTS — ExSIEM will not install until you have
+2. **Upgrade** the host to Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS — ExSIEM will not install until you have
 3. **Run** the update script: `sudo exsiem-update`
 4. **Verify** all services are running correctly
 
@@ -152,7 +153,8 @@ The PostgreSQL database is fully compatible across Ubuntu versions. No special m
 | Ubuntu Version | Support Level | Testing Status |
 |---------------|---------------|----------------|
 | 20.04 LTS     | **Rejected by the installer** | n/a |
-| 22.04 LTS     | **Rejected by the installer** | n/a |
+| 22.04 LTS     | Full Support  | Installer gate on a real 22.04 image + PostgreSQL 14 schema push, migrations and server boot verified; full `install.sh` run on a booted host pending |
+| 22.10 / 23.04 / 23.10 | **Rejected by the installer** (interim releases) | n/a |
 | 24.04 LTS     | Full Support  | **Fully Tested** |
 | 24.04.1       | Full Support  | Tested         |
 | 24.04.2       | Full Support  | Tested         |
@@ -161,11 +163,34 @@ The PostgreSQL database is fully compatible across Ubuntu versions. No special m
 | 26.04 LTS     | Full Support  | Installer gate + PostgreSQL 18 schema push, migrations, fresh-DB smoke and server boot verified; full `install.sh` run on a booted host pending |
 
 `install.sh`'s `check_ubuntu` is the single source of truth and it accepts
-**24.04 LTS and 26.04 LTS, and nothing else** — an explicit list, not a floor. This table once said "Full Support / Tested" for 20.04 and 22.04
-while the installer exited on both — an operator reading it would have provisioned
-a host the install refuses. TimescaleDB, glibc and the Node 22 packages are the
-reason; `EXSIEM_ALLOW_UNSUPPORTED_OS=1` exists for CI images and is not a
-supported production path.
+**22.04 LTS, 24.04 LTS and 26.04 LTS, and nothing else** — an explicit list, not a floor. This table
+once said "Full Support / Tested" for 20.04 and 22.04 while the installer exited
+on both — an operator reading it would have provisioned a host the install
+refuses. It then said "Rejected" for 22.04 for as long as that was true. Both
+directions are the same failure: the table has to say what `check_ubuntu` does.
+20.04 remains rejected. `EXSIEM_ALLOW_UNSUPPORTED_OS=1` exists for CI images and
+is not a supported production path.
+
+## What was verified on 22.04
+
+Ubuntu 22.04 LTS (Jammy Jellyfish) had been rejected since the support list was
+first written, for "TimescaleDB / glibc / Node version mismatches". Each of
+those was re-checked against a real `ubuntu:22.04` image before the release was
+put back on the list, and the one real difference — PostgreSQL 14 instead of 16
+— was exercised against a live server:
+
+| Item | 22.04 ships | Result |
+|---|---|---|
+| `/etc/os-release` | `ID=ubuntu`, `VERSION_ID="22.04"`, `VERSION_CODENAME=jammy` | `check_ubuntu()` accepts it on the real image; `_ubuntu_codename` resolves `jammy` |
+| PostgreSQL | **14** (`postgresql` 14+238 in the 22.04 archive) | Against a live PostgreSQL **14.24**: `npm run db:push` created **150 tables** and applied **44** ledgered migrations, an immediate re-run was fully idempotent, and `node dist/index.js` booted to `/api/health` → `{"status":"healthy"}` with **no SQL error anywhere in the boot log** (1,328 correlation rules and 1,068 data fields seeded, 197 tables after boot) |
+| Node.js | NodeSource serves the release-agnostic `nodistro` channel | No per-codename channel to miss; the tarball fallback needs glibc ≥ 2.28 |
+| glibc | **2.35** | Clears Node 22's 2.28 floor with room to spare — this was never the blocker |
+| nginx | **1.18.0** | Takes the `listen 443 ssl http2;` form the installer writes. (`http2 on;`, the form nginx 1.25.1+ prefers, would have been a syntax error here — the installer does not use it) |
+| Base tooling | `git rsync curl iproute2 sudo openssl psmisc msitools` | Every package the installer declares exists in the 22.04 archive, at the versions listed by `apt-cache policy` on the real image |
+| TimescaleDB | not verified | packagecloud.io was unreachable from the environment this was checked in, so whether Timescale publishes a `jammy` channel carrying `timescaledb-2-postgresql-14` is **not established here**. It is optional: a missing channel or package is reported by name and the install continues on plain PostgreSQL. `jammy` deliberately has no previous-LTS fallback — `focal` is out of standard support and its builds target PostgreSQL 12 |
+
+**Not verified on 22.04:** a full `install.sh` run on a booted 22.04 host
+(apt, systemd, nginx and PM2 end to end), and TimescaleDB, as above.
 
 ## What was verified on 26.04
 
