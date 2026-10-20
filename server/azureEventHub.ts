@@ -35,9 +35,9 @@
  * the platform's existing `azure` parser (logParsers.parseAzureLog, reached through
  * logGate → parseLogLine) claims it and produces exactly the same normalized row an
  * Azure record gets when it arrives over syslog or /api/logs/ingest. This module
- * deliberately does NOT fork a second Azure normalization; the fields it derives
- * itself (level/category/sourceIp/user/hostname) are FALLBACKS for records the parser
- * declines. Both paths agree on the rule fixed in release 2.739.0: `source` is a short
+ * deliberately does NOT fork a second Azure normalization; the sourceIp and user it
+ * derives itself are the record's own and win their columns, the parser fills what
+ * they leave empty (Ingest D4), and its level/category are what the gate starts from. Both paths agree on the rule fixed in release 2.739.0: `source` is a short
  * vendor token, and the **short resource name** — not the full ~120-char ARM path —
  * goes on `hostname`. Putting the ARM path on `source` made every VM/vault/tenant its
  * own group on the `?groupBy=source` analytics endpoints, so "azure produced N events"
@@ -893,10 +893,11 @@ function composeAzureSummary(rec: Record<string, any>, ref: AzureResourceRef): s
  * to parseLogLine, whose JSON branch hands Azure-shaped objects to the platform's
  * `azure` parser — so a record delivered over Event Hub is normalized by the SAME
  * code, into the SAME fields, as one delivered over syslog or /api/logs/ingest.
- * The values computed here (level/category/sourceIp/user/hostname) are the FALLBACK
- * layer processIngestedLogs applies when the parser declines the record or leaves a
- * field empty (`gate.parsedFields.X ?? log.X`), which is what covers the categories
- * with no ARM envelope — AKS kube-audit inner payloads, custom AppInsights streams.
+ * The sourceIp and user computed here are the record's own: processIngestedLogs lets
+ * them win their columns and the parser fill what they leave empty (receivedRowColumns,
+ * Ingest D4); level/category are what the gate starts from. That is also what covers
+ * the categories with no ARM envelope — AKS kube-audit inner payloads, custom
+ * AppInsights streams.
  */
 export function azureRecordToLog(
   rec: Record<string, any>,

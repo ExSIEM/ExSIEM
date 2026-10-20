@@ -229,7 +229,7 @@ import { registerWebhookRoutes } from './routes/webhooks';
 import { registerReportTemplateRoutes } from './routes/reportTemplates';
 import { registerGeoipRoutes } from './routes/geoip';
 import { normalizeLog } from './logNormalizer';
-import { pushedLogRow, gatedPushedRow } from './lib/pushIngestRow';
+import { pushedLogRow, gatedPushedRow, receivedRowColumns } from './lib/pushIngestRow';
 import { registerForwarderLegacyWindowRoutes } from './routes/forwarderLegacyWindow';
 // Shared route helpers (upload config + SSRF guards) — moved to
 // server/routes/shared.ts so the extracted domain modules can use them too.
@@ -1431,13 +1431,21 @@ async function resolveIngestTenant(req: any): Promise<string | null> {
 export interface IngestableLog {
   timestamp: Date; source: string; level: "error" | "warn" | "info" | "debug";
   category: string; message: string; rawPayload: any;
-  // Transport-normalized fields. Parsers remain authoritative when they derive a
-  // value from the raw message, but a structured transport (agent, OTLP, webhook)
-  // must not lose valid values merely because the generic parser has no matching
-  // textual pattern to extract.
+  // The record's own typed fields, as the receiver read them from the sender's
+  // structured record (an ECS source.ip in a Beats document, a HEC event field,
+  // an OTLP attribute, CloudTrail's sourceIPAddress). They win their columns;
+  // the gate's parse of the message fills what the record left empty, and the
+  // two documents merge leaf by leaf (receivedRowColumns, Ingest D4 in
+  // docs/EXNORM.md). Never the sender's own address: that is `posterIp`.
   sourceIp?: string; user?: string; destinationIp?: string;
   port?: number; protocol?: string; action?: string;
+  iocs?: string[];
   normalizedPayload?: any;
+  // The sender's own address (the shipper's TCP peer, the HTTP poster, the
+  // OTLP exporter): a fallback behind the record's and the parser's source
+  // address, never a structured source (D6) — a Beats shipper's address on
+  // every event it forwards would label every SSH failure with the log host.
+  posterIp?: string;
   // Optional caller-assigned UUID for the persisted security_logs row. When set,
   // processIngestedLogs uses it instead of minting one internally, so the caller
   // can pre-link the event elsewhere (e.g. an agent-detection alert's
@@ -1537,20 +1545,19 @@ export async function processIngestedLogs(
     // Honor a caller-assigned id (F-002): the agent-detection path pre-mints the
     // UUID so its promoted alert/offense can reference this exact stored row.
     const logId = log.id ?? randomUUID();
+    // Ingest D4 (docs/EXNORM.md): the record's own typed fields win their
+    // columns, the parser fills what the record left empty, the two documents
+    // merge leaf by leaf, the sender's address is a fallback, and an
+    // agent-relayed syslog line keeps its canonical header parse (F-003) —
+    // receivedRowColumns, on the merge the generic and batch routes share. The
+    // gate's parse used to win here (`gate.parsedFields.x ?? log.x`), so a
+    // conflicting address in a Beats, HEC, OTLP or agent record's text silently
+    // replaced the address the record itself carried.
+    const cols = receivedRowColumns(log, gate);
     const entry = {
       id: logId,
-      tenantId, source: log.source, level: gate.level, category: sc?.category ?? gate.category, message: gate.message,
-      timestamp: log.timestamp,
-      sourceIp: gate.parsedFields.sourceIp ?? log.sourceIp,
-      destinationIp: gate.parsedFields.destinationIp ?? log.destinationIp,
-      user: gate.parsedFields.user ?? log.user,
-      action: gate.parsedFields.action ?? log.action,
-      // Carry parser-derived fields when available, otherwise preserve the
-      // structured transport's normalized values. This makes agent, webhook and
-      // OTLP records searchable on the same first-class fields as syslog events.
-      port: gate.parsedFields.port ?? log.port,
-      protocol: gate.parsedFields.protocol ?? sc?.protocol ?? log.protocol,
-      iocs: gate.parsedFields.iocs,
+      tenantId, source: log.source, timestamp: log.timestamp,
+      ...cols,
       sourceAgentType: ingestSource,
       // Preserve the enrolled agent UUID end to end (per-log override wins, else
       // the call-level agent id) so agent-origin rows retain source_agent_id for
@@ -1558,13 +1565,6 @@ export async function processIngestedLogs(
       sourceAgentId: (log as any).sourceAgentId ?? sourceAgentId,
       ingestBatchId: batchId,
       rawPayload: rp,
-      // Parser-derived ECS remains authoritative, but merge transport-supplied
-      // normalized data so structured events retain fields the text parser cannot
-      // infer (for example agent destination IP, process, and custom metadata).
-      normalizedPayload: {
-        ...(log.normalizedPayload && typeof log.normalizedPayload === "object" ? log.normalizedPayload : {}),
-        ...(gate.normalizedPayload && typeof gate.normalizedPayload === "object" ? gate.normalizedPayload : {}),
-      },
     };
     if (useQueue) {
       queueRows.push(entry);
@@ -1580,7 +1580,7 @@ export async function processIngestedLogs(
     kafkaBatch.push({ tenantId, line: gate.message, receivedAt: log.timestamp.toISOString(), ingestSource });
     aiClassifier.enqueueFireAndForget({
       id: logId, tenantId, message: gate.message, level: gate.level,
-      source: log.source, category: gate.category, sourceIp: gate.parsedFields.sourceIp ?? log.sourceIp,
+      source: log.source, category: cols.category, sourceIp: cols.sourceIp,
     });
   }));
   // Durable enqueue is awaited: if Postgres is down it THROWS, so the caller
@@ -2410,10 +2410,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const rejected = rawEvents.length - valid.length;
       const logs = valid.map((ev) => {
         const n = fromOcsf(ev);
+        // The whole row the reader computed — port, protocol, action, the IOCs
+        // and the ECS document rebuilt from the OCSF entities — not three fields
+        // of it (Ingest D4): an imported event used to lose all of those unless
+        // the text parser re-extracted them from an OCSF title.
         return {
           timestamp: n.timestamp, source: n.source, level: n.level, category: n.category,
           message: n.message, rawPayload: n.rawPayload,
           sourceIp: n.sourceIp, user: n.user, destinationIp: n.destinationIp,
+          port: n.port, protocol: n.protocol, action: n.action, iocs: n.iocs, normalizedPayload: n.normalizedPayload,
         };
       });
       let accepted = 0, dropped = 0;
@@ -6577,7 +6582,9 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         // canonical fields here so a syslog line is stored identically by transport.
         // Parse the PRI-intact original (agent forwards it as metadata.raw) so the
         // real facility/severity and the syslog3164/5424 parser resolve.
-        let normalizedSourceIp: string | undefined = entry?.sourceIp;
+        const normalizedSourceIp: string | undefined = entry?.sourceIp;
+        // The relay sender's address is a fallback behind the record's and the parser's (D6), never the event's source.
+        let posterIp: string | undefined;
         let syslogCanonical: { category: string; parserUsed: string; protocol: string; facility: number; severity: number; appName: string; hostname: string } | undefined;
         {
           const m = /^syslog:(.+)$/.exec(source);
@@ -6589,15 +6596,15 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
               message = canonical.message;
               category = canonical.category;
               timestamp = canonical.timestamp; // the syslog HEADER timestamp wins over now()
-              normalizedSourceIp = normalizedSourceIp ?? canonical.sourceIp;
+              posterIp = canonical.sourceIp;
               syslogCanonical = {
                 category: canonical.category, parserUsed: canonical.parserUsed, protocol: canonical.protocol,
                 facility: canonical.facility, severity: canonical.severity, appName: canonical.appName, hostname: canonical.hostname,
               };
             } else {
-              // Not a real syslog header — keep the sender IP as the source IP
-              // so attribution still matches the direct path's sender fallback.
-              normalizedSourceIp = normalizedSourceIp ?? m[1];
+              // Not a real syslog header — the sender IP is still the fallback the
+              // direct listener applies behind the parser's address.
+              posterIp = m[1];
             }
           }
         }
@@ -6637,6 +6644,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
           const rawPayload = {
             ...metadata,
             ...(normalizedSourceIp ? { sourceIp: normalizedSourceIp } : {}),
+            ...(posterIp ? { posterIp } : {}),
             ...(destinationIp ? { destinationIp } : {}),
             ...(user ? { user } : {}),
             ...(action ? { action } : {}),
@@ -6654,7 +6662,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
           };
           gatedEntries.push({
             id: preLogId, timestamp, source, level, category, message,
-            sourceIp: normalizedSourceIp, destinationIp, user, action, protocol, port,
+            sourceIp: normalizedSourceIp, posterIp, destinationIp, user, action, protocol, port,
             rawPayload, normalizedPayload, syslog: syslogCanonical,
           });
 
@@ -19724,7 +19732,8 @@ Be specific, actionable, and concise. Use security terminology.`;
           return res.status(200).json({ partialSuccess: {} });
         }
         const batchId = randomUUID();
-        const withIp = entries.map((e) => ({ ...e, sourceIp: e.sourceIp ?? req.ip }));
+        // The exporter's own address is a fallback (posterIp), never the record's source (D6, Ingest D4).
+        const withIp = entries.map((e) => ({ ...e, posterIp: req.ip }));
         // Label the producing collector when it names itself. security_logs has
         // carried a `bindplane` source_agent_type all along and nothing ever set
         // it — every OTLP producer landed as the literal string "otlp", so
@@ -19786,7 +19795,8 @@ Be specific, actionable, and concise. Use security terminology.`;
           return res.status(200).json({ partialSuccess: {} });
         }
         const batchId = randomUUID();
-        const withIp = entries.map((e) => ({ ...e, sourceIp: e.sourceIp ?? req.ip }));
+        // The exporter's own address is a fallback (posterIp), never the record's source (D6, Ingest D4).
+        const withIp = entries.map((e) => ({ ...e, posterIp: req.ip }));
         const result = await processIngestedLogs(withIp, tenantId, batchId, "otlp");
         return sendOtlpAck(res, result, "metrics", (m) => routeLog.warn(`${m} (tenant ${tenantId})`)); // same split as /v1/logs (audit M-03)
       } catch (error: any) {
@@ -19836,7 +19846,8 @@ Be specific, actionable, and concise. Use security terminology.`;
           return res.status(200).json({ partialSuccess: {} });
         }
         const batchId = randomUUID();
-        const withIp = entries.map((e) => ({ ...e, sourceIp: e.sourceIp ?? req.ip }));
+        // The exporter's own address is a fallback (posterIp), never the record's source (D6, Ingest D4).
+        const withIp = entries.map((e) => ({ ...e, posterIp: req.ip }));
         const result = await processIngestedLogs(withIp, tenantId, batchId, "otlp");
         return sendOtlpAck(res, result, "traces", (m) => routeLog.warn(`${m} (tenant ${tenantId})`)); // same split as /v1/logs (audit M-03)
       } catch (error: any) {

@@ -29,7 +29,10 @@ export interface HttpIngestLog {
   category: string;
   message: string;
   rawPayload: any;
+  /** The record's own source address, read from the event; never the poster's. */
   sourceIp?: string;
+  /** The HTTP poster's address: a fallback the pipeline applies last (Ingest D4). */
+  posterIp?: string;
 }
 
 // ── Body classification ──────────────────────────────────────────────────────
@@ -165,7 +168,7 @@ export function eventToLog(ev: any, reqIp: string | undefined): HttpIngestLog | 
     const sniff = sniffLineSource(message);
     return {
       timestamp: lineEventTime(message), source: sniff.source, level: "info",
-      category: sniff.category, message, rawPayload: { raw: ev }, sourceIp: reqIp,
+      category: sniff.category, message, rawPayload: { raw: ev }, posterIp: reqIp,
     };
   }
 
@@ -183,7 +186,8 @@ export function eventToLog(ev: any, reqIp: string | undefined): HttpIngestLog | 
       category: String(ev.sourcetype ?? "http"),
       message,
       rawPayload: ev,
-      sourceIp: _firstIpish(ev.src_ip, ev.sourceIp, ev.client_ip, ev.src) ?? reqIp,
+      sourceIp: _firstIpish(ev.src_ip, ev.sourceIp, ev.client_ip, ev.src),
+      posterIp: reqIp,
     };
   }
 
@@ -202,7 +206,8 @@ export function eventToLog(ev: any, reqIp: string | undefined): HttpIngestLog | 
     category: String(ev.sourcetype ?? "hec"),
     message,
     rawPayload: ev,
-    sourceIp: _firstIpish((eObj as any).src_ip, fields.src_ip, ev.host) ?? reqIp,
+    sourceIp: _firstIpish((eObj as any).src_ip, fields.src_ip, ev.host),
+    posterIp: reqIp,
   };
 }
 
@@ -265,7 +270,7 @@ export function rawLineToLog(
     category: q.sourcetype ? String(q.sourcetype) : sniff.category,
     message: line,
     rawPayload: { raw: line, ...(q.host ? { host: String(q.host) } : {}) },
-    sourceIp: reqIp,
+    posterIp: reqIp,
   };
 }
 

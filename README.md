@@ -9293,6 +9293,9 @@ same way, through ExNorm: nested ECS objects (`source.ip`, `source.port`, `user.
 `host.name`) and every declared spelling (`src_ip`, `dst_port`, `username`) land in the typed
 columns and in the normalized document, the record's own value wins over what the text parser
 finds in `message`, and `raw`, when an entry carries one, is the line the parser reads.
+The same holds on every receiver — Beats, HEC, OTLP, the agent, the OCSF importer and the
+cloud pollers: a record's own fields win their columns, the parser fills what the record left
+empty, and a shipper's or poster's own address is only a fallback behind both.
 
 > **Paused / disabled sources.** Ingestion against a disabled log source is
 > rejected with **HTTP 503** (`Log source is disabled`). This is expected,

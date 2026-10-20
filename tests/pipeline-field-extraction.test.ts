@@ -149,15 +149,20 @@ async function main(): Promise<void> {
     ok(/metadata\?\.process/.test(agentPush),
       "…and preserves process metadata into the ECS tree, which is what makes process: searchable");
 
-    // A transport value must never overwrite a parser-derived one: the parser
-    // read the actual message, the transport only declared a field.
-    const writer = routes.slice(routes.indexOf("sourceIp: gate.parsedFields.sourceIp"), routes.indexOf("sourceIp: gate.parsedFields.sourceIp") + 1500);
-    for (const f of ["destinationIp", "user", "action", "port"]) {
-      ok(new RegExp(`${f}: gate\\.parsedFields\\.${f} \\?\\?`).test(writer),
-        `the writer prefers the parser's ${f} and falls back to the transport's, not the other way round`);
+    // The record's own value wins its column and the parser fills what the record
+    // left empty (Ingest D4, docs/EXNORM.md): the writer is receivedRowColumns on
+    // the merge the generic and batch routes share. It used to be the other way
+    // round, and a conflicting address in the text replaced the record's.
+    ok(/const cols = receivedRowColumns\(log, gate\);/.test(routes), "processIngestedLogs builds its columns with receivedRowColumns");
+    const merge = read("server/lib/pushIngestRow.ts");
+    for (const f of ["user", "action", "port", "protocol"]) {
+      ok(new RegExp(`${f}: row\\.${f} \\?\\? gate\\.parsedFields\\.${f}`).test(merge),
+        `the merge prefers the record's ${f} and falls back to the parser's, not the other way round`);
     }
-    ok(/\.\.\.\(log\.normalizedPayload[\s\S]{0,160}\.\.\.\(gate\.normalizedPayload/.test(writer),
-      "…and merges the ECS trees with the parser's winning on conflict");
+    ok(/sourceIp: preferStructuredIp\(row\.sourceIp, gate\.parsedFields\.sourceIp\)/.test(merge) && /destinationIp: preferStructuredIp\(row\.destinationIp, gate\.parsedFields\.destinationIp\)/.test(merge),
+      "…the addresses through preferStructuredIp (a malformed structured value never blanks the column)");
+    ok(/normalizedPayload: mergeNormalizedPayload\(gate\.normalizedPayload, mergeNormalizedPayload\(columnsDocument\(log\), log\.normalizedPayload\)\)/.test(merge),
+      "…and merges the ECS trees leaf by leaf with the record's winning on conflict, the record's typed fields in the document too");
   }
 
   console.log(`\n${failed === 0 ? "✅" : "❌"} pipeline-field-extraction: ${passed} passed, ${failed} failed`);

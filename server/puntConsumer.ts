@@ -38,6 +38,16 @@ type IngestFn = (
  */
 let _puntStarted = false;
 
+/**
+ * The punted line's receive time, or now. processIngestedLogs calls
+ * `timestamp.toISOString()` on every row, so a missing or unparseable
+ * receivedAt used to throw inside its Promise.all and fail the whole chunk.
+ */
+function receivedAt(v: unknown): Date {
+  const d = typeof v === "string" || typeof v === "number" ? new Date(v) : new Date();
+  return Number.isNaN(d.getTime()) ? new Date() : d;
+}
+
 export async function startPuntConsumer(ingest: IngestFn): Promise<void> {
   if (!PUNT_ON) return;
   if (!kafka.isEnabled) {
@@ -61,7 +71,7 @@ export async function startPuntConsumer(ingest: IngestFn): Promise<void> {
           source: value.ingestSource || "go-punt",
           level: "info",       // gateLog re-derives from the real parse
           category: "general",
-          timestamp: value.receivedAt ? new Date(value.receivedAt) : undefined,
+          timestamp: receivedAt(value.receivedAt),
           rawPayload: { puntedFrom: "go-processor" },
         }],
         tenantId, randomUUID(), "kafka-punt",

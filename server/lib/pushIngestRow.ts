@@ -254,3 +254,61 @@ export function gatedPushedRow(row: StructuredRowLike, gate: GateVerdictLike): G
     normalizedPayload: mergeNormalizedPayload(gate.normalizedPayload, row.normalizedPayload),
   };
 }
+
+/**
+ * The document a record's typed fields imply — `source.ip` for its source
+ * address, `destination.port` for its port (the column is the destination
+ * port whenever one is known), and so on — so a receiver that fills columns
+ * but builds no document (Beats, HEC, OTLP, the pollers) still stores a
+ * document a long-range predicate can find the row by. Only present fields;
+ * never the sender's address.
+ */
+export function columnsDocument(row: StructuredRowLike): Record<string, unknown> {
+  const doc: Record<string, unknown> = {};
+  if (row.sourceIp) doc.source = { ip: row.sourceIp };
+  if (row.destinationIp || row.port !== undefined) {
+    doc.destination = { ...(row.destinationIp ? { ip: row.destinationIp } : {}), ...(row.port !== undefined ? { port: row.port } : {}) };
+  }
+  if (row.user) doc.user = { name: row.user };
+  if (row.action) doc.event = { action: row.action };
+  if (row.protocol) doc.network = { protocol: row.protocol };
+  return doc;
+}
+
+/** What a receiver's row carries beyond the structured fields: the sender's own address, and an agent-relayed syslog line's canonical header parse. */
+export interface ReceivedRowLike extends StructuredRowLike {
+  /** The shipper's TCP peer, the HTTP poster, the OTLP exporter: a fallback only (D6). */
+  posterIp?: string;
+  /** The canonical parse of an agent-relayed syslog line (F-003). */
+  syslog?: { category: string; protocol: string } | null;
+}
+
+/**
+ * The typed columns of a received row — Ingest D4 in docs/EXNORM.md, the merge
+ * processIngestedLogs runs for Beats, HEC, OTLP, the agent, the OCSF importer,
+ * file_watch and the pollers. It used to be the gate's own (`gate.parsedFields.x
+ * ?? log.x`), so a conflicting address in a record's text replaced the address
+ * the record carried, and three receivers' sender-address fallbacks sat in
+ * `sourceIp` where the flip would have promoted them to structured sources.
+ *
+ *   - gatedPushedRow: the record's value wins, the parser fills what it left
+ *     empty, the documents merge leaf by leaf — and the record's typed fields
+ *     are in the document too (columnsDocument), beneath any document the
+ *     receiver built.
+ *   - The sender's address is a fallback behind the record's and the
+ *     parser's, never a structured source (D6).
+ *   - An agent-relayed syslog line keeps its canonical category and listener
+ *     protocol over the gate's re-derivation (F-003), unless the record itself
+ *     states a protocol.
+ */
+export function receivedRowColumns(log: ReceivedRowLike, gate: GateVerdictLike): GatedPushedRow {
+  const gated = gatedPushedRow(log, gate);
+  const sc = log.syslog ?? undefined;
+  return {
+    ...gated,
+    category: sc?.category ?? gated.category,
+    protocol: log.protocol ?? sc?.protocol ?? gate.parsedFields.protocol,
+    sourceIp: gated.sourceIp ?? log.posterIp,
+    normalizedPayload: mergeNormalizedPayload(gate.normalizedPayload, mergeNormalizedPayload(columnsDocument(log), log.normalizedPayload)),
+  };
+}

@@ -913,9 +913,12 @@ export function beatsDocToLog(doc: Record<string, unknown>, peerIp: string): Ing
       : doc,
     // ECS source.ip is the network peer the EVENT describes (e.g. an SSH client),
     // which is the analytically useful address. The beat's own TCP address is only
-    // a fallback — using it unconditionally would label every event with the
-    // shipper host and destroy source-IP analytics.
-    sourceIp: firstString(dig(doc, "source.ip"), dig(doc, "client.ip")) ?? peerIp,
+    // a fallback, carried as posterIp so the pipeline applies it behind the
+    // record's and the parser's addresses (Ingest D4) — it used to sit in
+    // sourceIp, where a record-first merge would have labelled every event the
+    // shipper forwarded with the shipper host and destroyed source-IP analytics.
+    sourceIp: firstString(dig(doc, "source.ip"), dig(doc, "client.ip")),
+    posterIp: peerIp,
     destinationIp: firstString(dig(doc, "destination.ip"), dig(doc, "server.ip")),
     user: firstString(
       dig(doc, "user.name"),

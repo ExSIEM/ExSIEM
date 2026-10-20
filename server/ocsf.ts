@@ -234,6 +234,8 @@ export interface NormalizedFromOcsf {
   threatScore?: number;
   iocs?: string[];
   rawPayload: any;
+  /** The ECS document rebuilt from the OCSF entities (ocsfMappings.rebuildEcs). */
+  normalizedPayload?: Record<string, unknown>;
 }
 
 /** Parse one OCSF event into an ExSIEM-normalized log. Never throws; a malformed

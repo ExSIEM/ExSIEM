@@ -6484,7 +6484,7 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/export interface RelayedSyslogNorm/.test(sw) && /parserUsed:/.test(sw) && /facility:/.test(sw),
     "syslogWorker.ts normalizeRelayedSyslog must return the full canonical parse (parserUsed/facility/…) — F-003");
   const rt = stripComments(readRouteSource());
-  ok(/syslog\?: \{/.test(rt) && /sc\?\.category \?\? gate\.category/.test(rt),
+  ok(/syslog\?: \{/.test(rt) && /sc\?\.category \?\? gated\.category/.test(stripComments(read("server/lib/pushIngestRow.ts"))) && /const cols = receivedRowColumns\(log, gate\);/.test(rt),
     "routes.ts processIngestedLogs must prefer the canonical syslog fields over gate re-derivation — F-003");
   ok(/timestamp = canonical\.timestamp/.test(rt),
     "routes.ts agent path must apply the syslog header timestamp (not now()) — F-003");
@@ -7707,23 +7707,21 @@ function goCaseWords(src: string, probe: string): string[] {
   const sw = read("server/syslogWorker.ts");
   ok(/normalizedPayload = normalizeParsedLine\(p as any, undefined, syslog\.raw\)/.test(sw),
     "syslogWorker: the parse-ok branch must build the ECS tree worker-side");
-  const rt = readRouteSource();
-  // Two shapes attach it, and both must keep the GATE's tree: the direct
-  // assignment, and the merge processIngestedLogs uses so a structured
-  // transport's own ECS fields (agent destination, process) survive alongside
-  // the parser's — the parser's spread last, so it wins on conflict (B57
-  // AGENT-001). The requirement is unchanged: both ingest paths attach it. Only
-  // the accepted spelling is widened, and the gate tree is still required inside
-  // each — a path that drops it matches neither shape.
-  // Since Ingest D2 (docs/EXNORM.md) the generic route and the batch route
-  // attach it through the merge they share, gatedPushedRow, whose own text is
-  // pinned here so the gate tree cannot leave by that door either; the spread
-  // in processIngestedLogs is the remaining direct shape.
-  const sharedMergeKeepsGateTree = /normalizedPayload: mergeNormalizedPayload\(gate\.normalizedPayload, row\.normalizedPayload\)/.test(stripComments(read("server/lib/pushIngestRow.ts")));
-  const directShapes = (rt.match(/normalizedPayload: (gate\.normalizedPayload|\{[\s\S]{0,240}?gate\.normalizedPayload)/g) || []).length;
+  // Every ingest path must keep the GATE's tree in the stored document, so a
+  // structured transport's own ECS fields (agent destination, process) survive
+  // alongside the parser's (B57 AGENT-001). The requirement is unchanged; the
+  // shapes that satisfy it are pinned below.
+  // Since Ingest D2 and D4 (docs/EXNORM.md) every path attaches it through the
+  // merge they share — gatedPushedRow for the generic and batch routes,
+  // receivedRowColumns (on gatedPushedRow) for processIngestedLogs — whose own
+  // text is pinned here so the gate tree cannot leave by that door either.
+  const merge = stripComments(read("server/lib/pushIngestRow.ts"));
+  const sharedMergeKeepsGateTree = /normalizedPayload: mergeNormalizedPayload\(gate\.normalizedPayload, row\.normalizedPayload\)/.test(merge)
+    && /normalizedPayload: mergeNormalizedPayload\(gate\.normalizedPayload, mergeNormalizedPayload\(columnsDocument\(log\), log\.normalizedPayload\)\)/.test(merge);
   const genericViaShared = /const gated = gatedPushedRow\(log, gate\);/.test(read("server/routes.ts"));
+  const pipelineViaShared = /const cols = receivedRowColumns\(log, gate\);/.test(read("server/routes.ts"));
   const batchViaShared = /const gated = gatedPushedRow\(row, gate\);/.test(read("server/routes/socOperations.ts"));
-  ok(directShapes >= 1 && sharedMergeKeepsGateTree && genericViaShared && batchViaShared,
+  ok(sharedMergeKeepsGateTree && genericViaShared && pipelineViaShared && batchViaShared,
     "routes: processIngestedLogs, /api/logs/ingest and /api/logs/ingest/batch must attach gate.normalizedPayload to the entry");
   const ss = read("server/syslogServer.ts");
   ok((ss.match(/normalizedPayload: e\.normalizedPayload/g) || []).length >= 2,

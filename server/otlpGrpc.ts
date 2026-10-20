@@ -364,7 +364,8 @@ export function startOtlpGrpcServer(deps: OtlpGrpcDeps): void {
         if (entries.length === 0) { reply(stream, GRPC.OK, undefined, encodeResponse(0, "")); return; }
 
         const batchId = randomUUID();
-        const withIp = entries.map((e) => ({ ...e, sourceIp: e.sourceIp ?? remoteIp }));
+        // The exporter's own address is a fallback (posterIp), never the record's source (D6, Ingest D4).
+        const withIp = entries.map((e) => ({ ...e, posterIp: remoteIp }));
         const result = await deps.ingest(withIp, tenantId, batchId, "otlp");
         // Same contract as the HTTP lanes: backpressure loss is a RETRYABLE
         // refusal (UNAVAILABLE, which is what an OTLP exporter retries), policy
