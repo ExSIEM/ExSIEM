@@ -404,7 +404,7 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects access to Windows Credential Manager for harvesting stored credentials.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vaultcmd.*list|cmdkey.*list|CredEnumerate|Windows.*Vault.*access|credential.*manager.*dump|\\bSharpDPAPI)" },
+      { field: "message", operator: "regex", value: "(?i)(vaultcmd.*list|cmdkey.*list|CredEnumerate|Windows.*Vault.*access|credential.*manager.*dump|\\bSharpDPAPI|PasswordVault\\b[^\\n]{0,60}(RetrieveAll|Retrieve|FindAllByResource)|Windows\\.Security\\.Credentials)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -475,7 +475,7 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects use of steganography tools to hide data within images or files for covert exfiltration.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bsteghide|\\bopenstego|\\bstegsolve|stegano.*tool|snow.*steganograph|exiftool.*embed.*data|invoke-steg)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bsteghide|\\bopenstego|\\bstegsolve|stegano.*tool|snow.*steganograph|exiftool.*embed.*data|invoke-steg|Invoke-PSImage\\b|\\bcloakify\\b|\\bzsteg\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1178,7 +1178,7 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects disabling of macOS Gatekeeper or System Integrity Protection (SIP), which removes key security controls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(csrutil.*disable|spctl.*--master-disable|Gatekeeper.*disabled|SIP.*disabled|csrutil.*status.*disabled|sudo.*spctl.*global-disable)" },
+      { field: "message", operator: "regex", value: "(?i)(csrutil.*disable|spctl.*--master-disable|Gatekeeper.*disabled|SIP.*disabled|csrutil.*status.*disabled|sudo.*spctl.*global-disable|xattr[^\\n]{0,40}-d[^\\n]{0,20}com\\.apple\\.quarantine|spctl[^\\n]{0,20}--add\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1356,7 +1356,7 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects use of Windows Remote Management (WinRM) for lateral movement, particularly from unusual source hosts.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(WinRM.*lateral|Enter-PSSession.*remote|Invoke-Command.*ComputerName|Evil-WinRM|winrm.*unauthori[sz]ed.*source)" },
+      { field: "message", operator: "regex", value: "(?i)(WinRM.*lateral|Enter-PSSession.*remote|Invoke-Command.*ComputerName|Evil-WinRM|winrm.*unauthori[sz]ed.*source|\\bwsmprovhost\\.exe)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

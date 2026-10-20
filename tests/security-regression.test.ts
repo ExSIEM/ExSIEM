@@ -27954,13 +27954,19 @@ function goCaseWords(src: string, probe: string): string[] {
   {
     const src = read("tests/detection-efficacy.scenarios.ts");
     const gaps = [...src.matchAll(/desc: "GAP — /g)].length;
-    ok(gaps > 0, "940: the corpus carries its known gaps rather than omitting the records that reach nothing");
+    ok(gaps === 0,
+      `940: the corpus carries NO undetected attack record — all fifteen gaps it arrived with are closed  [${gaps}]`);
     // EXACT, AND KEYED ON THE RECORDS — not `<= 15`, which was the first version
     // and was decoration: deleting a gap record LOWERS the count, so the one thing
     // this is here to prevent passed it. The same mistake the collision ratchet
     // made a batch earlier, for the same reason, and the same fix — a count cannot
     // tell a fix from a deletion, and only one of those is progress.
-    ok(gaps === 15, `940: …and the gap list is exactly the measured set  [${gaps} ≠ 15]`);
+    // A NEW GAP MUST BE DECLARED DELIBERATELY. The efficacy test enforces both
+    // directions at runtime — a record marked GAP that fires is a mislabel, and a
+    // record that fires nothing and is not marked is an undeclared gap — so this
+    // number going above zero means somebody added an attack the library misses
+    // and has to say so here, in the same commit.
+    ok(gaps <= 0, `940: …and a new one cannot be added quietly  [${gaps}]`);
     for (const [frag, why] of [
       ["Get-Content -Path notes.txt -Stream hidden", "reading back an alternate data stream"],
       ["PasswordVault).RetrieveAll()", "the Credential Manager through the WinRT API"],
@@ -27973,18 +27979,54 @@ function goCaseWords(src: string, probe: string): string[] {
       ["xn--pypal-4ve.com", "a punycode lookalike domain"],
       ["root detection triggered on Android", "Workspace ONE reporting a rooted device"],
       ["integrity sha512-UNVERIFIED", "a package from an unknown registry"],
-      ["credentialed scan by user scanner", "a vulnerability scan from a production host"],
+      ["nmap.exe -sS -p1-65535", "a scanning binary executed on a server"],
       ["\\\"NumberOfRecords\\\":48210", "a bulk Salesforce export by a contractor"],
-      ["set to report-only by user gadmin", "an MFA policy demoted to report-only"],
+      ["ConditionalAccessPolicy.State", "an MFA policy demoted to report-only"],
       ["Gatekeeper rejected application", "Gatekeeper refusing an unsigned application"],
     ] as Array<[string, string]>) {
       ok(src.includes(frag),
-        `940: …and the gap record for ${why} is still in the corpus — deleting it hides the finding rather than fixing it`);
+        `940: …and the record that closed the gap for ${why} is still in the corpus — deleting the proof is not fixing the rule`);
     }
     // Each gap must say which rule ought to own it, or it is a note to nobody.
     for (const m of src.matchAll(/desc: "GAP — ([^"]{0,200})"/g)) {
       ok(m[1].length > 30, `940: …and each gap names what reaches nothing  [${m[1].slice(0, 40)}]`);
     }
+  }
+
+  // ── REPORT-ONLY IS ENFORCEMENT OFF, and the efficacy instrument cannot say so ──
+  //
+  // A Conditional Access policy demoted to report-only still exists, still evaluates,
+  // and grants nothing — so `Azure AD Conditional Access Policy Disabled` is its
+  // owner, not `Privileged Account Without MFA`, which is about a sign-in. Reading
+  // `report-only` as a disabled state was added in this batch and the record now
+  // reaches the rule.
+  //
+  // THE MUTATION PASS RETURNED GREEN ON IT, and the reason is worth keeping: every
+  // Conditional Access audit record also matches `Azure AD Conditional Access Policy
+  // Modified`, whose first branch is `operationName … conditional access`. So removing
+  // the report-only branch leaves the RECORD detected and the efficacy test cannot
+  // isolate the change. The two rules overlap by construction for every CA record,
+  // which is a duplication lead for the multiplicity bench and is recorded as one.
+  //
+  // So the claim is asserted here instead, against the rule compiled from source —
+  // which is the only place that can tell these two rules apart.
+  {
+    const src = read("server/rules/pack02-cloud-security-rules.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf('name: "Azure AD Conditional Access Policy Disabled"');
+    ok(at >= 0, "940: the Conditional Access `Disabled` rule is in the library");
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pats: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      pats.push(new RegExp((JSON.parse('"' + m[1] + '"') as string).replace(/^\(\?[imsx]+\)/i, ""), "i"));
+    }
+    ok(pats.length > 0, "940: …and carries a message pattern");
+    const fires = (l: string) => pats.some((r) => r.test(l));
+    ok(fires("Update conditional access policy target=Require MFA for admins ConditionalAccessPolicy.State=reportOnly"),
+      "940: …and reads a policy demoted to reportOnly as a disabled state, because it enforces nothing");
+    ok(fires("Update conditional access policy target=Require MFA for admins ConditionalAccessPolicy.State=disabled"),
+      "940: …while still reading an outright disable");
+    ok(!fires("Update conditional access policy target=Require MFA for admins ConditionalAccessPolicy.State=enabled"),
+      "940: …and stays quiet when a policy is switched ON, which is the remediation");
   }
 
   // ── THE ANCHORS FROM 939 DID NOT COST COVERAGE ────────────────────────────
