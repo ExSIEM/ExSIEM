@@ -154,7 +154,7 @@ docker run -d \
 ## Quickstart (Ubuntu 22.04 / 24.04 / 26.04)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
+curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 The install script:

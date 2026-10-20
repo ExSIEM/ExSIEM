@@ -15,9 +15,9 @@ appVersion: "2.1394.0"
 # No kubeVersion constraint on purpose: `helm template` with no cluster assumes
 # v1.20 and would refuse to render. The chart targets Kubernetes >= 1.25
 # (autoscaling/v2; mixed-protocol LoadBalancer Services need >= 1.26).
-home: https://github.com/Arkus626/ExSIEM-fixed
+home: https://github.com/ExSIEM/ExSIEM-fixed
 sources:
-  - https://github.com/Arkus626/ExSIEM-fixed
+  - https://github.com/ExSIEM/ExSIEM-fixed
 keywords:
   - siem
   - security
@@ -26,4 +26,4 @@ keywords:
   - syslog
 maintainers:
   - name: ExSIEM maintainers
-    url: https://github.com/Arkus626/ExSIEM-fixed
+    url: https://github.com/ExSIEM/ExSIEM-fixed

@@ -148,7 +148,7 @@ For MSSP production deployments on Ubuntu:
 
 ```bash
 # Download the installer (install.sh is the canonical installer; it lives at the repo root)
-curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh -o install.sh
+curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh -o install.sh
 
 # Deploy with HTTPS (bring your own PEM cert + key — e.g. obtained via certbot)
 sudo bash install.sh --tls-cert /etc/ssl/exsiem/fullchain.pem --tls-key /etc/ssl/exsiem/privkey.pem --tls-server-name exsiem.yourdomain.com

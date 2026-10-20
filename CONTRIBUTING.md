@@ -831,18 +831,18 @@ applies each one, treat it as not in force.
 **1. Apply the `main` ruleset, including the pull-request rule.**
 
 ```
-gh api --method POST /repos/Arkus626/ExSIEM-fixed/rulesets \
+gh api --method POST /repos/ExSIEM/ExSIEM-fixed/rulesets \
   --input .github/rulesets/main-ci-gate.json
 # already imported once? update it in place instead:
-#   gh api /repos/Arkus626/ExSIEM-fixed/rulesets --jq '.[] | "\(.id) \(.name)"'
-#   gh api --method PUT /repos/Arkus626/ExSIEM-fixed/rulesets/<id> \
+#   gh api /repos/ExSIEM/ExSIEM-fixed/rulesets --jq '.[] | "\(.id) \(.name)"'
+#   gh api --method PUT /repos/ExSIEM/ExSIEM-fixed/rulesets/<id> \
 #     --input .github/rulesets/main-ci-gate.json
 ```
 
 Verify what is actually live, which is the only thing that counts:
 
 ```
-gh api /repos/Arkus626/ExSIEM-fixed/rulesets/<id> \
+gh api /repos/ExSIEM/ExSIEM-fixed/rulesets/<id> \
   --jq '{enforcement, rules: [.rules[].type], bypass: [.bypass_actors[]?]}'
 ```
 

@@ -8,6 +8,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { KeyRound, ShieldCheck, ShieldOff, ExternalLink, Clock } from "lucide-react";
 import { formatDateTime } from "@/lib/clock";
+import { BRAND_REPO_WIKI } from "@shared/brand";
 
 interface SupportStatus {
   edition?: string;
@@ -217,7 +218,7 @@ export default function LicensePage() {
         {/* Help link */}
         <div className="text-center text-sm text-muted-foreground">
           <a
-            href="https://github.com/Arkus626/ExSIEM-fixed/wiki"
+            href={BRAND_REPO_WIKI}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1 underline underline-offset-2"

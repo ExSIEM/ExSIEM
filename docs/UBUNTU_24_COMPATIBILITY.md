@@ -53,13 +53,13 @@ Ubuntu 24.04.3 detected - Fully supported and tested!
 ### 1. Quick Deploy Script
 ```bash
 # Download and run the installer (install.sh is the canonical installer)
-curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
+curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 ### 2. Ubuntu Install Script
 ```bash
 # Direct Ubuntu installation script (lives at the repo root, not deploy/)
-curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
+curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 ### 3. Docker Deployment

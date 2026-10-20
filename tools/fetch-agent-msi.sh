@@ -65,7 +65,18 @@ DEV_OVERRIDE_TOKEN="yes-i-am-developing-exsiem"
 DEV_UNVERIFIED=0
 if [ "${EXSIEM_MSI_ALLOW_UNVERIFIED:-}" = "$DEV_OVERRIDE_TOKEN" ]; then DEV_UNVERIFIED=1; fi
 # owner/repo the releases live under. Override for a fork or a private mirror.
-RELEASE_REPO="${EXSIEM_RELEASE_REPO:-Arkus626/ExSIEM-fixed}"
+#
+# READ FROM SOURCE, for the same reason the two versions below are: shared/brand.ts
+# is the one place the repository owner is written. This default was its own
+# literal, and it still said `Arkus626` long after the repository moved to the
+# ExSIEM organisation — on the script that downloads a Windows installer, where a
+# stale owner is a redirect away from a repository someone else controls.
+_brand="$here/shared/brand.ts"
+_repo_owner="$(sed -nE 's/^export const BRAND_REPO_OWNER = "([^"]+)";.*/\1/p' "$_brand" 2>/dev/null | head -1)"
+_repo_name="$(sed -nE 's/^export const BRAND_REPO_NAME = "([^"]+)";.*/\1/p' "$_brand" 2>/dev/null | head -1)"
+[ -n "$_repo_owner" ] && [ -n "$_repo_name" ] || {
+  echo "Could not read BRAND_REPO_OWNER/BRAND_REPO_NAME from shared/brand.ts" >&2; exit 1; }
+RELEASE_REPO="${EXSIEM_RELEASE_REPO:-$_repo_owner/$_repo_name}"
 
 # Both versions are READ FROM SOURCE, never restated: the agent version names
 # the asset, the platform version names the release tag.

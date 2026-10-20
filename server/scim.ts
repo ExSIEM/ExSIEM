@@ -25,6 +25,7 @@
  * #StumpIndustriesLLC;)
  */
 import { createHash, randomBytes } from "crypto";
+import { BRAND_REPO_URL } from "@shared/brand";
 
 export const SCIM_USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User";
 export const SCIM_LIST_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
@@ -360,7 +361,12 @@ export function applyScimPatch(body: unknown): ScimPatchChanges {
 export function serviceProviderConfig(baseUrl: string) {
   return {
     schemas: [SCIM_SPC_SCHEMA],
-    documentationUri: "https://github.com/StumpIndustries/ExSIEM/blob/main/docs/USER_MANAGEMENT_GUIDE.md",
+    // An IdP FETCHES this document and shows the link to the administrator
+    // wiring up provisioning, so a wrong repository here is a 404 on their
+    // configuration screen. It named `StumpIndustries/ExSIEM`, a repository
+    // that has never existed under any owner — the vendor name where the owner
+    // belongs. The path is right; only the repository was invented.
+    documentationUri: `${BRAND_REPO_URL}/blob/main/docs/USER_MANAGEMENT_GUIDE.md`,
     patch: { supported: true },
     bulk: { supported: false, maxOperations: 0, maxPayloadSize: 0 },
     filter: { supported: true, maxResults: 200 },

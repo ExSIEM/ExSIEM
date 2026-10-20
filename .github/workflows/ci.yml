@@ -1751,6 +1751,8 @@ jobs:
         run: npx tsx tests/data-export-live-delivery.test.ts
       - name: 'Brand identity (product vs vendor are distinct and pinned to shared/brand.ts; CEF/LEEF/OCSF vendor fields carry the company; the #StumpIndustriesLLC;) tag never reaches a wire field or the licence text)'
         run: npx tsx tests/brand-identity.test.ts
+      - name: 'The repository is named in ONE place (the move to the ExSIEM org updated install.sh and left the update check, the agent-MSI download, the Support/License links, both Go modules and package.json on the old owner)'
+        run: npx tsx tests/one-repository-slug.test.ts
       - name: Shipped correlation-rule regexes are ReDoS-safe (every seeded rule under budget on a 4 KB adversarial input)
         run: npx tsx tests/redos-shipped-rules.test.ts
       - name: Every shipped rule COMPILES (a pattern the shape gate rejects ships enabled and matches nothing — silently)

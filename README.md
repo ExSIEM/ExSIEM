@@ -193,7 +193,7 @@ as not reproducing, with the evidence.
 **Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS, one command** (installs and configures everything, including PostgreSQL, and serves HTTPS from the first boot):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
+curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 `--tls-self-signed` generates a certificate so the first admin's password never
@@ -6283,7 +6283,7 @@ The installer fetches and configures **PostgreSQL** for you — it is **not** bu
 **Ubuntu 22.04 / 24.04 / 26.04 LTS — one command, fully automated:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
+curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 Or from a downloaded copy (extract the release zip first, then run the script with `sudo` — no `chmod +x` needed when you invoke it via `bash`):

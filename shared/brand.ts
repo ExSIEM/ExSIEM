@@ -82,3 +82,45 @@ export const BRAND_HASHTAG = "#StumpIndustriesLLC;)";
 
 /** The licence the whole repository ships under. Matches package.json + LICENSE. */
 export const BRAND_LICENSE = "GPL-2.0-only";
+
+/**
+ * The canonical GitHub repository — owner and name, in ONE place, for the same
+ * reason the product and vendor names are.
+ *
+ * The repository moved from the `Arkus626` user to the `ExSIEM` organisation.
+ * `install.sh` was updated; nothing else was. Twenty-one other places kept the
+ * old owner, and they were not all cosmetic:
+ *
+ *   - `server/updateService.ts` asked the releases API for
+ *     `repos/Arkus626/ExSIEM-fixed/releases/latest`. GitHub serves a redirect
+ *     for a moved repository, so this kept working — until the day the old
+ *     owner creates a repository of that name again, at which point the
+ *     redirect resolves to THAT repository and the update check reads a
+ *     stranger's releases and tells the operator a version is available.
+ *   - `tools/fetch-agent-msi.sh` defaulted `EXSIEM_RELEASE_REPO` to the same
+ *     stale slug, and what it downloads from there is a Windows installer.
+ *   - The Support and License pages linked operators to issues and a wiki
+ *     under an owner that no longer holds the project.
+ *   - `GETTING_STARTED.md` told you to clone from the new owner while `README.md`
+ *     told you to curl from the old one. Two install guides, two answers.
+ *
+ * Everything that can import this does. The places that cannot — install.sh,
+ * which runs before any clone exists, package.json, the Helm chart, .env.example
+ * and the docs — are held to it by tests/one-repository-slug.test.ts, which
+ * reads the value from here and refuses the old owner anywhere in the tree.
+ */
+export const BRAND_REPO_OWNER = "ExSIEM";
+export const BRAND_REPO_NAME = "ExSIEM-fixed";
+
+/** "ExSIEM/ExSIEM-fixed" — the `owner/repo` form the GitHub API and gh use. */
+export const BRAND_REPO_SLUG = `${BRAND_REPO_OWNER}/${BRAND_REPO_NAME}`;
+
+/** The repository's web home. */
+export const BRAND_REPO_URL = `https://github.com/${BRAND_REPO_SLUG}`;
+
+/** Its REST API root, so no caller writes `api.github.com` itself. */
+export const BRAND_REPO_API = `https://api.github.com/repos/${BRAND_REPO_SLUG}`;
+
+/** Where an operator is sent to file something, and to read the wiki. */
+export const BRAND_REPO_ISSUES = `${BRAND_REPO_URL}/issues`;
+export const BRAND_REPO_WIKI = `${BRAND_REPO_URL}/wiki`;

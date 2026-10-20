@@ -16,6 +16,7 @@ import { withSseSessionCheck, platformSseAuth } from "./liveLogBus";
 import { storage } from "./storage";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
 import { createChildLogger } from "./logger";
+import { BRAND_REPO_API } from "@shared/brand";
 
 const log = createChildLogger("update-service");
 
@@ -138,7 +139,7 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
     let response: Response;
     try {
       response = await fetch(
-        "https://api.github.com/repos/Arkus626/ExSIEM-fixed/releases/latest",
+        `${BRAND_REPO_API}/releases/latest`,
         {
           signal: controller.signal,
           headers: {

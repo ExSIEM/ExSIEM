@@ -46,7 +46,18 @@ DB_USER="${EXSIEM_DB_USER:-exsiem_user}"
 DB_PASSWORD=""
 NGINX_AVAILABLE="/etc/nginx/sites-available"
 NGINX_ENABLED="/etc/nginx/sites-enabled"
-GITHUB_REPO="https://github.com/ExSIEM/ExSIEM-fixed.git"
+# The canonical repository, in ONE place. It is cloned from here, the generated
+# exsiem-update and exsiem-rollback scripts are handed the same value through
+# their install-time preambles (the same way APP_PORT is), and the issue link in
+# the failure message is built from it. It used to be written out with its own
+# literal in three places in this file, plus once more as an issues URL: the move
+# from the Arkus626 user to the ExSIEM organisation updated install.sh and left
+# twenty-one other places behind (see shared/brand.ts, which is now the one
+# place the owner is written, and tests/one-repository-slug.test.ts, which holds
+# this file to it). Three copies in one file is how that starts.
+GITHUB_SLUG="ExSIEM/ExSIEM-fixed"
+GITHUB_REPO="https://github.com/${GITHUB_SLUG}.git"
+GITHUB_ISSUES="https://github.com/${GITHUB_SLUG}/issues"
 MIN_DISK_GB=10
 MIN_RAM_MB=2048
 
@@ -341,7 +352,7 @@ on_error() {
         print_error "  3. Validate state:  sudo bash ${INSTALL_DIR:-/opt/exsiem}/tools/validate-install.sh"
         print_error "  4. Auto-fix gaps:   sudo bash ${INSTALL_DIR:-/opt/exsiem}/tools/validate-install.sh --fix"
     fi
-    print_error "  5. File an issue:   https://github.com/ExSIEM/ExSIEM-fixed/issues"
+    print_error "  5. File an issue:   ${GITHUB_ISSUES}"
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] [FATAL] Installation failed on line $1" >> "$INSTALL_LOG"
 }
 trap 'on_error $LINENO' ERR
@@ -4369,6 +4380,10 @@ BACKUP_ROOT="${UPDATE_STATE_DIR}"
 # Without this the health-check URL becomes 'http://127.0.0.1:/api/health'
 # (empty port) and every update would falsely fail the health check.
 APP_PORT="${APP_PORT}"
+# Same reason as APP_PORT: the clone below lives inside the single-quoted
+# UPDATEEOF heredoc, so the repository has to be baked in at install time. It
+# was a second literal copy of the URL at the top of this file.
+GITHUB_REPO="${GITHUB_REPO}"
 EOF
     cat >> "$_upd" <<'UPDATEEOF'
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
@@ -4612,7 +4627,7 @@ if [[ -z "$SRC_DIR" ]]; then
     # post-merge/post-checkout; the others close the exec vectors that live in
     # repository configuration rather than in hooks.
     _git_safe=(git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c credential.helper= -c protocol.ext.allow=never)
-    "${_git_safe[@]}" clone --depth 1 "https://github.com/ExSIEM/ExSIEM-fixed.git" "$_stage" 2>/dev/null \
+    "${_git_safe[@]}" clone --depth 1 "$GITHUB_REPO" "$_stage" 2>/dev/null \
         || die "Could not clone from GitHub (the repo may be private). Download the new release and re-run:  sudo exsiem-update --source /path/to/ExSIEM-fixed-main"
     # The rollback point is the commit we are LEAVING, read from the install tree
     # without git (see _head_commit). What we just cloned is where we are going,
@@ -5069,6 +5084,8 @@ INSTALL_DIR="\${EXSIEM_INSTALL_DIR:-${INSTALL_DIR}}"
 BACKUP_ROOT="${UPDATE_STATE_DIR}"
 SERVICE="exsiem"
 APP_PORT="${APP_PORT}"
+# Baked in for the same reason — ROLLBACKEOF below is single-quoted.
+GITHUB_REPO="${GITHUB_REPO}"
 EOF
     cat >> "$_rb" <<'ROLLBACKEOF'
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; NC='\033[0m'
@@ -5187,7 +5204,7 @@ if [[ -n "$COMMIT" ]]; then
         chmod 700 "$_rb_stage_root"
         _rb_stage="$_rb_stage_root/repo"
         _rb_git=(git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c credential.helper= -c protocol.ext.allow=never)
-        if "${_rb_git[@]}" clone --no-checkout "https://github.com/ExSIEM/ExSIEM-fixed.git" "$_rb_stage" 2>/dev/null \
+        if "${_rb_git[@]}" clone --no-checkout "$GITHUB_REPO" "$_rb_stage" 2>/dev/null \
            && "${_rb_git[@]}" -C "$_rb_stage" checkout --detach "$COMMIT" 2>/dev/null \
            && [[ -f "$_rb_stage/package.json" && -d "$_rb_stage/server" ]]; then
             # Same exclusions the update's sync uses: customer state stays put.

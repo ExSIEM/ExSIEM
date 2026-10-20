@@ -7,13 +7,13 @@
   },
   "description": "ExSIEM — a free and open source multi-tenant SIEM/XDR platform for MSSPs and security operations centers.",
   "author": "Stump Industries, LLC",
-  "homepage": "https://github.com/Arkus626/ExSIEM-fixed#readme",
+  "homepage": "https://github.com/ExSIEM/ExSIEM-fixed#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Arkus626/ExSIEM-fixed.git"
+    "url": "git+https://github.com/ExSIEM/ExSIEM-fixed.git"
   },
   "bugs": {
-    "url": "https://github.com/Arkus626/ExSIEM-fixed/issues"
+    "url": "https://github.com/ExSIEM/ExSIEM-fixed/issues"
   },
   "type": "module",
   "license": "GPL-2.0-only",
