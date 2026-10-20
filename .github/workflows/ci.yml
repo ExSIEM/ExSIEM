@@ -490,6 +490,8 @@ jobs:
       # with the whitelist boundary pinned so this never becomes path traversal.
       - name: Catalog fields resolve in the rule engine (condition/groupBy/uniqueField per built-in field)
         run: npx tsx tests/catalog-fields-rule-resolution.test.ts
+      - name: 'A rule condition on an inherited member name (__proto__, constructor, toString) threw inside the compiled matcher on every event, and the loop dropped every single-event rule after it'
+        run: npx tsx tests/a-rule-field-never-reads-the-prototype-chain.test.ts
       # The Categories KPI on the Data Fields page counts the whole catalog,
       # not the filtered/render-capped subset (v86 audit V86-002: 8 shown, 23
       # persisted).
