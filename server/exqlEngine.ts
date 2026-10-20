@@ -78,7 +78,6 @@
 
 import { regexTest, regexMayMatch } from "./lib/regexPrefilter";
 import { db } from "./db";
-import { createHash } from "crypto";
 import {
   securityLogs, alerts, offenses, uebaAnomalies, uebaUserProfiles, iocEntries,
   networkAssets, correlationRules, users, soarPlaybooks, agents, tenants,
@@ -90,7 +89,7 @@ import { pipelineComputedFieldNames } from "./exqlComputedFields";
 import { SECURITY_LOG_DB_FIELDS, LOG_GROUPABLE_FIELDS } from "./exqlLogColumns";
 import { dbColName, fieldSqlExpr } from "./exqlFieldSql";
 import { ungroupableKeyFindings, emptyBucketWarning } from "./exqlGroupKeyWarnings";
-import { hydratePayloadFields, payloadFieldRefs, readPayloadPath, isAggregatableJsonbPath, jsonbNumericExpr, dottedFieldEnd } from "./exqlPayloadFields";
+import { hydratePayloadFields, payloadFieldRefs, readPayloadPath, isAggregatableJsonbPath, jsonbNumericExpr } from "./exqlPayloadFields";
 import { computedSortSampleWarning } from "./exqlComputedSort";
 import { groupTopRare, countOrSum } from "./exqlComputedGrouping";
 import { parseTimeRange, resolveTimeRange, buildTimeRange, EXQL_PIPE_FIRST_RX, type ExqlTimeRange } from "./exqlTimeWindow";
@@ -102,15 +101,13 @@ import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
 import { eq, and, or, desc, asc, sql, gte, lte, ne, ilike, not, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { escapeLike } from "./storage";
-import { isSafeRegex } from "./customParserEngine";
 import { clickhouse, CH_RAW_TTL_DAYS } from "./clickhouseClient";
 import { canonicalIpVariants } from "./threatIntelHub";
-import { ECS_DOTTED_FIELD_FAMILIES, DOTLESS_NON_SCALAR_CATALOG_FIELDS, canonicalCatalogFieldName } from "./dataFieldCatalog";
-import { EXNORM_FIELDS, resolveExNormField, isExNormCanonical } from "@shared/exnorm";
+import { EXNORM_FIELDS, resolveExNormField } from "@shared/exnorm";
 // The field normaliser and the eval expression evaluator, moved out whole to
 // keep this module under the size ratchet. See server/exqlExpr.ts.
-import { MAX_REGEX_LEN, EXQL_MAX_EVAL_STR, JSONB_PATH_RE, ALLOWED_EXQL_FIELDS,
-         safeRegex, ipv4ToInt, safeField, normalizeField, tokenizeExpr, exprFunction } from "./exqlExpr";
+import { JSONB_PATH_RE, ALLOWED_EXQL_FIELDS, safeRegex, safeField,
+         normalizeField, tokenizeExpr, exprFunction } from "./exqlExpr";
 
 // Stays here: a result-size cap for mvexpand, not part of the evaluator.
 const EXQL_MAX_MV_ROWS = 100_000;
