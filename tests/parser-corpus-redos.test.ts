@@ -187,23 +187,42 @@ async function main() {
     const v = parseInt(maxBytesMatch[1], 10);
     ok(v > 0 && v <= 65536, `_MAX_PARSE_BYTES bounds line length to a safe cap (${v} ≤ 65536)`);
   }
-  const runMatch = src.match(/const\s+LONG_UNBROKEN_RUN\s*=\s*\/\[\^\\s\]\{(\d+),\}\//);
-  ok(!!runMatch, "LONG_UNBROKEN_RUN delimiter-free-run guard is defined");
-  if (runMatch) {
-    const thr = parseInt(runMatch[1], 10);
-    ok(thr > 0 && thr <= 2048, `LONG_UNBROKEN_RUN threshold bounds the O(n²) window (${thr} ≤ 2048)`);
+  // The guard used to be `const LONG_UNBROKEN_RUN = /[^\s]{2048,}/` tested
+  // inline, and these three checks pinned that spelling. It was refactored into
+  // a hand-rolled linear scan — which is BETTER, because a `[^\s]{2048,}`
+  // regex is itself in the class of patterns this file exists to police — and
+  // the three checks went red on the improvement while the behavioural half
+  // below stayed green. So find the guard by what it DOES: the short-circuit
+  // that returns `parserUsed: "raw-oversized-token"`, whatever it is called.
+  const guardName = /if \(([A-Za-z_][A-Za-z0-9_]*)\([^)]*\)\) \{[\s\S]{0,900}?parserUsed: "raw-oversized-token"/.exec(src)?.[1] ?? "";
+  ok(guardName !== "", `the delimiter-free-run guard is identifiable from its short-circuit (${guardName || "NOT FOUND"})`);
+  const limitMatch = src.match(/const\s+_?LONG_RUN_LIMIT\s*=\s*(\d+)/)
+    ?? src.match(/const\s+LONG_UNBROKEN_RUN\s*=\s*\/\[\^\\s\]\{(\d+),\}\//);
+  ok(!!limitMatch, "…and its threshold is a named constant");
+  if (limitMatch) {
+    const thr = parseInt(limitMatch[1], 10);
+    ok(thr > 0 && thr <= 2048, `the delimiter-free-run threshold bounds the O(n²) window (${thr} ≤ 2048)`);
   }
-  // Ordering: within parseLogLineInternal, the truncation + LONG_UNBROKEN_RUN
-  // short-circuit must appear before the vendor parser chain (the exported
-  // parseLogLine dispatcher that follows it). Use source offsets.
+  // The scan itself must stay regex-free: the whole point of replacing the
+  // old `[^\s]{2048,}` literal was that a quantified negated class over an
+  // adversarial line is the hazard, not the cure.
+  if (guardName) {
+    const guardBody = new RegExp(`function ${guardName}\\b[\\s\\S]*?\\n\\}`).exec(src)?.[0] ?? "";
+    ok(guardBody !== "", `${guardName}'s body is readable`);
+    ok(guardBody !== "" && !/\/[^/\n]*\{\d+,\}?[^/\n]*\//.test(guardBody),
+      `${guardName} finds the run without a quantified regex of its own`);
+  }
+  // Ordering: within parseLogLineInternal, the truncation and the guard must
+  // both precede the vendor parser chain (the exported parseLogLine dispatcher
+  // that follows it). Anchored on the guard's CALL, found above.
   const fnStart = src.indexOf("function parseLogLineInternal");
   const truncIdx = src.indexOf("_MAX_PARSE_BYTES", fnStart);
-  const guardIdx = src.indexOf("LONG_UNBROKEN_RUN.test", fnStart);
+  const guardIdx = guardName ? src.indexOf(`${guardName}(`, fnStart) : -1;
   const exportIdx = src.indexOf("export function parseLogLine(", fnStart);
   ok(fnStart >= 0 && truncIdx > fnStart && guardIdx > truncIdx,
-    "line truncation precedes the LONG_UNBROKEN_RUN short-circuit inside parseLogLineInternal");
+    "line truncation precedes the delimiter-free-run short-circuit inside parseLogLineInternal");
   ok(guardIdx > 0 && exportIdx > guardIdx,
-    "LONG_UNBROKEN_RUN short-circuit runs before the vendor parser chain / parseLogLine dispatcher");
+    "the short-circuit runs before the vendor parser chain / parseLogLine dispatcher");
 
   // ── C. Behavioral proof on adversarial lines ───────────────────────────────
   console.log("\n── C. parseLogLine() stays fast on adversarial input ──");
@@ -264,7 +283,7 @@ async function main() {
   // that literal is quadratic on a `\w`-dense run with no '=', which is real but
   // unreachable, and failing a linear-literal gate on an unreachable input is
   // how a gate gets its budget raised instead of its finding read.
-  const C4_MAX_LEN = runMatch ? parseInt(runMatch[1], 10) : 2048;
+  const C4_MAX_LEN = limitMatch ? parseInt(limitMatch[1], 10) : 2048;
   const C4_LENGTHS = [16, 32, 64, 128, 256, 512, 1024, C4_MAX_LEN].filter((n) => n <= C4_MAX_LEN);
   // Each shape must be able to reach some literal's nest; a battery that cannot
   // enter the loop it is testing proves nothing about that loop.

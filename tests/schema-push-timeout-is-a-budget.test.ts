@@ -30,7 +30,7 @@
  * Run:
  *   npx tsx tests/schema-push-timeout-is-a-budget.test.ts
  */
-import { execFileSync } from "child_process";
+import { execFileSync, spawnSync } from "child_process";
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
@@ -135,13 +135,23 @@ _dk_timeout=1800
 _redacted_url="postgresql://exsiem_user:***@localhost:5432/exsiem_db"
 DB_HOST=localhost; DB_PORT=5432; DB_NAME=exsiem_db; DB_USER=exsiem_user
 INSTALL_DIR=/opt/exsiem; SERVICE_USER=exsiem
+EXSIEM_TMPDIR="${dir}"
 ${branch.replace(/^\s+/, "")}
 `;
     writeFileSync(join(dir, "f.sh"), prog);
-    let out = "";
-    try { execFileSync("bash", [join(dir, "f.sh")], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); }
-    catch (e: any) { out = String(e?.stdout ?? "") + String(e?.stderr ?? ""); }
+    // Every variable the extracted branch reads must be defined here, because
+    // it runs under `set -u`: an undefined one aborts the shell PART WAY
+    // through, so the first message is emitted and the rest are not, and the
+    // assertions below then read as the installer having dropped them.
+    // EXSIEM_TMPDIR is the live case — 2.1389.0 moved the push log off a fixed
+    // /tmp path into it, and this harness went red on a correct change with
+    // nothing to say why. (install-schema-step-preserves-indexes had the same
+    // gap, from the same commit.)
+    const run = spawnSync("bash", [join(dir, "f.sh")], { encoding: "utf8" });
+    const out = String(run.stdout ?? "") + String(run.stderr ?? "");
     console.log(out.trim().split("\n").map((l) => "    " + l).join("\n"));
+    ok(!/unbound variable|command not found/.test(out),
+      `the extracted branch ran to completion${/unbound variable|command not found/.test(out) ? ` — the shell said: ${(out.match(/.*(?:unbound variable|command not found).*/) ?? [""])[0].trim().slice(0, 110)}` : ""}`);
 
     ok(/TIMED OUT after 1800s/.test(out), "the message names the ceiling that was actually in force");
     ok(/large, not broken|still introspecting/i.test(out),

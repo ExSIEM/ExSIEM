@@ -164,6 +164,52 @@ const RESEED = ARGS.includes("--reseed");
     for (const d of detected) console.log(`  ✓ ${d.technique} — ${d.desc}`);
   }
 
+  // ── THE GAP LABELS HAVE TO BE TRUE ─────────────────────────────────────────
+  //
+  // Fourteen records in this corpus are marked `GAP —`: real attacks that reach
+  // NOTHING, kept deliberately so the backlog is visible rather than omitted. A
+  // label like that is a factual claim about the library, and the batch that
+  // introduced them got one wrong — a punycode lookalike domain was filed as a gap
+  // while two rules were in fact catching it. The claim was false in the flattering
+  // direction for the label and the unflattering direction for the product, and
+  // nothing would have caught it, because the gate that counted the gaps could not
+  // run the matcher.
+  //
+  // This check belongs here, where detection has ALREADY been computed for every
+  // scenario, so it cannot be decoration: both directions are enforced.
+  //
+  //   · a scenario marked GAP that fires is MISLABELLED — delete the marker and
+  //     say which rule owns it;
+  //   · a scenario that fires nothing and is NOT marked is an UNDECLARED gap —
+  //     someone added an attack the library misses and said nothing about it.
+  //
+  // The one exception is listed by name, with its reason, rather than by a count.
+  const KNOWN_UNDECLARED_MISSES = new Set([
+    // Withdrawn ground: the rule that owned this needs a home-country reference set,
+    // which this product does not hold. Recorded in the release that withdrew it.
+    "MFA method registered from an unexpected country",
+  ]);
+  {
+    const isGap = (d: string) => d.startsWith("GAP —");
+    const mislabelled = detected.filter((s) => isGap(s.desc));
+    // `missed` entries have had their line rewritten for the report, so match on desc.
+    const undeclared = missed.filter((s) => !isGap(s.desc) && !KNOWN_UNDECLARED_MISSES.has(s.desc));
+    if (mislabelled.length || undeclared.length) {
+      console.error("\n❌ the GAP labels do not match what the library actually does.");
+      for (const s of mislabelled) {
+        console.error(`   MISLABELLED — marked GAP but DETECTED: ${s.technique} — ${s.desc.slice(0, 110)}`);
+      }
+      for (const s of undeclared) {
+        console.error(`   UNDECLARED  — reaches nothing and is not marked GAP: ${s.technique} — ${s.desc.slice(0, 110)}`);
+      }
+      console.error("\n   A gap marker is a claim about coverage. Fix the rule, or fix the label.");
+      process.exit(1);
+    }
+    const gaps = SCENARIOS.filter((s) => isGap(s.desc)).length;
+    console.log(`\n  known gaps carried deliberately: ${gaps} — every one verified to reach nothing, and every`);
+    console.log(`  record that reaches nothing verified to be declared.`);
+  }
+
   // Gate: this is a protection floor. Ratchet it up as coverage improves; never
   // let it fall. A SIEM that misses most of these is not protecting anyone.
   const FLOOR = Number(process.env.EFFICACY_FLOOR ?? "1527");
