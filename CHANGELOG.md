@@ -3,6 +3,88 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1396.0] - 2026-10-20
+
+### All fifteen known gaps closed
+
+The corpus arrived at this batch carrying fifteen records marked `GAP —`: real attacks that
+reached **nothing** in the library, kept and printed as MISSED on every run so the backlog stayed
+visible. All fifteen are now closed. Efficacy **1527/1542 → 1541/1542**; the one remaining miss is
+the pre-existing withdrawn MFA-location ground, which needs a home-country reference set this
+product does not hold.
+
+Almost every gap was the same defect, and it is the defect this library keeps producing: **the
+rule asked the log to narrate the alert's own conclusion.**
+
+| rule | wanted the log to say | what the record actually states |
+|---|---|---|
+| Nginx / Apache Config File Modified | `nginx\.conf.*modified` | the auditd watch key on `/etc/nginx` |
+| WinRM Lateral Movement | `WinRM.*lateral` | `wsmprovhost.exe`, which only the target host sees |
+| UAC Bypass via EventViewer / fodhelper | `eventvwr.*uac.*bypass` | the auto-elevating binary and its integrity level |
+| UAC Bypass via DLL Hijacking | `…dll.*drop.*unsigned` | Sysmon `ImageLoaded` with `signed: false` under System32 |
+| OneNote Embedded Attachment Execution | `OneNote.*spawn.*cmd` | the parent image and the `Exported` attachment path |
+| Alternate Data Streams Abuse | the write only | also `Get-Content -Stream`, the stream being read back |
+| Credential Manager / Windows Vault Access | `vaultcmd` | also the WinRT `PasswordVault` class, which needs no binary |
+| Steganography Tool Usage | steghide, openstego | also `Invoke-PSImage`, `cloakify`, `zsteg` |
+| Jailbroken/Rooted Device | `rooted.*device` | Workspace ONE writes "root detection triggered" |
+| Suspicious Package Install | the `--registry` flag | the install **result** and `integrity=UNVERIFIED` |
+| macOS Gatekeeper or SIP Disabled | the control switched off | also `xattr -d com.apple.quarantine`, the per-app escape |
+| Salesforce Data Export | `bulk.*export.*non-admin` | the event type and the row count, in JSON |
+| Conditional Access Policy Disabled | `disabled`, `deleted`, `off` | also `reportOnly` — enforcement off, policy intact |
+
+### Two of the fixes were not fixes, and are reported as that
+
+**The Conditional Access change is correct and could not be isolated.** A policy demoted to
+report-only still exists, still evaluates and grants nothing, so `Azure AD Conditional Access
+Policy Disabled` is its owner — not `Privileged Account Without MFA`, which is about a sign-in.
+The record reaches the rule. But the mutation pass returned **GREEN**: removing the branch left the
+record detected, because every Conditional Access audit record also matches `Azure AD Conditional
+Access Policy Modified`, whose first branch is `operationName … conditional access`. The efficacy
+instrument therefore cannot tell the two rules apart, so the claim is asserted against the rule
+compiled from source, where it can. The overlap is a duplication lead for the multiplicity bench
+and is recorded as one.
+
+**The vulnerability-scanner branch was reverted.** It changed nothing, because `Network
+Enumeration - nmap / Masscan` already owns an nmap execution — and a second alert for one scan is
+exactly the duplication the multiplicity bench exists to prevent. What remains of `Vulnerability
+Scanner Running from Production Host` is unreachable as named: "from a production host" is a
+question about an asset inventory this product does not hold, the same missing capability already
+named for the home-country and asset/domain reference sets. The limitation is written at the rule,
+which is now a withdrawal candidate. The record stays in the corpus, because it legitimately
+proves the rule that *does* own the event.
+
+### The gap labels now have to be true
+
+A `GAP —` marker is a factual claim about coverage, and the batch that introduced the markers got
+one wrong: a punycode lookalike domain was filed as a gap while `Connection to Newly Registered
+Domain` and `Business Email Compromise Setup` were both catching it. Nothing would have caught
+that, because the gate counted the gaps and **could not run the matcher**.
+
+`tests/detection-efficacy.test.ts` now enforces both directions, in the place where detection has
+already been computed for every scenario, so it cannot be decoration:
+
+* a scenario marked `GAP` that **fires** is a mislabel — delete the marker and name the rule;
+* a scenario that fires **nothing** and is not marked is an **undeclared** gap.
+
+The single exception is listed by name with its reason rather than hidden inside a count.
+
+That cross-check is also what makes every closed gap self-policing: reverting any one of the
+rewrites turns its record into an undeclared gap and the test exits non-zero. Twelve of fourteen
+mutations proved red that way, the thirteenth through the gate, and the fourteenth is the branch
+that got reverted.
+
+### Three of the records were wrong too
+
+Two used `ChildImage`, which Sysmon does not emit — real Process Create names the child in `Image`
+and the parent in `ParentImage`, so those records were never the shape the parser or the rules
+read. The macOS one described a Gatekeeper override in prose of my own invention; it now carries
+the command an operator actually runs.
+
+**Measured:** efficacy 1541/1542 (floor 1527) · false positives 0.00% over 103,500 clean events,
+zero clean-bucket alerts · threshold false positives 0 with the positive control FIRED ·
+multiplicity 1.40 at 1,404 detected · PROVEN 832, NOISY 0, DEAD 0, UNTESTED 479 · collision
+ratchet holding at 12 · parser universe 1,695/0 · gate 13,445 passed, 0 failed · tsc clean.
+
 ## [2.1395.0] - 2026-10-20
 
 ### Fixed

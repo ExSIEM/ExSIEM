@@ -16,7 +16,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects bulk data exports from Salesforce by users not authorized for data export operations.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Salesforce[^\\n]{0,100}bulk[^\\n]{0,100}export[^\\n]{0,100}non-admin|Salesforce[^\\n]{0,100}report[^\\n]{0,100}download[^\\n]{0,100}large|SFDC[^\\n]{0,100}data[^\\n]{0,100}export[^\\n]{0,100}unauthori[sz]ed|Salesforce[^\\n]{0,100}API[^\\n]{0,100}bulk[^\\n]{0,100}query[^\\n]{0,100}suspicious)" },
+      { field: "message", operator: "regex", value: "(?i)(Salesforce[^\\n]{0,100}bulk[^\\n]{0,100}export[^\\n]{0,100}non-admin|Salesforce[^\\n]{0,100}report[^\\n]{0,100}download[^\\n]{0,100}large|SFDC[^\\n]{0,100}data[^\\n]{0,100}export[^\\n]{0,100}unauthori[sz]ed|Salesforce[^\\n]{0,100}API[^\\n]{0,100}bulk[^\\n]{0,100}query[^\\n]{0,100}suspicious|EventType[\\s:=\\\"]{1,4}(?:ReportExport|BulkApi|MassDataExport)[^\\n]{0,200}NumberOfRecords[\\s:=\\\"]{1,4}\\d{4,})" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -91,6 +91,15 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects vulnerability scanning tools executing from production servers, which is abnormal and may indicate attacker reconnaissance.",
     ruleType: "pattern_match",
     conditions: [
+      // UNSERVICEABLE AS NAMED, and measured rather than asserted. Every branch asks
+      // the record to say the host was "production", which is a question about an asset
+      // inventory this product does not hold — the same missing capability already named
+      // for the home-country and asset/domain reference sets. A branch reading the
+      // scanning BINARY executing was written and then REVERTED: the mutation pass showed
+      // it changed nothing, because `Network Enumeration - nmap / Masscan` already owns
+      // that event, and a second alert for one nmap run is the duplication the
+      // multiplicity bench exists to prevent. What is left here is unreachable by design
+      // until an inventory can say which host a scanner belongs on. Withdrawal candidate.
       { field: "message", operator: "regex", value: "(?i)(nessus.*prod.*server|openvas.*production.*host|tenable.*exec.*prod|qualys.*scanner.*unexpected.*host|nmap.*production.*server.*exec)" },
     ],
     ruleLogic: { threshold: 1 },
