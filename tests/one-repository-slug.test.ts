@@ -16,8 +16,11 @@
  *     stale slug, and what it fetches from there is a Windows installer.
  *   - The Support and License pages sent operators to issues and a wiki under
  *     an owner that no longer holds the project.
- *   - Both Go add-on modules declared `github.com/Arkus626/exsiem-fixed/…`,
- *     which `go get` cannot resolve — wrong owner AND wrong case.
+ *   - Both Go add-on modules declared a module path under the old owner
+ *     (`Arkus626/exsiem-fixed/…` on the GitHub host), which `go get` cannot
+ *     resolve — wrong owner AND wrong case. (Quoted here as a bare slug: this
+ *     file's own hosted-URL scan rightly refuses a `github.com/<old owner>`
+ *     spelling even in prose, and did so to this header.)
  *   - `GETTING_STARTED.md` said clone from the new owner while `README.md` said
  *     curl from the old one. Two install guides, two answers.
  *
@@ -34,7 +37,7 @@ import { readFileSync, existsSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BRAND_REPO_OWNER, BRAND_REPO_NAME, BRAND_REPO_SLUG, BRAND_REPO_URL, BRAND_REPO_API, BRAND_REPO_ISSUES, BRAND_REPO_WIKI } from "@shared/brand";
+import { BRAND_REPO_OWNER, BRAND_REPO_NAME, BRAND_REPO_SLUG, BRAND_REPO_URL, BRAND_REPO_API, BRAND_REPO_ISSUES } from "@shared/brand";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");

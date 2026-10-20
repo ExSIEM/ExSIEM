@@ -1232,7 +1232,7 @@ dependency actually answered — a configured-but-unreachable Redis reads
 
 | Variable | Default | Description |
 |---|---|---|
-| `BEATS_ENABLED` | `true` | Listen for Filebeat/Winlogbeat (Lumberjack v1/v2). |
+| `BEATS_ENABLED` | `true` in the code; **`false` in a new `.env`** | Listen for Filebeat/Winlogbeat (Lumberjack v1/v2). Since the 2.1388.0 assessment (EXSIEM-108-001) `install.sh` writes `BEATS_ENABLED=false` into a fresh `.env`, because with none of the three controls below set the listener accepts events from any sender; `sudo bash install.sh --enable-beats` writes `true` (and opens 5044 in ufw), and an upgrade keeps the value the `.env` already had — an `.env` that predates the line keeps the listener on. The variable absent, the code's default is on. |
 | `BEATS_PORT` / `BEATS_BIND` | `5044` / `0.0.0.0` | Listener address. |
 | `BEATS_SHARED_TOKEN` / `BEATS_TOKEN_FIELD` | (none) / `exsiem_token` | Optional per-event token the shipper must carry (`fields.exsiem_token`). Unset, the listener is unauthenticated — bind it to a trusted network. With none of `BEATS_SHARED_TOKEN`, `BEATS_TLS_CLIENT_CA` or `BEATS_REQUIRE_SOURCE_MATCH` set, the boot log carries a `SECURITY:` warning naming the open listener and those three ways to close it (or `BEATS_ENABLED=false`). |
 | `BEATS_REQUIRE_TOKEN` | `0` | Set to `1` to refuse events that carry no valid token even when `BEATS_SHARED_TOKEN` is unset (setting the token implies it). One of this, `BEATS_SHARED_TOKEN`, `BEATS_TLS_CLIENT_CA` or `BEATS_REQUIRE_SOURCE_MATCH` silences the boot-time `SECURITY:` warning about an open listener. |

@@ -665,6 +665,8 @@ jobs:
         run: npx tsx tests/metrics-unauthenticated-boot-refusal.test.ts
       - name: An open Beats listener (on by default, no token/mTLS/source-match) and a missing-HTTPS production boot are named where an operator looks
         run: npx tsx tests/beats-unauthenticated-boot-warning.test.ts
+      - name: A throttled sign-in says when to try again (the auth limiter's 429 showed as "Login failed")
+        run: npx tsx tests/a-throttled-login-says-when-to-retry.test.ts
       # tests/mfa-backup-code-atomic.test.ts is NOT run here. It routes its
       # database branch through requireLiveDb, which by design exits NON-ZERO
       # when CI provides no database — so a "source half" step in a job without
@@ -1827,6 +1829,8 @@ jobs:
         run: npx tsx tests/the-code-that-names-the-event-type.test.ts
       - name: Every parser survives a hostile line (all 3,915 parser functions driven directly; parseHAProxyLog was quadratic and the only parser over 1ms on a line)
         run: npx tsx tests/every-parser-survives-a-hostile-line.test.ts
+      - name: The DoS guard was the DoS (the unanchored run-length regex was 81 percent of a 14KB parse; the single pass it is replaced by agrees with it on 4,523 comparisons)
+        run: npx tsx tests/the-dos-guard-was-the-dos.test.ts
       - name: The rule that fired and the file it names (rule.id was empty and all twelve rule.name values were firewall rule numbers; every hash column was empty)
         run: npx tsx tests/the-rule-that-fired-and-the-file-it-names.test.ts
       - name: A cloud record names its tenant (the whole cloud.* section was empty on 3,255 records and CloudTrail stored the AWS account id as a hostname)
@@ -4131,6 +4135,8 @@ jobs:
         run: npx tsx tests/nginx-proxy-hardening.test.ts
       - name: 'No root-written scratch file sits at a predictable path (EXSIEM-108-002: a planted /tmp/drizzle-push.log failed the install; a zero `grep -c` was "0\n0"; PM2 printed its usage banner into the uninstall log)'
         run: npx tsx tests/root-writes-no-predictable-temp-file.test.ts
+      - name: 'A fresh install does not open the Beats listener (EXSIEM-108-001: a new .env gets BEATS_ENABLED=false unless --enable-beats; an upgrade keeps its value; the block builder is executed)'
+        run: npx tsx tests/a-fresh-install-does-not-open-beats.test.ts
       - name: 'install.sh declares every command it shells out to, in ONE list (sudo, openssl and fuser had no guard and were in neither prerequisite list; the online and offline lists had already drifted over msitools)'
         run: npx tsx tests/installer-declares-the-tools-it-shells-out-to.test.ts
       - name: 'A credential in a query string (HEC/webhook ?token=) reaches no access log — nginx logs the path only, the app redacts by key (MEDIUM #11 + sweep)'

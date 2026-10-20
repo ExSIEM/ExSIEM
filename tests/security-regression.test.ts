@@ -6550,7 +6550,9 @@ function goCaseWords(src: string, probe: string): string[] {
   // offline preflight must consume the shared list, and the shared list must
   // carry the tools this assertion was written to protect. Which tools those
   // are is read out of the array rather than restated, so adding one cannot
-  // leave this check behind again.
+  // leave this check behind again. (2.1395.0 repaired the same red by pinning
+  // the four spellings inside the array regex instead; this version keeps the
+  // derived set, because the point of the failure was the copy, not its text.)
   const baseTools = /readonly EXSIEM_BASE_TOOLS=\(([\s\S]*?)\n\)/.exec(inst)?.[1] ?? "";
   const declared = new Set([...baseTools.matchAll(/"([a-z0-9_.+-]+):([a-z0-9_.+-]+)"/g)].map((m) => m[1]));
   ok(/offline_preflight\(\)\s*\{[\s\S]*?_missing_base_tools_labelled/.test(inst),
@@ -7595,7 +7597,10 @@ function goCaseWords(src: string, probe: string): string[] {
   // it then demanded "24.04 LTS and 26.04 LTS" and went red again when 22.04 was
   // re-added on measurement. So read the list out of check_ubuntu and require
   // the doc to name every release in it — a releases line that moves now moves
-  // this check with it, in either direction.
+  // this check with it, in either direction. (2.1395.0 repaired the same red by
+  // pinning the NEW phrase, "Ubuntu 22.04 LTS, 24.04 LTS and 26.04 LTS", which
+  // is the same shape that went stale the first three times — hence reading the
+  // list instead.)
   const supported = [...(/local -a supported=\(([^)]*)\)/.exec(read("install.sh"))?.[1] ?? "")
     .matchAll(/"(\d+\.\d+)"/g)].map((m) => m[1]);
   ok(supported.length >= 2, `check_ubuntu's supported list is readable (${supported.join(", ") || "none"})`);
