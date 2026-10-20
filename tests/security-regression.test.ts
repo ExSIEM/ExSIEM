@@ -6541,7 +6541,12 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/NETWORK_OFFLINE" == "true"[\s\S]{0,220}not installing/.test(inst),
     "install.sh preflight_checks must skip apt-get for missing base tools in --offline mode");
   // offline_preflight must itself account for the base tools it can no longer apt.
-  ok(/offline_preflight\(\)\s*\{[\s\S]*?command -v rsync[\s\S]*?command -v ss/.test(inst),
+  // Since 2.1394.0 the tools live in ONE declared list (EXSIEM_BASE_TOOLS) that
+  // both the online apt-install and offline_preflight read through
+  // _missing_base_tools_labelled — so the pin is on the call and on the list
+  // naming the four, not on four inline `command -v` probes that no longer exist.
+  ok(/offline_preflight\(\)\s*\{[\s\S]*?_missing_base_tools_labelled/.test(inst)
+      && /readonly EXSIEM_BASE_TOOLS=\([\s\S]*?"git:git"[\s\S]*?"rsync:rsync"[\s\S]*?"curl:curl"[\s\S]*?"ss:iproute2"[\s\S]*?\)/.test(inst),
     "install.sh offline_preflight must report missing base tools (git/rsync/curl/ss) — offline can't apt them");
 }
 
@@ -7576,15 +7581,17 @@ function goCaseWords(src: string, probe: string): string[] {
     "docs/UBUNTU_24_COMPATIBILITY.md must state Node.js 22, not the stale Node 20 LTS (F-010)");
   // The phrase this used to demand — "Ubuntu 24.04 LTS or newer" — went stale the
   // other way round, and the gate went red on main for it in 2.1128.0. check_ubuntu
-  // accepts an explicit LIST of LTS releases (24.04 and 26.04) and NOTHING else,
-  // so "or newer" was never the policy and "24.04 LTS only" stopped being it when
-  // 26.04 was opted in. The doc must name both supported releases and promise
-  // neither a floor nor a single release.
-  ok(/Ubuntu 24\.04 LTS (and|or) 26\.04 LTS/.test(compat)
+  // accepts an explicit LIST of LTS releases and NOTHING else, so "or newer" was
+  // never the policy and "24.04 LTS only" stopped being it when 26.04 was opted
+  // in. 2.1394.0 re-added 22.04 after measuring it (PostgreSQL 14 against the
+  // schema), so the list is three releases now, and this pin went red on main
+  // when the doc moved before it did. The doc must name every supported release
+  // and promise neither a floor nor a single release.
+  ok(/Ubuntu 22\.04 LTS, 24\.04 LTS and 26\.04 LTS/.test(compat)
       && !/Ubuntu 20\.04\+ through 24\.04/.test(compat)
       && !/24\.04 LTS only/.test(compat.replace(/"[^"]*"/g, ""))
       && !/24\.04 LTS or newer/.test(compat.replace(/"[^"]*"/g, "")),
-    "docs/UBUNTU_24_COMPATIBILITY.md must list Ubuntu 24.04 LTS and 26.04 LTS (matches check_ubuntu), not 20.04+, '24.04 only' or 'or newer' (F-010)");
+    "docs/UBUNTU_24_COMPATIBILITY.md must list Ubuntu 22.04 LTS, 24.04 LTS and 26.04 LTS (matches check_ubuntu), not 20.04+, '24.04 only' or 'or newer' (F-010)");
   // Finding the stale phrase turned up the worse defect underneath it: the support
   // matrix listed 20.04 and 22.04 as "Full Support / Tested" while the installer
   // exits on both. An operator reading that table provisions a host the install
