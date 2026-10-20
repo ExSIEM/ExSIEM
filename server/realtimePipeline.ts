@@ -396,7 +396,22 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
     // a negation and suppress an alert. Same monotonicity rule the message/raw
     // widening below follows.
     const rawVal = (log: BatchLogEntry): unknown => {
-      const direct = (log as any)[field];
+      // OWN property only. `log[field]` walks Object.prototype, so a condition
+      // on a prototype name — `__proto__`, `constructor`, `toString`,
+      // `valueOf`, `hasOwnProperty`, `isPrototypeOf`,
+      // `propertyIsEnumerable` — read the INHERITED function and handed it to a
+      // string operator. `contains` and `not_contains` then threw
+      // "lcSearch(...).includes is not a function" INSIDE the compiled matcher,
+      // on every event: 14 combinations measured. The callers of
+      // evaluateLogImmediate catch and warn, so the process survives — and
+      // every single-event rule ordered after the offending one is skipped for
+      // that event, which the loop's own comment calls unrecoverable. The
+      // group-key and rawPayload tiers were already guarded against exactly
+      // this (see resolveEntryField); the condition path was not. The realistic
+      // author of such a rule is someone hunting prototype pollution with
+      // `__proto__ contains` — a rule that broke the pipeline instead of
+      // detecting anything.
+      const direct = ownGet(log as unknown as Record<string, unknown>, field);
       if (direct != null && direct !== "") return direct;
       const resolved = resolveEntryField(log, field);
       return resolved === "" ? direct : resolved;
@@ -407,13 +422,13 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
     // matched everything it was written to exclude (V88-003). The lowered cache
     // still short-circuits the nine standard fields.
     const lcVal = (log: BatchLogEntry, lc: Record<string, string>): string => {
-      const cached = lc[field];
+      const cached = ownGet(lc, field);
       if (cached != null && cached !== "") return cached;
       const v = negationValue(log, field);
       return v === "" ? "" : v.toLowerCase();
     };
     const lcValWide = (log: BatchLogEntry, lc: Record<string, string>): string => {
-      const cached = lc[field];
+      const cached = ownGet(lc, field);
       if (cached != null && cached !== "") return cached;
       const v = rawVal(log);
       return v == null ? "" : String(v).toLowerCase();
@@ -2106,9 +2121,28 @@ function resolveViaExNorm(np: any, field: string): string {
 export function resolveEntryField(entry: any, field: string): string {
   if (!entry || !field) return "";
   const mapped = normalizeGroupByField(field) ?? field;
-  if (ownGet(SECURITY_LOG_COLUMN_MAP, mapped)) {
+  // A column-backed field reads its column — every spelling of it, canonical
+  // dotted name included (2.1390.0: `user` and `user.name` must not give two
+  // answers for one row, and the column is the only surface the long-range
+  // tiers can evaluate). But an EMPTY column is not an answer. This tier used
+  // to `return ""` on one, which short-circuited every tier below it, and the
+  // day the canonical names were routed here that silently took four of the
+  // most common fields in the product with it: an event carrying its value only
+  // at `normalizedPayload.source.ip` — an agent, OTLP or webhook record whose
+  // source_ip column was never filled — resolved `source.ip` to "", so a rule
+  // on it could not fire, and the same for destination.ip, user.name and
+  // log.level. tests/catalog-fields-rule-resolution.test.ts measured it: 13/0
+  // before that change, 9/4 after.
+  //
+  // So an empty column falls through to the PARSER-CHOSEN tiers below, and no
+  // further: rawPayload and labels are vendor-controlled key surfaces, and
+  // letting those answer for a column-backed field is exactly the shadowing the
+  // note above this function forbids — `user=spoofed` in a log line must never
+  // become the group key for the `user` column, full or empty.
+  const columnBacked = ownGet(SECURITY_LOG_COLUMN_MAP, mapped) != null;
+  if (columnBacked) {
     const v = entry[mapped];
-    return v != null && v !== "" ? String(v) : "";
+    if (v != null && v !== "") return String(v);
   }
   // THE OTHER REAL COLUMNS. SECURITY_LOG_COLUMN_MAP lists only the six fields a
   // groupBy may narrow in SQL; it is not the list of columns an event carries.
@@ -2165,6 +2199,8 @@ export function resolveEntryField(entry: any, field: string): string {
       if (s !== "") return s;
     }
   }
+  // A column-backed field stops here, empty. See the note on the column tier.
+  if (columnBacked) return "";
   const rp = entry.rawPayload;
   if (rp && typeof rp === "object") {
     for (const k of [field, mapped, snakeField]) {
@@ -2348,9 +2384,12 @@ export function nonScalarCatalogName(field: string): string | undefined {
 function resolveTrustedEntryField(entry: any, field: string): string {
   if (!entry || !field) return "";
   const mapped = normalizeGroupByField(field) ?? field;
+  // Same correction as resolveEntryField: an empty column is not an answer, and
+  // this resolver already stops above the vendor-controlled tiers, so falling
+  // through costs nothing it was protecting.
   if (ownGet(SECURITY_LOG_COLUMN_MAP, mapped)) {
     const v = entry[mapped];
-    return v != null && v !== "" ? String(v) : "";
+    if (v != null && v !== "") return String(v);
   }
   // The other real columns (port, protocol, action, message, timestamp) are as
   // trusted as the mapped ones: a negation on `dest_port` must read the port
@@ -2385,7 +2424,8 @@ function resolveTrustedEntryField(entry: any, field: string): string {
  *  absence fail closed instead would silently stop ~1,750 shipped rules whose
  *  negations sit beside positive conditions that already scope them. */
 function negationValue(entry: any, field: string): string {
-  const direct = (entry as any)?.[field];
+  // Own property only — same hazard as rawVal above.
+  const direct = entry ? ownGet(entry as Record<string, unknown>, field) : undefined;
   if (direct != null && direct !== "") return String(direct);
   return resolveTrustedEntryField(entry, field);
 }

@@ -2498,11 +2498,19 @@ export function parseWebAccessLog(line: string): NormalizedLog | null {
  * 14KB line, 39% of the total, against 0.0ms for a real HAProxy record.
  *
  * It is reachable in production. `_MAX_PARSE_BYTES` truncates at 16384 and
- * `LONG_UNBROKEN_RUN` routes a 2048-character run of non-whitespace to raw
+ * the long-run guard routes a 2048-character run of non-whitespace to raw
  * normalization, but a 14KB line of 2000-character runs separated by single
  * spaces passes BOTH and is not exotic — a stack trace, a long SQL statement,
- * a base64 blob with spaces. Through the dispatcher that line cost 374ms
- * against 0.2ms for a realistic one.
+ * a base64 blob with spaces. Through the dispatcher that line cost 133ms
+ * against 0.1ms for a realistic one.
+ *
+ * CORRECTION. 2.1393.0 stated that figure as 374ms. That number was measured
+ * with the warm-up run on a SHORT line only, so the first long-line parse paid
+ * for JIT compilation of the long-line path and the reading was inflated
+ * roughly threefold. Re-measured against a worktree at the pre-fix commit with
+ * the warm-up on each shape being measured, the honest steady-state cost of
+ * that line was 133ms, of which this pattern was ~43ms. The direction and the
+ * fix are unchanged; the headline was overstated.
  *
  * The bounds are the format's own, from HAProxy's log documentation: an
  * address is at most 45 characters even as IPv6-with-zone (64 here for a unix

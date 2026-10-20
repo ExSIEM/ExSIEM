@@ -3,6 +3,28 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1395.0] - 2026-10-20
+
+### Fixed
+
+- **The long-run DoS guard was itself quadratic, and 81% of a parse.** `LONG_UNBROKEN_RUN = /[^\s]{2048,}/` diverted any line carrying a 2,048-character run of non-whitespace to a raw normalization, because such a run drives the vendor `while (re.exec(line))` key=value loops quadratic. The comment above it ended "The test is a single bounded, non-backtracking scan → linear in line length". That sentence was false.
+
+  The regex was **unanchored**, so it was retried from every start position: at index 0 it consumes a 2,000-character run, needs 2,048, fails; at index 1 it consumes 1,999 and fails; and so on down the line. O(n × min(run, 2048)) — up to 33 million character comparisons on a 16 KB line. The worst case is not a hostile line but one that *almost* trips the guard, because a line that really carries a 2,048-character run matches at the first position and returns in 0.02 ms.
+
+  A CPU profile of 150 parses of a 14 KB line of 2,000-character runs put **81.3% of the entire parse in this one regex** — 13.7 seconds of 16.9. Not the 3,915 vendor parsers, not the backfills, not the IOC sweep: the DoS guard. In isolation it cost 29 ms on a 16 KB line, which at ingest rates is 34 lines/second/worker, on the path every tenant's syslog shares.
+
+  Replaced with the single pass the comment always claimed — walk once, reset the counter at each whitespace character, return as soon as a run reaches the limit. The guard alone went 22.87 ms → 0.04 ms (572×) and 81.3% → 1.4% of a 14 KB parse; `parseLogLine` went 133.0 ms → 14.6 ms on 14 KB of 2,000-character runs and 75.5 ms → 15.1 ms on 15 KB of 1,000-character runs.
+
+  Semantics are identical, and that is what the gate pins rather than the speed: which lines get diverted to raw decides how they parse, so an approximation of `\s` would silently re-route records. `_isJsWhitespace` enumerates exactly ECMA-262's WhiteSpace plus LineTerminator — tab/LF/VT/FF/CR, space, NBSP, ZWNBSP, the Unicode Zs category, LS and PS — and the gate compares the predicate against the original regex over every one of those characters at every boundary around 2,048 plus 4,000 fuzz cases: 4,523 comparisons, 0 mismatches. The whole 3,255-record corpus normalizes byte-identically and the field census is unchanged.
+
+  Gated by `tests/the-dos-guard-was-the-dos.test.ts`, shown to fail on five separate sabotages, three of them semantic: an ASCII-only approximation of `\s`, an off-by-one at the boundary, and treating a zero-width space as whitespace.
+
+### Corrected
+
+- **The 374 ms figure published in 2.1393.0 was overstated; the real number is 133 ms.** That release reported the pre-fix cost of a 14 KB line through the dispatcher as 374 ms. The reading had been taken with the warm-up on a *short* line only, so the first long-line parse paid for JIT compilation of the long-line path, inflating it roughly threefold. Re-measured against a worktree at the pre-fix commit with each shape warmed, the steady-state cost was 133 ms, of which `parseHAProxyLog`'s pattern was ~43 ms. The direction and the fix are unchanged; the headline was wrong, and it is corrected in the parser comment, that release's gate and the defect ledger.
+
+  For the same reason, the top cost now is `parseHAProxyLog`'s pattern at 42% of a 14 KB parse (8.9 ms). It is bounded and linear since 2.1393.0, but `[^\s]{1,64}` still backtracks up to 64 characters at each of ~14,000 start positions. Anchoring it to a token boundary would cut that to the token count and is also tighter — HAProxy's client address always starts a token — but that is a correctness change on a parser with five corpus fixtures, so it is measured and left rather than bundled in behind a performance fix.
+
 ## [2.1394.0] - 2026-10-18
 
 ### Proving the unproven

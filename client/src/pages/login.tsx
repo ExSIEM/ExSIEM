@@ -13,6 +13,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { useToast } from "@/hooks/use-toast";
+import { loginFailureMessage } from "@/lib/loginFailure";
 import { queryClient, clearSelectedTenant } from "@/lib/queryClient";
 import BrandLogo from "@/components/BrandLogo";
 
@@ -110,7 +111,7 @@ export default function LoginPage() {
         credentials: "include",
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.message || "Login failed");
+      if (!res.ok) throw new Error(loginFailureMessage(res.status, res.headers, json, "Login failed"));
       return json;
     },
     onSuccess: (data) => {
@@ -135,7 +136,7 @@ export default function LoginPage() {
         credentials: "include",
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.message || "Registration failed");
+      if (!res.ok) throw new Error(loginFailureMessage(res.status, res.headers, json, "Registration failed"));
       return json;
     },
     onSuccess: () => {
@@ -157,7 +158,7 @@ export default function LoginPage() {
         credentials: "include",
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.message || "Verification failed");
+      if (!res.ok) throw new Error(loginFailureMessage(res.status, res.headers, json, "Verification failed"));
       return json;
     },
     onSuccess: (data) => {

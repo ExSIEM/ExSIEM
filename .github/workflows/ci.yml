@@ -490,6 +490,8 @@ jobs:
       # with the whitelist boundary pinned so this never becomes path traversal.
       - name: Catalog fields resolve in the rule engine (condition/groupBy/uniqueField per built-in field)
         run: npx tsx tests/catalog-fields-rule-resolution.test.ts
+      - name: 'A rule condition on an inherited member name (__proto__, constructor, toString) threw inside the compiled matcher on every event, and the loop dropped every single-event rule after it'
+        run: npx tsx tests/a-rule-field-never-reads-the-prototype-chain.test.ts
       # The Categories KPI on the Data Fields page counts the whole catalog,
       # not the filtered/render-capped subset (v86 audit V86-002: 8 shown, 23
       # persisted).
@@ -665,6 +667,8 @@ jobs:
         run: npx tsx tests/metrics-unauthenticated-boot-refusal.test.ts
       - name: An open Beats listener (on by default, no token/mTLS/source-match) and a missing-HTTPS production boot are named where an operator looks
         run: npx tsx tests/beats-unauthenticated-boot-warning.test.ts
+      - name: A throttled sign-in says when to try again (the auth limiter's 429 showed as "Login failed")
+        run: npx tsx tests/a-throttled-login-says-when-to-retry.test.ts
       # tests/mfa-backup-code-atomic.test.ts is NOT run here. It routes its
       # database branch through requireLiveDb, which by design exits NON-ZERO
       # when CI provides no database — so a "source half" step in a job without
@@ -1737,6 +1741,10 @@ jobs:
         run: npx tsx tests/websocket-cluster-broadcast.test.ts
       - name: OpenTelemetry (OTLP) log ingestion transform
         run: npx tsx tests/otlp-ingest.test.ts
+      # Six tables graded a vendor's severity word; four disagreed (notice, crit,
+      # err, panic, severe, and "warning" spelt as itself). One vocabulary now.
+      - name: Every ingest path grades a level the same (Beats, HEC, OTLP text and the auto-normalizer delegate to the parsers' table)
+        run: npx tsx tests/every-ingest-path-grades-a-level-the-same.test.ts
       - name: OTLP embedded agent receiver (parity with server flatten/decode + HTTP behavior)
         run: npx tsx tests/otlp-agent-parity.test.ts
       - name: OTLP/gRPC receiver (:4317 unary Export, framing/trailers, auth, status mapping)
@@ -1827,6 +1835,8 @@ jobs:
         run: npx tsx tests/the-code-that-names-the-event-type.test.ts
       - name: Every parser survives a hostile line (all 3,915 parser functions driven directly; parseHAProxyLog was quadratic and the only parser over 1ms on a line)
         run: npx tsx tests/every-parser-survives-a-hostile-line.test.ts
+      - name: The DoS guard was the DoS (the unanchored run-length regex was 81 percent of a 14KB parse; the single pass it is replaced by agrees with it on 4,523 comparisons)
+        run: npx tsx tests/the-dos-guard-was-the-dos.test.ts
       - name: The rule that fired and the file it names (rule.id was empty and all twelve rule.name values were firewall rule numbers; every hash column was empty)
         run: npx tsx tests/the-rule-that-fired-and-the-file-it-names.test.ts
       - name: A cloud record names its tenant (the whole cloud.* section was empty on 3,255 records and CloudTrail stored the AWS account id as a hostname)
@@ -3121,6 +3131,11 @@ jobs:
         run: npx tsx tests/exql-grouping-key-is-reported.test.ts
       - name: "A dotted ECS/ExNorm field works in every pipe (parser keeps the whole name; the row pipes read the payload; a statistic is that statistic)"
         run: npx tsx tests/exql-dotted-field-in-every-pipe.test.ts
+      # A display pipe (`| table`, `| fields`) projects every tier's rows once,
+      # after the merge: hot rows into security_logs, cold rows into a Parquet
+      # object under a temporary COLD_STORAGE_PATH, real 95-day queries.
+      - name: A display pipe projects every tier (table/fields run once over the merged rows; historical rows were returned unprojected)
+        run: npx tsx tests/a-display-pipe-projects-every-tier.test.ts
       - name: "`sort <computed field> | head N` is the top N of the match set, not the newest N sorted (and says so when the pool cannot hold the match set)"
         run: npx tsx tests/exql-computed-sort-is-not-the-newest-n.test.ts
       - name: "A catalogued payload field is read at the spelling the catalogue advertises (101 mixed-case paths; search and the rule engine agree on all 1,011)"
@@ -4131,6 +4146,8 @@ jobs:
         run: npx tsx tests/nginx-proxy-hardening.test.ts
       - name: 'No root-written scratch file sits at a predictable path (EXSIEM-108-002: a planted /tmp/drizzle-push.log failed the install; a zero `grep -c` was "0\n0"; PM2 printed its usage banner into the uninstall log)'
         run: npx tsx tests/root-writes-no-predictable-temp-file.test.ts
+      - name: 'A fresh install does not open the Beats listener (EXSIEM-108-001: a new .env gets BEATS_ENABLED=false unless --enable-beats; an upgrade keeps its value; the block builder is executed)'
+        run: npx tsx tests/a-fresh-install-does-not-open-beats.test.ts
       - name: 'install.sh declares every command it shells out to, in ONE list (sudo, openssl and fuser had no guard and were in neither prerequisite list; the online and offline lists had already drifted over msitools)'
         run: npx tsx tests/installer-declares-the-tools-it-shells-out-to.test.ts
       - name: 'A credential in a query string (HEC/webhook ?token=) reaches no access log — nginx logs the path only, the app redacts by key (MEDIUM #11 + sweep)'

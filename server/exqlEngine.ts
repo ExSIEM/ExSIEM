@@ -4597,9 +4597,27 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // Split computed wheres: late ones reference eventstats-computed fields and must run after eventstats
         const lateComputedWheres = computedWheres.filter(f => computedFieldNames.has(f.value));
         const earlyComputedWheres = computedWheres.filter(f => !computedFieldNames.has(f.value));
-        rows = _applyPP(rows, pipesForProcessing, lateComputedWheres.length > 0 ? lateComputedWheres : undefined);
-        // If makeresults replaced the rows, update totalCount to reflect synthetic row count
         const makeResultsPipeAhead = parsed.pipes.find(p => (p.type as string) === "makeresults");
+        // Rows that are still RAW LOG ROWS after the pipes — no aggregation, dedup,
+        // transaction, in-memory stats, makeresults, ioclookup or computed where —
+        // are the rows the long-range fan-out below may merge historical-tier rows
+        // into. (Defined here, above the first post-processing call, because the
+        // display split just below needs it; the fan-out reads the same constant.)
+        const rowsAreRawLogRows = !aggPipe && !preMultistatsPipeAhead && !dedupPipeAhead &&
+          !txPipeAhead && !multistatsPipeAhead && !inMemStatsPipeAhead &&
+          !makeResultsPipeAhead && !iocPipeAhead && computedWheres.length === 0;
+        // DISPLAY pipes (`table`, `fields`) are a projection, and on a raw-row query
+        // they run ONCE, at the end, over the merged rows — not here. Here they ran
+        // on the hot rows before the tier merge, and the merge then (a) sorted rows
+        // whose `timestamp` the projection had just dropped, (b) merged historical
+        // rows that were never projected at all, so a 95-day `| table id,
+        // process.name` returned ClickHouse and Parquet rows with every column
+        // (recorded as open in docs/EXNORM.md on 2026-10-14). The row-shaping
+        // pipes (where, eval, rename, replace, …) still run here, and run on each
+        // tier batch below, so every row reaches the merge in the same shape.
+        const { shaping: hotPipes, display: displayPipes } = splitDisplayPipes(pipesForProcessing, rowsAreRawLogRows);
+        rows = _applyPP(rows, hotPipes, lateComputedWheres.length > 0 ? lateComputedWheres : undefined);
+        // If makeresults replaced the rows, update totalCount to reflect synthetic row count
         if (makeResultsPipeAhead) totalCount = rows.length;
         // After dedup/transaction/multistats/in-memory-stats, totalCount reflects post-processing row count
         if (dedupPipeAhead || txPipeAhead || multistatsPipeAhead || inMemStatsPipeAhead || lateComputedWheres.length > 0) totalCount = rows.length;
@@ -4775,10 +4793,9 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           // through to here — concatenating raw CH/cold rows onto aggregate
           // buckets (or un-deduped/un-enriched rows onto a deduped/enriched
           // result) corrupts the result. Those query shapes stay hot/warm-only
-          // and the plan says so honestly below.
-          const rowsAreRawLogRows = !aggPipe && !preMultistatsPipeAhead && !dedupPipeAhead &&
-            !txPipeAhead && !multistatsPipeAhead && !inMemStatsPipeAhead &&
-            !makeResultsPipeAhead && !iocPipeAhead && computedWheres.length === 0;
+          // and the plan says so honestly below. (rowsAreRawLogRows itself is
+          // defined above, beside the first post-processing call, which splits the
+          // display pipes off on the strength of it.)
           // Fan-out boundary: PG physically retains only ~warmRetentionDays of logs
           // (warm→cold DELETEs older rows), so a query starting older than that MUST
           // consult the cold/ClickHouse tier or it silently misses the
@@ -4848,7 +4865,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               let pr = (pageRows as any[]).map(r => ({ ...r, severity: LEVEL_TO_SEV[r.level?.toLowerCase()] ?? r.level ?? null }));
               // Re-apply row-shaping pipes but NOT head/tail slicing — the global
               // page is sliced after the tier merge.
-              pr = _applyPP(pr, pipesForProcessing.filter(p => p.type !== "head" && p.type !== "tail"), undefined);
+              pr = _applyPP(pr, hotPipes.filter(p => p.type !== "head" && p.type !== "tail"), undefined);
               rows = pr;
               tierGlobalPageActive = true;
             } catch (pageErr) {
@@ -4890,6 +4907,14 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           const tierNeedsDocument = tierDocumentFilters.length > 0
             || payloadFieldRefs(parsed.pipes, normalizeField).some(r => r.column === "normalizedPayload");
           const tierDocumentStats: TierDocumentStats = { refusedNoDocument: 0 };
+          // The row-shaping pipes, applied to a historical-tier batch after its
+          // residual pass and id-dedup and before the merge — the same pipes the hot
+          // rows got above, so `eval`, `rename`, `replace`, `coalesce` and the rest
+          // hold on every row the merge sees. Not the display pipes (they run once,
+          // on the merged rows, below) and never head/tail (the merge slices).
+          const tierShapingPipes = hotPipes.filter(p => p.type !== "head" && p.type !== "tail");
+          const shapeTierRows = (batch: any[]): any[] =>
+            batch.length === 0 || tierShapingPipes.length === 0 ? batch : applyPostProcessing(batch, tierShapingPipes);
           // `ip:X` (single address) pushes an equal-valued sourceIp/destinationIp
           // PAIR meaning "X as source OR destination". The historical tiers accept
           // only a single source_ip push-down, so forwarding sourceIp=X there would
@@ -5089,7 +5114,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // Re-apply the query's non-pushed-down filters (action/port/user/protocol/…)
             // in memory — CH only received level/source/sourceIp/search, so without this
             // a long-range `action:denied` returned every historical row unfiltered.
-            const chFiltered = filterTierRows(chFresh, tierResidualFilters, tierDocumentStats);
+            const chFiltered = shapeTierRows(filterTierRows(chFresh, tierResidualFilters, tierDocumentStats));
             rows = sliceTierSelection(sortMergedTierRows(rows.concat(chFiltered)), tierMergeNeed);
             // CH's count() only applied the pushed-down predicates (level/source/
             // sourceIp/search), so when residual filters are present (action/port/
@@ -5224,7 +5249,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                     storageTier: r.storage_tier ?? r.storageTier ?? "cold",
                     ...(tierNeedsDocument ? { normalizedPayload: tierDocument(r) } : {}),
                   }));
-                const gapFiltered = filterTierRows(gapNorm, tierResidualFilters, tierDocumentStats);
+                const gapFiltered = shapeTierRows(filterTierRows(gapNorm, tierResidualFilters, tierDocumentStats));
                 if (gapFiltered.length > 0) {
                   rows = sliceTierSelection(sortMergedTierRows(rows.concat(gapFiltered)), tierMergeNeed);
                   totalCount += gapFiltered.length;
@@ -5345,7 +5370,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               // window — concatenating without dedup returned the same event twice
               // and inflated totalCount. Mirror the ClickHouse branch's mergedIds guard.
               const pgIds = new Set(rows.map((r: any) => r.id).filter((v: any) => v != null));
-              const coldDeduped = coldFiltered.filter((r: any) => r.id == null || !pgIds.has(r.id));
+              const coldDeduped = shapeTierRows(coldFiltered.filter((r: any) => r.id == null || !pgIds.has(r.id)));
               // concat instead of spread — see fanout merge above for rationale.
               rows = sliceTierSelection(sortMergedTierRows(rows.concat(coldDeduped)), tierMergeNeed);
               totalCount += coldDeduped.length;
@@ -5417,6 +5442,11 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
             else if (pipe.type === "tail") rows = pipe.args.n > 0 ? rows.slice(-pipe.args.n) : [];
           }
+
+          // The display projection, once, over whatever the merge and the slice
+          // kept — hot rows and historical rows alike. (Empty when the query has
+          // no table/fields pipe or is not a raw-row query; see splitDisplayPipes.)
+          if (displayPipes.length > 0) rows = _applyPP(rows, displayPipes);
 
           // A long-range query whose rows were transformed (aggregated, deduped,
           // enriched, …) got NO historical-tier read — the plan must say so, or
@@ -8451,6 +8481,23 @@ function ipInCidr(ip: string, cidr: string): boolean {
 // `logs last 90d action:denied` (or port:/user:/protocol:) returned EVERY historical
 // row regardless of the filter — over-inclusive, wrong results, inflated totals.
 // Exported for tests (tests/exql-custom-field-fanout.test.ts).
+/**
+ * Split a raw-row query's pipes into the ROW-SHAPING ones and the DISPLAY ones.
+ *
+ * `table` and `fields` are a projection: they decide which columns the caller
+ * sees and nothing else reads their output. On a query whose rows stay raw log
+ * rows (the only shape the long-range fan-out merges historical rows into) they
+ * run ONCE, after the tier merge and the final slice — a projection applied
+ * before the merge dropped the `timestamp` the merge sorts by and the `id` the
+ * dedup keys on, and the historical rows were never projected at all. For every
+ * other query shape the pipes stay in place and in order, untouched.
+ */
+export function splitDisplayPipes(pipes: Pipe[], rowsAreRawLogRows: boolean): { shaping: Pipe[]; display: Pipe[] } {
+  if (!rowsAreRawLogRows) return { shaping: pipes, display: [] };
+  const isDisplay = (p: Pipe) => p.type === "table" || p.type === "fields";
+  return { shaping: pipes.filter(p => !isDisplay(p)), display: pipes.filter(isDisplay) };
+}
+
 /** How many historical rows a document predicate refused because the row carried no document. */
 export interface TierDocumentStats { refusedNoDocument: number }
 
