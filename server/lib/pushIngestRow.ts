@@ -32,19 +32,22 @@
  */
 import { isIP } from "node:net";
 import type { NormalizedLogResult } from "../logNormalizer";
+import { normalizeLevel } from "../parsers/common";
 
 /** Past this many characters a message is cut and says so; a 64 KB row is a blob, not a line. */
 export const MAX_PUSHED_MESSAGE_LEN = 65536;
 
 export type PushedLevel = "error" | "warn" | "info" | "debug";
 
-/** The security_logs level enum, from any spelling either push route ever accepted. */
+/**
+ * The security_logs level enum, from any spelling either push route ever
+ * accepted — and it is the parsers' vocabulary (parsers/common normalizeLevel),
+ * not a table of its own. It was the seventh table grading a vendor's word:
+ * `high` was info here, error on the batch route's own table and warn on every
+ * parser. tests/every-ingest-path-grades-a-level-the-same.test.ts holds it.
+ */
 export function normalizePushedLevel(v: unknown): PushedLevel {
-  const s = (typeof v === "string" ? v : typeof v === "number" ? String(v) : "").toLowerCase();
-  if (["emergency", "alert", "critical", "crit", "error", "err", "fatal", "severe"].includes(s)) return "error";
-  if (["warn", "warning", "notice"].includes(s)) return "warn";
-  if (["debug", "trace", "verbose"].includes(s)) return "debug";
-  return "info";
+  return normalizeLevel(v);
 }
 
 /** A string or a finite number, trimmed. Never an object, an array, a boolean or an empty string. */
@@ -148,12 +151,14 @@ export interface PushedLogRow {
 /**
  * The row for one pushed record. `obj` is the record as received; `norm` is
  * the normalizer's reading of it; `sourceName` is the configured source's own
- * name, used when the record names no product.
+ * name, used when the record names no product; `defaultCategory` is the
+ * route's own when the record names none (the push routes' is `ingested`, the
+ * batch route's `general`).
  */
 export function pushedLogRow(
   obj: Record<string, unknown>,
   norm: NormalizedLogResult,
-  opts: { now: Date; sourceName: string },
+  opts: { now: Date; sourceName: string; defaultCategory?: string },
 ): PushedLogRow {
   const log = obj.log as Record<string, unknown> | undefined;
   const host = obj.host as Record<string, unknown> | undefined;
@@ -165,7 +170,7 @@ export function pushedLogRow(
     message,
     level: normalizePushedLevel(obj.level ?? obj.severity ?? log?.level ?? obj["log.level"]),
     source: scalarText(obj.source) ?? scalarText(host?.name) ?? scalarText(obj.hostname) ?? opts.sourceName,
-    category: scalarText(obj.category) ?? scalarText(obj.type) ?? scalarText(log?.logger) ?? "ingested",
+    category: scalarText(obj.category) ?? scalarText(obj.type) ?? scalarText(log?.logger) ?? opts.defaultCategory ?? "ingested",
     timestamp: pushedTimestamp(obj.timestamp ?? obj["@timestamp"], opts.now),
     // The normalizer first; then the legacy flat spellings, as scalars only.
     // Never host.ip (XNR-001).
@@ -180,5 +185,72 @@ export function pushedLogRow(
     iocs: norm.iocs && norm.iocs.length > 0 ? norm.iocs : undefined,
     rawPayload: norm.rawPayload,
     normalizedPayload: norm.normalizedPayload,
+  };
+}
+
+/** The parts of a gate verdict the merge reads; logGate's GateResult satisfies it. */
+export interface GateVerdictLike {
+  level: string;
+  category: string;
+  message: string;
+  parsedFields: {
+    sourceIp?: string; destinationIp?: string; user?: string; action?: string;
+    protocol?: string; port?: number; iocs?: string[];
+  };
+  normalizedPayload?: Record<string, unknown>;
+}
+
+/** The typed fields of a structured record's row, as pushedLogRow or a route's own entry type carries them. */
+export interface StructuredRowLike {
+  sourceIp?: string; destinationIp?: string; user?: string; action?: string;
+  port?: number; protocol?: string; iocs?: string[]; normalizedPayload?: unknown;
+}
+
+export interface GatedPushedRow {
+  level: string;
+  category: string;
+  message: string;
+  sourceIp?: string;
+  destinationIp?: string;
+  user?: string;
+  action?: string;
+  port?: number;
+  protocol?: string;
+  iocs?: string[];
+  normalizedPayload: Record<string, unknown>;
+}
+
+/**
+ * One merge of a structured record's row with the gate's parse of its text,
+ * shared by the generic route (POST /api/logs/ingest) and the batch route
+ * (POST /api/logs/ingest/batch) — Ingest D2 in docs/EXNORM.md. The batch
+ * route had a merge of its own: three spellings of the source address read by
+ * hand, the parser's address winning over the record's, and no document from
+ * the record at all, so a shipper's source.port, user.name or host.name was
+ * lost unless the text parser happened to re-extract it from the message.
+ *
+ *   - level, category and message are the gate's (its parse may have stripped
+ *     a header; a tenant rule may have re-levelled the line).
+ *   - The record's own typed value wins; the parser fills what the record
+ *     left empty. For the two addresses that is preferStructuredIp, which
+ *     also refuses a malformed structured value (EXSIEM-104-001).
+ *   - IOCs are the union, the parser's first, each once.
+ *   - The two documents merge leaf by leaf, the record's leaves retained
+ *     (mergeNormalizedPayload, XN103-001).
+ */
+export function gatedPushedRow(row: StructuredRowLike, gate: GateVerdictLike): GatedPushedRow {
+  const iocs = [...(gate.parsedFields.iocs ?? []), ...(row.iocs ?? [])].filter((v, i, a) => a.indexOf(v) === i);
+  return {
+    level: gate.level,
+    category: gate.category,
+    message: gate.message,
+    sourceIp: preferStructuredIp(row.sourceIp, gate.parsedFields.sourceIp),
+    destinationIp: preferStructuredIp(row.destinationIp, gate.parsedFields.destinationIp),
+    user: row.user ?? gate.parsedFields.user,
+    action: row.action ?? gate.parsedFields.action,
+    port: row.port ?? gate.parsedFields.port,
+    protocol: row.protocol ?? gate.parsedFields.protocol,
+    iocs: iocs.length > 0 ? iocs : undefined,
+    normalizedPayload: mergeNormalizedPayload(gate.normalizedPayload, row.normalizedPayload),
   };
 }

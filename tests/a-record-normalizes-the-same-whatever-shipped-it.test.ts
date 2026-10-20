@@ -226,7 +226,7 @@ console.log("=== the routes the audit named ===");
   ok(!/const sourceIp = first\(merged, \[[^\]]*"server\.address"/.test(otlp) && /const destinationIp = first\(merged, \["server\.address"/.test(otlp),
     "OTLP: server.address is the destination, never the source");
   const routes = read("server/routes.ts");
-  ok(/posterIp: req\.ip/.test(routes) && /preferStructuredIp\(log\.sourceIp, gate\.parsedFields\.sourceIp\)\s*\n\s*\?\? \(typeof \(log\.rawPayload as any\)\?\.posterIp === "string"/.test(routes),
+  ok(/posterIp: req\.ip/.test(routes) && /sourceIp:\s+gated\.sourceIp\s*\n\s*\?\? \(typeof \(log\.rawPayload as any\)\?\.posterIp === "string"/.test(routes),
     "generic text ingest: the poster's address is a fallback behind the parsed one, not a structured source");
   const cef = read("server/parsers/pack01-cef.ts");
   ok(/outcome: isError \? "failure" : "success",/.test(cef), "CloudTrail: a failed ConsoleLogin is a failure outcome");

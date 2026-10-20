@@ -9288,6 +9288,12 @@ curl -X POST /api/siem/logs/ingest/batch \
   ]}'
 ```
 
+Each entry is the same structured record `/api/siem/logs/ingest` takes, and it is read the
+same way, through ExNorm: nested ECS objects (`source.ip`, `source.port`, `user.name`,
+`host.name`) and every declared spelling (`src_ip`, `dst_port`, `username`) land in the typed
+columns and in the normalized document, the record's own value wins over what the text parser
+finds in `message`, and `raw`, when an entry carries one, is the line the parser reads.
+
 > **Paused / disabled sources.** Ingestion against a disabled log source is
 > rejected with **HTTP 503** (`Log source is disabled`). This is expected,
 > in-band control flow — it's recorded at `warn` level (service `http`), **not**

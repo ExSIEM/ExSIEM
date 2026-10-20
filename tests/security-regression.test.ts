@@ -7713,8 +7713,16 @@ function goCaseWords(src: string, probe: string): string[] {
   // AGENT-001). The requirement is unchanged: both ingest paths attach it. Only
   // the accepted spelling is widened, and the gate tree is still required inside
   // each — a path that drops it matches neither shape.
-  ok((rt.match(/normalizedPayload: (gate\.normalizedPayload|\{[\s\S]{0,240}?gate\.normalizedPayload)/g) || []).length >= 2,
-    "routes: processIngestedLogs AND /api/logs/ingest must attach gate.normalizedPayload to the entry");
+  // Since Ingest D2 (docs/EXNORM.md) the generic route and the batch route
+  // attach it through the merge they share, gatedPushedRow, whose own text is
+  // pinned here so the gate tree cannot leave by that door either; the spread
+  // in processIngestedLogs is the remaining direct shape.
+  const sharedMergeKeepsGateTree = /normalizedPayload: mergeNormalizedPayload\(gate\.normalizedPayload, row\.normalizedPayload\)/.test(stripComments(read("server/lib/pushIngestRow.ts")));
+  const directShapes = (rt.match(/normalizedPayload: (gate\.normalizedPayload|\{[\s\S]{0,240}?gate\.normalizedPayload)/g) || []).length;
+  const genericViaShared = /const gated = gatedPushedRow\(log, gate\);/.test(read("server/routes.ts"));
+  const batchViaShared = /const gated = gatedPushedRow\(row, gate\);/.test(read("server/routes/socOperations.ts"));
+  ok(directShapes >= 1 && sharedMergeKeepsGateTree && genericViaShared && batchViaShared,
+    "routes: processIngestedLogs, /api/logs/ingest and /api/logs/ingest/batch must attach gate.normalizedPayload to the entry");
   const ss = read("server/syslogServer.ts");
   ok((ss.match(/normalizedPayload: e\.normalizedPayload/g) || []).length >= 2,
     "syslogServer: batch builders must carry the worker's normalizedPayload to storage");

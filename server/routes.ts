@@ -228,7 +228,7 @@ import { registerWebhookRoutes } from './routes/webhooks';
 import { registerReportTemplateRoutes } from './routes/reportTemplates';
 import { registerGeoipRoutes } from './routes/geoip';
 import { normalizeLog } from './logNormalizer';
-import { pushedLogRow, mergeNormalizedPayload, preferStructuredIp } from './lib/pushIngestRow';
+import { pushedLogRow, gatedPushedRow } from './lib/pushIngestRow';
 import { registerForwarderLegacyWindowRoutes } from './routes/forwarderLegacyWindow';
 // Shared route helpers (upload config + SSRF guards) — moved to
 // server/routes/shared.ts so the extracted domain modules can use them too.
@@ -19569,40 +19569,25 @@ Be specific, actionable, and concise. Use security terminology.`;
         const rp = { ...(log.rawPayload as any), parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && log.message && gate.message !== log.message) ? log.message : undefined };
         // Stable UUID shared by the stored row and its AI-enrichment target.
         const logId = randomUUID();
+        // EXSIEM-104-001 / XN103-001: the structured record's own typed fields
+        // (log.*, set by pushedLogRow from the ExNorm normalizer) win over the
+        // gate's text re-parse of the message, and the two documents merge leaf
+        // by leaf. gatedPushedRow is that merge, shared with the batch route
+        // (Ingest D2, docs/EXNORM.md); its own doc has the precedence.
+        const gated = gatedPushedRow(log, gate);
         const entry = {
           id:              logId,
           tenantId,
           source:          log.source,
-          level:           gate.level,
-          category:        gate.category,
-          message:         gate.message,
           timestamp:       log.timestamp,
-          // EXSIEM-104-001: the structured event's own typed fields (log.*, set
-          // by pushedLogRow from the ExNorm normalizer) are authoritative and
-          // win over the gate's text re-parse of the message — never the
-          // reverse. A conflicting IP incidentally present in the free-text
-          // message used to silently override a valid structured source_ip in
-          // the one column ExQL's sourceIp filter actually reads. See
-          // preferStructuredIp's own doc for the validation rationale.
-          sourceIp:        preferStructuredIp(log.sourceIp, gate.parsedFields.sourceIp)
+          ...gated,
+          // The poster's address is a FALLBACK behind the structured and the
+          // parsed ones, never a structured source (D6).
+          sourceIp:        gated.sourceIp
                            ?? (typeof (log.rawPayload as any)?.posterIp === "string" ? (log.rawPayload as any).posterIp : undefined),
-          destinationIp:   preferStructuredIp(log.destinationIp, gate.parsedFields.destinationIp),
-          user:            log.user ?? gate.parsedFields.user,
-          action:          log.action ?? gate.parsedFields.action,
-          // Carry parser port/protocol/iocs into their columns (see processIngestedLogs).
-          port:            log.port ?? gate.parsedFields.port,
-          protocol:        log.protocol ?? gate.parsedFields.protocol,
-          iocs:            gate.parsedFields.iocs,
           sourceAgentType: "direct_api",
           ingestBatchId:   batchId,
           rawPayload:      rp,
-          // XN103-001: the pre-gate ExNorm tree (log.normalizedPayload, set by
-          // pushedLogRow for structured JSON) is MERGED with the gate's own
-          // re-parse, never replaced by it — a plain `gate.normalizedPayload`
-          // here silently discarded every host/process/url leaf a structured
-          // sender provided. See mergeNormalizedPayload's own doc for the
-          // recursive-merge rationale and precedence.
-          normalizedPayload: mergeNormalizedPayload(gate.normalizedPayload, log.normalizedPayload),
         };
         if (useQueue) {
           queueRows.push(entry);
@@ -19627,7 +19612,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           level:    gate.level,
           source:   log.source,
           category: gate.category,
-          sourceIp: preferStructuredIp(log.sourceIp, gate.parsedFields.sourceIp),
+          sourceIp: gated.sourceIp,
         });
       };
       for (let _ci = 0; _ci < logs.length; _ci += INGEST_CHUNK) {

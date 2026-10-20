@@ -24,6 +24,11 @@ curl -X POST /api/logs/ingest/batch \
   ]}'
 ```
 
+Each batch entry is read through ExNorm exactly as a single `/api/logs/ingest` record is:
+nested ECS objects and every declared spelling land in the typed columns and the normalized
+document, and the record's own value wins over what the parser finds in the text — see
+[EXNORM.md](EXNORM.md).
+
 ## ExQL Query Language
 
 ```bash

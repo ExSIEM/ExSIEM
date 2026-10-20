@@ -28,6 +28,8 @@ import { enforceTenantIsolation, apiLimiter, auditLog, SecurityEvents, requestTe
 import { batchLogWriter } from "../batchLogWriter";
 import { parseLogLine } from "../logParsers";
 import { gateLog } from "../logGate";
+import { normalizeLog } from "../logNormalizer";
+import { pushedLogRow, gatedPushedRow, scalarText } from "../lib/pushIngestRow";
 import { getPipelineStats } from "../realtimePipeline";
 import { createChildLogger } from "../logger";
 import { roleAtLeast, requireAnalyst, requireContentDev, requireAdmin, requireSuperAdmin } from "../rbac";
@@ -402,42 +404,41 @@ router.post("/logs/ingest/batch", isAuthenticated, requireAnalyst, enforceTenant
     if (!Array.isArray(logs)) return res.status(400).json({ error: "logs array required" });
     if (logs.length > 10000) return res.status(400).json({ error: "Max 10,000 logs per batch" });
 
-    const normLvl = (v: string): "error"|"warn"|"info"|"debug" => {
-      const s = (v ?? "").toLowerCase();
-      if (["emergency","alert","critical","fatal","severe","high","error"].includes(s)) return "error";
-      if (["warn","warning","notice","medium"].includes(s)) return "warn";
-      if (["debug","trace","verbose","low"].includes(s)) return "debug";
-      return "info";
-    };
+    // Ingest D2 (docs/EXNORM.md): an entry is the same structured record the
+    // generic route takes, and it goes down the same path — pushedLogRow (the
+    // ExNorm normalizer reads it: nested ECS objects, every declared spelling,
+    // an epoch-seconds timestamp, the parsers' level vocabulary), the gate on
+    // its text, and gatedPushedRow's merge (the record's value wins the typed
+    // columns, the parser fills what it left empty, the two documents merge
+    // leaf by leaf). This handler used to read three spellings of the source
+    // address by hand, grade `high` as error on a table of its own, store an
+    // ECS `source` object in the source column and let a malformed timestamp
+    // reach the insert as an Invalid Date.
+    const now = new Date();
 
     // Gate all entries in parallel (AI batch window groups them efficiently)
     const results = await Promise.all(logs.map(async (entry: any) => {
-      const raw = entry.raw || entry.message || "";
+      const obj: Record<string, unknown> = entry !== null && typeof entry === "object" && !Array.isArray(entry) ? entry : {};
+      // `raw` is the line the gate parses, and the message when the entry gave only `raw`.
+      const raw = scalarText(obj.raw) ?? scalarText(obj.message) ?? "";
       if (!raw) return 'skip';
-      const lvl = normLvl(entry.level || "info");
-      const gate = await gateLog(raw, entry.source || "api-batch", lvl, entry.category || "general", tenantId);
+      const rec = { ...obj, message: raw };
+      const row = pushedLogRow(rec, normalizeLog(rec), { now, sourceName: "api-batch", defaultCategory: "general" });
+      const gate = await gateLog(raw, row.source, row.level, row.category, tenantId);
       if (gate.action === 'drop') return 'drop';
-      const rp = { ...entry, parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && raw && gate.message !== raw) ? raw : undefined };
+      const gated = gatedPushedRow(row, gate);
+      const rp = { ...obj, parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && raw && gate.message !== raw) ? raw : undefined };
       const stored = batchLogWriter.enqueue({
         tenantId,
-        source:        entry.source || "api-batch",
-        level:         gate.level,
-        category:      gate.category,
-        message:       gate.message,
-        sourceIp:      gate.parsedFields.sourceIp ?? entry.sourceIp ?? entry.source_ip ?? entry.src_ip,
-        destinationIp: gate.parsedFields.destinationIp ?? entry.destinationIp ?? entry.destination_ip ?? entry.dst_ip,
-        port:          gate.parsedFields.port ?? (entry.port != null ? Number(entry.port) : undefined),
-        protocol:      gate.parsedFields.protocol ?? entry.protocol,
-        user:          gate.parsedFields.user ?? entry.user,
-        action:        gate.parsedFields.action ?? entry.action,
-        timestamp:     entry.timestamp ? new Date(entry.timestamp) : new Date(),
+        source:        row.source,
+        timestamp:     row.timestamp,
+        ...gated,
         rawPayload:    rp,
         normalizedPayload: {
-          // Full ECS tree from the gate's parse (universal normalization) —
-          // legacy flat hostname/application keys kept for existing readers.
-          ...(gate.normalizedPayload ?? {}),
-          hostname:    gate.parsedFields.hostname ?? entry.hostname,
-          application: gate.parsedFields.application ?? entry.application,
+          ...gated.normalizedPayload,
+          // Legacy flat hostname/application keys kept for existing readers.
+          hostname:    gate.parsedFields.hostname ?? scalarText(obj.hostname),
+          application: gate.parsedFields.application ?? scalarText(obj.application),
         },
       } as any);
       // Honor the writer's backpressure signal: enqueue() returns false when the

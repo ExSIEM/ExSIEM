@@ -45,24 +45,28 @@ async function main(): Promise<void> {
   const { levelFrom: hecLevel } = await import("../server/hecFormats");
   const { severityToLevel } = await import("../server/otlpIngest");
   const { detectAndNormalize } = await import("../server/autoLogNormalizer");
+  const { normalizePushedLevel } = await import("../server/lib/pushIngestRow");
 
   // The vocabulary the parsers' table knows, plus the words that used to split.
   const words = ["emerg", "emergency", "alert", "crit", "critical", "error", "err", "fatal", "panic", "severe", "disaster", "blocker",
     "warn", "warning", "notice", "notification", "high", "very-high", "major", "important", "average",
     "debug", "trace", "verbose", "info", "informational", "information", "minor", "low", "", "something-no-table-knows", "ERROR", "Warning", "NOTICE"];
 
-  console.log("\n── the four receiver tables agree with the parsers' table, word for word ──");
+  console.log("\n── the receiver tables agree with the parsers' table, word for word ──");
   for (const w of words) {
     const want = normalizeLevel(w);
     ok(beatsLevel(w) === want, `Beats:  "${w}" → ${want}  [got ${beatsLevel(w)}]`);
     ok(hecLevel(w) === want, `HEC:    "${w}" → ${want}  [got ${hecLevel(w)}]`);
     ok(severityToLevel(undefined, w) === want, `OTLP severityText: "${w}" → ${want}  [got ${severityToLevel(undefined, w)}]`);
+    ok(normalizePushedLevel(w) === want, `push/batch: "${w}" → ${want}  [got ${normalizePushedLevel(w)}]`);
   }
   console.log("\n── the words that split before, pinned by name ──");
   ok(normalizeLevel("notice") === "warn" && beatsLevel("notice") === "warn" && hecLevel("notice") === "warn" && severityToLevel(undefined, "notice") === "warn", "notice is warn everywhere (it was info over OTLP)");
   ok(hecLevel("crit") === "error", "crit is error over HEC (it was info: the table lacked the abbreviation)");
   ok(severityToLevel(undefined, "err") === "error", "err is error over OTLP (it was info: the regex matched `error` as a substring and nothing shorter)");
   ok(beatsLevel("panic") === "error" && hecLevel("panic") === "error" && severityToLevel(undefined, "panic") === "error", "panic is error on every receiver (it was info on all three)");
+  ok(normalizePushedLevel("high") === "warn", "high is warn on the push routes and the batch route (it was info on the push routes and error on the batch route's own table)");
+  ok(!/normLvl/.test(readFileSync(join(process.cwd(), "server/routes/socOperations.ts"), "utf8")), "the batch route has no level table of its own");
 
   console.log("\n── the OTLP numeric scale is still its own ──");
   ok(severityToLevel(21) === "error" && severityToLevel(17) === "error" && severityToLevel(13) === "warn" && severityToLevel(9) === "info" && severityToLevel(5) === "debug", "severityNumber 1–24 buckets unchanged");
