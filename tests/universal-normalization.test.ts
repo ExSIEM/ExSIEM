@@ -79,7 +79,16 @@ async function main() {
     const np: any = normalizeParsedLine(p);
     ok(np?.source?.ip === p.sourceIp && np?.destination?.ip === p.destinationIp, "source/destination.ip mirror parser columns");
     ok(np?.event?.action === "block", "event.action mirrors the normalized parser action");
-    ok(np?.host?.name === "FGT-EDGE", "host.name from parser hostname");
+    // Pin the RELATIONSHIP, not the spelling. 2.1393.0 case-folds the ECS
+    // hostname paths on purpose — one machine seen by three sensors was two
+    // assets — and leaves the parser's own flat column untouched
+    // (tests/one-entity-one-spelling-where-the-spec-says-so.test.ts is the
+    // authority). That release updated four tests to match and missed this one,
+    // which still demanded "FGT-EDGE" and so went red on a correct fold. Both
+    // halves of the rule are asserted here, so neither a fold nor its removal
+    // can pass unnoticed.
+    ok(np?.host?.name === p.hostname?.toLowerCase(), `host.name is the parser hostname, case-folded (${np?.host?.name})`);
+    ok(p.hostname === "FGT-EDGE", "…and the parser's own flat hostname column keeps the vendor's casing");
   }
 
   console.log("\n── 4. winlog{} never fabricated for non-Windows lines ──");
@@ -88,7 +97,9 @@ async function main() {
     const np: any = normalizeParsedLine(p);
     ok(np && np.winlog === undefined, "firewall line has NO winlog section (bare hostname is not a Windows signal)");
     const sshd: any = normalizeParsedLine(parseLogLine("<34>Jul 21 14:30:00 host-A sshd[777]: Failed password for invalid user root from 203.0.113.77 port 4242 ssh2"));
-    ok(sshd && sshd.winlog === undefined && sshd.host?.name === "host-A", "sshd auth line: host.name yes, winlog no");
+    const sshdParsed: any = parseLogLine("<34>Jul 21 14:30:00 host-A sshd[777]: Failed password for invalid user root from 203.0.113.77 port 4242 ssh2");
+    ok(sshd && sshd.winlog === undefined && sshd.host?.name === sshdParsed.hostname?.toLowerCase(),
+      `sshd auth line: host.name yes (${sshd?.host?.name}), winlog no`);
   }
 
   console.log("\n── 5. NORMALIZE_HOT_PATH=off restores NULL behavior (subprocess) ──");
