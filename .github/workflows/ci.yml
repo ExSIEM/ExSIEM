@@ -1829,6 +1829,8 @@ jobs:
         run: npx tsx tests/the-code-that-names-the-event-type.test.ts
       - name: Every parser survives a hostile line (all 3,915 parser functions driven directly; parseHAProxyLog was quadratic and the only parser over 1ms on a line)
         run: npx tsx tests/every-parser-survives-a-hostile-line.test.ts
+      - name: The DoS guard was the DoS (the unanchored run-length regex was 81 percent of a 14KB parse; the single pass it is replaced by agrees with it on 4,523 comparisons)
+        run: npx tsx tests/the-dos-guard-was-the-dos.test.ts
       - name: The rule that fired and the file it names (rule.id was empty and all twelve rule.name values were firewall rule numbers; every hash column was empty)
         run: npx tsx tests/the-rule-that-fired-and-the-file-it-names.test.ts
       - name: A cloud record names its tenant (the whole cloud.* section was empty on 3,255 records and CloudTrail stored the AWS account id as a hostname)
