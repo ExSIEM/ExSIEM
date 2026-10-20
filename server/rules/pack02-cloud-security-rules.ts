@@ -716,7 +716,7 @@ export const RULES_PACK02: SeedRule[] = [
       // access policy raised three alerts plus a fourth from the "Modified" rule.
       // This is the survivor, carrying a hand-merged union of all three that does
       // pass the gate; the other two definitions are removed and declared retired.
-      { field: "message", operator: "regex", value: "(?i)((\\bUpdate|\\bDelete)[^\\n]{0,20}conditional[^\\n]{0,10}access[^\\n]{0,10}policy[^\\n]{0,200}(\\bdisabled|\\bdeleted|\"?off\"?)|conditional[^\\n]{0,10}access[^\\n]{0,10}(\\bpolicy|\\bstate)[^\\n]{0,40}(\\bdisabled|\\bdeleted|\\bremoved)|\\bCAP?\\b[^\\n]{0,20}policy[^\\n]{0,20}(\\bdisabled|\\bdeleted|\\bbypass)|azure[^\\n]{0,20}(\\bMFA|\\bCA)[^\\n]{0,20}policy[^\\n]{0,20}(\\bremoved|\\bdeleted|\\bdisabled|\\bbypass))" },
+      { field: "message", operator: "regex", value: "(?i)((\\bUpdate|\\bDelete)[^\\n]{0,20}conditional[^\\n]{0,10}access[^\\n]{0,10}policy[^\\n]{0,200}(\\bdisabled|\\bdeleted|\"?off\"?)|conditional[^\\n]{0,10}access[^\\n]{0,10}(\\bpolicy|\\bstate)[^\\n]{0,40}(\\bdisabled|\\bdeleted|\\bremoved|report[\\s_-]?only)|\\bCAP?\\b[^\\n]{0,20}policy[^\\n]{0,20}(\\bdisabled|\\bdeleted|\\bbypass)|azure[^\\n]{0,20}(\\bMFA|\\bCA)[^\\n]{0,20}policy[^\\n]{0,20}(\\bremoved|\\bdeleted|\\bdisabled|\\bbypass))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1616,7 +1616,7 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects npm, pip, or gem package installs from untrusted or typosquatted registries that may indicate supply chain attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(npm[^\\n]{0,100}install[^\\n]{0,100}--registry(?![^\\n]{0,100}npmjs\\.com)|pip[^\\n]{0,100}install[^\\n]{0,100}--index-url(?![^\\n]{0,100}pypi\\.org)|gem[^\\n]{0,100}install[^\\n]{0,100}--source(?![^\\n]{0,100}rubygems\\.org))" },
+      { field: "message", operator: "regex", value: "(?i)(npm[^\\n]{0,100}install[^\\n]{0,100}--registry(?![^\\n]{0,100}npmjs\\.com)|pip[^\\n]{0,100}install[^\\n]{0,100}--index-url(?![^\\n]{0,100}pypi\\.org)|gem[^\\n]{0,100}install[^\\n]{0,100}--source(?![^\\n]{0,100}rubygems\\.org)|installed[^\\n]{0,80}from[\\s_-]registry[\\s:=]{1,3}(?!https?://(?:registry\\.npmjs\\.org|pypi\\.org|rubygems\\.org))|integrity[\\s:=]{1,3}(?:sha\\d{3}-)?UNVERIFIED)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -1841,7 +1841,7 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects access to corporate systems from mobile devices flagged as jailbroken or rooted, which bypasses security controls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(jailbroken.*device|rooted.*device|device.*compliance.*failed.*jailbreak|MDM.*jailbreak.*detected|device.*integrity.*compromised)" },
+      { field: "message", operator: "regex", value: "(?i)(jailbroken.*device|rooted.*device|device.*compliance.*failed.*jailbreak|MDM.*jailbreak.*detected|device.*integrity.*compromised|root[\\s_-]?detection[^\\n]{0,40}(?:triggered|detected)|compromised[\\s_-]?device[^\\n]{0,40}detected)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2320,7 +2320,7 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects creation of NTFS Alternate Data Streams (ADS) used to hide malicious content or executables from casual inspection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(alternate.*data.*stream|NTFS.*ADS|\\.(?:\\btxt|\\bpdf|\\bdoc|\\bjpg|\\bpng):\\w+\\.exe|file.*stream.*created.*:\\w+\\.exe|Get-Item.*-Stream|dir.*/r.*:.*\\.(\\bexe|\\bdll|\\bbat|\\bps1)|echo.*>.*:\\w|type.*con.*>.*:\\w)" },
+      { field: "message", operator: "regex", value: "(?i)(alternate.*data.*stream|NTFS.*ADS|\\.(?:\\btxt|\\bpdf|\\bdoc|\\bjpg|\\bpng):\\w+\\.exe|file.*stream.*created.*:\\w+\\.exe|(?:Get-Item|Get-Content|Set-Content|Add-Content)[^\\n]{0,80}-Stream\\b|dir.*/r.*:.*\\.(\\bexe|\\bdll|\\bbat|\\bps1)|echo.*>.*:\\w|type.*con.*>.*:\\w)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

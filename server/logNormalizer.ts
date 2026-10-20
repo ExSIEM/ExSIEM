@@ -1129,6 +1129,8 @@ export interface ParsedLineLike {
   sourceIp?: string;
   destinationIp?: string;
   port?: number;
+  /** Which end `port` is, when the parser says (NormalizedLog.portIs); unset is destination. */
+  portIs?: "source" | "destination";
   protocol?: string;
   action?: string;
   user?: string;
@@ -1200,7 +1202,11 @@ export function normalizeParsedLine(
     }
     if (parsed.sourceIp) flat["src_ip"] = parsed.sourceIp;
     if (parsed.destinationIp) flat["dst_ip"] = parsed.destinationIp;
-    if (parsed.port !== undefined) flat["dst_port"] = parsed.port;
+    // A parser's port is the DESTINATION unless the parser says otherwise: the
+    // Windows logon parsers read IpPort, the client's port, and it was filed
+    // here as dst_port — so `where source.port = …` missed every 4624 and
+    // destination.port named a port nothing listened on (F6/G2, 2026-10-14).
+    if (parsed.port !== undefined) flat[parsed.portIs === "source" ? "src_port" : "dst_port"] = parsed.port;
     // "syslog" is a transport marker, not a network protocol — keep it out of network.*
     if (parsed.protocol && parsed.protocol !== "syslog") flat["protocol"] = parsed.protocol;
     if (parsed.action) flat["action"] = parsed.action;

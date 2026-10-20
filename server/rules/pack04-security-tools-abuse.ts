@@ -382,7 +382,7 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects common UAC bypass techniques using Event Viewer, fodhelper.exe, or sdclt.exe registry key hijacking.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(eventvwr.*uac.*bypass|fodhelper.*uac|sdclt\\.exe.*bypass|HKCU.*Software.*Classes.*mscfile|HKCU.*Software.*Classes.*ms-settings|uac.*bypass.*eventvwr)" },
+      { field: "message", operator: "regex", value: "(?i)(eventvwr.*uac.*bypass|fodhelper.*uac|sdclt\\.exe.*bypass|HKCU.*Software.*Classes.*mscfile|HKCU.*Software.*Classes.*ms-settings|uac.*bypass.*eventvwr|\\b(?:eventvwr|fodhelper|sdclt|computerdefaults|slui)\\.exe[^\\n]{0,120}(?:ParentImage|parent)[^\\n]{0,60}(?:cmd|powershell|pwsh|wscript|cscript|rundll32)[^\\n]{0,80}IntegrityLevel[\\s:=]{1,3}High)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -397,7 +397,7 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects UAC bypass by dropping DLLs in directories searched by auto-elevated processes.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sysprep.*uac.*dll|cmstp.*uac.*bypass|winpeas.*uac|auto-elevate.*dll.*hijack|SystemRoot.*System32.*dll.*drop.*unsigned)" },
+      { field: "message", operator: "regex", value: "(?i)(sysprep.*uac.*dll|cmstp.*uac.*bypass|winpeas.*uac|auto-elevate.*dll.*hijack|SystemRoot.*System32.*dll.*drop.*unsigned|(?:Image[\\s_-]?loaded|ImageLoaded)[^\\n]{0,120}System32[^\\n]{0,80}\\.dll[^\\n]{0,80}(?:signed[\\s:=]{1,3}false|SignatureStatus[\\s:=]{1,3}Unsigned))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1501,7 +1501,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects malicious OneNote files with embedded executables or scripts, a popular phishing delivery mechanism.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(onenote.*attachment.*exec|OneNote.*spawn.*cmd|OneNote.*spawn.*powershell|\\.one.*malicious.*embed|\\.onepkg.*suspicious|OneNote.*hta.*exec)" },
+      { field: "message", operator: "regex", value: "(?i)(onenote.*attachment.*exec|OneNote.*spawn.*cmd|OneNote.*spawn.*powershell|\\.one.*malicious.*embed|\\.onepkg.*suspicious|OneNote.*hta.*exec|OneNote[\\\\/][^\\n]{0,40}[\\\\/]Exported[\\\\/]|(?:ParentImage|parent)[\\s:=]{1,3}[^\\n]{0,80}ONENOTE\\.EXE)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1518,7 +1518,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects unauthorized modifications to web server configuration files which could enable malicious redirects or expose sensitive paths.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(nginx\\.conf.*modified|apache.*httpd\\.conf.*changed|\\.htaccess.*suspicious.*write|vhost.*config.*unauthori[sz]ed.*change|web.*server.*config.*tampered)" },
+      { field: "message", operator: "regex", value: "(?i)(nginx\\.conf.*modified|apache.*httpd\\.conf.*changed|\\.htaccess.*suspicious.*write|vhost.*config.*unauthori[sz]ed.*change|web.*server.*config.*tampered|(?:name|path)[\\s:=]{1,3}[^\\n]{0,3}/etc/(?:nginx|apache2|httpd)/[^\\n]{0,60}(?:key|perm)[\\s:=]{1,3}|CONFIG_CHANGE[^\\n]{0,80}/etc/(?:nginx|apache2|httpd)/)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -33,7 +33,7 @@
  * Run:
  *   npx tsx tests/install-schema-step-preserves-indexes.test.ts
  */
-import { execFileSync, spawnSync } from "child_process";
+import { spawnSync } from "child_process";
 import { mkdtempSync, writeFileSync, chmodSync, rmSync, readFileSync, existsSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
