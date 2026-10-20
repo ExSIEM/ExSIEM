@@ -396,7 +396,22 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
     // a negation and suppress an alert. Same monotonicity rule the message/raw
     // widening below follows.
     const rawVal = (log: BatchLogEntry): unknown => {
-      const direct = (log as any)[field];
+      // OWN property only. `log[field]` walks Object.prototype, so a condition
+      // on a prototype name — `__proto__`, `constructor`, `toString`,
+      // `valueOf`, `hasOwnProperty`, `isPrototypeOf`,
+      // `propertyIsEnumerable` — read the INHERITED function and handed it to a
+      // string operator. `contains` and `not_contains` then threw
+      // "lcSearch(...).includes is not a function" INSIDE the compiled matcher,
+      // on every event: 14 combinations measured. The callers of
+      // evaluateLogImmediate catch and warn, so the process survives — and
+      // every single-event rule ordered after the offending one is skipped for
+      // that event, which the loop's own comment calls unrecoverable. The
+      // group-key and rawPayload tiers were already guarded against exactly
+      // this (see resolveEntryField); the condition path was not. The realistic
+      // author of such a rule is someone hunting prototype pollution with
+      // `__proto__ contains` — a rule that broke the pipeline instead of
+      // detecting anything.
+      const direct = ownGet(log as unknown as Record<string, unknown>, field);
       if (direct != null && direct !== "") return direct;
       const resolved = resolveEntryField(log, field);
       return resolved === "" ? direct : resolved;
@@ -407,13 +422,13 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
     // matched everything it was written to exclude (V88-003). The lowered cache
     // still short-circuits the nine standard fields.
     const lcVal = (log: BatchLogEntry, lc: Record<string, string>): string => {
-      const cached = lc[field];
+      const cached = ownGet(lc, field);
       if (cached != null && cached !== "") return cached;
       const v = negationValue(log, field);
       return v === "" ? "" : v.toLowerCase();
     };
     const lcValWide = (log: BatchLogEntry, lc: Record<string, string>): string => {
-      const cached = lc[field];
+      const cached = ownGet(lc, field);
       if (cached != null && cached !== "") return cached;
       const v = rawVal(log);
       return v == null ? "" : String(v).toLowerCase();
@@ -2409,7 +2424,8 @@ function resolveTrustedEntryField(entry: any, field: string): string {
  *  absence fail closed instead would silently stop ~1,750 shipped rules whose
  *  negations sit beside positive conditions that already scope them. */
 function negationValue(entry: any, field: string): string {
-  const direct = (entry as any)?.[field];
+  // Own property only — same hazard as rawVal above.
+  const direct = entry ? ownGet(entry as Record<string, unknown>, field) : undefined;
   if (direct != null && direct !== "") return String(direct);
   return resolveTrustedEntryField(entry, field);
 }
