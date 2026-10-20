@@ -20,8 +20,9 @@
  */
 import { db } from "./db";
 import { securityLogs, dataFields, type DataFieldCategory, type DataFieldDataType } from "@shared/schema";
-import { and, eq, desc, isNotNull, or, isNull, count } from "drizzle-orm";
+import { and, eq, desc, isNotNull, or, isNull, count, like } from "drizzle-orm";
 import { BUILT_IN_DATA_FIELDS } from "./dataFieldCatalog";
+import { resolveExNormField } from "@shared/exnorm";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("field-discovery");
@@ -131,11 +132,78 @@ export function buildExclusionSet(existingFieldNames: Iterable<string>): Set<str
   return excluded;
 }
 
+/**
+ * Half the per-tenant cap is the most that residual vendor labels
+ * (`labels.<key>`: the k=v pairs and parser fields no ECS home claimed) may
+ * take, so one chatty device's residue can never crowd out a structured path
+ * discovered later (Storage F8, docs/EXNORM.md).
+ */
+export const DISCOVERED_LABELS_CAP = Math.floor(DISCOVERED_FIELD_CAP / 2);
+
+/**
+ * The ExNorm field a discovered path is only another spelling of, or
+ * undefined (Storage F7). A `labels.<key>` whose key the model folds —
+ * `labels.action`, `labels.src`, `labels.duration` — is a second value of a
+ * field that already exists (the harvest keeps it when the column holds a
+ * different value, or none), not a new field; so is a flat top-level key the
+ * model folds. A dotted ECS path is judged only by its exact canonical name,
+ * which the catalog already excludes, so `dns.answers.name` is never mistaken
+ * for a spelling of something else by its leaf.
+ */
+export function knownExNormSpelling(path: string): string | undefined {
+  const leaf = path.startsWith("labels.") ? path.slice("labels.".length) : path;
+  if (leaf.includes(".")) return undefined;
+  return resolveExNormField(leaf)?.name;
+}
+
+export interface DiscoveryPlan {
+  toRegister: string[];
+  skippedExisting: number;
+  /** Paths that are only another spelling of an ExNorm field, with the field they mean. */
+  knownSpellings: Array<{ path: string; field: string }>;
+  /** Residual labels left for a later run because labels' share of the cap is spent. */
+  labelsDeferred: number;
+}
+
+/**
+ * Which observed paths to register, in what order: structured paths first,
+ * most-seen first; residual labels after them, within their own share of the
+ * cap; a path that is only another spelling of an ExNorm field is reported,
+ * never registered. Pure, so the gate can run it without a database.
+ */
+export function planDiscoveries(
+  observed: Iterable<[string, { hits: number }]>,
+  opts: { excluded: Set<string>; capRemaining: number; labelsRemaining: number },
+): DiscoveryPlan {
+  const isLabel = (p: string) => p.startsWith("labels.");
+  const ranked = [...observed].sort((a, b) => (Number(isLabel(a[0])) - Number(isLabel(b[0]))) || (b[1].hits - a[1].hits));
+  const plan: DiscoveryPlan = { toRegister: [], skippedExisting: 0, knownSpellings: [], labelsDeferred: 0 };
+  let labelsTaken = 0;
+  for (const [path] of ranked) {
+    if (opts.excluded.has(path.toLowerCase())) { plan.skippedExisting++; continue; }
+    const field = knownExNormSpelling(path);
+    if (field) { plan.knownSpellings.push({ path, field }); continue; }
+    if (plan.toRegister.length >= opts.capRemaining) break;
+    if (isLabel(path)) {
+      if (labelsTaken >= opts.labelsRemaining) { plan.labelsDeferred++; continue; }
+      labelsTaken++;
+    }
+    plan.toRegister.push(path);
+  }
+  return plan;
+}
+
 export interface DiscoveryResult {
   scanned: number;
   candidates: number;
   discovered: number;
   skippedExisting: number;
+  /** Paths that are only another spelling of an ExNorm field — reported, not registered. */
+  knownSpellings: number;
+  /** Up to five of them, as `path → field`. */
+  knownSpellingExamples: string[];
+  /** Residual labels left for a later run: labels' share of the cap is spent. */
+  labelsDeferred: number;
   capRemaining: number;
 }
 
@@ -185,17 +253,17 @@ export async function discoverFieldsForTenant(
   const [{ n: discoveredCount }] = await db.select({ n: count() })
     .from(dataFields)
     .where(and(tenantFieldScope, eq(dataFields.detectedBy, "discovered")));
+  const [{ n: labelsCount }] = await db.select({ n: count() })
+    .from(dataFields)
+    .where(and(tenantFieldScope, eq(dataFields.detectedBy, "discovered"), like(dataFields.fieldName, "labels.%")));
   let capRemaining = Math.max(0, DISCOVERED_FIELD_CAP - Number(discoveredCount));
+  const labelsRemaining = Math.max(0, DISCOVERED_LABELS_CAP - Number(labelsCount));
 
-  let discovered = 0, skippedExisting = 0;
-  const toInsert: Array<typeof dataFields.$inferInsert> = [];
-  // Most-seen paths first, so the cap keeps the fields that matter.
-  const ranked = [...observed.entries()].sort((a, b) => b[1].hits - a[1].hits);
-  for (const [path, agg] of ranked) {
-    if (excluded.has(path.toLowerCase())) { skippedExisting++; continue; }
-    if (capRemaining - discovered <= 0) break;
+  const plan = planDiscoveries(observed, { excluded, capRemaining, labelsRemaining });
+  const toInsert: Array<typeof dataFields.$inferInsert> = plan.toRegister.map((path) => {
+    const agg = observed.get(path)!;
     const topSource = [...agg.sources.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-    toInsert.push({
+    return {
       tenantId,
       fieldName: path,
       displayName: path.split(".").pop()!.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
@@ -210,9 +278,9 @@ export async function discoverFieldsForTenant(
       detectedBy: "discovered",
       detectedFromSource: topSource,
       sampleValues: agg.values.slice(0, 3) as any,
-    });
-    discovered++;
-  }
+    };
+  });
+  const discovered = toInsert.length;
 
   const CHUNK = 100;
   for (let i = 0; i < toInsert.length; i += CHUNK) {
@@ -220,6 +288,10 @@ export async function discoverFieldsForTenant(
   }
   capRemaining -= discovered;
 
-  log.info(`Field discovery for tenant ${tenantId ?? "(global)"}: scanned ${rows.length}, found ${observed.size} paths, registered ${discovered}, ${skippedExisting} already known, cap remaining ${capRemaining}`);
-  return { scanned: rows.length, candidates: observed.size, discovered, skippedExisting, capRemaining };
+  const knownSpellingExamples = plan.knownSpellings.slice(0, 5).map((k) => `${k.path} → ${k.field}`);
+  log.info(`Field discovery for tenant ${tenantId ?? "(global)"}: scanned ${rows.length}, found ${observed.size} paths, registered ${discovered}, ${plan.skippedExisting} already known, ${plan.knownSpellings.length} spellings of model fields, ${plan.labelsDeferred} labels deferred, cap remaining ${capRemaining}`);
+  return {
+    scanned: rows.length, candidates: observed.size, discovered, skippedExisting: plan.skippedExisting,
+    knownSpellings: plan.knownSpellings.length, knownSpellingExamples, labelsDeferred: plan.labelsDeferred, capRemaining,
+  };
 }

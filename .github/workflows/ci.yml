@@ -474,6 +474,12 @@ jobs:
       # route uses that same merge.
       - name: A batch record lands what the generic route lands
         run: npx tsx tests/a-batch-record-lands-what-the-generic-route-lands.test.ts
+      # A discovered field is not a spelling the model already has: field
+      # discovery reports a residual label or flat key that ExNorm folds to an
+      # existing field instead of registering it, ranks structured paths ahead
+      # of residual labels, and caps labels at half the per-tenant cap.
+      - name: A discovered field is not a spelling the model already has
+        run: npx tsx tests/a-discovered-field-is-not-a-spelling-the-model-already-has.test.ts
       # A document predicate holds on every tier: the normalized document reaches
       # ClickHouse and comes back from Parquet under the name the writer uses,
       # the residual pass evaluates np.* against it with the hot tier's array

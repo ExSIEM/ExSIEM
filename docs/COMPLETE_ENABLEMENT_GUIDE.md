@@ -149,7 +149,8 @@ Forwarder Ingest*.
   idempotent (upgrades pick up newly shipped fields); *Discover From Logs*
   samples your recent events and registers any normalized-payload paths the
   catalog doesn't cover as tenant-local discovered fields (typed, provenance-
-  tagged, capped). Every dotted field — and anything else via `np.<path>` /
+  tagged, capped; a path that is only another spelling of an ExNorm field is
+  reported, not registered). Every dotted field — and anything else via `np.<path>` /
   `rp.<path>` — is queryable in ExQL.
 - **ExNorm** (the *ExNorm Model* tab on the same page): the normalized data
   model — every field's canonical ECS name, short name and every spelling that
