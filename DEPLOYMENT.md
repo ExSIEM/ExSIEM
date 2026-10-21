@@ -36,6 +36,14 @@ docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d
 #   EXSIEM_TLS_MODE=you@example.com
 ```
 
+In the default internal-CA mode, Caddy also publishes its CA's **root**
+certificate (public, like any CA certificate) at
+`/.well-known/exsiem/server-ca.pem`. Its leaf certificates live twelve hours and
+never include that root, and the Windows agent never reads the Windows
+certificate store, so this is what lets the server bake the root into every
+Windows installer — after checking its own chain verifies against it
+([details](docs/CONFIGURATION.md#windows-agents-and-the-servers-certificate)).
+
 TLS terminates at Caddy, which forwards `X-Forwarded-Proto`; `express-session` runs
 with `proxy: true`, so the session cookie is `Secure` behind it whatever the trusted
 hop count says — there is no need to weaken `COOKIE_SECURE` (that override is only
@@ -294,6 +302,10 @@ curl -X POST https://siem.example.com/api/agent-enrollment-tokens \
 #     once the server has cached it (step 0b above).
 msiexec /i ExSIEMAgent.msi /qn \
   EXSIEM_URL=https://siem.example.com EXSIEM_ENROLL_TOKEN=exse_xxxxxxxx…
+#     A self-signed or private-CA server: the agent never reads the Windows
+#     certificate store, so add its CA (base64 DER) — the .exe from step 2 and
+#     every per-agent download carry it already:
+#       EXSIEM_SERVER_CA=$(openssl x509 -in ca.pem -outform der | base64 -w0)
 
 # 2b. Linux endpoints — one line, same token, nothing to download first.
 curl -fsSL https://siem.example.com/install-agent.sh | sudo bash -s -- --token exse_xxxxxxxx…

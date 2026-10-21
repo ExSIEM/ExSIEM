@@ -376,7 +376,9 @@ console.log("\n7. nothing is written until the directory has been judged and har
     "MSI: --register-task re-verifies the directory before pointing a SYSTEM task at it");
 
   const mPrepare = msiSrc.indexOf("prepareInstallDir(installDir);");
-  const mWrite = msiSrc.indexOf("writeConfig(installDir, buildAgentConfig(");
+  // The config is built, the server's CA (if any) is written beside it, then
+  // the credential file — all after the directory was judged and hardened.
+  const mWrite = msiSrc.indexOf("writeConfig(installDir, config);");
   const mCheck = msiSrc.indexOf("const verdict = checkWindowsInstallDir(given, process.env);");
   ok(mCheck > 0 && mPrepare > mCheck && mWrite > mPrepare,
     `MSI: main() judges INSTALLFOLDER, hardens it, then writes the credential (${mCheck}, ${mPrepare}, ${mWrite})`);

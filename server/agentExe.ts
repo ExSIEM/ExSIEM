@@ -38,6 +38,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { tmpdir } from "os";
 import { dirname, join, resolve } from "path";
 import { NODE_DIST_VERSION, AGENT_VERSION, RUNTIME_JS, installerSigningKey } from "./agentInstaller";
+import type { ServerTrust } from "./lib/serverTrustAnchor";
 
 // The server bundle is ESM, so `require.resolve` is not in scope. This resolves
 // against THIS file, which is what makes the lookup find the ExSIEM install's
@@ -213,6 +214,12 @@ export interface ExeBuildOpts {
   baseUrl: string;
   apiKey?: string;
   enrollToken?: string;
+  /**
+   * What the agent must trust to reach `baseUrl` (server/lib/serverTrustAnchor.ts).
+   * The default install serves a self-signed certificate, which the agent's
+   * Node rejects unless the installer carries it.
+   */
+  trust?: Pick<ServerTrust, "mode" | "caPem" | "fingerprint">;
 }
 
 /** True when this server can build the .exe (used by the capability endpoint). */
@@ -241,6 +248,11 @@ export function bakedConfigFor(opts: ExeBuildOpts): Record<string, string> {
     // when the server has no master secret, in which case the agent pins on
     // first contact as the scripts' fallback documents.
     ...((): Record<string, string> => { const k = installerSigningKey(); return k ? { serverSigningKey: k } : {}; })(),
+    // The server's own certificate trust: the CA (or self-signed certificate)
+    // to verify against, or the leaf to pin. The executable writes the CA to
+    // server-ca.pem beside the config and points serverCaPath at it.
+    ...(opts.trust?.mode === "anchor" && opts.trust.caPem ? { serverCaPem: opts.trust.caPem } : {}),
+    ...(opts.trust?.mode === "pin" && opts.trust.fingerprint ? { serverFingerprint: opts.trust.fingerprint } : {}),
   };
 }
 

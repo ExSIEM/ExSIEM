@@ -20,6 +20,22 @@
 
 	encode zstd gzip
 
+	# The internal CA's ROOT certificate, for ExSIEM's Windows installers.
+	# Caddy's internal leaves live twelve hours and its intermediates a week,
+	# and the root — the one certificate an agent can be given to keep — is
+	# never sent in the handshake and sits in a directory only Caddy can read.
+	# ExSIEM fetches it from here, bakes it into an installer only after its
+	# own chain verifies against it, and the agent (Node, which never reads the
+	# Windows certificate store) verifies the server against it from then on.
+	# A CA certificate is public by nature; the private key is not served. In
+	# Let's Encrypt mode the file does not exist and this answers 404.
+	handle /.well-known/exsiem/server-ca.pem {
+		root * /data/caddy/pki/authorities/local
+		rewrite * /root.crt
+		header Content-Type application/x-pem-file
+		file_server
+	}
+
 	# Preserve the real client IP / proto for the app's trust-proxy logic.
 	# deploy/docker-compose.tls.yml sets TRUSTED_PROXY_HOPS=1 on the app for
 	# this one proxy (the base stack runs with 0, which behind Caddy made every

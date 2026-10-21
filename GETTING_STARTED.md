@@ -312,10 +312,20 @@ first**; the first download takes about 15 seconds while that runtime is fetched
 It is ~80 MB and unsigned — Authenticode-sign it yourself if your fleet requires
 that.
 
+Double-click it on the endpoint and click **Yes** when Windows asks for
+Administrator rights — it asks for them itself. If SmartScreen says "Windows
+protected your PC", choose **More info → Run anyway** (the file is not
+code-signed). It checks the endpoint can reach ExSIEM before installing
+anything, and if your server uses the default self-signed certificate that is
+fine: the installer carries it, because the agent never reads the Windows
+certificate store. The install dialog shows which certificate it carries next
+to the address. Behind a proxy, it tries the one Windows is configured with.
+
 The window stays open until you press Enter, so you can read what happened; every
 run also appends to `install.log` beside the agent. To check later — or to check
 an install someone else ran — use `ExSIEMAgent.exe --status`, which reads the
-scheduled task's real state back from Windows. Add `--silent` for unattended
+scheduled task's real state back from Windows, re-checks the connection, and
+prints the end of the agent's own `agent.log`. Add `--silent` for unattended
 deployment.
 
 Two more Windows choices sit in the same dropdown. **Windows (MSI, for GPO)** is

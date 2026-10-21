@@ -4,6 +4,7 @@
  *
  * Invoked twice by ExSIEMAgent.wxs during a deferred, elevated install:
  *   node msi-configure.js --install-dir <dir> --url <url> --enroll-token <tok> [--server-signing-key <base64>]
+ *                         [--server-ca <base64 DER,...>] [--server-fingerprint <sha256 hex>]
  *   node msi-configure.js --install-dir <dir> --register-task
  *
  * It exists as a Node script rather than inline PowerShell in the MSI because
@@ -346,11 +347,12 @@ function isEd25519PublicKeyBase64(value) {
  * how an agent ends up installed with a credential of "" and fails on first
  * boot with a message about a missing key that IS technically present.
  */
-function buildAgentConfig({ url, enrollToken, apiKey, serverSigningKey }) {
+function buildAgentConfig({ url, enrollToken, apiKey, serverSigningKey, serverFingerprint }) {
   const u = String(url ?? "").trim().replace(/\/+$/, "");
   const tok = String(enrollToken ?? "").trim();
   const key = String(apiKey ?? "").trim();
   const signingKey = String(serverSigningKey ?? "").trim();
+  const pin = String(serverFingerprint ?? "").trim().toLowerCase().replace(/^sha256:/, "").replace(/:/g, "");
 
   if (!u) throw new Error("EXSIEM_URL is required");
   if (!/^https?:\/\//i.test(u)) throw new Error(`EXSIEM_URL must be http(s): got ${JSON.stringify(u)}`);
@@ -364,14 +366,53 @@ function buildAgentConfig({ url, enrollToken, apiKey, serverSigningKey }) {
     throw new Error("EXSIEM_SERVER_SIGNING_KEY is not a base64 Ed25519 public key (expected the server's serverSigningKey from GET /api/agents/signing-key)");
   }
 
+  if (pin && !/^[0-9a-f]{64}$/.test(pin)) {
+    throw new Error("EXSIEM_SERVER_FINGERPRINT is not a sha256 fingerprint (64 hex characters)");
+  }
+  const https = u.toLowerCase().startsWith("https://");
+
   return {
     url: u,
     ...(tok ? { enrollToken: tok } : { apiKey: key }),
     // Plain http is only ever a lab choice; do not silently downgrade
-    // verification for an https deployment.
-    tlsVerify: u.toLowerCase().startsWith("https://"),
+    // verification for an https deployment. A PINNED server turns CA
+    // verification off in favour of the pin: the agent's applyServerTls reads
+    // tlsVerify before the fingerprint, so leaving it true would ignore the pin
+    // and fail on the self-signed certificate it exists for.
+    tlsVerify: https && !pin,
+    ...(https && pin ? { serverFingerprint: pin } : {}),
     ...(signingKey ? { serverSigningKey: signingKey } : {}),
   };
+}
+
+/**
+ * The CA file for EXSIEM_SERVER_CA: the server's certificate(s), base64 DER
+ * and comma-separated (the form an MSI property carries without quoting
+ * rules), as PEM — followed by the roots compiled into this Node, so an agent
+ * installed against a self-signed server keeps working if that server later
+ * moves to a public certificate. "" when the property is unset. A value that
+ * is set but holds no certificate fails the install: an agent installed with
+ * a CA file it cannot use refuses its server, and says so only in its own log.
+ */
+function serverCaBundle(serverCa) {
+  const raw = String(serverCa ?? "").trim();
+  if (!raw) return "";
+  const { X509Certificate } = require("crypto");
+  const pems = [];
+  for (const part of raw.split(",")) {
+    const b64 = part.trim();
+    if (!b64) continue;
+    if (!/^[A-Za-z0-9+/]+=*$/.test(b64)) throw new Error("EXSIEM_SERVER_CA is not base64 DER certificates separated by commas");
+    let cert;
+    try { cert = new X509Certificate(Buffer.from(b64, "base64")); } catch {
+      throw new Error("EXSIEM_SERVER_CA holds something that is not an X.509 certificate");
+    }
+    pems.push(cert.toString().trim());
+  }
+  if (pems.length === 0) throw new Error("EXSIEM_SERVER_CA holds no certificate");
+  let roots = [];
+  try { roots = require("tls").rootCertificates; } catch { /* the anchor alone */ }
+  return [...pems, ...roots].join("\n") + "\n";
 }
 
 /**
@@ -519,12 +560,26 @@ function main() {
       registerTask(installDir);
     } else {
       prepareInstallDir(installDir);
-      writeConfig(installDir, buildAgentConfig({
+      const config = buildAgentConfig({
         url: args["url"],
         enrollToken: args["enroll-token"],
         apiKey: args["api-key"],
         serverSigningKey: args["server-signing-key"],
-      }));
+        serverFingerprint: typeof args["server-fingerprint"] === "string" ? args["server-fingerprint"] : "",
+      });
+      // The server's certificate, beside the config, inside the directory
+      // prepareInstallDir just locked to SYSTEM+Administrators: a CA here
+      // decides who the agent believes is its server.
+      const caText = config.url.toLowerCase().startsWith("https://")
+        ? serverCaBundle(typeof args["server-ca"] === "string" ? args["server-ca"] : "") : "";
+      const caPath = path.join(installDir, "server-ca.pem");
+      if (caText) {
+        fs.writeFileSync(caPath, caText, { encoding: "utf8" });
+        config.serverCaPath = caPath;
+      } else {
+        try { fs.unlinkSync(caPath); } catch { /* none from an earlier install */ }
+      }
+      writeConfig(installDir, config);
     }
   } catch (e) {
     // A non-zero exit fails the MSI, which is what should happen: a silent
@@ -538,7 +593,7 @@ function main() {
 if (require.main === module) main();
 
 module.exports = {
-  parseArgs, buildAgentConfig, creatorSidToStrip, writeConfig, registerTask, isEd25519PublicKeyBase64,
+  parseArgs, buildAgentConfig, serverCaBundle, creatorSidToStrip, writeConfig, registerTask, isEd25519PublicKeyBase64,
   // The elevated-custom-action boundary, exported so a gate can attack it as a
   // pure function on any platform (tests/windows-installer-boundary.test.ts).
   checkWindowsInstallDir, installDirOwnerVerdict, trustedInstallRoots, registerTaskPlan,

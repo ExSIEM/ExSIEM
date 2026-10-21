@@ -161,10 +161,12 @@ function probe(target, opts) {
       path: u.pathname + u.search,
       method: "GET",
       timeout: o.timeoutMs || 15000,
-      // Exactly the agent's own rule: verification follows the scheme unless the
-      // operator turned it off for this deployment. The installer must not be
-      // more trusting than the agent it is installing.
-      rejectUnauthorized: o.tlsVerify !== false,
+      // Exactly the agent's own rule (tlsPlanFor mirrors applyServerTls in
+      // exsiem-agent.js): the installer must be neither more trusting than the
+      // agent it installs nor less, or it either passes an agent that will fail
+      // or refuses one that would work.
+      rejectUnauthorized: o.pin ? false : o.tlsVerify !== false,
+      ...(o.ca ? { ca: o.ca, rejectUnauthorized: true } : {}),
       headers: {
         "User-Agent": `exsiem-agent-installer/${(BAKED && BAKED.agentVersion) || "unknown"}`,
         ...(o.token ? { Authorization: `Bearer ${o.token}` } : {}),
@@ -180,18 +182,289 @@ function probe(target, opts) {
       res.on("data", (c) => { if (body.length < 8192) body += c; });
       res.on("end", () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, body }));
     });
+    if (o.pin) enforcePin(req, o.pin);
     req.on("timeout", () => { req.destroy(); resolve({ ok: false, kind: "timeout", detail: `no response within ${(o.timeoutMs || 15000) / 1000}s` }); });
     req.on("error", (e) => {
       const code = e && e.code ? e.code : "";
       const kind =
+        code === "EXSIEM_PIN_MISMATCH" ? "pin" :
         code === "ENOTFOUND" || code === "EAI_AGAIN" ? "dns" :
         code === "ECONNREFUSED" ? "refused" :
         code === "ETIMEDOUT" || code === "ECONNRESET" ? "timeout" :
         /CERT|SELF_SIGNED|ALT_NAME|UNABLE_TO_VERIFY|DEPTH_ZERO/.test(code) ? "tls" : "other";
-      resolve({ ok: false, kind, detail: `${code || (e && e.message) || "unknown error"}` });
+      resolve({ ok: false, kind, code, detail: code === "EXSIEM_PIN_MISMATCH" ? e.message : `${code || (e && e.message) || "unknown error"}` });
     });
     req.end();
   });
+}
+
+function normalizeFingerprint(fp) {
+  return String(fp || "").replace(/^sha256:/i, "").replace(/:/g, "").trim().toLowerCase();
+}
+
+/**
+ * Tear the request down unless the server's leaf certificate is the pinned one.
+ * The same check exsiem-agent.js's enforceFingerprintPin makes, including the
+ * proxy-tunnel case where the handshake finished before this listener existed.
+ */
+function enforcePin(req, pin) {
+  const check = (socket) => {
+    const cert = socket.getPeerCertificate();
+    const got = normalizeFingerprint(cert && cert.fingerprint256);
+    if (got !== pin) {
+      const err = new Error(`the server's certificate (sha256 ${got || "none"}) is not the one this installer pins (${pin})`);
+      err.code = "EXSIEM_PIN_MISMATCH";
+      req.destroy(err);
+    }
+  };
+  req.on("socket", (socket) => {
+    if (typeof socket.getPeerCertificate !== "function") return;
+    const early = socket.getPeerCertificate();
+    if (early && early.fingerprint256) { check(socket); return; }
+    socket.on("secureConnect", () => check(socket));
+  });
+}
+
+/**
+ * How the agent will verify the server, as request options — applyServerTls in
+ * exsiem-agent.js, precedence and all: a CA file, then system verification,
+ * then a fingerprint pin, then verification by default unless the operator
+ * explicitly chose the insecure lab posture.
+ */
+function tlsPlanFor(config, caText) {
+  if (caText) return { ca: caText, tlsVerify: true, pin: null, label: "ca" };
+  if (config.tlsVerify) return { tlsVerify: true, pin: null, label: "builtin" };
+  if (config.serverFingerprint) return { tlsVerify: false, pin: normalizeFingerprint(config.serverFingerprint), label: "pin" };
+  if (config.tlsInsecure) return { tlsVerify: false, pin: null, label: "insecure" };
+  return { tlsVerify: true, pin: null, label: "builtin" };
+}
+
+/**
+ * The CA file the agent verifies against: the server's own anchor, plus the
+ * roots compiled into this Node — so an agent installed against a self-signed
+ * server keeps working when that server later moves to a public certificate.
+ * `extra` is this machine's Windows root store when a TLS-inspecting proxy
+ * made it necessary (see connectPlan).
+ */
+function caBundle(anchors) {
+  const pems = [...(anchors || [])];
+  try { pems.push(...require("tls").rootCertificates); } catch { /* no tls module: the anchor alone */ }
+  return pems.map((p) => String(p).trim()).filter(Boolean).join("\n") + "\n";
+}
+
+function pemList(text) {
+  return String(text || "").match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) || [];
+}
+
+function derBase64ToPem(b64) {
+  const body = String(b64 || "").replace(/[^A-Za-z0-9+/=]/g, "").replace(/(.{64})/g, "$1\n").replace(/\n$/, "");
+  return body ? `-----BEGIN CERTIFICATE-----\n${body}\n-----END CERTIFICATE-----` : "";
+}
+
+// Every root certificate this machine trusts, as base64 DER, one per line.
+// Constant program text, like every other script here.
+const PS_EXPORT_ROOTS =
+  "Get-ChildItem -Path Cert:\\LocalMachine\\Root | ForEach-Object { [Convert]::ToBase64String($_.RawData) }";
+
+/** The Windows machine root store as PEMs; [] off Windows or on failure. */
+function windowsRootPems() {
+  if (process.platform !== "win32") return [];
+  const r = ps(PS_EXPORT_ROOTS);
+  if (!r.ok) return [];
+  return r.out.split(/\r?\n/).map((l) => derBase64ToPem(l.trim())).filter(Boolean);
+}
+
+/**
+ * The TLS failure, in words that name the fix.
+ *
+ * The previous text — "install the CA on this machine" — was wrong for this
+ * agent and sent people to the one place it never looks: the agent is Node,
+ * and Node verifies against its own compiled-in list, not the Windows
+ * certificate store.
+ */
+function tlsAdvice(base, detail, trust) {
+  let host = base;
+  try { host = new URL(base).hostname; } catch { /* keep base */ }
+  if (/ALTNAME/i.test(detail)) {
+    return `the server's certificate does not name ${host} (${detail}). Reach it at a name the certificate carries ` +
+      `(${EXE_NAME} --url https://<that-name>), or reissue the certificate to include ${host}.`;
+  }
+  if (trust && trust.anchored) {
+    return `the server presented a certificate that does not chain to the one this installer carries (${detail}). ` +
+      `Either the server's certificate changed after this file was downloaded — download a fresh installer from the ` +
+      `ExSIEM Agents page — or something on this network is intercepting TLS.`;
+  }
+  return `this machine's agent does not trust the server's certificate (${detail}). The agent checks certificates ` +
+    `against its own built-in list, NOT the Windows certificate store, so importing the certificate into Windows does ` +
+    `not help. Download a fresh installer from the ExSIEM Agents page — it carries the server's certificate when the ` +
+    `server can see it — or re-run with  ${EXE_NAME} --ca-file <the server's CA .pem>`;
+}
+
+/**
+ * The proxy settings Windows has, read from the registry.
+ *
+ * A scheduled task running as SYSTEM sees none of them: SYSTEM has no
+ * Internet Explorer settings, and the agent reads HTTPS_PROXY only. On a
+ * network where the proxy is the only way out, every Windows agent therefore
+ * timed out while the browser on the same machine worked. The installer runs
+ * as the person installing, so it can see what Windows uses — and write the
+ * one that works into agent-config.json, where the SYSTEM task will read it.
+ */
+const PS_READ_PROXY = [
+  "$o = @{ winhttp = ''; user = $null; machine = $null }",
+  "try { $b = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\Connections' -Name WinHttpSettings -ErrorAction Stop).WinHttpSettings; $o.winhttp = [Convert]::ToBase64String($b) } catch { }",
+  "foreach ($k in @(@('user','HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'), @('machine','HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'))) {",
+  "  try { $i = Get-ItemProperty -Path $k[1] -ErrorAction Stop; $o[$k[0]] = @{ enable = [int]$i.ProxyEnable; server = [string]$i.ProxyServer; override = [string]$i.ProxyOverride; pac = [string]$i.AutoConfigURL } } catch { }",
+  "}",
+  "$o | ConvertTo-Json -Compress -Depth 4",
+].join("\n");
+
+/**
+ * The WinHttpSettings registry value (what `netsh winhttp set proxy` writes):
+ * DWORD version, DWORD counter, DWORD flags, DWORD length + proxy string,
+ * DWORD length + bypass string. Read from the bytes, not from netsh's output,
+ * which is translated into the machine's display language.
+ */
+function parseWinHttpSettings(buf) {
+  try {
+    const b = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf || ""), "base64");
+    if (b.length < 16) return null;
+    const flags = b.readUInt32LE(8);
+    const plen = b.readUInt32LE(12);
+    if (16 + plen > b.length) return null;
+    const proxy = b.toString("latin1", 16, 16 + plen).replace(/\0+$/, "").trim();
+    let bypass = "";
+    if (16 + plen + 4 <= b.length) {
+      const blen = b.readUInt32LE(16 + plen);
+      if (20 + plen + blen <= b.length) bypass = b.toString("latin1", 20 + plen, 20 + plen + blen).replace(/\0+$/, "").trim();
+    }
+    // flags bit 2 is PROXY_TYPE_PROXY; a cleared proxy keeps the bytes but not the flag.
+    if (!(flags & 2) || !proxy) return null;
+    return { proxy, bypass };
+  } catch { return null; }
+}
+
+/** "http=a:80;https=b:8443" or "a:8080" → the URL an https request should use. */
+function proxyServerToUrl(server) {
+  const s = String(server || "").trim();
+  if (!s) return null;
+  let chosen;
+  if (s.includes("=")) {
+    const parts = {};
+    for (const kv of s.split(/[;\s]+/)) {
+      const m = /^([a-z]+)=(.+)$/i.exec(kv.trim());
+      if (m) parts[m[1].toLowerCase()] = m[2];
+    }
+    chosen = parts.https || parts.http || "";
+  } else {
+    chosen = s.split(/[;\s]+/)[0];
+  }
+  if (!chosen) return null;
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(chosen) ? chosen : `http://${chosen}`;
+}
+
+/** Does a Windows bypass list ("<local>;*.corp.example;10.*") exempt this host? */
+function windowsBypassMatches(list, host) {
+  const h = String(host || "").toLowerCase();
+  const isIp = /^[\d.]+$/.test(h) || h.includes(":");
+  for (const raw of String(list || "").split(/[;,\s]+/)) {
+    const entry = raw.trim().toLowerCase();
+    if (!entry) continue;
+    if (entry === "<local>") { if (!h.includes(".") && !isIp) return true; continue; }
+    const pattern = entry.replace(/^[a-z]+:\/\//, "").replace(/:\d+$/, "");
+    const re = new RegExp("^" + pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$");
+    if (re.test(h)) return true;
+  }
+  return false;
+}
+
+/**
+ * The proxies Windows would use for `host`, most machine-wide first, and
+ * whether a proxy auto-config script is in play (which this installer cannot
+ * evaluate, and says so rather than guessing).
+ */
+function systemProxyCandidates(info, host) {
+  const out = [];
+  let pac = "";
+  const add = (url, from) => { if (url && !out.some((c) => c.url === url)) out.push({ url, from }); };
+  const wh = info && info.winhttp ? parseWinHttpSettings(info.winhttp) : null;
+  if (wh && !windowsBypassMatches(wh.bypass, host)) add(proxyServerToUrl(wh.proxy), "the machine's WinHTTP proxy");
+  for (const [k, from] of [["user", "this user's Windows proxy setting"], ["machine", "the machine's Windows proxy setting"]]) {
+    const i = info && info[k];
+    if (!i) continue;
+    if (i.pac && !pac) pac = String(i.pac);
+    if (Number(i.enable) === 1 && i.server && !windowsBypassMatches(i.override, host)) add(proxyServerToUrl(i.server), from);
+  }
+  return { candidates: out, pac };
+}
+
+function readSystemProxy() {
+  if (process.platform !== "win32") return null;
+  const r = ps(PS_READ_PROXY);
+  if (!r.ok || !r.out) return null;
+  try { return JSON.parse(r.out); } catch { return null; }
+}
+
+/** A proxy URL with any credentials masked, for printing. */
+function maskProxy(u) { return String(u || "").replace(/\/\/[^@/]*@/, "//***@"); }
+
+/**
+ * Reach the server, trying what Windows itself would use before giving up.
+ *
+ * In order:
+ *   1. as configured — the baked or --ca-file anchor, the environment's proxy;
+ *   2. no route? through the proxy Windows is configured with (WinHTTP, then
+ *      Internet Settings), which a SYSTEM task would otherwise never see;
+ *   3. certificate refused, and not for its name? with this machine's Windows
+ *      root store added — the case of a TLS-inspecting proxy that re-signs
+ *      every connection with a corporate CA that Windows trusts and Node does
+ *      not know.
+ *
+ * Whatever made it work is returned so it can be written into the agent's
+ * config. `config` is updated in place with a discovered proxy.
+ */
+async function connectPlan(config, anchorPem, opts) {
+  const o = opts || {};
+  const notes = [];
+  const anchors = anchorPem ? pemList(anchorPem) : [];
+  let caText = anchors.length ? caBundle(anchors) : null;
+  const trust = { anchored: anchors.length > 0 };
+  let pre = await preflight(config, caText, trust);
+
+  if (!pre.ok && pre.stage === "reach" && pre.kind !== "tls" && pre.kind !== "pin" && !config.proxyUrl) {
+    const info = (o.readSystemProxy || readSystemProxy)();
+    let host = "";
+    try { host = new URL(config.url).hostname; } catch { /* preflight already said */ }
+    const found = systemProxyCandidates(info, host);
+    for (const c of found.candidates) {
+      const again = await preflight({ ...config, proxyUrl: c.url }, caText, trust);
+      if (again.ok || again.stage !== "reach" || again.kind === "tls") {
+        config.proxyUrl = c.url;
+        notes.push(`using ${c.from} (${maskProxy(c.url)}) — written to the agent's config, because the SYSTEM task cannot see it`);
+        pre = again;
+        break;
+      }
+    }
+    if (!pre.ok && pre.stage === "reach" && found.pac) {
+      pre = { ...pre, message: `${pre.message}\n\nThis machine finds its proxy through an auto-config script (${found.pac}), which ` +
+        `the agent cannot run. Ask for the proxy's address and re-run with:  ${EXE_NAME} --proxy http://<proxy>:<port>` };
+    }
+  }
+
+  if (!pre.ok && pre.kind === "tls" && !/ALTNAME/i.test(pre.detail || "")) {
+    const roots = (o.windowsRootPems || windowsRootPems)();
+    if (roots.length) {
+      const withWindows = caBundle([...anchors, ...roots]);
+      const again = await preflight(config, withWindows, trust);
+      if (again.ok || again.stage !== "reach") {
+        caText = withWindows;
+        notes.push(`trusting this machine's Windows root certificates (${roots.length}) as well — something on this ` +
+          `network re-signs TLS with a CA that Windows trusts and the agent's built-in list does not`);
+        pre = again;
+      }
+    }
+  }
+  return { pre, caText, notes };
 }
 
 /**
@@ -232,11 +505,12 @@ function loopbackHost(rawUrl) {
     /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h) || h === "0.0.0.0" || h === "::";
 }
 
-async function preflight(config) {
+async function preflight(config, caText, trust) {
   const base = config.url.replace(/\/+$/, "");
-  const tlsVerify = config.tlsVerify;
+  const plan = tlsPlanFor(config, caText);
+  const tlsOpts = { tlsVerify: plan.tlsVerify, ca: plan.ca, pin: plan.pin };
 
-  const health = await probe(`${base}/api/health`, { tlsVerify, proxyUrl: config.proxyUrl });
+  const health = await probe(`${base}/api/health`, { ...tlsOpts, proxyUrl: config.proxyUrl });
 
   // A loopback address that ANSWERS is a real deployment: an agent watching the
   // ExSIEM host itself. A loopback address that does not answer is almost never
@@ -247,7 +521,14 @@ async function preflight(config) {
   // The distinction matters because of what the operator does next: "nothing is
   // listening at http://127.0.0.1:5000" sends them after a firewall that does
   // not exist, on a machine where nothing is wrong.
-  if (!health.ok && loopbackHost(base)) {
+  //
+  // "Nothing answered" has to be TRUE for that to be said: a refused
+  // connection, a timeout, a name that does not resolve. A certificate the
+  // agent rejected, a pin that did not match, an HTTP status — each of those
+  // is a server answering, and calling it silence sent the operator hunting a
+  // wrong address while the real fault was the certificate.
+  const silent = !health.status && ["refused", "timeout", "dns", "other"].includes(health.kind);
+  if (!health.ok && silent && loopbackHost(base)) {
     return {
       ok: false,
       stage: "address",
@@ -267,12 +548,14 @@ async function preflight(config) {
       dns: `the hostname in ${base} does not resolve from this machine — check the URL, this machine's DNS, or use an IP address`,
       refused: `nothing is listening at ${base} — check the port, and that ExSIEM is running`,
       timeout: `${base} did not answer — a firewall or proxy between this machine and the server is the usual cause`,
-      tls: `the server's TLS certificate was rejected (${health.detail}) — install the CA on this machine, or use a certificate this machine trusts`,
+      tls: tlsAdvice(base, String(health.detail || ""), trust),
+      pin: `${health.detail}. The server's certificate changed after this file was downloaded, or something on this ` +
+        `network is intercepting TLS. Download a fresh installer from the ExSIEM Agents page.`,
       url: health.detail,
     }[health.kind] || (health.status
       ? `${base}/api/health answered HTTP ${health.status} — is that URL really an ExSIEM server?`
       : `could not reach ${base} (${health.detail})`);
-    return { ok: false, stage: "reach", message: why };
+    return { ok: false, stage: "reach", kind: health.kind || (health.status ? "http" : "other"), detail: health.detail, message: why };
   }
 
   let serverVersion = "";
@@ -285,7 +568,7 @@ async function preflight(config) {
     };
   }
 
-  const auth = await probe(`${base}/api/agents/config`, { tlsVerify, token: config.apiKey, proxyUrl: config.proxyUrl });
+  const auth = await probe(`${base}/api/agents/config`, { ...tlsOpts, token: config.apiKey, proxyUrl: config.proxyUrl });
   if (auth.status === 401 || auth.status === 403) {
     return {
       ok: false, stage: "credential",
@@ -421,10 +704,21 @@ function buildAgentConfig(baked, env, override) {
   // read HTTPS_PROXY at run time would work during the install and never again.
   const proxy = String(e.EXSIEM_PROXY || e.HTTPS_PROXY || e.https_proxy || "").trim();
   const noProxy = String(e.NO_PROXY || e.no_proxy || "").trim();
+  // A PINNED server (a self-signed certificate that does not name the address
+  // agents dial — server/lib/serverTrustAnchor.ts): verification against a CA
+  // list would fail on the name, so the agent checks the certificate's sha256
+  // instead. tlsVerify must be false for that, because applyServerTls in
+  // exsiem-agent.js consults tlsVerify BEFORE the fingerprint. A baked CA
+  // (serverCaPem) needs nothing here: install() writes it to server-ca.pem and
+  // sets serverCaPath, which outranks both.
+  const https = url.toLowerCase().startsWith("https://");
+  const pin = https && baked && typeof baked.serverFingerprint === "string" && /^[0-9a-f]{64}$/i.test(baked.serverFingerprint)
+    ? baked.serverFingerprint.toLowerCase() : "";
   return {
     url,
     ...(tok ? { enrollToken: tok } : { apiKey: key }),
-    tlsVerify: url.toLowerCase().startsWith("https://"),
+    tlsVerify: https && !pin,
+    ...(pin ? { serverFingerprint: pin } : {}),
     ...(proxy ? { proxyUrl: proxy } : {}),
     ...(String(e.EXSIEM_UNINSTALL_TOKEN || "").trim()
       ? { uninstallToken: String(e.EXSIEM_UNINSTALL_TOKEN).trim() } : {}),
@@ -910,6 +1204,86 @@ function isElevated() {
   return r.ok ? /true/i.test(r.out) : true;   // unknown → let the real error speak
 }
 
+/** The agent's own output, beside its config. */
+const AGENT_LOG = "agent.log";
+const AGENT_LOG_MAX_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Copy everything the agent writes to stdout/stderr into `file`, one
+ * timestamp per line, rotating to `file.1` at AGENT_LOG_MAX_BYTES so a chatty
+ * agent cannot fill the disk. Never throws: a log that cannot be written must
+ * not take the agent down with it.
+ */
+function teeToAgentLog(file, maxBytes) {
+  const limit = maxBytes || AGENT_LOG_MAX_BYTES;
+  let fd = null;
+  let size = 0;
+  let atLineStart = true;
+  const open = () => {
+    try { fd = fs.openSync(file, "a"); size = fs.fstatSync(fd).size; } catch { fd = null; }
+  };
+  open();
+  const stamp = (text) => {
+    let out = "";
+    for (const ch of text.split(/(\n)/)) {
+      if (ch === "") continue;
+      if (atLineStart && ch !== "\n") out += `${new Date().toISOString()} `;
+      out += ch;
+      atLineStart = ch === "\n";
+    }
+    return out;
+  };
+  const write = (chunk, encoding) => {
+    if (fd === null) return;
+    try {
+      const text = typeof chunk === "string" ? chunk
+        : Buffer.from(chunk).toString(typeof encoding === "string" && Buffer.isEncoding(encoding) ? encoding : "utf8");
+      const buf = Buffer.from(stamp(text), "utf8");
+      if (size + buf.length > limit) {
+        try { fs.closeSync(fd); } catch { /* reopened below */ }
+        try { fs.renameSync(file, `${file}.1`); } catch { /* a locked file is truncated by the reopen instead */ }
+        open();
+        if (fd === null) return;
+      }
+      fs.writeSync(fd, buf);
+      size += buf.length;
+    } catch { /* the console still gets it */ }
+  };
+  for (const stream of [process.stdout, process.stderr]) {
+    const original = stream.write.bind(stream);
+    stream.write = (chunk, encoding, cb) => {
+      write(chunk, encoding);
+      try { return original(chunk, encoding, cb); } catch { if (typeof cb === "function") cb(); return true; }
+    };
+  }
+  return { file };
+}
+
+/** The last `n` non-empty lines of the agent log, or [] when there is none. */
+function agentLogTail(file, n) {
+  try {
+    const st = fs.statSync(file);
+    const len = Math.min(st.size, 64 * 1024);
+    const fd = fs.openSync(file, "r");
+    try {
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, st.size - len);
+      return buf.toString("utf8").split(/\r?\n/).filter((l) => l.trim()).slice(-(n || 12));
+    } finally { fs.closeSync(fd); }
+  } catch { return []; }
+}
+
+/** How an installed agent verifies its server, in one line. */
+function describeTrust(cfg) {
+  const url = String(cfg.url || "");
+  if (!/^https:/i.test(url)) return "plain http — nothing to verify";
+  if (cfg.serverCaPath) return `verifies the server against ${cfg.serverCaPath}`;
+  if (cfg.tlsVerify) return "verifies the server against the agent's built-in CA list (not the Windows store)";
+  if (cfg.serverFingerprint) return `pins the server certificate (sha256 ${String(cfg.serverFingerprint).slice(0, 16)}...)`;
+  if (cfg.tlsInsecure) return "DOES NOT VERIFY the server (TLS_INSECURE_SKIP_VERIFY)";
+  return "verifies the server against the agent's built-in CA list (not the Windows store)";
+}
+
 /**
  * What is actually installed on this machine, read from the machine.
  *
@@ -935,7 +1309,9 @@ async function status() {
   if (fs.existsSync(cfgPath)) {
     try {
       const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-      say(`  config       present — server ${cfg.url}, ${cfg.enrollToken ? "enrolment token" : "agent key"}, tlsVerify ${cfg.tlsVerify}`);
+      say(`  config       present — server ${cfg.url}, ${cfg.enrollToken ? "enrolment token" : "agent key"}`);
+      say(`  trust        ${describeTrust(cfg)}`);
+      if (cfg.proxyUrl) say(`  proxy        ${maskProxy(cfg.proxyUrl)}`);
     } catch (e) { healthy = false; warn(`  config       present but UNREADABLE: ${e.message}`); }
   } else { healthy = false; warn(`  config       MISSING — agent-config.json is not in the install directory`); }
 
@@ -964,12 +1340,32 @@ async function status() {
   if (fs.existsSync(cfgPath)) {
     try {
       const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-      const pre = await preflight({ url: String(cfg.url || ""), apiKey: cfg.apiKey, tlsVerify: cfg.tlsVerify, proxyUrl: cfg.proxyUrl });
+      let caText = null;
+      if (cfg.serverCaPath) {
+        try { caText = fs.readFileSync(String(cfg.serverCaPath), "utf8"); } catch (e) {
+          healthy = false;
+          warn(`  trust        ${cfg.serverCaPath} is UNREADABLE (${e.message}) — the agent will refuse the server's certificate`);
+        }
+      }
+      const pre = await preflight({
+        url: String(cfg.url || ""), apiKey: cfg.apiKey, tlsVerify: cfg.tlsVerify, serverFingerprint: cfg.serverFingerprint,
+        tlsInsecure: cfg.tlsInsecure, proxyUrl: cfg.proxyUrl,
+      }, caText, { anchored: !!caText });
       if (pre.ok) {
         say(`  server       REACHED${pre.serverVersion ? ` — ExSIEM ${pre.serverVersion}` : ""}` +
           (pre.credentialChecked ? ", credential ACCEPTED" : ` (${pre.note})`));
       } else { healthy = false; warn(`  server       ${pre.message}`); }
     } catch (e) { healthy = false; warn(`  server       could not be checked: ${e.message}`); }
+  }
+
+  // What the agent itself last said. The task runs with no console, so before
+  // agent.log existed a rejected key or a TLS failure was visible nowhere.
+  const tail = agentLogTail(path.join(dir, AGENT_LOG), 12);
+  if (tail.length) {
+    say(`  agent log    ${path.join(dir, AGENT_LOG)} (last ${tail.length} lines):`);
+    for (const l of tail) say(`    ${l}`);
+  } else if (fs.existsSync(exe)) {
+    say(`  agent log    none yet at ${path.join(dir, AGENT_LOG)}`);
   }
 
   reportLegacyInstalls(dir);
@@ -1009,6 +1405,10 @@ function confirmRunning(waitMs) {
 async function install(opts) {
   const o = opts || {};
   const config = buildAgentConfig(BAKED, process.env, o.url);
+  if (o.proxy) config.proxyUrl = o.proxy;
+  // The certificate to verify the server against: --ca-file on this machine, or
+  // the one the server baked in when this file was downloaded.
+  const anchorPem = o.caPem || (BAKED && typeof BAKED.serverCaPem === "string" ? BAKED.serverCaPem : "");
   if (process.platform === "win32" && !isElevated()) {
     throw new Error(
       "this installer needs Administrator rights: it writes to Program Files and registers a task that runs as " +
@@ -1026,7 +1426,14 @@ async function install(opts) {
   // until someone needs the logs. Checking first also means a failure leaves the
   // endpoint exactly as it was.
   say(`Checking this machine can reach ${config.url} ...`);
-  const pre = await preflight(config);
+  if (anchorPem) {
+    say(`  trust      ${o.caFile ? `the CA in ${o.caFile}` : "the server certificate this installer carries"}`);
+  } else if (config.serverFingerprint) {
+    say(`  trust      the server certificate pinned in this installer (sha256 ${config.serverFingerprint.slice(0, 16)}...)`);
+  }
+  const plan = await connectPlan(config, anchorPem);
+  const pre = plan.pre;
+  for (const n of plan.notes) say(`  note       ${n}`);
   if (!pre.ok) {
     if (!o.force) {
       throw new Error(
@@ -1057,6 +1464,19 @@ async function install(opts) {
   if (path.resolve(process.execPath) !== path.resolve(target)) {
     fs.copyFileSync(process.execPath, target);
   }
+  // The server's certificate, where the agent will read it. Inside the
+  // SYSTEM+Administrators-only directory, because a CA here decides who the
+  // agent believes is the server. Written even under --force: the agent needs
+  // it the moment the server becomes reachable. A stale one from an earlier
+  // install is removed rather than left for a later config to pick up.
+  const caPath = path.join(dir, "server-ca.pem");
+  if (plan.caText) {
+    fs.writeFileSync(caPath, plan.caText, { encoding: "utf8" });
+    config.serverCaPath = caPath;
+    say(`  trust      ${caPath} (${pemList(plan.caText).length} certificates) — the agent verifies the server against it`);
+  } else {
+    try { fs.unlinkSync(caPath); } catch { /* none there */ }
+  }
   writeConfig(dir, config);
   let taskState = null;
   if (process.platform === "win32") taskState = registerTask(dir);
@@ -1084,7 +1504,7 @@ async function install(opts) {
     live = confirmRunning(20000);
     if (live.ok) say(`  agent      RUNNING`);
     else warn(`  agent      NOT RUNNING (task state ${live.state}, last result ${live.result || "?"}) — ` +
-      `see the agent's own output: Get-ScheduledTaskInfo -TaskName '${TASK_NAME}'`);
+      `its own output is in ${path.join(dir, AGENT_LOG)}`);
   }
 
   say("");
@@ -1161,7 +1581,80 @@ function run() {
   // exit 0, and the task — which restarts only a FAILED run — would leave the
   // endpoint with no agent until the next reboot.
   process.env.EXSIEM_SERVICE_MANAGED = "1";
+  // The task has no console: without this, everything the agent says about why
+  // it is not connecting — a rejected key, a certificate, a proxy — goes
+  // nowhere. --status prints the tail.
+  teeToAgentLog(path.join(dir, AGENT_LOG));
   require("./exsiem-agent.js");
+}
+
+/** The value of `--name value` or `--name=value`; null when the flag is absent. */
+function argValue(argv, name) {
+  for (let i = 0; i < argv.length; i++) {
+    const a = String(argv[i]);
+    if (a.toLowerCase().startsWith(`${name}=`)) return a.slice(name.length + 1);
+    if (a.toLowerCase() === name) return argv[i + 1] !== undefined ? String(argv[i + 1]) : "";
+  }
+  return null;
+}
+
+function validProxyUrl(raw) {
+  const v = String(raw || "").trim();
+  if (!v) return false;
+  try {
+    const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v : `http://${v}`);
+    return (u.protocol === "http:" || u.protocol === "https:") && !!u.hostname;
+  } catch { return false; }
+}
+
+/** The arguments the user gave, without the executable path(s) Node puts first. */
+function userArgs() {
+  const exe = path.resolve(process.execPath).toLowerCase();
+  const rest = process.argv.slice(1);
+  while (rest.length && path.resolve(String(rest[0])).toLowerCase() === exe) rest.shift();
+  return rest;
+}
+
+/**
+ * One argument, quoted so CommandLineToArgvW — what Node uses to rebuild
+ * process.argv on Windows — returns it unchanged: a path with a space, a
+ * quote, trailing backslashes.
+ */
+function quoteWindowsArg(a) {
+  const s = String(a);
+  if (s && !/[\s"]/.test(s)) return s;
+  let out = '"';
+  let backslashes = 0;
+  for (const ch of s) {
+    if (ch === "\\") { backslashes++; continue; }
+    if (ch === '"') { out += "\\".repeat(backslashes * 2 + 1) + '"'; backslashes = 0; continue; }
+    out += "\\".repeat(backslashes) + ch;
+    backslashes = 0;
+  }
+  return out + "\\".repeat(backslashes * 2) + '"';
+}
+
+// Constant program text: the executable and its arguments arrive as data.
+// "--elevated" is always present, so the argument list is never empty (which
+// Start-Process refuses) and a relaunch that is somehow still not elevated
+// fails with the plain message instead of prompting again.
+const PS_ELEVATE = [
+  "$ErrorActionPreference = 'Stop'",
+  "Start-Process -FilePath $env:EXSIEM_PS_EXE -ArgumentList $env:EXSIEM_PS_ARGS -Verb RunAs | Out-Null",
+].join("\n");
+
+/** What relaunchElevated will run — exposed so the gate can read it. */
+function elevationPlan(args) {
+  const keep = (args || []).filter((a) => String(a).toLowerCase() !== "--elevated");
+  return {
+    script: PS_ELEVATE,
+    data: { EXSIEM_PS_EXE: process.execPath, EXSIEM_PS_ARGS: [...keep, "--elevated"].map(quoteWindowsArg).join(" ") },
+  };
+}
+
+function relaunchElevated(args) {
+  const plan = elevationPlan(args);
+  return ps(plan.script, plan.data);
 }
 
 const HELP = `ExSIEM Agent installer
@@ -1174,6 +1667,17 @@ const HELP = `ExSIEM Agent installer
   ${EXE_NAME} --force        install even if the server cannot be reached yet
   ${EXE_NAME} --url <addr>   dial ExSIEM at this address instead of the one
                              baked in when this file was downloaded
+  ${EXE_NAME} --ca-file <pem>
+                             verify the server against this CA (or self-signed
+                             certificate) instead of the one baked in. The agent
+                             does NOT read the Windows certificate store.
+  ${EXE_NAME} --proxy <url>  reach ExSIEM through this proxy (http://host:port).
+                             Without it, the installer tries the proxy Windows
+                             is configured with when a direct connection fails.
+
+Run without Administrator rights, it asks Windows to restart it as
+Administrator (the usual UAC prompt). The agent's own output is kept in
+agent.log in the install directory; --status prints the end of it.
 
 Environment (only needed for the credential-free build downloaded from
 /downloads/agent/${EXE_NAME}; a per-agent download from the Agents page already
@@ -1230,14 +1734,44 @@ async function main() {
 
   const force = has("--force");
   // --url <addr> and --url=<addr> both, because deployment tools write each.
-  let url = null;
-  for (let i = 0; i < argv.length; i++) {
-    const a = String(argv[i]);
-    if (/^--url=/i.test(a)) { url = a.slice(6); break; }
-    if (a.toLowerCase() === "--url") { url = argv[i + 1] || ""; break; }
-  }
+  const url = argValue(argv, "--url");
   if (url !== null && !/^https?:\/\//i.test(String(url).trim())) {
     warn(`--url must start with http:// or https:// (got: ${String(url).trim() || "(nothing)"})`);
+    return finish(1, silent);
+  }
+  const proxy = argValue(argv, "--proxy");
+  if (proxy !== null && !validProxyUrl(proxy)) {
+    warn(`--proxy must be a proxy address such as http://proxy.example.com:8080 (got: ${proxy.trim() || "(nothing)"})`);
+    return finish(1, silent);
+  }
+  const caFile = argValue(argv, "--ca-file");
+  let caPem = "";
+  if (caFile !== null) {
+    try { caPem = pemList(fs.readFileSync(caFile, "utf8")).join("\n"); } catch (e) {
+      warn(`--ca-file ${caFile || "(nothing)"} could not be read: ${e.message}`);
+      return finish(1, silent);
+    }
+    if (!caPem) {
+      warn(`--ca-file ${caFile} holds no PEM certificate (-----BEGIN CERTIFICATE-----). Export the CA as Base-64 X.509 (.cer/.pem).`);
+      return finish(1, silent);
+    }
+  }
+
+  // ASK WINDOWS FOR ADMINISTRATOR RIGHTS rather than failing for want of them.
+  // Double-clicking the file — what nearly everyone does — runs it without
+  // them, and the old answer was a message telling the user to start over with
+  // a right-click. Only interactively: a deployment tool already runs it
+  // elevated, and must never be left waiting on a prompt nobody can see.
+  if (process.platform === "win32" && !silent && process.stdin.isTTY && !has("--elevated") && !isElevated()) {
+    say("This installer needs Administrator rights. Windows will now ask to allow it ...");
+    const r = relaunchElevated(userArgs());
+    if (r.ok) {
+      say("It continues in the new Administrator window. This one closes in a moment.");
+      setTimeout(() => process.exit(0), 3000);
+      return undefined;
+    }
+    warn(`Windows did not start the installer as Administrator (${(r.err || "no reason given").replace(/\s+/g, " ")}).`);
+    warn(`Right-click ${EXE_NAME} and choose "Run as administrator".`);
     return finish(1, silent);
   }
 
@@ -1259,7 +1793,7 @@ async function main() {
       say(`scheduled task "${TASK_NAME}" re-registered (state ${state})`);
     }
     else if (has("--status")) code = (await status()) ? 0 : 1;
-    else await install({ force, url });
+    else await install({ force, url, proxy: proxy === null ? null : proxy.trim(), caPem, caFile });
   } catch (e) {
     code = 1;
     warn("");
@@ -1297,4 +1831,10 @@ module.exports = {
   registerTask, registerTaskPlan, encodePowerShell, powerShellArgs, assertNoDataInScript,
   aceIsSystemOrAdministrators, reparsePointOn, prepareInstallDir,
   INSTALL_DIR_ESCAPE_HATCH, PS_REGISTER_TASK, PS_INSPECT_DIR,
+  // Reaching the server: the trust the agent will use, the proxy Windows has,
+  // the UAC relaunch, and the agent's own log — pure, so the gate can hold them
+  // on any platform.
+  tlsPlanFor, caBundle, tlsAdvice, connectPlan, preflight, parseWinHttpSettings, proxyServerToUrl,
+  windowsBypassMatches, systemProxyCandidates, quoteWindowsArg, elevationPlan, argValue, validProxyUrl,
+  teeToAgentLog, agentLogTail, describeTrust, PS_READ_PROXY, PS_EXPORT_ROOTS, PS_ELEVATE, AGENT_LOG,
 };

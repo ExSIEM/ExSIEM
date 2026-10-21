@@ -1136,8 +1136,10 @@ _prompt_transport_policy() {
 # /etc/exsiem/tls/server.{crt,key}; create_env_config sets COOKIE_SECURE=true).
 # Runs after the host-mutation guarantees (offline_preflight) and before the
 # .env is written. A pair from an earlier run is REUSED while it has more than
-# 30 days left: agents pin this certificate's fingerprint, and re-minting on
-# every re-run would silently cut off every pinned agent.
+# 30 days left: the Windows installers carry this certificate (the server reads
+# it from its own handshake — server/lib/serverTrustAnchor.ts) and their agents
+# verify the server against it, so re-minting on every re-run would silently
+# cut off every one of them until each was reinstalled.
 # Every global IPv4 this host holds, the one it routes out through first.
 #
 # `ip route get` answers with ONE address — the source the kernel picks to leave
@@ -1212,7 +1214,7 @@ setup_self_signed_tls() {
     install -d -o root -g root -m 0750 "$dir"
 
     if [[ -f "$crt" && -f "$key" ]] && openssl x509 -in "$crt" -noout -checkend 2592000 >/dev/null 2>&1; then
-        print_status "Reusing the self-signed certificate from a previous run ($crt) — pinned agents keep working"
+        print_status "Reusing the self-signed certificate from a previous run ($crt) — agents that carry it keep working"
     else
         local fqdn short cn san
         fqdn=$(hostname -f 2>/dev/null || true); short=$(hostname -s 2>/dev/null || true)

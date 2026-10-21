@@ -94,6 +94,17 @@
          refuses a value that is not a valid Ed25519 key rather than installing
          an agent that will refuse everything. -->
     <Property Id="EXSIEM_SERVER_SIGNING_KEY" Secure="yes" />
+    <!-- Optional: what the agent must trust to reach a server whose certificate
+         no stock agent verifies — install.sh's default self-signed certificate,
+         a private CA. The agent is Node, which never reads the Windows
+         certificate store, so without one of these it refuses such a server.
+         EXSIEM_SERVER_CA is the CA (or the self-signed certificate) as base64
+         DER, comma-separated; msi-configure.js writes it to server-ca.pem and
+         sets serverCaPath. EXSIEM_SERVER_FINGERPRINT is the sha256 of a
+         self-signed leaf to pin instead. The Agents page bakes whichever the
+         server determined (server/lib/serverTrustAnchor.ts). Not secrets. -->
+    <Property Id="EXSIEM_SERVER_CA" Secure="yes" />
+    <Property Id="EXSIEM_SERVER_FINGERPRINT" Secure="yes" />
 
     <Launch Condition="EXSIEM_URL"
             Message="EXSIEM_URL is required, e.g. msiexec /i ExSIEMAgent.msi /qn EXSIEM_URL=https://siem.example.com EXSIEM_ENROLL_TOKEN=exse_..." />
@@ -198,7 +209,7 @@
          Files descendant, refuses a reparse point or an untrusted owner, and
          applies and reads back a SYSTEM/Administrators-only DACL. -->
     <SetProperty Id="WriteAgentConfig"
-                 Value="&quot;[INSTALLFOLDER]node\node.exe&quot; &quot;[INSTALLFOLDER]msi-configure.js&quot; --install-dir &quot;[INSTALLFOLDER].&quot; --url &quot;[EXSIEM_URL]&quot; --enroll-token &quot;[EXSIEM_ENROLL_TOKEN]&quot; --api-key &quot;[EXSIEM_API_KEY]&quot; --server-signing-key &quot;[EXSIEM_SERVER_SIGNING_KEY]&quot;"
+                 Value="&quot;[INSTALLFOLDER]node\node.exe&quot; &quot;[INSTALLFOLDER]msi-configure.js&quot; --install-dir &quot;[INSTALLFOLDER].&quot; --url &quot;[EXSIEM_URL]&quot; --enroll-token &quot;[EXSIEM_ENROLL_TOKEN]&quot; --api-key &quot;[EXSIEM_API_KEY]&quot; --server-signing-key &quot;[EXSIEM_SERVER_SIGNING_KEY]&quot; --server-ca &quot;[EXSIEM_SERVER_CA]&quot; --server-fingerprint &quot;[EXSIEM_SERVER_FINGERPRINT]&quot;"
                  Before="WriteAgentConfig"
                  Sequence="execute" />
     <CustomAction Id="WriteAgentConfig" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"

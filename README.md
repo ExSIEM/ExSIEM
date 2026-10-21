@@ -8111,9 +8111,27 @@ the endpoint**:
    The agent registers, applies its config, and starts reporting.
 
 **On Windows that is an executable.** `ExSIEMAgent.exe` is one self-contained
-file with the agent's server URL and key already inside: double-click, approve
-the UAC prompt, and the agent installs itself as a SYSTEM scheduled task with
-nothing to type and **no Node.js on the endpoint** — the runtime is in the file.
+file with the agent's server URL and key already inside: double-click it, click
+**Yes** when Windows asks for Administrator rights (it asks itself — no
+right-click needed), and the agent installs itself as a SYSTEM scheduled task
+with nothing to type and **no Node.js on the endpoint** — the runtime is in the
+file. If SmartScreen shows "Windows protected your PC", choose **More info → Run
+anyway**: the file is built by your server and is not code-signed.
+
+**It carries your server's certificate.** The agent runs on Node, which never
+reads the Windows certificate store — so on the default self-signed install, and
+behind any private CA, every Windows agent used to fail its first TLS handshake
+and importing the certificate into Windows did nothing. The server now reads its
+own certificate from a handshake with the address it bakes in, and every Windows
+installer (`.exe`, `.msi`, PowerShell) carries it; the install dialog shows what
+it decided (**Server certificate: …**). Nothing to configure unless your root CA
+is one the server cannot see — then point `AGENT_SERVER_CA_FILE` at it. Details:
+[Windows agents and the server's certificate](docs/CONFIGURATION.md#windows-agents-and-the-servers-certificate).
+
+**Behind a proxy it finds Windows' own.** When a direct connection fails, the
+installer tries the machine's WinHTTP proxy and the installing user's proxy
+setting, and writes the one that works into the agent's config — the SYSTEM task
+could never see either. `--proxy http://host:port` sets it outright.
 
 Your ExSIEM server builds it, on demand, from the official Windows `node.exe`
 (public, checksum-verified against `SHASUMS256.txt`, cached after the first
@@ -8148,9 +8166,17 @@ not be created), and you can ask at any time:
 "C:\Program Files\ExSIEM Agent\ExSIEMAgent.exe" --status
 ```
 
-which reports the executable, the config and the **actual state of the scheduled
-task read back from Windows** — not an assumption that registering it worked. A
-failed install says so in words, leaves nothing running, and exits non-zero.
+which reports the executable, the config, how the agent verifies the server, a
+live connection and key check, the **actual state of the scheduled task read back
+from Windows** — not an assumption that registering it worked — and the last
+lines of the agent's own `agent.log` (the task has no console, so that log is
+where a rejected key or certificate now shows up). A failed install says so in
+words, leaves nothing running, and exits non-zero.
+
+**Re-downloading replaces the key.** The key is minted at download time and
+never stored readable, so a new installer for an agent that is already
+connected cuts the running copy off until the new file is run there. The dialog
+warns before you click; to add a different machine, create a new agent.
 
 For unattended deployment add `--silent` (`/S`, `/quiet` and `/qn` also work), so
 no window is held open.
