@@ -113,6 +113,13 @@ async function main(): Promise<void> {
   ok(/statusCode === 401 \|\| err\?\.statusCode === 403/.test(wps) && /stale\.push\(sub\.endpoint\)/.test(wps), "a send the push service refuses for the key (401/403) retires the subscription like an expired one");
   ok(/re-enable/.test(wps) && /VAPID_PUBLIC_KEY/.test(wps), "…and the boot warning for ephemeral keys says what happens to phones already subscribed");
 
+  // The native-token endpoint stores a token nothing delivers to (no APNs/FCM
+  // sender reads mobile_devices); it said "registered for push notifications".
+  const mobile = read("server/mobileRoutes.ts");
+  ok(/pushDelivery: 'web-push-only'/.test(mobile) && /native APNs\/FCM delivery is not implemented/.test(mobile) && !/'Device registered for push notifications'/.test(mobile),
+    "/api/mobile/device-register says the token is stored and not paged, and that phone alerts are Web Push");
+  ok(/device-register[^\n]*"deviceToken"[^\n]*Web Push/.test(read("README.md")), "…and the README's row names the real field and says the same");
+
   console.log("\n── 5. the keys outlive a restart ──");
   const sh = read("install.sh");
   ok(/^mint_vapid_keys\(\) \{/m.test(sh) && /openssl ecparam -name prime256v1 -genkey -noout/.test(sh), "install.sh mints a VAPID key pair with openssl");

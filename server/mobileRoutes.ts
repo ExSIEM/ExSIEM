@@ -553,12 +553,18 @@ router.post('/device-register', isAuthenticated, async (req: Request, res: Respo
       deviceInfo: appVersion ? { appVersion } : undefined,
     } as InsertMobileDevice);
 
-    mobileLog.info(`Registered mobile device ${device.id} for user ${user.id}: ${platform} (${appVersion || 'unknown'})`);
+    mobileLog.info(`Stored mobile device token ${device.id} for user ${user.id}: ${platform} (${appVersion || 'unknown'}) — no native push sender reads it; phone alerts are Web Push`);
 
+    // Say what is true: the token is STORED, nothing delivers to it. No APNs or
+    // FCM sender exists in this codebase (nothing reads mobile_devices), and the
+    // phone alerts ExSIEM does send are Web Push from the installed Mobile App.
+    // "Device registered for push notifications" told a native client it would
+    // be paged when it never would be.
     return res.json({
       success: true,
       deviceId: device.id,
-      message: 'Device registered for push notifications',
+      pushDelivery: 'web-push-only',
+      message: 'Device token stored. ExSIEM delivers phone alerts over Web Push from the installed Mobile App (Enable Offense Alerts); native APNs/FCM delivery is not implemented, so this token is not paged.',
     });
   } catch (error: any) {
     if (error?.code === "DEVICE_TOKEN_CONFLICT") {

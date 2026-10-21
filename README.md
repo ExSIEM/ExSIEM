@@ -10643,7 +10643,7 @@ All mobile endpoints require session auth and are optimized for low-bandwidth re
 | `GET` | `/api/mobile/playbooks` | Playbook list |
 | `POST` | `/api/mobile/playbooks/:id/execute` | Execute playbook from mobile |
 | `GET` | `/api/mobile/quick-stats` | Quick stats widget data |
-| `POST` | `/api/mobile/device-register` | Register device for push notifications `{"token","platform":"ios\|android"}` |
+| `POST` | `/api/mobile/device-register` | Store a native app's push token `{"deviceToken","platform":"ios\|android"}`. Stored only: no APNs/FCM sender exists, and the response says so — phone alerts are Web Push from the installed Mobile App (**Enable Offense Alerts**) |
 
 ---
 
