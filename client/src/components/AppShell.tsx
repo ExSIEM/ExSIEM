@@ -20,6 +20,7 @@ import { useTheme } from "@/contexts/ThemeContext";
 import { useClockPreference } from "@/hooks/useClockPreference";
 import { zoneLabel } from "@/lib/clock";
 import { Button } from "@/components/ui/button";
+import { defaultSidebarCollapsed, isPhoneWidth } from "@/lib/phoneShell";
 // Lazy: LiveEpsWidget pulls recharts + framer-motion (~560K of JS) that the
 // pre-auth login card never uses; statically importing it put both in the
 // entry chunk of every cold load.
@@ -635,8 +636,13 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
 
 /* ─── AppShell ──────────────────────────────────────────────── */
 export default function AppShell({ children }: { children: React.ReactNode }) {
+  // Never toggled on this device: collapsed to the icon rail at phone width,
+  // so a page opened from the phone app's tabs gets the screen instead of a
+  // 224-pixel sidebar (client/src/lib/phoneShell.ts).
   const [collapsed, setCollapsed] = useState<boolean>(() => {
-    try { return localStorage.getItem("sidebar-collapsed") === "true"; } catch { return false; }
+    let stored: string | null;
+    try { stored = localStorage.getItem("sidebar-collapsed"); } catch { stored = null; }
+    return defaultSidebarCollapsed(stored, isPhoneWidth());
   });
   const [isRefreshing, setIsRefreshing] = useState(false);
   const queryClient = useQueryClient();

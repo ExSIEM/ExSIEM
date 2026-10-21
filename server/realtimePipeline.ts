@@ -5041,6 +5041,7 @@ export async function dispatchAlertNotifications(alert: any, tenantId: string): 
               body: payload.message,
               severity: payload.severity,
               alertId: alert.id,
+              url: "/siem-alerts",
             } as any);
             chResult = push.sent > 0
               ? { success: true }

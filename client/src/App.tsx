@@ -1,5 +1,5 @@
 import { Switch, Route, useLocation } from "wouter";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState, type ReactNode } from "react";
 import { lazyWithReload } from "@/lib/lazyWithReload";
 import { queryClient } from "./lib/queryClient";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
@@ -16,6 +16,7 @@ import NotFound from "@/pages/not-found";
 import LoginPage from "@/pages/login";
 import Home from "@/pages/home";
 import AppShell from "@/components/AppShell";
+import { isPhoneRoute, isPhoneWidth, isStandaloneDisplay, shouldOpenPhoneDashboard } from "@/lib/phoneShell";
 import LicensePage from "@/pages/license";
 import DetectionContentPage from "@/pages/detection-content";
 
@@ -126,13 +127,23 @@ function PageLoader() {
   );
 }
 
+/**
+ * The frame for the phone app's own screens (/mobile, /mobile-app,
+ * /mobile-install). They carry their own header and bottom nav; inside the
+ * desktop AppShell an iPhone gave the phone dashboard 166 of 390 pixels
+ * beside a 224-pixel sidebar (client/src/lib/phoneShell.ts).
+ */
+function PhoneFrame({ children }: { children: ReactNode }) {
+  return <main className="min-h-[100dvh] bg-[#0f172a]">{children}</main>;
+}
+
 function Router() {
   const { isAuthenticated, isLoading, user } = useAuth();
   // The clock preference (local/UTC, 12h/24h) is read here so a change re-renders
   // every mounted page: plain formatDateTime() calls in page bodies pick it up on
   // that render. Memoised components subscribe themselves (see the hook).
   useClockPreference();
-  const [routerLocation] = useLocation();
+  const [routerLocation, navigate] = useLocation();
   const userData = user as { id?: string; tenantId?: string; eulaAcceptedAt?: string | null; eulaVersion?: string | null } | undefined;
   const [eulaAccepted, setEulaAccepted] = useState<boolean | null>(null);
 
@@ -154,6 +165,18 @@ function Router() {
       setEulaAccepted(accepted);
     }
   }, [userData]);
+
+  // The installed app launches at the manifest's start_url, "/", the desktop
+  // home. On a phone the app's home is the phone dashboard, where "Enable
+  // Offense Alerts" lives — so the home-screen icon opens it there, and so
+  // does signing in inside the installed app (login lands on "/"). Desktop
+  // installs and every browser tab keep "/".
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    if (shouldOpenPhoneDashboard({ path: routerLocation, standalone: isStandaloneDisplay(), narrow: isPhoneWidth() })) {
+      navigate("/mobile", { replace: true });
+    }
+  }, [isAuthenticated, routerLocation, navigate]);
 
   if (isLoading || (isAuthenticated && licenseLoading)) {
     return (
@@ -183,6 +206,7 @@ function Router() {
   // Show the first-use notice (GPLv2 + no-warranty) once per current version,
   // independent of license state — a free product must still surface its terms.
   const showEula = isAuthenticated && eulaAccepted === false;
+  const Frame = isPhoneRoute(routerLocation) ? PhoneFrame : AppShell;
 
   return (
     <>
@@ -193,7 +217,7 @@ function Router() {
       />
     )}
     <WebSocketProvider userId={userData?.id} tenantId={userData?.tenantId || userData?.id}>
-    <AppShell>
+    <Frame>
     <ErrorBoundary resetKey={routerLocation}>
     <Suspense fallback={<PageLoader />}>
     <Switch>
@@ -311,7 +335,7 @@ function Router() {
     </Switch>
     </Suspense>
     </ErrorBoundary>
-    </AppShell>
+    </Frame>
     </WebSocketProvider>
     </>
   );

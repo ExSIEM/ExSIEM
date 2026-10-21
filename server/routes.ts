@@ -1051,7 +1051,7 @@ async function createAutomaticOffense(insight: any, tenant: Tenant, uploadedFile
       broadcastToTenant(tenant.id, {
         title: `New ${offense.severity?.toUpperCase()} Offense`,
         body: offense.title,
-        url: `/offenses`,
+        url: `/offenses/${offense.id}`,
         severity: offense.severity,
         alertId: offense.id,
       }).catch(() => {});
@@ -11945,7 +11945,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         broadcastToTenant((req as any).tenantId, {
           title: `New ${offense.severity?.toUpperCase()} Offense`,
           body: offense.title,
-          url: `/offenses`,
+          url: `/offenses/${offense.id}`,
           severity: offense.severity,
           alertId: offense.id,
         }).catch(() => {});

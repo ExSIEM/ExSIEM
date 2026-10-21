@@ -116,8 +116,8 @@ async function main(): Promise<void> {
   // The native-token endpoint stores a token nothing delivers to (no APNs/FCM
   // sender reads mobile_devices); it said "registered for push notifications".
   const mobile = read("server/mobileRoutes.ts");
-  ok(/pushDelivery: 'web-push-only'/.test(mobile) && /native APNs\/FCM delivery is not implemented/.test(mobile) && !/'Device registered for push notifications'/.test(mobile),
-    "/api/mobile/device-register says the token is stored and not paged, and that phone alerts are Web Push");
+  ok(/pushDelivery: 'apns-not-configured'/.test(mobile) && /pushDelivery: 'fcm-not-implemented'/.test(mobile) && !/'Device registered for push notifications'/.test(mobile),
+    "/api/mobile/device-register says whether the token will be paged (APNs with a key; stored only without one, and for Android)");
   ok(/device-register[^\n]*"deviceToken"[^\n]*Web Push/.test(read("README.md")), "…and the README's row names the real field and says the same");
 
   console.log("\n── 5. the keys outlive a restart ──");

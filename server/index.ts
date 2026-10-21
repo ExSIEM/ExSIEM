@@ -136,6 +136,7 @@ import { registerExNormRoutes } from "./routes/exnorm";
 import { startCloudApiPoller, stopCloudApiPoller } from "./cloudApiPoller";
 import { registerUpdateRoutes, initUpdateChecker } from "./updateService";
 import { initWebPush } from "./webPushService";
+import { describeApns } from "./apnsSender";
 import { registerPushRoutes, initPushSchema } from "./pushRoutes";
 import { registerSupportRoutes } from "./supportRoutes";
 import { registerLicenseRoutes } from "./licenseRoutes";
@@ -1238,6 +1239,13 @@ async function startServer(): Promise<void> {
       // request; on every non-leader worker push reported "VAPID keys not
       // configured" and subscription got an empty key.
       initWebPush();
+      {
+        // A native iOS app's tokens are paged over APNs only with a push key; a
+        // half-configured key is said here once rather than at every offense.
+        const apns = describeApns();
+        if (apns.configured) startLog.info(`Native iOS push: ${apns.detail}`);
+        else if (apns.problem) startLog.warn(`Native iOS push disabled: ${apns.problem}`);
+      }
       onBecomeLeader(() => {
         optimizeDatabase()
           .then(() => optimizeBrinIndexes())

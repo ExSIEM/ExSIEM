@@ -331,6 +331,19 @@ function pushPrerequisites(): { ok: boolean; reason: NotifState } {
   return { ok: true, reason: "unknown" };
 }
 
+/**
+ * navigator.serviceWorker.ready never settles when no worker registers (a
+ * blocked script, a private window, a failed install), and "Enable Offense
+ * Alerts" then sat on "Requesting…" for good. Ten seconds, then say so.
+ */
+function serviceWorkerReady(ms = 10_000): Promise<ServiceWorkerRegistration> {
+  return Promise.race([
+    navigator.serviceWorker.ready,
+    new Promise<never>((_, reject) => setTimeout(
+      () => reject(new Error("The app's service worker did not start — reload the app and try again.")), ms)),
+  ]);
+}
+
 async function fetchVapidPublicKey(): Promise<string | null> {
   try {
     const r = await fetch("/api/push/vapid-public-key", { headers: tenantHeaders() });
@@ -363,7 +376,7 @@ async function fetchPushStatus(): Promise<PushStatus | null> {
 async function subscribeToPush(prefetchedKey?: string | null): Promise<boolean> {
   if (!("Notification" in window) || !("serviceWorker" in navigator)) return false;
 
-  const reg = await navigator.serviceWorker.ready;
+  const reg = await serviceWorkerReady();
   if (!reg.pushManager) return false;
 
   // The key was fetched when the page loaded (the prefetch effect below): iOS
@@ -393,7 +406,7 @@ async function subscribeToPush(prefetchedKey?: string | null): Promise<boolean> 
 }
 
 async function unsubscribeFromPush(): Promise<boolean> {
-  const reg = await navigator.serviceWorker.ready;
+  const reg = await serviceWorkerReady();
   const sub = await reg.pushManager.getSubscription();
   if (!sub) return true;
   await fetch("/api/push/unsubscribe", {
@@ -447,7 +460,7 @@ export default function MobileDashboard() {
       // restart used to turn every subscribed phone into one that showed
       // "enabled" while every send to it failed. Both are checked, and a stale
       // one says why and offers Re-enable.
-      navigator.serviceWorker.ready
+      serviceWorkerReady()
         .then(async (reg) => {
           const sub = await reg.pushManager?.getSubscription();
           if (!sub) { setNotifState("unknown"); return; }
@@ -476,7 +489,6 @@ export default function MobileDashboard() {
     if (!pushPrerequisites().ok) return;
     let cancelled = false;
     fetchVapidPublicKey().then((k) => { if (!cancelled && k) setServerKey(k); }, () => { /* the tap will fetch it */ });
-    navigator.serviceWorker.ready.catch(() => { /* no registration: subscribe will say so */ });
     return () => { cancelled = true; };
   }, []);
 

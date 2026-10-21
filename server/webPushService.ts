@@ -3,6 +3,7 @@ import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { guardedHttpsAgent, isPublicFetchUrlSafe } from "./lib/ssrfGuard";
+import { apnsConfig, sendApns } from "./apnsSender";
 
 const pushLog = createChildLogger("web-push");
 
@@ -64,9 +65,90 @@ interface StoredSubscription {
  * here, and a channel that reaches nobody must leave a trace instead of looking
  * like a successful page.
  */
-export interface PushBroadcastResult { sent: number; failed: number; reason?: string }
+export interface PushBroadcastResult {
+  sent: number;
+  failed: number;
+  reason?: string;
+  /** Per delivery path, when both were tried: Web Push (the installed Mobile App) and APNs (a native iOS app). */
+  channels?: { webPush: PushBroadcastResult; iosApp: IosAppResult };
+}
 
+/** A native iOS app's share of a broadcast. `skipped`: APNs is not configured, so nothing was attempted. */
+export interface IosAppResult { sent: number; failed: number; skipped?: boolean; reason?: string }
+
+/**
+ * One outcome from the two paths. "Sent" is the sum; the reason, when
+ * nothing was delivered, names each path that was tried — an unconfigured
+ * APNs is not a failure and adds nothing.
+ */
+export function mergePushResults(web: PushBroadcastResult, ios: IosAppResult): PushBroadcastResult {
+  const sent = web.sent + ios.sent;
+  const failed = web.failed + ios.failed;
+  const channels = { webPush: web, iosApp: ios };
+  if (sent > 0) return { sent, failed, channels };
+  const reason = ios.skipped
+    ? web.reason
+    : `${web.reason ?? "nothing delivered"}; iOS app: ${ios.reason ?? "nothing delivered"}`;
+  return { sent, failed, reason, channels };
+}
+
+/**
+ * Offense alerts to the native iOS app tokens of the tenant's users
+ * (POST /api/mobile/device-register), over APNs. The same audience rule as
+ * Web Push: active users who belong to the tenant or hold a grant on it.
+ * A token Apple says will never work is deactivated; the app's next
+ * registration reactivates it.
+ */
+export async function iosAppBroadcast(tenantId: string, payload: PushPayload): Promise<IosAppResult> {
+  const { config, problem } = apnsConfig();
+  if (!config) return { sent: 0, failed: 0, skipped: true, reason: problem ?? "native iOS push (APNs) not configured" };
+  let rows: Array<{ id: string; device_token: string }>;
+  try {
+    const r = await db.execute(sql`
+      SELECT md.id, md.device_token FROM mobile_devices md
+      JOIN users u ON u.id = md.user_id
+      WHERE md.platform = 'ios' AND md.is_active IS NOT FALSE
+        AND u.is_active IS NOT FALSE
+        AND (u.tenant_id = ${tenantId}
+             OR EXISTS (SELECT 1 FROM user_tenant_grants g WHERE g.user_id = u.id AND g.tenant_id = ${tenantId}))
+      LIMIT 5000
+    `);
+    rows = r.rows as Array<{ id: string; device_token: string }>;
+  } catch (err: any) {
+    return { sent: 0, failed: 0, reason: `iOS device lookup failed: ${err?.message ?? String(err)}` };
+  }
+  if (rows.length === 0) return { sent: 0, failed: 0, reason: "no iOS app device is registered for this tenant" };
+  const result = await sendApns(rows.map((r) => ({ id: r.id, token: r.device_token })), payload, { config });
+  if (result.unregistered.length > 0) {
+    try {
+      await db.execute(sql`
+        UPDATE mobile_devices SET is_active = false
+        WHERE id IN (${sql.join(result.unregistered.map((id) => sql`${id}`), sql`, `)})
+      `);
+    } catch { /* non-fatal: the next send reports the same tokens again */ }
+  }
+  if (result.failed > 0) pushLog.warn(`APNs: ${result.sent} sent, ${result.failed} failed (${JSON.stringify(result.reasons)})`);
+  return { sent: result.sent, failed: result.failed, reason: result.reason };
+}
+
+/**
+ * An offense or alert to every phone of the tenant: Web Push to the installed
+ * Mobile App, and APNs to a native iOS app's registered tokens when the server
+ * holds an Apple push key. One outcome, so a "Mobile Push" channel and "Send
+ * Test" report what actually went out on either path.
+ */
 export async function broadcastToTenant(tenantId: string, payload: PushPayload): Promise<PushBroadcastResult> {
+  const web = await webPushBroadcast(tenantId, payload);
+  let ios: IosAppResult;
+  try {
+    ios = await iosAppBroadcast(tenantId, payload);
+  } catch (err: any) {
+    ios = { sent: 0, failed: 0, reason: `iOS app delivery failed: ${err?.message ?? String(err)}` };
+  }
+  return mergePushResults(web, ios);
+}
+
+async function webPushBroadcast(tenantId: string, payload: PushPayload): Promise<PushBroadcastResult> {
   if (!initialized) return { sent: 0, failed: 0, reason: "web push not initialised (VAPID keys not configured)" };
 
   let subscriptions: StoredSubscription[] = [];

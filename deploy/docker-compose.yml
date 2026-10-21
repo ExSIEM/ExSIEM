@@ -69,6 +69,13 @@ services:
       - VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY:-}
       - VAPID_PRIVATE_KEY=${VAPID_PRIVATE_KEY:-}
       - VAPID_EMAIL=${VAPID_EMAIL:-}
+      # A native iOS app's APNs key — optional; docs/CONFIGURATION.md → Native iOS app push.
+      - APNS_KEY=${APNS_KEY:-}
+      - APNS_KEY_FILE=${APNS_KEY_FILE:-}
+      - APNS_KEY_ID=${APNS_KEY_ID:-}
+      - APNS_TEAM_ID=${APNS_TEAM_ID:-}
+      - APNS_BUNDLE_ID=${APNS_BUNDLE_ID:-}
+      - APNS_ENVIRONMENT=${APNS_ENVIRONMENT:-}
       # Both paths below are named volumes (see `volumes:` on this service).
       # The app runs as uid 1001 and the image pre-creates them for it; a fresh
       # named volume inherits that ownership on first mount. Backups used to

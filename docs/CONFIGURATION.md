@@ -775,6 +775,21 @@ echo "VAPID_PRIVATE_KEY=$(printf '%s\n' "$pem" | openssl ec -outform DER 2>/dev/
 
 or, in a checkout, `npx web-push generate-vapid-keys`. Push also needs a secure context: the phone must reach ExSIEM over HTTPS (`PUBLIC_BASE_URL`), and on iOS (16.4 or later) only the app installed from Safari's *Add to Home Screen* can receive it.
 
+## Native iOS app push (APNs)
+
+Only for an iOS app of your own that registers its device token with `POST /api/mobile/device-register`. The Mobile App (the installed web app) uses Web Push above and needs none of this.
+
+| Variable | Default | Description |
+|---|---|---|
+| `APNS_KEY_FILE` | — | Path to the `.p8` push key from the Apple Developer portal (Certificates, Identifiers & Profiles → Keys, with Apple Push Notifications service enabled). |
+| `APNS_KEY` | — | The key itself instead of a file, newlines written as `\n` — for a container without a mount. |
+| `APNS_KEY_ID` | — | The key's 10-character Key ID. |
+| `APNS_TEAM_ID` | — | The account's 10-character Team ID. |
+| `APNS_BUNDLE_ID` | — | The app's bundle identifier; it is the APNs topic. |
+| `APNS_ENVIRONMENT` | `production` | `production` for TestFlight and App Store builds, `sandbox` for a development build (its tokens are sandbox tokens; production refuses them as `BadDeviceToken`). |
+
+With all four set, every high or critical offense (and every alert a "Mobile Push" channel carries) is also sent to the tenant's registered iOS tokens, and "Send Test" on that channel reports what APNs accepted. The server signs with an ES256 provider token, reused for 50 minutes as Apple requires, over HTTP/2 to `api.push.apple.com` — through the egress proxy when one is configured. A token Apple reports as `Unregistered`, `BadDeviceToken` or `DeviceTokenNotForTopic` is deactivated until the app registers again. Some of the settings without the rest is reported at boot and in the `device-register` response; there is no FCM sender, so an Android token is stored and not paged.
+
 ## Ingest Queue Mode
 
 With `INGEST_QUEUE_MODE=pg` every HTTP-family surface (agents, HEC, OTLP,

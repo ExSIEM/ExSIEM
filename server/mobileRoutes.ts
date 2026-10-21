@@ -11,6 +11,7 @@ import { desc, eq, and, gte, count, sql, inArray } from 'drizzle-orm';
 import { executePlaybook } from './soarEngine';
 import { z } from 'zod';
 import { resolveInstallerBaseUrl, InstallerBaseUrlError } from './lib/installerBaseUrl';
+import { describeApns } from './apnsSender';
 
 const router = Router();
 
@@ -553,18 +554,24 @@ router.post('/device-register', isAuthenticated, async (req: Request, res: Respo
       deviceInfo: appVersion ? { appVersion } : undefined,
     } as InsertMobileDevice);
 
-    mobileLog.info(`Stored mobile device token ${device.id} for user ${user.id}: ${platform} (${appVersion || 'unknown'}) — no native push sender reads it; phone alerts are Web Push`);
+    // Say what will actually happen to this token. An iOS token is paged over
+    // APNs when the server holds an Apple push key (server/apnsSender.ts);
+    // without one it is stored and not paged, and the response names the
+    // settings. There is no FCM sender, so an Android token is stored only.
+    // The phone alerts that need no setup are Web Push from the installed
+    // Mobile App.
+    const apns = describeApns();
+    const delivery = platform === 'ios'
+      ? apns.configured
+        ? { pushDelivery: 'apns', message: `Device registered: offense alerts are delivered to this iOS app over APNs (${apns.detail}).` }
+        : { pushDelivery: 'apns-not-configured', message: `Device token stored, but this server has no Apple push key, so it is not paged (${apns.detail}). Set APNS_KEY_FILE, APNS_KEY_ID, APNS_TEAM_ID and APNS_BUNDLE_ID — or use Web Push from the installed Mobile App (Enable Offense Alerts).` }
+      : { pushDelivery: 'fcm-not-implemented', message: 'Device token stored. Native Android delivery (FCM) is not implemented, so this token is not paged; phone alerts are Web Push from the installed Mobile App (Enable Offense Alerts).' };
+    mobileLog.info(`Stored mobile device token ${device.id} for user ${user.id}: ${platform} (${appVersion || 'unknown'}) — ${delivery.pushDelivery}`);
 
-    // Say what is true: the token is STORED, nothing delivers to it. No APNs or
-    // FCM sender exists in this codebase (nothing reads mobile_devices), and the
-    // phone alerts ExSIEM does send are Web Push from the installed Mobile App.
-    // "Device registered for push notifications" told a native client it would
-    // be paged when it never would be.
     return res.json({
       success: true,
       deviceId: device.id,
-      pushDelivery: 'web-push-only',
-      message: 'Device token stored. ExSIEM delivers phone alerts over Web Push from the installed Mobile App (Enable Offense Alerts); native APNs/FCM delivery is not implemented, so this token is not paged.',
+      ...delivery,
     });
   } catch (error: any) {
     if (error?.code === "DEVICE_TOKEN_CONFLICT") {

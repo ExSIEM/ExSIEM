@@ -257,7 +257,10 @@ self.addEventListener("push", (event) => {
     renotify: true,
     requireInteraction: data.severity === "critical",
     silent: false,
-    data: { url: data.alertId ? `/siem-alerts?id=${data.alertId}` : "/siem-alerts", alertId: data.alertId },
+    // The sender says where the tap goes (an offense opens /offenses/<id>); it
+    // used to be ignored for "/siem-alerts?id=<id>" — the alerts page with an
+    // OFFENSE id it does not read, so a critical offense opened an unrelated list.
+    data: { url: pushTargetUrl(data), alertId: data.alertId },
     actions: [
       { action: "view", title: "View" },
       { action: "dismiss", title: "Dismiss" },
@@ -267,22 +270,36 @@ self.addEventListener("push", (event) => {
   event.waitUntil(self.registration.showNotification(data.title, options));
 });
 
+// Same-origin paths only: a payload is server-built, but a value that is not a
+// local path ("//evil.example", "https://…") is never handed to openWindow.
+function safeLocalPath(v) {
+  return typeof v === "string" && v.startsWith("/") && !v.startsWith("//") ? v : null;
+}
+function pushTargetUrl(data) {
+  return safeLocalPath(data && data.data && data.data.url) || safeLocalPath(data && data.url) || "/siem-alerts";
+}
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   if (event.action === "dismiss") return;
 
-  const targetUrl = event.notification.data?.url || "/siem-alerts";
-  event.waitUntil(
-    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
-      const existing = clients.find((c) => c.url.includes(self.location.origin));
-      if (existing) {
-        existing.focus();
-        existing.navigate(targetUrl);
-      } else {
-        self.clients.openWindow(targetUrl);
-      }
-    })
-  );
+  const targetUrl = safeLocalPath(event.notification.data && event.notification.data.url) || "/siem-alerts";
+  // focus() and navigate() both reject on a client the worker does not
+  // control, and navigate() is absent on some engines; either way the tap
+  // used to do nothing. Fall back to openWindow, which is what iOS uses to
+  // bring the installed app forward.
+  event.waitUntil((async () => {
+    const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const existing = all.find((c) => c.url.startsWith(self.location.origin));
+    if (existing) {
+      try {
+        const focused = await existing.focus();
+        const client = focused || existing;
+        if (typeof client.navigate === "function") { await client.navigate(targetUrl); return; }
+      } catch (_) { /* fall through to openWindow */ }
+    }
+    await self.clients.openWindow(targetUrl);
+  })());
 });
 
 // ── Subscription rotation ───────────────────────────────────────────────────
