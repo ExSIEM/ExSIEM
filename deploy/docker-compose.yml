@@ -65,6 +65,10 @@ services:
       # First-run settings this block must pass through explicitly (no env_file):
       # a value set in deploy/.env was otherwise silently ignored.
       - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
+      # The Mobile App's push signing key pair — see deploy/.env.production.
+      - VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY:-}
+      - VAPID_PRIVATE_KEY=${VAPID_PRIVATE_KEY:-}
+      - VAPID_EMAIL=${VAPID_EMAIL:-}
       # Both paths below are named volumes (see `volumes:` on this service).
       # The app runs as uid 1001 and the image pre-creates them for it; a fresh
       # named volume inherits that ownership on first mount. Backups used to

@@ -2831,10 +2831,37 @@ setup_application() {
 }
 
 # ── Environment config ─────────────────────────────────────────────────────────
+# Web push (Mobile App offense alerts) needs a VAPID key pair that OUTLIVES a
+# restart: a phone's subscription is bound to the public key it saw, and the
+# server, given none, mints an ephemeral pair at every boot — so every phone
+# that enabled alerts before a restart was bound to a key that no longer
+# signed, every send to it failed, and nothing said so. Minted once here with
+# openssl (a P-256 pair, base64url as the push services expect it) and carried
+# across re-runs like the other secrets (create_env_config). Sets the caller's
+# vapid_public_key / vapid_private_key.
+mint_vapid_keys() {
+    local pem pub priv
+    pem=$(openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null) || pem=""
+    if [[ -n "$pem" ]]; then
+        # SPKI DER ends with the 65-byte uncompressed point; SEC1 DER carries the
+        # 32-byte scalar at offset 7 (30 77 02 01 01 04 20 <d>).
+        pub=$(printf '%s\n' "$pem" | openssl ec -pubout -outform DER 2>/dev/null | tail -c 65 | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+        priv=$(printf '%s\n' "$pem" | openssl ec -outform DER 2>/dev/null | dd bs=1 skip=7 count=32 2>/dev/null | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+    fi
+    if [[ ${#pub} -eq 87 && ${#priv} -eq 43 ]]; then
+        vapid_public_key=$pub
+        vapid_private_key=$priv
+        print_success "Web push keys minted for the Mobile App (VAPID)"
+    else
+        print_warning "Web push keys not minted (openssl could not produce a P-256 pair) — Mobile App alerts will stop after each restart until VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY are set in .env"
+    fi
+}
+
 create_env_config() {
     print_step "Configuration"
 
     local session_secret field_enc_key cpu_count db_pool_max install_id cold_master_key
+    local vapid_public_key="" vapid_private_key="" vapid_email="" _vapid_block
     local public_base_url _public_base_url_block _detected_host _url_scheme
     local existing_osv_ecosystems existing_osv_enabled _vuln_data_block
     local existing_beats_enabled="" _beats_env_block _env_preexisted=false
@@ -2849,6 +2876,11 @@ create_env_config() {
         field_enc_key=$( grep '^FIELD_ENCRYPTION_KEY='  "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         install_id=$(    grep '^EXSIEM_INSTALL_ID='     "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         cold_master_key=$(grep '^EXSIEM_COLD_MASTER_KEY='  "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
+        # The web push key pair every phone's subscription is bound to: losing
+        # it on a re-run would make every phone re-enable its alerts.
+        vapid_public_key=$(grep '^VAPID_PUBLIC_KEY='   "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
+        vapid_private_key=$(grep '^VAPID_PRIVATE_KEY=' "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
+        vapid_email=$(grep '^VAPID_EMAIL='             "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         # PUBLIC_BASE_URL is the address endpoints and phones dial. Losing it on
         # every upgrade is not cosmetic: unset, each surface works the address
         # out per request, so a fleet installed against a pinned hostname starts
@@ -2902,6 +2934,21 @@ create_env_config() {
     # operator can set EXSIEM_COLD_MASTER_KEY_FILE in .env after install and
     # leave EXSIEM_COLD_MASTER_KEY empty.
     [[ -z "$cold_master_key"  ]] && cold_master_key=$(openssl rand -hex 32)
+    [[ -z "$vapid_public_key" || -z "$vapid_private_key" ]] && mint_vapid_keys
+    if [[ -n "$vapid_public_key" && -n "$vapid_private_key" ]]; then
+        _vapid_block="# Web push for the Mobile App (offense alerts): the key pair every phone's
+# subscription is bound to. Minted once by install.sh and carried across re-runs;
+# change it and every phone must re-enable alerts. See docs/CONFIGURATION.md.
+VAPID_PUBLIC_KEY=${vapid_public_key}
+VAPID_PRIVATE_KEY=${vapid_private_key}
+${vapid_email:+VAPID_EMAIL=${vapid_email}}"
+    else
+        _vapid_block="# Web push for the Mobile App (offense alerts) could not be minted here. Unset,
+# the server mints an ephemeral pair at each boot and every phone must re-enable
+# alerts after a restart. Mint a pair (see docs/CONFIGURATION.md) and set:
+# VAPID_PUBLIC_KEY=
+# VAPID_PRIVATE_KEY="
+    fi
 
     cpu_count=$(nproc 2>/dev/null || echo 4)
     # 12 pool connections per worker; minimum 40
@@ -3038,6 +3085,7 @@ EXSIEM_MODE=standalone
 DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}
 SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
+${_vapid_block}
 PORT=${APP_PORT}
 
 ${_public_base_url_block}
@@ -3190,6 +3238,7 @@ MANAGER_IP=${MANAGER_IP}
 DATABASE_URL=${db_url}
 SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
+${_vapid_block}
 PORT=${APP_PORT}
 
 ${_public_base_url_block}
@@ -3301,6 +3350,7 @@ EXSIEM_ENROLLMENT_TOKEN=${ENROLLMENT_TOKEN}
 DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${db_host}:${db_port}/${DB_NAME}
 SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
+${_vapid_block}
 PORT=${APP_PORT}
 
 ${_public_base_url_block}

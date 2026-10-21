@@ -284,3 +284,28 @@ self.addEventListener("notificationclick", (event) => {
     })
   );
 });
+
+// ── Subscription rotation ───────────────────────────────────────────────────
+// A push service can replace a subscription behind the page's back (iOS and
+// Chrome both do, on key rotation or after a long sleep). The old endpoint then
+// answers 410, the server drops its row, and the installed app would go on
+// showing "enabled". Re-subscribe under the same application server key and
+// tell the server; a same-origin fetch carries the session cookie, so a
+// single-workspace user needs nothing else, and a workspace-switching
+// superadmin is caught by the dashboard's registration check on next open.
+self.addEventListener("pushsubscriptionchange", (event) => {
+  const old = event.oldSubscription;
+  const key = old && old.options && old.options.applicationServerKey;
+  if (!key) return;
+  event.waitUntil(
+    self.registration.pushManager
+      .subscribe({ userVisibleOnly: true, applicationServerKey: key })
+      .then((sub) => fetch("/api/push/subscribe", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
+        body: JSON.stringify(sub.toJSON()),
+      }))
+      .catch((err) => console.warn("[SW] push re-subscribe failed:", err && err.message))
+  );
+});

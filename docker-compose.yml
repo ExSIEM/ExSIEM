@@ -195,6 +195,10 @@ services:
       # (2026-10-12). An unset value passes through empty, which each of these
       # reads as unset.
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      # The Mobile App's push signing key pair (scripts/quickstart.sh mints it).
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_EMAIL: ${VAPID_EMAIL:-}
       EXSIEM_ALLOW_REMOTE_REGISTRATION: ${EXSIEM_ALLOW_REMOTE_REGISTRATION:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}

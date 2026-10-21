@@ -107,16 +107,24 @@ export function registerPushRoutes(app: Express): void {
     }
   });
 
+  // What the server holds for this user, and the key it signs with, so the
+  // Mobile App can judge the subscription the browser holds (shared/
+  // pushSubscriptionState.ts): bound to another key, or no longer on this list,
+  // it is stale and the page says so instead of "enabled". The endpoints are the
+  // user's own rows, nothing another user could learn from.
   app.get("/api/push/status", isAuthenticated, async (req: any, res: Response) => {
+    const publicKey = getVapidPublicKey();
     try {
       const userId = req.user?.claims?.sub;
       const rows = await db.execute(sql`
-        SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE user_id = ${userId}
+        SELECT endpoint FROM push_subscriptions WHERE user_id = ${userId}
       `);
-      const cnt = parseInt((rows.rows[0] as any)?.cnt ?? "0", 10);
-      res.json({ subscribed: cnt > 0, count: cnt });
+      const endpoints = rows.rows.map((r: any) => String(r.endpoint));
+      res.json({ subscribed: endpoints.length > 0, count: endpoints.length, endpoints, publicKey });
     } catch {
-      res.json({ subscribed: false, count: 0 });
+      // Unknown, not empty: an empty list would read as "the server dropped
+      // this device" and send the phone through Re-enable for a database hiccup.
+      res.json({ subscribed: false, count: 0, endpoints: null, publicKey });
     }
   });
 }

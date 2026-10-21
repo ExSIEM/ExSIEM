@@ -755,6 +755,26 @@ tenant's sign-in at their own IdP by claiming the shared portal address.
 
 ---
 
+## Web push (Mobile App offense alerts)
+
+| Variable | Default | Description |
+|---|---|---|
+| `VAPID_PUBLIC_KEY` | *(ephemeral, minted at boot)* | The application server key every phone's push subscription is bound to. `install.sh` and `scripts/quickstart.sh` mint a pair once and carry it across re-runs; set it yourself on a from-source or hand-built Docker install. |
+| `VAPID_PRIVATE_KEY` | *(ephemeral, minted at boot)* | Its private half. Treat it like `SESSION_SECRET`: a secret, never logged. |
+| `VAPID_EMAIL` | `mailto:admin@exsiem.local` | The contact the push services (Apple, Google, Mozilla) may use about this sender. `mailto:` or `https:`. |
+
+Why it is first-run: with the pair unset the server mints an **ephemeral** one at every boot, and push works until the next restart. After it, every phone that enabled offense alerts is bound to a key that no longer signs: the push service refuses each send (403), the server retires the subscription, and the Mobile App asks the phone to re-enable alerts. A pair that persists is what makes "Enable Offense Alerts" a thing an on-call analyst does once.
+
+Mint a pair without Node:
+
+```bash
+pem=$(openssl ecparam -name prime256v1 -genkey -noout)
+echo "VAPID_PUBLIC_KEY=$(printf '%s\n' "$pem" | openssl ec -pubout -outform DER 2>/dev/null | tail -c 65 | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
+echo "VAPID_PRIVATE_KEY=$(printf '%s\n' "$pem" | openssl ec -outform DER 2>/dev/null | dd bs=1 skip=7 count=32 2>/dev/null | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
+```
+
+or, in a checkout, `npx web-push generate-vapid-keys`. Push also needs a secure context: the phone must reach ExSIEM over HTTPS (`PUBLIC_BASE_URL`), and on iOS (16.4 or later) only the app installed from Safari's *Add to Home Screen* can receive it.
+
 ## Ingest Queue Mode
 
 With `INGEST_QUEUE_MODE=pg` every HTTP-family surface (agents, HEC, OTLP,

@@ -3,6 +3,7 @@ import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { apiJson, tenantHeaders } from "@/lib/queryClient";
+import { base64UrlToBytes, isIosDevice, pushSubscriptionVerdict } from "@shared/pushSubscriptionState";
 import { useToast } from "@/hooks/use-toast";
 import { useWebSocket } from "@/hooks/use-websocket";
 import {
@@ -23,6 +24,7 @@ import {
   WifiOff,
   RefreshCw,
   Download,
+  Share2,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -304,7 +306,10 @@ function BottomNav({
 
 // ── Main Component ───────────────────────────────────────────────────────────
 
-type NotifState = "unknown" | "granted" | "denied" | "requesting" | "unsupported" | "insecure";
+// "stale": the browser holds a subscription the server can no longer deliver to
+// (its signing key changed, or it dropped the endpoint). Shown with the reason
+// and a Re-enable action, never as "enabled".
+type NotifState = "unknown" | "granted" | "denied" | "requesting" | "unsupported" | "insecure" | "stale";
 
 /**
  * Can push possibly work here? (B54-UX-006)
@@ -326,18 +331,47 @@ function pushPrerequisites(): { ok: boolean; reason: NotifState } {
   return { ok: true, reason: "unknown" };
 }
 
-async function subscribeToPush(): Promise<boolean> {
+async function fetchVapidPublicKey(): Promise<string | null> {
+  try {
+    const r = await fetch("/api/push/vapid-public-key", { headers: tenantHeaders() });
+    const j = await r.json();
+    return typeof j?.publicKey === "string" && j.publicKey ? j.publicKey : null;
+  } catch {
+    return null;
+  }
+}
+
+interface PushStatus { subscribed: boolean; count: number; endpoints: string[] | null; publicKey: string | null }
+
+/** What the server holds for this user, or null when it could not be asked (nothing is invented from a failed request). */
+async function fetchPushStatus(): Promise<PushStatus | null> {
+  try {
+    const r = await fetch("/api/push/status", { headers: tenantHeaders(), credentials: "include" });
+    if (!r.ok) return null;
+    const j = await r.json();
+    return {
+      subscribed: !!j?.subscribed,
+      count: Number(j?.count ?? 0),
+      endpoints: Array.isArray(j?.endpoints) ? j.endpoints.map(String) : null,
+      publicKey: typeof j?.publicKey === "string" && j.publicKey ? j.publicKey : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function subscribeToPush(prefetchedKey?: string | null): Promise<boolean> {
   if (!("Notification" in window) || !("serviceWorker" in navigator)) return false;
 
   const reg = await navigator.serviceWorker.ready;
   if (!reg.pushManager) return false;
 
-  const keyRes = await fetch("/api/push/vapid-public-key", { headers: tenantHeaders() });
-  const { publicKey } = await keyRes.json();
+  // The key was fetched when the page loaded (the prefetch effect below): iOS
+  // honours subscribe() only inside the tap's activation window, and a network
+  // round trip spent here exhausted it on a slow link.
+  const publicKey = prefetchedKey || (await fetchVapidPublicKey());
   if (!publicKey) return false;
-
-  const raw = atob(publicKey.replace(/-/g, "+").replace(/_/g, "/"));
-  const appKey = new Uint8Array(raw.split("").map((c) => c.charCodeAt(0)));
+  const appKey = base64UrlToBytes(publicKey);
 
   const sub = await reg.pushManager.subscribe({
     userVisibleOnly: true,
@@ -386,6 +420,15 @@ export default function MobileDashboard() {
   // Install prompt state
   const [installPrompt, setInstallPrompt] = useState<any>(null);
   const [showInstallBanner, setShowInstallBanner] = useState(false);
+  // The key the server signs with, fetched ahead of the tap that subscribes.
+  const [serverKey, setServerKey] = useState<string | null>(null);
+  const [staleReason, setStaleReason] = useState<string>("");
+  // iOS never fires beforeinstallprompt, so an iPhone in Safari is told how to
+  // install by hand — alerts only work in the installed app there.
+  const [iosNeedsInstall] = useState(() => {
+    const standalone = window.matchMedia("(display-mode: standalone)").matches || (navigator as any).standalone === true;
+    return !standalone && isIosDevice(navigator.userAgent, navigator.platform || "", navigator.maxTouchPoints || 0);
+  });
 
   useEffect(() => {
     // Preflight BEFORE reading Notification.permission: over plain HTTP the API
@@ -398,21 +441,43 @@ export default function MobileDashboard() {
     }
     const perm = Notification.permission;
     if (perm === "granted") {
-      // Check if actually subscribed
-      if ("serviceWorker" in navigator) {
-        navigator.serviceWorker.ready.then((reg) =>
-          reg.pushManager?.getSubscription().then((sub) => {
-            setNotifState(sub ? "granted" : "unknown");
-          })
-        ).catch(() => setNotifState("unknown"));
-      } else {
-        setNotifState("granted");
-      }
+      // A browser subscription is not an enabled device: it has to be bound to
+      // the key the server signs with NOW and still be on the server's list.
+      // With VAPID keys unset the server mints a new pair at every boot, so a
+      // restart used to turn every subscribed phone into one that showed
+      // "enabled" while every send to it failed. Both are checked, and a stale
+      // one says why and offers Re-enable.
+      navigator.serviceWorker.ready
+        .then(async (reg) => {
+          const sub = await reg.pushManager?.getSubscription();
+          if (!sub) { setNotifState("unknown"); return; }
+          const status = await fetchPushStatus();
+          if (status?.publicKey) setServerKey(status.publicKey);
+          const verdict = pushSubscriptionVerdict({
+            endpoint: sub.endpoint,
+            browserKey: sub.options.applicationServerKey,
+            serverKey: status?.publicKey ?? null,
+            registeredEndpoints: status?.endpoints ?? null,
+          });
+          setStaleReason(verdict.reason ?? "");
+          setNotifState(verdict.state === "enabled" ? "granted" : verdict.state === "stale" ? "stale" : "unknown");
+        })
+        .catch(() => setNotifState("unknown"));
     } else if (perm === "denied") {
       setNotifState("denied");
     } else {
       setNotifState("unknown");
     }
+  }, []);
+
+  // Fetch the server's key before any tap, so the tap's activation window is
+  // spent on requestPermission() and subscribe() alone (iOS enforces it).
+  useEffect(() => {
+    if (!pushPrerequisites().ok) return;
+    let cancelled = false;
+    fetchVapidPublicKey().then((k) => { if (!cancelled && k) setServerKey(k); }, () => { /* the tap will fetch it */ });
+    navigator.serviceWorker.ready.catch(() => { /* no registration: subscribe will say so */ });
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
@@ -437,8 +502,9 @@ export default function MobileDashboard() {
         setNotifState("denied");
         return;
       }
-      const ok = await subscribeToPush();
+      const ok = await subscribeToPush(serverKey);
       setNotifState(ok ? "granted" : "unknown");
+      if (ok) setStaleReason("");
       if (!ok) {
         toast({
           title: "Could not enable notifications",
@@ -456,7 +522,36 @@ export default function MobileDashboard() {
     } finally {
       setNotifLoading(false);
     }
-  }, [notifLoading, toast]);
+  }, [notifLoading, toast, serverKey]);
+
+  // A stale subscription is replaced, not repaired: drop the browser's and the
+  // server's copy, then subscribe afresh under the key the server signs with.
+  const handleReenableNotifications = useCallback(async () => {
+    if (notifLoading) return;
+    setNotifLoading(true);
+    try {
+      await unsubscribeFromPush();
+      const ok = await subscribeToPush(serverKey);
+      setNotifState(ok ? "granted" : "unknown");
+      if (ok) setStaleReason("");
+      else {
+        toast({
+          title: "Could not re-enable notifications",
+          description: "The server did not confirm the new subscription. Please try again.",
+          variant: "destructive",
+        });
+      }
+    } catch {
+      setNotifState("unknown");
+      toast({
+        title: "Could not re-enable notifications",
+        description: "Something went wrong while subscribing. Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setNotifLoading(false);
+    }
+  }, [notifLoading, serverKey, toast]);
 
   const handleDisableNotifications = useCallback(async () => {
     if (notifLoading) return;
@@ -550,7 +645,8 @@ export default function MobileDashboard() {
           fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
           maxWidth: 430,
           margin: "0 auto",
-          paddingBottom: 68,
+          // The fixed bottom nav plus the home indicator it sits above.
+          paddingBottom: "calc(68px + env(safe-area-inset-bottom))",
         }}
       >
         {/* Header */}
@@ -661,6 +757,29 @@ export default function MobileDashboard() {
               }}
             >
               <X size={16} />
+            </button>
+          </div>
+        )}
+
+        {/* iOS: no beforeinstallprompt, and push only inside the installed app. */}
+        {iosNeedsInstall && (
+          <div style={{
+            background: "#1e293b",
+            borderBottom: "1px solid #dc262633",
+            padding: "10px 16px",
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+          }} data-testid="ios-install-hint">
+            <Share2 size={18} color="#dc2626" style={{ flexShrink: 0 }} />
+            <span style={{ flex: 1, fontSize: 13, color: "#f1f5f9", lineHeight: 1.4 }}>
+              On iPhone and iPad, offense alerts need the installed app: tap Share, then <strong>Add to Home Screen</strong>, and open ExSIEM from there.
+            </span>
+            <button
+              onClick={() => navigate("/mobile-app")}
+              style={{ background: "transparent", border: "1px solid rgba(220,38,38,0.35)", borderRadius: 8, color: "#fca5a5", padding: "6px 10px", fontSize: 12, fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap", touchAction: "manipulation" }}
+            >
+              How
             </button>
           </div>
         )}
@@ -792,6 +911,45 @@ export default function MobileDashboard() {
                       ? "Offense alerts need a secure connection. This page was opened over plain HTTP, so your browser withholds the service worker and push notifications. Reopen ExSIEM over HTTPS to enable them."
                       : "This browser does not support push notifications. On iOS, add ExSIEM to your home screen from Safari and open it from there."}
                   </span>
+                </div>
+              ) : notifState === "stale" ? (
+                <div style={{
+                  background: "rgba(245,158,11,0.08)",
+                  border: "1px solid rgba(245,158,11,0.3)",
+                  borderRadius: 12,
+                  padding: "10px 14px",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                }} data-testid="push-stale">
+                  <BellOff size={18} color="#f59e0b" style={{ flexShrink: 0 }} />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: "#fcd34d" }}>
+                      Offense alerts stopped reaching this device
+                    </div>
+                    <div style={{ fontSize: 11, color: "#fcd34d", marginTop: 2, lineHeight: 1.4 }}>
+                      {staleReason}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => { void handleReenableNotifications(); }}
+                    disabled={notifLoading}
+                    style={{
+                      background: "rgba(220,38,38,0.12)",
+                      border: "1px solid rgba(220,38,38,0.35)",
+                      borderRadius: 8,
+                      color: "#f1f5f9",
+                      padding: "6px 12px",
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: notifLoading ? "default" : "pointer",
+                      whiteSpace: "nowrap",
+                      touchAction: "manipulation",
+                      opacity: notifLoading ? 0.5 : 1,
+                    }}
+                  >
+                    {notifLoading ? "Working…" : "Re-enable"}
+                  </button>
                 </div>
               ) : notifState === "denied" ? (
                 <div style={{

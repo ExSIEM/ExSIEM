@@ -266,7 +266,7 @@ export default function MobileInstall() {
   return (
     <div style={{
       background: "#0f172a",
-      minHeight: "100vh",
+      minHeight: "100dvh",
       color: "#f1f5f9",
       fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
       maxWidth: 720,
@@ -419,6 +419,10 @@ export default function MobileInstall() {
           <Step num={3} title='"Add to Home Screen"'>
             Scroll down in the share sheet and tap <strong>Add to Home Screen</strong>. Tap <strong>Add</strong> to confirm.
           </Step>
+          <Step num={4} title="Open it from the Home Screen">
+            iOS keeps the installed app's sign-in separate from Safari's, so sign in once there and it stays signed in.
+            Offense alerts need iOS 16.4 or later and work only inside the installed app — <strong>Safari itself cannot receive push</strong>, so tap <strong>Enable Offense Alerts</strong> from the app icon, not from a Safari tab.
+          </Step>
         </PlatformCard>
 
         <PlatformCard icon={Chrome} title="Android (Chrome)" color="#4ade80">
@@ -456,7 +460,7 @@ export default function MobileInstall() {
               certificate and set <code>PUBLIC_BASE_URL</code> to that address before enabling alerts.
             </li>
           )}
-          <li>You stay signed in automatically via your existing ExSIEM session</li>
+          <li>On Android the installed app shares Chrome's sign-in. On iOS it has its own: sign in once inside the app and it stays signed in.</li>
         </ul>
       </div>
 

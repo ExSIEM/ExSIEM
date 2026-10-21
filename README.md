@@ -6421,7 +6421,7 @@ sudo bash install.sh --mode database \
 6. Creates PostgreSQL user and database; applies performance tuning to `postgresql.conf`
 7. Creates a dedicated `exsiem` system user and sets up `/opt/exsiem`
 8. Copies app files, runs `npm install --production`, runs `npm run db:push`
-9. Writes `.env` with generated secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`), `COOKIE_SECURE` for the chosen transport, and the listener pins `TRUSTED_PROXY_HOPS` / `HOST` (loopback on a standalone host)
+9. Writes `.env` with generated secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`, the Mobile App's push key pair `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`), `COOKIE_SECURE` for the chosen transport, and the listener pins `TRUSTED_PROXY_HOPS` / `HOST` (loopback on a standalone host)
 10. Generates the self-signed certificate if asked, and configures **Nginx** as the TLS-terminating reverse proxy on 443 with an HTTP→HTTPS redirect on 80 (port 80 only with `--allow-plaintext`)
 11. If **UFW** is active, opens 5514 and the nginx profile matching the transport (`Nginx Full` with TLS, `Nginx HTTP` for plaintext), and records what it opened for the uninstaller
 12. Creates and enables a **systemd** service (`exsiem.service`)
@@ -6462,7 +6462,8 @@ sudo bash install.sh
 
 > **What a re-run keeps, and what it does not.** `.env` is regenerated from the
 > template. Carried across: `SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`,
-> `EXSIEM_INSTALL_ID`, `EXSIEM_COLD_MASTER_KEY`, `CLUSTER_KEY`,
+> `EXSIEM_INSTALL_ID`, `EXSIEM_COLD_MASTER_KEY`, `CLUSTER_KEY`, the push key pair
+> `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` (and `VAPID_EMAIL`),
 > `PUBLIC_BASE_URL`, `HOST` and `TRUSTED_PROXY_HOPS`. **Anything else you added
 > by hand — SMTP credentials, Slack webhooks, AI provider keys, a custom
 > `BACKUP_DIR` — is not.** The old file is copied to `.env.bak.<timestamp>`
@@ -6843,6 +6844,9 @@ cp .env.example .env   # fill in DATABASE_URL (points at the Postgres above) + S
 # sharing them means a leaked cookie secret decrypts every stored credential. Production
 # refuses to boot on a weaker value, a missing FIELD_ENCRYPTION_KEY or two equal keys, and
 # names the variable; see docs/CONFIGURATION.md#field_encryption_key.
+# For offense alerts on phones (the Mobile App) also set VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY
+# (npx web-push generate-vapid-keys) — unset, the pair is ephemeral and every restart makes
+# each phone re-enable alerts; see docs/CONFIGURATION.md → Web push.
 npm install
 npm run db:push        # creates required extensions (pg_trgm) + all tables
 npm run dev            # hot-reload dev server on http://localhost:5000
@@ -8693,7 +8697,7 @@ is honest — and the docs say so in the same words.
 | **Tenants** (`/tenants`) | MSSP tenant management with per-tenant plan, quota and health. The health banner refreshes on every tenant create and edit |
 | **Billing** (`/billing`) | Plan, usage tiles and charts, invoices and a CSV export. The **period selector drives the usage figures** (Current Period is the last 30 days; Last Month, This Quarter and This Year are calendar windows) — it used to change nothing but the CSV filename — and the storage tile says it measures the log table on disk for all tenants |
 | **SLA Config** (`/sla-config`) | Per-severity response and resolution SLAs. The compliance metrics refresh when an SLA is saved, deleted or the list is refreshed — they are computed from the configs and used to lag by up to five minutes |
-| **Mobile App** (PWA) | Installable dashboard, offense queue, and on-device push for critical offenses; **Enable Offense Alerts** now reports honestly — a subscription the server rejected (or never saved) shows an error instead of the green "enabled" banner an on-call analyst would otherwise trust |
+| **Mobile App** (PWA) | Installable dashboard, offense queue, and on-device push for critical offenses; **Enable Offense Alerts** reports honestly — a subscription the server rejected (or never saved) shows an error instead of the green "enabled" banner an on-call analyst would otherwise trust, and one the server can no longer deliver to (its push signing key changed, or it dropped the endpoint) is shown as stale with a Re-enable action. The installer mints and carries the push key pair (`VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`) so alerts survive a restart. iPhones get a home-screen icon, a notch-safe layout, an Add-to-Home-Screen hint in Safari, and install steps that say to sign in inside the installed app (iOS keeps its session apart from Safari's) |
 | **Settings** | AI models, notification channels, API keys, retention policies, branding. **Agent Groups**' Delete and **IP Access Rules**' Activate/Deactivate and Delete are each scoped to the row they were clicked on, not every group or rule configured. **Deleting a notification channel asks first** |
 | **Branding** (`/branding`) | Per-tenant logo URL, primary/accent color pickers, custom CSS — changes apply instantly across the UI; admin-only |
 | **Log Sources** (`/log-sources`) | Syslog/HEC/OTLP/agent receivers, plus the legacy BindPlane and Fluent Bit forwarders — which take a **secret in the `X-API-Key` header**, not a credential in the URL path (`POST /api/tenants/:id/forwarder-secret` mints one). **A tenant with no secret is refused by default**; a collector that cannot be reconfigured yet gets a dated exception of at most 90 days (`POST /api/tenants/:id/forwarder-legacy-window`), and upgrading grants existing tenants 30 days so no deployed collector stops mid-upgrade — see [docs/CONFIGURATION.md](docs/CONFIGURATION.md#legacy-forwarder-ingest). The **Total Sources / Active / Total Events** cards refresh on every create, edit, delete, enable/disable, test, poll, and bulk import — not just the table below them. Pause/resume, test, poll now, rotate token and delete are each scoped to the one source (or custom parser) they were clicked on — testing Source A used to grey out testing every OTHER source until A's call finished. "N custom parsers active" refreshes when a parser is created or deleted. The **source search runs on the server**, over name and description, so a source beyond the 500 the page loads is found |

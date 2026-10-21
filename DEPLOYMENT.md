@@ -25,6 +25,8 @@ the proxy). TLS is turnkey:
 cd deploy
 cp .env.production .env        # replace EVERY placeholder: DB_PASSWORD (and PGPASSWORD), SESSION_SECRET, FIELD_ENCRYPTION_KEY,
                                # REDIS_PASSWORD, CLICKHOUSE_PASSWORD (openssl rand -base64 32 each) — one left in place is refused at boot
+                               # and, for offense alerts on phones, VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY and optionally VAPID_EMAIL
+                               # (docs/CONFIGURATION.md → Web push; unset, every restart makes each phone re-enable alerts)
 
 # Self-signed, locally-trusted cert — instant HTTPS, no cert files (default):
 docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d
@@ -115,6 +117,9 @@ kubectl -n siem create secret generic exsiem-secrets \
   --from-literal=DATABASE_URL='postgresql://exsiem_user:PASSWORD@pg-primary.db.svc:5432/exsiem_db?sslmode=require' \
   --from-literal=SESSION_SECRET="$(openssl rand -base64 64)" \
   --from-literal=FIELD_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+# For offense alerts on phones add the Mobile App's push key pair to the same Secret
+# (--from-literal=VAPID_PUBLIC_KEY=… --from-literal=VAPID_PRIVATE_KEY=…, minted per
+# docs/CONFIGURATION.md → Web push), or set them under `secrets.extra` in values.
 
 helm upgrade --install exsiem deploy/helm/exsiem -n siem \
   --set image.repository=registry.example.com/exsiem \

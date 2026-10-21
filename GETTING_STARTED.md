@@ -21,7 +21,7 @@ bash scripts/quickstart.sh
 
 ### What happens under the hood
 
-1. Generates random `POSTGRES_PASSWORD`, `CLICKHOUSE_PASSWORD`, `REDIS_PASSWORD`, `SESSION_SECRET` and `FIELD_ENCRYPTION_KEY`
+1. Generates random `POSTGRES_PASSWORD`, `CLICKHOUSE_PASSWORD`, `REDIS_PASSWORD`, `SESSION_SECRET` and `FIELD_ENCRYPTION_KEY`, and mints the Mobile App's push key pair (`VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`) so offense alerts on phones survive a restart
 2. Writes `.env` (mode 600) with those secrets — back it up; the encryption key cannot be regenerated without losing every encrypted field
 3. Validates the compose configuration (`docker compose config -q`)
 4. Builds the ExSIEM image (first run ~3 min, cached thereafter) and starts PostgreSQL 16, ClickHouse, Redis, the one-shot `migrate` job (`drizzle-kit push`, which creates the tables) and ExSIEM, detached
@@ -40,6 +40,10 @@ sed -i "s|^FIELD_ENCRYPTION_KEY=.*|FIELD_ENCRYPTION_KEY=$(openssl rand -base64 3
 echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"  >> .env
 echo "CLICKHOUSE_PASSWORD=$(openssl rand -hex 24)" >> .env
 echo "REDIS_PASSWORD=$(openssl rand -hex 24)"      >> .env
+# Offense alerts on phones (the Mobile App) need a push key pair that outlives restarts —
+# unset, every restart makes each phone re-enable alerts. Mint one (npx web-push
+# generate-vapid-keys, or the openssl recipe in docs/CONFIGURATION.md → Web push) and add:
+#   VAPID_PUBLIC_KEY=…   VAPID_PRIVATE_KEY=…   (optionally VAPID_EMAIL=mailto:soc@example.com)
 
 docker compose up -d
 docker compose logs -f exsiem   # watch startup
@@ -194,7 +198,8 @@ cd exsiem-fixed
 cp .env.example .env
 # Set DATABASE_URL, SESSION_SECRET and FIELD_ENCRYPTION_KEY (openssl rand -base64 32 — its own
 # key, never the session secret), BACKUP_DIR (step 3b above) and PUBLIC_BASE_URL (the address
-# other machines reach you at)
+# other machines reach you at); for offense alerts on phones also VAPID_PUBLIC_KEY and
+# VAPID_PRIVATE_KEY (npx web-push generate-vapid-keys — see docs/CONFIGURATION.md → Web push)
 npm install
 npm run db:push
 npm run dev              # TypeScript hot-reload on http://localhost:5000

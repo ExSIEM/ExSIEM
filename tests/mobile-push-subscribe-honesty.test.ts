@@ -60,7 +60,10 @@ console.log("\n=== 1. the source: the fetch result is checked, and a failure is 
 {
   const dash = stripComments(read("client/src/pages/mobile-dashboard.tsx"));
 
-  const fnStart = dash.indexOf("async function subscribeToPush(): Promise<boolean> {");
+  // The key the subscription is made under is fetched ahead of the tap now
+  // (iOS honours subscribe() only inside the tap's activation), so it arrives
+  // as a parameter; the honesty of the result is what this gate is about.
+  const fnStart = dash.indexOf("async function subscribeToPush(prefetchedKey?: string | null): Promise<boolean> {");
   const fnBody = dash.slice(fnStart, dash.indexOf("\n}", fnStart));
   ok(fnStart >= 0, "subscribeToPush() was found");
   ok(/const res = await fetch\("\/api\/push\/subscribe"/.test(fnBody),
@@ -73,7 +76,7 @@ console.log("\n=== 1. the source: the fetch result is checked, and a failure is 
     "…the old unconditional success return is not the last statement in this function");
 
   const handlerStart = dash.indexOf("const handleEnableNotifications = useCallback(async () => {");
-  const handlerBody = dash.slice(handlerStart, dash.indexOf("}, [notifLoading, toast]);", handlerStart));
+  const handlerBody = dash.slice(handlerStart, dash.indexOf("}, [notifLoading, toast, serverKey]);", handlerStart));
   ok(handlerStart >= 0, "handleEnableNotifications was found");
   ok(/if \(!ok\) \{\s*\n\s*toast\(\{/.test(handlerBody),
     "…and shows a toast specifically when subscribeToPush() reports failure");

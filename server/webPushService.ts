@@ -34,7 +34,7 @@ export function initWebPush(): void {
     // Never log the private key — a VAPID signing secret in the logs is a secret
     // leak. Emit only the public key (safe to expose) plus a notice; operators can
     // read the private key from a one-off secure channel if they need to persist it.
-    pushLog.warn("VAPID keys not set — generated ephemeral keys (lost on restart). Set VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY in .env to persist.", {
+    pushLog.warn("VAPID keys not set — generated ephemeral keys (lost on restart): every phone that enabled offense alerts before this boot is bound to the previous key, its sends will be refused and it will be asked to re-enable. Set VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY in .env to persist (install.sh mints them).", {
       VAPID_PUBLIC_KEY: keys.publicKey,
     });
     webPush.setVapidDetails(email, keys.publicKey, keys.privateKey);
@@ -130,6 +130,15 @@ export async function broadcastToTenant(tenantId: string, payload: PushPayload):
         failed++;
         if (err?.statusCode === 410 || err?.statusCode === 404) {
           stale.push(sub.endpoint);
+        } else if (err?.statusCode === 401 || err?.statusCode === 403) {
+          // The push service refuses this key for this subscription (Apple's
+          // VapidPkHashMismatch, FCM's sender mismatch): it was created under a
+          // key this server no longer signs with — the ephemeral pair of a
+          // previous boot, or a rotated VAPID_PRIVATE_KEY. No retry can succeed,
+          // so retire it like an expired one; the Mobile App then finds its
+          // endpoint gone from /api/push/status and asks the user to re-enable.
+          stale.push(sub.endpoint);
+          pushLog.warn(`Push service refused the signing key for ${sub.endpoint.slice(0, 40)} (HTTP ${err.statusCode}); subscription retired — the device must re-enable alerts. Set VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY so the key survives restarts.`);
         } else {
           pushLog.warn(`Push send failed for ${sub.endpoint.slice(0, 40)}: ${err?.message ?? String(err)}`);
         }

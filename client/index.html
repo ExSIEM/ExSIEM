@@ -2,7 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <!-- viewport-fit=cover: without it every env(safe-area-inset-*) the mobile
+         dashboard pads with is zero, and in the installed app the header sits
+         under an iPhone's notch and the bottom nav under its home indicator. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>ExSIEM - Open Source Cybersecurity Platform</title>
     <meta name="description" content="ExSIEM: Open source cybersecurity threat intelligence platform for MSSPs. AI-powered threat detection, multi-tenant security analytics, and automated incident response." />
 
@@ -22,6 +25,9 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="ExSIEM" />
+    <!-- iOS takes the home-screen icon from here, not from the manifest; without
+         it "Add to Home Screen" uses a screenshot of the page. -->
+    <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png" />
   </head>
   <body>
     <div id="root"></div>
