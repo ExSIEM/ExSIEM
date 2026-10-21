@@ -3,6 +3,77 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1398.0] - 2026-10-21
+
+### Two critical rules were shipping enabled and dead
+
+Twelve rules sat at **UNTESTED at CRITICAL** — never reached by any line in the corpus. Seven are
+rewritten here onto what real records say, two are withdrawn, and two are recorded as unprovable
+rather than given a record that would pretend otherwise. **Critical UNTESTED 15 → 7**; PROVEN
+832 → 840; efficacy 1541/1542 → **1561/1562**.
+
+The finding of the batch is the two that were **dead**. A pattern `isSafeRegexShape` refuses is
+**skipped at seed time**, so the rule ships enabled, looks healthy, and matches nothing. Only the
+probe caught it, because the records still missed after a rewrite that read perfectly well:
+
+* **ICS Protocol Command Injection** — 580 characters, over the 500-character cap.
+* **Crypto Wallet Draining Transaction** — `approval(?:Policy)?`. The ReDoS heuristic is
+  `\([^)]*(\+|\*)[^)]*\)(\+|\*|\?)`, and `[^)]*` runs from the **outer** alternation's open paren,
+  through the `.*` in the first branch, to the first `)` it finds — the one closing `(?:Policy)` —
+  followed by `?`. So **an optional group anywhere after a `.*` in the same pattern is refused**,
+  however far apart they are. `craft(ed)?` had been sitting in the ICS rule all along for exactly
+  that reason.
+
+Gate 942 asserts the cap, the shape gate, **and** the absence of that construct on every pattern it
+covers, and both failures were reproduced as mutations.
+
+### Seven rewritten onto what the record says
+
+| rule | wanted the log to say | what the vendor actually writes |
+|---|---|---|
+| Clinical Trial Data Unauthorized Access | `clinical.*trial.*unauthorized.*access` | Medidata states the export type, the subject count and the site scope; Oracle Inform states the blinding flag |
+| Drug Formula IP Theft | `drug.*formula.*download` | an ELN states `entity_type` and `count`; a LIMS states the row count and the table |
+| Crypto Wallet Draining Transaction | `wallet.*drain.*transaction` | a custody platform states whether the approval policy was bypassed and whether the destination was in the address book |
+| Crypto Wallet Private Key Exposure | `crypto.*private.*key.*log` | a secret scanner states its rule id — gitleaks writes `rule=ethereum-private-key` and stops |
+| ICS Protocol Command Injection | `Modbus.*inject` | an IDS or OT monitor **flags** the write; it never uses the word injection |
+| NERC CIP Violation | the qualifier within 60 chars, after the noun | a compliance tool writes `NON-COMPLIANT`, and CyberArk writes "undocumented account" **before** naming the perimeter |
+| SWIFT Transaction Manipulation | `SWIFT.*transaction.*tamper` | Alliance Access states the message type, that it was amended after authorisation, and the field that changed |
+
+**The ICS rule still does not fire on a write, deliberately.** A PLC is written to continuously by
+the equipment that is meant to write to it, so reading a function code alone would alert on every
+shift. Four decoys hold that in place — a coil write and a register setpoint from the engineering
+workstation, a DNP3 class poll, and an S7comm read by the HMI — and the false-positive rate stayed
+at **0.00% over 103,900 clean events** with them in.
+
+A correction to an earlier note in this work: the ICS rule was described as having "reached none of
+seven real OT records". True, but incomplete — **two of those seven are ordinary control traffic
+and correctly reach nothing.**
+
+### Two withdrawn
+
+* **Nuclear Facility IT Intrusion** wanted `nuclear.*facility.*intrusion` and `stuxnet.*pattern`.
+  Nothing writes those: a log says a value was written to a register, not that a reactor was
+  attacked. Probed against Zeek, Snort, Suricata, Nozomi, Claroty and a DNP3 gateway, it reached
+  none of them. The observable half of its ground is the ICS rule rewritten above.
+* **Aviation Ground Systems Unauthorized Command** *did* fire in a probe — on a line composed for
+  the probe. No real ACARS or ASMGCS record was available to write, and inventing a vendor's
+  wording to keep a rule is how prose chains got here in the first place. `Satellite Ground Station
+  Unauthorized Command` already duplicated most of its ground.
+
+### Two recorded rather than forced
+
+`Brute Force - 20 Failed Logins in 10 Minutes` is a threshold rule a single line cannot prove.
+`Reported Phishing Attachment Hash Matches IOC` is scoped `source starts_with mailbox:` and
+`threat.indicator.file.hash.sha256 exists` — and measured here, **neither the flat nor the nested
+ECS spelling survives `normalizeParsedLine`**, so it is reachable only on the pushed ingest path
+and a parsed-line corpus can never prove it. Both stay UNTESTED honestly.
+
+**Measured:** efficacy 1561/1562 (floor 1527) · false positives 0.00% over 103,900 clean events,
+zero clean-bucket alerts · threshold false positives 0 with the positive control FIRED ·
+multiplicity 1.40 at 1,422 detected · PROVEN 840, NOISY 0, DEAD 0, UNTESTED 471 (critical 7) ·
+collision ratchet holding at 12 · parser universe 1,695/0 · gate 13,452 → **13,486**, 0 failed ·
+tsc clean · eleven mutations, eleven red, against a green baseline.
+
 ## [2.1397.0] - 2026-10-21
 
 ### Fixed
