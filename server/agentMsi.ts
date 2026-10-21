@@ -72,11 +72,15 @@ import { tmpdir } from "os";
 import { dirname as pathDirname, join as pathJoin, resolve as pathResolve } from "path";
 import { fileURLToPath } from "url";
 import { AGENT_VERSION } from "./agentInstaller";
+import { PRIVATE_BETA_MSI_NOTE, releaseDownloadsEnabled } from "./lib/releaseDownloads";
 
 /** Properties the server is permitted to bake. Anything else is refused. Must
  *  equal the EXSIEM_* properties packaging/msi/ExSIEMAgent.wxs declares —
  *  tests/agent-msi-bake.test.ts reads the .wxs and holds the two together. */
-export const BAKEABLE_MSI_PROPERTIES = ["EXSIEM_URL", "EXSIEM_API_KEY", "EXSIEM_ENROLL_TOKEN", "EXSIEM_SERVER_SIGNING_KEY"] as const;
+export const BAKEABLE_MSI_PROPERTIES = [
+  "EXSIEM_URL", "EXSIEM_API_KEY", "EXSIEM_ENROLL_TOKEN", "EXSIEM_SERVER_SIGNING_KEY",
+  "EXSIEM_SERVER_CA", "EXSIEM_SERVER_FINGERPRINT",
+] as const;
 export type BakeableMsiProperty = (typeof BAKEABLE_MSI_PROPERTIES)[number];
 
 /** The filename the generic package is cached under, keyed by agent version. */
@@ -184,7 +188,11 @@ export function windowsMsiCapability(): WindowsMsiCapability {
   if (!msi) {
     return {
       available: false, bakeable: false, version, filename, ...publisher,
-      reason: `${filename} is not cached on this server. Run \`bash tools/fetch-agent-msi.sh\` (or \`sudo exsiem-update\`) on the server, or set EXSIEM_AGENT_DIST_DIR.`,
+      // During the private beta there is no release to fetch it from, and
+      // "run the fetch script" would send the operator after a 404.
+      reason: releaseDownloadsEnabled()
+        ? `${filename} is not cached on this server. Run \`bash tools/fetch-agent-msi.sh\` (or \`sudo exsiem-update\`) on the server, or set EXSIEM_AGENT_DIST_DIR.`
+        : `${filename} is not cached on this server. ${PRIVATE_BETA_MSI_NOTE}`,
     };
   }
   const tools = msitoolsAvailable();
@@ -256,6 +264,35 @@ export function bakeMsiProperties(
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+}
+
+const _trustSupport = new Map<string, { stamp: string; ok: boolean }>();
+
+/**
+ * Does this package's config action pass EXSIEM_SERVER_CA and
+ * EXSIEM_SERVER_FINGERPRINT through to msi-configure.js?
+ *
+ * Baking a property the package does not use is not an error MSI reports:
+ * the row lands in the Property table and nothing reads it. A package built
+ * before these two existed would therefore install an agent that refuses a
+ * self-signed server, while every step reported success. Read from the
+ * CustomAction table — where WiX's SetProperty puts the command line — and
+ * cached per file, since the Agents page asks on every Windows download.
+ */
+export function msiPassesServerTrust(msiPath: string): boolean {
+  let stamp: string;
+  try { const st = statSync(msiPath); stamp = `${st.size}:${st.mtimeMs}`; } catch { return false; }
+  const hit = _trustSupport.get(msiPath);
+  if (hit && hit.stamp === stamp) return hit.ok;
+  let ok: boolean;
+  try {
+    const out = execFileSync("msiinfo", ["export", msiPath, "CustomAction"], {
+      encoding: "utf8", timeout: 20_000, maxBuffer: 4 * 1024 * 1024,
+    });
+    ok = out.includes("[EXSIEM_SERVER_CA]") && out.includes("[EXSIEM_SERVER_FINGERPRINT]");
+  } catch { ok = false; }
+  _trustSupport.set(msiPath, { stamp, ok });
+  return ok;
 }
 
 /** Read the baked EXSIEM_* properties back out of an MSI buffer. Test/verify

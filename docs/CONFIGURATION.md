@@ -1570,6 +1570,19 @@ The startup banner prints where egress is going (`Egress : http://proxy:8080` or
 the same proxy — otherwise the check added to catch a broken install would have
 become the thing that blocked a proxied one.
 
+**On Windows, the proxy Windows is configured with is found for you.** The
+scheduled task runs as SYSTEM, which has no Internet Explorer settings of its
+own, so on a network where the proxy is the only way out the agent used to time
+out while the browser beside it worked. `ExSIEMAgent.exe` now tries a direct
+connection first; when that cannot reach the server it reads the machine's
+WinHTTP proxy (`netsh winhttp set proxy`, read from the registry rather than
+from `netsh`'s translated output) and then the installing user's Internet
+Settings, honours their bypass lists, and writes the first proxy that reaches
+the server into `agent-config.json` as `proxyUrl`. A proxy chosen by an
+auto-config script (PAC/WPAD) cannot be evaluated by the installer; it says so
+and asks for `ExSIEMAgent.exe --proxy http://<proxy>:<port>`, which also
+overrides discovery outright.
+
 ## Updating agents from the console
 
 An admin can press **Update agent** on the Agents page — one endpoint, a
@@ -2119,6 +2132,64 @@ earlier one attached.
 
 The report's *Coverage and method* section states the window in force.
 
+## Windows agents and the server's certificate
+
+The Windows agent runs on Node, and Node verifies TLS against the certificate
+list compiled into it — **never the Windows certificate store**. So a server
+using `install.sh`'s default self-signed certificate, the Docker TLS overlay's
+Caddy internal CA, or any private CA was refused by every Windows agent on its
+first handshake, and importing the certificate into Windows did nothing. The
+agent always supported the two settings that fix it (`serverCaPath`,
+`serverFingerprint`); no Windows installer filled them in.
+
+**Every Windows installer now carries what the agent must trust**, decided by
+the server from a TLS handshake with the same address the installer bakes in
+(`server/lib/serverTrustAnchor.ts`, cached five minutes):
+
+| What the server presents | What the installer carries |
+|---|---|
+| A certificate from a public CA | Nothing extra — full verification against the built-in list, as before. |
+| A self-signed certificate (install.sh's default) | That certificate, as a CA the agent verifies the server against — chain **and** hostname. |
+| A chain ending in a private root it sends | That root. |
+| A chain whose root it does not send, with the root published at `/.well-known/exsiem/server-ca.pem` (the Docker TLS overlay's Caddy does this) | That root — only after the server's own chain verifies against it for the baked address. |
+| A self-signed certificate that does not name the baked address | Its sha256 fingerprint, pinned (identity without the name check). |
+| Anything else (a missing intermediate, a private root the server cannot see, its own address unreachable) | Nothing — and the Agents page says what to set. |
+
+A leaf issued **by** a CA is never pinned: it is re-issued on renewal (Caddy's
+live twelve hours), and a pin that works today and cuts off the fleet at the
+next renewal is worse than an honest failure now.
+
+| Variable | Default | Description |
+|---|---|---|
+| `AGENT_SERVER_CA_FILE` | _(unset)_ | A PEM file holding the CA (or self-signed certificate) Windows installers should carry, instead of the one the server works out from its own handshake. Set it when the server cannot see the right root — a private CA whose root is neither sent nor published, or a server that cannot reach its own public address. Every certificate in the file is carried. If the file cannot be read, the Agents page says so and the server falls back to its handshake. |
+
+The install dialog shows the decision beside the address (**Server
+certificate: …**, amber when nothing could be carried), and each Windows
+download carries it in an `X-ExSIEM-Installer-Trust` response header.
+
+On the endpoint the CA is written to `server-ca.pem` in the agent's install
+directory — inside its SYSTEM+Administrators-only DACL, since a CA there decides
+who the agent believes is its server — followed by the agent's built-in roots,
+so an agent installed against a self-signed server keeps working when that
+server later moves to a public certificate. `agent-config.json` points
+`serverCaPath` at it; a pinned server gets `serverFingerprint` and
+`tlsVerify: false` instead. `ExSIEMAgent.exe --ca-file <pem>` overrides the
+carried CA on one machine. If the certificate is still refused and a
+TLS-inspecting proxy is the reason — it re-signs every connection with a
+corporate CA that Windows trusts — the installer retries with the machine's
+Windows root store added, and keeps that only if it is what made the
+connection work.
+
+Two consequences to know about:
+
+- **The server trusts what answers at its own address at download time.**
+  That is the same certificate its own users are clicking through in the
+  browser, read from the server's side rather than the endpoint's.
+- **Replacing the server certificate cuts off the agents that carry the old
+  one** (a fresh self-signed certificate, or a different private CA). Moving to
+  a public certificate does not: the carried file includes the public roots.
+  `install.sh` reuses its self-signed certificate across re-runs for this reason.
+
 ## Windows Agent Executable
 
 The Windows option the Agents page leads with is `ExSIEMAgent.exe`: one
@@ -2153,15 +2224,32 @@ endpoint is left untouched. `--force` overrides this for a machine being imaged
 before it can see the server; it then says plainly that the server was not
 reached and does not claim the endpoint is talking to ExSIEM.
 
+**It asks for Administrator rights itself.** Double-clicking runs it without
+them, and it used to stop there with a message to start over from a right-click.
+An interactive run now asks Windows to relaunch it elevated (the usual UAC
+prompt) and continues in the new window; declining says what happened. A
+`--silent` or non-interactive run never prompts — a deployment tool already
+runs it elevated and must not be left waiting on a dialog nobody can see.
+
 **Command line.** `ExSIEMAgent.exe` with no arguments installs. `--status` reports
-what is installed and reads the scheduled task's state back from Windows;
-`--uninstall` removes the task; `--version` prints the agent version; `--force` installs despite an unreachable server; `--silent`
-(also `/S`, `/quiet`, `/qn`) suppresses the held-open window for unattended
-deployment; `--run` is what the scheduled task invokes and is not meant to be run
-by hand. Every run appends to `install.log` beside the agent, falling back to
-`%TEMP%\\ExSIEMAgent-install.log` when the install directory could not be created.
-A failure exits non-zero and says what went wrong; the registration is **verified**
-with `Get-ScheduledTask` afterwards rather than assumed from the register call.
+what is installed — the task's state read back from Windows, how the agent
+verifies the server, its proxy, a live reachability and credential check, and
+the last lines of the agent's own log; `--uninstall` removes the task;
+`--version` prints the agent version; `--force` installs despite an unreachable
+server; `--url <addr>` overrides the baked address; `--ca-file <pem>` overrides
+the carried server certificate (see above); `--proxy <url>` sets the proxy and
+skips discovery; `--silent` (also `/S`, `/quiet`, `/qn`) suppresses the
+held-open window for unattended deployment; `--run` is what the scheduled task
+invokes and is not meant to be run by hand. Every run appends to `install.log`
+beside the agent, falling back to `%TEMP%\\ExSIEMAgent-install.log` when the
+install directory could not be created. A failure exits non-zero and says what
+went wrong; the registration is **verified** with `Get-ScheduledTask` afterwards
+rather than assumed from the register call.
+
+**The agent's own output is kept.** The scheduled task has no console, so
+everything the agent said about why it was not connecting — a rejected key, a
+certificate, a proxy — went nowhere. It is now written to `agent.log` in the
+install directory, one timestamp per line, rotated to `agent.log.1` at 5 MB.
 
 Two notes on the artifact itself:
 
@@ -2171,7 +2259,9 @@ Two notes on the artifact itself:
   injecting the agent invalidates that signature, so the certificate table is
   removed and the result is cleanly unsigned rather than corruptly signed. Sign
   it with your own certificate if your fleet requires that — the same step the
-  MSI needs.
+  MSI needs. Unsigned, Windows SmartScreen may show **"Windows protected your
+  PC"** on the first run: **More info → Run anyway**. The Agents page says so in
+  its install steps.
 
 If the build cannot run, the Agents page says so before you download (an amber
 notice naming the missing piece) and the download itself answers `503` with the
@@ -2198,6 +2288,7 @@ copy per download by writing the values into the MSI's Property table with
 | `EXSIEM_AGENT_DIST_DIR` | `./agent-dist` | Directory holding `ExSIEMAgent-<agent version>.msi` (+ `.sha256`). Populate it with `bash tools/fetch-agent-msi.sh`, which downloads the package for this checkout's agent version from the GitHub Release and verifies it, or `--from <file>` on an air-gapped host. `install.sh` and `exsiem-update` run the fetch best-effort. |
 | `EXSIEM_RELEASE_TOKEN` | _(unset)_ | GitHub token used by `tools/fetch-agent-msi.sh` to download the release asset. **Required when the repository is PRIVATE**: a private repo's release assets are not served from the public `/releases/download/` URL — GitHub answers 404 for an asset that exists, which is indistinguishable from "no release carries the MSI yet". Falls back to `GITHUB_TOKEN`, then to the git credential this host already clones the repository with, so a working install usually needs nothing set. Passed as an `Authorization` header, never in a URL. |
 | `EXSIEM_RELEASE_REPO` | `ExSIEM/ExSIEM-fixed` | `owner/repo` whose GitHub Releases the fetch script downloads from. Set it for a fork or a private mirror. |
+| `EXSIEM_RELEASE_DOWNLOADS` | follows the build: **off** during the private beta | Whether this server may download from the ExSIEM repository's GitHub Releases or API at all — the MSI fetch above and the Update Center's "newer version" check. The build's answer is `BRAND_RELEASE_DOWNLOADS` in `shared/brand.ts`, `false` while the repository is private: nothing an install, a build or an update needs may depend on downloading from it, and a 404 from a private repository is not a fault worth logging every six hours. Off, `tools/fetch-agent-msi.sh` makes no request and exits 3 (reported as *skipped*), and the Update Center says how to update from a clone instead. `on`/`off` overrides the build for one server — `on` with `EXSIEM_RELEASE_TOKEN` for a beta tester whose server can authenticate to the private repository. |
 | `EXSIEM_MSI_EXPECTED_SIGNER` | _(unset)_ | The **CN** of the code-signing certificate the MSI must be Authenticode-signed with. The `.sha256` sidecar comes from the same release as the package, so it proves the bytes arrived intact and nothing about who produced them; a signature from your own certificate is a second trust domain that release authority does not hold. Set this when CI signs the package (see below) and `tools/fetch-agent-msi.sh` caches it only if `osslsigncode verify` accepts the signature **and** that CN is the signer — fail-closed once set: a missing `osslsigncode` (`apt install osslsigncode`), an unsigned package or any other signer aborts, and nothing is cached. **Required on the `--from` path** (2.1339.0 audit, M-07): a file handed to the script has no release behind it, so it must name a publisher as well as match a checksum. On the release-fetch path it stays optional; unset, the sidecar check alone applies and the Agents page reports `publisherVerified: false` with the reason. |
 | `EXSIEM_MSI_ALLOW_UNVERIFIED` | _(unset)_ | **Development only, and inert unless set to exactly `yes-i-am-developing-exsiem`.** The one way past the `--from` requirements above: with it, `tools/fetch-agent-msi.sh` caches a locally supplied MSI that has no `.sha256` sidecar and no `EXSIEM_MSI_EXPECTED_SIGNER`, printing `UNVERIFIED` as it does. A truthy value (`1`, `true`, `yes`) is **not** the token and changes nothing. Never set it on a server: the package it waves through installs a SYSTEM-level scheduled task on every Windows endpoint it reaches. |
 
@@ -2236,6 +2327,17 @@ anything else.
 A baked MSI is unsigned by construction either way: baking modifies the file.
 Use the **generic** package (`/downloads/agent/ExSIEMAgent.msi`) for fleet
 rollouts, and pass `EXSIEM_URL` / `EXSIEM_ENROLL_TOKEN` on the `msiexec` line. Add `EXSIEM_SERVER_SIGNING_KEY=<publicKey from GET /api/agents/signing-key>` so the agent verifies manifests and actions from its first poll instead of pinning on first contact; the copies the Agents page bakes carry it already.
+
+For a server whose certificate a stock agent does not trust (see **Windows
+agents and the server's certificate**), the package takes two more properties,
+which baked copies carry already: `EXSIEM_SERVER_CA` — the CA or self-signed
+certificate as base64 DER, comma-separated (`openssl x509 -in ca.pem -outform der | base64 -w0`)
+— or `EXSIEM_SERVER_FINGERPRINT`, the sha256 of a self-signed certificate to
+pin. A cached package built before these existed would accept them and ignore
+them, so the server checks the package's custom action first: when it does not
+pass them through, a Windows download that needs them falls back to the
+PowerShell installer (which carries the certificate), with the reason in
+`X-ExSIEM-Installer-Fallback`.
 
 ---
 

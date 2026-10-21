@@ -102,8 +102,12 @@ async function main(): Promise<void> {
   ok(/planDiscoveries\(observed, \{ excluded, capRemaining, labelsRemaining \}\)/.test(src), "discoverFieldsForTenant registers what planDiscoveries chose");
   ok(/like\(dataFields\.fieldName, "labels\.%"\)/.test(src), "labels' share is measured against the labels already discovered for the tenant");
   const route = stripComments(read("server/routes/productionSiem.ts"));
-  ok(/const k = result\.knownSpellings;[\s\S]{0,400}result\.knownSpellingExamples\.slice\(0, 2\)\.join/.test(route) && /of fields the model already has/.test(route),
-    "the discover endpoint's message says how many paths were spellings of fields the model already has, and names two");
+  // The sentence itself, from the function the endpoint answers with.
+  const said = fd.discoveryMessage({ scanned: 40, candidates: 9, discovered: 3, skippedExisting: 1, knownSpellings: 2,
+    knownSpellingExamples: ["labels.src → source.ip", "labels.action → event.action", "labels.dst → destination.ip"], labelsDeferred: 0, capRemaining: 400 });
+  ok(said === "Discovered 3 new fields from 40 sampled logs; 2 paths are spellings of fields the model already has (labels.src → source.ip, labels.action → event.action)",
+    `the discover endpoint's message says how many paths were spellings of fields the model already has, and names two  [${said}]`);
+  ok(/message: discoveryMessage\(result\)/.test(route), "…and the endpoint answers with exactly that sentence");
   ok(/spellings of fields the model already has/.test(read("README.md")) || /spelling of an ExNorm field/.test(read("README.md")), "README's Discover From Logs says so too");
 
   console.log(`\n  A discovered field is not a spelling the model already has: ${passed} passed, ${failed} failed`);

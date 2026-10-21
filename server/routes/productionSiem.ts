@@ -85,7 +85,7 @@ import {
   DATA_FIELD_DATA_TYPES
 } from "@shared/schema";
 import { BUILT_IN_DATA_FIELDS, BUILT_IN_DATA_FIELD_COUNT } from "../dataFieldCatalog";
-import { discoverFieldsForTenant } from "../fieldDiscovery";
+import { discoverFieldsForTenant, discoveryMessage } from "../fieldDiscovery";
 import { eq, and, or, desc, asc, sql, ilike, inArray, gte, lte, count, isNull } from "drizzle-orm";
 import { invalidateCaseSlaPolicyCache } from "../caseRoutes";
 
@@ -5754,19 +5754,7 @@ router.post("/data-fields/discover", isAuthenticated, requireContentDev, enforce
     const tenantId = (req as any).tenantId ?? null;
     const sampleSize = Number((req.body as any)?.sampleSize) || undefined;
     const result = await discoverFieldsForTenant(tenantId, { sampleSize });
-    // A path that is only another spelling of an ExNorm field is reported, not
-    // registered (Storage F7, docs/EXNORM.md) — the message says which.
-    const k = result.knownSpellings;
-    const known = k > 0
-      ? `; ${k} path${k === 1 ? " is a spelling" : "s are spellings"} of fields the model already has (${result.knownSpellingExamples.slice(0, 2).join(", ")})`
-      : "";
-    res.json({
-      success: true,
-      message: (result.discovered > 0
-        ? `Discovered ${result.discovered} new fields from ${result.scanned} sampled logs`
-        : `No new fields found in ${result.scanned} sampled logs (${result.skippedExisting} already catalogued)`) + known,
-      ...result,
-    });
+    res.json({ success: true, message: discoveryMessage(result), ...result });
   } catch (error: any) {
     siemLog.error(`Error discovering data fields: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to discover data fields" });

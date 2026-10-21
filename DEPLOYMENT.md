@@ -36,6 +36,14 @@ docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d
 #   EXSIEM_TLS_MODE=you@example.com
 ```
 
+In the default internal-CA mode, Caddy also publishes its CA's **root**
+certificate (public, like any CA certificate) at
+`/.well-known/exsiem/server-ca.pem`. Its leaf certificates live twelve hours and
+never include that root, and the Windows agent never reads the Windows
+certificate store, so this is what lets the server bake the root into every
+Windows installer — after checking its own chain verifies against it
+([details](docs/CONFIGURATION.md#windows-agents-and-the-servers-certificate)).
+
 TLS terminates at Caddy, which forwards `X-Forwarded-Proto`; `express-session` runs
 with `proxy: true`, so the session cookie is `Secure` behind it whatever the trusted
 hop count says — there is no need to weaken `COOKIE_SECURE` (that override is only
@@ -195,6 +203,12 @@ the database additively, rebuilds the Windows agent executable for the new agent
 version, and restarts — preserving `.env`, the database and your custom content,
 with a rollback point taken first (`sudo exsiem-rollback <timestamp>`).
 
+**During the private beta** the repository is private and `exsiem-update` cannot
+pull it by itself: `git pull` in the clone you installed from, then
+`sudo exsiem-update --source /path/to/that/clone`. Nothing else it does needs
+GitHub — the Windows `.exe` is rebuilt from the public Node runtime, and the MSI
+fetch is skipped until releases start after the beta.
+
 The version it prints at the end is the version the server **actually served**,
 polled until the new process is up — not read once after a fixed sleep, which
 used to catch the old process still draining and report the version you had just
@@ -259,7 +273,12 @@ bash tools/fetch-node-dist.sh    # caches node-<version>-win-x64.zip + SHASUMS25
 the server cannot build it. `install.sh` installs `msitools` with the other base
 tools and both `install.sh` and `exsiem-update` fetch the package for you on an
 internet-connected host, so an ordinary install or upgrade needs none of the
-commands below. They are the fallback for an air-gapped host, or a repair:
+commands below. They are the fallback for an air-gapped host, or a repair.
+
+**During the private beta there is no release to fetch it from**: the
+repository is private, so the fetch is switched off (`BRAND_RELEASE_DOWNLOADS`
+in `shared/brand.ts`) and `install.sh`/`exsiem-update` report it as skipped. Use
+the `.exe` (Step 0), or cache a package you were given with `--from`:
 
 ```bash
 bash tools/fetch-agent-msi.sh                        # from the release for this VERSION
@@ -294,6 +313,10 @@ curl -X POST https://siem.example.com/api/agent-enrollment-tokens \
 #     once the server has cached it (step 0b above).
 msiexec /i ExSIEMAgent.msi /qn \
   EXSIEM_URL=https://siem.example.com EXSIEM_ENROLL_TOKEN=exse_xxxxxxxx…
+#     A self-signed or private-CA server: the agent never reads the Windows
+#     certificate store, so add its CA (base64 DER) — the .exe from step 2 and
+#     every per-agent download carry it already:
+#       EXSIEM_SERVER_CA=$(openssl x509 -in ca.pem -outform der | base64 -w0)
 
 # 2b. Linux endpoints — one line, same token, nothing to download first.
 curl -fsSL https://siem.example.com/install-agent.sh | sudo bash -s -- --token exse_xxxxxxxx…

@@ -20,6 +20,7 @@ import type { Express, Request, Response } from "express";
 import { windowsMsiCapability } from "../agentMsi";
 import { isAuthenticated } from "../auth";
 import { InstallerBaseUrlError, resolveInstallerBaseUrl, type ResolvedInstallerBaseUrl } from "../lib/installerBaseUrl";
+import { resolveServerTrust } from "../lib/serverTrustAnchor";
 import { createChildLogger } from "../logger";
 import { apiLimiter, enforceTenantIsolation } from "../security";
 
@@ -47,10 +48,24 @@ export function registerAgentInstallerCapabilitiesRoute(app: Express): void {
     try {
       const { exeToolingAvailable } = await import("../agentExe");
       const exe = exeToolingAvailable();
+      // What the Windows installers will carry to trust that address — shown
+      // beside it, so an operator sees "the agent will verify the server
+      // against its self-signed certificate" (or what to set) BEFORE an
+      // endpoint fails its first handshake. Same resolver the downloads use;
+      // the certificate itself is not sent, only what it is.
+      const trust = "url" in serverAddress ? await resolveServerTrust(serverAddress.url) : null;
       res.json({
         windowsExe: { available: exe.ok, ...(exe.reason ? { reason: exe.reason } : {}) },
         windowsMsi: windowsMsiCapability(),
         serverAddress,
+        ...(trust ? {
+          serverTrust: {
+            mode: trust.mode, source: trust.source, summary: trust.summary,
+            ...(trust.subject ? { subject: trust.subject } : {}),
+            ...(trust.notAfter ? { notAfter: trust.notAfter } : {}),
+            ...(trust.fingerprint ? { fingerprint: trust.fingerprint } : {}),
+          },
+        } : {}),
       });
     } catch (e: any) {
       routeLog.error(`installer capabilities failed: ${e?.message ?? String(e)}`, { stack: e?.stack });

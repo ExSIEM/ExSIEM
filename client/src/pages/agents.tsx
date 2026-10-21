@@ -114,7 +114,7 @@ type InstallerServerAddress =
 const agentRegistrationSchema = insertAgentSchema.omit({ tenantId: true });
 type AgentRegistrationForm = z.infer<typeof agentRegistrationSchema>;
 import { agentConnectionState, isAgentConnUp, type AgentConnLevel } from "@shared/agentConnection";
-import { AGENT_INSTALLER_OPTIONS, defaultEndpointAgentName, detectAgentOs, capabilityOsFor, type AgentInstallerOs } from "@shared/agentInstallers";
+import { AGENT_INSTALLER_OPTIONS, WINDOWS_INSTALLER_VARIANTS, defaultEndpointAgentName, detectAgentOs, capabilityOsFor, type AgentInstallerOs } from "@shared/agentInstallers";
 import { isAgentOutdated } from "@shared/agentVersion";
 import { defaultOnCountForOs } from "@shared/agentCapabilities";
 import { AgentCapabilityMatrix } from "@/components/AgentCapabilityMatrix";
@@ -307,6 +307,10 @@ export default function AgentsPage() {
     windowsExe?: { available: boolean; reason?: string };
     windowsMsi: { available: boolean; bakeable: boolean; version: string; filename: string; reason?: string };
     serverAddress?: InstallerServerAddress;
+    // What the Windows installers carry to trust the server's certificate
+    // (server/lib/serverTrustAnchor.ts) — "unknown" means they carry nothing
+    // and the summary says what to set.
+    serverTrust?: { mode: "plain" | "public" | "anchor" | "pin" | "unknown"; source: string; summary: string; subject?: string; notAfter?: string; fingerprint?: string };
   }>({
     queryKey: ["/api/agents/installer-capabilities"],
     queryFn: () => apiJson("/api/agents/installer-capabilities"),
@@ -1774,6 +1778,21 @@ export default function AgentsPage() {
                               {!addressOverride.trim() && resolvedAddress.guidance.map((g, i) => (
                                 <p key={i} className="text-xs text-amber-600 dark:text-amber-500" data-testid="text-installer-address-guidance">{g}</p>
                               ))}
+                              {/* The certificate a Windows agent will trust at that address. The
+                                  agent never reads the Windows certificate store, so on the default
+                                  self-signed install this line is the difference between an agent
+                                  that connects and one that fails its first handshake. */}
+                              {WINDOWS_INSTALLER_VARIANTS.includes(opt.os) && installerCaps.data?.serverTrust && !addressOverride.trim() && (
+                                <p
+                                  className={installerCaps.data.serverTrust.mode === "unknown"
+                                    ? "text-xs text-amber-600 dark:text-amber-500"
+                                    : "text-xs text-muted-foreground"}
+                                  data-testid="text-installer-trust"
+                                  data-trust-mode={installerCaps.data.serverTrust.mode}
+                                >
+                                  <span className="font-medium">Server certificate: </span>{installerCaps.data.serverTrust.summary}
+                                </p>
+                              )}
                             </div>
                           )}
                           {resolvedAddress && editingAddress && (
@@ -1818,6 +1837,20 @@ export default function AgentsPage() {
                         {/* Step 3 — download the installer (key baked in) */}
                         <div className="space-y-2">
                           <Label className="block text-sm font-medium">3. Download the installer</Label>
+                          {/* A download MINTS a new key for this agent (the old one cannot be
+                              read back to embed). Said before the click, because the machine
+                              already running this agent goes silent the moment it happens. */}
+                          {(installAgent.lastSeen || installAgent.lastHeartbeatAt) && (
+                            <div className="flex gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs" data-testid="notice-redownload-rotates-key">
+                              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+                              <p>
+                                This agent has already connected{installAgent.hostname ? <> from <span className="font-medium">{installAgent.hostname}</span></> : null}.
+                                Downloading a new installer gives it a <span className="font-medium">new key</span>: the copy
+                                running there stops reporting until you run the new file on it. To add a different machine,
+                                create a new agent instead.
+                              </p>
+                            </div>
+                          )}
                           <Button
                             onClick={() => downloadInstaller(installAgent, opt.os, opt.filename, addressOverride.trim() || undefined)}
                             disabled={downloadingOs === opt.os || (!!serverAddress && "error" in serverAddress && !addressOverride.trim())}
@@ -1833,8 +1866,7 @@ export default function AgentsPage() {
                             <p className="text-xs text-muted-foreground" data-testid="text-exe-build-time">
                               This server builds the executable on demand — the first one takes about 15 seconds
                               while it fetches and verifies the official Windows Node runtime, later ones about 12.
-                              The file is ~80 MB because that runtime travels inside it, and it is unsigned:
-                              Authenticode-sign it with your own certificate if your fleet requires that.
+                              The file is ~80 MB because that runtime travels inside it.
                             </p>
                           )}
                           {opt.os === "windows-exe" && installerCaps.data?.windowsExe && !installerCaps.data.windowsExe.available && (
@@ -1867,6 +1899,31 @@ export default function AgentsPage() {
                         {/* Step 3 — run this on the endpoint to install */}
                         <div className="space-y-2">
                           <Label className="block text-sm font-medium">4. Run this on the endpoint to install</Label>
+                          {opt.os === "windows-exe" && (
+                            <ol className="list-decimal pl-5 space-y-1 text-xs text-muted-foreground" data-testid="list-exe-steps">
+                              <li>Copy <code>ExSIEMAgent.exe</code> to the endpoint and double-click it.</li>
+                              <li>
+                                Windows asks <span className="font-medium">"Do you want to allow this app to make changes?"</span> —
+                                click <span className="font-medium">Yes</span>. It needs Administrator rights to install a SYSTEM
+                                task, and asks for them itself.
+                              </li>
+                              <li>
+                                If SmartScreen says <span className="font-medium">"Windows protected your PC"</span>, click{" "}
+                                <span className="font-medium">More info → Run anyway</span>. The file is built by this server for
+                                this agent and is not code-signed; sign it with your organisation's code-signing certificate to
+                                remove the prompt across a fleet.
+                              </li>
+                              <li>
+                                The window checks the endpoint can reach ExSIEM before installing anything, and ends with{" "}
+                                <span className="font-medium">DONE</span> when the agent is running and connected — or says
+                                exactly what to fix. It tries this machine's Windows proxy settings if a direct connection fails.
+                              </li>
+                              <li>
+                                Check it any time: <code>"C:\Program Files\ExSIEM Agent\ExSIEMAgent.exe" --status</code> —
+                                it reports the task, the connection and the agent's own log.
+                              </li>
+                            </ol>
+                          )}
                           <div className="flex items-center gap-2 rounded-lg border p-3 bg-muted/50">
                             <code className="text-xs break-all flex-1">{opt.installCmd}</code>
                             <Button

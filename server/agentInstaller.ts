@@ -17,8 +17,9 @@
  */
 
 import { gzipSync } from "zlib";
-import { bakeMsiProperties, windowsMsiCapability, MSI_CONTENT_TYPE } from "./agentMsi";
+import { bakeMsiProperties, msiPassesServerTrust, windowsMsiCapability, MSI_CONTENT_TYPE } from "./agentMsi";
 import { agentSigningPublicKeyBase64, isEd25519PublicKeyBase64 } from "./agentSigning";
+import { caPemToBase64List, type ServerTrust } from "./lib/serverTrustAnchor";
 
 // The canonical agent runtime version. MUST match AGENT_VERSION in
 // agent/exsiem-agent.js — the signed self-upgrade version endpoint
@@ -154,14 +155,40 @@ export interface InstallerOpts {
    * throws MsiUnavailableError and the ROUTE decides the fallback.
    */
   msiSourcePath?: string;
+  /**
+   * What the agent must trust to reach the server (server/lib/serverTrustAnchor.ts):
+   * a CA to verify against, or a self-signed leaf to pin. Applied by the
+   * Windows installers, which had no other way to reach a server using the
+   * default self-signed certificate.
+   */
+  serverTrust?: Pick<ServerTrust, "mode" | "caPem" | "fingerprint">;
   baseUrl: string; // no trailing slash
+}
+
+/**
+ * The trust an installer carries, in the forms PowerShell and MSI can hold
+ * without quoting rules: base64 DER (comma-separated) and lowercase hex.
+ * Both empty when there is nothing to carry.
+ */
+// NOT through psDq/safeText: those cut every value at 200 characters, and a
+// certificate is ~1,000. Both values are held to an alphabet with nothing a
+// double-quoted PowerShell string or an MSI property row interprets.
+export function bakedTrust(t: InstallerOpts["serverTrust"]): { caB64: string; pin: string } {
+  if (t?.mode === "anchor" && t.caPem) {
+    const caB64 = caPemToBase64List(t.caPem);
+    if (/^[A-Za-z0-9+/=,]+$/.test(caB64)) return { caB64, pin: "" };
+  }
+  if (t?.mode === "pin" && t.fingerprint && /^[0-9a-f]{64}$/.test(t.fingerprint)) return { caB64: "", pin: t.fingerprint };
+  return { caB64: "", pin: "" };
 }
 
 /** Thrown by generateInstaller("windows") when no MSI can be produced. Carries
  *  the operator-facing reason so the route can put it in a response header and
  *  the Agents page can say why a .ps1 arrived under an MSI label. */
 export class MsiUnavailableError extends Error {
-  constructor(public readonly reason: string) { super(reason); this.name = "MsiUnavailableError"; }
+  /** "no-server-trust": the cached package cannot carry the server's
+   *  certificate, so neither a baked nor the generic MSI would connect. */
+  constructor(public readonly reason: string, public readonly code?: "no-server-trust") { super(reason); this.name = "MsiUnavailableError"; }
 }
 
 /**
@@ -669,6 +696,7 @@ echo "ExSIEM agent installed and started (launchd: com.exsiem.agent)."
 function buildWindowsPs1(opts: InstallerOpts): GeneratedInstaller {
   const url = sanitizeBaseUrl(opts.baseUrl);
   const cred = resolveInstallerCredential(opts);
+  const trust = bakedTrust(opts.serverTrust);
   const body = `# ExSIEM endpoint agent installer (Windows) for "${psDq(opts.agentName)}"
 # Run in an elevated PowerShell:  powershell -ExecutionPolicy Bypass -File exsiem-agent-install-windows.ps1
 # Supported: Windows 10 / 11 and Windows Server 2016 / 2019 / 2022 / 2025
@@ -704,6 +732,55 @@ $ExsiemCredential = "${psDq(cred.value)}"
 # re-pointed at https with -Url must verify that certificate.
 $ExsiemTlsVerify = $ExsiemUrl.ToLower().StartsWith("https://")
 $InstallDir = "C:\\ExSIEM-Agent"
+
+# THE SERVER'S CERTIFICATE, as the server saw it when this file was generated
+# (server/lib/serverTrustAnchor.ts): a CA or self-signed certificate to verify
+# against (base64 DER, comma-separated), or a self-signed certificate to pin
+# (sha256). Without them, a server using ExSIEM's default self-signed
+# certificate refused this script's downloads and then the agent itself --
+# Node, which the agent runs on, never reads the Windows certificate store.
+$ExsiemServerCa = "${trust.caB64}"
+$ExsiemServerPin = "${trust.pin}"
+$ExsiemHttps = $ExsiemUrl.ToLower().StartsWith("https://")
+$global:ExsiemAnchors = @()
+$global:ExsiemPin = ""
+if ($ExsiemHttps -and $ExsiemServerCa) {
+  foreach ($b in $ExsiemServerCa.Split(",")) {
+    if ($b) { $global:ExsiemAnchors += [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($b)) }
+  }
+}
+if ($ExsiemHttps -and $ExsiemServerPin) { $global:ExsiemPin = $ExsiemServerPin.ToLower(); $ExsiemTlsVerify = $false }
+if ($global:ExsiemAnchors.Count -gt 0 -or $global:ExsiemPin) {
+  # The check below is a Windows PowerShell (5.1) mechanism; PowerShell 7
+  # ignores it. Re-run under Windows PowerShell rather than fail the download.
+  if ($PSVersionTable.PSEdition -eq "Core") {
+    & (Join-Path $env:SystemRoot "System32\\WindowsPowerShell\\v1.0\\powershell.exe") -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Url $ExsiemUrl
+    exit $LASTEXITCODE
+  }
+  # Accept what Windows already trusts; otherwise only this server's own
+  # certificate -- by pin, or by a chain that ends at the carried CA and names
+  # the host dialled. Every other certificate is still refused.
+  [System.Net.ServicePointManager]::ServerCertificateValidationCallback = {
+    param($sender, $certificate, $chain, $errors)
+    if ($errors -eq [System.Net.Security.SslPolicyErrors]::None) { return $true }
+    if ($null -eq $certificate) { return $false }
+    $leaf = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($certificate)
+    if ($global:ExsiemPin) {
+      $sha = [System.Security.Cryptography.SHA256]::Create()
+      $hex = -join ($sha.ComputeHash($leaf.RawData) | ForEach-Object { $_.ToString("x2") })
+      return ($hex -eq $global:ExsiemPin)
+    }
+    if (($errors -band [System.Net.Security.SslPolicyErrors]::RemoteCertificateNameMismatch) -ne 0) { return $false }
+    $c = New-Object System.Security.Cryptography.X509Certificates.X509Chain
+    $c.ChainPolicy.RevocationMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
+    $c.ChainPolicy.VerificationFlags = [System.Security.Cryptography.X509Certificates.X509VerificationFlags]::AllowUnknownCertificateAuthority
+    foreach ($a in $global:ExsiemAnchors) { [void]$c.ChainPolicy.ExtraStore.Add($a) }
+    if (-not $c.Build($leaf)) { return $false }
+    $top = $c.ChainElements[$c.ChainElements.Count - 1].Certificate
+    foreach ($a in $global:ExsiemAnchors) { if ($top.Thumbprint -eq $a.Thumbprint) { return $true } }
+    return $false
+  }
+}
 
 # Harden the install directory BEFORE anything is written into it.
 #
@@ -900,7 +977,23 @@ foreach ($f in @(${RUNTIME_JS.map((f) => JSON.stringify(f)).join(", ")})) {
 }
 try { Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/downloads/agent/${RUNTIME_POLICY_WINDOWS}" -OutFile "$InstallDir\\${RUNTIME_POLICY_WINDOWS.replace("/", "\\")}" } catch {}
 
-$config = @{ url = $ExsiemUrl; ${cred.kind} = $ExsiemCredential; tlsVerify = $ExsiemTlsVerify${signingKeyPsEntry()} } | ConvertTo-Json
+$cfg = @{ url = $ExsiemUrl; ${cred.kind} = $ExsiemCredential; tlsVerify = $ExsiemTlsVerify${signingKeyPsEntry()} }
+# The carried CA, where the agent reads it: the server's certificate plus the
+# roots compiled into the agent's Node, so a later move to a public certificate
+# keeps working. A pin needs no file.
+$caFile = Join-Path $InstallDir "server-ca.pem"
+if ($global:ExsiemAnchors.Count -gt 0) {
+  $pems = @($global:ExsiemAnchors | ForEach-Object {
+    "-----BEGIN CERTIFICATE-----\`n" + [Convert]::ToBase64String($_.RawData, [Base64FormattingOptions]::InsertLineBreaks) + "\`n-----END CERTIFICATE-----"
+  })
+  $roots = (& $nodePath -e "process.stdout.write(require('tls').rootCertificates.join('\\n'))") -join "\`n"
+  [System.IO.File]::WriteAllText($caFile, (($pems + $roots) -join "\`n") + "\`n", (New-Object System.Text.UTF8Encoding $false))
+  $cfg.serverCaPath = $caFile
+} elseif (Test-Path -LiteralPath $caFile) {
+  Remove-Item -LiteralPath $caFile -Force
+}
+if ($global:ExsiemPin) { $cfg.serverFingerprint = $global:ExsiemPin }
+$config = $cfg | ConvertTo-Json
 # Inherits the SYSTEM+Administrators-only DACL applied by
 # Initialize-SecureInstallDir above -- the Windows equivalent of the chmod 600
 # the Linux/macOS/.deb paths apply to this same file. It holds the apiKey.
@@ -1189,10 +1282,31 @@ function buildWindowsMsi(opts: InstallerOpts): GeneratedInstaller {
   // whatever key answers its first request. Absent (no master secret) the
   // property is simply not baked and the agent falls back to first-contact.
   const signingKey = installerSigningKey();
+  // The server's certificate trust (see bakedTrust). An MSI property holds at
+  // most 4000 characters; a bundle that does not fit is cut to its LAST
+  // certificate, which in a file that lists a chain is the root.
+  const trust = bakedTrust(opts.serverTrust);
+  let caB64 = trust.caB64;
+  if (caB64.length > 4000) caB64 = caB64.split(",").pop() || "";
+  if (caB64.length > 4000) caB64 = "";
+  // A package built before EXSIEM_SERVER_CA existed takes the baked rows and
+  // never hands them to msi-configure.js: the install "succeeds" and the agent
+  // refuses its server. Refuse here instead, so the route serves the
+  // PowerShell installer — which does carry the certificate — and says why.
+  if ((trust.caB64 || trust.pin) && !msiPassesServerTrust(opts.msiSourcePath)) {
+    throw new MsiUnavailableError(
+      "The cached MSI predates server-certificate support and would install an agent that refuses this server's " +
+      "certificate. Use the Windows .exe (built on this server), or cache a current package " +
+      "(bash tools/fetch-agent-msi.sh --from <file>; from GitHub Releases once they start after the private beta).",
+      "no-server-trust",
+    );
+  }
   const body = bakeMsiProperties(opts.msiSourcePath, {
     EXSIEM_URL: url,
     ...(cred.kind === "apiKey" ? { EXSIEM_API_KEY: cred.value } : { EXSIEM_ENROLL_TOKEN: cred.value }),
     ...(signingKey ? { EXSIEM_SERVER_SIGNING_KEY: signingKey } : {}),
+    ...(caB64 ? { EXSIEM_SERVER_CA: caB64 } : {}),
+    ...(trust.pin ? { EXSIEM_SERVER_FINGERPRINT: trust.pin } : {}),
   });
   return { filename: installerFilename("windows"), contentType: MSI_CONTENT_TYPE, body };
 }

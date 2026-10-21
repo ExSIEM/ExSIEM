@@ -142,13 +142,16 @@ All software is installed automatically by the deployment scripts:
 
 ## Quick Deployment
 
-### One-Command Production Deployment
+### Production Deployment
 
 For MSSP production deployments on Ubuntu:
 
 ```bash
-# Download the installer (install.sh is the canonical installer; it lives at the repo root)
-curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh -o install.sh
+# Get the installer (install.sh is the canonical installer; it lives at the repo root).
+# The repository is private, so clone it with your beta access.
+# After the private beta:
+#   curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh -o install.sh
+git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
 
 # Deploy with HTTPS (bring your own PEM cert + key — e.g. obtained via certbot)
 sudo bash install.sh --tls-cert /etc/ssl/exsiem/fullchain.pem --tls-key /etc/ssl/exsiem/privkey.pem --tls-server-name exsiem.yourdomain.com

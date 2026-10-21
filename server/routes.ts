@@ -6,6 +6,7 @@ import {
   InstallerBaseUrlError,
   type ResolvedInstallerBaseUrl,
 } from "./lib/installerBaseUrl";
+import { installerTrustFor } from "./lib/serverTrustAnchor";
 import { backtestCorrelationRule, backtestDays } from "./ruleBacktest";
 
 /** Rendered report PDFs, per (tenant, report), kept for an hour — see GET /api/reports/:id/download.pdf. */
@@ -6942,6 +6943,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       }
       const baseUrl = resolved.url;
 
+      const serverTrust = await installerTrustFor(res, os, baseUrl); // the server's certificate, for Windows; before the key rotates
       const apiKey = await storage.rotateAgentApiKey(id);
       if (!apiKey) return res.status(409).json({ message: "Could not issue an API key for this agent" });
 
@@ -6989,7 +6991,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         const { buildWindowsExe, EXE_DOWNLOAD_FILENAME, EXE_CONTENT_TYPE } = await import("./agentExe");
         let body: Buffer;
         try {
-          body = await buildWindowsExe({ baseUrl, apiKey });
+          body = await buildWindowsExe({ baseUrl, apiKey, trust: serverTrust });
         } catch (e: any) {
           // SAY WHAT FAILED. Three separate attempts at a Windows package were
           // reported to the operator as a bare "Failed to generate installer",
@@ -7007,12 +7009,13 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
             agentName: agent.name,
             apiKey,
             baseUrl,
+            serverTrust,
             msiSourcePath: targetOs === "windows" ? (findGenericMsi() ?? undefined) : undefined,
           }, runtimeFiles);
         } catch (e: any) {
           if (!(e instanceof MsiUnavailableError) || targetOs !== "windows") throw e;
           targetOs = "windows-ps1";
-          installer = generateInstaller(targetOs, { agentName: agent.name, apiKey, baseUrl }, runtimeFiles);
+          installer = generateInstaller(targetOs, { agentName: agent.name, apiKey, baseUrl, serverTrust }, runtimeFiles);
           res.setHeader("X-ExSIEM-Installer-Fallback", String(e.reason).replace(/[\r\n]/g, " ").slice(0, 500));
           routeLog.warn(`Windows MSI unavailable for agent ${id}; served the PowerShell installer instead: ${e.reason}`);
         }
@@ -7020,10 +7023,6 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
 
       res.setHeader("Content-Type", installer.contentType);
       res.setHeader("Content-Disposition", `attachment; filename="${installer.filename.replace(/[\r\n"\\]/g, "_")}"`);
-      // The client reads the two headers above to name the file and explain a
-      // fallback; without this they are invisible to fetch() on a same-origin
-      // request behind some proxies that strip non-listed headers.
-      res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback, X-ExSIEM-Installer-Base-Url, X-ExSIEM-Installer-Base-Url-Source");
       res.setHeader("Cache-Control", "no-store");
       res.send(installer.body);
     } catch (error: any) {
@@ -14257,6 +14256,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const baseUrl = resolved.url;
       res.setHeader("X-ExSIEM-Installer-Base-Url", baseUrl);
       res.setHeader("X-ExSIEM-Installer-Base-Url-Source", resolved.source);
+      const serverTrust = await installerTrustFor(res, os, baseUrl); // one file, a whole fleet: it must carry the certificate
 
       let runtimeFiles: RuntimeFile[] = [];
       if (os === "debian") {
@@ -14283,7 +14283,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         const { buildWindowsExe, EXE_DOWNLOAD_FILENAME, EXE_CONTENT_TYPE } = await import("./agentExe");
         let body: Buffer;
         try {
-          body = await buildWindowsExe({ baseUrl, enrollToken: rawToken });
+          body = await buildWindowsExe({ baseUrl, enrollToken: rawToken, trust: serverTrust });
         } catch (e: any) {
           const reason = String(e?.message ?? e).replace(/[\r\n]/g, " ").slice(0, 500);
           routeLog.error(`windows-exe fleet build failed: ${reason}`, { stack: e?.stack });
@@ -14292,7 +14292,6 @@ Be specific, actionable, and concise. Use security terminology.`;
         installer = { filename: EXE_DOWNLOAD_FILENAME, contentType: EXE_CONTENT_TYPE, body };
         res.setHeader("Content-Type", installer.contentType);
         res.setHeader("Content-Disposition", `attachment; filename="${installer.filename}"`);
-        res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback, X-ExSIEM-Installer-Base-Url, X-ExSIEM-Installer-Base-Url-Source");
         res.setHeader("Cache-Control", "no-store");
         return res.send(installer.body);
       }
@@ -14302,11 +14301,12 @@ Be specific, actionable, and concise. Use security terminology.`;
           agentName: `fleet:${match.name}`,
           enrollToken: rawToken,
           baseUrl,
+          serverTrust,
           msiSourcePath: targetOs === "windows" ? (findGenericMsi() ?? undefined) : undefined,
         }, runtimeFiles);
       } catch (e: any) {
         if (!(e instanceof MsiUnavailableError) || targetOs !== "windows") throw e;
-        const generic = findGenericMsi();
+        const generic = e.code === "no-server-trust" ? null : findGenericMsi();
         if (generic) {
           // The package is cached but cannot be customised (no msitools). For a
           // FLEET that is still the right artifact: GPO/Intune/SCCM pass
@@ -14317,14 +14317,13 @@ Be specific, actionable, and concise. Use security terminology.`;
           res.setHeader("X-ExSIEM-Installer-Fallback", `generic MSI — ${String(e.reason).replace(/[\r\n]/g, " ").slice(0, 400)}`);
         } else {
           targetOs = "windows-ps1";
-          installer = generateInstaller(targetOs, { agentName: `fleet:${match.name}`, enrollToken: rawToken, baseUrl }, runtimeFiles);
+          installer = generateInstaller(targetOs, { agentName: `fleet:${match.name}`, enrollToken: rawToken, baseUrl, serverTrust }, runtimeFiles);
           res.setHeader("X-ExSIEM-Installer-Fallback", String(e.reason).replace(/[\r\n]/g, " ").slice(0, 500));
         }
       }
 
       res.setHeader("Content-Type", installer.contentType);
       res.setHeader("Content-Disposition", `attachment; filename="${installer.filename.replace(/[\r\n"\\]/g, "_")}"`);
-      res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback, X-ExSIEM-Installer-Base-Url, X-ExSIEM-Installer-Base-Url-Source");
       res.setHeader("Cache-Control", "no-store");
       res.send(installer.body);
     } catch (error: any) {

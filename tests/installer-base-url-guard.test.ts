@@ -253,8 +253,9 @@ console.log("\n=== the agent says 'wrong address', not 'connection refused' ==="
   const sea = readFileSync(join(ROOT, "agent", "exsiem-agent-sea.js"), "utf8");
   ok(/function loopbackHost\(rawUrl\)/.test(sea), "the installer can tell a 'this machine' address from any other");
   const pre = sea.slice(sea.indexOf("async function preflight("), sea.indexOf("async function preflight(") + 2500);
-  ok(pre.includes("!health.ok && loopbackHost(base)"),
-    "…and applies it only when the probe FAILED, so an agent watching the ExSIEM host itself still installs");
+  ok(pre.includes("!health.ok && silent && loopbackHost(base)"),
+    "…and applies it only when the probe FAILED with nothing answering, so an agent watching the ExSIEM host itself still installs " +
+    "(and a certificate the agent refused is reported as a certificate, not as silence)");
   ok(pre.indexOf("!health.ok && loopbackHost(base)") < pre.indexOf("nothing is listening at"),
     "…before the generic network diagnosis, which would otherwise claim the port is shut");
   ok(/stage: "address"/.test(pre),

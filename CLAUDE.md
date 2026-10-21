@@ -37,6 +37,26 @@ Two gates enforce the parts that can be enforced:
 Both cover *claims*. The rest of the rule — that a user-visible change reaches the
 front door at all — is still yours to keep.
 
+## The repository is private until the beta ends
+
+ExSIEM is in private beta, and `ExSIEM/ExSIEM-fixed` is a **private** repository.
+Its release assets, its releases API and `raw.githubusercontent.com` all answer an
+unauthenticated server 404. So nothing a build, an install or an update needs may
+depend on downloading from it:
+
+- Build what a server needs **on the server**, from this tree and from public
+  sources (the Windows `.exe` is built from the public nodejs.org runtime).
+- Install from a clone (`git clone` with beta access, then `sudo bash install.sh`);
+  update from one (`sudo exsiem-update --source <clone>`).
+- Anything that reaches for the repository's releases — the MSI fetch, the
+  "newer version" check, the `curl … raw.githubusercontent.com … | sudo bash`
+  one-liner — stays in the code **for after the beta**, behind
+  `BRAND_RELEASE_DOWNLOADS` in `shared/brand.ts` (`false` now; one per-server
+  override, `EXSIEM_RELEASE_DOWNLOADS`). Write new features that way too.
+- When the beta ends, flip that one constant and the docs' "after the private
+  beta" notes; `tests/nothing-is-downloaded-from-the-private-repository.test.ts`
+  lists what to re-check.
+
 ## Which document owns what
 
 Put the detail in one place and have the others point at it — duplicating it is how the

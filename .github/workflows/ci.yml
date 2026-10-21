@@ -1276,6 +1276,12 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y msitools wixl -qq
       - name: Windows MSI property baking (per-agent and fleet bakes, re-bake replaces, IDT injection refused, source never modified)
         run: npx tsx tests/agent-msi-bake.test.ts
+      # After the msitools/wixl step above (its MSI half builds fixture packages);
+      # PowerShell (pwsh) is preinstalled on the hosted Ubuntu image and runs the
+      # PowerShell installer's certificate callback. Builds and RUNS the real
+      # executable against an HTTPS server using install.sh's own certificate.
+      - name: 'A Windows agent reaches a self-signed server (the server decides what to trust from its own handshake; the .exe, PowerShell and MSI installers carry it; the real executable installs and the agent it installed registers over verified TLS; WinHTTP proxy, TLS-inspection retry, UAC relaunch, agent.log)'
+        run: npx tsx tests/a-windows-agent-reaches-a-self-signed-server.test.ts
       - name: Agent connection-state (SLA-tied Online/Stale/Offline/Never boundaries, clock skew, clamp)
         run: npx tsx tests/agent-connection.test.ts
       - name: Agent version compare (lenient semver, v-prefix/prerelease, numeric-not-lexical, outdated flag)
@@ -4195,6 +4201,8 @@ jobs:
         run: npx tsx tests/installer-provides-msi-toolchain.test.ts
       - name: The MSI fetch authenticates for a PRIVATE repository (a private release asset 404s on the public URL)
         run: npx tsx tests/fetch-agent-msi-private-repo.test.ts
+      - name: 'Nothing is downloaded from the private repository (one switch, off during the beta: the MSI fetch makes no request and reports a skip, the version check asks GitHub nothing, docs lead with a clone, and a new unswitched download fails here)'
+        run: npx tsx tests/nothing-is-downloaded-from-the-private-repository.test.ts
       - name: 'Uninstaller tears down PM2-managed installs BEFORE the process kill, and reports a surviving PM2 boot unit (older installs ran under pm2 startup + pm2 save, so a plain kill was resurrected on the next line and on every reboot)'
         run: npx tsx tests/uninstall-pm2-teardown.test.ts
 

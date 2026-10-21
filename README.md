@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1396.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,328 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1397.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,328 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -190,7 +190,14 @@ as not reproducing, with the evidence.
 
 ## Quick Start
 
-**Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS, one command** (installs and configures everything, including PostgreSQL, and serves HTTPS from the first boot):
+**Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS** (installs and configures everything, including PostgreSQL, and serves HTTPS from the first boot). ExSIEM is in **private beta**: the repository is private, so install from a clone made with your beta access — the installer runs from the clone and needs nothing else from GitHub:
+
+```bash
+git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
+sudo bash install.sh --tls-self-signed
+```
+
+**After the private beta**, when the repository is public, the same install is one command — until then `raw.githubusercontent.com` answers 404 for it:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
@@ -292,7 +299,9 @@ figures transfer to your hardware, which to measure first) ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1396.0)** — **all fifteen known gaps closed, and two of the fixes turned out not to be fixes.** The corpus carried fifteen records marked GAP: real attacks reaching nothing. Almost every one was the same defect — the rule asked the log to narrate the alert's own conclusion. `nginx\.conf.*modified` wanted the word "modified" when auditd states a watched path and the key the administrator named; `WinRM.*lateral` wanted the log to call it lateral movement when the target host records `wsmprovhost.exe`; `eventvwr.*uac.*bypass` wanted the words "uac bypass" when Windows states the auto-elevating binary and its integrity level and nothing else. Each now reads what the record says. Efficacy 1527/1542 → **1541/1542**, the one remaining miss being withdrawn ground. Two of the fixes came back GREEN from the mutation pass and are reported as that: the Conditional Access change is correct but cannot be isolated, because every CA record also matches a sibling rule, and the vulnerability-scanner branch was **reverted** — `Network Enumeration - nmap / Masscan` already owns an nmap run, and a second alert for one scan is duplication. And the gap labels now have to be true: one was wrong, a punycode domain filed as a gap while two rules were catching it, which nothing would have caught because the gate counted gaps and could not run the matcher.
+> **Latest (2.1397.0)** — **A gate that named the file its subject lived in.** The DoS-guard gate imported `_hasLongUnbrokenRun` from `logParsers.ts`; a module-size extraction moved the parse guards to `logParseGuards.ts` — predicate, whitespace table and boundary all unchanged — and the gate died on a refactor that broke nothing. It now finds whichever server module defines the predicate, verified by extracting it again into a third module and watching the gate follow.
+
+> **2.1396.0** — **all fifteen known gaps closed, and two of the fixes turned out not to be fixes.** The corpus carried fifteen records marked GAP: real attacks reaching nothing. Almost every one was the same defect — the rule asked the log to narrate the alert's own conclusion. `nginx\.conf.*modified` wanted the word "modified" when auditd states a watched path and the key the administrator named; `WinRM.*lateral` wanted the log to call it lateral movement when the target host records `wsmprovhost.exe`; `eventvwr.*uac.*bypass` wanted the words "uac bypass" when Windows states the auto-elevating binary and its integrity level and nothing else. Each now reads what the record says. Efficacy 1527/1542 → **1541/1542**, the one remaining miss being withdrawn ground. Two of the fixes came back GREEN from the mutation pass and are reported as that: the Conditional Access change is correct but cannot be isolated, because every CA record also matches a sibling rule, and the vulnerability-scanner branch was **reverted** — `Network Enumeration - nmap / Masscan` already owns an nmap run, and a second alert for one scan is duplication. And the gap labels now have to be true: one was wrong, a punycode domain filed as a gap while two rules were catching it, which nothing would have caught because the gate counted gaps and could not run the matcher.
 
 > **2.1395.0** — **The guard against quadratic parsing was 81% of the parse.** `/[^\s]{2048,}/` was unanchored, so it was retried from every start position — up to 33 million character comparisons on a 16KB line, and worst on a line that *almost* trips it. A CPU profile put 13.7 of 16.9 seconds in that one regex: not the 3,915 parsers, the DoS guard. Replaced with the single pass its own comment always claimed: 22.87ms → 0.04ms, and `parseLogLine` on a 14KB line 133ms → 14.6ms, with 4,523 comparisons proving identical semantics.
 
@@ -6288,7 +6297,14 @@ ExSIEM is a **free and open-source** (GPLv2) Security Information and Event Mana
 
 The installer fetches and configures **PostgreSQL** for you — it is **not** bundled in the release zip and you should **not** install it beforehand. Just extract the archive and run `install.sh`; there is no separate "download SQL" step. (The one exception is the from-source **[Development Setup](#development-setup)** path below, which runs the app directly against a database you provide — that path *does* require PostgreSQL installed and running first — 16 on 24.04, 18 on 26.04, whichever the release ships.)
 
-**Ubuntu 22.04 / 24.04 / 26.04 LTS — one command, fully automated:**
+**Ubuntu 22.04 / 24.04 / 26.04 LTS — fully automated, from a clone** (during the private beta the repository is private, so clone it with your beta access):
+
+```bash
+git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
+sudo bash install.sh --tls-self-signed
+```
+
+**After the private beta**, when the repository is public, the same install is one command — until then `raw.githubusercontent.com` answers 404 for it:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
@@ -6303,7 +6319,7 @@ sudo bash install.sh --tls-self-signed      # or --tls-cert/--tls-key; --allow-p
 
 The installer automatically sets up everything: **Node.js 22**, **PostgreSQL** (16 on Ubuntu 24.04, 18 on 26.04, + optional TimescaleDB), **Nginx** reverse proxy serving HTTPS, **PM2** process manager, and a **systemd** service. It takes ~5 minutes on a clean server. When done, open `https://<your-server>` (the summary prints it; a self-signed certificate warns once) and register your admin account. A standalone install binds the app itself to loopback, so nginx is the only way in — see [All Install Flags](#all-install-flags) for the transport choice it insists on.
 
-For day-to-day upgrades, use **`sudo exsiem-update`** (installed automatically) — it pulls the latest code, rebuilds, migrates, and restarts with a rollback point. The installer is also **safe to re-run** for infrastructure changes (nginx, systemd, kernel tuning): it detects an existing install, preserves the database and all secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`), and only re-applies what changed.
+For day-to-day upgrades, use **`sudo exsiem-update`** (installed automatically) — it pulls the latest code, rebuilds, migrates, and restarts with a rollback point. **During the private beta** it cannot pull from the private repository on its own: `git pull` in your clone, then `sudo exsiem-update --source /path/to/your/clone`. The server does not check GitHub Releases for a newer version until the beta ends (the Update Center says so rather than "latest"). The installer is also **safe to re-run** for infrastructure changes (nginx, systemd, kernel tuning): it detects an existing install, preserves the database and all secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`), and only re-applies what changed.
 
 > **Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS required — and nothing else.** The interim releases (22.10, 23.04, 23.10, 24.10, 25.04, 25.10, 26.10), every LTS older than 22.04, and a future LTS are all refused. The installer matches an explicit list of releases rather than accepting "22.04 or newer": a floor silently claims support for releases nobody has tested, and the interim ones ship newer glibc/Node/PostgreSQL combinations and reach end-of-life nine months after release. Every point release (22.04.x, 24.04.1 … 24.04.4, 26.04.x) is the same release and is accepted. **22.04 was dropped once and is back on measurement, not on optimism.** The reason recorded for dropping it — TimescaleDB / glibc / Node mismatches — was re-checked against a real 22.04 image: NodeSource serves the release-agnostic `nodistro` channel, 22.04's glibc 2.35 clears Node 22's 2.28 floor, every package the installer needs is in the 22.04 archive, and its nginx 1.18 takes the `listen 443 ssl http2` form the installer writes. What is genuinely different is **PostgreSQL 14** (24.04 ships 16, 26.04 ships 18), so the schema push, the 44 SQL migrations and a server boot were run against a live PostgreSQL 14 first — see [docs/UBUNTU_24_COMPATIBILITY.md](docs/UBUNTU_24_COMPATIBILITY.md) for exactly what was and was not verified on each release. The one thing that may be missing on 22.04 is TimescaleDB, which is optional: a channel or package Timescale has not published for a release is reported by name and the install continues on plain PostgreSQL. 26.04 was added deliberately: it ships **PostgreSQL 18** (24.04 ships 16), and the schema push, the SQL migrations, the fresh-database smoke test and a server boot were exercised against PostgreSQL 18.3 from the 26.04 archive before the release was accepted — see [docs/UBUNTU_24_COMPATIBILITY.md](docs/UBUNTU_24_COMPATIBILITY.md) for exactly what was and was not verified. The installer detects the running PostgreSQL major version and selects the matching TimescaleDB package automatically. TimescaleDB is optional: when Timescale has not yet published an apt channel for the host's release the installer tries the previous LTS channel (same PostgreSQL builds) and warns that it did; when no channel or package exists it says so and continues on plain PostgreSQL; and after preloading the library it proves PostgreSQL came back, restoring `postgresql.conf` if it did not. `EXSIEM_SKIP_TIMESCALEDB=1` skips the step and `EXSIEM_TSDB_CODENAME=<codename>` pins the channel (see [CONTRIBUTING.md](CONTRIBUTING.md#installer-environment-overrides)). A database credential smoke test runs after setup and auto-repairs missing GRANT privileges if needed. Hostname resolution and Nginx port-80 reachability are both verified before the installer exits.
 
@@ -8111,9 +8127,27 @@ the endpoint**:
    The agent registers, applies its config, and starts reporting.
 
 **On Windows that is an executable.** `ExSIEMAgent.exe` is one self-contained
-file with the agent's server URL and key already inside: double-click, approve
-the UAC prompt, and the agent installs itself as a SYSTEM scheduled task with
-nothing to type and **no Node.js on the endpoint** — the runtime is in the file.
+file with the agent's server URL and key already inside: double-click it, click
+**Yes** when Windows asks for Administrator rights (it asks itself — no
+right-click needed), and the agent installs itself as a SYSTEM scheduled task
+with nothing to type and **no Node.js on the endpoint** — the runtime is in the
+file. If SmartScreen shows "Windows protected your PC", choose **More info → Run
+anyway**: the file is built by your server and is not code-signed.
+
+**It carries your server's certificate.** The agent runs on Node, which never
+reads the Windows certificate store — so on the default self-signed install, and
+behind any private CA, every Windows agent used to fail its first TLS handshake
+and importing the certificate into Windows did nothing. The server now reads its
+own certificate from a handshake with the address it bakes in, and every Windows
+installer (`.exe`, `.msi`, PowerShell) carries it; the install dialog shows what
+it decided (**Server certificate: …**). Nothing to configure unless your root CA
+is one the server cannot see — then point `AGENT_SERVER_CA_FILE` at it. Details:
+[Windows agents and the server's certificate](docs/CONFIGURATION.md#windows-agents-and-the-servers-certificate).
+
+**Behind a proxy it finds Windows' own.** When a direct connection fails, the
+installer tries the machine's WinHTTP proxy and the installing user's proxy
+setting, and writes the one that works into the agent's config — the SYSTEM task
+could never see either. `--proxy http://host:port` sets it outright.
 
 Your ExSIEM server builds it, on demand, from the official Windows `node.exe`
 (public, checksum-verified against `SHASUMS256.txt`, cached after the first
@@ -8148,9 +8182,17 @@ not be created), and you can ask at any time:
 "C:\Program Files\ExSIEM Agent\ExSIEMAgent.exe" --status
 ```
 
-which reports the executable, the config and the **actual state of the scheduled
-task read back from Windows** — not an assumption that registering it worked. A
-failed install says so in words, leaves nothing running, and exits non-zero.
+which reports the executable, the config, how the agent verifies the server, a
+live connection and key check, the **actual state of the scheduled task read back
+from Windows** — not an assumption that registering it worked — and the last
+lines of the agent's own `agent.log` (the task has no console, so that log is
+where a rejected key or certificate now shows up). A failed install says so in
+words, leaves nothing running, and exits non-zero.
+
+**Re-downloading replaces the key.** The key is minted at download time and
+never stored readable, so a new installer for an agent that is already
+connected cuts the running copy off until the new file is run there. The dialog
+warns before you click; to add a different machine, create a new agent.
 
 For unattended deployment add `--silent` (`/S`, `/quiet` and `/qn` also work), so
 no window is held open.

@@ -34,7 +34,7 @@ export const AGENT_INSTALLER_OPTIONS: AgentInstallerOption[] = [
     os: "windows-exe",
     label: "Windows",
     filename: "ExSIEMAgent.exe",
-    blurb: "One self-contained executable with this agent's server URL and key already inside. Double-click it and the agent installs itself as a SYSTEM scheduled task — no Windows Installer, no separate Node runtime, nothing to type.",
+    blurb: "One self-contained executable with this agent's server URL, key and the server's certificate already inside. Double-click it, click Yes when Windows asks for Administrator rights, and the agent checks it can reach ExSIEM, then installs itself as a SYSTEM scheduled task — no Windows Installer, no separate Node runtime, nothing to type.",
     installCmd: "ExSIEMAgent.exe",
   },
   {

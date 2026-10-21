@@ -208,6 +208,21 @@ export interface DiscoveryResult {
 }
 
 /**
+ * The discover endpoint's sentence. A path that is only another spelling of an
+ * ExNorm field is reported, not registered (Storage F7, docs/EXNORM.md), and
+ * the message says how many and names two.
+ */
+export function discoveryMessage(r: DiscoveryResult): string {
+  const k = r.knownSpellings;
+  const known = k > 0
+    ? `; ${k} path${k === 1 ? " is a spelling" : "s are spellings"} of fields the model already has (${r.knownSpellingExamples.slice(0, 2).join(", ")})`
+    : "";
+  return (r.discovered > 0
+    ? `Discovered ${r.discovered} new fields from ${r.scanned} sampled logs`
+    : `No new fields found in ${r.scanned} sampled logs (${r.skippedExisting} already catalogued)`) + known;
+}
+
+/**
  * Sample the tenant's recent logs and register non-catalog normalized-payload
  * paths as `discovered` Data Fields.
  */
