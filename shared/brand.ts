@@ -121,6 +121,23 @@ export const BRAND_REPO_URL = `https://github.com/${BRAND_REPO_SLUG}`;
 /** Its REST API root, so no caller writes `api.github.com` itself. */
 export const BRAND_REPO_API = `https://api.github.com/repos/${BRAND_REPO_SLUG}`;
 
+/**
+ * May anything DOWNLOAD from this repository's GitHub Releases or API?
+ *
+ * FALSE DURING THE PRIVATE BETA. The repository is private, so its release
+ * assets, its releases API and raw.githubusercontent.com all answer 404 to an
+ * unauthenticated server — and nothing an install or a build needs may depend
+ * on them. What does reach for them (the Windows MSI fetch, the "newer version"
+ * check) stays in the code for after the beta and is switched off here, so a
+ * server neither tries nor reports a 404 as if something were broken.
+ *
+ * Flip to `true` when the repository goes public. tools/fetch-agent-msi.sh
+ * reads this line with sed (it runs before any build), so keep it a bare
+ * `true`/`false` literal on one line. An operator can override one server
+ * with EXSIEM_RELEASE_DOWNLOADS=on|off (server/lib/releaseDownloads.ts).
+ */
+export const BRAND_RELEASE_DOWNLOADS = false;
+
 /** Where an operator is sent to file something, and to read the wiki. */
 export const BRAND_REPO_ISSUES = `${BRAND_REPO_URL}/issues`;
 export const BRAND_REPO_WIKI = `${BRAND_REPO_URL}/wiki`;

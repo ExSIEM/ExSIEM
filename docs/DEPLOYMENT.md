@@ -150,8 +150,13 @@ At 500K EPS syslog ingestion, expect approximately **250 Mbps** of sustained inb
 ## Ubuntu 22.04 / 24.04 / 26.04 — Automated Install
 
 ```bash
-# Download and run the install script as root (install.sh lives at the repo root)
-curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
+# Private beta: the repository is private — clone it with your beta access and
+# run the installer from the clone (install.sh lives at the repo root)
+git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
+sudo bash install.sh --tls-self-signed
+
+# After the private beta (public repository) the same thing is one command:
+#   curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 The script performs the following steps automatically:

@@ -333,7 +333,8 @@ for rollouts that require an `.msi`; it needs the package cached on the server
 (`bash tools/fetch-agent-msi.sh`) and `msitools` (`apt install msitools`), both
 of which `install.sh` and `exsiem-update` handle for you — and when either is
 missing the page says so and hands you the script under its own name rather than
-a script disguised as an MSI. **Windows (PowerShell)** is that script on purpose,
+a script disguised as an MSI. During the private beta the package is not
+published (releases start after it), so use the `.exe`. **Windows (PowerShell)** is that script on purpose,
 when you want to read what runs.
 
 **To update agents later**, you do not repeat any of this. The Agents page counts

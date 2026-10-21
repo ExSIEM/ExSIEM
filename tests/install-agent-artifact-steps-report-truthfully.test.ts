@@ -66,9 +66,24 @@ function extractIfBlock(needle: string): string {
   throw new Error("unterminated if");
 }
 
-const msiBlock = extractIfBlock("fetch-agent-msi.sh");
-ok(msiBlock.includes("print_success") && msiBlock.includes("print_warning"),
-  "extracted the MSI step's if/else from install.sh");
+/**
+ * The MSI step now branches on the helper's EXIT CODE — 0 cached, 3 skipped
+ * (release downloads are off during the private beta), anything else failed —
+ * so it is a `case`, lifted from its `_msi_rc=0` through the closing `esac`.
+ * `local` is dropped: the lifted block runs at top level here.
+ */
+function extractMsiStep(): string {
+  const lines = script.split("\n");
+  const from = lines.findIndex((l) => /^\s*(local )?_msi_rc=0$/.test(l));
+  if (from < 0) throw new Error("no '_msi_rc=0' line in install.sh");
+  const to = lines.findIndex((l, i) => i > from && l.trim() === "esac");
+  if (to < 0) throw new Error("unterminated case");
+  return lines.slice(from, to + 1).join("\n").replace(/^\s*local /, "");
+}
+void extractIfBlock;
+const msiBlock = extractMsiStep();
+ok(msiBlock.includes("fetch-agent-msi.sh") && msiBlock.includes("print_success") && msiBlock.includes("print_warning") && msiBlock.includes("print_status"),
+  "extracted the MSI step (its three outcomes) from install.sh");
 
 console.log("\n=== a download that failed is not reported as cached ===");
 {
@@ -96,6 +111,7 @@ set -e
 export PATH="${dir}:$PATH"
 print_success() { echo "[OK] $1"; }
 print_warning() { echo "[WARN] $1"; }
+print_status() { echo "[STATUS] $1"; }
 SERVICE_USER=exsiem
 INSTALL_DIR="${dir}"
 ${msiBlock.replace(/^\s+/, "")}
@@ -135,6 +151,7 @@ set -e
 export PATH="${dir}:$PATH"
 print_success() { echo "[OK] $1"; }
 print_warning() { echo "[WARN] $1"; }
+print_status() { echo "[STATUS] $1"; }
 SERVICE_USER=exsiem
 INSTALL_DIR="${dir}"
 ${msiBlock.replace(/^\s+/, "")}
@@ -143,6 +160,39 @@ ${msiBlock.replace(/^\s+/, "")}
     const out = execFileSync("bash", [join(dir, "run.sh")], { encoding: "utf8" });
     ok(/\[OK\].*MSI cached/.test(out), "the success path is untouched");
     ok(!/\[WARN\]/.test(out), "…with no warning alongside it");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+console.log("\n=== a fetch skipped during the private beta is a skip, not a failure ===");
+{
+  const dir = mkdtempSync(join(tmpdir(), "msi-skip-"));
+  try {
+    writeFileSync(join(dir, "sudo"), `#!/usr/bin/env bash
+while [[ "\${1:-}" == -* ]]; do case "$1" in -u) shift 2 ;; *) shift ;; esac; done
+while [[ "\${1:-}" == *=* ]]; do shift; done
+exec "$@"
+`);
+    chmodSync(join(dir, "sudo"), 0o755);
+    mkdirSync(join(dir, "tools"), { recursive: true });
+    writeFileSync(join(dir, "tools", "fetch-agent-msi.sh"), `#!/usr/bin/env bash
+echo "Not fetched: ExSIEM is in private beta"
+exit 3
+`);
+    chmodSync(join(dir, "tools", "fetch-agent-msi.sh"), 0o755);
+    const prog = `#!/usr/bin/env bash
+set -e
+export PATH="${dir}:$PATH"
+print_success() { echo "[OK] $1"; }
+print_warning() { echo "[WARN] $1"; }
+print_status() { echo "[STATUS] $1"; }
+SERVICE_USER=exsiem
+INSTALL_DIR="${dir}"
+${msiBlock.replace(/^\s+/, "")}
+`;
+    writeFileSync(join(dir, "run.sh"), prog);
+    const out = execFileSync("bash", [join(dir, "run.sh")], { encoding: "utf8" });
+    ok(/\[STATUS\].*skipped during the private beta/.test(out), "exit 3 prints a status line saying it was skipped");
+    ok(!/\[OK\]/.test(out) && !/\[WARN\]/.test(out), "…neither a green tick nor a warning about a failed download");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 

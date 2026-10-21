@@ -1296,7 +1296,8 @@ function buildWindowsMsi(opts: InstallerOpts): GeneratedInstaller {
   if ((trust.caB64 || trust.pin) && !msiPassesServerTrust(opts.msiSourcePath)) {
     throw new MsiUnavailableError(
       "The cached MSI predates server-certificate support and would install an agent that refuses this server's " +
-      "certificate. Fetch the current package (tools/fetch-agent-msi.sh), or use the Windows .exe.",
+      "certificate. Use the Windows .exe (built on this server), or cache a current package " +
+      "(bash tools/fetch-agent-msi.sh --from <file>; from GitHub Releases once they start after the private beta).",
       "no-server-trust",
     );
   }

@@ -203,6 +203,12 @@ the database additively, rebuilds the Windows agent executable for the new agent
 version, and restarts — preserving `.env`, the database and your custom content,
 with a rollback point taken first (`sudo exsiem-rollback <timestamp>`).
 
+**During the private beta** the repository is private and `exsiem-update` cannot
+pull it by itself: `git pull` in the clone you installed from, then
+`sudo exsiem-update --source /path/to/that/clone`. Nothing else it does needs
+GitHub — the Windows `.exe` is rebuilt from the public Node runtime, and the MSI
+fetch is skipped until releases start after the beta.
+
 The version it prints at the end is the version the server **actually served**,
 polled until the new process is up — not read once after a fixed sleep, which
 used to catch the old process still draining and report the version you had just
@@ -267,7 +273,12 @@ bash tools/fetch-node-dist.sh    # caches node-<version>-win-x64.zip + SHASUMS25
 the server cannot build it. `install.sh` installs `msitools` with the other base
 tools and both `install.sh` and `exsiem-update` fetch the package for you on an
 internet-connected host, so an ordinary install or upgrade needs none of the
-commands below. They are the fallback for an air-gapped host, or a repair:
+commands below. They are the fallback for an air-gapped host, or a repair.
+
+**During the private beta there is no release to fetch it from**: the
+repository is private, so the fetch is switched off (`BRAND_RELEASE_DOWNLOADS`
+in `shared/brand.ts`) and `install.sh`/`exsiem-update` report it as skipped. Use
+the `.exe` (Step 0), or cache a package you were given with `--from`:
 
 ```bash
 bash tools/fetch-agent-msi.sh                        # from the release for this VERSION

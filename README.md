@@ -190,7 +190,14 @@ as not reproducing, with the evidence.
 
 ## Quick Start
 
-**Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS, one command** (installs and configures everything, including PostgreSQL, and serves HTTPS from the first boot):
+**Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS** (installs and configures everything, including PostgreSQL, and serves HTTPS from the first boot). ExSIEM is in **private beta**: the repository is private, so install from a clone made with your beta access — the installer runs from the clone and needs nothing else from GitHub:
+
+```bash
+git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
+sudo bash install.sh --tls-self-signed
+```
+
+**After the private beta**, when the repository is public, the same install is one command — until then `raw.githubusercontent.com` answers 404 for it:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
@@ -6290,7 +6297,14 @@ ExSIEM is a **free and open-source** (GPLv2) Security Information and Event Mana
 
 The installer fetches and configures **PostgreSQL** for you — it is **not** bundled in the release zip and you should **not** install it beforehand. Just extract the archive and run `install.sh`; there is no separate "download SQL" step. (The one exception is the from-source **[Development Setup](#development-setup)** path below, which runs the app directly against a database you provide — that path *does* require PostgreSQL installed and running first — 16 on 24.04, 18 on 26.04, whichever the release ships.)
 
-**Ubuntu 22.04 / 24.04 / 26.04 LTS — one command, fully automated:**
+**Ubuntu 22.04 / 24.04 / 26.04 LTS — fully automated, from a clone** (during the private beta the repository is private, so clone it with your beta access):
+
+```bash
+git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
+sudo bash install.sh --tls-self-signed
+```
+
+**After the private beta**, when the repository is public, the same install is one command — until then `raw.githubusercontent.com` answers 404 for it:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
@@ -6305,7 +6319,7 @@ sudo bash install.sh --tls-self-signed      # or --tls-cert/--tls-key; --allow-p
 
 The installer automatically sets up everything: **Node.js 22**, **PostgreSQL** (16 on Ubuntu 24.04, 18 on 26.04, + optional TimescaleDB), **Nginx** reverse proxy serving HTTPS, **PM2** process manager, and a **systemd** service. It takes ~5 minutes on a clean server. When done, open `https://<your-server>` (the summary prints it; a self-signed certificate warns once) and register your admin account. A standalone install binds the app itself to loopback, so nginx is the only way in — see [All Install Flags](#all-install-flags) for the transport choice it insists on.
 
-For day-to-day upgrades, use **`sudo exsiem-update`** (installed automatically) — it pulls the latest code, rebuilds, migrates, and restarts with a rollback point. The installer is also **safe to re-run** for infrastructure changes (nginx, systemd, kernel tuning): it detects an existing install, preserves the database and all secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`), and only re-applies what changed.
+For day-to-day upgrades, use **`sudo exsiem-update`** (installed automatically) — it pulls the latest code, rebuilds, migrates, and restarts with a rollback point. **During the private beta** it cannot pull from the private repository on its own: `git pull` in your clone, then `sudo exsiem-update --source /path/to/your/clone`. The server does not check GitHub Releases for a newer version until the beta ends (the Update Center says so rather than "latest"). The installer is also **safe to re-run** for infrastructure changes (nginx, systemd, kernel tuning): it detects an existing install, preserves the database and all secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`), and only re-applies what changed.
 
 > **Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS required — and nothing else.** The interim releases (22.10, 23.04, 23.10, 24.10, 25.04, 25.10, 26.10), every LTS older than 22.04, and a future LTS are all refused. The installer matches an explicit list of releases rather than accepting "22.04 or newer": a floor silently claims support for releases nobody has tested, and the interim ones ship newer glibc/Node/PostgreSQL combinations and reach end-of-life nine months after release. Every point release (22.04.x, 24.04.1 … 24.04.4, 26.04.x) is the same release and is accepted. **22.04 was dropped once and is back on measurement, not on optimism.** The reason recorded for dropping it — TimescaleDB / glibc / Node mismatches — was re-checked against a real 22.04 image: NodeSource serves the release-agnostic `nodistro` channel, 22.04's glibc 2.35 clears Node 22's 2.28 floor, every package the installer needs is in the 22.04 archive, and its nginx 1.18 takes the `listen 443 ssl http2` form the installer writes. What is genuinely different is **PostgreSQL 14** (24.04 ships 16, 26.04 ships 18), so the schema push, the 44 SQL migrations and a server boot were run against a live PostgreSQL 14 first — see [docs/UBUNTU_24_COMPATIBILITY.md](docs/UBUNTU_24_COMPATIBILITY.md) for exactly what was and was not verified on each release. The one thing that may be missing on 22.04 is TimescaleDB, which is optional: a channel or package Timescale has not published for a release is reported by name and the install continues on plain PostgreSQL. 26.04 was added deliberately: it ships **PostgreSQL 18** (24.04 ships 16), and the schema push, the SQL migrations, the fresh-database smoke test and a server boot were exercised against PostgreSQL 18.3 from the 26.04 archive before the release was accepted — see [docs/UBUNTU_24_COMPATIBILITY.md](docs/UBUNTU_24_COMPATIBILITY.md) for exactly what was and was not verified. The installer detects the running PostgreSQL major version and selects the matching TimescaleDB package automatically. TimescaleDB is optional: when Timescale has not yet published an apt channel for the host's release the installer tries the previous LTS channel (same PostgreSQL builds) and warns that it did; when no channel or package exists it says so and continues on plain PostgreSQL; and after preloading the library it proves PostgreSQL came back, restoring `postgresql.conf` if it did not. `EXSIEM_SKIP_TIMESCALEDB=1` skips the step and `EXSIEM_TSDB_CODENAME=<codename>` pins the channel (see [CONTRIBUTING.md](CONTRIBUTING.md#installer-environment-overrides)). A database credential smoke test runs after setup and auto-repairs missing GRANT privileges if needed. Hostname resolution and Nginx port-80 reachability are both verified before the installer exits.
 

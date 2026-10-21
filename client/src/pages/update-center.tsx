@@ -41,6 +41,8 @@ interface UpdateStatus {
   releaseUrl: string | null;
   checkedAt: string;
   channel: "stable" | "unknown";
+  /** Why no release was checked (the private beta), from the server. */
+  note?: string;
 }
 
 interface VersionInfo {
@@ -705,6 +707,14 @@ export default function UpdateCenter() {
                         </Button>
                       </div>
                     </div>
+                  ) : updateStatus?.note ? (
+                    // No release was checked — say why and how to update,
+                    // rather than "latest" about a check that never ran.
+                    <p className="text-sm text-muted-foreground" data-testid="text-update-note">{updateStatus.note}</p>
+                  ) : !updateStatus?.latestVersion ? (
+                    <p className="text-sm text-muted-foreground" data-testid="text-update-unchecked">
+                      Could not check for a newer version (no network, or EXSIEM_OFFLINE is set).
+                    </p>
                   ) : (
                     <div className="flex items-center gap-2 text-sm text-green-400">
                       <CheckCircle className="w-4 h-4" />

@@ -2780,8 +2780,12 @@ setup_application() {
     # Best-effort: a missing asset (no release has published this agent version
     # yet, or an air-gapped host) must not fail the install. The Agents page
     # reports the exact state and offers the PowerShell installer meanwhile.
+    #
+    # During the private beta the fetch script makes no request at all and
+    # exits 3 (shared/brand.ts BRAND_RELEASE_DOWNLOADS): reported as a skip,
+    # because nothing is wrong — the .exe above needs nothing from GitHub.
     if [[ "$NETWORK_OFFLINE" != "true" ]]; then
-        print_status "Caching the Windows agent MSI from the GitHub Release..."
+        print_status "Windows agent MSI (GitHub Release)..."
         # `set -o pipefail` in a subshell, and it is the whole verdict. A
         # pipeline's exit status is its LAST command's — `sed` — which always
         # succeeds, so this `if` took the SUCCESS branch no matter what
@@ -2793,11 +2797,14 @@ setup_application() {
         # The failure and the green tick, three lines apart. Same defect class
         # as the apt index that reported "System up to date" — the `| sed`
         # indent, added to make the output tidy, silently disabled the check.
-        if ( set -o pipefail; sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" bash "$INSTALL_DIR/tools/fetch-agent-msi.sh" 2>&1 | sed 's/^/    /' ); then
-            print_success "Windows agent MSI cached (Agents page will serve ExSIEMAgent.msi)"
-        else
-            print_warning "Windows agent MSI not cached — Windows downloads use the PowerShell installer until you run: bash $INSTALL_DIR/tools/fetch-agent-msi.sh"
-        fi
+        local _msi_rc=0
+        ( set -o pipefail; sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" EXSIEM_RELEASE_DOWNLOADS="${EXSIEM_RELEASE_DOWNLOADS:-}" \
+            bash "$INSTALL_DIR/tools/fetch-agent-msi.sh" 2>&1 | sed 's/^/    /' ) || _msi_rc=$?
+        case "$_msi_rc" in
+            0) print_success "Windows agent MSI cached (Agents page will serve ExSIEMAgent.msi)" ;;
+            3) print_status "Windows agent MSI skipped during the private beta — the Agents page serves ExSIEMAgent.exe" ;;
+            *) print_warning "Windows agent MSI not cached — Windows downloads use the PowerShell installer until you run: bash $INSTALL_DIR/tools/fetch-agent-msi.sh" ;;
+        esac
     else
         print_warning "Offline: Windows agent MSI not cached. Carry ExSIEMAgent-<version>.msi in and run: bash $INSTALL_DIR/tools/fetch-agent-msi.sh --from <file>"
     fi
@@ -4961,12 +4968,19 @@ fi
 # Refresh the cached Windows agent MSI: the update may have moved AGENT_VERSION,
 # and the Agents page serves the package for the version in the running source.
 # Best-effort — never fails an update; the page reports the state either way.
+# Exit 3 is "skipped": release downloads are off during the private beta
+# (shared/brand.ts BRAND_RELEASE_DOWNLOADS), and the script made no request.
+# EXSIEM_RELEASE_DOWNLOADS in the environment or .env overrides it per host.
 if [[ -x "$INSTALL_DIR/tools/fetch-agent-msi.sh" || -f "$INSTALL_DIR/tools/fetch-agent-msi.sh" ]]; then
-    if ( set -o pipefail; sudo -u "$SVC_USER" HOME="$INSTALL_DIR" bash "$INSTALL_DIR/tools/fetch-agent-msi.sh" 2>&1 | sed 's/^/    /' ); then
-        log "Windows agent MSI cached"
-    else
-        warn "Windows agent MSI not cached (no internet, or no release carries this agent version yet) — Windows downloads use the PowerShell installer until: bash $INSTALL_DIR/tools/fetch-agent-msi.sh"
-    fi
+    _release_dl="${EXSIEM_RELEASE_DOWNLOADS:-$(sed -n 's/^EXSIEM_RELEASE_DOWNLOADS=//p' "$INSTALL_DIR/.env" 2>/dev/null | tail -1)}"
+    _msi_rc=0
+    ( set -o pipefail; sudo -u "$SVC_USER" HOME="$INSTALL_DIR" EXSIEM_RELEASE_DOWNLOADS="$_release_dl" \
+        bash "$INSTALL_DIR/tools/fetch-agent-msi.sh" 2>&1 | sed 's/^/    /' ) || _msi_rc=$?
+    case "$_msi_rc" in
+        0) log "Windows agent MSI cached" ;;
+        3) log "Windows agent MSI skipped during the private beta — the Agents page serves ExSIEMAgent.exe" ;;
+        *) warn "Windows agent MSI not cached (no internet, or no release carries this agent version yet) — Windows downloads use the PowerShell installer until: bash $INSTALL_DIR/tools/fetch-agent-msi.sh" ;;
+    esac
 fi
 
 # ── Step 5: DB migration (safe — additive only, never drops columns) ───────────

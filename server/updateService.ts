@@ -17,6 +17,7 @@ import { storage } from "./storage";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
 import { createChildLogger } from "./logger";
 import { BRAND_REPO_API } from "@shared/brand";
+import { PRIVATE_BETA_UPDATE_NOTE, releaseDownloadsEnabled } from "./lib/releaseDownloads";
 
 const log = createChildLogger("update-service");
 
@@ -30,6 +31,8 @@ interface UpdateStatus {
   releaseUrl: string | null;
   checkedAt: string;
   channel: "stable" | "unknown";
+  /** Why no release was checked, in words for the Update Center. */
+  note?: string;
 }
 
 interface ClusterUpdateResult {
@@ -125,6 +128,19 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
       releaseUrl: null,
       channel: "unknown",
     };
+  }
+
+  // PRIVATE BETA: the repository is private, so its releases API answers an
+  // unauthenticated server 404 — which this used to log every six hours as if
+  // something were broken. Nothing is asked of GitHub until release downloads
+  // are switched on (shared/brand.ts); the Update Center says how to update.
+  if (!releaseDownloadsEnabled()) {
+    const status: UpdateStatus = {
+      currentVersion, latestVersion: null, updateAvailable: false, checkedAt,
+      releaseNotes: null, releaseUrl: null, channel: "unknown", note: PRIVATE_BETA_UPDATE_NOTE,
+    };
+    cachedUpdateStatus = status;
+    return status;
   }
 
   let latestVersion: string | null = null;

@@ -27,6 +27,13 @@
 # Then restart ExSIEM. install.sh and exsiem-update run this best-effort on
 # internet-connected hosts; air-gapped hosts use --from.
 #
+# OFF DURING THE PRIVATE BETA. Downloading from the releases is switched off in
+# shared/brand.ts (BRAND_RELEASE_DOWNLOADS) while the repository is private:
+# nothing an install needs may depend on it. Without --from this script then
+# makes NO network request, says why, and exits 3 — which install.sh and
+# exsiem-update report as "skipped", not as a failure. --from still works.
+# EXSIEM_RELEASE_DOWNLOADS=on|off overrides the build for one host.
+#
 # FAILS CLOSED on verification. A checksum file that cannot be fetched, or that
 # carries no entry for the package, aborts — the same rule the agent installers
 # apply to the Node runtime, for the same reason: this file is executed as
@@ -77,6 +84,15 @@ _repo_name="$(sed -nE 's/^export const BRAND_REPO_NAME = "([^"]+)";.*/\1/p' "$_b
 [ -n "$_repo_owner" ] && [ -n "$_repo_name" ] || {
   echo "Could not read BRAND_REPO_OWNER/BRAND_REPO_NAME from shared/brand.ts" >&2; exit 1; }
 RELEASE_REPO="${EXSIEM_RELEASE_REPO:-$_repo_owner/$_repo_name}"
+# Whether release downloads are on (see the header): the build's answer from
+# shared/brand.ts, unless this host says otherwise.
+_release_default="$(sed -nE 's/^export const BRAND_RELEASE_DOWNLOADS = (true|false);.*/\1/p' "$_brand" 2>/dev/null | head -1)"
+[ -n "$_release_default" ] || { echo "Could not read BRAND_RELEASE_DOWNLOADS from shared/brand.ts" >&2; exit 1; }
+case "$(printf '%s' "${EXSIEM_RELEASE_DOWNLOADS:-}" | tr '[:upper:]' '[:lower:]')" in
+  on|true|1|yes)  RELEASE_DOWNLOADS=true ;;
+  off|false|0|no) RELEASE_DOWNLOADS=false ;;
+  *)              RELEASE_DOWNLOADS="$_release_default" ;;
+esac
 
 # Both versions are READ FROM SOURCE, never restated: the agent version names
 # the asset, the platform version names the release tag.
@@ -184,6 +200,15 @@ if [ -n "$FROM" ]; then
        cp "$FROM" "$tmp/$ASSET"; [ -f "$FROM.sha256" ] && cp "$FROM.sha256" "$tmp/$ASSET.sha256" || true ;;
   esac
 else
+  if [ "$RELEASE_DOWNLOADS" != "true" ]; then
+    # Before ANY network call: during the private beta nothing is downloaded
+    # from the repository, and saying "Could not download" about a release that
+    # is simply not public yet would read as a broken install.
+    echo "Not fetched: ExSIEM is in private beta, so this server does not download from the ${RELEASE_REPO} releases."
+    echo "Windows endpoints use ExSIEMAgent.exe (built on this server) or the PowerShell installer meanwhile."
+    echo "A package you already have:  bash tools/fetch-agent-msi.sh --from /path/to/$ASSET"
+    exit 3
+  fi
   echo "Fetching $ASSET for ExSIEM v${PLATFORM_VERSION} from ${RELEASE_REPO}"
   got_it=""
   # AUTHENTICATED FIRST when a credential exists. On a private repository the
