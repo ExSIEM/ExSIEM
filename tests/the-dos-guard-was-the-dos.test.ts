@@ -58,12 +58,33 @@ process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://t:t@localho
 process.env.FIELD_ENCRYPTION_KEY = process.env.FIELD_ENCRYPTION_KEY || "0".repeat(64);
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-session-secret-at-least-16-chars";
 
-import { readFileSync } from "fs";
+import { readdirSync, readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const { parseLogLine, _hasLongUnbrokenRun } = await import("../server/logParsers");
+const { parseLogLine } = await import("../server/logParsers");
+
+// WHERE THE GUARD LIVES IS NOT PINNED, ONLY THAT IT EXISTS AND IS CALLED.
+//
+// The first version of this gate imported the predicate from
+// server/logParsers.ts and read that one file for its source assertions. A
+// later module-size extraction moved the parse guards into
+// server/logParseGuards.ts — correctly, and with the predicate unchanged — and
+// this gate went red on a refactor that broke nothing. It was the second such
+// extraction in this repo's history, so the file is found rather than assumed:
+// whichever server module DEFINES `_hasLongUnbrokenRun` is the one whose source
+// is checked, and the dispatcher is checked separately for calling it.
+const GUARD_FN = "_hasLongUnbrokenRun";
+const guardFile = readdirSync(join(ROOT, "server"))
+  .filter((f) => f.endsWith(".ts"))
+  .find((f) => new RegExp(`function ${GUARD_FN}\\b`).test(readFileSync(join(ROOT, "server", f), "utf8")));
+if (!guardFile) {
+  console.log(`  ✗ FAIL: 0: no server module defines ${GUARD_FN}`);
+  process.exit(1);
+}
+const { _hasLongUnbrokenRun } = await import(join(ROOT, "server", guardFile));
+console.log(`  (the guard is defined in server/${guardFile})`);
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -79,7 +100,8 @@ const LIMIT = 2048;
 
 // ── 1. The source no longer holds an unanchored run-length regex ──────────
 {
-  const raw = readFileSync(join(ROOT, "server", "logParsers.ts"), "utf8");
+  const raw = readFileSync(join(ROOT, "server", guardFile), "utf8");
+  const dispatcher = readFileSync(join(ROOT, "server", "logParsers.ts"), "utf8");
   // COMMENTS STRIPPED FIRST. The first version of this check read the whole
   // file and failed on the comment three lines above the fix, which QUOTES the
   // pattern it replaced. An assertion that cannot tell code from the prose
@@ -89,11 +111,25 @@ const LIMIT = 2048;
     .map((l) => l.replace(/^\s*(?:\/\/|\*|\/\*).*$/, ""))
     .join("\n");
   ok(!/\/\[\^\\s\]\{\d+,\}\//.test(src),
-    "1: no unanchored `[^\\s]{N,}` regex remains in logParsers.ts code");
-  ok(/\/\[\^\\s\]\{2048,\}\//.test(raw),
-    "1: …and the comment still quotes the pattern it replaced, so the reason survives");
+    `1: no unanchored \`[^\\s]{N,}\` regex remains in server/${guardFile} code`);
+  ok(!/\/\[\^\\s\]\{\d+,\}\//.test(dispatcher.split("\n").map((l) => l.replace(/^\s*(?:\/\/|\*|\/\*).*$/, "")).join("\n")),
+    "1: nor in the dispatcher");
+  // The REASON must survive SOMEWHERE under server/, not in a file this gate
+  // names. Two narrower versions of this check were wrong: pinning it to the
+  // file that defines the function failed when an extraction carried the code
+  // and left the explanation behind, and widening it to "that file or the
+  // dispatcher" still failed once the function reached a third module. What
+  // matters is only that the pattern this replaced is still quoted somewhere a
+  // reader will find it, so that the next person to touch the guard learns why
+  // it is a loop and not a regex.
+  const explained = readdirSync(join(ROOT, "server"))
+    .filter((f) => f.endsWith(".ts"))
+    .filter((f) => /\/\[\^\\s\]\{2048,\}\//.test(readFileSync(join(ROOT, "server", f), "utf8")));
+  ok(explained.length > 0,
+    "1: …and some server module still quotes the pattern it replaced, so the reason survives the next extraction");
   ok(/function _hasLongUnbrokenRun/.test(src), "1: the single-pass predicate is there");
-  ok(/_hasLongUnbrokenRun\(trimmed\)/.test(src), "1: …and the dispatcher calls it");
+  ok(/_hasLongUnbrokenRun\(trimmed\)/.test(dispatcher),
+    "1: …and the dispatcher calls it, wherever it now lives");
   // The predicate must be a loop, not a regex wearing a function's name.
   const at = src.indexOf("export function _hasLongUnbrokenRun");
   const body = src.slice(at, src.indexOf("\n}", at));
