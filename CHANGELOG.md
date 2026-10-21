@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1397.0] - 2026-10-21
+
+### Fixed
+
+- **The DoS-guard gate pinned the file its subject lived in.** `tests/the-dos-guard-was-the-dos.test.ts`, shipped one release earlier, imported `_hasLongUnbrokenRun` from `server/logParsers.ts` and read that one file for its source assertions. A module-size extraction then moved the parse guards into `server/logParseGuards.ts` — correctly, with the predicate, the whitespace table and the `>= _LONG_RUN_LIMIT` boundary all unchanged — and the gate died with `_hasLongUnbrokenRun is not a function` on a refactor that broke nothing.
+
+  That was the second such extraction in this repository's history, so the file is now found rather than assumed: the gate scans `server/*.ts` for the module that *defines* the predicate, imports from there, checks that module's source for an unanchored `[^\s]{N,}`, and checks the dispatcher separately for calling it. Verified by extracting the function again into a third module and watching the gate follow it and stay green.
+
+  Two narrower repairs were tried first and both were wrong, which is why the final one searches. Pinning the explanatory comment to the defining file failed when the extraction carried the code and left the comment behind; widening it to "that file or the dispatcher" still failed once the function reached a third module. What survives is that *some* server module still quotes the pattern the loop replaced, so the next person learns why it is a loop and not a regex — deleting that quotation everywhere turns it red, and a third extraction does not. A first attempt at that sabotage proved nothing, because its own regex did not match and the gate passed for the wrong reason; the check could not be believed until the sabotage was redone.
+
 ## [2.1396.0] - 2026-10-20
 
 ### All fifteen known gaps closed
