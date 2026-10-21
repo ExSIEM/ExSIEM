@@ -1148,7 +1148,8 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects anomalous transactions from corporate or custodial cryptocurrency wallets indicating unauthorized fund transfers.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wallet.*drain.*transaction|crypto.*theft.*transfer|unauthori[sz]ed.*crypto.*send|hot.*wallet.*empty|private.*key.*stolen.*transaction|rug.*pull.*detected)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. A custody platform states whether the approval policy was bypassed and whether the destination was in the address book. It does not editorialise about draining.
+      { field: "message", operator: "regex", value: "(?i)(wallet.*drain.*transaction|crypto.*theft.*transfer|unauthori[sz]ed.*crypto.*send|hot.*wallet.*empty|rug.*pull.*detected|approval\\w{0,8}[\\s:=\\\"]{1,4}(?:bypassed|none|skipped|overridden)|destinations?[^\\n]{0,40}not[\\s_-]in[^\\n]{0,24}(?:address[\\s_-]?book|allow[\\s_-]?list|whitelist)|category[\\s:=\\\"]{1,4}stolen_funds\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

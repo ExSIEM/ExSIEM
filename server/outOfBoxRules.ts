@@ -136,6 +136,29 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1397.0 ─────────────────────────────────────────────────────────────
+  // TWO WITHDRAWALS FROM THE CRITICAL UNTESTED SET, both for the same reason: the
+  // rule's own premise is not in any record this product can receive, and the
+  // vertical is not one it serves.
+  //
+  // "Nuclear Facility IT Intrusion" asked for `nuclear.*facility.*intrusion`,
+  // `reactor.*control.*unauthori[sz]ed` and `stuxnet.*pattern`. Nothing writes
+  // those: a log says a value was written to a register, not that a reactor was
+  // attacked, and "stuxnet pattern" is an analyst's conclusion. Probed against
+  // real OT records — Zeek modbus.log, Snort and Suricata SCADA signatures,
+  // Nozomi, Claroty and a DNP3 gateway — it reached none of them, and a decoy line
+  // containing both "nuclear" and "facility" correctly reached nothing either. The
+  // observable half of this ground is `ICS Protocol Command Injection`, rewritten
+  // in the same release onto the write an IDS or OT monitor has flagged.
+  "Nuclear Facility IT Intrusion": null,
+  // "Aviation Ground Systems Unauthorized Command" is the same shape —
+  // `ACARS.*unauthori[sz]ed`, `ADS-B.*inject`, `air.*traffic.*control.*spoof`. It
+  // DID fire in a probe, on a line composed for the probe; no real ACARS or ASMGCS
+  // record was available to write, and inventing the vendor's wording to keep a
+  // rule is how prose chains got here in the first place. Withdrawn rather than
+  // kept on a self-fulfilling test. `Satellite Ground Station Unauthorized
+  // Command` already duplicated most of its ground.
+  "Aviation Ground Systems Unauthorized Command": null,
   // ── 2.1379.0 ─────────────────────────────────────────────────────────────
   // THE MAIL-SPOOFING CLUSTER, measured against eleven real mail-gateway, DNS and proxy
   // records before anything was touched. TWO RENAMES AND ONE WITHDRAWAL.

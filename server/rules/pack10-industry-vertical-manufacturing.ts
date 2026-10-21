@@ -474,22 +474,7 @@ export const RULES_PACK10: SeedRule[] = [
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1489"],
   },
-  {
-    name: "Aviation Ground Systems Unauthorized Command",
-    description: "Detects unauthorized commands or access to aviation ground support systems including ACARS, ADS-B injectors, or airport management systems.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ACARS.*unauthori[sz]ed|ADS-B.*inject|airport.*management.*system.*intrusion|aviation.*ground.*system.*tamper|ASMGCS.*unauthori[sz]ed|flight.*data.*recorder.*tamper|air.*traffic.*control.*spoof)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "ICS/OT",
-    alertTitle: "Aviation Ground System Unauthorized Command",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1565"],
-  },
-  {
+{
     name: "Port/Maritime Logistics System Compromise",
     description: "Detects compromise of port management systems, cargo tracking, or vessel traffic services.",
     ruleType: "pattern_match",
@@ -526,7 +511,8 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects unauthorized access to clinical trial management systems or patient trial data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(clinical.*trial.*unauthori[sz]ed.*access|CTMS.*unauthori[sz]ed|trial.*data.*exfil|patient.*trial.*record.*access.*anomaly|EDC.*system.*unauthori[sz]ed|clinical.*study.*data.*breach|IND.*data.*unauthori[sz]ed)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. Medidata/Oracle state the export type, the subject count, the site scope and the blinding flag. The rule wanted the words 'clinical trial unauthorized access'.
+      { field: "message", operator: "regex", value: "(?i)(clinical.*trial.*unauthori[sz]ed.*access|CTMS.*unauthori[sz]ed|trial.*data.*exfil|EDC.*system.*unauthori[sz]ed|clinical.*study.*data.*breach|(?:Subject(?:Data|Casebook)Export|SubjectExport)[^\\n]{0,160}subjects[\\s:=\\\"]{1,4}\\d{3,}|(?:Subject(?:Data|Casebook)Export)[^\\n]{0,160}site[\\s:=\\\"]{1,4}ALL\\b|action[\\s:=\\\"]{1,4}VIEW[^\\n]{0,90}blinded[\\s:=\\\"]{1,4}true)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -541,7 +527,8 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects access to proprietary drug formulation databases or compound libraries indicative of IP theft.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(drug.*formula.*download|compound.*library.*bulk.*access|proprietary.*formula.*export|pharmaceutical.*IP.*exfil|molecule.*database.*unauthori[sz]ed.*query|synthesis.*route.*download|drug.*compound.*unauthori[sz]ed)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. An ELN states the entity type and the count; a LIMS states the row count and the table. Neither writes 'drug formula download'.
+      { field: "message", operator: "regex", value: "(?i)(drug.*formula.*download|proprietary.*formula.*export|pharmaceutical.*IP.*exfil|synthesis.*route.*download|entity_type[\\s:=\\\"]{1,4}(?:molecule|compound|sequence)[^\\n]{0,120}count[\\s:=\\\"]{1,4}\\d{3,}|returned[\\s_]?\\d{4,}[^\\n]{0,30}rows?[^\\n]{0,60}(?:COMPOUND|FORMULATION|MOLECULE)|format[\\s:=\\\"]{1,4}(?:sdf|mol2?)\\b[^\\n]{0,80}(?:export|download))" },
     ],
     ruleLogic: { threshold: 2 },
     timeWindowMinutes: 15,

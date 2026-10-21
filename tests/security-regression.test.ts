@@ -28084,6 +28084,104 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+
+// ── 942. The last of the critical rules nobody had ever reached ─────────────────
+//
+// Twelve rules sat at UNTESTED at CRITICAL. Seven are rewritten here onto what real
+// records say; two are withdrawn; one is a threshold rule a single line cannot prove;
+// one is reachable only on the pushed ingest path. Critical UNTESTED 15 -> 7.
+//
+// TWO OF THE SEVEN WERE SKIPPED BY THE ENGINE WHEN FIRST WRITTEN, and that is the
+// lesson of the batch. A pattern the shape gate refuses is SKIPPED, so the rule ships
+// enabled and dead — and the probe is what caught it, because the records still missed
+// after a rewrite that looked correct:
+//
+//   · 580 characters, over the 500-char cap;
+//   · `approval(?:Policy)?` — isSafeRegexShape's ReDoS heuristic is
+//     `\([^)]*(\+|\*)[^)]*\)(\+|\*|\?)`, and `[^)]*` runs from the OUTER alternation's
+//     open paren, through a `.*` in the first branch, to the first `)` it finds, which
+//     is the one closing `(?:Policy)` — followed by `?`. An optional GROUP anywhere
+//     after a `.*` in the same pattern is refused, however far apart they are.
+{
+  const c942 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `942: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `942: "${name}" is inside the 500-char cap, or the engine skips it  [${cleaned.length}]`);
+      ok(isSafeRegexShape(cleaned), `942: "${name}" passes the shape gate, so it is not silently skipped`);
+      ok(!/\([^)]*[+*][^)]*\)[+*?]/.test(cleaned),
+        `942: …and carries no optional group after a quantifier, which is what the ReDoS heuristic refuses`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return (l: string) => pos.length > 0 && pos.some((r) => r.test(l)) && !neg.some((r) => r.test(l));
+  };
+
+  for (const [file, name, loud, quiet, why] of [
+    ["server/rules/pack10-industry-vertical-manufacturing.ts", "Clinical Trial Data Unauthorized Access",
+     '{"event":"SubjectDataExport","study":"ONC-2026-114","user":"cra_temp3","subjects":842,"role":"CRA","site":"ALL"}',
+     '{"event":"SubjectDataExport","study":"ONC-2026-114","user":"cra_lead","subjects":1,"role":"CRA","site":"SITE-004"}',
+     "a single subject exported for one site, which is the daily work of a trial"],
+    ["server/rules/pack10-industry-vertical-manufacturing.ts", "Drug Formula Intellectual Property Theft",
+     '{"event":"entity.export","user":"intern.chem2","entity_type":"molecule","count":1640,"format":"sdf"}',
+     '{"event":"entity.export","user":"chemist1","entity_type":"molecule","count":2,"format":"png"}',
+     "two molecules exported as an image for a presentation"],
+    ["server/rules/pack04-security-tools-abuse.ts", "Crypto Wallet Draining Transaction",
+     "transaction id=8812 status=COMPLETED asset=ETH amount=412.5 initiatedBy=apiKey:svc_treasury approvalPolicy=bypassed",
+     "transaction id=8813 status=COMPLETED asset=ETH amount=0.5 initiatedBy=user:treasurer approvalPolicy=satisfied",
+     "a transfer whose approval policy was satisfied"],
+    ["server/rules/pack11-cryptocurrency-blockchain-security.ts", "Crypto Wallet Private Key Exposure",
+     "gitleaks: rule=ethereum-private-key file=services/payments/.env commit=9f2b41c repo=corp/payments",
+     "gitleaks: rule=generic-api-key file=services/payments/.env commit=9f2b41c repo=corp/payments",
+     "a generic API key, which is somebody else's finding"],
+    ["server/rules/pack13-kubernetes-container-advanced.ts", "ICS Protocol Command Injection",
+     "snort: PROTOCOL-SCADA Modbus Write Single Coil Request [Potentially Bad Traffic] 10.20.0.55:49203 -> 10.20.0.11:502",
+     "zeek modbus: 1760000000.123 CHhAvVGS1DHFjwGM9 10.20.0.9 49201 10.20.0.11 502 WRITE_SINGLE_COIL 1 T",
+     "a plain coil write from the engineering workstation — a PLC is written to continuously by the equipment meant to write to it"],
+    ["server/rules/pack11-cryptocurrency-blockchain-security.ts", "NERC CIP Critical Infrastructure Protection Violation",
+     "CIP-007 R2 patch assessment overdue 41 days for BES Cyber System ASSET-SUB3-RTU1, status NON-COMPLIANT",
+     "CIP-007 R2 patch assessment completed for BES Cyber System ASSET-SUB3-RTU1, status COMPLIANT",
+     "a compliant assessment, which is the good news"],
+    ["server/rules/pack12-insider-threat-advanced.ts", "SWIFT Transaction Manipulation",
+     "MT103 message reference FT26288000123 amended by operator swiftops2 after authorisation, field 59 beneficiary account changed",
+     "MT103 message reference FT26288000124 created by operator swiftops2, authorised by supervisor jmorris, field 59 unchanged",
+     "a message authorised in the ordinary way"],
+  ] as Array<[string, string, string, string, string]>) {
+    const fires = c942(file, name);
+    ok(fires(loud), `942: "${name}" fires on the real vendor record`);
+    ok(!fires(quiet), `942: …and stays quiet on ${why}`);
+  }
+
+  // THE ICS NEGATIVE IS THE ONE THAT MATTERS, so it is asserted on its own as well:
+  // reading a WRITE function code alone would alert on every shift.
+  {
+    const ics = c942("server/rules/pack13-kubernetes-container-advanced.ts", "ICS Protocol Command Injection");
+    for (const l of [
+      "zeek modbus: 10.20.0.9 49201 10.20.0.11 502 WRITE_MULTIPLE_REGISTERS 40001 T",
+      "plc-gw dnp3: outstation 4 responded to class 1 poll from master 10.20.0.9, 42 objects, status SUCCESS",
+      '{"alert_type":"Baseline Activity","protocol":"S7comm","operation":"Read Variable","severity":"Info"}',
+    ]) {
+      ok(!ics(l), `942: …and the ICS rule reads a FLAGGED write, not a write — quiet on "${l.slice(0, 54)}"`);
+    }
+  }
+
+  // ── THE TWO WITHDRAWALS ARE DECLARED, not just deleted ────────────────────
+  {
+    const src = read("server/outOfBoxRules.ts");
+    for (const n of ["Nuclear Facility IT Intrusion", "Aviation Ground Systems Unauthorized Command"]) {
+      ok(new RegExp(`"${n}": null`).test(src),
+        `942: "${n}" is withdrawn through RETIRED_RULE_NAMES, so an existing database drops it too`);
+    }
+    const lib = new Set(resolveRuleLibrary(OUT_OF_BOX_RULES as any, isSafeRegexShape).map((r: any) => r.name));
+    for (const n of ["Nuclear Facility IT Intrusion", "Aviation Ground Systems Unauthorized Command"]) {
+      ok(!lib.has(n), `942: …and "${n}" is gone from the resolved library`);
+    }
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -273,23 +273,7 @@ export const RULES_PACK14: SeedRule[] = [
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1489"],
   },
-  {
-    name: "Nuclear Facility IT Intrusion",
-    description: "Detects IT network intrusions associated with nuclear facility targeting",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(nuclear.*facility.*intrusion|nuclear.*plant.*cyber|SCADA.*nuclear.*compromise|reactor.*control.*unauthori[sz]ed|nuclear.*safety.*system.*attack|stuxnet.*pattern|uranium.*enrichment.*cyber|nuclear.*HMI.*unauthori[sz]ed)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Nuclear Facility IT Intrusion Pattern Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1489"],
-  },
-
-  // ── Batch 96: Financial Sector Threats ────────────────────────────────────────
+// ── Batch 96: Financial Sector Threats ────────────────────────────────────────
   {
     name: "Fraudulent Wire Transfer",
     description: "Detects BEC-related fraudulent wire transfer instructions",

@@ -55,7 +55,8 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects exposure of cryptocurrency wallet private keys or seed phrases in logs, files, or code repositories.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(private.*key.*wallet.*expose|mnemonic.*seed.*phrase.*expose|crypto.*private.*key.*log|bitcoin.*private.*key.*detect|ethereum.*wallet.*privatekey.*expose|wallet.*seed.*phrase.*log)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. A secret scanner states its rule id or detector type. gitleaks writes `rule=ethereum-private-key` and stops.
+      { field: "message", operator: "regex", value: "(?i)(private.*key.*wallet.*expose|mnemonic.*seed.*phrase.*expose|crypto.*private.*key.*log|wallet.*seed.*phrase.*log|(?:rule|detector|type|DetectorType)[\\s:=\\\"]{1,4}[^\\n]{0,24}(?:ethereum|bitcoin|solana|crypto)[\\s_-]?(?:wallet[\\s_-]?)?(?:private[\\s_-]?key|seed[\\s_-]?phrase)|CRYPTO_WALLET_SEED_PHRASE|BEGIN[\\s_](?:EC|RSA|OPENSSH)[\\s_]PRIVATE[\\s_]KEY[^\\n]{0,90}(?:wallet|keystore))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1629,7 +1630,8 @@ export const RULES_PACK11: SeedRule[] = [
       // fire on a real estate however the attack went. The verdict branches stay
       // — a product that genuinely says this is real evidence — and what the
       // system actually records is added alongside.
-      { field: "message", operator: "regex", value: "(?i)(CIP-0*(00[2-9]|01[0-4])\\b[^\\n]{0,60}(violat|non-?compliance|fail)|(electronic[\\s_-]?security[\\s_-]?perimeter|\\bESP\\b|BES[\\s_-]?Cyber[\\s_-]?(System|Asset)|\\bEACMS\\b|\\bPACS\\b)[^\\n]{0,50}(violat|unauthori[sz]|breach|bypass|undocumented)|NERC[\\s_-]?CIP[^\\n]{0,40}(violat|non-?compliance))" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. The 60-character bound cut the real record in half and the qualifier had to follow the noun. A compliance tool writes NON-COMPLIANT, and CyberArk writes 'undocumented account' BEFORE naming the perimeter.
+      { field: "message", operator: "regex", value: "(?i)(CIP-0*(00[2-9]|01[0-4])\\b[^\\n]{0,120}(violat|non-?complian|fail)|(electronic[\\s_-]?security[\\s_-]?perimeter|\\bESP\\b|BES[\\s_-]?Cyber[\\s_-]?(System|Asset)|\\bEACMS\\b|\\bPACS\\b)[^\\n]{0,90}(violat|unauthori[sz]|breach|bypass|undocumented|non-?complian)|(violat|unauthori[sz]ed|undocumented|non-?complian\\w{0,4})[^\\n]{0,90}(electronic[\\s_-]?security[\\s_-]?perimeter|\\bESP-|BES[\\s_-]?Cyber)|NERC[\\s_-]?CIP[^\\n]{0,60}(violat|non-?complian))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

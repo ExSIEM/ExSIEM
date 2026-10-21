@@ -612,7 +612,8 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects unauthorized modification of SWIFT financial messaging transactions.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SWIFT.*transaction.*tamper|SWIFT.*message.*modify.*unauthori[sz]ed|MT103.*unauthori[sz]ed.*modify|SWIFT.*payment.*message.*inject|SWIFT.*interbank.*fraud|SWIFT.*network.*unauthori[sz]ed.*send)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. Alliance Access states the message type and that it was amended after authorisation, and names the field that changed. It does not say 'transaction tamper'.
+      { field: "message", operator: "regex", value: "(?i)(SWIFT.*transaction.*tamper|SWIFT.*message.*modify.*unauthori[sz]ed|SWIFT.*payment.*message.*inject|SWIFT.*interbank.*fraud|SWIFT.*network.*unauthori[sz]ed.*send|\\bMT\\d{3}\\b[^\\n]{0,90}(?:amended|modified|altered)[^\\n]{0,50}after[\\s_-]?authoris|field[\\s_-]?59\\b[^\\n]{0,70}(?:beneficiary|account)[^\\n]{0,40}chang|\\bRMA\\b[^\\n]{0,50}(?:bypass|unauthoris|disabled))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

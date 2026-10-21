@@ -1358,7 +1358,8 @@ export const RULES_PACK13: SeedRule[] = [
       // the claim in the title, so injection vocabulary is now required: a forged,
       // injected, replayed or manipulated command. Anomalous-but-not-forged protocol
       // use is "OT Protocol Anomaly Detected", which now carries its own qualifier.
-      { field: "message", operator: "regex", value: "(?i)((Modbus|DNP3|S7comm|Profinet|EtherNet\\/IP|\\bCIP\\b|IEC[\\s_-]?(104|61850|60870))[^\\n]{0,60}(inject|forged|forgery|spoofed|replay|malicious|manipulat|tamper|craft(ed)?[\\s_-]?(packet|frame|command))|(inject|forged|spoofed|replay|manipulat)\\w{0,4}[^\\n]{0,60}(Modbus|DNP3|S7comm|Profinet|IEC[\\s_-]?(104|61850)|\\bPLC\\b|\\bRTU\\b)[^\\n]{0,40}(command|write|frame|packet|register|coil))" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. An IDS or OT monitor FLAGS the write; it does not use the word injection. A bare Zeek WRITE_SINGLE_COIL is ordinary control traffic and deliberately still does not fire.
+      { field: "message", operator: "regex", value: "(?i)((Modbus|DNP3|S7comm|Profinet|IEC[\\s_-]?10[34])[^\\n]{0,60}(inject|forged|spoofed|replay|malicious|manipulat|tamper)|(inject|forged|spoofed|replay|manipulat)\\w{0,4}[^\\n]{0,60}(Modbus|DNP3|S7comm|\\bPLC\\b|\\bRTU\\b)[^\\n]{0,40}(command|write|register|coil)|Unauthori[sz]ed[\\s_-]\\w{0,12}[\\s_-]?Write\\b|(PROTOCOL-SCADA|ET[\\s_]SCADA)[^\\n]{0,70}Write[^\\n]{0,40}(Coil|Register|Request)|control[\\s_-]?code[\\s:=\\\"]{1,4}(LATCH_ON|LATCH_OFF|PULSE_ON))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
