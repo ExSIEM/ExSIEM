@@ -706,6 +706,10 @@ export default function UpdateCenter() {
                           Update Now
                         </Button>
                       </div>
+                      {/* How to take the update while the source is private. */}
+                      {updateStatus.note && (
+                        <p className="text-xs text-muted-foreground" data-testid="text-update-how">{updateStatus.note}</p>
+                      )}
                     </div>
                   ) : updateStatus?.note ? (
                     // No release was checked — say why and how to update,

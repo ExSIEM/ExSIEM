@@ -122,21 +122,38 @@ export const BRAND_REPO_URL = `https://github.com/${BRAND_REPO_SLUG}`;
 export const BRAND_REPO_API = `https://api.github.com/repos/${BRAND_REPO_SLUG}`;
 
 /**
- * May anything DOWNLOAD from this repository's GitHub Releases or API?
+ * The PUBLIC release repository: release FILES only, never source.
  *
- * FALSE DURING THE PRIVATE BETA. The repository is private, so its release
- * assets, its releases API and raw.githubusercontent.com all answer 404 to an
- * unauthenticated server — and nothing an install or a build needs may depend
- * on them. What does reach for them (the Windows MSI fetch, the "newer version"
- * check) stays in the code for after the beta and is switched off here, so a
- * server neither tries nor reports a 404 as if something were broken.
+ * ExSIEM's own repository (BRAND_REPO_SLUG) is private during the beta, so its
+ * release assets, its releases API and raw.githubusercontent.com all answer an
+ * unauthenticated server 404 — and nothing a server installs, builds or checks
+ * may depend on it. What a server DOES download from GitHub — the signed
+ * Windows MSI, the signed kernel-telemetry add-ons, and `latest.json`, the
+ * version the Update Center compares against — is published here instead, by
+ * .github/workflows/publish-public-release.yml, copying only the allow-listed
+ * files the private release already carries. No source is ever published.
  *
- * Flip to `true` when the repository goes public. tools/fetch-agent-msi.sh
- * reads this line with sed (it runs before any build), so keep it a bare
- * `true`/`false` literal on one line. An operator can override one server
- * with EXSIEM_RELEASE_DOWNLOADS=on|off (server/lib/releaseDownloads.ts).
+ * tools/fetch-agent-msi.sh reads these two lines with sed (it runs before any
+ * build), so keep each a plain string literal on one line.
  */
-export const BRAND_RELEASE_DOWNLOADS = false;
+export const BRAND_RELEASE_REPO_OWNER = "Arkus626";
+export const BRAND_RELEASE_REPO_NAME = "EXSIEM-Agents";
+export const BRAND_RELEASE_REPO_SLUG = `${BRAND_RELEASE_REPO_OWNER}/${BRAND_RELEASE_REPO_NAME}`;
+export const BRAND_RELEASE_REPO_URL = `https://github.com/${BRAND_RELEASE_REPO_SLUG}`;
+
+/**
+ * May a server download from the public release repository at all?
+ *
+ * TRUE: it holds only release files, and a release that has not been
+ * published there yet reads as "not published yet", not as a fault. The
+ * PRIVATE repository is never downloaded from, whatever this says —
+ * tests/nothing-is-downloaded-from-the-private-repository.test.ts holds that.
+ * An operator can switch it off for one server (air-gapped, or a policy) with
+ * EXSIEM_RELEASE_DOWNLOADS=off (server/lib/releaseDownloads.ts). Keep it a
+ * bare `true`/`false` literal on one line: tools/fetch-agent-msi.sh reads it
+ * with sed.
+ */
+export const BRAND_RELEASE_DOWNLOADS = true;
 
 /** Where an operator is sent to file something, and to read the wiki. */
 export const BRAND_REPO_ISSUES = `${BRAND_REPO_URL}/issues`;

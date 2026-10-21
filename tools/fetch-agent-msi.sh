@@ -3,8 +3,12 @@
 # Cache the Windows agent MSI on this ExSIEM server so the Agents page can hand
 # Windows users an installer package instead of a PowerShell script.
 #
-# The MSI is built by CI on a Windows runner (.github/workflows/agent-msi.yml)
-# and attached to each GitHub Release; nothing on a Linux server can build it.
+# The MSI is built by CI on a Windows runner (.github/workflows/agent-msi.yml),
+# attached to each GitHub Release, and copied to the PUBLIC release repository
+# (shared/brand.ts BRAND_RELEASE_REPO_*, by publish-public-release.yml) — which
+# is where this downloads it from, with no credential. ExSIEM's own repository
+# is private during the beta and is never downloaded from. Nothing on a Linux
+# server can build the MSI.
 # This script fetches the one matching THIS checkout's agent version, verifies
 # it against the published SHA-256, and drops it where the server serves it
 # from (/downloads/agent/ExSIEMAgent.msi, and — with msitools installed —
@@ -14,7 +18,8 @@
 #   bash tools/fetch-agent-msi.sh --from ./ExSIEMAgent-1.29.7.msi   # a file you already have
 #   EXSIEM_AGENT_DIST_DIR=/srv/exsiem/agent-dist bash tools/fetch-agent-msi.sh
 #
-# A PRIVATE repository needs a credential. Release assets on a private repo are
+# The public release repository needs no credential, and none is sent to it.
+# A PRIVATE mirror (EXSIEM_RELEASE_REPO) needs one. Release assets on a private repo are
 # NOT downloadable from the public /releases/download/ URL — GitHub answers 404,
 # body "Not Found", which is indistinguishable from "no release carries it yet"
 # (measured against this repository's own v2.1269.0, whose asset exists and is
@@ -27,12 +32,12 @@
 # Then restart ExSIEM. install.sh and exsiem-update run this best-effort on
 # internet-connected hosts; air-gapped hosts use --from.
 #
-# OFF DURING THE PRIVATE BETA. Downloading from the releases is switched off in
-# shared/brand.ts (BRAND_RELEASE_DOWNLOADS) while the repository is private:
-# nothing an install needs may depend on it. Without --from this script then
-# makes NO network request, says why, and exits 3 — which install.sh and
-# exsiem-update report as "skipped", not as a failure. --from still works.
-# EXSIEM_RELEASE_DOWNLOADS=on|off overrides the build for one host.
+# EXIT CODES install.sh and exsiem-update read: 0 cached; 3 release downloads
+# are switched off on this host (EXSIEM_RELEASE_DOWNLOADS=off, or
+# BRAND_RELEASE_DOWNLOADS in shared/brand.ts) — no network request was made;
+# 4 the public repository has no release carrying this package YET (it is
+# published once CI signs it). Both are reported as skips, not failures.
+# Anything else is a failure. --from works whatever the switch says.
 #
 # FAILS CLOSED on verification. A checksum file that cannot be fetched, or that
 # carries no entry for the package, aborts — the same rule the agent installers
@@ -71,19 +76,21 @@ OUT_DIR="${EXSIEM_AGENT_DIST_DIR:-$here/agent-dist}"
 DEV_OVERRIDE_TOKEN="yes-i-am-developing-exsiem"
 DEV_UNVERIFIED=0
 if [ "${EXSIEM_MSI_ALLOW_UNVERIFIED:-}" = "$DEV_OVERRIDE_TOKEN" ]; then DEV_UNVERIFIED=1; fi
-# owner/repo the releases live under. Override for a fork or a private mirror.
+# owner/repo the releases live under: the PUBLIC release repository. Override
+# for a fork or a private mirror.
 #
 # READ FROM SOURCE, for the same reason the two versions below are: shared/brand.ts
-# is the one place the repository owner is written. This default was its own
-# literal, and it still said `Arkus626` long after the repository moved to the
-# ExSIEM organisation — on the script that downloads a Windows installer, where a
-# stale owner is a redirect away from a repository someone else controls.
+# is the one place a repository owner is written. This default was its own
+# literal, and it still said `Arkus626` long after the source repository moved to
+# the ExSIEM organisation — on the script that downloads a Windows installer,
+# where a stale owner is a redirect away from a repository someone else controls.
 _brand="$here/shared/brand.ts"
-_repo_owner="$(sed -nE 's/^export const BRAND_REPO_OWNER = "([^"]+)";.*/\1/p' "$_brand" 2>/dev/null | head -1)"
-_repo_name="$(sed -nE 's/^export const BRAND_REPO_NAME = "([^"]+)";.*/\1/p' "$_brand" 2>/dev/null | head -1)"
+_repo_owner="$(sed -nE 's/^export const BRAND_RELEASE_REPO_OWNER = "([^"]+)";.*/\1/p' "$_brand" 2>/dev/null | head -1)"
+_repo_name="$(sed -nE 's/^export const BRAND_RELEASE_REPO_NAME = "([^"]+)";.*/\1/p' "$_brand" 2>/dev/null | head -1)"
 [ -n "$_repo_owner" ] && [ -n "$_repo_name" ] || {
-  echo "Could not read BRAND_REPO_OWNER/BRAND_REPO_NAME from shared/brand.ts" >&2; exit 1; }
-RELEASE_REPO="${EXSIEM_RELEASE_REPO:-$_repo_owner/$_repo_name}"
+  echo "Could not read BRAND_RELEASE_REPO_OWNER/BRAND_RELEASE_REPO_NAME from shared/brand.ts" >&2; exit 1; }
+PUBLIC_RELEASE_REPO="$_repo_owner/$_repo_name"
+RELEASE_REPO="${EXSIEM_RELEASE_REPO:-$PUBLIC_RELEASE_REPO}"
 # Whether release downloads are on (see the header): the build's answer from
 # shared/brand.ts, unless this host says otherwise.
 _release_default="$(sed -nE 's/^export const BRAND_RELEASE_DOWNLOADS = (true|false);.*/\1/p' "$_brand" 2>/dev/null | head -1)"
@@ -165,6 +172,9 @@ gh_token() {
 # the public URL, which is correct for a public repository.
 API_DL() {   # $1 = tag ("latest" for the newest), $2 = asset name, $3 = output
   local tag="$1" name="$2" out="$3" tok url id
+  # The public release repository needs no credential, so none is sent to it:
+  # this host's git credential is for cloning ExSIEM, not for anything else.
+  [ "$RELEASE_REPO" != "$PUBLIC_RELEASE_REPO" ] || return 1
   tok="$(gh_token)"; [ -n "$tok" ] || return 1
   command -v python3 >/dev/null 2>&1 || return 1
   if [ "$tag" = "latest" ]; then url="https://api.github.com/repos/${RELEASE_REPO}/releases/latest"
@@ -201,11 +211,9 @@ if [ -n "$FROM" ]; then
   esac
 else
   if [ "$RELEASE_DOWNLOADS" != "true" ]; then
-    # Before ANY network call: during the private beta nothing is downloaded
-    # from the repository, and saying "Could not download" about a release that
-    # is simply not public yet would read as a broken install.
-    echo "Not fetched: ExSIEM is in private beta, so this server does not download from the ${RELEASE_REPO} releases."
-    echo "Windows endpoints use ExSIEMAgent.exe (built on this server) or the PowerShell installer meanwhile."
+    # Before ANY network call: this host does not download releases.
+    echo "Not fetched: release downloads are switched off on this server (EXSIEM_RELEASE_DOWNLOADS=off)."
+    echo "Windows endpoints use ExSIEMAgent.exe (built on this server) or the PowerShell installer."
     echo "A package you already have:  bash tools/fetch-agent-msi.sh --from /path/to/$ASSET"
     exit 3
   fi
@@ -241,9 +249,19 @@ else
       echo "Could not fetch $ASSET.sha256 — refusing to cache an unverified package." >&2; exit 1; }; }
   fi
   if [ -z "$got_it" ]; then
+    # NOT PUBLISHED YET is not a fault. The public repository answers 404 for a
+    # package no release carries — the normal state until CI signs the MSI —
+    # and that must not read as a broken install. Told apart from "nothing
+    # answered" by the status code, not by the failure.
+    _code="$(curl -sSL -o /dev/null -w '%{http_code}' "https://github.com/${RELEASE_REPO}/releases/latest/download/$ASSET" 2>/dev/null || true)"
+    if [ "$_code" = "404" ] && [ "$RELEASE_REPO" = "$PUBLIC_RELEASE_REPO" ]; then
+      echo "Not published yet: no release on ${RELEASE_REPO} carries $ASSET."
+      echo "It is published there once CI signs the MSI. Windows endpoints use ExSIEMAgent.exe (built on this server) meanwhile."
+      exit 4
+    fi
     echo "" >&2
-    echo "Could not download $ASSET from GitHub Releases." >&2
-    if [ -z "$(gh_token)" ]; then
+    echo "Could not download $ASSET from GitHub Releases (${RELEASE_REPO})." >&2
+    if [ -z "$(gh_token)" ] && [ "$RELEASE_REPO" != "$PUBLIC_RELEASE_REPO" ]; then
       echo "" >&2
       echo "NO CREDENTIAL WAS AVAILABLE, and ${RELEASE_REPO} may be PRIVATE — a private repo's" >&2
       echo "release assets are not served from the public /releases/download/ URL, which answers" >&2

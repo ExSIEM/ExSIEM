@@ -2781,11 +2781,11 @@ setup_application() {
     # yet, or an air-gapped host) must not fail the install. The Agents page
     # reports the exact state and offers the PowerShell installer meanwhile.
     #
-    # During the private beta the fetch script makes no request at all and
-    # exits 3 (shared/brand.ts BRAND_RELEASE_DOWNLOADS): reported as a skip,
-    # because nothing is wrong — the .exe above needs nothing from GitHub.
+    # From the PUBLIC release repository (shared/brand.ts BRAND_RELEASE_REPO_*),
+    # never ExSIEM's private one. Exit 3 (downloads switched off here) and 4 (not
+    # published there yet) are skips, not failures: the .exe above needs nothing.
     if [[ "$NETWORK_OFFLINE" != "true" ]]; then
-        print_status "Windows agent MSI (GitHub Release)..."
+        print_status "Windows agent MSI (public release repository)..."
         # `set -o pipefail` in a subshell, and it is the whole verdict. A
         # pipeline's exit status is its LAST command's — `sed` — which always
         # succeeds, so this `if` took the SUCCESS branch no matter what
@@ -2802,7 +2802,8 @@ setup_application() {
             bash "$INSTALL_DIR/tools/fetch-agent-msi.sh" 2>&1 | sed 's/^/    /' ) || _msi_rc=$?
         case "$_msi_rc" in
             0) print_success "Windows agent MSI cached (Agents page will serve ExSIEMAgent.msi)" ;;
-            3) print_status "Windows agent MSI skipped during the private beta — the Agents page serves ExSIEMAgent.exe" ;;
+            3) print_status "Windows agent MSI skipped — release downloads are off on this server; the Agents page serves ExSIEMAgent.exe" ;;
+            4) print_status "Windows agent MSI not published yet — the Agents page serves ExSIEMAgent.exe until it is" ;;
             *) print_warning "Windows agent MSI not cached — Windows downloads use the PowerShell installer until you run: bash $INSTALL_DIR/tools/fetch-agent-msi.sh" ;;
         esac
     else
@@ -4968,9 +4969,9 @@ fi
 # Refresh the cached Windows agent MSI: the update may have moved AGENT_VERSION,
 # and the Agents page serves the package for the version in the running source.
 # Best-effort — never fails an update; the page reports the state either way.
-# Exit 3 is "skipped": release downloads are off during the private beta
-# (shared/brand.ts BRAND_RELEASE_DOWNLOADS), and the script made no request.
-# EXSIEM_RELEASE_DOWNLOADS in the environment or .env overrides it per host.
+# From the PUBLIC release repository. Exit 3 (downloads switched off on this
+# host — EXSIEM_RELEASE_DOWNLOADS in the environment or .env) and 4 (not
+# published there yet) are skips, not failures.
 if [[ -x "$INSTALL_DIR/tools/fetch-agent-msi.sh" || -f "$INSTALL_DIR/tools/fetch-agent-msi.sh" ]]; then
     _release_dl="${EXSIEM_RELEASE_DOWNLOADS:-$(sed -n 's/^EXSIEM_RELEASE_DOWNLOADS=//p' "$INSTALL_DIR/.env" 2>/dev/null | tail -1)}"
     _msi_rc=0
@@ -4978,7 +4979,8 @@ if [[ -x "$INSTALL_DIR/tools/fetch-agent-msi.sh" || -f "$INSTALL_DIR/tools/fetch
         bash "$INSTALL_DIR/tools/fetch-agent-msi.sh" 2>&1 | sed 's/^/    /' ) || _msi_rc=$?
     case "$_msi_rc" in
         0) log "Windows agent MSI cached" ;;
-        3) log "Windows agent MSI skipped during the private beta — the Agents page serves ExSIEMAgent.exe" ;;
+        3) log "Windows agent MSI skipped — release downloads are off on this server; the Agents page serves ExSIEMAgent.exe" ;;
+        4) log "Windows agent MSI not published yet — the Agents page serves ExSIEMAgent.exe until it is" ;;
         *) warn "Windows agent MSI not cached (no internet, or no release carries this agent version yet) — Windows downloads use the PowerShell installer until: bash $INSTALL_DIR/tools/fetch-agent-msi.sh" ;;
     esac
 fi

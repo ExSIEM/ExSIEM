@@ -2279,16 +2279,17 @@ Everywhere else the `.exe` above is the simpler path, because the MSI depends on
 two things a server can be missing.
 
 The package is built by CI on a Windows runner (nothing on a Linux server can
-build it) and attached to each GitHub Release; the server **customises** a cached
+build it), attached to each GitHub Release and copied to the public release
+repository (below); the server **customises** a cached
 copy per download by writing the values into the MSI's Property table with
 `msitools`.
 
 | Variable | Default | Description |
 |---|---|---|
-| `EXSIEM_AGENT_DIST_DIR` | `./agent-dist` | Directory holding `ExSIEMAgent-<agent version>.msi` (+ `.sha256`). Populate it with `bash tools/fetch-agent-msi.sh`, which downloads the package for this checkout's agent version from the GitHub Release and verifies it, or `--from <file>` on an air-gapped host. `install.sh` and `exsiem-update` run the fetch best-effort. |
-| `EXSIEM_RELEASE_TOKEN` | _(unset)_ | GitHub token used by `tools/fetch-agent-msi.sh` to download the release asset. **Required when the repository is PRIVATE**: a private repo's release assets are not served from the public `/releases/download/` URL — GitHub answers 404 for an asset that exists, which is indistinguishable from "no release carries the MSI yet". Falls back to `GITHUB_TOKEN`, then to the git credential this host already clones the repository with, so a working install usually needs nothing set. Passed as an `Authorization` header, never in a URL. |
-| `EXSIEM_RELEASE_REPO` | `ExSIEM/ExSIEM-fixed` | `owner/repo` whose GitHub Releases the fetch script downloads from. Set it for a fork or a private mirror. |
-| `EXSIEM_RELEASE_DOWNLOADS` | follows the build: **off** during the private beta | Whether this server may download from the ExSIEM repository's GitHub Releases or API at all — the MSI fetch above and the Update Center's "newer version" check. The build's answer is `BRAND_RELEASE_DOWNLOADS` in `shared/brand.ts`, `false` while the repository is private: nothing an install, a build or an update needs may depend on downloading from it, and a 404 from a private repository is not a fault worth logging every six hours. Off, `tools/fetch-agent-msi.sh` makes no request and exits 3 (reported as *skipped*), and the Update Center says how to update from a clone instead. `on`/`off` overrides the build for one server — `on` with `EXSIEM_RELEASE_TOKEN` for a beta tester whose server can authenticate to the private repository. |
+| `EXSIEM_AGENT_DIST_DIR` | `./agent-dist` | Directory holding `ExSIEMAgent-<agent version>.msi` (+ `.sha256`). Populate it with `bash tools/fetch-agent-msi.sh`, which downloads the package for this checkout's agent version from the **public release repository** (below) and verifies it, or `--from <file>` on an air-gapped host. `install.sh` and `exsiem-update` run the fetch best-effort. |
+| `EXSIEM_RELEASE_REPO` | `Arkus626/EXSIEM-Agents` (`BRAND_RELEASE_REPO_*` in `shared/brand.ts`) | `owner/repo` whose GitHub Releases the fetch script downloads from. The default is the public release repository, which needs no credential. Set it only for a fork or a mirror of your own. |
+| `EXSIEM_RELEASE_TOKEN` | _(unset)_ | GitHub token for a **private** mirror named by `EXSIEM_RELEASE_REPO`: a private repo's release assets are not served from the public `/releases/download/` URL — GitHub answers 404 for an asset that exists. Falls back to `GITHUB_TOKEN`, then to the git credential this host clones with. Not needed for the default public repository. Passed as an `Authorization` header, never in a URL. |
+| `EXSIEM_RELEASE_DOWNLOADS` | `on` (`BRAND_RELEASE_DOWNLOADS` in `shared/brand.ts`) | Whether this server downloads anything from the public release repository at all — the MSI fetch above and the Update Center's "newer version" check (`latest.json`, every six hours). `off` for an air-gapped server or a policy that forbids it: `tools/fetch-agent-msi.sh` then makes no request and exits 3 (reported as *skipped*), and the Update Center says the check is off. Nothing is ever downloaded from ExSIEM's own repository, which stays private during the beta. |
 | `EXSIEM_MSI_EXPECTED_SIGNER` | _(unset)_ | The **CN** of the code-signing certificate the MSI must be Authenticode-signed with. The `.sha256` sidecar comes from the same release as the package, so it proves the bytes arrived intact and nothing about who produced them; a signature from your own certificate is a second trust domain that release authority does not hold. Set this when CI signs the package (see below) and `tools/fetch-agent-msi.sh` caches it only if `osslsigncode verify` accepts the signature **and** that CN is the signer — fail-closed once set: a missing `osslsigncode` (`apt install osslsigncode`), an unsigned package or any other signer aborts, and nothing is cached. **Required on the `--from` path** (2.1339.0 audit, M-07): a file handed to the script has no release behind it, so it must name a publisher as well as match a checksum. On the release-fetch path it stays optional; unset, the sidecar check alone applies and the Agents page reports `publisherVerified: false` with the reason. |
 | `EXSIEM_MSI_ALLOW_UNVERIFIED` | _(unset)_ | **Development only, and inert unless set to exactly `yes-i-am-developing-exsiem`.** The one way past the `--from` requirements above: with it, `tools/fetch-agent-msi.sh` caches a locally supplied MSI that has no `.sha256` sidecar and no `EXSIEM_MSI_EXPECTED_SIGNER`, printing `UNVERIFIED` as it does. A truthy value (`1`, `true`, `yes`) is **not** the token and changes nothing. Never set it on a server: the package it waves through installs a SYSTEM-level scheduled task on every Windows endpoint it reaches. |
 
@@ -2318,7 +2319,7 @@ and marked **unsigned** in its job summary — that lane exists to prove the
 package to a GitHub Release refuses instead: the MSI installs a SYSTEM-level
 scheduled task, and a `.sha256` from the same release authenticates nobody.
 **Until the signing material is configured, releases therefore publish with no
-MSI asset**, and `tools/fetch-agent-msi.sh` reports that no release carries one.
+MSI asset**, and `tools/fetch-agent-msi.sh` reports it as *not published yet* (exit 4).
 That is the intended failure: no MSI rather than an unattributable one.
 
 Then set `EXSIEM_MSI_EXPECTED_SIGNER` above on each server, so it refuses
@@ -2339,7 +2340,57 @@ pass them through, a Windows download that needs them falls back to the
 PowerShell installer (which carries the certificate), with the reason in
 `X-ExSIEM-Installer-Fallback`.
 
+## The public release repository
+
+ExSIEM's source repository is private during the beta, and a private
+repository's release files, releases API and `raw.githubusercontent.com` all
+answer an unauthenticated server 404. So what a running server downloads from
+GitHub comes from a separate **public** repository,
+[`Arkus626/EXSIEM-Agents`](https://github.com/Arkus626/EXSIEM-Agents), named once
+in `shared/brand.ts` (`BRAND_RELEASE_REPO_OWNER` / `BRAND_RELEASE_REPO_NAME`).
+It holds release **files**, never source:
+
+| File | Read by |
+|---|---|
+| `ExSIEMAgent-<agent>.msi` + `.sha256` | `tools/fetch-agent-msi.sh` (install, `exsiem-update`) — only ever the signed package |
+| `exsiem-ktel-*`, `SHA256SUMS(.sig/.pem)`, `addons-manifest.json(.sig/.pem)` | the signed kernel-telemetry add-ons |
+| `latest.json` | the Update Center's "newer version" check |
+
+What does **not** come from it: agents install and update from their own ExSIEM
+server (the Windows `.exe` is built there; Linux/macOS installers and agent
+updates are served from `/downloads/agent/` and a signed manifest), the iPhone
+app is the PWA the server serves, and the server itself is installed and updated
+from a clone (`sudo exsiem-update --source <clone>`) while the source is private.
+
+**How releases get there.** `release.yml` calls
+`.github/workflows/publish-public-release.yml` after each release. It re-proves
+the release's provenance, copies an **allow-list** of its files (a file added to
+the release later is not published until it is named there; release notes are
+not copied, since a CHANGELOG entry can describe a fix in detail before servers
+have it), writes `latest.json`, and marks the release *latest* only when it is the
+highest version there.
+
+**Setup — once, by the repository owner.** The workflow writes to the public
+repository with its own token, never with the private repository's:
+
+1. GitHub → Settings → Developer settings → *Fine-grained tokens* → **Generate
+   new token**. Resource owner: the account that owns the public repository.
+   Repository access: **Only select repositories** → `EXSIEM-Agents`.
+   Permissions: **Contents: Read and write** (Metadata: read is added for you).
+   Nothing else.
+2. In the **private** ExSIEM repository: Settings → Secrets and variables →
+   Actions → **New repository secret**, name `EXSIEM_RELEASES_TOKEN`, value the
+   token.
+3. The next release publishes. Until the secret exists, releases succeed and the
+   run summary says *not published*; servers report *no release published yet*.
+
+A release's tag points at the public repository's default branch, so that
+branch needs a commit (a README is enough; `EXSIEM-Agents` has one). To move it — say to the
+ExSIEM organisation — transfer it and change the two constants in
+`shared/brand.ts`; nothing else names it.
+
 ---
+
 
 ## Performance Tuning Summary
 

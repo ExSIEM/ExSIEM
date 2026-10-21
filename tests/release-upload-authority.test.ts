@@ -193,6 +193,23 @@ const PREDICATES: Array<{ name: string; any: RegExp[]; jobIf?: RegExp[] }> = [
   },
 ];
 
+/**
+ * A job that writes ONLY to the public release repository: every step that
+ * writes names `--repo "$PUBLIC_REPO"` on each write line and authenticates
+ * with secrets.EXSIEM_RELEASES_TOKEN, and nothing writes anywhere else.
+ */
+function crossRepoWriter(j: Job): boolean {
+  const steps = Array.isArray(j.steps) ? j.steps : [];
+  const writing = steps.filter((s) => RELEASE_WRITES.some(([re]) => re.test(stepText(s))));
+  if (writing.length === 0) return false;
+  return writing.every((s) => {
+    const token = String((s.env as any)?.GH_TOKEN ?? "");
+    const lines = String(s.run ?? "").split("\n").filter((l) => RELEASE_WRITES.some(([re]) => re.test(l)));
+    return /secrets\.EXSIEM_RELEASES_TOKEN/.test(token) && !/github\.token/.test(token) &&
+      lines.length > 0 && lines.every((l) => /--repo "\$PUBLIC_REPO"/.test(l) && !/GITHUB_REPOSITORY/.test(l));
+  });
+}
+
 console.log("\n══ the recogniser recognises (a walker that finds nothing passes everything) ══");
 {
   // Synthetic workflows, not the repository's. If the analyser cannot see a
@@ -249,6 +266,16 @@ jobs:
   const unmet = PREDICATES.filter((p) => !p.any.some((re) => re.test(evil.jobText)));
   ok(unmet.length === PREDICATES.length,
     `…and the naive uploader satisfies none of the ${PREDICATES.length} provenance predicates (${unmet.length} unmet)`);
+  // The cross-repository exception recognises exactly its own shape.
+  const xr = (run: string, token: string) => ({ steps: [{ run, env: { GH_TOKEN: token } }] }) as Job;
+  ok(crossRepoWriter(xr('gh release upload "$T" f --repo "$PUBLIC_REPO" --clobber', "${{ secrets.EXSIEM_RELEASES_TOKEN }}")),
+    "a write to $PUBLIC_REPO with EXSIEM_RELEASES_TOKEN is the cross-repository case");
+  ok(!crossRepoWriter(xr('gh release upload "$T" f --repo "$GITHUB_REPOSITORY" --clobber', "${{ secrets.EXSIEM_RELEASES_TOKEN }}")),
+    "…a write to THIS repository is not, whatever token it holds");
+  ok(!crossRepoWriter(xr('gh release upload "$T" f --repo "$PUBLIC_REPO" --clobber', "${{ github.token }}")),
+    "…nor one using this repository's own token");
+  ok(!crossRepoWriter(xr('gh release upload "$T" f --repo "$PUBLIC_REPO"\ngh release upload "$T" g --clobber', "${{ secrets.EXSIEM_RELEASES_TOKEN }}")),
+    "…nor a step with a second write that names no repository");
 }
 
 console.log("\n══ every release write in .github/workflows ══");
@@ -344,8 +371,19 @@ for (const f of findings) {
     `${f.file} "${f.job}": runs in the \`release\` deployment environment — got ${JSON.stringify(j.environment ?? null)}. It is the only place required reviewers and a main-only deployment-branch rule can be attached, and those are what stop a branch revision reaching this job at all.`);
 
   const wfDoc: any = loadYaml(files.get(f.file) ?? "");
-  ok(contentsWrite(wfDoc, j),
-    `${f.file} "${f.job}": holds contents: write — the authority the rest of this rule guards`);
+  // ONE exception, and it is narrower, not looser: a job whose every write goes
+  // to the PUBLIC release repository (publish-public-release.yml) writes with
+  // that repository's own token and needs no write here at all. It must then
+  // hold contents: READ — least privilege is the point — and every write step
+  // must carry that token and name that repository. Everything else in this
+  // rule (environment, tag gate, the full provenance proof first) still applies.
+  if (crossRepoWriter(j)) {
+    ok(!contentsWrite(wfDoc, j) && (j.permissions as any)?.contents === "read",
+      `${f.file} "${f.job}": writes only to the public release repository with EXSIEM_RELEASES_TOKEN, and holds contents: READ here`);
+  } else {
+    ok(contentsWrite(wfDoc, j),
+      `${f.file} "${f.job}": holds contents: write — the authority the rest of this rule guards`);
+  }
 
   const cond = String(j.if ?? "");
   ok(/release_tag != ''/.test(cond) || /event_name == 'release'/.test(cond) || /skip == 'false'/.test(cond) || /steps\.gate/.test(f.jobText),

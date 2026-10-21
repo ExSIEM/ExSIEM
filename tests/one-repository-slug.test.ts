@@ -37,7 +37,10 @@ import { readFileSync, existsSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BRAND_REPO_OWNER, BRAND_REPO_NAME, BRAND_REPO_SLUG, BRAND_REPO_URL, BRAND_REPO_API, BRAND_REPO_ISSUES } from "@shared/brand";
+import {
+  BRAND_REPO_OWNER, BRAND_REPO_NAME, BRAND_REPO_SLUG, BRAND_REPO_URL, BRAND_REPO_API, BRAND_REPO_ISSUES,
+  BRAND_RELEASE_REPO_OWNER, BRAND_RELEASE_REPO_NAME, BRAND_RELEASE_REPO_SLUG, BRAND_RELEASE_REPO_URL,
+} from "@shared/brand";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -66,6 +69,14 @@ console.log("\n── 1. one place says who owns the repository ──");
   ok(/BRAND_REPO_URL = `https:\/\/github\.com\/\$\{BRAND_REPO_SLUG\}`/.test(brand) &&
      /BRAND_REPO_ISSUES = `\$\{BRAND_REPO_URL\}\/issues`/.test(brand),
     "…each built by interpolation, so the owner appears exactly once");
+  // The SECOND repository, and the only other one: the public release
+  // repository, which holds release files and never source. Same discipline.
+  ok(BRAND_RELEASE_REPO_SLUG === `${BRAND_RELEASE_REPO_OWNER}/${BRAND_RELEASE_REPO_NAME}` &&
+     BRAND_RELEASE_REPO_URL === `https://github.com/${BRAND_RELEASE_REPO_SLUG}` &&
+     /BRAND_RELEASE_REPO_URL = `https:\/\/github\.com\/\$\{BRAND_RELEASE_REPO_SLUG\}`/.test(brand),
+    `the public release repository composes the same way (${BRAND_RELEASE_REPO_SLUG})`);
+  ok(BRAND_RELEASE_REPO_SLUG.toLowerCase() !== BRAND_REPO_SLUG.toLowerCase(),
+    "…and is a different repository from the private source one");
 }
 
 console.log("\n── 2. no tracked file names a different owner ──");
@@ -151,7 +162,7 @@ console.log("\n── 2b. and no file invents a DIFFERENT repository for this pr
         // contributing guide, not a claim about where this project lives.
         if (/^(your[-_]|<|\{|ORG$|OWNER$)/i.test(owner)) continue;
         if (!mentionsUs(owner) && !mentionsUs(repo)) continue;
-        if (`${owner}/${repo}` !== BRAND_REPO_SLUG) wrong.push(`${f}:${i + 1} ${owner}/${repo}`);
+        if (`${owner}/${repo}` !== BRAND_REPO_SLUG && `${owner}/${repo}` !== BRAND_RELEASE_REPO_SLUG) wrong.push(`${f}:${i + 1} ${owner}/${repo}`);
       }
       // A link INTO the tree has to name something in it. The host may be the
       // literal github.com or the interpolated BRAND_REPO_URL — the first draft
@@ -163,7 +174,7 @@ console.log("\n── 2b. and no file invents a DIFFERENT repository for this pr
     });
   }
   ok(wrong.length === 0,
-    `every repository named for this project is ${BRAND_REPO_SLUG}${wrong.length ? ` — ${wrong.length} wrong: ` + wrong.slice(0, 5).join(" | ") : ""}`);
+    `every repository named for this project is ${BRAND_REPO_SLUG} or the public ${BRAND_RELEASE_REPO_SLUG}${wrong.length ? ` — ${wrong.length} wrong: ` + wrong.slice(0, 5).join(" | ") : ""}`);
   const dead = linksIn.filter(([, , path]) => !existsSync(join(ROOT, path)));
   ok(dead.length === 0,
     `every /blob/ link into the tree names a file that is in it (${linksIn.length} checked)${dead.length ? " — missing: " + dead.map(([f, l, pp]) => `${f}:${l} ${pp}`).join(" | ") : ""}`);
@@ -171,15 +182,19 @@ console.log("\n── 2b. and no file invents a DIFFERENT repository for this pr
 }
 
 console.log("\n── 3. the runtime readers import it, they do not restate it ──");
-for (const f of ["server/updateService.ts", "client/src/pages/support.tsx", "client/src/pages/license.tsx"]) {
+for (const f of ["server/lib/releaseDownloads.ts", "server/updateService.ts", "client/src/pages/support.tsx", "client/src/pages/license.tsx"]) {
   const body = read(f);
-  ok(/from "@shared\/brand"/.test(body), `${f} imports from @shared/brand`);
+  ok(/from "@shared\/brand"/.test(body) || (f === "server/updateService.ts" && /from "\.\/lib\/releaseDownloads"/.test(body)),
+    `${f} imports from @shared/brand (the update check through server/lib/releaseDownloads.ts)`);
   const hosts = body.split("\n").filter((l) => /\b(github\.com|api\.github\.com)\b/.test(l) && !/^\s*(\/\/|\*)/.test(l));
   ok(hosts.length === 0, `${f} writes no GitHub host of its own${hosts.length ? " — " + hosts[0].trim().slice(0, 70) : ""}`);
 }
 {
   const upd = read("server/updateService.ts");
-  ok(/\$\{BRAND_REPO_API\}\/releases\/latest/.test(upd), "the update check asks BRAND_REPO_API for the latest release");
+  // The private source repository answers a server 404 during the beta; the
+  // check reads latest.json from the public release repository instead.
+  ok(/releaseFileUrl\(LATEST_MANIFEST\)/.test(upd) && !/BRAND_REPO_API/.test(upd),
+    "the update check reads latest.json from the public release repository, never the private one's API");
   const sup = read("client/src/pages/support.tsx");
   ok((sup.match(/href=\{BRAND_REPO_ISSUES\}/g) ?? []).length === 2 && /href=\{BRAND_REPO_WIKI\}/.test(sup),
     "Support links to the shared issues URL (both buttons) and wiki");
@@ -230,7 +245,7 @@ console.log("\n── 4. install.sh carries ONE literal, and passes it on ──
   }
 }
 
-console.log("\n── 5. the MSI fetch resolves the default from source ──");
+console.log("\n── 5. the MSI fetch resolves the default from source — the PUBLIC release repository ──");
 {
   const fam = read("tools/fetch-agent-msi.sh");
   ok(!new RegExp(`EXSIEM_RELEASE_REPO:-[A-Za-z0-9]`).test(fam),
@@ -243,9 +258,11 @@ console.log("\n── 5. the MSI fetch resolves the default from source ──")
       return execFileSync("bash", ["-c", `set -e\nhere='${ROOT}'\n${lines}\necho "$_repo_owner/$_repo_name"`], { encoding: "utf8" }).trim();
     } catch (e: any) { return `__ERR__ ${e.stderr ?? ""}`; }
   })();
-  ok(resolved === BRAND_REPO_SLUG, `the script's own sed resolves to ${BRAND_REPO_SLUG} (got ${resolved})`);
+  // The public release repository: the private source one answers a server
+  // 404 during the beta, so the MSI is downloaded from where CI copies it.
+  ok(resolved === BRAND_RELEASE_REPO_SLUG, `the script's own sed resolves to ${BRAND_RELEASE_REPO_SLUG} (got ${resolved})`);
   // A brand.ts that cannot be read must fail loudly, not silently default to "/".
-  ok(/Could not read BRAND_REPO_OWNER\/BRAND_REPO_NAME/.test(fam) && /exit 1/.test(fam),
+  ok(/Could not read BRAND_RELEASE_REPO_OWNER\/BRAND_RELEASE_REPO_NAME/.test(fam) && /exit 1/.test(fam),
     "…and an unreadable brand.ts exits instead of fetching from \"/\"");
 }
 
@@ -258,9 +275,12 @@ console.log("\n── 6. the metadata and the documented default agree ──");
   const chart = read("deploy/helm/exsiem/Chart.yaml");
   ok((chart.match(new RegExp(BRAND_REPO_URL.replace(/[/.]/g, "\\$&"), "g")) ?? []).length === 3,
     "the Helm chart's home, sources and maintainer URL all match");
-  ok(new RegExp(`^# EXSIEM_RELEASE_REPO=${BRAND_REPO_SLUG}$`, "m").test(read(".env.example")),
-    ".env.example documents the canonical default");
-  ok(read("docs/CONFIGURATION.md").includes(`\`${BRAND_REPO_SLUG}\``),
+  // EXSIEM_RELEASE_REPO defaults to the PUBLIC release repository, not to the
+  // private source repository the other surfaces above name.
+  ok(new RegExp(`^# EXSIEM_RELEASE_REPO=${BRAND_RELEASE_REPO_SLUG}$`, "m").test(read(".env.example")),
+    ".env.example documents the canonical default (the public release repository)");
+  const releaseRepoRow = read("docs/CONFIGURATION.md").split("\n").find((l) => l.startsWith("| `EXSIEM_RELEASE_REPO` |")) ?? "";
+  ok(releaseRepoRow.split("|")[2]?.includes(`\`${BRAND_RELEASE_REPO_SLUG}\``),
     "docs/CONFIGURATION.md's EXSIEM_RELEASE_REPO default matches");
   for (const [name, mod] of [["etw-windows", "agent-addons/etw-windows/go.mod"], ["ebpf-linux", "agent-addons/ebpf-linux/go.mod"]] as const)
     ok(read(mod).startsWith(`module ${BRAND_REPO_URL.replace("https://", "")}/agent-addons/${name}\n`),

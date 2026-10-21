@@ -67,8 +67,9 @@ function extractIfBlock(needle: string): string {
 }
 
 /**
- * The MSI step now branches on the helper's EXIT CODE — 0 cached, 3 skipped
- * (release downloads are off during the private beta), anything else failed —
+ * The MSI step branches on the helper's EXIT CODE — 0 cached, 3 skipped
+ * (release downloads are off on this server), 4 not published yet (no release
+ * on the public repository carries it), anything else failed —
  * so it is a `case`, lifted from its `_msi_rc=0` through the closing `esac`.
  * `local` is dropped: the lifted block runs at top level here.
  */
@@ -163,8 +164,11 @@ ${msiBlock.replace(/^\s+/, "")}
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-console.log("\n=== a fetch skipped during the private beta is a skip, not a failure ===");
-{
+console.log("\n=== 'switched off' (exit 3) and 'not published yet' (exit 4) are skips, not failures ===");
+for (const [code, said, want] of [
+  [3, "Not fetched: release downloads are switched off on this server", /\[STATUS\].*skipped — release downloads are off/],
+  [4, "Not published yet: no release on the public repository carries the MSI", /\[STATUS\].*not published yet/],
+] as const) {
   const dir = mkdtempSync(join(tmpdir(), "msi-skip-"));
   try {
     writeFileSync(join(dir, "sudo"), `#!/usr/bin/env bash
@@ -175,8 +179,8 @@ exec "$@"
     chmodSync(join(dir, "sudo"), 0o755);
     mkdirSync(join(dir, "tools"), { recursive: true });
     writeFileSync(join(dir, "tools", "fetch-agent-msi.sh"), `#!/usr/bin/env bash
-echo "Not fetched: ExSIEM is in private beta"
-exit 3
+echo "${said}"
+exit ${code}
 `);
     chmodSync(join(dir, "tools", "fetch-agent-msi.sh"), 0o755);
     const prog = `#!/usr/bin/env bash
@@ -191,7 +195,7 @@ ${msiBlock.replace(/^\s+/, "")}
 `;
     writeFileSync(join(dir, "run.sh"), prog);
     const out = execFileSync("bash", [join(dir, "run.sh")], { encoding: "utf8" });
-    ok(/\[STATUS\].*skipped during the private beta/.test(out), "exit 3 prints a status line saying it was skipped");
+    ok(want.test(out), `exit ${code} prints a status line saying what happened (${out.trim().split("\n").pop()})`);
     ok(!/\[OK\]/.test(out) && !/\[WARN\]/.test(out), "…neither a green tick nor a warning about a failed download");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

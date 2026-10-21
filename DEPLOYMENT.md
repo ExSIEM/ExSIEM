@@ -206,8 +206,10 @@ with a rollback point taken first (`sudo exsiem-rollback <timestamp>`).
 **During the private beta** the repository is private and `exsiem-update` cannot
 pull it by itself: `git pull` in the clone you installed from, then
 `sudo exsiem-update --source /path/to/that/clone`. Nothing else it does needs
-GitHub — the Windows `.exe` is rebuilt from the public Node runtime, and the MSI
-fetch is skipped until releases start after the beta.
+the private repository — the Windows `.exe` is rebuilt from the public Node
+runtime, and the MSI comes from ExSIEM's public release repository
+([`Arkus626/EXSIEM-Agents`](https://github.com/Arkus626/EXSIEM-Agents), release
+files only, no token), reported as *not published yet* until CI has signed one.
 
 The version it prints at the end is the version the server **actually served**,
 polled until the new process is up — not read once after a fixed sleep, which
@@ -269,19 +271,21 @@ bash tools/fetch-node-dist.sh    # caches node-<version>-win-x64.zip + SHASUMS25
 ```
 
 **Step 0b — only if you need the MSI** (GPO/SCCM rollouts that require an
-`.msi`). That package *is* built by CI and attached to each GitHub Release, and
-the server cannot build it. `install.sh` installs `msitools` with the other base
+`.msi`). That package *is* built by CI, attached to each GitHub Release and
+copied to the public release repository `Arkus626/EXSIEM-Agents`, and the
+server cannot build it. `install.sh` installs `msitools` with the other base
 tools and both `install.sh` and `exsiem-update` fetch the package for you on an
 internet-connected host, so an ordinary install or upgrade needs none of the
 commands below. They are the fallback for an air-gapped host, or a repair.
 
-**During the private beta there is no release to fetch it from**: the
-repository is private, so the fetch is switched off (`BRAND_RELEASE_DOWNLOADS`
-in `shared/brand.ts`) and `install.sh`/`exsiem-update` report it as skipped. Use
-the `.exe` (Step 0), or cache a package you were given with `--from`:
+**Until CI has published a signed MSI there** (it needs your code-signing
+certificate — see the signing note below), `install.sh`/`exsiem-update` report
+it as *not published yet* and the Agents page serves the `.exe` (Step 0). The
+fetch needs no token: the release repository is public, and ExSIEM's own
+repository, private during the beta, is never downloaded from.
 
 ```bash
-bash tools/fetch-agent-msi.sh                        # from the release for this VERSION
+bash tools/fetch-agent-msi.sh                        # from the public release repository
 bash tools/fetch-agent-msi.sh --from ./ExSIEMAgent-1.29.7.msi   # air-gapped: a file you carried in
 sudo apt install msitools                            # only if the updater could not
 systemctl restart exsiem

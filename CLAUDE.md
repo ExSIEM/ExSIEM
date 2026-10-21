@@ -48,14 +48,21 @@ depend on downloading from it:
   sources (the Windows `.exe` is built from the public nodejs.org runtime).
 - Install from a clone (`git clone` with beta access, then `sudo bash install.sh`);
   update from one (`sudo exsiem-update --source <clone>`).
-- Anything that reaches for the repository's releases — the MSI fetch, the
-  "newer version" check, the `curl … raw.githubusercontent.com … | sudo bash`
-  one-liner — stays in the code **for after the beta**, behind
-  `BRAND_RELEASE_DOWNLOADS` in `shared/brand.ts` (`false` now; one per-server
-  override, `EXSIEM_RELEASE_DOWNLOADS`). Write new features that way too.
-- When the beta ends, flip that one constant and the docs' "after the private
-  beta" notes; `tests/nothing-is-downloaded-from-the-private-repository.test.ts`
-  lists what to re-check.
+- What a server **downloads** — the signed Windows MSI, the signed add-ons, and
+  `latest.json` for the "newer version" check — comes from the **public release
+  repository** `Arkus626/EXSIEM-Agents`, named once in `shared/brand.ts`
+  (`BRAND_RELEASE_REPO_*`). `.github/workflows/publish-public-release.yml` copies
+  an allow-list of each release's files there. It holds release **files** — never
+  source, never release notes. A new downloadable file is added to that
+  allow-list; nothing else goes there.
+- New code that downloads uses `releaseFileUrl()` and honours
+  `releaseDownloadsEnabled()` (`server/lib/releaseDownloads.ts`;
+  `EXSIEM_RELEASE_DOWNLOADS=off` turns it off per server) — never `BRAND_REPO_API`
+  or the private slug.
+- The `curl … raw.githubusercontent.com … | sudo bash` one-liner stays marked
+  "after the private beta" in the docs. When the beta ends, unmark it;
+  `tests/nothing-is-downloaded-from-the-private-repository.test.ts` lists what to
+  re-check.
 
 ## Which document owns what
 

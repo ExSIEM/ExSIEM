@@ -16,8 +16,10 @@ import { withSseSessionCheck, platformSseAuth } from "./liveLogBus";
 import { storage } from "./storage";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
 import { createChildLogger } from "./logger";
-import { BRAND_REPO_API } from "@shared/brand";
-import { PRIVATE_BETA_UPDATE_NOTE, releaseDownloadsEnabled } from "./lib/releaseDownloads";
+import {
+  LATEST_MANIFEST, NOT_PUBLISHED_NOTE, PRIVATE_BETA_UPDATE_NOTE, RELEASE_DOWNLOADS_OFF_NOTE,
+  parseLatestManifest, releaseDownloadsEnabled, releaseFileUrl,
+} from "./lib/releaseDownloads";
 
 const log = createChildLogger("update-service");
 
@@ -130,14 +132,11 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
     };
   }
 
-  // PRIVATE BETA: the repository is private, so its releases API answers an
-  // unauthenticated server 404 — which this used to log every six hours as if
-  // something were broken. Nothing is asked of GitHub until release downloads
-  // are switched on (shared/brand.ts); the Update Center says how to update.
+  // Nothing is asked of GitHub when this server has release downloads off.
   if (!releaseDownloadsEnabled()) {
     const status: UpdateStatus = {
       currentVersion, latestVersion: null, updateAvailable: false, checkedAt,
-      releaseNotes: null, releaseUrl: null, channel: "unknown", note: PRIVATE_BETA_UPDATE_NOTE,
+      releaseNotes: null, releaseUrl: null, channel: "unknown", note: RELEASE_DOWNLOADS_OFF_NOTE,
     };
     cachedUpdateStatus = status;
     return status;
@@ -147,42 +146,43 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
   let releaseNotes: string | null = null;
   let releaseUrl: string | null = null;
   let updateAvailable = false;
+  let note: string | undefined;
 
+  // From the PUBLIC release repository's newest release — never ExSIEM's own
+  // repository, which is private during the beta and answered this check a
+  // 404 every six hours (shared/brand.ts). A plain file download, not the
+  // releases API, so a fleet behind one address shares no API rate limit.
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10_000);
 
     let response: Response;
     try {
-      response = await fetch(
-        `${BRAND_REPO_API}/releases/latest`,
-        {
-          signal: controller.signal,
-          headers: {
-            "User-Agent": "ExSIEM-UpdateChecker/2.0",
-          },
-        }
-      );
+      response = await fetch(releaseFileUrl(LATEST_MANIFEST), {
+        signal: controller.signal,
+        headers: { "User-Agent": "ExSIEM-UpdateChecker/3.0" },
+      });
     } finally {
       clearTimeout(timer);
     }
 
-    if (!response.ok) {
-      log.warn(`GitHub releases API returned ${response.status}`);
+    if (response.status === 404) {
+      // Not a fault: nothing has been published yet. Said, not logged as one.
+      note = NOT_PUBLISHED_NOTE;
+    } else if (!response.ok) {
+      log.warn(`The public release repository answered ${response.status} for ${LATEST_MANIFEST}`);
     } else {
-      const data = (await response.json()) as {
-        tag_name?: string;
-        body?: string;
-        html_url?: string;
-      };
-
-      if (data.tag_name) {
-        latestVersion = data.tag_name.replace(/^v/, "");
-        releaseNotes = data.body ?? null;
-        releaseUrl = data.html_url ?? null;
-        updateAvailable =
-          currentVersion !== "unknown" &&
-          isNewerVersion(latestVersion, currentVersion);
+      const manifest = parseLatestManifest(await response.text());
+      if (!manifest) {
+        log.warn(`${LATEST_MANIFEST} on the public release repository is not a version manifest — ignored`);
+      } else {
+        latestVersion = manifest.version;
+        releaseNotes = manifest.notes ?? null;
+        releaseUrl = manifest.releaseUrl ?? null;
+        updateAvailable = currentVersion !== "unknown" && isNewerVersion(latestVersion, currentVersion);
+        // The check can see a newer version; fetching it still needs the
+        // source, which is private during the beta.
+        if (updateAvailable) note = PRIVATE_BETA_UPDATE_NOTE;
       }
     }
   } catch (err: any) {
@@ -197,6 +197,7 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
     releaseUrl,
     checkedAt,
     channel: latestVersion ? "stable" : "unknown",
+    ...(note ? { note } : {}),
   };
 
   cachedUpdateStatus = status;

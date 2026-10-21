@@ -72,7 +72,7 @@ import { tmpdir } from "os";
 import { dirname as pathDirname, join as pathJoin, resolve as pathResolve } from "path";
 import { fileURLToPath } from "url";
 import { AGENT_VERSION } from "./agentInstaller";
-import { PRIVATE_BETA_MSI_NOTE, releaseDownloadsEnabled } from "./lib/releaseDownloads";
+import { msiNotCachedNote } from "./lib/releaseDownloads";
 
 /** Properties the server is permitted to bake. Anything else is refused. Must
  *  equal the EXSIEM_* properties packaging/msi/ExSIEMAgent.wxs declares —
@@ -188,11 +188,10 @@ export function windowsMsiCapability(): WindowsMsiCapability {
   if (!msi) {
     return {
       available: false, bakeable: false, version, filename, ...publisher,
-      // During the private beta there is no release to fetch it from, and
-      // "run the fetch script" would send the operator after a 404.
-      reason: releaseDownloadsEnabled()
-        ? `${filename} is not cached on this server. Run \`bash tools/fetch-agent-msi.sh\` (or \`sudo exsiem-update\`) on the server, or set EXSIEM_AGENT_DIST_DIR.`
-        : `${filename} is not cached on this server. ${PRIVATE_BETA_MSI_NOTE}`,
+      // Where it comes from (the public release repository), that it appears
+      // there once CI signs it, and what works meanwhile — not a bare "run the
+      // fetch script" that answers "not published yet".
+      reason: `${filename} is not cached on this server (EXSIEM_AGENT_DIST_DIR). ${msiNotCachedNote()}`,
     };
   }
   const tools = msitoolsAvailable();

@@ -27,6 +27,15 @@
  * the tag it just created. This pins that, and pins the verification too — an
  * upload's exit code is not proof the asset is on the release.
  *
+ * AND THEN TO WHERE A SERVER CAN SEE THEM. ExSIEM's own repository is private
+ * during the beta, so its release assets answer an unauthenticated server 404:
+ * attaching the MSI and the add-ons here put them where no server could reach
+ * them. publish-public-release.yml copies them on to the PUBLIC release
+ * repository (shared/brand.ts BRAND_RELEASE_REPO_*). It is an uploader of a
+ * different kind — it writes to that repository, with its own token, and
+ * holds only `contents: read` here — so it is held to its own rules below,
+ * not to the attachers'.
+ *
  * Run: npx tsx tests/release-assets-reach-the-release.test.ts
  */
 import { load as loadYaml } from "js-yaml";
@@ -49,11 +58,20 @@ const releaseYml = read("release.yml");
 // ── Which workflows put assets on a release? Discovered, not listed ──────────
 // A hard-coded list would go stale the day a third asset workflow is added —
 // and the failure it would miss is silent by construction.
-const uploaders = readdirSync(WF_DIR)
+const allUploaders = readdirSync(WF_DIR)
   .filter((f) => /\.ya?ml$/.test(f) && f !== "release.yml")
   .filter((f) => /gh release upload/.test(read(f)));
+// Which repository each one writes to, read from its upload lines: an ATTACHER
+// writes to this repository's release; the PUBLISHER writes to the public
+// release repository. A file that does both, or neither, is refused below.
+const uploadRepos = (f: string) => read(f).split("\n").join(" ").match(/gh release upload[^\n]*?--repo "\$(\w+)"/g) ?? [];
+const writesTo = (f: string, v: string) => uploadRepos(f).some((m) => m.includes(`"$${v}"`));
+const uploaders = allUploaders.filter((f) => writesTo(f, "GITHUB_REPOSITORY") && !writesTo(f, "PUBLIC_REPO"));
+const publishers = allUploaders.filter((f) => writesTo(f, "PUBLIC_REPO") && !writesTo(f, "GITHUB_REPOSITORY"));
 
 console.log("\n── every workflow that attaches release assets is CALLED by release.yml ──");
+ok(allUploaders.every((f) => uploaders.includes(f) || publishers.includes(f)),
+  `every uploader writes to exactly one of this repository or the public release repository (${allUploaders.filter((f) => !uploaders.includes(f) && !publishers.includes(f)).join(", ") || "all do"})`);
 ok(uploaders.length >= 2,
   `found ${uploaders.length} workflow(s) that run \`gh release upload\`: ${uploaders.join(", ") || "none"}`);
 
@@ -92,8 +110,8 @@ console.log("\n── release.yml hands over the tag it actually created ──"
     "…and whether it skipped, so the asset jobs do not attach to a release this run did not cut");
 
   const callers = [...releaseYml.matchAll(/uses:\s*\.\/\.github\/workflows\/([\w.-]+)/g)].map((m) => m[1]);
-  ok(callers.length === uploaders.length,
-    `release.yml calls every uploader (${callers.length} call(s) for ${uploaders.length} uploader(s))`);
+  ok(callers.length === uploaders.length + publishers.length,
+    `release.yml calls every uploader (${callers.length} call(s) for ${uploaders.length} attacher(s) + ${publishers.length} publisher(s))`);
 
   // Read the PARSED job, not a window of text around the `uses:` line. A
   // character slice spanning two adjacent jobs is how an assertion keeps
@@ -116,6 +134,52 @@ console.log("\n── release.yml hands over the tag it actually created ──"
       `${wf}: job "${jobName}" does not run when the release job skipped — got ${JSON.stringify(job.if)}`);
     ok(job.permissions?.contents === "write",
       `${wf}: job "${jobName}" grants contents: write — a reusable workflow cannot exceed its caller's permissions`);
+  }
+}
+
+console.log("\n── the release files reach the PUBLIC release repository, where a server can see them ──");
+{
+  ok(publishers.length === 1, `exactly one workflow publishes to the public release repository (${publishers.join(", ") || "none"})`);
+  const jobs: Record<string, any> = ((loadYaml(releaseYml) as any)?.jobs ?? {});
+  for (const wf of publishers) {
+    const src = read(wf);
+    ok(/workflow_call:/.test(src) && /release_tag:/.test(src) && !/^\s*release:\s*$/m.test(src) && !/workflow_dispatch/.test(src),
+      `${wf}: is only ever CALLED with a release tag — no release trigger, no dispatch`);
+    ok(/BRAND_RELEASE_REPO_OWNER/.test(src) && /shared\/brand\.ts/.test(src),
+      `${wf}: reads the public repository from shared/brand.ts rather than restating it`);
+    ok(/must name the separate public release repository/.test(src),
+      `${wf}: refuses a brand.ts that names THIS repository as the public one`);
+    ok(/gh release view "\$RELEASE_TAG" --repo "\$PUBLIC_REPO" --json assets/.test(src),
+      `${wf}: reads the PUBLIC release back after uploading — an exit code is not proof`);
+    // latest.json must be IN THE UPLOAD, not merely named somewhere in the file:
+    // a file-wide match stayed green with it dropped from the upload (proved).
+    const pubSteps: any[] = Object.values(((loadYaml(src) as any)?.jobs ?? {})).flatMap((j: any) => j?.steps ?? []);
+    const uploadRun = String(pubSteps.find((s) => /gh release upload [^\n]*--repo "\$PUBLIC_REPO"/.test(String(s?.run ?? "")))?.run ?? "");
+    const uploadLine = /gh release upload [^\n]*--repo "\$PUBLIC_REPO"[^\n]*/.exec(uploadRun)?.[0] ?? "";
+    const arrayName = /"\$\{(\w+)\[@\]\}"/.exec(uploadLine)?.[1];
+    const uploaded = arrayName ? (new RegExp(`^\\s*${arrayName}=\\(([^)]*)\\)`, "m").exec(uploadRun)?.[1] ?? "") : uploadLine;
+    ok(/(^|\s)latest\.json(\s|$)/.test(uploaded),
+      `${wf}: uploads latest.json, the version every server's Update Center reads (uploads: ${uploaded.trim() || "nothing found"})`);
+    const verifyRun = String(pubSteps.find((s) => /--repo "\$PUBLIC_REPO" --json assets/.test(String(s?.run ?? "")))?.run ?? "");
+    ok(/for f in [^\n;]*latest\.json/.test(verifyRun), `${wf}: …and checks it is on the public release afterwards`);
+    // An allow-list of release files, never source.
+    ok(/case "\$name" in\s*\n\s*ExSIEMAgent-\*\.msi\|/.test(src) && /not on the allow-list/.test(src) && !/--archive/.test(src),
+      `${wf}: copies an allow-list of release files and never a source archive`);
+    const entry = Object.entries(jobs).find(([, j]: [string, any]) => typeof j?.uses === "string" && j.uses.endsWith(`/${wf}`));
+    ok(!!entry, `${wf}: release.yml has a job whose \`uses:\` names it`);
+    if (!entry) continue;
+    const [jobName, job] = entry as [string, any];
+    const needs = Array.isArray(job.needs) ? job.needs : [job.needs].filter(Boolean);
+    const attachJobs = Object.entries(jobs).filter(([, j]: [string, any]) => typeof j?.uses === "string" && uploaders.some((u) => j.uses.endsWith(`/${u}`))).map(([n]) => n);
+    ok(needs.includes("release") && attachJobs.every((n) => needs.includes(n)),
+      `${wf}: job "${jobName}" runs after the release AND every asset job, so it publishes what they attached (needs: ${JSON.stringify(job.needs)})`);
+    const cond = String(job.if ?? "");
+    ok(/!cancelled\(\)/.test(cond) && /needs\.release\.result == 'success'/.test(cond) && /needs\.release\.outputs\.skip == 'false'/.test(cond),
+      `${wf}: job "${jobName}" runs whatever the asset jobs concluded (an unsigned MSI is refused by design), but only for a release this run cut — got ${JSON.stringify(job.if)}`);
+    ok(job.permissions?.contents === "read",
+      `${wf}: job "${jobName}" grants contents: READ — it writes to another repository with its own token, never to this one`);
+    ok(/secrets\.EXSIEM_RELEASES_TOKEN/.test(String(job.secrets?.EXSIEM_RELEASES_TOKEN ?? "")),
+      `${wf}: job "${jobName}" hands over EXSIEM_RELEASES_TOKEN, the only credential that can write to the public repository`);
   }
 }
 

@@ -1,0 +1,312 @@
+name: Publish to the public release repository
+
+# Copies a release's DOWNLOADABLE files from this (private) repository to the
+# PUBLIC release repository named in shared/brand.ts (BRAND_RELEASE_REPO_*),
+# and writes `latest.json` there — the version every ExSIEM server's Update
+# Center compares against.
+#
+# WHY. ExSIEM's own repository is private during the beta, so its release
+# assets, its releases API and raw.githubusercontent.com all answer an
+# unauthenticated server 404. A server that fetched the Windows MSI or checked
+# for a newer version from here could never succeed. The public repository
+# holds release FILES only and NEVER source:
+#
+#   ExSIEMAgent-<agent>.msi + .sha256      the signed Windows MSI (only ever a
+#                                          signed one: agent-msi.yml refuses to
+#                                          attach an unsigned package, and this
+#                                          copies what the release carries)
+#   exsiem-ktel-*, SHA256SUMS(.sig/.pem),  the signed kernel-telemetry add-ons
+#   addons-manifest.json(.sig/.pem)        and their cosign signatures
+#   latest.json                            version, tag, date, agent version
+#
+# An ALLOW-LIST, not a deny-list: a file added to the private release later
+# is not published until it is named here. Release notes are NOT copied — a
+# CHANGELOG entry can describe a security fix in detail before customers have
+# taken it — the public release says the version, the date and the files.
+#
+# CALLED by release.yml after the release and both asset jobs (it runs even
+# when an asset job failed, and publishes what the release carries). Like the
+# asset workflows it re-proves release.yml's provenance, word for word, before
+# it writes anything (tests/release-upload-authority.test.ts). It writes ONLY
+# to the public repository, with EXSIEM_RELEASES_TOKEN — a fine-grained token
+# with Contents read/write on that repository and nothing else — so this job
+# holds `contents: read` here, not write.
+#
+# Without the secret it publishes nothing, says so in the run summary, and
+# succeeds: a release is not failed for want of a token the owner has not
+# created yet. Setup: docs/CONFIGURATION.md → "The public release repository".
+
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "The tag release.yml just cut (v<X.Y.Z>)"
+        required: true
+        type: string
+    secrets:
+      EXSIEM_RELEASES_TOKEN:
+        description: "Fine-grained token: Contents read/write on the public release repository only"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: inputs.release_tag != ''
+    runs-on: ubuntu-latest
+    # The same deployment environment as every other release write, so the
+    # owner's required reviewers and main-only rule stand in front of it too.
+    environment: release
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.release_tag }}
+          persist-credentials: false
+
+      - name: Is the public repository's token configured?
+        id: token
+        env:
+          PUBLIC_TOKEN: ${{ secrets.EXSIEM_RELEASES_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${PUBLIC_TOKEN:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::EXSIEM_RELEASES_TOKEN is not set, so nothing was published to the public release repository (servers cannot see this release yet). See docs/CONFIGURATION.md, 'The public release repository'."
+            {
+              echo "### Public release repository: not published"
+              echo ""
+              echo "The repository secret \`EXSIEM_RELEASES_TOKEN\` is not set. Create a fine-grained token with **Contents: read and write** on the public release repository only, add it as that secret, and the next release publishes there."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Read the public release repository from shared/brand.ts
+        if: steps.token.outputs.enabled == 'true'
+        id: repo
+        run: |
+          set -euo pipefail
+          # The one place a repository is named; read, never restated here.
+          owner="$(sed -nE 's/^export const BRAND_RELEASE_REPO_OWNER = "([^"]+)";.*/\1/p' shared/brand.ts | head -1)"
+          name="$(sed -nE 's/^export const BRAND_RELEASE_REPO_NAME = "([^"]+)";.*/\1/p' shared/brand.ts | head -1)"
+          if [ -z "$owner" ] || [ -z "$name" ]; then
+            echo "::error::could not read BRAND_RELEASE_REPO_OWNER/NAME from shared/brand.ts"
+            exit 1
+          fi
+          slug="$owner/$name"
+          # Never this repository: the point is that the private one is not where servers look.
+          if [ "$(printf '%s' "$slug" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')" ]; then
+            echo "::error::BRAND_RELEASE_REPO_* names this repository ($slug) — it must name the separate public release repository"
+            exit 1
+          fi
+          echo "slug=$slug" >> "$GITHUB_OUTPUT"
+          echo "Public release repository: $slug"
+
+      - name: Prove the target release carries release.yml's provenance
+        if: steps.token.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          # ── The release.yml provenance rule, re-proved at the write boundary ──
+          # Everything release.yml establishes before it cuts a tag is established
+          # again here, from the API, before this job's `contents: write` is used
+          # to REPLACE an asset on a release people already trust. The caller
+          # supplies one thing — the tag — and not one fact below is taken from it.
+          [ -n "${RELEASE_TAG:-}" ] || { echo "::error::No release tag to attach to"; exit 1; }
+
+          # (0) The tag names a version. A free-form string is not a release tag.
+          case "$RELEASE_TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::release tag '$RELEASE_TAG' is not v<X.Y.Z> — refusing to write release assets"; exit 1 ;;
+          esac
+
+          # (1) The tag exists and resolves to a commit. An annotated tag points at
+          #     a tag object, so dereference one more hop.
+          ref_json="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG")" || {
+            echo "::error::tag $RELEASE_TAG does not exist in $GITHUB_REPOSITORY"; exit 1; }
+          obj_type="$(printf '%s' "$ref_json" | jq -r '.object.type')"
+          TAG_SHA="$(printf '%s' "$ref_json" | jq -r '.object.sha')"
+          if [ "$obj_type" = "tag" ]; then
+            TAG_SHA="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$TAG_SHA" --jq '.object.sha')"
+          fi
+          [ -n "$TAG_SHA" ] && [ "$TAG_SHA" != "null" ] || { echo "::error::could not resolve $RELEASE_TAG to a commit"; exit 1; }
+          echo "$RELEASE_TAG → $TAG_SHA"
+
+          # (2) That commit is on the DEFAULT BRANCH. `compare` answers `identical`
+          #     or `behind` for an ancestor of the branch head, and `ahead`/
+          #     `diverged` for a commit that lives only on some other ref — which
+          #     is the exact shape of the bypass this check refuses.
+          DEFAULT_BRANCH="$(gh api "repos/$GITHUB_REPOSITORY" --jq '.default_branch')"
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$DEFAULT_BRANCH...$TAG_SHA" --jq '.status')"
+          case "$status" in
+            identical|behind) echo "$TAG_SHA is on $DEFAULT_BRANCH ($status)" ;;
+            *) echo "::error::$TAG_SHA is not on $DEFAULT_BRANCH (compare status '$status') — a release asset may only be built from the default branch"; exit 1 ;;
+          esac
+
+          # (3) That EXACT commit has a successful push-triggered run of every
+          #     workflow a release is gated on. head_sha is an exact match, not a
+          #     branch, so the run must be for this commit; event=push excludes a
+          #     pull_request run over the same tree, which executes with a fork's
+          #     permissions and is not the gate the default branch is held to.
+          #     platform-gates.yml is in this list because the Windows agent and
+          #     installer behaviour it proves cannot be established on Linux
+          #     (audit M-11) — and this job is publishing exactly that package.
+          for wf in ci.yml platform-gates.yml; do
+            count="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?head_sha=$TAG_SHA&status=success&event=push&per_page=1" --jq '.total_count')"
+            echo "Successful push-triggered $wf runs for $TAG_SHA: ${count:-0}"
+            if [ "${count:-0}" -lt 1 ]; then
+              echo "::error::no successful push-triggered $wf run exists for $TAG_SHA — a release asset must come from a commit that passed every release gate"
+              exit 1
+            fi
+          done
+
+          # (4) The tag is SOURCE-DERIVED rather than a caller's choice: it must
+          #     equal v<version> as package.json and VERSION spell it AT THAT
+          #     COMMIT. tools/release-notes.mjs writes both in one pass, so the
+          #     two disagreeing means a hand-cut version — which has broken main
+          #     three times already.
+          pkg_version="$(gh api "repos/$GITHUB_REPOSITORY/contents/package.json?ref=$TAG_SHA" -H "Accept: application/vnd.github.raw" | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')"
+          file_version="$(gh api "repos/$GITHUB_REPOSITORY/contents/VERSION?ref=$TAG_SHA" -H "Accept: application/vnd.github.raw" | tr -d '[:space:]')"
+          if [ "$pkg_version" != "$file_version" ]; then
+            echo "::error::at $TAG_SHA package.json says $pkg_version but VERSION says $file_version — the release surfaces disagree"
+            exit 1
+          fi
+          if [ "v$pkg_version" != "$RELEASE_TAG" ]; then
+            echo "::error::tag $RELEASE_TAG is not v$pkg_version, the version committed at $TAG_SHA — the tag is not a free choice"
+            exit 1
+          fi
+
+          # (5) The release exists, is published, and carries notes — release.yml's
+          #     own rule that a release nobody can read back is not a release.
+          rel_json="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,body)" || {
+            echo "::error::no release exists for $RELEASE_TAG"; exit 1; }
+          [ "$(printf '%s' "$rel_json" | jq -r '.isDraft')" = "false" ] || { echo "::error::$RELEASE_TAG is a draft release"; exit 1; }
+          [ -n "$(printf '%s' "$rel_json" | jq -r '.body' | tr -d '[:space:]')" ] || {
+            echo "::error::$RELEASE_TAG carries no release notes — cut the version with tools/release-notes.mjs, which writes the CHANGELOG section"; exit 1; }
+
+          echo "$RELEASE_TAG is a published release at $TAG_SHA, on $DEFAULT_BRANCH, with green release gates and notes — the asset write may proceed"
+
+      - name: Collect the release files (an allow-list, never source)
+        if: steps.token.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > private-assets.txt
+          : > publish.txt
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            case "$name" in
+              ExSIEMAgent-*.msi|ExSIEMAgent-*.msi.sha256|exsiem-ktel-*|SHA256SUMS|SHA256SUMS.sig|SHA256SUMS.pem|addons-manifest.json|addons-manifest.json.sig|addons-manifest.json.pem)
+                printf '%s\n' "$name" >> publish.txt ;;
+              *) echo "not published (not on the allow-list): $name" ;;
+            esac
+          done < private-assets.txt
+          while IFS= read -r name; do
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir out --pattern "$name" --clobber
+          done < publish.txt
+          # An MSI is published only beside a sidecar that matches it — the
+          # check tools/fetch-agent-msi.sh makes on every server, made once here.
+          shopt -s nullglob
+          for msi in out/ExSIEMAgent-*.msi; do
+            [ -f "$msi.sha256" ] || { echo "::error::$(basename "$msi") has no .sha256 sidecar on $RELEASE_TAG — refusing to publish it"; exit 1; }
+            want="$(awk '{print tolower($1)}' "$msi.sha256")"
+            got="$(sha256sum "$msi" | awk '{print $1}')"
+            [ "$want" = "$got" ] || { echo "::error::$(basename "$msi") does not match its .sha256 sidecar — refusing to publish it"; exit 1; }
+          done
+          echo "Files to publish:"; ls -la out
+
+      - name: Write latest.json and the public release notes
+        if: steps.token.outputs.enabled == 'true'
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          PUBLIC_REPO: ${{ steps.repo.outputs.slug }}
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          AGENT_VERSION="$(sed -nE 's/^export const AGENT_VERSION = "([^"]+)";.*/\1/p' server/agentInstaller.ts | head -1)"
+          # The date the CHANGELOG gives this version, so the manifest says when
+          # it was cut rather than when this job happened to run.
+          DATE="$(sed -nE "s/^## \\[${VERSION//./\\.}\\] - ([0-9]{4}-[0-9]{2}-[0-9]{2}).*/\\1/p" CHANGELOG.md | head -1)"
+          export VERSION AGENT_VERSION DATE
+          node <<'NODE'
+          const fs = require("fs");
+          const crypto = require("crypto");
+          const { RELEASE_TAG, VERSION, AGENT_VERSION, DATE, PUBLIC_REPO } = process.env;
+          const files = fs.readdirSync("out").sort().map((name) => ({
+            name,
+            sha256: crypto.createHash("sha256").update(fs.readFileSync(`out/${name}`)).digest("hex"),
+          }));
+          const releaseUrl = `https://github.com/${PUBLIC_REPO}/releases/tag/${RELEASE_TAG}`;
+          const notes = `ExSIEM ${VERSION}${DATE ? ` (${DATE})` : ""}. Full release notes are in the ExSIEM repository.`;
+          const manifest = {
+            product: "ExSIEM", version: VERSION, tag: RELEASE_TAG,
+            publishedAt: new Date().toISOString(), ...(DATE ? { releasedOn: DATE } : {}),
+            agentVersion: AGENT_VERSION || undefined, notes, releaseUrl, files,
+          };
+          fs.writeFileSync("latest.json", JSON.stringify(manifest, null, 2) + "\n");
+          const lines = [notes, "", "Files on this release (sha256):", ""];
+          for (const f of files) lines.push(`- \`${f.name}\` — \`${f.sha256}\``);
+          if (!files.length) lines.push("- (none yet — the Windows MSI appears here once CI signs it)");
+          fs.writeFileSync("PUBLIC_NOTES.md", lines.join("\n") + "\n");
+          NODE
+          echo "--- latest.json ---"; cat latest.json
+
+      - name: Publish to the public repository
+        if: steps.token.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.EXSIEM_RELEASES_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          PUBLIC_REPO: ${{ steps.repo.outputs.slug }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(out/* latest.json)
+          if gh release view "$RELEASE_TAG" --repo "$PUBLIC_REPO" >/dev/null 2>&1; then
+            echo "$RELEASE_TAG is already on $PUBLIC_REPO — replacing its files"
+            gh release edit "$RELEASE_TAG" --repo "$PUBLIC_REPO" --notes-file PUBLIC_NOTES.md
+          else
+            target="$(gh api "repos/$PUBLIC_REPO" --jq '.default_branch')"
+            gh release create "$RELEASE_TAG" --repo "$PUBLIC_REPO" --target "$target" \
+              --title "ExSIEM $RELEASE_TAG" --notes-file PUBLIC_NOTES.md --latest=false
+          fi
+          # --clobber: a re-run replaces what it uploaded before.
+          gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$PUBLIC_REPO" --clobber
+          # "Latest" is what every server reads latest.json from, so it goes to
+          # the highest version on the repository — never to a re-published older one.
+          newest="$(gh release list --repo "$PUBLIC_REPO" --limit 200 --json tagName --jq '.[].tagName' | grep -E '^v[0-9]+[.][0-9]+[.][0-9]+$' | sort -V | tail -1)"
+          if [ "$newest" = "$RELEASE_TAG" ]; then
+            gh release edit "$RELEASE_TAG" --repo "$PUBLIC_REPO" --latest
+            echo "$RELEASE_TAG is the latest release on $PUBLIC_REPO"
+          else
+            echo "$RELEASE_TAG published; $newest stays the latest on $PUBLIC_REPO"
+          fi
+
+      - name: Verify the files are on the public release
+        if: steps.token.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.EXSIEM_RELEASES_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          PUBLIC_REPO: ${{ steps.repo.outputs.slug }}
+        run: |
+          set -euo pipefail
+          gh release view "$RELEASE_TAG" --repo "$PUBLIC_REPO" --json assets --jq '.assets[].name' > public-assets.txt
+          echo "Assets on $PUBLIC_REPO $RELEASE_TAG:"; cat public-assets.txt
+          shopt -s nullglob
+          for f in latest.json out/*; do
+            grep -qxF "$(basename "$f")" public-assets.txt || { echo "::error::$(basename "$f") is NOT on $PUBLIC_REPO $RELEASE_TAG after upload"; exit 1; }
+          done
+          {
+            echo "### Published to $PUBLIC_REPO"
+            echo ""
+            sed 's/^/- /' public-assets.txt
+          } >> "$GITHUB_STEP_SUMMARY"

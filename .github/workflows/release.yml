@@ -355,3 +355,25 @@ jobs:
     uses: ./.github/workflows/agent-addons.yml
     with:
       release_tag: ${{ needs.release.outputs.tag }}
+
+  # ── The public release repository ───────────────────────────────────────────
+  # ExSIEM's own repository is private during the beta, so nothing a server
+  # downloads may live on its releases (they answer an unauthenticated server
+  # 404). This copies the allow-listed files the release now carries — the
+  # signed MSI, the signed add-ons — to the public release repository named in
+  # shared/brand.ts, with `latest.json` for the Update Center. It runs after
+  # both asset jobs WHATEVER they concluded (an unsigned MSI is refused, by
+  # design, and the add-ons can still be published), re-proves provenance like
+  # them, and writes only to the public repository with its own token. Without
+  # EXSIEM_RELEASES_TOKEN it publishes nothing and says so.
+  publish-public-release:
+    needs: [release, attach-agent-msi, attach-agent-addons]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.skip == 'false' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/publish-public-release.yml
+    with:
+      release_tag: ${{ needs.release.outputs.tag }}
+    secrets:
+      EXSIEM_RELEASES_TOKEN: ${{ secrets.EXSIEM_RELEASES_TOKEN }}
