@@ -44,7 +44,7 @@ production code paths end-to-end):
 Which of these transfer to your hardware, and what to measure before promising more:
 [WHAT-TO-PROMISE.md](WHAT-TO-PROMISE.md).
 
-**Depth you can audit**: 3,888 parsers, 1,328 ATT&CK-mapped detection rules, 52
+**Depth you can audit**: 3,888 parsers, 1,326 ATT&CK-mapped detection rules, 52
 SOAR playbooks, UEBA, Sigma import, OTLP in/out, Splunk HEC/CEF/LEEF egress,
 multi-tenancy, compliance packs — and every line of it is open source, developed
 through 500+ adversarially-reviewed pull requests with a 1,219-invariant security
