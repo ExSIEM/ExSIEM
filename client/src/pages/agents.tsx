@@ -114,7 +114,7 @@ type InstallerServerAddress =
 const agentRegistrationSchema = insertAgentSchema.omit({ tenantId: true });
 type AgentRegistrationForm = z.infer<typeof agentRegistrationSchema>;
 import { agentConnectionState, isAgentConnUp, type AgentConnLevel } from "@shared/agentConnection";
-import { AGENT_INSTALLER_OPTIONS, WINDOWS_INSTALLER_VARIANTS, defaultEndpointAgentName, detectAgentOs, capabilityOsFor, type AgentInstallerOs } from "@shared/agentInstallers";
+import { AGENT_INSTALLER_OPTIONS, TRUST_CARRYING_INSTALLER_VARIANTS, defaultEndpointAgentName, detectAgentOs, capabilityOsFor, type AgentInstallerOs } from "@shared/agentInstallers";
 import { isAgentOutdated } from "@shared/agentVersion";
 import { defaultOnCountForOs } from "@shared/agentCapabilities";
 import { AgentCapabilityMatrix } from "@/components/AgentCapabilityMatrix";
@@ -307,7 +307,7 @@ export default function AgentsPage() {
     windowsExe?: { available: boolean; reason?: string };
     windowsMsi: { available: boolean; bakeable: boolean; version: string; filename: string; reason?: string };
     serverAddress?: InstallerServerAddress;
-    // What the Windows installers carry to trust the server's certificate
+    // What the installers carry to trust the server's certificate
     // (server/lib/serverTrustAnchor.ts) — "unknown" means they carry nothing
     // and the summary says what to set.
     serverTrust?: { mode: "plain" | "public" | "anchor" | "pin" | "unknown"; source: string; summary: string; subject?: string; notAfter?: string; fingerprint?: string };
@@ -1778,11 +1778,12 @@ export default function AgentsPage() {
                               {!addressOverride.trim() && resolvedAddress.guidance.map((g, i) => (
                                 <p key={i} className="text-xs text-amber-600 dark:text-amber-500" data-testid="text-installer-address-guidance">{g}</p>
                               ))}
-                              {/* The certificate a Windows agent will trust at that address. The
-                                  agent never reads the Windows certificate store, so on the default
-                                  self-signed install this line is the difference between an agent
-                                  that connects and one that fails its first handshake. */}
-                              {WINDOWS_INSTALLER_VARIANTS.includes(opt.os) && installerCaps.data?.serverTrust && !addressOverride.trim() && (
+                              {/* The certificate the agent will trust at that address. The agent
+                                  runs on Node, which reads neither the Windows store nor the macOS
+                                  keychain, so on the default self-signed install this line is the
+                                  difference between an agent that connects and one that fails its
+                                  first handshake (on a Mac or Linux host, its first download). */}
+                              {TRUST_CARRYING_INSTALLER_VARIANTS.includes(opt.os) && installerCaps.data?.serverTrust && !addressOverride.trim() && (
                                 <p
                                   className={installerCaps.data.serverTrust.mode === "unknown"
                                     ? "text-xs text-amber-600 dark:text-amber-500"
@@ -1921,6 +1922,29 @@ export default function AgentsPage() {
                               <li>
                                 Check it any time: <code>"C:\Program Files\ExSIEM Agent\ExSIEMAgent.exe" --status</code> —
                                 it reports the task, the connection and the agent's own log.
+                              </li>
+                            </ol>
+                          )}
+                          {opt.os === "macos" && (
+                            <ol className="list-decimal pl-5 space-y-1 text-xs text-muted-foreground" data-testid="list-macos-steps">
+                              <li>
+                                Open <span className="font-medium">Terminal</span> (press <span className="font-medium">⌘ Space</span>,
+                                type <span className="font-medium">Terminal</span>, press Return).
+                              </li>
+                              <li>
+                                Paste the command below and press Return. Do not double-click the file: a browser saves it
+                                without permission to run, and macOS blocks a downloaded script that Apple has not notarised.
+                                If you saved it somewhere other than Downloads, change the path.
+                              </li>
+                              <li>
+                                Enter your Mac password when asked — the agent runs as a system service (launchd).
+                              </li>
+                              <li>
+                                It ends with <span className="font-medium">ExSIEM agent installed and started</span>, or says
+                                what to fix — including when the server's certificate is refused.
+                              </li>
+                              <li>
+                                Check it any time: <code>sudo launchctl list com.exsiem.agent</code> (a PID means it is running).
                               </li>
                             </ol>
                           )}

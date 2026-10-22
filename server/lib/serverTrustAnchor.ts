@@ -1,6 +1,6 @@
 /**
- * What a Windows agent has to trust to reach this server — decided by the
- * server, and baked into the installer it hands out.
+ * What an agent has to trust to reach this server — decided by the server,
+ * and baked into the installer it hands out (Windows, macOS, Linux, .deb).
  *
  * WHY THIS EXISTS. install.sh's recommended transport is "HTTPS, self-signed",
  * and the Docker TLS overlay's default is Caddy's internal CA. Every Windows
@@ -40,6 +40,7 @@
  * bakes — the same address, SNI and verification the agent will use — not a
  * reading of a certificate file that nginx or Caddy may or may not be serving.
  */
+import { TRUST_CARRYING_INSTALLER_VARIANTS } from "@shared/agentInstallers";
 import tls from "node:tls";
 import { X509Certificate, createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -53,6 +54,10 @@ export interface ServerTrust {
   caPem?: string;
   /** sha256 of the server's leaf certificate, lowercase hex, no colons. `pin` only. */
   fingerprint?: string;
+  /** sha256 of that leaf's public key (SubjectPublicKeyInfo DER), base64 — the
+   *  form `curl --pinnedpubkey sha256//…` takes, so a shell installer can pin
+   *  its own downloads to the same server the agent pins. `pin` only. */
+  spki?: string;
   /** Where the decision came from. */
   source: "AGENT_SERVER_CA_FILE" | "probe" | "scheme";
   /** One sentence for the operator: what the installer trusts, or what to set. */
@@ -80,6 +85,11 @@ function derToPem(der: Buffer): string {
 /** sha256 of the DER, lowercase hex — the form the agent's serverFingerprint compares. */
 export function certFingerprint(der: Buffer): string {
   return createHash("sha256").update(der).digest("hex");
+}
+
+/** sha256 of a certificate's SubjectPublicKeyInfo, base64 — curl's --pinnedpubkey form. */
+export function spkiSha256(cert: X509Certificate): string {
+  return createHash("sha256").update(cert.publicKey.export({ type: "spki", format: "der" })).digest("base64");
 }
 
 /** Self-issued AND self-signed: a root, or install.sh's certificate, which is its own root. */
@@ -113,7 +123,7 @@ export function trustFromCaFile(file: string): ServerTrust {
   return {
     mode: "anchor", source: "AGENT_SERVER_CA_FILE", caPem: pems.join(""),
     subject: top.subject.replace(/\n/g, ", "), notAfter: new Date(top.validTo).toISOString(),
-    summary: `Windows installers trust the CA in ${SERVER_CA_FILE_ENV} (${top.subject.replace(/\n/g, ", ")}).`,
+    summary: `Agent installers trust the CA in ${SERVER_CA_FILE_ENV} (${top.subject.replace(/\n/g, ", ")}).`,
   };
 }
 
@@ -157,10 +167,10 @@ export function classifyPresentedChain(host: string, p: PresentedChain): ServerT
         subject, notAfter: new Date(root.validTo).toISOString(),
         summary: p.published
           ? `The server's certificate is issued by a private CA (${subject}) that its proxy publishes at ${PUBLISHED_CA_PATH}; ` +
-            `it verifies the server's chain, so Windows installers carry it and agents verify the server against it.`
+            `it verifies the server's chain, so agent installers carry it and agents verify the server against it.`
           : rootIdx === 0
-          ? `The server uses a self-signed certificate (${subject}); Windows installers carry it, so agents verify the server against it.`
-          : `The server's certificate is issued by a private CA (${subject}); Windows installers carry that CA, so agents verify the server against it.`,
+          ? `The server uses a self-signed certificate (${subject}); agent installers carry it, so agents verify the server against it.`
+          : `The server's certificate is issued by a private CA (${subject}); agent installers carry that CA, so agents verify the server against it.`,
       };
     }
     // The root verifies the chain but not the address — or the chain is
@@ -168,10 +178,10 @@ export function classifyPresentedChain(host: string, p: PresentedChain): ServerT
     // is safe; a CA-issued one is re-issued on renewal and is not.
     if (rootIdx === 0) {
       return {
-        mode: "pin", source: "probe", fingerprint: certFingerprint(p.chain[0]),
+        mode: "pin", source: "probe", fingerprint: certFingerprint(p.chain[0]), spki: spkiSha256(leaf),
         subject, notAfter: new Date(leaf.validTo).toISOString(),
         summary: `The server's self-signed certificate (${subject}) does not verify for ${host} (${p.anchorError || "verification failed"}), ` +
-          `so Windows installers pin its sha256 fingerprint instead.`,
+          `so agent installers pin its sha256 fingerprint instead.`,
       };
     }
     return {
@@ -383,17 +393,30 @@ export const INSTALLER_EXPOSED_HEADERS =
   "Content-Disposition, X-ExSIEM-Installer-Fallback, X-ExSIEM-Installer-Base-Url, X-ExSIEM-Installer-Base-Url-Source, X-ExSIEM-Installer-Trust";
 
 /**
- * For an installer download: expose the headers above, and for a Windows one
- * resolve what the agent must trust to reach `baseUrl` and say so in
- * X-ExSIEM-Installer-Trust. Called BEFORE an agent's key is rotated, like the
- * address, and never throws — an installer that carries nothing is still an
- * installer, and the header says why.
+ * The trust the UNAUTHENTICATED one-line installer (GET /install-agent.sh)
+ * carries: the server's certificate, so the one-liner works on the default
+ * self-signed install — but only for an address the operator configured in
+ * PUBLIC_BASE_URL. A handshake with an address derived from the request would
+ * let anyone point the server's probe elsewhere.
+ */
+export async function bootstrapInstallerTrust(source: string, baseUrl: string): Promise<ServerTrust | undefined> {
+  return source === "PUBLIC_BASE_URL" ? resolveServerTrust(baseUrl) : undefined;
+}
+
+/**
+ * For an installer download: expose the headers above, and for an installer
+ * that carries it resolve what the agent must trust to reach `baseUrl` and say
+ * so in X-ExSIEM-Installer-Trust. Called BEFORE an agent's key is rotated,
+ * like the address, and never throws — an installer that carries nothing is
+ * still an installer, and the header says why.
  */
 export async function installerTrustFor(
   res: { setHeader(name: string, value: string): unknown }, os: string, baseUrl: string,
 ): Promise<ServerTrust | undefined> {
   res.setHeader("Access-Control-Expose-Headers", INSTALLER_EXPOSED_HEADERS);
-  if (!os.startsWith("windows")) return undefined;
+  // Windows got this first; the Mac and Linux installers then stopped at their
+  // first `curl` of an agent file, before an agent existed to fail.
+  if (!(TRUST_CARRYING_INSTALLER_VARIANTS as string[]).includes(os)) return undefined;
   const trust = await resolveServerTrust(baseUrl);
   res.setHeader("X-ExSIEM-Installer-Trust", trustHeader(trust));
   return trust;

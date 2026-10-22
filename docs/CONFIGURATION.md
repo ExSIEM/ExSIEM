@@ -2132,19 +2132,28 @@ earlier one attached.
 
 The report's *Coverage and method* section states the window in force.
 
-## Windows agents and the server's certificate
+## Agents and the server's certificate
 
-The Windows agent runs on Node, and Node verifies TLS against the certificate
-list compiled into it — **never the Windows certificate store**. So a server
-using `install.sh`'s default self-signed certificate, the Docker TLS overlay's
-Caddy internal CA, or any private CA was refused by every Windows agent on its
-first handshake, and importing the certificate into Windows did nothing. The
-agent always supported the two settings that fix it (`serverCaPath`,
-`serverFingerprint`); no Windows installer filled them in.
+The agent runs on Node, and Node verifies TLS against the certificate list
+compiled into it — **never the Windows certificate store, the macOS keychain or
+`/etc/ssl`**. So a server using `install.sh`'s default self-signed certificate,
+the Docker TLS overlay's Caddy internal CA, or any private CA was refused by
+every agent on its first handshake, and importing the certificate into the
+operating system did nothing. On a Mac or Linux host it failed even earlier:
+the installer script downloads the agent with `curl` (or `wget`), which refused
+the certificate too, so the install stopped at the first file — curl exit 60,
+wget exit 5 — with nothing installed. The agent always supported the two
+settings that fix it (`serverCaPath`, `serverFingerprint`); no installer filled
+them in.
 
-**Every Windows installer now carries what the agent must trust**, decided by
-the server from a TLS handshake with the same address the installer bakes in
-(`server/lib/serverTrustAnchor.ts`, cached five minutes):
+**Every installer whose agent runs on Node now carries what the agent must
+trust** — `ExSIEMAgent.exe`, the MSI, the PowerShell script, the macOS
+`.command`, the Linux `.sh`, the one-line `install-agent.sh` and the `.deb` —
+decided by the server from a TLS handshake with the same address the installer
+bakes in (`server/lib/serverTrustAnchor.ts`, cached five minutes). The Docker
+compose file is configured by environment and does not carry it yet: there,
+mount the CA and set `SERVER_CA_PATH` to it, or set `SERVER_FINGERPRINT` with
+`TLS_VERIFY: "false"` (the agent checks a pin only with verification off).
 
 | What the server presents | What the installer carries |
 |---|---|
@@ -2161,13 +2170,28 @@ next renewal is worse than an honest failure now.
 
 | Variable | Default | Description |
 |---|---|---|
-| `AGENT_SERVER_CA_FILE` | _(unset)_ | A PEM file holding the CA (or self-signed certificate) Windows installers should carry, instead of the one the server works out from its own handshake. Set it when the server cannot see the right root — a private CA whose root is neither sent nor published, or a server that cannot reach its own public address. Every certificate in the file is carried. If the file cannot be read, the Agents page says so and the server falls back to its handshake. |
+| `AGENT_SERVER_CA_FILE` | _(unset)_ | A PEM file holding the CA (or self-signed certificate) agent installers should carry, instead of the one the server works out from its own handshake. Set it when the server cannot see the right root — a private CA whose root is neither sent nor published, or a server that cannot reach its own public address. Every certificate in the file is carried. If the file cannot be read, the Agents page says so and the server falls back to its handshake. |
 
 The install dialog shows the decision beside the address (**Server
-certificate: …**, amber when nothing could be carried), and each Windows
-download carries it in an `X-ExSIEM-Installer-Trust` response header.
+certificate: …**, amber when nothing could be carried), and each download that
+carries it says so in an `X-ExSIEM-Installer-Trust` response header.
 
-On the endpoint the CA is written to `server-ca.pem` in the agent's install
+**On a Mac or Linux host** the script holds its own downloads from the server to
+the carried certificate (`curl --cacert`, `wget --ca-certificate`; a pinned
+server's public key with `curl --pinnedpubkey`, so a pin needs curl), and
+downloads Node from nodejs.org against the system's own CAs as before. It then
+writes `server-ca.pem` into `/opt/exsiem-agent` — the carried CA followed by
+Node's own roots, root-owned and `0644` — and points `serverCaPath` at it, or
+writes `serverFingerprint` with `tlsVerify: false` for a pinned server. A
+refused certificate ends the script with what to do, not curl's message: on a
+carried certificate, download the installer again (the server's certificate has
+changed, or `--url` points elsewhere); with nothing carried, set
+`AGENT_SERVER_CA_FILE` on the server. The `.deb` is built on the server, so it
+ships `server-ca.pem` and the config already filled in. The one-line
+`install-agent.sh` is unauthenticated, so it carries the certificate only for
+the address in `PUBLIC_BASE_URL` — never one taken from the request.
+
+**On Windows** the CA is written to `server-ca.pem` in the agent's install
 directory — inside its SYSTEM+Administrators-only DACL, since a CA there decides
 who the agent believes is its server — followed by the agent's built-in roots,
 so an agent installed against a self-signed server keeps working when that

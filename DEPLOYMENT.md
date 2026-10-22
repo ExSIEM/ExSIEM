@@ -39,10 +39,11 @@ docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d
 In the default internal-CA mode, Caddy also publishes its CA's **root**
 certificate (public, like any CA certificate) at
 `/.well-known/exsiem/server-ca.pem`. Its leaf certificates live twelve hours and
-never include that root, and the Windows agent never reads the Windows
-certificate store, so this is what lets the server bake the root into every
-Windows installer — after checking its own chain verifies against it
-([details](docs/CONFIGURATION.md#windows-agents-and-the-servers-certificate)).
+never include that root, and the agent (Node) never reads the Windows store or
+the macOS keychain, so this is what lets the server bake the root into every
+agent installer — Windows, macOS, Linux and the `.deb` — after checking its own
+chain verifies against it
+([details](docs/CONFIGURATION.md#agents-and-the-servers-certificate)).
 
 TLS terminates at Caddy, which forwards `X-Forwarded-Proto`; `express-session` runs
 with `proxy: true`, so the session cookie is `Secure` behind it whatever the trusted

@@ -242,6 +242,8 @@ jobs:
         run: npx tsx tests/agent-installer.test.ts
       - name: 'Installer artifacts: every format generates; the .deb unpacks (BSD ar + tar) and carries every runtime module'
         run: npx tsx tests/agent-installer-artifacts.test.ts
+      - name: 'The macOS .command installs against a self-signed server under /bin/bash 3.2 with the Mac''s own curl and BSD stat, and the agent it installed registers over verified TLS'
+        run: npx tsx tests/a-mac-or-linux-agent-reaches-a-self-signed-server.test.ts
       - name: 'File actions on a real (case-insensitive) macOS filesystem: collect, quarantine, restore; a symlinked parent into /usr/bin is refused'
         run: npx tsx tests/agent-file-actions.test.ts
       - name: 'The agent boots on macOS as a real process and survives a persisted non-list logSources'

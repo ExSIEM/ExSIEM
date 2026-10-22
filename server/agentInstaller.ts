@@ -16,6 +16,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { rootCertificates as tlsRootCertificates } from "tls";
 import { gzipSync } from "zlib";
 import { bakeMsiProperties, msiPassesServerTrust, windowsMsiCapability, MSI_CONTENT_TYPE } from "./agentMsi";
 import { agentSigningPublicKeyBase64, isEd25519PublicKeyBase64 } from "./agentSigning";
@@ -157,11 +158,11 @@ export interface InstallerOpts {
   msiSourcePath?: string;
   /**
    * What the agent must trust to reach the server (server/lib/serverTrustAnchor.ts):
-   * a CA to verify against, or a self-signed leaf to pin. Applied by the
-   * Windows installers, which had no other way to reach a server using the
-   * default self-signed certificate.
+   * a CA to verify against, or a self-signed leaf to pin. Applied by every
+   * installer whose agent runs on Node (Windows, macOS, Linux, .deb) — none had
+   * another way to reach a server using the default self-signed certificate.
    */
-  serverTrust?: Pick<ServerTrust, "mode" | "caPem" | "fingerprint">;
+  serverTrust?: Pick<ServerTrust, "mode" | "caPem" | "fingerprint" | "spki">;
   baseUrl: string; // no trailing slash
 }
 
@@ -180,6 +181,145 @@ export function bakedTrust(t: InstallerOpts["serverTrust"]): { caB64: string; pi
   }
   if (t?.mode === "pin" && t.fingerprint && /^[0-9a-f]{64}$/.test(t.fingerprint)) return { caB64: "", pin: t.fingerprint };
   return { caB64: "", pin: "" };
+}
+
+/**
+ * The trust a SHELL installer carries (the Linux .sh, the one-line
+ * install-agent.sh, the macOS .command, the .deb): the CA as PEM, or a pin as
+ * the leaf's sha256 (what the agent compares) plus its public key's sha256
+ * (what `curl --pinnedpubkey` compares, for the script's own downloads).
+ *
+ * The PEM is REBUILT from bakedTrust's validated base64 DER, so nothing reaches
+ * the script's quoted heredoc but the base64 alphabet and the armour lines.
+ */
+export function shellTrust(t: InstallerOpts["serverTrust"]): { mode: "anchor" | "pin" | "none"; caPem: string; pin: string; keyPin: string } {
+  const { caB64, pin } = bakedTrust(t);
+  if (caB64) {
+    const caPem = caB64.split(",").filter(Boolean)
+      .map((b) => `-----BEGIN CERTIFICATE-----\n${b.replace(/(.{64})/g, "$1\n").replace(/\n$/, "")}\n-----END CERTIFICATE-----\n`).join("");
+    return { mode: "anchor", caPem, pin: "", keyPin: "" };
+  }
+  // A pin without the key hash would let the agent connect while this script's
+  // own downloads could not — carry both or neither.
+  if (pin && t?.spki && /^[A-Za-z0-9+/]{43}=$/.test(t.spki)) return { mode: "pin", caPem: "", pin, keyPin: t.spki };
+  return { mode: "none", caPem: "", pin: "", keyPin: "" };
+}
+
+/**
+ * The shell installers' certificate handling, emitted once and shared by the
+ * Linux and macOS scripts. Placed AFTER the script has root (the macOS one
+ * re-executes itself under sudo, which would skip an EXIT trap set before it).
+ *
+ * It defines:
+ *   DL <url> <out>      a download FROM THE EXSIEM SERVER, held to the carried
+ *                       certificate (curl; on Linux wget if curl is absent)
+ *   PUB_DL <url> <out>  a download from a public site (nodejs.org), held to the
+ *                       system's own CAs as before
+ *   explain_tls <rc>    what to do when the server's certificate is refused
+ *   finish_trust        after Node is ready: write server-ca.pem (the carried
+ *                       CA followed by Node's own roots, so a later move to a
+ *                       public certificate keeps working) and TRUST_JSON, the
+ *                       agent-config.json fields that make the agent trust it
+ */
+function shTrustBlock(t: InstallerOpts["serverTrust"], os: "linux" | "macos"): string {
+  const st = shellTrust(t);
+  const wget = os === "linux";
+  return `
+# ── The server's certificate ─────────────────────────────────────────────────
+# What this machine must trust to reach ExSIEM, decided by the server from a
+# TLS handshake with the address above when this file was downloaded
+# (server/lib/serverTrustAnchor.ts). Without it neither curl here nor the agent
+# accepts the default self-signed certificate — the agent runs on Node, which
+# verifies against the CA list compiled into it, not ${os === "macos" ? "the macOS keychain" : "/etc/ssl"}.
+#   anchor  a CA (or install.sh's self-signed certificate) to verify against
+#   pin     a self-signed certificate that does not name the address: this
+#           script pins its key, the agent pins its sha256
+#   none    a public CA, plain http, or nothing the server could carry
+EXSIEM_TRUST="${st.mode}"
+EXSIEM_SERVER_PIN="${st.pin}"
+EXSIEM_SERVER_KEY_PIN="${st.keyPin}"
+EXSIEM_TRUST_DIR="$(mktemp -d)"
+trap 'rm -rf "$EXSIEM_TRUST_DIR"' EXIT
+EXSIEM_CA_BUNDLE="$EXSIEM_TRUST_DIR/server-ca.pem"
+${st.mode === "anchor" ? `cat > "$EXSIEM_CA_BUNDLE" <<'EXSIEM_SERVER_CA'
+${st.caPem}EXSIEM_SERVER_CA
+` : ""}# Over http there is no certificate to check.
+case "$EXSIEM_URL" in https://*) ;; *) EXSIEM_TRUST="none" ;; esac
+
+DL() {   # $1 = a URL on the ExSIEM server, $2 = output file
+  if command -v curl >/dev/null 2>&1; then
+    case "$EXSIEM_TRUST" in
+      anchor) curl -fsSL --cacert "$EXSIEM_CA_BUNDLE" "$1" -o "$2" ;;
+      pin)    curl -fsSL --insecure --pinnedpubkey "sha256//$EXSIEM_SERVER_KEY_PIN" "$1" -o "$2" ;;
+      *)      curl -fsSL "$1" -o "$2" ;;
+    esac
+    return
+  fi
+${wget ? `  command -v wget >/dev/null 2>&1 || { echo "Neither curl nor wget is installed — install curl and re-run." >&2; return 2; }
+  local rc=0
+  case "$EXSIEM_TRUST" in
+    anchor) wget -q --ca-certificate="$EXSIEM_CA_BUNDLE" -O "$2" "$1" || rc=$? ;;
+    pin)    echo "curl is required to pin this server's certificate (wget cannot) — install curl and re-run." >&2; return 2 ;;
+    *)      wget -qO "$2" "$1" || rc=$? ;;
+  esac
+  # wget's 5 is "SSL verification failed"; report it as curl's 60.
+  [ "$rc" -eq 5 ] && rc=60
+  return "$rc"` : `  echo "curl is required." >&2; return 2`}
+}
+PUB_DL() {   # $1 = a URL on a public site, $2 = output file
+  curl -fsSL "$1" -o "$2"${wget ? ` 2>/dev/null || wget -qO "$2" "$1"` : ""}
+}
+explain_tls() {
+  echo "" >&2
+  echo "The ExSIEM server's certificate was not accepted at $EXSIEM_URL (exit $1)." >&2
+  case "$EXSIEM_TRUST" in
+    anchor|pin)
+      echo "This installer trusts the certificate the server had when the file was downloaded." >&2
+      echo "If the server's certificate has changed since, or --url points at a different server," >&2
+      echo "download the installer again from the Agents page." >&2 ;;
+    *)
+      echo "This installer carries no certificate for the server, so it trusts public CAs only." >&2
+      echo "If the server uses a private or self-signed certificate, set AGENT_SERVER_CA_FILE on the" >&2
+      echo "ExSIEM server to that CA (docs/CONFIGURATION.md), then download the installer again." >&2 ;;
+  esac
+}
+TRUST_JSON=""
+finish_trust() {
+  case "$EXSIEM_TRUST" in
+    anchor)
+      { cat "$EXSIEM_TRUST_DIR/server-ca.pem"
+        "$NODE_BIN" -e 'process.stdout.write(require("tls").rootCertificates.join("\\n") + "\\n")' || true
+      } > "$INSTALL_DIR/server-ca.pem"
+      chmod 644 "$INSTALL_DIR/server-ca.pem"
+      EXSIEM_CA_BUNDLE="$INSTALL_DIR/server-ca.pem"
+      TRUST_JSON=",
+  \\"serverCaPath\\": \\"$INSTALL_DIR/server-ca.pem\\"" ;;
+    pin)
+      # The agent checks serverFingerprint only when tlsVerify is off.
+      TLS_VERIFY=false
+      TRUST_JSON=",
+  \\"serverFingerprint\\": \\"$EXSIEM_SERVER_PIN\\"" ;;
+  esac
+}
+`;
+}
+
+/**
+ * Download the agent's runtime from the server, explaining a refused
+ * certificate instead of leaving curl's own message as the last line.
+ */
+function shDownloadRuntime(): string {
+  return `for f in ${RUNTIME_JS.join(" ")}; do
+  rc=0; DL "$EXSIEM_URL/downloads/agent/$f" "$INSTALL_DIR/$f" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    case "$rc" in
+      35|51|53|54|58|59|60|66|77|80|82|83|90|91) explain_tls "$rc" ;;
+      *) echo "Could not download $f from $EXSIEM_URL (exit $rc)." >&2 ;;
+    esac
+    exit 1
+  fi
+done
+DL "$EXSIEM_URL/downloads/agent/${RUNTIME_POLICY}" "$INSTALL_DIR/${RUNTIME_POLICY}" || true`;
 }
 
 /** Thrown by generateInstaller("windows") when no MSI can be produced. Carries
@@ -433,9 +573,7 @@ if [ "$(id -u)" -ne 0 ]; then
   echo "Please run as root (e.g. curl -fsSL ${shDq(url)}/install-agent.sh | sudo bash -s -- --token exse_...)." >&2
   exit 1
 fi
-
-DL() { curl -fsSL "$1" -o "$2" 2>/dev/null || wget -qO "$2" "$1"; }
-
+${shTrustBlock(opts.serverTrust, "linux")}
 # Ensure a usable Node 18+. Prefer one already on PATH; otherwise download the
 # official prebuilt Node from nodejs.org into the agent dir and use that — the
 # operator no longer has to install Node by hand.
@@ -485,8 +623,8 @@ ensure_node() {
   # Prefer the ExSIEM server's self-hosted Node cache (reachable on air-gapped
   # networks), fall back to nodejs.org.
   fetch_node() {
-    if DL "$EXSIEM_URL/downloads/node/$1" "$2"; then return 0; fi
-    DL "$base/$1" "$2"
+    if DL "$EXSIEM_URL/downloads/node/$1" "$2" 2>/dev/null; then return 0; fi
+    PUB_DL "$base/$1" "$2"
   }
   fetch_node "$tarball" "$tmp/$tarball" || { echo "Failed to download Node ($tarball) from the ExSIEM server or nodejs.org" >&2; exit 1; }
   # Verify only when sha256sum exists — guard it so a missing tool doesn't abort
@@ -525,16 +663,14 @@ ensure_node() {
 ensure_node
 
 mkdir -p "$INSTALL_DIR/sca-policies"
-for f in ${RUNTIME_JS.join(" ")}; do
-  DL "$EXSIEM_URL/downloads/agent/$f" "$INSTALL_DIR/$f"
-done
-DL "$EXSIEM_URL/downloads/agent/${RUNTIME_POLICY}" "$INSTALL_DIR/${RUNTIME_POLICY}" || true
+finish_trust
+${shDownloadRuntime()}
 
 cat > "$INSTALL_DIR/agent-config.json" <<EOF
 {
   "url": "$EXSIEM_URL",
   "${opts.bootstrap ? "$CRED_KIND" : cred.kind}": "$EXSIEM_CREDENTIAL",
-  "tlsVerify": $TLS_VERIFY${signingKeyJsonLine()}
+  "tlsVerify": $TLS_VERIFY$TRUST_JSON${signingKeyJsonLine()}
 }
 EOF
 chmod 600 "$INSTALL_DIR/agent-config.json"
@@ -569,7 +705,10 @@ function buildMacCommand(opts: InstallerOpts): GeneratedInstaller {
   const cred = resolveInstallerCredential(opts);
   const body = `#!/bin/bash
 # ExSIEM endpoint agent installer (macOS / launchd) for "${shDq(opts.agentName)}"
-# Double-click in Finder or run: bash exsiem-agent-install-macos.command
+# Run it from Terminal:   bash ~/Downloads/exsiem-agent-install-macos.command
+# (It asks for your Mac password, because the agent runs as a system daemon.)
+# Double-clicking does not work: a browser saves the file without permission to
+# run, and macOS blocks a downloaded script that is not signed by Apple.
 set -euo pipefail
 
 EXSIEM_CREDENTIAL="${shDq(cred.value)}"
@@ -578,10 +717,10 @@ INSTALL_DIR="/opt/exsiem-agent"
 PLIST="/Library/LaunchDaemons/com.exsiem.agent.plist"
 
 if [ "$(id -u)" -ne 0 ]; then
-  echo "Elevating with sudo..." >&2
+  echo "Elevating with sudo (enter your Mac password)..." >&2
   exec sudo bash "$0" "$@"
 fi
-
+${shTrustBlock(opts.serverTrust, "macos")}
 # Ensure a usable Node 18+. Prefer one already on PATH; otherwise download the
 # official prebuilt Node for macOS from nodejs.org into the agent dir.
 NODE_BIN=""
@@ -627,8 +766,8 @@ ensure_node() {
   # Prefer the ExSIEM server's self-hosted Node cache (reachable on air-gapped
   # networks), fall back to nodejs.org.
   fetch_node() {
-    if curl -fsSL "$EXSIEM_URL/downloads/node/$1" -o "$2" 2>/dev/null; then return 0; fi
-    curl -fsSL "$base/$1" -o "$2"
+    if DL "$EXSIEM_URL/downloads/node/$1" "$2" 2>/dev/null; then return 0; fi
+    PUB_DL "$base/$1" "$2"
   }
   fetch_node "$tarball" "$tmp/$tarball" || { echo "Failed to download Node ($tarball) from the ExSIEM server or nodejs.org" >&2; exit 1; }
   # Fails closed on all three of: no checksum file, no entry for this tarball,
@@ -656,16 +795,14 @@ ensure_node() {
 ensure_node
 
 mkdir -p "$INSTALL_DIR/sca-policies"
-for f in ${RUNTIME_JS.join(" ")}; do
-  curl -fsSL "$EXSIEM_URL/downloads/agent/$f" -o "$INSTALL_DIR/$f"
-done
-curl -fsSL "$EXSIEM_URL/downloads/agent/${RUNTIME_POLICY}" -o "$INSTALL_DIR/${RUNTIME_POLICY}" || true
+finish_trust
+${shDownloadRuntime()}
 
 cat > "$INSTALL_DIR/agent-config.json" <<EOF
 {
   "url": "$EXSIEM_URL",
   "${cred.kind}": "$EXSIEM_CREDENTIAL",
-  "tlsVerify": $TLS_VERIFY${signingKeyJsonLine()}
+  "tlsVerify": $TLS_VERIFY$TRUST_JSON${signingKeyJsonLine()}
 }
 EOF
 chmod 600 "$INSTALL_DIR/agent-config.json"
@@ -1159,10 +1296,18 @@ function buildDeb(opts: InstallerOpts, runtimeFiles: RuntimeFile[]): GeneratedIn
   // pending containment actions). Listing it in `conffiles` makes dpkg
   // preserve an operator-edited copy on upgrade instead of overwriting it.
   const signingKey = installerSigningKey();
+  // The server's certificate (see shellTrust). The package is built here, so
+  // the bundle is too: the carried CA, then the public roots Node ships with,
+  // so the agent keeps working if the server later moves to a public CA.
+  const trust = url.startsWith("https://") ? shellTrust(opts.serverTrust) : shellTrust(undefined);
+  const caFile = "/opt/exsiem-agent/server-ca.pem";
   const configJson = JSON.stringify({
     url,
     [cred.kind]: cred.value,
-    tlsVerify: url.startsWith("https://"),
+    // The agent checks serverFingerprint only when tlsVerify is off.
+    tlsVerify: url.startsWith("https://") && trust.mode !== "pin",
+    ...(trust.mode === "anchor" ? { serverCaPath: caFile } : {}),
+    ...(trust.mode === "pin" ? { serverFingerprint: trust.pin } : {}),
     ...(signingKey ? { serverSigningKey: signingKey } : {}),
   }, null, 2) + "\n";
   const conffiles = "/opt/exsiem-agent/agent-config.json\n";
@@ -1245,6 +1390,9 @@ exit 0
     { name: "./opt/exsiem-agent/", mode: 0o755, dir: true },
     { name: "./opt/exsiem-agent/sca-policies/", mode: 0o755, dir: true },
     { name: "./opt/exsiem-agent/agent-config.json", content: Buffer.from(configJson, "utf8"), mode: 0o600 },
+    ...(trust.mode === "anchor"
+      ? [{ name: `.${caFile}`, content: Buffer.from(trust.caPem + tlsRootCertificates.join("\n") + "\n", "utf8"), mode: 0o644 }]
+      : []),
   ];
   for (const f of runtimeFiles) {
     dataEntries.push({ name: `./opt/exsiem-agent/${f.name}`, content: f.content, mode: 0o644 });

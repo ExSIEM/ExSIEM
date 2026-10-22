@@ -8144,7 +8144,7 @@ own certificate from a handshake with the address it bakes in, and every Windows
 installer (`.exe`, `.msi`, PowerShell) carries it; the install dialog shows what
 it decided (**Server certificate: …**). Nothing to configure unless your root CA
 is one the server cannot see — then point `AGENT_SERVER_CA_FILE` at it. Details:
-[Windows agents and the server's certificate](docs/CONFIGURATION.md#windows-agents-and-the-servers-certificate).
+[Agents and the server's certificate](docs/CONFIGURATION.md#agents-and-the-servers-certificate).
 
 **Behind a proxy it finds Windows' own.** When a direct connection fails, the
 installer tries the machine's WinHTTP proxy and the installing user's proxy
@@ -8210,6 +8210,15 @@ Two other Windows options remain in the dropdown:
   missing the page **says so** and hands you the PowerShell script under its own
   name — never a script disguised as an MSI.
 - **Windows (PowerShell)** — the same install as a readable script.
+
+**On a Mac**, download the macOS installer and run it from **Terminal**:
+`bash ~/Downloads/exsiem-agent-install-macos.command` — it asks for your Mac
+password and installs a launchd daemon. Double-clicking does not work: a browser
+saves the file without permission to run, and macOS blocks a downloaded script
+Apple has not notarised. **On Linux**, `sudo bash exsiem-agent-install-linux.sh`
+or the `.deb`. Like the Windows installers, these **carry your server's
+certificate**, so they install and connect on the default self-signed setup;
+before, they stopped at their first download with curl's certificate error.
 
 **No Node.js required on the endpoint.** The Windows/Linux/macOS installers check
 for Node 18+; if it's absent they download the official prebuilt Node runtime

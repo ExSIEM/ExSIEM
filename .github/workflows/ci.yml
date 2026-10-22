@@ -1282,6 +1282,12 @@ jobs:
       # executable against an HTTPS server using install.sh's own certificate.
       - name: 'A Windows agent reaches a self-signed server (the server decides what to trust from its own handshake; the .exe, PowerShell and MSI installers carry it; the real executable installs and the agent it installed registers over verified TLS; WinHTTP proxy, TLS-inspection retry, UAC relaunch, agent.log)'
         run: npx tsx tests/a-windows-agent-reaches-a-self-signed-server.test.ts
+      # The same defect on the other side of the fleet: the macOS .command, the
+      # Linux .sh, the one-line install-agent.sh and the .deb did not carry the
+      # certificate, and stopped at their first curl/wget. Runs the REAL scripts
+      # (launchctl/systemctl stubbed) and the agent each one installed.
+      - name: 'A Mac or Linux agent reaches a self-signed server (the .command, .sh, install-agent.sh and .deb carry the certificate; each installs against install.sh''s certificate and the agent it installed registers over verified TLS; impostors refused; pin by key; wget path; Terminal, not double-click, on the Mac)'
+        run: npx tsx tests/a-mac-or-linux-agent-reaches-a-self-signed-server.test.ts
       - name: Agent connection-state (SLA-tied Online/Stale/Offline/Never boundaries, clock skew, clamp)
         run: npx tsx tests/agent-connection.test.ts
       - name: Agent version compare (lenient semver, v-prefix/prerelease, numeric-not-lexical, outdated flag)

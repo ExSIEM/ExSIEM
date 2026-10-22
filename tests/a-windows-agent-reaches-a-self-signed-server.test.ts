@@ -599,7 +599,7 @@ Write-Output ("pin-stranger=" + (& $cb $null (Cert "stranger.crt") $null $chainE
     const install = readFileSync(join(ROOT, "install.sh"), "utf8");
     ok(!/agents pin this certificate's fingerprint/.test(install), "install.sh no longer claims agents pin its certificate (none did)");
     const conf = readFileSync(join(ROOT, "docs", "CONFIGURATION.md"), "utf8");
-    ok(/\| `AGENT_SERVER_CA_FILE` \|/.test(conf) && /## Windows agents and the server's certificate/.test(conf), "docs/CONFIGURATION.md documents the setting and the mechanism");
+    ok(/\| `AGENT_SERVER_CA_FILE` \|/.test(conf) && /## Agents and the server's certificate/.test(conf), "docs/CONFIGURATION.md documents the setting and the mechanism");
     const readme = readFileSync(join(ROOT, "README.md"), "utf8");
     ok(/It carries your server's certificate/.test(readme) && /AGENT_SERVER_CA_FILE/.test(readme), "README says so at the front door");
   }

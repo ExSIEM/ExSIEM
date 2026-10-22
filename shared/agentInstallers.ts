@@ -79,8 +79,11 @@ export const AGENT_INSTALLER_OPTIONS: AgentInstallerOption[] = [
     // operators to put Homebrew on every Mac endpoint — which on a managed
     // fleet is not a small ask, and is the kind of stated prerequisite that
     // makes a platform get skipped rather than installed.
-    blurb: "Double-clickable installer — installs a launchd daemon. No prerequisites: it downloads and verifies a private Node runtime if the Mac does not already have Node 18+.",
-    installCmd: "bash exsiem-agent-install-macos.command",
+    // NOT "double-clickable", which it never was once downloaded: a browser
+    // saves the file without permission to run, and macOS blocks a downloaded
+    // script Apple has not notarised. Terminal runs it as-is.
+    blurb: "Installer script, run from Terminal — installs a launchd daemon and asks for your Mac password. No prerequisites: it downloads and verifies a private Node runtime if the Mac does not already have Node 18+.",
+    installCmd: "bash ~/Downloads/exsiem-agent-install-macos.command",
   },
   {
     os: "docker",
@@ -106,6 +109,16 @@ export function capabilityOsFor(os: AgentInstallerOs): AgentOs {
 
 /** Every Windows packaging variant, in the order the page offers them. */
 export const WINDOWS_INSTALLER_VARIANTS: AgentInstallerOs[] = ["windows-exe", "windows", "windows-ps1"];
+
+/**
+ * The installers that carry the server's certificate (server/lib/serverTrustAnchor.ts):
+ * every one whose agent runs on Node against this server. Node verifies against
+ * the CA list compiled into it — not the Windows store, not the macOS keychain,
+ * not /etc/ssl — so on the default self-signed install each of these failed
+ * until it carried the certificate. The Docker compose file is configured by
+ * environment and does not carry it yet.
+ */
+export const TRUST_CARRYING_INSTALLER_VARIANTS: AgentInstallerOs[] = [...WINDOWS_INSTALLER_VARIANTS, "linux", "debian", "macos"];
 
 /**
  * Best guess at which installer the operator wants, from the browser's

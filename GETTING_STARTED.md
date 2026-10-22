@@ -337,6 +337,17 @@ a script disguised as an MSI. The package comes from ExSIEM's public release
 repository once CI has signed it; until then use the `.exe`. **Windows (PowerShell)** is that script on purpose,
 when you want to read what runs.
 
+**On a Mac**, pick **macOS** and run the file from **Terminal** —
+`bash ~/Downloads/exsiem-agent-install-macos.command` — then enter your Mac
+password when asked (the agent runs as a launchd daemon). Double-clicking it does
+not work: the browser saves it without permission to run, and macOS blocks a
+downloaded script Apple has not notarised. **On Linux**, run
+`sudo bash exsiem-agent-install-linux.sh`, or install the `.deb` with
+`sudo apt install -y ./exsiem-agent.deb`. Both carry the server's certificate
+exactly as the Windows installers do, so the default self-signed setup works
+there too, and a refused certificate ends with what to do rather than curl's
+error.
+
 **To update agents later**, you do not repeat any of this. The Agents page counts
 how many are behind and offers to update them: each one fetches the signed
 manifest, verifies every file, and swaps with a rollback copy. A Windows agent

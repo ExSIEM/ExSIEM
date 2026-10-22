@@ -6,7 +6,7 @@ import {
   InstallerBaseUrlError,
   type ResolvedInstallerBaseUrl,
 } from "./lib/installerBaseUrl";
-import { installerTrustFor } from "./lib/serverTrustAnchor";
+import { bootstrapInstallerTrust, installerTrustFor } from "./lib/serverTrustAnchor";
 import { backtestCorrelationRule, backtestDays } from "./ruleBacktest";
 
 /** Rendered report PDFs, per (tenant, report), kept for an hour — see GET /api/reports/:id/download.pdf. */
@@ -2157,11 +2157,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           `Set PUBLIC_BASE_URL to pin the address endpoints dial.`,
         );
       }
-      const installer = generateInstaller("linux", {
-        agentName: "fleet",
-        bootstrap: true,
-        baseUrl,
-      }, []);
+      // The server's certificate — only for a configured address (see bootstrapInstallerTrust).
+      const installer = generateInstaller("linux", { agentName: "fleet", bootstrap: true, baseUrl, serverTrust: await bootstrapInstallerTrust(resolved.source, baseUrl) }, []);
       res.setHeader("Content-Type", "text/x-shellscript; charset=utf-8");
       // no-store: the baked default URL follows the host this was fetched
       // through, so a cached copy could hand later callers the wrong server.
@@ -6943,7 +6940,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       }
       const baseUrl = resolved.url;
 
-      const serverTrust = await installerTrustFor(res, os, baseUrl); // the server's certificate, for Windows; before the key rotates
+      const serverTrust = await installerTrustFor(res, os, baseUrl); // the server's certificate; before the key rotates
       const apiKey = await storage.rotateAgentApiKey(id);
       if (!apiKey) return res.status(409).json({ message: "Could not issue an API key for this agent" });
 
