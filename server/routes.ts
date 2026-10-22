@@ -104,6 +104,7 @@ import { CacheService } from "./cacheService";
 import { PerformanceMonitor } from "./middleware/performance-monitoring";
 import { aiModelProvider } from './aiModelProvider';
 import { isTaskAllowedForUser } from './aiTaskAcl';
+import { searchBudgetLimiter } from './lib/searchRateBudget';
 import { enqueueNarrativeGeneration } from './incidentNarrativeEngine';
 import { batchLogWriter } from './batchLogWriter';
 import { getPipelineStats, normalizeAiThreat } from './realtimePipeline';
@@ -10351,26 +10352,20 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  // AI Log Search endpoint (rate limited and tenant isolated)
-  // Pick the limiter that matches the work the request will actually do. This
-  // endpoint serves BOTH natural-language search (which calls the LLM generator,
-  // and must stay on the tight AI budget) and structured ExQL (which performAiLogSearch
-  // runs directly against the engine, spending no model tokens). The decision here
-  // uses looksLikeExQL — the SAME predicate the handler itself branches on — so the
-  // limiter can never disagree with whether an LLM is invoked. /api/logs/search
-  // 307s here, so before this split every dashboard refresh and saved search was
-  // spending the tenant's AI allowance.
-  // The Search tab (executionMode "deterministic") never calls a model (H-102-02),
-  // so its prose belongs on the structured budget too.
-  const searchRateLimiter = (req: any, res: any, next: any) => {
-    const q = typeof req.body?.query === "string" ? req.body.query : "";
-    const deterministic = req.body?.executionMode === "deterministic";
-    return looksLikeExQL(q) || deterministic
-      ? exqlSearchLimiter(req, res, next)
-      : aiSearchLimiter(req, res, next);
-  };
+  // AI Log Search endpoint (rate limited and tenant isolated). The budget a
+  // request pays is chosen by the work it will do — a model call, or a
+  // deterministic query — in server/lib/searchRateBudget.ts, after the tenant is
+  // known: prose with no model to answer it is a keyword search, not an AI one.
+  const searchRateLimiter = searchBudgetLimiter({
+    looksLikeExQL, structuredLimiter: exqlSearchLimiter, aiLimiter: aiSearchLimiter,
+    modelWouldAnswer: async (req: any) => {
+      const userId = req.user?.id ?? req.user?.claims?.sub;
+      if (userId && !(await isTaskAllowedForUser(userId, "log_search"))) return false;
+      return (await aiModelProvider.getClientForTask(req.tenantId ?? null, "log_search", { userId })) !== null;
+    },
+  });
 
-  app.post("/api/logs/ai-search", searchRateLimiter, isAuthenticated, apiLimiter, exqlInFlightCap, requireAnalyst, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/logs/ai-search", isAuthenticated, apiLimiter, exqlInFlightCap, requireAnalyst, enforceTenantIsolation, searchRateLimiter, async (req, res) => {
     try {
       const { query, timeRange, startDate, endDate, logLevel, category, source, tenantId } = req.body;
       // H-102-02: the "Search" tab sends this explicitly to refuse the AI

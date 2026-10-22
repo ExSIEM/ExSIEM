@@ -16327,9 +16327,13 @@ function goCaseWords(src: string, probe: string): string[] {
     `…with a materially higher ceiling than the AI budget (${cap(exqlLim)} vs ${cap(aiLim)}), not a cosmetic bump`);
   // The selector must key on the SAME predicate the handler branches on, so the
   // limiter can never disagree with whether an LLM is actually invoked.
-  ok(/const searchRateLimiter = \([\s\S]{0,400}?looksLikeExQL\(q\)[\s\S]{0,200}?exqlSearchLimiter[\s\S]{0,120}?aiSearchLimiter/.test(rt),
+  // The selector lives in server/lib/searchRateBudget.ts since 2026-10-22 (it
+  // also asks whether a model would answer — prose with none is not AI work).
+  const budget = readFileSync(join(ROOT, "server/lib/searchRateBudget.ts"), "utf8");
+  ok(/const searchRateLimiter = searchBudgetLimiter\(\{\s*looksLikeExQL, structuredLimiter: exqlSearchLimiter, aiLimiter: aiSearchLimiter/.test(rt)
+      && /if \(deps\.looksLikeExQL\(query\) \|\| deterministic\) return false;/.test(budget),
     "routes: the search limiter is chosen by looksLikeExQL — the same predicate performAiLogSearch branches on");
-  ok(/app\.post\("\/api\/logs\/ai-search",\s*searchRateLimiter,/.test(rt),
+  ok(/app\.post\("\/api\/logs\/ai-search",[^)]*?enforceTenantIsolation,\s*searchRateLimiter,/.test(rt) && !/app\.post\("\/api\/logs\/ai-search",\s*aiSearchLimiter/.test(rt),
     "…and ai-search is mounted behind that selector, not the bare AI limiter");
   // The expensive path must stay protected — this fix must not become a bypass.
   ok(/aiSearchLimiter/.test(rt) && /"\/api\/logs\/ai-search"/.test(rt),

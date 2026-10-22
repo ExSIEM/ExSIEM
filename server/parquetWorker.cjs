@@ -15,13 +15,60 @@ const FAST_COLUMNS = [
   "source_ip", "destination_ip", "user", "action", "protocol",
   "port", "threat_score", "message", "storage_tier",
 ];
-const ALL_COLUMNS = new Set([...FAST_COLUMNS, "destination_ip", "iocs", "custom_fields", "raw_payload", "hostname", "application", "threat_level", "geo", "event_id", "rule_id", "normalized", "message_hash"]);
+// The writer's column is `normalized_payload`. This list said `normalized` — a
+// name no file has — after the in-process reader had been corrected, so on the
+// worker path (WORKER_POOL_THRESHOLD files or more) a caller's request for the
+// document was silently dropped and every document predicate saw none.
+const ALL_COLUMNS = new Set([...FAST_COLUMNS, "destination_ip", "iocs", "custom_fields", "raw_payload", "hostname", "application", "threat_level", "geo", "event_id", "rule_id", "normalized_payload", "message_hash"]);
+
+// Bare search keywords (q.keywords, ANDed): the same rule as
+// server/lib/keywordText.ts — a term matches when it occurs, case-insensitively,
+// in the message, source, user, either IP, category or action, or in a string
+// VALUE of the normalized document or the raw record (never a key name, never
+// the raw record's own bookkeeping keys). Repeated here because this worker is
+// plain JS loaded without tsx; tests/keyword-search-finds-a-word-anywhere.test.ts
+// runs both readers over one file and requires the same rows.
+const KEYWORD_COLD_COLUMNS = ["message", "source", "user", "source_ip", "destination_ip", "category", "action", "normalized_payload", "raw_payload"];
+const RAW_BOOKKEEPING_KEYS = ["parserUsed", "gateReason"];
+function keywordDocument(v) {
+  if (v == null || v === "") return undefined;
+  if (typeof v === "object") return v;
+  if (typeof v !== "string") return undefined;
+  try { return JSON.parse(v); } catch { return undefined; }
+}
+function documentHasText(doc, needle, skipTopKeys) {
+  if (doc == null) return false;
+  if (typeof doc === "string") return doc.toLowerCase().includes(needle);
+  if (typeof doc !== "object") return false;
+  const stack = [];
+  if (Array.isArray(doc)) stack.push(...doc);
+  else for (const [k, v] of Object.entries(doc)) { if (skipTopKeys && skipTopKeys.includes(k)) continue; stack.push(v); }
+  while (stack.length > 0) {
+    const v = stack.pop();
+    if (typeof v === "string") { if (v.toLowerCase().includes(needle)) return true; }
+    else if (Array.isArray(v)) stack.push(...v);
+    else if (v != null && typeof v === "object") stack.push(...Object.values(v));
+  }
+  return false;
+}
+function rowHasKeywords(row, terms) {
+  const cols = [row.message, row.source, row.user, row.source_ip, row.destination_ip, row.category, row.action];
+  const nd = keywordDocument(row.normalized_payload);
+  const rd = keywordDocument(row.raw_payload);
+  return terms.every((term) => {
+    const needle = String(term).toLowerCase();
+    if (!needle) return true;
+    for (const c of cols) if (c != null && String(c).toLowerCase().includes(needle)) return true;
+    return documentHasText(nd, needle) || documentHasText(rd, needle, RAW_BOOKKEEPING_KEYS);
+  });
+}
 
 async function readOne(filePath, q) {
   const limit = q.limit ?? 10000;
   const startMs = q.startTime ? new Date(q.startTime).getTime() : -Infinity;
   const endMs = q.endTime ? new Date(q.endTime).getTime() : Infinity;
   const textNeedle = q.textContains ? q.textContains.toLowerCase() : null;
+  const keywords = Array.isArray(q.keywords) ? q.keywords : [];
   const filters = q.filters || {};
   const filterPairs = Object.entries(filters).filter(
     ([, v]) => v !== undefined && v !== null && String(v).length > 0,
@@ -48,10 +95,11 @@ async function readOne(filePath, q) {
       s.add("tenant_id");
       s.add("timestamp");
       if (textNeedle) s.add("message");
+      if (keywords.length) for (const c of KEYWORD_COLD_COLUMNS) s.add(c);
       for (const [k] of filterPairs) if (FAST_COLUMNS.includes(k)) s.add(k);
       decodeCols = Array.from(s);
     } else {
-      decodeCols = FAST_COLUMNS;
+      decodeCols = keywords.length ? Array.from(new Set([...FAST_COLUMNS, ...KEYWORD_COLD_COLUMNS])) : FAST_COLUMNS;
     }
     const cursor = reader.getCursor(decodeCols);
     for (;;) {
@@ -87,6 +135,7 @@ async function readOne(filePath, q) {
         const m = (row.message || "").toLowerCase();
         if (!m.includes(textNeedle)) continue;
       }
+      if (keywords.length && !rowHasKeywords(row, keywords)) continue;
       // INT64 columns (port, threat_score) come back as BigInt, which
       // JSON.stringify can't serialize; coerce to Number. Restore iocs (stored
       // comma-joined) to an array when projected.

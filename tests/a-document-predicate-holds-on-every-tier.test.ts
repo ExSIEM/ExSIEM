@@ -89,7 +89,7 @@ async function main(): Promise<void> {
     fs.rmSync(dir, { recursive: true, force: true });
   }
   const ctq = read("server/coldTierQuery.ts");
-  ok(/withNormalized\?: boolean;/.test(ctq) && ctq.includes('columns: input.columns ?? (input.withNormalized ? [...FAST_COLUMNS, "normalized_payload"] : undefined)'), "searchColdTier asks the reader for the document on withNormalized (fast projection + the column)");
+  ok(/withNormalized\?: boolean;/.test(ctq) && /columns: input\.columns \?\? \(input\.withNormalized \|\| input\.withRaw\s*\?\s*\[\.\.\.FAST_COLUMNS, \.\.\.\(input\.withNormalized \? \["normalized_payload"\] : \[\]\)/.test(ctq), "searchColdTier asks the reader for the document on withNormalized (fast projection + the column)");
 
   // ── 3. The residual pass evaluates np.* against the document ──
   console.log("\n── filterTierRows: np.* predicates hold against the document, with the hot tier's semantics ──");
@@ -176,7 +176,9 @@ async function main(): Promise<void> {
   ok(src.includes("const coldFiltered = filterTierRows(normalized, tierResidualFilters, tierDocumentStats);"), "the cold-only residual pass accounts refusals");
   ok((src.match(/noteDocumentRefusals\(queryPlan, tierDocumentStats, tierDocumentFilters\);/g) ?? []).length === 2, "both plans carry the refusal note");
   ok((src.match(/\.\.\.\(tierNeedsDocument \? \{ normalizedPayload: tierDocument\(r\) \} : \{\}\),/g) ?? []).length === 3, "every tier's row shaping carries the document under the key the hot tier uses");
-  ok(/const tierNeedsDocument = tierDocumentFilters\.length > 0\s*\|\| payloadFieldRefs\(parsed\.pipes, normalizeField\)\.some\(r => r\.column === "normalizedPayload"\);/.test(src), "the document is asked for on a document predicate OR a pipe that references a document field (the row then carries it)");
+  // A bare keyword reads the document too (it matches payload values), so its
+  // clause sits between the two (server/exqlKeywordSearch.ts, 2026-10-22).
+  ok(/const tierNeedsDocument = tierDocumentFilters\.length > 0 \|\| tierKeywordFilters\.length > 0\s*\|\| payloadFieldRefs\(parsed\.pipes, normalizeField\)\.some\(r => r\.column === "normalizedPayload"\);/.test(src), "the document is asked for on a document predicate OR a pipe that references a document field (the row then carries it)");
   ok(read(".github/workflows/ci.yml").includes("tests/a-document-predicate-holds-on-every-tier.test.ts"), "wired into ci.yml");
 
   console.log("\n═══════════════════════════════════════════════════");

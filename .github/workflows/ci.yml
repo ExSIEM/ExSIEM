@@ -2782,6 +2782,13 @@ jobs:
       # its own.
       - name: An offense can be assigned from the page it is read on, and never to another tenant's user
         run: npx tsx tests/offense-assignment.test.ts
+      # Same harness, with no AI model configured: real ingest, then the real
+      # search route in both modes. A bare word must find the events it is in
+      # — message, host, user, addresses, and every payload value, never a key
+      # name — and the hot store, the ClickHouse pre-filter and both cold
+      # readers (over one real Parquet file) must agree row for row.
+      - name: A keyword finds the events it appears in — anywhere in the event, with no AI, on every tier
+        run: npx tsx tests/keyword-search-finds-a-word-anywhere.test.ts
       # Same harness again: drives the REAL PATCH /api/offenses/:id with the
       # exact `{ status }` body the offense page sends and reads the row back —
       # resolved_at stamped on resolve, kept on close, cleared on reopen, and a

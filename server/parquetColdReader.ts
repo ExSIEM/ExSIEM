@@ -22,6 +22,7 @@ import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
 import { createChildLogger } from "./logger";
+import { coldRowHasKeywords, KEYWORD_COLD_COLUMNS } from "./lib/keywordText";
 
 // Worker entrypoint sits alongside the bundled dist/index.js. Build step
 // copies server/parquetWorker.js → dist/parquetWorker.js so this URL
@@ -38,6 +39,11 @@ export interface ColdQuery {
   columns?: string[];
   /** Free-text substring match on the `message` column. */
   textContains?: string;
+  /**
+   * Bare search keywords, ANDed, each matched across the row: its columns and
+   * the values of its normalized and raw documents (lib/keywordText.ts).
+   */
+  keywords?: string[];
   /** Exact match filters. Null/undefined values are skipped. */
   filters?: Partial<{
     source: string;
@@ -156,10 +162,13 @@ export async function readParquetFile(
       s.add("tenant_id");
       s.add("timestamp");
       if (textNeedle) s.add("message");
+      if (q.keywords?.length) for (const c of KEYWORD_COLD_COLUMNS) s.add(c);
       for (const [k] of filterPairs) if (FAST_COLUMNS.includes(k)) s.add(k);
       decodeCols = Array.from(s);
     } else {
-      decodeCols = FAST_COLUMNS;
+      // A keyword is matched in the documents too, so a keyword search decodes
+      // them even when the caller asked for the default projection.
+      decodeCols = q.keywords?.length ? Array.from(new Set([...FAST_COLUMNS, ...KEYWORD_COLD_COLUMNS])) : FAST_COLUMNS;
     }
     const cursor = reader.getCursor(decodeCols);
 
@@ -209,6 +218,7 @@ export async function readParquetFile(
         const m = (row.message ?? "").toLowerCase();
         if (!m.includes(textNeedle)) continue;
       }
+      if (q.keywords?.length && !coldRowHasKeywords(row, q.keywords)) continue;
 
       // parquetjs returns INT64 columns (port, threat_score) as BigInt, which
       // JSON.stringify cannot serialize (the cold-search response would 500) and

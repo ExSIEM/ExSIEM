@@ -396,13 +396,24 @@ const POSSESSIVE_NOISE = new Set(["today", "yesterday", "week", "month", "year",
 /** A hostname-shaped token ("dc01", "srv-db-01", "web2") named right after a host cue. */
 function hostCued(text: string, tok: string): boolean {
   if (!/^[a-z][\w-]*\d[\w-]*$/i.test(tok) || /\./.test(tok) || tok.length < 3) return false;
-  const cue = new RegExp(String.raw`\b(?:on|host|server|machine|device|workstation|computer|endpoint|box|node)\s+${tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[\s,;.!?])`, "i");
+  const cue = new RegExp(String.raw`\b(?:on|host|hostname|server|machine|device|workstation|computer|endpoint|box|node)\s+${tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[\s,;.!?])`, "i");
   return cue.test(text);
 }
 
-/** Pure keyword/boolean expressions — `mimikatz OR powershell` — are ExQL already, not prose. */
+/**
+ * Literal evidence as an ExQL keyword: quoted, so the engine matches it whole,
+ * anywhere in the event — message, host, user, addresses and every payload
+ * value — and no routing word inside it is read as a log family. These were
+ * `message:<tok>` filters, which looked only at the message text: a host name
+ * carried in the event's source and payload returned nothing.
+ */
+function keywordLiteral(tok: string): string {
+  return `"${tok.replace(/"/g, "")}"`;
+}
+
+/** Pure keyword/boolean expressions — `mimikatz OR powershell`, `fin-db-07 NOT jsmith` — are ExQL already, not prose. */
 function isBooleanKeywordExpression(query: string): boolean {
-  return /\s(?:OR|AND)\s/.test(query) &&
+  return /\s(?:OR|AND|NOT)\s/.test(query) &&
     !/\b(?:alerts?|offenses?|last|today|yesterday|this\s+(?:week|month|year)|top\s+\d|count\s+by|most\s+(?:common|frequent)|timeline|show|find|search|list)\b/i.test(query);
 }
 
@@ -423,7 +434,7 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   // ── Quoted phrases: the analyst saying "this exact text". ──
   for (const m of trimmed.matchAll(/"([^"]{2,})"|'([^']{2,})'/g)) {
     const phrase = (m[1] ?? m[2]).trim().replace(/"/g, "");
-    if (phrase) base.push(`message:"${phrase}"`);
+    if (phrase) base.push(keywordLiteral(phrase));
     rest = rest.replace(m[0], " ");
   }
 
@@ -500,16 +511,26 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   }
   for (const f of topicFilters) if (!base.includes(f)) base.push(f);
 
-  // ── Tool names and binaries: literal evidence, kept as message filters. ──
+  // ── Tool names and binaries: literal evidence, matched anywhere in the event. ──
   for (const m of Array.from(rest.matchAll(TOOL_WORDS))) {
-    base.push(`message:${m[1].toLowerCase()}`);
+    base.push(keywordLiteral(m[1].toLowerCase()));
     rest = rest.replace(m[0], " ");
   }
 
   // ── Actions and levels. ──
-  if (/\b(?:blocked|blocks?|blocking)\b/i.test(q)) base.push("action=block");
-  else if (/\b(?:denied|den(?:y|ies|ials?))\b/i.test(q)) base.push("action=deny");
-  else if (/\b(?:dropped|drops?)\b/i.test(q)) base.push("action=drop");
+  // With no log family named, "blocked" / "denied" / "dropped" IS the family:
+  // the engine's word for it covers every product's spelling of the outcome
+  // (action block/deny/drop/reject) and the events that say it in their text —
+  // "The Windows Firewall has blocked…" carries no action column at all, so
+  // `action=block` alone missed it. Under a named family the column is the
+  // precise refinement and stays.
+  const actionOrFamily = (action: string, family: string): void => {
+    if (!lead) lead = family;
+    else base.push(`action=${action}`);
+  };
+  if (/\b(?:blocked|blocks?|blocking)\b/i.test(q)) actionOrFamily("block", "blocked");
+  else if (/\b(?:denied|den(?:y|ies|ials?))\b/i.test(q)) actionOrFamily("deny", "denied");
+  else if (/\b(?:dropped|drops?)\b/i.test(q)) actionOrFamily("drop", "dropped");
   else if (/\b(?:allowed|allows?|permitted|accepted)\b/i.test(q)) base.push("action=allow");
 
   if (/\bcritical\b/i.test(q)) base.push("level=error");
@@ -594,14 +615,14 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   else if (/\b(?:per\s+minute|by\s+minute|minute\s+by\s+minute|each\s+minute)\b/i.test(q)) pipes.push("timechart span=1m count");
 
   // ── The literal evidence found above, as its own filters. A hostname-shaped
-  // token after "on" / "host" / "server" is the host column; everything else
-  // is matched in the message, the one column every record fills. ──
+  // token after "on" / "host" / "server" is the host; everything else is a
+  // keyword, matched anywhere in the event (keywordLiteral). ──
   const consumedByPipes = [topMatch?.[0], rareMatch?.[0], mostMatch?.[0], whichMatch?.[0], countByMatch?.[0], afterBy]
     .filter((s): s is string => typeof s === "string" && s.length > 0);
   for (const tok of literalTokens) {
     if (consumedByPipes.some((s) => s.includes(tok))) continue;
-    if (base.some((b) => b.endsWith(`:${tok}`) || b.endsWith(`:${tok.toLowerCase()}`))) continue;
-    base.push(hostCued(rest, tok) ? `host:${tok}` : `message:${tok}`);
+    if (base.some((b) => b.endsWith(`:${tok}`) || b.endsWith(`:${tok.toLowerCase()}`) || b === keywordLiteral(tok))) continue;
+    base.push(hostCued(rest, tok) ? `host:${tok}` : keywordLiteral(tok));
   }
 
   // ── Keyword fallback: nothing structured was derived. ──

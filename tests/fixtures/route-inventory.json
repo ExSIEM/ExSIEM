@@ -588,7 +588,7 @@
     "0575 GET /api/reports/:id/download:ext(.csv|.json|.pdf)? [isAuthenticated → apiLimiter → <anonymous> → enforceTenantIsolation → <anonymous>]",
     "0576 GET /api/reports/download/:filename [isAuthenticated → apiLimiter → <anonymous> → enforceTenantIsolation → <anonymous>]",
     "0577 GET /api/chart/cost-reduction [isAuthenticated → apiLimiter → enforceTenantIsolation → <anonymous>]",
-    "0578 POST /api/logs/ai-search [searchRateLimiter → isAuthenticated → apiLimiter → exqlInFlightCap → <anonymous> → enforceTenantIsolation → <anonymous>]",
+    "0578 POST /api/logs/ai-search [isAuthenticated → apiLimiter → exqlInFlightCap → <anonymous> → enforceTenantIsolation → searchRateLimiter → <anonymous>]",
     "0579 GET /api/exql/learned [isAuthenticated → apiLimiter → <anonymous> → enforceTenantIsolation → <anonymous>]",
     "0580 DELETE /api/exql/learned/:id [isAuthenticated → apiLimiter → <anonymous> → enforceTenantIsolation → <anonymous>]",
     "0581 DELETE /api/exql/learned [isAuthenticated → apiLimiter → <anonymous> → enforceTenantIsolation → <anonymous>]",

@@ -87,6 +87,9 @@ import { backfillJoinSourceIp } from "./exqlJoinEvidence";
 import { applyUrldecode, applyBase64decode, applyLen, applySplit, applyCoalesce, applyConcatv, applyReplace } from "./exqlRowTransforms";
 import { pipelineComputedFieldNames } from "./exqlComputedFields";
 import { SECURITY_LOG_DB_FIELDS, LOG_GROUPABLE_FIELDS } from "./exqlLogColumns";
+import { virtualSourceCondition } from "./exqlVirtualSources";
+import { planKeywordSearch, keywordResidueTerms, keywordFilterCondition, familyKeywordCondition, isAnywhereKeyword, keywordTerms, type KeywordWordRole } from "./exqlKeywordSearch";
+import { keywordTermMatches, keywordDocument } from "./lib/keywordText";
 import { dbColName, fieldSqlExpr } from "./exqlFieldSql";
 import { ungroupableKeyFindings, emptyBucketWarning } from "./exqlGroupKeyWarnings";
 import { hydratePayloadFields, payloadFieldRefs, readPayloadPath, isAggregatableJsonbPath, jsonbNumericExpr } from "./exqlPayloadFields";
@@ -317,6 +320,18 @@ interface Filter {
   // Same idea for the `regex` / `not_regex` operators. Set to null when
   // the pattern fails ReDoS / length validation so we know not to retry.
   _userRegex?: RegExp | null;
+  /**
+   * A bare keyword (no field in front of it): on security_logs it is matched
+   * across the whole event, not only `message` (exqlKeywordSearch.ts). Other
+   * sources read the filter as the `message` filter it still is.
+   */
+  anywhere?: boolean;
+  /** Keyword terms (lower-cased) that are also a log-family word → their `_virtual_*` field. */
+  keywordVirtual?: Record<string, string>;
+  /** On a `_virtual_*` filter: the typed word OR-ed with the family (exqlKeywordSearch.ts). */
+  keywordText?: string;
+  /** With keywordText: one of an `a OR b` of family words. */
+  keywordOrGroup?: boolean;
 }
 
 // ── ExQL shortcut registry (V89-001) ─────────────────────────────────────────
@@ -815,6 +830,11 @@ const _MAX_QUERY_LENGTH = EXQL_MAX_QUERY_CHARS;
 // rules — so a match never starts immediately after a `:` or `=`.
 const _OBSERVABLE_RX = new RegExp(
   "(?<![:=])(?:" + [
+    // A quoted string is literal by definition — "this exact text" — so no
+    // routing word inside it may be stripped. Before, `user:jsmith "powershell
+    // encoded"` searched for `encoded` and `level:error "firewall rule
+    // changed"` for `changed`.
+    String.raw`"[^"\n|]+"|'[^'\n|]+'`,
     String.raw`[A-Za-z]:[\\/][^\s|"']*`,                            // C:\Windows\System32
     String.raw`[A-Za-z0-9_.-]+[\\/][^\s|"']*`,                      // /var/log/auth.log, UNC, URL tail
     String.raw`[\\/][A-Za-z0-9_.-][^\s|"']*`,                       // leading-slash path
@@ -884,6 +904,40 @@ function withCurrentWindow(parsed: ParsedQuery): ParsedQuery {
 // window at execution time. Not part of the public API.
 export function parseExQLCached(query: string): ParsedQuery {
   return parseExQL(query);
+}
+
+// ── Keyword search: what one word means on its own ──
+// planKeywordSearch (exqlKeywordSearch.ts) needs to know whether a word is a
+// plain keyword, a log-family word (`firewall` → _virtual_firewall), the
+// `logs` routing word, or a word that routes elsewhere. The parser is asked —
+// the word parsed alone — rather than a second word list kept in step with
+// the routing table by hand. The depth counter keeps that inner parse from
+// planning a keyword search of its own.
+let _keywordRoleDepth = 0;
+const _keywordRoleCache = new Map<string, KeywordWordRole>();
+function keywordWordRole(word: string): KeywordWordRole {
+  const key = word.toLowerCase();
+  const hit = _keywordRoleCache.get(key);
+  if (hit) return hit;
+  let role: KeywordWordRole;
+  _keywordRoleDepth++;
+  try {
+    const p = _parseExQLRaw(word);
+    const fs = p.filters;
+    if (p.source !== "logs") role = { kind: "elsewhere" };
+    else if (fs.length === 0 && p.pipes.length === 0) role = { kind: "routing" };
+    else if (fs.length === 1 && fs[0].field.startsWith("_virtual_")) role = { kind: "family", field: fs[0].field, value: String(fs[0].value) };
+    else if (fs.length === 1 && fs[0].field === "message" && fs[0].operator === "contains"
+      && String(fs[0].value).toLowerCase() === key) role = { kind: "text" };
+    else role = { kind: "other" };
+  } catch {
+    role = { kind: "other" };
+  } finally {
+    _keywordRoleDepth--;
+  }
+  if (_keywordRoleCache.size >= 4096) _keywordRoleCache.clear();
+  _keywordRoleCache.set(key, role);
+  return role;
 }
 
 function _parseExQLRaw(rawQuery: string): ParsedQuery {
@@ -957,10 +1011,18 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     return { source: "logs", filters: [], pipes: [], timeRange: buildTimeRange(start, end, relative, implicitBase), limit: 1000 };
   }
 
-  const baseSegment = cleaned.startsWith("|") ? "" : segments[0];
+  // A leading `search` is the command word Splunk-style queries open with
+  // (`search message contains "powershell"`, the demo hunts), not a keyword:
+  // read as one it had to appear in every event — `search fin-db-07` found
+  // nothing.
+  const baseSegment = cleaned.startsWith("|") ? "" : segments[0].replace(/^search\s+(?=\S)/i, "");
   const pipeSegments = cleaned.startsWith("|") ? segments : segments.slice(1);
 
   const filters: Filter[] = [];
+  // A base made only of keywords is read by planKeywordSearch: every word
+  // applies and is matched across the event. Applied below, once the routing
+  // has said the query is over logs.
+  const _keywordPlan = _keywordRoleDepth === 0 ? planKeywordSearch(baseSegment, keywordWordRole) : null;
 
   // ── Determine source table ──
   let source: ExQLSource = "logs";
@@ -1957,7 +2019,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // extract it directly as a message:contains filter — bypassing word-list security-term strips.
   const fullQuoteMatch = baseSegment.trim().match(/^["'](.+?)["']$/);
   if (fullQuoteMatch && !filters.some(f => f.field === "message")) {
-    filters.push({ field: "message", operator: "contains", value: fullQuoteMatch[1] });
+    filters.push({ field: "message", operator: "contains", value: fullQuoteMatch[1], anywhere: true });
   }
 
   // Pre-check: if baseSegment has a bare OR/AND expression with no colon shortcuts (e.g. "error OR warn",
@@ -2027,16 +2089,18 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     };
     if (/\s+OR\s+/i.test(baseSegment)) {
       const rawTerms = baseSegment.split(/\s+OR\s+/i).map(t => stripShortcuts(t)).filter(t => t.length > 0);
-      if (rawTerms.length > 1 && !filters.some(f => f.field === "message")) {
-        filters.push({ field: "message", operator: "in", value: rawTerms.join("|") });
-      } else if (rawTerms.length === 1 && rawTerms[0].length > 0 && !filters.some(f => f.field === "message")) {
+      // An explicit `message:x` does not stop the keywords beside it (see the
+      // residue below); only a keyword filter already built would.
+      if (rawTerms.length > 1 && !filters.some(f => f.field === "message" && f.anywhere)) {
+        filters.push({ field: "message", operator: "in", value: rawTerms.join("|"), anywhere: true });
+      } else if (rawTerms.length === 1 && rawTerms[0].length > 0 && !filters.some(f => f.field === "message" && f.anywhere)) {
         // Only one term survived stripping — treat as simple contains
-        filters.push({ field: "message", operator: "contains", value: rawTerms[0] });
+        filters.push({ field: "message", operator: "contains", value: rawTerms[0], anywhere: true });
       }
     } else if (/\s+AND\s+/i.test(baseSegment)) {
       const rawTerms = baseSegment.split(/\s+AND\s+/i).map(t => stripShortcuts(t)).filter(t => t.length > 0);
-      if (rawTerms.length > 0 && !filters.some(f => f.field === "message")) {
-        for (const term of rawTerms) filters.push({ field: "message", operator: "contains", value: term });
+      if (rawTerms.length > 0 && !filters.some(f => f.field === "message" && f.anywhere)) {
+        for (const term of rawTerms) filters.push({ field: "message", operator: "contains", value: term, anywhere: true });
       }
     }
   }
@@ -2259,15 +2323,26 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .map(t => stripKwQuotes(t.trim()).replace(/^["']+|["']+$/g, "").trim())
     .filter(t => t.length > 1);
 
-  if (positiveKw.length > 1 && !fullQuoteMatch && !filters.some(f => f.field === "message")) {
+  // Every term is a keyword (`anywhere`): on logs it is matched across the
+  // event, not only the message (exqlKeywordSearch.ts). Several words are
+  // several terms that must all appear — the residue used to be one phrase, so
+  // `fin-db-07 failed` asked for the two words adjacent and in that order.
+  // Only the part before the first NOT: what follows it is the exclusion below.
+  const _residueTerms = keywordResidueTerms(keywordPart.split(/\bNOT\b/i)[0]);
+  // Only a KEYWORD filter built above (the OR/AND pre-check) suppresses this
+  // one. An explicit `message:fail` used to as well, so `message:fail
+  // WIN-7HJKL2` — what the translator writes for "failed logins for
+  // WIN-7HJKL2" — searched for "fail" alone and dropped the host.
+  if (positiveKw.length > 1 && !fullQuoteMatch && !filters.some(f => f.field === "message" && f.anywhere)) {
     if (/\bOR\b/i.test(positiveKw)) {
       const terms = positiveKw.split(/\s+OR\s+/i).map(t => stripKwQuotes(t.trim())).filter(Boolean);
-      filters.push({ field: "message", operator: "in", value: terms.join("|") });
+      filters.push({ field: "message", operator: "in", value: terms.join("|"), anywhere: true });
     } else if (/\bAND\b/i.test(positiveKw)) {
       const terms = positiveKw.split(/\s+AND\s+/i).map(t => stripKwQuotes(t.trim())).filter(Boolean);
-      for (const term of terms) filters.push({ field: "message", operator: "contains", value: term });
+      for (const term of terms) filters.push({ field: "message", operator: "contains", value: term, anywhere: true });
     } else {
-      filters.push({ field: "message", operator: "contains", value: stripKwQuotes(positiveKw) });
+      const terms = _residueTerms.positive.length > 0 ? _residueTerms.positive : [stripKwQuotes(positiveKw)];
+      for (const term of terms) filters.push({ field: "message", operator: "contains", value: term, anywhere: true });
     }
   }
   // Exclusions apply whatever the positive side did — including when the OR
@@ -2276,7 +2351,19 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // free-text column is NULL-inclusive downstream, so a row with no message at
   // all stays in an exclusion it plainly satisfies.
   for (const term of negatedKw) {
-    filters.push({ field: "message", operator: "not_contains", value: term });
+    filters.push({ field: "message", operator: "not_contains", value: term, anywhere: true });
+  }
+  // A base of keywords only: planKeywordSearch's reading replaces all of the
+  // above, which strips family words from the residue and so dropped every one
+  // after the first (`Firewall blocked` searched for firewall logs, not
+  // blocked ones) and read `failed OR refused` as AND.
+  // Only when the parser itself found nothing but bare keywords and family
+  // words: `message in 4625`, `sourceIp in_referenceset "Bad IPs"` and
+  // `search message contains "x"` are made of plain-looking words too, and
+  // they are structured filters the plan must not read as keywords.
+  if (_keywordPlan && source === "logs"
+      && filters.every(f => f.field.startsWith("_virtual_") || (f.field === "message" && f.anywhere === true))) {
+    filters.splice(0, filters.length, ...(_keywordPlan as Filter[]));
   }
 
   // ── Parse pipes ──
@@ -3416,569 +3503,15 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const _virtualSqlConds: any[] = [];
         const _pushVCond = (c: any) => { _virtualSqlConds.push(c); };
         for (const vf of virtualFilters) {
-          switch (vf.field) {
-            case "_virtual_auth":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%auth%"), ilike(securityLogs.category, "%auth%"),
-                ilike(securityLogs.source, "%login%"), ilike(securityLogs.source, "%ldap%"),
-                ilike(securityLogs.source, "%sso%"), ilike(securityLogs.source, "%kerberos%"),
-                ilike(securityLogs.category, "%authentication%"), ilike(securityLogs.source, "%pam%"),
-              )); break;
-            case "_virtual_firewall":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%firewall%"), ilike(securityLogs.category, "%firewall%"),
-                ilike(securityLogs.source, "%iptables%"), ilike(securityLogs.source, "%pf%"),
-                ilike(securityLogs.source, "%nftables%"), ilike(securityLogs.source, "%fortinet%"),
-                ilike(securityLogs.source, "%palo%"), ilike(securityLogs.source, "%cisco%"),
-              )); break;
-            case "_virtual_web":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%proxy%"), ilike(securityLogs.category, "%web%"),
-                ilike(securityLogs.source, "%nginx%"), ilike(securityLogs.source, "%apache%"),
-                ilike(securityLogs.source, "%squid%"), ilike(securityLogs.source, "%bluecoat%"),
-                ilike(securityLogs.protocol, "%http%"), ilike(securityLogs.category, "%proxy%"),
-              )); break;
-            case "_virtual_dns":
-              _pushVCond(or(
-                eq(securityLogs.protocol, "dns"), ilike(securityLogs.source, "%dns%"),
-                ilike(securityLogs.category, "%dns%"), ilike(securityLogs.source, "%bind%"),
-                ilike(securityLogs.source, "%named%"), ilike(securityLogs.source, "%dnsmasq%"),
-              )); break;
-            case "_virtual_endpoint":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%endpoint%"), ilike(securityLogs.category, "%endpoint%"),
-                ilike(securityLogs.source, "%edr%"), ilike(securityLogs.source, "%crowdstrike%"),
-                ilike(securityLogs.source, "%defender%"), ilike(securityLogs.source, "%carbon%"),
-                ilike(securityLogs.source, "%sysmon%"), ilike(securityLogs.category, "%host%"),
-                ilike(securityLogs.source, "%sentinelone%"), ilike(securityLogs.source, "%sentinel_one%"),
-                ilike(securityLogs.source, "%s1_edr%"), ilike(securityLogs.source, "%falcon%"),
-                ilike(securityLogs.source, "%cylance%"), ilike(securityLogs.source, "%cybereason%"),
-                ilike(securityLogs.source, "%trellix%"), ilike(securityLogs.source, "%cbr%"),
-              )); break;
-            case "_virtual_cloud":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%cloud%"), ilike(securityLogs.category, "%cloud%"),
-                ilike(securityLogs.source, "%aws%"), ilike(securityLogs.source, "%azure%"),
-                ilike(securityLogs.source, "%gcp%"), ilike(securityLogs.source, "%cloudtrail%"),
-                ilike(securityLogs.source, "%o365%"), ilike(securityLogs.source, "%okta%"),
-              )); break;
-            case "_virtual_email":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%mail%"), ilike(securityLogs.category, "%email%"),
-                ilike(securityLogs.source, "%smtp%"), ilike(securityLogs.source, "%exchange%"),
-                ilike(securityLogs.source, "%postfix%"), ilike(securityLogs.source, "%sendmail%"),
-                ilike(securityLogs.category, "%mail%"), ilike(securityLogs.protocol, "smtp"),
-                ilike(securityLogs.source, "%proofpoint%"), ilike(securityLogs.source, "%mimecast%"),
-                ilike(securityLogs.source, "%abnormal%"), ilike(securityLogs.source, "%barracuda%"),
-                ilike(securityLogs.source, "%ironport%"), ilike(securityLogs.source, "%mdo%"),
-              )); break;
-            case "_virtual_vpn":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%vpn%"), ilike(securityLogs.category, "%vpn%"),
-                ilike(securityLogs.source, "%openvpn%"), ilike(securityLogs.source, "%wireguard%"),
-                ilike(securityLogs.source, "%anyconnect%"), ilike(securityLogs.protocol, "ipsec"),
-              )); break;
-            case "_virtual_database":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%database%"), ilike(securityLogs.category, "%database%"),
-                ilike(securityLogs.source, "%mysql%"), ilike(securityLogs.source, "%postgres%"),
-                ilike(securityLogs.source, "%oracle%"), ilike(securityLogs.source, "%mssql%"),
-                ilike(securityLogs.source, "%mongodb%"), ilike(securityLogs.category, "%sql%"),
-              )); break;
-            case "_virtual_malware":
-              _pushVCond(or(
-                ilike(securityLogs.category, "%malware%"), ilike(securityLogs.category, "%virus%"),
-                ilike(securityLogs.category, "%ransomware%"), ilike(securityLogs.category, "%trojan%"),
-                ilike(securityLogs.source, "%antivirus%"), ilike(securityLogs.source, "%av%"),
-                ilike(securityLogs.category, "%threat%"), ilike(securityLogs.category, "%infection%"),
-              )); break;
-            case "_virtual_intrusion":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%ids%"), ilike(securityLogs.source, "%ips%"),
-                ilike(securityLogs.category, "%intrusion%"), ilike(securityLogs.source, "%snort%"),
-                ilike(securityLogs.source, "%suricata%"), ilike(securityLogs.source, "%zeek%"),
-                ilike(securityLogs.category, "%exploit%"), ilike(securityLogs.category, "%attack%"),
-                ilike(securityLogs.source, "%darktrace%"), ilike(securityLogs.source, "%vectra%"),
-                ilike(securityLogs.source, "%extrahop%"), ilike(securityLogs.source, "%corelight%"),
-                ilike(securityLogs.source, "%sourcefire%"), ilike(securityLogs.source, "%stealthwatch%"),
-              )); break;
-            case "_virtual_phishing":
-              _pushVCond(or(
-                ilike(securityLogs.category, "%phishing%"), ilike(securityLogs.category, "%phish%"),
-                ilike(securityLogs.message, "%phishing%"), ilike(securityLogs.source, "%proofpoint%"),
-                ilike(securityLogs.category, "%spear%"), ilike(securityLogs.category, "%social%"),
-              )); break;
-            case "_virtual_waf":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%waf%"), ilike(securityLogs.category, "%waf%"),
-                ilike(securityLogs.source, "%modsecurity%"), ilike(securityLogs.source, "%cloudflare%"),
-                ilike(securityLogs.source, "%imperva%"), ilike(securityLogs.source, "%f5%"),
-                ilike(securityLogs.category, "%web.application%"), ilike(securityLogs.source, "%akamai%"),
-              )); break;
-            case "_virtual_dlp":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%dlp%"), ilike(securityLogs.category, "%dlp%"),
-                ilike(securityLogs.category, "%data.loss%"), ilike(securityLogs.source, "%symantec%"),
-                ilike(securityLogs.category, "%data.leak%"), ilike(securityLogs.source, "%forcepoint%"),
-              )); break;
-            case "_virtual_vuln":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%nessus%"), ilike(securityLogs.source, "%qualys%"),
-                ilike(securityLogs.source, "%openvas%"), ilike(securityLogs.source, "%rapid7%"),
-                ilike(securityLogs.category, "%vulnerability%"), ilike(securityLogs.source, "%tenable%"),
-                ilike(securityLogs.category, "%vuln%"), ilike(securityLogs.source, "%nexpose%"),
-              )); break;
-            case "_virtual_container":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%docker%"), ilike(securityLogs.source, "%kubernetes%"),
-                ilike(securityLogs.source, "%k8s%"), ilike(securityLogs.source, "%container%"),
-                ilike(securityLogs.category, "%container%"), ilike(securityLogs.source, "%kubelet%"),
-                ilike(securityLogs.source, "%podman%"), ilike(securityLogs.source, "%containerd%"),
-                ilike(securityLogs.source, "%eks%"), ilike(securityLogs.source, "%gke%"),
-                ilike(securityLogs.source, "%aks%"), ilike(securityLogs.source, "%openshift%"),
-                ilike(securityLogs.source, "%rancher%"), ilike(securityLogs.source, "%istio%"),
-                ilike(securityLogs.source, "%envoy%"), ilike(securityLogs.source, "%cilium%"),
-              )); break;
-            case "_virtual_winlog":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%windows%"), ilike(securityLogs.source, "%winlog%"),
-                ilike(securityLogs.source, "%eventlog%"), ilike(securityLogs.source, "%winevent%"),
-                ilike(securityLogs.source, "%Security%"), ilike(securityLogs.source, "%System%"),
-                ilike(securityLogs.source, "%Application%"), ilike(securityLogs.source, "%powershell%"),
-              )); break;
-            case "_virtual_sysmon":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%sysmon%"), ilike(securityLogs.source, "%Microsoft-Windows-Sysmon%"),
-                ilike(securityLogs.category, "%sysmon%"), ilike(securityLogs.message, "%ProcessCreate%"),
-              )); break;
-            case "_virtual_linux":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%syslog%"), ilike(securityLogs.source, "%linux%"),
-                ilike(securityLogs.source, "%journald%"), ilike(securityLogs.source, "%rsyslog%"),
-                ilike(securityLogs.source, "%auditd%"), ilike(securityLogs.source, "%kern%"),
-                ilike(securityLogs.source, "%systemd%"), ilike(securityLogs.source, "%dmesg%"),
-              )); break;
-            case "_virtual_netflow":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%netflow%"), ilike(securityLogs.category, "%netflow%"),
-                ilike(securityLogs.source, "%ipfix%"), ilike(securityLogs.source, "%sflow%"),
-                ilike(securityLogs.category, "%flow%"), ilike(securityLogs.source, "%flow%"),
-                eq(securityLogs.protocol, "netflow"),
-              )); break;
-            case "_virtual_application":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%application%"), ilike(securityLogs.category, "%application%"),
-                ilike(securityLogs.source, "%app%"), ilike(securityLogs.source, "%tomcat%"),
-                ilike(securityLogs.source, "%jboss%"), ilike(securityLogs.source, "%iis%"),
-              )); break;
-            case "_virtual_iam":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%iam%"), ilike(securityLogs.category, "%iam%"),
-                ilike(securityLogs.source, "%identity%"), ilike(securityLogs.source, "%activedirectory%"),
-                ilike(securityLogs.source, "%azuread%"), ilike(securityLogs.category, "%privilege%"),
-                ilike(securityLogs.source, "%group.policy%"), ilike(securityLogs.source, "%okta%"),
-              )); break;
-            case "_virtual_audit":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%audit%"), ilike(securityLogs.category, "%audit%"),
-                ilike(securityLogs.source, "%auditd%"), ilike(securityLogs.category, "%compliance%"),
-                ilike(securityLogs.source, "%compliance%"), ilike(securityLogs.category, "%change%"),
-              )); break;
-            case "_virtual_cdn":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%cdn%"), ilike(securityLogs.category, "%cdn%"),
-                ilike(securityLogs.source, "%cloudfront%"), ilike(securityLogs.source, "%fastly%"),
-                ilike(securityLogs.source, "%akamai%"), ilike(securityLogs.source, "%cloudflare%"),
-              )); break;
-            case "_virtual_api":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%api%"), ilike(securityLogs.category, "%api%"),
-                ilike(securityLogs.source, "%api.gateway%"), ilike(securityLogs.source, "%kong%"),
-                ilike(securityLogs.source, "%apigee%"), ilike(securityLogs.source, "%aws.api%"),
-              )); break;
-            case "_virtual_osquery":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%osquery%"), ilike(securityLogs.category, "%osquery%"),
-                ilike(securityLogs.source, "%kolide%"), ilike(securityLogs.source, "%fleet%"),
-              )); break;
-            case "_virtual_ssh":
-              _pushVCond(or(
-                eq(securityLogs.protocol, "ssh"), ilike(securityLogs.source, "%ssh%"),
-                ilike(securityLogs.source, "%sftp%"), ilike(securityLogs.source, "%openssh%"),
-                ilike(securityLogs.category, "%ssh%"), ilike(securityLogs.message, "%ssh%"),
-              )); break;
-            case "_virtual_rdp":
-              _pushVCond(or(
-                eq(securityLogs.protocol, "rdp"), ilike(securityLogs.source, "%rdp%"),
-                ilike(securityLogs.source, "%remote%desktop%"), ilike(securityLogs.category, "%rdp%"),
-                ilike(securityLogs.message, "%rdp%"), ilike(securityLogs.source, "%termserv%"),
-              )); break;
-            case "_virtual_smb":
-              _pushVCond(or(
-                eq(securityLogs.protocol, "smb"), ilike(securityLogs.source, "%smb%"),
-                ilike(securityLogs.source, "%cifs%"), ilike(securityLogs.category, "%smb%"),
-                ilike(securityLogs.message, "%smb%"), ilike(securityLogs.source, "%samba%"),
-              )); break;
-            case "_virtual_ftp":
-              _pushVCond(or(
-                eq(securityLogs.protocol, "ftp"), ilike(securityLogs.source, "%ftp%"),
-                ilike(securityLogs.source, "%vsftpd%"), ilike(securityLogs.category, "%ftp%"),
-                ilike(securityLogs.message, "%ftp%"), ilike(securityLogs.source, "%proftpd%"),
-              )); break;
-            case "_virtual_telnet":
-              _pushVCond(or(
-                eq(securityLogs.protocol, "telnet"), ilike(securityLogs.source, "%telnet%"),
-                ilike(securityLogs.category, "%telnet%"), ilike(securityLogs.message, "%telnet%"),
-              )); break;
-            case "_virtual_ldap":
-              _pushVCond(or(
-                eq(securityLogs.protocol, "ldap"), ilike(securityLogs.source, "%ldap%"),
-                ilike(securityLogs.source, "%activedirectory%"), ilike(securityLogs.source, "%ad.%"),
-                ilike(securityLogs.category, "%ldap%"), ilike(securityLogs.category, "%directory%"),
-                ilike(securityLogs.source, "%dc.%"), ilike(securityLogs.message, "%ldap%"),
-              )); break;
-            case "_virtual_kerberos":
-              _pushVCond(or(
-                eq(securityLogs.protocol, "kerberos"), ilike(securityLogs.source, "%kerberos%"),
-                ilike(securityLogs.category, "%kerberos%"), ilike(securityLogs.message, "%kerberos%"),
-                ilike(securityLogs.message, "%ticket%"), ilike(securityLogs.message, "%krb5%"),
-              )); break;
-            case "_virtual_saml":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%saml%"), ilike(securityLogs.category, "%saml%"),
-                ilike(securityLogs.source, "%sso%"), ilike(securityLogs.category, "%sso%"),
-                ilike(securityLogs.source, "%adfs%"), ilike(securityLogs.message, "%saml%"),
-                ilike(securityLogs.source, "%shibboleth%"), ilike(securityLogs.source, "%onelogin%"),
-              )); break;
-            case "_virtual_oauth":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%oauth%"), ilike(securityLogs.category, "%oauth%"),
-                ilike(securityLogs.source, "%oidc%"), ilike(securityLogs.message, "%oauth%"),
-                ilike(securityLogs.message, "%access_token%"), ilike(securityLogs.message, "%refresh_token%"),
-              )); break;
-            case "_virtual_aws":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%aws%"), ilike(securityLogs.source, "%cloudtrail%"),
-                ilike(securityLogs.category, "%aws%"), ilike(securityLogs.source, "%amazon%"),
-                ilike(securityLogs.source, "%s3%"), ilike(securityLogs.source, "%ec2%"),
-                ilike(securityLogs.source, "%iam%aws%"), ilike(securityLogs.message, "%amazonaws%"),
-              )); break;
-            case "_virtual_azure":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%azure%"), ilike(securityLogs.source, "%azuread%"),
-                ilike(securityLogs.category, "%azure%"), ilike(securityLogs.source, "%microsoft%"),
-                ilike(securityLogs.source, "%entra%"), ilike(securityLogs.source, "%defender%"),
-                ilike(securityLogs.message, "%azure%"), ilike(securityLogs.source, "%sentinel%"),
-              )); break;
-            case "_virtual_gcp":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%gcp%"), ilike(securityLogs.source, "%googlecloud%"),
-                ilike(securityLogs.category, "%gcp%"), ilike(securityLogs.source, "%bigquery%"),
-                ilike(securityLogs.message, "%googleapis%"), ilike(securityLogs.source, "%gke%"),
-              )); break;
-            case "_virtual_o365":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%o365%"), ilike(securityLogs.source, "%office365%"),
-                ilike(securityLogs.source, "%microsoft365%"), ilike(securityLogs.category, "%o365%"),
-                ilike(securityLogs.source, "%exchange%"), ilike(securityLogs.source, "%sharepoint%"),
-                ilike(securityLogs.source, "%teams%"), ilike(securityLogs.message, "%office365%"),
-              )); break;
-            case "_virtual_gsuite":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%gsuite%"), ilike(securityLogs.source, "%google_workspace%"),
-                ilike(securityLogs.source, "%workspace%"), ilike(securityLogs.category, "%gsuite%"),
-                ilike(securityLogs.message, "%google.com%"), ilike(securityLogs.source, "%gmail%"),
-              )); break;
-            case "_virtual_powershell":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%powershell%"), ilike(securityLogs.category, "%powershell%"),
-                ilike(securityLogs.source, "%pwsh%"), ilike(securityLogs.message, "%powershell%"),
-                ilike(securityLogs.message, "%ps1%"), ilike(securityLogs.message, "%ScriptBlock%"),
-              )); break;
-            case "_virtual_registry":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%registry%"), ilike(securityLogs.category, "%registry%"),
-                ilike(securityLogs.message, "%registry%"), ilike(securityLogs.message, "%HKEY%"),
-                ilike(securityLogs.message, "%HKLM%"), ilike(securityLogs.message, "%HKCU%"),
-                ilike(securityLogs.source, "%regedit%"),
-              )); break;
-            case "_virtual_wmi":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%wmi%"), ilike(securityLogs.category, "%wmi%"),
-                ilike(securityLogs.message, "%wmi%"), ilike(securityLogs.message, "%WMI%"),
-                ilike(securityLogs.message, "%CIMSession%"), ilike(securityLogs.source, "%winmgmt%"),
-              )); break;
-            case "_virtual_scheduler":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%scheduler%"), ilike(securityLogs.category, "%scheduled%"),
-                ilike(securityLogs.source, "%task%"), ilike(securityLogs.message, "%schtasks%"),
-                ilike(securityLogs.source, "%cron%"), ilike(securityLogs.message, "%crontab%"),
-                ilike(securityLogs.message, "%Task Scheduler%"),
-              )); break;
-            case "_virtual_dhcp":
-              _pushVCond(or(
-                eq(securityLogs.protocol, "dhcp"), ilike(securityLogs.source, "%dhcp%"),
-                ilike(securityLogs.category, "%dhcp%"), ilike(securityLogs.message, "%dhcp%"),
-                ilike(securityLogs.message, "%DHCPACK%"), ilike(securityLogs.message, "%DHCPREQUEST%"),
-              )); break;
-            case "_virtual_ntp":
-              _pushVCond(or(
-                eq(securityLogs.protocol, "ntp"), ilike(securityLogs.source, "%ntp%"),
-                ilike(securityLogs.category, "%ntp%"), ilike(securityLogs.message, "%ntp%"),
-              )); break;
-            case "_virtual_tor":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%tor%"), ilike(securityLogs.category, "%tor%"),
-                ilike(securityLogs.message, "%tor%"), ilike(securityLogs.message, "%onion%"),
-                ilike(securityLogs.message, "%exit.node%"), ilike(securityLogs.category, "%anonymous%"),
-              )); break;
-            case "_virtual_honeypot":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%honeypot%"), ilike(securityLogs.category, "%honeypot%"),
-                ilike(securityLogs.source, "%canary%"), ilike(securityLogs.source, "%deception%"),
-                ilike(securityLogs.source, "%canarytokens%"), ilike(securityLogs.source, "%thinkst%"),
-                ilike(securityLogs.message, "%honeypot%"),
-              )); break;
-            case "_virtual_threats":
-              _pushVCond(or(
-                ilike(securityLogs.category, "%threat%"), eq(securityLogs.level, "error"), // the enum is error/warn/info/debug: `critical`/`high` matched nothing (2026-10-13)
-                ilike(securityLogs.source, "%misp%"), ilike(securityLogs.source, "%opencti%"),
-                ilike(securityLogs.source, "%threatconnect%"), ilike(securityLogs.source, "%anomali%"),
-                ilike(securityLogs.source, "%recorded_future%"), ilike(securityLogs.source, "%virustotal%"),
-                ilike(securityLogs.source, "%greynoise%"), ilike(securityLogs.source, "%shodan%"),
-                ilike(securityLogs.category, "%threat_intel%"), ilike(securityLogs.category, "%ioc%"),
-              )); break;
-            case "_virtual_anomalies":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%ueba%"), ilike(securityLogs.category, "%anomal%"),
-                ilike(securityLogs.source, "%anomal%"), ilike(securityLogs.category, "%behavioral%"),
-                ilike(securityLogs.source, "%behavioral%"), ilike(securityLogs.category, "%ueba%"),
-              )); break;
-            case "_virtual_blocked":
-              _pushVCond(or(
-                eq(securityLogs.action, "block"), eq(securityLogs.action, "deny"),
-                eq(securityLogs.action, "drop"), eq(securityLogs.action, "reject"),
-                ilike(securityLogs.message, "%blocked%"), ilike(securityLogs.message, "%denied%"),
-              )); break;
-            case "_virtual_failed":
-              _pushVCond(or(
-                eq(securityLogs.action, "fail"), eq(securityLogs.level, "error"),
-                ilike(securityLogs.message, "%failed%"), ilike(securityLogs.message, "%failure%"),
-                ilike(securityLogs.message, "%error%"), eq(securityLogs.action, "reject"),
-              )); break;
-            case "_virtual_privileged":
-              _pushVCond(or(
-                ilike(securityLogs.message, "%sudo%"), ilike(securityLogs.message, "%privilege%"),
-                ilike(securityLogs.message, "%elevated%"), ilike(securityLogs.message, "%runas%"),
-                ilike(securityLogs.category, "%privilege%"), ilike(securityLogs.message, "%UAC%"),
-                ilike(securityLogs.source, "%cyberark%"), ilike(securityLogs.source, "%beyondtrust%"),
-                ilike(securityLogs.source, "%privileged%"), ilike(securityLogs.source, "%pam%"),
-              )); break;
-            case "_virtual_admin":
-              _pushVCond(or(
-                ilike(securityLogs.user, "%admin%"), ilike(securityLogs.user, "%administrator%"),
-                ilike(securityLogs.message, "%admin%"), ilike(securityLogs.category, "%admin%"),
-                ilike(securityLogs.user, "%root%"), ilike(securityLogs.user, "%superuser%"),
-              )); break;
-            case "_virtual_scanning":
-              _pushVCond(or(
-                ilike(securityLogs.category, "%scan%"), ilike(securityLogs.category, "%recon%"),
-                ilike(securityLogs.message, "%nmap%"), ilike(securityLogs.message, "%scan%"),
-                ilike(securityLogs.source, "%nmap%"), ilike(securityLogs.category, "%discovery%"),
-                ilike(securityLogs.message, "%masscan%"), ilike(securityLogs.message, "%zmap%"),
-              )); break;
-            case "_virtual_bruteforce":
-              _pushVCond(or(
-                ilike(securityLogs.category, "%brute%"), ilike(securityLogs.message, "%brute%"),
-                ilike(securityLogs.message, "%spray%"), ilike(securityLogs.category, "%spray%"),
-                ilike(securityLogs.message, "%multiple.*fail%"), ilike(securityLogs.category, "%bruteforce%"),
-              )); break;
-            case "_virtual_lateral":
-              _pushVCond(or(
-                ilike(securityLogs.category, "%lateral%"), ilike(securityLogs.message, "%lateral%"),
-                ilike(securityLogs.category, "%pivot%"), ilike(securityLogs.message, "%pass.the%"),
-                ilike(securityLogs.message, "%pth%"), ilike(securityLogs.category, "%movement%"),
-              )); break;
-            case "_virtual_exfil":
-              _pushVCond(or(
-                ilike(securityLogs.category, "%exfil%"), ilike(securityLogs.message, "%exfil%"),
-                ilike(securityLogs.category, "%data.loss%"), ilike(securityLogs.category, "%egress%"),
-                ilike(securityLogs.message, "%exfiltrat%"), ilike(securityLogs.category, "%theft%"),
-              )); break;
-            case "_virtual_c2":
-              _pushVCond(or(
-                ilike(securityLogs.category, "%c2%"), ilike(securityLogs.category, "%beacon%"),
-                ilike(securityLogs.message, "%beacon%"), ilike(securityLogs.category, "%command.control%"),
-                ilike(securityLogs.message, "%c2%"), ilike(securityLogs.category, "%cobalt%"),
-              )); break;
-            case "_virtual_ransomware":
-              _pushVCond(or(
-                ilike(securityLogs.category, "%ransomware%"), ilike(securityLogs.message, "%ransomware%"),
-                ilike(securityLogs.message, "%encrypt%"), ilike(securityLogs.category, "%ransom%"),
-                ilike(securityLogs.message, "%bitcoin%"), ilike(securityLogs.message, "%decrypt%"),
-              )); break;
-            case "_virtual_exploit":
-              _pushVCond(or(
-                ilike(securityLogs.category, "%exploit%"), ilike(securityLogs.message, "%exploit%"),
-                ilike(securityLogs.category, "%shellcode%"), ilike(securityLogs.message, "%shellcode%"),
-                ilike(securityLogs.category, "%overflow%"), ilike(securityLogs.message, "%overflow%"),
-              )); break;
-            case "_virtual_zeroday":
-              _pushVCond(or(
-                ilike(securityLogs.category, "%zeroday%"), ilike(securityLogs.message, "%zero.day%"),
-                ilike(securityLogs.category, "%0day%"), ilike(securityLogs.message, "%unknown.vuln%"),
-                ilike(securityLogs.category, "%unpatched%"),
-              )); break;
-            case "_virtual_spam":
-              _pushVCond(or(
-                ilike(securityLogs.category, "%spam%"), ilike(securityLogs.message, "%spam%"),
-                ilike(securityLogs.source, "%spam%"), ilike(securityLogs.category, "%bulk%"),
-              )); break;
-            case "_virtual_miner":
-              _pushVCond(or(
-                ilike(securityLogs.category, "%miner%"), ilike(securityLogs.message, "%miner%"),
-                ilike(securityLogs.message, "%cryptominer%"), ilike(securityLogs.message, "%monero%"),
-                ilike(securityLogs.message, "%stratum%"), ilike(securityLogs.category, "%cryptojack%"),
-              )); break;
-            case "_virtual_backdoor":
-              _pushVCond(or(
-                ilike(securityLogs.category, "%backdoor%"), ilike(securityLogs.message, "%backdoor%"),
-                ilike(securityLogs.category, "%rat%"), ilike(securityLogs.message, "%remote.access%"),
-                ilike(securityLogs.category, "%trojan%"), ilike(securityLogs.message, "%implant%"),
-              )); break;
-            case "_virtual_pentest":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%pentest%"), ilike(securityLogs.category, "%pentest%"),
-                ilike(securityLogs.message, "%red.team%"), ilike(securityLogs.source, "%metasploit%"),
-                ilike(securityLogs.message, "%cobalt.strike%"),
-              )); break;
-            case "_virtual_insider":
-              _pushVCond(or(
-                ilike(securityLogs.category, "%insider%"), ilike(securityLogs.message, "%insider%"),
-                ilike(securityLogs.category, "%insider.threat%"), ilike(securityLogs.category, "%disgruntled%"),
-              )); break;
-            case "_virtual_supply_chain":
-              _pushVCond(or(
-                ilike(securityLogs.category, "%supply.chain%"), ilike(securityLogs.message, "%supply.chain%"),
-                ilike(securityLogs.category, "%third.party%"), ilike(securityLogs.category, "%vendor%"),
-                ilike(securityLogs.message, "%vendor%"),
-              )); break;
-            case "_virtual_storage":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%s3%"), ilike(securityLogs.source, "%blob%"),
-                ilike(securityLogs.source, "%gcs%"), ilike(securityLogs.category, "%storage%"),
-                ilike(securityLogs.source, "%storage%"), ilike(securityLogs.message, "%bucket%"),
-              )); break;
-            case "_virtual_serverless":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%lambda%"), ilike(securityLogs.source, "%function%"),
-                ilike(securityLogs.category, "%serverless%"), ilike(securityLogs.source, "%faas%"),
-                ilike(securityLogs.message, "%lambda%"), ilike(securityLogs.source, "%cloud.function%"),
-              )); break;
-            case "_virtual_secrets":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%vault%"), ilike(securityLogs.category, "%secret%"),
-                ilike(securityLogs.source, "%secret%"), ilike(securityLogs.message, "%secrets%"),
-                ilike(securityLogs.source, "%hsm%"), ilike(securityLogs.category, "%key.management%"),
-              )); break;
-            case "_virtual_compliance":
-              _pushVCond(or(
-                ilike(securityLogs.category, "%compliance%"), ilike(securityLogs.source, "%compliance%"),
-                ilike(securityLogs.category, "%pci%"), ilike(securityLogs.category, "%hipaa%"),
-                ilike(securityLogs.category, "%gdpr%"), ilike(securityLogs.category, "%sox%"),
-              )); break;
-            case "_virtual_mobile":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%mdm%"), ilike(securityLogs.category, "%mobile%"),
-                ilike(securityLogs.source, "%mobile%"), ilike(securityLogs.category, "%byod%"),
-                ilike(securityLogs.source, "%jamf%"), ilike(securityLogs.source, "%intune%"),
-              )); break;
-            case "_virtual_printer":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%print%"), ilike(securityLogs.category, "%print%"),
-                ilike(securityLogs.source, "%cups%"), ilike(securityLogs.message, "%printer%"),
-                ilike(securityLogs.source, "%spoolsv%"),
-              )); break;
-            case "_virtual_ot":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%scada%"), ilike(securityLogs.category, "%ot%"),
-                ilike(securityLogs.source, "%ics%"), ilike(securityLogs.category, "%scada%"),
-                ilike(securityLogs.source, "%modbus%"), ilike(securityLogs.source, "%profinet%"),
-                ilike(securityLogs.category, "%industrial%"),
-              )); break;
-            case "_virtual_helpdesk":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%helpdesk%"), ilike(securityLogs.source, "%servicenow%"),
-                ilike(securityLogs.source, "%jira%"), ilike(securityLogs.category, "%ticket%"),
-                ilike(securityLogs.source, "%zendesk%"), ilike(securityLogs.source, "%freshservice%"),
-              )); break;
-            case "_virtual_devops":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%github%"), ilike(securityLogs.source, "%gitlab%"),
-                ilike(securityLogs.source, "%jenkins%"), ilike(securityLogs.source, "%cicd%"),
-                ilike(securityLogs.category, "%devops%"), ilike(securityLogs.source, "%bitbucket%"),
-                ilike(securityLogs.source, "%pipeline%"),
-              )); break;
-            case "_virtual_chat":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%slack%"), ilike(securityLogs.source, "%teams%"),
-                ilike(securityLogs.source, "%discord%"), ilike(securityLogs.category, "%chat%"),
-                ilike(securityLogs.source, "%mattermost%"), ilike(securityLogs.source, "%webex%"),
-              )); break;
-            case "_virtual_backup":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%backup%"), ilike(securityLogs.category, "%backup%"),
-                ilike(securityLogs.source, "%veeam%"), ilike(securityLogs.source, "%commvault%"),
-                ilike(securityLogs.message, "%snapshot%"), ilike(securityLogs.source, "%restore%"),
-              )); break;
-            case "_virtual_devsecops":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%github%"), ilike(securityLogs.source, "%gitlab%"),
-                ilike(securityLogs.source, "%jenkins%"), ilike(securityLogs.source, "%circleci%"),
-                ilike(securityLogs.source, "%azure_devops%"), ilike(securityLogs.source, "%bitbucket%"),
-                ilike(securityLogs.category, "%devsecops%"), ilike(securityLogs.category, "%cicd%"),
-                ilike(securityLogs.source, "%sonarqube%"), ilike(securityLogs.source, "%snyk%"),
-                ilike(securityLogs.message, "%pipeline%"), ilike(securityLogs.message, "%commit%"),
-                ilike(securityLogs.source, "%jfrog%"), ilike(securityLogs.source, "%artifactory%"),
-              )); break;
-            case "_virtual_business":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%servicenow%"), ilike(securityLogs.source, "%workday%"),
-                ilike(securityLogs.source, "%salesforce%"), ilike(securityLogs.source, "%sap%"),
-                ilike(securityLogs.source, "%dynamics%"), ilike(securityLogs.source, "%oracle_hrms%"),
-                ilike(securityLogs.category, "%itsm%"), ilike(securityLogs.category, "%hrms%"),
-              )); break;
-            case "_virtual_data_protection":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%dlp%"), ilike(securityLogs.source, "%varonis%"),
-                ilike(securityLogs.source, "%symantec_dlp%"), ilike(securityLogs.source, "%forcepoint%"),
-                ilike(securityLogs.source, "%purview%"), ilike(securityLogs.source, "%digital_guardian%"),
-                ilike(securityLogs.category, "%dlp%"), ilike(securityLogs.category, "%data_protection%"),
-                ilike(securityLogs.message, "%data_loss%"), ilike(securityLogs.message, "%exfiltration%"),
-              )); break;
-            case "_virtual_deception":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%honeypot%"), ilike(securityLogs.source, "%honeytoken%"),
-                ilike(securityLogs.source, "%attivo%"), ilike(securityLogs.source, "%illusive%"),
-                ilike(securityLogs.source, "%canary%"), ilike(securityLogs.category, "%deception%"),
-                ilike(securityLogs.message, "%honeypot%"), ilike(securityLogs.message, "%decoy%"),
-              )); break;
-            case "_virtual_physical":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%lenel%"), ilike(securityLogs.source, "%genetec%"),
-                ilike(securityLogs.source, "%ccure%"), ilike(securityLogs.source, "%badge%"),
-                ilike(securityLogs.source, "%pacs%"), ilike(securityLogs.category, "%physical%"),
-                ilike(securityLogs.message, "%badge_access%"), ilike(securityLogs.message, "%door_access%"),
-              )); break;
-            case "_virtual_network":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%router%"), ilike(securityLogs.source, "%switch%"),
-                ilike(securityLogs.source, "%meraki%"), ilike(securityLogs.source, "%catalyst%"),
-                ilike(securityLogs.source, "%aruba%"), ilike(securityLogs.category, "%network%"),
-                ilike(securityLogs.source, "%extreme%"), ilike(securityLogs.source, "%juniper%"),
-                ilike(securityLogs.source, "%cisco_ios%"), ilike(securityLogs.source, "%velocloud%"),
-              )); break;
+          // A family word typed as a keyword: its own AND-ed term, the family
+          // OR the word anywhere in the event (`Firewall blocked` is both).
+          if (vf.keywordText !== undefined) {
+            const kc = familyKeywordCondition(vf);
+            if (vf.keywordOrGroup) _pushVCond(kc); else conditions.push(kc);
+            continue;
           }
+          const vc = virtualSourceCondition(vf.field);
+          if (vc) _pushVCond(vc);
         }
         // Combine virtual conditions: single → AND with rest; multiple → OR them together
         if (_virtualSqlConds.length === 1) {
@@ -3990,8 +3523,14 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // domain: shortcut — source or message
         for (const df of domainFilters) conditions.push(shortcutSpan(df, [securityLogs.source, securityLogs.message]));
 
-        // hostname:/host: shortcut — source or message (security_logs has no hostname column)
-        for (const hf of hostnameFilters) conditions.push(shortcutSpan(hf, [securityLogs.source, securityLogs.message]));
+        // hostname:/host: shortcut — source, message, or the normalized host
+        // (security_logs has no hostname column). An agent's events carry the
+        // agent's product in `source` and the machine in host.name, so source
+        // and message alone missed `host:WIN-7HJKL2` on every agent event.
+        for (const hf of hostnameFilters) conditions.push(shortcutSpan(hf, [
+          securityLogs.source, securityLogs.message,
+          sql.raw(`normalized_payload #>> '{host,name}'`), sql.raw(`normalized_payload #>> '{host,hostname}'`),
+        ]));
 
         // email: shortcut — user or message
         for (const ef of emailFilters) conditions.push(shortcutSpan(ef, [securityLogs.user, securityLogs.message]));
@@ -4742,7 +4281,17 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           // run before this merge (_applyPP above) and are not re-applied to
           // tier rows — a pre-existing gap recorded in docs/EXNORM.md.
           const tierDocumentFilters = documentTierFilters(tierResidualFilters);
-          const tierNeedsDocument = tierDocumentFilters.length > 0
+          // Bare keywords: matched across the event on every tier, so the
+          // historical rows carry both documents for filterTierRows to read.
+          // What each tier can narrow by itself is the AND-ed positive terms
+          // with no log family OR-ed in — a superset it applies in its own
+          // engine before the exact pass here (tierKeywordPush).
+          const tierKeywordFilters = tierResidualFilters.filter(isAnywhereKeyword);
+          const tierNeedsRaw = tierKeywordFilters.length > 0;
+          const tierKeywordPush = tierKeywordFilters
+            .filter(f => f.operator === "contains" && !f.keywordVirtual)
+            .map(f => String(f.value));
+          const tierNeedsDocument = tierDocumentFilters.length > 0 || tierKeywordFilters.length > 0
             || payloadFieldRefs(parsed.pipes, normalizeField).some(r => r.column === "normalizedPayload");
           const tierDocumentStats: TierDocumentStats = { refusedNoDocument: 0 };
           // The row-shaping pipes, applied to a historical-tier batch after its
@@ -4788,7 +4337,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // sourceIp is: ANDing both halves asks for source AND dest when the
             // pair means source OR dest.
             const destIpFilter = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "destinationIp" && f.operator === "=")?.value;
-            const searchFilter = parsed.filters.find(f => f.field === "message" && f.operator === "contains")?.value
+            const searchFilter = parsed.filters.find(f => f.field === "message" && f.operator === "contains" && !f.anywhere)?.value
               ?? parsed.pipes.find(p => p.type === "search")?.args?.term as string | undefined;
             // action / port / protocol / user / category (roadmap item 3): exact
             // `=` from a base filter or an AND-semantics `| where` pipe, pushed
@@ -4853,8 +4402,10 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 category: categoryFilter,
                 port: portFilter,
                 search: searchFilter,
+                keywords: tierKeywordPush.length > 0 ? tierKeywordPush : undefined,
                 customFields: Object.keys(customFieldPush).length > 0 ? customFieldPush : undefined,
                 withNormalized: tierNeedsDocument,
+                withRaw: tierNeedsRaw,
                 // Full page window under global offset paging (F-004); the CH
                 // fetch cap still applies — a deeper page than the cap can serve
                 // is reported in the plan below rather than silently wrong.
@@ -4948,6 +4499,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 // project document fields read the same object the hot tier
                 // hands back.
                 ...(tierNeedsDocument ? { normalizedPayload: tierDocument(r) } : {}),
+                // The raw record (ClickHouse keeps it as `raw_line`), for keywords.
+                ...(tierNeedsRaw ? { rawPayload: keywordDocument(r.raw_line) } : {}),
               }));
             // Re-apply the query's non-pushed-down filters (action/port/user/protocol/…)
             // in memory — CH only received level/source/sourceIp/search, so without this
@@ -5047,7 +4600,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 // down. Suppressed under the ip:X pair (source OR dest, not AND).
                 const gDestIp = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "destinationIp" && f.operator === "=")?.value;
                 const gCategory = parsed.filters.find(f => f.field === "category" && f.operator === "=")?.value;
-                const gSearch = parsed.filters.find(f => f.field === "message" && f.operator === "contains")?.value
+                const gSearch = parsed.filters.find(f => f.field === "message" && f.operator === "contains" && !f.anywhere)?.value
                   ?? parsed.pipes.find(p => p.type === "search")?.args?.term as string | undefined;
                 const gapCold = await searchColdTier({
                   tenantId,
@@ -5056,7 +4609,9 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   limit: coldGapWanted,
                   order: coldFetchOrder,
                   withNormalized: tierNeedsDocument,
+                  withRaw: tierNeedsRaw,
                   textContains: gSearch as string | undefined,
+                  keywords: tierKeywordPush.length > 0 ? tierKeywordPush : undefined,
                   filters: {
                     level: gLevel as string | undefined,
                     source: gSource as string | undefined,
@@ -5086,6 +4641,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                     iocs: r.iocs,
                     storageTier: r.storage_tier ?? r.storageTier ?? "cold",
                     ...(tierNeedsDocument ? { normalizedPayload: tierDocument(r) } : {}),
+                    ...(tierNeedsRaw ? { rawPayload: keywordDocument(r.raw_payload ?? r.rawPayload) } : {}),
                   }));
                 const gapFiltered = shapeTierRows(filterTierRows(gapNorm, tierResidualFilters, tierDocumentStats));
                 if (gapFiltered.length > 0) {
@@ -5155,7 +4711,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               // Same missing push-down as the gap-fill above; same suppression rule.
               const destIpFilter = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "destinationIp" && f.operator === "=")?.value;
               const categoryFilter = parsed.filters.find(f => f.field === "category" && f.operator === "=")?.value;
-              const searchFilter = parsed.filters.find(f => f.field === "message" && f.operator === "contains")?.value
+              const searchFilter = parsed.filters.find(f => f.field === "message" && f.operator === "contains" && !f.anywhere)?.value
                 ?? parsed.pipes.find(p => p.type === "search")?.args?.term as string | undefined;
 
               const cold = await searchColdTier({
@@ -5165,7 +4721,9 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 limit: coldOnlyWanted,
                 order: coldFetchOrder,
                 withNormalized: tierNeedsDocument,
+                withRaw: tierNeedsRaw,
                 textContains: searchFilter as string | undefined,
+                keywords: tierKeywordPush.length > 0 ? tierKeywordPush : undefined,
                 filters: {
                   level: levelFilter as string | undefined,
                   source: sourceFilter as string | undefined,
@@ -5195,6 +4753,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 iocs: r.iocs,
                 storageTier: r.storage_tier ?? r.storageTier ?? "cold",
                 ...(tierNeedsDocument ? { normalizedPayload: tierDocument(r) } : {}),
+                ...(tierNeedsRaw ? { rawPayload: keywordDocument(r.raw_payload ?? r.rawPayload) } : {}),
               }));
               // Re-apply non-pushed-down filters (action/port/user/protocol/…) in
               // memory — the cold reader only received level/source/source_ip/category/
@@ -7980,12 +7539,31 @@ export function noteDocumentRefusals(plan: ExQLResult["plan"] | undefined, stats
   plan.incomplete = true;
 }
 
+/**
+ * One bare-keyword filter against one historical-tier row: the same rule the
+ * hot tier's SQL applies (server/lib/keywordText.ts), over the row's columns
+ * and its normalized and raw documents. A term that also names a log family
+ * is OR-ed with that family's condition, which exists only as SQL — like a
+ * bare family filter, which these tiers skip, such a term is given the
+ * benefit of the doubt (over-included) unless its text alone already decides.
+ */
+export function tierKeywordMatches(r: any, f: Filter): boolean {
+  const terms = keywordTerms(f);
+  const negated = f.operator === "not_contains" || f.operator === "not_in";
+  if (terms.some(t => keywordTermMatches(r, r.normalizedPayload, r.rawPayload, t))) return !negated;
+  if (terms.some(t => f.keywordVirtual?.[t.toLowerCase()])) return true;
+  return negated;
+}
+
 export function filterTierRows(rows: any[], filters: Filter[], documentStats?: TierDocumentStats): any[] {
   // `_cidr` (net:/cidr:/ip:X/N) isn't a verbatim row field — applied below as an
   // in-memory subnet containment over either IP. Without this a long-range
   // `net:10.0.0.0/24` returned every historical row regardless of subnet.
   const cidrFilters = filters.filter(f => f.field === "_cidr");
-  const safe = filters.filter(f => SAFE_TIER_FILTER_FIELDS.has(f.field));
+  // Bare keywords are matched across the event (tierKeywordMatches), not as
+  // the `message` filter their field name says.
+  const keywordFilters = filters.filter(isAnywhereKeyword);
+  const safe = filters.filter(f => SAFE_TIER_FILTER_FIELDS.has(f.field) && !isAnywhereKeyword(f));
   // Document predicates (`np.<path>`): evaluated against the row's normalized
   // document with the hot tier's semantics (documentFilterMatches). A row
   // without a document cannot satisfy one and is refused and counted — the
@@ -8000,7 +7578,8 @@ export function filterTierRows(rows: any[], filters: Filter[], documentStats?: T
   // than wrongly excluding when a tier can't answer a predicate.
   const labelFilters = filters.filter(f =>
     typeof f.field === "string" && f.field.startsWith("np.labels.") && f.field.length > 10);
-  if (safe.length === 0 && cidrFilters.length === 0 && labelFilters.length === 0 && documentFilters.length === 0) return rows;
+  if (safe.length === 0 && cidrFilters.length === 0 && labelFilters.length === 0 && documentFilters.length === 0
+      && keywordFilters.length === 0) return rows;
 
   // The `ip:X` shortcut pushes an equal-valued sourceIp/destinationIp PAIR meaning
   // "X as source OR destination" — the hot/warm SQL path OR-joins it. Applied as a
@@ -8039,6 +7618,7 @@ export function filterTierRows(rows: any[], filters: Filter[], documentStats?: T
         if (!applyInMemoryFilter({ [lf.field]: (r.customFields as Record<string, unknown>)[key] }, lf)) return false;
       }
     }
+    for (const kf of keywordFilters) if (!tierKeywordMatches(r, kf)) return false;
     if (documentFilters.length > 0) {
       const doc = r.normalizedPayload;
       if (doc == null || typeof doc !== "object") {
@@ -8189,6 +7769,9 @@ function numericCompare(expr: any, op: ">" | "<" | ">=" | "<=", value: any): any
 export function _buildConditionForTests(filter: Filter): any { return buildCondition(securityLogs, filter); }
 
 function buildCondition(table: any, filter: Filter): any {
+  // A bare keyword on security_logs: matched across the event, and OR-ed with
+  // its log family when the word names one (exqlKeywordSearch.ts).
+  if (table === securityLogs && isAnywhereKeyword(filter)) return keywordFilterCondition(filter);
   // mitreTechnique is not a DB column — search in message field.
   //
   // The operator used to be discarded here: `NOT mitre:T1059` compiled to the
@@ -8790,6 +8373,11 @@ export function extractPushableCountFilters(parsed: ParsedQuery): { ok: boolean;
   if (_srcEq && _dstEq && String(_srcEq.value) === String(_dstEq.value)) return { ok: false };
 
   for (const f of flat) {
+    // A bare keyword is matched across the event, documents included, which
+    // ClickHouse can only approximate (a superset over the serialized text).
+    // A superset in a COUNT is an over-count, so refuse and keep the honest
+    // hot/warm partial.
+    if ((f as { anywhere?: boolean }).anywhere) return { ok: false };
     if (f.field === "message" && f.operator === "contains") { out.search = String(f.value); continue; }
     if (f.operator !== "=") return { ok: false };
     // Custom-field equality (np.labels.<name>) maps to the custom_fields Map

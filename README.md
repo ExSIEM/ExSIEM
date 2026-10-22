@@ -7700,6 +7700,34 @@ gate for all of it runs the page's sample questions through the translator
 and reads every answer back through the engine's own parser
 (`tests/nl-search-heuristic.test.ts`).
 
+**A keyword finds the events it appears in — anywhere in the event, with no
+AI.** Type `fin-db-07`, `jsmith`, `evil-login.example` or `Firewall` into the
+search bar and you get every event where that text occurs: in the message,
+the source (the sending host or product), the user, either IP address, the
+category or the action, or **any value in the event's payload** — the
+normalized fields and the raw record the sender posted, including keys
+ExSIEM does not map. Field *names* never match (`host` does not match every
+event that has a host), nor does ExSIEM's own bookkeeping. Several words must
+all appear (`jsmith failed`); `"quoted text"` is one exact phrase; `a OR b`
+takes either; `NOT x` excludes. A word that also names a log family —
+`firewall`, `auth`, `blocked`, `dns`, `fortigate` — matches that family's
+logs **or** the events that mention it, so `Firewall` finds the pfSense block
+and the "Windows Firewall has blocked…" event alike, and `Firewall blocked`
+applies both words. Before this a bare word searched the message text only:
+a host name in the event's source and payload, a user, a URL in the payload
+returned nothing, with or without a model. Plain English works the same way
+without AI — "payload contains ZX-4411", "logs containing fin-db-07" and
+"hostname fin-db-07" search for the thing named, `user jsmith` asks for that
+user's events (it used to search the user directory) — and a plain-English
+search on a server with no model is charged to the ordinary search budget,
+not the ten-per-five-minutes AI one, which used to answer the eleventh
+keyword search with *429 Too many AI search requests*. `message:x` still
+looks only at the message, and is the faster choice over a very large window:
+the message has an index, the payload does not. The rule is the same on the
+hot store, ClickHouse and the cold archive; the full reference is
+[docs/EXQL_REFERENCE.md § Keyword search](docs/EXQL_REFERENCE.md#keyword-search)
+(`tests/keyword-search-finds-a-word-anywhere.test.ts`).
+
 **The other plain-English surfaces were audited the same way, and five of
 them were not doing what their pages said.** An AI-drafted **SOAR playbook**
 could never auto-fire: the generator's own prompt taught a trigger of

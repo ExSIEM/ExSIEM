@@ -26,6 +26,7 @@ import fs from "node:fs/promises";
 import * as os from "node:os";
 import { searchParquetFiles, FAST_COLUMNS, type ColdQuery, type ColdRow } from "./parquetColdReader";
 import { probeBloom } from "./messageBloom";
+import { coldRowHasKeywords } from "./lib/keywordText";
 import { createChildLogger } from "./logger";
 
 const clog = createChildLogger("cold-tier-query");
@@ -48,6 +49,12 @@ export interface ColdSearchInput {
   endTime?: Date | null;
   limit?: number;
   textContains?: string;
+  /**
+   * Bare search keywords, ANDed, matched across each row (lib/keywordText.ts).
+   * Never used to prune by the message bloom: a keyword can be in the payload
+   * and nowhere in the message.
+   */
+  keywords?: string[];
   filters?: ColdQuery["filters"];
   columns?: string[];
   /**
@@ -57,6 +64,8 @@ export interface ColdSearchInput {
    * a document field. Ignored when `columns` is given explicitly.
    */
   withNormalized?: boolean;
+  /** Decode the raw record too (`raw_payload`), which keyword searches read. */
+  withRaw?: boolean;
   /** Max files to inspect — guard against an unbounded scan. */
   maxFiles?: number;
   /**
@@ -458,8 +467,11 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
         startTime: input.startTime ?? null,
         endTime: input.endTime ?? null,
         textContains: input.textContains,
+        keywords: input.keywords,
         filters: input.filters,
-        columns: input.columns ?? (input.withNormalized ? [...FAST_COLUMNS, "normalized_payload"] : undefined),
+        columns: input.columns ?? (input.withNormalized || input.withRaw
+          ? [...FAST_COLUMNS, ...(input.withNormalized ? ["normalized_payload"] : []), ...(input.withRaw ? ["raw_payload"] : [])]
+          : undefined),
         limit: limit - rows.length,
       }, { concurrency: 4, failures: pqFail });
       // Attribute each failed file to the tier it actually lives in, like the
@@ -697,6 +709,7 @@ function scanNdjson(text: string, q: ColdSearchInput, max: number): ColdRow[] {
       const m = (row.message ?? "").toLowerCase();
       if (!m.includes(needle)) continue;
     }
+    if (q.keywords?.length && !coldRowHasKeywords(row, q.keywords)) continue;
     out.push(row);
   }
   return out;

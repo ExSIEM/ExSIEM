@@ -179,18 +179,88 @@ it becomes a literal `message contains "field=value"` search
 (`server/exqlEngine.ts:1949-1962`). This is how CEF/syslog-style pairs like
 `Foo=bar` end up working as full-text search even though `Foo` isn't a field.
 
-### Quoted phrases and free text
+### Keyword search
 
-A base segment that's entirely one quoted string becomes
-`message contains <text>` (`server/exqlEngine.ts:1965-1970`). Bare keywords
-(`powershell`, `txt`) do the same — full-text search on `message`.
+A word with no field in front of it — `fin-db-07`, `jsmith`,
+`evil-login.example`, `ZX-4411` — or a `"quoted phrase"` is a **keyword**, and on
+logs it matches an event when it occurs, case-insensitively, **anywhere in it**:
+
+- the message, `source` (the sending host or product), `user`, `sourceIp`,
+  `destinationIp`, `category` or `action`; or
+- any string **value** of the normalized document (`host.name`, `url.full`,
+  `process.command_line`, `labels.*` …) or of the raw record the sender posted
+  — including keys the normalizer does not map (`{"customer_ref":"ZX-4411"}`
+  is found by `ZX-4411`).
+
+What never matches: a field **name** (`host`, `url`, `gateReason`,
+`customer_ref` match nothing by themselves — every raw record carries
+`gateReason`, and "host" would otherwise match every event with a host), and
+the two keys ExSIEM writes into every raw record for itself, `parserUsed` and
+`gateReason`, whose values are skipped too. Numbers inside the documents are
+not matched as text (the event's own text and the string fields usually carry
+them: `4625` finds `event.code: "4625"`).
+
+How several keywords combine:
+
+| Query | Means |
+|---|---|
+| `jsmith failed` | both words, anywhere, in any order |
+| `"connection refused"` | that exact phrase |
+| `failed OR refused` | either |
+| `fin-db-07 NOT jsmith` | the first, and not the second anywhere |
+| `Firewall` | the firewall family's logs **or** events mentioning "firewall" |
+| `Firewall blocked` | (firewall family or the word) **and** (blocked family or the word) |
+| `message:fin-db-07` | the message text only — the explicit shortcut keeps its column |
+
+A word that also names a log family (the virtual sources in [§2](#2-sources):
+`firewall`, `auth`, `blocked`, `failed`, `dns`, `windows`, `fortigate` …) still
+selects that family and now also matches the events that say the word —
+`Firewall` finds a pfSense block (category `firewall`) and "The Windows Firewall
+has blocked an inbound connection" (category `network`). Every family word in
+the query applies; before 2026-10-22 only the first did (`Firewall blocked`
+searched firewall logs and dropped `blocked`), `failed OR refused` was read as
+AND, and a bare keyword looked at the `message` column alone.
+
+Next to a shortcut or a `field=value`, each leftover word is its own keyword
+(`host:fin-db-07 jsmith 4625` = the host and both words). They used to be one
+phrase, so the words had to be adjacent and in that order. A quoted phrase in
+such a query keeps every word in it: `user:jsmith "powershell encoded"` used to
+search for `encoded`, because the routing words were stripped from inside the
+quotes.
+
+Not keywords: a bare IPv4 address or CIDR (it stays the exact `ip:` pivot, source
+or destination), anything with an operator (`message in 4625`,
+`sourceIp in_referenceset "Bad IPs"`, `user=jdoe`), and the routing word `logs`.
+
+The same rule holds on every tier: the hot store evaluates it in SQL
+(`server/exqlKeywordSearch.ts`), ClickHouse narrows by a superset over the row's
+text and both documents and the engine applies the exact rule to what comes
+back, and the cold archive's readers (in-process and worker) apply it per row
+(`server/lib/keywordText.ts`, `server/parquetWorker.cjs`). A family word cannot
+be evaluated on a historical row — its condition exists only as SQL — so on those
+tiers it is over-included, as a bare family filter always was. A keyword `stats
+count` is not pushed to ClickHouse: its pre-filter is a superset, which in a count
+is an over-count, so the answer keeps the hot/warm partial and its coverage
+warning.
+
+Cost: the message has a trigram and a full-text index; the documents do not (an
+index over every payload would be paid on every insert). A keyword reads the
+rows of the tenant and time window and stops at the page for a row search — fine
+for interactive windows, slower than `message:x` over months of a busy tenant.
+When you know the text is in the message, `message:x` is the fast path.
+Measured on one PostgreSQL 16 tenant of 200,000 events in 24 hours (payloads of
+the usual size; median of three): a word found only in one raw record, 1.9 s
+(the whole window is read); the same text as `message:x`, 6 ms (index, and it
+finds nothing — the text is not in the message); a host name in 4,400 events,
+0.5 s (`host:` 0.25 s); a word in every event, 80 ms (the first page fills)
+against 330 ms for `message:x`.
 
 ### Boolean OR / AND / NOT
 
-- `word1 OR word2` in free text builds one `message in "term1|term2"` filter
-  (pipe-delimited alternation); `word1 AND word2` builds one
-  `message contains` filter per term, ANDed together
-  (`server/exqlEngine.ts:1972-2051`).
+- `word1 OR word2` in free text builds one keyword filter that takes either
+  term; `word1 AND word2` (or just `word1 word2`) builds one keyword filter per
+  term, ANDed together — see [Keyword search](#keyword-search) for where a
+  keyword is looked for.
 - Inside `| where …`, `AND`/`OR`/parentheses are fully supported, quote-aware,
   with `OR` binding looser than `AND` (`A AND B OR C` → `(A AND B) OR C`,
   `server/exqlEngine.ts:2412-2497`).
@@ -272,7 +342,7 @@ Shortcuts are `keyword:value` filters resolved by a dedicated registry
 | `ip:X.X.X.X` | Filter sourceIp OR destinationIp (any direction) |
 | `net:10.0.0.0/24` | CIDR filter — source or destination in subnet |
 | `user:name` | Filter by user/username (`user:*` = any user; `user:adm*` = prefix wildcard) |
-| `hostname:name` / `host:server01` | Filter by hostname (partial match) |
+| `hostname:name` / `host:server01` | Filter by hostname (partial match) — the event's source, its message, or its normalized `host.name` / `host.hostname` (an agent's events carry the product in `source` and the machine in `host.name`) |
 | `port:N` | Filter by destination port; `port:80-443` = range |
 | `proto:tcp` | Filter by protocol |
 | `hash:MD5orSHA256` (also `sha256:`, `sha1:`, `md5:`) | Search for a file hash |
@@ -815,7 +885,12 @@ stale-while-revalidate=86400`.
   `server/security.ts:267-271`). This is deliberately **not** shared with
   the 10-per-5-minute AI search budget — ExQL never invokes a model, so
   giving it the AI limiter meant dashboards and saved searches exhausted a
-  quota meant for LLM calls.
+  quota meant for LLM calls. On `POST /api/logs/ai-search` the same holds for
+  plain English that no model would answer (none configured for the tenant
+  and task, or the user's grant excludes it): it runs through the built-in
+  translator, so it is charged here, not to the AI budget
+  (`server/lib/searchRateBudget.ts`, decided after sign-in, when the tenant is
+  known).
 - **In-flight concurrency**: `EXQL_MAX_INFLIGHT_PER_USER` (default 4) and
   `EXQL_MAX_INFLIGHT_PER_WORKER` (default 16), both env-overridable
   (`server/exqlInFlight.ts`). The (N+1)th concurrent search from one caller

@@ -24,10 +24,16 @@
 // delivered at the exact moment the operator has been told the safety fallback
 // is in play, which is the worst time to be quietly wrong.
 //
-// The terms are joined with OR, never AND. A superset of results is a usable
-// answer an analyst can narrow; a false "no results" ends the investigation.
-// Prose words are dropped in favour of high-value literals when any are present,
-// because "AUDIT-B47-LIVE-STREAM" is evidence and "find the event" is grammar.
+// A SENTENCE's terms are joined with OR, never AND. A superset of results is a
+// usable answer an analyst can narrow; a false "no results" ends the
+// investigation. Prose words are dropped in favour of high-value literals when
+// any are present, because "AUDIT-B47-LIVE-STREAM" is evidence and "find the
+// event" is grammar.
+//
+// Keywords typed AS keywords are different: `Connection refused` or
+// `jsmith failed` has no grammar to discard, and every word is something the
+// analyst wants in the event. Those are AND-ed, as any keyword search does —
+// read as OR, `jsmith failed` returned every failure in the tenant.
 const PROSE_STOPWORDS = new Set([
   "find", "show", "me", "get", "list", "search", "for", "all", "any", "the", "a", "an",
   "in", "on", "at", "of", "to", "from", "with", "and", "or", "not", "is", "are", "was",
@@ -50,6 +56,11 @@ const PROSE_STOPWORDS = new Set([
   "do", "does", "see", "saw", "seen", "know", "should", "could", "would", "can",
   "may", "might", "want", "need", "look", "looking", "check", "tell", "talking",
   "talked", "involving", "related", "regarding", "concerning", "some", "much",
+  // The grammar of a search request itself: "payload contains X", "logs
+  // containing X", "events mentioning X". The thing searched for is X.
+  "payload", "payloads", "contains", "contain", "containing", "contained", "include", "includes",
+  "including", "mention", "mentions", "mentioning", "matching", "match", "matches", "text",
+  "keyword", "keywords", "string", "word", "words", "value", "anywhere",
 ]);
 
 // A token worth searching for on its own: an identifier, address, path or other
@@ -86,6 +97,13 @@ export function keywordFromProse(query: string): string {
     .split(/[\s,;!?()\[\]{}<>]+/)
     .map((t) => t.replace(/^[."']+|[."']+$/g, ""))   // trailing sentence punctuation only
     .filter(Boolean);
+
+  // Keywords typed as keywords: nothing to discard, every word must appear.
+  // Quoted when a word carries a character the engine would read as syntax.
+  if (tokens.length > 1 && tokens.length <= 6
+      && tokens.every((t) => t.length > 1 && !PROSE_STOPWORDS.has(t.toLowerCase()))) {
+    return Array.from(new Set(tokens)).map((t) => (/^[^\s:=<>!()[\]{}|*?"'`]+$/.test(t) ? t : `"${t.replace(/"/g, "")}"`)).join(" ");
+  }
 
   const literals = tokens.filter(isHighValueLiteral);
   const chosen = literals.length

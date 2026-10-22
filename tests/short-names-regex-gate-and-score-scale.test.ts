@@ -132,8 +132,12 @@ async function main() {
 
   console.log("\n=== 5. ExQL compares level only to values the store holds ===");
   {
-    const ex = read("server/exqlEngine.ts");
-    const block = ex.slice(ex.indexOf('case "_virtual_threats":'), ex.indexOf('case "_virtual_anomalies":'));
+    // The family conditions moved out of the executor into their own module
+    // (server/exqlVirtualSources.ts, 2026-10-22); the engine is read too, for
+    // any level literal still written there.
+    const ex = read("server/exqlEngine.ts") + "\n" + read("server/exqlVirtualSources.ts");
+    const vs = read("server/exqlVirtualSources.ts");
+    const block = vs.slice(vs.indexOf('case "_virtual_threats":'), vs.indexOf('case "_virtual_anomalies":'));
     ok(/eq\(securityLogs\.level, "error"\)/.test(block) && !/securityLogs\.level, "critical"/.test(block) && !/securityLogs\.level, "high"/.test(block),
       "the \"threats\" virtual source reads level = error (critical/high are never stored)");
     const literals = [...ex.matchAll(/securityLogs\.level, "([a-z]+)"/g)].map((m) => m[1]);

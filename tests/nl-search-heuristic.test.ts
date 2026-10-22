@@ -420,8 +420,9 @@ async function main(): Promise<void> {
     ok(/aiFallbackReason,/.test(perform) && /"deterministic-mode"/.test(perform), "the response says why the model was not used, including the Search tab's own mode");
     ok(/rebaseTimeWindow\(exqlQuery,/.test(perform) && /!extractTimeToken\(query\)\.token/.test(perform) && /filters\.timeRange !== "all"/.test(perform.slice(perform.indexOf("rebaseTimeWindow") - 400, perform.indexOf("rebaseTimeWindow"))),
       "the Time Range dropdown replaces a model-invented window when the question names no time (never an explicit one, never the all sentinel)");
-    const limiter = routes.slice(routes.indexOf("const searchRateLimiter = ("), routes.indexOf("const searchRateLimiter = (") + 600);
-    ok(/looksLikeExQL\(q\) \|\| deterministic/.test(limiter) && /executionMode === "deterministic"/.test(limiter),
+    // The selector moved to server/lib/searchRateBudget.ts (2026-10-22).
+    const limiter = read("server/lib/searchRateBudget.ts");
+    ok(/deps\.looksLikeExQL\(query\) \|\| deterministic/.test(limiter) && /executionMode === "deterministic"/.test(limiter),
       "Search-tab prose is metered on the structured budget, not the AI one");
     const apiDoc = read("docs/API.md");
     ok(/modelInvoked/.test(apiDoc) && !/no model invoked/.test(apiDoc), "the API reference no longer claims the older search route invokes no model");

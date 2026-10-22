@@ -224,6 +224,7 @@ Time windows: last 15m | last 1h | last 24h | last 7d | last 2w | last 30d | tod
 
 Guidance:
 - Prefer a field shortcut when one fits (port:22, user:svc_*, ip:1.2.3.4, severity:critical, action:block, cve:CVE-2024-...).
+- A keyword with no field in front of it matches ANYWHERE in the event — message, host, user, addresses and every payload value: "fin-db-07", "\"connection refused\"", evil.example. Use a bare (or quoted) keyword for a host name, identifier or text the analyst wants found wherever it is; several keywords must all appear. message:x looks only at the message text.
 - When the question names a normalized field, filter or group on it directly: process_name=powershell.exe, dest_port=3389, event_id=4625, dns_query=evil.com, "count by user_agent".
 - Aggregate with "count by <field>" for a single grouped count, or "stats <fn>(<field>) [as name] by <field>" for richer metrics; multiple functions may be comma- or space-separated.
 - Rank with "top N <field>" (most frequent) or "rare N <field>" (least frequent).
@@ -426,6 +427,11 @@ export function looksLikeExQL(query: string): boolean {
   // at all, because this predicate had already said "ExQL". A remainder of
   // more than one bare word, or any article/preposition of English prose,
   // is a sentence, and falls through to the translator (2026-10-08).
+  // `user jsmith` — the singular word and one name — asks for that person's
+  // events, which the translator writes as `user:jsmith`. Read as ExQL it ran
+  // against the user DIRECTORY (the `users` source) and a log search for a
+  // name that appears in hundreds of events answered "no results".
+  if (/^user\s+[^\s:=|"']+$/i.test(parseTimeRange(q).cleaned.trim())) return false;
   const sourceLead = new RegExp(String.raw`^(${EXQL_SOURCES})\b`, "i").exec(q);
   if (sourceLead && remainderIsStructured(q.slice(sourceLead[0].length))) return true;
 

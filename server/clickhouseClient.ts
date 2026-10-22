@@ -230,6 +230,22 @@ export function escapeLikeNeedle(needle: string): string {
 }
 
 /** The SQL fragment and bound parameter for a case-insensitive `contains`. */
+/**
+ * A bare keyword as a ClickHouse pre-filter: the term occurs, case-insensitively,
+ * in the row's columns, its normalized document or its raw line. The documents
+ * are JSON text here, so their key names are searched too — a superset of the
+ * keyword rule (values only), which the engine applies exactly afterwards. A
+ * term that JSON escaping changes (a quote, backslash or control character) is
+ * not pushed at all (null): it could be in a value and not in the text.
+ */
+export function keywordRowPredicate(term: string, param: string): { sql: string; param: string } | null {
+  if (/["\\\u0000-\u001f]/.test(term)) return null;
+  return {
+    sql: `lowerUTF8(concat(message, ' ', source, ' ', user, ' ', source_ip, ' ', dest_ip, ' ', category, ' ', action, ' ', normalized_payload, ' ', raw_line)) LIKE {${param}:String}`,
+    param: `%${escapeLikeNeedle(term.toLowerCase())}%`,
+  };
+}
+
 export function messageContainsPredicate(needle: string): { sql: string; param: string } {
   return {
     sql: "lowerUTF8(message) LIKE {search:String}",
@@ -302,6 +318,16 @@ export interface CHQueryOptions {
   level?: string;
   source?: string;
   search?: string;
+  // Bare search keywords, ANDed: each must occur somewhere in the row's text —
+  // the columns, the normalized document or the raw record (keywordRowPredicate).
+  // A SUPERSET of the keyword rule, which ignores key names: the caller
+  // re-applies the exact rule to the rows that come back.
+  keywords?: string[];
+  // SELECT the raw record column too (JSON text), for that exact pass. Asked
+  // for by keyword searches only; like the document it is outside the pivot
+  // projections, which a keyword search cannot use in any case — its WHERE
+  // already reads both documents.
+  withRaw?: boolean;
   sourceIp?: string;
   // Destination IP. Held its own column since the table was created, but had no
   // predicate here — so `dst:X` could not be pushed to ClickHouse at all and the
@@ -831,6 +857,10 @@ class ClickHouseService {
       conditions.push(mc.sql);
       params.search = mc.param;
     }
+    (opts.keywords ?? []).forEach((term, i) => {
+      const kp = keywordRowPredicate(term, `kw${i}`);
+      if (kp) { conditions.push(kp.sql); params[`kw${i}`] = kp.param; }
+    });
 
     const where = conditions.join(" AND ");
     const limit = Math.min(opts.limit || 100, 10_000);
@@ -867,7 +897,7 @@ class ClickHouseService {
                  source, level, category, message,
                  source_ip, dest_ip, port, protocol, action, user, hostname,
                  application, parser_used, ai_threat_score, ai_category,
-                 ai_mitre_technique, ai_confidence, ai_action${cfPredicates > 0 ? ", custom_fields" : ""}${opts.withNormalized ? ", normalized_payload" : ""}
+                 ai_mitre_technique, ai_confidence, ai_action${cfPredicates > 0 ? ", custom_fields" : ""}${opts.withNormalized ? ", normalized_payload" : ""}${opts.withRaw ? ", raw_line" : ""}
           FROM security_logs
           WHERE ${where}
           ORDER BY ${orderBy} ${orderDir}
