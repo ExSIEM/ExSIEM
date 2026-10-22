@@ -244,6 +244,14 @@ jobs:
         run: npx tsx tests/agent-installer-artifacts.test.ts
       - name: 'The macOS .command installs against a self-signed server under /bin/bash 3.2 with the Mac''s own curl and BSD stat, and the agent it installed registers over verified TLS'
         run: npx tsx tests/a-mac-or-linux-agent-reaches-a-self-signed-server.test.ts
+      # Apple's own tools on the package the server builds, and a REAL install:
+      # the hosted runner is disposable and has passwordless sudo, so the gate
+      # runs `sudo installer -pkg`, checks the receipt and that launchd's agent
+      # registers, then removes it.
+      - name: 'ExSIEMAgent.pkg on a real Mac: pkgutil --expand, installer -pkginfo, and sudo installer -pkg installs an agent launchd runs and that registers'
+        env:
+          EXSIEM_PKG_REAL_INSTALL: "1"
+        run: npx tsx tests/a-mac-pkg-is-a-valid-installer-package.test.ts
       - name: 'File actions on a real (case-insensitive) macOS filesystem: collect, quarantine, restore; a symlinked parent into /usr/bin is refused'
         run: npx tsx tests/agent-file-actions.test.ts
       - name: 'The agent boots on macOS as a real process and survives a persisted non-list logSources'

@@ -21,6 +21,7 @@ import { gzipSync } from "zlib";
 import { bakeMsiProperties, msiPassesServerTrust, windowsMsiCapability, MSI_CONTENT_TYPE } from "./agentMsi";
 import { agentSigningPublicKeyBase64, isEd25519PublicKeyBase64 } from "./agentSigning";
 import { caPemToBase64List, type ServerTrust } from "./lib/serverTrustAnchor";
+import { buildMacPkg, PKG_CONTENT_TYPE, PKG_DOWNLOAD_FILENAME } from "./agentPkg";
 
 // The canonical agent runtime version. MUST match AGENT_VERSION in
 // agent/exsiem-agent.js — the signed self-upgrade version endpoint
@@ -55,7 +56,7 @@ export const RUNTIME_JS = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory
 //                  here and msitools to customise it.
 //   "windows-ps1"  the PowerShell script: the readable version, and what the
 //                  route serves when the MSI cannot be produced.
-export type InstallerOs = "windows-exe" | "windows" | "windows-ps1" | "linux" | "debian" | "macos" | "docker";
+export type InstallerOs = "windows-exe" | "windows" | "windows-ps1" | "linux" | "debian" | "macos" | "macos-pkg" | "docker";
 
 // Exported so tests assert against the real constant. A test carrying its own
 // copy of this string would keep passing if the policy were renamed here and
@@ -344,6 +345,7 @@ export function installerFilename(os: InstallerOs): string {
     case "linux":       return "exsiem-agent-install-linux.sh";
     case "debian":      return "exsiem-agent.deb";
     case "macos":       return "exsiem-agent-install-macos.command";
+    case "macos-pkg":   return PKG_DOWNLOAD_FILENAME;
     case "docker":      return "docker-compose.yml";
   }
 }
@@ -1468,6 +1470,9 @@ export function generateInstaller(
   switch (os) {
     case "linux":       return buildLinuxSh(opts);
     case "macos":       return buildMacCommand(opts);
+    // The same script, inside an Installer package this server builds
+    // (server/agentPkg.ts) — so the two Mac paths cannot drift apart.
+    case "macos-pkg":   return { filename: PKG_DOWNLOAD_FILENAME, contentType: PKG_CONTENT_TYPE, body: buildMacPkg(buildMacCommand(opts).body, AGENT_VERSION) };
     case "windows-exe":
       // Built by server/agentExe.ts, which is ASYNC (it may fetch the base
       // binary) — the route awaits it. Reaching here is a caller that forgot.
@@ -1480,4 +1485,4 @@ export function generateInstaller(
   }
 }
 
-export const INSTALLER_OS_LIST: InstallerOs[] = ["windows-exe", "windows", "windows-ps1", "linux", "debian", "macos", "docker"];
+export const INSTALLER_OS_LIST: InstallerOs[] = ["windows-exe", "windows", "windows-ps1", "linux", "debian", "macos", "macos-pkg", "docker"];

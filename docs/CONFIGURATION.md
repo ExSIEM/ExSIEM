@@ -2147,8 +2147,9 @@ settings that fix it (`serverCaPath`, `serverFingerprint`); no installer filled
 them in.
 
 **Every installer whose agent runs on Node now carries what the agent must
-trust** — `ExSIEMAgent.exe`, the MSI, the PowerShell script, the macOS
-`.command`, the Linux `.sh`, the one-line `install-agent.sh` and the `.deb` —
+trust** — `ExSIEMAgent.exe`, the MSI, the PowerShell script, `ExSIEMAgent.pkg`,
+the macOS `.command`, the Linux `.sh`, the one-line `install-agent.sh` and the
+`.deb` —
 decided by the server from a TLS handshake with the same address the installer
 bakes in (`server/lib/serverTrustAnchor.ts`, cached five minutes). The Docker
 compose file is configured by environment and does not carry it yet: there,
@@ -2213,6 +2214,29 @@ Two consequences to know about:
   one** (a fresh self-signed certificate, or a different private CA). Moving to
   a public certificate does not: the carried file includes the public roots.
   `install.sh` reuses its self-signed certificate across re-runs for this reason.
+
+## macOS Installer Package
+
+The **macOS (.pkg installer)** option hands a Mac user `ExSIEMAgent.pkg`, built
+by this server for that agent (`server/agentPkg.ts`) — no Mac, no CI and no
+download from the private repository is involved. It is the standard layout
+Apple's `productbuild` produces: a Distribution (title, `hostArchitectures`
+`x86_64,arm64` so an Apple Silicon Mac does not ask for Rosetta, the startup disk
+only) around one component package, `com.exsiem.agent`, whose payload creates
+`/opt/exsiem-agent` and whose postinstall runs the same generated
+`exsiem-agent-install-macos.command` the Terminal option serves — carrying the
+agent's address, key and the server's certificate. Installer records a receipt
+(`pkgutil --pkg-info com.exsiem.agent`), which is what MDM tools check.
+
+**It is not signed by Apple.** The first time it is opened, Gatekeeper says it
+"could not verify" the package: on macOS 15, click **Done**, then **System
+Settings → Privacy & Security → Open Anyway**; on macOS 14 and earlier,
+Control-click → **Open**. `sudo installer -pkg ExSIEMAgent.pkg -target /` (or an
+MDM) installs it with no prompt. Signing and notarising it needs an Apple
+Developer ID and is not done.
+
+The install's output goes to `/var/log/install.log` (Console → Log Reports). It
+needs no setting on the server.
 
 ## Windows Agent Executable
 

@@ -8211,11 +8211,15 @@ Two other Windows options remain in the dropdown:
   name — never a script disguised as an MSI.
 - **Windows (PowerShell)** — the same install as a readable script.
 
-**On a Mac**, download the macOS installer and run it from **Terminal**:
-`bash ~/Downloads/exsiem-agent-install-macos.command` — it asks for your Mac
-password and installs a launchd daemon. Double-clicking does not work: a browser
-saves the file without permission to run, and macOS blocks a downloaded script
-Apple has not notarised. **On Linux**, `sudo bash exsiem-agent-install-linux.sh`
+**On a Mac**, pick **macOS (.pkg installer)** for `ExSIEMAgent.pkg`, an
+Installer package your server builds for that agent: double-click it, and the
+first time macOS says it cannot verify it (it is not signed by Apple) allow it in
+**System Settings → Privacy & Security → Open Anyway**, then **Install**. Or pick
+**macOS** for the same install as a script, run from **Terminal**:
+`bash ~/Downloads/exsiem-agent-install-macos.command` (a downloaded script cannot
+be double-clicked: the browser saves it without permission to run).
+`sudo installer -pkg ExSIEMAgent.pkg -target /` installs the package from
+Terminal or an MDM with no prompt. **On Linux**, `sudo bash exsiem-agent-install-linux.sh`
 or the `.deb`. Like the Windows installers, these **carry your server's
 certificate**, so they install and connect on the default self-signed setup;
 before, they stopped at their first download with curl's certificate error.

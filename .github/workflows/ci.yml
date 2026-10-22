@@ -1288,6 +1288,11 @@ jobs:
       # (launchctl/systemctl stubbed) and the agent each one installed.
       - name: 'A Mac or Linux agent reaches a self-signed server (the .command, .sh, install-agent.sh and .deb carry the certificate; each installs against install.sh''s certificate and the agent it installed registers over verified TLS; impostors refused; pin by key; wget path; Terminal, not double-click, on the Mac)'
         run: npx tsx tests/a-mac-or-linux-agent-reaches-a-self-signed-server.test.ts
+      # The macOS Installer package the server builds (server/agentPkg.ts): read
+      # back with a reader of its own, its BOM compared block for block with a
+      # real Apple BOM, and its postinstall run as Installer runs it.
+      - name: 'ExSIEMAgent.pkg is a valid macOS Installer package (xar + checksums, Distribution for x86_64 and arm64, BOM block for block against a real Apple BOM, Scripts carry the Terminal path''s own script; its postinstall installs an agent that registers over verified TLS)'
+        run: npx tsx tests/a-mac-pkg-is-a-valid-installer-package.test.ts
       - name: Agent connection-state (SLA-tied Online/Stale/Offline/Never boundaries, clock skew, clamp)
         run: npx tsx tests/agent-connection.test.ts
       - name: Agent version compare (lenient semver, v-prefix/prerelease, numeric-not-lexical, outdated flag)

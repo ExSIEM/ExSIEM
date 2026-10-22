@@ -1948,6 +1948,27 @@ export default function AgentsPage() {
                               </li>
                             </ol>
                           )}
+                          {opt.os === "macos-pkg" && (
+                            <ol className="list-decimal pl-5 space-y-1 text-xs text-muted-foreground" data-testid="list-macos-pkg-steps">
+                              <li>Double-click <code>ExSIEMAgent.pkg</code> in Downloads.</li>
+                              <li>
+                                macOS says it <span className="font-medium">could not verify</span> the package: this server built it
+                                for this agent, and it is not signed by Apple. Click <span className="font-medium">Done</span>, open{" "}
+                                <span className="font-medium">System Settings → Privacy &amp; Security</span>, scroll down and click{" "}
+                                <span className="font-medium">Open Anyway</span>. (macOS 14 and earlier: Control-click the file →{" "}
+                                <span className="font-medium">Open</span> → <span className="font-medium">Open</span>.)
+                              </li>
+                              <li>
+                                Click <span className="font-medium">Continue → Install</span> and enter your Mac password. The package
+                                installs the agent as a system service (launchd) and starts it.
+                              </li>
+                              <li>
+                                If it reports a failure, the reason is in <code>/var/log/install.log</code> (Console → Log Reports →
+                                install.log).
+                              </li>
+                              <li>Prefer Terminal? The command below installs the same package, with no Gatekeeper prompt.</li>
+                            </ol>
+                          )}
                           <div className="flex items-center gap-2 rounded-lg border p-3 bg-muted/50">
                             <code className="text-xs break-all flex-1">{opt.installCmd}</code>
                             <Button

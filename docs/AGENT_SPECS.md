@@ -66,7 +66,8 @@ API key baked in (`GET /api/agents/:id/installer?os=…`):
 | Linux (universal) | `exsiem-agent-install-linux.sh` | systemd; works on RHEL & Ubuntu alike |
 | Debian/Ubuntu | `exsiem-agent.deb` | native package, dependency-free `ar`+`tar`+`gzip` writer |
 | Windows | `exsiem-agent-install-windows.ps1` | TLS 1.2 forced, `-UseBasicParsing`, Node 18+ check |
-| macOS | `exsiem-agent-install-macos.command` | launchd |
+| macOS | `ExSIEMAgent.pkg` | Installer package built by the server (`server/agentPkg.ts`); runs the `.command` below as its postinstall |
+| macOS | `exsiem-agent-install-macos.command` | launchd; run from Terminal |
 | Docker | `docker-compose` snippet | containerized agent |
 
 Requirements: root/Administrator to install, Node.js 18+, and `curl`/`wget`

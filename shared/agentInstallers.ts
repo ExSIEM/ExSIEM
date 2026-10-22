@@ -11,7 +11,7 @@
  */
 import { normalizeCapabilityOs, type AgentOs } from "./agentCapabilities";
 
-export type AgentInstallerOs = "windows-exe" | "windows" | "windows-ps1" | "linux" | "debian" | "macos" | "docker";
+export type AgentInstallerOs = "windows-exe" | "windows" | "windows-ps1" | "linux" | "debian" | "macos" | "macos-pkg" | "docker";
 
 export interface AgentInstallerOption {
   os: AgentInstallerOs;
@@ -86,6 +86,17 @@ export const AGENT_INSTALLER_OPTIONS: AgentInstallerOption[] = [
     installCmd: "bash ~/Downloads/exsiem-agent-install-macos.command",
   },
   {
+    // The same install as an Installer package, built by this server
+    // (server/agentPkg.ts) with the agent's address, key and the server's
+    // certificate inside. Not signed by Apple, so Gatekeeper stops it once;
+    // the dialog's Mac steps say where to allow it.
+    os: "macos-pkg",
+    label: "macOS (.pkg installer)",
+    filename: "ExSIEMAgent.pkg",
+    blurb: "A double-click Installer package — the same install as the script, with nothing to type. Built by this server and not signed by Apple, so the first time macOS says it cannot verify it: allow it in System Settings → Privacy & Security → Open Anyway.",
+    installCmd: "sudo installer -pkg ~/Downloads/ExSIEMAgent.pkg -target /",
+  },
+  {
     os: "docker",
     label: "Docker",
     filename: "docker-compose.yml",
@@ -118,7 +129,7 @@ export const WINDOWS_INSTALLER_VARIANTS: AgentInstallerOs[] = ["windows-exe", "w
  * until it carried the certificate. The Docker compose file is configured by
  * environment and does not carry it yet.
  */
-export const TRUST_CARRYING_INSTALLER_VARIANTS: AgentInstallerOs[] = [...WINDOWS_INSTALLER_VARIANTS, "linux", "debian", "macos"];
+export const TRUST_CARRYING_INSTALLER_VARIANTS: AgentInstallerOs[] = [...WINDOWS_INSTALLER_VARIANTS, "linux", "debian", "macos", "macos-pkg"];
 
 /**
  * Best guess at which installer the operator wants, from the browser's
