@@ -2217,14 +2217,16 @@ Two consequences to know about:
 
 ## macOS Installer Package
 
-The **macOS (.pkg installer)** option hands a Mac user `ExSIEMAgent.pkg`, built
-by this server for that agent (`server/agentPkg.ts`) — no Mac, no CI and no
-download from the private repository is involved. It is the standard layout
+The **macOS** option — the one the Agents page starts on in a Mac browser —
+hands a Mac user `ExSIEMAgent.pkg`, built by this server for that agent
+(`server/agentPkg.ts`) — no Mac, no CI and no download from the private
+repository is involved. It is the standard layout
 Apple's `productbuild` produces: a Distribution (title, `hostArchitectures`
 `x86_64,arm64` so an Apple Silicon Mac does not ask for Rosetta, the startup disk
 only) around one component package, `com.exsiem.agent`, whose payload creates
 `/opt/exsiem-agent` and whose postinstall runs the same generated
-`exsiem-agent-install-macos.command` the Terminal option serves — carrying the
+`exsiem-agent-install-macos.command` the **macOS (Terminal script)** option
+serves — carrying the
 agent's address, key and the server's certificate. Installer records a receipt
 (`pkgutil --pkg-info com.exsiem.agent`), which is what MDM tools check.
 

@@ -337,13 +337,13 @@ a script disguised as an MSI. The package comes from ExSIEM's public release
 repository once CI has signed it; until then use the `.exe`. **Windows (PowerShell)** is that script on purpose,
 when you want to read what runs.
 
-**On a Mac**, pick **macOS (.pkg installer)**: your server builds
-`ExSIEMAgent.pkg` with that agent's address, key and certificate inside.
-Double-click it. It is not signed by Apple, so the first time macOS says it
-cannot verify it — click **Done**, open **System Settings → Privacy & Security**,
-and click **Open Anyway** (on macOS 14 and earlier: Control-click the file →
-**Open**). Then **Continue → Install** and your Mac password. If you would rather
-use Terminal, the **macOS** option is the same install as a script —
+**On a Mac**, pick **macOS** — the page starts on it when you open it from a
+Mac: your server builds `ExSIEMAgent.pkg` with that agent's address, key and
+certificate inside. Double-click it. It is not signed by Apple, so the first
+time macOS says it cannot verify it — click **Done**, open **System Settings →
+Privacy & Security**, and click **Open Anyway** (on macOS 14 and earlier:
+Control-click the file → **Open**). Then **Continue → Install** and your Mac password. If you would rather
+use Terminal, **macOS (Terminal script)** is the same install as a script —
 `bash ~/Downloads/exsiem-agent-install-macos.command` — and
 `sudo installer -pkg ~/Downloads/ExSIEMAgent.pkg -target /` installs the package
 with no prompt at all. **On Linux**, run

@@ -133,7 +133,10 @@ const OS_ICON: Record<string, LucideIcon> = {
   "windows-ps1": FileCode,
   linux: Terminal,
   debian: Package,
-  macos: Apple,
+  // The Apple goes on the option named "macOS" — the .pkg, which a Mac starts
+  // on; the script is the Terminal one.
+  "macos-pkg": Apple,
+  macos: Terminal,
   docker: Container,
 };
 
@@ -1692,7 +1695,7 @@ export default function AgentsPage() {
                   {/* Step 1 — pick the OS. Big, first, and impossible to miss. */}
                   <div className="space-y-2">
                     <Label className="block text-sm font-medium">1. Operating system</Label>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       {INSTALLER_OPTIONS.map((o) => {
                         const Icon = OS_ICON[o.os] ?? Terminal;
                         const active = installOs === o.os;
@@ -1965,6 +1968,9 @@ export default function AgentsPage() {
                               <li>
                                 If it reports a failure, the reason is in <code>/var/log/install.log</code> (Console → Log Reports →
                                 install.log).
+                              </li>
+                              <li>
+                                Check it any time: <code>sudo launchctl list com.exsiem.agent</code> (a PID means it is running).
                               </li>
                               <li>Prefer Terminal? The command below installs the same package, with no Gatekeeper prompt.</li>
                             </ol>

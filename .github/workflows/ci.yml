@@ -1299,6 +1299,8 @@ jobs:
         run: npx tsx tests/agent-version.test.ts
       - name: 'Agent capability matrix (every advertised capability has a shipped module, every Configure toggle is explained, per-OS claims match the installers, detectAgentOs refuses to guess)'
         run: npx tsx tests/agent-capabilities.test.ts
+      - name: 'The Agents page starts on the double-click installer for the computer you browse from: ExSIEMAgent.pkg on a Mac, ExSIEMAgent.exe on Windows (the catalogue order decides; the documents name only options the page has)'
+        run: npx tsx tests/each-computer-starts-on-its-double-click-installer.test.ts
       - name: Windows event channels (cursor per channel, whitelisted specs, ship once, resume after restart, no Sysmon double-ship)
         run: npx tsx tests/agent-winlog-channels.test.ts
       - name: journald + macOS unified log (cursor resume, two queries because -u ANDs -p, overlap de-duplicated, absent tool is quiet)

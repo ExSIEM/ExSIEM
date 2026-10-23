@@ -8164,7 +8164,9 @@ the endpoint**:
    the installer dialog. (Or **Register Agent** first if you want to name it or
    assign it to a group.)
 2. **Pick your OS** from the dropdown — Windows (`.exe`, `.msi` or PowerShell),
-   Linux, Debian/Ubuntu, macOS, or Docker. Each generates a ready-to-run
+   Linux, Debian/Ubuntu, macOS (`.pkg` or a Terminal script), or Docker. It
+   starts on the double-click installer for the computer you are browsing from —
+   the `.exe` on Windows, the `.pkg` on a Mac. Each generates a ready-to-run
    installer with this agent's server URL and API key already baked in.
 3. **Download and run** it on the endpoint (the dialog shows the exact command).
    The agent registers, applies its config, and starts reporting.
@@ -8252,11 +8254,12 @@ Two other Windows options remain in the dropdown:
   name — never a script disguised as an MSI.
 - **Windows (PowerShell)** — the same install as a readable script.
 
-**On a Mac**, pick **macOS (.pkg installer)** for `ExSIEMAgent.pkg`, an
-Installer package your server builds for that agent: double-click it, and the
-first time macOS says it cannot verify it (it is not signed by Apple) allow it in
-**System Settings → Privacy & Security → Open Anyway**, then **Install**. Or pick
-**macOS** for the same install as a script, run from **Terminal**:
+**On a Mac that is a package.** **macOS** — the option a Mac browser starts
+on — is `ExSIEMAgent.pkg`, an Installer package your server builds for that
+agent: double-click it, and the first time macOS says it cannot verify it (it is
+not signed by Apple) allow it in **System Settings → Privacy & Security → Open
+Anyway**, then **Install**. **macOS (Terminal script)** is the same install as a
+script, run from **Terminal**:
 `bash ~/Downloads/exsiem-agent-install-macos.command` (a downloaded script cannot
 be double-clicked: the browser saves it without permission to run).
 `sudo installer -pkg ExSIEMAgent.pkg -target /` installs the package from

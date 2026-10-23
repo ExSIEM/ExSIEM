@@ -68,8 +68,22 @@ export const AGENT_INSTALLER_OPTIONS: AgentInstallerOption[] = [
     installCmd: "sudo apt install -y ./exsiem-agent.deb",
   },
   {
-    os: "macos",
+    // FIRST of the Mac options, and the one a Mac browser is offered
+    // (detectAgentOs), for the same reason the .exe leads on Windows: it is
+    // what a Mac user expects to double-click. Built by this server
+    // (server/agentPkg.ts) with the agent's address, key and the server's
+    // certificate inside, and it runs the same script as the Terminal option
+    // below. Not signed by Apple, so Gatekeeper stops it once; the dialog's Mac
+    // steps say where to allow it.
+    os: "macos-pkg",
     label: "macOS",
+    filename: "ExSIEMAgent.pkg",
+    blurb: "A double-click Installer package with this agent's server URL, key and the server's certificate already inside — nothing to type. Built by this server and not signed by Apple, so the first time macOS says it cannot verify it: allow it in System Settings → Privacy & Security → Open Anyway, then Install.",
+    installCmd: "sudo installer -pkg ~/Downloads/ExSIEMAgent.pkg -target /",
+  },
+  {
+    os: "macos",
+    label: "macOS (Terminal script)",
     filename: "exsiem-agent-install-macos.command",
     // "Requires Homebrew Node" was true once and then was not: the installer
     // gained the same private-Node download the Linux and PowerShell ones have
@@ -81,20 +95,10 @@ export const AGENT_INSTALLER_OPTIONS: AgentInstallerOption[] = [
     // makes a platform get skipped rather than installed.
     // NOT "double-clickable", which it never was once downloaded: a browser
     // saves the file without permission to run, and macOS blocks a downloaded
-    // script Apple has not notarised. Terminal runs it as-is.
+    // script Apple has not notarised. Terminal runs it as-is. The package above
+    // is the double-click form of this same script.
     blurb: "Installer script, run from Terminal — installs a launchd daemon and asks for your Mac password. No prerequisites: it downloads and verifies a private Node runtime if the Mac does not already have Node 18+.",
     installCmd: "bash ~/Downloads/exsiem-agent-install-macos.command",
-  },
-  {
-    // The same install as an Installer package, built by this server
-    // (server/agentPkg.ts) with the agent's address, key and the server's
-    // certificate inside. Not signed by Apple, so Gatekeeper stops it once;
-    // the dialog's Mac steps say where to allow it.
-    os: "macos-pkg",
-    label: "macOS (.pkg installer)",
-    filename: "ExSIEMAgent.pkg",
-    blurb: "A double-click Installer package — the same install as the script, with nothing to type. Built by this server and not signed by Apple, so the first time macOS says it cannot verify it: allow it in System Settings → Privacy & Security → Open Anyway.",
-    installCmd: "sudo installer -pkg ~/Downloads/ExSIEMAgent.pkg -target /",
   },
   {
     os: "docker",
@@ -147,6 +151,14 @@ export const TRUST_CARRYING_INSTALLER_VARIANTS: AgentInstallerOs[] = [...WINDOWS
  * (the shell installer, which works on Debian too); the .deb is one dropdown
  * click away.
  *
+ * It names the platform; the catalogue names the installer. What a platform is
+ * offered is its LEAD installer — the first one listed above — so the order of
+ * AGENT_INSTALLER_OPTIONS is the one place that decides it. Naming a variant
+ * here is how the two came apart: the .exe was put first as "the one that
+ * always works" while Windows browsers were still handed the MSI, which needs
+ * a package this server may not have; and Macs were handed the Terminal script
+ * after the double-click .pkg existed.
+ *
  * Pure — takes the UA rather than reading `navigator`, so it is unit-testable.
  */
 export function detectAgentOs(userAgent: string | null | undefined): AgentInstallerOs | null {
@@ -155,11 +167,20 @@ export function detectAgentOs(userAgent: string | null | undefined): AgentInstal
   // Order matters. "Macintosh" and "Windows" are unambiguous; Android and
   // CrOS both carry "Linux" in the UA and neither has an installer, so they
   // must be rejected BEFORE the Linux check rather than mapped onto it.
-  if (/Windows NT|Win64|WOW64/i.test(ua)) return "windows";
-  if (/Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad|iPod/i.test(ua)) return "macos";
+  if (/Windows NT|Win64|WOW64/i.test(ua)) return leadInstallerFor("windows");
+  if (/Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad|iPod/i.test(ua)) return leadInstallerFor("macos");
   if (/Android|CrOS|iPhone|iPad|iPod/i.test(ua)) return null;
-  if (/Linux|X11/i.test(ua)) return "linux";
+  if (/Linux|X11/i.test(ua)) return leadInstallerFor("linux");
   return null;
+}
+
+/**
+ * The installer a platform is offered first: the first catalogue entry that
+ * installs onto it. Windows → the .exe, macOS → the .pkg, Linux → the shell
+ * installer.
+ */
+export function leadInstallerFor(platform: AgentOs): AgentInstallerOs | null {
+  return AGENT_INSTALLER_OPTIONS.find((o) => capabilityOsFor(o.os) === platform)?.os ?? null;
 }
 
 /**
