@@ -52,6 +52,7 @@ schema push, so a second pod waits and then finds the work recorded
 | Secret key `SESSION_SECRET` (or `secrets.sessionSecret`) | `SESSION_SECRET` | Cookie signing. The server refuses to boot without it. |
 | Secret key `FIELD_ENCRYPTION_KEY` (or `secrets.fieldEncryptionKey`) | `FIELD_ENCRYPTION_KEY` | Master key for credentials at rest, the audit seal and agent-action signatures. Its own value: the server refuses to start when it is unset or equal to `SESSION_SECRET`. |
 | `config.publicBaseUrl` | `PUBLIC_BASE_URL` | The mobile-app QR code and every agent installer are minted from it. Unset, the app guesses per request — on a pod network, a pod IP. |
+| `secrets.vapidPublicKey` / `.vapidPrivateKey` (or Secret keys `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`), `config.vapidEmail` | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_EMAIL` | The Mobile App's web-push key pair; every phone that enables offense alerts is bound to it. Mint one with `npx web-push generate-vapid-keys`. Unset, each pod mints its own at every start: alerts stop after a restart, and with more than one replica a phone works only with the pod it enrolled on. |
 | `config.trustedProxyHops` | `TRUSTED_PROXY_HOPS` | `1` behind one Ingress controller (default). `0` if clients reach the Service directly. Wrong in either direction is a security or a rate-limit problem. |
 | `persistence.*` | `BACKUP_DIR`, `INGEST_SPOOL_DIR` | The in-app Backup & Recovery dashboard writes to `<mountPath>/backups`; the durable ingest spool (what keeps acked events across a SIGTERM) lives in `<mountPath>/spool`. |
 | `image.repository` | — | No image is published; point at yours. `image.tag` defaults to the chart `appVersion`. |
@@ -65,7 +66,7 @@ your existing Secret (sensitive).
 
 Set `secrets.existingSecret` to the name of a Secret whose **keys are the env
 var names** — `DATABASE_URL`, `SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, and
-optionally `DATABASE_REPLICA_URL`, `EXSIEM_COLD_MASTER_KEY`,
+optionally `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `DATABASE_REPLICA_URL`, `EXSIEM_COLD_MASTER_KEY`,
 `CLICKHOUSE_PASSWORD`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
 `SENDGRID_API_KEY`, `CLUSTER_KEY`, `AGENT_MANIFEST_SIGNING_KEY`. The pod reads
 it with `envFrom`, so any key you add is an env var. When it is set the chart
@@ -73,7 +74,8 @@ renders no Secret of its own.
 
 Otherwise the chart writes one Opaque Secret from `postgresql.externalUrl`,
 `postgresql.replicaUrl`, `secrets.sessionSecret`, `secrets.fieldEncryptionKey`,
-`secrets.coldMasterKey`, `clickhouse.password` and `secrets.extra`. Nothing from
+`secrets.coldMasterKey`, `secrets.vapidPublicKey`, `secrets.vapidPrivateKey`,
+`clickhouse.password` and `secrets.extra`. Nothing from
 those values is ever templated into the ConfigMap —
 `tests/helm-chart.test.ts` checks that by planting values and rendering.
 
@@ -151,9 +153,11 @@ Two things read it and neither may be left to guess:
 | `postgresql.replicaUrl` | `""` | `DATABASE_REPLICA_URL` for lag-tolerant reads. |
 | `secrets.existingSecret` | `""` | Pre-created Secret with env-var-named keys. |
 | `secrets.sessionSecret` / `.fieldEncryptionKey` / `.coldMasterKey` | `""` | `SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_COLD_MASTER_KEY`. |
+| `secrets.vapidPublicKey` / `.vapidPrivateKey` | `""` | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` — one web-push key pair for every pod. |
 | `secrets.extra` | `{}` | Further secret env vars for the chart Secret. |
 | `config.port` | `5000` | HTTP port inside the pod (`PORT`). |
 | `config.publicBaseUrl` | `""` | `PUBLIC_BASE_URL`. |
+| `config.vapidEmail` | `""` | `VAPID_EMAIL` (the app's default when empty: `mailto:admin@exsiem.local`). |
 | `config.trustedProxyHops` | `1` | `TRUSTED_PROXY_HOPS`. |
 | `config.clusterWorkers` | `"2"` | `CLUSTER_WORKERS`. `auto` reads the host's cores, not the pod's limit. |
 | `config.leaderElection` | `false` | Force `CLUSTER_LEADER_ELECTION=true` (automatic above one replica). |

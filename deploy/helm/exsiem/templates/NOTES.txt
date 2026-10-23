@@ -28,6 +28,14 @@ Web UI / API (port {{ .Values.service.port }}):
 First admin: register at /register. Registration is accepted only from a
 loopback or private address (TRUSTED_PROXY_HOPS={{ .Values.config.trustedProxyHops }} decides how the
 client address is derived). A port-forward as above always qualifies.
+{{- if and (not .Values.secrets.existingSecret) (not (and .Values.secrets.vapidPublicKey .Values.secrets.vapidPrivateKey)) }}
+
+secrets.vapidPublicKey / vapidPrivateKey are unset: every pod mints its own
+web-push key pair at each start, so offense alerts on phones stop after a
+restart{{ if gt (int .Values.replicaCount) 1 }} — and with {{ .Values.replicaCount }} replicas a phone only works with the pod it
+enrolled on{{ end }}. Mint one pair (`npx web-push generate-vapid-keys`) and set
+both, or put VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY in your existing Secret.
+{{- end }}
 {{- if not .Values.config.publicBaseUrl }}
 
 config.publicBaseUrl is unset: the mobile-app QR code and agent installers

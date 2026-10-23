@@ -100,9 +100,10 @@ postgresql:
 #     --from-literal=DATABASE_URL='postgresql://…' \
 #     --from-literal=SESSION_SECRET="$(openssl rand -base64 64)" \
 #     --from-literal=FIELD_ENCRYPTION_KEY="$(openssl rand -base64 32)"
-# Optional keys the app also reads from the same Secret: EXSIEM_COLD_MASTER_KEY,
-# CLICKHOUSE_PASSWORD, DATABASE_REPLICA_URL, ANTHROPIC_API_KEY, OPENAI_API_KEY,
-# SENDGRID_API_KEY, CLUSTER_KEY, AGENT_MANIFEST_SIGNING_KEY.
+# Optional keys the app also reads from the same Secret: VAPID_PUBLIC_KEY,
+# VAPID_PRIVATE_KEY, EXSIEM_COLD_MASTER_KEY, CLICKHOUSE_PASSWORD,
+# DATABASE_REPLICA_URL, ANTHROPIC_API_KEY, OPENAI_API_KEY, SENDGRID_API_KEY,
+# CLUSTER_KEY, AGENT_MANIFEST_SIGNING_KEY.
 secrets:
   existingSecret: ""
   # Cookie-signing key. `openssl rand -base64 64`. Required.
@@ -114,6 +115,14 @@ secrets:
   # AES-256-GCM key for cold-tier files (`openssl rand -hex 32`). Only needed
   # once a storage bucket has encryption enabled.
   coldMasterKey: ""
+  # The Mobile App's web-push key pair (VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY):
+  # every phone that enables offense alerts is bound to it. Mint ONE pair with
+  # `npx web-push generate-vapid-keys` and keep it. Unset, each pod mints its
+  # own at every start, so with more than one replica a phone is bound to
+  # whichever pod it asked, and after any restart to a key nothing signs with —
+  # its alerts stop and the app asks it to re-enable them.
+  vapidPublicKey: ""
+  vapidPrivateKey: ""
   # Any further secret env vars (key: value) for the chart-managed Secret.
   extra: {}
 
@@ -126,6 +135,9 @@ config:
   # Ingress host (https://siem.example.com); unset, the app guesses per request
   # and on a pod network the guess is a pod IP.
   publicBaseUrl: ""
+  # VAPID_EMAIL: the contact push services may use about this sender
+  # ("mailto:soc@example.com"). Empty → the app's default, mailto:admin@exsiem.local.
+  vapidEmail: ""
   # Reverse-proxy hops in front of the pod. 1 = one Ingress controller (the
   # normal case). 0 = clients reach the Service directly with nothing in front.
   # Getting this wrong either lets a client spoof X-Forwarded-For (too high) or

@@ -128,7 +128,7 @@ kubectl -n siem create secret generic exsiem-secrets \
   --from-literal=FIELD_ENCRYPTION_KEY="$(openssl rand -base64 32)"
 # For offense alerts on phones add the Mobile App's push key pair to the same Secret
 # (--from-literal=VAPID_PUBLIC_KEY=… --from-literal=VAPID_PRIVATE_KEY=…, minted per
-# docs/CONFIGURATION.md → Web push), or set them under `secrets.extra` in values.
+# docs/CONFIGURATION.md → Web push), or set secrets.vapidPublicKey / vapidPrivateKey.
 
 helm upgrade --install exsiem deploy/helm/exsiem -n siem \
   --set image.repository=registry.example.com/exsiem \
@@ -147,6 +147,7 @@ set, and why:
 | `image.repository` | No published image; point at the one you built. The tag defaults to the chart's `appVersion`, which tracks `VERSION`. |
 | `DATABASE_URL`, `SESSION_SECRET`, `FIELD_ENCRYPTION_KEY` — Secret keys, or `postgresql.externalUrl` / `secrets.sessionSecret` / `secrets.fieldEncryptionKey` | Required. `FIELD_ENCRYPTION_KEY` is the master key for every credential at rest and the audit seal; it must be its own value — the server refuses to start in production when it is unset or equal to `SESSION_SECRET`. |
 | `config.publicBaseUrl` | `PUBLIC_BASE_URL` — the mobile-app QR code and every agent installer are minted from it. Unset, the app guesses per request, and on a pod network the guess is a pod IP. |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` — Secret keys, or `secrets.vapidPublicKey` / `.vapidPrivateKey` | The Mobile App's web-push key pair, one for every pod. Unset, each pod mints its own at every start: phones stop getting offense alerts after a restart, and with more than one replica a phone works only with the pod it enrolled on. |
 | `config.trustedProxyHops` | `TRUSTED_PROXY_HOPS` — `1` behind an Ingress controller (default), `0` if clients reach the Service directly. |
 | `ingress.*` with `tls` | Production means HTTPS; phones cannot enable offense alerts from a plain-HTTP origin. |
 | `persistence.*` | `BACKUP_DIR` and the durable ingest spool live on the data volume. `replicaCount > 1` needs a ReadWriteMany storage class, or `config.ingestQueueMode=pg` with persistence off. |

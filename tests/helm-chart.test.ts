@@ -190,6 +190,16 @@ console.log("\n=== first-run settings reach the chart ===");
         : inReadme ? `${name} is documented in the chart README`
         : `${name} is a first-run setting and the chart neither sets nor documents it`);
   }
+  // The Mobile App's web-push key pair. Naming it in the chart README alone
+  // satisfies the loop above, while every pod still mints its own pair at each
+  // start — so phones lose offense alerts after a restart, and with replicas
+  // work only with the pod they enrolled on. The chart carries it as values.
+  ok(/with \.Values\.secrets\.vapidPublicKey \}\}\s*VAPID_PUBLIC_KEY:/.test(secretTpl) && /with \.Values\.secrets\.vapidPrivateKey \}\}\s*VAPID_PRIVATE_KEY:/.test(secretTpl),
+    "the Secret writes VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY from secrets.vapidPublicKey / .vapidPrivateKey");
+  ok(/with \.Values\.config\.vapidEmail \}\}\s*VAPID_EMAIL:/.test(cmTpl), "the ConfigMap writes VAPID_EMAIL from config.vapidEmail");
+  const notes = templates.get("NOTES.txt") ?? "";
+  ok(/if and \(not \.Values\.secrets\.existingSecret\) \(not \(and \.Values\.secrets\.vapidPublicKey \.Values\.secrets\.vapidPrivateKey\)\)/.test(notes) && /generate-vapid-keys/.test(notes),
+    "NOTES.txt warns when the chart writes the Secret without both push keys, and says how to mint them");
 }
 
 console.log("\n=== the ConfigMap carries nothing secret ===");
@@ -295,11 +305,13 @@ if (helmVersion.status === 0) {
   ok(lintExample.status === 0, `helm lint (values-example.yaml) passes${lintExample.status ? `\n${lintExample.stdout}${lintExample.stderr}` : ""}`);
 
   // Default values, with a planted secret so "never in the ConfigMap" can fail.
-  const PLANT = { pw: "PLANTED-DB-PASSWORD-9f3a", session: "PLANTED-SESSION-SECRET-1c2b", fek: "PLANTED-FIELD-KEY-7d8e" };
+  const PLANT = { pw: "PLANTED-DB-PASSWORD-9f3a", session: "PLANTED-SESSION-SECRET-1c2b", fek: "PLANTED-FIELD-KEY-7d8e", vapid: "PLANTED-VAPID-PRIVATE-4e6f" };
   const def = helm("template", "exsiem", chartDir,
     "--set", `postgresql.externalUrl=postgresql://exsiem:${PLANT.pw}@pg:5432/exsiem`,
     "--set", `secrets.sessionSecret=${PLANT.session}`,
-    "--set", `secrets.fieldEncryptionKey=${PLANT.fek}`);
+    "--set", `secrets.fieldEncryptionKey=${PLANT.fek}`,
+    "--set", `secrets.vapidPublicKey=BPlantedPublicKey`,
+    "--set", `secrets.vapidPrivateKey=${PLANT.vapid}`);
   ok(def.status === 0, `helm template renders with default values${def.status ? `\n${def.stderr}` : ""}`);
   if (def.status === 0) {
     const k = kinds(def.stdout);
@@ -314,8 +326,9 @@ if (helmVersion.status === 0) {
     ok(!Object.values(PLANT).some((v) => cmText.includes(v)),
       "no planted secret value appears anywhere in the rendered ConfigMap");
     const secret = d.find((x) => x.kind === "Secret");
-    ok(secret?.stringData?.SESSION_SECRET === PLANT.session && secret?.stringData?.FIELD_ENCRYPTION_KEY === PLANT.fek && String(secret?.stringData?.DATABASE_URL).includes(PLANT.pw),
-      "…and every planted value reaches the rendered Secret");
+    ok(secret?.stringData?.SESSION_SECRET === PLANT.session && secret?.stringData?.FIELD_ENCRYPTION_KEY === PLANT.fek && String(secret?.stringData?.DATABASE_URL).includes(PLANT.pw)
+      && secret?.stringData?.VAPID_PRIVATE_KEY === PLANT.vapid && secret?.stringData?.VAPID_PUBLIC_KEY === "BPlantedPublicKey",
+      "…and every planted value reaches the rendered Secret (the web-push key pair included)");
     const dep = d.find((x) => x.kind === "Deployment");
     const c = dep?.spec?.template?.spec?.containers?.[0];
     ok(c?.readinessProbe?.httpGet?.path === "/api/readiness", `rendered readiness probe is /api/readiness  [${c?.readinessProbe?.httpGet?.path}]`);
