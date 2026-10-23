@@ -17,6 +17,9 @@ import { copyText } from "@/lib/copyText";
 import { useRole } from "@/hooks/useRole";
 import { useAiSearchAvailable } from "@/hooks/useAiSearchAvailable";
 import { getSearchSuggestions, applySearchSuggestion, type SearchSuggestion } from "@/lib/searchSuggestions";
+import { valueContextAt, seenNameSuggestions, nameToken, type ValueContext } from "@/lib/searchSuggestions";
+import { useSeenNames } from "@/hooks/useSeenNames";
+import { SeenNameInput } from "@/components/SeenNameInput";
 import { aiAvailabilityTenantHint } from "@/lib/aiSearchTenantScope";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -671,6 +674,7 @@ export default function LogSearchPage() {
   const [fSourceIp, setFSourceIp] = useState("");
   const [fText, setFText] = useState("");
   const [fUser, setFUser] = useState("");
+  const [fHost, setFHost] = useState("");
   // The search bar's raw ExQL text (kept separate from the AI textarea so
   // switching to Ask AI and back never rewrites what the analyst typed).
   const [exqlText, setExqlText] = useState("");
@@ -680,6 +684,13 @@ export default function LogSearchPage() {
   // so nothing is ever suggested that the engine wouldn't accept.
   const [exqlSuggestions, setExqlSuggestions] = useState<SearchSuggestion[]>([]);
   const [exqlSuggestionIndex, setExqlSuggestionIndex] = useState(0);
+  // Host and user names the tenant has seen, offered in the same dropdown when
+  // the cursor is after `host:` / `user:` or in a bare word
+  // (GET /api/logs/suggest). The field completions above are computed
+  // locally and kept here so a late answer from the server merges with them.
+  const [exqlValueCtx, setExqlValueCtx] = useState<ValueContext | null>(null);
+  const exqlLocalSuggestionsRef = useRef<SearchSuggestion[]>([]);
+  const exqlSeenNames = useSeenNames(exqlValueCtx?.kind ?? null, exqlValueCtx?.partial ?? "", exqlValueCtx !== null);
   const exqlTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [timeRange, setTimeRange] = useState("24h");
   const [customStartDate, setCustomStartDate] = useState("");
@@ -1219,6 +1230,8 @@ export default function LogSearchPage() {
     if (ip) parts.push(`sourceIp:${ip}`);
     const usr = fUser.trim();
     if (usr) parts.push(`user:${usr}`);
+    const host = fHost.trim();
+    if (host) parts.push(nameToken({ kind: "host", partial: host, replaceStart: 0, replaceEnd: 0, field: "host" }, host));
     if (logLevel !== "all" && logLevel) parts.push(`level:${logLevel}`);
     // HNA-001 (New-Analyst Log Search Assessment, 2026-10-01): a bare quoted
     // fragment ("ransomware") went through the engine's free-text keyword
@@ -1377,9 +1390,19 @@ export default function LogSearchPage() {
 
   /** Recompute the ExQL box's type-ahead suggestions from its live cursor position. */
   const updateExqlSuggestions = useCallback((value: string, cursorPos: number) => {
-    setExqlSuggestions(getSearchSuggestions(value, cursorPos));
+    const local = getSearchSuggestions(value, cursorPos);
+    exqlLocalSuggestionsRef.current = local;
+    setExqlValueCtx(valueContextAt(value, cursorPos));
+    setExqlSuggestions(local);
     setExqlSuggestionIndex(0);
   }, []);
+  // Seen names first (what the analyst is most likely reaching for), then the
+  // field completions for the same word.
+  useEffect(() => {
+    if (!exqlValueCtx) return;
+    const seen = seenNameSuggestions(exqlValueCtx, exqlSeenNames);
+    setExqlSuggestions([...seen, ...exqlLocalSuggestionsRef.current]);
+  }, [exqlSeenNames, exqlValueCtx]);
 
   /** Accept one suggestion: rewrite exqlText, close the list, keep typing from the new cursor. */
   const applyExqlSuggestion = useCallback((suggestion: SearchSuggestion) => {
@@ -1392,6 +1415,7 @@ export default function LogSearchPage() {
       return text;
     });
     setExqlSuggestions([]);
+    setExqlValueCtx(null);
   }, []);
 
   // Per-result stats, computed once per result set instead of on every
@@ -1533,6 +1557,7 @@ export default function LogSearchPage() {
                     <label className="text-sm font-medium" htmlFor="exql-input">Search</label>
                     <a href="/exql" className="text-xs text-primary hover:underline">Open the full ExQL Explorer (syntax help, templates) →</a>
                   </div>
+                  <div className="relative">
                   <Textarea
                     id="exql-input"
                     ref={exqlTextareaRef}
@@ -1547,11 +1572,16 @@ export default function LogSearchPage() {
                       const el = e.currentTarget;
                       updateExqlSuggestions(el.value, el.selectionStart ?? el.value.length);
                     }}
-                    onBlur={() => setExqlSuggestions([])}
+                    onBlur={() => { setExqlSuggestions([]); setExqlValueCtx(null); }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { handleSearch(); return; }
                       if (exqlSuggestions.length === 0) return;
                       if (e.key === "Tab") {
+                        e.preventDefault();
+                        applyExqlSuggestion(exqlSuggestions[exqlSuggestionIndex]);
+                      } else if (e.key === "Enter" && !e.shiftKey) {
+                        // With the dropdown open, Enter takes the highlighted entry —
+                        // what every type-ahead does. Ctrl/⌘+Enter still runs.
                         e.preventDefault();
                         applyExqlSuggestion(exqlSuggestions[exqlSuggestionIndex]);
                       } else if (e.key === "ArrowDown") {
@@ -1563,14 +1593,18 @@ export default function LogSearchPage() {
                       } else if (e.key === "Escape") {
                         e.preventDefault();
                         setExqlSuggestions([]);
+                        setExqlValueCtx(null);
                       }
                     }}
                     maxLength={EXQL_MAX_QUERY_CHARS}
                     className="min-h-[80px] font-mono text-sm"
                   />
                   {exqlSuggestions.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5" data-testid="exql-suggestions" role="listbox">
-                      <span className="text-xs text-muted-foreground">Tab to accept:</span>
+                    <div
+                      className="absolute left-0 right-0 top-full z-50 mt-1 max-h-72 overflow-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md"
+                      data-testid="exql-suggestions"
+                      role="listbox"
+                    >
                       {exqlSuggestions.map((s, i) => (
                         <button
                           key={`${s.kind}-${s.label}-${i}`}
@@ -1578,14 +1612,19 @@ export default function LogSearchPage() {
                           role="option"
                           aria-selected={i === exqlSuggestionIndex}
                           data-testid={`exql-suggestion-${s.kind}`}
-                          className={`text-xs font-mono px-2 py-0.5 rounded border transition-colors ${i === exqlSuggestionIndex ? "bg-primary text-primary-foreground border-primary" : "bg-muted hover:bg-primary/10 border-transparent"}`}
+                          className={`flex w-full items-center justify-between gap-3 rounded-sm px-2 py-1 text-left text-sm transition-colors ${i === exqlSuggestionIndex ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"}`}
                           onMouseDown={(e) => { e.preventDefault(); applyExqlSuggestion(s); }}
                         >
-                          {s.kind === "colon-fix" ? `→ ${s.label}` : s.label}
+                          <span className="truncate font-mono">{s.kind === "colon-fix" ? `→ ${s.label}` : s.label}</span>
+                          <span className="shrink-0 text-xs text-muted-foreground">
+                            {s.detail ?? (s.kind === "colon-fix" ? "fix the field" : "field")}
+                          </span>
                         </button>
                       ))}
+                      <div className="mt-1 border-t px-2 pt-1 text-[11px] text-muted-foreground">↑ ↓ to move · Tab or Enter to accept · Esc to close</div>
                     </div>
                   )}
+                  </div>
                   <p className="text-xs text-muted-foreground">Runs exactly what you type ({RUN_KEY_HINT}). Shortcuts like <code>sourceIp:</code>, <code>level:warn</code>, <code>"quoted text"</code>, <code>last 24h</code>; pipes like <code>| where</code>, <code>| count by</code>, <code>| head N</code>.</p>
                   {/* Team saved searches, runnable from Search mode: each stores the
                       executed ExQL, so a click puts it in the bar and runs it on the
@@ -1616,7 +1655,12 @@ export default function LogSearchPage() {
                     tab of their own. They build a query when the bar above is
                     empty; the bar is authoritative the moment it has text. */}
                 <div className="space-y-3 border-t pt-4" data-testid="filters-mode">
-                  <div className="grid gap-3 md:grid-cols-3">
+                  <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+                    <div className="space-y-1">
+                      <label className="text-sm font-medium" htmlFor="f-host">Host</label>
+                      {/* Drops down the hosts this tenant has seen as you type. */}
+                      <SeenNameInput kind="host" id="f-host" placeholder="e.g. fin-db-07" value={fHost} onChange={setFHost} onSubmit={handleSearch} testId="filter-host" />
+                    </div>
                     <div className="space-y-1">
                       <label className="text-sm font-medium" htmlFor="f-source-ip">Source IP</label>
                       <Input id="f-source-ip" placeholder="e.g. 198.51.100.44" value={fSourceIp} onChange={(e) => setFSourceIp(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} data-testid="filter-source-ip" />
@@ -1627,11 +1671,11 @@ export default function LogSearchPage() {
                     </div>
                     <div className="space-y-1">
                       <label className="text-sm font-medium" htmlFor="f-user">User</label>
-                      <Input id="f-user" placeholder="e.g. admin" value={fUser} onChange={(e) => setFUser(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} data-testid="filter-user" />
+                      <SeenNameInput kind="user" id="f-user" placeholder="e.g. admin" value={fUser} onChange={setFUser} onSubmit={handleSearch} testId="filter-user" />
                     </div>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    Quick filters — used only when the search bar above is empty. Level, category, source and time range apply from the controls below regardless. Stored level values are canonical: <code>error</code>, <code>warn</code>, <code>info</code>, <code>debug</code> (a device's "warning" is stored as <code>warn</code>). None of this calls a model.
+                    Quick filters — used only when the search bar above is empty. Host and User drop down the names this tenant's logs have carried as you type. Level, category, source and time range apply from the controls below regardless. Stored level values are canonical: <code>error</code>, <code>warn</code>, <code>info</code>, <code>debug</code> (a device's "warning" is stored as <code>warn</code>). None of this calls a model.
                   </p>
                 </div>
                 </div>

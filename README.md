@@ -7728,6 +7728,19 @@ hot store, ClickHouse and the cold archive; the full reference is
 [docs/EXQL_REFERENCE.md § Keyword search](docs/EXQL_REFERENCE.md#keyword-search)
 (`tests/keyword-search-finds-a-word-anywhere.test.ts`).
 
+**The search bar suggests the hosts this tenant has seen, as you type.** Type
+`host:fin` and a dropdown lists `fin-db-07.corp.example`, `fin-app-01` and the
+rest, each with when it was last seen; type a bare word like `fin-d` and the
+hosts it could be the start of are offered as `host:<name>`; `user:js` offers
+the users. ↑/↓ and Tab or Enter pick one. The **Host** and **User** quick
+filters drop down the same lists — an empty box shows the most recently seen.
+The names come from the tenant's own logs as they are stored, from its
+registered agents and from its network assets, and the logs already stored are
+read the first time anyone asks, so it works on an existing install straight
+away. No AI involved. Details:
+[docs/EXQL_REFERENCE.md § Suggestions as you type](docs/EXQL_REFERENCE.md#suggestions-as-you-type)
+(`tests/search-suggests-hostnames-it-has-seen.test.ts`).
+
 **The other plain-English surfaces were audited the same way, and five of
 them were not doing what their pages said.** An AI-drafted **SOAR playbook**
 could never auto-fire: the generator's own prompt taught a trigger of

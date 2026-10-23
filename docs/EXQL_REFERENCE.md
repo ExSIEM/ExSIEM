@@ -255,6 +255,27 @@ finds nothing — the text is not in the message); a host name in 4,400 events,
 0.5 s (`host:` 0.25 s); a word in every event, 80 ms (the first page fills)
 against 330 ms for `message:x`.
 
+### Suggestions as you type
+
+The Log Search bar drops down the names the tenant has actually seen: after
+`host:` or `hostname:` the hosts, after `user:` the users, and under a bare word
+of two characters or more the hosts it could be the start of (picking one writes
+`host:<name>`). Field-name completions are listed below them. ↑/↓ move, Tab or
+Enter takes the highlighted entry, Esc closes; Ctrl/⌘+Enter still runs the
+search. The **Host** and **User** quick filters drop down the same lists, and an
+empty box lists the most recently seen.
+
+The lists come from `GET /api/logs/suggest` (`docs/API.md`), backed by the
+`observed_values` table (`server/observedValues.ts`): each stored log adds its
+source, `host.name` and `host.hostname` as hosts and its user and `user.name` as
+users — collected in memory by the batch writer and written every 15 seconds,
+never inside a flush. The first time a tenant asks, its newest 50,000 logs seed
+the list, so names stored before the list existed are there. Hosts also include
+the tenant's registered agents and network assets. Not recorded: the sources
+ExSIEM writes itself when a sender named none (`http-ingest`, `unknown` …), empty
+values and values over 255 characters. IP addresses are not suggested — there
+are too many of them to keep — and a name not seen for 180 days is dropped.
+
 ### Boolean OR / AND / NOT
 
 - `word1 OR word2` in free text builds one keyword filter that takes either

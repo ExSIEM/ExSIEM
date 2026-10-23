@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1398.0 · 1183 endpoints · generated from the live route table.
+> Version 2.1398.0 · 1184 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -118,7 +118,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [log-pipeline-rules](#log-pipeline-rules) (4)
 - [log-search](#log-search) (1)
 - [log-sources](#log-sources) (2)
-- [logs](#logs) (23)
+- [logs](#logs) (24)
 - [maintenance-alerts](#maintenance-alerts) (5)
 - [me](#me) (3)
 - [meta](#meta) (2)
@@ -1261,6 +1261,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/logs/reparse` | Create reparse |
 | `POST` | `/api/logs/search` | Create search |
 | `GET` | `/api/logs/statistics` | List statistics |
+| `GET` | `/api/logs/suggest` | List suggests |
 | `POST` | `/api/logs/verify-integrity` | Create verify integrity |
 
 ## maintenance-alerts

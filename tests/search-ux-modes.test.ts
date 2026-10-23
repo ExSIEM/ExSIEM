@@ -72,8 +72,10 @@ console.log("\n=== Quick filters: exact, allowlisted, canonical, always visible 
     "…and the compiler involves no model");
   ok(page.includes("<code>warn</code>") && page.includes('"warning" is stored as'),
     'the canonical level values are shown to the user (a device\'s "warning" is stored as warn — the V72 zero-result confusion)');
-  for (const t of ["filter-source-ip", "filter-text", "filter-user"]) {
-    ok(page.includes(`data-testid="${t}"`), `filter input '${t}' exists`);
+  // Host and User are SeenNameInputs (they drop down seen names), which render
+  // their testId as the input's data-testid.
+  for (const t of ["filter-source-ip", "filter-text", "filter-user", "filter-host"]) {
+    ok(page.includes(`data-testid="${t}"`) || page.includes(`testId="${t}"`), `filter input '${t}' exists`);
   }
 }
 

@@ -1,7 +1,7 @@
 {
   "note": "Ground truth for tests/route-inventory-stable.test.ts. Regenerate ONLY with `npx tsx tools/route-inventory.ts --write`, and read the diff: a behaviour-preserving refactor produces none.",
-  "count": 1290,
-  "routes": 1215,
+  "count": 1291,
+  "routes": 1216,
   "lines": [
     "0000 USE / [query]",
     "0001 USE / [expressInit]",
@@ -1292,6 +1292,7 @@
     "1269 GET /api/fleet/storage [isAuthenticated → <anonymous> → <anonymous>]",
     "1270 POST /api/fleet/nodes/:nodeId/ping [isAuthenticated → <anonymous> → <anonymous>]",
     "1271 GET /api/exnorm [apiLimiter → isAuthenticated → <anonymous>]",
-    "1272 GET /api/exnorm/resolve [apiLimiter → isAuthenticated → <anonymous>]"
+    "1272 GET /api/exnorm/resolve [apiLimiter → isAuthenticated → <anonymous>]",
+    "1273 GET /api/logs/suggest [isAuthenticated → apiLimiter → <anonymous> → <anonymous> → <anonymous>]"
   ]
 }

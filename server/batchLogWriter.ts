@@ -32,6 +32,7 @@ import { eq, and, sql, inArray } from "drizzle-orm";
 import { createIngestSpool, workerSpoolDir, type IngestSpool, type FsyncPolicy } from "./ingestSpool";
 import path from "path";
 import { foldLogCategory } from "@shared/logCategory";
+import { noteStoredLogs, startObservedValuesWriter, stopObservedValuesWriter } from "./observedValues";
 
 /** Event timestamps before this (1990-01-01) are treated as a broken clock. */
 export const MIN_PLAUSIBLE_EVENT_MS = Date.UTC(1990, 0, 1);
@@ -490,6 +491,9 @@ class BatchLogWriter {
       if (lane.timer.unref) lane.timer.unref();
     }
     writerLog.info("[BatchWriter] Started — flush intervals: critical=10ms high=25ms medium=50ms low=100ms");
+    // The host and user names Log Search suggests (server/observedValues.ts):
+    // written on their own interval, never inside a flush.
+    startObservedValuesWriter();
   }
 
   stop(): void {
@@ -499,6 +503,7 @@ class BatchLogWriter {
       if (lane.timer) { clearInterval(lane.timer); lane.timer = null; }
     }
     if (this.epsTimer) clearInterval(this.epsTimer);
+    stopObservedValuesWriter();
   }
 
   /**
@@ -844,6 +849,11 @@ class BatchLogWriter {
       //
       // Still skipped entirely in FAST_LANE mode.
       publishBatchToLiveTail(batch);
+
+      // The host and user names these logs carry, for Log Search's suggestions.
+      // In memory only — a few property reads per log; the write is batched on
+      // its own timer (server/observedValues.ts).
+      noteStoredLogs(batch);
 
       // Source health tracking: update lastEventAt + eventsReceived for the sources
       // that contributed logs in this batch. Deferred via setImmediate — never blocks flush.

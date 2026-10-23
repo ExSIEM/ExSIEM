@@ -485,6 +485,13 @@ Natural-language search across logs (analyst+, AI rate limit; queries are audit-
 
 `POST /api/logs/search`, `POST /api/log-search`, and `POST /api/siem/logs/search` are `307` redirects to this endpoint.
 
+### Search suggestions
+
+```
+GET /api/logs/suggest
+```
+The host or user names this tenant has seen, for Log Search's type-ahead (analyst+, tenant-isolated). **Query:** `kind` = `host` | `user` (required), `q` = what has been typed (may be empty; ≤255 characters; `%` and `_` are literal), `limit` = 1–50 (default 10). Names containing `q`, case-insensitively — those that start with it first, then the most recently seen. Hosts come from the tenant's logs (source, `host.name`, `host.hostname`), its registered agents and its network assets; users from the logs' user and `user.name` (`server/observedValues.ts`). **Response:** `{ "kind", "q", "suggestions": [{ "value", "lastSeen", "origins": ["logs" | "agent" | "asset", …] }] }`. An unknown `kind` or an over-long `q` is a `400`; the all-tenants aggregate view answers an empty list.
+
 `POST /api/siem/ai-log-search` is the older **token-and-intent search**, kept for API callers: a `severity:` / `source:` / `ip:` / `category:` / `after:` / `before:` DSL inside the query string runs exactly (`mode: "structured"`); a token-less sentence of three or more words is translated by the tenant's `log_search` model into a strict JSON filter (`mode: "ai"`, `modelInvoked: true`, `normalizedFilters`, `interpretation`), with model-inferred `source`/`category` facets relaxed on a zero result and the evidence returned as a marked fallback (`queryRewrite`, `fallbackRows`); when no model answers, a literal substring search runs and the response says so (`mode: "literal_fallback"`). It does not use ExQL, the ExNorm fields or the built-in translator; `dateRange` and `storageBackend` are accepted for compatibility and ignored (only the local database is searched, over the window the intent names). New integrations should call `POST /api/logs/ai-search` above, which the Log Search page uses.
 
 ### Saved Searches

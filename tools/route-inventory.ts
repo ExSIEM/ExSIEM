@@ -122,6 +122,7 @@ export const BOOT_REGISTRARS = {
     ["registerAIPoolRoutes", "../server/aiEndpointPool"],
     ["registerFleetRoutes", "../server/fleetRoutes"],
     ["registerExNormRoutes", "../server/routes/exnorm"],
+    ["registerSearchSuggestionRoutes", "../server/routes/searchSuggestions"],
   ] as [string, string][],
 };
 

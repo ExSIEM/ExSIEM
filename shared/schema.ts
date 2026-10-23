@@ -5247,6 +5247,26 @@ export const entitySightings = pgTable("entity_sightings", {
   index("idx_entity_sightings_source").on(table.sourceType),
 ]);
 
+/**
+ * The host and user names a tenant's logs have carried — what Log Search
+ * suggests as you type `host:`, `user:` or a bare word, and what the Host and
+ * User quick filters offer. Recorded as logs are stored (server/observedValues.ts,
+ * batched and throttled per name, never on the ingest's critical path), seeded
+ * from the tenant's most recent logs on first use. Derived data: it can be
+ * dropped and it refills. A host is any of the event's source, host.name or
+ * host.hostname — the three places `host:` looks.
+ */
+export const observedValues = pgTable("observed_values", {
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  kind: text("kind", { enum: ["host", "user"] }).notNull(),
+  value: text("value").notNull(),
+  firstSeen: timestamp("first_seen").defaultNow().notNull(),
+  lastSeen: timestamp("last_seen").defaultNow().notNull(),
+  seenCount: bigint("seen_count", { mode: "number" }).default(0).notNull(),
+}, (table) => [
+  primaryKey({ name: "observed_values_pk", columns: [table.tenantId, table.kind, table.value] }),
+]);
+
 export const entityProfilingConfigs = pgTable("entity_profiling_configs", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),

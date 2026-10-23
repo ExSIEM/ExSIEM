@@ -2789,6 +2789,11 @@ jobs:
       # readers (over one real Parquet file) must agree row for row.
       - name: A keyword finds the events it appears in — anywhere in the event, with no AI, on every tier
         run: npx tsx tests/keyword-search-finds-a-word-anywhere.test.ts
+      # Same harness: logs through the real ingest, the recorder's write, then the
+      # real GET /api/logs/suggest — what Log Search drops down as you type a host
+      # or a user, ranked, per tenant, seeded from logs stored before it existed.
+      - name: Log Search suggests the hosts and users this tenant has seen, as you type
+        run: npx tsx tests/search-suggests-hostnames-it-has-seen.test.ts
       # Same harness again: drives the REAL PATCH /api/offenses/:id with the
       # exact `{ status }` body the offense page sends and reads the row back —
       # resolved_at stamped on resolve, kept on close, cleared on reopen, and a

@@ -33,9 +33,11 @@ export function fieldCompletions(prefix: string, limit = 8): string[] {
 }
 
 export interface SearchSuggestion {
-  kind: "field-completion" | "colon-fix";
+  kind: "field-completion" | "colon-fix" | "host-value" | "user-value";
   /** What to show the analyst. */
   label: string;
+  /** A second, quieter line: for a seen name, when it was last seen and from where. */
+  detail?: string;
   /** Span of `text` this suggestion replaces. */
   replaceStart: number;
   replaceEnd: number;
@@ -111,4 +113,107 @@ export function applySearchSuggestion(
 ): { text: string; cursorPos: number } {
   const newText = text.slice(0, suggestion.replaceStart) + suggestion.insertText + text.slice(suggestion.replaceEnd);
   return { text: newText, cursorPos: suggestion.replaceStart + suggestion.cursorOffset };
+}
+
+// ── Seen host and user names ──────────────────────────────────────────────────
+//
+// The names the tenant's logs have carried come from the server
+// (GET /api/logs/suggest, server/observedValues.ts); these helpers decide WHEN
+// to ask and turn the answer into suggestions, so the page and its test share
+// one reading of the cursor.
+
+export type ValueKind = "host" | "user";
+
+export interface ValueContext {
+  kind: ValueKind;
+  /** What has been typed of the name so far. */
+  partial: string;
+  /** Span of the text a chosen name replaces. */
+  replaceStart: number;
+  replaceEnd: number;
+  /** The field as typed (`host`, `hostname`, `user`) — or null for a bare word, whose pick becomes `host:<name>`. */
+  field: string | null;
+}
+
+const HOST_FIELDS = new Set(["host", "hostname"]);
+const USER_FIELDS = new Set(["user"]);
+const CONNECTIVES = new Set(["and", "or", "not"]);
+/** A bare word needs this many characters before host names are looked up for it. */
+export const BARE_WORD_MIN = 2;
+
+/**
+ * Whether the cursor is in a host or user name: after `host:` / `hostname:` /
+ * `user:`, or in a bare word that could be the start of a host name. Not
+ * inside a pipe command — names are for the base search.
+ */
+export function valueContextAt(text: string, cursorPos: number): ValueContext | null {
+  const pos = Math.max(0, Math.min(cursorPos, text.length));
+  if (text.slice(0, pos).includes("|")) return null;
+  const { start, end, token } = currentToken(text, pos);
+  const m = token.match(/^([A-Za-z]+):(.*)$/);
+  if (m) {
+    const field = m[1];
+    const lower = field.toLowerCase();
+    const kind: ValueKind | null = HOST_FIELDS.has(lower) ? "host" : USER_FIELDS.has(lower) ? "user" : null;
+    if (!kind) return null;
+    const partial = m[2].replace(/^["']/, "");
+    return { kind, partial, replaceStart: start, replaceEnd: end, field };
+  }
+  if (token.length < BARE_WORD_MIN || /[:="'()]/.test(token) || CONNECTIVES.has(token.toLowerCase())) return null;
+  // Digits, dots and slashes only — an address, a port, a time — is not the
+  // start of a host name worth a lookup.
+  if (/^[\d.:/]+[smhdw]?$/i.test(token)) return null;
+  return { kind: "host", partial: token, replaceStart: start, replaceEnd: end, field: null };
+}
+
+export interface SeenName { value: string; lastSeen: string | null; origins: string[] }
+
+/** "4m ago", "3h ago", "2d ago" — for the dropdown's second line. */
+export function seenAgo(iso: string | null, now = Date.now()): string {
+  if (!iso) return "";
+  const ms = now - new Date(iso).getTime();
+  if (!Number.isFinite(ms)) return "";
+  const m = Math.max(0, Math.round(ms / 60000));
+  if (m < 1) return "just now";
+  if (m < 60) return `${m}m ago`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `${h}h ago`;
+  return `${Math.round(h / 24)}d ago`;
+}
+
+/** How a chosen name is written into the query. */
+export function nameToken(ctx: ValueContext, value: string): string {
+  // A name with a space or a quote cannot follow a shortcut's colon; it is
+  // searched as a quoted keyword instead, which matches it anywhere.
+  if (/[\s"'|]/.test(value)) return `"${value.replace(/"/g, "")}"`;
+  const field = ctx.field ?? "host";
+  return `${field}:${value}`;
+}
+
+/** Seen names as suggestions for the context they were asked for. */
+export function seenNameSuggestions(ctx: ValueContext, names: readonly SeenName[], now = Date.now()): SearchSuggestion[] {
+  const out: SearchSuggestion[] = [];
+  for (const n of names) {
+    const insertText = nameToken(ctx, n.value);
+    // The name already typed in full is not a suggestion.
+    if (insertText === `${ctx.field ?? "host"}:${ctx.partial}` && ctx.field) continue;
+    const where = n.origins.filter((o) => o !== "logs").join(", ");
+    const ago = seenAgo(n.lastSeen, now);
+    const detail = [ctx.kind, ago ? `seen ${ago}` : "", where].filter(Boolean).join(" · ");
+    out.push({
+      kind: ctx.kind === "host" ? "host-value" : "user-value",
+      label: insertText,
+      detail,
+      replaceStart: ctx.replaceStart,
+      replaceEnd: ctx.replaceEnd,
+      insertText: `${insertText} `,
+      cursorOffset: insertText.length + 1,
+    });
+  }
+  return out;
+}
+
+/** The suggest endpoint's URL for a context. */
+export function suggestUrl(kind: ValueKind, partial: string, limit = 8): string {
+  return `/api/logs/suggest?kind=${kind}&q=${encodeURIComponent(partial)}&limit=${limit}`;
 }

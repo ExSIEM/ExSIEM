@@ -133,6 +133,7 @@ import { startHeartbeatCycle, getForwardBufferDropped } from "./ingestForwarder"
 import { startFleetMonitor } from "./fleetMonitor";
 import { registerFleetRoutes } from "./fleetRoutes";
 import { registerExNormRoutes } from "./routes/exnorm";
+import { registerSearchSuggestionRoutes } from "./routes/searchSuggestions";
 import { startCloudApiPoller, stopCloudApiPoller } from "./cloudApiPoller";
 import { registerUpdateRoutes, initUpdateChecker } from "./updateService";
 import { initWebPush } from "./webPushService";
@@ -974,6 +975,8 @@ async function startServer(): Promise<void> {
   // product vocabulary, shared/exnorm.ts). Registered here rather than inside
   // registerRoutes so the route layer's largest module does not grow for it.
   registerExNormRoutes(app);
+  // The host and user names Log Search suggests as you type (per tenant).
+  registerSearchSuggestionRoutes(app);
 
   // ── API 404 guard — must be registered after all /api/* routes ──────────────
   // Prevents the SPA catch-all from returning index.html for undefined API paths.
@@ -1889,6 +1892,15 @@ async function startServer(): Promise<void> {
         const { flushIocDetectionBumps } = await import("./realtimePipeline");
         await flushIocDetectionBumps();
       } catch (e: any) { log(`IOC counter flush failed: ${e?.message}`); }
+
+      // The host and user names Log Search suggests are collected in memory
+      // between 15-second writes (server/observedValues.ts), and the flushAll
+      // above has just noted the last of them. Written here, awaited, before the
+      // audit drain below.
+      try {
+        const { flushObservedValues } = await import("./observedValues");
+        await flushObservedValues();
+      } catch (e: any) { log(`observed-names flush failed: ${e?.message}`); }
 
       // Log→offense evidence mappings deferred by the FK race (offenseEvidence.ts):
       // a single-event rule that fires BEFORE its log is written queues the mapping and
