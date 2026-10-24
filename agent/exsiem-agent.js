@@ -29,6 +29,7 @@ const dgram = require("dgram");
 const { StringDecoder } = require("string_decoder");
 const sca = require("./exsiem-sca");
 const inventory = require("./exsiem-inventory");
+const { scheduleCatchUp } = require("./exsiem-schedule");
 const { createSpool } = require("./exsiem-spool");
 const { createRootcheck } = require("./exsiem-rootcheck");
 const { createWhodata } = require("./exsiem-whodata");
@@ -415,8 +416,8 @@ function loadConfig() {
     fimPaths,
     fimIntervalSecs: parseInt(get("FIM_INTERVAL_SECS", "fimIntervalSecs", "300"), 10),
     enableFim: getBool("ENABLE_FIM", "enableFim", true),
-    // Configuration Assessment (SCA) and asset inventory — off by default
-    // until an admin opts in centrally; see pullRemoteConfig().
+    // Configuration Assessment (SCA) — off by default until an admin opts in
+    // centrally; see pullRemoteConfig().
     enableSca: getBool("ENABLE_SCA", "enableSca", false),
     scaIntervalSecs: parseInt(get("SCA_INTERVAL_SECS", "scaIntervalSecs", "86400"), 10),
     // Defaults to the baseline for THIS platform. Without a default, turning
@@ -424,7 +425,12 @@ function loadConfig() {
     // scanSca returns immediately on an empty list, so the switch reported
     // itself as on while assessing zero checks. Server/UI config still wins.
     scaPolicies: withDefault(getList("SCA_POLICIES", "scaPolicies"), DEFAULT_SCA_POLICIES[PLATFORM] || DEFAULT_SCA_POLICIES.linux),
-    enableInventory: getBool("ENABLE_INVENTORY", "enableInventory", false),
+    // Asset inventory is ON by default: it is what the server matches against
+    // vulnerability data, so with it off an installed agent never found a
+    // single vulnerability until someone found the switch. Once a day, native
+    // commands only (exsiem-inventory.js); ENABLE_INVENTORY=false or the
+    // Configure dialog turns it off.
+    enableInventory: getBool("ENABLE_INVENTORY", "enableInventory", true),
     inventoryIntervalSecs: parseInt(get("INVENTORY_INTERVAL_SECS", "inventoryIntervalSecs", "86400"), 10),
     // Application-dependency (SCA) scanning: walk deployed code roots for
     // lockfiles and report {name, version, ecosystem} for OSV CVE matching.
@@ -1055,6 +1061,27 @@ function setManagedInterval(key, fn, ms) {
 function clearManagedIntervals() {
   for (const handle of managedIntervals.values()) clearInterval(handle);
   managedIntervals.clear();
+  for (const schedule of catchUpSchedules.values()) schedule.cancel();
+  catchUpSchedules.clear();
+}
+
+// The once-a-day scans (inventory, compliance) are NOT bare intervals: a bare
+// setInterval runs first one whole period after start, and a restart starts
+// that wait again, so a host that never stayed up a day was never scanned.
+// They run soon after start when due, and the last completed run is kept on
+// disk (agent/exsiem-schedule.js).
+const SCHEDULE_STATE_PATH = path.join(process.cwd(), "agent-schedule-state.json");
+const catchUpSchedules = new Map();
+function setCatchUpSchedule(key, fn, ms) {
+  cancelCatchUpSchedule(key);
+  const schedule = scheduleCatchUp({ key, periodMs: ms, fn, statePath: SCHEDULE_STATE_PATH });
+  catchUpSchedules.set(key, schedule);
+  return schedule;
+}
+function cancelCatchUpSchedule(key) {
+  const existing = catchUpSchedules.get(key);
+  if (existing) existing.cancel();
+  catchUpSchedules.delete(key);
 }
 
 // Clamped periods for the four core loops (metrics/FIM/SCA/inventory). Every
@@ -3814,7 +3841,7 @@ const SELFPROTECT_CONFIG_PATH = path.join(process.cwd(), "agent-config.json");
 // apart again. A name that is not present on disk is skipped, not an error.
 const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js",
-  "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js",
+  "exsiem-schedule.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js",
   "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js",
   "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js",
   "exsiem-keypin.js", "exsiem-winsys.js",
@@ -4232,7 +4259,7 @@ async function scanSca() {
 // summary event through the normal log pipeline and POSTs the full snapshot
 // to /api/agents/inventory so it can be surfaced as a network asset.
 async function scanInventory() {
-  if (!config.enableInventory) return;
+  if (!config.enableInventory) return false;
 
   try {
     const data = inventory.collectInventory();
@@ -4287,8 +4314,10 @@ async function scanInventory() {
       // never credentials). Omitted on a non-cloud host / when the module is off.
       cloudMetadata: (config.enableCloudMetadata && cloudMeta.isActive()) ? cloudMeta.getContext() : undefined,
     });
+    return true;
   } catch (err) {
     console.warn("[inventory] Scan failed:", err.message);
+    return false;
   }
 }
 
@@ -5098,18 +5127,16 @@ async function pullRemoteConfig() {
     }
     if (changedKeys.includes("enableSca") || changedKeys.includes("scaIntervalSecs") || changedKeys.includes("scaPolicies")) {
       if (config.enableSca) {
-        setManagedInterval("sca", scaTick, scaIntervalMs());
-      } else if (managedIntervals.has("sca")) {
-        clearInterval(managedIntervals.get("sca"));
-        managedIntervals.delete("sca");
+        setCatchUpSchedule("sca", scaTick, scaIntervalMs());
+      } else {
+        cancelCatchUpSchedule("sca");
       }
     }
     if (changedKeys.includes("enableInventory") || changedKeys.includes("inventoryIntervalSecs")) {
       if (config.enableInventory) {
-        setManagedInterval("inventory", inventoryTick, inventoryIntervalMs());
-      } else if (managedIntervals.has("inventory")) {
-        clearInterval(managedIntervals.get("inventory"));
-        managedIntervals.delete("inventory");
+        setCatchUpSchedule("inventory", inventoryTick, inventoryIntervalMs());
+      } else {
+        cancelCatchUpSchedule("inventory");
       }
     }
     if (changedKeys.includes("enableRootcheck") || changedKeys.includes("rootcheckIntervalSecs") || changedKeys.includes("rootcheckPaths")) {
@@ -5506,25 +5533,31 @@ async function fimTick() {
   }
 }
 
+// Both resolve false when the scan did not complete, so the schedule
+// (agent/exsiem-schedule.js) does not count it as run.
 async function scaTick() {
-  if (shuttingDown || !config.enableSca) return;
-  if (!budget.withinMemory("Configuration assessment")) return;
+  if (shuttingDown || !config.enableSca) return false;
+  if (!budget.withinMemory("Configuration assessment")) return false;
   try {
     await scanSca();
     await flushQueue();
+    return true;
   } catch (err) {
     stats.lastError = err.message;
+    return false;
   }
 }
 
 async function inventoryTick() {
-  if (shuttingDown || !config.enableInventory) return;
-  if (!budget.withinMemory("Inventory scan")) return;
+  if (shuttingDown || !config.enableInventory) return false;
+  if (!budget.withinMemory("Inventory scan")) return false;
   try {
-    await scanInventory();
+    const delivered = await scanInventory();
     await flushQueue();
+    return delivered === true;
   } catch (err) {
     stats.lastError = err.message;
+    return false;
   }
 }
 
@@ -5892,13 +5925,14 @@ async function main() {
   setManagedInterval("fim", fimTick, fimIntervalMs());
 
   // Periodic SCA scan — only armed once an admin has enabled it centrally.
+  // Both once-a-day scans run soon after start when due, not a day later.
   if (config.enableSca) {
-    setManagedInterval("sca", scaTick, scaIntervalMs());
+    setCatchUpSchedule("sca", scaTick, scaIntervalMs());
   }
 
-  // Periodic asset inventory scan — same opt-in pattern as SCA.
+  // Periodic asset inventory scan — on by default (it feeds vulnerability matching).
   if (config.enableInventory) {
-    setManagedInterval("inventory", inventoryTick, inventoryIntervalMs());
+    setCatchUpSchedule("inventory", inventoryTick, inventoryIntervalMs());
   }
 
   // Periodic rootkit & anomaly scan — same opt-in pattern. The first scan

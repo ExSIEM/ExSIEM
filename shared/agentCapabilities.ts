@@ -186,7 +186,7 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
     id: "inventory", label: "Asset inventory", group: "Visibility",
     what: "Installed packages, OS build, hardware and network interfaces.",
     sends: "A periodic inventory snapshot.",
-    os: ALL, module: "exsiem-inventory.js", configKey: "enableInventory", defaultOn: false,
+    os: ALL, module: "exsiem-inventory.js", configKey: "enableInventory", defaultOn: true,
   },
   {
     id: "cloudmeta", label: "Cloud instance metadata", group: "Visibility",

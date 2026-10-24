@@ -431,7 +431,9 @@ export default function AgentsPage() {
       enableSca: cfg.enableSca ?? false,
       scaIntervalSecs: String(cfg.scaIntervalSecs ?? 86400),
       scaPolicies: arrayToLines(cfg.scaPolicies),
-      enableInventory: cfg.enableInventory ?? false,
+      // On unless switched off (server/agentConfig.ts AGENT_FLEET_DEFAULTS): reading
+      // an unset value as false would write false on the next Save of any setting.
+      enableInventory: cfg.enableInventory ?? true,
       inventoryIntervalSecs: String(cfg.inventoryIntervalSecs ?? 86400),
       enableRootcheck: cfg.enableRootcheck ?? false,
       rootcheckIntervalSecs: String(cfg.rootcheckIntervalSecs ?? 3600),

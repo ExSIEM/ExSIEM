@@ -15,7 +15,7 @@
  * Same standalone style as tests/agent-queue.test.ts.
  */
 
-import { resolveAgentConfig, effectiveConfigUpdatedAt } from "../server/agentConfig";
+import { resolveAgentConfig, effectiveConfigUpdatedAt, AGENT_FLEET_DEFAULTS } from "../server/agentConfig";
 
 let passed = 0;
 let failed = 0;
@@ -31,6 +31,10 @@ function assertEq(a: any, e: any, name: string) {
   assert(ok, name);
 }
 function section(n: string) { console.log(`\n── ${n} ──`); }
+// Every resolved config sits on the fleet defaults (AGENT_FLEET_DEFAULTS — the
+// asset inventory is on unless a group or agent switches it off), so each
+// expectation below is that layer plus what the case adds.
+function assertResolved(a: any, e: any, name: string) { assertEq(a, { ...AGENT_FLEET_DEFAULTS, ...e }, name); }
 
 function main() {
   console.log("═══════════════════════════════════════════════════════════════");
@@ -39,23 +43,23 @@ function main() {
 
   // ── Base / override presence ──────────────────────────────────────────────
   section("group-base / agent-override presence");
-  assertEq(resolveAgentConfig({ enableFim: true, fimIntervalSecs: 300 }, {}),
+  assertResolved(resolveAgentConfig({ enableFim: true, fimIntervalSecs: 300 }, {}),
     { enableFim: true, fimIntervalSecs: 300 }, "group template alone is returned when no overrides");
-  assertEq(resolveAgentConfig({}, { enableFim: false }),
+  assertResolved(resolveAgentConfig({}, { enableFim: false }),
     { enableFim: false }, "agent override alone is returned when no group template");
-  assertEq(resolveAgentConfig({ enableFim: true, intervalSecs: 30 }, { intervalSecs: 60 }),
+  assertResolved(resolveAgentConfig({ enableFim: true, intervalSecs: 30 }, { intervalSecs: 60 }),
     { enableFim: true, intervalSecs: 60 }, "group + agent merge; agent key added/overridden");
 
   // ── Agent wins on conflict ────────────────────────────────────────────────
   section("agent-specific value wins");
-  assertEq(resolveAgentConfig({ enableAutoUpgrade: true, upgradeCheckSecs: 3600 }, { upgradeCheckSecs: 300 }),
+  assertResolved(resolveAgentConfig({ enableAutoUpgrade: true, upgradeCheckSecs: 3600 }, { upgradeCheckSecs: 300 }),
     { enableAutoUpgrade: true, upgradeCheckSecs: 300 }, "agent's upgradeCheckSecs overrides the group's");
-  assertEq(resolveAgentConfig({ enableFim: true }, { enableFim: false }),
+  assertResolved(resolveAgentConfig({ enableFim: true }, { enableFim: false }),
     { enableFim: false }, "agent boolean false overrides group true");
 
   // ── Nested objects merge recursively ──────────────────────────────────────
   section("nested objects merge key-by-key");
-  assertEq(
+  assertResolved(
     resolveAgentConfig(
       { reported: { a: 1, b: 2 }, opts: { nested: { x: 1, y: 2 } } },
       { reported: { b: 3, c: 4 }, opts: { nested: { y: 9 } } },
@@ -66,28 +70,34 @@ function main() {
 
   // ── Arrays are replaced, not merged ───────────────────────────────────────
   section("arrays replaced wholesale");
-  assertEq(resolveAgentConfig({ fimPaths: ["/etc/passwd", "/etc/shadow"] }, { fimPaths: ["/etc/hosts"] }),
+  assertResolved(resolveAgentConfig({ fimPaths: ["/etc/passwd", "/etc/shadow"] }, { fimPaths: ["/etc/hosts"] }),
     { fimPaths: ["/etc/hosts"] }, "agent fimPaths replaces the group's list entirely (no concat/merge)");
-  assertEq(resolveAgentConfig({ scaPolicies: ["a", "b", "c"] }, { scaPolicies: [] }),
+  assertResolved(resolveAgentConfig({ scaPolicies: ["a", "b", "c"] }, { scaPolicies: [] }),
     { scaPolicies: [] }, "agent empty array replaces the group array (does not inherit)");
-  assertEq(resolveAgentConfig({ tags: ["x"] }, {}),
+  assertResolved(resolveAgentConfig({ tags: ["x"] }, {}),
     { tags: ["x"] }, "group array kept when agent omits the key");
   // An object base with an array override → array replaces object
-  assertEq(resolveAgentConfig({ v: { a: 1 } }, { v: [1, 2] }),
+  assertResolved(resolveAgentConfig({ v: { a: 1 } }, { v: [1, 2] }),
     { v: [1, 2] }, "array override replaces an object base (no merge)");
 
   // ── null / empty / undefined inputs ───────────────────────────────────────
   section("null / empty / undefined inputs");
-  assertEq(resolveAgentConfig(null, null), {}, "both null → empty object");
-  assertEq(resolveAgentConfig(undefined, undefined), {}, "both undefined → empty object");
-  assertEq(resolveAgentConfig(null, { enableFim: true }), { enableFim: true }, "null group, agent override");
-  assertEq(resolveAgentConfig({ enableFim: true }, null), { enableFim: true }, "group base, null agent");
-  assertEq(resolveAgentConfig({ enableFim: true }, { enableFim: undefined }),
+  assertResolved(resolveAgentConfig(null, null), {}, "both null → empty object");
+  assertResolved(resolveAgentConfig(undefined, undefined), {}, "both undefined → empty object");
+  assertResolved(resolveAgentConfig(null, { enableFim: true }), { enableFim: true }, "null group, agent override");
+  assertResolved(resolveAgentConfig({ enableFim: true }, null), { enableFim: true }, "group base, null agent");
+  assertResolved(resolveAgentConfig({ enableFim: true }, { enableFim: undefined }),
     { enableFim: true }, "undefined override does NOT erase the base value");
   // Non-object inputs are treated as empty (defensive)
-  assertEq(resolveAgentConfig("bogus" as any, 42 as any), {}, "non-object inputs treated as empty");
+  assertResolved(resolveAgentConfig("bogus" as any, 42 as any), {}, "non-object inputs treated as empty");
+
+  // ── The fleet defaults are the bottom layer ───────────────────────────────
+  section("fleet defaults sit under the group and the agent");
+  assert(resolveAgentConfig(null, null).enableInventory === true, "nothing set → asset inventory on");
+  assert(resolveAgentConfig({ enableInventory: false }, null).enableInventory === false, "a group switching it off wins over the default");
+  assert(resolveAgentConfig(null, { enableInventory: false }).enableInventory === false, "an agent switching it off wins over the default");
   // null scalar override DOES replace (null is a real value, unlike undefined)
-  assertEq(resolveAgentConfig({ updateVerifyToken: "abc" }, { updateVerifyToken: null }),
+  assertResolved(resolveAgentConfig({ updateVerifyToken: "abc" }, { updateVerifyToken: null }),
     { updateVerifyToken: null }, "null override replaces base (distinct from undefined)");
 
   // ── Purity: inputs not mutated ────────────────────────────────────────────

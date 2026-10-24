@@ -64,8 +64,25 @@ function deepMerge(base: any, override: any): any {
 }
 
 /**
- * Resolve an agent's effective config: the group template deep-merged with the
- * agent's own overrides (agent wins). Either side may be null/undefined/empty.
+ * What every agent runs with unless its group or its own config says
+ * otherwise — the layer under both.
+ *
+ * enableInventory: the asset inventory is what the server matches against
+ * vulnerability data (server/vulnScanner.ts). It was off unless someone found
+ * the switch, so an installed agent never reported a single vulnerability. An
+ * agent from before this default existed also defaulted it off locally; this
+ * layer is how such an agent hears the new default — the config document it
+ * pulls now says so — and how the Agent Hub counts it the way it will run.
+ * An explicit false, on the group or the agent, still wins.
+ */
+export const AGENT_FLEET_DEFAULTS: Readonly<Record<string, unknown>> = Object.freeze({
+  enableInventory: true,
+});
+
+/**
+ * Resolve an agent's effective config: the fleet defaults, under the group
+ * template, under the agent's own overrides (agent wins). Either side may be
+ * null/undefined/empty.
  */
 export function resolveAgentConfig(
   groupConfig: Record<string, any> | null | undefined,
@@ -73,7 +90,7 @@ export function resolveAgentConfig(
 ): Record<string, any> {
   const base = isPlainObject(groupConfig) ? groupConfig : {};
   const over = isPlainObject(agentConfig) ? agentConfig : {};
-  return deepMerge(base, over);
+  return deepMerge(deepMerge({ ...AGENT_FLEET_DEFAULTS }, base), over);
 }
 
 /**

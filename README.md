@@ -260,6 +260,14 @@ has the sizes), set `OSV_MIRROR_ENABLED=false` to switch it off, and on an
 air-gapped install (`--offline`) nothing is fetched — copy the archives to
 `/var/lib/exsiem/osv-import`.
 
+**Every agent checks its own host for vulnerabilities from the first day.** The
+asset inventory — the installed packages the server matches against that data — is
+**on by default**: an agent sends it a few minutes after it starts and then once a
+day, and remembers when it last did, so a laptop shut down every evening or a
+server rebooted for patching is still assessed (it used to wait a full day of
+uptime, which such hosts never reached). Turn it off per agent or group under
+**Configure → Asset inventory**.
+
 A syslog sender with no Log Sources row is unauthenticated — UDP source
 addresses are trivially spoofed — so ExSIEM accepts unmatched senders only from
 private and reserved networks, where a collector normally lives. That closes

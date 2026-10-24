@@ -19,9 +19,17 @@ const deps = require("./exsiem-deps");
 
 const PLATFORM = process.platform;
 
+// execSync's own output limit is 1 MiB, and past it the command's output is cut
+// off and thrown away. A Mac with a couple of thousand applications produces
+// more than that from system_profiler -json: the JSON no longer parsed and the
+// inventory fell back to pkgutil, which has no versions — so nothing on the Mac
+// could be matched, and its existing findings were resolved as if fixed. A host
+// inventory is a few megabytes at most; 64 MiB is a ceiling, not a target.
+const EXEC_MAX_BUFFER = 64 * 1024 * 1024;
+
 function safeExec(cmd, timeout = 5000) {
   try {
-    return execSync(cmd, { encoding: "utf8", timeout });
+    return execSync(cmd, { encoding: "utf8", timeout, maxBuffer: EXEC_MAX_BUFFER });
   } catch (e) {
     // Some tools (yum check-update, grep, etc.) exit non-zero on a
     // meaningful "found something" result — still use whatever stdout
@@ -431,6 +439,16 @@ function collectDependencies(opts) {
 // Falls back to os.type()+os.release() on any error or non-Linux platform.
 function osDescription() {
   const fallback = `${os.type()} ${os.release()}`;
+  if (os.platform() === "darwin") {
+    // os.type()/os.release() say "Darwin 23.2.0" — the kernel, not the product.
+    // Nobody can tell from that which macOS a host runs or whether it is
+    // current, so report what sw_vers says, with the kernel after it as Linux
+    // hosts do: "macOS 14.2.1 (23C71) Darwin 23.2.0".
+    const name = safeExec("sw_vers -productName 2>/dev/null").trim();
+    const version = safeExec("sw_vers -productVersion 2>/dev/null").trim();
+    const build = safeExec("sw_vers -buildVersion 2>/dev/null").trim();
+    return describeMacOs(name, version, build, os.release()) || fallback;
+  }
   if (os.platform() !== "linux") return fallback;
   try {
     const rel = fs.readFileSync("/etc/os-release", "utf8");
@@ -438,6 +456,21 @@ function osDescription() {
     if (m && m[1]) return `${m[1]} ${os.release()}`;
   } catch { /* fall through */ }
   return fallback;
+}
+
+/**
+ * "macOS 14.2.1 (23C71) Darwin 23.2.0" from sw_vers's answers and the kernel
+ * release; null when sw_vers gave no version. Pure. The product name is always
+ * written "macOS" (older releases call themselves "Mac OS X"), which is the
+ * word the server's scanners look for.
+ */
+function describeMacOs(_productName, productVersion, buildVersion, kernelRelease) {
+  const version = String(productVersion || "").trim();
+  if (!/^\d+(\.\d+)*$/.test(version)) return null;
+  const name = "macOS";
+  const build = String(buildVersion || "").trim();
+  const kernel = String(kernelRelease || "").trim();
+  return `${name} ${version}${/^[0-9A-Za-z]+$/.test(build) ? ` (${build})` : ""}${kernel ? ` Darwin ${kernel}` : ""}`;
 }
 
 function collectInventory() {
@@ -465,4 +498,7 @@ module.exports = {
   parseRpmPackages,
   parseApkInstalled,
   parseGetPackageCsv,
+  describeMacOs,
+  // The command runner every collector uses, so a gate can check its output limit.
+  safeExec,
 };

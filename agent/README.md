@@ -89,7 +89,7 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `ENABLE_SCA` | No | `false` | Set `true` to enable configuration assessment scanning |
 | `SCA_POLICIES` | No | platform baseline | JSON array of policy filenames (in `sca-policies/`) to run. Defaults to `["windows-baseline.json"]` on Windows and `["linux-baseline.json"]` elsewhere |
 | `SCA_INTERVAL_SECS` | No | `86400` | Seconds between configuration assessment scans |
-| `ENABLE_INVENTORY` | No | `false` | Set `true` to enable asset inventory collection |
+| `ENABLE_INVENTORY` | No | `true` | Asset inventory — the installed packages the server checks for vulnerabilities. Set `false` to turn it off |
 | `INVENTORY_INTERVAL_SECS` | No | `86400` | Seconds between inventory collection runs |
 | `ENABLE_DEP_SCAN` | No | `false` | Set `true` to scan deployed code roots for dependency lockfiles (app SCA); reported with the inventory snapshot |
 | `DEP_SCAN_PATHS` | No | platform default**** | JSON array of directory roots to walk for lockfiles |
@@ -909,11 +909,19 @@ admin/sudo/wheel membership, pending OS updates
 (`apt`/`dnf`/`yum`/`Get-HotFix`), and firewall status
 (`firewalld`/`ufw`/`iptables`/Windows Firewall) — all native commands, no
 bundled binaries. Every collector degrades to an empty/neutral result rather
-than failing the scan if the underlying command isn't available. Disabled by
-default; enable via `enableInventory` in the Configure dialog. A summary is
-reported as an `asset-inventory` category event on the
-`inventoryIntervalSecs` interval (default daily), and the full snapshot is
-recorded against the matching network asset (matched by hostname) in ExSIEM.
+than failing the scan if the underlying command isn't available. **On by
+default** — it is what the server's vulnerability matching reads — and off via
+`enableInventory` in the Configure dialog. A summary is reported as an
+`asset-inventory` category event on the `inventoryIntervalSecs` interval
+(default daily), and the full snapshot is recorded against the matching network
+asset (matched by hostname) in ExSIEM.
+
+The first inventory runs **a random one to five minutes after the agent
+starts**, not a full interval later, and the time of the last delivered
+inventory is kept in `agent-schedule-state.json` next to the agent: after a
+restart the next run comes when it is due, so a host that is rebooted daily is
+still inventoried daily. The compliance assessment (SCA, below) is scheduled the
+same way. An inventory the server did not receive does not count as run.
 
 ### Application-dependency scanning (SCA)
 
