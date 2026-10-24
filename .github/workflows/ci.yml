@@ -3554,6 +3554,8 @@ jobs:
         run: npx tsx tests/osv-mirror-store.test.ts
       - name: Local OSV mirror — full, delta and import sync keep the data right and never claim to be fresher than they are
         run: npx tsx tests/osv-mirror-sync.test.ts
+      - name: 'Linux findings name each CVE once (a USN or DSA that only bundles per-CVE records is not a second finding) and kernel CVEs need the kernel that runs (no headers of a foreign kernel: containers, WSL2); a mirror trimmed under older rules is read again once'
+        run: npx tsx tests/linux-findings-without-duplicates-or-a-foreign-kernel.test.ts
       - name: Local OSV mirror — a scan answered locally gives the findings the online lookup would, and falls back online when it cannot
         run: npx tsx tests/osv-mirror-lookup.test.ts
       - name: Local OSV mirror — the status and sync routes are role-gated, and the scheduler runs on the cluster leader only

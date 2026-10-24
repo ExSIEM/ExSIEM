@@ -68,6 +68,21 @@ const MAX_EVENTS_PER_RANGE = 2_000;
 const MAX_VERSIONS_PER_ENTRY = 20_000;
 const MAX_SEVERITY_ENTRIES = 6;
 const CVE_RE = /^CVE-\d{4}-\d{4,}$/i;
+/** A distribution's own record for one CVE: UBUNTU-CVE-2026-8924 tracks CVE-2026-8924. */
+const DISTRO_CVE_RE = /^[A-Z][A-Z0-9]*-(CVE-\d{4}-\d{4,})$/i;
+
+/**
+ * Which trimming rules produced the rows a mirror holds. A sync whose stored
+ * revision is older than this one reads its archive in full once, so a change to
+ * what trimAdvisory keeps reaches a mirror that would otherwise only ever take
+ * deltas of the records OSV changes (and an import is read again even when the
+ * file has not changed).
+ *   1  the original rules
+ *   2  a security notice's CVEs are read from its UBUNTU-CVE-… / DEBIAN-CVE-…
+ *      references (cveIdsOf), so the scanner can tell a USN from the per-CVE
+ *      records it bundles and report each CVE once
+ */
+export const TRIM_REVISION = 2;
 const EVENT_KEYS = ["introduced", "fixed", "last_affected", "limit"] as const;
 
 function asObject(v: unknown): Record<string, unknown> | null {
@@ -86,10 +101,20 @@ function shortString(v: unknown, max: number): string | null {
 export function cveIdsOf(raw: Record<string, unknown>): string[] {
   const out = new Set<string>();
   const take = (v: unknown) => { if (typeof v === "string" && CVE_RE.test(v)) out.add(v.toUpperCase()); };
+  // An Ubuntu security notice (USN-…) names the CVEs it fixes only through the
+  // per-CVE records it bundles, "UBUNTU-CVE-2026-8924"; read the CVE out of such
+  // a REFERENCE too, or the notice carries none and cannot be matched to its
+  // CVEs. (A record's own id is not read that way: a DEBIAN-CVE-… record names
+  // its CVE in `upstream`.)
+  const takeRef = (v: unknown) => {
+    take(v);
+    const m = typeof v === "string" ? DISTRO_CVE_RE.exec(v) : null;
+    if (m) out.add(m[1].toUpperCase());
+  };
   take(raw.id);
   for (const key of ["aliases", "upstream", "related"] as const) {
     const list = raw[key];
-    if (Array.isArray(list)) for (const v of list) take(v);
+    if (Array.isArray(list)) for (const v of list) takeRef(v);
   }
   return [...out];
 }
@@ -269,9 +294,12 @@ export function ensureOsvMirrorSchema(): Promise<void> {
           advisory_count      integer NOT NULL DEFAULT 0,
           affected_count      integer NOT NULL DEFAULT 0,
           last_error          text,
-          upstream_modified   text
+          upstream_modified   text,
+          trim_revision       integer NOT NULL DEFAULT 0
         )
       `);
+      // A table created before the column existed (migrations/0040_osv_mirror_trim_revision.sql).
+      await db.execute(sql`ALTER TABLE osv_mirror_state ADD COLUMN IF NOT EXISTS trim_revision integer NOT NULL DEFAULT 0`);
     }).catch((err) => {
       _ready = null; // let the next caller retry rather than caching a failure
       throw err;
@@ -377,6 +405,8 @@ export interface MirrorStateRow {
   affectedCount: number;
   lastError: string | null;
   upstreamModified: string | null;
+  /** The TRIM_REVISION the stored rows were trimmed under; 0 for rows from before the column. */
+  trimRevision: number;
 }
 
 function toDate(v: unknown): Date | null {
@@ -399,6 +429,7 @@ export async function readMirrorStates(): Promise<MirrorStateRow[]> {
     affectedCount: Number(r.affected_count ?? 0),
     lastError: r.last_error ?? null,
     upstreamModified: r.upstream_modified ?? null,
+    trimRevision: Number(r.trim_revision ?? 0),
   }));
 }
 
@@ -412,6 +443,7 @@ export interface StateUpdate {
   affectedCount?: number;
   lastError?: string | null;
   upstreamModified?: string | null;
+  trimRevision?: number;
 }
 
 /** Insert-or-update; a field left undefined keeps its stored value. */
@@ -420,10 +452,10 @@ export async function writeMirrorState(archive: string, u: StateUpdate): Promise
   const has = (k: keyof StateUpdate) => u[k] !== undefined;
   const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
   await db.execute(sql`
-    INSERT INTO osv_mirror_state (archive, synced_at, attempted_at, watermark, mode, prefixes, advisory_count, affected_count, last_error, upstream_modified)
+    INSERT INTO osv_mirror_state (archive, synced_at, attempted_at, watermark, mode, prefixes, advisory_count, affected_count, last_error, upstream_modified, trim_revision)
     VALUES (${archive}, ${iso(u.syncedAt)}, ${iso(u.attemptedAt)}, ${iso(u.watermark)}, ${u.mode ?? null},
             ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(u.prefixes ?? [])}::jsonb)),
-            ${u.advisoryCount ?? 0}, ${u.affectedCount ?? 0}, ${u.lastError ?? null}, ${u.upstreamModified ?? null})
+            ${u.advisoryCount ?? 0}, ${u.affectedCount ?? 0}, ${u.lastError ?? null}, ${u.upstreamModified ?? null}, ${u.trimRevision ?? 0})
     ON CONFLICT (archive) DO UPDATE SET
       synced_at         = CASE WHEN ${has("syncedAt")} THEN EXCLUDED.synced_at ELSE osv_mirror_state.synced_at END,
       attempted_at      = CASE WHEN ${has("attemptedAt")} THEN EXCLUDED.attempted_at ELSE osv_mirror_state.attempted_at END,
@@ -433,7 +465,8 @@ export async function writeMirrorState(archive: string, u: StateUpdate): Promise
       advisory_count    = CASE WHEN ${has("advisoryCount")} THEN EXCLUDED.advisory_count ELSE osv_mirror_state.advisory_count END,
       affected_count    = CASE WHEN ${has("affectedCount")} THEN EXCLUDED.affected_count ELSE osv_mirror_state.affected_count END,
       last_error        = CASE WHEN ${has("lastError")} THEN EXCLUDED.last_error ELSE osv_mirror_state.last_error END,
-      upstream_modified = CASE WHEN ${has("upstreamModified")} THEN EXCLUDED.upstream_modified ELSE osv_mirror_state.upstream_modified END
+      upstream_modified = CASE WHEN ${has("upstreamModified")} THEN EXCLUDED.upstream_modified ELSE osv_mirror_state.upstream_modified END,
+      trim_revision     = CASE WHEN ${has("trimRevision")} THEN EXCLUDED.trim_revision ELSE osv_mirror_state.trim_revision END
   `);
 }
 

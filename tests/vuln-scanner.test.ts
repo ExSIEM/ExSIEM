@@ -18,6 +18,11 @@ if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgresql://test:tes
 if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "x".repeat(32);
 if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "x".repeat(64);
 
+// Hermetic: every scan here answers from the fixture OSV below. A manager's
+// database can hold a real OSV mirror, which the scanner consults first and
+// which would then answer instead of the fixtures.
+process.env.OSV_MIRROR_ENABLED = "false";
+
 import {
   mapOsToEcosystem,
   parseCvssBaseScore,

@@ -49,7 +49,7 @@ import { db, pool } from "./db";
 import { createChildLogger } from "./logger";
 import { openZip, type ZipArchive } from "./lib/zipArchive";
 import {
-  applyAdvisoryBatch, classifyAdvisory, ensureOsvMirrorSchema, pruneArchive, readMirrorStates, recountArchive, writeMirrorState,
+  applyAdvisoryBatch, classifyAdvisory, ensureOsvMirrorSchema, pruneArchive, readMirrorStates, recountArchive, writeMirrorState, TRIM_REVISION,
   type MirrorStateRow, type TrimmedAdvisory,
 } from "./osvMirrorStore";
 import {
@@ -443,7 +443,9 @@ export async function syncArchive(
   force: boolean,
   freeBytes: (dir: string) => Promise<number> = statfsFree,
 ): Promise<ArchiveReport> {
-  const due = !state || !state.syncedAt || force
+  // Rows trimmed under older rules are read again in full, once (TRIM_REVISION).
+  const retrim = !!state && (state.trimRevision ?? 0) < TRIM_REVISION;
+  const due = !state || !state.syncedAt || force || retrim
     || now.getTime() - state.syncedAt.getTime() >= cfg.syncIntervalHours * 3_600_000
     || prefixesGrew(state.prefixes, prefixes);
   if (!due) return { archive, outcome: "fresh", asOf: state?.syncedAt?.toISOString() };
@@ -457,7 +459,7 @@ export async function syncArchive(
     let mode: SyncMode = "full";
     let out: IngestOutcome | null = null;
     let upstream: string | null = null;
-    if (state?.watermark && !prefixesGrew(state.prefixes, prefixes)) {
+    if (state?.watermark && !prefixesGrew(state.prefixes, prefixes) && !retrim) {
       const delta = await syncDelta(archive, prefixes, state.watermark, cfg, fetchFn);
       if (delta !== "too-many") { out = delta; mode = "delta"; }
     }
@@ -471,7 +473,7 @@ export async function syncArchive(
     const counts = await recountArchive(archive);
     const watermark = out.watermarkMs > 0 ? new Date(Math.max(out.watermarkMs, state?.watermark?.getTime() ?? 0)) : (state?.watermark ?? null);
     await writeMirrorState(archive, {
-      syncedAt: now, watermark, mode, prefixes, lastError: null,
+      syncedAt: now, watermark, mode, prefixes, lastError: null, trimRevision: TRIM_REVISION,
       advisoryCount: counts.advisories, affectedCount: counts.affected,
       ...(upstream ? { upstreamModified: upstream } : {}),
     });
@@ -577,7 +579,7 @@ export async function importDirectory(cfg: OsvMirrorConfig, prefixes: string[], 
       }
       const signature = `import:${info.size}:${Math.floor(info.mtimeMs)}`;
       const prior = states.find((s) => s.archive.toLowerCase() === archive.toLowerCase());
-      if (prior?.upstreamModified === signature && !prefixesGrew(prior.prefixes, mine)) {
+      if (prior?.upstreamModified === signature && !prefixesGrew(prior.prefixes, mine) && (prior.trimRevision ?? 0) >= TRIM_REVISION) {
         reports.push({ archive, outcome: "fresh", detail: `${name} was already imported` });
         continue;
       }
@@ -590,7 +592,7 @@ export async function importDirectory(cfg: OsvMirrorConfig, prefixes: string[], 
       const asOfMs = out.watermarkMs > 0 ? Math.min(out.watermarkMs, now.getTime()) : 0;
       await writeMirrorState(archive, {
         syncedAt: asOfMs > 0 ? new Date(asOfMs) : null, watermark: asOfMs > 0 ? new Date(out.watermarkMs) : null,
-        mode: "import", prefixes: mine, lastError: null, upstreamModified: signature,
+        mode: "import", prefixes: mine, lastError: null, upstreamModified: signature, trimRevision: TRIM_REVISION,
         advisoryCount: counts.advisories, affectedCount: counts.affected,
       });
       reports.push({ archive, outcome: "synced", mode: "import", records: out.records, stored: out.stored, removed: out.removed, skipped: out.skipped, asOf: asOfMs > 0 ? new Date(asOfMs).toISOString() : undefined, detail: name });

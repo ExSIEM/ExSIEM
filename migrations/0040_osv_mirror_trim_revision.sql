@@ -1,0 +1,14 @@
+-- Which trimming rules produced an OSV mirror archive's rows
+-- (server/osvMirrorStore.ts TRIM_REVISION). A sync whose stored revision is
+-- older than the code's reads that archive in full once, so a change to what
+-- trimAdvisory keeps reaches a mirror that would otherwise only ever take the
+-- deltas of records OSV itself changed.
+--
+-- Revision 2 reads a security notice's CVEs out of the UBUNTU-CVE-… references
+-- it bundles: a USN used to be stored with no CVE at all, so the scanner could
+-- not tell it apart from the per-CVE records it duplicates and reported every
+-- fix twice — once with no CVE and no severity.
+--
+-- 0 for every existing row: they were all trimmed before the column existed.
+-- Column name and default match shared/schema.ts and ensureOsvMirrorSchema().
+ALTER TABLE osv_mirror_state ADD COLUMN IF NOT EXISTS trim_revision integer NOT NULL DEFAULT 0;

@@ -455,6 +455,8 @@ export const osvMirrorState = pgTable("osv_mirror_state", {
   affectedCount: integer("affected_count").notNull().default(0),
   lastError: text("last_error"),
   upstreamModified: text("upstream_modified"),
+  // server/osvMirrorStore.ts TRIM_REVISION the stored rows were trimmed under.
+  trimRevision: integer("trim_revision").notNull().default(0),
 });
 
 // Installation registration — tracks phone-home attempts for support/lead capture

@@ -334,13 +334,98 @@ function extractCveIds(vuln: any): string[] {
   if (typeof vuln?.id === "string" && /^CVE-\d{4}-\d+$/i.test(vuln.id)) ids.add(vuln.id.toUpperCase());
   // DEBIAN-CVE-…, UBUNTU-CVE-… and ALPINE-CVE-… records name the CVE they track in
   // `upstream` (Alma and Rocky in `related`), not in `aliases`; reading only
-  // aliases left those findings with no CVE on them.
+  // aliases left those findings with no CVE on them. An Ubuntu security notice
+  // (USN-…) goes one step further and lists only those per-CVE records —
+  // "UBUNTU-CVE-2026-8924" — so the CVE is read out of the reference too.
   for (const field of [vuln?.aliases, vuln?.upstream, vuln?.related]) {
     for (const alias of Array.isArray(field) ? field : []) {
-      if (typeof alias === "string" && /^CVE-\d{4}-\d+$/i.test(alias)) ids.add(alias.toUpperCase());
+      if (typeof alias !== "string") continue;
+      if (/^CVE-\d{4}-\d+$/i.test(alias)) { ids.add(alias.toUpperCase()); continue; }
+      const m = /^[A-Z][A-Z0-9]*-(CVE-\d{4}-\d+)$/i.exec(alias);
+      if (m) ids.add(m[1].toUpperCase());
     }
   }
   return Array.from(ids);
+}
+
+/**
+ * A distribution security NOTICE (Ubuntu USN-…, Debian DSA-… / DLA-…) bundles
+ * the per-CVE records OSV also publishes (UBUNTU-CVE-…, DEBIAN-CVE-…): one fix,
+ * listed twice. Reported as-is, every fixed CVE on a host appeared as its own
+ * finding AND inside a notice finding that carried no severity — 143 of them on
+ * one Ubuntu 24.04 host, each "unknown" in every severity count.
+ *
+ * Pure. Drops a notice once ANY of its CVEs is reported by a per-CVE record
+ * (an id naming a CVE) for the same package. A notice lists the CVEs it fixes
+ * across EVERY release it covers — USN-8487-1 names CVE-2026-8926, which affects
+ * only 25.10 and 26.04 — while the per-CVE records say, release by release,
+ * which apply here and from which version; with the "all of them" rule first
+ * written, 38 of 58 such notices survived on the measured 24.04 host. Kept: a
+ * record naming a CVE in its own id; a notice none of whose CVEs is otherwise
+ * reported (it is the only evidence); a notice with no CVEs (an update that
+ * fixes no CVE, e.g. ca-certificates); and every notice where none of these
+ * records exist (Red Hat, Alma and Rocky publish only notices).
+ */
+export function dropBundledNotices<T extends { vulnId: string; cveIds: string[] }>(matches: readonly T[]): T[] {
+  return matches.filter((m, i) => {
+    if (m.cveIds.length === 0 || /CVE-\d{4}-\d+/i.test(m.vulnId)) return true;
+    const elsewhere = new Set<string>();
+    matches.forEach((o, j) => { if (j !== i && /CVE-\d{4}-\d+/i.test(o.vulnId)) for (const c of o.cveIds) elsewhere.add(c); });
+    return !m.cveIds.some((c) => elsewhere.has(c));
+  });
+}
+
+/**
+ * Kernel advisories on a host that does not run a distribution kernel.
+ *
+ * Every Ubuntu and Debian kernel CVE is filed against the kernel SOURCE package
+ * ("linux", "linux-hwe-6.11", "linux-aws", …), and so are the userspace headers
+ * built from it: linux-libc-dev, linux-headers-*, linux-tools-*. On a host
+ * running the distribution's kernel that is a fair proxy — on Debian the signed
+ * image reports another source ("linux-signed-amd64"), so the headers are the
+ * only package that carries the kernel's version at all. But a container, WSL2
+ * (Microsoft's kernel), or a cloud image with its own kernel has linux-libc-dev
+ * installed and no distribution kernel running: one such Ubuntu 24.04 host
+ * reported 6,028 kernel findings, 87 % of everything it had, for a kernel that
+ * was not there.
+ *
+ * Pure. The running kernel is the release the agent appends to the OS string
+ * ("Ubuntu 24.04.4 LTS 6.8.0-45-generic"). When no installed linux-image-<release>
+ * (dpkg) or kernel / kernel-core package (rpm) is that release, packages built
+ * from a kernel source that are not themselves a kernel — headers, libc-dev,
+ * tools, documentation — are left out of the OS scan. Installed kernel images
+ * and modules always stay: they are bootable. An OS string with no kernel
+ * release changes nothing.
+ */
+export function withoutHeadersOfAForeignKernel(packages: InventoryPackage[], operatingSystem: string | null | undefined): { packages: InventoryPackage[]; skipped: string[]; running: string | null } {
+  const tokens = String(operatingSystem ?? "").trim().split(/\s+/);
+  const last = tokens[tokens.length - 1] ?? "";
+  const running = /^\d+\.\d+(?:\.\d+)*[-+.~_a-zA-Z0-9]*$/.test(last) && tokens.length > 1 ? last : null;
+  if (!running) return { packages, skipped: [], running: null };
+  const isDebKernelSource = (src: string) => src === "linux" || (/^linux-/.test(src) && !/^linux-(firmware|base|meta|signed|restricted|atm|sound)/.test(src));
+  const isRpmKernelSource = (src: string) => src === "kernel" || /^kernel-(rt|64k|uki)?$/.test(src);
+  const srcOf = (p: InventoryPackage) => (typeof p.source === "string" && p.source ? p.source : p.name);
+  let distroKernelRunning = false;
+  for (const p of packages) {
+    const m = /^linux-image-(?:unsigned-)?(.+)$/.exec(p.name);
+    if (m && m[1] === running) { distroKernelRunning = true; break; }
+    if ((p.name === "kernel" || p.name === "kernel-core") && typeof p.version === "string" && p.version) {
+      const v = p.version.replace(/^\d+:/, "");
+      if (running === v || running.startsWith(`${v}.`)) { distroKernelRunning = true; break; }
+    }
+  }
+  if (distroKernelRunning) return { packages, skipped: [], running };
+  const skipped: string[] = [];
+  const kept = packages.filter((p) => {
+    const src = srcOf(p);
+    const kernelBuilt = isDebKernelSource(src) || isRpmKernelSource(src);
+    if (!kernelBuilt) return true;
+    const isKernelItself = /^linux-(image|modules)(-|$)/.test(p.name) || /^kernel(-core|-modules.*)?$/.test(p.name);
+    if (isKernelItself) return true;
+    skipped.push(p.name);
+    return false;
+  });
+  return { packages: kept, skipped, running };
 }
 
 function extractSeverity(vuln: any): { severity: VulnMatch["severity"]; cvssScore: number | null } {
@@ -351,6 +436,15 @@ function extractSeverity(vuln: any): { severity: VulnMatch["severity"]; cvssScor
       const score = parseCvssBaseScore(entry.score);
       if (score !== null) return { severity: severityFromScore(score), cvssScore: score };
     }
+  }
+  // Next: a distribution's own rating in severity[]. Ubuntu publishes its
+  // priority there — {type: "Ubuntu", score: "medium"} — often beside a CVSS v4
+  // vector this scanner does not score; reading only v3 left 137 findings on one
+  // Ubuntu 24.04 host "unknown" that Ubuntu itself rates low to high.
+  for (const entry of Array.isArray(vuln?.severity) ? vuln.severity : []) {
+    if (typeof entry?.score !== "string" || /^CVSS:/i.test(entry.score)) continue;
+    const rated = severityFromLabel(entry.score);
+    if (rated) return { severity: rated, cvssScore: null };
   }
   // Fallback: distro-published label (e.g. Ubuntu's database_specific.severity).
   const label = severityFromLabel(vuln?.database_specific?.severity);
@@ -578,11 +672,12 @@ export async function scanPackagesDetailed(
     const matches: VulnMatch[] = [];
     for (const pkg of candidates) {
       const ids = hitsByPackage.get(keyOf(pkg)) ?? [];
+      const forPackage: VulnMatch[] = [];
       for (const id of ids) {
         const vuln = details.get(id);
         if (!vuln) continue; // detail not read — skip rather than emit an empty finding
         const { severity, cvssScore } = extractSeverity(vuln);
-        matches.push({
+        forPackage.push({
           vulnId: id,
           cveIds: extractCveIds(vuln),
           packageName: pkg.name,
@@ -595,6 +690,9 @@ export async function scanPackagesDetailed(
           fixedIn: extractFixedIn(vuln, ecosystem, pkg.name),
         });
       }
+      // One finding per CVE: a notice that only bundles CVEs this package
+      // already has a record for is the same fix listed twice.
+      matches.push(...dropBundledNotices(forPackage));
     }
     return mirror
       ? { matches, complete: !incomplete, assessed: candidates.length, via: "mirror", mirrorAsOf: mirror.asOf, mirrorStale: mirror.stale }
@@ -681,7 +779,13 @@ async function runAssetScanUnlocked(
     return 0;
   }
 
-  const outcome = await scanPackagesDetailed(ecosystem, input.packages ?? [], fetchFn);
+  // A host whose running kernel is not the distribution's: its kernel headers are
+  // not a kernel (withoutHeadersOfAForeignKernel).
+  const kernel = withoutHeadersOfAForeignKernel(input.packages ?? [], input.operatingSystem);
+  if (kernel.skipped.length > 0) {
+    vulnLog.info(`Vuln scan for ${input.hostname}: running kernel ${kernel.running} is not an installed ${ecosystem} kernel; ${kernel.skipped.length} kernel header/tool package(s) left out of the scan (${kernel.skipped.slice(0, 5).join(", ")}${kernel.skipped.length > 5 ? ", …" : ""})`);
+  }
+  const outcome = await scanPackagesDetailed(ecosystem, kernel.packages, fetchFn);
   // Nothing assessable (empty or unversioned inventory): leave existing
   // findings untouched rather than resolving them off a non-scan.
   if (outcome.assessed === 0) {
