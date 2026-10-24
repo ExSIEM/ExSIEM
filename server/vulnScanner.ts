@@ -27,7 +27,7 @@
 import { createChildLogger } from "./logger";
 import { lookupKbs, type MsrcFetchLike } from "./msrcFeed";
 import { raiseVulnerabilityAlerts, type NewFinding } from "./vulnerabilityAlerts";
-import { matchInstalledSoftware, type NvdFetchLike } from "./nvdFeed";
+import { matchInstalledSoftware, hostPlatformOf, type NvdFetchLike } from "./nvdFeed";
 import type { VulnerabilityFinding, InsertVulnerabilityFinding } from "@shared/schema";
 import type { MirrorAnswer } from "./osvMirrorLookup";
 
@@ -1325,6 +1325,7 @@ async function runSoftwareScanUnlocked(
   const scan = await matchInstalledSoftware(
     packages.map((p) => ({ name: p.name, version: p.version })),
     fetchFn,
+    { platform: hostPlatformOf(os) },  // a CVE for the Android or Linux build is not this host's
   );
   if (scan.skipped) return null;                 // matching is off: assessed nothing
 

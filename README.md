@@ -270,7 +270,11 @@ uptime, which such hosts never reached). Turn it off per agent or group under
 that was read whole: a package listing cut off at its time limit, or a Mac
 inventory without versions, records what it shows and closes nothing, and the
 Agent Hub shows it as *(partial)* — or as **No software listed**, not
-"Assessed", when the listing returned nothing at all.
+"Assessed", when the listing returned nothing at all. Windows and Mac software is
+matched against NVD by its own product, version and platform: an updater is not
+the product it updates, and a CVE NVD records for another platform's build is not
+filed against your laptop
+([docs/CONFIGURATION.md](docs/CONFIGURATION.md#installed-software-on-windows-and-macos-nvd)).
 
 A syslog sender with no Log Sources row is unauthenticated — UDP source
 addresses are trivially spoofed — so ExSIEM accepts unmatched senders only from

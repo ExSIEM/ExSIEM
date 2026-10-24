@@ -110,7 +110,10 @@ export function normalizeProductName(raw: string | null | undefined): string {
   s = s.replace(/\b[a-z]{2}-[a-z]{2}\b/g, " ");             // language tags outside parentheses
   s = s.replace(/\bversion\b/g, " ");
   s = s.replace(/\bv?\d+(?:\.\d+)+[a-z0-9._-]*/g, " ");     // embedded version numbers
-  s = s.replace(/\b(?:esr|lts|msi|installer|setup|update|edition|release)\b/g, " ");
+  // "esr" is KEPT: Firefox ESR is its own CPE (mozilla:firefox_esr), released
+  // on its own branch — matched as rapid-release Firefox, a patched ESR 115.16.1
+  // read as vulnerable to every Firefox CVE fixed in 116 and later.
+  s = s.replace(/\b(?:lts|msi|installer|setup|update|edition|release)\b/g, " ");
   s = s.replace(/[™®©]/g, " ");
   // Hyphens are KEPT: "7-Zip" and "notepad++" are the product names CPE uses,
   // and collapsing them to "7 zip" is what stopped 7-Zip matching at all.
@@ -131,9 +134,13 @@ export const CPE_MAP: Record<string, CpeProduct> = Object.fromEntries(([
   ["chrome", "google", "chrome", "Google Chrome"],
   ["mozilla firefox", "mozilla", "firefox", "Mozilla Firefox"],
   ["firefox", "mozilla", "firefox", "Mozilla Firefox"],
+  ["mozilla firefox esr", "mozilla", "firefox_esr", "Mozilla Firefox ESR"],
+  ["firefox esr", "mozilla", "firefox_esr", "Mozilla Firefox ESR"],
   ["microsoft edge", "microsoft", "edge_chromium", "Microsoft Edge"],
   ["brave", "brave", "brave", "Brave"],
+  ["brave browser", "brave", "brave", "Brave"],          // the macOS application's name
   ["opera", "opera", "opera_browser", "Opera"],
+  ["opera stable", "opera", "opera_browser", "Opera"],   // Windows: "Opera Stable 113.0.5230.47"
   ["vivaldi", "vivaldi", "vivaldi", "Vivaldi"],
   // Runtimes and interpreters
   ["java 8 update", "oracle", "jre", "Oracle Java"],
@@ -182,9 +189,11 @@ export const CPE_MAP: Record<string, CpeProduct> = Object.fromEntries(([
   ["docker desktop", "docker", "docker_desktop", "Docker Desktop"],
   ["git", "git-scm", "git", "Git"],
   ["visual studio code", "microsoft", "visual_studio_code", "Visual Studio Code"],
+  ["microsoft visual studio code", "microsoft", "visual_studio_code", "Visual Studio Code"], // and "(User)"
   ["jenkins", "jenkins", "jenkins", "Jenkins"],
   ["postgresql", "postgresql", "postgresql", "PostgreSQL"],
   ["mysql", "oracle", "mysql", "MySQL"],
+  ["mysql server", "oracle", "mysql", "MySQL"],          // Windows: "MySQL Server 8.0"
   ["mongodb", "mongodb", "mongodb", "MongoDB"],
   ["redis", "redis", "redis", "Redis"],
   ["openssl", "openssl", "openssl", "OpenSSL"],
@@ -194,12 +203,15 @@ export const CPE_MAP: Record<string, CpeProduct> = Object.fromEntries(([
   ["safari", "apple", "safari", "Safari"],
   ["xcode", "apple", "xcode", "Xcode"],
   ["iterm2", "iterm2", "iterm2", "iTerm2"],
+  ["iterm", "iterm2", "iterm2", "iTerm2"],               // iTerm2 installs as iTerm.app
   ["libreoffice", "libreoffice", "libreoffice", "LibreOffice"],
   ["dropbox", "dropbox", "dropbox", "Dropbox"],
   ["google drive", "google", "drive", "Google Drive"],
   ["1password", "1password", "1password", "1Password"],
   ["keepass", "keepass", "keepass", "KeePass"],
+  ["keepass password safe", "keepass", "keepass", "KeePass"], // Windows: "KeePass Password Safe 2.55"
   ["thunderbird", "mozilla", "thunderbird", "Mozilla Thunderbird"],
+  ["mozilla thunderbird", "mozilla", "thunderbird", "Mozilla Thunderbird"],
 ] as [string, string, string, string][]).map(([key, vendor, product, label]) => [key, { vendor, product, label }]));
 
 /**
@@ -207,9 +219,15 @@ export const CPE_MAP: Record<string, CpeProduct> = Object.fromEntries(([
  * Null is a first-class answer: it is counted and reported, never guessed at.
  */
 export function cpeFor(name: string | null | undefined): CpeProduct | null {
-  const norm = normalizeProductName(name);
+  if (isComponentNotProduct(name)) return null;
+  let norm = normalizeProductName(name);
   if (!norm) return null;
   if (CPE_MAP[norm]) return CPE_MAP[norm];
+  // A bare major number after the name — "PostgreSQL 15", "1Password 7" — is
+  // part of the version, not the product. Dotted versions are already gone.
+  const stem = norm.replace(/ \d+$/, "");
+  if (stem !== norm && CPE_MAP[stem]) return CPE_MAP[stem];
+  norm = stem;
   // One controlled fallback: a leading MULTI-WORD match, so "google chrome beta"
   // reaches Chrome. Longest key first, so "adobe acrobat reader dc" wins over
   // "adobe acrobat".
@@ -226,6 +244,45 @@ export function cpeFor(name: string | null | undefined): CpeProduct | null {
   return null;
 }
 const CPE_KEYS_BY_LENGTH = Object.keys(CPE_MAP).sort((a, b) => b.length - a.length);
+
+/**
+ * Entries that carry a product's NAME but are not the product: its updater, its
+ * maintenance service, a reference pack. Each has a version of its own, and
+ * matched against the product's CVEs that version is "older than every fix".
+ * "Microsoft Edge Update" (1.3.x — present on nearly every Windows 10/11 host)
+ * reached microsoft:edge_chromium and filed every Edge CVE, permanently.
+ * "Java 8 Update 381" is Java itself: there "Update" is followed by its number.
+ * The .NET Framework is serviced through Windows Update (the windows-update
+ * scan), and microsoft:.net is .NET 5 and later, whose ranges a 4.8.1 sits under.
+ */
+export function isComponentNotProduct(raw: string | null | undefined): boolean {
+  const s = String(raw ?? "").toLowerCase();
+  return /\bupdate\b(?!\s*\d)/.test(s)
+    || /\b(?:updater|update helper|update service|maintenance service|crash ?(?:handler|reporter))\b/.test(s)
+    || /\.net framework\b/.test(s)
+    || /\btargeting pack\b/.test(s);
+}
+
+/**
+ * The product an install is, given its version as well as its name. A Mac's
+ * Firefox ESR is "Firefox" like the rapid release, and only its version says
+ * which branch it is ("115.16.1esr").
+ */
+export function productForInstall(product: CpeProduct, version: string): CpeProduct {
+  if (product.vendor === "mozilla" && product.product === "firefox" && /esr\s*$/i.test(version)) return CPE_MAP["firefox esr"];
+  return product;
+}
+
+/** The host platform an NVD configuration is tested against (null: unknown, nothing is filtered). */
+export type HostPlatform = "windows" | "macos";
+
+/** Windows / macOS from an agent's OS string; null for anything else. */
+export function hostPlatformOf(os: string | null | undefined): HostPlatform | null {
+  const s = String(os ?? "");
+  if (/\bwin(?:dows|32|64)/i.test(s)) return "windows";
+  if (/\b(darwin|macos|mac os|osx)\b/i.test(s)) return "macos";
+  return null;
+}
 
 /** The key a product is cached under, in memory and in the persistent store: `vendor:product`. */
 export function productKeyOf(product: CpeProduct): string {
@@ -245,9 +302,43 @@ export function curatedProducts(): CpeProduct[] {
 
 // ── Versions ─────────────────────────────────────────────────────────────────
 
-/** Compare dotted versions numerically, segment by segment. Missing segments are 0. */
+/**
+ * A version as display names and bundles write it, reduced to the version.
+ *   "5.17.5 (24604)" → "5.17.5"   a build number in parentheses (Zoom, many Mac
+ *                                  apps) — kept, it made a patched 5.17.5 read
+ *                                  OLDER than the 5.17.5 fix;
+ *   "Version 3.0"    → "3.0"      leading text — kept, it compared NEWER than
+ *                                  every version, so nothing ever matched;
+ *   "115.16.1esr"    → "115.16.1" the ESR marker (the product says ESR).
+ */
+export function cleanVersion(v: string): string {
+  return String(v ?? "").trim()
+    .replace(/\s*\([^)]*\)\s*$/, "")
+    .replace(/^[^0-9]*(?=[0-9])/, "")
+    .replace(/esr\s*$/i, "")
+    .trim();
+}
+
+/**
+ * Compare dotted versions numerically, segment by segment. Missing segments are
+ * 0. A pre-release after a hyphen ("10.0.0-rc1") is older than its release.
+ */
 export function compareVersions(a: string, b: string): number {
-  const norm = (v: string) => String(v ?? "").trim().replace(/^v/i, "").split(/[.+_-]/).filter((x) => x !== "");
+  const split = (v: string) => {
+    const c = cleanVersion(v);
+    const m = c.match(/^(.*?\d)-([a-z][0-9a-z.-]*)$/i);
+    return m ? { rel: m[1], pre: m[2].toLowerCase() } : { rel: c, pre: "" };
+  };
+  const pa = split(a); const pb = split(b);
+  const byRelease = compareRelease(pa.rel, pb.rel);
+  if (byRelease !== 0 || pa.pre === pb.pre) return byRelease;
+  if (!pa.pre) return 1;           // 10.0.0 is newer than 10.0.0-rc1
+  if (!pb.pre) return -1;
+  return pa.pre < pb.pre ? -1 : 1;
+}
+
+function compareRelease(a: string, b: string): number {
+  const norm = (v: string) => String(v ?? "").split(/[.+_-]/).filter((x) => x !== "");
   const A = norm(a); const B = norm(b);
   const len = Math.max(A.length, B.length);
   for (let i = 0; i < len; i++) {
@@ -312,12 +403,54 @@ export interface NvdFinding {
 const SEV_FROM_SCORE = (s: number | null): NvdFinding["severity"] =>
   s == null ? "unknown" : s >= 9 ? "critical" : s >= 7 ? "high" : s >= 4 ? "medium" : s > 0 ? "low" : "unknown";
 
-/** Pull every cpeMatch under a CVE's configurations, flattened. */
-function cpeMatchesOf(cve: any): CpeMatch[] {
+/** A CPE 2.3 name's fields (cpe:2.3:part:vendor:product:version:update:edition:language:sw_edition:target_sw:target_hw:other). */
+function cpeFields(criteria: string): string[] {
+  return String(criteria ?? "").split(/(?<!\\):/);
+}
+
+/** Does a CPE's target_sw allow this host? "*" and "-" mean any platform. */
+function targetSwAllows(criteria: string, platform: HostPlatform | null): boolean {
+  if (!platform) return true;
+  const t = (cpeFields(criteria)[10] ?? "*").toLowerCase();
+  if (t === "*" || t === "-" || t === "") return true;
+  return platform === "windows" ? /^windows/.test(t) : /^mac/.test(t);
+}
+
+/**
+ * Can a configuration's "running on" node be this host? An OS node names its
+ * platform: Windows for a Windows host, macOS (mac_os, mac_os_x, macos) for a
+ * Mac; Android, iOS, Linux and ChromeOS are neither. An application or
+ * hardware entry cannot be decided from an inventory, so it is not ruled out.
+ */
+function platformNodeAllows(node: any, platform: HostPlatform): boolean {
+  for (const m of Array.isArray(node?.cpeMatch) ? node.cpeMatch : []) {
+    const f = cpeFields(String(m?.criteria ?? ""));
+    if (f[2] !== "o") return true;
+    const vendorProduct = `${f[3]}:${f[4]}`.toLowerCase();
+    if (platform === "windows" ? /^microsoft:windows/.test(vendorProduct) : /^apple:mac/.test(vendorProduct)) return true;
+  }
+  return false;
+}
+
+/**
+ * The cpeMatch entries naming `wanted` that can apply to this host. NVD writes
+ * "Zoom on Android" and "Chrome on Android" as a configuration that ANDs the
+ * application with the platform it runs on, and per-platform products with
+ * target_sw; flattening the configurations dropped both, so a Windows Zoom was
+ * filed with an Android-only CVE. With the platform unknown nothing is dropped.
+ */
+function applicableMatches(cve: any, wanted: string, platform: HostPlatform | null): CpeMatch[] {
   const out: CpeMatch[] = [];
+  const names = (m: any) => m?.vulnerable !== false && typeof m?.criteria === "string" && m.criteria.toLowerCase().startsWith(wanted);
   for (const conf of Array.isArray(cve?.configurations) ? cve.configurations : []) {
-    for (const node of Array.isArray(conf?.nodes) ? conf.nodes : []) {
-      for (const m of Array.isArray(node?.cpeMatch) ? node.cpeMatch : []) out.push(m as CpeMatch);
+    const nodes = Array.isArray(conf?.nodes) ? conf.nodes : [];
+    const isProductNode = (node: any) => (Array.isArray(node?.cpeMatch) ? node.cpeMatch : []).some(names);
+    if (platform && String(conf?.operator ?? "").toUpperCase() === "AND"
+      && !nodes.filter((node: any) => !isProductNode(node)).every((node: any) => platformNodeAllows(node, platform))) continue;
+    for (const node of nodes) {
+      for (const m of Array.isArray(node?.cpeMatch) ? node.cpeMatch : []) {
+        if (names(m) && targetSwAllows(m.criteria, platform)) out.push(m as CpeMatch);
+      }
     }
   }
   return out;
@@ -327,15 +460,14 @@ function cpeMatchesOf(cve: any): CpeMatch[] {
  * Decide which CVEs in an NVD response actually affect `version` of `product`.
  * Pure — the gate feeds it documents in NVD's published 2.0 shape.
  */
-export function matchesForVersion(doc: any, product: CpeProduct, version: string): NvdFinding[] {
+export function matchesForVersion(doc: any, product: CpeProduct, version: string, platform: HostPlatform | null = null): NvdFinding[] {
   const out: NvdFinding[] = [];
-  const wanted = `cpe:2.3:a:${product.vendor}:${product.product}:`;
+  const wanted = `cpe:2.3:a:${product.vendor}:${product.product}:`.toLowerCase();
   for (const entry of Array.isArray(doc?.vulnerabilities) ? doc.vulnerabilities : []) {
     const cve = entry?.cve;
     const id = typeof cve?.id === "string" ? cve.id : null;
     if (!id) continue;
-    const relevant = cpeMatchesOf(cve).filter((m) =>
-      m?.vulnerable !== false && typeof m.criteria === "string" && m.criteria.toLowerCase().startsWith(wanted.toLowerCase()));
+    const relevant = applicableMatches(cve, wanted, platform);
     if (relevant.length === 0) continue;
     const hit = relevant.find((m) => versionInMatch(version, m));
     if (!hit) continue;
@@ -584,7 +716,7 @@ const SOURCE_RANK: Record<NvdSource, number> = { network: 0, store: 1, "stale-st
 export async function matchInstalledSoftware(
   software: InstalledSoftware[],
   fetchFn: NvdFetchLike = defaultFetch,
-  opts: { now?: () => number; sleep?: (ms: number) => Promise<void>; store?: NvdProductStore } = {},
+  opts: { now?: () => number; sleep?: (ms: number) => Promise<void>; store?: NvdProductStore; platform?: HostPlatform | null } = {},
 ): Promise<SoftwareScanResult> {
   const result: SoftwareScanResult = {
     matches: [], recognised: 0, unrecognised: 0, versionless: 0, versionlessProducts: [], truncated: false, incomplete: false, skipped: false,
@@ -609,8 +741,9 @@ export async function matchInstalledSoftware(
   // Group by product so one request covers every host copy of, say, Chrome.
   const byProduct = new Map<string, { product: CpeProduct; installs: { name: string; version: string }[] }>();
   for (const sw of software) {
-    const product = cpeFor(sw?.name);
-    if (!product) { result.unrecognised++; continue; }
+    const named = cpeFor(sw?.name);
+    if (!named) { result.unrecognised++; continue; }
+    const product = productForInstall(named, String(sw?.version ?? ""));
     result.recognised++;
     const version = String(sw?.version ?? "").trim();
     if (!version) {
@@ -631,7 +764,7 @@ export async function matchInstalledSoftware(
     if (!read) { result.incomplete = true; continue; }
     result.productSources.push({ productKey: productKeyOf(product), source: read.source, asOf: read.asOf });
     for (const install of installs) {
-      for (const f of matchesForVersion(read.doc, product, install.version)) {
+      for (const f of matchesForVersion(read.doc, product, install.version, opts.platform ?? null)) {
         result.matches.push({ ...f, product, installedName: install.name, installedVersion: install.version });
       }
     }

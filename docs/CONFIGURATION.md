@@ -1793,6 +1793,17 @@ produces noise. Three rules keep it honest:
 - **The version has to be in range.** A CVE is recorded only when NVD's
   affected-version range contains the version actually installed. The presence
   of a CVE for a product is not a finding.
+- **The product, version and platform have to be this one's.** An updater, a
+  maintenance service, a reference pack or a Windows update carries a
+  product's name and a version of its own — "Microsoft Edge Update" 1.3, the
+  .NET Framework targeting pack 4.8.1 — and is matched to nothing. Firefox ESR
+  is its own product (`mozilla:firefox_esr`), not rapid-release Firefox. A
+  build number in parentheses ("5.17.5 (24604)") and leading text ("Version
+  3.0") are not part of the version, and a pre-release ("10.0.0-rc1") is older
+  than its release. A CVE NVD records for another platform's build — a CPE
+  whose `target_sw` is Android or iOS, or a configuration that ANDs the
+  application with Android, iOS or Linux — is not filed against a Windows or
+  Mac host.
 - **An incomplete scan resolves nothing.** If the feed could not be read for a
   product, or the product list was capped, existing findings stay open. An
   unreachable feed is not evidence a host was fixed. The same holds for the

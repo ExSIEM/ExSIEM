@@ -82,7 +82,8 @@ async function main() {
   section("1. a display name becomes a CPE, or it becomes nothing");
   {
     eq(normalizeProductName("Google Chrome (64-bit)"), "google chrome", "architecture is stripped");
-    eq(normalizeProductName("Mozilla Firefox ESR 115.3.1 (x64 en-GB)"), "mozilla firefox", "edition, version and language are stripped");
+    // ESR is KEPT — it is its own product (tests/installed-software-matches-its-own-product-and-platform.test.ts).
+    eq(normalizeProductName("Mozilla Firefox ESR 115.3.1 (x64 en-GB)"), "mozilla firefox esr", "version, architecture and language are stripped, the ESR branch is not");
     eq(normalizeProductName("7-Zip 22.01 (x64)"), "7-zip", "the version and architecture go, and the hyphen STAYS — CPE calls it 7-zip, and collapsing it to \"7 zip\" is what stopped it matching");
     eq(normalizeProductName("  VLC media player  "), "vlc media player", "whitespace collapses");
     eq(normalizeProductName(""), "", "an empty name stays empty");
@@ -90,7 +91,7 @@ async function main() {
 
     eq(cpeFor("Google Chrome")?.product, "chrome", "Chrome maps");
     eq(cpeFor("Google Chrome (64-bit)")?.vendor, "google", "…with its vendor");
-    eq(cpeFor("Mozilla Firefox ESR 115.3.1")?.product, "firefox", "Firefox ESR reaches Firefox");
+    eq(cpeFor("Mozilla Firefox ESR 115.3.1")?.product, "firefox_esr", "Firefox ESR reaches Firefox ESR (mozilla:firefox_esr), not rapid-release Firefox");
     eq(cpeFor("7-Zip 22.01")?.product, "7-zip", "7-Zip maps");
     eq(cpeFor("Adobe Acrobat Reader DC")?.product, "acrobat_reader_dc",
       "the longest matching key wins, so Reader DC does not become plain Acrobat");
