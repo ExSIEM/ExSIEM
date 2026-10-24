@@ -794,6 +794,30 @@ export interface DependencyScanInput {
   hostname: string;
   agentId?: string | null;
   dependencies: DependencyPackage[];
+  /**
+   * Whether the agent's walk of the code roots finished (agent/exsiem-deps.js
+   * stops at its directory, file and time budgets and says so).
+   *   false      the list is PART of what is on the host: nothing is resolved,
+   *              because a dependency the walk never reached is not a fixed one;
+   *   true / undefined  findings are resolved only in the ecosystems the list
+   *              contains (invariant 328): an ecosystem absent from the list is
+   *              never evidence, or an agent could clear its own findings by
+   *              sending an empty or junk list. A removed app's findings
+   *              therefore stay open until resolved by hand.
+   */
+  walkComplete?: boolean;
+}
+
+/**
+ * Whether an inventory's dependency list is the agent's FINISHED walk, for
+ * DependencyScanInput.walkComplete. `dependencyScan` is what the agent sent
+ * ({ truncated }); `submitted` the raw list, `accepted` how many entries the
+ * route kept. A walk the agent cut short, or a list the route had to filter or
+ * cap, is not complete. An agent that sent nothing about its walk: undefined.
+ */
+export function dependencyWalkComplete(dependencyScan: unknown, submitted: unknown, accepted: number): boolean | undefined {
+  if (!dependencyScan || typeof dependencyScan !== "object" || typeof (dependencyScan as any).truncated !== "boolean") return undefined;
+  return !(dependencyScan as any).truncated && accepted === (Array.isArray(submitted) ? submitted.length : 0);
 }
 
 /** The set of OSV ecosystems endpoint dep-scan is allowed to query. */
@@ -918,6 +942,7 @@ async function runDependencyScanUnlocked(
   // (or version-less) dependency list — a vuln-visibility evasion.
   const scannedEcos = new Set(byEcosystem.keys());
   for (const f of existing) {
+    if (input.walkComplete === false) break;   // a cut-short walk confirms nothing gone
     const feco = (f as any).packageEcosystem ?? "";
     // Skip resolving findings for an ecosystem that wasn't assessed, or whose
     // scan didn't complete.

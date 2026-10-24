@@ -146,7 +146,7 @@ import { registerInvestigatorRoutes } from "./investigatorRoutes";
 import { registerPurpleTeamRoutes } from "./purpleTeamRoutes";
 import { reparseSecurityLogs, reparseClickHouse } from "./reparseEngine";
 import { registerBreachLikelihoodRoutes } from "./breachLikelihoodEngine";
-import { runAssetScan, runDependencyScan, runWindowsUpdateScan, runSoftwareScan } from "./vulnScanner";
+import { runAssetScan, runDependencyScan, runWindowsUpdateScan, runSoftwareScan, dependencyWalkComplete } from "./vulnScanner";
 import { buildVulnerabilityReport, renderVulnerabilityReportCsv, renderVulnerabilityReportJson, renderVulnerabilityReportPdf, vulnerabilityReportFilename, vulnerabilityReportRows, VULN_REPORT_CSV_COLUMNS } from "./vulnerabilityReport";
 import { handleForensicExportRequest } from "./forensicExporter";
 import { detectAndNormalize, autoNormalizeMany } from "./autoLogNormalizer";
@@ -7039,7 +7039,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
 
-      const { hostname, operatingSystem, packages, ports, users, patches, firewall, dependencies, cloudMetadata } = req.body ?? {};
+      const { hostname, operatingSystem, packages, ports, users, patches, firewall, dependencies, dependencyScan, cloudMetadata } = req.body ?? {};
       // Bind inventory to the agent's ENROLLED identity. The vuln reconcile keys
       // findings on (tenantId, hostname), so a body hostname taken unverified let
       // an attacker holding ONE agent's key report a clean inventory under ANOTHER
@@ -7144,15 +7144,15 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         routeLog.error(`Vulnerability scan failed for ${targetHostname}: ${err?.message ?? String(err)}`, { stack: err?.stack });
       });
 
-      // Application-dependency (npm/PyPI/Maven/…) CVE correlation — separate
-      // "osv-dep" namespace, grouped by ecosystem inside runDependencyScan.
+      // Application-dependency (npm/PyPI/Maven/…) CVE correlation — separate "osv-dep"
+      // namespace; a cut-short walk resolves nothing (dependencyWalkComplete).
       if (depList.length > 0) {
         runDependencyScan({
           tenantId: agent.tenantId,
           assetId,
           hostname: targetHostname,
           agentId: agent.id,
-          dependencies: depList,
+          dependencies: depList, walkComplete: dependencyWalkComplete(dependencyScan, dependencies, depList.length),
         }, storage).catch((err: any) => {
           routeLog.error(`Dependency scan failed for ${targetHostname}: ${err?.message ?? String(err)}`, { stack: err?.stack });
         });

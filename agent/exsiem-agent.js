@@ -4310,6 +4310,10 @@ async function scanInventory() {
       patches: data.patches,
       firewall: data.firewall,
       dependencies: depResult.dependencies,
+      // Whether the dependency walk finished. A walk that hit its directory,
+      // file or time budget lists only part of the host; the server must not
+      // read a dependency it never reached as one that was removed.
+      dependencyScan: config.enableDepScan ? { truncated: !!depResult.truncated } : undefined,
       // Cloud identity for the network-asset record (region/account/role NAME —
       // never credentials). Omitted on a non-cloud host / when the module is off.
       cloudMetadata: (config.enableCloudMetadata && cloudMeta.isActive()) ? cloudMeta.getContext() : undefined,

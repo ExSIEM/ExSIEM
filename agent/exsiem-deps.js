@@ -45,7 +45,23 @@ const SKIP_DIRS = new Set([
   ".git", ".hg", ".svn",
   ".venv", "venv", "env", ".tox", "site-packages", "__pycache__",
   ".gradle", ".m2", ".cargo", ".terraform", ".serverless",
+  // Download caches: every version ever fetched, none of them deployed.
+  ".npm", ".pnpm-store", ".cache",
 ]);
+
+/**
+ * Directories whose lockfiles describe something other than a deployed app.
+ * By position rather than name, because the names are ordinary:
+ *   <…>/pkg/mod/…   Go's module cache — every module version any build fetched,
+ *                   each with its own go.mod (one home directory on a test box
+ *                   carried 116 of them and 496 "dependencies");
+ *   <…>/gems/<gem>  an installed gem's own source tree, whose Gemfile.lock pins
+ *                   the gem's DEVELOPMENT dependencies (rbs ships rexml 3.2.5
+ *                   in its lockfile while the rexml installed is 3.3.9).
+ */
+function isCacheTree(parentName, name) {
+  return (parentName === "pkg" && name === "mod") || parentName === "gems";
+}
 
 // ── Version cleaning helpers ────────────────────────────────────────────────
 function isPlainVersion(v) {
@@ -122,13 +138,26 @@ function parseYarnLock(text) {
 }
 
 function parsePnpmLock(text) {
-  // Best-effort: match package keys like "/lodash@4.17.21:",
-  // "/@scope/name@1.2.3:", or the older "/lodash/4.17.21:".
+  // Package keys in the three layouts pnpm has written:
+  //   v5    /lodash/4.17.21:            /react-dom/18.2.0_react@18.2.0:
+  //   v6    /lodash@4.17.21:            /@babel/plugin-syntax-jsx@7.23.3(@babel/core@7.23.6):
+  //   v9    lodash@4.17.21:             '@alloc/quick-lru@5.2.0':   (scoped names QUOTED)
+  // The peer-dependency suffix (`_…` in v5, `(…)` from v6) follows the version.
+  // The pattern used to reject a leading quote and anything after the version,
+  // so every scoped package of a v9 lockfile and every package resolved with a
+  // peer was skipped — 477 of the 1,190 packages in this repository's own
+  // pnpm-lock.yaml. v9 lists a package under both `packages:` and `snapshots:`,
+  // so each name@version is reported once.
   const deps = [];
-  const re = /^\s+\/?((?:@[^/\s]+\/)?[^@/\s]+)[@/](\d[^\s:(_]*)\s*:/;
+  const seen = new Set();
+  const re = /^\s+['"]?\/?((?:@[^/\s'"]+\/)?[^@/\s'"(]+)[@/](\d[^\s:(_'"]*)(?:[(_][^'"]*?)?['"]?\s*:\s*$/;
   for (const line of text.split(/\r?\n/)) {
     const m = line.match(re);
-    if (m && isPlainVersion(m[2])) deps.push({ name: m[1], version: m[2], ecosystem: "npm" });
+    if (!m || !isPlainVersion(m[2])) continue;
+    const key = `${m[1]}@${m[2]}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deps.push({ name: m[1], version: m[2], ecosystem: "npm" });
   }
   return deps;
 }
@@ -335,7 +364,7 @@ function collectDependencies(opts = {}) {
   };
 
   const parseFile = (filePath, parser) => {
-    if (stats.filesParsed >= maxFiles) { truncated = true; return; }
+    if (stats.filesParsed >= maxFiles) { truncated = true; if (!warnings.includes(`dependency walk stopped at ${maxFiles} lockfiles`)) warnings.push(`dependency walk stopped at ${maxFiles} lockfiles`); return; }
     try {
       const st = fs.statSync(filePath);
       if (!st.isFile() || st.size > MAX_FILE_BYTES) {
@@ -354,13 +383,20 @@ function collectDependencies(opts = {}) {
     }
   };
 
+  // A walk that stops early lists only part of the host, and says why once —
+  // the server must not read what it never reached as removed.
+  const stopped = (why) => {
+    truncated = true;
+    if (!warnings.includes(why)) warnings.push(why);
+  };
+
   const walk = (root) => {
     // Iterative DFS so a deep tree can't blow the call stack.
     const stack = [{ dir: root, depth: 0 }];
     while (stack.length) {
-      if (outOfTime()) { truncated = true; warnings.push("dependency walk hit time budget"); return; }
-      if (stats.dirsScanned >= maxDirs) { truncated = true; return; }
-      if (dependencies.length >= maxDeps) { truncated = true; return; }
+      if (outOfTime()) { stopped("dependency walk hit time budget"); return; }
+      if (stats.dirsScanned >= maxDirs) { stopped(`dependency walk stopped at ${maxDirs} directories`); return; }
+      if (dependencies.length >= maxDeps) { stopped(`dependency walk stopped at ${maxDeps} dependencies`); return; }
       const { dir, depth } = stack.pop();
       let entries;
       try {
@@ -384,9 +420,11 @@ function collectDependencies(opts = {}) {
       }
 
       if (depth >= maxDepth) continue;
+      const here = path.basename(dir);
       for (const e of entries) {
         if (!e.isDirectory() || e.isSymbolicLink()) continue;
         if (SKIP_DIRS.has(e.name)) continue;
+        if (isCacheTree(here, e.name)) continue;
         stack.push({ dir: path.join(dir, e.name), depth: depth + 1 });
       }
     }

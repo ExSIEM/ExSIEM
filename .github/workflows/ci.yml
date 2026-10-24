@@ -1303,6 +1303,8 @@ jobs:
         run: npx tsx tests/each-computer-starts-on-its-double-click-installer.test.ts
       - name: 'An installed agent checks its host for vulnerabilities from the first day: inventory on by default (agent, server fleet default, Configure dialog), the daily scans run minutes after start and survive a restart, a 3 MiB inventory is read whole, a Mac reports its macOS version'
         run: npx tsx tests/agents-scan-for-vulnerabilities-from-the-first-day.test.ts
+      - name: 'The dependency scan resolves nothing from a cut-short walk (and an empty list is never evidence, invariant 328), reads every pnpm package (v9 quoted scoped names, v5/v6 peer suffixes), skips Go module and gem caches'
+        run: npx tsx tests/dependency-scan-trusts-only-a-finished-walk.test.ts
       - name: Windows event channels (cursor per channel, whitelisted specs, ship once, resume after restart, no Sysmon double-ship)
         run: npx tsx tests/agent-winlog-channels.test.ts
       - name: journald + macOS unified log (cursor resume, two queries because -u ANDs -p, overlap de-duplicated, absent tool is quiet)
