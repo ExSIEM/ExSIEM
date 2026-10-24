@@ -7039,7 +7039,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
 
-      const { hostname, operatingSystem, packages, ports, users, patches, firewall, dependencies, dependencyScan, cloudMetadata } = req.body ?? {};
+      const { hostname, operatingSystem, packages, packagesComplete, ports, users, patches, firewall, dependencies, dependencyScan, cloudMetadata } = req.body ?? {};
       // Bind inventory to the agent's ENROLLED identity. The vuln reconcile keys
       // findings on (tenantId, hostname), so a body hostname taken unverified let
       // an attacker holding ONE agent's key report a clean inventory under ANOTHER
@@ -7083,7 +7083,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // the old cap of 2,000 dropped the tail without a word while the host
       // read as fully assessed. 6,000 covers any real host well inside the
       // agent routes' 10 MB body limit; a list that still overflows it is
-      // recorded as truncated so nobody reads the inventory as complete.
+      // recorded as truncated and packagesComplete:false — it resolves nothing.
       const INVENTORY_PACKAGE_CAP = 6000;
       const packageList = Array.isArray(packages) ? packages : [];
       if (packageList.length > INVENTORY_PACKAGE_CAP) {
@@ -7093,12 +7093,12 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         source: "exsiem-agent",
         agentId: agent.id,
         packages: packageList.slice(0, INVENTORY_PACKAGE_CAP),
-        ...(packageList.length > INVENTORY_PACKAGE_CAP ? { packagesTruncated: packageList.length } : {}),
+        ...(packageList.length > INVENTORY_PACKAGE_CAP ? { packagesTruncated: packageList.length } : {}), packagesComplete: packagesComplete !== false && packageList.length <= INVENTORY_PACKAGE_CAP,
         ports: Array.isArray(ports) ? ports.slice(0, 500) : [],
         users: Array.isArray(users) ? users.slice(0, 500) : [],
         patches: patches && typeof patches === "object" ? patches : {},
         firewall: firewall && typeof firewall === "object" ? firewall : {},
-        dependencies: depList,
+        dependencies: depList, dependenciesComplete: dependencyWalkComplete(dependencyScan, dependencies, depList.length),
         ...(cloudMeta ? { cloud: cloudMeta } : {}),
         collectedAt: new Date().toISOString(),
       };
@@ -7139,7 +7139,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         hostname: targetHostname,
         agentId: agent.id,
         operatingSystem: scanOs,
-        packages: metadata.packages,
+        packages: metadata.packages, packagesComplete: metadata.packagesComplete,
       }, storage).catch((err: any) => {
         routeLog.error(`Vulnerability scan failed for ${targetHostname}: ${err?.message ?? String(err)}`, { stack: err?.stack });
       });
@@ -7152,7 +7152,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
           assetId,
           hostname: targetHostname,
           agentId: agent.id,
-          dependencies: depList, walkComplete: dependencyWalkComplete(dependencyScan, dependencies, depList.length),
+          dependencies: depList, walkComplete: metadata.dependenciesComplete,
         }, storage).catch((err: any) => {
           routeLog.error(`Dependency scan failed for ${targetHostname}: ${err?.message ?? String(err)}`, { stack: err?.stack });
         });
@@ -7180,7 +7180,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         hostname: targetHostname,
         agentId: agent.id,
         operatingSystem: scanOs,
-        packages: Array.isArray(packages) ? packages as any : [],
+        packages: Array.isArray(packages) ? packages as any : [], packagesComplete: metadata.packagesComplete,
       }, storage).catch((err: any) => {
         routeLog.error(`Software scan failed for ${targetHostname}: ${err?.message ?? String(err)}`, { stack: err?.stack });
       });
@@ -11670,7 +11670,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         hostname,
         agentId,
         operatingSystem: asset.operatingSystem,
-        packages,
+        packages, packagesComplete: meta?.packagesComplete !== false && !meta?.packagesTruncated, // as the snapshot recorded it
       }, storage);
 
       const depFindings = dependencies.length > 0
@@ -11679,7 +11679,7 @@ Be specific, actionable, and concise. Use security terminology.`;
             assetId: asset.id,
             hostname,
             agentId,
-            dependencies,
+            dependencies, walkComplete: typeof meta?.dependenciesComplete === "boolean" ? meta.dependenciesComplete : undefined,
           }, storage)
         : 0;
 
@@ -11700,7 +11700,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         hostname,
         agentId,
         operatingSystem: asset.operatingSystem,
-        packages,
+        packages, packagesComplete: meta?.packagesComplete !== false && !meta?.packagesTruncated,
       }, storage);
 
       res.json({ message: "Vulnerability scan completed", findings, depFindings, updateFindings, softwareFindings });

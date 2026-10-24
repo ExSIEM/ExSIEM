@@ -3103,7 +3103,7 @@ export class DatabaseStorage implements IStorage {
       newLast7d: sql<number>`count(*) FILTER (WHERE ${vf.firstSeen} >= now() - interval '7 days')::int`,
       osv: sql<number>`count(*) FILTER (WHERE ${vf.source} = 'osv')::int`,
       osvDep: sql<number>`count(*) FILTER (WHERE ${vf.source} = 'osv-dep')::int`,
-      windowsUpdate: sql<number>`count(*) FILTER (WHERE ${vf.source} = 'windows-update')::int`,
+      windowsUpdate: sql<number>`count(*) FILTER (WHERE ${vf.source} = 'windows-update')::int`, nvd: sql<number>`count(*) FILTER (WHERE ${vf.source} = 'nvd')::int`,
     }).from(vf)
       .where(and(eq(vf.tenantId, tenantId), eq(vf.status, "active")))
       .groupBy(vf.hostname)
@@ -3117,7 +3117,7 @@ export class DatabaseStorage implements IStorage {
       maxCvss: r.maxCvss == null ? null : Number(r.maxCvss),
       lastScanAt: r.lastScanAt ?? null,
       newLast7d: Number(r.newLast7d) || 0,
-      osv: Number(r.osv) || 0, osvDep: Number(r.osvDep) || 0, windowsUpdate: Number(r.windowsUpdate) || 0,
+      osv: Number(r.osv) || 0, osvDep: Number(r.osvDep) || 0, windowsUpdate: Number(r.windowsUpdate) || 0, nvd: Number(r.nvd) || 0,
     }));
   }
 
@@ -3299,7 +3299,7 @@ export class DatabaseStorage implements IStorage {
         dependencies: arr(sql`${na.metadata}->'dependencies'`),
         pendingUpdates: arr(sql`${na.metadata}->'patches'->'pending'`),
         pendingAvailable: sql<boolean | null>`CASE ${na.metadata}->'patches'->>'pendingAvailable' WHEN 'true' THEN true WHEN 'false' THEN false ELSE NULL END`,
-        createdAt: na.createdAt,
+        packagesComplete: sql<boolean | null>`CASE ${na.metadata}->>'packagesComplete' WHEN 'true' THEN true WHEN 'false' THEN false ELSE NULL END`, createdAt: na.createdAt,
       }).from(na)
         .where(and(eq(na.tenantId, tenantId), inArray(na.hostname, wanted.slice(i, i + 500))))
         .orderBy(desc(na.createdAt))
@@ -3316,7 +3316,7 @@ export class DatabaseStorage implements IStorage {
           packages: Number(r.packages) || 0,
           dependencies: Number(r.dependencies) || 0,
           pendingUpdates: Number(r.pendingUpdates) || 0,
-          pendingAvailable: typeof r.pendingAvailable === "boolean" ? r.pendingAvailable : null,
+          pendingAvailable: typeof r.pendingAvailable === "boolean" ? r.pendingAvailable : null, packagesComplete: typeof r.packagesComplete === "boolean" ? r.packagesComplete : null,
         });
       }
     }

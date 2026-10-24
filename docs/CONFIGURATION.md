@@ -1795,7 +1795,13 @@ produces noise. Three rules keep it honest:
   of a CVE for a product is not a finding.
 - **An incomplete scan resolves nothing.** If the feed could not be read for a
   product, or the product list was capped, existing findings stay open. An
-  unreachable feed is not evidence a host was fixed.
+  unreachable feed is not evidence a host was fixed. The same holds for the
+  inventory itself: a package list the agent sent as partial
+  (`packagesComplete: false` — a listing cut off at its 60-second limit, more
+  than 6,000 packages, a Mac's `pkgutil` fallback without versions) resolves
+  nothing, and a product listed without a version keeps its findings. This
+  applies to the OS-package scan of Linux hosts too, and to the on-demand
+  rescan of a stored snapshot.
 
 | Variable | Default | Description |
 |---|---|---|

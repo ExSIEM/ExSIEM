@@ -123,8 +123,13 @@ console.log("\n2. the agent sends whether its walk finished, and the route acts 
   ok(dependencyWalkComplete({ truncated: true }, two, 2) === false, "a walk the agent cut short: not complete");
   ok(dependencyWalkComplete({ truncated: false }, two, 1) === false, "a list the route had to filter or cap: not complete");
   ok(dependencyWalkComplete(undefined, two, 2) === undefined && dependencyWalkComplete({}, two, 2) === undefined, "an agent that said nothing about its walk: undefined (the old rule)");
-  ok(/if \(depList\.length > 0\) \{\s*runDependencyScan\(\{[\s\S]{0,200}walkComplete: dependencyWalkComplete\(dependencyScan, dependencies, depList\.length\)/.test(route),
-    "…the route passes that to the scan, which it still runs only for a non-empty list (an empty one is never evidence)");
+  // The snapshot records the answer (the on-demand rescan reads it back:
+  // tests/vulnerability-scans-resolve-only-what-they-assessed.test.ts), and
+  // the scan is handed the recorded answer.
+  ok(/dependencies: depList, dependenciesComplete: dependencyWalkComplete\(dependencyScan, dependencies, depList\.length\),/.test(route),
+    "…the route records it on the inventory snapshot");
+  ok(/if \(depList\.length > 0\) \{\s*runDependencyScan\(\{[\s\S]{0,200}walkComplete: metadata\.dependenciesComplete,/.test(route),
+    "…and passes it to the scan, which it still runs only for a non-empty list (an empty one is never evidence)");
 }
 
 // ───────────────────────── 3. the walker says when it stopped, and skips caches

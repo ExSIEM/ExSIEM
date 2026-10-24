@@ -39,7 +39,7 @@ import { formatDateTime } from "@/lib/clock";
 
 // ── Wire shape (mirrors server/agentHubStatus.ts; the server is the source of truth) ──
 
-type Assessment = "assessed" | "inventory-off" | "not-reported" | "never-connected" | "os-unsupported";
+type Assessment = "assessed" | "inventory-off" | "not-reported" | "never-connected" | "os-unsupported" | "no-software";
 
 interface HubRow {
   id: string;
@@ -51,13 +51,13 @@ interface HubRow {
   connection: AgentConnLevel;
   lastHeartbeatAt: string | null;
   inventoryEnabled: boolean;
-  inventory: { assetId: string; collectedAt: string | null; packages: number; dependencies: number; pendingUpdates: number; pendingAvailable: boolean | null } | null;
+  inventory: { assetId: string; collectedAt: string | null; packages: number; dependencies: number; pendingUpdates: number; pendingAvailable: boolean | null; packagesComplete: boolean | null } | null;
   assessment: Assessment;
   assessmentReason: string | null;
   findings: {
     total: number; critical: number; high: number; medium: number; low: number; unknown: number;
     withCve: number; withFix: number; maxCvss: number | null; lastScanAt: string | null; newLast7d: number;
-    bySource: { osv: number; "osv-dep": number; "windows-update": number };
+    bySource: { osv: number; "osv-dep": number; "windows-update": number; nvd: number };
   };
 }
 
@@ -67,7 +67,7 @@ interface HubStatus {
   truncated: boolean;
   fleet: {
     total: number; online: number; stale: number; offline: number; never: number;
-    inventoryEnabled: number; inventoryReported: number; assessed: number; osUnsupported: number; withFindings: number; hostsCritical: number;
+    inventoryEnabled: number; inventoryReported: number; assessed: number; osUnsupported: number; noSoftware: number; withFindings: number; hostsCritical: number;
     findings: { total: number; critical: number; high: number; medium: number; low: number; unknown: number; withCve: number; withFix: number };
     lastScanAt: string | null;
   };
@@ -87,10 +87,11 @@ const CONN: Record<AgentConnLevel, { dot: string; badge: string; label: string }
 
 const ASSESSMENT: Record<Assessment, { label: string; hint: string; tone: string }> = {
   "assessed":        { label: "Assessed",        hint: "Inventory reported and matched against the vulnerability feeds", tone: "text-muted-foreground" },
-  "inventory-off":   { label: "Inventory off",   hint: "The asset-inventory capability is disabled for this agent (it is off by default) — nothing is assessed until it is enabled in the agent's or its group's config", tone: "text-amber-700 dark:text-amber-400" },
-  "not-reported":    { label: "Not reported",    hint: "Inventory is enabled but no snapshot has arrived yet — the first one comes on the agent's next inventory interval", tone: "text-amber-700 dark:text-amber-400" },
+  "inventory-off":   { label: "Inventory off",   hint: "The asset-inventory capability is switched off for this agent (it is on by default) — nothing is assessed until it is enabled again in the agent's or its group's config", tone: "text-amber-700 dark:text-amber-400" },
+  "not-reported":    { label: "Not reported",    hint: "Inventory is enabled but no snapshot has arrived yet — an agent sends its first one a few minutes after it starts", tone: "text-amber-700 dark:text-amber-400" },
   "never-connected": { label: "Never connected", hint: "This agent has never checked in, so nothing about the host is known", tone: "text-muted-foreground" },
   "os-unsupported":  { label: "OS not covered",   hint: "Inventory arrived, but no vulnerability feed covers this operating system's packages — the host is NOT assessed, which is why it is not shown as clean", tone: "text-amber-700 dark:text-amber-400" },
+  "no-software":     { label: "No software listed", hint: "Inventory arrived but listed no installed software — the package listing (dpkg/rpm, Get-Package, system_profiler) returned nothing, so nothing was checked. The agent's log says why", tone: "text-amber-700 dark:text-amber-400" },
 };
 
 function relTime(iso: string | null | undefined, nowMs: number): string {
@@ -263,8 +264,8 @@ function AgentHubPage() {
             sub={`${fleet.inventoryEnabled} enabled · ${fleet.inventoryReported} reported`}
             tone={fleet.inventoryEnabled === 0 && fleet.total > 0 ? "text-amber-600 dark:text-amber-400" : undefined} />
           <Stat testId="stat-assessed" label="Assessed" value={`${fleet.assessed}/${fleet.total}`}
-            sub={fleet.osUnsupported > 0
-              ? <span>{fleet.withFindings} with findings · <span className="text-amber-600 dark:text-amber-400">{fleet.osUnsupported} OS not covered</span></span>
+            sub={fleet.osUnsupported > 0 || fleet.noSoftware > 0
+              ? <span>{fleet.withFindings} with findings{fleet.osUnsupported > 0 && <> · <span className="text-amber-600 dark:text-amber-400">{fleet.osUnsupported} OS not covered</span></>}{fleet.noSoftware > 0 && <> · <span className="text-amber-600 dark:text-amber-400">{fleet.noSoftware} no software listed</span></>}</span>
               : `${fleet.withFindings} with findings`} />
           <Stat testId="stat-findings" label="Active findings" value={fleet.findings.total}
             sub={<SeverityChips f={fleet.findings} compact />}
@@ -282,8 +283,9 @@ function AgentHubPage() {
         <div className="flex items-start gap-2 rounded-md border border-amber-300/60 bg-amber-50 dark:bg-amber-950/30 p-3 text-sm" data-testid="notice-inventory-off">
           <AlertTriangle className="h-4 w-4 mt-0.5 text-amber-600 shrink-0" />
           <div>
-            <strong>No agent has asset inventory enabled</strong>, so no host is assessed for vulnerabilities. The capability is off by default;
-            enable it in an agent's config or its group template (Agents → configure), and findings appear after the next inventory interval.
+            <strong>No agent has asset inventory enabled</strong>, so no host is assessed for vulnerabilities. The capability is on by default, so it
+            has been switched off; enable it again in an agent's config or its group template (Agents → configure). An agent that has not sent an
+            inventory in the last day sends one a few minutes after it picks up the change.
           </div>
         </div>
       )}
@@ -405,7 +407,7 @@ function AgentHubPage() {
                         <TableCell>
                           {r.inventory ? (
                             <div className="text-xs">
-                              <div>{r.inventory.packages} packages · {r.inventory.dependencies} deps</div>
+                              <div>{r.inventory.packages} packages{r.inventory.packagesComplete === false && <span className="text-amber-600 dark:text-amber-400" title="The package listing was cut off on the agent (or exceeded the server's cap): what it shows is recorded, and nothing is marked fixed from it"> (partial)</span>} · {r.inventory.dependencies} deps</div>
                               <div className="text-muted-foreground">
                                 collected {relTime(r.inventory.collectedAt, nowMs)}
                                 {r.inventory.pendingAvailable === true && ` · ${r.inventory.pendingUpdates} pending update(s)`}

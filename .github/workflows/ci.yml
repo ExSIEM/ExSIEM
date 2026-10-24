@@ -1305,6 +1305,8 @@ jobs:
         run: npx tsx tests/agents-scan-for-vulnerabilities-from-the-first-day.test.ts
       - name: 'The dependency scan resolves nothing from a cut-short walk (and an empty list is never evidence, invariant 328), reads every pnpm package (v9 quoted scoped names, v5/v6 peer suffixes), skips Go module and gem caches'
         run: npx tsx tests/dependency-scan-trusts-only-a-finished-walk.test.ts
+      - name: 'A finding is marked fixed only by an inventory read whole: a listing cut off at its timeout or past the cap, a Mac without versions, a program without one, and the rescan of such a snapshot resolve nothing; the Agent Hub says No software listed / (partial) and counts NVD findings'
+        run: npx tsx tests/vulnerability-scans-resolve-only-what-they-assessed.test.ts
       - name: Windows event channels (cursor per channel, whitelisted specs, ship once, resume after restart, no Sysmon double-ship)
         run: npx tsx tests/agent-winlog-channels.test.ts
       - name: journald + macOS unified log (cursor resume, two queries because -u ANDs -p, overlap de-duplicated, absent tool is quiet)

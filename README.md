@@ -266,7 +266,11 @@ asset inventory — the installed packages the server matches against that data 
 day, and remembers when it last did, so a laptop shut down every evening or a
 server rebooted for patching is still assessed (it used to wait a full day of
 uptime, which such hosts never reached). Turn it off per agent or group under
-**Configure → Asset inventory**.
+**Configure → Asset inventory**. A finding is marked fixed only by an inventory
+that was read whole: a package listing cut off at its time limit, or a Mac
+inventory without versions, records what it shows and closes nothing, and the
+Agent Hub shows it as *(partial)* — or as **No software listed**, not
+"Assessed", when the listing returned nothing at all.
 
 A syslog sender with no Log Sources row is unauthenticated — UDP source
 addresses are trivially spoofed — so ExSIEM accepts unmatched senders only from

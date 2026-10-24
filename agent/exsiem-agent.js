@@ -4273,7 +4273,9 @@ async function scanInventory() {
     }
 
     enqueue({
-      message: `Asset inventory: ${data.packages.length} packages, ${data.ports.length} listening ports, ` +
+      message: `Asset inventory: ${data.packages.length} packages` +
+        (data.packagesComplete === false ? " (a partial list — the package listing was cut off; nothing will be marked fixed from it)" : "") +
+        `, ${data.ports.length} listening ports, ` +
         // Service accounts are now reported too (they used to be filtered out),
         // so name the login-capable subset rather than letting the total read as
         // if it had grown fivefold.
@@ -4288,6 +4290,7 @@ async function scanInventory() {
       category: "asset-inventory",
       metadata: {
         packageCount: data.packages.length,
+        packagesComplete: data.packagesComplete !== false,
         portCount: data.ports.length,
         userCount: data.users.length,
         pendingUpdates: data.patches.upgradable?.length ?? 0,
@@ -4305,6 +4308,10 @@ async function scanInventory() {
       hostname: config.hostname,
       operatingSystem: data.operatingSystem,
       packages: data.packages,
+      // false: a listing cut off at its timeout, the Mac's versionless pkgutil
+      // fallback, a list past the cap. The server records it and marks nothing
+      // fixed from it — a package the list never reached is not an uninstalled one.
+      packagesComplete: data.packagesComplete !== false,
       ports: data.ports,
       users: data.users,
       patches: data.patches,

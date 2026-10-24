@@ -50,6 +50,8 @@ export interface HostInventorySummary {
   pendingUpdates: number;
   /** Did the Windows Update Agent scan actually run (null: not a Windows host / unknown). */
   pendingAvailable: boolean | null;
+  /** The agent's packagesComplete as the route recorded it (null: an older agent or snapshot). */
+  packagesComplete?: boolean | null;
 }
 
 /** The scanner's active findings for one hostname, rolled up by storage. */
@@ -69,6 +71,7 @@ export interface HostFindingSummary {
   osv: number;
   osvDep: number;
   windowsUpdate: number;
+  nvd?: number;
 }
 
 export type AssessmentState =
@@ -76,7 +79,8 @@ export type AssessmentState =
   | "inventory-off"       // the capability is off: nothing to assess
   | "not-reported"        // enabled but no inventory snapshot has arrived yet
   | "never-connected"     // the agent has never checked in at all
-  | "os-unsupported";     // inventory arrived, but no feed covers this OS's packages
+  | "os-unsupported"      // inventory arrived, but no feed covers this OS's packages
+  | "no-software";        // inventory arrived listing no installed software: nothing was checked
 
 export interface AgentVulnerabilityRow {
   id: string;
@@ -98,6 +102,8 @@ export interface AgentVulnerabilityRow {
     dependencies: number;
     pendingUpdates: number;
     pendingAvailable: boolean | null;
+    /** false: the package list was partial (a listing cut off, over the cap) and resolved nothing. */
+    packagesComplete: boolean | null;
   } | null;
   assessment: AssessmentState;
   /** Why the OS-package path cannot assess this host, when that is the reason. */
@@ -114,7 +120,8 @@ export interface AgentVulnerabilityRow {
     maxCvss: number | null;
     lastScanAt: string | null;
     newLast7d: number;
-    bySource: { osv: number; "osv-dep": number; "windows-update": number };
+    /** nvd: installed Windows and macOS software matched against NVD — a Mac's only source. */
+    bySource: { osv: number; "osv-dep": number; "windows-update": number; nvd: number };
   };
 }
 
@@ -133,6 +140,8 @@ export interface AgentVulnerabilityStatus {
     inventoryReported: number;
     assessed: number;
     osUnsupported: number;
+    /** Inventories that listed no installed software, so nothing was checked. */
+    noSoftware: number;
     withFindings: number;
     hostsCritical: number;
     findings: { total: number; critical: number; high: number; medium: number; low: number; unknown: number; withCve: number; withFix: number };
@@ -197,7 +206,7 @@ export function assembleAgentVulnerabilityStatus(input: {
   const fleet: AgentVulnerabilityStatus["fleet"] = {
     total: Math.max(input.totalAgents, input.agents.length),
     online: 0, stale: 0, offline: 0, never: 0,
-    inventoryEnabled: 0, inventoryReported: 0, assessed: 0, osUnsupported: 0, withFindings: 0, hostsCritical: 0,
+    inventoryEnabled: 0, inventoryReported: 0, assessed: 0, osUnsupported: 0, noSoftware: 0, withFindings: 0, hostsCritical: 0,
     findings: { total: 0, critical: 0, high: 0, medium: 0, low: 0, unknown: 0, withCve: 0, withFix: 0 },
     lastScanAt: null,
   };
@@ -229,9 +238,16 @@ export function assembleAgentVulnerabilityStatus(input: {
     else if (!f && !coverage.covered && !isWindows && !isMac) {
       assessment = "os-unsupported";
       assessmentReason = coverage.reason;
+    } else if (!f && inv && n(inv.packages) === 0 && !(isWindows && inv.pendingAvailable === true)) {
+      // An inventory listing no software — dpkg/rpm, Get-Package or
+      // system_profiler returned nothing — checked nothing, and used to read
+      // "Assessed" with zero findings: a clean host. A Windows host whose
+      // Windows Update scan ran was assessed for its missing updates.
+      assessment = "no-software";
     } else assessment = "assessed";
     if (assessment === "assessed") fleet.assessed++;
     if (assessment === "os-unsupported") fleet.osUnsupported++;
+    if (assessment === "no-software") fleet.noSoftware++;
 
     const findings: AgentVulnerabilityRow["findings"] = {
       total: n(f?.total), critical: n(f?.critical), high: n(f?.high), medium: n(f?.medium), low: n(f?.low), unknown: n(f?.unknown),
@@ -239,7 +255,7 @@ export function assembleAgentVulnerabilityStatus(input: {
       maxCvss: f?.maxCvss == null ? null : Number(f.maxCvss),
       lastScanAt: toIso(f?.lastScanAt),
       newLast7d: n(f?.newLast7d),
-      bySource: { osv: n(f?.osv), "osv-dep": n(f?.osvDep), "windows-update": n(f?.windowsUpdate) },
+      bySource: { osv: n(f?.osv), "osv-dep": n(f?.osvDep), "windows-update": n(f?.windowsUpdate), nvd: n(f?.nvd) },
     };
     if (findings.total > 0) fleet.withFindings++;
     if (findings.critical > 0) fleet.hostsCritical++;
@@ -267,6 +283,7 @@ export function assembleAgentVulnerabilityStatus(input: {
         dependencies: n(inv.dependencies),
         pendingUpdates: n(inv.pendingUpdates),
         pendingAvailable: inv.pendingAvailable ?? null,
+        packagesComplete: typeof inv.packagesComplete === "boolean" ? inv.packagesComplete : null,
       } : null,
       assessment,
       assessmentReason,

@@ -923,6 +923,17 @@ restart the next run comes when it is due, so a host that is rebooted daily is
 still inventoried daily. The compliance assessment (SCA, below) is scheduled the
 same way. An inventory the server did not receive does not count as run.
 
+The inventory says whether its package list is **whole** (`packagesComplete`).
+A package listing gets 60 seconds; one cut off at that limit hands back only
+its first rows, and the list is then sent as `packagesComplete: false` — as is
+a list longer than the server's 6,000-package cap, and a Mac's fallback to
+`pkgutil --pkgs` (identifiers without versions) when `system_profiler` cannot
+be read. The server records every finding such a list shows and marks **none**
+fixed from it, because a package the list never reached is not an uninstalled
+one; the Agent Hub shows the inventory as *(partial)*. A program listed without
+a version keeps its findings open the same way. Get-Package runs without a
+shell in front of it, so its time limit stops PowerShell itself.
+
 ### Application-dependency scanning (SCA)
 
 `exsiem-deps.js` walks a configurable set of filesystem roots (`depScanPaths`,

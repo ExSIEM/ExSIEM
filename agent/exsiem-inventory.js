@@ -14,7 +14,7 @@
 
 const fs = require("fs");
 const os = require("os");
-const { execSync } = require("child_process");
+const { execSync, execFileSync } = require("child_process");
 const deps = require("./exsiem-deps");
 
 const PLATFORM = process.platform;
@@ -27,16 +27,48 @@ const PLATFORM = process.platform;
 // inventory is a few megabytes at most; 64 MiB is a ceiling, not a target.
 const EXEC_MAX_BUFFER = 64 * 1024 * 1024;
 
-function safeExec(cmd, timeout = 5000) {
+// A command's output, and whether it is the WHOLE output. A command killed at
+// its timeout (ETIMEDOUT/SIGTERM) or over the buffer (ENOBUFS) still hands back
+// what it printed so far — the first rows of a package list, with no sign that
+// the rest is missing. The server resolves a finding when a COMPLETE inventory
+// no longer lists the package, so a list cut off at row 400 closed the findings
+// of everything after it, on software still installed. A plain non-zero exit
+// is not a cut: yum check-update exits 100 when it finds updates.
+function wasCut(e) {
+  return !!(e && (e.signal || e.code === "ETIMEDOUT" || e.code === "ENOBUFS"));
+}
+
+function runCollector(cmd, timeout = 5000) {
   try {
-    return execSync(cmd, { encoding: "utf8", timeout, maxBuffer: EXEC_MAX_BUFFER });
+    return { out: execSync(cmd, { encoding: "utf8", timeout, maxBuffer: EXEC_MAX_BUFFER }), complete: true };
   } catch (e) {
     // Some tools (yum check-update, grep, etc.) exit non-zero on a
     // meaningful "found something" result — still use whatever stdout
     // they produced before treating this as a hard failure.
-    return (e && typeof e.stdout === "string") ? e.stdout : "";
+    return { out: (e && typeof e.stdout === "string") ? e.stdout : "", complete: !wasCut(e) };
   }
 }
+
+/** runCollector without a shell: the timeout kills the program itself, not a cmd.exe in front of it. */
+function runProgram(file, args, timeout) {
+  try {
+    return { out: execFileSync(file, args, { encoding: "utf8", timeout, maxBuffer: EXEC_MAX_BUFFER, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }), complete: true };
+  } catch (e) {
+    return { out: (e && typeof e.stdout === "string") ? e.stdout : "", complete: !wasCut(e) };
+  }
+}
+
+function safeExec(cmd, timeout = 5000) {
+  return runCollector(cmd, timeout).out;
+}
+
+// The route records at most this many packages (server/routes.ts
+// INVENTORY_PACKAGE_CAP); a collector that stops here says the list is partial.
+const PACKAGE_CAP = 6000;
+// How long a package listing may take. rpm on a slow disk and Get-Package on a
+// host with many MSI products take tens of seconds; the old 5 s and 15 s cut
+// both off, and the list that came back looked whole.
+const PACKAGE_LIST_TIMEOUT_MS = 60000;
 
 // ── Package-list parsers (pure: recorded tool output → [{name, version, …}]) ──
 //
@@ -134,42 +166,56 @@ function parseGetPackageCsv(text) {
   for (const raw of String(text || "").split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || line.startsWith("#TYPE") || /^"Name","Version"$/i.test(line)) continue;
-    const m = line.match(/^"((?:[^"]|"")*)","((?:[^"]|"")*)"$/);
+    // Windows PowerShell writes a $null Version as nothing at all — `"Name",` —
+    // not as "". Such a row was dropped, so the program vanished from the
+    // inventory and its findings were resolved as if it had been uninstalled.
+    const m = line.match(/^"((?:[^"]|"")*)",(?:"((?:[^"]|"")*)")?$/);
     if (!m) continue;
     const name = unquote(m[1]);
     if (!name) continue;
-    out.push({ name, version: unquote(m[2]) || null });
+    out.push({ name, version: m[2] === undefined ? null : (unquote(m[2]) || null) });
   }
   return out;
 }
 
-function collectPackages() {
+/**
+ * The installed packages, and whether the list is the whole of them. `complete`
+ * is false when a listing command was cut off (runCollector), the Mac fell back
+ * to pkgutil's versionless identifiers, or the list reached PACKAGE_CAP — the
+ * server then records what the list shows and resolves nothing from it.
+ * opts.timeoutMs overrides PACKAGE_LIST_TIMEOUT_MS (the gates use a short one).
+ */
+function collectPackagesDetailed(opts = {}) {
+  const timeout = opts.timeoutMs > 0 ? opts.timeoutMs : PACKAGE_LIST_TIMEOUT_MS;
+  const capped = (list, complete) => (list.length > PACKAGE_CAP
+    ? { packages: list.slice(0, PACKAGE_CAP), complete: false }
+    : { packages: list, complete });
   if (PLATFORM === "linux") {
     // \t and \n are dpkg-query's own escapes; an unknown virtual field prints
     // empty rather than failing, so a dpkg too old for ${source:Package} still
     // reports name and version.
-    let out = safeExec("dpkg-query -W -f='${Status}\\t${Package}\\t${Version}\\t${source:Package}\\t${source:Version}\\n' 2>/dev/null");
-    if (out.trim()) return parseDpkgPackages(out);
+    let run = runCollector("dpkg-query -W -f='${Status}\\t${Package}\\t${Version}\\t${source:Package}\\t${source:Version}\\n' 2>/dev/null", timeout);
+    if (run.out.trim()) return capped(parseDpkgPackages(run.out), run.complete);
     // %|EPOCH?{…}| prints the epoch only when the package has one, so the
     // version reads exactly as the advisory writes it.
-    out = safeExec("rpm -qa --qf '%{NAME}\\t%|EPOCH?{%{EPOCH}:}|%{VERSION}-%{RELEASE}\\t%{SOURCERPM}\\n' 2>/dev/null");
-    if (out.trim()) return parseRpmPackages(out);
+    run = runCollector("rpm -qa --qf '%{NAME}\\t%|EPOCH?{%{EPOCH}:}|%{VERSION}-%{RELEASE}\\t%{SOURCERPM}\\n' 2>/dev/null", timeout);
+    if (run.out.trim()) return capped(parseRpmPackages(run.out), run.complete);
     // Alpine: no dpkg, no rpm. apk's database is a plain text file, which is
     // what every scanner reads (no apk invocation needed).
     try {
-      if (fs.existsSync("/lib/apk/db/installed")) return parseApkInstalled(fs.readFileSync("/lib/apk/db/installed", "utf8"));
+      if (fs.existsSync("/lib/apk/db/installed")) return capped(parseApkInstalled(fs.readFileSync("/lib/apk/db/installed", "utf8")), true);
     } catch { /* unreadable: report nothing rather than guess */ }
-    return [];
+    return { packages: [], complete: true };
   }
   if (PLATFORM === "darwin") {
     // Installed APPLICATIONS with their versions. `pkgutil --pkgs` lists bundle
     // identifiers and no version at all, which is unmatchable: a vulnerability
     // feed keys on product AND version, so an inventory without versions can
     // only ever say "Chrome is installed", never "this Chrome is vulnerable".
-    const json = safeExec("system_profiler -json SPApplicationsDataType 2>/dev/null", 60000);
-    if (json.trim()) {
+    const run = runCollector("system_profiler -json SPApplicationsDataType 2>/dev/null", timeout);
+    if (run.out.trim()) {
       try {
-        const parsed = JSON.parse(json);
+        const parsed = JSON.parse(run.out);
         const apps = Array.isArray(parsed && parsed.SPApplicationsDataType) ? parsed.SPApplicationsDataType : [];
         const out = [];
         for (const app of apps) {
@@ -177,24 +223,30 @@ function collectPackages() {
           if (!name) continue;
           const version = typeof app.version === "string" && app.version.trim() ? app.version.trim() : null;
           out.push({ name, version });
-          if (out.length >= 2000) break;
         }
-        if (out.length > 0) return out;
+        if (out.length > 0) return capped(out, run.complete);
       } catch {
         // Fall through to the identifier list rather than reporting nothing.
       }
     }
+    // Identifiers without versions: a list of what is installed, never a
+    // statement that any of it is patched.
     const pkgs = safeExec("pkgutil --pkgs 2>/dev/null");
-    return pkgs.trim() ? pkgs.trim().split("\n").map((name) => ({ name, version: null })) : [];
+    return capped(pkgs.trim() ? pkgs.trim().split("\n").map((name) => ({ name, version: null })) : [], false);
   }
   if (PLATFORM === "win32") {
-    const out = safeExec(
-      'powershell -NoProfile -Command "Get-Package | Select-Object Name,Version | ConvertTo-Csv -NoTypeInformation"',
-      15000,
+    const run = runProgram(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", "Get-Package | Select-Object Name,Version | ConvertTo-Csv -NoTypeInformation"],
+      timeout,
     );
-    return parseGetPackageCsv(out);
+    return capped(parseGetPackageCsv(run.out), run.complete);
   }
-  return [];
+  return { packages: [], complete: true };
+}
+
+function collectPackages() {
+  return collectPackagesDetailed().packages;
 }
 
 function collectListeningPorts() {
@@ -474,10 +526,14 @@ function describeMacOs(_productName, productVersion, buildVersion, kernelRelease
 }
 
 function collectInventory() {
+  const pk = collectPackagesDetailed();
   return {
     hostname: os.hostname(),
     operatingSystem: osDescription(),
-    packages: collectPackages(),
+    packages: pk.packages,
+    // false: the list is part of what is installed (collectPackagesDetailed),
+    // and the server resolves nothing from it.
+    packagesComplete: pk.complete,
     ports: collectListeningPorts(),
     users: collectUsers(),
     patches: collectPatchStatus(),
@@ -488,6 +544,8 @@ function collectInventory() {
 module.exports = {
   collectInventory,
   collectPackages,
+  collectPackagesDetailed,
+  runCollector,
   collectListeningPorts,
   collectUsers,
   collectPatchStatus,

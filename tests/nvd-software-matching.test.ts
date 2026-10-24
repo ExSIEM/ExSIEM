@@ -354,7 +354,8 @@ async function main() {
 
     const scanner = readFileSync(join(ROOT, "server/vulnScanner.ts"), "utf8");
     ok(/if \(!isWindowsOrMac\) return null;/.test(scanner), "a host with an OSV ecosystem is left to runAssetScan");
-    ok(/if \(!scan\.truncated && !scan\.incomplete\) \{/.test(scanner),
+    // (…&& a complete inventory: tests/vulnerability-scans-resolve-only-what-they-assessed.test.ts)
+    ok(/if \(!scan\.truncated && !scan\.incomplete(?: && input\.packagesComplete !== false)?\) \{/.test(scanner),
       "nothing is resolved on a truncated or incomplete scan — a product never queried, or a feed that could not be read, is not evidence a host was fixed");
 
     const inv = readFileSync(join(ROOT, "agent/exsiem-inventory.js"), "utf8");

@@ -541,6 +541,12 @@ export interface SoftwareScanResult {
   unrecognised: number;
   /** Entries recognised but carrying no version, so no range can be evaluated. */
   versionless: number;
+  /**
+   * The products (CpeProduct labels) that appeared only without a version. Their
+   * findings were not re-assessed by this scan, so the caller must not resolve
+   * them — a product listed without a version is not a product that was fixed.
+   */
+  versionlessProducts: string[];
   /** True when the product list was capped for this scan. */
   truncated: boolean;
   /**
@@ -581,7 +587,7 @@ export async function matchInstalledSoftware(
   opts: { now?: () => number; sleep?: (ms: number) => Promise<void>; store?: NvdProductStore } = {},
 ): Promise<SoftwareScanResult> {
   const result: SoftwareScanResult = {
-    matches: [], recognised: 0, unrecognised: 0, versionless: 0, truncated: false, incomplete: false, skipped: false,
+    matches: [], recognised: 0, unrecognised: 0, versionless: 0, versionlessProducts: [], truncated: false, incomplete: false, skipped: false,
     source: null, asOf: null, productSources: [],
   };
   if (!Array.isArray(software) || software.length === 0) return result;
@@ -607,7 +613,11 @@ export async function matchInstalledSoftware(
     if (!product) { result.unrecognised++; continue; }
     result.recognised++;
     const version = String(sw?.version ?? "").trim();
-    if (!version) { result.versionless++; continue; }
+    if (!version) {
+      result.versionless++;
+      if (!result.versionlessProducts.includes(product.label)) result.versionlessProducts.push(product.label);
+      continue;
+    }
     const key = `${product.vendor}:${product.product}`;
     if (!byProduct.has(key)) byProduct.set(key, { product, installs: [] });
     byProduct.get(key)!.installs.push({ name: String(sw.name), version });

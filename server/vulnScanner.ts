@@ -110,6 +110,13 @@ export interface AssetScanInput {
   agentId?: string | null;
   operatingSystem?: string | null;
   packages: InventoryPackage[];
+  /**
+   * false: the list is PART of what is installed — a listing command the agent
+   * cut off at its timeout, a list over the route's cap. Its matches are
+   * recorded; nothing is resolved, because a package the list never reached is
+   * not a package that was fixed. Unset (an agent from before the flag): complete.
+   */
+  packagesComplete?: boolean;
 }
 
 // ── OS → OSV ecosystem mapping ───────────────────────────────────────────────
@@ -860,9 +867,9 @@ async function runAssetScanUnlocked(
     }
   }
 
-  // Anything active that a COMPLETE scan no longer sees is fixed/removed.
+  // Anything active that a COMPLETE scan of a COMPLETE list no longer sees is fixed/removed.
   let resolved = 0;
-  if (outcome.complete) {
+  if (outcome.complete && input.packagesComplete !== false) {
     for (const f of existing) {
       if (!matchedKeys.has(keyOf(f.vulnId, f.packageName))) {
         await storage.updateVulnerabilityFinding(f.id, { status: "resolved", lastSeen: now });
@@ -875,7 +882,7 @@ async function runAssetScanUnlocked(
     tenantId: input.tenantId, hostname: input.hostname, assetId: input.assetId ?? null, agentId: input.agentId ?? null,
   }, created, now);
 
-  vulnLog.info(`Vuln scan for ${input.hostname} (${ecosystem}): ${matchedKeys.size} active finding(s), ${created.length} new, ${resolved} resolved${outcome.complete ? "" : " — OSV incomplete, so nothing was resolved"}${outcome.via === "mirror" ? ` — answered from the local mirror as of ${outcome.mirrorAsOf?.toISOString() ?? "unknown"}${outcome.mirrorStale ? " (past its freshness window; manager is offline)" : ""}` : ""}`);
+  vulnLog.info(`Vuln scan for ${input.hostname} (${ecosystem}): ${matchedKeys.size} active finding(s), ${created.length} new, ${resolved} resolved${!outcome.complete ? " — OSV incomplete, so nothing was resolved" : input.packagesComplete === false ? " — the inventory's package list is partial, so nothing was resolved" : ""}${outcome.via === "mirror" ? ` — answered from the local mirror as of ${outcome.mirrorAsOf?.toISOString() ?? "unknown"}${outcome.mirrorStale ? " (past its freshness window; manager is offline)" : ""}` : ""}`);
   return matchedKeys.size;
 }
 
@@ -1061,7 +1068,9 @@ async function runDependencyScanUnlocked(
     tenantId: input.tenantId, hostname: input.hostname, assetId: input.assetId ?? null, agentId: input.agentId ?? null,
   }, created, now);
 
-  vulnLog.info(`Dependency scan for ${input.hostname}: ${matchedKeys.size} active finding(s) across ${byEcosystem.size} ecosystem(s)`);
+  // An ecosystem OSV could not answer was not assessed: "0 active" alone read
+  // as a clean host when api.osv.dev was unreachable.
+  vulnLog.info(`Dependency scan for ${input.hostname}: ${matchedKeys.size} active finding(s) across ${byEcosystem.size} ecosystem(s)${incompleteEcos.size > 0 ? ` — OSV could not be read for ${[...incompleteEcos].join(", ")}, so those were not assessed and nothing in them was resolved` : ""}${input.walkComplete === false ? " — the walk was cut short, so nothing was resolved" : ""}`);
   return matchedKeys.size;
 }
 
@@ -1270,6 +1279,8 @@ export interface SoftwareScanInput {
   operatingSystem?: string | null;
   /** The inventory's package list; on Windows and macOS this is installed software. */
   packages?: InventoryPackage[] | null;
+  /** false: a partial list — record, resolve nothing (AssetScanInput.packagesComplete). */
+  packagesComplete?: boolean;
 }
 
 /**
@@ -1304,6 +1315,12 @@ async function runSoftwareScanUnlocked(
   if (!isWindowsOrMac) return null;              // an OSV ecosystem host is runAssetScan's job
   const packages = Array.isArray(input.packages) ? input.packages : [];
   if (packages.length === 0) return null;        // no inventory is not a clean host
+  // An inventory with no versions at all assesses nothing. A Mac whose
+  // system_profiler output could not be read falls back to `pkgutil --pkgs`
+  // (bundle identifiers only); this used to match nothing, count as a complete
+  // scan and RESOLVE every NVD finding on the Mac — an active Chrome CVE
+  // disappeared because the inventory had lost its versions.
+  if (!packages.some((p) => String(p?.version ?? "").trim())) return null;
 
   const scan = await matchInstalledSoftware(
     packages.map((p) => ({ name: p.name, version: p.version })),
@@ -1367,8 +1384,13 @@ async function runSoftwareScanUnlocked(
   // some products were never queried; an incomplete one means the feed could
   // not be read for at least one. Either way those findings have not been
   // re-confirmed, and an unreachable feed is not evidence the host was fixed.
-  if (!scan.truncated && !scan.incomplete) {
+  if (!scan.truncated && !scan.incomplete && input.packagesComplete !== false) {
+    // A product the inventory listed WITHOUT a version was not re-assessed:
+    // its findings stand. A product absent from a versioned inventory was
+    // uninstalled, and its findings resolve.
+    const notReassessed = new Set(scan.versionlessProducts ?? []);
     for (const f of existing) {
+      if (notReassessed.has(f.packageName)) continue;
       if (!matchedKeys.has(keyOf(f.vulnId, f.packageName))) {
         await storage.updateVulnerabilityFinding(f.id, { status: "resolved", lastSeen: now });
       }
@@ -1385,6 +1407,6 @@ async function runSoftwareScanUnlocked(
   const dataNote = scan.source === "stale-store" ? `; NVD data is STALE — the stored copy read ${readAt}, NVD could not be asked`
     : scan.source === "store" ? `; NVD data from the local store, read ${readAt}`
     : "";
-  vulnLog.info(`Software scan for ${input.hostname}: ${matchedKeys.size} active finding(s) across ${scan.recognised} recognised product(s); ${scan.unrecognised} not in the CPE map, ${scan.versionless} without a version${scan.truncated ? ", product list truncated" : ""}${scan.incomplete ? ", feed incomplete so nothing was resolved" : ""}${dataNote}`);
+  vulnLog.info(`Software scan for ${input.hostname}: ${matchedKeys.size} active finding(s) across ${scan.recognised} recognised product(s); ${scan.unrecognised} not in the CPE map, ${scan.versionless} without a version${scan.truncated ? ", product list truncated" : ""}${scan.incomplete ? ", feed incomplete so nothing was resolved" : ""}${input.packagesComplete === false ? ", the inventory's package list is partial so nothing was resolved" : ""}${dataNote}`);
   return matchedKeys.size;
 }
