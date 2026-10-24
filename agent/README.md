@@ -923,6 +923,16 @@ restart the next run comes when it is due, so a host that is rebooted daily is
 still inventoried daily. The compliance assessment (SCA, below) is scheduled the
 same way. An inventory the server did not receive does not count as run.
 
+On Windows the installed software comes from `Get-Package` **and** the
+uninstall registry — the machine's, in both registry views, and every
+signed-in user's (`HKEY_USERS\<SID>\…\Uninstall`). The agent runs as SYSTEM,
+whose own hive is all `Get-Package` reads as "the current user", so the Chrome,
+Zoom, Slack, Teams or VS Code a user installed for themselves used to be
+missing. A user who is not signed in has no hive loaded; their per-user
+software is listed the next time an inventory runs while they are. Entries
+Windows hides, updates to another product and Windows updates are left out, and
+the listing is written as UTF-8 so a non-ASCII name arrives intact.
+
 The inventory says whether its package list is **whole** (`packagesComplete`).
 A package listing gets 60 seconds; one cut off at that limit hands back only
 its first rows, and the list is then sent as `packagesComplete: false` — as is
@@ -931,7 +941,8 @@ a list longer than the server's 6,000-package cap, and a Mac's fallback to
 be read. The server records every finding such a list shows and marks **none**
 fixed from it, because a package the list never reached is not an uninstalled
 one; the Agent Hub shows the inventory as *(partial)*. A program listed without
-a version keeps its findings open the same way. Get-Package runs without a
+a version keeps its findings open the same way, and a Windows list is partial
+when the registry listing came back empty or was cut off. Get-Package runs without a
 shell in front of it, so its time limit stops PowerShell itself.
 
 ### Application-dependency scanning (SCA)

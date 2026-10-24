@@ -178,6 +178,53 @@ function parseGetPackageCsv(text) {
   return out;
 }
 
+// Windows software installed for ONE user is invisible to Get-Package here:
+// the agent runs as SYSTEM, and Get-Package's Programs provider reads the
+// current user's hive — SYSTEM's own. A Chrome, Zoom, Slack, Teams or VS Code
+// a user installed for themselves (the default for each of those without an
+// administrator) lives under that user's HKEY_USERS\<SID> and was never
+// listed, so never assessed. This reads the uninstall keys every inventory tool
+// reads: the machine's, in both registry views, and every LOADED user hive. A
+// user who is not signed in has no hive loaded, and their per-user software is
+// not listed until they are. Entries Windows itself hides (SystemComponent),
+// updates to another product (ParentKeyName, ReleaseType) are left out. Output
+// is UTF-8 — Windows PowerShell otherwise writes the OEM code page, and a
+// non-ASCII name arrived mangled. Windows PowerShell 5.1 syntax only.
+const WINDOWS_UNINSTALL_SCRIPT = [
+  "$ErrorActionPreference = 'SilentlyContinue'",
+  "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false",
+  "$paths = @(",
+  "  'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',",
+  "  'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',",
+  "  'Registry::HKEY_USERS\\*\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'",
+  ")",
+  "Get-ItemProperty -Path $paths |",
+  "  Where-Object { $_.DisplayName -and -not $_.SystemComponent -and -not $_.ParentKeyName -and -not $_.ReleaseType } |",
+  "  Select-Object @{Name='Name';Expression={[string]$_.DisplayName}}, @{Name='Version';Expression={[string]$_.DisplayVersion}} |",
+  "  ConvertTo-Csv -NoTypeInformation",
+].join("\n");
+
+/** A script for powershell.exe -EncodedCommand: UTF-16LE, base64 — no quoting can break it. */
+function encodePowerShell(script) {
+  return Buffer.from(String(script), "utf16le").toString("base64");
+}
+
+/** Lists of {name, version} merged, each program once (case-insensitive name, same version). */
+function mergeInstalledSoftware(...lists) {
+  const seen = new Set();
+  const out = [];
+  for (const list of lists) {
+    for (const p of Array.isArray(list) ? list : []) {
+      if (!p || !p.name) continue;
+      const key = `${String(p.name).trim().toLowerCase()}\u0000${p.version || ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(p);
+    }
+  }
+  return out;
+}
+
 /**
  * The installed packages, and whether the list is the whole of them. `complete`
  * is false when a listing command was cut off (runCollector), the Mac fell back
@@ -187,10 +234,11 @@ function parseGetPackageCsv(text) {
  */
 function collectPackagesDetailed(opts = {}) {
   const timeout = opts.timeoutMs > 0 ? opts.timeoutMs : PACKAGE_LIST_TIMEOUT_MS;
+  const platform = opts.platform || PLATFORM;
   const capped = (list, complete) => (list.length > PACKAGE_CAP
     ? { packages: list.slice(0, PACKAGE_CAP), complete: false }
     : { packages: list, complete });
-  if (PLATFORM === "linux") {
+  if (platform === "linux") {
     // \t and \n are dpkg-query's own escapes; an unknown virtual field prints
     // empty rather than failing, so a dpkg too old for ${source:Package} still
     // reports name and version.
@@ -207,7 +255,7 @@ function collectPackagesDetailed(opts = {}) {
     } catch { /* unreadable: report nothing rather than guess */ }
     return { packages: [], complete: true };
   }
-  if (PLATFORM === "darwin") {
+  if (platform === "darwin") {
     // Installed APPLICATIONS with their versions. `pkgutil --pkgs` lists bundle
     // identifiers and no version at all, which is unmatchable: a vulnerability
     // feed keys on product AND version, so an inventory without versions can
@@ -234,13 +282,23 @@ function collectPackagesDetailed(opts = {}) {
     const pkgs = safeExec("pkgutil --pkgs 2>/dev/null");
     return capped(pkgs.trim() ? pkgs.trim().split("\n").map((name) => ({ name, version: null })) : [], false);
   }
-  if (PLATFORM === "win32") {
+  if (platform === "win32") {
     const run = runProgram(
       "powershell.exe",
       ["-NoProfile", "-NonInteractive", "-Command", "Get-Package | Select-Object Name,Version | ConvertTo-Csv -NoTypeInformation"],
       timeout,
     );
-    return capped(parseGetPackageCsv(run.out), run.complete);
+    // The uninstall registry of the machine AND of every signed-in user
+    // (WINDOWS_UNINSTALL_SCRIPT). A listing that came back empty or cut off is
+    // partial: the machine's own keys are never empty on Windows, and a
+    // per-user program missing from one inventory is not an uninstalled one.
+    const reg = runProgram(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(WINDOWS_UNINSTALL_SCRIPT)],
+      timeout,
+    );
+    const registry = parseGetPackageCsv(reg.out);
+    return capped(mergeInstalledSoftware(parseGetPackageCsv(run.out), registry), run.complete && reg.complete && registry.length > 0);
   }
   return { packages: [], complete: true };
 }
@@ -546,6 +604,9 @@ module.exports = {
   collectPackages,
   collectPackagesDetailed,
   runCollector,
+  WINDOWS_UNINSTALL_SCRIPT,
+  encodePowerShell,
+  mergeInstalledSoftware,
   collectListeningPorts,
   collectUsers,
   collectPatchStatus,

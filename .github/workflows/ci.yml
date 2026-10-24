@@ -1309,6 +1309,9 @@ jobs:
         run: npx tsx tests/vulnerability-scans-resolve-only-what-they-assessed.test.ts
       - name: 'Installed Windows/macOS software is matched to its own product, version and platform: an updater is not its product (Edge Update), Firefox ESR is firefox_esr, a build in parentheses is not the version, another platform''s CVE (target_sw, AND running-on) is not this host''s'
         run: npx tsx tests/installed-software-matches-its-own-product-and-platform.test.ts
+      # PowerShell (pwsh) is preinstalled on the hosted Ubuntu image: section 1 runs the registry script in it.
+      - name: 'A Windows agent lists software installed for each signed-in user (HKEY_USERS), not only the machine''s: the registry script run in PowerShell, merged with Get-Package, partial when the registry listing is empty or cut off'
+        run: npx tsx tests/windows-agents-list-software-installed-for-each-user.test.ts
       - name: Windows event channels (cursor per channel, whitelisted specs, ship once, resume after restart, no Sysmon double-ship)
         run: npx tsx tests/agent-winlog-channels.test.ts
       - name: journald + macOS unified log (cursor resume, two queries because -u ANDs -p, overlap de-duplicated, absent tool is quiet)

@@ -150,7 +150,8 @@ section("6. the command strings, and the wiring to the matcher");
     "rpm is asked for the epoch (only when the package has one) and the source RPM — pinned as text: rpm is not available where this runs");
   ok(/\/lib\/apk\/db\/installed/.test(src) && /parseApkInstalled\(fs\.readFileSync\("\/lib\/apk\/db\/installed"/.test(src),
     "Alpine's installed database is read — pinned as text: apk is not available where this runs");
-  ok(/return capped\(parseGetPackageCsv\(run\.out\), run\.complete\);/.test(src), "the Windows path goes through the CRLF-safe parser");
+  ok(/const registry = parseGetPackageCsv\(reg\.out\);/.test(src) && /mergeInstalledSoftware\(parseGetPackageCsv\(run\.out\), registry\)/.test(src),
+    "the Windows path goes through the CRLF-safe parser — Get-Package's list and the uninstall registry's both");
   ok(!/out\.trim\(\)\.split\("\\n"\)\.slice\(1\)/.test(src), "…and the old split-on-LF parser is gone");
 
   const scanner = readFileSync(join(ROOT, "server/vulnScanner.ts"), "utf8");
