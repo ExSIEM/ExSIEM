@@ -277,6 +277,11 @@ const ORACLE_JAVA_NAME = /^java(?:\s*\(tm\))?\s+(?:[5-8]\s+update\s+\d+|se\s+(?:
  */
 export const ALSO_FILED_UNDER: Readonly<Record<string, CpeProduct[]>> = {
   "oracle:jre": [{ vendor: "oracle", product: "jdk", label: "Oracle Java" }],
+  // Adobe's two tracks: Classic under acrobat / acrobat_reader, Continuous
+  // under acrobat_dc / acrobat_reader_dc (adobeTarget reads the one the build is on).
+  "adobe:acrobat": [{ vendor: "adobe", product: "acrobat_dc", label: "Adobe Acrobat" }],
+  "adobe:acrobat_reader": [{ vendor: "adobe", product: "acrobat_reader_dc", label: "Adobe Acrobat Reader" }],
+  "adobe:acrobat_reader_dc": [{ vendor: "adobe", product: "acrobat_reader", label: "Adobe Acrobat Reader" }],
 };
 const cpesOf = (product: CpeProduct): CpeProduct[] => [product, ...(ALSO_FILED_UNDER[productKeyOf(product)] ?? [])];
 
@@ -834,6 +839,7 @@ export function targetFor(sw: InstalledSoftware): InstallTarget | null {
   const named = cpeFor(sw?.name);
   if (!named) return null;
   if (productKeyOf(named) === "oracle:jre") return javaTarget(named, String(sw.name ?? ""), version);
+  if (ADOBE_TRACKED.has(productKeyOf(named))) return adobeTarget(named, version);
   const product = productForInstall(named, version);
   return { label: product.label, cpes: [product], version };
 }
@@ -914,6 +920,49 @@ function javaTarget(product: CpeProduct, name: string, version: string): Install
   const cpes = cpesOf(product);
   if (!release) return { label: product.label, cpes, version, unassessable: version !== "" };
   return { label: `${product.label} ${release.line}`, cpes, version: release.text, rules: { scheme: "oracle-java", editions: [] } };
+}
+
+// ── Adobe Acrobat and Reader ─────────────────────────────────────────────────
+
+const ADOBE_TRACKED = new Set(["adobe:acrobat", "adobe:acrobat_reader", "adobe:acrobat_reader_dc"]);
+
+/**
+ * The Adobe track a build is on, from its third segment: Continuous builds are
+ * 2xxxx (24.003.20180), Classic 3xxxx (20.005.30636, 24.001.30xxx). A version
+ * from before the tracks (Acrobat XI, 11.0.23, and earlier) is "legacy". Null:
+ * a version that places the build on no track.
+ */
+export function adobeTrackOf(version: string): "continuous" | "classic" | "legacy" | null {
+  const v = String(version ?? "").trim();
+  const m = v.match(/^(\d+)\.\d+\.(\d)\d{4}(?:\.\d+)?$/);
+  if (m) return m[2] === "2" ? "continuous" : m[2] === "3" ? "classic" : null;
+  const major = parseInt(v, 10);
+  return Number.isFinite(major) && major <= 11 && /^\d+(?:\.\d+)*$/.test(v) ? "legacy" : null;
+}
+
+/**
+ * An Acrobat or Reader install, matched on its own track. NVD files the
+ * Continuous track (Acrobat DC, Reader DC — monthly) as acrobat_dc /
+ * acrobat_reader_dc with sw_edition "continuous", and the Classic track
+ * (Acrobat 2017/2020/2024 — quarterly) as acrobat / acrobat_reader with
+ * sw_edition "classic". A display name does not say which ("Adobe Acrobat
+ * (64-bit)" is either; "Adobe Acrobat Reader - 64-bit" is usually Continuous),
+ * and the tracks' numbers overlap — a Classic 20.005.30636 sits inside the
+ * Continuous range 15.008.20082–25.001.20531 — so the build decides the CPE,
+ * and only entries for that track (or for none) apply. "Adobe Acrobat
+ * (64-bit)" used to reach adobe:acrobat, the Classic CPE, and a Continuous
+ * 24.x was never matched. Findings keep their names ("Adobe Acrobat", "Adobe
+ * Acrobat Reader"), so existing findings reconcile. A build on no track is
+ * matched to nothing and keeps its findings.
+ */
+function adobeTarget(product: CpeProduct, version: string): InstallTarget {
+  const track = adobeTrackOf(version);
+  if (!track) return { label: product.label, cpes: [], version, unassessable: version !== "" };
+  const both = cpesOf(product);
+  const classic = both.find((c) => !c.product.endsWith("_dc"))!;
+  if (track === "legacy") return { label: product.label, cpes: [classic], version };
+  if (track === "classic") return { label: product.label, cpes: [classic], version, rules: { editions: ["classic"] } };
+  return { label: product.label, cpes: [both.find((c) => c.product.endsWith("_dc"))!], version, rules: { editions: ["continuous"] } };
 }
 
 export interface SoftwareMatch extends NvdFinding {

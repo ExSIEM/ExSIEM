@@ -1867,6 +1867,22 @@ installed version, and the version the fix lands in where NVD names one.
   build and is not matched against an ordinary install; other vendors' OpenJDK
   builds (Temurin, Corretto, Zulu, Microsoft's) are not Oracle's and are not
   matched as Oracle Java.
+- **Adobe Acrobat and Reader, on their own track.** Adobe ships two tracks
+  with their own CPEs: **Continuous** (Acrobat DC and Reader DC, monthly —
+  builds `2xxxx`, `24.003.20180`) is `adobe:acrobat_dc` /
+  `adobe:acrobat_reader_dc` with `sw_edition` `continuous`, and **Classic**
+  (Acrobat 2017, 2020, 2024, quarterly — builds `3xxxx`, `20.005.30636`) is
+  `adobe:acrobat` / `adobe:acrobat_reader` with `sw_edition` `classic`. The
+  display name does not say which ("Adobe Acrobat (64-bit)" is either), and
+  the tracks' numbers overlap — a Classic `20.005.30636` sits inside the
+  Continuous range `15.008.20082`–`25.001.20531` — so the build's third
+  segment decides the CPE, and only entries for that track (or for no track)
+  apply. "Adobe Acrobat (64-bit)" used to be matched against the Classic CPE,
+  so a Continuous 24.x install was never matched. A version from before the
+  tracks (Acrobat XI, `11.0.23`) is matched against the original CPE; one that
+  places the build on no track (`24.003`) is matched to nothing and keeps its
+  findings. Findings are still named `Adobe Acrobat` and `Adobe Acrobat
+  Reader`.
 
 ### The local NVD store
 
