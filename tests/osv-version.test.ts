@@ -95,7 +95,11 @@ console.log("\n=== an OSV ecosystem string names the version ordering to use ===
     ["AlmaLinux:8", "rpm"], ["Rocky Linux:9", "rpm"], ["Red Hat:enterprise_linux:9::appstream", "rpm"],
     ["SUSE:Linux Enterprise Server 15 SP5", "rpm"], ["openSUSE:Leap 15.5", "rpm"], ["Mageia:9", "rpm"],
     ["openEuler:22.03-LTS", "rpm"], ["Azure Linux:3.0", "rpm"], ["rocky linux:8", "rpm"], [" Debian :12", "dpkg"],
-    ["npm", null], ["PyPI", null], ["Go", null], ["crates.io", null], ["Maven", null], ["Linux", null], ["GIT", null],
+    // Application ecosystems have orderings of their own now (server/osvAppVersion.ts,
+    // tests/osv-app-version.test.ts); the ones with none stay null.
+    ["npm", "semver"], ["PyPI", "pep440"], ["Go", "semver"], ["crates.io", "semver"], ["Maven", "maven"],
+    ["NuGet", "nuget"], ["RubyGems", "rubygems"], ["Packagist", "packagist"],
+    ["Linux", null], ["GIT", null], ["Hex", null], ["Pub", null], ["Hackage", null],
     ["", null], [":", null], [":Debian", null], ["   ", null],
     ["constructor", null], ["__proto__", null], ["toString", null], ["hasOwnProperty:1", null],
   ];

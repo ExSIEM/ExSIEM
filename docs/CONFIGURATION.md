@@ -1927,7 +1927,9 @@ Application dependencies are matched on **any** operating system: the
 lockfile's ecosystem (npm, PyPI, Maven, Go, RubyGems, Packagist, crates.io,
 NuGet) is what OSV keys on, not the host's distribution. So a CentOS host still
 gets dependency findings, and a host with findings is never marked "OS not
-covered" — something did assess it.
+covered" — something did assess it. They are answered from the manager's own
+mirror once it holds the ecosystem ([application dependencies from the mirror](#application-dependencies-from-the-mirror)),
+from `api.osv.dev` until then.
 
 ## Alerting on new vulnerabilities
 
@@ -2022,7 +2024,7 @@ directory working.
 
 What it keeps is deliberately small. A record becomes, per package and release,
 its version ranges and the CVE, severity and a short excerpt; withdrawn records
-are removed; an entry's explicit `versions` list is dropped when it has ranges
+are removed; a distribution entry's explicit `versions` list is dropped when it has ranges
 (OSV generates the list *from* the ranges — Debian's carries 6.5 million
 strings restating 188,000 ranges). All of Ubuntu is 7.8 GB expanded and 3.2
 million package entries, and the starter set keeps three of its releases.
@@ -2054,6 +2056,65 @@ a larger volume if `/tmp` is small — a sync that finds too little free space
 says so and downloads nothing). The import of all eight took 5 to 6 minutes on
 one core with a reader that stayed under 480 MB of memory; a real download is
 bound by the network, which was not timed.
+
+### Application dependencies from the mirror
+
+The same mirror answers an agent's **application dependencies** — the lockfiles
+its dependency scan reads — for npm, PyPI, Maven, Go, RubyGems, Packagist,
+crates.io and NuGet, so a manager that cannot reach `api.osv.dev` (air-gapped,
+offline, or an egress policy that does not allow it) still assesses them.
+`auto` adds every one of those ecosystems an agent's dependency scan has
+reported; name them yourself (`OSV_MIRROR_ECOSYSTEMS=auto,starter,npm,PyPI`) to
+download them before any agent reports one. Until an ecosystem's archive has
+finished, its dependencies are asked online as before.
+
+What makes this different from a distribution, and why it was not answered
+before:
+
+- **Each ecosystem has its own version order**, and a wrong order is a wrong
+  verdict: PyPI reads `3.2.0` as `3.2` (PEP 440), Maven puts `1.0-rc1` before
+  `1.0` and `7.4.0-ga1` after it, Composer reads `v5.4.21` as `5.4.21.0`,
+  RubyGems reads `1.0.0-rc1` as `1.0.0.pre.rc1`. Each is implemented from its
+  reference (`server/osvAppVersion.ts`) and checked against it — Python's
+  `packaging`, RubyGems' `Gem::Version`, Maven's `ComparableVersion`, Composer's
+  normaliser with PHP's `version_compare` — on version pairs from OSV's real
+  archives (`tests/osv-app-version.test.ts`); npm, Go and crates.io use SemVer
+  and NuGet its four-part SemVer, checked against their specifications and
+  OSV's own lists.
+- **A version is affected when it is listed or inside a range.** npm, Go and
+  crates.io type their ranges `SEMVER`, which the distribution rule did not
+  keep. PyPI, Maven, RubyGems, NuGet and Packagist list the affected versions
+  OSV enumerated from the package *registry*, not from the ranges — 27 % of
+  PyPI's range entries carry no list, and OSV lists versions outside its own
+  ranges (1,816 readable PyPI versions, 2,467 Packagist betas) — so for these
+  ecosystems both are kept and either is enough. "Listed" means equal in the
+  ecosystem's own order: a lockfile's `3.2.0` matches a listed `3.2`.
+- **Names are compared in canonical form**: PyPI by PEP 503 (`PyYAML`,
+  `pyyaml` and `py_yaml` are one name to PyPI, and OSV files them lower-case),
+  NuGet and Packagist without case. A Gemfile.lock's platform build
+  (`1.13.10-x86_64-linux`) is matched as the version it builds.
+
+A mirror holding these archives from before this release re-reads each of them
+once in full (its stored rows record which trimming rules made them); the
+distribution archives are not re-read.
+
+Measured on OSV's archives of 25 October 2026 (npm and PyPI as stored by a real
+sync; the others by the same trimming code over their files):
+
+| Archive | Download | Advisories | Package entries |
+|---|---:|---:|---:|
+| npm | 219 MB | 230,042 | 232,905 |
+| PyPI | 37 MB | 25,978 | 31,104 |
+| Go | 12.6 MB | 9,597 | 14,776 |
+| Packagist | 11 MB | 7,185 | 13,436 |
+| Maven | 10.4 MB | 7,086 | 13,014 |
+| RubyGems | 5.2 MB | 5,397 | 6,093 |
+| crates.io | 3.7 MB | 2,845 | 3,755 |
+| NuGet | 2.7 MB | 1,924 | 8,029 |
+
+npm's count is mostly OSV's malicious-package records (`MAL-…`), each of which
+affects every version of a package that should not be installed at all. npm and
+PyPI together came to 304 MB of PostgreSQL, indexes included.
 
 `auto` mirrors Red Hat and SUSE as whole families (a Red Hat host is identified as
 `Red Hat` with no product line to narrow it by), which is most of the entries

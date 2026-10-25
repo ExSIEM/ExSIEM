@@ -27,6 +27,8 @@
 import { createChildLogger } from "./logger";
 import { lookupKbs, type MsrcFetchLike } from "./msrcFeed";
 import { raiseVulnerabilityAlerts, type NewFinding } from "./vulnerabilityAlerts";
+import { canonicalPackageName } from "./osvAppVersion";
+import { compareVersions as compareSchemeVersions, schemeForEcosystem, versionInRanges } from "./osvVersion";
 import { matchInstalledSoftware, hostPlatformOf, type NvdFetchLike } from "./nvdFeed";
 import type { VulnerabilityFinding, InsertVulnerabilityFinding } from "@shared/schema";
 import type { MirrorAnswer } from "./osvMirrorLookup";
@@ -474,10 +476,18 @@ function extractSeverity(vuln: any): { severity: VulnMatch["severity"]; cvssScor
  * the base-name match remains the fallback — and when the host's release IS
  * listed but has no fix yet, that is the answer: null, not another release's.
  */
-function extractFixedIn(vuln: any, ecosystem: string, packageName: string): string | null {
+function extractFixedIn(vuln: any, ecosystem: string, packageName: string, installedVersion?: string): string | null {
+  // The fix in the installed version's OWN line first. An advisory that fixes
+  // several release lines carries one range each (qs: 6.10.3, 6.9.7, … 6.7.3),
+  // and "the first fixed event" told a qs 6.7.0 host to install 6.10.3 — a
+  // major upgrade it does not need, where 6.7.3 is the fix in its line.
+  const own = installedVersion ? fixedInContainingRange(vuln, ecosystem, packageName, installedVersion) : undefined;
+  if (own !== undefined) return own;
   const ecoLower = ecosystem.toLowerCase();
   const ecoBase = ecoLower.split(":")[0];
-  const pkgLower = packageName.toLowerCase();
+  // PyPI names compare by PEP 503 ("typing_extensions" is "typing-extensions"),
+  // others without case; canonicalPackageName is the identity for a distro.
+  const pkgLower = canonicalPackageName(ecosystem, packageName).toLowerCase();
   const firstFixed = (affected: any): string | null => {
     for (const range of Array.isArray(affected?.ranges) ? affected.ranges : []) {
       for (const event of Array.isArray(range?.events) ? range.events : []) {
@@ -491,7 +501,7 @@ function extractFixedIn(vuln: any, ecosystem: string, packageName: string): stri
   for (const affected of Array.isArray(vuln?.affected) ? vuln.affected : []) {
     const affEco = String(affected?.package?.ecosystem ?? "").toLowerCase();
     const affName = String(affected?.package?.name ?? "");
-    if (affName.toLowerCase() !== pkgLower) continue;
+    if (canonicalPackageName(ecosystem, affName).toLowerCase() !== pkgLower) continue;
     if (affEco === ecoLower || affEco.startsWith(`${ecoLower}:`)) {
       sawRelease = true;
       const fixed = firstFixed(affected);
@@ -502,6 +512,39 @@ function extractFixedIn(vuln: any, ecosystem: string, packageName: string): stri
     if (baseFallback === null) baseFallback = firstFixed(affected);
   }
   return sawRelease ? null : baseFallback;
+}
+
+/**
+ * The earliest fix after `version` in the range that contains it, for the
+ * host's release first and then its family; null when the containing range
+ * has no fix yet; undefined when no range contains the version (a version OSV
+ * only lists) or the ecosystem has no ordering — the caller then falls back to
+ * the first fixed event.
+ */
+function fixedInContainingRange(vuln: any, ecosystem: string, packageName: string, version: string): string | null | undefined {
+  const scheme = schemeForEcosystem(ecosystem);
+  if (!scheme || !version) return undefined;
+  const ecoLower = ecosystem.toLowerCase();
+  const ecoBase = ecoLower.split(":")[0];
+  const want = canonicalPackageName(ecosystem, packageName).toLowerCase();
+  const entries = (Array.isArray(vuln?.affected) ? vuln.affected : []).filter((a: any) =>
+    canonicalPackageName(ecosystem, String(a?.package?.name ?? "")).toLowerCase() === want);
+  const release = entries.filter((a: any) => { const e = String(a?.package?.ecosystem ?? "").toLowerCase(); return e === ecoLower || e.startsWith(`${ecoLower}:`); });
+  const family = entries.filter((a: any) => String(a?.package?.ecosystem ?? "").toLowerCase().split(":")[0] === ecoBase);
+  for (const group of [release, family]) {
+    for (const a of group) {
+      for (const range of Array.isArray(a?.ranges) ? a.ranges : []) {
+        if (!versionInRanges(scheme, version, [range])) continue;
+        const order = String(range?.type ?? "").toUpperCase() === "SEMVER" ? "semver" : scheme;
+        const fixes = (Array.isArray(range?.events) ? range.events : [])
+          .map((e: any) => (typeof e?.fixed === "string" ? e.fixed : null))
+          .filter((f: string | null): f is string => !!f && compareSchemeVersions(order, f, version) > 0)
+          .sort((x: string, y: string) => compareSchemeVersions(order, x, y));
+        return fixes[0] ?? null;
+      }
+    }
+  }
+  return undefined;
 }
 
 // ── OSV API queries ──────────────────────────────────────────────────────────
@@ -694,7 +737,7 @@ export async function scanPackagesDetailed(
           summary: typeof vuln.summary === "string" && vuln.summary
             ? vuln.summary
             : (typeof vuln.details === "string" ? vuln.details.slice(0, 500) : null),
-          fixedIn: extractFixedIn(vuln, ecosystem, pkg.name),
+          fixedIn: extractFixedIn(vuln, ecosystem, pkg.name, pkg.version),
         });
       }
       // One finding per CVE: a notice that only bundles CVEs this package
@@ -932,7 +975,7 @@ export function dependencyWalkComplete(dependencyScan: unknown, submitted: unkno
 }
 
 /** The set of OSV ecosystems endpoint dep-scan is allowed to query. */
-const APP_DEP_ECOSYSTEMS = new Set([
+export const APP_DEP_ECOSYSTEMS: ReadonlySet<string> = new Set([
   "npm", "PyPI", "Maven", "Go", "RubyGems", "Packagist", "crates.io", "NuGet",
 ]);
 

@@ -11,13 +11,26 @@
  * 7.8 GB → ~650 MB of JSON for ALL of Ubuntu, and a single release is a small
  * fraction of that.
  *
- * ONE DELIBERATE REDUCTION, stated so nobody has to rediscover it: when an
- * entry carries ECOSYSTEM ranges, its `versions` list is dropped. OSV generates
- * that list FROM the ranges (Debian's carries 6.5 million version strings that
- * restate 188,000 ranges), so keeping it would multiply the database several
- * times over for no information. An entry with no range at all keeps its list,
- * because there it IS the data. tests/osv-version.test.ts measures, against real
- * records, that every version an entry lists is inside its ranges.
+ * ONE DELIBERATE REDUCTION, stated so nobody has to rediscover it: when a
+ * DISTRIBUTION entry carries ECOSYSTEM ranges, its `versions` list is dropped.
+ * OSV generates that list FROM the ranges (Debian's carries 6.5 million version
+ * strings that restate 188,000 ranges), so keeping it would multiply the
+ * database several times over for no information. An entry with no range at
+ * all keeps its list, because there it IS the data. tests/osv-version.test.ts
+ * measures, against real records, that every version an entry lists is inside
+ * its ranges.
+ *
+ * APPLICATION ecosystems (npm, PyPI, Maven, Go, RubyGems, Packagist,
+ * crates.io, NuGet — server/osvAppVersion.ts) are kept differently, because
+ * their records are made differently: npm, Go and crates.io type their ranges
+ * SEMVER, which the distro rule dropped (the npm archive stored next to
+ * nothing), and PyPI, Maven, RubyGems, NuGet and Packagist list affected
+ * versions OSV enumerated from the package REGISTRY — not from the ranges, and
+ * not always inside them (measured: 1,816 readable PyPI versions and 2,467
+ * Packagist betas OSV lists outside their own ranges). So both are kept, and a
+ * version is affected when it is listed or inside a range. Their package names
+ * are stored in canonical form (PEP 503 for PyPI; NuGet and Packagist without
+ * case), so a lockfile's "PyYAML" finds the advisory filed as "pyyaml".
  *
  * WITHDRAWN advisories are removed, not stored: a record OSV has withdrawn must
  * stop producing findings, and "stored but flagged" would leave every reader to
@@ -32,6 +45,7 @@
 import { sql } from "drizzle-orm";
 import { db, withStartupDdlLock } from "./db";
 import { matchesAnyPrefix } from "./osvMirrorConfig";
+import { appSchemeForEcosystem, canonicalPackageName } from "./osvAppVersion";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("osv-mirror");
@@ -39,12 +53,12 @@ const log = createChildLogger("osv-mirror");
 // ── Reduction (pure) ───────────────────────────────────────────────────────────
 
 export interface MirrorRangeEvent { introduced?: string; fixed?: string; last_affected?: string; limit?: string }
-export interface MirrorRange { type: "ECOSYSTEM"; events: MirrorRangeEvent[] }
+export interface MirrorRange { type: "ECOSYSTEM" | "SEMVER"; events: MirrorRangeEvent[] }
 export interface TrimmedAffected {
   ecosystem: string;
   packageName: string;
   ranges: MirrorRange[];
-  /** Only when the entry has no ECOSYSTEM range: the explicit list is then the data. */
+  /** A distro entry: only when it has no ECOSYSTEM range. An application entry: whenever OSV lists them. */
   versions: string[] | null;
 }
 export interface TrimmedAdvisory {
@@ -81,8 +95,16 @@ const DISTRO_CVE_RE = /^[A-Z][A-Z0-9]*-(CVE-\d{4}-\d{4,})$/i;
  *   2  a security notice's CVEs are read from its UBUNTU-CVE-… / DEBIAN-CVE-…
  *      references (cveIdsOf), so the scanner can tell a USN from the per-CVE
  *      records it bundles and report each CVE once
+ *   3  application ecosystems keep SEMVER ranges and their version lists, and
+ *      their names in canonical form (the header). Only those archives are read
+ *      again: trimRevisionFor() — a distro archive's rows did not change, and
+ *      re-reading Ubuntu's 770 MB for nothing is not a migration.
  */
-export const TRIM_REVISION = 2;
+export const TRIM_REVISION = 3;
+/** The revision an archive's rows must have been trimmed under. */
+export function trimRevisionFor(archive: string): number {
+  return appSchemeForEcosystem(archive) ? TRIM_REVISION : 2;
+}
 const EVENT_KEYS = ["introduced", "fixed", "last_affected", "limit"] as const;
 
 function asObject(v: unknown): Record<string, unknown> | null {
@@ -119,11 +141,12 @@ export function cveIdsOf(raw: Record<string, unknown>): string[] {
   return [...out];
 }
 
-function trimRanges(raw: unknown): MirrorRange[] {
+function trimRanges(raw: unknown, keepSemver: boolean): MirrorRange[] {
   const out: MirrorRange[] = [];
   for (const r of Array.isArray(raw) ? raw : []) {
     const range = asObject(r);
-    if (!range || String(range.type ?? "").toUpperCase() !== "ECOSYSTEM" || !Array.isArray(range.events)) continue;
+    const type = String(range?.type ?? "").toUpperCase();
+    if (!range || !(type === "ECOSYSTEM" || (keepSemver && type === "SEMVER")) || !Array.isArray(range.events)) continue;
     const events: MirrorRangeEvent[] = [];
     for (const e of range.events.slice(0, MAX_EVENTS_PER_RANGE)) {
       const ev = asObject(e);
@@ -135,7 +158,7 @@ function trimRanges(raw: unknown): MirrorRange[] {
       }
       if (Object.keys(kept).length > 0) events.push(kept);
     }
-    if (events.length > 0) out.push({ type: "ECOSYSTEM", events });
+    if (events.length > 0) out.push({ type: type as MirrorRange["type"], events });
   }
   return out;
 }
@@ -206,11 +229,13 @@ export function trimAdvisory(rawIn: unknown, prefixes: readonly string[], archiv
     const entry = asObject(a);
     const pkg = asObject(entry?.package);
     const ecosystem = shortString(pkg?.ecosystem, MAX_FIELD);
-    const packageName = shortString(pkg?.name, MAX_FIELD);
-    if (!entry || !ecosystem || !packageName || !matchesAnyPrefix(ecosystem, prefixes)) continue;
-    const ranges = trimRanges(entry.ranges);
+    const rawName = shortString(pkg?.name, MAX_FIELD);
+    if (!entry || !ecosystem || !rawName || !matchesAnyPrefix(ecosystem, prefixes)) continue;
+    const app = appSchemeForEcosystem(ecosystem) !== null;
+    const packageName = app ? canonicalPackageName(ecosystem, rawName) : rawName;
+    const ranges = trimRanges(entry.ranges, app);
     let versions: string[] | null = null;
-    if (ranges.length === 0 && Array.isArray(entry.versions)) {
+    if ((ranges.length === 0 || app) && Array.isArray(entry.versions)) {
       versions = entry.versions.filter((v): v is string => typeof v === "string" && v.length > 0 && v.length <= MAX_FIELD).slice(0, MAX_VERSIONS_PER_ENTRY);
       if (versions.length === 0) versions = null;
     }

@@ -36,7 +36,7 @@ import {
   dropBundledNotices, withoutHeadersOfAForeignKernel, scanPackagesDetailed, runAssetScan, clearVulnCaches,
   type FetchLike, type VulnFindingStore, type InventoryPackage,
 } from "../server/vulnScanner";
-import { cveIdsOf, TRIM_REVISION } from "../server/osvMirrorStore";
+import { cveIdsOf, TRIM_REVISION, trimRevisionFor } from "../server/osvMirrorStore";
 
 process.env.OSV_MIRROR_ENABLED = "false"; // the scanner sections ask the fake OSV below, never a mirror in the database
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -185,7 +185,8 @@ if (!process.env.DATABASE_URL) {
   try {
     const T0 = new Date("2026-10-07T06:00:00Z");
     await run(T0);
-    ok((await state())?.trimRevision === TRIM_REVISION && (await cves()).length === 2, `a first sync stores the notice's CVEs and records revision ${TRIM_REVISION}`);
+    // A distro archive's rows are revision 2 (revision 3 changed only application ecosystems: trimRevisionFor).
+    ok((await state())?.trimRevision === trimRevisionFor("Ubuntu") && trimRevisionFor("Ubuntu") === 2 && (await cves()).length === 2, `a first sync stores the notice's CVEs and records revision ${trimRevisionFor("Ubuntu")}`);
     // Pretend the rows came from the old rules: no CVEs, revision 0.
     await db.execute(sql`UPDATE osv_mirror_advisories SET cve_ids = '{}' WHERE archive = ${A}`);
     await db.execute(sql`UPDATE osv_mirror_state SET trim_revision = 0 WHERE archive = ${A}`);
@@ -194,7 +195,7 @@ if (!process.env.DATABASE_URL) {
     const a1 = r1.archives.find((a) => a.archive === A);
     ok(a1?.outcome === "synced" && a1.mode === "full" && calls.some((c) => c.endsWith("/all.zip")),
       `inside the cadence, an archive trimmed under revision 0 is read again IN FULL (${a1?.outcome}/${a1?.mode}: ${calls.join(", ")})`);
-    ok((await cves()).length === 2 && (await state())?.trimRevision === TRIM_REVISION, "…its notice now carries its CVEs, and the state says which rules made it");
+    ok((await cves()).length === 2 && (await state())?.trimRevision === trimRevisionFor("Ubuntu"), "…its notice now carries its CVEs, and the state says which rules made it");
     calls.length = 0;
     const r2 = await run(new Date(T0.getTime() + 2 * 3_600_000));
     ok(r2.archives.find((a) => a.archive === A)?.outcome === "fresh" && calls.length === 0, "…once: the next run is fresh again, with no request");

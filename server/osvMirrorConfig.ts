@@ -169,7 +169,7 @@ export const FIRST_TICK_MS = 45_000;
  * still arriving. Hosts the fleet actually runs jump the queue.
  */
 const ARCHIVE_WEIGHT: Record<string, number> = {
-  alpine: 1, "rocky linux": 2, almalinux: 3, opensuse: 4, suse: 5, "red hat": 6, debian: 7, ubuntu: 9,
+  alpine: 1, "rocky linux": 2, almalinux: 3, opensuse: 4, suse: 5, "red hat": 6, debian: 7, npm: 8, ubuntu: 9,
 };
 export function orderArchives(archives: readonly string[], fleetArchives: ReadonlySet<string>): string[] {
   const weight = (a: string) => ARCHIVE_WEIGHT[a.toLowerCase()] ?? 5;

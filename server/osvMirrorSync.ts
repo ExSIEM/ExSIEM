@@ -49,14 +49,14 @@ import { db, pool } from "./db";
 import { createChildLogger } from "./logger";
 import { openZip, type ZipArchive } from "./lib/zipArchive";
 import {
-  applyAdvisoryBatch, classifyAdvisory, ensureOsvMirrorSchema, pruneArchive, readMirrorStates, recountArchive, writeMirrorState, TRIM_REVISION,
+  applyAdvisoryBatch, classifyAdvisory, ensureOsvMirrorSchema, pruneArchive, readMirrorStates, recountArchive, writeMirrorState, trimRevisionFor,
   type MirrorStateRow, type TrimmedAdvisory,
 } from "./osvMirrorStore";
 import {
   archiveForEcosystem, effectivePrefixes, FIRST_TICK_MS, matchesAnyPrefix, orderArchives, readOsvMirrorConfig, RETRY_BACKOFF_MS, type OsvMirrorConfig,
 } from "./osvMirrorConfig";
 import { clearMirrorStateMemo } from "./osvMirrorLookup";
-import { mapOsToEcosystem } from "./vulnScanner";
+import { APP_DEP_ECOSYSTEMS, mapOsToEcosystem } from "./vulnScanner";
 
 const log = createChildLogger("osv-mirror");
 
@@ -134,6 +134,20 @@ export async function fleetEcosystemsFromDb(): Promise<string[]> {
   for (const r of res.rows ?? []) {
     const eco = mapOsToEcosystem(String(r.operating_system ?? ""));
     if (eco) out.add(eco);
+  }
+  // The application ecosystems the fleet's dependency scans report (npm, PyPI,
+  // …): auto mode mirrors them too, so a manager that cannot reach api.osv.dev
+  // still assesses the lockfiles its agents send.
+  const deps: any = await db.execute(sql`
+    SELECT DISTINCT d->>'ecosystem' AS ecosystem
+    FROM network_assets na,
+         jsonb_array_elements(CASE WHEN jsonb_typeof(na.metadata->'dependencies') = 'array' THEN na.metadata->'dependencies' ELSE '[]'::jsonb END) d
+    WHERE na.metadata ? 'dependencies'
+    LIMIT 50
+  `);
+  for (const r of deps.rows ?? []) {
+    const eco = String(r.ecosystem ?? "");
+    if (APP_DEP_ECOSYSTEMS.has(eco)) out.add(eco);
   }
   return [...out];
 }
@@ -443,8 +457,8 @@ export async function syncArchive(
   force: boolean,
   freeBytes: (dir: string) => Promise<number> = statfsFree,
 ): Promise<ArchiveReport> {
-  // Rows trimmed under older rules are read again in full, once (TRIM_REVISION).
-  const retrim = !!state && (state.trimRevision ?? 0) < TRIM_REVISION;
+  // Rows trimmed under older rules are read again in full, once (trimRevisionFor).
+  const retrim = !!state && (state.trimRevision ?? 0) < trimRevisionFor(archive);
   const due = !state || !state.syncedAt || force || retrim
     || now.getTime() - state.syncedAt.getTime() >= cfg.syncIntervalHours * 3_600_000
     || prefixesGrew(state.prefixes, prefixes);
@@ -473,7 +487,7 @@ export async function syncArchive(
     const counts = await recountArchive(archive);
     const watermark = out.watermarkMs > 0 ? new Date(Math.max(out.watermarkMs, state?.watermark?.getTime() ?? 0)) : (state?.watermark ?? null);
     await writeMirrorState(archive, {
-      syncedAt: now, watermark, mode, prefixes, lastError: null, trimRevision: TRIM_REVISION,
+      syncedAt: now, watermark, mode, prefixes, lastError: null, trimRevision: trimRevisionFor(archive),
       advisoryCount: counts.advisories, affectedCount: counts.affected,
       ...(upstream ? { upstreamModified: upstream } : {}),
     });
@@ -579,7 +593,7 @@ export async function importDirectory(cfg: OsvMirrorConfig, prefixes: string[], 
       }
       const signature = `import:${info.size}:${Math.floor(info.mtimeMs)}`;
       const prior = states.find((s) => s.archive.toLowerCase() === archive.toLowerCase());
-      if (prior?.upstreamModified === signature && !prefixesGrew(prior.prefixes, mine) && (prior.trimRevision ?? 0) >= TRIM_REVISION) {
+      if (prior?.upstreamModified === signature && !prefixesGrew(prior.prefixes, mine) && (prior.trimRevision ?? 0) >= trimRevisionFor(archive)) {
         reports.push({ archive, outcome: "fresh", detail: `${name} was already imported` });
         continue;
       }
@@ -592,7 +606,7 @@ export async function importDirectory(cfg: OsvMirrorConfig, prefixes: string[], 
       const asOfMs = out.watermarkMs > 0 ? Math.min(out.watermarkMs, now.getTime()) : 0;
       await writeMirrorState(archive, {
         syncedAt: asOfMs > 0 ? new Date(asOfMs) : null, watermark: asOfMs > 0 ? new Date(out.watermarkMs) : null,
-        mode: "import", prefixes: mine, lastError: null, upstreamModified: signature, trimRevision: TRIM_REVISION,
+        mode: "import", prefixes: mine, lastError: null, upstreamModified: signature, trimRevision: trimRevisionFor(archive),
         advisoryCount: counts.advisories, affectedCount: counts.affected,
       });
       reports.push({ archive, outcome: "synced", mode: "import", records: out.records, stored: out.stored, removed: out.removed, skipped: out.skipped, asOf: asOfMs > 0 ? new Date(asOfMs).toISOString() : undefined, detail: name });

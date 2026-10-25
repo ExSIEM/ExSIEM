@@ -952,8 +952,11 @@ per-platform defaults above) looking for **lockfiles** — the resolved, pinned
 dependency manifests package managers write — and reports each dependency as
 `{name, version, ecosystem}` on the inventory POST (`dependencies` field,
 separate from OS `packages`). The server groups them by ecosystem and matches
-each against OSV.dev, producing findings with source `osv-dep` alongside the
-OS-package (`osv`) findings. Off by default; enable via `enableDepScan`. This
+each against OSV, producing findings with source `osv-dep` alongside the
+OS-package (`osv`) findings — answered from the manager's own OSV mirror once
+it holds the ecosystem, so an offline or air-gapped manager assesses them too
+(`docs/CONFIGURATION.md`, "Application dependencies from the mirror"), and from
+api.osv.dev until then. Off by default; enable via `enableDepScan`. This
 is endpoint SCA of the *code* deployed on a host — most agents don't do it.
 
 Ecosystems and lockfiles supported (OSV ecosystem in parentheses):

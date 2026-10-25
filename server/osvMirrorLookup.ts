@@ -12,7 +12,10 @@
  *   - the ecosystem is one the last COMPLETED sync of its archive covered
  *     (a release added to the configuration is not trusted until it has been
  *     downloaded — an empty table must never read as "no vulnerabilities");
- *   - the host's package version scheme is one we can order (dpkg, rpm, apk);
+ *   - the ecosystem's versions are ones we can order: dpkg, rpm and apk for
+ *     distribution packages (server/osvVersion.ts), and for application
+ *     dependencies npm, Go and crates.io (SemVer), PyPI (PEP 440), Maven,
+ *     RubyGems, NuGet and Packagist (server/osvAppVersion.ts);
  *   - that archive finished a sync within OSV_MIRROR_MAX_AGE_HOURS — or the
  *     manager is offline (EXSIEM_OFFLINE), where the mirror is the only source
  *     there is and an old answer, labelled with its date, beats none.
@@ -23,7 +26,10 @@
  * for that package name, in an ecosystem equal to or extending the host's
  * ("Ubuntu:22.04" matches "Ubuntu:22.04:LTS"), either lists the version or has
  * an ECOSYSTEM range containing it under that ecosystem's own version ordering
- * (server/osvVersion.ts). The answer is shaped like the OSV records the online
+ * (server/osvVersion.ts). For an application ecosystem a SEMVER range counts
+ * too, "lists" means equal under the ecosystem's ordering ("3.2.0" is PyPI's
+ * "3.2"), and names are compared in canonical form (canonicalPackageName:
+ * PEP 503 for PyPI). The answer is shaped like the OSV records the online
  * path reads, so the scanner's severity, CVE and fixed-in extraction is the
  * SAME code for both sources.
  *
@@ -31,7 +37,8 @@
  *
  * #StumpIndustriesLLC;)
  */
-import { schemeForEcosystem, versionInRanges, type VersionScheme } from "./osvVersion";
+import { compareVersions, isAppScheme, schemeForEcosystem, versionInRanges, type VersionScheme } from "./osvVersion";
+import { canonicalCandidateVersion, canonicalPackageName } from "./osvAppVersion";
 import {
   readAffected, readAdvisories, readMirrorStates,
   type AffectedRow, type AdvisoryRow, type MirrorStateRow,
@@ -96,11 +103,16 @@ export function advisoriesAffecting(
   rows: readonly AffectedRow[],
 ): string[] {
   const ids = new Set<string>();
+  const app = isAppScheme(scheme);
+  const name = app ? canonicalPackageName(ecosystem, candidate.name) : candidate.name;
+  const version = app ? canonicalCandidateVersion(ecosystem, candidate.version) : candidate.version;
   for (const row of rows) {
-    if (row.packageName !== candidate.name || ids.has(row.advisoryId)) continue;
+    if (row.packageName !== name || ids.has(row.advisoryId)) continue;
     if (!ecosystemMatchesPrefix(row.ecosystem, ecosystem)) continue;
-    const listed = Array.isArray(row.versions) && (row.versions as unknown[]).includes(candidate.version);
-    if (listed || versionInRanges(scheme, candidate.version, row.ranges)) ids.add(row.advisoryId);
+    const list = Array.isArray(row.versions) ? (row.versions as unknown[]) : [];
+    const listed = list.includes(version)
+      || (app && list.some((v) => typeof v === "string" && compareVersions(scheme, version, v) === 0));
+    if (listed || versionInRanges(scheme, version, row.ranges)) ids.add(row.advisoryId);
   }
   return [...ids];
 }
@@ -164,8 +176,10 @@ export async function lookupMirror(
     // are kept, so a host with thousands of packages never holds every candidate
     // entry of the distribution in memory at once (a kernel source package alone
     // carries thousands of entries).
+    // Application names are stored in canonical form (osvMirrorStore), so they are read that way.
+    const lookupName = (n: string) => (isAppScheme(decision.scheme) ? canonicalPackageName(ecosystem, n) : n);
     const byName = new Map<string, number[]>();
-    candidates.forEach((c, i) => { const l = byName.get(c.name); if (l) l.push(i); else byName.set(c.name, [i]); });
+    candidates.forEach((c, i) => { const k = lookupName(c.name); const l = byName.get(k); if (l) l.push(i); else byName.set(k, [i]); });
     const names = [...byName.keys()];
     const hits: string[][] = candidates.map(() => []);
     const entriesByAdvisory = new Map<string, AffectedRow[]>();

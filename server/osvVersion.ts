@@ -60,7 +60,13 @@
  * #StumpIndustriesLLC;)
  */
 
-export type VersionScheme = "dpkg" | "rpm" | "apk";
+import { appSchemeForEcosystem, compareAppVersions, parsesAs, type AppVersionScheme } from "./osvAppVersion";
+
+/** The distro orderings here, and the application-dependency ones in server/osvAppVersion.ts. */
+export type VersionScheme = "dpkg" | "rpm" | "apk" | AppVersionScheme;
+const DISTRO_SCHEMES: ReadonlySet<string> = new Set(["dpkg", "rpm", "apk"]);
+/** An application-dependency ordering (npm, PyPI, Maven, …), as opposed to a distro package ordering. */
+export const isAppScheme = (s: VersionScheme): s is AppVersionScheme => !DISTRO_SCHEMES.has(s);
 
 /** OSV ecosystem family name (lower case, text before the first ":") -> scheme. */
 const FAMILY_SCHEME: Readonly<Record<string, VersionScheme>> = {
@@ -84,13 +90,16 @@ const FAMILY_SCHEME: Readonly<Record<string, VersionScheme>> = {
  * Which ordering applies to an OSV `affected[].package.ecosystem` string.
  * The part before the first ":" names the family; the release after it
  * ("22.04:LTS", "v3.18", "enterprise_linux:9::appstream") is ignored. Anything
- * that is not a distro package ecosystem (npm, PyPI, Go, Linux, GIT, ...) is null.
+ * that is neither a distro package ecosystem nor an application ecosystem with an
+ * ordering in server/osvAppVersion.ts (npm, PyPI, Maven, Go, RubyGems, Packagist,
+ * crates.io, NuGet) — Linux, GIT, Hex, Pub, … — is null.
  */
 export function schemeForEcosystem(osvEcosystem: string): VersionScheme | null {
   if (typeof osvEcosystem !== "string") return null;
   const colon = osvEcosystem.indexOf(":");
   const family = (colon < 0 ? osvEcosystem : osvEcosystem.slice(0, colon)).trim().toLowerCase();
-  return Object.prototype.hasOwnProperty.call(FAMILY_SCHEME, family) ? FAMILY_SCHEME[family] : null;
+  if (Object.prototype.hasOwnProperty.call(FAMILY_SCHEME, family)) return FAMILY_SCHEME[family];
+  return appSchemeForEcosystem(osvEcosystem);
 }
 
 // ── character classes ────────────────────────────────────────────────────────
@@ -522,6 +531,8 @@ export function compareVersions(scheme: VersionScheme, a: string, b: string): -1
     case "dpkg": return compareDpkg(x, y);
     case "rpm": return compareRpm(x, y);
     case "apk": return compareApk(x, y);
+    case "semver": case "pep440": case "maven": case "nuget": case "rubygems": case "packagist":
+      return compareAppVersions(scheme, x, y);
     default: return lexical(x, y);
   }
 }
@@ -565,10 +576,16 @@ function usableEvents(events: unknown): RangeEvent[] {
 /** OSV's `introduced: "0"` means "from the first release", whatever the scheme thinks of "0". */
 const isBeginning = (e: RangeEvent): boolean => e.kind === "introduced" && e.value.trim() === "0";
 
-function inEcosystemRange(scheme: VersionScheme, version: string, range: unknown): boolean {
+function inEcosystemRange(schemeIn: VersionScheme, version: string, range: unknown): boolean {
   if (typeof range !== "object" || range === null || Array.isArray(range)) return false;
   const r = range as { type?: unknown; events?: unknown };
-  if (typeof r.type !== "string" || r.type.toUpperCase() !== "ECOSYSTEM") return false;
+  const type = typeof r.type === "string" ? r.type.toUpperCase() : "";
+  // A SEMVER range is ordered by SemVer whatever the ecosystem (OSV schema);
+  // distro records carry none, and are evaluated exactly as before.
+  if (type !== "ECOSYSTEM" && !(type === "SEMVER" && isAppScheme(schemeIn))) return false;
+  const scheme: VersionScheme = type === "SEMVER" ? "semver" : schemeIn;
+  // A version this ordering cannot read is never placed inside a range.
+  if (isAppScheme(scheme) && !parsesAs(scheme, version)) return false;
   const events = usableEvents(r.events);
   events.sort((x, y) => {
     const bx = isBeginning(x);
@@ -595,8 +612,10 @@ function inEcosystemRange(scheme: VersionScheme, version: string, range: unknown
 /**
  * Is `version` inside any of `ranges` (an OSV `affected[].ranges` array)?
  *
- * Only ECOSYSTEM ranges are evaluated: a GIT or SEMVER range cannot be tested
- * against a distro package version. Events are sorted by version and walked
+ * ECOSYSTEM ranges are evaluated in the ecosystem's ordering, and for an
+ * application ecosystem a SEMVER range in SemVer's; a GIT range never is (it
+ * names commits), and a SEMVER range is never tested against a distro package
+ * version. Events are sorted by version and walked
  * once, OSV's own algorithm: `introduced` at or below the version turns
  * affected on, `fixed` or `limit` at or below it turns it off, `last_affected`
  * below it turns it off. Because the walk visits every event, a range of

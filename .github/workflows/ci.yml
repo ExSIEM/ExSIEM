@@ -1305,6 +1305,8 @@ jobs:
         run: npx tsx tests/agents-scan-for-vulnerabilities-from-the-first-day.test.ts
       - name: 'The dependency scan resolves nothing from a cut-short walk (and an empty list is never evidence, invariant 328), reads every pnpm package (v9 quoted scoped names, v5/v6 peer suffixes), skips Go module and gem caches'
         run: npx tsx tests/dependency-scan-trusts-only-a-finished-walk.test.ts
+      - name: 'Dependency version orderings agree with each ecosystem''s own implementation (PEP 440 = packaging, RubyGems = Gem::Version, Maven = ComparableVersion, Packagist = Composer + version_compare) on version pairs from OSV''s real archives; SemVer and NuGet by their specifications'
+        run: npx tsx tests/osv-app-version.test.ts
       - name: 'A finding is marked fixed only by an inventory read whole: a listing cut off at its timeout or past the cap, a Mac without versions, a program without one, and the rescan of such a snapshot resolve nothing; the Agent Hub says No software listed / (partial) and counts NVD findings'
         run: npx tsx tests/vulnerability-scans-resolve-only-what-they-assessed.test.ts
       - name: 'Installed Windows/macOS software is matched to its own product, version and platform: an updater is not its product (Edge Update), Firefox ESR is firefox_esr, a build in parentheses is not the version, another platform''s CVE (target_sw, AND running-on) is not this host''s'
@@ -3563,6 +3565,8 @@ jobs:
         run: npx tsx tests/osv-mirror-sync.test.ts
       - name: 'Linux findings name each CVE once (a USN or DSA that only bundles per-CVE records is not a second finding) and kernel CVEs need the kernel that runs (no headers of a foreign kernel: containers, WSL2); a mirror trimmed under older rules is read again once'
         run: npx tsx tests/linux-findings-without-duplicates-or-a-foreign-kernel.test.ts
+      - name: 'An agent''s npm, PyPI, Maven, Go, RubyGems, Packagist, crates.io and NuGet dependencies are assessed from the mirror with no network (OSV''s own records; SEMVER ranges and registry version lists kept; canonical names; auto mode mirrors what the fleet reports)'
+        run: npx tsx tests/dependency-scans-work-offline-from-the-mirror.test.ts
       - name: Local OSV mirror — a scan answered locally gives the findings the online lookup would, and falls back online when it cannot
         run: npx tsx tests/osv-mirror-lookup.test.ts
       - name: Local OSV mirror — the status and sync routes are role-gated, and the scheduler runs on the cluster leader only

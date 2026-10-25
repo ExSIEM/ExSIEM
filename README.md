@@ -258,7 +258,10 @@ finished, its hosts are checked online as before. Budget the disk
 ([docs/CONFIGURATION.md](docs/CONFIGURATION.md#the-local-vulnerability-data-mirror)
 has the sizes), set `OSV_MIRROR_ENABLED=false` to switch it off, and on an
 air-gapped install (`--offline`) nothing is fetched — copy the archives to
-`/var/lib/exsiem/osv-import`.
+`/var/lib/exsiem/osv-import`. Agents' application dependencies (npm, PyPI, Maven, Go,
+RubyGems, Packagist, crates.io, NuGet) are checked from the same mirror: `auto`
+downloads each ecosystem an agent's dependency scan reports (npm is the large one,
+219 MB), so a manager that cannot reach `api.osv.dev` still assesses them.
 
 **Every agent checks its own host for vulnerabilities from the first day.** The
 asset inventory — the installed packages the server matches against that data — is
