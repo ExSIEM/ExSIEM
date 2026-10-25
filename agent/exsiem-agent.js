@@ -29,6 +29,7 @@ const dgram = require("dgram");
 const { StringDecoder } = require("string_decoder");
 const sca = require("./exsiem-sca");
 const inventory = require("./exsiem-inventory");
+const depsLib = require("./exsiem-deps");
 const { scheduleCatchUp } = require("./exsiem-schedule");
 const { createSpool } = require("./exsiem-spool");
 const { createRootcheck } = require("./exsiem-rootcheck");
@@ -1071,6 +1072,8 @@ function clearManagedIntervals() {
 // They run soon after start when due, and the last completed run is kept on
 // disk (agent/exsiem-schedule.js).
 const SCHEDULE_STATE_PATH = path.join(process.cwd(), "agent-schedule-state.json");
+// The lockfiles of the last finished dependency walk the server received.
+const DEPS_STATE_PATH = path.join(process.cwd(), "agent-deps-state.json");
 const catchUpSchedules = new Map();
 function setCatchUpSchedule(key, fn, ms) {
   cancelCatchUpSchedule(key);
@@ -4267,9 +4270,14 @@ async function scanInventory() {
     // Application-dependency (SCA) scan — only when enabled. Walks deployed
     // code roots for lockfiles (no code execution, no installs). Bounded and
     // never throws; a failure just yields an empty dependency list.
-    let depResult = { dependencies: [], truncated: false, stats: {}, warnings: [] };
+    let depResult = { dependencies: [], truncated: false, stats: {}, warnings: [], lockfiles: [] };
+    let removedApps = [];
     if (config.enableDepScan) {
       depResult = inventory.collectDependencies({ roots: config.depScanPaths, platform: PLATFORM });
+      // A finished walk compares its lockfiles with the last finished walk the
+      // server received: an ecosystem whose every lockfile is gone from disk is
+      // a removed app (exsiem-deps.js removedEcosystems).
+      if (!depResult.truncated) removedApps = depsLib.removedEcosystems(depsLib.readDepsState(DEPS_STATE_PATH), depResult.lockfiles);
     }
 
     enqueue({
@@ -4320,11 +4328,16 @@ async function scanInventory() {
       // Whether the dependency walk finished. A walk that hit its directory,
       // file or time budget lists only part of the host; the server must not
       // read a dependency it never reached as one that was removed.
-      dependencyScan: config.enableDepScan ? { truncated: !!depResult.truncated } : undefined,
+      // removed: ecosystems whose every lockfile from the last finished walk is
+      // gone from disk — the only way a removed app's findings close.
+      dependencyScan: config.enableDepScan ? { truncated: !!depResult.truncated, removed: removedApps } : undefined,
       // Cloud identity for the network-asset record (region/account/role NAME —
       // never credentials). Omitted on a non-cloud host / when the module is off.
       cloudMetadata: (config.enableCloudMetadata && cloudMeta.isActive()) ? cloudMeta.getContext() : undefined,
     });
+    // Only once the server has it: a walk recorded but never delivered would
+    // hide a removal from the next comparison.
+    if (config.enableDepScan && !depResult.truncated) depsLib.writeDepsState(DEPS_STATE_PATH, depResult.lockfiles);
     return true;
   } catch (err) {
     console.warn("[inventory] Scan failed:", err.message);

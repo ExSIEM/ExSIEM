@@ -1305,6 +1305,8 @@ jobs:
         run: npx tsx tests/agents-scan-for-vulnerabilities-from-the-first-day.test.ts
       - name: 'The dependency scan resolves nothing from a cut-short walk (and an empty list is never evidence, invariant 328), reads every pnpm package (v9 quoted scoped names, v5/v6 peer suffixes), skips Go module and gem caches'
         run: npx tsx tests/dependency-scan-trusts-only-a-finished-walk.test.ts
+      - name: 'A removed app''s dependency findings close on the agent''s evidence that every lockfile that listed them is gone from disk (looked up by path, from a finished walk) — and an ecosystem merely absent from a list still resolves nothing (invariant 328)'
+        run: npx tsx tests/a-removed-apps-dependency-findings-close.test.ts
       - name: 'Dependency version orderings agree with each ecosystem''s own implementation (PEP 440 = packaging, RubyGems = Gem::Version, Maven = ComparableVersion, Packagist = Composer + version_compare) on version pairs from OSV''s real archives; SemVer and NuGet by their specifications'
         run: npx tsx tests/osv-app-version.test.ts
       - name: 'A finding is marked fixed only by an inventory read whole: a listing cut off at its timeout or past the cap, a Mac without versions, a program without one, and the rescan of such a snapshot resolve nothing; the Agent Hub says No software listed / (partial) and counts NVD findings'

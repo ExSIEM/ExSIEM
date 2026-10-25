@@ -960,6 +960,15 @@ export interface DependencyScanInput {
    *              therefore stay open until resolved by hand.
    */
   walkComplete?: boolean;
+  /**
+   * Ecosystems the agent reports REMOVED, from a finished walk: every lockfile
+   * that listed them on its previous finished walk is gone from disk
+   * (agent/exsiem-deps.js removedEcosystems; removedDependencyEcosystems()
+   * reads the claim). Their findings resolve. This is positive evidence named
+   * by path — never the absence of an ecosystem from the list, which stays no
+   * evidence at all (invariant 328).
+   */
+  removedEcosystems?: string[];
 }
 
 /**
@@ -972,6 +981,22 @@ export interface DependencyScanInput {
 export function dependencyWalkComplete(dependencyScan: unknown, submitted: unknown, accepted: number): boolean | undefined {
   if (!dependencyScan || typeof dependencyScan !== "object" || typeof (dependencyScan as any).truncated !== "boolean") return undefined;
   return !(dependencyScan as any).truncated && accepted === (Array.isArray(submitted) ? submitted.length : 0);
+}
+
+/**
+ * The ecosystems an inventory's dependencyScan reports removed, for
+ * DependencyScanInput.removedEcosystems — only from a walk the agent finished,
+ * only real dependency ecosystems, only with the lockfile paths that are gone.
+ */
+export function removedDependencyEcosystems(dependencyScan: unknown): string[] {
+  const d = dependencyScan as any;
+  if (!d || typeof d !== "object" || d.truncated !== false || !Array.isArray(d.removed)) return [];
+  const out = new Set<string>();
+  for (const r of d.removed.slice(0, 20)) {
+    if (r && typeof r.ecosystem === "string" && APP_DEP_ECOSYSTEMS.has(r.ecosystem)
+      && Array.isArray(r.lockfiles) && r.lockfiles.some((p: unknown) => typeof p === "string" && p.length > 0)) out.add(r.ecosystem);
+  }
+  return [...out];
 }
 
 /** The set of OSV ecosystems endpoint dep-scan is allowed to query. */
@@ -1095,9 +1120,18 @@ async function runDependencyScanUnlocked(
   // all of its own open app-dependency findings by submitting a junk-ecosystem
   // (or version-less) dependency list — a vuln-visibility evasion.
   const scannedEcos = new Set(byEcosystem.keys());
+  // A removed app: the agent says, from a finished walk, that every lockfile of
+  // this ecosystem is gone from disk. Never inferred from absence.
+  const removedEcos = new Set(input.walkComplete === true ? (input.removedEcosystems ?? []).filter((e) => !scannedEcos.has(e)) : []);
+  let removedResolved = 0;
   for (const f of existing) {
     if (input.walkComplete === false) break;   // a cut-short walk confirms nothing gone
     const feco = (f as any).packageEcosystem ?? "";
+    if (removedEcos.has(feco)) {
+      await storage.updateVulnerabilityFinding(f.id, { status: "resolved", lastSeen: now });
+      removedResolved++;
+      continue;
+    }
     // Skip resolving findings for an ecosystem that wasn't assessed, or whose
     // scan didn't complete.
     if (!scannedEcos.has(feco) || incompleteEcos.has(feco)) continue;
@@ -1113,7 +1147,7 @@ async function runDependencyScanUnlocked(
 
   // An ecosystem OSV could not answer was not assessed: "0 active" alone read
   // as a clean host when api.osv.dev was unreachable.
-  vulnLog.info(`Dependency scan for ${input.hostname}: ${matchedKeys.size} active finding(s) across ${byEcosystem.size} ecosystem(s)${incompleteEcos.size > 0 ? ` — OSV could not be read for ${[...incompleteEcos].join(", ")}, so those were not assessed and nothing in them was resolved` : ""}${input.walkComplete === false ? " — the walk was cut short, so nothing was resolved" : ""}`);
+  vulnLog.info(`Dependency scan for ${input.hostname}: ${matchedKeys.size} active finding(s) across ${byEcosystem.size} ecosystem(s)${incompleteEcos.size > 0 ? ` — OSV could not be read for ${[...incompleteEcos].join(", ")}, so those were not assessed and nothing in them was resolved` : ""}${input.walkComplete === false ? " — the walk was cut short, so nothing was resolved" : ""}${removedResolved > 0 ? ` — ${removedResolved} resolved because the agent reports every ${[...removedEcos].join("/")} lockfile removed from disk` : ""}`);
   return matchedKeys.size;
 }
 

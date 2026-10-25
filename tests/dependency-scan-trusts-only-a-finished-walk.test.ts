@@ -112,7 +112,7 @@ console.log("\n1. a finding is resolved only by a walk that finished");
 console.log("\n2. the agent sends whether its walk finished, and the route acts on it");
 {
   const agent = read("agent/exsiem-agent.js");
-  ok(/dependencyScan: config\.enableDepScan \? \{ truncated: !!depResult\.truncated \} : undefined,/.test(agent),
+  ok(/dependencyScan: config\.enableDepScan \? \{ truncated: !!depResult\.truncated[^}]*\} : undefined,/.test(agent),
     "the agent's inventory carries dependencyScan.truncated when the dependency scan is on");
   const routes = read("server/routes.ts");
   const at = routes.indexOf('app.post("/api/agents/inventory"');
@@ -128,8 +128,8 @@ console.log("\n2. the agent sends whether its walk finished, and the route acts 
   // the scan is handed the recorded answer.
   ok(/dependencies: depList, dependenciesComplete: dependencyWalkComplete\(dependencyScan, dependencies, depList\.length\),/.test(route),
     "…the route records it on the inventory snapshot");
-  ok(/if \(depList\.length > 0\) \{\s*runDependencyScan\(\{[\s\S]{0,200}walkComplete: metadata\.dependenciesComplete,/.test(route),
-    "…and passes it to the scan, which it still runs only for a non-empty list (an empty one is never evidence)");
+  ok(/if \(depList\.length > 0 \|\| removedDependencyEcosystems\(dependencyScan\)\.length > 0\) \{[^\n]*\s*runDependencyScan\(\{[\s\S]{0,200}walkComplete: metadata\.dependenciesComplete,/.test(route),
+    "…and passes it to the scan, which it runs for an empty list only with the agent's removal report (tests/a-removed-apps-dependency-findings-close.test.ts) — an empty list alone is never evidence");
 }
 
 // ───────────────────────── 3. the walker says when it stopped, and skips caches

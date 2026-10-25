@@ -319,6 +319,74 @@ const LOCKFILE_PARSERS = {
   "packages.lock.json": parseDotnetPackagesLock,
 };
 
+// filename → the OSV ecosystem it pins. Every lockfile a walk passes is recorded
+// with it, parsed or not: removedEcosystems() must never read a lockfile it
+// could not parse as one that is gone.
+const LOCKFILE_ECOSYSTEM = {
+  "package-lock.json": "npm", "npm-shrinkwrap.json": "npm", "yarn.lock": "npm", "pnpm-lock.yaml": "npm",
+  "requirements.txt": "PyPI", "poetry.lock": "PyPI", "Pipfile.lock": "PyPI",
+  "Cargo.lock": "crates.io", "Gemfile.lock": "RubyGems", "composer.lock": "Packagist",
+  "go.mod": "Go", "go.sum": "Go", "gradle.lockfile": "Maven", "packages.lock.json": "NuGet",
+};
+
+// ── A removed app ───────────────────────────────────────────────────────────
+//
+// The server never reads an ecosystem ABSENT from a dependency list as removed
+// (security-regression invariant 328): an empty or junk list from a broken or
+// compromised agent would otherwise clear every finding it has. So a removed
+// app's findings used to stay open until someone closed them by hand. What
+// closes them now is positive evidence, from a FINISHED walk: every lockfile
+// that listed the ecosystem on the previous finished walk was looked up again,
+// by its exact path, and the filesystem said it does not exist (ENOENT). A
+// lockfile that is still there but unreadable, a walk cut short, or a first
+// walk with nothing to compare against says nothing is removed.
+
+/**
+ * The ecosystems whose every lockfile from the previous finished walk is gone
+ * from disk. `previous` and `current` are [{path, ecosystem}]; an ecosystem
+ * that still has a lockfile now is not removed (its packages are reconciled the
+ * ordinary way). statFn throws ENOENT/ENOTDIR for a path that is gone.
+ */
+function removedEcosystems(previous, current, statFn = fs.statSync) {
+  const still = new Set((Array.isArray(current) ? current : []).map((l) => l && l.ecosystem));
+  const before = new Map();
+  for (const l of Array.isArray(previous) ? previous : []) {
+    if (!l || typeof l.path !== "string" || !l.path || typeof l.ecosystem !== "string" || !l.ecosystem) continue;
+    if (!before.has(l.ecosystem)) before.set(l.ecosystem, []);
+    before.get(l.ecosystem).push(l.path);
+  }
+  const out = [];
+  for (const [ecosystem, paths] of before) {
+    if (still.has(ecosystem)) continue;
+    let gone = paths.length > 0;
+    for (const p of paths) {
+      try { statFn(p); gone = false; break; } catch (e) {
+        if (!e || (e.code !== "ENOENT" && e.code !== "ENOTDIR")) { gone = false; break; }
+      }
+    }
+    if (gone) out.push({ ecosystem, lockfiles: paths.slice(0, 20) });
+  }
+  return out;
+}
+
+/** The lockfiles of the last finished walk the server received ([] when none, or the file is damaged). */
+function readDepsState(statePath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    return Array.isArray(parsed && parsed.lockfiles) ? parsed.lockfiles.filter((l) => l && typeof l.path === "string" && typeof l.ecosystem === "string") : [];
+  } catch { return []; }
+}
+
+/** Record a finished walk's lockfiles once the server has them (tmp + rename, mode 0600). */
+function writeDepsState(statePath, lockfiles) {
+  try {
+    const tmp = `${statePath}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ savedAt: new Date().toISOString(), lockfiles: (lockfiles || []).slice(0, 5000) }), { mode: 0o600 });
+    fs.renameSync(tmp, statePath);
+    return true;
+  } catch { return false; }
+}
+
 // ── Default roots per platform ──────────────────────────────────────────────
 function defaultRoots(platform) {
   if (platform === "win32") return ["C:\\inetpub\\wwwroot", "C:\\Apps", "C:\\Users"];
@@ -332,7 +400,8 @@ function defaultRoots(platform) {
  *
  * opts: { roots?, platform?, maxDeps?, maxFiles?, maxDirs?, maxDepth?,
  *         timeBudgetMs?, now? }  (now() injectable for tests)
- * Returns: { dependencies, truncated, stats, warnings } — never throws.
+ * Returns: { dependencies, truncated, stats, warnings, lockfiles } — never throws.
+ * `lockfiles` is every lockfile the walk passed, [{path, ecosystem}].
  */
 function collectDependencies(opts = {}) {
   const platform = opts.platform || process.platform;
@@ -349,6 +418,7 @@ function collectDependencies(opts = {}) {
   const warnings = [];
   const seen = new Set();            // dedup key -> ecosystem|name|version
   const dependencies = [];
+  const lockfiles = [];
   const stats = { roots: roots.slice(), dirsScanned: 0, filesParsed: 0, pomSkipped: 0, durationMs: 0 };
   let truncated = false;
 
@@ -414,6 +484,7 @@ function collectDependencies(opts = {}) {
         warnings.push(`skipped unpinned pom.xml (no resolved lockfile) in ${dir}`);
       }
       for (const name of names) {
+        if (LOCKFILE_ECOSYSTEM[name] && lockfiles.length < 5000) lockfiles.push({ path: path.join(dir, name), ecosystem: LOCKFILE_ECOSYSTEM[name] });
         if (name === "go.sum" && names.has("go.mod")) continue;
         const parser = LOCKFILE_PARSERS[name];
         if (parser) parseFile(path.join(dir, name), parser);
@@ -440,12 +511,16 @@ function collectDependencies(opts = {}) {
   }
 
   stats.durationMs = now() - started;
-  return { dependencies, truncated, stats, warnings };
+  return { dependencies, truncated, stats, warnings, lockfiles };
 }
 
 module.exports = {
   collectDependencies,
   defaultRoots,
+  removedEcosystems,
+  readDepsState,
+  writeDepsState,
+  LOCKFILE_ECOSYSTEM,
   // parsers exported for unit testing
   parseNpmLock,
   parseYarnLock,

@@ -146,7 +146,7 @@ import { registerInvestigatorRoutes } from "./investigatorRoutes";
 import { registerPurpleTeamRoutes } from "./purpleTeamRoutes";
 import { reparseSecurityLogs, reparseClickHouse } from "./reparseEngine";
 import { registerBreachLikelihoodRoutes } from "./breachLikelihoodEngine";
-import { runAssetScan, runDependencyScan, runWindowsUpdateScan, runSoftwareScan, dependencyWalkComplete } from "./vulnScanner";
+import { runAssetScan, runDependencyScan, runWindowsUpdateScan, runSoftwareScan, dependencyWalkComplete, removedDependencyEcosystems } from "./vulnScanner";
 import { buildVulnerabilityReport, renderVulnerabilityReportCsv, renderVulnerabilityReportJson, renderVulnerabilityReportPdf, vulnerabilityReportFilename, vulnerabilityReportRows, VULN_REPORT_CSV_COLUMNS } from "./vulnerabilityReport";
 import { handleForensicExportRequest } from "./forensicExporter";
 import { detectAndNormalize, autoNormalizeMany } from "./autoLogNormalizer";
@@ -7146,13 +7146,13 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
 
       // Application-dependency (npm/PyPI/Maven/…) CVE correlation — separate "osv-dep"
       // namespace; a cut-short walk resolves nothing (dependencyWalkComplete).
-      if (depList.length > 0) {
+      if (depList.length > 0 || removedDependencyEcosystems(dependencyScan).length > 0) {   // an empty list is evidence only with the agent's removal report
         runDependencyScan({
           tenantId: agent.tenantId,
           assetId,
           hostname: targetHostname,
           agentId: agent.id,
-          dependencies: depList, walkComplete: metadata.dependenciesComplete,
+          dependencies: depList, walkComplete: metadata.dependenciesComplete, removedEcosystems: removedDependencyEcosystems(dependencyScan),
         }, storage).catch((err: any) => {
           routeLog.error(`Dependency scan failed for ${targetHostname}: ${err?.message ?? String(err)}`, { stack: err?.stack });
         });

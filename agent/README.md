@@ -991,6 +991,16 @@ Honest limits — read before enabling:
   dependencies (cap 5000), and wall-clock time are all capped; a truncated
   result is flagged. A malformed or oversized lockfile is skipped with a
   warning — the collector never throws into the ingest path.
+- **A removed app's findings close on evidence, not on absence.** The agent
+  keeps the lockfiles of its last finished walk the server received in
+  `agent-deps-state.json`. On the next finished walk, an ecosystem whose
+  every lockfile from that walk is gone from disk — each looked up again by
+  its exact path, and the filesystem says it does not exist — is reported
+  removed, with the paths, and the server resolves that ecosystem's findings.
+  A lockfile that is still there but unreadable, a walk cut short, or the
+  first walk after install reports nothing removed. An ecosystem that is
+  merely missing from a list is never evidence: an empty or junk list
+  resolves nothing.
 
 ### Windows: missing security updates (KB → CVE through MSRC)
 

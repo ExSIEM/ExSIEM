@@ -261,7 +261,9 @@ air-gapped install (`--offline`) nothing is fetched — copy the archives to
 `/var/lib/exsiem/osv-import`. Agents' application dependencies (npm, PyPI, Maven, Go,
 RubyGems, Packagist, crates.io, NuGet) are checked from the same mirror: `auto`
 downloads each ecosystem an agent's dependency scan reports (npm is the large one,
-219 MB), so a manager that cannot reach `api.osv.dev` still assesses them.
+219 MB), so a manager that cannot reach `api.osv.dev` still assesses them. A removed
+app's dependency findings close on the agent's next full walk, once it has
+confirmed every lockfile that listed them is gone.
 
 **Every agent checks its own host for vulnerabilities from the first day.** The
 asset inventory — the installed packages the server matches against that data — is
