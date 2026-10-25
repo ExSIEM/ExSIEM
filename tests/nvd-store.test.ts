@@ -53,7 +53,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import {
-  CPE_MAP, clearNvdCache, curatedProducts, fetchProductDetailed, matchInstalledSoftware, nvdEnabled, nvdMinRequestGapMs,
+  CPE_MAP, OS_PRODUCTS, clearNvdCache, curatedProducts, fetchProductDetailed, matchInstalledSoftware, nvdEnabled, nvdMinRequestGapMs,
   productKeyOf, type NvdFetchLike,
 } from "../server/nvdFeed";
 import {
@@ -694,8 +694,9 @@ async function main() {
       ok(/NVD_STORE_ENABLED/.test(dis.error ?? "") && dis.imported.length === 0, "with the store switched off nothing is imported");
       delete process.env.NVD_STORE_ENABLED;
 
-      // The validator is the one the importer uses, and the curated set is the map's, not a copy.
-      eq([...curatedProductKeys()].sort(), [...new Set(Object.values(CPE_MAP).map((p) => `${p.vendor}:${p.product}`))].sort(), "the accepted keys are exactly the CPE map's products");
+      // The validator is the one the importer uses, and the curated set is the map's, not a copy:
+      // the map's products and the operating systems the scan matches (a Mac's macOS).
+      eq([...curatedProductKeys()].sort(), [...new Set([...Object.values(CPE_MAP), ...OS_PRODUCTS].map((p) => `${p.vendor}:${p.product}`))].sort(), "the accepted keys are exactly the CPE map's products and the matched operating systems");
       const names = [...curatedProductKeys()].map(exportFileName);
       eq(new Set(names).size, names.length, "every curated product has its own export file name");
       ok(names.every((n) => /^[a-zA-Z0-9._+-]+\.json$/.test(n)), "…and none can escape the directory it is written to");

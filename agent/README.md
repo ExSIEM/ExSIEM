@@ -941,6 +941,12 @@ its time limit is unloaded and deleted at the start of the next. Entries
 Windows hides, updates to another product and Windows updates are left out, and
 the listing is written as UTF-8 so a non-ASCII name arrives intact.
 
+On a Mac the inventory's OS string — `macOS 14.2.1 (23C71) Darwin 23.2.0`, from
+`sw_vers` — is what the server matches the **macOS release** itself against NVD
+from (`apple:macos`, or `apple:mac_os_x` for 10.x), beside the applications. An
+agent that cannot read `sw_vers` sends the kernel alone (`Darwin 23.2.0`), and
+the OS is then not assessed: nothing is raised for it and nothing resolved.
+
 The inventory says whether its package list is **whole** (`packagesComplete`).
 A package listing gets 60 seconds; one cut off at that limit hands back only
 its first rows, and the list is then sent as `packagesComplete: false` — as is

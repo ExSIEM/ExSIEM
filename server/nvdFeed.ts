@@ -91,7 +91,18 @@ export function nvdMinRequestGapMs(): number {
 
 // ── Name → CPE ───────────────────────────────────────────────────────────────
 
-export interface CpeProduct { vendor: string; product: string; label: string }
+export interface CpeProduct {
+  vendor: string;
+  product: string;
+  label: string;
+  /** The CPE part: "a" an application (the default), "o" an operating system. */
+  part?: "a" | "o";
+}
+
+/** "cpe:2.3:<part>:<vendor>:<product>" — what NVD is asked for, and what an entry has to name. */
+export function cpeBase(product: CpeProduct): string {
+  return `cpe:2.3:${product.part ?? "a"}:${product.vendor}:${product.product}`;
+}
 
 /**
  * Normalise an installed-software display name to a lookup key: lower case,
@@ -284,19 +295,48 @@ export function hostPlatformOf(os: string | null | undefined): HostPlatform | nu
   return null;
 }
 
+// ── The host's own operating system ──────────────────────────────────────────
+//
+// A Mac's software scan used to match its applications and never its macOS,
+// though NVD files hundreds of CVEs a year against the OS itself — the matcher
+// only ever asked for, and only ever read, application CPEs (part "a"). macOS
+// 11 and later is apple:macos; Mac OS X 10.x is apple:mac_os_x. Windows is not
+// here: its OS is assessed by its missing updates, through MSRC (the
+// windows-update scan); a Linux host's by its distribution's packages (OSV).
+export const MACOS: CpeProduct = { vendor: "apple", product: "macos", label: "macOS", part: "o" };
+export const MAC_OS_X: CpeProduct = { vendor: "apple", product: "mac_os_x", label: "macOS", part: "o" };
+export const OS_PRODUCTS: readonly CpeProduct[] = [MACOS, MAC_OS_X];
+
+/**
+ * The macOS release in an agent's OS string — "macOS 14.2.1 (23C71) Darwin
+ * 23.2.0" (the agent's describeMacOs) → "14.2.1". Null when it names none: an
+ * agent whose sw_vers could not be read reports the kernel alone ("Darwin
+ * 23.2.0"), and a kernel release is not a macOS version.
+ */
+export function macOsVersionOf(os: string | null | undefined): string | null {
+  const m = String(os ?? "").match(/\bmac ?os(?: x)?\s+(\d+(?:\.\d+){0,3})\b/i);
+  return m ? m[1] : null;
+}
+
+/** The host's macOS as an inventory entry of its own, for the software scan. */
+export function macOsInstall(os: string | null | undefined): InstalledSoftware {
+  return { name: MACOS.label, version: macOsVersionOf(os), origin: "os" };
+}
+
 /** The key a product is cached under, in memory and in the persistent store: `vendor:product`. */
 export function productKeyOf(product: CpeProduct): string {
   return `${product.vendor}:${product.product}`;
 }
 
 /**
- * Every distinct product the curated map can look up — the whole set the
- * persistent store is allowed to hold. Several display names share a product
- * ("chrome" and "google chrome"), so this is the map's VALUES, deduplicated.
+ * Every distinct product the matcher can look up — the whole set the
+ * persistent store is allowed to hold, and the set its refresher walks. Several
+ * display names share a product ("chrome" and "google chrome"), so this is the
+ * map's VALUES, deduplicated, with the operating systems beside them.
  */
 export function curatedProducts(): CpeProduct[] {
   const byKey = new Map<string, CpeProduct>();
-  for (const p of Object.values(CPE_MAP)) if (!byKey.has(productKeyOf(p))) byKey.set(productKeyOf(p), p);
+  for (const p of [...Object.values(CPE_MAP), ...OS_PRODUCTS]) if (!byKey.has(productKeyOf(p))) byKey.set(productKeyOf(p), p);
   return [...byKey.values()];
 }
 
@@ -439,7 +479,7 @@ function platformNodeAllows(node: any, platform: HostPlatform): boolean {
  * target_sw; flattening the configurations dropped both, so a Windows Zoom was
  * filed with an Android-only CVE. With the platform unknown nothing is dropped.
  */
-function applicableMatches(cve: any, wanted: string, platform: HostPlatform | null): CpeMatch[] {
+function applicableMatches(cve: any, wanted: string, platform: HostPlatform | null, editions?: readonly string[]): CpeMatch[] {
   const out: CpeMatch[] = [];
   const names = (m: any) => m?.vulnerable !== false && typeof m?.criteria === "string" && m.criteria.toLowerCase().startsWith(wanted);
   for (const conf of Array.isArray(cve?.configurations) ? cve.configurations : []) {
@@ -449,7 +489,7 @@ function applicableMatches(cve: any, wanted: string, platform: HostPlatform | nu
       && !nodes.filter((node: any) => !isProductNode(node)).every((node: any) => platformNodeAllows(node, platform))) continue;
     for (const node of nodes) {
       for (const m of Array.isArray(node?.cpeMatch) ? node.cpeMatch : []) {
-        if (names(m) && targetSwAllows(m.criteria, platform)) out.push(m as CpeMatch);
+        if (names(m) && targetSwAllows(m.criteria, platform) && editionAllows(m.criteria, editions)) out.push(m as CpeMatch);
       }
     }
   }
@@ -457,20 +497,74 @@ function applicableMatches(cve: any, wanted: string, platform: HostPlatform | nu
 }
 
 /**
+ * Is a CPE's sw_edition (field 9) one this install can be? "*", "-" and an
+ * empty field name no edition and always can; with no list, every edition can
+ * (the matcher's behaviour for every product that has no editions to tell
+ * apart). A specific edition outside the list is another build of the product.
+ */
+function editionAllows(criteria: string, editions: readonly string[] | undefined): boolean {
+  if (!editions) return true;
+  const e = (cpeFields(criteria)[9] ?? "*").toLowerCase();
+  return e === "*" || e === "-" || e === "" || editions.includes(e);
+}
+
+/** How one install is read against NVD's entries beyond the plain version rules. */
+export interface MatchRules {
+  /** The sw_edition values (CPE field 9) that are this install's; see editionAllows. */
+  editions?: readonly string[];
+  /**
+   * "os": an operating system release. An exact entry that also names an update
+   * level ("10.15.7:security_update_2021-004_catalina", "13.4.1:-") is about a
+   * security-update level of that release, which the OS string never carries:
+   * at that release it is undecided, never a match and never a clean bill.
+   */
+  scheme?: "os";
+}
+
+type Verdict = "yes" | "no" | "undecided";
+
+function verdictFor(version: string, m: CpeMatch, rules: MatchRules): Verdict {
+  if (rules.scheme === "os") {
+    const f = cpeFields(String(m.criteria ?? ""));
+    const hasRange = m.versionStartIncluding || m.versionStartExcluding || m.versionEndIncluding || m.versionEndExcluding;
+    const exact = f[5] ?? "*"; const update = f[6] ?? "*";
+    if (!hasRange && exact !== "*" && exact !== "-" && update !== "*" && update !== "") {
+      return compareVersions(version, exact) === 0 ? "undecided" : "no";
+    }
+  }
+  return versionInMatch(version, m) ? "yes" : "no";
+}
+
+/** What NVD's entries say about one version of one CPE: the CVEs that affect it, and the ones they cannot decide. */
+export interface Assessment { findings: NvdFinding[]; undecided: string[] }
+
+/**
  * Decide which CVEs in an NVD response actually affect `version` of `product`.
  * Pure — the gate feeds it documents in NVD's published 2.0 shape.
  */
-export function matchesForVersion(doc: any, product: CpeProduct, version: string, platform: HostPlatform | null = null): NvdFinding[] {
+export function matchesForVersion(doc: any, product: CpeProduct, version: string, platform: HostPlatform | null = null, rules: MatchRules = {}): NvdFinding[] {
+  return assessVersion(doc, product, version, platform, rules).findings;
+}
+
+/** matchesForVersion, and the CVEs whose entries could not decide this version (MatchRules.scheme). */
+export function assessVersion(doc: any, product: CpeProduct, version: string, platform: HostPlatform | null = null, rules: MatchRules = {}): Assessment {
   const out: NvdFinding[] = [];
-  const wanted = `cpe:2.3:a:${product.vendor}:${product.product}:`.toLowerCase();
+  const undecided: string[] = [];
+  const wanted = `${cpeBase(product)}:`.toLowerCase();
   for (const entry of Array.isArray(doc?.vulnerabilities) ? doc.vulnerabilities : []) {
     const cve = entry?.cve;
     const id = typeof cve?.id === "string" ? cve.id : null;
     if (!id) continue;
-    const relevant = applicableMatches(cve, wanted, platform);
+    const relevant = applicableMatches(cve, wanted, platform, rules.editions);
     if (relevant.length === 0) continue;
-    const hit = relevant.find((m) => versionInMatch(version, m));
-    if (!hit) continue;
+    let hit: CpeMatch | undefined;
+    let unsure = false;
+    for (const m of relevant) {
+      const v = verdictFor(version, m, rules);
+      if (v === "yes") { hit = m; break; }
+      if (v === "undecided") unsure = true;
+    }
+    if (!hit) { if (unsure && !undecided.includes(id)) undecided.push(id); continue; }
 
     let score: number | null = null;
     const metrics = cve?.metrics ?? {};
@@ -493,11 +587,18 @@ export function matchesForVersion(doc: any, product: CpeProduct, version: string
       fixedIn: hit.versionEndExcluding ?? null,
     });
   }
-  // Worst first, and deduplicated by CVE id.
-  const seen = new Set<string>();
-  return out
-    .sort((a, b) => (b.cvssScore ?? -1) - (a.cvssScore ?? -1) || a.cveId.localeCompare(b.cveId))
-    .filter((f) => (seen.has(f.cveId) ? false : (seen.add(f.cveId), true)));
+  return { findings: worstFirst(out), undecided };
+}
+
+/** Worst first, and deduplicated by CVE id — the first copy of a CVE that names a fix keeps it. */
+function worstFirst<T extends NvdFinding>(findings: T[]): T[] {
+  const byId = new Map<string, T>();
+  for (const f of findings) {
+    const held = byId.get(f.cveId);
+    if (!held) byId.set(f.cveId, f);
+    else if (held.fixedIn === null && f.fixedIn !== null) byId.set(f.cveId, { ...held, fixedIn: f.fixedIn });
+  }
+  return [...byId.values()].sort((a, b) => (b.cvssScore ?? -1) - (a.cvssScore ?? -1) || a.cveId.localeCompare(b.cveId));
 }
 
 // ── Lookup ───────────────────────────────────────────────────────────────────
@@ -551,7 +652,8 @@ export async function fetchProductFromNetwork(
   const headers: Record<string, string> = { Accept: "application/json" };
   const apiKey = nvdApiKey();
   if (apiKey) headers.apiKey = apiKey;
-  const match = encodeURIComponent(`cpe:2.3:a:${product.vendor}:${product.product}`);
+  // The product's own part: an OS is cpe:2.3:o:…, and asked for as cpe:2.3:a:… NVD answers nothing.
+  const match = encodeURIComponent(cpeBase(product));
   const vulnerabilities: any[] = [];
   let startIndex = 0;
   let total: number | null = null;
@@ -657,10 +759,54 @@ export async function fetchProduct(
   return (await fetchProductDetailed(product, fetchFn, now, sleep))?.doc ?? null;
 }
 
-export interface InstalledSoftware { name: string; version?: string | null }
+export interface InstalledSoftware {
+  name: string;
+  version?: string | null;
+  /** "os": the host's own operating system (macOsInstall), not an application. */
+  origin?: "os";
+}
+
+/**
+ * What one inventory entry is matched as. `label` is the finding's package
+ * name, which with the CVE is the key a finding is reconciled on, so it must be
+ * the same for the same install on every scan.
+ */
+export interface InstallTarget {
+  label: string;
+  /** Every CPE NVD files this install under, each read once; a CVE listed under more than one is one finding. */
+  cpes: CpeProduct[];
+  /** The version compared against NVD's entries; "" when the inventory gave none. */
+  version: string;
+  rules?: MatchRules;
+  /** Recognised, with a version, but nothing NVD holds can decide it: matched to nothing, and its findings stand. */
+  unassessable?: boolean;
+}
+
+/** What `sw` is matched as, or null when the map does not cover it (counted, never guessed at). */
+export function targetFor(sw: InstalledSoftware): InstallTarget | null {
+  const version = String(sw?.version ?? "").trim();
+  if (sw?.origin === "os") return osTarget(String(sw.name ?? ""), version);
+  const named = cpeFor(sw?.name);
+  if (!named) return null;
+  const product = productForInstall(named, version);
+  return { label: product.label, cpes: [product], version };
+}
+
+function osTarget(name: string, version: string): InstallTarget | null {
+  if (name.toLowerCase() !== MACOS.label.toLowerCase()) return null;
+  const major = parseInt(version, 10);
+  const cpe = major >= 11 ? MACOS : major === 10 ? MAC_OS_X : null;
+  // No release in the OS string, or one older than any CPE NVD files macOS
+  // under: nothing is matched, and nothing filed against the OS is resolved.
+  if (!cpe) return { label: MACOS.label, cpes: [], version, unassessable: version !== "" };
+  return { label: MACOS.label, cpes: [cpe], version, rules: { scheme: "os" } };
+}
 
 export interface SoftwareMatch extends NvdFinding {
+  /** The CPE whose entry matched. */
   product: CpeProduct;
+  /** The finding's package name: InstallTarget.label. */
+  packageName: string;
   installedName: string;
   installedVersion: string;
 }
@@ -679,6 +825,13 @@ export interface SoftwareScanResult {
    * them — a product listed without a version is not a product that was fixed.
    */
   versionlessProducts: string[];
+  /**
+   * The products (finding package names) this scan could not decide: listed at
+   * a version NVD's entries do not settle (MatchRules "os": an exact release
+   * qualified by a security-update level), or that nothing NVD holds covers.
+   * Like versionlessProducts, the caller resolves none of their findings.
+   */
+  unassessedProducts: string[];
   /** True when the product list was capped for this scan. */
   truncated: boolean;
   /**
@@ -719,9 +872,10 @@ export async function matchInstalledSoftware(
   opts: { now?: () => number; sleep?: (ms: number) => Promise<void>; store?: NvdProductStore; platform?: HostPlatform | null } = {},
 ): Promise<SoftwareScanResult> {
   const result: SoftwareScanResult = {
-    matches: [], recognised: 0, unrecognised: 0, versionless: 0, versionlessProducts: [], truncated: false, incomplete: false, skipped: false,
+    matches: [], recognised: 0, unrecognised: 0, versionless: 0, versionlessProducts: [], unassessedProducts: [], truncated: false, incomplete: false, skipped: false,
     source: null, asOf: null, productSources: [],
   };
+  const note = (list: string[], label: string) => { if (!list.includes(label)) list.push(label); };
   if (!Array.isArray(software) || software.length === 0) return result;
   if (!offlineLogged && nvdOffline() && nvdEnabled()) {
     offlineLogged = true;
@@ -738,35 +892,41 @@ export async function matchInstalledSoftware(
     return result;
   }
 
-  // Group by product so one request covers every host copy of, say, Chrome.
-  const byProduct = new Map<string, { product: CpeProduct; installs: { name: string; version: string }[] }>();
+  const installs: Array<{ name: string; target: InstallTarget }> = [];
   for (const sw of software) {
-    const named = cpeFor(sw?.name);
-    if (!named) { result.unrecognised++; continue; }
-    const product = productForInstall(named, String(sw?.version ?? ""));
+    const target = targetFor(sw);
+    if (!target) { result.unrecognised++; continue; }
     result.recognised++;
-    const version = String(sw?.version ?? "").trim();
-    if (!version) {
-      result.versionless++;
-      if (!result.versionlessProducts.includes(product.label)) result.versionlessProducts.push(product.label);
-      continue;
-    }
-    const key = `${product.vendor}:${product.product}`;
-    if (!byProduct.has(key)) byProduct.set(key, { product, installs: [] });
-    byProduct.get(key)!.installs.push({ name: String(sw.name), version });
+    if (!target.version) { result.versionless++; note(result.versionlessProducts, target.label); continue; }
+    if (target.unassessable) { note(result.unassessedProducts, target.label); continue; }
+    installs.push({ name: String(sw.name), target });
   }
 
+  // Each CPE is read once, so one request covers every host copy of, say,
+  // Chrome — and every install NVD files under more than one CPE.
+  const cpes = new Map<string, CpeProduct>();
+  for (const { target } of installs) for (const c of target.cpes) if (!cpes.has(productKeyOf(c))) cpes.set(productKeyOf(c), c);
+  const reads = new Map<string, ProductRead>();
   let queried = 0;
-  for (const { product, installs } of byProduct.values()) {
+  for (const [key, product] of cpes) {
     if (queried >= MAX_PRODUCTS_PER_SCAN) { result.truncated = true; break; }
     queried++;
     const read = await fetchProductDetailed(product, fetchFn, opts.now, opts.sleep, opts.store);
     if (!read) { result.incomplete = true; continue; }
-    result.productSources.push({ productKey: productKeyOf(product), source: read.source, asOf: read.asOf });
-    for (const install of installs) {
-      for (const f of matchesForVersion(read.doc, product, install.version, opts.platform ?? null)) {
-        result.matches.push({ ...f, product, installedName: install.name, installedVersion: install.version });
-      }
+    reads.set(key, read);
+    result.productSources.push({ productKey: key, source: read.source, asOf: read.asOf });
+  }
+  for (const { name, target } of installs) {
+    const found: Array<NvdFinding & { product: CpeProduct }> = [];
+    for (const product of target.cpes) {
+      const read = reads.get(productKeyOf(product));
+      if (!read) continue;                       // unread: the scan is already incomplete or truncated
+      const a = assessVersion(read.doc, product, target.version, opts.platform ?? null, target.rules);
+      if (a.undecided.length > 0) note(result.unassessedProducts, target.label);
+      for (const f of a.findings) found.push({ ...f, product });
+    }
+    for (const f of worstFirst(found)) {
+      result.matches.push({ ...f, packageName: target.label, installedName: name, installedVersion: target.version });
     }
   }
   for (const u of result.productSources) {

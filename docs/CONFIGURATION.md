@@ -1833,6 +1833,23 @@ and a failed lookup is retried after 30 minutes rather than on every scan.
 Findings carry the source `nvd`, the product as an operator knows it, the
 installed version, and the version the fix lands in where NVD names one.
 
+### What each install is matched as
+
+- **A Mac's own macOS release.** The applications on a Mac were matched and the
+  OS was not, though NVD files hundreds of CVEs a year against it. The release
+  comes from the agent's OS string (`macOS 14.2.1 (23C71) Darwin 23.2.0`) and is
+  matched as an operating system: `cpe:2.3:o:apple:macos` for macOS 11 and
+  later, `cpe:2.3:o:apple:mac_os_x` for Mac OS X 10.x; findings name it
+  `macOS`. Two cases are matched to nothing and resolve nothing filed against
+  the OS: an OS string with no release in it (an agent whose `sw_vers` could
+  not be read sends only `Darwin 23.2.0`), or one older than 10. And NVD
+  records many 10.x CVEs by the **security update** installed on the last
+  point release (`10.15.7` with `security_update_2021-004_catalina`) — which
+  the OS string does not say — so such an entry is undecided at that release:
+  no finding is raised from it, and none of the OS's findings is resolved on
+  that scan. A Windows host's OS is assessed by its missing updates, through
+  MSRC (the `windows-update` source), not here.
+
 ### The local NVD store
 
 Until this existed, the only copy of NVD's data was an in-memory map, so every
@@ -1841,7 +1858,8 @@ rate — and when NVD was unreachable, or `EXSIEM_OFFLINE=true`, the scanner had
 nothing to match against and software findings were skipped.
 
 The store is a table, `nvd_product_cache`, with one row per product in the
-curated map and **nothing else**. It is not a mirror of NVD: the matcher never
+curated map — and per operating system the scan matches (macOS, as
+`apple:macos` and `apple:mac_os_x`) — and **nothing else**. It is not a mirror of NVD: the matcher never
 looks up anything outside the map, so the rest of NVD would be storage nobody
 reads, and an import refuses a product the map does not name. It holds public
 data and is global — it has no tenant column, and every tenant matches against

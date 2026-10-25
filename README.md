@@ -284,6 +284,8 @@ matched against NVD by its own product, version and platform: an updater is not
 the product it updates, and a CVE NVD records for another platform's build is not
 filed against your laptop
 ([docs/CONFIGURATION.md](docs/CONFIGURATION.md#installed-software-on-windows-and-macos-nvd)).
+A Mac's own macOS release is matched as well, not only its applications
+([what each install is matched as](docs/CONFIGURATION.md#what-each-install-is-matched-as)).
 
 A syslog sender with no Log Sources row is unauthenticated — UDP source
 addresses are trivially spoofed — so ExSIEM accepts unmatched senders only from

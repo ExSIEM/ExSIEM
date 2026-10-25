@@ -29,7 +29,7 @@ import { lookupKbs, lookupHostFixes, windowsHostOf, parseWindowsBuild, windowsBu
 import { raiseVulnerabilityAlerts, type NewFinding } from "./vulnerabilityAlerts";
 import { canonicalPackageName } from "./osvAppVersion";
 import { compareVersions as compareSchemeVersions, schemeForEcosystem, versionInRanges } from "./osvVersion";
-import { matchInstalledSoftware, hostPlatformOf, type NvdFetchLike } from "./nvdFeed";
+import { matchInstalledSoftware, hostPlatformOf, macOsInstall, type InstalledSoftware, type NvdFetchLike } from "./nvdFeed";
 import type { VulnerabilityFinding, InsertVulnerabilityFinding } from "@shared/schema";
 import type { MirrorAnswer } from "./osvMirrorLookup";
 
@@ -1455,8 +1455,14 @@ async function runSoftwareScanUnlocked(
   // disappeared because the inventory had lost its versions.
   if (!packages.some((p) => String(p?.version ?? "").trim())) return null;
 
+  const software: InstalledSoftware[] = packages.map((p) => ({ name: p.name, version: p.version }));
+  // A Mac's own macOS release is matched as well (apple:macos, apple:mac_os_x):
+  // its applications were, and the OS NVD files hundreds of CVEs a year against
+  // never was. An OS string without a release ("Darwin 23.2.0") is a versionless
+  // entry, so it resolves nothing. Windows is assessed by its updates (MSRC).
+  if (hostPlatformOf(os) === "macos") software.push(macOsInstall(os));
   const scan = await matchInstalledSoftware(
-    packages.map((p) => ({ name: p.name, version: p.version })),
+    software,
     fetchFn,
     { platform: hostPlatformOf(os) },  // a CVE for the Android or Linux build is not this host's
   );
@@ -1475,7 +1481,7 @@ async function runSoftwareScanUnlocked(
   const created: NewFinding[] = [];
 
   for (const m of scan.matches) {
-    const key = keyOf(m.cveId, m.product.label);
+    const key = keyOf(m.cveId, m.packageName);
     if (matchedKeys.has(key)) continue;
     matchedKeys.add(key);
     const prior = existingByKey.get(key);
@@ -1500,7 +1506,7 @@ async function runSoftwareScanUnlocked(
         source: SOFTWARE_SOURCE,
         vulnId: m.cveId,
         cveIds: [m.cveId],
-        packageName: m.product.label,
+        packageName: m.packageName,
         packageVersion: m.installedVersion,
         packageEcosystem: SOFTWARE_SOURCE,
         severity: m.severity,
@@ -1510,7 +1516,7 @@ async function runSoftwareScanUnlocked(
         status: "active",
       });
       created.push({ vulnId: m.cveId, severity: m.severity, cveIds: [m.cveId], cvssScore: m.cvssScore,
-        packageName: m.product.label, packageVersion: m.installedVersion, fixedIn: m.fixedIn, source: SOFTWARE_SOURCE, summary: m.summary });
+        packageName: m.packageName, packageVersion: m.installedVersion, fixedIn: m.fixedIn, source: SOFTWARE_SOURCE, summary: m.summary });
     }
   }
 
@@ -1520,9 +1526,10 @@ async function runSoftwareScanUnlocked(
   // re-confirmed, and an unreachable feed is not evidence the host was fixed.
   if (!scan.truncated && !scan.incomplete && input.packagesComplete !== false) {
     // A product the inventory listed WITHOUT a version was not re-assessed:
-    // its findings stand. A product absent from a versioned inventory was
-    // uninstalled, and its findings resolve.
-    const notReassessed = new Set(scan.versionlessProducts ?? []);
+    // its findings stand. Neither was one NVD's entries could not decide (a
+    // Mac OS X release recorded by its security-update level). A product absent
+    // from a versioned inventory was uninstalled, and its findings resolve.
+    const notReassessed = new Set([...(scan.versionlessProducts ?? []), ...(scan.unassessedProducts ?? [])]);
     for (const f of existing) {
       if (notReassessed.has(f.packageName)) continue;
       if (!matchedKeys.has(keyOf(f.vulnId, f.packageName))) {
@@ -1541,6 +1548,6 @@ async function runSoftwareScanUnlocked(
   const dataNote = scan.source === "stale-store" ? `; NVD data is STALE — the stored copy read ${readAt}, NVD could not be asked`
     : scan.source === "store" ? `; NVD data from the local store, read ${readAt}`
     : "";
-  vulnLog.info(`Software scan for ${input.hostname}: ${matchedKeys.size} active finding(s) across ${scan.recognised} recognised product(s); ${scan.unrecognised} not in the CPE map, ${scan.versionless} without a version${scan.truncated ? ", product list truncated" : ""}${scan.incomplete ? ", feed incomplete so nothing was resolved" : ""}${input.packagesComplete === false ? ", the inventory's package list is partial so nothing was resolved" : ""}${dataNote}`);
+  vulnLog.info(`Software scan for ${input.hostname}: ${matchedKeys.size} active finding(s) across ${scan.recognised} recognised product(s); ${scan.unrecognised} not in the CPE map, ${scan.versionless} without a version${scan.unassessedProducts.length ? `, not decided by NVD's entries (findings kept): ${scan.unassessedProducts.join(", ")}` : ""}${scan.truncated ? ", product list truncated" : ""}${scan.incomplete ? ", feed incomplete so nothing was resolved" : ""}${input.packagesComplete === false ? ", the inventory's package list is partial so nothing was resolved" : ""}${dataNote}`);
   return matchedKeys.size;
 }
