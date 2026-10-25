@@ -289,6 +289,9 @@ Oracle Java by its release line and update; Adobe Acrobat and Reader on
 their own track, Continuous or Classic; and Zoom Workplace and Docker Desktop
 under every CPE NVD files them under
 ([what each install is matched as](docs/CONFIGURATION.md#what-each-install-is-matched-as)).
+A Mac's Homebrew formulae and MacPorts ports are inventoried and matched too,
+and each finding names the formula or port to update
+([agent/README.md](agent/README.md#asset-inventory)).
 
 A syslog sender with no Log Sources row is unauthenticated — UDP source
 addresses are trivially spoofed — so ExSIEM accepts unmatched senders only from

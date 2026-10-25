@@ -941,6 +941,25 @@ its time limit is unloaded and deleted at the start of the next. Entries
 Windows hides, updates to another product and Windows updates are left out, and
 the listing is written as UTF-8 so a non-ASCII name arrives intact.
 
+On a Mac the installed software is the applications `system_profiler` lists
+**and** what Homebrew and MacPorts installed. `brew` refuses to run as root,
+and the agent runs as root under launchd, so Homebrew is read from its Cellar —
+`/opt/homebrew/Cellar/<formula>/<version>/` on Apple silicon,
+`/usr/local/Cellar/…` on Intel — listing **every keg on disk**, not only the
+linked one: `brew upgrade` leaves the old keg until `brew cleanup` runs, and
+an old keg is still runnable by its path. A keg's revision suffix is not part
+of the release (`8.10.1_1` is `8.10.1`), and a `HEAD` build carries no
+version. Casks (`…/Caskroom`) are not read: a cask's application is in
+`/Applications`, where `system_profiler` already lists it with its own
+version. MacPorts is asked with `/opt/local/bin/port -q installed` (named in
+full: launchd's `PATH` does not reach `/opt/local/bin`), and only **active**
+ports are listed — an inactive one is a compressed archive, not installed
+files. Each entry carries `manager: "homebrew"` or `"macports"`. A Cellar that
+exists but cannot be read, a formula directory that cannot, or a `port`
+listing that failed or ran past its 60-second limit makes the package list
+partial (`packagesComplete: false`, below) — a read that failed is not
+"nothing installed"; a Mac without Homebrew or MacPorts is simply without them.
+
 On a Mac the inventory's OS string — `macOS 14.2.1 (23C71) Darwin 23.2.0`, from
 `sw_vers` — is what the server matches the **macOS release** itself against NVD
 from (`apple:macos`, or `apple:mac_os_x` for 10.x), beside the applications. An

@@ -394,6 +394,9 @@ function collectPackagesDetailed(opts = {}) {
     // identifiers and no version at all, which is unmatchable: a vulnerability
     // feed keys on product AND version, so an inventory without versions can
     // only ever say "Chrome is installed", never "this Chrome is vulnerable".
+    // Homebrew's formulae and MacPorts' ports are listed beside them
+    // (collectMacPackageManagers); either list read in part makes the whole partial.
+    const managed = collectMacPackageManagers({ timeout, homebrewPrefixes: opts.homebrewPrefixes, portPath: opts.portPath });
     const run = runCollector("system_profiler -json SPApplicationsDataType 2>/dev/null", timeout);
     if (run.out.trim()) {
       try {
@@ -406,7 +409,7 @@ function collectPackagesDetailed(opts = {}) {
           const version = typeof app.version === "string" && app.version.trim() ? app.version.trim() : null;
           out.push({ name, version });
         }
-        if (out.length > 0) return capped(out, run.complete);
+        if (out.length > 0) return capped([...out, ...managed.packages], run.complete && managed.complete);
       } catch {
         // Fall through to the identifier list rather than reporting nothing.
       }
@@ -414,7 +417,7 @@ function collectPackagesDetailed(opts = {}) {
     // Identifiers without versions: a list of what is installed, never a
     // statement that any of it is patched.
     const pkgs = safeExec("pkgutil --pkgs 2>/dev/null");
-    return capped(pkgs.trim() ? pkgs.trim().split("\n").map((name) => ({ name, version: null })) : [], false);
+    return capped([...(pkgs.trim() ? pkgs.trim().split("\n").map((name) => ({ name, version: null })) : []), ...managed.packages], false);
   }
   if (platform === "win32") {
     const run = runProgram(
@@ -452,6 +455,126 @@ function collectPackagesDetailed(opts = {}) {
 
 function collectPackages() {
   return collectPackagesDetailed().packages;
+}
+
+// ── Homebrew and MacPorts (macOS) ────────────────────────────────────────────
+//
+// A Mac's applications were inventoried and its package managers were not: the
+// curl, openssl@3, python@3.12, node or postgresql@16 a developer installed with
+// Homebrew or MacPorts — software NVD files CVEs against all year — was never
+// listed, so never assessed.
+
+// Homebrew's prefixes: Apple silicon, then Intel (both can be present — the
+// second under Rosetta).
+const HOMEBREW_PREFIXES = ["/opt/homebrew", "/usr/local"];
+// MacPorts' default prefix. launchd starts the agent with PATH=/usr/bin:/bin:…,
+// which does not reach /opt/local/bin, so the program is named in full.
+const MACPORTS_PORT = "/opt/local/bin/port";
+
+/** Keg directories in version order, oldest first: "3.12.9" before "3.12.10". */
+function byKegVersion(a, b) {
+  const A = String(a).split(/[._-]/); const B = String(b).split(/[._-]/);
+  for (let i = 0; i < Math.max(A.length, B.length); i++) {
+    const x = parseInt(A[i] || "0", 10); const y = parseInt(B[i] || "0", 10);
+    if ((x || 0) !== (y || 0)) return (x || 0) - (y || 0);
+  }
+  return String(a).localeCompare(String(b));
+}
+
+/**
+ * A keg directory's name as the release it holds. "8.10.1_1" → "8.10.1":
+ * Homebrew's "_N" is a rebuild of the same upstream release, and read as part
+ * of the version an 8.10.1_1 sat ABOVE an "8.10.1" inclusive bound. A build
+ * from the repository's tip ("HEAD-abc1234") is no release: no version.
+ */
+function homebrewKegVersion(dir) {
+  const v = String(dir || "").trim();
+  if (!v || /^HEAD(?:[-_]|$)/i.test(v)) return null;
+  return v.replace(/_\d+$/, "") || null;
+}
+
+/**
+ * Homebrew's formulae, read from its Cellar: <prefix>/Cellar/<formula>/<version>/.
+ * `brew` refuses to run as root and the agent runs as root under launchd, so
+ * the directory Homebrew installs into is what is read.
+ *
+ * Every keg on disk is listed, not only the linked one (<prefix>/opt/<formula>):
+ * `brew upgrade` leaves the old keg in place until `brew cleanup` runs — which
+ * HOMEBREW_NO_INSTALL_CLEANUP skips, and a pinned formula keeps — and an old
+ * keg is still runnable by its path and loadable by whatever was built against
+ * it. A vulnerable copy on disk is reported; the linked one is never hidden.
+ *
+ * Casks (<prefix>/Caskroom) are NOT read. A cask that installs an application
+ * puts it in /Applications, where system_profiler already lists it with the
+ * bundle's own version — what NVD's ranges are written against — while the
+ * Caskroom's directory is Homebrew's token for it ("5.17.5.24604", "latest",
+ * "1.2.3,456"): the same application a second time under another spelling of
+ * its version, i.e. two "installs" of one app.
+ *
+ * A Cellar that does not exist means Homebrew is not installed under that
+ * prefix. One that exists and cannot be read — or a formula directory that
+ * cannot — makes the list partial: a directory read that failed is not
+ * "nothing installed".
+ */
+function readHomebrewCellar(prefixes = HOMEBREW_PREFIXES) {
+  const packages = [];
+  let complete = true;
+  const isEntry = (d) => !d.name.startsWith(".") && (d.isDirectory() || d.isSymbolicLink());
+  for (const prefix of prefixes) {
+    const cellar = `${prefix}/Cellar`;
+    let formulae;
+    try { formulae = fs.readdirSync(cellar, { withFileTypes: true }); }
+    catch (e) { if (!(e && (e.code === "ENOENT" || e.code === "ENOTDIR"))) complete = false; continue; }
+    for (const f of formulae.filter(isEntry).sort((a, b) => a.name.localeCompare(b.name))) {
+      let kegs;
+      try { kegs = fs.readdirSync(`${cellar}/${f.name}`, { withFileTypes: true }); }
+      catch (e) { if (!(e && e.code === "ENOTDIR")) complete = false; continue; }
+      for (const keg of kegs.filter(isEntry).map((k) => k.name).sort(byKegVersion)) {
+        packages.push({ name: f.name, version: homebrewKegVersion(keg), manager: "homebrew" });
+      }
+    }
+  }
+  return { packages, complete };
+}
+
+/**
+ * `port -q installed` output: "  curl @8.10.1_0+ssl (active)". Only a port's
+ * ACTIVE version is in the prefix: MacPorts keeps an inactive one as a
+ * compressed archive under ${prefix}/var/macports/software, where nothing of it
+ * can run. "@8.10.1_0+ssl" is the version, the port revision (_0) and the
+ * variants (+ssl); the version is "8.10.1".
+ */
+function parsePortInstalled(text) {
+  const out = [];
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const m = raw.match(/^\s*(\S+)\s+@(\S+)(.*)$/);
+    if (!m || !/\(active\)/.test(m[3])) continue;
+    const version = m[2].replace(/\+.*$/, "").replace(/_\d+$/, "");
+    out.push({ name: m[1], version: version || null, manager: "macports" });
+  }
+  return out;
+}
+
+/**
+ * MacPorts' active ports. `port` answers as root (brew does not). MacPorts not
+ * installed: nothing, complete. A listing cut off at its time limit, or one
+ * that failed, hands back what it printed and makes the list partial.
+ */
+function readMacPorts(portPath = MACPORTS_PORT, timeout = PACKAGE_LIST_TIMEOUT_MS) {
+  if (!fs.existsSync(portPath)) return { packages: [], complete: true };
+  try {
+    const out = execFileSync(portPath, ["-q", "installed"], { encoding: "utf8", timeout, maxBuffer: EXEC_MAX_BUFFER, stdio: ["ignore", "pipe", "ignore"] });
+    return { packages: parsePortInstalled(out), complete: true };
+  } catch (e) {
+    return { packages: parsePortInstalled(e && typeof e.stdout === "string" ? e.stdout : ""), complete: false };
+  }
+}
+
+/** Homebrew's and MacPorts' packages together, and whether both lists are whole. */
+function collectMacPackageManagers(opts = {}) {
+  const brew = readHomebrewCellar(opts.homebrewPrefixes || HOMEBREW_PREFIXES);
+  const ports = readMacPorts(opts.portPath || MACPORTS_PORT, opts.timeout);
+  return { packages: [...brew.packages, ...ports.packages], complete: brew.complete && ports.complete };
 }
 
 function collectListeningPorts() {
@@ -831,6 +954,12 @@ module.exports = {
   parseApkInstalled,
   parseGetPackageCsv,
   describeMacOs,
+  // macOS package managers (the gates point them at stand-in directories and a stand-in port).
+  readHomebrewCellar,
+  homebrewKegVersion,
+  parsePortInstalled,
+  readMacPorts,
+  collectMacPackageManagers,
   // The command runner every collector uses, so a gate can check its output limit.
   safeExec,
 };

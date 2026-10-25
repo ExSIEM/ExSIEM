@@ -297,6 +297,40 @@ export const ALSO_FILED_UNDER: Readonly<Record<string, CpeProduct[]>> = {
 const cpesOf = (product: CpeProduct): CpeProduct[] => [product, ...(ALSO_FILED_UNDER[productKeyOf(product)] ?? [])];
 
 /**
+ * Homebrew formulae and MacPorts ports whose CPE in NVD is certain, by package
+ * name with its version suffix removed (packageManagerBase). A package name is
+ * not a display name, so it has a map of its own and never reaches the
+ * display-name map's cleaner or prefix rule: Homebrew's "docker" is the CLI,
+ * not Docker Desktop, and "python-tk@3.12" is not Python.
+ */
+export const PACKAGE_MANAGER_CPE: Readonly<Record<string, CpeProduct>> = {
+  curl: CPE_MAP["curl"], openssl: CPE_MAP["openssl"], git: CPE_MAP["git"], node: CPE_MAP["node.js"], nodejs: CPE_MAP["node.js"],
+  python: CPE_MAP["python"], nginx: CPE_MAP["nginx"], postgresql: CPE_MAP["postgresql"], redis: CPE_MAP["redis"],
+  php: CPE_MAP["php"], ruby: CPE_MAP["ruby"], go: CPE_MAP["go programming language"], mysql: CPE_MAP["mysql"],
+  nmap: CPE_MAP["nmap"], wireshark: CPE_MAP["wireshark"], openvpn: CPE_MAP["openvpn"], tomcat: CPE_MAP["apache tomcat"],
+  wget: { vendor: "gnu", product: "wget", label: "GNU Wget" },
+  sqlite: { vendor: "sqlite", product: "sqlite", label: "SQLite" },
+  libxml2: { vendor: "xmlsoft", product: "libxml2", label: "libxml2" },
+};
+
+/** The package managers a Mac's inventory names, as a finding names them. */
+const PACKAGE_MANAGER_NAME = { homebrew: "Homebrew", macports: "MacPorts" } as const;
+
+/**
+ * A package's name without the version its name carries. Homebrew writes it
+ * after "@" ("python@3.12", "openssl@3", "postgresql@16"); MacPorts runs it
+ * into the name ("python312", "nodejs22", "php83", "openssl3", "sqlite3") —
+ * only for the stems listed, so "libxml2" stays libxml2 and "php83-openssl"
+ * (an extension) is not PHP.
+ */
+export function packageManagerBase(manager: "homebrew" | "macports", name: string): string {
+  const n = String(name ?? "").trim().toLowerCase();
+  if (manager === "homebrew") return n.replace(/@[\d.]+$/, "");
+  const m = n.match(/^(python|nodejs|postgresql|php|ruby|openssl|mysql|wireshark)\d+$/);
+  return m ? m[1] : n === "sqlite3" ? "sqlite" : n;
+}
+
+/**
  * Entries that carry a product's NAME but are not the product: its updater, its
  * maintenance service, a reference pack. Each has a version of its own, and
  * matched against the product's CVEs that version is "older than every fix".
@@ -380,7 +414,9 @@ export function productKeyOf(product: CpeProduct): string {
  */
 export function curatedProducts(): CpeProduct[] {
   const byKey = new Map<string, CpeProduct>();
-  for (const p of [...Object.values(CPE_MAP).flatMap(cpesOf), ...OS_PRODUCTS]) if (!byKey.has(productKeyOf(p))) byKey.set(productKeyOf(p), p);
+  for (const p of [...Object.values(CPE_MAP).flatMap(cpesOf), ...OS_PRODUCTS, ...Object.values(PACKAGE_MANAGER_CPE).flatMap(cpesOf)]) {
+    if (!byKey.has(productKeyOf(p))) byKey.set(productKeyOf(p), p);
+  }
   return [...byKey.values()];
 }
 
@@ -827,8 +863,12 @@ export async function fetchProduct(
 export interface InstalledSoftware {
   name: string;
   version?: string | null;
-  /** "os": the host's own operating system (macOsInstall), not an application. */
-  origin?: "os";
+  /**
+   * "os": the host's own operating system (macOsInstall), not an application.
+   * "homebrew" / "macports": a package a Mac's package manager installed, by
+   * its formula or port name (PACKAGE_MANAGER_CPE).
+   */
+  origin?: "os" | "homebrew" | "macports";
 }
 
 /**
@@ -845,12 +885,22 @@ export interface InstallTarget {
   rules?: MatchRules;
   /** Recognised, with a version, but nothing NVD holds can decide it: matched to nothing, and its findings stand. */
   unassessable?: boolean;
+  /** The package manager it came from, when it did not come from an application listing. */
+  manager?: "homebrew" | "macports";
 }
 
 /** What `sw` is matched as, or null when the map does not cover it (counted, never guessed at). */
 export function targetFor(sw: InstalledSoftware): InstallTarget | null {
   const version = String(sw?.version ?? "").trim();
   if (sw?.origin === "os") return osTarget(String(sw.name ?? ""), version);
+  if (sw?.origin === "homebrew" || sw?.origin === "macports") {
+    const name = String(sw.name ?? "").trim();
+    const product = PACKAGE_MANAGER_CPE[packageManagerBase(sw.origin, name)];
+    if (!product) return null;
+    // The finding says where the operator patches it: "OpenSSL (Homebrew
+    // openssl@3)" — `brew upgrade openssl@3` — not an application of that name.
+    return { label: `${product.label} (${PACKAGE_MANAGER_NAME[sw.origin]} ${name})`, cpes: cpesOf(product), version, manager: sw.origin };
+  }
   const named = cpeFor(sw?.name);
   if (!named) return null;
   if (productKeyOf(named) === "oracle:jre") return javaTarget(named, String(sw.name ?? ""), version);
@@ -1079,11 +1129,19 @@ export async function matchInstalledSoftware(
     if (target.unassessable) { note(result.unassessedProducts, target.label); continue; }
     installs.push({ name: String(sw.name), target });
   }
+  // One install listed twice is one finding. Homebrew's python@3.12 carries the
+  // Python.app that system_profiler lists beside the formula, at the formula's
+  // version: the same product at the same version from an application listing
+  // and from a package manager is the package manager's — the name that says
+  // where to patch it. Two versions are two installs, and each is matched.
+  const sameInstall = (t: InstallTarget) => `${t.cpes.map(productKeyOf).join("+")}|${cleanVersion(t.version).replace(/(?:\.0+)+$/, "")}`;
+  const managed = new Set(installs.filter((i) => i.target.manager).map((i) => sameInstall(i.target)));
+  const assessed = installs.filter((i) => i.target.manager || !managed.has(sameInstall(i.target)));
 
   // Each CPE is read once, so one request covers every host copy of, say,
   // Chrome — and every install NVD files under more than one CPE.
   const cpes = new Map<string, CpeProduct>();
-  for (const { target } of installs) for (const c of target.cpes) if (!cpes.has(productKeyOf(c))) cpes.set(productKeyOf(c), c);
+  for (const { target } of assessed) for (const c of target.cpes) if (!cpes.has(productKeyOf(c))) cpes.set(productKeyOf(c), c);
   const reads = new Map<string, ProductRead>();
   let queried = 0;
   for (const [key, product] of cpes) {
@@ -1094,7 +1152,7 @@ export async function matchInstalledSoftware(
     reads.set(key, read);
     result.productSources.push({ productKey: key, source: read.source, asOf: read.asOf });
   }
-  for (const { name, target } of installs) {
+  for (const { name, target } of assessed) {
     const found: Array<NvdFinding & { product: CpeProduct }> = [];
     for (const product of target.cpes) {
       const read = reads.get(productKeyOf(product));

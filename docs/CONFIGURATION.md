@@ -1835,6 +1835,25 @@ installed version, and the version the fix lands in where NVD names one.
 
 ### What each install is matched as
 
+- **A Mac's Homebrew and MacPorts packages.** The agent lists Homebrew's
+  formulae and MacPorts' active ports beside the applications (see
+  [agent/README.md](../agent/README.md#asset-inventory) for how they are read),
+  and they are matched by **package name**, through a map of their own: only
+  packages whose CPE is certain — `curl` (`haxx:curl`), `openssl@3`
+  (`openssl:openssl`), `git`, `node`, `python@3.12`, `nginx`, `postgresql@16`,
+  `redis`, `php`, `ruby`, `go`, `mysql`, `nmap`, `wireshark`, `openvpn`,
+  `tomcat`, `wget` (`gnu:wget`), `sqlite` (`sqlite:sqlite`), `libxml2`
+  (`xmlsoft:libxml2`). The version a name carries is not the product
+  (`python@3.12`, MacPorts' `python312`, `nodejs22`, `php83`), and an
+  extension is not its base (`python-tk@3.12`, `php83-openssl`); Homebrew's
+  `docker` is the CLI, not Docker Desktop, and is not matched. A finding names
+  where to patch it — `OpenSSL (Homebrew openssl@3)`, `curl (MacPorts curl)` —
+  and that name is the same on every scan. Homebrew's `python@3.12` carries
+  the `Python.app` that the application listing also shows: the same product
+  at the same version from an application and from a package manager is one
+  install and one finding, under the package manager's name. Two versions are
+  two installs (a python.org Python 3.11 beside Homebrew's 3.12 is two
+  findings), and two kegs of one formula are one finding, under that formula.
 - **A Mac's own macOS release.** The applications on a Mac were matched and the
   OS was not, though NVD files hundreds of CVEs a year against it. The release
   comes from the agent's OS string (`macOS 14.2.1 (23C71) Darwin 23.2.0`) and is

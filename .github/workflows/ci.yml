@@ -1321,6 +1321,8 @@ jobs:
         run: npx tsx tests/adobe-acrobat-is-matched-on-its-own-track.test.ts
       - name: 'Zoom Workplace and Docker Desktop are matched under every CPE NVD files them under (workplace_desktop, meetings, zoom; desktop, docker_desktop), one finding per CVE; a plug-in or add-in is not its product; the reference''s product count is the store''s'
         run: npx tsx tests/zoom-and-docker-desktop-are-matched-under-every-cpe-nvd-uses.test.ts
+      - name: 'A Mac''s Homebrew formulae (read from the Cellar, every keg, no casks) and MacPorts'' active ports are inventoried and matched by package name; a finding names the formula or port; an unreadable Cellar or a cut-off port listing is partial; one install listed twice is one finding'
+        run: npx tsx tests/macs-list-and-match-homebrew-and-macports-packages.test.ts
       # PowerShell (pwsh) is preinstalled on the hosted Ubuntu image: section 1 runs the registry script in it.
       - name: 'A Windows agent lists software installed for each signed-in user (HKEY_USERS), not only the machine''s: the registry script run in PowerShell, merged with Get-Package, partial when the registry listing is empty or cut off'
         run: npx tsx tests/windows-agents-list-software-installed-for-each-user.test.ts

@@ -67,6 +67,12 @@ export interface InventoryPackage {
   source?: string | null;
   /** The source package's version, when it differs from the binary's (epoch, binNMU). */
   sourceVersion?: string | null;
+  /**
+   * A Mac's package manager, when the package is one of its formulae or ports
+   * rather than an application ("homebrew": read from its Cellar; "macports":
+   * `port -q installed`). The name is then the formula or port ("python@3.12").
+   */
+  manager?: "homebrew" | "macports" | null;
 }
 
 export interface VulnMatch {
@@ -1455,7 +1461,11 @@ async function runSoftwareScanUnlocked(
   // disappeared because the inventory had lost its versions.
   if (!packages.some((p) => String(p?.version ?? "").trim())) return null;
 
-  const software: InstalledSoftware[] = packages.map((p) => ({ name: p.name, version: p.version }));
+  // A Homebrew formula or MacPorts port is matched by its package name, and its
+  // finding names the package manager it is patched with.
+  const software: InstalledSoftware[] = packages.map((p) => ({
+    name: p.name, version: p.version, ...(p.manager === "homebrew" || p.manager === "macports" ? { origin: p.manager } : {}),
+  }));
   // A Mac's own macOS release is matched as well (apple:macos, apple:mac_os_x):
   // its applications were, and the OS NVD files hundreds of CVEs a year against
   // never was. An OS string without a release ("Darwin 23.2.0") is a versionless
