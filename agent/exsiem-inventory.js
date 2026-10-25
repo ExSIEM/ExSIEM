@@ -433,7 +433,58 @@ function normalizeKb(kb) {
   return /^KB/i.test(first) ? first.toUpperCase() : `KB${first}`;
 }
 
-function collectWindowsPatchStatus() {
+// The host's FULL build (major.minor.build.UBR) and the facts that name its
+// product in Microsoft's security releases. The Windows Update Agent offers a
+// host that is behind only the latest cumulative update, whose own month lists
+// only that month's CVEs; the server attaches every CVE fixed in a build newer
+// than this one (server/msrcFeed.ts). [System.Environment]::OSVersion cannot
+// say: its revision is 0 on Windows 10 and 11. The UBR — the patch level, the
+// number after the dot in "OS Build 22631.4317" — is in the registry. A host on
+// ARM64 is told apart by the machine's PROCESSOR_ARCHITECTURE, Server Core by
+// InstallationType. Any failure prints {} and the server keeps each update's
+// own month's CVEs: never "fully patched". Windows PowerShell 5.1 syntax only.
+const WINDOWS_BUILD_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false",
+  "try {",
+  "  $cv = Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'",
+  "  $arch = ''",
+  "  try { $arch = [string](Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment').PROCESSOR_ARCHITECTURE } catch { $arch = '' }",
+  "  $build = [string]$cv.CurrentBuildNumber",
+  "  if (-not $build) { $build = [string]$cv.CurrentBuild }",
+  "  $display = [string]$cv.DisplayVersion",
+  "  if (-not $display) { $display = [string]$cv.ReleaseId }",
+  "  [pscustomobject]@{",
+  "    major = $cv.CurrentMajorVersionNumber; minor = $cv.CurrentMinorVersionNumber; build = $build; ubr = $cv.UBR;",
+  "    displayVersion = $display; installationType = [string]$cv.InstallationType; productName = [string]$cv.ProductName; architecture = $arch",
+  "  } | ConvertTo-Json -Compress",
+  "} catch { '{}' }",
+].join("\n");
+
+/**
+ * WINDOWS_BUILD_SCRIPT's output → { build: "10.0.22631.4317", displayVersion,
+ * installationType, productName, architecture }, or null when the registry
+ * did not give all four numbers of the build. Pure.
+ */
+function parseWindowsBuildReport(text) {
+  let o;
+  try { o = JSON.parse(String(text || "").replace(/^\uFEFF/, "").trim()); } catch { return null; }
+  if (!o || typeof o !== "object") return null;
+  const int = (v) => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
+  const major = int(o.major), minor = int(o.minor), ubr = int(o.ubr);
+  const build = /^\d{1,6}$/.test(String(o.build ?? "")) ? Number(o.build) : null;
+  if (major === null || minor === null || ubr === null || build === null) return null;
+  const str = (v) => (typeof v === "string" && v.trim() ? v.trim().slice(0, 120) : null);
+  return {
+    build: `${major}.${minor}.${build}.${ubr}`,
+    displayVersion: str(o.displayVersion),
+    installationType: str(o.installationType),
+    productName: str(o.productName),
+    architecture: str(o.architecture),
+  };
+}
+
+function collectWindowsPatchStatus(opts = {}) {
   const hotfixOut = safeExec(
     'powershell -NoProfile -Command "Get-HotFix | Select-Object -ExpandProperty HotFixID"',
     15000,
@@ -445,6 +496,14 @@ function collectWindowsPatchStatus() {
     8000,
   );
   const osBuild = buildOut.trim().split(/\r?\n/)[0] || null;
+  // The full build from the registry (WINDOWS_BUILD_SCRIPT); null when it
+  // could not be read whole — a run cut off at its limit is not parsed.
+  const buildRun = runProgram(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(WINDOWS_BUILD_SCRIPT)],
+    opts.buildTimeoutMs > 0 ? opts.buildTimeoutMs : 15000,
+  );
+  const windowsBuild = buildRun.complete ? parseWindowsBuildReport(buildRun.out) : null;
 
   // Pending/missing updates via the Windows Update Agent COM API. This kicks
   // off an online scan that is slow and may be unavailable (WSUS policy, no
@@ -488,6 +547,7 @@ function collectWindowsPatchStatus() {
     installedKbs,
     recentlyInstalled: installedKbs.slice(0, 50),
     osBuild,
+    windowsBuild,
   };
 }
 
@@ -605,6 +665,9 @@ module.exports = {
   collectPackagesDetailed,
   runCollector,
   WINDOWS_UNINSTALL_SCRIPT,
+  WINDOWS_BUILD_SCRIPT,
+  parseWindowsBuildReport,
+  collectWindowsPatchStatus,
   encodePowerShell,
   mergeInstalledSoftware,
   collectListeningPorts,

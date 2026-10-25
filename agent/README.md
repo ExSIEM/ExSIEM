@@ -1024,6 +1024,24 @@ against OSV. What IS matched, server-side:
   recorded under `EXSIEM_OFFLINE=true` or while the feed was unreachable, keeps
   the KB and label alone — no CVSS is fabricated, and a later lookup only ever
   adds.
+- **A host that is behind on updates** — the Windows Update Agent offers it only
+  the LATEST cumulative update (it supersedes the older ones), and that
+  update's own month lists only that month's CVEs. So the agent also reports
+  the host's full build (`patches.windowsBuild`: major.minor.build.**UBR**,
+  `InstallationType`, `DisplayVersion` and `ProductName` from
+  `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`, and the machine's
+  `PROCESSOR_ARCHITECTURE`) — `[System.Environment]::OSVersion`, which
+  `osBuild` still carries, says revision 0 on Windows 10 and 11. The server
+  names the host's product as MSRC does ("Windows 11 Version 23H2 for x64-based
+  Systems", "Windows Server 2022 (Server Core installation)"), and every MSRC
+  remediation states, per product, the build that carries its fix
+  (`FixedBuild`). The pending cumulative update's finding then carries every
+  CVE of the window whose fix for that product is in a build newer than the
+  host's, up to the update's own build; a CVE fixed in a build the host already
+  has is not attached. The finding stays keyed by the update's KB, so a re-scan
+  updates it: the list is recomputed only by a scan that read the build and
+  every month of the window (it shrinks when the host installs an older update),
+  and any other scan only adds to it.
 - **Installed software on Windows and macOS** (`Get-Package`,
   `system_profiler`) against NVD by CPE through a curated name → CPE map
   (`NVD_MATCHING_ENABLED`, `NVD_API_KEY`); software not in the map is counted
@@ -1033,9 +1051,20 @@ Honest limits: the pending-update query kicks off an online scan that is slow
 and can be unavailable (WSUS policy, no network, hardened/older builds). When
 it can't run, the agent reports `pendingAvailable: false` and the server emits
 **no** missing-update findings and resolves none — a scan that didn't run is
-never treated as a clean bill of health. A missing cumulative update carries
-the CVEs first fixed in that month's update; CVEs from earlier cumulative
-updates the host also lacks are not attached to it.
+never treated as a clean bill of health. A host behind on updates is matched
+to the CVEs of the last `MSRC_LOOKBACK_MONTHS` months (default 6, counting the
+current month, which is not published until its Patch Tuesday) — a host
+further behind than that carries the window's CVEs, not older ones. Only Windows 10, Windows 11 and
+Windows Server 2016 and later are matched by build; Windows 8.1, Server 2012 R2
+and older, a host whose build could not be read (the registry read failed, an
+agent from before the build was reported) and a product MSRC does not list
+under the name the server derives keep each update's own month's CVEs — never
+"fully patched". A fix shipped only in a build newer than the update the host
+is offered (a WSUS that has not approved the latest update yet) is not
+attached to the update it is offered, because that update does not fix it. A
+fix MSRC lists without a `FixedBuild` stays with its own month's update.
+Releases are named from the build (22631 is 23H2, 26100 is 24H2 or Windows
+Server 2025); a release newer than 25H2 is named from its `DisplayVersion`.
 
 ### Rootkit & anomaly checks (rootcheck)
 

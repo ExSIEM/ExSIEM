@@ -2201,11 +2201,16 @@ documents (the MSRC CVRF API — public, no key), so a Windows row in the
 vulnerability report reads like a Linux one: CVE ids, a score, and the update
 as its fix. The mapping only ever adds: a KB the feed does not know keeps its
 label and an empty CVE list, and a later scan whose lookup fails keeps what an
-earlier one attached.
+earlier one attached. A host behind on updates is offered only the latest
+cumulative update; when its agent reports the full build, that update's
+finding also carries every CVE of the window whose fix (MSRC's `FixedBuild`
+for the host's product) is in a build the host lacks — recomputed only by a
+scan that read the build and every month of the window
+([agent/README.md](../agent/README.md#windows-missing-security-updates-kb--cve-through-msrc)).
 
 | Variable | Default | Description |
 |---|---|---|
-| `MSRC_LOOKBACK_MONTHS` | `6` | How many monthly release documents to index, newest first (1–24). Each is fetched once a day and cached; a month MSRC has not published yet (the current one before Patch Tuesday) is skipped. A KB older than the window keeps its Microsoft severity label but no CVE ids or CVSS score. |
+| `MSRC_LOOKBACK_MONTHS` | `6` | How many monthly release documents to index, newest first (1–24). Each is fetched once a day and cached; a month MSRC has not published yet (the current one before Patch Tuesday) is skipped. A KB older than the window keeps its Microsoft severity label but no CVE ids or CVSS score. It is also how far back a host behind on updates is matched: every month of the window is read for it, and a CVE fixed before the window is not attached. |
 | `MSRC_CVRF_BASE_URL` | `https://api.msrc.microsoft.com/cvrf/v3.0` | Where the documents come from (`<base>/cvrf/<YYYY-Mon>`). Point it at an internal mirror on a network that cannot reach Microsoft. `EXSIEM_OFFLINE=true` skips the lookup entirely. |
 
 The report's *Coverage and method* section states the window in force.

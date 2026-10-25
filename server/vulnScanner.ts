@@ -25,7 +25,7 @@
  */
 
 import { createChildLogger } from "./logger";
-import { lookupKbs, type MsrcFetchLike } from "./msrcFeed";
+import { lookupKbs, lookupHostFixes, windowsHostOf, parseWindowsBuild, windowsBuildIsNewer, type MsrcFetchLike, type MsrcKbInfo, type WindowsBuildReport } from "./msrcFeed";
 import { raiseVulnerabilityAlerts, type NewFinding } from "./vulnerabilityAlerts";
 import { canonicalPackageName } from "./osvAppVersion";
 import { compareVersions as compareSchemeVersions, schemeForEcosystem, versionInRanges } from "./osvVersion";
@@ -1165,6 +1165,8 @@ export interface WindowsPatchInventory {
   packageManager?: string;
   pending?: PendingWindowsUpdate[];
   pendingAvailable?: boolean;      // did the WUA scan actually run?
+  /** The host's full build and product, from the registry; absent when it could not be read. */
+  windowsBuild?: WindowsBuildReport | null;
 }
 
 export interface WindowsUpdateScanInput {
@@ -1177,6 +1179,8 @@ export interface WindowsUpdateScanInput {
 }
 
 const WINDOWS_UPDATE_SOURCE = "windows-update";
+const SEVERITY_RANK: Record<VulnMatch["severity"], number> = { critical: 0, high: 1, medium: 2, low: 3, unknown: 4 };
+const higherScore = (a: number | null, b: number | null): number | null => (a === null ? b : b === null ? a : Math.max(a, b));
 
 /**
  * Surface *missing security updates* for a Windows host as findings.
@@ -1200,6 +1204,15 @@ const WINDOWS_UPDATE_SOURCE = "windows-update";
  *     does not know (older than MSRC_LOOKBACK_MONTHS, offline, feed down)
  *     keeps `cveIds: []` and no score, and a refresh never erases ids a
  *     previous scan attached.
+ *   - A host behind on updates is offered only the latest cumulative update,
+ *     and that update's own month lists only that month's CVEs. With the
+ *     host's full build and product (patches.windowsBuild), the pending update
+ *     that carries the newest fixed build for the product — the cumulative
+ *     update — also carries every CVE of the window fixed in a build the host
+ *     lacks, up to its own; a CVE fixed in a build the host has is not
+ *     attached. Without the build, today's mapping alone. The finding stays
+ *     keyed by its KB, so a re-scan updates it; only a scan that read the
+ *     build and every month recomputes a list — any other only adds to it.
  *
  * Returns the active missing-update count. Never throws.
  */
@@ -1254,7 +1267,33 @@ async function runWindowsUpdateScanUnlocked(
   // KB → CVE through MSRC. Only KB-shaped ids can be mapped; a titled update
   // with no KB stays a named patch gap. Never throws, empty when unavailable.
   const kbIds = updates.map((u) => u.vulnId).filter((id) => /^KB\d{5,8}$/.test(id));
-  const msrc = kbIds.length ? await lookupKbs(kbIds, opts.msrcFetch, opts.now ?? new Date()) : new Map();
+  const msrc: Map<string, MsrcKbInfo> = kbIds.length ? await lookupKbs(kbIds, opts.msrcFetch, opts.now ?? new Date()) : new Map();
+
+  // What the host lacks beyond each update's own month: every CVE of the
+  // window whose fix for the host's product is in a build newer than the
+  // host's. It hangs off the pending update with the newest such build — the
+  // cumulative update, which fixes them — and stops at that update's build: a
+  // fix in a newer build than the one offered is not what this update fixes.
+  const host = windowsHostOf(patches.windowsBuild);
+  const hostFixes = host && kbIds.length ? await lookupHostFixes(host, opts.msrcFetch, opts.now ?? new Date()) : null;
+  // Only a scan that read the host's build and every month recomputes a
+  // finding's CVE list; any other (no build, offline, a month that failed)
+  // only adds to what an earlier scan attached.
+  const exact = hostFixes?.complete === true;
+  const pendingKbs = new Set(kbIds);
+  let carrier: { kb: string; build: [number, number, number, number] } | null = null;
+  for (const f of hostFixes?.fixes ?? []) {
+    const b = parseWindowsBuild(f.fixedBuild);
+    if (b && pendingKbs.has(f.kb) && (!carrier || windowsBuildIsNewer(b, carrier.build) === true)) carrier = { kb: f.kb, build: b };
+  }
+  const carried = { cves: new Set<string>(), maxCvss: null as number | null, severity: "unknown" as VulnMatch["severity"] };
+  for (const f of carrier ? hostFixes!.fixes : []) {
+    const b = parseWindowsBuild(f.fixedBuild);
+    if (!b || windowsBuildIsNewer(b, carrier!.build) !== false) continue;
+    carried.cves.add(f.cve);
+    if (f.cvss !== null && (carried.maxCvss === null || f.cvss > carried.maxCvss)) carried.maxCvss = f.cvss;
+    if (SEVERITY_RANK[f.severity] < SEVERITY_RANK[carried.severity]) carried.severity = f.severity;
+  }
 
   const existing = await storage.getVulnerabilityFindings(input.tenantId, {
     hostname: input.hostname,
@@ -1277,20 +1316,34 @@ async function runWindowsUpdateScanUnlocked(
     const info = msrc.get(u.vulnId);
     const prior = existingByKey.get(u.vulnId);
     const isKb = /^KB\d{5,8}$/.test(u.vulnId);
-    const cveIds = info?.cveIds ?? [];
-    const cvssScore = info?.maxCvss ?? null;
+    const own: string[] = info?.cveIds ?? [];
+    const isCarrier = carrier?.kb === u.vulnId;
+    // The cumulative update also fixes what earlier months fixed and this host lacks.
+    const earlier = isCarrier ? [...carried.cves].filter((c) => !own.includes(c)) : [];
+    const cveIds = [...own, ...earlier];
+    let cvssScore = higherScore(info?.maxCvss ?? null, isCarrier ? carried.maxCvss : null);
+    // A scan that could not recompute the list (exact above) keeps what an
+    // earlier one attached alongside what it found: a host whose build could
+    // not be read this time has not installed the updates it lacked.
+    if (!exact && cveIds.length && prior && Array.isArray(prior.cveIds)) {
+      const kept = prior.cveIds.filter((c) => !cveIds.includes(c));
+      if (kept.length) { cveIds.push(...kept); cvssScore = higherScore(cvssScore, prior.cvssScore ?? null); }
+    }
+    const rated: VulnMatch["severity"] = isCarrier && SEVERITY_RANK[carried.severity] < SEVERITY_RANK[info?.severity ?? "unknown"]
+      ? carried.severity : (info?.severity ?? "unknown");
     // Severity: the agent's MsrcSeverity label, else MSRC's rating for the
     // CVEs the update fixes, else the CVSS score, else what the finding
     // already had (a lookup that fails today must not demote yesterday's).
     const severity: VulnMatch["severity"] =
       u.severity !== "unknown" ? u.severity
-      : info && info.severity !== "unknown" ? info.severity
+      : rated !== "unknown" ? rated
       : cvssScore !== null ? severityFromScore(cvssScore)
       : (prior?.severity ?? "unknown");
     let summary = u.classification ? `${u.title} (${u.classification})` : u.title;
     if (cveIds.length) {
       const shown = cveIds.slice(0, 5).join(", ");
       summary += ` — fixes ${shown}${cveIds.length > 5 ? ` and ${cveIds.length - 5} more` : ""}`;
+      if (earlier.length) summary += `; ${earlier.length} of them first fixed in earlier updates this host also lacks (it is at build ${host!.buildText})`;
     }
     if (prior) {
       await storage.updateVulnerabilityFinding(prior.id, {
@@ -1339,7 +1392,10 @@ async function runWindowsUpdateScanUnlocked(
     tenantId: input.tenantId, hostname: input.hostname, assetId: input.assetId ?? null, agentId: input.agentId ?? null,
   }, created, now);
 
-  vulnLog.info(`Missing-update scan for ${input.hostname}: ${matchedKeys.size} pending update finding(s), ${msrc.size} mapped to CVEs via MSRC`);
+  const behind = !host ? "; the host's full build is unknown, so each update carries its own month's CVEs"
+    : carrier ? `; at build ${host.buildText}, ${carrier.kb} also carries ${carried.cves.size} CVE(s) fixed since then${exact ? "" : " (not every MSRC month answered: nothing removed)"}`
+    : `; at build ${host.buildText}, no pending update is a cumulative update MSRC lists for this host's product`;
+  vulnLog.info(`Missing-update scan for ${input.hostname}: ${matchedKeys.size} pending update finding(s), ${msrc.size} mapped to CVEs via MSRC${behind}`);
   return matchedKeys.size;
 }
 
