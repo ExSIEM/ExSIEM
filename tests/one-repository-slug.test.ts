@@ -147,6 +147,22 @@ console.log("\n── 2b. and no file invents a DIFFERENT repository for this pr
   const mentionsUs = (x: string) => /exsiem|stumpindustries/i.test(x);
   const wrong: string[] = [];
   const linksIn: Array<[string, number, string]> = [];
+  // A link INTO the tree is a /blob/ link into THIS repository — by the literal
+  // github.com/<slug> or by the interpolated BRAND_REPO_URL / BRAND_REPO_SLUG.
+  // Every one on a line is checked, not only the first. A /blob/ link into
+  // another repository is not one: this check used to read every GitHub /blob/
+  // link as ours, so a lockfile's ldapjs links passed because their file names
+  // (package.json, README.md) also exist here, and an OSV record's
+  // github/advisory-database reference failed because its GHSA file does not.
+  const slugRe = BRAND_REPO_SLUG.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  const intoTree = (line: string) => [...line.matchAll(new RegExp(
+    `(?:github\\.com/${slugRe}|\\$\\{BRAND_REPO_URL\\}|\\$\\{BRAND_REPO_SLUG\\})/blob/[A-Za-z0-9._/-]+?/((?:docs/)?[A-Za-z0-9._-]+\\.(?:md|ts|tsx|sh|yml|yaml|json))`, "gi"))].map((m) => m[1]);
+  ok(JSON.stringify(intoTree("documentationUri: `${BRAND_REPO_URL}/blob/main/docs/USER_MANAGEMENT_GUIDE.md`")) === JSON.stringify(["docs/USER_MANAGEMENT_GUIDE.md"])
+    && JSON.stringify(intoTree(`see https://github.com/${BRAND_REPO_SLUG}/blob/main/README.md and https://github.com/${BRAND_REPO_SLUG.toLowerCase()}/blob/v2/docs/CONFIGURATION.md`)) === JSON.stringify(["README.md", "docs/CONFIGURATION.md"]),
+    "a link into this repository is found by the literal slug (any case) and by the interpolated constant, every one on the line");
+  ok(intoTree("https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2020/07/GHSA-p6mc-m468-83gw/GHSA-p6mc-m468-83gw.json").length === 0
+    && intoTree("https://github.com/ldapjs/node-ldapjs/blob/master/README.md").length === 0,
+    "…and a /blob/ link into another repository (an OSV advisory reference, a lockfile's licence link) is not a link into the tree");
   for (const f of tracked) {
     if (!existsSync(join(ROOT, f))) continue;
     let body: string; try { body = readFileSync(join(ROOT, f), "utf8"); } catch { continue; }
@@ -169,8 +185,7 @@ console.log("\n── 2b. and no file invents a DIFFERENT repository for this pr
       // of this check required the literal, so the fixed SCIM line (which gets
       // its host from the constant) fell straight out of the scan and a link to
       // a file that does not exist passed.
-      const into = /\/blob\/[A-Za-z0-9._\/-]+?\/((?:docs\/)?[A-Za-z0-9._-]+\.(?:md|ts|tsx|sh|yml|yaml|json))/.exec(line);
-      if (into && /github\.com|BRAND_REPO_URL|BRAND_REPO_SLUG/.test(line)) linksIn.push([f, i + 1, into[1]]);
+      for (const p of intoTree(line)) linksIn.push([f, i + 1, p]);
     });
   }
   ok(wrong.length === 0,
