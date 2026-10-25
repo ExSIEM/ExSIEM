@@ -272,7 +272,9 @@ day, and remembers when it last did, so a laptop shut down every evening or a
 server rebooted for patching is still assessed (it used to wait a full day of
 uptime, which such hosts never reached). On Windows that includes software
 installed for a single user — the Chrome, Zoom, Slack or VS Code a user installed
-for themselves, which the agent (running as SYSTEM) used to miss. Turn it off per
+for themselves, which the agent (running as SYSTEM) used to miss — whether or not
+they are signed in: a signed-out user's is read from a copy of their registry
+hive, never the live file ([agent/README.md](agent/README.md#asset-inventory)). Turn it off per
 agent or group under **Configure → Asset inventory**. A finding is marked fixed only by an inventory
 that was read whole: a package listing cut off at its time limit, or a Mac
 inventory without versions, records what it shows and closes nothing, and the

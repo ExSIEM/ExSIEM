@@ -924,12 +924,20 @@ still inventoried daily. The compliance assessment (SCA, below) is scheduled the
 same way. An inventory the server did not receive does not count as run.
 
 On Windows the installed software comes from `Get-Package` **and** the
-uninstall registry — the machine's, in both registry views, and every
-signed-in user's (`HKEY_USERS\<SID>\…\Uninstall`). The agent runs as SYSTEM,
+uninstall registry — the machine's, in both registry views, and every user's
+(`HKEY_USERS\<SID>\…\Uninstall`), signed in or not. The agent runs as SYSTEM,
 whose own hive is all `Get-Package` reads as "the current user", so the Chrome,
 Zoom, Slack, Teams or VS Code a user installed for themselves used to be
-missing. A user who is not signed in has no hive loaded; their per-user
-software is listed the next time an inventory runs while they are. Entries
+missing. A signed-in user's hive is loaded, and read where it is. A user who is
+signed out has their hive on disk, in `C:\Users\<name>\NTUSER.DAT`: the agent
+**copies** it (with its `.LOG1`/`.LOG2` transaction logs) into a new directory
+only SYSTEM and Administrators can open, loads the copy as `HKU\ExSIEM_<sid>`,
+reads its Uninstall key, unloads it and deletes the copy — never the live
+file, because a user who signs in while their own hive is loaded by someone
+else can get a temporary profile. The profiles are the `S-1-5-21-…` (local and
+domain) and `S-1-12-1-…` (Entra ID) SIDs in `ProfileList`; no profile is
+started after 40 seconds, and a copy left loaded by a run that was stopped at
+its time limit is unloaded and deleted at the start of the next. Entries
 Windows hides, updates to another product and Windows updates are left out, and
 the listing is written as UTF-8 so a non-ASCII name arrives intact.
 
@@ -942,8 +950,16 @@ be read. The server records every finding such a list shows and marks **none**
 fixed from it, because a package the list never reached is not an uninstalled
 one; the Agent Hub shows the inventory as *(partial)*. A program listed without
 a version keeps its findings open the same way, and a Windows list is partial
-when the registry listing came back empty or was cut off. Get-Package runs without a
-shell in front of it, so its time limit stops PowerShell itself.
+when the registry listing came back empty or was cut off. A Windows list is
+whole only when every signed-out profile was read (a profile without an
+`NTUSER.DAT` has nothing to read): a hive that could not be copied, loaded or
+read, or a profile the 40 seconds did not reach, makes the list partial, so a
+program that user installed keeps its findings instead of reading as
+uninstalled. The cost is stated: a host with a hive that can never be read (a
+corrupt `NTUSER.DAT`) or with more signed-out profiles than 40 seconds reach is
+partial on every inventory, and nothing on it is marked fixed until a whole one
+arrives. Get-Package runs without a shell in front of it, so its time limit
+stops PowerShell itself.
 
 ### Application-dependency scanning (SCA)
 

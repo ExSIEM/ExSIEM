@@ -24,7 +24,8 @@
  *   3. a per-user VS Code reaching a finding through the software scan;
  *   4. docs and CI.
  * Not exercised: a real Windows registry. A user who is not signed in has no
- * hive loaded, and their per-user software is listed once they are.
+ * hive loaded; their software is read from a copy of their hive, gated by
+ * tests/windows-agents-list-software-of-users-who-are-signed-out.test.ts.
  *
  * Run: npx tsx tests/windows-agents-list-software-installed-for-each-user.test.ts
  *      (section 1 needs PowerShell: pwsh, powershell, or PWSH=<path>)
@@ -135,13 +136,17 @@ try {
     const argsFile = join(fakeBin, "args.txt");
     // A stand-in powershell.exe: Get-Package answers one list, the encoded
     // registry script another; FAKE_PS_MODE decides what the registry does.
+    // The signed-out users' script (WINDOWS_PROFILE_HIVES_SCRIPT, its own gate:
+    // tests/windows-agents-list-software-of-users-who-are-signed-out.test.ts)
+    // is the other -EncodedCommand; here every user is signed in.
     writeFileSync(join(fakeBin, "powershell.exe"), `#!/bin/sh
 case "$*" in
   *Get-Package*)
     [ "$FAKE_PS_MODE" = "pkg-hangs" ] && { printf '"Name","Version"\\r\\n"Google Chrome","130.0.6723.92"\\r\\n'; sleep 10; }
     printf '"Name","Version"\\r\\n"Google Chrome","130.0.6723.92"\\r\\n"PSReadLine","2.0.0"\\r\\n"Zoom","5.17.11"\\r\\n' ;;
   *-EncodedCommand*)
-    for a in "$@"; do last="$a"; done; printf '%s' "$last" > "${argsFile}"
+    for a in "$@"; do last="$a"; done; printf '%s\\n' "$last" >> "${argsFile}"
+    [ "$last" = "${inv.encodePowerShell(inv.WINDOWS_PROFILE_HIVES_SCRIPT)}" ] && { printf '{"profiles":[],"programs":[]}\\r\\n'; exit 0; }
     case "$FAKE_PS_MODE" in
       reg-empty) exit 1 ;;
       reg-hangs) printf '"Name","Version"\\r\\n"Google Chrome","130.0.6723.92"\\r\\n'; sleep 10 ;;
@@ -160,8 +165,8 @@ esac
     ok(both.packages.filter((p: any) => p.name === "Zoom").map((p: any) => p.version).sort().join() === "5.17.11,6.2.5",
       "…and one program at two versions — a machine-wide Zoom and a user's own — stays two, each assessed");
     ok(both.complete === true, "both listings whole: the list is complete");
-    const encoded = existsSync(argsFile) ? readFileSync(argsFile, "utf8") : "";
-    ok(Buffer.from(encoded, "base64").toString("utf16le") === script, "the registry script is passed as -EncodedCommand (UTF-16LE base64), byte for byte");
+    const encoded = existsSync(argsFile) ? readFileSync(argsFile, "utf8").split("\n").filter(Boolean) : [];
+    ok(encoded.some((e) => Buffer.from(e, "base64").toString("utf16le") === script), "the registry script is passed as -EncodedCommand (UTF-16LE base64), byte for byte");
 
     const empty = run("reg-empty");
     ok(empty.complete === false && empty.packages.some((p: any) => p.name === "Google Chrome"),
@@ -211,7 +216,10 @@ console.log("\n4. docs and CI");
 {
   const flat = (p: string) => read(p).replace(/\s+/g, " ");
   ok(/installed for a single user/i.test(flat("README.md")), "README says Windows agents list software installed for a single user");
-  ok(/HKEY_USERS/.test(read("agent/README.md")) && /not signed in/.test(flat("agent/README.md")), "agent/README.md says where it is read from, and that a user who is not signed in is not listed");
+  // Until the signed-out users' hives were read (from a copy), this pinned the
+  // limit "a user who is not signed in is not listed"; that is now the other
+  // gate's to pin, the other way round.
+  ok(/HKEY_USERS\\<SID>\\…\\Uninstall/.test(read("agent/README.md")), "agent/README.md says where it is read from");
   ok(/npx tsx tests\/windows-agents-list-software-installed-for-each-user\.test\.ts/.test(read(".github/workflows/ci.yml")), "ci.yml runs this gate");
 }
 

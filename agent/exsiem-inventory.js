@@ -185,8 +185,8 @@ function parseGetPackageCsv(text) {
 // administrator) lives under that user's HKEY_USERS\<SID> and was never
 // listed, so never assessed. This reads the uninstall keys every inventory tool
 // reads: the machine's, in both registry views, and every LOADED user hive. A
-// user who is not signed in has no hive loaded, and their per-user software is
-// not listed until they are. Entries Windows itself hides (SystemComponent),
+// user who is not signed in has no hive loaded; WINDOWS_PROFILE_HIVES_SCRIPT
+// reads theirs from a copy. Entries Windows itself hides (SystemComponent),
 // updates to another product (ParentKeyName, ReleaseType) are left out. Output
 // is UTF-8 — Windows PowerShell otherwise writes the OEM code page, and a
 // non-ASCII name arrived mangled. Windows PowerShell 5.1 syntax only.
@@ -203,6 +203,140 @@ const WINDOWS_UNINSTALL_SCRIPT = [
   "  Select-Object @{Name='Name';Expression={[string]$_.DisplayName}}, @{Name='Version';Expression={[string]$_.DisplayVersion}} |",
   "  ConvertTo-Csv -NoTypeInformation",
 ].join("\n");
+
+// The per-user software of users who are NOT signed in. Their hive is not
+// loaded — it is the file C:\Users\<name>\NTUSER.DAT — so the listing above
+// cannot see it, and a program listed while its user was signed in vanished
+// once they signed out, in a list called whole: its findings were resolved as
+// if it had been uninstalled. Loading the live file with `reg load` is what some
+// inventory tools do, and a user who signs in while it is loaded can get a
+// temporary profile. So, for each user profile in ProfileList (local and domain
+// S-1-5-21-…, Entra ID S-1-12-1-…) whose SID is not loaded under HKEY_USERS:
+// copy NTUSER.DAT and its .LOG1/.LOG2 into a new directory only SYSTEM and
+// Administrators can open (a hive is its user's data), `reg load` the COPY as
+// HKU\ExSIEM_<sid>, read its Uninstall key, `reg unload` it after
+// [gc]::Collect() releases PowerShell's handles, and delete the copy — each
+// step in try/finally, so a failure leaves nothing loaded and the next profile
+// is still read. SYSTEM holds the backup and restore privileges reg load needs.
+// No profile is started after 40 seconds (the agent stops the whole run at its
+// listing limit); a run killed there cannot reach its finally blocks, so each
+// run first unloads and deletes what an earlier one left. It prints
+// {profiles:[{sid, status}], programs:[{Name, Version}]}, status being read,
+// no-hive, failed or not-reached. Windows PowerShell 5.1 syntax only; paths are
+// joined as strings (Join-Path needs the drive to exist where it runs).
+const WINDOWS_PROFILE_HIVES_SCRIPT = [
+  "$ErrorActionPreference = 'SilentlyContinue'",
+  "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false",
+  "$deadline = (Get-Date).AddSeconds(40)",
+  "$uninstall = 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall'",
+  "$profiles = New-Object System.Collections.ArrayList",
+  "$programs = New-Object System.Collections.ArrayList",
+  "$tempRoot = [System.IO.Path]::GetTempPath()",
+  "# A run killed at its time limit cannot reach its finally blocks: unload and delete what it left.",
+  "foreach ($k in @(Get-ChildItem -Path 'Registry::HKEY_USERS' | Where-Object { $_.PSChildName -like 'ExSIEM_*' })) {",
+  "  [gc]::Collect(); [gc]::WaitForPendingFinalizers()",
+  "  $null = reg unload ('HKU\\' + $k.PSChildName) 2>&1",
+  "}",
+  "foreach ($d in @(Get-ChildItem -LiteralPath $tempRoot -Directory -Filter 'exsiem-hive-*')) { Remove-Item -LiteralPath $d.FullName -Recurse -Force }",
+  "$loaded = @{}",
+  "foreach ($k in @(Get-ChildItem -Path 'Registry::HKEY_USERS')) { $loaded[[string]$k.PSChildName] = $true }",
+  "$found = @(Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\*' |",
+  "  Where-Object { $_.PSChildName -match '^S-1-(?:5-21|12-1)-\\d+-\\d+-\\d+-\\d+$' -and $_.ProfileImagePath -and -not $loaded.ContainsKey([string]$_.PSChildName) })",
+  "$base = $null",
+  "if ($found.Count -gt 0) {",
+  "  $base = $tempRoot + 'exsiem-hive-' + [guid]::NewGuid().ToString('N')",
+  "  try {",
+  "    New-Item -ItemType Directory -Path $base -Force -ErrorAction Stop | Out-Null",
+  "    # SYSTEM and Administrators only, by SID (account names are localised).",
+  "    $null = icacls $base /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' 2>&1",
+  "    if ($LASTEXITCODE -ne 0) { throw 'icacls failed' }",
+  "  } catch { Remove-Item -LiteralPath $base -Recurse -Force; $base = $null }",
+  "}",
+  "foreach ($p in $found) {",
+  "  $sid = [string]$p.PSChildName",
+  "  $profileDir = [Environment]::ExpandEnvironmentVariables([string]$p.ProfileImagePath)",
+  "  $hive = $profileDir.TrimEnd('\\') + '\\NTUSER.DAT'",
+  "  if (-not (Test-Path -LiteralPath $hive -PathType Leaf)) { [void]$profiles.Add([pscustomobject]@{ sid = $sid; status = 'no-hive' }); continue }",
+  "  if ($null -eq $base) { [void]$profiles.Add([pscustomobject]@{ sid = $sid; status = 'failed' }); continue }",
+  "  if ((Get-Date) -gt $deadline) { [void]$profiles.Add([pscustomobject]@{ sid = $sid; status = 'not-reached' }); continue }",
+  "  $mount = 'ExSIEM_' + $sid",
+  "  $dir = $base + '\\' + $sid",
+  "  $copy = $dir + '\\NTUSER.DAT'",
+  "  $status = 'failed'",
+  "  $attempted = $false",
+  "  $rows = @()",
+  "  try {",
+  "    New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null",
+  "    Copy-Item -LiteralPath $hive -Destination $copy -Force -ErrorAction Stop",
+  "    foreach ($log in @('NTUSER.DAT.LOG1', 'NTUSER.DAT.LOG2')) {",
+  "      $src = $profileDir.TrimEnd('\\') + '\\' + $log",
+  "      if (Test-Path -LiteralPath $src -PathType Leaf) { Copy-Item -LiteralPath $src -Destination ($dir + '\\' + $log) -Force -ErrorAction Stop }",
+  "    }",
+  "    $attempted = $true",
+  "    $null = reg load ('HKU\\' + $mount) $copy 2>&1",
+  "    if ($LASTEXITCODE -ne 0) { throw ('reg load exited ' + $LASTEXITCODE) }",
+  "    $key = 'Registry::HKEY_USERS\\' + $mount + '\\' + $uninstall",
+  "    if (Test-Path -LiteralPath $key) { $rows = @(Get-ItemProperty -Path ($key + '\\*') -ErrorAction Stop) }",
+  "    foreach ($r in $rows) {",
+  "      if ($r.DisplayName -and -not $r.SystemComponent -and -not $r.ParentKeyName -and -not $r.ReleaseType) {",
+  "        [void]$programs.Add([pscustomobject]@{ Name = [string]$r.DisplayName; Version = [string]$r.DisplayVersion })",
+  "      }",
+  "    }",
+  "    $status = 'read'",
+  "  } catch {",
+  "    $status = 'failed'",
+  "  } finally {",
+  "    $rows = $null; $r = $null",
+  "    if ($attempted -and (Test-Path -LiteralPath ('Registry::HKEY_USERS\\' + $mount))) {",
+  "      $unloaded = $false",
+  "      for ($i = 0; $i -lt 5 -and -not $unloaded; $i++) {",
+  "        [gc]::Collect(); [gc]::WaitForPendingFinalizers()",
+  "        $null = reg unload ('HKU\\' + $mount) 2>&1",
+  "        if ($LASTEXITCODE -eq 0) { $unloaded = $true } else { Start-Sleep -Milliseconds 400 }",
+  "      }",
+  "      if (-not $unloaded) { $status = 'failed' }",
+  "    }",
+  "    Remove-Item -LiteralPath $dir -Recurse -Force",
+  "  }",
+  "  [void]$profiles.Add([pscustomobject]@{ sid = $sid; status = $status })",
+  "}",
+  "if ($null -ne $base) { Remove-Item -LiteralPath $base -Recurse -Force }",
+  "@{ profiles = @($profiles); programs = @($programs) } | ConvertTo-Json -Depth 4 -Compress",
+].join("\n");
+
+/**
+ * WINDOWS_PROFILE_HIVES_SCRIPT's output → { profiles: [{sid, status}],
+ * packages: [{name, version}] }, or null when it is not that result. Pure.
+ * Tolerates a single profile or program written as an object (ConvertTo-Json
+ * unwraps a one-element list in some positions).
+ */
+function parseProfileHives(text) {
+  let s = String(text || "").trim();
+  if (s.charCodeAt(0) === 0xfeff) s = s.slice(1);
+  let o;
+  try { o = JSON.parse(s); } catch { return null; }
+  if (!o || typeof o !== "object" || Array.isArray(o)) return null;
+  const list = (v) => (Array.isArray(v) ? v : v && typeof v === "object" ? [v] : []);
+  const profiles = list(o.profiles).map((p) => ({ sid: String((p && p.sid) || ""), status: String((p && p.status) || "") }));
+  const packages = [];
+  for (const p of list(o.programs)) {
+    const name = p && typeof p.Name === "string" ? p.Name.trim() : "";
+    if (!name) continue;
+    packages.push({ name, version: typeof p.Version === "string" && p.Version.trim() ? p.Version.trim() : null });
+  }
+  return { profiles, packages };
+}
+
+/**
+ * Whether the signed-out users' software was read whole: every profile read,
+ * or without a hive file to read. A profile that could not be copied, loaded or
+ * read, one not reached inside the time limit, a status this agent does not
+ * know, or no result at all is partial — that user's software, listed by an
+ * earlier inventory, is not an uninstalled one.
+ */
+function profileHivesWhole(result) {
+  return !!result && result.profiles.every((p) => p.status === "read" || p.status === "no-hive");
+}
 
 /** A script for powershell.exe -EncodedCommand: UTF-16LE, base64 — no quoting can break it. */
 function encodePowerShell(script) {
@@ -298,7 +432,20 @@ function collectPackagesDetailed(opts = {}) {
       timeout,
     );
     const registry = parseGetPackageCsv(reg.out);
-    return capped(mergeInstalledSoftware(parseGetPackageCsv(run.out), registry), run.complete && reg.complete && registry.length > 0);
+    // The users who are signed out, read from copies of their hives
+    // (WINDOWS_PROFILE_HIVES_SCRIPT). Its own run, so a slow or failing copy
+    // cannot cut off the listing above. Whole only when every such profile was
+    // read (profileHivesWhole); a run cut off at its limit is not trusted.
+    const hivesRun = runProgram(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(WINDOWS_PROFILE_HIVES_SCRIPT)],
+      timeout,
+    );
+    const hives = hivesRun.complete ? parseProfileHives(hivesRun.out) : null;
+    return capped(
+      mergeInstalledSoftware(parseGetPackageCsv(run.out), registry, hives ? hives.packages : []),
+      run.complete && reg.complete && registry.length > 0 && profileHivesWhole(hives),
+    );
   }
   return { packages: [], complete: true };
 }
@@ -665,6 +812,9 @@ module.exports = {
   collectPackagesDetailed,
   runCollector,
   WINDOWS_UNINSTALL_SCRIPT,
+  WINDOWS_PROFILE_HIVES_SCRIPT,
+  parseProfileHives,
+  profileHivesWhole,
   WINDOWS_BUILD_SCRIPT,
   parseWindowsBuildReport,
   collectWindowsPatchStatus,
