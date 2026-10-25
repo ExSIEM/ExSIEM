@@ -176,7 +176,9 @@ export const CPE_MAP: Record<string, CpeProduct> = Object.fromEntries(([
   ["putty", "putty", "putty", "PuTTY"],
   ["winscp", "winscp", "winscp", "WinSCP"],
   ["filezilla", "filezilla-project", "filezilla_client", "FileZilla"],
-  ["zoom", "zoom", "zoom", "Zoom"],
+  ["zoom", "zoom", "zoom", "Zoom"],                      // also read as workplace_desktop and meetings (ALSO_FILED_UNDER)
+  ["zoom workplace", "zoom", "zoom", "Zoom"],            // Windows: "Zoom Workplace (64-bit)", the client since 6.0
+  ["zoom.us", "zoom", "zoom", "Zoom"],                   // the macOS application's name
   ["slack", "slack", "slack", "Slack"],
   ["microsoft teams", "microsoft", "teams", "Microsoft Teams"],
   // Archivers and media — long-lived, rarely updated, frequently vulnerable
@@ -198,7 +200,8 @@ export const CPE_MAP: Record<string, CpeProduct> = Object.fromEntries(([
   // Servers and dev tools that end up on endpoints
   ["apache tomcat", "apache", "tomcat", "Apache Tomcat"],
   ["nginx", "f5", "nginx", "nginx"],
-  ["docker desktop", "docker", "docker_desktop", "Docker Desktop"],
+  ["docker desktop", "docker", "docker_desktop", "Docker Desktop"], // also read as docker:desktop (ALSO_FILED_UNDER)
+  ["docker", "docker", "docker_desktop", "Docker Desktop"],         // the macOS application: Docker.app is Docker Desktop
   ["git", "git-scm", "git", "Git"],
   ["visual studio code", "microsoft", "visual_studio_code", "Visual Studio Code"],
   ["microsoft visual studio code", "microsoft", "visual_studio_code", "Visual Studio Code"], // and "(User)"
@@ -282,6 +285,14 @@ export const ALSO_FILED_UNDER: Readonly<Record<string, CpeProduct[]>> = {
   "adobe:acrobat": [{ vendor: "adobe", product: "acrobat_dc", label: "Adobe Acrobat" }],
   "adobe:acrobat_reader": [{ vendor: "adobe", product: "acrobat_reader_dc", label: "Adobe Acrobat Reader" }],
   "adobe:acrobat_reader_dc": [{ vendor: "adobe", product: "acrobat_reader", label: "Adobe Acrobat Reader" }],
+  // Zoom's client is cpe:2.3:a:zoom:workplace_desktop:<v>:…:<windows|macos|linux>
+  // since 6.0 (CVE-2025-30670: windows, before 6.3.10); its older CVEs are
+  // filed as zoom:meetings and zoom:zoom. The version line runs on (5.x → 6.x),
+  // so all three are read; target_sw keeps each platform's own.
+  "zoom:zoom": [{ vendor: "zoom", product: "workplace_desktop", label: "Zoom" }, { vendor: "zoom", product: "meetings", label: "Zoom" }],
+  // Docker Desktop is in NVD as docker:desktop (CVE-2024-6222, before 4.29.0;
+  // CVE-2022-38730, …:windows) and as docker:docker_desktop (CVE-2023-0628).
+  "docker:docker_desktop": [{ vendor: "docker", product: "desktop", label: "Docker Desktop" }],
 };
 const cpesOf = (product: CpeProduct): CpeProduct[] => [product, ...(ALSO_FILED_UNDER[productKeyOf(product)] ?? [])];
 
@@ -294,13 +305,17 @@ const cpesOf = (product: CpeProduct): CpeProduct[] => [product, ...(ALSO_FILED_U
  * "Java 8 Update 381" is Java itself: there "Update" is followed by its number.
  * The .NET Framework is serviced through Windows Update (the windows-update
  * scan), and microsoft:.net is .NET 5 and later, whose ranges a 4.8.1 sits under.
+ * A plug-in or add-in is another product's extension with its own version:
+ * "Microsoft Teams Meeting Add-in for Microsoft Office" (1.x) reached
+ * microsoft:teams, and "Zoom Workplace" must not carry its Outlook plug-in.
  */
 export function isComponentNotProduct(raw: string | null | undefined): boolean {
   const s = String(raw ?? "").toLowerCase();
   return /\bupdate\b(?!\s*\d)/.test(s)
     || /\b(?:updater|update helper|update service|maintenance service|crash ?(?:handler|reporter))\b/.test(s)
     || /\.net framework\b/.test(s)
-    || /\btargeting pack\b/.test(s);
+    || /\btargeting pack\b/.test(s)
+    || /\b(?:plug-?in|add-?in)s?\b/.test(s);
 }
 
 /**
@@ -841,7 +856,7 @@ export function targetFor(sw: InstalledSoftware): InstallTarget | null {
   if (productKeyOf(named) === "oracle:jre") return javaTarget(named, String(sw.name ?? ""), version);
   if (ADOBE_TRACKED.has(productKeyOf(named))) return adobeTarget(named, version);
   const product = productForInstall(named, version);
-  return { label: product.label, cpes: [product], version };
+  return { label: product.label, cpes: cpesOf(product), version };
 }
 
 function osTarget(name: string, version: string): InstallTarget | null {
