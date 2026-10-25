@@ -1315,6 +1315,8 @@ jobs:
         run: npx tsx tests/installed-software-matches-its-own-product-and-platform.test.ts
       - name: 'A Mac''s own macOS release is matched against NVD (cpe:2.3:o:apple:macos / mac_os_x, asked for as an OS and held by the store); a release-less OS string, a release older than 10 and an entry for one security-update level resolve nothing'
         run: npx tsx tests/a-macs-own-macos-release-is-matched-against-nvd.test.ts
+      - name: 'Oracle Java is matched by its release line and update: Windows'' names recognised, 8.0.3810.9 read as 8u381, oracle:jre and oracle:jdk, an exact entry an inclusive upper bound within its line, the Performance Pack another build, one finding per line'
+        run: npx tsx tests/oracle-java-is-matched-by-its-release-line.test.ts
       # PowerShell (pwsh) is preinstalled on the hosted Ubuntu image: section 1 runs the registry script in it.
       - name: 'A Windows agent lists software installed for each signed-in user (HKEY_USERS), not only the machine''s: the registry script run in PowerShell, merged with Get-Package, partial when the registry listing is empty or cut off'
         run: npx tsx tests/windows-agents-list-software-installed-for-each-user.test.ts

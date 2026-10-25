@@ -1849,6 +1849,24 @@ installed version, and the version the fix lands in where NVD names one.
   no finding is raised from it, and none of the OS's findings is resolved on
   that scan. A Windows host's OS is assessed by its missing updates, through
   MSRC (the `windows-update` source), not here.
+- **Oracle Java, by its release line.** Windows names the JRE `Java 8 Update
+  381` (DisplayVersion `8.0.3810.9` — the update ×10, then the build) and the
+  JDK `Java(TM) SE Development Kit 17.0.9 (64-bit)` (`17.0.9.0`); the name
+  cleaner left neither matchable, so Java was never matched at all. Each is
+  read as its release — `1.8.0_381`, `17.0.9`, from the version or else the
+  name — and matched against both `oracle:jre` and `oracle:jdk`. Oracle's
+  Critical Patch Updates name only the **last** affected release of each line
+  ("8u391, 11.0.21, 17.0.9, 21.0.1"), and NVD writes them as exact entries
+  (`jdk:1.8.0:update391`, `jdk:17.0.9`), so such an entry is an inclusive
+  upper bound **within its line**: 8u381 is affected by an entry for 8u391,
+  17.0.10 is not affected by one for 17.0.9, and a Java 17 is never matched
+  against a Java 8 entry. Findings name the line (`Oracle Java 8`,
+  `Oracle Java 17`), so two lines on one host are two findings and an update
+  within a line keeps its finding until it is fixed. The Enterprise
+  Performance Pack (`sw_edition` `enterprise_performance_pack`) is a separate
+  build and is not matched against an ordinary install; other vendors' OpenJDK
+  builds (Temurin, Corretto, Zulu, Microsoft's) are not Oracle's and are not
+  matched as Oracle Java.
 
 ### The local NVD store
 

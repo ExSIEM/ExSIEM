@@ -153,8 +153,9 @@ export const CPE_MAP: Record<string, CpeProduct> = Object.fromEntries(([
   ["opera", "opera", "opera_browser", "Opera"],
   ["opera stable", "opera", "opera_browser", "Opera"],   // Windows: "Opera Stable 113.0.5230.47"
   ["vivaldi", "vivaldi", "vivaldi", "Vivaldi"],
-  // Runtimes and interpreters
-  ["java 8 update", "oracle", "jre", "Oracle Java"],
+  // Runtimes and interpreters. Oracle Java's own display names are recognised
+  // by ORACLE_JAVA_NAME (the cleaner leaves "java 8 381" of them) and matched
+  // by release line (javaTarget); "java" is the bare name.
   ["java", "oracle", "jre", "Oracle Java"],
   ["python", "python", "python", "Python"],
   ["node.js", "nodejs", "node.js", "Node.js"],
@@ -231,6 +232,7 @@ export const CPE_MAP: Record<string, CpeProduct> = Object.fromEntries(([
  */
 export function cpeFor(name: string | null | undefined): CpeProduct | null {
   if (isComponentNotProduct(name)) return null;
+  if (ORACLE_JAVA_NAME.test(String(name ?? "").trim())) return CPE_MAP["java"];
   let norm = normalizeProductName(name);
   if (!norm) return null;
   if (CPE_MAP[norm]) return CPE_MAP[norm];
@@ -255,6 +257,28 @@ export function cpeFor(name: string | null | undefined): CpeProduct | null {
   return null;
 }
 const CPE_KEYS_BY_LENGTH = Object.keys(CPE_MAP).sort((a, b) => b.length - a.length);
+
+/**
+ * Oracle Java as Windows names it — the JRE "Java 8 Update 381" (and
+ * "… (64-bit)"), the JDK "Java(TM) SE Development Kit 17.0.9 (64-bit)" and
+ * "Java SE Development Kit 8 Update 381 (64-bit)". The name cleaner drops
+ * "Update" and leaves "java 8 381", which no key matched: Java, among the most
+ * attacked runtimes on a Windows estate, was never matched at all. An updater
+ * ("Java Auto Updater") never gets here — isComponentNotProduct comes first —
+ * and other vendors' builds of OpenJDK (Temurin, Corretto, Zulu, Microsoft's)
+ * are not named "Java …" and are not Oracle's.
+ */
+const ORACLE_JAVA_NAME = /^java(?:\s*\(tm\))?\s+(?:[5-8]\s+update\s+\d+|se\s+(?:development\s+kit|runtime\s+environment))\b/i;
+
+/**
+ * Other CPEs NVD files a product under, read beside its own. Oracle's Java SE
+ * advisories name the JRE and the JDK (CVE-2024-20945, CVE-2024-21210 list
+ * oracle:jdk 1.8.0 update391, 11.0.21, 17.0.9, 21.0.1, and oracle:jre).
+ */
+export const ALSO_FILED_UNDER: Readonly<Record<string, CpeProduct[]>> = {
+  "oracle:jre": [{ vendor: "oracle", product: "jdk", label: "Oracle Java" }],
+};
+const cpesOf = (product: CpeProduct): CpeProduct[] => [product, ...(ALSO_FILED_UNDER[productKeyOf(product)] ?? [])];
 
 /**
  * Entries that carry a product's NAME but are not the product: its updater, its
@@ -336,7 +360,7 @@ export function productKeyOf(product: CpeProduct): string {
  */
 export function curatedProducts(): CpeProduct[] {
   const byKey = new Map<string, CpeProduct>();
-  for (const p of [...Object.values(CPE_MAP), ...OS_PRODUCTS]) if (!byKey.has(productKeyOf(p))) byKey.set(productKeyOf(p), p);
+  for (const p of [...Object.values(CPE_MAP).flatMap(cpesOf), ...OS_PRODUCTS]) if (!byKey.has(productKeyOf(p))) byKey.set(productKeyOf(p), p);
   return [...byKey.values()];
 }
 
@@ -517,13 +541,34 @@ export interface MatchRules {
    * level ("10.15.7:security_update_2021-004_catalina", "13.4.1:-") is about a
    * security-update level of that release, which the OS string never carries:
    * at that release it is undecided, never a match and never a clean bill.
+   *
+   * "oracle-java": Oracle's Critical Patch Updates name only the LAST affected
+   * release of each line ("8u391, 11.0.21, 17.0.9, 21.0.1"), and NVD writes
+   * them as exact entries ("jdk:1.8.0:update391", "jdk:17.0.9"). Such an entry
+   * is an inclusive upper bound within its line — that release and every
+   * earlier one of the same line (8, 11, 17, 21) — never equality: read as
+   * equality only an install at exactly 8u391 was affected, and 8u381 not.
    */
-  scheme?: "os";
+  scheme?: "os" | "oracle-java";
 }
 
 type Verdict = "yes" | "no" | "undecided";
 
 function verdictFor(version: string, m: CpeMatch, rules: MatchRules): Verdict {
+  if (rules.scheme === "oracle-java") {
+    const hasRange = m.versionStartIncluding || m.versionStartExcluding || m.versionEndIncluding || m.versionEndExcluding;
+    const f = cpeFields(String(m.criteria ?? ""));
+    const exact = f[5] ?? "*";
+    if (!hasRange && exact !== "*" && exact !== "-") {
+      const bound = javaReleaseOfEntry(exact, f[6] ?? "*");
+      const mine = javaReleaseOf("", version);
+      if (!mine) return "undecided";
+      if (!bound || bound.line !== mine.line) return "no";          // another line's release (or none this can place)
+      if (mine.line <= 8 && bound.update === null) return "undecided"; // this line, at an update level it cannot read
+      const atOrBelow = mine.line <= 8 ? (mine.update ?? 0) <= (bound.update ?? 0) : compareVersions(mine.text, bound.text) <= 0;
+      return atOrBelow ? "yes" : "no";
+    }
+  }
   if (rules.scheme === "os") {
     const f = cpeFields(String(m.criteria ?? ""));
     const hasRange = m.versionStartIncluding || m.versionStartExcluding || m.versionEndIncluding || m.versionEndExcluding;
@@ -788,6 +833,7 @@ export function targetFor(sw: InstalledSoftware): InstallTarget | null {
   if (sw?.origin === "os") return osTarget(String(sw.name ?? ""), version);
   const named = cpeFor(sw?.name);
   if (!named) return null;
+  if (productKeyOf(named) === "oracle:jre") return javaTarget(named, String(sw.name ?? ""), version);
   const product = productForInstall(named, version);
   return { label: product.label, cpes: [product], version };
 }
@@ -800,6 +846,74 @@ function osTarget(name: string, version: string): InstallTarget | null {
   // under: nothing is matched, and nothing filed against the OS is resolved.
   if (!cpe) return { label: MACOS.label, cpes: [], version, unassessable: version !== "" };
   return { label: MACOS.label, cpes: [cpe], version, rules: { scheme: "os" } };
+}
+
+// ── Oracle Java ──────────────────────────────────────────────────────────────
+
+/** One Java release: its line (8, 11, 17, 21 …) and, within it, the update (8 and before) or the dotted version (9 and later). */
+interface JavaRelease { line: number; update: number | null; text: string }
+
+const legacyJava = (line: number, update: number): JavaRelease => ({ line, update, text: `1.${line}.0_${update}` });
+const modernJava = (major: string, minor?: string, patch?: string): JavaRelease =>
+  ({ line: Number(major), update: null, text: `${Number(major)}.${Number(minor ?? 0)}.${Number(patch ?? 0)}` });
+
+/**
+ * The Java release an install is, from its version or, failing that, its name:
+ *   "8.0.3810.9" → 8u381   Oracle's MSI DisplayVersion: the update ×10, then the build
+ *   "1.8.0_381"  → 8u381   as `java -version` writes it (also the form the scan records)
+ *   "17.0.9.0"   → 17.0.9  the fourth segment is not part of the release
+ *   "Java 8 Update 381", "Java(TM) SE Development Kit 17.0.9" — from the name.
+ * Compared as written, "8.0.3810.9" sat above every "1.8.0" NVD names.
+ */
+export function javaReleaseOf(name: string, version: string): JavaRelease | null {
+  const v = String(version ?? "").trim();
+  let m = v.match(/^1\.([5-8])\.0[._](\d+)/);
+  if (m) return legacyJava(Number(m[1]), Number(m[2]));
+  m = v.match(/^([5-8])\.0\.(\d+)(?:\.\d+)?$/);
+  if (m) return legacyJava(Number(m[1]), Math.floor(Number(m[2]) / 10));
+  m = v.match(/^(9|[1-9]\d)(?:\.(\d+))?(?:\.(\d+))?(?:\.\d+)?$/);
+  if (m) return modernJava(m[1], m[2], m[3]);
+  const n = String(name ?? "");
+  m = n.match(/\b([5-8])\s+update\s+(\d+)\b/i);
+  if (m) return legacyJava(Number(m[1]), Number(m[2]));
+  m = n.match(/\b(?:kit|environment)\s+(9|[1-9]\d)(?:\.(\d+))?(?:\.(\d+))?\b/i);
+  return m ? modernJava(m[1], m[2], m[3]) : null;
+}
+
+/**
+ * The release an exact NVD entry names: "1.8.0" with update "update391" or
+ * "update_212" ("*": every update of the line; "-": the line's first
+ * release), "17.0.9", and NVD's oldest forms ("1.4.2_10" — another line). The
+ * update level of a 1.x entry that cannot be read is null.
+ */
+function javaReleaseOfEntry(version: string, update: string): JavaRelease | null {
+  const legacy = version.match(/^1\.(\d)(?:\.\d+)?(?:[._](\d+))?$/);
+  if (legacy) {
+    const line = Number(legacy[1]);
+    if (legacy[2] !== undefined) return legacyJava(line, Number(legacy[2]));
+    if (update === "*" || update === "") return { line, update: Number.POSITIVE_INFINITY, text: version };
+    if (update === "-") return legacyJava(line, 0);
+    const u = update.match(/^update_?(\d+)/i);
+    return u ? legacyJava(line, Number(u[1])) : { line, update: null, text: version };
+  }
+  const modern = version.match(/^(9|[1-9]\d)(?:\.(\d+))?(?:\.(\d+))?(?:\.\d+)?$/);
+  return modern ? modernJava(modern[1], modern[2], modern[3]) : null;
+}
+
+/**
+ * An Oracle Java install, matched against both oracle:jre and oracle:jdk, by
+ * its line. The finding names the line ("Oracle Java 8", "Oracle Java 17"):
+ * each line is its own release train with its own fix, so a host's Java 8 and
+ * Java 17 are two installs with two findings, and a Java 8 updated from 8u381
+ * to a still-affected 8u391 keeps its finding. Oracle's Enterprise Performance
+ * Pack is a separate build (sw_edition enterprise_performance_pack), not this
+ * one; only entries without an edition apply.
+ */
+function javaTarget(product: CpeProduct, name: string, version: string): InstallTarget {
+  const release = javaReleaseOf(name, version);
+  const cpes = cpesOf(product);
+  if (!release) return { label: product.label, cpes, version, unassessable: version !== "" };
+  return { label: `${product.label} ${release.line}`, cpes, version: release.text, rules: { scheme: "oracle-java", editions: [] } };
 }
 
 export interface SoftwareMatch extends NvdFinding {
