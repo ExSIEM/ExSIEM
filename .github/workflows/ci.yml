@@ -486,6 +486,12 @@ jobs:
       # the OCSF importer passes its whole row, the punt consumer always has a time.
       - name: A shipped record keeps its own fields on every receiver
         run: npx tsx tests/a-shipped-record-keeps-its-own-fields-on-every-receiver.test.ts
+      # A stored document holds the address its column holds (EXSIEM-109-007):
+      # a malformed structured address beside a valid parsed one left the
+      # parser's address in source_ip/destination_ip and the sender's string in
+      # the document, on Beats, HEC, OTLP, the batch and the generic route.
+      - name: A stored document holds the address its column holds
+        run: npx tsx tests/a-stored-document-holds-the-address-its-column-holds.test.ts
       # An iPhone keeps getting offense alerts: the push key pair is minted and
       # carried (install.sh, quickstart, both composes), a subscription the
       # server can no longer sign for is shown stale with Re-enable, the page has
