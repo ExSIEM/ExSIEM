@@ -43,7 +43,9 @@ function liftFunction(name: string): string {
   if (!m) throw new Error(`install.sh no longer defines ${name}()`);
   return m[0];
 }
-const beatsBlockFn = liftFunction("beats_env_block");
+// The block takes its value from beats_enabled_value, the one decision the
+// firewall shares with it (EXSIEM-109-015), so both are lifted.
+const beatsBlockFn = liftFunction("beats_enabled_value") + liftFunction("beats_env_block");
 const summaryFn = liftFunction("beats_summary_line");
 
 /** Run the lifted builder and return the BEATS_ENABLED value it wrote, plus the whole block. */
@@ -108,7 +110,10 @@ for (const mode of ["standalone", "manager", "ingest"]) {
 }
 const dbEnv = heredocs.find((h) => modeOf(h) === "database");
 ok(dbEnv != null && !dbEnv.includes("${_beats_env_block}"), "the database node's .env does not (no Node app runs there)");
-ok(/if \[\[ "\$ENABLE_BEATS" == "true" \]\]; then ufw allow 5044\/tcp >\/dev\/null; _beats_ufw="5044\/tcp"; fi/.test(installSh), "ufw opens 5044 only with --enable-beats");
+// The branch that opens it; what happens to an existing rule on a re-run is
+// tests/the-beats-firewall-rule-follows-the-beats-setting.test.ts (EXSIEM-109-015).
+ok(/if \[\[ "\$ENABLE_BEATS" == "true" \]\]; then\n\s+ufw allow 5044\/tcp >\/dev\/null; _beats_ufw="5044\/tcp"\n/.test(installSh)
+  && (installSh.match(/ufw allow 5044\/tcp >\/dev\/null/g) ?? []).length === 1, "ufw opens 5044 only with --enable-beats");
 ok(/printf '%s\\n' "\$_ngx_profile" 5514\/udp 5514\/tcp "\$_beats_ufw";/.test(installSh), "…and records it in the rules marker so uninstall closes exactly that (quoted: empty when off, and the marker pipeline drops the blank line)");
 ok(!/^\s*ufw allow 5044\/tcp\s*>\/dev\/null\s*$/m.test(installSh), "no unconditional `ufw allow 5044`");
 ok(/print_warning "Beats 5044 is open too \(--enable-beats\)/.test(installSh), "with the flag, the firewall step warns about the open listener the way it does for syslog");

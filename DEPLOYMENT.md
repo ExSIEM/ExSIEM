@@ -582,7 +582,10 @@ The installer opens syslog's 5514 itself. It opens Beats' 5044 only when run wit
 listener accepts events from any sender until `BEATS_SHARED_TOKEN`,
 `BEATS_TLS_CLIENT_CA` or `BEATS_REQUIRE_SOURCE_MATCH` is set. Turn it on with one of
 those (`BEATS_ENABLED=true`, then `ufw allow from <shipper-cidr> to any port 5044`);
-an upgrade keeps the value your `.env` already has.
+an upgrade keeps the value your `.env` already has, and does not open 5044 for it
+(it warns when no rule admits the port). A re-run that leaves Beats off closes the
+5044 an earlier `--enable-beats` opened — that rule only, never one you added
+([details](docs/CONFIGURATION.md#beats-lumberjack-receiver)).
 
 ## Step 8: Security Hardening
 

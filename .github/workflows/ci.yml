@@ -4307,6 +4307,8 @@ jobs:
         run: npx tsx tests/root-scratch-ignores-an-untrusted-tmpdir.test.ts
       - name: 'A fresh install does not open the Beats listener (EXSIEM-108-001: a new .env gets BEATS_ENABLED=false unless --enable-beats; an upgrade keeps its value; the block builder is executed)'
         run: npx tsx tests/a-fresh-install-does-not-open-beats.test.ts
+      - name: 'The Beats ufw rule follows the Beats setting (EXSIEM-109-015: a re-run that leaves Beats off closes the 5044 the installer recorded; an upgrade that keeps it on does not open it to the world; one decision feeds the .env and the firewall)'
+        run: npx tsx tests/the-beats-firewall-rule-follows-the-beats-setting.test.ts
       - name: 'install.sh declares every command it shells out to, in ONE list (sudo, openssl and fuser had no guard and were in neither prerequisite list; the online and offline lists had already drifted over msitools)'
         run: npx tsx tests/installer-declares-the-tools-it-shells-out-to.test.ts
       - name: 'A credential in a query string (HEC/webhook ?token=) reaches no access log — nginx logs the path only, the app redacts by key (MEDIUM #11 + sweep)'

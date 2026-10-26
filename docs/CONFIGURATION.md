@@ -1296,6 +1296,21 @@ dependency actually answered — a configured-but-unreachable Redis reads
 | `BEATS_MAX_RAW_PAYLOAD_KB` | `256` | Largest document kept verbatim as `rawPayload`. A larger document keeps its first-class fields (timestamp, host, message, level, category) plus a size marker under `@metadata`; the full tree is dropped. The wire cap on a single frame is 16 MiB, and without this bound a shipper could enqueue multi-megabyte documents faster than the writer drained them until the process ran out of memory. |
 | `BEATS_IDLE_TIMEOUT_MS` | `1800000` | Idle connection timeout (floored at 60 s). |
 
+**The installer's ufw rule for 5044 follows the value it writes** (EXSIEM-109-015).
+The firewall step runs before `.env` is rewritten, so the installer works out the
+final `BEATS_ENABLED` first — from `--enable-beats` and the `.env` already there,
+with the same rule the `.env` block uses — and then:
+
+| This run | 5044/tcp in ufw |
+|---|---|
+| `--enable-beats` | Opened, and recorded in `/etc/exsiem/installer-ufw-rules`. |
+| Beats ends up **off**, and the record holds 5044/tcp | **Closed** — exactly that rule — and dropped from the record. A re-run of `install.sh` is what closes it; until then, `ufw delete allow 5044/tcp`. |
+| Beats stays on, and the record holds 5044/tcp | Left open and recorded, so `uninstall.sh` still closes it. |
+| Beats stays on (an upgrade keeps `true`, or the `.env` predates the line), no flag, not recorded | **Not opened.** You may have scoped 5044 to your shippers, and an `.env` that predates the line counts as on, so opening it would widen every such host to the world. When no ufw rule mentions 5044 the installer warns and prints `ufw allow from <cidr> to any port 5044 proto tcp`. |
+
+A 5044 rule the installer did not record — your own, scoped or not — is never
+touched.
+
 On an **ingest node** (events forwarded to the manager), a batch is acknowledged
 to the shipper only once it is held durably: forwarded, or spooled to disk with
 the ingest spool on (the production default; see below). When the manager is

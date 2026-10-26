@@ -2143,14 +2143,36 @@ install_nginx() {
         ufw allow "$_ngx_profile" >/dev/null
         ufw allow 5514/udp        >/dev/null
         ufw allow 5514/tcp        >/dev/null
-        # 5044 only when the operator asked for the Beats listener (--enable-beats):
-        # a NEW .env otherwise says BEATS_ENABLED=false, and a port opened for a
-        # listener that is off is an exposure nothing serves (EXSIEM-108-001).
-        local _beats_ufw=""
-        if [[ "$ENABLE_BEATS" == "true" ]]; then ufw allow 5044/tcp >/dev/null; _beats_ufw="5044/tcp"; fi
+        # Beats 5044 follows the BEATS_ENABLED this run will write — resolved HERE,
+        # before create_env_config rewrites .env (EXSIEM-109-015: this step used to
+        # look at the flag alone, so a re-run that left Beats off kept the 5044 an
+        # earlier --enable-beats had opened). One asymmetry, on purpose:
+        #   OPENED only on --enable-beats, the explicit acknowledgement. A NEW .env
+        #   otherwise says false, and a port opened for a listener that is off is an
+        #   exposure nothing serves (EXSIEM-108-001). An upgrade that keeps
+        #   BEATS_ENABLED=true without the flag does not open it either: the operator
+        #   may have scoped 5044 to their shippers, and an .env that predates the
+        #   line counts as on — opening it would widen every such host to the world.
+        #   CLOSED whenever Beats ends up off and the rule is one this installer
+        #   recorded — exactly that rule, never one an operator added.
+        local _beats_ufw="" _beats_on _beats_was_ours=false
+        _beats_on=$(effective_beats_enabled)
+        if [[ -f "$UFW_RULES_MARKER" ]] && grep -qx '5044/tcp' "$UFW_RULES_MARKER"; then _beats_was_ours=true; fi
+        if [[ "$ENABLE_BEATS" == "true" ]]; then
+            ufw allow 5044/tcp >/dev/null; _beats_ufw="5044/tcp"
+        elif [[ "$_beats_on" == "true" && "$_beats_was_ours" == true ]]; then
+            _beats_ufw="5044/tcp"   # still on, still ours: leave it open and recorded
+        elif [[ "$_beats_was_ours" == true ]]; then
+            ufw delete allow 5044/tcp >/dev/null 2>&1 || true
+            print_status "Firewall: closed 5044/tcp — Beats is off in ${INSTALL_DIR}/.env and this installer had opened it"
+        elif [[ "$_beats_on" == "true" ]] && ! ufw status 2>/dev/null | grep -q '5044'; then
+            print_warning "Beats is on in ${INSTALL_DIR}/.env (BEATS_ENABLED=true, kept by this upgrade) but no firewall rule admits 5044."
+            echo "     Open it to your shippers only — ufw allow from <cidr> to any port 5044 proto tcp — or re-run with --enable-beats."
+        fi
         # Create the config dir only if it is missing; never re-mode one that exists.
         [[ -d "$(dirname "$UFW_RULES_MARKER")" ]] || install -d -o root -g root -m 0755 "$(dirname "$UFW_RULES_MARKER")"
-        { [[ -f "$UFW_RULES_MARKER" ]] && cat "$UFW_RULES_MARKER"; printf '%s\n' "$_ngx_profile" 5514/udp 5514/tcp "$_beats_ufw"; } \
+        # The record is rebuilt with 5044/tcp only when it is open and ours now.
+        { [[ -f "$UFW_RULES_MARKER" ]] && grep -vx '5044/tcp' "$UFW_RULES_MARKER"; printf '%s\n' "$_ngx_profile" 5514/udp 5514/tcp "$_beats_ufw"; } \
             | grep -v '^$' | sort -u > "${UFW_RULES_MARKER}.tmp" && mv "${UFW_RULES_MARKER}.tmp" "$UFW_RULES_MARKER"
         chmod 0644 "$UFW_RULES_MARKER" 2>/dev/null || true
         print_status "Firewall: '${_ngx_profile}' (${_ngx_ports}) and 5514${_beats_ufw:+ and 5044} opened (recorded in ${UFW_RULES_MARKER})"
@@ -2166,7 +2188,7 @@ install_nginx() {
         echo "     SYSLOG_TRUSTED_NETWORKS=<cidr,...>. To refuse every unmatched sender everywhere,"
         echo "     set SYSLOG_REQUIRE_SOURCE_MATCH=1. If this host faces the internet, restrict 5514"
         echo "     to your collectors: ufw delete allow 5514/udp && ufw allow from <cidr> to any port 5514"
-        if [[ "$ENABLE_BEATS" == "true" ]]; then
+        if [[ -n "$_beats_ufw" ]]; then
             print_warning "Beats 5044 is open too (--enable-beats) and accepts events from ANY sender that can reach it"
             echo "     until BEATS_SHARED_TOKEN, BEATS_TLS_CLIENT_CA or BEATS_REQUIRE_SOURCE_MATCH is set in"
             echo "     ${INSTALL_DIR}/.env (docs/CONFIGURATION.md → Beats). BEATS_ENABLED=false turns it off."
@@ -5444,17 +5466,44 @@ ROLLBACKEOF
 #   $1  "true" when a .env already existed    $2  its BEATS_ENABLED value ("" if none)
 #   $3  "true" when --enable-beats was passed
 # Executed, not only read, by tests/a-fresh-install-does-not-open-beats.test.ts.
+#
+# beats_enabled_value is the decision alone, one word, so the .env block and the
+# firewall (install_nginx, which runs BEFORE the .env is rewritten — see
+# effective_beats_enabled) cannot disagree about it (EXSIEM-109-015).
+beats_enabled_value() {
+    local preexisted="$1" existing="$2" flag="$3"
+    if [[ "$flag" == "true" ]]; then
+        echo true
+    elif [[ "$preexisted" == "true" ]]; then
+        case "$existing" in true|false) echo "$existing" ;; *) echo true ;; esac
+    else
+        echo false
+    fi
+}
+
+# What BEATS_ENABLED this run's .env will say, read from the .env that is there
+# now — the same inputs create_env_config hands beats_env_block.
+effective_beats_enabled() {
+    local preexisted=false existing=""
+    if [[ -f "$INSTALL_DIR/.env" ]]; then
+        preexisted=true
+        existing=$(grep '^BEATS_ENABLED=' "$INSTALL_DIR/.env" | cut -d= -f2- | head -1 | tr -d '[:space:]')
+    fi
+    beats_enabled_value "$preexisted" "$existing" "$ENABLE_BEATS"
+}
+
 beats_env_block() {
     local preexisted="$1" existing="$2" flag="$3" value reason
+    value=$(beats_enabled_value "$preexisted" "$existing" "$flag")
     if [[ "$flag" == "true" ]]; then
-        value=true;  reason="--enable-beats was passed to the installer"
+        reason="--enable-beats was passed to the installer"
     elif [[ "$preexisted" == "true" ]]; then
         case "$existing" in
-            true|false) value="$existing"; reason="this .env already said so (an upgrade keeps it)" ;;
-            *)          value=true;        reason="this .env predates the switch and was running with the listener on" ;;
+            true|false) reason="this .env already said so (an upgrade keeps it)" ;;
+            *)          reason="this .env predates the switch and was running with the listener on" ;;
         esac
     else
-        value=false; reason="this is a new install (sudo bash install.sh --enable-beats turns it on)"
+        reason="this is a new install (sudo bash install.sh --enable-beats turns it on)"
     fi
     cat <<EOB
 # ── Beats (Filebeat / Winlogbeat) listener ────────────────────────────────────

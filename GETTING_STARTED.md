@@ -281,7 +281,8 @@ events from any sender that can reach it until `BEATS_SHARED_TOKEN`,
 `BEATS_TLS_CLIENT_CA` or `BEATS_REQUIRE_SOURCE_MATCH` is set. Install with
 `sudo bash install.sh --enable-beats`, or set `BEATS_ENABLED=true` together with one
 of those three and restart; an upgrade keeps whatever your `.env` already says.
-The settings are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md) under
+The installer opens 5044 in ufw only for `--enable-beats`; re-running it after you
+set `BEATS_ENABLED=false` closes the 5044 it opened. The settings are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md) under
 *Beats (Lumberjack) Receiver*.
 
 **REST API:**

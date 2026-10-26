@@ -250,6 +250,9 @@ Winlogbeat) is off on a fresh install** — the installer writes `BEATS_ENABLED=
 into `.env` because that listener accepts events from any sender until a shared token,
 client CA or source match is configured; `sudo bash install.sh --enable-beats`, or
 `BEATS_ENABLED=true` with one of those, turns it on (an upgrade keeps your value).
+The installer opens 5044 in ufw only for `--enable-beats`, and a re-run that leaves
+Beats off closes the 5044 it opened — so the firewall never holds a port open for a
+listener that is off ([details](docs/CONFIGURATION.md#beats-lumberjack-receiver)).
 
 **Vulnerability data.** A fresh install — the installer, either Compose stack, the
 Helm chart — starts downloading Linux advisories (OSV: Ubuntu 22.04/24.04/26.04,
