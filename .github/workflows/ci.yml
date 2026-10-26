@@ -349,11 +349,17 @@ jobs:
         run: npx tsx tests/ingest-metrics-cluster-wide.test.ts
       - name: Login events are recorded (the Security Dashboard's login panels are not fed by a table nothing writes)
         run: npx tsx tests/login-events-are-recorded.test.ts
-      - name: Dashboard Hub (catalog-driven gallery; AI generation is model-first, honest, and cannot store an unrenderable widget)
+      - name: Dashboard Hub (no second list of the built-ins on the hub; AI generation is model-first, honest, and cannot store an unrenderable widget)
         run: npx tsx tests/dashboard-hub.test.ts
-      - name: Dashboard section navigation (every dashboard in ONE sidebar section, hub its own section, tab strip on every dashboard)
+      - name: Dashboard section navigation (every dashboard in ONE sidebar section, hub its own section, no tab strip repeating it)
         run: npx tsx tests/dashboard-section-nav.test.ts
-      - name: Agent Hub (one AGENT HUB sidebar section with every agent page beneath the hub, the live per-agent posture endpoint assembled honestly and analyst-gated, the hub page offers every agent page)
+      # Beta report: "Agent hub and dashboard hub double/triple up the same
+      # buttons 3 times". Renders every section page inside the real AppShell
+      # (react-dom/server) for three roles and three sidebar states and counts
+      # the controls leading to each of the section's pages.
+      - name: A section's pages are offered once per screen (the Dashboard Hub showed each dashboard 3×, the Agent Hub each agent page 2×)
+        run: npx tsx tests/hub-buttons-appear-once.test.ts
+      - name: Agent Hub (one AGENT HUB sidebar section with every agent page beneath the hub, the live per-agent posture endpoint assembled honestly and analyst-gated, the hub page does not repeat the section)
         run: npx tsx tests/agent-hub.test.ts
       - name: Vulnerabilities section (its own sidebar section led by the overview, the aggregate endpoint analyst-gated and aggregated in SQL, coverage stated beside every count, one axis on the trend)
         run: npx tsx tests/vulnerability-section.test.ts
@@ -3309,6 +3315,12 @@ jobs:
         run: npx tsx tests/a-failed-cold-tier-is-never-a-complete-answer.test.ts
       - name: Log Search shows what the tiers did not answer (the completeness receipt, per tenant on a sweep, rendered as on the ExQL Explorer)
         run: npx tsx tests/log-search-shows-what-the-tiers-did-not-answer.test.ts
+      # Beta report: "Moving from Engineering data to log management buttons on
+      # the top do not work". Same harness (express + registerRoutes + a
+      # stand-in session): every Log Management tab, through the real list,
+      # analytics and export routes, returns exactly the rows it names.
+      - name: Log Management's top buttons work (every tab filters the list, the cards and the export; an unknown type is none, never all; Back to X goes to X)
+        run: npx tsx tests/log-management-top-buttons-work.test.ts
       - name: "`sort <computed field> | head N` is the top N of the match set, not the newest N sorted (and says so when the pool cannot hold the match set)"
         run: npx tsx tests/exql-computed-sort-is-not-the-newest-n.test.ts
       - name: "A catalogued payload field is read at the spelling the catalogue advertises (101 mixed-case paths; search and the rule engine agree on all 1,011)"

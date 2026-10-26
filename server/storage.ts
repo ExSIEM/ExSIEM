@@ -198,6 +198,7 @@ import { db, pool, copyPool, isConnectionError } from "./db";
 import { POLICY_PRECEDENCE_SQL, pickPolicyPerTenant } from "./retentionPolicyResolution";
 import { IPV4_SEARCH_RE } from "./lib/searchTerms";
 import { vulnQCondition } from "./vulnerabilityQuery";
+import { logTypeWhere } from "./logManagementFilters";
 import { eq, desc, asc, and, or, sql, gt, gte, lt, lte, count, ilike, isNull, ne, inArray, getTableColumns } from "drizzle-orm";
 
 /**
@@ -2171,6 +2172,7 @@ export class DatabaseStorage implements IStorage {
     userFilter?: string;
     sourceIp?: string;
     storageTier?: string;
+    logType?: string; // a Log Management tab (shared/logTypes.ts) — logTypeWhere says what it selects
     /** Skip the indexed address fast path and always run the full text search. */
     exhaustiveSearch?: boolean;
     /**
@@ -2263,12 +2265,10 @@ export class DatabaseStorage implements IStorage {
     if (options.userFilter) {
       conditions.push(ilike(securityLogs.user, `%${escapeLike(options.userFilter)}%`));
     }
-    if (options.sourceIp) {
-      conditions.push(eq(securityLogs.sourceIp, options.sourceIp));
-    }
-    if (options.storageTier) {
-      conditions.push(eq(securityLogs.storageTier, options.storageTier as any));
-    }
+    if (options.sourceIp) conditions.push(eq(securityLogs.sourceIp, options.sourceIp));
+    if (options.storageTier) conditions.push(eq(securityLogs.storageTier, options.storageTier as any));
+    const logTypeCondition = logTypeWhere(options.logType);
+    if (logTypeCondition) conditions.push(logTypeCondition);
 
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 

@@ -21,10 +21,12 @@
  *      caps only the OUTPUT rows, after the fold.)
  *   2. The sidebar: an AGENT HUB section exists, sits after the analyst
  *      sections and before CONTENT DEVELOPMENT, leads with /agent-hub, holds
- *      every `agentHub: true` entry and nothing else, and AGENT_HUB_CATALOG
- *      is that same list (one flag, two surfaces).
+ *      every `agentHub: true` entry and nothing else — the one list of them.
  *   3. Wiring: App routes /agent-hub; the page is analyst-gated, live
- *      (refetchInterval), renders the catalog gallery, downloads through
+ *      (refetchInterval), does NOT repeat the agent pages as a gallery (beta
+ *      report: every agent-page button appeared twice — changed deliberately
+ *      with that fix; tests/hub-buttons-appear-once.test.ts counts the
+ *      rendered page), downloads through
  *      apiDownload; the endpoint is analyst-gated and tenant-scoped, is
  *      registered before GET /api/agents/:id, is classified for API keys,
  *      and both storage methods are on the interface; README and CI carry it.
@@ -39,7 +41,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assembleAgentVulnerabilityStatus, type HostFindingSummary, type HostInventorySummary } from "../server/agentHubStatus";
-import { NAV_SECTIONS, AGENT_HUB_CATALOG, CATALOG } from "../client/src/lib/navigation";
+import { NAV_SECTIONS, CATALOG } from "../client/src/lib/navigation";
 import { readRouteSource } from "./_route-source";
 // Dynamic, after the placeholder env above: the service pulls server/db.ts, which
 // refuses to load without a DATABASE_URL, and static imports are hoisted past
@@ -165,8 +167,8 @@ section("sidebar: one AGENT HUB section, hub first, every agentHub page beneath 
   const intruders = visible.filter((i) => !i.agentHub && i.href !== "/agent-hub");
   ok(intruders.length === 0, `the section holds only the hub and flagged agent pages${intruders.length ? ` — ${intruders.map((i) => i.href).join(", ")}` : ""}`);
   const inSection = new Set(visible.filter((i) => i.agentHub).map((i) => i.href));
-  const inCatalog = new Set(AGENT_HUB_CATALOG.map((e) => e.href));
-  ok(inSection.size === inCatalog.size && [...inCatalog].every((h) => inSection.has(h)), `the section and AGENT_HUB_CATALOG agree (${inCatalog.size} pages)`);
+  const inCatalog = new Set(CATALOG.filter((e) => e.agentHub).map((e) => e.href));
+  ok(inSection.size === inCatalog.size && [...inCatalog].every((h) => inSection.has(h)), `the section and the agentHub flag agree (${inCatalog.size} pages)`);
   // /vulnerabilities is deliberately NOT here: the findings table is a page about the
   // estate, not about ExSIEM's agents, and now leads the VULNERABILITIES section.
   // tests/vulnerability-section.test.ts pins it there and out of this section.
@@ -186,8 +188,9 @@ section("wiring: route, page, endpoint guards and order, API-key scope, storage,
   ok(/<Route path="\/agent-hub" component=\{AgentHub\} \/>/.test(app), "App.tsx routes /agent-hub");
   const page = readFileSync(join(ROOT, "client/src/pages/agent-hub.tsx"), "utf8");
   ok(/<RoleGuard minimum="analyst"/.test(page), "the page is analyst-gated (matching the endpoint and the catalog entry)");
-  ok(/import \{ AGENT_HUB_CATALOG \} from "@\/lib\/navigation"/.test(page) && /AGENT_HUB_CATALOG\s*\n?\s*\.filter\(\(e\) => e\.href !== "\/agent-hub"\)/.test(page), "the gallery renders AGENT_HUB_CATALOG minus the hub itself");
-  ok(/canAccess\(e\.effectiveRole\)/.test(page), "…role-gated so no card leads to Access Restricted");
+  const pageCode = page.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  ok(!/from "@\/lib\/navigation"/.test(pageCode) && !/agent-hub-gallery|card-agent-page/.test(pageCode),
+    "the page repeats no list of agent pages — the AGENT HUB sidebar section is the one list (it showed every one twice)");
   ok(/queryKey: \["\/api\/agents\/vulnerability-status"\]/.test(page) && /refetchInterval: 30_000/.test(page), "the page polls the status endpoint every 30 s (live)");
   ok(/apiDownload\(`\/api\/vulnerabilities\/report\?\$\{params\.toString\(\)\}`/.test(page) && !/window\.location/.test(page), "downloads go through apiDownload, never a navigation");
   ok(/\/vulnerabilities\?hostname=\$\{encodeURIComponent\(/.test(page), "a row links to its host's findings");

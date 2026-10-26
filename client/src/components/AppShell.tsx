@@ -14,7 +14,6 @@ import { NAV_SECTIONS, effectiveMinRole, titleCaseRoute, defaultCollapsedSection
 import { documentTitleFor } from "@/lib/documentTitle";
 import { ReadinessStrip } from "@/components/ReadinessCard";
 import { GlobalSearch } from "@/components/GlobalSearch";
-import { DashboardTabs } from "@/components/DashboardTabs";
 import { InboxBell } from "@/components/InboxBell";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useClockPreference } from "@/hooks/useClockPreference";
@@ -718,8 +717,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             isRefreshing={isRefreshing}
             onRefresh={handleRefresh}
           />
-          {/* Dashboard tab strip — renders only on dashboard routes */}
-          <DashboardTabs />
+          {/* No section tab strip: the sidebar is the one list of a section's
+              pages. A dashboard tab strip here repeated the DASHBOARD HUB
+              section on every dashboard (tests/hub-buttons-appear-once.test.ts). */}
           <main className="flex-1 overflow-y-auto bg-background">
             {children}
           </main>

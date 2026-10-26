@@ -61,18 +61,24 @@ export interface NavItem {
   hidden?: boolean;
   /**
    * A monitoring/analytics view: a page whose primary job is showing live
-   * security or operational data. The Dashboard Hub's built-in gallery renders
-   * exactly the items carrying this flag, so a new dashboard page becomes
-   * visible in the hub by marking its catalog entry — one list, no drift.
+   * security or operational data. Every page carrying it lives under the
+   * DASHBOARD HUB sidebar section and nowhere else
+   * (tests/dashboard-section-nav.test.ts).
+   *
+   * The sidebar is the ONE place the section's pages are listed. This flag
+   * used to drive two more renderings of the same list — a tab strip across
+   * every dashboard page and a gallery on the hub — so the hub showed each
+   * dashboard three times. Beta testers reported exactly that; nothing may
+   * re-list a section's pages again (tests/hub-buttons-appear-once.test.ts).
    */
   dashboard?: true;
   /**
    * A page about ExSIEM's own endpoint agents. The AGENT HUB section lists
-   * exactly the items carrying this flag beneath the hub, and the hub page's
-   * gallery renders the same list — one flag, two surfaces, no drift.
+   * exactly the items carrying this flag beneath the hub — and only there: the
+   * hub page used to repeat them as a gallery (see `dashboard` above).
    */
   agentHub?: true;
-  /** Belongs to the VULNERABILITIES section's page gallery (vulnerability-overview.tsx). */
+  /** Belongs to the VULNERABILITIES section (listed by the sidebar only, like `dashboard`). */
   vulnerability?: true;
 }
 
@@ -266,12 +272,12 @@ export const NAV_SECTIONS: NavSection[] = [
     ],
   },
   {
-    // ONE dashboard section: the hub (the landing zone — built-in gallery +
-    // custom builder) leads, and EVERY `dashboard: true` page lives directly
-    // beneath it and nowhere else — one section to scan instead of dashboards
-    // scattered through four topic sections (which is how nobody could find
-    // anything). The same entries render as the tab strip across the top of
-    // each dashboard page (DashboardTabs) and as the hub's built-in gallery.
+    // ONE dashboard section: the hub (the custom-dashboard builder) leads, and
+    // EVERY `dashboard: true` page lives directly beneath it and nowhere else —
+    // one section to scan instead of dashboards scattered through four topic
+    // sections (which is how nobody could find anything). This section is the
+    // only list of them: the tab strip and hub gallery that repeated it were
+    // removed after the hub showed every dashboard button three times.
     label: "DASHBOARD HUB",
     items: [
       {
@@ -373,8 +379,8 @@ export const NAV_SECTIONS: NavSection[] = [
     // agent with its connection, inventory coverage and vulnerability posture,
     // live) leads, and every page about ExSIEM's OWN endpoint agents lives
     // beneath it — enrolment, groups, identity, live query, health, the rules
-    // the agents evaluate. Each carries `agentHub: true`, which is also what
-    // the hub's page gallery renders, so the two cannot drift. Third-party EDR,
+    // the agents evaluate. Each carries `agentHub: true`, and this section is
+    // the only list of them (the hub page no longer repeats it). Third-party EDR,
     // deception decoys and server-side file tailing are not agents and stay in
     // their own sections; the findings table is about the ESTATE rather than
     // about the agents, and leads the VULNERABILITIES section above.
@@ -801,35 +807,13 @@ export const CATALOG: CatalogEntry[] = (() => {
   return Array.from(byHref.values());
 })();
 
-/**
- * The Dashboard Hub's built-in gallery: every catalog entry flagged
- * `dashboard: true`, in catalog order. Role-gate with `effectiveRole` before
- * rendering — the hub must not advertise a view that answers with
- * "Access Restricted" (the same contract the sidebar and search honor).
- */
-export const DASHBOARD_CATALOG: CatalogEntry[] = CATALOG.filter((e) => e.dashboard);
-
-/**
- * The Agent Hub's page gallery: every catalog entry flagged `agentHub: true`,
- * in catalog order — the same list the AGENT HUB sidebar section shows beneath
- * the hub. Role-gate with `effectiveRole` before rendering.
- */
-export const AGENT_HUB_CATALOG: CatalogEntry[] = CATALOG.filter((e) => e.agentHub);
-
-/** The VULNERABILITIES section's pages, for the overview's own gallery. */
-export const VULNERABILITY_CATALOG: CatalogEntry[] = CATALOG.filter((e) => e.vulnerability);
-
-/**
- * The tab strip rendered across the top of every dashboard page (see
- * DashboardTabs.tsx): the Dashboard Hub first — it is the landing zone the
- * tabs hang off — then every built-in dashboard, in catalog order. Derived
- * from the same catalog as the sidebar, the hub gallery and global search, so
- * a new dashboard page becomes a tab by flagging its catalog entry.
- */
-export const DASHBOARD_TABS: CatalogEntry[] = [
-  ...CATALOG.filter((e) => e.href === "/custom-dashboards"),
-  ...DASHBOARD_CATALOG,
-];
+// No DASHBOARD_TABS / DASHBOARD_CATALOG / AGENT_HUB_CATALOG /
+// VULNERABILITY_CATALOG here any more. Each fed a second or third rendering of
+// a sidebar section's pages — a tab strip on every dashboard, a gallery on the
+// Dashboard Hub, the Agent Hub and the Vulnerability Overview — so on the
+// Dashboard Hub every dashboard button appeared three times and on the Agent
+// Hub every agent page twice. The sidebar (AppShell) lists a section's pages;
+// tests/hub-buttons-appear-once.test.ts renders the hubs and counts.
 
 /**
  * Acronyms the console writes a particular way, learned from the nav's own

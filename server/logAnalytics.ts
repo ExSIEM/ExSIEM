@@ -10,23 +10,21 @@
 import { and, sql } from "drizzle-orm";
 import { db } from "./db";
 import { securityLogs } from "@shared/schema";
+import { logTypeWhere, logWindowStart } from "./logManagementFilters";
 
 export function generateLogAnalytics(logType: string, timeRange: string, tenantId: string) {
   // Real implementation — queries actual log data from the database
   return (async () => {
     const now = new Date();
-    let since: Date;
-    switch (timeRange) {
-      case '1h':  since = new Date(now.getTime() - 1 * 60 * 60 * 1000); break;
-      case '6h':  since = new Date(now.getTime() - 6 * 60 * 60 * 1000); break;
-      case '7d':  since = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000); break;
-      case '30d': since = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000); break;
-      default:    since = new Date(now.getTime() - 24 * 60 * 60 * 1000); break;
-    }
+    const since = logWindowStart(timeRange, now);
 
     const conditions: any[] = [];
     if (tenantId) conditions.push(sql`${securityLogs.tenantId} = ${tenantId}`);
     conditions.push(sql`${securityLogs.timestamp} >= ${since}`);
+    // The tab the page is on. `logType` was accepted here and never applied, so
+    // the four cards above every tab were the "All Logs" numbers.
+    const typeCondition = logTypeWhere(logType);
+    if (typeCondition) conditions.push(typeCondition);
     const where = and(...conditions);
 
     // Total logs

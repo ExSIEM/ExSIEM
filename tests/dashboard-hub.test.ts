@@ -5,11 +5,15 @@
  *
  * Three contracts pinned here:
  *
- * 1. THE GALLERY IS CATALOG-DRIVEN. The built-in list renders from
- *    DASHBOARD_CATALOG — navigation.ts entries flagged `dashboard: true` — not
- *    from a second hand-list in the page. The catalog is already the single
- *    source of truth for the sidebar and global search; a duplicate list is
- *    how the three install documents drifted apart (see CLAUDE.md).
+ * 1. THE HUB DOES NOT RE-LIST THE BUILT-INS. Every dashboard page is flagged
+ *    `dashboard: true` in navigation.ts and listed by the DASHBOARD HUB
+ *    sidebar section. The hub page used to render the same entries again as
+ *    a "Built-in dashboards" gallery — under a tab strip that listed them a
+ *    third time — and beta testers reported every dashboard button appearing
+ *    three times. The hub now holds what only it can (the dashboards you
+ *    build) and says where the built-ins are. (Changed deliberately with that
+ *    fix: this contract used to require the gallery. The rendered count is
+ *    tests/hub-buttons-appear-once.test.ts.)
  *
  * 2. AI GENERATION IS MODEL-FIRST AND HONEST. generateDashboardFromPrompt
  *    tries aiModelProvider.chat() through aiDashboardGenerator before the
@@ -49,13 +53,10 @@ const routes = readRouteSource();
 const gen = read("server/aiDashboardGenerator.ts");
 const renderer = read("client/src/components/DashboardWidget.tsx");
 
-console.log("\n=== the gallery is catalog-driven ===");
+console.log("\n=== the hub does not re-list the built-in dashboards ===");
 ok(/dashboard\?: true;/.test(nav), "NavItem declares the `dashboard` flag");
-ok(/export const DASHBOARD_CATALOG/.test(nav), "DASHBOARD_CATALOG is exported");
-ok(/CATALOG\.filter\(\(e\) => e\.dashboard\)/.test(nav),
-  "DASHBOARD_CATALOG derives from the flag, not a second list");
-// Every dashboard-type page must carry the flag — these are the views the hub
-// exists to gather. An unmarked one silently vanishes from the gallery.
+// Every dashboard-type page must carry the flag — it is what files the page
+// under the DASHBOARD HUB sidebar section (tests/dashboard-section-nav.test.ts).
 for (const href of [
   "/dashboard", "/soc-command-center", "/executive-dashboard", "/roi-dashboard",
   "/operations", "/security-dashboard", "/observability", "/soc-metrics",
@@ -67,12 +68,13 @@ for (const href of [
 ok(/label: "Dashboard Hub", href: "\/custom-dashboards"/.test(nav),
   "the nav entry is named Dashboard Hub");
 
-ok(/import \{ DASHBOARD_CATALOG \} from "@\/lib\/navigation"/.test(hub),
-  "the hub imports the catalog (no hand-list of built-ins in the page)");
-ok(/DASHBOARD_CATALOG\s*\n?\s*\.filter\(\(d\) => !d\.effectiveRole \|\| canAccess\(d\.effectiveRole\)\)/.test(hub),
-  "built-ins are role-gated with effectiveRole — the same contract as sidebar and search");
-ok(/Built-in dashboards/.test(hub), "the built-in gallery section renders");
-ok(/navigate\(d\.href\)/.test(hub), "a gallery card navigates to its catalog href");
+const hubCode = hub.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+ok(!/from "@\/lib\/navigation"/.test(hubCode),
+  "the hub takes no list of pages from the navigation catalog — the sidebar lists them");
+ok(!/Built-in dashboards/.test(hubCode) && !/card-builtin/.test(hubCode),
+  "no built-in gallery on the hub (it repeated the sidebar section a second time, the tab strip a third)");
+ok(/built-in views are listed under\s+Dashboard Hub in the sidebar/.test(hub),
+  "…and the hub says where the built-in views are, so nothing is hidden by the change");
 ok(/<Route path="\/dashboards" component=\{CustomDashboards\}/.test(app),
   "/dashboards is routed to the hub");
 

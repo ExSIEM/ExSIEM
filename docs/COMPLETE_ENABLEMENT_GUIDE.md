@@ -393,11 +393,12 @@ purple-team scenario and watch its rule fire.
 
 ## 13. Dashboards and reporting
 
-- **Dashboard Hub** (`/custom-dashboards`): every built-in view (Operations
-  Center, SOC Command Center, Security, Executive, ROI, Operations, SOC
-  Metrics, Observability…) next to custom dashboards you build by hand or have
-  your configured AI model design from a prompt (deterministic generator — and
-  labeled — without one). Guide:
+- **Dashboard Hub** (`/custom-dashboards`): custom dashboards you build by hand
+  or have your configured AI model design from a prompt (deterministic
+  generator — and labeled — without one). The built-in views (Dashboard, SOC
+  Command Center, Security, Executive, ROI, Operations, SOC Metrics,
+  Observability…) are listed beneath it in the DASHBOARD HUB sidebar section.
+  Guide:
   [docs/DASHBOARD_VISUALIZATION_GUIDE.md](DASHBOARD_VISUALIZATION_GUIDE.md).
 - **Scheduled Reports** (`/scheduled-reports`): recurring PDF/HTML reports to
   email once notifications (§15) are configured.

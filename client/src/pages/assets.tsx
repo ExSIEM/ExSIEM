@@ -45,7 +45,7 @@ import {
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { ObjectUploader } from "@/components/ObjectUploader";
 import type { UploadResult } from "@uppy/core";
@@ -142,6 +142,7 @@ type CreateAssetForm = z.infer<typeof createAssetSchema>;
 type CreateSegmentForm = z.infer<typeof createSegmentSchema>;
 
 export default function AssetsPage() {
+  const [, navigate] = useLocation();
   // POST /api/network-segments requires admin; the "Add Segment" button is
   // visible to all analysts on this page (the page itself is analyst-min)
   // so the button-level gate disables it for non-admins with an explanation.
@@ -519,7 +520,10 @@ export default function AssetsPage() {
       <div className="space-y-6">
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-4">
-            <Button variant="ghost" size="sm" onClick={() => window.history.back()}>
+            {/* Goes where it says. It was window.history.back(): arriving from
+                Log Management it went back to Log Management, and opened in a
+                fresh tab it left the app. */}
+            <Button variant="ghost" size="sm" onClick={() => navigate("/dashboard")} data-testid="button-back-to-dashboard">
               <ArrowLeft className="h-4 w-4 mr-2" />
               Back to Dashboard
             </Button>

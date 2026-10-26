@@ -323,6 +323,7 @@ import { generateReport, ReportDataUnavailable, clampPromptField } from './repor
 import { foldLogCategory } from "@shared/logCategory";
 import { autoGenerateArtifactsFromOffense } from "./offenseArtifacts";
 import { generateLogAnalytics } from "./logAnalytics";
+import { logWindowStart } from "./logManagementFilters";
 
 // CSV Processing function
 
@@ -8295,6 +8296,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         user: userFilter = (req.query as any).userId,
         sourceIp,
         storageTier,
+        logType, // the page's tabs (shared/logTypes.ts); it used to be read by nothing
       } = req.query;
 
       // Calculate date range based on timeRange parameter.
@@ -8321,15 +8323,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         queryStartDate = _mgmtBounds.start;
         windowSource = "explicit";
       } else if (timeRange) {
-        const now = new Date();
-        switch (timeRange) {
-          case '1h': queryStartDate = new Date(now.getTime() - 60 * 60 * 1000); break;
-          case '6h': queryStartDate = new Date(now.getTime() - 6 * 60 * 60 * 1000); break;
-          case '24h': queryStartDate = new Date(now.getTime() - 24 * 60 * 60 * 1000); break;
-          case '7d': queryStartDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000); break;
-          case '30d': queryStartDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000); break;
-          default: queryStartDate = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-        }
+        queryStartDate = logWindowStart(timeRange);
       }
       if (_mgmtBounds.end) {
         queryEndDate = _mgmtBounds.end;
@@ -8357,6 +8351,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         userFilter: userFilter as string | undefined,
         sourceIp: sourceIp as string | undefined,
         storageTier: storageTier as string | undefined,
+        logType: logType as string | undefined,
       });
 
       // Transform logs to match expected format
@@ -8426,6 +8421,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         startDate,
         endDate,
         limit = 1000,
+        logType, // the tab the page is on — exported rows are the rows it lists
         userId, // the actor filter the list route honours; the export dropped it
       } = req.query;
       let queryStartDate: Date | undefined;
@@ -8434,15 +8430,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (startDate) {
         queryStartDate = new Date(startDate as string);
       } else if (timeRange) {
-        const now = new Date();
-        switch (timeRange) {
-          case '1h': queryStartDate = new Date(now.getTime() - 60 * 60 * 1000); break;
-          case '6h': queryStartDate = new Date(now.getTime() - 6 * 60 * 60 * 1000); break;
-          case '24h': queryStartDate = new Date(now.getTime() - 24 * 60 * 60 * 1000); break;
-          case '7d': queryStartDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000); break;
-          case '30d': queryStartDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000); break;
-          default: queryStartDate = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-        }
+        queryStartDate = logWindowStart(timeRange);
       }
       if (endDate) {
         queryEndDate = new Date(endDate as string);
@@ -8462,6 +8450,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         endDate: queryEndDate,
         component: component as string,
         userFilter: userId ? String(userId) : undefined,
+        logType: logType as string | undefined,
       });
       const exportLogs = result.logs.map((log: any) => ({
         id: log.id,

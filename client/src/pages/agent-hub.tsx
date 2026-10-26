@@ -7,8 +7,8 @@
  * inventory coverage and vulnerability posture (from
  * GET /api/agents/vulnerability-status, refreshed every 30 s), the actions that
  * follow from a row (open its findings, download its report, rescan its stored
- * inventory), and a gallery of every agent page — rendered from the same
- * catalog flag the sidebar section uses, so the two cannot drift.
+ * inventory). The agent pages themselves are listed by the AGENT HUB sidebar
+ * section, not repeated here.
  *
  * What it will not do is call a host clean because it has no findings: a row
  * says "inventory off", "not reported" or "never connected" until the agent
@@ -21,15 +21,13 @@ import { useLocation } from "wouter";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RoleGuard } from "@/components/RoleGuard";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
-import { useRole } from "@/hooks/useRole";
 import { apiDownload, apiJson, apiRequest } from "@/lib/queryClient";
-import { AGENT_HUB_CATALOG } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import type { AgentConnLevel } from "@shared/agentConnection";
 import {
@@ -158,7 +156,6 @@ type SortKey = "posture" | "name" | "scan" | "connection";
 function AgentHubPage() {
   const [, navigate] = useLocation();
   const { toast } = useToast();
-  const { canAccess } = useRole();
   const queryClient = useQueryClient();
 
   const [search, setSearch] = useState("");
@@ -224,9 +221,6 @@ function AgentHubPage() {
 
   const fleet = status.data?.fleet;
   const updatedAgo = status.dataUpdatedAt ? relTime(new Date(status.dataUpdatedAt).toISOString(), nowMs) : "—";
-  const pages = AGENT_HUB_CATALOG
-    .filter((e) => e.href !== "/agent-hub")
-    .filter((e) => !e.effectiveRole || canAccess(e.effectiveRole));
 
   return (
     <div className="p-6 space-y-6" data-testid="agent-hub-page">
@@ -459,39 +453,9 @@ function AgentHubPage() {
         </CardContent>
       </Card>
 
-      {/* Agent pages — the same list the sidebar section shows beneath the hub */}
-      {pages.length > 0 && (
-        <div className="space-y-3">
-          <h2 className="text-sm font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">Agent pages</h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4" data-testid="agent-hub-gallery">
-            {pages.map((d) => {
-              const Icon = d.icon;
-              return (
-                <Card
-                  key={d.href}
-                  role="link"
-                  tabIndex={0}
-                  aria-label={`Open ${d.label}`}
-                  className="hover:shadow-md hover:border-blue-500/40 transition-all cursor-pointer"
-                  onClick={() => navigate(d.href)}
-                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); navigate(d.href); } }}
-                  data-testid={`card-agent-page${d.href.replace(/\//g, "-")}`}
-                >
-                  <CardHeader className="pb-2">
-                    <CardTitle className="text-base flex items-center gap-2">
-                      <Icon className="h-4 w-4 text-blue-600 flex-shrink-0" />
-                      <span className="truncate">{d.label}</span>
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 line-clamp-2">{d.description}</p>
-                  </CardContent>
-                </Card>
-              );
-            })}
-          </div>
-        </div>
-      )}
+      {/* No "Agent pages" gallery: the AGENT HUB sidebar section lists them, and
+          repeating it here put every agent-page button on screen twice
+          (tests/hub-buttons-appear-once.test.ts). */}
     </div>
   );
 }
