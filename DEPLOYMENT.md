@@ -14,6 +14,11 @@ plain-HTTP quick-start stack on an untrusted network.
 | **VM / bare-metal** | `sudo bash install.sh --tls-self-signed` (or `--tls-cert <crt> --tls-key <key>`) | nginx + a generated or your own cert; plain HTTP only with `--allow-plaintext`, lab only | non-Docker hosts (see steps below) |
 | **Kubernetes** | `helm upgrade --install exsiem deploy/helm/exsiem …` | your Ingress controller | clusters — bring your own PostgreSQL, see [Kubernetes (Helm)](#kubernetes-helm) |
 
+`install.sh` keeps its scratch files in a private directory under `/tmp`, or under
+your `TMPDIR` only when only root can change it; a `TMPDIR` carried in by
+`sudo -E` or `su` from an account that owns or can write it is ignored with a
+warning ([why](docs/CONFIGURATION.md#the-installers-scratch-directory-and-tmpdir)).
+
 ### Production HTTPS in one command (Docker)
 
 The `deploy/docker-compose.tls.yml` overlay adds a [Caddy](https://caddyserver.com)

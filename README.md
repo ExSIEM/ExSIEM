@@ -207,7 +207,11 @@ curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh
 crosses the network in clear; replace it later from **System Health → TLS
 Certificate**, or pass `--tls-cert`/`--tls-key` with your own. The installer will
 not run a standalone or manager install without a transport choice — plain HTTP
-exists only as `--allow-plaintext`, for a lab.
+exists only as `--allow-plaintext`, for a lab. Its own scratch files go in a
+private directory under `/tmp`, or under a `TMPDIR` only root can change: a
+`TMPDIR` that `sudo -E` or `su` carried in from an account that owns or can write
+it is ignored, with a warning, because that account could swap the directory
+root writes into ([details](docs/CONFIGURATION.md#the-installers-scratch-directory-and-tmpdir)).
 
 **Docker Compose** (any host with Docker — generates secrets for you):
 

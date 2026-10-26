@@ -731,6 +731,26 @@ file covers that update too.
 If you do want the browser on a machine (to run `tools/ui-smoke.mjs` and
 friends): `cd /opt/exsiem && npx puppeteer browsers install chrome`.
 
+### The installer's scratch directory and `TMPDIR`
+
+`install.sh` runs as root and keeps its own logs (schema push, npm, migrations,
+the validator) and its temporary downloads (the NodeSource and TimescaleDB
+signing keys, the git pull/stage/clone it syncs into `/opt/exsiem`, the nginx
+config test) in one private `mktemp -d` directory, mode 0700, named
+`exsiem-install.XXXXXXXX`. It is not deleted on exit: when a step fails the
+installer prints the log path inside it.
+
+That directory is created under `TMPDIR` **only when `TMPDIR` is a directory only
+root can change** — it and every directory above it owned by root (or by whoever
+runs the installer) and writable by nobody else, or sticky like `/tmp` and
+`/var/tmp`. `sudo -E`, `su` without `-`, or a root shell with `TMPDIR` set all
+carry the caller's value, and a 0700 directory is private only while its parent
+is: the parent's owner can rename it away and put their own in its place, with a
+symlink at a name root later writes through (EXSIEM-109-014). Any other `TMPDIR`
+is ignored with a `[WARN]` in the install log and `/tmp` is used. The checked
+directory is then exported as `TMPDIR`, so npm, git and gpg inherit it rather
+than the caller's.
+
 ### Checking it actually works
 
 **System Health → Reachability** (also `GET /api/system/reachability`, admin only) reports three things, kept separate because they are not equally provable:

@@ -315,7 +315,45 @@ done
 # `chmod 600` on the install-log fallback would have chmod'd the target.
 # mktemp -d is unguessable and 0700. It is NOT removed on exit: the installer
 # prints these paths when a step fails and the operator needs to read them.
-EXSIEM_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/exsiem-install.XXXXXXXX")"
+#
+# …AND ITS PARENT MUST BE ONE ONLY ROOT CAN CHANGE (EXSIEM-109-014). The parent
+# used to be whatever TMPDIR the root shell inherited — `sudo -E`, `su` without
+# `-`, or a root shell with TMPDIR set all carry the caller's. A 0700 directory
+# is private only while its parent is: the parent's owner can rename it away and
+# put a directory of their own, holding a symlink at drizzle-push.log, in its
+# place, and every later root redirect into it follows that link. So an inherited
+# TMPDIR is used only when it and every directory above it are owned by root (or
+# by whoever runs this) and are writable by nobody else — or are sticky, like
+# /tmp. Anything else falls back to /tmp and says so. TMPDIR is then exported as
+# the checked parent, so npm, git, gpg and every other mktemp in this script
+# inherit the checked one, not the caller's.
+exsiem_trusted_tmp_parent() {
+    local dir at st owner mode
+    # The physical path, symlinks resolved, with shell builtins only.
+    dir="$(CDPATH='' cd -P -- "$1" 2>/dev/null && pwd -P)" || return 1
+    at="$dir"
+    while :; do
+        st="$(stat -c '%u %a' -- "$at" 2>/dev/null)" || return 1
+        owner="${st%% *}"; mode="${st##* }"
+        [[ "$owner" == 0 || "$owner" == "$EUID" ]] || return 1
+        # Writable by group or others, and not sticky: they can replace what root puts in it.
+        (( (8#$mode & 8#022) == 0 || (8#$mode & 8#1000) != 0 )) || return 1
+        [[ "$at" == / ]] && break
+        at="$(dirname -- "$at")"
+    done
+    printf '%s\n' "$dir"
+}
+_EXSIEM_TMP_NOTE=""
+_exsiem_tmp_parent=/tmp
+if [[ -n "${TMPDIR:-}" ]]; then
+    if _exsiem_checked="$(exsiem_trusted_tmp_parent "$TMPDIR")"; then
+        _exsiem_tmp_parent="$_exsiem_checked"
+    else
+        _EXSIEM_TMP_NOTE="TMPDIR=${TMPDIR} is not a directory only root can change (owner, mode, or a parent of it) — using /tmp for the installer's scratch files instead."
+    fi
+fi
+export TMPDIR="$_exsiem_tmp_parent"
+EXSIEM_TMPDIR="$(mktemp -d "$TMPDIR/exsiem-install.XXXXXXXX")" || { echo "ERROR: could not create a scratch directory under $TMPDIR" >&2; exit 1; }
 chmod 700 "$EXSIEM_TMPDIR" 2>/dev/null || true
 
 INSTALLER_LOG_DIR="/var/log/exsiem-installer"
@@ -329,6 +367,7 @@ if [[ -z "${_SUPPRESS_LOG:-}" ]]; then
     # Tee all stdout+stderr to the install log (strip ANSI colours in log file)
     exec > >(tee -a >(sed 's/\x1b\[[0-9;]*m//g' >> "$INSTALL_LOG")) 2>&1
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] ExSIEM installer started (log: $INSTALL_LOG)"
+    if [[ -n "$_EXSIEM_TMP_NOTE" ]]; then echo "[WARN]  $_EXSIEM_TMP_NOTE"; fi
 fi
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
@@ -1516,7 +1555,7 @@ install_nodejs() {
     # Any failure here falls through to snap / the checksummed tarball below.
     mkdir -p /etc/apt/keyrings
     command -v gpg >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y gnupg -qq >/dev/null 2>&1 || true
-    local _ns_key; _ns_key=$(mktemp "${TMPDIR:-/tmp}/nodesource.XXXXXX")
+    local _ns_key; _ns_key=$(mktemp "${EXSIEM_TMPDIR:-/tmp}/nodesource.XXXXXX")
     if curl -fsSL --max-time 60 https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key -o "$_ns_key" 2>/dev/null \
          && gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg < "$_ns_key" 2>/dev/null; then
         rm -f "$_ns_key"
@@ -1749,7 +1788,7 @@ install_timescaledb() {
 
     # Signing key: fetch → validate → dearmor → move.
     local key_tmp
-    key_tmp=$(mktemp)
+    key_tmp=$(mktemp "${EXSIEM_TMPDIR:-/tmp}/timescaledb-key.XXXXXX")
     if ! { wget --quiet -O "$key_tmp" https://packagecloud.io/timescale/timescaledb/gpgkey 2>/dev/null \
             && [[ -s "$key_tmp" ]] \
             && gpg --dearmor --yes -o "${keyring}.tmp" "$key_tmp" 2>/dev/null \
@@ -2503,7 +2542,7 @@ setup_application() {
             if [[ "$NETWORK_OFFLINE" != "true" ]] && command -v git &>/dev/null; then
                 print_status "Fetching the latest release instead (use --offline to keep the local tree)..."
                 local _tmp_pull
-                _tmp_pull="$(mktemp -d)"
+                _tmp_pull="$(mktemp -d "${EXSIEM_TMPDIR:-/tmp}/pull.XXXXXX")"
                 if git clone --depth 1 "$GITHUB_REPO" "$_tmp_pull" 2>/dev/null; then
                     local _new_ver; _new_ver="$(tree_version "$_tmp_pull")"
                     if [[ "$(version_cmp "$_new_ver" "$_src_ver")" == "newer" ]]; then
@@ -2554,7 +2593,7 @@ setup_application() {
         # writable by that account. Clone into a root-owned staging directory with
         # hooks off and sync the result in, exactly as the update helper now does.
         local _inst_stage_root="" _inst_stage=""
-        _inst_stage_root="$(mktemp -d)" || _inst_stage_root=""
+        _inst_stage_root="$(mktemp -d "${EXSIEM_TMPDIR:-/tmp}/stage.XXXXXX")" || _inst_stage_root=""
         if [[ -n "$_inst_stage_root" ]]; then
             chmod 700 "$_inst_stage_root"
             _inst_stage="$_inst_stage_root/repo"
@@ -2578,7 +2617,7 @@ setup_application() {
         local _clone_target="$INSTALL_DIR" _tmp_clone=""
         if [[ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]]; then
             # git clone refuses a non-empty dir → clone to temp, then sync in.
-            _tmp_clone="$(mktemp -d)"; _clone_target="$_tmp_clone"
+            _tmp_clone="$(mktemp -d "${EXSIEM_TMPDIR:-/tmp}/clone.XXXXXX")"; _clone_target="$_tmp_clone"
         fi
         if ! git clone --depth 1 "$GITHUB_REPO" "$_clone_target"; then
             [[ -n "$_tmp_clone" ]] && rm -rf "$_tmp_clone"
@@ -4274,7 +4313,7 @@ NGINX
     # Validate before reloading — a bad config (e.g. a TLS cert/key mismatch
     # only warned about earlier) makes nginx keep the old config on reload,
     # so don't hide the error behind `|| true`. Surface it and skip the reload.
-    local _ngx_log; _ngx_log=$(mktemp "${TMPDIR:-/tmp}/exsiem-nginx-test.XXXXXX")
+    local _ngx_log; _ngx_log=$(mktemp "${EXSIEM_TMPDIR:-/tmp}/nginx-test.XXXXXX")
     if nginx -t 2>"$_ngx_log"; then
         svc_reload nginx
     else

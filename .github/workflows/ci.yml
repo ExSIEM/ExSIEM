@@ -4303,6 +4303,8 @@ jobs:
         run: npx tsx tests/nginx-proxy-hardening.test.ts
       - name: 'No root-written scratch file sits at a predictable path (EXSIEM-108-002: a planted /tmp/drizzle-push.log failed the install; a zero `grep -c` was "0\n0"; PM2 printed its usage banner into the uninstall log)'
         run: npx tsx tests/root-writes-no-predictable-temp-file.test.ts
+      - name: 'The root scratch directory never lives under a TMPDIR someone else can change (EXSIEM-109-014: an inherited TMPDIR owned by, or writable by, another account is ignored; every other root temp file is inside the 0700 directory)'
+        run: npx tsx tests/root-scratch-ignores-an-untrusted-tmpdir.test.ts
       - name: 'A fresh install does not open the Beats listener (EXSIEM-108-001: a new .env gets BEATS_ENABLED=false unless --enable-beats; an upgrade keeps its value; the block builder is executed)'
         run: npx tsx tests/a-fresh-install-does-not-open-beats.test.ts
       - name: 'install.sh declares every command it shells out to, in ONE list (sudo, openssl and fuser had no guard and were in neither prerequisite list; the online and offline lists had already drifted over msitools)'
