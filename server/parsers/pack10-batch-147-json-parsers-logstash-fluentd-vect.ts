@@ -1475,17 +1475,33 @@ export function parseAgariEmailJson(obj: any): NormalizedLog | null {
  * `incident_id` ALONE IS NOT ENOUGH to claim a record — it is one of the most
  * common field names in security JSON, and this parser sits in a chain of
  * ~3,900 others. So a real record must carry `incident_id` AND one of the
- * fields distinctive to this product. `affected_mailbox_count` and the
- * `mail_server`/`federation` objects are distinctive; `classification` and
- * `company_id` are weaker and only count beside the incident id.
+ * fields distinctive to this product.
+ *
+ * AND ONLY THE STRUCTURE COUNTS (EXSIEM-109-005). The first version of that
+ * rule also let `classification`, `company_id` or `first_reported_date` stand
+ * beside the incident id, and none of them is distinctive: `classification`
+ * is ordinary alert vocabulary. This parser runs well before New Relic's and
+ * Blackpoint's in the JSON chain, so a New Relic incident or a Blackpoint MDR
+ * alert that carried `incident_id` and a `classification` was claimed here and
+ * stored as an IRONSCALES email incident, with the other vendor's fields lost.
+ * What no other product sends is IRONSCALES's own structure, in the type it
+ * documents: the `affected_mailbox_count` count and the nested `mail_server`
+ * and `federation` objects. The weaker fields still feed the message; they no
+ * longer decide whose record it is.
  */
-const _IRONSCALES_DISTINCTIVE = ["affected_mailbox_count", "mail_server", "federation",
-  "classification", "company_id", "first_reported_date"] as const;
+const _IRONSCALES_DISTINCTIVE = ["affected_mailbox_count", "mail_server", "federation"] as const;
+
+/** The documented type of each distinctive field: a count, or an object. A bare `mail_server: "mx1"` is someone else's. */
+function _ironscalesStructure(obj: any, k: (typeof _IRONSCALES_DISTINCTIVE)[number]): boolean {
+  const v = obj?.[k];
+  if (k === "affected_mailbox_count") return typeof v === "number" ? Number.isFinite(v) : typeof v === "string" && /^\d+$/.test(v);
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
 
 export function parseIronscalesJson(obj: any): NormalizedLog | null {
   if (!obj?.ironscales_version && !obj?.incident_id && !obj?.threat_verdict) return null;
   const documented = obj?.incident_id !== undefined
-    && _IRONSCALES_DISTINCTIVE.some((k) => obj?.[k] !== undefined);
+    && _IRONSCALES_DISTINCTIVE.some((k) => _ironscalesStructure(obj, k));
   if (!obj?.mailbox && !obj?.simulation_id && !documented) return null;
   const incidentId = obj.incident_id;
   const verdict = obj.threat_verdict ?? obj.classification;
