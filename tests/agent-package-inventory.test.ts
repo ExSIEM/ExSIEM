@@ -129,7 +129,8 @@ section("5. the dpkg command, executed for real where dpkg-query exists");
     console.log("  (skipped the live dpkg read: dpkg-query is not available here — the parser sections above stand in)");
   } else {
     const expected = inv.parseDpkgPackages(truth);
-    const collected = inv.collectPackages();
+    // dpkg's own entries: a host's snaps and Flatpaks are listed beside them, carrying `manager`.
+    const collected = inv.collectPackages().filter((p: any) => !p.manager);
     eq(collected.length, expected.length, `collectPackages reports every installed package dpkg reports (${expected.length})`);
     ok(collected.length > 0, "…and there are some");
     const differing = expected.filter((p: any) => p.source);

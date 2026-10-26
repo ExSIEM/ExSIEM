@@ -1803,7 +1803,8 @@ produces noise. Three rules keep it honest:
   than its release. A CVE NVD records for another platform's build — a CPE
   whose `target_sw` is Android or iOS, or a configuration that ANDs the
   application with Android, iOS or Linux — is not filed against a Windows or
-  Mac host.
+  Mac host, and one for Windows or Android is not filed against a Linux host's
+  snap or Flatpak.
 - **An incomplete scan resolves nothing.** If the feed could not be read for a
   product, or the product list was capped, existing findings stay open. An
   unreachable feed is not evidence a host was fixed. The same holds for the
@@ -1835,6 +1836,35 @@ installed version, and the version the fix lands in where NVD names one.
 
 ### What each install is matched as
 
+- **A Linux host's snaps and Flatpaks.** What a Linux host installed outside
+  its distribution — on a current Ubuntu desktop, the browser — is in no
+  distribution's advisories, so it is matched here against NVD, never through
+  OSV; OSV is asked only about the distribution's packages (`dpkg`, `rpm`,
+  `apk`), and those are never matched here. The agent lists them (see
+  [agent/README.md](../agent/README.md#asset-inventory) for how they are read),
+  and they are matched by the snap's name or the Flatpak's application ID,
+  exactly, through a map of their own: snaps `firefox` (`mozilla:firefox`),
+  `thunderbird` (`mozilla:thunderbird`) and `chromium` (`google:chrome`);
+  Flatpaks `org.mozilla.firefox`, `org.mozilla.Thunderbird`, `com.google.Chrome`
+  and `org.chromium.Chromium` (`google:chrome`). Chromium is Chrome's CPE
+  because NVD files Chromium's CVEs there ("in Google Chrome prior to …");
+  `chromium:chromium` holds a few stray entries from 2011, and Chromium's
+  versions are Chrome's. The packager's iteration is not the release
+  (`131.0.3-1` is 131.0.3, Flathub's Chrome `156.0.8078.47-1` is
+  156.0.8078.47); Firefox from the snap's `esr` channel (`128.3.1esr-1`) is
+  `mozilla:firefox_esr`; Thunderbird's ESR and monthly lines are both
+  `mozilla:thunderbird`, which NVD writes as two ranges; a Firefox beta or
+  nightly (`132.0b9`) is recognised, decided by nothing, and keeps its
+  findings. The host's platform is Linux: a CVE whose `target_sw` is Windows or
+  Android, or a configuration that ANDs the product with Windows, is not filed.
+  A finding names where to patch it — `Mozilla Firefox (snap firefox)`,
+  `Google Chrome (Flatpak com.google.Chrome)` — and that name is the same on
+  every scan. Listed but not matched, for want of a certain CPE or version:
+  VS Code's snap (its version is a commit), VLC's (a `git describe`), certbot
+  (no NVD CPE was found for it), Docker's snap (Docker Engine, not Docker
+  Desktop), and every
+  other ID. A Linux host with no snap or Flatpak, and none of their findings to
+  close, is not assessed here; a whole list without one closes its findings.
 - **A Mac's Homebrew and MacPorts packages.** The agent lists Homebrew's
   formulae and MacPorts' active ports beside the applications (see
   [agent/README.md](../agent/README.md#asset-inventory) for how they are read),
@@ -2006,6 +2036,10 @@ report's *Coverage and method* section names the gap.
 | Amazon Linux | **not assessed** | Publishes ALAS advisories, which OSV does not carry. |
 | Fedora | **not assessed** | Not carried by OSV. |
 | macOS | assessed differently | No OSV ecosystem. Installed applications are matched against NVD by CPE — see the section below. |
+
+The table is about a distribution's own packages. A Linux host's snaps and
+Flatpaks are matched against NVD on any distribution, Fedora's included
+([what each install is matched as](#what-each-install-is-matched-as)).
 
 **Red Hat, SUSE and openSUSE hosts are matched against their own release.** OSV
 files these three vendors' advisories under one family name per vendor, with every

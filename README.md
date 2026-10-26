@@ -307,6 +307,10 @@ under every CPE NVD files them under
 A Mac's Homebrew formulae and MacPorts ports are inventoried and matched too,
 and each finding names the formula or port to update
 ([agent/README.md](agent/README.md#asset-inventory)).
+A Linux host's snaps and Flatpaks are inventoried and matched too — on a
+current Ubuntu desktop the browser itself is a snap, which no distribution
+advisory covers — and each finding names the snap or Flatpak to update
+([what each install is matched as](docs/CONFIGURATION.md#what-each-install-is-matched-as)).
 
 A syslog sender with no Log Sources row is unauthenticated — UDP source
 addresses are trivially spoofed — so ExSIEM accepts unmatched senders only from

@@ -2,7 +2,8 @@
  * ExSIEM asset inventory collector.
  *
  * Native OS commands only (dpkg/rpm, ss/netstat, /etc/passwd, apt/yum,
- * iptables/firewalld/netsh) — no bundled binaries, no npm dependencies, so
+ * iptables/firewalld/netsh) and the files snapd and Flatpak write — no bundled
+ * binaries, no npm dependencies, so
  * this ships alongside exsiem-agent.js with nothing extra to install.
  * Every collector degrades to an empty/neutral result rather than throwing
  * when the underlying command isn't available.
@@ -14,6 +15,7 @@
 
 const fs = require("fs");
 const os = require("os");
+const zlib = require("zlib");
 const { execSync, execFileSync } = require("child_process");
 const deps = require("./exsiem-deps");
 
@@ -362,8 +364,12 @@ function mergeInstalledSoftware(...lists) {
 /**
  * The installed packages, and whether the list is the whole of them. `complete`
  * is false when a listing command was cut off (runCollector), the Mac fell back
- * to pkgutil's versionless identifiers, or the list reached PACKAGE_CAP — the
- * server then records what the list shows and resolves nothing from it.
+ * to pkgutil's versionless identifiers, a package manager's own files could not
+ * be read (Homebrew's Cellar, a Linux host's snaps or Flatpaks), or the list
+ * reached PACKAGE_CAP — the server then records what the list shows and
+ * resolves nothing from it. An entry from outside the OS package database
+ * carries `manager` (homebrew, macports, snap, flatpak); one without it is the
+ * OS package database's (dpkg, rpm, apk) or an installed application's.
  * opts.timeoutMs overrides PACKAGE_LIST_TIMEOUT_MS (the gates use a short one).
  */
 function collectPackagesDetailed(opts = {}) {
@@ -373,21 +379,26 @@ function collectPackagesDetailed(opts = {}) {
     ? { packages: list.slice(0, PACKAGE_CAP), complete: false }
     : { packages: list, complete });
   if (platform === "linux") {
+    // The snaps and Flatpaks installed outside the OS package database
+    // (collectLinuxAppPackages) are listed after its packages; either read in
+    // part makes the whole list partial.
+    const apps = collectLinuxAppPackages(opts);
+    const withApps = (list, complete) => capped([...list, ...apps.packages], complete && apps.complete);
     // \t and \n are dpkg-query's own escapes; an unknown virtual field prints
     // empty rather than failing, so a dpkg too old for ${source:Package} still
     // reports name and version.
     let run = runCollector("dpkg-query -W -f='${Status}\\t${Package}\\t${Version}\\t${source:Package}\\t${source:Version}\\n' 2>/dev/null", timeout);
-    if (run.out.trim()) return capped(parseDpkgPackages(run.out), run.complete);
+    if (run.out.trim()) return withApps(parseDpkgPackages(run.out), run.complete);
     // %|EPOCH?{…}| prints the epoch only when the package has one, so the
     // version reads exactly as the advisory writes it.
     run = runCollector("rpm -qa --qf '%{NAME}\\t%|EPOCH?{%{EPOCH}:}|%{VERSION}-%{RELEASE}\\t%{SOURCERPM}\\n' 2>/dev/null", timeout);
-    if (run.out.trim()) return capped(parseRpmPackages(run.out), run.complete);
+    if (run.out.trim()) return withApps(parseRpmPackages(run.out), run.complete);
     // Alpine: no dpkg, no rpm. apk's database is a plain text file, which is
     // what every scanner reads (no apk invocation needed).
     try {
-      if (fs.existsSync("/lib/apk/db/installed")) return capped(parseApkInstalled(fs.readFileSync("/lib/apk/db/installed", "utf8")), true);
+      if (fs.existsSync("/lib/apk/db/installed")) return withApps(parseApkInstalled(fs.readFileSync("/lib/apk/db/installed", "utf8")), true);
     } catch { /* unreadable: report nothing rather than guess */ }
-    return { packages: [], complete: true };
+    return withApps([], true);
   }
   if (platform === "darwin") {
     // Installed APPLICATIONS with their versions. `pkgutil --pkgs` lists bundle
@@ -575,6 +586,233 @@ function collectMacPackageManagers(opts = {}) {
   const brew = readHomebrewCellar(opts.homebrewPrefixes || HOMEBREW_PREFIXES);
   const ports = readMacPorts(opts.portPath || MACPORTS_PORT, opts.timeout);
   return { packages: [...brew.packages, ...ports.packages], complete: brew.complete && ports.complete };
+}
+
+// ── Snaps and Flatpaks (Linux) ───────────────────────────────────────────────
+//
+// On Ubuntu 22.04 and later Firefox and Chromium are snaps — dpkg holds only a
+// transitional "firefox 1:1snap1-0ubuntu…" package — Thunderbird is one on
+// 24.04, certbot's own install is one, and Flatpak is how Fedora, Mint and the
+// Steam Deck install desktop applications. None of it is in dpkg, rpm or apk,
+// so a Linux desktop's browser, the most attacked program on it, was never
+// listed and never assessed. Both are read from the files their daemons write,
+// not by running `snap` or `flatpak`: no daemon, PATH or output format to
+// depend on, and the agent (root) can read every user's installation.
+
+// Where snapd mounts snaps: /snap on Debian and Ubuntu, /var/lib/snapd/snap on
+// Fedora, Arch and openSUSE (where a /snap, if any, is a symlink to it).
+const SNAP_MOUNT_DIRS = ["/snap", "/var/lib/snapd/snap"];
+// Flatpak's system installation, and the parents of the home directories whose
+// per-user installation (~/.local/share/flatpak) is read beside it.
+const FLATPAK_SYSTEM_DIR = "/var/lib/flatpak";
+const HOME_PARENTS = ["/home"];
+const EXTRA_HOMES = ["/root"];
+// A Flatpak's AppStream file is a few kilobytes; one in a user's home is the
+// user's to write, so it is read only as a regular file of bounded size (never
+// a FIFO or /dev/zero), and decompressed with a bound (never a gzip bomb).
+const APPSTREAM_MAX_BYTES = 4 * 1024 * 1024;
+
+const isAbsent = (e) => !!(e && (e.code === "ENOENT" || e.code === "ENOTDIR"));
+const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+const isDirEntry = (d) => !d.name.startsWith(".") && (d.isDirectory() || d.isSymbolicLink());
+
+/** snap.yaml's top-level name, version and type (unquoted, quoted, or with a trailing comment). Pure. */
+function parseSnapYaml(text) {
+  const out = {};
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const m = raw.match(/^(name|version|type):[ \t]*(.*?)[ \t]*$/);
+    if (!m || out[m[1]] !== undefined) continue;
+    const single = m[2].match(/^'((?:[^']|'')*)'\s*(?:#.*)?$/);
+    const double = m[2].match(/^"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$/);
+    out[m[1]] = (single ? single[1].replace(/''/g, "'") : double ? double[1].replace(/\\(.)/g, "$1") : m[2].replace(/\s+#.*$/, "")).trim();
+  }
+  return out;
+}
+
+/**
+ * The installed snaps, from what snapd writes: <mount>/<name>/current, the
+ * symlink to the active revision, and <mount>/<name>/current/meta/snap.yaml,
+ * whose `version:` is what `snap list` shows. Only the ACTIVE revision is
+ * listed: snapd keeps the previous ones mounted for `snap revert`, but every
+ * command a snap provides runs its current revision, and nothing outside the
+ * snap links against an older one. A snap without `current` (disabled with
+ * `snap disable`, or halfway through an install or removal) has no active
+ * revision and is not listed. The name is the directory's — a parallel
+ * install's instance name ("firefox_esr") is what `snap refresh` takes.
+ *
+ * No mount directory: snapd is not installed, and that is nothing, complete.
+ * One that exists and cannot be read, or a `current` whose snap.yaml cannot be
+ * read (its squashfs not mounted yet), makes the list partial — a read that
+ * failed is not "nothing installed"; such a snap is listed without a version.
+ */
+function readSnaps(mountDirs = SNAP_MOUNT_DIRS) {
+  const packages = [];
+  let complete = true;
+  const seen = new Set();
+  for (const mount of mountDirs) {
+    let real;
+    let snaps;
+    try {
+      real = fs.realpathSync(mount);
+      if (seen.has(real)) continue;
+      seen.add(real);
+      snaps = fs.readdirSync(real, { withFileTypes: true });
+    } catch (e) { if (!isAbsent(e)) complete = false; continue; }
+    for (const d of snaps.filter(isDirEntry).sort(byName)) {
+      const current = `${real}/${d.name}/current`;
+      try { fs.lstatSync(current); } catch (e) { if (!isAbsent(e)) complete = false; continue; }
+      let meta;
+      try { meta = parseSnapYaml(fs.readFileSync(`${current}/meta/snap.yaml`, "utf8")); } catch {
+        complete = false;
+        packages.push({ name: d.name, version: null, manager: "snap" });
+        continue;
+      }
+      packages.push({ name: d.name, version: meta.version || null, manager: "snap" });
+    }
+  }
+  return { packages, complete };
+}
+
+/**
+ * The Flatpak installations to read: the system one and each user's
+ * (~/.local/share/flatpak, for every home under /home and for /root). A /home
+ * that cannot be listed makes the list partial. A home that is not mounted when
+ * the agent runs (an automounted or network home) is not seen at all.
+ */
+function flatpakInstallations(systemDir = FLATPAK_SYSTEM_DIR, homeParents = HOME_PARENTS, extraHomes = EXTRA_HOMES) {
+  const dirs = [systemDir];
+  let complete = true;
+  const homes = [];
+  for (const parent of homeParents) {
+    try {
+      for (const d of fs.readdirSync(parent, { withFileTypes: true }).filter(isDirEntry).sort(byName)) homes.push(`${parent}/${d.name}`);
+    } catch (e) { if (!isAbsent(e)) complete = false; }
+  }
+  for (const home of [...homes, ...extraHomes]) dirs.push(`${home}/.local/share/flatpak`);
+  return { dirs, complete };
+}
+
+const XML_ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+const decodeXml = (s) => String(s).replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (all, e) => (
+  e[0] === "#" ? String.fromCodePoint(e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)) : XML_ENTITIES[e.toLowerCase()] || all));
+
+/**
+ * An AppStream document's version for one application, chosen the way
+ * Flatpak chooses what `flatpak list` shows (common/flatpak-appdata.c): the
+ * component whose own <id> is the app's (or "<id>.desktop", the legacy form),
+ * and of its releases the one with the newest timestamp or date. A release
+ * with neither is not chosen; no such release is no version. Pure.
+ */
+function appstreamVersion(xml, appId) {
+  for (const component of String(xml || "").match(/<component\b[^>]*>[\s\S]*?<\/component>/g) || []) {
+    // <id> also appears inside <provides>, <requires>, <extends> …; only the component's own counts.
+    const own = component.replace(/<(provides|requires|recommends|suggests|supports|extends|replaces)\b[^>]*>[\s\S]*?<\/\1>/g, "");
+    const id = own.match(/<id\b[^>]*>([^<]*)<\/id>/);
+    const cid = id ? decodeXml(id[1]).trim() : "";
+    if (cid !== appId && cid !== `${appId}.desktop`) continue;
+    let best = null;
+    let bestTs = 0;
+    for (const tag of component.matchAll(/<release\b([^>]*?)\/?>/g)) {
+      const attrs = {};
+      for (const a of tag[1].matchAll(/([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) attrs[a[1]] = decodeXml(a[2] !== undefined ? a[2] : a[3]);
+      if (!attrs.version) continue;
+      const ts = attrs.timestamp ? Number(attrs.timestamp) : attrs.date ? Date.parse(attrs.date) / 1000 : 0;
+      if (Number.isFinite(ts) && ts > bestTs) { bestTs = ts; best = attrs.version.trim(); }
+    }
+    return best || null;
+  }
+  return null;
+}
+
+/**
+ * One deployed Flatpak's version, from its AppStream data: first what Flatpak
+ * itself reads — the composed files/share/app-info/xmls/<id>.xml.gz — then the
+ * newer composer's files/share/swcatalog/xml/<id>.xml.gz, then the app's own
+ * metainfo/appdata file. A file that is absent is passed over; one that exists
+ * and cannot be read (not a regular file, over its size bound, corrupt) makes
+ * the list partial. None that names a version: listed without one.
+ */
+function readFlatpakVersion(deployDir, appId) {
+  const candidates = [
+    `files/share/app-info/xmls/${appId}.xml.gz`, `files/share/swcatalog/xml/${appId}.xml.gz`,
+    `files/share/metainfo/${appId}.metainfo.xml`, `files/share/metainfo/${appId}.appdata.xml`,
+    `files/share/appdata/${appId}.appdata.xml`, `files/share/appdata/${appId}.metainfo.xml`,
+  ];
+  for (const rel of candidates) {
+    const file = `${deployDir}/${rel}`;
+    let xml;
+    try {
+      const st = fs.statSync(file);
+      if (!st.isFile() || st.size > APPSTREAM_MAX_BYTES) return { version: null, complete: false };
+      const buf = fs.readFileSync(file);
+      xml = rel.endsWith(".gz") ? zlib.gunzipSync(buf, { maxOutputLength: APPSTREAM_MAX_BYTES }).toString("utf8") : buf.toString("utf8");
+    } catch (e) {
+      if (isAbsent(e)) continue;
+      return { version: null, complete: false };
+    }
+    const version = appstreamVersion(xml, appId);
+    if (version) return { version, complete: true };
+  }
+  return { version: null, complete: true };
+}
+
+/**
+ * The installed Flatpak applications of every installation:
+ * <installation>/app/<app-id>/<arch>/<branch>/active, the deployment Flatpak
+ * runs, as `flatpak list --app` lists them — every installed branch, each
+ * entry named by its application ID ("org.mozilla.firefox"). Runtimes
+ * (<installation>/runtime) are platforms shared by applications, not
+ * applications, and are not listed. An installation that does not exist is
+ * nothing; one that exists and cannot be read — or an application directory
+ * that cannot — makes the list partial.
+ */
+function readFlatpaks(installations) {
+  const packages = [];
+  let complete = true;
+  const seen = new Set();
+  const listed = new Set();
+  const entries = (dir) => fs.readdirSync(dir, { withFileTypes: true }).filter(isDirEntry).sort(byName);
+  for (const installation of installations) {
+    let appRoot;
+    let ids;
+    try {
+      appRoot = fs.realpathSync(`${installation}/app`);
+      if (seen.has(appRoot)) continue;
+      seen.add(appRoot);
+      ids = entries(appRoot);
+    } catch (e) { if (!isAbsent(e)) complete = false; continue; }
+    for (const id of ids) {
+      if (packages.length >= PACKAGE_CAP) return { packages, complete: false };
+      try {
+        for (const arch of entries(`${appRoot}/${id.name}`).filter((d) => d.name !== "current")) {
+          for (const branch of entries(`${appRoot}/${id.name}/${arch.name}`)) {
+            const active = `${appRoot}/${id.name}/${arch.name}/${branch.name}/active`;
+            try { fs.lstatSync(active); } catch (e) { if (!isAbsent(e)) complete = false; continue; }
+            const read = readFlatpakVersion(active, id.name);
+            if (!read.complete) complete = false;
+            // One version of an app in two installations (the system's and a user's) is one entry.
+            if (listed.has(`${id.name}\u0000${read.version}`)) continue;
+            listed.add(`${id.name}\u0000${read.version}`);
+            packages.push({ name: id.name, version: read.version, manager: "flatpak" });
+          }
+        }
+      } catch (e) { if (!isAbsent(e)) complete = false; }
+    }
+  }
+  return { packages, complete };
+}
+
+/**
+ * A Linux host's snaps and Flatpaks together, each entry carrying where it
+ * came from (manager "snap" | "flatpak"), and whether every read was whole.
+ * opts.snapMountDirs, opts.flatpakSystemDir, opts.homeParents and
+ * opts.extraHomes point it elsewhere (the gates use stand-in trees).
+ */
+function collectLinuxAppPackages(opts = {}) {
+  const snaps = readSnaps(opts.snapMountDirs || SNAP_MOUNT_DIRS);
+  const places = flatpakInstallations(opts.flatpakSystemDir || FLATPAK_SYSTEM_DIR, opts.homeParents || HOME_PARENTS, opts.extraHomes || EXTRA_HOMES);
+  const flatpaks = readFlatpaks(places.dirs);
+  return { packages: [...snaps.packages, ...flatpaks.packages], complete: snaps.complete && places.complete && flatpaks.complete };
 }
 
 function collectListeningPorts() {
@@ -960,6 +1198,14 @@ module.exports = {
   parsePortInstalled,
   readMacPorts,
   collectMacPackageManagers,
+  // Linux snaps and Flatpaks (the gates point them at stand-in trees).
+  parseSnapYaml,
+  readSnaps,
+  flatpakInstallations,
+  appstreamVersion,
+  readFlatpakVersion,
+  readFlatpaks,
+  collectLinuxAppPackages,
   // The command runner every collector uses, so a gate can check its output limit.
   safeExec,
 };

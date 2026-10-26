@@ -68,11 +68,30 @@ export interface InventoryPackage {
   /** The source package's version, when it differs from the binary's (epoch, binNMU). */
   sourceVersion?: string | null;
   /**
-   * A Mac's package manager, when the package is one of its formulae or ports
-   * rather than an application ("homebrew": read from its Cellar; "macports":
-   * `port -q installed`). The name is then the formula or port ("python@3.12").
+   * Where the package came from when it is NOT the OS package database's
+   * (dpkg, rpm, apk) or an installed application's. A Mac's package managers
+   * ("homebrew": read from its Cellar; "macports": `port -q installed`), the
+   * name then the formula or port ("python@3.12"); a Linux host's snaps and
+   * Flatpaks ("snap", "flatpak"), the name then the snap or the application ID
+   * ("org.mozilla.firefox"). Such a package is NVD's to match
+   * (runSoftwareScan), never a distribution advisory's (runAssetScan).
    */
-  manager?: "homebrew" | "macports" | null;
+  manager?: "homebrew" | "macports" | "snap" | "flatpak" | null;
+}
+
+/**
+ * A Linux host's applications installed outside its distribution. OSV's
+ * distribution advisories do not cover them — an OSV Ubuntu query for the snap
+ * "firefox 131.0.3-1" asks Ubuntu's tracker about a package Ubuntu does not
+ * ship at that version — so they are matched against NVD instead.
+ */
+export function isOutsideTheDistribution(p: InventoryPackage | null | undefined): boolean {
+  return p?.manager === "snap" || p?.manager === "flatpak";
+}
+
+/** The OS package database's own entries (dpkg, rpm, apk): an entry from anywhere else carries `manager`. */
+export function distributionPackages(packages: InventoryPackage[]): InventoryPackage[] {
+  return packages.filter((p) => !p?.manager);
 }
 
 export interface VulnMatch {
@@ -957,9 +976,11 @@ async function runAssetScanUnlocked(
     return 0;
   }
 
-  // A host whose running kernel is not the distribution's: its kernel headers are
-  // not a kernel (withoutHeadersOfAForeignKernel).
-  const kernel = withoutHeadersOfAForeignKernel(input.packages ?? [], input.operatingSystem);
+  // Only the distribution's packages: a snap or Flatpak is not in its advisories
+  // (distributionPackages; runSoftwareScan matches those). A host whose running
+  // kernel is not the distribution's: its kernel headers are not a kernel
+  // (withoutHeadersOfAForeignKernel).
+  const kernel = withoutHeadersOfAForeignKernel(distributionPackages(input.packages ?? []), input.operatingSystem);
   if (kernel.skipped.length > 0) {
     vulnLog.info(`Vuln scan for ${input.hostname}: running kernel ${kernel.running} is not an installed ${ecosystem} kernel; ${kernel.skipped.length} kernel header/tool package(s) left out of the scan (${kernel.skipped.slice(0, 5).join(", ")}${kernel.skipped.length > 5 ? ", …" : ""})`);
   }
@@ -1530,7 +1551,7 @@ async function runWindowsUpdateScanUnlocked(
 }
 
 
-// ── Installed third-party software (Windows and macOS) ───────────────────────
+// ── Installed third-party software (Windows, macOS, Linux snaps and Flatpaks) ─
 
 export const SOFTWARE_SOURCE = "nvd";
 
@@ -1540,19 +1561,21 @@ export interface SoftwareScanInput {
   hostname: string;
   agentId?: string | null;
   operatingSystem?: string | null;
-  /** The inventory's package list; on Windows and macOS this is installed software. */
+  /** The inventory's package list; on Windows and macOS this is installed software, on Linux its snaps and Flatpaks among the distribution's packages. */
   packages?: InventoryPackage[] | null;
   /** false: a partial list — record, resolve nothing (AssetScanInput.packagesComplete). */
   packagesComplete?: boolean;
 }
 
 /**
- * Match the installed software on a Windows or macOS host against NVD.
+ * Match the installed software on a Windows or macOS host against NVD, and a
+ * Linux host's snaps and Flatpaks.
  *
- * Only runs where the OS-package path cannot: a host with an OSV ecosystem is
- * already assessed by runAssetScan, and matching its distribution packages
- * against NVD's CPE names as well would produce a second, worse-quality copy of
- * the same findings.
+ * Only what the OS-package path cannot assess: a Linux host's distribution
+ * packages are runAssetScan's, and matching them against NVD's CPE names as
+ * well would produce a second, worse-quality copy of the same findings. Its
+ * snaps and Flatpaks are in no distribution's advisories. A Linux host with
+ * neither, and no finding of one to close, returns null.
  *
  * Only software in server/nvdFeed.ts's curated map is looked up; the rest is
  * counted and reported, never guessed at. Returns the active finding count, or
@@ -1574,21 +1597,29 @@ async function runSoftwareScanUnlocked(
   fetchFn?: NvdFetchLike,
 ): Promise<number | null> {
   const os = String(input.operatingSystem ?? "");
-  const isWindowsOrMac = /\bwin(?:dows|32|64)/i.test(os) || /\b(darwin|macos|mac os|osx)\b/i.test(os);
-  if (!isWindowsOrMac) return null;              // an OSV ecosystem host is runAssetScan's job
+  const isWindowsOrMac = hostPlatformOf(os) === "windows" || hostPlatformOf(os) === "macos";
   const packages = Array.isArray(input.packages) ? input.packages : [];
   if (packages.length === 0) return null;        // no inventory is not a clean host
+  // A Linux host's distribution packages are OSV's (runAssetScan) and are never
+  // matched here — a second, worse copy of the same findings. What it installed
+  // OUTSIDE the distribution, its snaps and Flatpaks, no distribution advisory
+  // covers, and those are matched here.
+  const assessed = isWindowsOrMac ? packages : packages.filter(isOutsideTheDistribution);
+  // A host whose OS string names no platform (empty, or one this does not know)
+  // and that lists no snap or Flatpak is not this scan's: read as a Linux host
+  // without snaps, it would close every NVD finding a Windows host or a Mac had.
+  if (!isWindowsOrMac && hostPlatformOf(os) !== "linux" && assessed.length === 0) return null;
   // An inventory with no versions at all assesses nothing. A Mac whose
   // system_profiler output could not be read falls back to `pkgutil --pkgs`
   // (bundle identifiers only); this used to match nothing, count as a complete
   // scan and RESOLVE every NVD finding on the Mac — an active Chrome CVE
   // disappeared because the inventory had lost its versions.
-  if (!packages.some((p) => String(p?.version ?? "").trim())) return null;
+  if (assessed.length > 0 && !assessed.some((p) => String(p?.version ?? "").trim())) return null;
 
-  // A Homebrew formula or MacPorts port is matched by its package name, and its
-  // finding names the package manager it is patched with.
-  const software: InstalledSoftware[] = packages.map((p) => ({
-    name: p.name, version: p.version, ...(p.manager === "homebrew" || p.manager === "macports" ? { origin: p.manager } : {}),
+  // A package manager's entry is matched by its package name (a formula, port,
+  // snap or application ID), and its finding names where it is patched.
+  const software: InstalledSoftware[] = assessed.map((p) => ({
+    name: p.name, version: p.version, ...(p.manager === "homebrew" || p.manager === "macports" || isOutsideTheDistribution(p) ? { origin: p.manager! } : {}),
   }));
   // A Mac's own macOS release is matched as well (apple:macos, apple:mac_os_x):
   // its applications were, and the OS NVD files hundreds of CVEs a year against
@@ -1598,7 +1629,9 @@ async function runSoftwareScanUnlocked(
   const scan = await matchInstalledSoftware(
     software,
     fetchFn,
-    { platform: hostPlatformOf(os) },  // a CVE for the Android or Linux build is not this host's
+    // A CVE for another platform's build is not this host's. A snap or Flatpak
+    // runs on Linux whatever the OS string calls the distribution.
+    { platform: isWindowsOrMac ? hostPlatformOf(os) : "linux" },
   );
   if (scan.skipped) return null;                 // matching is off: assessed nothing
 
@@ -1609,6 +1642,8 @@ async function runSoftwareScanUnlocked(
     source: SOFTWARE_SOURCE,
     limit: 0,
   });
+  // A Linux host with no snap or Flatpak, and none of their findings to close: nothing was assessed here.
+  if (!isWindowsOrMac && software.length === 0 && existing.length === 0) return null;
   const keyOf = (vulnId: string, pkg: string) => `${vulnId}|${pkg}`;
   const existingByKey = new Map(existing.map((f) => [keyOf(f.vulnId, f.packageName), f]));
   const matchedKeys = new Set<string>();

@@ -902,7 +902,7 @@ that could not run.
 ### Asset Inventory
 
 `exsiem-inventory.js` ships alongside the other two files and collects
-installed packages (`dpkg`/`rpm`/`Get-Package`), listening ports
+installed packages (`dpkg`/`rpm`/`Get-Package`, and Linux snaps and Flatpaks), listening ports
 (`ss`/`netstat`, listening sockets only), every local account — service
 accounts included, flagged `canLogin: false` rather than omitted — with
 admin/sudo/wheel membership, pending OS updates
@@ -959,6 +959,34 @@ exists but cannot be read, a formula directory that cannot, or a `port`
 listing that failed or ran past its 60-second limit makes the package list
 partial (`packagesComplete: false`, below) — a read that failed is not
 "nothing installed"; a Mac without Homebrew or MacPorts is simply without them.
+
+On Linux the installed software is the distribution's packages (`dpkg`, `rpm`
+or `apk`) **and** the snaps and Flatpaks installed beside them: on Ubuntu 22.04
+and later Firefox and Chromium are snaps (`dpkg` holds only a transitional
+`firefox 1:1snap1-0ubuntu…` package), and Flatpak is how Fedora, Mint and the
+Steam Deck install desktop applications. Both are read from the files their
+daemons write, not by running `snap` or `flatpak` — no daemon, `PATH` or output
+format to depend on. A snap is read from `/snap/<name>/current`, the symlink to
+its active revision, and that revision's `meta/snap.yaml` (`version:`, what
+`snap list` shows), under `/snap` and under `/var/lib/snapd/snap` (Fedora,
+Arch, openSUSE). Only the **active** revision is listed: snapd keeps the
+previous one mounted for `snap revert`, but every command a snap provides runs
+the current one. A disabled snap has no `current` and is not listed; a parallel
+install is listed under its instance name (`firefox_esr`). A Flatpak is read
+from every installation — the system's (`/var/lib/flatpak`) and each user's
+(`~/.local/share/flatpak`, for every home under `/home` and for `/root`) — as
+`<installation>/app/<app-id>/<arch>/<branch>/active`, every installed branch,
+with the version `flatpak list` shows: the newest dated release in the app's
+AppStream data. Runtimes are shared platforms, not applications, and are not
+listed. Each entry carries `manager: "snap"` or `manager: "flatpak"`, named by
+the snap (`firefox`) or the application ID (`org.mozilla.firefox`). snapd is not
+installed, or Flatpak is not: nothing, and the list is whole. A mount
+directory, an installation, `/home` or a snap's `snap.yaml` that exists but
+cannot be read — or an AppStream file that is not a regular file of bounded
+size — makes the package list partial (`packagesComplete: false`, below), and
+with it no finding on the host is marked fixed from that inventory, the
+distribution packages' included. A home directory that is not mounted when the
+agent runs (an automounted or network home) is not seen at all.
 
 On a Mac the inventory's OS string — `macOS 14.2.1 (23C71) Darwin 23.2.0`, from
 `sw_vers` — is what the server matches the **macOS release** itself against NVD

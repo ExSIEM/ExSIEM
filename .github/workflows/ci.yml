@@ -1327,6 +1327,8 @@ jobs:
         run: npx tsx tests/zoom-and-docker-desktop-are-matched-under-every-cpe-nvd-uses.test.ts
       - name: 'A Mac''s Homebrew formulae (read from the Cellar, every keg, no casks) and MacPorts'' active ports are inventoried and matched by package name; a finding names the formula or port; an unreadable Cellar or a cut-off port listing is partial; one install listed twice is one finding'
         run: npx tsx tests/macs-list-and-match-homebrew-and-macports-packages.test.ts
+      - name: 'A Linux host''s snaps (/snap/<name>/current and its snap.yaml) and Flatpaks (the system''s and every user''s installation) are inventoried and matched against NVD by snap name or application ID; the distribution''s packages stay OSV''s; an unreadable read is partial; an ESR snap is firefox_esr'
+        run: npx tsx tests/linux-snaps-and-flatpaks-are-inventoried-and-matched-against-nvd.test.ts
       # PowerShell (pwsh) is preinstalled on the hosted Ubuntu image: section 1 runs the registry script in it.
       - name: 'A Windows agent lists software installed for each signed-in user (HKEY_USERS), not only the machine''s: the registry script run in PowerShell, merged with Get-Package, partial when the registry listing is empty or cut off'
         run: npx tsx tests/windows-agents-list-software-installed-for-each-user.test.ts
