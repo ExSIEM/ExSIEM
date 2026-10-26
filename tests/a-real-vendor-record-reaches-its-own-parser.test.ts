@@ -205,12 +205,19 @@ const FORTISIEM_CEF =
     "rule_intent", "rule_method", "rule_strategy", "priority_label"];
   for (const k of USM_MARKERS) {
     const only: any = { uuid: "a1b2c3d4", [k]: (USM_REAL as any)[k] ?? "x" };
-    ok((P10 as any).parseATTUSMJson(only) !== null, `4: ${k} alone identifies a USM alarm`);
+    ok((P10 as any).parseATTUSMJson(only) !== null, `4: ${k} beside a uuid identifies a USM alarm`);
   }
-  // The vendor's misspelling is the detector worth naming.
-  ok((P10 as any).parseATTUSMJson({ timestamp_occured: "2026-10-20T14:22:31Z" }) !== null,
-    "4: `timestamp_occured`, the vendor's own misspelling, identifies USM on its own");
-  ok((P10 as any).parseATTUSMJson({ timestamp_occurred: "2026-10-20T14:22:31Z" }) === null,
+  // The vendor's misspelling is the detector worth naming — beside the alarm's
+  // identity. In 2.1399.0 this asserted the misspelling identified USM ON ITS
+  // OWN, and so did every other marker: `{"priority_label":"High"}` alone was
+  // stored as `ATTUSM: alarm=?` (EXSIEM-109-006). A marker is not an alarm;
+  // tests/a-usm-word-without-an-alarm-id-is-not-a-usm-alarm.test.ts holds that
+  // through the full dispatcher.
+  ok((P10 as any).parseATTUSMJson({ uuid: "a1b2c3d4", timestamp_occured: "2026-10-20T14:22:31Z" }) !== null,
+    "4: `timestamp_occured`, the vendor's own misspelling, identifies a USM alarm beside its uuid");
+  ok((P10 as any).parseATTUSMJson({ timestamp_occured: "2026-10-20T14:22:31Z" }) === null,
+    "4: …but not on its own: a marker without an alarm identity is not an alarm (EXSIEM-109-006)");
+  ok((P10 as any).parseATTUSMJson({ uuid: "a1b2c3d4", timestamp_occurred: "2026-10-20T14:22:31Z" }) === null,
     "4: …and the CORRECT spelling does not, because USM does not send it");
 }
 

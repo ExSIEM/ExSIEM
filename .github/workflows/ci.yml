@@ -1957,6 +1957,8 @@ jobs:
         run: npx tsx tests/a-real-vendor-record-reaches-its-own-parser.test.ts
       - name: An incident id and a classification are not an IRONSCALES incident (EXSIEM-109-005; New Relic and Blackpoint incidents carrying both were claimed as IRONSCALES email incidents through the full dispatcher)
         run: npx tsx tests/an-incident-id-and-a-classification-are-not-an-ironscales-incident.test.ts
+      - name: A USM word without an alarm id is not a USM alarm (EXSIEM-109-006; priority_label or rule_method alone was stored as "ATTUSM alarm=?" through the full dispatcher)
+        run: npx tsx tests/a-usm-word-without-an-alarm-id-is-not-a-usm-alarm.test.ts
       - name: The rule that fired and the file it names (rule.id was empty and all twelve rule.name values were firewall rule numbers; every hash column was empty)
         run: npx tsx tests/the-rule-that-fired-and-the-file-it-names.test.ts
       - name: A cloud record names its tenant (the whole cloud.* section was empty on 3,255 records and CloudTrail stored the AWS account id as a hostname)

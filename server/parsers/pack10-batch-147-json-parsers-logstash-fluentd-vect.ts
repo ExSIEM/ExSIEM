@@ -1034,14 +1034,32 @@ export function parseLogSentinelJson(obj: any): NormalizedLog | null {
  *     `rule_strategy`, `priority_label` — USM's own vocabulary.
  *
  * The original five are kept: they cost nothing and a relay may compose them.
+ *
+ * A MARKER IS NOT AN ALARM (EXSIEM-109-006). As first written, any one of
+ * these keys bypassed BOTH gates, so `{"priority_label":"High"}` or
+ * `{"rule_method":"correlation"}` alone was stored as `ATTUSM: alarm=?` — a
+ * USM alarm with no alarm in it, claimed this early in the JSON chain from
+ * whoever else sends a priority label. A real alarm names itself: the vendor's
+ * API reference fetches one by its UUID (GET /api/2.0/alarms/{alarmId}) and
+ * the alarm object it returns leads with `uuid`.
+ * So the documented path needs that identity (or `alarm_id`, the spelling this
+ * parser has always read) AND a distinctive marker. `id` does not count: no
+ * USM document shows an alarm keyed by it, and it is the commonest key in JSON.
+ * The legacy path below is the original gate, unchanged.
  */
 const _USM_DISTINCTIVE = ["timestamp_occured", "sensor_uuid", "alarm_sensor_sources",
   "rule_intent", "rule_method", "rule_strategy", "priority_label"] as const;
 
+/** A non-empty scalar identity — a string or a finite number. */
+function _usmIdentity(v: unknown): boolean {
+  return (typeof v === "string" && v.trim() !== "") || (typeof v === "number" && Number.isFinite(v));
+}
+
 export function parseATTUSMJson(obj: any): NormalizedLog | null {
-  const distinctive = _USM_DISTINCTIVE.some((k) => obj?.[k] !== undefined);
-  if (!obj?.usm_version && !obj?.alarm_id && !obj?.otx_pulse && !distinctive) return null;
-  if (!obj?.event_name && !obj?.sensor_id && !distinctive) return null;
+  const legacy = (obj?.usm_version || obj?.alarm_id || obj?.otx_pulse) && (obj?.event_name || obj?.sensor_id);
+  const documented = (_usmIdentity(obj?.uuid) || _usmIdentity(obj?.alarm_id))
+    && _USM_DISTINCTIVE.some((k) => obj?.[k] !== undefined);
+  if (!legacy && !documented) return null;
   // A real alarm identifies itself by uuid; `alarm_id` is the fixture spelling.
   const alarmId = obj.alarm_id ?? obj.uuid ?? obj.id;
   const ruleName = obj.event_name ?? obj.rule_intent ?? obj.rule_method ?? obj.rule_id;
