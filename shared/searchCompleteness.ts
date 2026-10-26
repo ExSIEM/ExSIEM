@@ -11,7 +11,7 @@
  * plan and printed "Total Logs: 1" over a 95-day search ClickHouse never
  * answered (EXSIEM-109-011). This turns a plan into one small receipt: the
  * search API returns it, and both pages render it with the same component
- * (client/src/components/search-completeness.tsx).
+ * (client/src/components/SearchCompleteness.tsx).
  *
  * Shared, so the server and the page read a plan by ONE rule. Pure.
  */

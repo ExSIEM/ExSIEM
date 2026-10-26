@@ -5,17 +5,22 @@
  * Postgres answers the hot/warm window in SQL. ClickHouse and the cold archive
  * answer the older window with only a few predicates pushed down, and the
  * executor re-applies the rest in memory (exqlEngine's filterTierRows). Every
- * tier that fails without the plan saying so is a window that looks searched
- * and was not:
+ * predicate that pass skips is a predicate the older window does not have: the
+ * result looks filtered and is not. Every tier that fails without the plan
+ * saying so is a window that looks searched and was not. Both have shipped:
  *
+ *   • EXSIEM-109-009 — `| where a OR b` was never re-applied to historical
+ *     rows, so the older window came back unfiltered. It is now carried in the
+ *     residual list as one entry (whereOrResidual) and evaluated per row with
+ *     the hot tier's OR-of-ANDs; a leg the row cannot answer is not guessed —
+ *     the row is refused, counted, and the plan says so.
  *   • EXSIEM-109-010 — a cold-archive read that THREW was logged and dropped:
  *     the gap-fill plan read complete, and the cold-only plan claimed the range
  *     needed no fan-out at all. The tier is now named as degraded.
  *
  * Kept out of exqlEngine.ts on purpose — that module is at its size cap
- * (tests/module-size-ratchet.test.ts), so the document-residual helpers moved
- * here with it. Everything here is pure: the engine passes in what it alone
- * can evaluate.
+ * (tests/module-size-ratchet.test.ts). Everything here is pure: the engine
+ * passes in what it alone can evaluate.
  */
 import type { ExQLResult } from "./exqlEngine";
 
@@ -26,10 +31,22 @@ export interface TierFilter {
   field: string;
   operator: string;
   value: any;
+  /** On a `_where_or` residual: the OR of AND-groups, legs prepared as the hot tier reads them. */
+  orGroups?: TierFilter[][];
 }
 
-/** How many historical rows a document predicate refused because the row carried no document. */
-export interface TierDocumentStats { refusedNoDocument: number }
+/**
+ * What the residual pass refused, by cause. Both counts are rows that MIGHT
+ * have matched — which is why neither is silent (noteDocumentRefusals).
+ */
+export interface TierDocumentStats {
+  /** Rows a document predicate refused because the row carried no document. */
+  refusedNoDocument: number;
+  /** Rows a `where … OR …` refused because a leg it needed is a field the row does not carry. */
+  refusedUnevaluated?: number;
+  /** …and those fields. */
+  unevaluatedFields?: Set<string>;
+}
 
 /**
  * The residual filters that read the normalized document: `np.<path>`, the
@@ -61,19 +78,90 @@ export function tierDocument(r: any): Record<string, unknown> | undefined {
 }
 
 /**
- * Say in the plan what a document predicate could not evaluate. A row with no
+ * Say in the plan what the residual pass could not evaluate. A row with no
  * document is REFUSED rather than passed: passing it is the over-inclusion
  * this replaces (every historical row, presented as filtered); refusing it
  * silently would hide that older rows exist which the predicate never saw. So
  * the count and the fields go in the reason, and the answer is marked
- * incomplete, since a refused row might have matched.
+ * incomplete, since a refused row might have matched. The same holds for a
+ * row refused by an OR whose deciding leg names a field the row lacks.
  */
 export function noteDocumentRefusals(plan: ExQLResult["plan"] | undefined, stats: TierDocumentStats, filters: TierFilter[]): void {
-  if (!plan || stats.refusedNoDocument === 0) return;
-  const fields = [...new Set(filters.map(f => f.field.slice(3)))].join(", ");
-  const n = stats.refusedNoDocument;
-  plan.reason += `; ${n} historical row${n === 1 ? "" : "s"} carried no normalized document and could not be evaluated against ${fields} — not in the result (rows written before the document reached this tier, or by a writer that produces none)`;
-  plan.incomplete = true;
+  if (!plan) return;
+  const rows = (n: number) => `${n} historical row${n === 1 ? "" : "s"}`;
+  if (stats.refusedNoDocument > 0) {
+    const fields = [...new Set(filters.map(f => f.field.slice(3)))].join(", ");
+    plan.reason += `; ${rows(stats.refusedNoDocument)} carried no normalized document and could not be evaluated against ${fields} — not in the result (rows written before the document reached this tier, or by a writer that produces none)`;
+    plan.incomplete = true;
+  }
+  if ((stats.refusedUnevaluated ?? 0) > 0) {
+    const fields = [...(stats.unevaluatedFields ?? [])].join(", ");
+    plan.reason += `; ${rows(stats.refusedUnevaluated!)} matched no alternative of a \`where … OR …\` this tier can evaluate and could not be evaluated against ${fields} (not carried on historical-tier rows) — not in the result`;
+    plan.incomplete = true;
+  }
+}
+
+// ── `where … OR …` on historical rows (EXSIEM-109-009) ──────────────────────
+
+/** The field a `where … OR …` residual carries, so it rides the residual list without matching any column. */
+export const WHERE_OR_RESIDUAL = "_where_or";
+
+/**
+ * One `| where … OR …` pipe as a residual filter. `prepareLeg` is the hot
+ * tier's reading of a leg — normalized, or null for a leg its SQL leaves out
+ * (IOC fields, computed fields: the pipes apply those). A group left with no
+ * leg is left out as the SQL leaves it out; with no group left there is no
+ * condition at all.
+ */
+export function whereOrResidual<F extends TierFilter>(orGroups: F[][], prepareLeg: (f: F) => F | null): F {
+  const groups = orGroups
+    .map(g => g.map(prepareLeg).filter((f): f is F => f != null))
+    .filter(g => g.length > 0);
+  return { field: WHERE_OR_RESIDUAL, operator: "=", value: "", orGroups: groups } as TierFilter as F;
+}
+
+/** Every leaf predicate of a residual list — a `where … OR …` entry contributes its legs. */
+export function residualLegs<F extends TierFilter>(filters: F[]): F[] {
+  return filters.flatMap(f => f.field === WHERE_OR_RESIDUAL ? (f.orGroups ?? []).flat() as F[] : [f]);
+}
+
+/**
+ * The OR on one row, with three outcomes: true when some group holds, false
+ * when every group fails on a leg the row can answer, and null when the answer
+ * hangs on a leg it cannot (`leg` returns null) — those legs' fields are added
+ * to `undecided`. No group left means no condition: true.
+ */
+export function whereOrVerdict<F extends TierFilter>(row: any, entry: F, leg: (row: any, f: F) => boolean | null, undecided: string[]): boolean | null {
+  const groups = (entry.orGroups ?? []) as F[][];
+  if (groups.length === 0) return true;
+  let open = false;
+  for (const g of groups) {
+    let groupOpen = false, failed = false;
+    const missing: string[] = [];
+    for (const f of g) {
+      const v = leg(row, f);
+      if (v === false) { failed = true; break; }
+      if (v === null) { groupOpen = true; missing.push(f.field); }
+    }
+    if (failed) continue;
+    if (!groupOpen) return true;
+    open = true;
+    undecided.push(...missing);
+  }
+  return open ? null : false;
+}
+
+/** Count one row an OR refused because it could not be decided (see noteDocumentRefusals). */
+export function countUndecidedRow(stats: TierDocumentStats | undefined, row: any, fields: string[]): void {
+  if (!stats) return;
+  const hasDoc = row?.normalizedPayload != null && typeof row.normalizedPayload === "object";
+  if (!hasDoc && fields.length > 0 && fields.every(f => f.startsWith("np.") && !f.startsWith("np.labels."))) {
+    stats.refusedNoDocument++;
+    return;
+  }
+  stats.refusedUnevaluated = (stats.refusedUnevaluated ?? 0) + 1;
+  stats.unevaluatedFields ??= new Set();
+  for (const f of fields) stats.unevaluatedFields.add(f);
 }
 
 // ── A cold-archive read that failed or stopped short (EXSIEM-109-010) ───────

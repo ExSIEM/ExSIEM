@@ -7,574 +7,555 @@
  * from exactly one place. A bare keyword that is also a family word
  * (exqlKeywordSearch.ts) needs the same condition OR-ed with its text match, so
  * the table is a function here and the executor calls it too: one definition.
+ *
+ * It is a TABLE, not a switch of SQL builders, because the historical tiers
+ * need it as well (EXSIEM-109-008). ClickHouse and the cold archive hand back
+ * rows the hot tier's SQL never sees, and the fan-out re-checks those rows in
+ * memory (filterTierRows). A family was the one predicate it could not re-check
+ * — the condition existed only as SQL — so it passed every historical row: a
+ * 95-day `Firewall` search returned the DNS and SSH events of the older window
+ * too, while the hot window was filtered. Every family term reads one column
+ * the historical rows carry under the same name, so the table is evaluated
+ * twice from the same entries: as SQL (virtualSourceCondition) and against a
+ * row (virtualSourceMatches), with PostgreSQL's ILIKE and `=` semantics.
+ * tests/a-log-family-holds-on-every-tier.test.ts holds the two to each other
+ * against PostgreSQL itself, for every family.
  */
 import { securityLogs } from "@shared/schema";
-import { eq, or, ilike, type SQL } from "drizzle-orm";
+import { eq as sqlEq, or, ilike as sqlIlike, type SQL } from "drizzle-orm";
+
+/** The security_logs columns a family reads — named as hot rows and historical-tier rows both carry them. */
+export type FamilyColumn = "source" | "category" | "protocol" | "message" | "action" | "level" | "user";
+/** One alternative of a family: `column ILIKE pattern`, or `column = value`. */
+export interface FamilyTerm { column: FamilyColumn; op: "ilike" | "eq"; value: string }
+const ilike = (column: FamilyColumn, value: string): FamilyTerm => ({ column, op: "ilike", value });
+const eq = (column: FamilyColumn, value: string): FamilyTerm => ({ column, op: "eq", value });
+
+/** Every family: its terms, OR-ed. */
+export const VIRTUAL_SOURCE_FAMILIES: Readonly<Record<string, readonly FamilyTerm[]>> = {
+  _virtual_auth: [
+    ilike("source", "%auth%"), ilike("category", "%auth%"),
+    ilike("source", "%login%"), ilike("source", "%ldap%"),
+    ilike("source", "%sso%"), ilike("source", "%kerberos%"),
+    ilike("category", "%authentication%"), ilike("source", "%pam%"),
+  ],
+  _virtual_firewall: [
+    ilike("source", "%firewall%"), ilike("category", "%firewall%"),
+    ilike("source", "%iptables%"), ilike("source", "%pf%"),
+    ilike("source", "%nftables%"), ilike("source", "%fortinet%"),
+    ilike("source", "%palo%"), ilike("source", "%cisco%"),
+  ],
+  _virtual_web: [
+    ilike("source", "%proxy%"), ilike("category", "%web%"),
+    ilike("source", "%nginx%"), ilike("source", "%apache%"),
+    ilike("source", "%squid%"), ilike("source", "%bluecoat%"),
+    ilike("protocol", "%http%"), ilike("category", "%proxy%"),
+  ],
+  _virtual_dns: [
+    eq("protocol", "dns"), ilike("source", "%dns%"),
+    ilike("category", "%dns%"), ilike("source", "%bind%"),
+    ilike("source", "%named%"), ilike("source", "%dnsmasq%"),
+  ],
+  _virtual_endpoint: [
+    ilike("source", "%endpoint%"), ilike("category", "%endpoint%"),
+    ilike("source", "%edr%"), ilike("source", "%crowdstrike%"),
+    ilike("source", "%defender%"), ilike("source", "%carbon%"),
+    ilike("source", "%sysmon%"), ilike("category", "%host%"),
+    ilike("source", "%sentinelone%"), ilike("source", "%sentinel_one%"),
+    ilike("source", "%s1_edr%"), ilike("source", "%falcon%"),
+    ilike("source", "%cylance%"), ilike("source", "%cybereason%"),
+    ilike("source", "%trellix%"), ilike("source", "%cbr%"),
+  ],
+  _virtual_cloud: [
+    ilike("source", "%cloud%"), ilike("category", "%cloud%"),
+    ilike("source", "%aws%"), ilike("source", "%azure%"),
+    ilike("source", "%gcp%"), ilike("source", "%cloudtrail%"),
+    ilike("source", "%o365%"), ilike("source", "%okta%"),
+  ],
+  _virtual_email: [
+    ilike("source", "%mail%"), ilike("category", "%email%"),
+    ilike("source", "%smtp%"), ilike("source", "%exchange%"),
+    ilike("source", "%postfix%"), ilike("source", "%sendmail%"),
+    ilike("category", "%mail%"), ilike("protocol", "smtp"),
+    ilike("source", "%proofpoint%"), ilike("source", "%mimecast%"),
+    ilike("source", "%abnormal%"), ilike("source", "%barracuda%"),
+    ilike("source", "%ironport%"), ilike("source", "%mdo%"),
+  ],
+  _virtual_vpn: [
+    ilike("source", "%vpn%"), ilike("category", "%vpn%"),
+    ilike("source", "%openvpn%"), ilike("source", "%wireguard%"),
+    ilike("source", "%anyconnect%"), ilike("protocol", "ipsec"),
+  ],
+  _virtual_database: [
+    ilike("source", "%database%"), ilike("category", "%database%"),
+    ilike("source", "%mysql%"), ilike("source", "%postgres%"),
+    ilike("source", "%oracle%"), ilike("source", "%mssql%"),
+    ilike("source", "%mongodb%"), ilike("category", "%sql%"),
+  ],
+  _virtual_malware: [
+    ilike("category", "%malware%"), ilike("category", "%virus%"),
+    ilike("category", "%ransomware%"), ilike("category", "%trojan%"),
+    ilike("source", "%antivirus%"), ilike("source", "%av%"),
+    ilike("category", "%threat%"), ilike("category", "%infection%"),
+  ],
+  _virtual_intrusion: [
+    ilike("source", "%ids%"), ilike("source", "%ips%"),
+    ilike("category", "%intrusion%"), ilike("source", "%snort%"),
+    ilike("source", "%suricata%"), ilike("source", "%zeek%"),
+    ilike("category", "%exploit%"), ilike("category", "%attack%"),
+    ilike("source", "%darktrace%"), ilike("source", "%vectra%"),
+    ilike("source", "%extrahop%"), ilike("source", "%corelight%"),
+    ilike("source", "%sourcefire%"), ilike("source", "%stealthwatch%"),
+  ],
+  _virtual_phishing: [
+    ilike("category", "%phishing%"), ilike("category", "%phish%"),
+    ilike("message", "%phishing%"), ilike("source", "%proofpoint%"),
+    ilike("category", "%spear%"), ilike("category", "%social%"),
+  ],
+  _virtual_waf: [
+    ilike("source", "%waf%"), ilike("category", "%waf%"),
+    ilike("source", "%modsecurity%"), ilike("source", "%cloudflare%"),
+    ilike("source", "%imperva%"), ilike("source", "%f5%"),
+    ilike("category", "%web.application%"), ilike("source", "%akamai%"),
+  ],
+  _virtual_dlp: [
+    ilike("source", "%dlp%"), ilike("category", "%dlp%"),
+    ilike("category", "%data.loss%"), ilike("source", "%symantec%"),
+    ilike("category", "%data.leak%"), ilike("source", "%forcepoint%"),
+  ],
+  _virtual_vuln: [
+    ilike("source", "%nessus%"), ilike("source", "%qualys%"),
+    ilike("source", "%openvas%"), ilike("source", "%rapid7%"),
+    ilike("category", "%vulnerability%"), ilike("source", "%tenable%"),
+    ilike("category", "%vuln%"), ilike("source", "%nexpose%"),
+  ],
+  _virtual_container: [
+    ilike("source", "%docker%"), ilike("source", "%kubernetes%"),
+    ilike("source", "%k8s%"), ilike("source", "%container%"),
+    ilike("category", "%container%"), ilike("source", "%kubelet%"),
+    ilike("source", "%podman%"), ilike("source", "%containerd%"),
+    ilike("source", "%eks%"), ilike("source", "%gke%"),
+    ilike("source", "%aks%"), ilike("source", "%openshift%"),
+    ilike("source", "%rancher%"), ilike("source", "%istio%"),
+    ilike("source", "%envoy%"), ilike("source", "%cilium%"),
+  ],
+  _virtual_winlog: [
+    ilike("source", "%windows%"), ilike("source", "%winlog%"),
+    ilike("source", "%eventlog%"), ilike("source", "%winevent%"),
+    ilike("source", "%Security%"), ilike("source", "%System%"),
+    ilike("source", "%Application%"), ilike("source", "%powershell%"),
+  ],
+  _virtual_sysmon: [
+    ilike("source", "%sysmon%"), ilike("source", "%Microsoft-Windows-Sysmon%"),
+    ilike("category", "%sysmon%"), ilike("message", "%ProcessCreate%"),
+  ],
+  _virtual_linux: [
+    ilike("source", "%syslog%"), ilike("source", "%linux%"),
+    ilike("source", "%journald%"), ilike("source", "%rsyslog%"),
+    ilike("source", "%auditd%"), ilike("source", "%kern%"),
+    ilike("source", "%systemd%"), ilike("source", "%dmesg%"),
+  ],
+  _virtual_netflow: [
+    ilike("source", "%netflow%"), ilike("category", "%netflow%"),
+    ilike("source", "%ipfix%"), ilike("source", "%sflow%"),
+    ilike("category", "%flow%"), ilike("source", "%flow%"),
+    eq("protocol", "netflow"),
+  ],
+  _virtual_application: [
+    ilike("source", "%application%"), ilike("category", "%application%"),
+    ilike("source", "%app%"), ilike("source", "%tomcat%"),
+    ilike("source", "%jboss%"), ilike("source", "%iis%"),
+  ],
+  _virtual_iam: [
+    ilike("source", "%iam%"), ilike("category", "%iam%"),
+    ilike("source", "%identity%"), ilike("source", "%activedirectory%"),
+    ilike("source", "%azuread%"), ilike("category", "%privilege%"),
+    ilike("source", "%group.policy%"), ilike("source", "%okta%"),
+  ],
+  _virtual_audit: [
+    ilike("source", "%audit%"), ilike("category", "%audit%"),
+    ilike("source", "%auditd%"), ilike("category", "%compliance%"),
+    ilike("source", "%compliance%"), ilike("category", "%change%"),
+  ],
+  _virtual_cdn: [
+    ilike("source", "%cdn%"), ilike("category", "%cdn%"),
+    ilike("source", "%cloudfront%"), ilike("source", "%fastly%"),
+    ilike("source", "%akamai%"), ilike("source", "%cloudflare%"),
+  ],
+  _virtual_api: [
+    ilike("source", "%api%"), ilike("category", "%api%"),
+    ilike("source", "%api.gateway%"), ilike("source", "%kong%"),
+    ilike("source", "%apigee%"), ilike("source", "%aws.api%"),
+  ],
+  _virtual_osquery: [
+    ilike("source", "%osquery%"), ilike("category", "%osquery%"),
+    ilike("source", "%kolide%"), ilike("source", "%fleet%"),
+  ],
+  _virtual_ssh: [
+    eq("protocol", "ssh"), ilike("source", "%ssh%"),
+    ilike("source", "%sftp%"), ilike("source", "%openssh%"),
+    ilike("category", "%ssh%"), ilike("message", "%ssh%"),
+  ],
+  _virtual_rdp: [
+    eq("protocol", "rdp"), ilike("source", "%rdp%"),
+    ilike("source", "%remote%desktop%"), ilike("category", "%rdp%"),
+    ilike("message", "%rdp%"), ilike("source", "%termserv%"),
+  ],
+  _virtual_smb: [
+    eq("protocol", "smb"), ilike("source", "%smb%"),
+    ilike("source", "%cifs%"), ilike("category", "%smb%"),
+    ilike("message", "%smb%"), ilike("source", "%samba%"),
+  ],
+  _virtual_ftp: [
+    eq("protocol", "ftp"), ilike("source", "%ftp%"),
+    ilike("source", "%vsftpd%"), ilike("category", "%ftp%"),
+    ilike("message", "%ftp%"), ilike("source", "%proftpd%"),
+  ],
+  _virtual_telnet: [
+    eq("protocol", "telnet"), ilike("source", "%telnet%"),
+    ilike("category", "%telnet%"), ilike("message", "%telnet%"),
+  ],
+  _virtual_ldap: [
+    eq("protocol", "ldap"), ilike("source", "%ldap%"),
+    ilike("source", "%activedirectory%"), ilike("source", "%ad.%"),
+    ilike("category", "%ldap%"), ilike("category", "%directory%"),
+    ilike("source", "%dc.%"), ilike("message", "%ldap%"),
+  ],
+  _virtual_kerberos: [
+    eq("protocol", "kerberos"), ilike("source", "%kerberos%"),
+    ilike("category", "%kerberos%"), ilike("message", "%kerberos%"),
+    ilike("message", "%ticket%"), ilike("message", "%krb5%"),
+  ],
+  _virtual_saml: [
+    ilike("source", "%saml%"), ilike("category", "%saml%"),
+    ilike("source", "%sso%"), ilike("category", "%sso%"),
+    ilike("source", "%adfs%"), ilike("message", "%saml%"),
+    ilike("source", "%shibboleth%"), ilike("source", "%onelogin%"),
+  ],
+  _virtual_oauth: [
+    ilike("source", "%oauth%"), ilike("category", "%oauth%"),
+    ilike("source", "%oidc%"), ilike("message", "%oauth%"),
+    ilike("message", "%access_token%"), ilike("message", "%refresh_token%"),
+  ],
+  _virtual_aws: [
+    ilike("source", "%aws%"), ilike("source", "%cloudtrail%"),
+    ilike("category", "%aws%"), ilike("source", "%amazon%"),
+    ilike("source", "%s3%"), ilike("source", "%ec2%"),
+    ilike("source", "%iam%aws%"), ilike("message", "%amazonaws%"),
+  ],
+  _virtual_azure: [
+    ilike("source", "%azure%"), ilike("source", "%azuread%"),
+    ilike("category", "%azure%"), ilike("source", "%microsoft%"),
+    ilike("source", "%entra%"), ilike("source", "%defender%"),
+    ilike("message", "%azure%"), ilike("source", "%sentinel%"),
+  ],
+  _virtual_gcp: [
+    ilike("source", "%gcp%"), ilike("source", "%googlecloud%"),
+    ilike("category", "%gcp%"), ilike("source", "%bigquery%"),
+    ilike("message", "%googleapis%"), ilike("source", "%gke%"),
+  ],
+  _virtual_o365: [
+    ilike("source", "%o365%"), ilike("source", "%office365%"),
+    ilike("source", "%microsoft365%"), ilike("category", "%o365%"),
+    ilike("source", "%exchange%"), ilike("source", "%sharepoint%"),
+    ilike("source", "%teams%"), ilike("message", "%office365%"),
+  ],
+  _virtual_gsuite: [
+    ilike("source", "%gsuite%"), ilike("source", "%google_workspace%"),
+    ilike("source", "%workspace%"), ilike("category", "%gsuite%"),
+    ilike("message", "%google.com%"), ilike("source", "%gmail%"),
+  ],
+  _virtual_powershell: [
+    ilike("source", "%powershell%"), ilike("category", "%powershell%"),
+    ilike("source", "%pwsh%"), ilike("message", "%powershell%"),
+    ilike("message", "%ps1%"), ilike("message", "%ScriptBlock%"),
+  ],
+  _virtual_registry: [
+    ilike("source", "%registry%"), ilike("category", "%registry%"),
+    ilike("message", "%registry%"), ilike("message", "%HKEY%"),
+    ilike("message", "%HKLM%"), ilike("message", "%HKCU%"),
+    ilike("source", "%regedit%"),
+  ],
+  _virtual_wmi: [
+    ilike("source", "%wmi%"), ilike("category", "%wmi%"),
+    ilike("message", "%wmi%"), ilike("message", "%WMI%"),
+    ilike("message", "%CIMSession%"), ilike("source", "%winmgmt%"),
+  ],
+  _virtual_scheduler: [
+    ilike("source", "%scheduler%"), ilike("category", "%scheduled%"),
+    ilike("source", "%task%"), ilike("message", "%schtasks%"),
+    ilike("source", "%cron%"), ilike("message", "%crontab%"),
+    ilike("message", "%Task Scheduler%"),
+  ],
+  _virtual_dhcp: [
+    eq("protocol", "dhcp"), ilike("source", "%dhcp%"),
+    ilike("category", "%dhcp%"), ilike("message", "%dhcp%"),
+    ilike("message", "%DHCPACK%"), ilike("message", "%DHCPREQUEST%"),
+  ],
+  _virtual_ntp: [
+    eq("protocol", "ntp"), ilike("source", "%ntp%"),
+    ilike("category", "%ntp%"), ilike("message", "%ntp%"),
+  ],
+  _virtual_tor: [
+    ilike("source", "%tor%"), ilike("category", "%tor%"),
+    ilike("message", "%tor%"), ilike("message", "%onion%"),
+    ilike("message", "%exit.node%"), ilike("category", "%anonymous%"),
+  ],
+  _virtual_honeypot: [
+    ilike("source", "%honeypot%"), ilike("category", "%honeypot%"),
+    ilike("source", "%canary%"), ilike("source", "%deception%"),
+    ilike("source", "%canarytokens%"), ilike("source", "%thinkst%"),
+    ilike("message", "%honeypot%"),
+  ],
+  _virtual_threats: [
+    ilike("category", "%threat%"), eq("level", "error"), // the enum is error/warn/info/debug: `critical`/`high` matched nothing (2026-10-13)
+    ilike("source", "%misp%"), ilike("source", "%opencti%"),
+    ilike("source", "%threatconnect%"), ilike("source", "%anomali%"),
+    ilike("source", "%recorded_future%"), ilike("source", "%virustotal%"),
+    ilike("source", "%greynoise%"), ilike("source", "%shodan%"),
+    ilike("category", "%threat_intel%"), ilike("category", "%ioc%"),
+  ],
+  _virtual_anomalies: [
+    ilike("source", "%ueba%"), ilike("category", "%anomal%"),
+    ilike("source", "%anomal%"), ilike("category", "%behavioral%"),
+    ilike("source", "%behavioral%"), ilike("category", "%ueba%"),
+  ],
+  _virtual_blocked: [
+    eq("action", "block"), eq("action", "deny"),
+    eq("action", "drop"), eq("action", "reject"),
+    ilike("message", "%blocked%"), ilike("message", "%denied%"),
+  ],
+  _virtual_failed: [
+    eq("action", "fail"), eq("level", "error"),
+    ilike("message", "%failed%"), ilike("message", "%failure%"),
+    ilike("message", "%error%"), eq("action", "reject"),
+  ],
+  _virtual_privileged: [
+    ilike("message", "%sudo%"), ilike("message", "%privilege%"),
+    ilike("message", "%elevated%"), ilike("message", "%runas%"),
+    ilike("category", "%privilege%"), ilike("message", "%UAC%"),
+    ilike("source", "%cyberark%"), ilike("source", "%beyondtrust%"),
+    ilike("source", "%privileged%"), ilike("source", "%pam%"),
+  ],
+  _virtual_admin: [
+    ilike("user", "%admin%"), ilike("user", "%administrator%"),
+    ilike("message", "%admin%"), ilike("category", "%admin%"),
+    ilike("user", "%root%"), ilike("user", "%superuser%"),
+  ],
+  _virtual_scanning: [
+    ilike("category", "%scan%"), ilike("category", "%recon%"),
+    ilike("message", "%nmap%"), ilike("message", "%scan%"),
+    ilike("source", "%nmap%"), ilike("category", "%discovery%"),
+    ilike("message", "%masscan%"), ilike("message", "%zmap%"),
+  ],
+  _virtual_bruteforce: [
+    ilike("category", "%brute%"), ilike("message", "%brute%"),
+    ilike("message", "%spray%"), ilike("category", "%spray%"),
+    ilike("message", "%multiple.*fail%"), ilike("category", "%bruteforce%"),
+  ],
+  _virtual_lateral: [
+    ilike("category", "%lateral%"), ilike("message", "%lateral%"),
+    ilike("category", "%pivot%"), ilike("message", "%pass.the%"),
+    ilike("message", "%pth%"), ilike("category", "%movement%"),
+  ],
+  _virtual_exfil: [
+    ilike("category", "%exfil%"), ilike("message", "%exfil%"),
+    ilike("category", "%data.loss%"), ilike("category", "%egress%"),
+    ilike("message", "%exfiltrat%"), ilike("category", "%theft%"),
+  ],
+  _virtual_c2: [
+    ilike("category", "%c2%"), ilike("category", "%beacon%"),
+    ilike("message", "%beacon%"), ilike("category", "%command.control%"),
+    ilike("message", "%c2%"), ilike("category", "%cobalt%"),
+  ],
+  _virtual_ransomware: [
+    ilike("category", "%ransomware%"), ilike("message", "%ransomware%"),
+    ilike("message", "%encrypt%"), ilike("category", "%ransom%"),
+    ilike("message", "%bitcoin%"), ilike("message", "%decrypt%"),
+  ],
+  _virtual_exploit: [
+    ilike("category", "%exploit%"), ilike("message", "%exploit%"),
+    ilike("category", "%shellcode%"), ilike("message", "%shellcode%"),
+    ilike("category", "%overflow%"), ilike("message", "%overflow%"),
+  ],
+  _virtual_zeroday: [
+    ilike("category", "%zeroday%"), ilike("message", "%zero.day%"),
+    ilike("category", "%0day%"), ilike("message", "%unknown.vuln%"),
+    ilike("category", "%unpatched%"),
+  ],
+  _virtual_spam: [
+    ilike("category", "%spam%"), ilike("message", "%spam%"),
+    ilike("source", "%spam%"), ilike("category", "%bulk%"),
+  ],
+  _virtual_miner: [
+    ilike("category", "%miner%"), ilike("message", "%miner%"),
+    ilike("message", "%cryptominer%"), ilike("message", "%monero%"),
+    ilike("message", "%stratum%"), ilike("category", "%cryptojack%"),
+  ],
+  _virtual_backdoor: [
+    ilike("category", "%backdoor%"), ilike("message", "%backdoor%"),
+    ilike("category", "%rat%"), ilike("message", "%remote.access%"),
+    ilike("category", "%trojan%"), ilike("message", "%implant%"),
+  ],
+  _virtual_pentest: [
+    ilike("source", "%pentest%"), ilike("category", "%pentest%"),
+    ilike("message", "%red.team%"), ilike("source", "%metasploit%"),
+    ilike("message", "%cobalt.strike%"),
+  ],
+  _virtual_insider: [
+    ilike("category", "%insider%"), ilike("message", "%insider%"),
+    ilike("category", "%insider.threat%"), ilike("category", "%disgruntled%"),
+  ],
+  _virtual_supply_chain: [
+    ilike("category", "%supply.chain%"), ilike("message", "%supply.chain%"),
+    ilike("category", "%third.party%"), ilike("category", "%vendor%"),
+    ilike("message", "%vendor%"),
+  ],
+  _virtual_storage: [
+    ilike("source", "%s3%"), ilike("source", "%blob%"),
+    ilike("source", "%gcs%"), ilike("category", "%storage%"),
+    ilike("source", "%storage%"), ilike("message", "%bucket%"),
+  ],
+  _virtual_serverless: [
+    ilike("source", "%lambda%"), ilike("source", "%function%"),
+    ilike("category", "%serverless%"), ilike("source", "%faas%"),
+    ilike("message", "%lambda%"), ilike("source", "%cloud.function%"),
+  ],
+  _virtual_secrets: [
+    ilike("source", "%vault%"), ilike("category", "%secret%"),
+    ilike("source", "%secret%"), ilike("message", "%secrets%"),
+    ilike("source", "%hsm%"), ilike("category", "%key.management%"),
+  ],
+  _virtual_compliance: [
+    ilike("category", "%compliance%"), ilike("source", "%compliance%"),
+    ilike("category", "%pci%"), ilike("category", "%hipaa%"),
+    ilike("category", "%gdpr%"), ilike("category", "%sox%"),
+  ],
+  _virtual_mobile: [
+    ilike("source", "%mdm%"), ilike("category", "%mobile%"),
+    ilike("source", "%mobile%"), ilike("category", "%byod%"),
+    ilike("source", "%jamf%"), ilike("source", "%intune%"),
+  ],
+  _virtual_printer: [
+    ilike("source", "%print%"), ilike("category", "%print%"),
+    ilike("source", "%cups%"), ilike("message", "%printer%"),
+    ilike("source", "%spoolsv%"),
+  ],
+  _virtual_ot: [
+    ilike("source", "%scada%"), ilike("category", "%ot%"),
+    ilike("source", "%ics%"), ilike("category", "%scada%"),
+    ilike("source", "%modbus%"), ilike("source", "%profinet%"),
+    ilike("category", "%industrial%"),
+  ],
+  _virtual_helpdesk: [
+    ilike("source", "%helpdesk%"), ilike("source", "%servicenow%"),
+    ilike("source", "%jira%"), ilike("category", "%ticket%"),
+    ilike("source", "%zendesk%"), ilike("source", "%freshservice%"),
+  ],
+  _virtual_devops: [
+    ilike("source", "%github%"), ilike("source", "%gitlab%"),
+    ilike("source", "%jenkins%"), ilike("source", "%cicd%"),
+    ilike("category", "%devops%"), ilike("source", "%bitbucket%"),
+    ilike("source", "%pipeline%"),
+  ],
+  _virtual_chat: [
+    ilike("source", "%slack%"), ilike("source", "%teams%"),
+    ilike("source", "%discord%"), ilike("category", "%chat%"),
+    ilike("source", "%mattermost%"), ilike("source", "%webex%"),
+  ],
+  _virtual_backup: [
+    ilike("source", "%backup%"), ilike("category", "%backup%"),
+    ilike("source", "%veeam%"), ilike("source", "%commvault%"),
+    ilike("message", "%snapshot%"), ilike("source", "%restore%"),
+  ],
+  _virtual_devsecops: [
+    ilike("source", "%github%"), ilike("source", "%gitlab%"),
+    ilike("source", "%jenkins%"), ilike("source", "%circleci%"),
+    ilike("source", "%azure_devops%"), ilike("source", "%bitbucket%"),
+    ilike("category", "%devsecops%"), ilike("category", "%cicd%"),
+    ilike("source", "%sonarqube%"), ilike("source", "%snyk%"),
+    ilike("message", "%pipeline%"), ilike("message", "%commit%"),
+    ilike("source", "%jfrog%"), ilike("source", "%artifactory%"),
+  ],
+  _virtual_business: [
+    ilike("source", "%servicenow%"), ilike("source", "%workday%"),
+    ilike("source", "%salesforce%"), ilike("source", "%sap%"),
+    ilike("source", "%dynamics%"), ilike("source", "%oracle_hrms%"),
+    ilike("category", "%itsm%"), ilike("category", "%hrms%"),
+  ],
+  _virtual_data_protection: [
+    ilike("source", "%dlp%"), ilike("source", "%varonis%"),
+    ilike("source", "%symantec_dlp%"), ilike("source", "%forcepoint%"),
+    ilike("source", "%purview%"), ilike("source", "%digital_guardian%"),
+    ilike("category", "%dlp%"), ilike("category", "%data_protection%"),
+    ilike("message", "%data_loss%"), ilike("message", "%exfiltration%"),
+  ],
+  _virtual_deception: [
+    ilike("source", "%honeypot%"), ilike("source", "%honeytoken%"),
+    ilike("source", "%attivo%"), ilike("source", "%illusive%"),
+    ilike("source", "%canary%"), ilike("category", "%deception%"),
+    ilike("message", "%honeypot%"), ilike("message", "%decoy%"),
+  ],
+  _virtual_physical: [
+    ilike("source", "%lenel%"), ilike("source", "%genetec%"),
+    ilike("source", "%ccure%"), ilike("source", "%badge%"),
+    ilike("source", "%pacs%"), ilike("category", "%physical%"),
+    ilike("message", "%badge_access%"), ilike("message", "%door_access%"),
+  ],
+  _virtual_network: [
+    ilike("source", "%router%"), ilike("source", "%switch%"),
+    ilike("source", "%meraki%"), ilike("source", "%catalyst%"),
+    ilike("source", "%aruba%"), ilike("category", "%network%"),
+    ilike("source", "%extreme%"), ilike("source", "%juniper%"),
+    ilike("source", "%cisco_ios%"), ilike("source", "%velocloud%"),
+  ],
+};
+
+function familyTerms(field: string): readonly FamilyTerm[] | undefined {
+  return Object.prototype.hasOwnProperty.call(VIRTUAL_SOURCE_FAMILIES, field) ? VIRTUAL_SOURCE_FAMILIES[field] : undefined;
+}
 
 /** The condition for one `_virtual_*` filter field, or undefined for a field this table does not define. */
 export function virtualSourceCondition(field: string): SQL | undefined {
-  switch (field) {
-    case "_virtual_auth":
-      return or(
-        ilike(securityLogs.source, "%auth%"), ilike(securityLogs.category, "%auth%"),
-        ilike(securityLogs.source, "%login%"), ilike(securityLogs.source, "%ldap%"),
-        ilike(securityLogs.source, "%sso%"), ilike(securityLogs.source, "%kerberos%"),
-        ilike(securityLogs.category, "%authentication%"), ilike(securityLogs.source, "%pam%"),
-      );
-    case "_virtual_firewall":
-      return or(
-        ilike(securityLogs.source, "%firewall%"), ilike(securityLogs.category, "%firewall%"),
-        ilike(securityLogs.source, "%iptables%"), ilike(securityLogs.source, "%pf%"),
-        ilike(securityLogs.source, "%nftables%"), ilike(securityLogs.source, "%fortinet%"),
-        ilike(securityLogs.source, "%palo%"), ilike(securityLogs.source, "%cisco%"),
-      );
-    case "_virtual_web":
-      return or(
-        ilike(securityLogs.source, "%proxy%"), ilike(securityLogs.category, "%web%"),
-        ilike(securityLogs.source, "%nginx%"), ilike(securityLogs.source, "%apache%"),
-        ilike(securityLogs.source, "%squid%"), ilike(securityLogs.source, "%bluecoat%"),
-        ilike(securityLogs.protocol, "%http%"), ilike(securityLogs.category, "%proxy%"),
-      );
-    case "_virtual_dns":
-      return or(
-        eq(securityLogs.protocol, "dns"), ilike(securityLogs.source, "%dns%"),
-        ilike(securityLogs.category, "%dns%"), ilike(securityLogs.source, "%bind%"),
-        ilike(securityLogs.source, "%named%"), ilike(securityLogs.source, "%dnsmasq%"),
-      );
-    case "_virtual_endpoint":
-      return or(
-        ilike(securityLogs.source, "%endpoint%"), ilike(securityLogs.category, "%endpoint%"),
-        ilike(securityLogs.source, "%edr%"), ilike(securityLogs.source, "%crowdstrike%"),
-        ilike(securityLogs.source, "%defender%"), ilike(securityLogs.source, "%carbon%"),
-        ilike(securityLogs.source, "%sysmon%"), ilike(securityLogs.category, "%host%"),
-        ilike(securityLogs.source, "%sentinelone%"), ilike(securityLogs.source, "%sentinel_one%"),
-        ilike(securityLogs.source, "%s1_edr%"), ilike(securityLogs.source, "%falcon%"),
-        ilike(securityLogs.source, "%cylance%"), ilike(securityLogs.source, "%cybereason%"),
-        ilike(securityLogs.source, "%trellix%"), ilike(securityLogs.source, "%cbr%"),
-      );
-    case "_virtual_cloud":
-      return or(
-        ilike(securityLogs.source, "%cloud%"), ilike(securityLogs.category, "%cloud%"),
-        ilike(securityLogs.source, "%aws%"), ilike(securityLogs.source, "%azure%"),
-        ilike(securityLogs.source, "%gcp%"), ilike(securityLogs.source, "%cloudtrail%"),
-        ilike(securityLogs.source, "%o365%"), ilike(securityLogs.source, "%okta%"),
-      );
-    case "_virtual_email":
-      return or(
-        ilike(securityLogs.source, "%mail%"), ilike(securityLogs.category, "%email%"),
-        ilike(securityLogs.source, "%smtp%"), ilike(securityLogs.source, "%exchange%"),
-        ilike(securityLogs.source, "%postfix%"), ilike(securityLogs.source, "%sendmail%"),
-        ilike(securityLogs.category, "%mail%"), ilike(securityLogs.protocol, "smtp"),
-        ilike(securityLogs.source, "%proofpoint%"), ilike(securityLogs.source, "%mimecast%"),
-        ilike(securityLogs.source, "%abnormal%"), ilike(securityLogs.source, "%barracuda%"),
-        ilike(securityLogs.source, "%ironport%"), ilike(securityLogs.source, "%mdo%"),
-      );
-    case "_virtual_vpn":
-      return or(
-        ilike(securityLogs.source, "%vpn%"), ilike(securityLogs.category, "%vpn%"),
-        ilike(securityLogs.source, "%openvpn%"), ilike(securityLogs.source, "%wireguard%"),
-        ilike(securityLogs.source, "%anyconnect%"), ilike(securityLogs.protocol, "ipsec"),
-      );
-    case "_virtual_database":
-      return or(
-        ilike(securityLogs.source, "%database%"), ilike(securityLogs.category, "%database%"),
-        ilike(securityLogs.source, "%mysql%"), ilike(securityLogs.source, "%postgres%"),
-        ilike(securityLogs.source, "%oracle%"), ilike(securityLogs.source, "%mssql%"),
-        ilike(securityLogs.source, "%mongodb%"), ilike(securityLogs.category, "%sql%"),
-      );
-    case "_virtual_malware":
-      return or(
-        ilike(securityLogs.category, "%malware%"), ilike(securityLogs.category, "%virus%"),
-        ilike(securityLogs.category, "%ransomware%"), ilike(securityLogs.category, "%trojan%"),
-        ilike(securityLogs.source, "%antivirus%"), ilike(securityLogs.source, "%av%"),
-        ilike(securityLogs.category, "%threat%"), ilike(securityLogs.category, "%infection%"),
-      );
-    case "_virtual_intrusion":
-      return or(
-        ilike(securityLogs.source, "%ids%"), ilike(securityLogs.source, "%ips%"),
-        ilike(securityLogs.category, "%intrusion%"), ilike(securityLogs.source, "%snort%"),
-        ilike(securityLogs.source, "%suricata%"), ilike(securityLogs.source, "%zeek%"),
-        ilike(securityLogs.category, "%exploit%"), ilike(securityLogs.category, "%attack%"),
-        ilike(securityLogs.source, "%darktrace%"), ilike(securityLogs.source, "%vectra%"),
-        ilike(securityLogs.source, "%extrahop%"), ilike(securityLogs.source, "%corelight%"),
-        ilike(securityLogs.source, "%sourcefire%"), ilike(securityLogs.source, "%stealthwatch%"),
-      );
-    case "_virtual_phishing":
-      return or(
-        ilike(securityLogs.category, "%phishing%"), ilike(securityLogs.category, "%phish%"),
-        ilike(securityLogs.message, "%phishing%"), ilike(securityLogs.source, "%proofpoint%"),
-        ilike(securityLogs.category, "%spear%"), ilike(securityLogs.category, "%social%"),
-      );
-    case "_virtual_waf":
-      return or(
-        ilike(securityLogs.source, "%waf%"), ilike(securityLogs.category, "%waf%"),
-        ilike(securityLogs.source, "%modsecurity%"), ilike(securityLogs.source, "%cloudflare%"),
-        ilike(securityLogs.source, "%imperva%"), ilike(securityLogs.source, "%f5%"),
-        ilike(securityLogs.category, "%web.application%"), ilike(securityLogs.source, "%akamai%"),
-      );
-    case "_virtual_dlp":
-      return or(
-        ilike(securityLogs.source, "%dlp%"), ilike(securityLogs.category, "%dlp%"),
-        ilike(securityLogs.category, "%data.loss%"), ilike(securityLogs.source, "%symantec%"),
-        ilike(securityLogs.category, "%data.leak%"), ilike(securityLogs.source, "%forcepoint%"),
-      );
-    case "_virtual_vuln":
-      return or(
-        ilike(securityLogs.source, "%nessus%"), ilike(securityLogs.source, "%qualys%"),
-        ilike(securityLogs.source, "%openvas%"), ilike(securityLogs.source, "%rapid7%"),
-        ilike(securityLogs.category, "%vulnerability%"), ilike(securityLogs.source, "%tenable%"),
-        ilike(securityLogs.category, "%vuln%"), ilike(securityLogs.source, "%nexpose%"),
-      );
-    case "_virtual_container":
-      return or(
-        ilike(securityLogs.source, "%docker%"), ilike(securityLogs.source, "%kubernetes%"),
-        ilike(securityLogs.source, "%k8s%"), ilike(securityLogs.source, "%container%"),
-        ilike(securityLogs.category, "%container%"), ilike(securityLogs.source, "%kubelet%"),
-        ilike(securityLogs.source, "%podman%"), ilike(securityLogs.source, "%containerd%"),
-        ilike(securityLogs.source, "%eks%"), ilike(securityLogs.source, "%gke%"),
-        ilike(securityLogs.source, "%aks%"), ilike(securityLogs.source, "%openshift%"),
-        ilike(securityLogs.source, "%rancher%"), ilike(securityLogs.source, "%istio%"),
-        ilike(securityLogs.source, "%envoy%"), ilike(securityLogs.source, "%cilium%"),
-      );
-    case "_virtual_winlog":
-      return or(
-        ilike(securityLogs.source, "%windows%"), ilike(securityLogs.source, "%winlog%"),
-        ilike(securityLogs.source, "%eventlog%"), ilike(securityLogs.source, "%winevent%"),
-        ilike(securityLogs.source, "%Security%"), ilike(securityLogs.source, "%System%"),
-        ilike(securityLogs.source, "%Application%"), ilike(securityLogs.source, "%powershell%"),
-      );
-    case "_virtual_sysmon":
-      return or(
-        ilike(securityLogs.source, "%sysmon%"), ilike(securityLogs.source, "%Microsoft-Windows-Sysmon%"),
-        ilike(securityLogs.category, "%sysmon%"), ilike(securityLogs.message, "%ProcessCreate%"),
-      );
-    case "_virtual_linux":
-      return or(
-        ilike(securityLogs.source, "%syslog%"), ilike(securityLogs.source, "%linux%"),
-        ilike(securityLogs.source, "%journald%"), ilike(securityLogs.source, "%rsyslog%"),
-        ilike(securityLogs.source, "%auditd%"), ilike(securityLogs.source, "%kern%"),
-        ilike(securityLogs.source, "%systemd%"), ilike(securityLogs.source, "%dmesg%"),
-      );
-    case "_virtual_netflow":
-      return or(
-        ilike(securityLogs.source, "%netflow%"), ilike(securityLogs.category, "%netflow%"),
-        ilike(securityLogs.source, "%ipfix%"), ilike(securityLogs.source, "%sflow%"),
-        ilike(securityLogs.category, "%flow%"), ilike(securityLogs.source, "%flow%"),
-        eq(securityLogs.protocol, "netflow"),
-      );
-    case "_virtual_application":
-      return or(
-        ilike(securityLogs.source, "%application%"), ilike(securityLogs.category, "%application%"),
-        ilike(securityLogs.source, "%app%"), ilike(securityLogs.source, "%tomcat%"),
-        ilike(securityLogs.source, "%jboss%"), ilike(securityLogs.source, "%iis%"),
-      );
-    case "_virtual_iam":
-      return or(
-        ilike(securityLogs.source, "%iam%"), ilike(securityLogs.category, "%iam%"),
-        ilike(securityLogs.source, "%identity%"), ilike(securityLogs.source, "%activedirectory%"),
-        ilike(securityLogs.source, "%azuread%"), ilike(securityLogs.category, "%privilege%"),
-        ilike(securityLogs.source, "%group.policy%"), ilike(securityLogs.source, "%okta%"),
-      );
-    case "_virtual_audit":
-      return or(
-        ilike(securityLogs.source, "%audit%"), ilike(securityLogs.category, "%audit%"),
-        ilike(securityLogs.source, "%auditd%"), ilike(securityLogs.category, "%compliance%"),
-        ilike(securityLogs.source, "%compliance%"), ilike(securityLogs.category, "%change%"),
-      );
-    case "_virtual_cdn":
-      return or(
-        ilike(securityLogs.source, "%cdn%"), ilike(securityLogs.category, "%cdn%"),
-        ilike(securityLogs.source, "%cloudfront%"), ilike(securityLogs.source, "%fastly%"),
-        ilike(securityLogs.source, "%akamai%"), ilike(securityLogs.source, "%cloudflare%"),
-      );
-    case "_virtual_api":
-      return or(
-        ilike(securityLogs.source, "%api%"), ilike(securityLogs.category, "%api%"),
-        ilike(securityLogs.source, "%api.gateway%"), ilike(securityLogs.source, "%kong%"),
-        ilike(securityLogs.source, "%apigee%"), ilike(securityLogs.source, "%aws.api%"),
-      );
-    case "_virtual_osquery":
-      return or(
-        ilike(securityLogs.source, "%osquery%"), ilike(securityLogs.category, "%osquery%"),
-        ilike(securityLogs.source, "%kolide%"), ilike(securityLogs.source, "%fleet%"),
-      );
-    case "_virtual_ssh":
-      return or(
-        eq(securityLogs.protocol, "ssh"), ilike(securityLogs.source, "%ssh%"),
-        ilike(securityLogs.source, "%sftp%"), ilike(securityLogs.source, "%openssh%"),
-        ilike(securityLogs.category, "%ssh%"), ilike(securityLogs.message, "%ssh%"),
-      );
-    case "_virtual_rdp":
-      return or(
-        eq(securityLogs.protocol, "rdp"), ilike(securityLogs.source, "%rdp%"),
-        ilike(securityLogs.source, "%remote%desktop%"), ilike(securityLogs.category, "%rdp%"),
-        ilike(securityLogs.message, "%rdp%"), ilike(securityLogs.source, "%termserv%"),
-      );
-    case "_virtual_smb":
-      return or(
-        eq(securityLogs.protocol, "smb"), ilike(securityLogs.source, "%smb%"),
-        ilike(securityLogs.source, "%cifs%"), ilike(securityLogs.category, "%smb%"),
-        ilike(securityLogs.message, "%smb%"), ilike(securityLogs.source, "%samba%"),
-      );
-    case "_virtual_ftp":
-      return or(
-        eq(securityLogs.protocol, "ftp"), ilike(securityLogs.source, "%ftp%"),
-        ilike(securityLogs.source, "%vsftpd%"), ilike(securityLogs.category, "%ftp%"),
-        ilike(securityLogs.message, "%ftp%"), ilike(securityLogs.source, "%proftpd%"),
-      );
-    case "_virtual_telnet":
-      return or(
-        eq(securityLogs.protocol, "telnet"), ilike(securityLogs.source, "%telnet%"),
-        ilike(securityLogs.category, "%telnet%"), ilike(securityLogs.message, "%telnet%"),
-      );
-    case "_virtual_ldap":
-      return or(
-        eq(securityLogs.protocol, "ldap"), ilike(securityLogs.source, "%ldap%"),
-        ilike(securityLogs.source, "%activedirectory%"), ilike(securityLogs.source, "%ad.%"),
-        ilike(securityLogs.category, "%ldap%"), ilike(securityLogs.category, "%directory%"),
-        ilike(securityLogs.source, "%dc.%"), ilike(securityLogs.message, "%ldap%"),
-      );
-    case "_virtual_kerberos":
-      return or(
-        eq(securityLogs.protocol, "kerberos"), ilike(securityLogs.source, "%kerberos%"),
-        ilike(securityLogs.category, "%kerberos%"), ilike(securityLogs.message, "%kerberos%"),
-        ilike(securityLogs.message, "%ticket%"), ilike(securityLogs.message, "%krb5%"),
-      );
-    case "_virtual_saml":
-      return or(
-        ilike(securityLogs.source, "%saml%"), ilike(securityLogs.category, "%saml%"),
-        ilike(securityLogs.source, "%sso%"), ilike(securityLogs.category, "%sso%"),
-        ilike(securityLogs.source, "%adfs%"), ilike(securityLogs.message, "%saml%"),
-        ilike(securityLogs.source, "%shibboleth%"), ilike(securityLogs.source, "%onelogin%"),
-      );
-    case "_virtual_oauth":
-      return or(
-        ilike(securityLogs.source, "%oauth%"), ilike(securityLogs.category, "%oauth%"),
-        ilike(securityLogs.source, "%oidc%"), ilike(securityLogs.message, "%oauth%"),
-        ilike(securityLogs.message, "%access_token%"), ilike(securityLogs.message, "%refresh_token%"),
-      );
-    case "_virtual_aws":
-      return or(
-        ilike(securityLogs.source, "%aws%"), ilike(securityLogs.source, "%cloudtrail%"),
-        ilike(securityLogs.category, "%aws%"), ilike(securityLogs.source, "%amazon%"),
-        ilike(securityLogs.source, "%s3%"), ilike(securityLogs.source, "%ec2%"),
-        ilike(securityLogs.source, "%iam%aws%"), ilike(securityLogs.message, "%amazonaws%"),
-      );
-    case "_virtual_azure":
-      return or(
-        ilike(securityLogs.source, "%azure%"), ilike(securityLogs.source, "%azuread%"),
-        ilike(securityLogs.category, "%azure%"), ilike(securityLogs.source, "%microsoft%"),
-        ilike(securityLogs.source, "%entra%"), ilike(securityLogs.source, "%defender%"),
-        ilike(securityLogs.message, "%azure%"), ilike(securityLogs.source, "%sentinel%"),
-      );
-    case "_virtual_gcp":
-      return or(
-        ilike(securityLogs.source, "%gcp%"), ilike(securityLogs.source, "%googlecloud%"),
-        ilike(securityLogs.category, "%gcp%"), ilike(securityLogs.source, "%bigquery%"),
-        ilike(securityLogs.message, "%googleapis%"), ilike(securityLogs.source, "%gke%"),
-      );
-    case "_virtual_o365":
-      return or(
-        ilike(securityLogs.source, "%o365%"), ilike(securityLogs.source, "%office365%"),
-        ilike(securityLogs.source, "%microsoft365%"), ilike(securityLogs.category, "%o365%"),
-        ilike(securityLogs.source, "%exchange%"), ilike(securityLogs.source, "%sharepoint%"),
-        ilike(securityLogs.source, "%teams%"), ilike(securityLogs.message, "%office365%"),
-      );
-    case "_virtual_gsuite":
-      return or(
-        ilike(securityLogs.source, "%gsuite%"), ilike(securityLogs.source, "%google_workspace%"),
-        ilike(securityLogs.source, "%workspace%"), ilike(securityLogs.category, "%gsuite%"),
-        ilike(securityLogs.message, "%google.com%"), ilike(securityLogs.source, "%gmail%"),
-      );
-    case "_virtual_powershell":
-      return or(
-        ilike(securityLogs.source, "%powershell%"), ilike(securityLogs.category, "%powershell%"),
-        ilike(securityLogs.source, "%pwsh%"), ilike(securityLogs.message, "%powershell%"),
-        ilike(securityLogs.message, "%ps1%"), ilike(securityLogs.message, "%ScriptBlock%"),
-      );
-    case "_virtual_registry":
-      return or(
-        ilike(securityLogs.source, "%registry%"), ilike(securityLogs.category, "%registry%"),
-        ilike(securityLogs.message, "%registry%"), ilike(securityLogs.message, "%HKEY%"),
-        ilike(securityLogs.message, "%HKLM%"), ilike(securityLogs.message, "%HKCU%"),
-        ilike(securityLogs.source, "%regedit%"),
-      );
-    case "_virtual_wmi":
-      return or(
-        ilike(securityLogs.source, "%wmi%"), ilike(securityLogs.category, "%wmi%"),
-        ilike(securityLogs.message, "%wmi%"), ilike(securityLogs.message, "%WMI%"),
-        ilike(securityLogs.message, "%CIMSession%"), ilike(securityLogs.source, "%winmgmt%"),
-      );
-    case "_virtual_scheduler":
-      return or(
-        ilike(securityLogs.source, "%scheduler%"), ilike(securityLogs.category, "%scheduled%"),
-        ilike(securityLogs.source, "%task%"), ilike(securityLogs.message, "%schtasks%"),
-        ilike(securityLogs.source, "%cron%"), ilike(securityLogs.message, "%crontab%"),
-        ilike(securityLogs.message, "%Task Scheduler%"),
-      );
-    case "_virtual_dhcp":
-      return or(
-        eq(securityLogs.protocol, "dhcp"), ilike(securityLogs.source, "%dhcp%"),
-        ilike(securityLogs.category, "%dhcp%"), ilike(securityLogs.message, "%dhcp%"),
-        ilike(securityLogs.message, "%DHCPACK%"), ilike(securityLogs.message, "%DHCPREQUEST%"),
-      );
-    case "_virtual_ntp":
-      return or(
-        eq(securityLogs.protocol, "ntp"), ilike(securityLogs.source, "%ntp%"),
-        ilike(securityLogs.category, "%ntp%"), ilike(securityLogs.message, "%ntp%"),
-      );
-    case "_virtual_tor":
-      return or(
-        ilike(securityLogs.source, "%tor%"), ilike(securityLogs.category, "%tor%"),
-        ilike(securityLogs.message, "%tor%"), ilike(securityLogs.message, "%onion%"),
-        ilike(securityLogs.message, "%exit.node%"), ilike(securityLogs.category, "%anonymous%"),
-      );
-    case "_virtual_honeypot":
-      return or(
-        ilike(securityLogs.source, "%honeypot%"), ilike(securityLogs.category, "%honeypot%"),
-        ilike(securityLogs.source, "%canary%"), ilike(securityLogs.source, "%deception%"),
-        ilike(securityLogs.source, "%canarytokens%"), ilike(securityLogs.source, "%thinkst%"),
-        ilike(securityLogs.message, "%honeypot%"),
-      );
-    case "_virtual_threats":
-      return or(
-        ilike(securityLogs.category, "%threat%"), eq(securityLogs.level, "error"), // the enum is error/warn/info/debug: `critical`/`high` matched nothing (2026-10-13)
-        ilike(securityLogs.source, "%misp%"), ilike(securityLogs.source, "%opencti%"),
-        ilike(securityLogs.source, "%threatconnect%"), ilike(securityLogs.source, "%anomali%"),
-        ilike(securityLogs.source, "%recorded_future%"), ilike(securityLogs.source, "%virustotal%"),
-        ilike(securityLogs.source, "%greynoise%"), ilike(securityLogs.source, "%shodan%"),
-        ilike(securityLogs.category, "%threat_intel%"), ilike(securityLogs.category, "%ioc%"),
-      );
-    case "_virtual_anomalies":
-      return or(
-        ilike(securityLogs.source, "%ueba%"), ilike(securityLogs.category, "%anomal%"),
-        ilike(securityLogs.source, "%anomal%"), ilike(securityLogs.category, "%behavioral%"),
-        ilike(securityLogs.source, "%behavioral%"), ilike(securityLogs.category, "%ueba%"),
-      );
-    case "_virtual_blocked":
-      return or(
-        eq(securityLogs.action, "block"), eq(securityLogs.action, "deny"),
-        eq(securityLogs.action, "drop"), eq(securityLogs.action, "reject"),
-        ilike(securityLogs.message, "%blocked%"), ilike(securityLogs.message, "%denied%"),
-      );
-    case "_virtual_failed":
-      return or(
-        eq(securityLogs.action, "fail"), eq(securityLogs.level, "error"),
-        ilike(securityLogs.message, "%failed%"), ilike(securityLogs.message, "%failure%"),
-        ilike(securityLogs.message, "%error%"), eq(securityLogs.action, "reject"),
-      );
-    case "_virtual_privileged":
-      return or(
-        ilike(securityLogs.message, "%sudo%"), ilike(securityLogs.message, "%privilege%"),
-        ilike(securityLogs.message, "%elevated%"), ilike(securityLogs.message, "%runas%"),
-        ilike(securityLogs.category, "%privilege%"), ilike(securityLogs.message, "%UAC%"),
-        ilike(securityLogs.source, "%cyberark%"), ilike(securityLogs.source, "%beyondtrust%"),
-        ilike(securityLogs.source, "%privileged%"), ilike(securityLogs.source, "%pam%"),
-      );
-    case "_virtual_admin":
-      return or(
-        ilike(securityLogs.user, "%admin%"), ilike(securityLogs.user, "%administrator%"),
-        ilike(securityLogs.message, "%admin%"), ilike(securityLogs.category, "%admin%"),
-        ilike(securityLogs.user, "%root%"), ilike(securityLogs.user, "%superuser%"),
-      );
-    case "_virtual_scanning":
-      return or(
-        ilike(securityLogs.category, "%scan%"), ilike(securityLogs.category, "%recon%"),
-        ilike(securityLogs.message, "%nmap%"), ilike(securityLogs.message, "%scan%"),
-        ilike(securityLogs.source, "%nmap%"), ilike(securityLogs.category, "%discovery%"),
-        ilike(securityLogs.message, "%masscan%"), ilike(securityLogs.message, "%zmap%"),
-      );
-    case "_virtual_bruteforce":
-      return or(
-        ilike(securityLogs.category, "%brute%"), ilike(securityLogs.message, "%brute%"),
-        ilike(securityLogs.message, "%spray%"), ilike(securityLogs.category, "%spray%"),
-        ilike(securityLogs.message, "%multiple.*fail%"), ilike(securityLogs.category, "%bruteforce%"),
-      );
-    case "_virtual_lateral":
-      return or(
-        ilike(securityLogs.category, "%lateral%"), ilike(securityLogs.message, "%lateral%"),
-        ilike(securityLogs.category, "%pivot%"), ilike(securityLogs.message, "%pass.the%"),
-        ilike(securityLogs.message, "%pth%"), ilike(securityLogs.category, "%movement%"),
-      );
-    case "_virtual_exfil":
-      return or(
-        ilike(securityLogs.category, "%exfil%"), ilike(securityLogs.message, "%exfil%"),
-        ilike(securityLogs.category, "%data.loss%"), ilike(securityLogs.category, "%egress%"),
-        ilike(securityLogs.message, "%exfiltrat%"), ilike(securityLogs.category, "%theft%"),
-      );
-    case "_virtual_c2":
-      return or(
-        ilike(securityLogs.category, "%c2%"), ilike(securityLogs.category, "%beacon%"),
-        ilike(securityLogs.message, "%beacon%"), ilike(securityLogs.category, "%command.control%"),
-        ilike(securityLogs.message, "%c2%"), ilike(securityLogs.category, "%cobalt%"),
-      );
-    case "_virtual_ransomware":
-      return or(
-        ilike(securityLogs.category, "%ransomware%"), ilike(securityLogs.message, "%ransomware%"),
-        ilike(securityLogs.message, "%encrypt%"), ilike(securityLogs.category, "%ransom%"),
-        ilike(securityLogs.message, "%bitcoin%"), ilike(securityLogs.message, "%decrypt%"),
-      );
-    case "_virtual_exploit":
-      return or(
-        ilike(securityLogs.category, "%exploit%"), ilike(securityLogs.message, "%exploit%"),
-        ilike(securityLogs.category, "%shellcode%"), ilike(securityLogs.message, "%shellcode%"),
-        ilike(securityLogs.category, "%overflow%"), ilike(securityLogs.message, "%overflow%"),
-      );
-    case "_virtual_zeroday":
-      return or(
-        ilike(securityLogs.category, "%zeroday%"), ilike(securityLogs.message, "%zero.day%"),
-        ilike(securityLogs.category, "%0day%"), ilike(securityLogs.message, "%unknown.vuln%"),
-        ilike(securityLogs.category, "%unpatched%"),
-      );
-    case "_virtual_spam":
-      return or(
-        ilike(securityLogs.category, "%spam%"), ilike(securityLogs.message, "%spam%"),
-        ilike(securityLogs.source, "%spam%"), ilike(securityLogs.category, "%bulk%"),
-      );
-    case "_virtual_miner":
-      return or(
-        ilike(securityLogs.category, "%miner%"), ilike(securityLogs.message, "%miner%"),
-        ilike(securityLogs.message, "%cryptominer%"), ilike(securityLogs.message, "%monero%"),
-        ilike(securityLogs.message, "%stratum%"), ilike(securityLogs.category, "%cryptojack%"),
-      );
-    case "_virtual_backdoor":
-      return or(
-        ilike(securityLogs.category, "%backdoor%"), ilike(securityLogs.message, "%backdoor%"),
-        ilike(securityLogs.category, "%rat%"), ilike(securityLogs.message, "%remote.access%"),
-        ilike(securityLogs.category, "%trojan%"), ilike(securityLogs.message, "%implant%"),
-      );
-    case "_virtual_pentest":
-      return or(
-        ilike(securityLogs.source, "%pentest%"), ilike(securityLogs.category, "%pentest%"),
-        ilike(securityLogs.message, "%red.team%"), ilike(securityLogs.source, "%metasploit%"),
-        ilike(securityLogs.message, "%cobalt.strike%"),
-      );
-    case "_virtual_insider":
-      return or(
-        ilike(securityLogs.category, "%insider%"), ilike(securityLogs.message, "%insider%"),
-        ilike(securityLogs.category, "%insider.threat%"), ilike(securityLogs.category, "%disgruntled%"),
-      );
-    case "_virtual_supply_chain":
-      return or(
-        ilike(securityLogs.category, "%supply.chain%"), ilike(securityLogs.message, "%supply.chain%"),
-        ilike(securityLogs.category, "%third.party%"), ilike(securityLogs.category, "%vendor%"),
-        ilike(securityLogs.message, "%vendor%"),
-      );
-    case "_virtual_storage":
-      return or(
-        ilike(securityLogs.source, "%s3%"), ilike(securityLogs.source, "%blob%"),
-        ilike(securityLogs.source, "%gcs%"), ilike(securityLogs.category, "%storage%"),
-        ilike(securityLogs.source, "%storage%"), ilike(securityLogs.message, "%bucket%"),
-      );
-    case "_virtual_serverless":
-      return or(
-        ilike(securityLogs.source, "%lambda%"), ilike(securityLogs.source, "%function%"),
-        ilike(securityLogs.category, "%serverless%"), ilike(securityLogs.source, "%faas%"),
-        ilike(securityLogs.message, "%lambda%"), ilike(securityLogs.source, "%cloud.function%"),
-      );
-    case "_virtual_secrets":
-      return or(
-        ilike(securityLogs.source, "%vault%"), ilike(securityLogs.category, "%secret%"),
-        ilike(securityLogs.source, "%secret%"), ilike(securityLogs.message, "%secrets%"),
-        ilike(securityLogs.source, "%hsm%"), ilike(securityLogs.category, "%key.management%"),
-      );
-    case "_virtual_compliance":
-      return or(
-        ilike(securityLogs.category, "%compliance%"), ilike(securityLogs.source, "%compliance%"),
-        ilike(securityLogs.category, "%pci%"), ilike(securityLogs.category, "%hipaa%"),
-        ilike(securityLogs.category, "%gdpr%"), ilike(securityLogs.category, "%sox%"),
-      );
-    case "_virtual_mobile":
-      return or(
-        ilike(securityLogs.source, "%mdm%"), ilike(securityLogs.category, "%mobile%"),
-        ilike(securityLogs.source, "%mobile%"), ilike(securityLogs.category, "%byod%"),
-        ilike(securityLogs.source, "%jamf%"), ilike(securityLogs.source, "%intune%"),
-      );
-    case "_virtual_printer":
-      return or(
-        ilike(securityLogs.source, "%print%"), ilike(securityLogs.category, "%print%"),
-        ilike(securityLogs.source, "%cups%"), ilike(securityLogs.message, "%printer%"),
-        ilike(securityLogs.source, "%spoolsv%"),
-      );
-    case "_virtual_ot":
-      return or(
-        ilike(securityLogs.source, "%scada%"), ilike(securityLogs.category, "%ot%"),
-        ilike(securityLogs.source, "%ics%"), ilike(securityLogs.category, "%scada%"),
-        ilike(securityLogs.source, "%modbus%"), ilike(securityLogs.source, "%profinet%"),
-        ilike(securityLogs.category, "%industrial%"),
-      );
-    case "_virtual_helpdesk":
-      return or(
-        ilike(securityLogs.source, "%helpdesk%"), ilike(securityLogs.source, "%servicenow%"),
-        ilike(securityLogs.source, "%jira%"), ilike(securityLogs.category, "%ticket%"),
-        ilike(securityLogs.source, "%zendesk%"), ilike(securityLogs.source, "%freshservice%"),
-      );
-    case "_virtual_devops":
-      return or(
-        ilike(securityLogs.source, "%github%"), ilike(securityLogs.source, "%gitlab%"),
-        ilike(securityLogs.source, "%jenkins%"), ilike(securityLogs.source, "%cicd%"),
-        ilike(securityLogs.category, "%devops%"), ilike(securityLogs.source, "%bitbucket%"),
-        ilike(securityLogs.source, "%pipeline%"),
-      );
-    case "_virtual_chat":
-      return or(
-        ilike(securityLogs.source, "%slack%"), ilike(securityLogs.source, "%teams%"),
-        ilike(securityLogs.source, "%discord%"), ilike(securityLogs.category, "%chat%"),
-        ilike(securityLogs.source, "%mattermost%"), ilike(securityLogs.source, "%webex%"),
-      );
-    case "_virtual_backup":
-      return or(
-        ilike(securityLogs.source, "%backup%"), ilike(securityLogs.category, "%backup%"),
-        ilike(securityLogs.source, "%veeam%"), ilike(securityLogs.source, "%commvault%"),
-        ilike(securityLogs.message, "%snapshot%"), ilike(securityLogs.source, "%restore%"),
-      );
-    case "_virtual_devsecops":
-      return or(
-        ilike(securityLogs.source, "%github%"), ilike(securityLogs.source, "%gitlab%"),
-        ilike(securityLogs.source, "%jenkins%"), ilike(securityLogs.source, "%circleci%"),
-        ilike(securityLogs.source, "%azure_devops%"), ilike(securityLogs.source, "%bitbucket%"),
-        ilike(securityLogs.category, "%devsecops%"), ilike(securityLogs.category, "%cicd%"),
-        ilike(securityLogs.source, "%sonarqube%"), ilike(securityLogs.source, "%snyk%"),
-        ilike(securityLogs.message, "%pipeline%"), ilike(securityLogs.message, "%commit%"),
-        ilike(securityLogs.source, "%jfrog%"), ilike(securityLogs.source, "%artifactory%"),
-      );
-    case "_virtual_business":
-      return or(
-        ilike(securityLogs.source, "%servicenow%"), ilike(securityLogs.source, "%workday%"),
-        ilike(securityLogs.source, "%salesforce%"), ilike(securityLogs.source, "%sap%"),
-        ilike(securityLogs.source, "%dynamics%"), ilike(securityLogs.source, "%oracle_hrms%"),
-        ilike(securityLogs.category, "%itsm%"), ilike(securityLogs.category, "%hrms%"),
-      );
-    case "_virtual_data_protection":
-      return or(
-        ilike(securityLogs.source, "%dlp%"), ilike(securityLogs.source, "%varonis%"),
-        ilike(securityLogs.source, "%symantec_dlp%"), ilike(securityLogs.source, "%forcepoint%"),
-        ilike(securityLogs.source, "%purview%"), ilike(securityLogs.source, "%digital_guardian%"),
-        ilike(securityLogs.category, "%dlp%"), ilike(securityLogs.category, "%data_protection%"),
-        ilike(securityLogs.message, "%data_loss%"), ilike(securityLogs.message, "%exfiltration%"),
-      );
-    case "_virtual_deception":
-      return or(
-        ilike(securityLogs.source, "%honeypot%"), ilike(securityLogs.source, "%honeytoken%"),
-        ilike(securityLogs.source, "%attivo%"), ilike(securityLogs.source, "%illusive%"),
-        ilike(securityLogs.source, "%canary%"), ilike(securityLogs.category, "%deception%"),
-        ilike(securityLogs.message, "%honeypot%"), ilike(securityLogs.message, "%decoy%"),
-      );
-    case "_virtual_physical":
-      return or(
-        ilike(securityLogs.source, "%lenel%"), ilike(securityLogs.source, "%genetec%"),
-        ilike(securityLogs.source, "%ccure%"), ilike(securityLogs.source, "%badge%"),
-        ilike(securityLogs.source, "%pacs%"), ilike(securityLogs.category, "%physical%"),
-        ilike(securityLogs.message, "%badge_access%"), ilike(securityLogs.message, "%door_access%"),
-      );
-    case "_virtual_network":
-      return or(
-        ilike(securityLogs.source, "%router%"), ilike(securityLogs.source, "%switch%"),
-        ilike(securityLogs.source, "%meraki%"), ilike(securityLogs.source, "%catalyst%"),
-        ilike(securityLogs.source, "%aruba%"), ilike(securityLogs.category, "%network%"),
-        ilike(securityLogs.source, "%extreme%"), ilike(securityLogs.source, "%juniper%"),
-        ilike(securityLogs.source, "%cisco_ios%"), ilike(securityLogs.source, "%velocloud%"),
-      );
+  const terms = familyTerms(field);
+  if (!terms) return undefined;
+  return or(...terms.map((t) => t.op === "ilike" ? sqlIlike(securityLogs[t.column], t.value) : sqlEq(securityLogs[t.column], t.value)));
+}
+
+const likeCache = new Map<string, RegExp>();
+/**
+ * A LIKE pattern as PostgreSQL reads it: `%` any run of characters, `_` exactly
+ * one, a backslash makes the next character literal, everything else literal;
+ * anchored at both ends. ILIKE is the case-insensitive form.
+ */
+export function likePatternRegExp(pattern: string): RegExp {
+  let re = likeCache.get(pattern);
+  if (re) return re;
+  let src = "";
+  for (let i = 0; i < pattern.length; i++) {
+    let c = pattern[i];
+    if (c === "\\" && i + 1 < pattern.length) c = pattern[++i];
+    else if (c === "%") { src += "[\\s\\S]*"; continue; }
+    else if (c === "_") { src += "[\\s\\S]"; continue; }
+    src += c.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
   }
-  return undefined;
+  re = new RegExp(`^${src}$`, "iu");
+  likeCache.set(pattern, re);
+  return re;
+}
+
+/**
+ * One family against one row the SQL did not serve (a ClickHouse or cold-archive
+ * row): true when some term holds, false when none does, undefined for a field
+ * this table does not define — the hot tier applies no condition for one either.
+ * A missing column is SQL NULL, which satisfies no term, as in PostgreSQL.
+ */
+export function virtualSourceMatches(row: Readonly<Record<string, unknown>>, field: string): boolean | undefined {
+  const terms = familyTerms(field);
+  if (!terms) return undefined;
+  return terms.some((t) => {
+    const v = row[t.column];
+    if (v == null) return false;
+    return t.op === "eq" ? String(v) === t.value : likePatternRegExp(t.value).test(String(v));
+  });
 }

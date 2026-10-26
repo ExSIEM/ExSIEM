@@ -88,9 +88,9 @@ import { applyUrldecode, applyBase64decode, applyLen, applySplit, applyCoalesce,
 import { pipelineComputedFieldNames } from "./exqlComputedFields";
 import { SECURITY_LOG_DB_FIELDS, LOG_GROUPABLE_FIELDS } from "./exqlLogColumns";
 import { virtualSourceCondition } from "./exqlVirtualSources";
-import { planKeywordSearch, keywordResidueTerms, keywordFilterCondition, familyKeywordCondition, isAnywhereKeyword, keywordTerms, type KeywordWordRole } from "./exqlKeywordSearch";
-import { keywordTermMatches, keywordDocument } from "./lib/keywordText";
-import { documentTierFilters, tierDocument, noteDocumentRefusals, noteColdTierFailure, coldOnlyFailurePlan, noteColdReadShortfall, type TierDocumentStats } from "./exqlTierResidual";
+import { planKeywordSearch, keywordResidueTerms, keywordFilterCondition, familyKeywordCondition, isAnywhereKeyword, keywordFilterMatches, virtualFiltersMatch, type KeywordWordRole } from "./exqlKeywordSearch";
+import { keywordDocument } from "./lib/keywordText";
+import { documentTierFilters, tierDocument, noteDocumentRefusals, whereOrResidual, residualLegs, whereOrVerdict, countUndecidedRow, noteColdTierFailure, coldOnlyFailurePlan, noteColdReadShortfall, WHERE_OR_RESIDUAL, type TierDocumentStats } from "./exqlTierResidual";
 export { documentTierFilters, tierDocument, noteDocumentRefusals, type TierDocumentStats } from "./exqlTierResidual";
 import { dbColName, fieldSqlExpr } from "./exqlFieldSql";
 import { ungroupableKeyFindings, emptyBucketWarning } from "./exqlGroupKeyWarnings";
@@ -4259,15 +4259,19 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           // this a long-range query's `action:`/`port:`/etc. base filters AND its
           // `| where` DB-field pipes were dropped for the historical window,
           // returning over-inclusive rows. `| where` pipes live in parsed.pipes
-          // (never parsed.filters), so merge them in here. Only AND-semantics
-          // `where` pipes are added — `where_or` (OR) can't be expressed through
-          // filterTierRows' all-must-match pass and stays unhandled (conservative:
-          // it over-includes rather than wrongly excludes). filterTierRows itself
-          // restricts to SAFE_TIER_FILTER_FIELDS, so virtual-source/computed
-          // predicates the tier rows don't carry are still skipped.
+          // (never parsed.filters), so merge them in here — `where … OR …` too, as
+          // one entry whose legs are read as the hot SQL reads them (EXSIEM-109-009:
+          // it was left out, and the historical window came back unfiltered). Every
+          // residual is normalized as the SQL normalizes it: `severity:high` is
+          // level=error there, and was skipped here (every severity came back).
+          // filterTierRows restricts columns to SAFE_TIER_FILTER_FIELDS; families,
+          // keywords, documents and the OR each have their own exact pass there.
           const tierResidualFilters = [
-            ...parsed.filters,
-            ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as unknown as Filter),
+            ...[...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as unknown as Filter)].map(normalizeSecLogFilter),
+            ...parsed.pipes.filter(p => p.type === "where_or").map(p => whereOrResidual((p.args as any).orGroups as Filter[][], (f) => {
+              const n = normalizeSecLogFilter(f);
+              return !IOC_VIRTUAL_FIELDS.has(n.field) && (SECURITY_LOG_DB_FIELDS.has(n.field) || /^(?:np|rp)\./.test(n.field)) ? n : null;
+            })),
           ];
           // The residuals that read the normalized document (`np.<path>`, the
           // labels map aside), and whether anything in the query reads it — a
@@ -4282,13 +4286,14 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           // (`normalizedPayload`, as on a hot row); the display pipes themselves
           // run before this merge (_applyPP above) and are not re-applied to
           // tier rows — a pre-existing gap recorded in docs/EXNORM.md.
-          const tierDocumentFilters = documentTierFilters(tierResidualFilters);
-          // Bare keywords: matched across the event on every tier, so the
+          const tierDocumentFilters = documentTierFilters(residualLegs(tierResidualFilters));
+          // Bare keywords, and a family word typed as one (`Firewall`: the family
+          // OR the word), are matched across the event on every tier, so the
           // historical rows carry both documents for filterTierRows to read.
           // What each tier can narrow by itself is the AND-ed positive terms
           // with no log family OR-ed in — a superset it applies in its own
           // engine before the exact pass here (tierKeywordPush).
-          const tierKeywordFilters = tierResidualFilters.filter(isAnywhereKeyword);
+          const tierKeywordFilters = tierResidualFilters.filter(f => isAnywhereKeyword(f) || f.keywordText !== undefined);
           const tierNeedsRaw = tierKeywordFilters.length > 0;
           const tierKeywordPush = tierKeywordFilters
             .filter(f => f.operator === "contains" && !f.keywordVirtual)
@@ -4327,7 +4332,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // Extract simple filter values that ClickHouse understands
             const _levelPipe = parsed.pipes.find(p => p.type === "where" && (p.args as any).field === "level" && (p.args as any).operator === "=");
             const levelFilter = parsed.filters.find(f => f.field === "level" && f.operator === "=")?.value
-              ?? (_levelPipe ? (_levelPipe.args as any)?.value : undefined);
+              ?? (_levelPipe ? normalizeSecLogFilter(_levelPipe.args as unknown as Filter).value : undefined); // `level=high` is `error` in the column
             const sourceFilter = parsed.filters.find(f => f.field === "source" && f.operator === "=")?.value;
             const sourceIpFilter = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=")?.value;
             // dest_ip is pushable now. Without it a `dst:X` query asked ClickHouse
@@ -4353,7 +4358,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             const _eqPush = (field: string): string | undefined => {
               const base = parsed.filters.find(x => x.field === field && x.operator === "=");
               const pipe = parsed.pipes.find(p => p.type === "where" && (p.args as any)?.field === field && (p.args as any)?.operator === "=");
-              const v = base?.value ?? (pipe ? (pipe.args as any)?.value : undefined);
+              const f = base ?? (pipe ? pipe.args as unknown as Filter : undefined);
+              const v = f ? normalizeSecLogFilter(f).value : undefined; // as the hot SQL compares it (ClickHouse `=` is exact)
               return v != null && String(v) !== "" ? String(v) : undefined;
             };
             const actionFilter = _eqPush("action");
@@ -4473,7 +4479,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 timestamp: r.timestamp,
                 tenantId: r.tenant_id ?? r.tenantId,
                 source: r.source,
-                level: r.level,
+                level: r.level, severity: LEVEL_TO_SEV[String(r.level ?? "").toLowerCase()] ?? r.level ?? null, // as every hot row carries it
                 category: r.category,
                 sourceIp: r.source_ip ?? r.sourceIp,
                 destinationIp: r.dest_ip ?? r.destination_ip ?? r.destinationIp,
@@ -4630,7 +4636,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                     timestamp: r.timestamp,
                     tenantId: r.tenant_id ?? r.tenantId,
                     source: r.source,
-                    level: r.level,
+                    level: r.level, severity: LEVEL_TO_SEV[String(r.level ?? "").toLowerCase()] ?? r.level ?? null,
                     category: r.category,
                     sourceIp: r.source_ip ?? r.sourceIp,
                     destinationIp: r.destination_ip ?? r.destinationIp,
@@ -4746,7 +4752,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 timestamp: r.timestamp,
                 tenantId: r.tenant_id ?? r.tenantId,
                 source: r.source,
-                level: r.level,
+                level: r.level, severity: LEVEL_TO_SEV[String(r.level ?? "").toLowerCase()] ?? r.level ?? null,
                 category: r.category,
                 sourceIp: r.source_ip ?? r.sourceIp,
                 destinationIp: r.destination_ip ?? r.destinationIp,
@@ -6123,7 +6129,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
       }));
       if (hasComputedField && result.length > 0) {
         result = result.filter(r => orGroups.some(group =>
-          group.every(f => applyInMemoryFilter(r, f))
+          group.every(f => orLegMatches(r, f))
         ));
       }
     }
@@ -6715,7 +6721,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
         }));
         if (hasTransformedField) {
           result = result.filter(r => orGroups.some(group =>
-            group.every(f => applyInMemoryFilter(r, f))
+            group.every(f => orLegMatches(r, f))
           ));
         }
       }
@@ -7470,12 +7476,6 @@ function ipInCidr(ip: string, cidr: string): boolean {
   return ((a & mask) >>> 0) === ((n & mask) >>> 0);
 }
 
-// Re-apply the query's filters to cold/CH tier rows in memory. The fan-out only
-// pushes a handful of equality fields (level/source/sourceIp/category/search) down
-// to the historical tier, so without this a long-range query like
-// `logs last 90d action:denied` (or port:/user:/protocol:) returned EVERY historical
-// row regardless of the filter — over-inclusive, wrong results, inflated totals.
-// Exported for tests (tests/exql-custom-field-fanout.test.ts).
 /**
  * Split a raw-row query's pipes into the ROW-SHAPING ones and the DISPLAY ones.
  *
@@ -7510,29 +7510,50 @@ export function documentFilterMatches(doc: unknown, f: Filter): boolean {
 }
 
 /**
- * One bare-keyword filter against one historical-tier row: the same rule the
- * hot tier's SQL applies (server/lib/keywordText.ts), over the row's columns
- * and its normalized and raw documents. A term that also names a log family
- * is OR-ed with that family's condition, which exists only as SQL — like a
- * bare family filter, which these tiers skip, such a term is given the
- * benefit of the doubt (over-included) unless its text alone already decides.
+ * A `where … OR …` leg in the pipe pass. A document path (`np.*`, `rp.*`) the
+ * row does not carry as a field is read from the row's document, where the SQL
+ * read it: reading the absent field dropped the hot match of `process.name =
+ * cmd.exe OR port = 22` while the total still counted it (EXSIEM-109-009).
  */
-export function tierKeywordMatches(r: any, f: Filter): boolean {
-  const terms = keywordTerms(f);
-  const negated = f.operator === "not_contains" || f.operator === "not_in";
-  if (terms.some(t => keywordTermMatches(r, r.normalizedPayload, r.rawPayload, t))) return !negated;
-  if (terms.some(t => f.keywordVirtual?.[t.toLowerCase()])) return true;
-  return negated;
+function orLegMatches(r: any, f: Filter): boolean {
+  const docPath = /^(?:np|rp)\./.test(f.field) && !(f.field in r) && !(f.rawField && f.rawField in r);
+  const doc = docPath ? (f.field.startsWith("np.") ? r.normalizedPayload : r.rawPayload) : undefined;
+  return doc != null && typeof doc === "object" ? documentFilterMatches(doc, f) : applyInMemoryFilter(r, f);
 }
 
+/**
+ * One `where … OR …` leg on a historical-tier row, read the way filterTierRows
+ * reads the same predicate — or null when the row does not carry what the leg
+ * reads: a column outside SAFE_TIER_FILTER_FIELDS, or a document / labels map
+ * the tier did not hand back. The OR decides what null means (whereOrVerdict).
+ */
+function tierLegVerdict(r: any, f: Filter): boolean | null {
+  const has = (o: unknown) => o != null && typeof o === "object";
+  if (f.field.startsWith("np.labels.") && has(r.customFields)) return filterTierRows([r], [f]).length === 1;
+  if (f.field.startsWith("np.") && f.field.length > 3) return has(r.normalizedPayload) ? documentFilterMatches(r.normalizedPayload, f) : null;
+  return SAFE_TIER_FILTER_FIELDS.has(f.field) ? applyInMemoryFilter(r, f) : null;
+}
+
+// Re-apply the query's filters to cold/CH tier rows in memory. The fan-out only
+// pushes a handful of equality fields (level/source/sourceIp/category/search) down
+// to the historical tier, so without this a long-range query like
+// `logs last 90d action:denied` (or port:/user:/protocol:) returned EVERY historical
+// row regardless of the filter — over-inclusive, wrong results, inflated totals.
+// Log families (`Firewall`, `blade:dns`, `blocked OR failed`) and bare keywords use
+// the hot tier's own definitions (exqlVirtualSources.ts, exqlKeywordSearch.ts);
+// `| where … OR …` is an OR here too (exqlTierResidual.ts) — EXSIEM-109-008/009.
+// Exported for tests (tests/exql-custom-field-fanout.test.ts).
 export function filterTierRows(rows: any[], filters: Filter[], documentStats?: TierDocumentStats): any[] {
   // `_cidr` (net:/cidr:/ip:X/N) isn't a verbatim row field — applied below as an
   // in-memory subnet containment over either IP. Without this a long-range
   // `net:10.0.0.0/24` returned every historical row regardless of subnet.
   const cidrFilters = filters.filter(f => f.field === "_cidr");
-  // Bare keywords are matched across the event (tierKeywordMatches), not as
-  // the `message` filter their field name says.
+  // Bare keywords are matched across the event (keywordFilterMatches), not as
+  // the `message` filter their field name says; log families as the hot tier
+  // composes them (virtualFiltersMatch) — they used to pass every row.
   const keywordFilters = filters.filter(isAnywhereKeyword);
+  const virtualFilters = filters.filter(f => f.field.startsWith("_virtual_"));
+  const orResiduals = filters.filter(f => f.field === WHERE_OR_RESIDUAL);
   const safe = filters.filter(f => SAFE_TIER_FILTER_FIELDS.has(f.field) && !isAnywhereKeyword(f));
   // Document predicates (`np.<path>`): evaluated against the row's normalized
   // document with the hot tier's semantics (documentFilterMatches). A row
@@ -7549,7 +7570,7 @@ export function filterTierRows(rows: any[], filters: Filter[], documentStats?: T
   const labelFilters = filters.filter(f =>
     typeof f.field === "string" && f.field.startsWith("np.labels.") && f.field.length > 10);
   if (safe.length === 0 && cidrFilters.length === 0 && labelFilters.length === 0 && documentFilters.length === 0
-      && keywordFilters.length === 0) return rows;
+      && keywordFilters.length === 0 && virtualFilters.length === 0 && orResiduals.length === 0) return rows;
 
   // The `ip:X` shortcut pushes an equal-valued sourceIp/destinationIp PAIR meaning
   // "X as source OR destination" — the hot/warm SQL path OR-joins it. Applied as a
@@ -7588,7 +7609,8 @@ export function filterTierRows(rows: any[], filters: Filter[], documentStats?: T
         if (!applyInMemoryFilter({ [lf.field]: (r.customFields as Record<string, unknown>)[key] }, lf)) return false;
       }
     }
-    for (const kf of keywordFilters) if (!tierKeywordMatches(r, kf)) return false;
+    for (const kf of keywordFilters) if (!keywordFilterMatches(r, kf)) return false;
+    if (virtualFilters.length > 0 && !virtualFiltersMatch(r, virtualFilters)) return false;
     if (documentFilters.length > 0) {
       const doc = r.normalizedPayload;
       if (doc == null || typeof doc !== "object") {
@@ -7596,6 +7618,12 @@ export function filterTierRows(rows: any[], filters: Filter[], documentStats?: T
         return false;
       }
       for (const df of documentFilters) if (!documentFilterMatches(doc, df)) return false;
+    }
+    for (const o of orResiduals) {
+      const undecided: string[] = [];
+      const v = whereOrVerdict(r, o, tierLegVerdict, undecided);
+      if (v === null) countUndecidedRow(documentStats, r, undecided);
+      if (v !== true) return false;
     }
     return true;
   });

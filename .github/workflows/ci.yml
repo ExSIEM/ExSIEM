@@ -3276,6 +3276,15 @@ jobs:
       # object under a temporary COLD_STORAGE_PATH, real 95-day queries.
       - name: A display pipe projects every tier (table/fields run once over the merged rows; historical rows were returned unprojected)
         run: npx tsx tests/a-display-pipe-projects-every-tier.test.ts
+      # EXSIEM-109-008/009, same harness shape (hot rows in security_logs, cold
+      # rows in a real Parquet object, ClickHouse as an enabled client on a closed
+      # port with a stand-in reader): a log family and a `where … OR …` hold on
+      # every tier with exact IDs against the hot SQL; the family parity runs
+      # against PostgreSQL itself for every family.
+      - name: A log family holds on every tier (`Firewall` returned the older window's DNS rows too; every family's SQL and row reading agree in PostgreSQL)
+        run: npx tsx tests/a-log-family-holds-on-every-tier.test.ts
+      - name: "`| where a OR b` holds on every tier (it was never re-applied to historical rows; a leg a row cannot answer is refused and counted, never guessed)"
+        run: npx tsx tests/a-where-or-holds-on-every-tier.test.ts
       # EXSIEM-109-010/011, same harness: a cold read that throws is named as a
       # degraded tier (the real executor, the read forced through the cold
       # reader's test hook), and Log Search returns and renders the receipt (the

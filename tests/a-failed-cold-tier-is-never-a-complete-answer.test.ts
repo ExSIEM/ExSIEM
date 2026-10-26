@@ -172,6 +172,10 @@ try {
   r = await executeExQL(`logs source=${SRC} last 120d`, TENANT);
   ok(ids(r).split(",").includes("cold100") && r.plan?.tiers?.includes("cold_parquet") && !r.plan?.degraded,
     `with the reader back, the gap-fill finds the event past the TTL that the failure hid  [${ids(r)}]`);
+  // The gap-fill's rows carry `severity` as hot rows do, so a severity leg of an
+  // OR (re-applied by the pipe pass) does not drop them (EXSIEM-109-009).
+  r = await executeExQL(`logs source=${SRC} last 120d | where severity=low OR action=deny`, TENANT);
+  ok(ids(r).split(",").includes("cold100") && ids(r).split(",").includes("hot1"), `a severity leg holds on the gap-fill's rows too  [${ids(r)}]`);
   clickhouse.queryLogs = realQueryLogs;
   chOff();
 
