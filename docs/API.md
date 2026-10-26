@@ -1127,7 +1127,7 @@ GET  /api/soar/actions           — history (?alertId=&offenseId=&limit=&offset
 GET  /api/soar/action-playbooks  — static catalog of one-click action types
 ```
 
-**Request:** `{ "actionType": "block_ip" | "create_ticket" | "isolate_host" | "quarantine_file" | "disable_user", "target" (required), "alertId"?, "offenseId"?, "hostHint"? }`. Returns `201` with `status: "success"` when the action actually took effect, or **`502`** with `status: "failed"` when no effector (firewall/EDR/agent) was reachable — the API fails closed rather than pretending containment happened.
+**Request:** `{ "actionType": "block_ip" | "create_ticket" | "isolate_host" | "quarantine_file" | "disable_user", "target" (required), "alertId"?, "offenseId"?, "caseId"?, "hostHint"? }`. Returns `201` with `status: "success"` when the action actually took effect, or **`502`** with `status: "failed"` when no effector (firewall/EDR/agent) was reachable — the API fails closed rather than pretending containment happened. Both carry `{ id, status, result, completedAt }`, with the reason in `result` (deliberately not in `message`: in production a 5xx whose `message` runs past 120 characters is replaced with a generic error). Only `block_ip`, `isolate_host` and `disable_user` are dispatched; `create_ticket` and `quarantine_file` always answer `502` (no effector is wired to this route — raise tickets with `POST /api/cases/:id/ticket`). With `caseId` (a case in your tenant) the outcome is also written to that case's timeline.
 
 ### Active response (`/api/response/*`)
 

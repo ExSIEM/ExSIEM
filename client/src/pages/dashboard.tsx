@@ -8,6 +8,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Brain, Bell, User, ArrowLeft, Globe, Activity, Shield, Target, AlertTriangle, Eye, Network, Zap, ExternalLink, Hash, Mail, Database, X, Copy, Search, MapPin, Clock, Download, Settings, TrendingUp, BarChart3, Loader2 } from "lucide-react";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { useAuth } from "@/hooks/useAuth";
+import { useRole } from "@/hooks/useRole";
+import { visibleQuickActions } from "@/lib/quickActions";
 import { Link, useLocation } from "wouter";
 import FileUpload from "@/components/FileUpload";
 import ProcessingPipeline from "@/components/ProcessingPipeline";
@@ -935,9 +937,15 @@ const HEALTH_DOT_CLASS: Record<HealthTone, string> = {
   unknown: "bg-muted-foreground/50",
 };
 
+const DASHBOARD_QUICK_ACTION_ICON: Record<string, string> = { report: "📄", export: "📥", models: "⚙️" };
+
 export default function Dashboard() {
   const { user } = useAuth();
   const [, navigate] = useLocation();
+  // Only the shortcuts this role's pages admit: Export Data and Configure
+  // Models are admin pages, and an analyst pressing them got "Access Restricted".
+  const { canAccess } = useRole();
+  const quickActions = visibleQuickActions("dashboard", canAccess);
   const { data: metrics, isError: metricsError } = useQuery<SystemMetrics>({
     queryKey: ["/api/metrics"],
   });
@@ -1211,15 +1219,16 @@ export default function Dashboard() {
               <div>
                 <h3 className="text-sm font-semibold text-foreground mb-3">Quick Actions</h3>
                 <div className="space-y-2">
-                  <button className="w-full text-left p-2 text-sm text-foreground/80 hover:bg-muted rounded" onClick={() => navigate("/executive-dashboard")}>
-                    📄 Generate Report
-                  </button>
-                  <button className="w-full text-left p-2 text-sm text-foreground/80 hover:bg-muted rounded" onClick={() => navigate("/data-export")}>
-                    📥 Export Data
-                  </button>
-                  <button className="w-full text-left p-2 text-sm text-foreground/80 hover:bg-muted rounded" onClick={() => navigate("/ai-models")}>
-                    ⚙️ Configure Models
-                  </button>
+                  {quickActions.map((a) => (
+                    <button
+                      key={a.id}
+                      className="w-full text-left p-2 text-sm text-foreground/80 hover:bg-muted rounded"
+                      onClick={() => navigate(a.href)}
+                      data-testid={`quick-action-${a.id}`}
+                    >
+                      {DASHBOARD_QUICK_ACTION_ICON[a.id]} {a.label}
+                    </button>
+                  ))}
                 </div>
               </div>
             </div>

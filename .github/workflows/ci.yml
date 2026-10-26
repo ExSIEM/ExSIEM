@@ -1745,6 +1745,14 @@ jobs:
       # controls survived the move, and every context card is still below it.
       - name: On a case, the controls come before the context
         run: npx tsx tests/case-quick-actions-first.test.ts
+      # "Quick actions are broken" (beta): the SOAR panel said "Action failed. Please try
+      # again." for every verb (the route's reason never reached it, and two verbs could
+      # never succeed); analysts and viewers were shown shortcuts to pages that refuse them.
+      # Reads App.tsx routes, each page's RoleGuard, the server's routes and the verbs
+      # /api/soar/execute dispatches, and pushes the route's 502 through the production
+      # error sanitizer and the real client transport.
+      - name: Every quick action reaches a route that exists, admits whoever sees it, and says what happened
+        run: npx tsx tests/quick-actions-work.test.ts
       # The security-regression gate's own comment stripper used to be two
       # regexes; a `/*` inside a string literal in the parser catalogue paired
       # with a distant closer and erased code from the gate's view (150,008

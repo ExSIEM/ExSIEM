@@ -36,6 +36,8 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { LiveEpsWidget } from "@/components/LiveEpsWidget";
+import { useRole } from "@/hooks/useRole";
+import { visibleQuickActions } from "@/lib/quickActions";
 
 /* ─── Types ─────────────────────────────────────────────────── */
 interface SystemStatus {
@@ -283,8 +285,21 @@ function YourShift({ myUserId }: { myUserId?: string }) {
 }
 
 /* ─── Home page ─────────────────────────────────────────────── */
+const HOME_QUICK_ACTION_STYLE: Record<string, { icon: typeof Zap; color: string }> = {
+  hunt:    { icon: TrendingUp,  color: "text-sky-400" },
+  chains:  { icon: GitBranch,   color: "text-orange-400" },
+  purple:  { icon: Zap,         color: "text-purple-400" },
+  mitre:   { icon: AlertCircle, color: "text-emerald-400" },
+  sources: { icon: Database,    color: "text-muted-foreground" },
+  ueba:    { icon: Users,       color: "text-pink-400" },
+};
+
 export default function Home() {
   const { user } = useAuth();
+  // "/" is open to every role; the pages these shortcuts lead to are not. A
+  // viewer used to get six links and "Access Restricted" behind five of them.
+  const { canAccess } = useRole();
+  const quickActions = visibleQuickActions("home", canAccess);
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [showPwDialog, setShowPwDialog] = useState(false);
@@ -568,31 +583,33 @@ export default function Home() {
             </div>
           </div>
 
-          {/* Quick actions */}
+          {/* Quick actions — only those this role's pages admit (lib/quickActions.ts) */}
+          {quickActions.length > 0 && (
           <div className="rounded-md border border-border bg-card p-4">
             <div className="flex items-center gap-2 mb-3">
               <Zap className="h-4 w-4 text-sky-400" />
               <span className="text-sm font-semibold text-foreground">Quick Actions</span>
             </div>
             <div className="space-y-1.5">
-              {[
-                { label: "Hunt for threats",      href: "/threat-hunting",    icon: TrendingUp,   color: "text-sky-400" },
-                { label: "View attack chains",     href: "/attack-chains",     icon: GitBranch,    color: "text-orange-400" },
-                { label: "Run purple team sim",    href: "/purple-team",       icon: Zap,          color: "text-purple-400" },
-                { label: "Check MITRE coverage",   href: "/mitre-coverage",    icon: AlertCircle,  color: "text-emerald-400" },
-                { label: "Manage log sources",     href: "/log-sources",       icon: Database,     color: "text-muted-foreground" },
-                { label: "Review user activity",   href: "/ueba",              icon: Users,        color: "text-pink-400" },
-              ].map((item) => (
-                <Link key={item.href} href={item.href}>
-                  <a className="flex items-center gap-2.5 rounded px-2.5 py-2 text-xs text-muted-foreground hover:bg-accent/40 hover:text-foreground transition-colors group">
-                    <item.icon className={cn("h-3.5 w-3.5 shrink-0", item.color)} />
+              {quickActions.map((item) => {
+                const { icon: Icon, color } = HOME_QUICK_ACTION_STYLE[item.id] ?? { icon: ChevronRight, color: "text-muted-foreground" };
+                // wouter's Link renders the <a> itself; an <a> inside it nested two anchors.
+                return (
+                  <Link
+                    key={item.id}
+                    href={item.href}
+                    className="flex items-center gap-2.5 rounded px-2.5 py-2 text-xs text-muted-foreground hover:bg-accent/40 hover:text-foreground transition-colors group"
+                    data-testid={`quick-action-${item.id}`}
+                  >
+                    <Icon className={cn("h-3.5 w-3.5 shrink-0", color)} />
                     <span className="flex-1">{item.label}</span>
                     <ChevronRight className="h-3 w-3 text-muted-foreground/60 group-hover:text-muted-foreground transition-colors" />
-                  </a>
-                </Link>
-              ))}
+                  </Link>
+                );
+              })}
             </div>
           </div>
+          )}
 
           {/* Recent high-sev offenses sparkline (count by severity) */}
           <div className="rounded-md border border-border bg-card p-4">

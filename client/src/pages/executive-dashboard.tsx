@@ -6,6 +6,7 @@ import { ExecutiveReportButton } from "@/components/ExecutiveReportButton";
 import { useState } from "react";
 import { useLocation } from "wouter";
 import { useQuery } from "@tanstack/react-query";
+import { quickActionParam } from "@/lib/quickActions";
 import {
   RadialBarChart,
   RadialBar,
@@ -433,7 +434,8 @@ function BoardReportModal({
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export default function ExecutiveDashboard() {
-  const [showReport, setShowReport] = useState(false);
+  // `?report=1` is the SOC dashboard's Generate Report: open the report, not just this page.
+  const [showReport, setShowReport] = useState(() => quickActionParam(window.location.search, "report") === "1");
   const [, setLocation] = useLocation();
 
   const {

@@ -17,6 +17,7 @@ import { classifyAiInvestigationFailure } from "@/lib/aiInvestigationFailure";
 import { IpReputationBadge } from "@/components/IpReputationBadge";
 import { SoarActionsPanel } from "@/components/SoarActionsPanel";
 import { EnrichmentBadge } from "@/components/EnrichmentBadge";
+import { quickActionParam } from "@/lib/quickActions";
 import {
   AlertTriangle,
   Bell,
@@ -239,7 +240,12 @@ const statusColors: Record<string, string> = {
 export default function SIEMAlerts() {
   const [mode, setMode] = useState<"raw" | "clustered">("raw");
   const [searchQuery, setSearchQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
+  // `?status=new` is the phone dashboard's Acknowledge Alert: open on the alerts
+  // still waiting for one. Only a status this page offers is taken.
+  const [statusFilter, setStatusFilter] = useState(() => {
+    const s = quickActionParam(window.location.search, "status");
+    return s && Object.prototype.hasOwnProperty.call(statusColors, s) ? s : "all";
+  });
   const [severityFilter, setSeverityFilter] = useState("all");
   const [selectedAlert, setSelectedAlert] = useState<Alert | null>(null);
   const [isDetailOpen, setIsDetailOpen] = useState(false);

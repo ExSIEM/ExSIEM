@@ -32,6 +32,7 @@ import { useQueueCursor } from "@/hooks/use-queue-cursor";
 import { useAuth } from "@/hooks/useAuth";
 import { ShortcutsDialog, type Shortcut } from "@/components/ShortcutsDialog";
 import { decodeQueueState, encodeQueueState, syncQueueUrl, OFFENSE_QUEUE_SPEC } from "@/lib/queueUrlState";
+import { quickActionParam } from "@/lib/quickActions";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { formatDateTime, formatNumber } from "@/lib/clock";
@@ -82,10 +83,12 @@ const OFFENSE_QUEUE_SHORTCUTS: ReadonlyArray<Shortcut> = [
 ];
 
 export default function OffensesPage() {
-  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   // The view lives in the URL (see cases.tsx): read once on mount, written
   // on every change, replacing the history entry rather than pushing one.
   const searchString = useSearch();
+  // `?new=1` is the phone dashboard's Create Offense: open the dialog, not
+  // just the list. The URL sync below rewrites the query, so a reload does not reopen it.
+  const [isCreateModalOpen, setIsCreateModalOpen] = useState(() => quickActionParam(searchString, "new") === "1");
   const [initialView] = useState(() => decodeQueueState(searchString, OFFENSE_QUEUE_SPEC));
   const [searchQuery, setSearchQuery] = useState(initialView.q);
   const [statusFilter, setStatusFilter] = useState(initialView.status);

@@ -43,7 +43,12 @@ console.log("\n=== 1. dashboard.tsx — the threat feed opens the offense; Expor
   const src = read("client/src/pages/dashboard.tsx");
   ok(/<Link key=\{event\.id\} href=\{`\/offenses\/\$\{event\.id\}`\}>/.test(src), "each threat event links to /offenses/<its id>");
   ok(!/<Link key=\{event\.id\} href=\{`\/offenses`\}>/.test(src), "…not to the queue");
-  ok(/onClick=\{\(\) => navigate\("\/data-export"\)\}>\s*📥 Export Data/.test(src), "Export Data navigates to /data-export");
+  // The dashboard's quick actions are rendered from lib/quickActions.ts now
+  // (role-filtered; tests/quick-actions-work.test.ts holds the rest of them).
+  const qa = read("client/src/lib/quickActions.ts");
+  ok(/\{ id: "export", label: "Export Data", href: "\/data-export",/.test(qa)
+    && /visibleQuickActions\("dashboard", canAccess\)/.test(src) && /onClick=\{\(\) => navigate\(a\.href\)\}/.test(src),
+    "Export Data navigates to /data-export");
   const routes = read("server/routes.ts");
   ok(/const threatEvents = offenses\.slice\(0, 10\)\.map\(\(offense: any\) => \(\{\s*id: offense\.id,/.test(routes),
     "…the feed's event.id is the offense id (server builds the feed from offenses)");

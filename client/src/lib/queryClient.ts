@@ -124,6 +124,12 @@ async function extractMessage(res: Response): Promise<string> {
     const j: any = await res.clone().json();
     const m = j?.message || j?.error;
     if (m && typeof m === "string" && !REASON_PHRASE.test(m.trim())) return withServerAdvice(m, j);
+    // An action that was RECORDED but did not take effect answers non-2xx with
+    // { status: "failed", result } (POST /api/soar/execute's 502). Its reason is
+    // `result`, and it cannot move to `message`: in production errorSanitizer
+    // replaces a 5xx whose message is over 120 characters with "Internal server
+    // error". Without this the SOAR Quick Actions read "try again", not why.
+    if (j?.status === "failed" && typeof j?.result === "string" && j.result.trim()) return withServerAdvice(j.result, j);
   } catch { /* body not JSON */ }
   try {
     const t = (await res.text())?.trim();

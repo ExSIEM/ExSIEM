@@ -1820,10 +1820,12 @@ export default function CaseDetailPage() {
               {/* One-click SOAR actions against the linked offense. The panel is
                   styled for the dark offense/alert consoles, so force the dark
                   variant scope here — this page is theme-aware and the panel is
-                  otherwise illegible in light mode. */}
+                  otherwise illegible in light mode. caseId: the route writes the
+                  outcome onto this case's timeline — it used to land in
+                  soar_actions only, so the case said nothing had been tried. */}
               {caseData.offenseId && (
                 <div className="dark">
-                  <SoarActionsPanel offenseId={caseData.offenseId} alertTitle={caseData.title} />
+                  <SoarActionsPanel offenseId={caseData.offenseId} caseId={caseData.id} alertTitle={caseData.title} />
                 </div>
               )}
 
