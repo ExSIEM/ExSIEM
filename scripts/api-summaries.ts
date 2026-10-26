@@ -62,6 +62,19 @@ export const OVERRIDES: Record<string, string> = {
   "POST /api/exql/execute": "Execute an ExQL query",
   "GET /api/ai/harness/metrics": "AI harness 24h metrics (inferences, escalations, self-heal recoveries)",
   "POST /api/cases/take-next": "Claim the highest-scoring unassigned open case (FOR UPDATE SKIP LOCKED) and return it already assigned",
+  // Notes are the same as comments: each object keeps what people wrote in one
+  // store, and every analyst page shows it as one Comments thread. The paths
+  // keep their old names; the summaries say what the rows are.
+  "GET /api/cases/:id":
+    "One case with its timeline (`activities`, the newest 200 of every kind), its Comments thread (`comments`, oldest first), evidence and linked tickets",
+  "GET /api/cases/:id/activities": "The case's whole timeline, newest first (max 500), comments included",
+  "POST /api/cases/:id/activities":
+    "Add a comment to the case ({ content }); activityType defaults to \"comment\", and \"note\" — the old name for the same thing — is stored as \"comment\"",
+  "GET /api/offenses/:offenseId/notes": "The offense's comments (stored as offense notes), newest first, each with its author's name",
+  "POST /api/offenses/:offenseId/notes": "Add a comment to the offense (stored as an offense note): content, optional title, noteType, priority, tags",
+  "GET /api/siem/alerts/:id/notes":
+    "The alert's comments (noteType \"comment\") and its history (the acknowledge, escalation and resolution rows), newest first",
+  "POST /api/siem/alerts/:id/notes": "Add a comment to the alert ({ content }); stored with noteType \"comment\"",
   // These four used to live as HAND EDITS in docs/API_DOCUMENTATION.md, which is
   // a generated file: the next regeneration silently replaced them with the
   // heuristic's "List forwarder auth inventorys". A curated summary belongs

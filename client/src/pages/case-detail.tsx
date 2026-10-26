@@ -58,6 +58,8 @@ import { SoarActionsPanel } from "@/components/SoarActionsPanel";
 import { CaseInvestigationPanel } from "@/components/CaseInvestigationPanel";
 import { CaseInfoRequestPanel } from "@/components/CaseInfoRequestPanel";
 import { CaseMetricsStrip } from "@/components/CaseMetricsStrip";
+import { CommentThread } from "@/components/CommentThread";
+import { caseActivityLabel, caseCommentThread, caseHistory } from "@/lib/commentThread";
 import { useWebSocket } from "@/hooks/use-websocket";
 import { formatDate, formatDateTime } from "@/lib/clock";
 
@@ -130,6 +132,8 @@ interface CaseDetail {
   createdAt: string;
   updatedAt: string;
   activities: CaseActivity[];
+  /** The case's Comments thread, oldest first (server/caseRoutes.ts listCaseComments). */
+  comments?: CaseActivity[];
   evidence: CaseEvidence[];
   ticketLinks?: TicketLink[];
 }
@@ -1187,7 +1191,6 @@ export default function CaseDetailPage() {
   const myUserId: string | undefined =
     (user as any)?.id ?? (user as any)?.claims?.sub ?? undefined;
 
-  const [comment, setComment] = useState("");
   const [addEvidenceOpen, setAddEvidenceOpen] = useState(false);
   const [runPlaybookOpen, setRunPlaybookOpen] = useState(false);
   const [resolveOpen, setResolveOpen] = useState(false);
@@ -1320,7 +1323,6 @@ export default function CaseDetailPage() {
       apiJson(`/api/cases/${caseId}/activities`, "POST", { content, activityType: "comment" }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}`] });
-      setComment("");
       toast({ title: "Comment added" });
     },
     onError: (err: any) => {
@@ -1438,6 +1440,10 @@ export default function CaseDetailPage() {
   }
 
   const activities = caseData.activities ?? [];
+  // One Comments thread, and a timeline of everything else: a comment is in
+  // exactly one of the two (client/src/lib/commentThread.ts).
+  const comments = caseData.comments ?? [];
+  const history = caseHistory(activities, comments);
 
   const evidence = caseData.evidence ?? [];
 
@@ -1485,7 +1491,7 @@ export default function CaseDetailPage() {
           {/* Two-column layout */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
 
-            {/* Left column: Investigation + Automation + Timeline + Comment (2/3) */}
+            {/* Left column: Investigation + Automation + Comments + Timeline (2/3) */}
             <div className="lg:col-span-2 space-y-4">
               {/* What fired, what it touched, and what to do about it — first,
                   because it is what an analyst needs before anything else. The
@@ -1508,7 +1514,18 @@ export default function CaseDetailPage() {
                 onRunPlaybook={() => setRunPlaybookOpen(true)}
               />
 
-              {/* Timeline */}
+              {/* Comments — the case's one thread: read and add in one place. */}
+              <Card>
+                <CardContent className="pt-6">
+                  <CommentThread
+                    comments={caseCommentThread(comments, userLabel)}
+                    onAdd={(content) => addCommentMutation.mutateAsync(content)}
+                    isPosting={addCommentMutation.isPending}
+                  />
+                </CardContent>
+              </Card>
+
+              {/* Timeline — everything that happened to the case except the comments above */}
               <Card>
                 <CardHeader className="pb-3">
                   <CardTitle className="text-base flex items-center gap-2">
@@ -1517,17 +1534,17 @@ export default function CaseDetailPage() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  {activities.length === 0 ? (
+                  {history.length === 0 ? (
                     <p className="text-sm text-muted-foreground text-center py-6">No activity yet.</p>
                   ) : (
                     <div className="space-y-3 max-h-[480px] overflow-y-auto pr-1">
-                      {activities.slice(0, activitiesShown).map((a) => (
+                      {history.slice(0, activitiesShown).map((a) => (
                         <div key={a.id} className="flex items-start gap-3">
                           <div className="mt-0.5 shrink-0">{activityIcon(a.activityType)}</div>
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center gap-2 flex-wrap">
                               <span className="text-xs font-medium capitalize">
-                                {a.activityType.replace(/_/g, " ")}
+                                {caseActivityLabel(a.activityType)}
                               </span>
                               <span className="text-xs text-muted-foreground ml-auto shrink-0">
                                 {formatDateTime(a.createdAt)}
@@ -1553,7 +1570,7 @@ export default function CaseDetailPage() {
                           </div>
                         </div>
                       ))}
-                      {activities.length > activitiesShown && (
+                      {history.length > activitiesShown && (
                         <Button
                           variant="outline"
                           size="sm"
@@ -1561,41 +1578,11 @@ export default function CaseDetailPage() {
                           onClick={() => setActivitiesShown((n) => n + 100)}
                           data-testid="button-show-more-activities"
                         >
-                          Show more ({activities.length - activitiesShown} older)
+                          Show more ({history.length - activitiesShown} older)
                         </Button>
                       )}
                     </div>
                   )}
-                </CardContent>
-              </Card>
-
-              {/* Add Comment */}
-              <Card>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-base flex items-center gap-2">
-                    <MessageSquare className="h-4 w-4" />
-                    Add Comment
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-2">
-                    <Textarea
-                      placeholder="Write a comment or investigation note…"
-                      value={comment}
-                      onChange={(e) => setComment(e.target.value)}
-                      rows={3}
-                    />
-                    <Button
-                      size="sm"
-                      disabled={!comment.trim() || addCommentMutation.isPending}
-                      onClick={() => addCommentMutation.mutate(comment)}
-                    >
-                      {addCommentMutation.isPending && (
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      )}
-                      Post Comment
-                    </Button>
-                  </div>
                 </CardContent>
               </Card>
             </div>

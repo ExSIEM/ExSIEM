@@ -15,8 +15,8 @@
  * half. Sections 2-3 drive the REAL PATCH over HTTP against a real database
  * and read offense_activities back (one row per change, none for a no-op),
  * then GET /activities as the page does. Section 4 exercises the page's
- * merge (notes and activities interleaved newest first) and pins the
- * polling and the activities query.
+ * History list (the activities, newest first, beside the Comments thread the
+ * notes became) and pins the polling and the activities query.
  *
  * Run: DATABASE_URL=… npx tsx tests/offense-page-feeds-and-refreshes.test.ts
  *
@@ -137,37 +137,41 @@ async function main() {
       ok(list[0]?.activityType === "assigned" && list[2]?.activityType === "status_changed", "…newest first");
     }
 
-    console.log("\n=== 4. the page merges them with the notes, and polls ===");
+    console.log("\n=== 4. the page lists them as the offense's History, beside its Comments, and polls ===");
     {
-      const { mergeOffenseFeed } = await import("../client/src/lib/offenseFeed");
-      const feed = mergeOffenseFeed(
-        [{ id: "n1", content: "Checked the host", authorName: "Ada", createdAt: "2026-10-06T10:00:00Z", noteType: "note" }],
+      // The history used to be interleaved with the notes in one "Case Activity
+      // Feed". Notes are the offense's Comments now (one thread, every analyst
+      // page — tests/notes-and-comments-are-one-thread.test.ts); the history
+      // rows are listed beside it, newest first, and still name who did what.
+      const { offenseHistory } = await import("../client/src/lib/commentThread");
+      const history = offenseHistory(
         [
           { id: "a1", activityType: "status_changed", description: "Status changed from open to investigating", userId: "u1", createdAt: "2026-10-06T10:05:00Z" },
           { id: "a2", activityType: "assigned", description: "Assigned to u1", userId: null, createdAt: "2026-10-06T09:00:00Z" },
+          { id: "a3", activityType: "updated", description: "Severity changed from medium to critical", userId: "u1", createdAt: "2026-10-06T10:00:00Z" },
         ],
         (uid) => (uid === "u1" ? "Grace Hopper" : "?"),
       );
-      ok(feed.map((e) => e.id).join(",") === "activity-a1,note-n1,activity-a2", `notes and activities interleave newest first  [${feed.map((e) => e.id).join(",")}]`);
-      ok(feed[0].kind === "activity" && feed[0].author === "Grace Hopper" && feed[0].type === "status_changed", "an activity names its analyst through the directory and carries its type");
-      ok(feed[2].author === "ExSIEM", "…and a system-written row says so");
+      ok(history.map((e) => e.id).join(",") === "a1,a3,a2", `the history reads newest first  [${history.map((e) => e.id).join(",")}]`);
+      ok(history[0].author === "Grace Hopper" && history[0].type === "status_changed", "an activity names its analyst through the directory and carries its type");
+      ok(history[2].author === "ExSIEM", "…and a system-written row says so");
 
       const page = read("client/src/pages/offense-detail.tsx");
       ok(/const OFFENSE_PAGE_POLL_MS = 30_000;/.test(page), "the page declares a 30s poll");
       const polls = page.match(/refetchInterval: OFFENSE_PAGE_POLL_MS,/g) ?? [];
       ok(polls.length >= 5, `…applied to the offense, artifacts, logs, notes and activities queries  [${polls.length}]`);
       ok(/queryKey: \[`\/api\/offenses\/\$\{id\}\/activities`\],/.test(page), "the page reads GET /activities");
-      ok(/<CaseActivityFeed offenseId=\{id!\} notes=\{notes\} activities=\{offenseActivities\} userLabel=\{userLabel\} \/>/.test(page),
-        "…and hands them to the feed beside the notes");
-      ok(/`\/api\/offenses\/\$\{id\}\/activities`, "\/api\/offenses"/.test(page), "a change made on the page refreshes the feed at once");
-      ok(/const feed = mergeOffenseFeed\(notes, activities, userLabel\);/.test(page) && /\{feed\.map\(\(entry\) => \(/.test(page),
-        "the feed renders the merged list");
+      ok(/<OffenseHistory activities=\{offenseActivities\} userLabel=\{userLabel\} \/>/.test(page),
+        "…and hands them to the History beside the Comments");
+      ok(/`\/api\/offenses\/\$\{id\}\/activities`, "\/api\/offenses"/.test(page), "a change made on the page refreshes the history at once");
+      ok(/const history = offenseHistory\(activities, userLabel\);/.test(page) && /\{history\.map\(\(entry\) => \(/.test(page),
+        "the History renders that list");
       const routes = read("server/routes.ts");
       ok(/const offense = await storage\.updateOffense\(id, updateData\);\s*await recordOffenseChanges\(id, req\.user\?\.id \?\? req\.user\?\.claims\?\.sub \?\? null, existingOffense as any, updateData, "patch"\);/.test(routes),
         "the PATCH records the change right after the row lands");
       const readme = read("README.md");
-      ok(/\*\*The offense page refreshes itself\*\*/.test(readme) && /\*\*activity feed carries the offense's own history\*\*/.test(readme),
-        "README's Offenses row says the page refreshes and the feed carries the history");
+      ok(/\*\*The offense page refreshes itself\*\*/.test(readme) && /\*\*History carries the offense's own record\*\*/.test(readme),
+        "README's Offenses row says the page refreshes and the History carries the record");
     }
   } finally {
     server.close();

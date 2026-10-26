@@ -1,4 +1,4 @@
-import { sql, and, eq, or, desc, count, notInArray } from "drizzle-orm";
+import { sql, and, eq, or, desc, count, notInArray, isNull, isNotNull, notLike } from "drizzle-orm";
 import {
   pgTable, text, varchar, timestamp, jsonb, integer, boolean, index,
 } from "drizzle-orm/pg-core";
@@ -367,6 +367,43 @@ async function logActivity(
 
 /** The timeline writer, for the ticket-sync module (notes about ticket movement). */
 export { logActivity as logCaseActivity };
+
+// ─── The case's ONE comment thread ────────────────────────────────────────────
+//
+// "Notes are the same as comments" (beta report). What people write on a case
+// lives in one place — case_activities rows of type "comment" — and the page
+// reads it as one Comments thread, apart from the history (GET /api/cases/:id
+// answers it as `comments`, oldest first). POST /:id/activities stores the old
+// name "note" as "comment" now; a "note" an API caller posted BEFORE that is a
+// person's words with no old/new value, so it belongs in the thread too. The
+// only other person-attributed, value-less "note" rows are the two this module
+// writes for its own events, under these prefixes — the writer and the reader
+// share them, so the thread cannot pick up "Case created: …" as a comment.
+// (ticket-sync's "note" rows always carry a new value; automation's have no
+// author.)
+export const CASE_CREATED_NOTE = "Case created: ";
+export const EVIDENCE_REMOVED_NOTE = "Evidence removed: ";
+/** The newest this many comments are answered, oldest first. */
+export const CASE_COMMENT_LIMIT = 500;
+
+export async function listCaseComments(caseId: string, tenantId: string) {
+  const rows = await db.select().from(caseActivities).where(and(
+    eq(caseActivities.caseId, caseId),
+    eq(caseActivities.tenantId, tenantId),
+    or(
+      eq(caseActivities.activityType, "comment"),
+      and(
+        eq(caseActivities.activityType, "note"),
+        isNotNull(caseActivities.performedBy),
+        isNull(caseActivities.oldValue),
+        isNull(caseActivities.newValue),
+        notLike(caseActivities.content, `${CASE_CREATED_NOTE}%`),
+        notLike(caseActivities.content, `${EVIDENCE_REMOVED_NOTE}%`),
+      ),
+    ),
+  )).orderBy(desc(caseActivities.createdAt), desc(caseActivities.id)).limit(CASE_COMMENT_LIMIT);
+  return rows.reverse();
+}
 
 // ─── Case status transitions: ONE path for every writer ──────────────────────
 //
@@ -1276,7 +1313,7 @@ export function registerCaseRoutes(app: any) {
         await db.insert(cases).values(row);
       }
 
-      await logActivity(id, tenantId, "note", `Case created: ${title}`, userId);
+      await logActivity(id, tenantId, "note", `${CASE_CREATED_NOTE}${title}`, userId);
 
       // Score it before it is read back, so a case never appears in the queue
       // at 0 — the sweeper would fix it within the minute, but a brand-new
@@ -1381,7 +1418,12 @@ export function registerCaseRoutes(app: any) {
       // case (key, URL, last provider status, last sync) — never the raw payload.
       const ticketLinks = (await listTicketLinksForCase(tenantId, id)).map(publicTicketLink);
 
-      res.json({ ...refreshed[0], activities, evidence: evidenceWithFiles, ticketLinks });
+      // The Comments thread, read on its own: `activities` stops at the newest
+      // 200 of every kind, and a comment must not fall out of the thread
+      // because automation wrote 200 rows after it.
+      const comments = await listCaseComments(id, tenantId);
+
+      res.json({ ...refreshed[0], activities, comments, evidence: evidenceWithFiles, ticketLinks });
     } catch (error: any) {
       caseLog.error(`GET /api/cases/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to fetch case" });
@@ -1986,7 +2028,9 @@ export function registerCaseRoutes(app: any) {
       const cappedContent = String(content).slice(0, 10000);
 
       const VALID_ACTIVITY_TYPES = new Set(["comment", "status_change", "assignment", "evidence_added", "linked_offense", "sla_breach", "escalation", "note"]);
-      const resolvedType = activityType ?? "comment";
+      // "note" is the old name for the same thing — notes ARE comments — so a
+      // caller still sending it lands in the case's one Comments thread.
+      const resolvedType = activityType == null || activityType === "note" ? "comment" : activityType;
       if (!VALID_ACTIVITY_TYPES.has(resolvedType)) return res.status(400).json({ error: "Invalid activityType" });
 
       const c = await getCaseWithAccessCheck(req, res, id);
@@ -2213,7 +2257,7 @@ export function registerCaseRoutes(app: any) {
         .set({ evidenceCount: sql`GREATEST(${cases.evidenceCount} - 1, 0)`, updatedAt: new Date() })
         .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
 
-      await logActivity(id, tenantId, "note", `Evidence removed: ${ev[0].title}`, userId);
+      await logActivity(id, tenantId, "note", `${EVIDENCE_REMOVED_NOTE}${ev[0].title}`, userId);
 
       // Same factor, the other direction: removing evidence must be able to
       // lower the score, or a case only ever climbs.

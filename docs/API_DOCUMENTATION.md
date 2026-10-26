@@ -587,10 +587,10 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/cases` | List cases |
 | `POST` | `/api/cases` | Create case |
 | `DELETE` | `/api/cases/:id` | Delete case by id |
-| `GET` | `/api/cases/:id` | Get case by id |
+| `GET` | `/api/cases/:id` | One case with its timeline (`activities`, the newest 200 of every kind), its Comments thread (`comments`, oldest first), evidence and linked tickets |
 | `PATCH` | `/api/cases/:id` | Update case |
-| `GET` | `/api/cases/:id/activities` | Get activitie activitie |
-| `POST` | `/api/cases/:id/activities` | Activitie activitie |
+| `GET` | `/api/cases/:id/activities` | The case's whole timeline, newest first (max 500), comments included |
+| `POST` | `/api/cases/:id/activities` | Add a comment to the case ({ content }); activityType defaults to "comment", and "note" — the old name for the same thing — is stored as "comment" |
 | `POST` | `/api/cases/:id/ai-summary` | Ai summary ai summary |
 | `POST` | `/api/cases/:id/assign` | Assign assign |
 | `GET` | `/api/cases/:id/attachments` | Get attachment attachment |
@@ -1468,8 +1468,8 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/offenses/:offenseId/attachments` | Get attachment attachment |
 | `GET` | `/api/offenses/:offenseId/kill-chain` | Get kill chain kill chain |
 | `GET` | `/api/offenses/:offenseId/logs` | Get log log |
-| `GET` | `/api/offenses/:offenseId/notes` | Get note note |
-| `POST` | `/api/offenses/:offenseId/notes` | Note note |
+| `GET` | `/api/offenses/:offenseId/notes` | The offense's comments (stored as offense notes), newest first, each with its author's name |
+| `POST` | `/api/offenses/:offenseId/notes` | Add a comment to the offense (stored as an offense note): content, optional title, noteType, priority, tags |
 | `GET` | `/api/offenses/:offenseId/timeline` | Get timeline timeline |
 | `POST` | `/api/offenses/bulk/acknowledge` | Acknowledge acknowledge |
 | `POST` | `/api/offenses/bulk/close` | Close close |
@@ -1734,8 +1734,8 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/siem/alerts/:id/acknowledge` | Acknowledge acknowledge |
 | `POST` | `/api/siem/alerts/:id/escalate` | Escalate escalate |
 | `POST` | `/api/siem/alerts/:id/feedback` | Feedback feedback |
-| `GET` | `/api/siem/alerts/:id/notes` | Get note note |
-| `POST` | `/api/siem/alerts/:id/notes` | Note note |
+| `GET` | `/api/siem/alerts/:id/notes` | The alert's comments (noteType "comment") and its history (the acknowledge, escalation and resolution rows), newest first |
+| `POST` | `/api/siem/alerts/:id/notes` | Add a comment to the alert ({ content }); stored with noteType "comment" |
 | `POST` | `/api/siem/alerts/:id/resolve` | Resolve resolve |
 | `GET` | `/api/siem/alerts/clustered` | Get clustered clustered |
 | `GET` | `/api/siem/alerts/sla/breaches` | Get breache breache |

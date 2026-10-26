@@ -46,6 +46,8 @@ import { AlertClusterView } from "@/components/AlertClusterView";
 import { alertRuleLabel, alertRuleHref, alertOffenseHref } from "@/lib/alertLinks";
 import { BULK_ALERT_MAX, retainVisibleSelection, selectAllWithin, allSelectableSelected } from "@/lib/alertSelection";
 import { formatDateTime } from "@/lib/clock";
+import { CommentThread } from "@/components/CommentThread";
+import { alertCommentThread, alertHistory } from "@/lib/commentThread";
 
 interface Alert {
   id: string;
@@ -378,10 +380,26 @@ export default function SIEMAlerts() {
   });
 
   // The open alert's notes — newest first from the route; fetched only while
-  // the details dialog shows that alert.
+  // the details dialog shows that alert. They are its Comments thread (rows of
+  // type "comment") and its history (every other row): one store, two lists.
   const { data: alertNotes = [] as AlertNote[], isLoading: notesLoading } = useQuery<AlertNote[]>({
     queryKey: [`/api/siem/alerts/${selectedAlert?.id}/notes`],
     enabled: isDetailOpen && !!selectedAlert,
+  });
+  const alertHistoryRows = alertHistory(alertNotes);
+
+  // POST /alerts/:id/notes stores a comment (noteType "comment"). The route
+  // existed and the page offered no way to call it.
+  const addAlertComment = useMutation({
+    mutationFn: ({ alertId, content }: { alertId: string; content: string }) =>
+      apiJson(`/api/siem/alerts/${alertId}/notes`, 'POST', { content }),
+    onSuccess: (_data, vars) => {
+      void queryClient.invalidateQueries({ queryKey: [`/api/siem/alerts/${vars.alertId}/notes`] });
+      toast({ title: "Comment added" });
+    },
+    onError: (err: any) => {
+      toast({ title: "Could not add the comment", description: err?.message || "Operation failed", variant: "destructive" });
+    },
   });
 
   const acknowledgeMutation = useMutation({
@@ -986,7 +1004,7 @@ export default function SIEMAlerts() {
           </PageContainer>
 
         <Dialog open={isDetailOpen} onOpenChange={setIsDetailOpen}>
-          <DialogContent className="max-w-2xl">
+          <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Alert Details</DialogTitle>
             </DialogHeader>
@@ -1023,15 +1041,25 @@ export default function SIEMAlerts() {
                     <div><span className="text-muted-foreground">Acknowledged:</span> {formatDateTime(selectedAlert.acknowledgedAt)}</div>
                   )}
                 </div>
+                {/* The alert's one Comments thread — read and add in one place.
+                    Keyed by the alert, so a draft never carries over to the next one. */}
+                <CommentThread
+                  key={selectedAlert.id}
+                  comments={alertCommentThread(alertNotes, userLabel)}
+                  onAdd={(content) => addAlertComment.mutateAsync({ alertId: selectedAlert.id, content })}
+                  isPosting={addAlertComment.isPending}
+                  isLoading={notesLoading}
+                  titleClassName="text-sm font-medium"
+                />
                 {/* The alert's own history: every acknowledge, escalation and
-                    resolution writes a note, and nothing on the page read them. */}
+                    resolution writes a row, and nothing on the page read them. */}
                 <div data-testid="alert-notes">
                   <h4 className="text-sm font-medium mb-1">History</h4>
-                  {alertNotes.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">{notesLoading ? "Loading…" : "No notes yet."}</p>
+                  {alertHistoryRows.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">{notesLoading ? "Loading…" : "Nothing has happened to this alert yet."}</p>
                   ) : (
                     <ul className="space-y-1 max-h-48 overflow-y-auto text-sm">
-                      {alertNotes.map((n) => (
+                      {alertHistoryRows.map((n) => (
                         <li key={n.id} className="flex items-start gap-2" data-testid="alert-note">
                           <Badge variant="outline" className="shrink-0 text-[10px]">{n.noteType.replace(/_/g, ' ')}</Badge>
                           <span className="flex-1 min-w-0">{n.content}</span>

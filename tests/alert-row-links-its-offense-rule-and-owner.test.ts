@@ -89,8 +89,11 @@ console.log("\n=== 2. the page renders what the row already carried ===");
 
   ok(/queryKey: \[`\/api\/siem\/alerts\/\$\{selectedAlert\?\.id\}\/notes`\],\s*enabled: isDetailOpen && !!selectedAlert,/.test(page),
     "the dialog reads GET /alerts/:id/notes while it is open");
-  ok(/data-testid="alert-notes"/.test(page) && /\{alertNotes\.map\(\(n\) => \(/.test(page) && /\{n\.noteType\.replace/.test(page),
-    "…and renders each note with its type, text, author and time");
+  // The comments among those rows are the dialog's Comments thread now
+  // (tests/notes-and-comments-are-one-thread.test.ts); the history lists the rest.
+  ok(/data-testid="alert-notes"/.test(page) && /const alertHistoryRows = alertHistory\(alertNotes\);/.test(page)
+     && /\{alertHistoryRows\.map\(\(n\) => \(/.test(page) && /\{n\.noteType\.replace/.test(page),
+    "…and renders each history row with its type, text, author and time");
 }
 
 console.log("\n=== 3. README ===");

@@ -6709,7 +6709,7 @@ paths:
     get:
       tags:
         - cases
-      summary: Get case by id
+      summary: "One case with its timeline (`activities`, the newest 200 of every kind), its Comments thread (`comments`, oldest first), evidence and linked tickets"
       operationId: get_api_cases_id
       responses:
         200:
@@ -6777,7 +6777,7 @@ paths:
     get:
       tags:
         - cases
-      summary: Get activitie activitie
+      summary: "The case's whole timeline, newest first (max 500), comments included"
       operationId: get_api_cases_id_activities
       responses:
         200:
@@ -6808,7 +6808,7 @@ paths:
     post:
       tags:
         - cases
-      summary: Activitie activitie
+      summary: "Add a comment to the case ({ content }); activityType defaults to \"comment\", and \"note\" — the old name for the same thing — is stored as \"comment\""
       operationId: post_api_cases_id_activities
       responses:
         200:
@@ -20069,7 +20069,7 @@ paths:
     get:
       tags:
         - offenses
-      summary: Get note note
+      summary: "The offense's comments (stored as offense notes), newest first, each with its author's name"
       operationId: get_api_offenses_offenseId_notes
       responses:
         200:
@@ -20100,7 +20100,7 @@ paths:
     post:
       tags:
         - offenses
-      summary: Note note
+      summary: "Add a comment to the offense (stored as an offense note): content, optional title, noteType, priority, tags"
       operationId: post_api_offenses_offenseId_notes
       responses:
         200:
@@ -24287,7 +24287,7 @@ paths:
     get:
       tags:
         - siem
-      summary: Get note note
+      summary: "The alert's comments (noteType \"comment\") and its history (the acknowledge, escalation and resolution rows), newest first"
       operationId: get_api_siem_alerts_id_notes
       responses:
         200:
@@ -24318,7 +24318,7 @@ paths:
     post:
       tags:
         - siem
-      summary: Note note
+      summary: "Add a comment to the alert ({ content }); stored with noteType \"comment\""
       operationId: post_api_siem_alerts_id_notes
       responses:
         200:

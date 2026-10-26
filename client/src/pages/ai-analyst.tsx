@@ -580,7 +580,7 @@ export default function AIAnalystPage() {
                       <span className="text-sm font-medium text-blue-800 dark:text-blue-200">AI Context Available</span>
                     </div>
                     <div className="text-xs text-blue-700 dark:text-blue-300 space-y-1">
-                      <div>• {aiNotes.length} case management notes available for analysis</div>
+                      <div>• {aiNotes.length} offense comments available for analysis</div>
                       <div>• Network hierarchy with {networkHierarchy?.assets?.length || 0} assets across {networkHierarchy?.segments?.length || 0} segments</div>
                       <div>• Historical offense patterns and investigation findings</div>
                     </div>

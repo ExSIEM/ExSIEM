@@ -55,7 +55,10 @@ console.log("\n=== 2. the state the key protects, and the navigation it covers =
   const page = read("client/src/pages/case-detail.tsx");
   ok(/const \[disposition, setDisposition\] = useState\("true_positive"\);\s*const \[notes, setNotes\] = useState\(""\);/.test(page),
     "the Resolve dialog keeps its disposition and notes in useState — which is why a remount, not a re-point, is needed");
-  ok(/const \[comment, setComment\] = useState\(""\);/.test(page), "…so does the comment draft");
+  // The draft lives in the Comments thread the page renders (one component for
+  // every analyst page) — a child of the keyed page, so the key resets it too.
+  const thread = read("client/src/components/CommentThread.tsx");
+  ok(/<CommentThread\b/.test(page) && /const \[draft, setDraft\] = useState\(""\);/.test(thread), "…so does the comment draft");
   ok(/setLocation\(`\/cases\/\$\{data\.taken\.id\}`\);/.test(page),
     "`t` on the case page navigates to the next case by setLocation — the route the key covers");
   const rfi = read("client/src/components/CaseInfoRequestPanel.tsx");

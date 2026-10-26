@@ -3631,6 +3631,12 @@ jobs:
       # and the offense page never refetched.
       - name: The offense page refreshes itself, and its feed carries the offense's own history
         run: npx tsx tests/offense-page-feeds-and-refreshes.test.ts
+      # Beta report: "Notes and comments on the analyst pages should be combined."
+      # The offense page had an "Add Note" feed (every note twice), the case page a
+      # separate "Add Comment" box under a timeline that mixed comments into status
+      # changes, the alert dialog a comment under "History" and no way to write one.
+      - name: Notes and comments are one Comments thread on the offense, case and alert pages (real routes, rendered thread)
+        run: npx tsx tests/notes-and-comments-are-one-thread.test.ts
       # The case PATCH never touched the linked offense, and the offense page's `r` resolved blind.
       - name: Settling a case can settle its offense in the same request, and offense `r` asks which conclusion
         run: npx tsx tests/case-settles-its-offense.test.ts

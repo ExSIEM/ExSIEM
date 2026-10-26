@@ -570,8 +570,8 @@ POST  /api/siem/alerts/:id/acknowledge    — acknowledge & self-assign (400 if 
 POST  /api/siem/alerts/:id/resolve        — resolve: { "resolution" (required), "rootCause"?, "isFalsePositive"? }
 POST  /api/siem/alerts/:id/escalate       — escalate: { "escalatedTo"?, "reason"? }
 POST  /api/siem/alerts/:id/feedback       — false-positive feedback loop
-GET   /api/siem/alerts/:id/notes          — analyst notes
-POST  /api/siem/alerts/:id/notes          — add note { "content" }
+GET   /api/siem/alerts/:id/notes          — the alert's comments (noteType "comment") and history (acknowledge / escalate / resolve rows), newest first
+POST  /api/siem/alerts/:id/notes          — add a comment { "content" } (stored with noteType "comment")
 GET   /api/siem/alerts/sla/metrics        — SLA compliance metrics
 GET   /api/siem/alerts/sla/breaches       — current SLA breaches
 ```
@@ -744,12 +744,12 @@ GET  /api/offenses/:offenseId/logs         — associated logs
 POST /api/offenses/:offenseId/ai-summary   — markdown risk assessment + recommended actions: { summary, generatedBy: "model"|"template", model, modelInvoked, cached }; the model is the incident_response assignment for the calling user, the template when none is usable
 ```
 
-**Notes** (analyst+ to write):
+**Comments** (analyst+ to write). An offense's comments are stored as *offense notes* — the paths below keep that name — and the offense page shows them as its Comments thread; notes and comments are the same thing.
 
 ```
-GET    /api/offenses/:offenseId/notes   — list (with resolved author names)
-POST   /api/offenses/:offenseId/notes   — add: { "content", "title"?, "noteType"?: "general|investigation|remediation|escalation|closure", "priority"?, "tags"?, "isPrivate"?, "aiAccessible"? }
-GET    /api/offense-notes/:id           — one note
+GET    /api/offenses/:offenseId/notes   — the offense's comments, newest first (with resolved author names)
+POST   /api/offenses/:offenseId/notes   — add a comment: { "content", "title"?, "noteType"?: "general|investigation|remediation|escalation|closure", "priority"?, "tags"?, "isPrivate"?, "aiAccessible"? }
+GET    /api/offense-notes/:id           — one comment
 PATCH  /api/offense-notes/:id           — edit (stamps editedBy)
 DELETE /api/offense-notes/:id           — delete
 ```
@@ -1037,7 +1037,7 @@ GET    /api/cases                       — list (filters below; X-Total-Count h
 POST   /api/cases                       — create (analyst+)
 GET    /api/cases/stats/summary         — counts by status/priority + live SLA-breach count
 GET    /api/cases/deleted               — recycle bin (admin; ?limit=200, max 500)
-GET    /api/cases/:id                   — case + timeline (activities) + evidence + ticketLinks
+GET    /api/cases/:id                   — case + timeline (activities) + comments + evidence + ticketLinks
 PATCH  /api/cases/:id                   — update fields/status/assignment/SLA (analyst+)
 DELETE /api/cases/:id                   — delete, snapshotted restorably (admin)
 POST   /api/cases/:id/restore           — restore a deleted case (admin)
@@ -1050,8 +1050,8 @@ POST   /api/cases/:id/restore           — restore a deleted case (admin)
 **Timeline & evidence:**
 
 ```
-GET    /api/cases/:id/activities              — timeline (newest first, max 500)
-POST   /api/cases/:id/activities              — add entry (analyst+): { "content" (required), "activityType"?: "comment" }
+GET    /api/cases/:id/activities              — timeline (newest first, max 500), comments included
+POST   /api/cases/:id/activities              — add a comment (analyst+): { "content" (required), "activityType"?: "comment" } — "note" is stored as "comment"
 GET    /api/cases/:id/evidence                — list evidence
 POST   /api/cases/:id/evidence                — attach (analyst+): { "title" (required), "evidenceType"?: "note", "description"?, "content"?, "source"? }
 DELETE /api/cases/:id/evidence/:evidenceId    — remove (admin)
@@ -1061,6 +1061,8 @@ POST   /api/cases/:id/ticket                  — { "provider": "jira" | "servic
 ```
 
 `evidenceType` values: `log_snippet`, `screenshot`, `file`, `ip_address`, `domain`, `hash`, `note`, `artifact`.
+
+**Comments:** a case's comments are its timeline rows of type `comment` — notes and comments are the same thing, so `POST /api/cases/:id/activities` with `"activityType": "note"` stores a `comment` (it used to store a `note`, which the case page then showed apart from the comments). `GET /api/cases/:id` answers them as `comments`: the newest 500, oldest first, read on their own so a comment never falls out of the thread behind the 200-row `activities` window. A `note` an API caller posted before this change — a person's words with no old/new value — is in `comments` too; the server's own `note` rows ("Case created: …", "Evidence removed: …", ticket sync) are not. `activities` and `GET /api/cases/:id/activities` are unchanged: the whole timeline, comments included.
 
 **Tickets:** `POST /api/cases/:id/ticket` answers `201 { "link": { provider, externalId, externalKey, url, lastStatus, lastCaseStatus, lastSyncedAt, lastSyncSource, lastError } }`, `409` when the case already has a ticket in that provider, `404` when no active integration of that provider exists, `502` when the provider refused. `GET /api/cases/:id` carries the same objects under `ticketLinks`. Status then flows both ways — see [Ticket status webhooks](#ticket-status-webhooks-jira--servicenow--case) and `docs/CONFIGURATION.md` → *Two-way ticketing*.
 
