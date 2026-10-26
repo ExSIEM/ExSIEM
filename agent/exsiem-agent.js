@@ -4268,8 +4268,9 @@ async function scanInventory() {
     const data = inventory.collectInventory();
 
     // Application-dependency (SCA) scan — only when enabled. Walks deployed
-    // code roots for lockfiles (no code execution, no installs). Bounded and
-    // never throws; a failure just yields an empty dependency list.
+    // code roots for lockfiles and Java archives (no code execution, no
+    // installs, nothing extracted). Bounded and never throws; a failure just
+    // yields an empty dependency list.
     let depResult = { dependencies: [], truncated: false, stats: {}, warnings: [], lockfiles: [] };
     let removedApps = [];
     if (config.enableDepScan) {
@@ -4308,6 +4309,10 @@ async function scanInventory() {
           dependencyCount: depResult.dependencies.length,
           dependenciesTruncated: !!depResult.truncated,
           depScanDurationMs: depResult.stats && depResult.stats.durationMs,
+          // Java archives read, and those with no pom.properties — which are
+          // reported as nothing rather than guessed at (exsiem-deps.js).
+          javaArchivesRead: depResult.stats && depResult.stats.archivesRead,
+          javaArchivesUnidentified: depResult.stats && depResult.stats.archivesUnidentified,
         } : {}),
       },
     });
@@ -5824,7 +5829,7 @@ async function main() {
   console.log(`  RegFIM   : ${PLATFORM === "win32" && config.enableFim && config.registryPaths.length > 0 ? `enabled (${config.registryPaths.length} keys, on the FIM interval)` : "disabled"}`);
   console.log(`  SCA      : ${config.enableSca && config.scaPolicies.length > 0 ? `enabled (${config.scaPolicies.length} policies, every ${config.scaIntervalSecs}s)` : "disabled"}`);
   console.log(`  Inventory: ${config.enableInventory ? `enabled (every ${config.inventoryIntervalSecs}s)` : "disabled"}`);
-  console.log(`  DepScan  : ${config.enableDepScan ? `enabled (lockfiles + installed packages${config.depScanPaths.length ? `, ${config.depScanPaths.length} roots` : ", default roots"})` : "disabled"}`);
+  console.log(`  DepScan  : ${config.enableDepScan ? `enabled (lockfiles + installed packages + Java archives${config.depScanPaths.length ? `, ${config.depScanPaths.length} roots` : ", default roots"})` : "disabled"}`);
   console.log(`  Rootcheck: ${config.enableRootcheck ? `enabled (every ${Math.round(rootcheckIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  ActiveRsp: ${config.enableActiveResponse ? `ENABLED (poll every ${Math.round(actionPollMs() / 1000)}s — privileged commands)` : "disabled"}`);
   console.log(`  Watchdog : ${config.enableWatchdog ? `ENABLED (re-registers the service if it is removed, every ${Math.round(watchdogIntervalMs() / 1000)}s)` : "disabled"}${config.uninstallToken ? " · local uninstall requires a token" : ""}`);

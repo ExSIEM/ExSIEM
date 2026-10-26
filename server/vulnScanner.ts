@@ -1061,7 +1061,8 @@ async function runAssetScanUnlocked(
 // ── Application-dependency (SCA) scan ─────────────────────────────────────────
 
 /**
- * A code dependency parsed from a lockfile (see agent/exsiem-deps.js).
+ * A code dependency parsed from a lockfile or a Java archive's pom.properties
+ * (see agent/exsiem-deps.js).
  * Carries its own OSV ecosystem — unlike OS packages, one host mixes many
  * (npm + PyPI + Go + …), so the ecosystem can't be derived from the OS.
  */

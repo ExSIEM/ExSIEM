@@ -102,7 +102,7 @@ matching one).
 | Host firewall monitor | `exsiem-fwmon` | firewall disabled / new inbound allow-rule | T1562, T1562.004 |
 | Cryptominer / resource hijack | `exsiem-cryptomine` | miner signatures + sustained-CPU-from-suspicious-path (low-FP) | T1496 |
 | Cloud / IMDS enrichment | `exsiem-cloudmeta` | AWS/GCP/Azure instance identity, IMDSv1 misconfig | — (enrichment) |
-| CVE / app-dependency SCA | `exsiem-deps` / `exsiem-inventory` | OS packages + lockfiles correlated vs OSV | — (vuln mgmt) |
+| CVE / app-dependency SCA | `exsiem-deps` / `exsiem-inventory` | OS packages + lockfiles + Java archives (pom.properties) correlated vs OSV | — (vuln mgmt) |
 | Configuration assessment | `exsiem-sca` | SCA policy compliance checks | — (compliance) |
 
 ### Response, reliability & operations
