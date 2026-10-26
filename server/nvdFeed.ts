@@ -412,6 +412,29 @@ export function storePythonRelease(identity: RegExpMatchArray, version: string):
   return `${v[1]}.${v[2]}.${field3 >> 8}`;
 }
 
+/**
+ * The release a python.org Python on Windows is. Its installer writes the
+ * release into the version's third field as micro × 1000 + level × 10 + serial
+ * (CPython's PCbuild/python.props, Field3Value: level 10 alpha, 11 beta, 12
+ * release candidate, 15 final — "3.5.2a1" is 2101), so the uninstall entry's
+ * DisplayVersion for Python 3.12.7 is "3.12.7150.0", for 3.13.0 "3.13.150.0",
+ * for 2.7.18 "2.7.18150". Compared as written, 3.12.7150 sat above every fix
+ * NVD names, and a python.org Python on Windows was never matched. A third
+ * field under 100 is not the encoding (no CPython micro release reaches 100)
+ * and is read as written — what another installer, or a Mac's application,
+ * reports. Null: an alpha, beta or release candidate, or a level the scheme
+ * does not have — undecided, its findings stand.
+ */
+export function pythonOrgRelease(version: string): string | null {
+  const v = String(version ?? "").trim();
+  const m = v.match(/^(\d+)\.(\d+)\.(\d+)(?:\.0)?$/);
+  if (!m || Number(m[3]) < 100) return v;
+  const field3 = Number(m[3]);
+  const micro = Math.floor(field3 / 1000), level = Math.floor((field3 % 1000) / 10), serial = field3 % 10;
+  if (level !== 15 || serial !== 0) return null;
+  return `${m[1]}.${m[2]}.${micro}`;
+}
+
 /** A Store or MSIX entry as what it is matched as: "Python (MSIX PythonSoftwareFoundation.Python.3.12)". */
 function msixTarget(name: string, version: string): InstallTarget | null {
   for (const entry of MSIX_PACKAGES) {
@@ -1039,6 +1062,11 @@ export function targetFor(sw: InstalledSoftware): InstallTarget | null {
   if (!named) return null;
   if (productKeyOf(named) === "oracle:jre") return javaTarget(named, String(sw.name ?? ""), version);
   if (ADOBE_TRACKED.has(productKeyOf(named))) return adobeTarget(named, version);
+  if (productKeyOf(named) === "python:python") {
+    const release = pythonOrgRelease(version);
+    if (release === null) return { label: named.label, cpes: [], version, unassessable: true };
+    return { label: named.label, cpes: cpesOf(named), version: release };
+  }
   const product = productForInstall(named, version);
   return { label: product.label, cpes: cpesOf(product), version };
 }

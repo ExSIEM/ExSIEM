@@ -1321,6 +1321,8 @@ jobs:
         run: npx tsx tests/a-macs-own-macos-release-is-matched-against-nvd.test.ts
       - name: 'Oracle Java is matched by its release line and update: Windows'' names recognised, 8.0.3810.9 read as 8u381, oracle:jre and oracle:jdk, an exact entry an inclusive upper bound within its line, the Performance Pack another build, one finding per line'
         run: npx tsx tests/oracle-java-is-matched-by-its-release-line.test.ts
+      - name: 'python.org''s Python on Windows is matched at the release its installer''s version encodes (3.12.7150.0 is 3.12.7; a pre-release undecided), where it used never to be matched'
+        run: npx tsx tests/python-org-python-on-windows-is-matched-at-its-own-release.test.ts
       - name: 'Adobe Acrobat and Reader are matched on their own track: the build''s third segment picks Continuous (acrobat_dc / acrobat_reader_dc) or Classic (acrobat / acrobat_reader), only that sw_edition''s entries apply, findings keep their names'
         run: npx tsx tests/adobe-acrobat-is-matched-on-its-own-track.test.ts
       - name: 'Zoom Workplace and Docker Desktop are matched under every CPE NVD files them under (workplace_desktop, meetings, zoom; desktop, docker_desktop), one finding per CVE; a plug-in or add-in is not its product; the reference''s product count is the store''s'

@@ -302,7 +302,9 @@ the product it updates, and a CVE NVD records for another platform's build is no
 filed against your laptop
 ([docs/CONFIGURATION.md](docs/CONFIGURATION.md#installed-software-on-windows-and-macos-nvd)).
 A Mac's own macOS release is matched as well, not only its applications;
-Oracle Java by its release line and update; Adobe Acrobat and Reader on
+Oracle Java by its release line and update; python.org's Python on Windows at
+the release its installer's version encodes (`3.12.7150.0` is 3.12.7, where it
+used never to be matched); Adobe Acrobat and Reader on
 their own track, Continuous or Classic; and Zoom Workplace and Docker Desktop
 under every CPE NVD files them under
 ([what each install is matched as](docs/CONFIGURATION.md#what-each-install-is-matched-as)).

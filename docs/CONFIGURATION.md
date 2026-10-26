@@ -1918,6 +1918,17 @@ installed version, and the version the fix lands in where NVD names one.
   no finding is raised from it, and none of the OS's findings is resolved on
   that scan. A Windows host's OS is assessed by its missing updates, through
   MSRC (the `windows-update` source), not here.
+- **python.org's Python on Windows, at its release.** The python.org installer
+  writes the release into its version's third field as
+  `micro × 1000 + level × 10 + serial` (CPython's `PCbuild/python.props`: level 10
+  alpha, 11 beta, 12 release candidate, 15 final), so the uninstall entry for
+  Python 3.12.7 says `3.12.7150.0`, 3.13.0 `3.13.150.0`, and 2.7.18 `2.7.18150`.
+  Compared as written, `3.12.7150` sat above every fix NVD names, and a python.org
+  Python on Windows was never matched. It is read as its release (`3.12.7`); an
+  alpha, beta or release candidate is undecided (its findings stand). A third
+  field under 100 is no encoding — no CPython micro release reaches 100 — and is
+  read as written: what another installer, or a Mac's application, reports. The
+  Store's Python is matched by its package (below).
 - **Oracle Java, by its release line.** Windows names the JRE `Java 8 Update
   381` (DisplayVersion `8.0.3810.9` — the update ×10, then the build) and the
   JDK `Java(TM) SE Development Kit 17.0.9 (64-bit)` (`17.0.9.0`); the name
