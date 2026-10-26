@@ -23,6 +23,10 @@
 import { existsSync, readFileSync, readdirSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+// The rules live in one place, shared with tools/check-release-zip.mjs, which
+// applies them to a zip before it is sent — so the checkout and the zip are
+// held to the same list.
+import { pathsIn, copySources, copySourceFound, DOCKERFILES } from "../tools/lib/release-tree.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;
@@ -31,38 +35,14 @@ function ok(cond: unknown, msg: string) {
   if (cond) { passed++; console.log(`  ✓ ${msg}`); } else { failed++; fails.push(msg); console.log(`  ✗ FAIL: ${msg}`); }
 }
 
-// A repository path in a command: a top-level source directory, then a file
-// with a code or script extension. Not when it follows "/", "$", "{" or "." —
-// "$INSTALL_DIR/tools/x.cjs" or "./dist/…" is a path somewhere else.
-const TOP = "tests|tools|scripts|deploy|agent|agent-addons|packaging|server|client|shared|docker|bench|art-runner|go-processor|migrations";
-const PATH_RE = new RegExp(`(?<![\\w$./{-])((?:${TOP})/[\\w./@+-]+\\.(?:ts|tsx|mts|mjs|cjs|js|sh|py|ps1|go|sql))\\b`, "g");
-const pathsIn = (text: string): string[] => [...text.matchAll(PATH_RE)].map((m) => m[1]).filter((p) => !/[*$]/.test(p));
-
-/** The COPY sources of a Dockerfile (not --from stages), each a path or a glob. */
-function copySources(dockerfile: string): string[] {
-  const out: string[] = [];
-  for (const raw of dockerfile.split("\n")) {
-    const line = raw.trim();
-    if (!/^COPY\s/i.test(line) || /--from=/i.test(line)) continue;
-    const args = line.replace(/^COPY\s+/i, "").split(/\s+/).filter((a) => !a.startsWith("--"));
-    out.push(...args.slice(0, -1));   // the last argument is the destination
-  }
-  return out;
-}
 /** The paths, of those given, that are not in the tree. */
 const missingFrom = (paths: string[]): string[] => paths.filter((p) => !existsSync(join(ROOT, p)));
-const globMatches = (dir: string, pattern: string): boolean => {
-  const re = new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`);
-  try { return readdirSync(dir).some((n) => re.test(n)); } catch { return false; }
-};
 /** Whether a COPY source exists in the repository root or the Dockerfile's own directory (its build context). */
 function copySourceExists(src: string, dockerfileDir: string): boolean {
-  const clean = src.replace(/\/$/, "");
-  for (const base of [ROOT, join(ROOT, dockerfileDir)]) {
-    if (clean.includes("*") || clean.includes("?")) { if (globMatches(join(base, dirname(clean)), clean.split("/").pop()!)) return true; }
-    else if (existsSync(join(base, clean))) return true;
-  }
-  return false;
+  return copySourceFound(src, dockerfileDir, {
+    exists: (p: string) => existsSync(join(ROOT, p)),
+    listDir: (d: string) => { try { return readdirSync(join(ROOT, d)); } catch { return null; } },
+  });
 }
 
 /** A Dockerfile's COPY sources that are in neither the repository root nor its own directory. */
@@ -110,7 +90,7 @@ console.log("\n2. every file the workflows and package scripts run is in the tre
 
 console.log("\n3. every file a Dockerfile copies is in the tree");
 {
-  const dockerfiles = ["Dockerfile", "Dockerfile.art-runner", "deploy/Dockerfile", "deploy/Dockerfile.ai-service", "go-processor/Dockerfile"].filter((f) => existsSync(join(ROOT, f)));
+  const dockerfiles = DOCKERFILES.filter((f) => existsSync(join(ROOT, f)));
   const missing: string[] = [];
   let n = 0;
   for (const f of dockerfiles) {

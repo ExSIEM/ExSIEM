@@ -1489,6 +1489,8 @@ jobs:
         run: npx tsx tests/exsiem-label-policy.test.ts
       - name: 'Every file the workflows, the package scripts and the Dockerfiles run or copy is in the tree (a truncated archive fails here, naming what is missing, not as 389 broken steps)'
         run: npx tsx tests/every-file-ci-and-the-package-scripts-run-is-in-the-tree.test.ts
+      - name: 'A cut-off release zip is caught before it is sent (tools/check-release-zip.mjs: the 2.1399.0 zip lacked 563 of 2,701 files after re-packing)'
+        run: npx tsx tests/a-cut-off-release-zip-is-caught-before-it-is-sent.test.ts
       - name: SAML session shape (SAML principal carries claims.sub + expires_at so SSO sessions authenticate, not 401)
         run: npx tsx tests/saml-session-shape.test.ts
       - name: OIDC account-takeover guard (SSO can't rebind a password account by email; unverified IdP email refused)
