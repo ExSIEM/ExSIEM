@@ -254,7 +254,13 @@ wire, in the background, smallest first) shortly after the manager first starts,
 so Linux detection is ready when your first agent registers rather than starting
 its first download then. **Vulnerability Overview → Vulnerability data** says how far
 it has got and when each archive was last refreshed; until a distribution has
-finished, its hosts are checked online as before. Budget the disk
+finished, its hosts are checked online as before. A Red Hat, SUSE or openSUSE host
+is matched against its own release's advisories (RHEL 9's, SLES 15 SP5's, Leap
+15.5's), not every release its vendor publishes — the vendor-wide match flagged
+fully patched hosts with other releases' fixes
+([why](docs/CONFIGURATION.md#which-hosts-the-vulnerability-scanner-can-assess)) — and
+a mirror narrowed to one release (`OSV_MIRROR_ECOSYSTEMS=Red Hat:enterprise_linux:9`)
+answers that release's hosts. Budget the disk
 ([docs/CONFIGURATION.md](docs/CONFIGURATION.md#the-local-vulnerability-data-mirror)
 has the sizes), set `OSV_MIRROR_ENABLED=false` to switch it off, and on an
 air-gapped install (`--offline`) nothing is fetched — copy the archives to

@@ -45,7 +45,7 @@ section("1. Red Hat Enterprise Linux is assessed; its rebuilds are not quietly m
   eq(mapOsToEcosystem("Red Hat Enterprise Linux Server release 7.9"), "Red Hat", "…including the older product name");
   eq(mapOsToEcosystem("rhel 8"), "Red Hat", "…and the short form the agent sometimes reports");
   ok(!String(mapOsToEcosystem("Red Hat Enterprise Linux 9.3")).includes(":"),
-    "the ecosystem has no release suffix — Red Hat's advisories key on the package NVR, unlike Ubuntu's and Debian's");
+    "the ecosystem is the family, with no release suffix — the host's own release (RHEL 9's mainline entries) is matched apart, by hostReleaseOf");
 
   for (const os of ["CentOS Linux release 7.9.2009 (Core)", "CentOS Stream 9",
     "Oracle Linux Server 8.9", "Amazon Linux 2", "Amazon Linux release 2023", "Fedora Linux 39 (Server Edition)"]) {

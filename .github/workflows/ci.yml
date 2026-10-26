@@ -3581,6 +3581,10 @@ jobs:
         run: npx tsx tests/osv-mirror-sync.test.ts
       - name: 'Linux findings name each CVE once (a USN or DSA that only bundles per-CVE records is not a second finding) and kernel CVEs need the kernel that runs (no headers of a foreign kernel: containers, WSL2); a mirror trimmed under older rules is read again once'
         run: npx tsx tests/linux-findings-without-duplicates-or-a-foreign-kernel.test.ts
+      - name: 'A Red Hat, SUSE or openSUSE host is matched against its own release (RHEL 9 mainline, SLES 15 SP5''s products and modules, Leap 15.5), not every release its vendor publishes: a patched host is not flagged through another release''s fix, and the fix named is its own (OSV''s own records, online and from the mirror)'
+        run: npx tsx tests/rhel-suse-and-opensuse-hosts-are-matched-against-their-own-release.test.ts
+      - name: 'A mirror narrowed to one release (OSV_MIRROR_ECOSYSTEMS=Red Hat:enterprise_linux:9, openSUSE:Leap 15.6) answers that release''s hosts, offline; SUSE and RHEL 10 need the family'
+        run: npx tsx tests/a-mirror-narrowed-to-one-release-answers-that-releases-hosts.test.ts
       - name: 'An agent''s npm, PyPI, Maven, Go, RubyGems, Packagist, crates.io and NuGet dependencies are assessed from the mirror with no network (OSV''s own records; SEMVER ranges and registry version lists kept; canonical names; auto mode mirrors what the fleet reports)'
         run: npx tsx tests/dependency-scans-work-offline-from-the-mirror.test.ts
       - name: Local OSV mirror — a scan answered locally gives the findings the online lookup would, and falls back online when it cannot

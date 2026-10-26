@@ -1998,14 +1998,39 @@ report's *Coverage and method* section names the gap.
 |---|---|---|
 | Ubuntu, Debian, Alpine | assessed | OSV, keyed by source package and release (`Ubuntu:22.04`, `Debian:12`, `Alpine:v3.18`) — answered from the manager's own mirror where it holds the release (see [the local vulnerability data mirror](#the-local-vulnerability-data-mirror)), from `api.osv.dev` otherwise. |
 | Rocky Linux, AlmaLinux | assessed | OSV, keyed by major release. |
-| openSUSE, SUSE | assessed | OSV. |
-| Red Hat Enterprise Linux | assessed | OSV carries Red Hat's own advisories, keyed by package NVR (no release suffix). |
+| openSUSE, SUSE | assessed | OSV, matched against the host's **own release** (below): `openSUSE:Leap 15.5`, `openSUSE:Leap Micro 5.5`, `openSUSE:Tumbleweed`; for SLES, SLED, SLES for SAP and SLE HPC every product and module of the host's service pack (`SUSE:Linux Enterprise Module for Basesystem 15 SP5`, `SUSE:Linux Enterprise Server 15 SP5-LTSS`, …) and SUSE Manager's client tools for its major release; SLE Micro and SUSE Linux Micro by their own release. |
+| Red Hat Enterprise Linux | assessed | OSV carries Red Hat's own advisories. A host is matched against its **major release's mainline** entries only (below): `Red Hat:enterprise_linux:9::appstream`, `::baseos`, `::crb`, … — RHEL 10 files each minor release apart (`Red Hat:enterprise_linux:10.0`, `10.1`, …), all of which are RHEL 10's. |
 | Windows | assessed differently | No OSV package ecosystem. Missing security updates are collected and mapped to CVEs through MSRC, and installed software is matched against NVD by CPE — see the sections above and below. |
 | CentOS | **not assessed** | No OSV ecosystem of its own. Its packages are deliberately **not** matched against Red Hat's advisories: the build strings differ, and a wrong fixed-in version is worse than an honest gap. |
 | Oracle Linux | **not assessed** | Publishes its own ELSA advisories, which OSV does not carry. |
 | Amazon Linux | **not assessed** | Publishes ALAS advisories, which OSV does not carry. |
 | Fedora | **not assessed** | Not carried by OSV. |
 | macOS | assessed differently | No OSV ecosystem. Installed applications are matched against NVD by CPE — see the section below. |
+
+**Red Hat, SUSE and openSUSE hosts are matched against their own release.** OSV
+files these three vendors' advisories under one family name per vendor, with every
+release beneath it (`openSUSE:Leap 15.5` beside `openSUSE:Tumbleweed`; about twenty
+SUSE products and modules per service pack; RHEL 8, 9 and 10, their EUS/AUS/E4S/TUS
+streams, and other Red Hat products — JBoss, OpenShift, Satellite — under `Red Hat`).
+The scan used to read every entry of the family, so a package was "affected" when it
+sat below **any** release's fix. Measured on OSV's own archives, a host already
+carrying its own release's fix for an advisory was still flagged on 439 of RHEL 9's
+40,823 advisory/package pairs, 1,491 of RHEL 8's 63,286, 23 of SLES 15 SP5's and 18
+of Leap 15.5's — RHEL 9's fixed `java-11-openjdk 1:11.0.24.0.8-2.el9` because RHEL
+8's fix is `…-3.el8`. A host fully updated to its release's newest builds was flagged
+by thousands of advisories that do not list its release at all (RHEL 10's newer
+builds, OpenShift's `python-urllib3`, Leap 16.0's), and an unpatched RHEL 9 host was
+told to install RHEL 8's build in 1,677 cases. Now an advisory's hit is checked
+against the host's own release, read from its OS string (`Red Hat Enterprise Linux
+9.4`, `SUSE Linux Enterprise Server 15 SP5`, `openSUSE Leap 15.5`), and the fix named
+is that release's. An advisory with **no entry for the host's release does not
+apply to it** — the same answer a release-keyed ecosystem gives an Ubuntu or Debian
+host. The cost is the same as there: a host on a release that has reached its end of
+life (openSUSE Leap 15.5) gets no finding for an advisory published after its last
+update, because the advisory no longer names it. A RHEL host is read as mainline —
+an EUS subscription is not visible in the OS string — and an OS string that names no
+release this can read (`openSUSE Slowroll`) is matched against the whole family, as
+before.
 
 Application dependencies are matched on **any** operating system: the
 lockfile's ecosystem (npm, PyPI, Maven, Go, RubyGems, Packagist, crates.io,
@@ -2200,10 +2225,16 @@ npm's count is mostly OSV's malicious-package records (`MAL-…`), each of which
 affects every version of a package that should not be installed at all. npm and
 PyPI together came to 304 MB of PostgreSQL, indexes included.
 
-`auto` mirrors Red Hat and SUSE as whole families (a Red Hat host is identified as
-`Red Hat` with no product line to narrow it by), which is most of the entries
-above; set `OSV_MIRROR_ECOSYSTEMS` yourself (`Red Hat:enterprise_linux:9`) to keep
-only the lines you run.
+`auto` mirrors Red Hat, SUSE and openSUSE as whole families, which is most of the
+entries above. To keep only the releases you run, set `OSV_MIRROR_ECOSYSTEMS`
+yourself: `Red Hat:enterprise_linux:9` (or `:8`, `:7`) answers RHEL 9 hosts, and
+`openSUSE:Leap 15.6` Leap 15.6 hosts. There is no narrower prefix for SUSE or RHEL
+10 — a SUSE service pack spans about twenty products and modules, and RHEL 10 files
+every minor release apart (`Red Hat:enterprise_linux:10.0`, `10.1`, …) — so a SLES
+or RHEL 10 host is answered from the mirror only when it holds the whole `SUSE` or
+`Red Hat` family, and online otherwise. This advice used not to work: a RHEL host's
+scan asked whether the mirror held all of `Red Hat`, so a mirror narrowed to RHEL 9
+never answered one, and an offline manager assessed nothing on it.
 
 ### What answers a scan
 
@@ -2214,7 +2245,9 @@ A host's scan is answered from the mirror when **all** of these hold, and goes t
 - the host's release (`Ubuntu:22.04`, `Debian:12`) was part of the last
   *completed* sync of its archive — a release added to the configuration is not
   trusted until it has been downloaded, so an empty table is never read as "no
-  vulnerabilities";
+  vulnerabilities". A Red Hat or openSUSE host's release is its family (`Red Hat`,
+  `openSUSE`) or the release's own prefix (`Red Hat:enterprise_linux:9`,
+  `openSUSE:Leap 15.5`); a SUSE or RHEL 10 host's is the family;
 - the archive finished its sync within `OSV_MIRROR_MAX_AGE_HOURS` — or the manager
   is offline, where an old archive beats none and the log names its age.
 

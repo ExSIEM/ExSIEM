@@ -44,6 +44,7 @@ import {
   type AffectedRow, type AdvisoryRow, type MirrorStateRow,
 } from "./osvMirrorStore";
 import { archiveForEcosystem, configuredCovers, ecosystemMatchesPrefix, readOsvMirrorConfig, type OsvMirrorConfig } from "./osvMirrorConfig";
+import type { HostRelease } from "./vulnScanner";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("osv-mirror");
@@ -75,12 +76,19 @@ export type MirrorDecision =
   | { use: true; scheme: VersionScheme; asOf: Date; stale: boolean }
   | { use: false; reason: string };
 
-/** Pure: may the mirror answer a scan for this ecosystem right now? */
+/**
+ * Pure: may the mirror answer a scan for this ecosystem right now? `release` is
+ * the host's own release inside a vendor-wide ecosystem (vulnScanner
+ * hostReleaseOf): a mirror narrowed to that release's prefixes — a Red Hat host
+ * asks for "Red Hat", and a mirror holding only "Red Hat:enterprise_linux:9"
+ * holds all of a RHEL 9 host's entries — answers it as the whole family would.
+ */
 export function decideMirrorUse(
   config: Pick<OsvMirrorConfig, "enabled" | "maxAgeHours" | "offline">,
   states: readonly Pick<MirrorStateRow, "archive" | "syncedAt" | "prefixes">[],
   ecosystem: string,
   now: Date,
+  release: Pick<HostRelease, "label" | "prefixes"> | null = null,
 ): MirrorDecision {
   if (!config.enabled) return { use: false, reason: "the mirror is switched off (OSV_MIRROR_ENABLED=false)" };
   const scheme = schemeForEcosystem(ecosystem);
@@ -88,7 +96,10 @@ export function decideMirrorUse(
   const archive = archiveForEcosystem(ecosystem).toLowerCase();
   const state = states.find((s) => s.archive.toLowerCase() === archive);
   if (!state || !state.syncedAt) return { use: false, reason: `the ${archiveForEcosystem(ecosystem)} archive has not finished its first sync` };
-  if (!configuredCovers(state.prefixes, ecosystem)) return { use: false, reason: `${ecosystem} was not part of the last completed ${archiveForEcosystem(ecosystem)} sync` };
+  const releaseHeld = !!release?.prefixes?.length && release.prefixes.every((p) => configuredCovers(state.prefixes, p));
+  if (!configuredCovers(state.prefixes, ecosystem) && !releaseHeld) {
+    return { use: false, reason: `${ecosystem}${release ? ` (nor all of ${release.label})` : ""} was not part of the last completed ${archiveForEcosystem(ecosystem)} sync` };
+  }
   const ageMs = now.getTime() - state.syncedAt.getTime();
   const stale = ageMs > config.maxAgeHours * 3_600_000;
   if (stale && !config.offline) return { use: false, reason: `the ${archiveForEcosystem(ecosystem)} mirror is older than ${config.maxAgeHours} h` };
@@ -154,6 +165,8 @@ async function states(now: number): Promise<MirrorStateRow[]> {
 export interface LookupOptions {
   now?: Date;
   config?: OsvMirrorConfig;
+  /** The host's own release inside a vendor-wide ecosystem (decideMirrorUse). */
+  release?: Pick<HostRelease, "label" | "prefixes"> | null;
 }
 
 /**
@@ -169,7 +182,7 @@ export async function lookupMirror(
     const config = options.config ?? readOsvMirrorConfig();
     if (!config.enabled) return null;
     const now = options.now ?? new Date();
-    const decision = decideMirrorUse(config, await states(now.getTime()), ecosystem, now);
+    const decision = decideMirrorUse(config, await states(now.getTime()), ecosystem, now, options.release ?? null);
     if (!decision.use) return null;
 
     // Names are read a slice at a time and only the entries of advisories that HIT

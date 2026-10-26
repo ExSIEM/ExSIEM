@@ -42,10 +42,10 @@ const vulnLog = createChildLogger("vuln-scanner");
  * was imported statically). A mirror that cannot be loaded answers nothing, so the scan asks
  * api.osv.dev exactly as it did before there was a mirror.
  */
-async function lookupMirrorIfAvailable(ecosystem: string, candidates: ReadonlyArray<{ name: string; version: string }>): Promise<MirrorAnswer | null> {
+async function lookupMirrorIfAvailable(ecosystem: string, candidates: ReadonlyArray<{ name: string; version: string }>, release: HostRelease | null = null): Promise<MirrorAnswer | null> {
   try {
     const { lookupMirror } = await import("./osvMirrorLookup");
-    return await lookupMirror(ecosystem, candidates);
+    return await lookupMirror(ecosystem, candidates, { release });
   } catch (err) {
     vulnLog.debug(`OSV mirror unavailable, asking api.osv.dev: ${err instanceof Error ? err.message : String(err)}`);
     return null;
@@ -227,6 +227,116 @@ export function osvCoverage(os: string | null | undefined): OsvCoverage {
     return { covered: false, ecosystem: null, reason: "Fedora advisories are not carried by OSV" };
   }
   return { covered: false, ecosystem: null, reason: `no OSV package ecosystem is known for "${String(os).slice(0, 80)}"` };
+}
+
+/**
+ * The host's own release inside a vendor-wide ecosystem. Ubuntu, Debian,
+ * Alpine, Rocky and Alma are already queried by release ("Ubuntu:22.04"). Three
+ * vendors are not, because OSV files every release beneath the vendor's name in
+ * a shape no one prefix can pick out:
+ *   openSUSE  "openSUSE:Leap 15.5", "openSUSE:Leap Micro 5.5", "openSUSE:Tumbleweed";
+ *   SUSE      one ecosystem per product and module of a service pack —
+ *             "SUSE:Linux Enterprise Module for Basesystem 15 SP5",
+ *             "SUSE:Linux Enterprise Server 15 SP5-LTSS", … about twenty for 15 SP5;
+ *   Red Hat   "Red Hat:enterprise_linux:9::appstream" (RHEL 9 and before, per
+ *             repository), "Red Hat:enterprise_linux:10.2" (RHEL 10, per minor),
+ *             the minor-pinned EUS/AUS/E4S/TUS streams, and other products
+ *             entirely — JBoss, OpenShift, Satellite, Hummingbird.
+ * Every one of those entries used to apply to every host of the vendor, so a
+ * package was "affected" when it sat below ANY release's fix. Measured on OSV's
+ * own archives, a host carrying exactly its own release's fix was still flagged
+ * on 0.5 % of RHEL 9's advisory/package pairs, 1.4 % of RHEL 8's and 0.4 % of
+ * openSUSE Leap 15.5's — RHEL 9's fixed java-11-openjdk 1:11.0.24.0.8-2.el9
+ * because RHEL 8's fix is …-3.el8 — and an unpatched host could be told to
+ * install another release's build.
+ *
+ * Null when the OS string does not name a release this can read: the scan then
+ * reads the whole family, as before. A RHEL host is read as mainline: an EUS
+ * subscription is not visible in the OS string, and EUS fixes are their own
+ * stream. Pure.
+ */
+export interface HostRelease {
+  /** What the scan's log names. */
+  label: string;
+  /** Whether an advisory entry's ecosystem is this host's release. */
+  matches: (entryEcosystem: string) => boolean;
+  /**
+   * The mirror prefixes (OSV_MIRROR_ECOSYSTEMS) that hold every entry of this
+   * release, where there are any: a mirror narrowed to them answers this host
+   * (decideMirrorUse). None for a SUSE service pack (about twenty products and
+   * modules each) or RHEL 10 (one ecosystem per minor release): those hosts are
+   * answered locally only by a mirror holding the whole family.
+   */
+  prefixes?: readonly string[];
+}
+
+export function hostReleaseOf(os: string | null | undefined): HostRelease | null {
+  const s = String(os ?? "");
+  const family = mapOsToEcosystem(s);
+  const exactly = (want: string): HostRelease => ({ label: want, matches: (e) => e === want, prefixes: [want] });
+  if (family === "openSUSE") {
+    let m = s.match(/\bopensuse\s+leap\s+micro\s+(\d+\.\d+)\b/i);
+    if (m) return exactly(`openSUSE:Leap Micro ${m[1]}`);
+    m = s.match(/\bopensuse\s+leap\s+(\d+\.\d+)\b/i);
+    if (m) return exactly(`openSUSE:Leap ${m[1]}`);
+    if (/\bopensuse\s+tumbleweed\b/i.test(s)) return exactly("openSUSE:Tumbleweed");
+    return null;
+  }
+  if (family === "SUSE") {
+    // SLE Micro 5.x and its successor SUSE Linux Micro 6.x number their own
+    // releases; SUSE Manager's client tools for SLE Micro 5 serve every 5.x.
+    let m = s.match(/\bsuse\s+linux\s+(enterprise\s+)?micro\s+(\d+)\.(\d+)\b/i);
+    if (m) {
+      const name = `Linux ${m[1] ? "Enterprise " : ""}Micro`;
+      const micro = new RegExp(`^SUSE:${name}(?: Extras)? ${m[2]}\\.${m[3]}$`);
+      const tools = new RegExp(`^SUSE:(?:Manager Client Tools for SLE Micro ${m[2]}|Multi Linux Manager Tools SLE-Micro-${m[2]})$`);
+      return { label: `SUSE:${name} ${m[2]}.${m[3]}`, matches: (e) => micro.test(e) || tools.test(e) };
+    }
+    // Server, Desktop, for SAP Applications, High Performance Computing … 15 SP5:
+    // every SUSE product and module of that service pack, with its -LTSS, -ESPOS
+    // and -BCL support streams (an SP's updates continue under LTSS once general
+    // support ends) — not -TERADATA, the build SUSE makes for Teradata's
+    // appliances — and SUSE Manager's client tools, which are published once
+    // for every service pack of a major release. The service pack follows the
+    // major release; the kernel release the agent appends after it is not one.
+    m = s.match(/\bsuse\s+linux\s+enterprise\b[^\d]*?\b(1[1-9])(?:\s+sp(\d+))?\b/i);
+    if (m) {
+      const sp = `${m[1]}${m[2] ? ` SP${m[2]}` : ""}`;
+      const pack = new RegExp(`^SUSE:.+ ${sp}(?:-(?:LTSS|ESPOS|BCL))?$`);
+      const tools = new RegExp(`^SUSE:(?:Manager Client Tools ${m[1]}|Multi Linux Manager Tools SLE-${m[1]})$`);
+      return { label: `SUSE ${sp}`, matches: (e) => pack.test(e) || tools.test(e) };
+    }
+    return null;
+  }
+  if (family === "Red Hat") {
+    const m = s.match(/\b(?:red\s+hat\s+enterprise\s+linux(?:\s+(?:server|workstation|client|computenode))?|rhel)\s*(\d+)(?:\.\d+)?\b/i);
+    if (!m) return null;
+    const major = m[1];
+    const mainline = new RegExp(`^Red Hat:enterprise_linux:${major}(?:::.+|\\.\\d+)?$`);
+    // RHEL 9 and before are "…:9::<repository>", all under one prefix; RHEL 10's
+    // "…:10.2" is not under "…:10" (a prefix extends past a colon).
+    return { label: `Red Hat:enterprise_linux:${major}`, matches: (e) => mainline.test(e), ...(Number(major) <= 9 ? { prefixes: [`Red Hat:enterprise_linux:${major}`] } : {}) };
+  }
+  return null;
+}
+
+/**
+ * Whether one advisory affects `version` of `packageName` in the host's own
+ * release: an entry for the package in that release lists the version or has a
+ * range containing it. An advisory with no entry for the release does not
+ * affect it — the same answer a release-keyed ecosystem ("Ubuntu:22.04") gives.
+ */
+function affectsHostRelease(vuln: any, ecosystem: string, packageName: string, version: string, release: HostRelease): boolean {
+  const scheme = schemeForEcosystem(ecosystem);
+  if (!scheme) return true;
+  const want = canonicalPackageName(ecosystem, packageName).toLowerCase();
+  for (const a of Array.isArray(vuln?.affected) ? vuln.affected : []) {
+    if (!release.matches(String(a?.package?.ecosystem ?? ""))) continue;
+    if (canonicalPackageName(ecosystem, String(a?.package?.name ?? "")).toLowerCase() !== want) continue;
+    if (Array.isArray(a?.versions) && a.versions.includes(version)) return true;
+    if (versionInRanges(scheme, version, Array.isArray(a?.ranges) ? a.ranges : [])) return true;
+  }
+  return false;
 }
 
 // ── CVSS v3 vector parsing ───────────────────────────────────────────────────
@@ -481,13 +591,14 @@ function extractSeverity(vuln: any): { severity: VulnMatch["severity"]; cvssScor
  * has no release ("Red Hat", "openSUSE") or the advisory has no entry for it,
  * the base-name match remains the fallback — and when the host's release IS
  * listed but has no fix yet, that is the answer: null, not another release's.
+ * For those three vendors the host's release is `release` (hostReleaseOf).
  */
-function extractFixedIn(vuln: any, ecosystem: string, packageName: string, installedVersion?: string): string | null {
+function extractFixedIn(vuln: any, ecosystem: string, packageName: string, installedVersion?: string, release?: HostRelease | null): string | null {
   // The fix in the installed version's OWN line first. An advisory that fixes
   // several release lines carries one range each (qs: 6.10.3, 6.9.7, … 6.7.3),
   // and "the first fixed event" told a qs 6.7.0 host to install 6.10.3 — a
   // major upgrade it does not need, where 6.7.3 is the fix in its line.
-  const own = installedVersion ? fixedInContainingRange(vuln, ecosystem, packageName, installedVersion) : undefined;
+  const own = installedVersion ? fixedInContainingRange(vuln, ecosystem, packageName, installedVersion, release) : undefined;
   if (own !== undefined) return own;
   const ecoLower = ecosystem.toLowerCase();
   const ecoBase = ecoLower.split(":")[0];
@@ -508,7 +619,7 @@ function extractFixedIn(vuln: any, ecosystem: string, packageName: string, insta
     const affEco = String(affected?.package?.ecosystem ?? "").toLowerCase();
     const affName = String(affected?.package?.name ?? "");
     if (canonicalPackageName(ecosystem, affName).toLowerCase() !== pkgLower) continue;
-    if (affEco === ecoLower || affEco.startsWith(`${ecoLower}:`)) {
+    if (release ? release.matches(String(affected?.package?.ecosystem ?? "")) : (affEco === ecoLower || affEco.startsWith(`${ecoLower}:`))) {
       sawRelease = true;
       const fixed = firstFixed(affected);
       if (fixed) return fixed;
@@ -527,7 +638,7 @@ function extractFixedIn(vuln: any, ecosystem: string, packageName: string, insta
  * only lists) or the ecosystem has no ordering — the caller then falls back to
  * the first fixed event.
  */
-function fixedInContainingRange(vuln: any, ecosystem: string, packageName: string, version: string): string | null | undefined {
+function fixedInContainingRange(vuln: any, ecosystem: string, packageName: string, version: string, release?: HostRelease | null): string | null | undefined {
   const scheme = schemeForEcosystem(ecosystem);
   if (!scheme || !version) return undefined;
   const ecoLower = ecosystem.toLowerCase();
@@ -535,9 +646,13 @@ function fixedInContainingRange(vuln: any, ecosystem: string, packageName: strin
   const want = canonicalPackageName(ecosystem, packageName).toLowerCase();
   const entries = (Array.isArray(vuln?.affected) ? vuln.affected : []).filter((a: any) =>
     canonicalPackageName(ecosystem, String(a?.package?.name ?? "")).toLowerCase() === want);
-  const release = entries.filter((a: any) => { const e = String(a?.package?.ecosystem ?? "").toLowerCase(); return e === ecoLower || e.startsWith(`${ecoLower}:`); });
+  const own = entries.filter((a: any) => {
+    const raw = String(a?.package?.ecosystem ?? ""); const e = raw.toLowerCase();
+    return release ? release.matches(raw) : (e === ecoLower || e.startsWith(`${ecoLower}:`));
+  });
   const family = entries.filter((a: any) => String(a?.package?.ecosystem ?? "").toLowerCase().split(":")[0] === ecoBase);
-  for (const group of [release, family]) {
+  // With the host's release known, another release's range never names the fix.
+  for (const group of release ? [own] : [own, family]) {
     for (const a of group) {
       for (const range of Array.isArray(a?.ranges) ? a.ranges : []) {
         if (!versionInRanges(scheme, version, [range])) continue;
@@ -589,6 +704,8 @@ export interface PackageScanOutcome {
    * or api.osv.dev. A mirror answer carries the moment its archive was last synced.
    */
   via?: "mirror" | "online";
+  /** Hits whose every entry for the package is another release's (hostReleaseOf): not this host's, not matched. */
+  otherReleaseOnly?: number;
   mirrorAsOf?: Date;
   /** The mirror answered from an archive past its freshness window because the manager is offline. */
   mirrorStale?: boolean;
@@ -610,6 +727,7 @@ export async function scanPackagesDetailed(
   ecosystem: string,
   packages: InventoryPackage[],
   fetchFn: FetchLike = fetch as unknown as FetchLike,
+  release: HostRelease | null = null,
 ): Promise<PackageScanOutcome> {
   try {
     let incomplete = false;
@@ -637,7 +755,7 @@ export async function scanPackagesDetailed(
     const hitsByPackage = new Map<string, string[]>(); // cache key → vuln ids
     const uncached: Array<{ name: string; version: string }> = [];
     const details = new Map<string, any>();
-    const mirror = await lookupMirrorIfAvailable(ecosystem, candidates);
+    const mirror = await lookupMirrorIfAvailable(ecosystem, candidates, release);
     if (mirror) {
       candidates.forEach((pkg, idx) => hitsByPackage.set(keyOf(pkg), mirror.hits[idx] ?? []));
       for (const [id, vuln] of mirror.details) details.set(id, vuln);
@@ -724,14 +842,18 @@ export async function scanPackagesDetailed(
     });
     await Promise.all(workers);
 
-    // Assemble matches.
+    // Assemble matches. For a vendor-wide ecosystem the hit is the vendor's
+    // (the mirror's prefix, OSV's own query), so it is checked again against
+    // the host's release: another release's fix is not this host's (hostReleaseOf).
     const matches: VulnMatch[] = [];
+    let otherReleaseOnly = 0;
     for (const pkg of candidates) {
       const ids = hitsByPackage.get(keyOf(pkg)) ?? [];
       const forPackage: VulnMatch[] = [];
       for (const id of ids) {
         const vuln = details.get(id);
         if (!vuln) continue; // detail not read — skip rather than emit an empty finding
+        if (release && !affectsHostRelease(vuln, ecosystem, pkg.name, pkg.version, release)) { otherReleaseOnly++; continue; }
         const { severity, cvssScore } = extractSeverity(vuln);
         forPackage.push({
           vulnId: id,
@@ -743,7 +865,7 @@ export async function scanPackagesDetailed(
           summary: typeof vuln.summary === "string" && vuln.summary
             ? vuln.summary
             : (typeof vuln.details === "string" ? vuln.details.slice(0, 500) : null),
-          fixedIn: extractFixedIn(vuln, ecosystem, pkg.name, pkg.version),
+          fixedIn: extractFixedIn(vuln, ecosystem, pkg.name, pkg.version, release),
         });
       }
       // One finding per CVE: a notice that only bundles CVEs this package
@@ -751,8 +873,8 @@ export async function scanPackagesDetailed(
       matches.push(...dropBundledNotices(forPackage));
     }
     return mirror
-      ? { matches, complete: !incomplete, assessed: candidates.length, via: "mirror", mirrorAsOf: mirror.asOf, mirrorStale: mirror.stale }
-      : { matches, complete: !incomplete, assessed: candidates.length, via: "online" };
+      ? { matches, complete: !incomplete, assessed: candidates.length, via: "mirror", mirrorAsOf: mirror.asOf, mirrorStale: mirror.stale, otherReleaseOnly }
+      : { matches, complete: !incomplete, assessed: candidates.length, via: "online", otherReleaseOnly };
   } catch (err: any) {
     vulnLog.error(`scanPackages failed for ecosystem ${ecosystem}: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return { matches: [], complete: false, assessed: 0 };
@@ -841,7 +963,8 @@ async function runAssetScanUnlocked(
   if (kernel.skipped.length > 0) {
     vulnLog.info(`Vuln scan for ${input.hostname}: running kernel ${kernel.running} is not an installed ${ecosystem} kernel; ${kernel.skipped.length} kernel header/tool package(s) left out of the scan (${kernel.skipped.slice(0, 5).join(", ")}${kernel.skipped.length > 5 ? ", …" : ""})`);
   }
-  const outcome = await scanPackagesDetailed(ecosystem, kernel.packages, fetchFn);
+  const release = hostReleaseOf(input.operatingSystem);
+  const outcome = await scanPackagesDetailed(ecosystem, kernel.packages, fetchFn, release);
   // Nothing assessable (empty or unversioned inventory): leave existing
   // findings untouched rather than resolving them off a non-scan.
   if (outcome.assessed === 0) {
@@ -931,7 +1054,7 @@ async function runAssetScanUnlocked(
     tenantId: input.tenantId, hostname: input.hostname, assetId: input.assetId ?? null, agentId: input.agentId ?? null,
   }, created, now);
 
-  vulnLog.info(`Vuln scan for ${input.hostname} (${ecosystem}): ${matchedKeys.size} active finding(s), ${created.length} new, ${resolved} resolved${!outcome.complete ? " — OSV incomplete, so nothing was resolved" : input.packagesComplete === false ? " — the inventory's package list is partial, so nothing was resolved" : ""}${outcome.via === "mirror" ? ` — answered from the local mirror as of ${outcome.mirrorAsOf?.toISOString() ?? "unknown"}${outcome.mirrorStale ? " (past its freshness window; manager is offline)" : ""}` : ""}`);
+  vulnLog.info(`Vuln scan for ${input.hostname} (${ecosystem}): ${matchedKeys.size} active finding(s), ${created.length} new, ${resolved} resolved${!outcome.complete ? " — OSV incomplete, so nothing was resolved" : input.packagesComplete === false ? " — the inventory's package list is partial, so nothing was resolved" : ""}${outcome.via === "mirror" ? ` — answered from the local mirror as of ${outcome.mirrorAsOf?.toISOString() ?? "unknown"}${outcome.mirrorStale ? " (past its freshness window; manager is offline)" : ""}` : ""}${release ? ` — matched against ${release.label}${outcome.otherReleaseOnly ? `; ${outcome.otherReleaseOnly} advisory hit(s) for other releases only, not this host's` : ""}` : ""}`);
   return matchedKeys.size;
 }
 
