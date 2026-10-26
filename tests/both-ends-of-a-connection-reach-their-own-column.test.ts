@@ -113,7 +113,24 @@ ok(records.length > 3000, `0: the corpus parsed (${records.length} records)`);
   const withSrc = records.filter((r) => typeof r.np?.source?.port === "number").length;
   const withDst = records.filter((r) => typeof r.np?.destination?.port === "number").length;
   ok(withSrc >= 85, `2: source.port populated on ${withSrc} records (floor 85, was 9)`);
-  ok(withDst >= 250, `2: destination.port still populated on ${withDst} records (floor 250)`);
+  // 249, not the 250 this was first set at: three Windows records — two 4624
+  // logons and a 4771 Kerberos pre-authentication failure — stored the logon's
+  // IpPort, the CLIENT's port, as destination.port, a connection to an
+  // ephemeral port that never happened. 2f561b9 ("a parser says which end its
+  // port is") files it as source.port — the correction section 5 makes for
+  // Route53 — and the count fell by exactly those three, from 252. The floor is
+  // the corrected count; 2b pins that those records are source ports, so it is
+  // never lowered again for a destination port that was really lost.
+  ok(withDst >= 249, `2: destination.port still populated on ${withDst} records (floor 249)`);
+}
+
+// ── 2b. A Windows logon's IpPort is the source port, never the destination ─
+{
+  const ipPortOf = (line: string) => Number(line.match(/<Data\s+Name=["']IpPort["']>(\d+)<\/Data>/i)?.[1] ?? line.match(/\bIpPort[=:\s]+(\d+)/i)?.[1] ?? 0);
+  const logons = records.filter((r) => r.p?.parserUsed === "windows" && ipPortOf(r.line) > 0);
+  const wrong = logons.filter((r) => r.np?.source?.port !== ipPortOf(r.line) || r.np?.destination?.port === ipPortOf(r.line));
+  ok(logons.length >= 3 && wrong.length === 0,
+    `2b: a Windows logon's IpPort (the client's port) is source.port and never destination.port (${logons.length} records, ${wrong.length} wrong${wrong.length ? `: ${wrong.slice(0, 3).map((r) => `${r.file} src=${r.np?.source?.port} dst=${r.np?.destination?.port}`).join("; ")}` : ""})`);
 }
 
 // ── 3. The guard is the one the destination column uses ────────────────────
