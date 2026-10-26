@@ -6748,10 +6748,11 @@ The uninstaller auto-detects your installation settings from the existing `.env`
 - Nginx site configuration
 - PostgreSQL database and user (unless `--keep-data`)
 - Docker containers, volumes and networks of the ExSIEM Compose project — found by **Compose label**, so the documented `deploy/` stack's `deploy_postgres_data`, `deploy_app_backups`, … are covered; anything that only *looks* ExSIEM-named is listed and confirmed, never removed unasked (volumes unless `--keep-data`)
-- UFW firewall rules added by the installer, including the nginx profile it opened (kept if another nginx site on the host still uses it)
+- UFW firewall rules added by the installer, including the nginx profile it opened (kept if another nginx site on the host still uses it), Beats' 5044 when the installer opened it, and — on a database node — the per-client rules on the database port (those, unless `--keep-data`)
+- ExSIEM's PostgreSQL configuration, unless `--keep-data`: the managed tuning block in `postgresql.conf` (on a database node it also set `listen_addresses = '*'`; it reverts at PostgreSQL's next restart), the `pg_hba.conf` client lines the installer marked as its own, and `pg-tune.sh`'s systemd drop-in. A copy of each edited file is left beside it as `*.exsiem-uninstall.bak`
 - `sysctl.conf` kernel tuning entries
 - `/etc/security/limits.conf` entries
-- `/var/log/exsiem*` log directories
+- `/var/log/exsiem*` log directories, and nginx's `exsiem.access.log` with its rotated copies
 - SysV init scripts (for old-version compatibility)
 
 `uninstall.sh` removes a Compose stack only when it can prove the stack is yours:
@@ -6771,7 +6772,7 @@ sudo bash uninstall.sh [OPTIONS]
 | `--keep-data` / `-d` | Keep the PostgreSQL database and all data — including every Docker volume: with it no `docker volume rm` runs at all, and the summary lists the volumes kept by name |
 | `--force` / `-f` | Skip interactive confirmation prompts |
 | `--remove-deps` | Also remove Node.js, PM2, PostgreSQL, and Nginx packages from the system |
-| `--remove-backups` | Also delete any ExSIEM backups found on disk |
+| `--remove-backups` | Also delete any ExSIEM backups found on disk — except, with `--keep-data`, the final backup this run made (see below) |
 | `--dir <path>` | Override install directory if it differs from `/opt/exsiem` |
 
 ```bash
@@ -6791,7 +6792,7 @@ sudo bash uninstall.sh --force --remove-deps
 sudo bash uninstall.sh --dir /srv/exsiem --force
 ```
 
-The uninstaller creates a final database backup before removing data (unless `--force` is used without confirmation). It is compatible with both current and older ExSIEM versions — including installs that ran under PM2: the app is deleted from PM2, its saved process dump overwritten and its boot unit removed *before* the process kill, so nothing resurrects on the next line or the next reboot, and a surviving PM2 unit is reported in the final verification.
+Before removing anything the uninstaller writes a **final backup** — a database dump, `.env` with its keys, `/etc/exsiem/cold-master.key` if there is one, and the nginx and systemd configuration — to a root-only directory under an unpredictable name, `/opt/exsiem-backup/final-backup-<time>.<random>` (or under `/var/backups/exsiem` when that is not usable), and the summary prints where. It is skipped only by `--remove-backups` without `--keep-data`. It used to go to `/opt/exsiem-backups`, which belongs to the service account — still running when the backup is taken — so that account could plant a symlink there for root to write the dump and `.env` through. With `--keep-data` it survives `--remove-backups`: `/opt/exsiem` and `/etc/exsiem` are deleted in every mode, so its `.env` is the only copy of the keys (`FIELD_ENCRYPTION_KEY`, the cold-tier key) that read the database and cold tier you kept. It is compatible with both current and older ExSIEM versions — including installs that ran under PM2: the app is deleted from PM2, its saved process dump overwritten and its boot unit removed *before* the process kill, so nothing resurrects on the next line or the next reboot, and a surviving PM2 unit is reported in the final verification.
 
 ---
 

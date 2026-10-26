@@ -4323,6 +4323,8 @@ jobs:
         run: npx tsx tests/nothing-is-downloaded-from-the-private-repository.test.ts
       - name: 'Uninstaller tears down PM2-managed installs BEFORE the process kill, and reports a surviving PM2 boot unit (older installs ran under pm2 startup + pm2 save, so a plain kill was resurrected on the next line and on every reboot)'
         run: npx tsx tests/uninstall-pm2-teardown.test.ts
+      - name: 'uninstall.sh removes what install.sh creates (EXSIEM-109-002: the final backup is written where the service account cannot steer it; --keep-data keeps the keys to its data; a database node''s client rules, pg_hba lines and tuning go; nginx''s site log goes; every path install.sh writes is classified)'
+        run: npx tsx tests/uninstall-removes-what-install-creates.test.ts
 
   # ── ClickHouse: shipped docker configs + schema must actually work ─────────
   # Guards the exact failure class found in the 2.2.0 hardening pass: the

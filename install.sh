@@ -1994,7 +1994,7 @@ SQL
         # client — pg_hba alone isn't enough: UFW would drop the packets before
         # PostgreSQL ever sees them, silently blocking the very nodes we just
         # whitelisted (the installer opens Nginx/syslog ports but not the DB port).
-        local _ufw_active=false
+        local _ufw_active=false _db_ufw_rules=()
         command -v ufw &>/dev/null && ufw status 2>/dev/null | grep -q "Status: active" && _ufw_active=true
         IFS=',' read -ra client_ips <<< "$ALLOWED_DB_CLIENTS"
         for client_ip in "${client_ips[@]}"; do
@@ -2008,19 +2008,32 @@ SQL
                 print_warning "Skipping invalid CIDR '${client_ip}' in ALLOWED_DB_CLIENTS"
                 continue
             fi
-            # Idempotent — use fixed-string match to prevent regex metachar abuse
+            # Idempotent — use fixed-string match to prevent regex metachar abuse.
+            # The trailing comment marks the line as this installer's, so
+            # uninstall.sh removes exactly these and no operator's own line.
             if ! grep -qF "$client_ip" "$pg_hba" 2>/dev/null; then
-                echo "host    all    all    ${client_ip}    md5" >> "$pg_hba"
+                echo "host    all    all    ${client_ip}    md5    # exsiem-installer" >> "$pg_hba"
                 print_status "pg_hba: allowed ${client_ip}"
             fi
             # Scope the firewall opening to this client + the DB port only, so it
             # mirrors pg_hba rather than exposing the port to the world. ufw is
             # idempotent, so re-runs don't stack duplicate rules.
             if [[ "$_ufw_active" == true ]]; then
-                ufw allow from "${client_ip}" to any port "${_db_port}" proto tcp >/dev/null 2>&1 \
-                    && print_status "ufw: allowed ${client_ip} → :${_db_port}"
+                if ufw allow from "${client_ip}" to any port "${_db_port}" proto tcp >/dev/null 2>&1; then
+                    print_status "ufw: allowed ${client_ip} → :${_db_port}"
+                    _db_ufw_rules+=("from ${client_ip} to any port ${_db_port} proto tcp")
+                fi
             fi
         done
+        # Recorded in the same marker install_nginx writes on an app node, so
+        # uninstall.sh closes exactly these rules (it used to leave the database
+        # port open to every client this install had admitted).
+        if (( ${#_db_ufw_rules[@]} > 0 )); then
+            [[ -d "$(dirname "$UFW_RULES_MARKER")" ]] || install -d -o root -g root -m 0755 "$(dirname "$UFW_RULES_MARKER")"
+            { [[ -f "$UFW_RULES_MARKER" ]] && cat "$UFW_RULES_MARKER"; printf '%s\n' "${_db_ufw_rules[@]}"; } \
+                | grep -v '^$' | sort -u > "${UFW_RULES_MARKER}.tmp" && mv "${UFW_RULES_MARKER}.tmp" "$UFW_RULES_MARKER"
+            chmod 0644 "$UFW_RULES_MARKER" 2>/dev/null || true
+        fi
     fi
 
     # ── postgresql.conf — performance tuning ────────────────────────────────
