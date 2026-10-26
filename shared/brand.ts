@@ -168,4 +168,4 @@ export const BRAND_RELEASE_DOWNLOADS = true;
 export const BRAND_REPO_ISSUES = `${BRAND_REPO_URL}/issues`;
 
 /** The ExSIEM support site, where in-product help, documentation and "report an issue" links go ("" = none: those links are not shown). */
-export const BRAND_SUPPORT_URL: string = "";
+export const BRAND_SUPPORT_URL: string = "https://exsiem.com/support";

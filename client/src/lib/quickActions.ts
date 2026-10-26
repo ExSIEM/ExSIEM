@@ -9,7 +9,7 @@
  * an analyst on the dashboard pressed Export Data or Configure Models (both
  * admin pages) and landed on "Access Restricted"; an analyst on the phone
  * pressed Run Playbook (a content-developer page) and got the same; a viewer
- * on the home page had six quick actions and five of them refused him. A
+ * on the home page had six quick actions and five of them refused them. A
  * surface now renders `visibleQuickActions(surface, canAccess)`, so a
  * shortcut is shown only to a role its page admits.
  *
