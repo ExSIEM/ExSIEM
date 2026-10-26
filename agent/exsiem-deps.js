@@ -9,12 +9,14 @@
  * inventory collected by exsiem-inventory.js.
  *
  * Honest, safe-by-construction:
- *   - Lockfiles ONLY. We never execute npm/pip/mvn/go/etc. — no arbitrary
+ *   - Files ONLY: lockfiles, and the records installers leave beside what they
+ *     installed (site-packages *.dist-info, node_modules package.json — see
+ *     "Installed trees"). We never execute npm/pip/mvn/go/etc. — no arbitrary
  *     code runs, nothing is installed, nothing hits the network.
  *   - Unpinned manifests (pom.xml, bare requirements without ==, package.json)
  *     are skipped with a note rather than guessed at.
- *   - node_modules/vendor/.git (and common cache/virtualenv dirs) are pruned
- *     so we don't double-count the transitive copies a lockfile already lists.
+ *   - vendor/.git and cache dirs are pruned; a node_modules is read only where
+ *     no npm lockfile sits beside it (the lockfile already lists that tree).
  *   - Bounded: walk depth, dirs visited, lockfiles parsed, total deps, and a
  *     wall-clock time budget are all capped. A bad/huge file is skipped with a
  *     warning; nothing here ever throws into the agent's ingest path.
@@ -39,11 +41,13 @@ const DEFAULT_TIME_BUDGET_MS = 20000;
 const MAX_FILE_BYTES = 16 * 1024 * 1024; // skip individual lockfiles bigger than this
 
 // Directory names never descended into: transitive-copy trees (already listed
-// in the lockfile), VCS metadata, virtualenvs, and package-manager caches.
+// in the lockfile), VCS metadata, test-runner environments, and package-manager
+// caches. node_modules is the exception where no npm lockfile sits beside it,
+// and virtualenvs and site-packages are read, not pruned ("Installed trees").
 const SKIP_DIRS = new Set([
   "node_modules", "vendor", "bower_components",
   ".git", ".hg", ".svn",
-  ".venv", "venv", "env", ".tox", "site-packages", "__pycache__",
+  ".tox", ".nox", "__pycache__",
   ".gradle", ".m2", ".cargo", ".terraform", ".serverless",
   // Download caches: every version ever fetched, none of them deployed.
   ".npm", ".pnpm-store", ".cache",
@@ -57,10 +61,14 @@ const SKIP_DIRS = new Set([
  *                   carried 116 of them and 496 "dependencies");
  *   <…>/gems/<gem>  an installed gem's own source tree, whose Gemfile.lock pins
  *                   the gem's DEVELOPMENT dependencies (rbs ships rexml 3.2.5
- *                   in its lockfile while the rexml installed is 3.3.9).
+ *                   in its lockfile while the rexml installed is 3.3.9);
+ *   <conda>/pkgs    conda's package cache (miniconda3/pkgs, ~/.conda/pkgs):
+ *                   every build it downloaded, extracted with its site-packages
+ *                   — installed in no environment.
  */
 function isCacheTree(parentName, name) {
-  return (parentName === "pkg" && name === "mod") || parentName === "gems";
+  return (parentName === "pkg" && name === "mod") || parentName === "gems"
+    || (name === "pkgs" && /conda|mamba|miniforge/i.test(parentName));
 }
 
 // ── Version cleaning helpers ────────────────────────────────────────────────
@@ -387,26 +395,225 @@ function writeDepsState(statePath, lockfiles) {
   } catch { return false; }
 }
 
+// ── Installed trees: what is installed is what runs ─────────────────────────
+//
+// A lockfile records what an app was resolved against, and much deployed code
+// has none: an app pip-installed into a virtualenv from unpinned requirements
+// (or none), packages pip-installed system-wide or per user, global npm
+// packages, a Node app shipped with node_modules and no lockfile. For those
+// the walk reads what the installer wrote beside what it installed:
+//
+//   PyPI  every site-packages / dist-packages directory the walk reaches — a
+//         virtualenv (pyvenv.cfg), pipx, pipenv, conda, pyenv, ~/.local, and
+//         the system pip locations in the default roots: each *.dist-info's
+//         METADATA, a legacy *.egg-info's PKG-INFO or an *.egg-info file. Its
+//         Name: and Version: headers are authoritative, the entry's own name
+//         only the fallback; names in PEP 503 canonical form.
+//         NEVER a site directory under /usr/lib, /usr/lib64, /usr/share or
+//         /System: dpkg, rpm and Apple own those, and the OS-package scan
+//         already matches them against the distribution's own advisories —
+//         read again, every distro Python package would be reported twice.
+//   npm   node_modules/<pkg>/package.json and node_modules/@scope/<pkg>/
+//         package.json, nested node_modules too (a transitive copy is code that
+//         runs) — where NO npm lockfile sits beside the node_modules: an app
+//         shipped without one, a global prefix. Beside a lockfile the lockfile
+//         stays the source and node_modules is not read: npm ci installs
+//         exactly it, pnpm's node_modules is a farm of symlinks, and reading
+//         every locked project twice would double the walk on the hosts with
+//         the most of them (a walk past its budget resolves nothing).
+//
+// One project, two sources. Where a virtualenv sits in the directory that
+// holds a lockfile (app/.venv beside app/requirements.txt) and both name a
+// package at different versions, only the installed version is reported — it
+// is what runs, whichever of the two is older. A package the lockfile pins
+// that the tree does not hold is still reported; one at the same version in
+// both is reported once.
+//
+// Symlinks are never followed (npm link, workspaces, pnpm), so a reader cannot
+// loop or leave the tree. Every tree read is recorded in `lockfiles` beside the
+// lockfiles, as evidence for its ecosystem: a deleted virtualenv is a removed
+// app (removedEcosystems), while one still on disk with a package uninstalled
+// lists the rest, so the server resolves just that one.
+
+const PY_SITE_DIRS = new Set(["site-packages", "dist-packages"]);
+const NPM_LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"];
+const PY_HEADER_BYTES = 64 * 1024;      // METADATA's headers come first; the long description after them is not read
+const MAX_MANIFEST_BYTES = 1024 * 1024; // a package.json larger than this is not read
+
+/** A site directory the OS package manager owns: Debian's /usr/lib/python3/dist-packages, Fedora's /usr/lib64/python3.12/site-packages. */
+function isOsOwnedSiteDir(dir) {
+  return /^\/(usr\/(lib|lib64|share)|System)\//.test(String(dir).replace(/\\/g, "/"));
+}
+
+/** Name and Version from the header block of a METADATA or PKG-INFO file (it ends at the first blank line). */
+function parsePythonMetadata(text) {
+  const out = { name: null, version: null };
+  for (const line of String(text).split(/\r?\n/)) {
+    if (line.trim() === "") break;
+    const m = line.match(/^(name|version):[ \t]*(\S.*?)\s*$/i);
+    if (m && out[m[1].toLowerCase()] === null) out[m[1].toLowerCase()] = m[2];
+    if (out.name !== null && out.version !== null) break;
+  }
+  return out;
+}
+
+/** {name, version} from "<name>-<version>.dist-info" or "<name>-<version>[-pyX.Y].egg-info" — the fallback when the metadata cannot be read. */
+function pythonDistFromEntryName(entry) {
+  const stem = String(entry).replace(/\.(dist|egg)-info$/i, "").replace(/-py\d[\d.]*(-.*)?$/i, "");
+  const at = stem.lastIndexOf("-");
+  return at > 0 ? { name: stem.slice(0, at), version: stem.slice(at + 1) } : { name: stem, version: null };
+}
+
+function readHead(file, max) {
+  const fd = fs.openSync(file, "r");
+  try {
+    const buf = Buffer.allocUnsafe(max);
+    return buf.toString("utf8", 0, fs.readSync(fd, buf, 0, max, 0));
+  } finally { fs.closeSync(fd); }
+}
+
+/** A package.json's {name, version}, or null: not a plain file (a symlink is not followed), too large, or no name and version. */
+function readPackageManifest(file) {
+  try {
+    const st = fs.lstatSync(file);
+    if (!st.isFile() || st.size > MAX_MANIFEST_BYTES) return null;
+    const j = JSON.parse(fs.readFileSync(file, "utf8"));
+    return j && typeof j.name === "string" && j.name && typeof j.version === "string" ? { name: j.name, version: j.version } : null;
+  } catch { return null; }
+}
+
+/** The project a virtualenv's site directory belongs to — the directory holding the venv (marked by pyvenv.cfg) — or null. */
+function venvProject(siteDir) {
+  const up2 = path.dirname(path.dirname(siteDir));   // <venv>\Lib\site-packages (Windows)
+  const up3 = path.dirname(up2);                      // <venv>/lib/python3.X/site-packages
+  for (const venv of [up2, up3]) if (fs.existsSync(path.join(venv, "pyvenv.cfg"))) return path.dirname(venv);
+  return null;
+}
+
+/** Every distribution installed in one site-packages / dist-packages directory. */
+function readSitePackages(dir, io, project) {
+  for (const e of io.readdir(dir) || []) {
+    if (io.stop()) return;
+    const dist = /\.dist-info$/i.test(e.name), egg = /\.egg-info$/i.test(e.name);
+    if (!(dist && e.isDirectory()) && !(egg && (e.isDirectory() || e.isFile()))) continue;
+    const meta = e.isFile() ? path.join(dir, e.name) : path.join(dir, e.name, dist ? "METADATA" : "PKG-INFO");
+    let found = { name: null, version: null };
+    try { found = parsePythonMetadata(readHead(meta, PY_HEADER_BYTES)); } catch { /* unreadable: the entry's name below */ }
+    const fallback = pythonDistFromEntryName(e.name);
+    io.add({ name: normalizePyPI(found.name || fallback.name), version: found.version || fallback.version, ecosystem: "PyPI" }, project);
+  }
+}
+
+/** Every package in a node_modules tree — <pkg> and @scope/<pkg>, and each one's own node_modules, nested up to `maxNesting` levels. */
+function readNodeModules(top, io, project, maxNesting) {
+  const stack = [{ dir: top, nesting: 0 }];
+  while (stack.length) {
+    if (io.stop()) return;
+    const { dir, nesting } = stack.pop();
+    const pkgs = [];
+    for (const e of io.readdir(dir) || []) {
+      // .bin, .cache, .pnpm, .package-lock.json; a symlink is not a directory here (npm link, workspaces).
+      if (!e.isDirectory() || e.name.startsWith(".")) continue;
+      if (!e.name.startsWith("@")) { pkgs.push(path.join(dir, e.name)); continue; }
+      for (const s of io.readdir(path.join(dir, e.name)) || []) {
+        if (s.isDirectory() && !s.name.startsWith(".")) pkgs.push(path.join(dir, e.name, s.name));
+      }
+    }
+    for (const pkg of pkgs) {
+      if (io.stop()) return;
+      const manifest = readPackageManifest(path.join(pkg, "package.json"));
+      if (manifest) io.add({ name: manifest.name, version: manifest.version, ecosystem: "npm" }, project);
+      let nested = null;
+      try { nested = fs.lstatSync(path.join(pkg, "node_modules")); } catch { /* none */ }
+      if (!nested || !nested.isDirectory()) continue;
+      if (nesting >= maxNesting) { io.cut(`dependency walk stopped: node_modules nested deeper than ${maxNesting} levels under ${top}`); return; }
+      stack.push({ dir: path.join(pkg, "node_modules"), nesting: nesting + 1 });
+    }
+  }
+}
+
+/**
+ * The walk's hook: when `dir` is an installed tree, read it and return true,
+ * so the walk does not also descend into it as an ordinary directory.
+ */
+function visitInstalledTree(dir, io) {
+  const base = path.basename(dir);
+  if (PY_SITE_DIRS.has(base)) {
+    if (isOsOwnedSiteDir(dir)) return true; // dpkg's / rpm's: the OS-package scan has them
+    io.evidence(dir, "PyPI");
+    readSitePackages(dir, io, venvProject(dir));
+    return true;
+  }
+  if (base === "node_modules") {
+    io.evidence(dir, "npm");
+    readNodeModules(dir, io, path.dirname(dir), io.maxNesting);
+    return true;
+  }
+  return false;
+}
+
+/** Whether the walk enters a directory it otherwise prunes, to read it as an installed tree: a node_modules with no npm lockfile beside it. */
+function readsInstalledTree(name, siblingFiles) {
+  return name === "node_modules" && !NPM_LOCKFILES.some((f) => siblingFiles.has(f));
+}
+
+/** Roots with a `*` in a path segment (python3*), as the directories that match; any other root as given. */
+function expandRoots(roots, platform) {
+  const sep = platform === "win32" ? "\\" : "/";
+  const out = [];
+  for (const root of roots) {
+    if (!root.includes("*")) { out.push(root); continue; }
+    const parts = root.split(/[\\/]/);
+    let bases = [parts[0]];
+    for (const part of parts.slice(1)) {
+      if (!part.includes("*")) { bases = bases.map((b) => b + sep + part); continue; }
+      const re = new RegExp(`^${part.split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`, platform === "win32" ? "i" : "");
+      const next = [];
+      for (const b of bases) {
+        let entries = [];
+        try { entries = fs.readdirSync(/^[A-Za-z]:$/.test(b) ? b + sep : (b || sep), { withFileTypes: true }); } catch { /* absent */ }
+        for (const e of entries) if (e.isDirectory() && re.test(e.name)) next.push(b + sep + e.name);
+      }
+      bases = next.sort().slice(0, 64);
+    }
+    out.push(...bases);
+  }
+  return out;
+}
+
 // ── Default roots per platform ──────────────────────────────────────────────
+// Beside the app roots, where installers put packages outside any app:
+// system-wide pip and global npm. Per-user ones are under /home, /Users and
+// C:\Users, which the walk already covers (~/.local, ~/.nvm, AppData\Roaming\npm,
+// AppData\Local\Programs\Python); /opt covers Homebrew on Apple silicon.
+const INSTALLED_ROOTS = {
+  linux: ["/usr/local/lib/python3*/dist-packages", "/usr/local/lib/python3*/site-packages", "/usr/local/lib64/python3*/site-packages",
+    "/usr/local/lib/node_modules", "/usr/lib/node_modules", "/root/.local", "/root/.nvm/versions/node/*/lib/node_modules"],
+  darwin: ["/usr/local/lib/python3*/site-packages", "/usr/local/lib/node_modules",
+    "/Library/Frameworks/Python.framework/Versions/*/lib/python3*/site-packages", "/Library/Python/*/site-packages"],
+  win32: ["C:\\Program Files\\Python3*\\Lib\\site-packages", "C:\\Python3*\\Lib\\site-packages", "C:\\Program Files\\nodejs\\node_modules"],
+};
+
 function defaultRoots(platform) {
-  if (platform === "win32") return ["C:\\inetpub\\wwwroot", "C:\\Apps", "C:\\Users"];
-  if (platform === "darwin") return ["/Users", "/opt", "/srv", "/Library/WebServer"];
-  return ["/var/www", "/opt", "/srv", "/home"];
+  if (platform === "win32") return ["C:\\inetpub\\wwwroot", "C:\\Apps", "C:\\Users", ...INSTALLED_ROOTS.win32];
+  if (platform === "darwin") return ["/Users", "/opt", "/srv", "/Library/WebServer", ...INSTALLED_ROOTS.darwin];
+  return ["/var/www", "/opt", "/srv", "/home", ...INSTALLED_ROOTS.linux];
 }
 
 // ── Walk + collect ──────────────────────────────────────────────────────────
 /**
- * Collect application dependencies from lockfiles under `roots`.
+ * Collect application dependencies from lockfiles and installed trees under `roots`.
  *
  * opts: { roots?, platform?, maxDeps?, maxFiles?, maxDirs?, maxDepth?,
  *         timeBudgetMs?, now? }  (now() injectable for tests)
  * Returns: { dependencies, truncated, stats, warnings, lockfiles } — never throws.
- * `lockfiles` is every lockfile the walk passed, [{path, ecosystem}].
+ * `lockfiles` is every lockfile the walk passed and every installed tree it
+ * read (a site-packages or node_modules directory), [{path, ecosystem}].
  */
 function collectDependencies(opts = {}) {
   const platform = opts.platform || process.platform;
-  const roots = (Array.isArray(opts.roots) && opts.roots.length ? opts.roots : defaultRoots(platform))
-    .filter((r) => typeof r === "string" && r.trim());
+  const roots = expandRoots((Array.isArray(opts.roots) && opts.roots.length ? opts.roots : defaultRoots(platform))
+    .filter((r) => typeof r === "string" && r.trim()), platform);
   const maxDeps = opts.maxDeps || DEFAULT_MAX_DEPS;
   const maxFiles = opts.maxFiles || DEFAULT_MAX_FILES;
   const maxDirs = opts.maxDirs || DEFAULT_MAX_DIRS;
@@ -419,17 +626,29 @@ function collectDependencies(opts = {}) {
   const seen = new Set();            // dedup key -> ecosystem|name|version
   const dependencies = [];
   const lockfiles = [];
-  const stats = { roots: roots.slice(), dirsScanned: 0, filesParsed: 0, pomSkipped: 0, durationMs: 0 };
+  const stats = { roots: roots.slice(), dirsScanned: 0, filesParsed: 0, pomSkipped: 0, installedTrees: 0, installedPackages: 0, pinsSuperseded: 0, durationMs: 0 };
   let truncated = false;
 
   const outOfTime = () => (now() - started) > timeBudgetMs;
 
-  const addDep = (d) => {
+  // Where each dependency was listed, for "one project, two sources": the
+  // directories of the lockfiles that pinned it, and whether anything else did.
+  const sources = new Map();         // dedup key -> { pinnedIn: Set<dir>, elsewhere }
+  const installedIn = new Set();     // ecosystem|name|project an installed tree in that project holds
+  const noteSource = (key, d, from) => {
+    let s = sources.get(key);
+    if (!s) sources.set(key, (s = { pinnedIn: new Set(), elsewhere: false }));
+    if (from && from.lockfileDir) s.pinnedIn.add(from.lockfileDir); else s.elsewhere = true;
+    if (from && from.installedIn) installedIn.add(`${d.ecosystem}|${d.name}|${from.installedIn}`);
+  };
+
+  const addDep = (d, from) => {
     if (!d || typeof d.name !== "string" || !d.name || !isPlainVersion(d.version)) return;
     const key = `${d.ecosystem}|${d.name}|${d.version}`;
-    if (seen.has(key)) return;
+    if (seen.has(key)) { noteSource(key, d, from); return; }
     if (dependencies.length >= maxDeps) { truncated = true; return; }
     seen.add(key);
+    noteSource(key, d, from);
     dependencies.push({ name: d.name, version: d.version, ecosystem: d.ecosystem });
   };
 
@@ -445,7 +664,7 @@ function collectDependencies(opts = {}) {
       const parsed = parser(text) || [];
       stats.filesParsed++;
       for (const d of parsed) {
-        addDep(d);
+        addDep(d, { lockfileDir: path.dirname(filePath) });
         if (dependencies.length >= maxDeps) { truncated = true; break; }
       }
     } catch (e) {
@@ -460,6 +679,25 @@ function collectDependencies(opts = {}) {
     if (!warnings.includes(why)) warnings.push(why);
   };
 
+  // What the installed-tree readers share with the walk: its directory count
+  // and budgets, its dependency list, and its evidence ("Installed trees").
+  const io = {
+    maxNesting: maxDepth,
+    readdir: (dir) => {
+      if (stats.dirsScanned >= maxDirs) { stopped(`dependency walk stopped at ${maxDirs} directories`); return null; }
+      try { const entries = fs.readdirSync(dir, { withFileTypes: true }); stats.dirsScanned++; return entries; } catch { return null; }
+    },
+    stop: () => {
+      if (outOfTime()) { stopped("dependency walk hit time budget"); return true; }
+      if (dependencies.length >= maxDeps) { stopped(`dependency walk stopped at ${maxDeps} dependencies`); return true; }
+      if (stats.dirsScanned >= maxDirs) { stopped(`dependency walk stopped at ${maxDirs} directories`); return true; }
+      return false;
+    },
+    cut: stopped,
+    add: (d, project) => { stats.installedPackages++; addDep(d, { installedIn: project }); },
+    evidence: (dir, ecosystem) => { stats.installedTrees++; if (lockfiles.length < 5000) lockfiles.push({ path: dir, ecosystem }); },
+  };
+
   const walk = (root) => {
     // Iterative DFS so a deep tree can't blow the call stack.
     const stack = [{ dir: root, depth: 0 }];
@@ -468,6 +706,7 @@ function collectDependencies(opts = {}) {
       if (stats.dirsScanned >= maxDirs) { stopped(`dependency walk stopped at ${maxDirs} directories`); return; }
       if (dependencies.length >= maxDeps) { stopped(`dependency walk stopped at ${maxDeps} dependencies`); return; }
       const { dir, depth } = stack.pop();
+      if (visitInstalledTree(dir, io)) continue; // site-packages / node_modules: read by their own reader ("Installed trees")
       let entries;
       try {
         entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -494,7 +733,7 @@ function collectDependencies(opts = {}) {
       const here = path.basename(dir);
       for (const e of entries) {
         if (!e.isDirectory() || e.isSymbolicLink()) continue;
-        if (SKIP_DIRS.has(e.name)) continue;
+        if (SKIP_DIRS.has(e.name) && !readsInstalledTree(e.name, names)) continue;
         if (isCacheTree(here, e.name)) continue;
         stack.push({ dir: path.join(dir, e.name), depth: depth + 1 });
       }
@@ -510,8 +749,18 @@ function collectDependencies(opts = {}) {
     }
   }
 
+  // One project, two sources: a lockfile's pin for a package the project's own
+  // installed tree holds at another version is not what runs ("Installed trees").
+  const reported = dependencies.filter((d) => {
+    const s = sources.get(`${d.ecosystem}|${d.name}|${d.version}`);
+    if (!s || s.elsewhere) return true;
+    for (const dir of s.pinnedIn) if (!installedIn.has(`${d.ecosystem}|${d.name}|${dir}`)) return true;
+    return false;
+  });
+  stats.pinsSuperseded = dependencies.length - reported.length;
+
   stats.durationMs = now() - started;
-  return { dependencies, truncated, stats, warnings, lockfiles };
+  return { dependencies: reported, truncated, stats, warnings, lockfiles };
 }
 
 module.exports = {
@@ -537,4 +786,10 @@ module.exports = {
   parseDotnetPackagesLock,
   isPlainVersion,
   normalizePyPI,
+  // installed trees
+  parsePythonMetadata,
+  pythonDistFromEntryName,
+  isOsOwnedSiteDir,
+  expandRoots,
+  INSTALLED_ROOTS,
 };

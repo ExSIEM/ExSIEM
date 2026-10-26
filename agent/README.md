@@ -16,7 +16,7 @@ Lightweight Node.js agent (v1.29.7) for shipping logs, system metrics, and secur
 - **Windows Registry FIM** — poll-based value diffing of the classic persistence keys (Run/RunOnce, Services, Image File Execution Options, Winlogon), reported as registry-kind file-integrity events
 - **Configuration Assessment (SCA)** — runs small JSON policy checks (file/process/command-based) against the host and reports pass/fail per check
 - **Asset Inventory** — installed packages (dpkg, rpm and Alpine apk; each with the source package it was built from and, on rpm, its epoch — the form OSV's advisories are keyed on), listening ports, local users, pending OS updates, and firewall status, on a slow interval; feeds the SIEM's network asset inventory and its vulnerability matching
-- **Application-Dependency Scanning (SCA)** — walks deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and reports pinned `{name, version, ecosystem}` for OSV CVE matching. Lockfiles only — no code execution, no installs, no network. **Off by default.**
+- **Application-Dependency Scanning (SCA)** — walks deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven), and for Python and npm packages *installed* without one (virtualenvs and other site-packages, `node_modules`, global npm), and reports `{name, version, ecosystem}` for OSV CVE matching. Files only — no code execution, no installs, no network. **Off by default.**
 - **Windows Missing-Update Inventory** — installed hotfix KBs plus, best-effort, pending Windows updates from the Windows Update Agent. The server records each missing update as a finding (source `windows-update`) and maps its KB to the CVEs it fixes, with CVSS scores, through Microsoft's monthly MSRC security-release feed; installed Windows and macOS software is matched against NVD by CPE through a curated product map (source `nvd`). The agent itself does no CVE matching, and the Windows OS is never matched against OSV, which has no Windows ecosystem
 - **Rootkit & Anomaly Checks (rootcheck)** — cross-view detection: hidden processes (`/proc` vs `ps`), hidden listening ports (`/proc/net` vs `ss`/`netstat`), new SUID/SGID binaries against a persisted baseline, world-writable directories missing the sticky bit, unowned files, LD_PRELOAD injection (`ld.so.preload`, profile and unit environments, live process environments), fileless executables (`memfd:` and deleted images) and non-debugger ptrace attachments
 - **On-Endpoint Threat Scanning** — when FIM flags a file as added/modified, scans it against server-distributed known-bad hash lists (MD5/SHA-1/SHA-256) and a built-in **YARA-subset** engine (no external `yara` binary). Matches raise a higher-severity `threat-scan`/`malware` event. **Off by default.** See the dedicated section below for the rule schema and honest limits
@@ -91,8 +91,8 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `SCA_INTERVAL_SECS` | No | `86400` | Seconds between configuration assessment scans |
 | `ENABLE_INVENTORY` | No | `true` | Asset inventory — the installed packages the server checks for vulnerabilities. Set `false` to turn it off |
 | `INVENTORY_INTERVAL_SECS` | No | `86400` | Seconds between inventory collection runs |
-| `ENABLE_DEP_SCAN` | No | `false` | Set `true` to scan deployed code roots for dependency lockfiles (app SCA); reported with the inventory snapshot |
-| `DEP_SCAN_PATHS` | No | platform default**** | JSON array of directory roots to walk for lockfiles |
+| `ENABLE_DEP_SCAN` | No | `false` | Set `true` to scan deployed code roots for dependency lockfiles and installed Python/npm packages (app SCA); reported with the inventory snapshot |
+| `DEP_SCAN_PATHS` | No | platform default**** | JSON array of directory roots to walk for lockfiles and installed packages |
 | `ENABLE_ROOTCHECK` | No | `false` | Set `true` to enable rootkit & anomaly checks |
 | `ROOTCHECK_INTERVAL_SECS` | No | `3600` | Seconds between rootcheck scans (minimum 300) |
 | `ROOTCHECK_PATHS` | No | built-in list** | JSON array of directories for the SUID/world-writable audit |
@@ -145,7 +145,7 @@ Hash lists (`threatHashes`) and YARA-subset rules (`threatYaraRules`) are normal
 
 \*\*\* Default registry watch list: `HKLM\Software\Microsoft\Windows\CurrentVersion\Run` + `RunOnce`, the `HKCU` equivalents, `HKLM\SYSTEM\CurrentControlSet\Services`, `HKLM\Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options`, and `...\Winlogon`. In `agent-config.json` / remote config, `registryPaths` is a normal JSON string array; an explicitly empty array disables registry FIM (unset means the defaults).
 
-\*\*\*\* Default dependency-scan roots: Linux — `/var/www`, `/opt`, `/srv`, `/home`. macOS — `/Users`, `/opt`, `/srv`, `/Library/WebServer`. Windows — `C:\inetpub\wwwroot`, `C:\Apps`, `C:\Users`. In `agent-config.json` / remote config, `depScanPaths` is a normal JSON string array. Nonexistent roots are skipped.
+\*\*\*\* Default dependency-scan roots: Linux — `/var/www`, `/opt`, `/srv`, `/home`, plus where installers put packages outside any app: `/usr/local/lib/python3*/dist-packages` and `/usr/local/lib/python3*/site-packages` (`sudo pip install`), `/usr/local/lib64/python3*/site-packages`, `/usr/local/lib/node_modules` and `/usr/lib/node_modules` (global npm), `/root/.local`, `/root/.nvm/versions/node/*/lib/node_modules`. macOS — `/Users`, `/opt`, `/srv`, `/Library/WebServer`, plus `/usr/local/lib/python3*/site-packages`, `/usr/local/lib/node_modules`, `/Library/Frameworks/Python.framework/Versions/*/lib/python3*/site-packages`, `/Library/Python/*/site-packages`. Windows — `C:\inetpub\wwwroot`, `C:\Apps`, `C:\Users`, plus `C:\Program Files\Python3*\Lib\site-packages`, `C:\Python3*\Lib\site-packages`, `C:\Program Files\nodejs\node_modules`. A `*` in a root matches the directories that exist. Setting `depScanPaths` replaces the defaults, these included (add `/usr/local/lib` to keep the system-wide installs). In `agent-config.json` / remote config, `depScanPaths` is a normal JSON string array. Nonexistent roots are skipped.
 
 ### agent-config.json
 
@@ -1014,30 +1014,81 @@ Ecosystems and lockfiles supported (OSV ecosystem in parentheses):
 - **.NET** (`NuGet`) — `packages.lock.json`
 - **Java/Kotlin** (`Maven`) — `gradle.lockfile`
 
+**Installed packages without a lockfile.** What is installed is what runs, and
+much deployed code has no lockfile: an app pip-installed into a virtualenv from
+unpinned requirements (`Django>=3`) or none, packages pip-installed system-wide
+or per user, global npm packages, a Node app shipped with `node_modules` and no
+lockfile. So the walk also reads what the installers wrote beside what they
+installed:
+
+- **Python** (`PyPI`) — every `site-packages` / `dist-packages` directory the
+  walk reaches: a virtualenv (`pyvenv.cfg`), pipx, pipenv, conda, pyenv,
+  `~/.local/lib/python3.X/site-packages`, and the system-wide pip locations the
+  default roots add. Each `*.dist-info/METADATA` — its `Name:` and `Version:`
+  headers; the directory name is only a fallback — and legacy
+  `*.egg-info/PKG-INFO` and `*.egg-info` files, names in PEP 503 canonical
+  form. **Not** `/usr/lib/python3/dist-packages`, `/usr/lib/python3.X/site-packages`
+  or `/usr/lib64/python3.X/site-packages`: dpkg and rpm own those, and the
+  OS-package scan already matches them against the distribution's own
+  advisories — read again, every distro Python package would be reported a
+  second time as a PyPI finding. (On Arch, `sudo pip` installs into that same
+  pacman-owned directory, so those are not read either.) conda's package cache
+  (`<conda>/pkgs`) and test environments (`.tox`, `.nox`) are not read.
+- **npm** (`npm`) — `node_modules/<pkg>/package.json` and
+  `node_modules/@scope/<pkg>/package.json`, nested `node_modules` included (a
+  transitive copy is code that runs), in a `node_modules` with no npm lockfile
+  (`package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`)
+  beside it: an app shipped without one, and the global prefixes —
+  `/usr/lib/node_modules`, `/usr/local/lib/node_modules`,
+  `~/.nvm/versions/node/*/lib/node_modules`, Homebrew's,
+  `%APPDATA%\npm\node_modules` — npm's own bundled packages included. Beside a
+  lockfile, the lockfile stays the source and `node_modules` is not read:
+  `npm ci` installs exactly it, pnpm's `node_modules` is a farm of symlinks, and
+  reading every locked project twice would double the walk on the hosts with
+  the most of them. A package is reported by its `package.json` name (an alias
+  folder installs the real package).
+- **Which version, when both describe the app.** Where a virtualenv sits in
+  the directory that holds a lockfile (`app/.venv` beside
+  `app/requirements.txt`) and both name a package at different versions, the
+  installed version is the one reported — it is what runs, whichever is older;
+  the lockfile's pin for it is dropped. A package the lockfile pins that the
+  virtualenv does not hold is still reported, and one at the same version in
+  both is reported once. A virtualenv kept away from its app (pipenv's in
+  `~/.local/share/virtualenvs`) cannot be tied to the app's lockfile, so there
+  both versions are reported.
+- **Symlinks are never followed** (npm link, workspaces, pnpm), so a reader
+  cannot loop or leave the tree.
+
 Honest limits — read before enabling:
 
-- **Lockfiles only. Nothing is executed.** The agent never runs
+- **Files only. Nothing is executed.** The agent never runs
   `npm`/`pip`/`mvn`/`go`/`bundler`/etc., never installs anything, and never
-  reaches the network. It reads and parses files — no arbitrary-code
-  execution surface.
+  reaches the network. It reads and parses files — lockfiles and the
+  installers' own records — with no arbitrary-code execution surface.
 - **Unpinned manifests are skipped, not guessed.** `pom.xml` has no resolved
   versions, so it is skipped with a note (add a `gradle.lockfile` for Maven
   coverage). `requirements.txt` lines without an exact `==` pin, `package.json`
   ranges, and git/url/`file:` versions are ignored — only resolved versions
   are queryable against OSV.
-- **`node_modules`, `vendor`, `.git`** (and common cache/virtualenv dirs) are
-  pruned so transitive copies aren't double-counted — the lockfile already
-  lists the full resolved tree.
-- **Bounded.** Walk depth, directories visited, lockfiles parsed, total
-  dependencies (cap 5000), and wall-clock time are all capped; a truncated
-  result is flagged. A malformed or oversized lockfile is skipped with a
-  warning — the collector never throws into the ingest path.
+- **`vendor`, `.git`** and download caches are pruned, and a `node_modules`
+  beside an npm lockfile is not read — the lockfile already lists that tree.
+  PHP's `vendor` and Ruby's installed gems are not read as installed trees.
+- **Bounded.** Walk depth (and `node_modules` nesting), directories visited (a
+  reader's included), lockfiles parsed, total dependencies (cap 5000), and
+  wall-clock time are all capped; a truncated result is flagged, and resolves
+  nothing on the server. A 400-package virtualenv and a 1,500-package
+  `node_modules` fit well inside them. A malformed or oversized lockfile is
+  skipped with a warning — the collector never throws into the ingest path.
 - **A removed app's findings close on evidence, not on absence.** The agent
-  keeps the lockfiles of its last finished walk the server received in
+  keeps the lockfiles and installed trees (each `site-packages` and
+  `node_modules` it read) of its last finished walk the server received in
   `agent-deps-state.json`. On the next finished walk, an ecosystem whose
-  every lockfile from that walk is gone from disk — each looked up again by
-  its exact path, and the filesystem says it does not exist — is reported
-  removed, with the paths, and the server resolves that ecosystem's findings.
+  every lockfile and installed tree from that walk is gone from disk — each
+  looked up again by its exact path, and the filesystem says it does not exist — is reported
+  removed, with the paths, and the server resolves that ecosystem's findings:
+  deleting a host's only virtualenv closes its PyPI findings. A virtualenv
+  still on disk with one package uninstalled still lists the rest, and the
+  server resolves just that package's findings.
   A lockfile that is still there but unreadable, a walk cut short, or the
   first walk after install reports nothing removed. An ecosystem that is
   merely missing from a list is never evidence: an empty or junk list
@@ -1051,8 +1102,8 @@ against OSV. What IS matched, server-side:
 - **Linux OS packages** against OSV.dev by source package and release (Ubuntu,
   Debian, Alpine, Rocky Linux, AlmaLinux, openSUSE/SUSE, Red Hat Enterprise
   Linux) — source `osv`.
-- **Application dependencies** from lockfiles against OSV.dev by ecosystem —
-  source `osv-dep`.
+- **Application dependencies** from lockfiles and installed Python/npm
+  packages against OSV.dev by ecosystem — source `osv-dep`.
 - **Windows missing updates** — the agent reports installed hotfix KBs
   (`Get-HotFix`), the OS build and, best-effort, the pending (missing) updates
   from the Windows Update Agent COM API (`Microsoft.Update.Session`). The

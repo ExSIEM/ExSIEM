@@ -5824,7 +5824,7 @@ async function main() {
   console.log(`  RegFIM   : ${PLATFORM === "win32" && config.enableFim && config.registryPaths.length > 0 ? `enabled (${config.registryPaths.length} keys, on the FIM interval)` : "disabled"}`);
   console.log(`  SCA      : ${config.enableSca && config.scaPolicies.length > 0 ? `enabled (${config.scaPolicies.length} policies, every ${config.scaIntervalSecs}s)` : "disabled"}`);
   console.log(`  Inventory: ${config.enableInventory ? `enabled (every ${config.inventoryIntervalSecs}s)` : "disabled"}`);
-  console.log(`  DepScan  : ${config.enableDepScan ? `enabled (lockfile SCA${config.depScanPaths.length ? `, ${config.depScanPaths.length} roots` : ", default roots"})` : "disabled"}`);
+  console.log(`  DepScan  : ${config.enableDepScan ? `enabled (lockfiles + installed packages${config.depScanPaths.length ? `, ${config.depScanPaths.length} roots` : ", default roots"})` : "disabled"}`);
   console.log(`  Rootcheck: ${config.enableRootcheck ? `enabled (every ${Math.round(rootcheckIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  ActiveRsp: ${config.enableActiveResponse ? `ENABLED (poll every ${Math.round(actionPollMs() / 1000)}s — privileged commands)` : "disabled"}`);
   console.log(`  Watchdog : ${config.enableWatchdog ? `ENABLED (re-registers the service if it is removed, every ${Math.round(watchdogIntervalMs() / 1000)}s)` : "disabled"}${config.uninstallToken ? " · local uninstall requires a token" : ""}`);

@@ -2169,7 +2169,7 @@ bound by the network, which was not timed.
 ### Application dependencies from the mirror
 
 The same mirror answers an agent's **application dependencies** — the lockfiles
-its dependency scan reads — for npm, PyPI, Maven, Go, RubyGems, Packagist,
+and installed packages its dependency scan reads — for npm, PyPI, Maven, Go, RubyGems, Packagist,
 crates.io and NuGet, so a manager that cannot reach `api.osv.dev` (air-gapped,
 offline, or an egress policy that does not allow it) still assesses them.
 `auto` adds every one of those ecosystems an agent's dependency scan has

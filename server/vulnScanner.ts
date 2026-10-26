@@ -1276,7 +1276,7 @@ async function runDependencyScanUnlocked(
 
   // An ecosystem OSV could not answer was not assessed: "0 active" alone read
   // as a clean host when api.osv.dev was unreachable.
-  vulnLog.info(`Dependency scan for ${input.hostname}: ${matchedKeys.size} active finding(s) across ${byEcosystem.size} ecosystem(s)${incompleteEcos.size > 0 ? ` — OSV could not be read for ${[...incompleteEcos].join(", ")}, so those were not assessed and nothing in them was resolved` : ""}${input.walkComplete === false ? " — the walk was cut short, so nothing was resolved" : ""}${removedResolved > 0 ? ` — ${removedResolved} resolved because the agent reports every ${[...removedEcos].join("/")} lockfile removed from disk` : ""}`);
+  vulnLog.info(`Dependency scan for ${input.hostname}: ${matchedKeys.size} active finding(s) across ${byEcosystem.size} ecosystem(s)${incompleteEcos.size > 0 ? ` — OSV could not be read for ${[...incompleteEcos].join(", ")}, so those were not assessed and nothing in them was resolved` : ""}${input.walkComplete === false ? " — the walk was cut short, so nothing was resolved" : ""}${removedResolved > 0 ? ` — ${removedResolved} resolved because the agent reports every ${[...removedEcos].join("/")} lockfile and installed tree removed from disk` : ""}`);
   return matchedKeys.size;
 }
 
