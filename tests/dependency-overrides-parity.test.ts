@@ -50,26 +50,29 @@ ok(pnpmOverrides["d3-color"] === "^3.1.0",
   "pnpm pins d3-color ^3.1.0 (GHSA-36jr-mh4h-2g58 ReDoS below 3.1.0)");
 ok(pnpmOverrides["uuid@<11.1.1"] === "^11.1.1",
   "pnpm pins uuid <11.1.1 → ^11.1.1 via a range selector (GHSA-w5hq-g745-h8pq; the vulnerable copy sits two levels below @google-cloud/storage, out of reach of a parent>child selector)");
-ok(pnpmOverrides["ip-address"] === "^10.7.1",
-  "pnpm pins ip-address ^10.7.1 (SC-101-01, Hotfix Bug Assessment 2026-10-01: isInSubnet() cross-family comparison + unbounded parse-diagnostic DoS below 10.7.1)");
+ok(pnpmOverrides["ip-address"] === "^10.7.4",
+  "pnpm pins ip-address ^10.7.4 (SC-101-01: cross-family subnet comparison + parse-diagnostic DoS below 10.7.1; EXSIEM-109-004 / GHSA-rxp7-6hxx-x8q5: quadratic zone-identifier scan through 10.7.3)");
 ok(pnpmOverrides["postcss>nanoid"] === "^3.3.18", "pnpm pins postcss's nanoid ^3.3.18");
 ok(pnpmOverrides["form-data"] === "^4.0.6", "pnpm pins form-data ^4.0.6");
 ok(pnpmOverrides["proxy-addr"] === "^2.0.8",
   "pnpm pins proxy-addr ^2.0.8 (GHSA-jqcg-44mw-7w3h: an IPv4-mapped IPv6 peer spoofs its way inside a `trust proxy` subnet below 2.0.8; express 4.22 asks for ~2.0.7)");
+ok(pnpmOverrides["follow-redirects"] === "^1.16.1",
+  "pnpm pins follow-redirects ^1.16.1 (EXSIEM-109-004 / GHSA-q3jh-wrc6-jgq8 + GHSA-8r9p-f939-6h3c: credential headers survive a cross-origin redirect on 1.16.0; reached via axios)");
 
 console.log("\n=== 3. the npm side carries the same pins ===");
 const npmOverrides: Record<string, any> = pkg.overrides ?? {};
 ok(npmOverrides["d3-color"] === "^3.1.0", "npm pins d3-color ^3.1.0");
 ok(npmOverrides["@google-cloud/storage"]?.uuid === "^11.1.1",
   "npm pins @google-cloud/storage's uuid subtree to ^11.1.1");
-ok(npmOverrides["ip-address"] === "^10.7.1", "npm pins ip-address ^10.7.1");
+ok(npmOverrides["ip-address"] === "^10.7.4", "npm pins ip-address ^10.7.4");
+ok(npmOverrides["follow-redirects"] === "^1.16.1", "npm pins follow-redirects ^1.16.1");
 ok(npmOverrides["postcss"]?.nanoid === "^3.3.18", "npm pins postcss's nanoid ^3.3.18");
 ok(npmOverrides["form-data"] === "^4.0.6", "npm pins form-data ^4.0.6");
 ok(npmOverrides["proxy-addr"] === "^2.0.8", "npm pins proxy-addr ^2.0.8");
 
 // Shared simple pins must not drift apart between the two blocks.
 for (const key of ["d3-color", "form-data", "ip-address", "axios", "moment", "body-parser", "qs", "proxy-addr",
-                   "read-cache", "is-unsafe", "electron-to-chromium"]) {
+                   "follow-redirects", "read-cache", "is-unsafe", "electron-to-chromium"]) {
   ok(npmOverrides[key] === pnpmOverrides[key],
     `"${key}" is pinned identically by npm and pnpm (${npmOverrides[key]} vs ${pnpmOverrides[key]})`);
 }

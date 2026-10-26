@@ -1,0 +1,116 @@
+{
+  "about": [
+    "Production dependency advisories: the release policy, the advisories this repository knows about, and every exception to the policy that is currently approved.",
+    "POLICY. A release may not ship a production dependency with a known advisory at or above `blockAt` unless an UNEXPIRED exception for that exact advisory and package is recorded below. Two gates enforce it.",
+    "  tools/production-advisory-gate.mjs (CI: security-gate --npm, pnpm-clean-install --pnpm) runs the live `npm audit --omit=dev` / `pnpm audit --prod` and fails on any advisory at or above blockAt with no unexpired exception, on any expired exception, and on a report it cannot read. It needs the network; it fails closed without it.",
+    "  tests/production-advisories-are-fixed-or-excepted.test.ts needs no network. It checks BOTH lockfiles' production graphs against `advisories` (a version back inside a known vulnerable range fails), every exception against the lockfiles (stale or mismatched fails), every expiry against today, and that each exception's mitigation gate exists and runs in CI.",
+    "APPROVAL is the Code Owner review of this file (.github/CODEOWNERS; the main ruleset requires it, with stale approvals dismissed on push). An exception is never longer than `maxExceptionDays`; renewing one means changing `recorded`/`expires`, which is a new review.",
+    "ADDING AN ADVISORY. When the live gate reports one, add it to `advisories` (the gate prints the entry), then either upgrade past it or record an exception with a mitigation and a gate that proves it. Fixed advisories STAY in `advisories`: that is what catches a lockfile regenerated back onto the vulnerable version.",
+    "REMOVING AN EXCEPTION. When the fixed version is adopted, the offline test fails on the stale exception; delete the exception and its mitigation gate in the same change."
+  ],
+  "blockAt": "moderate",
+  "maxExceptionDays": 30,
+  "advisories": [
+    {
+      "id": "GHSA-27r3-jxmh-p828",
+      "package": "body-parser",
+      "severity": "high",
+      "vulnerable": "<1.20.9",
+      "title": "Denial of Service via trailing bytes after a compressed request body",
+      "via": "express",
+      "finding": "EXSIEM-109-004",
+      "recorded": "2026-10-26"
+    },
+    {
+      "id": "GHSA-q3jh-wrc6-jgq8",
+      "package": "follow-redirects",
+      "severity": "high",
+      "vulnerable": ">=1.16.0 <1.16.1",
+      "title": "array-form headers bypass cross-origin credential stripping",
+      "via": "axios (@sendgrid/client, @slack/web-api)",
+      "finding": "EXSIEM-109-004",
+      "recorded": "2026-10-26"
+    },
+    {
+      "id": "GHSA-8r9p-f939-6h3c",
+      "package": "follow-redirects",
+      "severity": "high",
+      "vulnerable": ">=1.16.0 <1.16.1",
+      "title": "sensitiveHeaders regex escaping can expose credential headers",
+      "via": "axios (@sendgrid/client, @slack/web-api)",
+      "finding": "EXSIEM-109-004",
+      "recorded": "2026-10-26"
+    },
+    {
+      "id": "GHSA-rxp7-6hxx-x8q5",
+      "package": "ip-address",
+      "severity": "moderate",
+      "vulnerable": "<=10.7.3",
+      "title": "Address6 matches a zone identifier in quadratic time ahead of its length limit",
+      "via": "express-rate-limit",
+      "finding": "EXSIEM-109-004",
+      "recorded": "2026-10-26"
+    },
+    {
+      "id": "GHSA-q7qp-rjg7-q26m",
+      "package": "multer",
+      "severity": "high",
+      "vulnerable": ">=2.0.0 <2.5.0",
+      "title": "Denial of Service via a pending asynchronous fileFilter after request teardown",
+      "via": "direct dependency",
+      "finding": "EXSIEM-109-004",
+      "recorded": "2026-10-26"
+    },
+    {
+      "id": "GHSA-mrhx-c7xc-m3w5",
+      "package": "zod",
+      "severity": "high",
+      "vulnerable": "<4.6.6",
+      "title": "Zod can exhaust memory while validating oversized constrained collections",
+      "via": "direct dependency (npm also flags openai 5.x through its zod ^3 peer range; openai has no advisory of its own)",
+      "finding": "EXSIEM-109-004",
+      "recorded": "2026-10-26"
+    }
+  ],
+  "exceptions": [
+    {
+      "id": "GHSA-27r3-jxmh-p828",
+      "package": "body-parser",
+      "lockedVersions": ["1.20.6"],
+      "why": "The fix, body-parser 1.20.9, was published 2026-10-22T11:38:27.889Z. The release-age window (pnpm-workspace.yaml minimumReleaseAge, 7 days; npm via tools/regenerate-npm-lock.mjs --before) admits it at 2026-10-29T11:38:27.889Z. The window is not bypassed for a fix. express 4.22.2 asks for ~1.20.5, so 1.20.9 is a lockfile-only change once admissible.",
+      "reachable": "Yes, before routing and authentication: every body parser in the app inflates gzip/deflate by default. `inflate: false` (upstream's workaround) would refuse compressed OTLP, Fluent Bit and HEC ingest, so it is not used.",
+      "mitigation": "server/lib/bodyDecoderGuard.ts, registered in server/index.ts ahead of every body parser: the 1.20.9 fix applied from outside. Each zlib decoder a Content-Encoding request is piped into gets an error listener, and is unpiped and destroyed with the request drained when the response ends. Requests without a Content-Encoding are untouched.",
+      "mitigationGate": "tests/compressed-body-decoders-are-detached-after-the-read.test.ts",
+      "exit": "On or after 2026-10-29T11:38:27Z: raise the body-parser override to ^1.20.9 in package.json and pnpm-workspace.yaml, regenerate both lockfiles (tools/regenerate-npm-lock.mjs; pnpm install --lockfile-only), delete this exception. The guard may stay as defence in depth.",
+      "recorded": "2026-10-26",
+      "expires": "2026-11-05",
+      "approval": "Code Owner review of this file (.github/CODEOWNERS)"
+    },
+    {
+      "id": "GHSA-q7qp-rjg7-q26m",
+      "package": "multer",
+      "lockedVersions": ["2.4.0"],
+      "why": "The fix, multer 2.5.0, was published 2026-10-22T11:58:46.216Z. The release-age window admits it at 2026-10-29T11:58:46.216Z. The window is not bypassed for a fix.",
+      "reachable": "No, as configured. The advisory requires an ASYNCHRONOUS fileFilter and states that synchronous ones are unaffected. ExSIEM has three multer instances (server/routes/shared.ts upload, server/routes.ts noteAttachmentUpload, server/caseRoutes.ts caseAttachmentUpload); each fileFilter is an inline synchronous allowlist check, and each limits a request to one file.",
+      "mitigation": "The advisory's own workaround, made a gate: every multer() fileFilter under server/ must be inline and must not defer its callback while a multer below 2.5.0 is locked.",
+      "mitigationGate": "tests/multer-file-filters-are-synchronous.test.ts",
+      "exit": "On or after 2026-10-29T11:58:46Z: set the multer dependency to ^2.5.0, regenerate both lockfiles, delete this exception and tests/multer-file-filters-are-synchronous.test.ts.",
+      "recorded": "2026-10-26",
+      "expires": "2026-11-05",
+      "approval": "Code Owner review of this file (.github/CODEOWNERS)"
+    },
+    {
+      "id": "GHSA-mrhx-c7xc-m3w5",
+      "package": "zod",
+      "lockedVersions": ["3.25.76"],
+      "why": "The only fix is zod 4.6.6+, a major. There is no patched 3.x, and the zod/v3 that zod 4.6.7 ships is byte-for-byte the same unfixed ZodArray parse, so switching imports to it would silence the scanner without fixing anything. A trial install of zod 4.6.7 + drizzle-zod 0.8.3 + @hookform/resolvers 5.9.2 + openai 6.49.0 type-checks with 170 errors in 29 files: ZodError.errors (removed) read by the 400 responses, 17 single-argument z.record() calls, and the react-hook-form Control types of every client form built on zodResolver. The runtime contract of those 400 responses and forms changes too. That is its own change, with its own review.",
+      "reachable": "Yes, by authenticated callers, wherever a capped array is parsed from a request body. Measured on zod 3.25.76, one parse: updateAgentConfigSchema.dnsBlocklist (.max(10000)) under the 10 MB /api/agents limit retains 1.29 GB and blocks the event loop 12.6 s; at the 1 MB default limit, 129 MB and 0.95 s. PATCH /api/agents/:id/config (admin) then serialises every issue into its 400 body.",
+      "mitigation": "server/lib/zodCollectionCap.ts, loaded by server/index.ts: the 4.6.6 rule applied to zod 3's ZodArray/ZodSet. An oversized capped collection raises the same size issue zod 3 raises first and stops, with no element parsed (1 issue, under 3 ms, for the case above). Within-cap, uncapped and .min() parsing is unchanged. NOT covered, by zod 4.6.7 either: uncapped arrays, bounded only by the body limits.",
+      "mitigationGate": "tests/zod-capped-collections-stop-at-the-cap.test.ts",
+      "exit": "Migrate to zod >= 4.6.6 (with drizzle-zod 0.8, @hookform/resolvers 5, openai >= 6) in a change of its own; then delete server/lib/zodCollectionCap.ts, its import, its gate and this exception. If that is not done by the expiry, a renewal is a new Code Owner review.",
+      "recorded": "2026-10-26",
+      "expires": "2026-11-25",
+      "approval": "Code Owner review of this file (.github/CODEOWNERS)"
+    }
+  ]
+}

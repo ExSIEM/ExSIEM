@@ -7,6 +7,11 @@ import { startContainmentLeaseSweep, stopContainmentLeaseSweep } from "./contain
 import { REQUESTED_TZ, TZ_WAS_OVERRIDDEN } from "./bootTimezone";
 import express, { type Request, Response, NextFunction } from "express";
 import compression from "compression";
+import { guardBodyDecoders } from "./lib/bodyDecoderGuard";
+// Side effect: zod 3 rejects an oversized CAPPED array/set before parsing its
+// elements (GHSA-mrhx-c7xc-m3w5 — see the module header and
+// security/advisory-exceptions.json). Must load before any request is served.
+import "./lib/zodCollectionCap";
 import { createChildLogger } from "./logger";
 // Egress proxy for every raw fetch() in the process — wrapped once, before any
 // module has a chance to call it. No proxy configured → fetch is untouched.
@@ -692,6 +697,14 @@ async function startServer(): Promise<void> {
       return compression.filter(req, res);
     },
   })));
+  // Before EVERY body parser — the HEC capture below, the prefix and global
+  // parsers, and the route-level express.raw()/json() in routes.ts: a request
+  // that declares a Content-Encoding has each zlib decoder it is piped into
+  // given an error listener and detached when the response ends, which is the
+  // body-parser 1.20.9 fix for GHSA-27r3-jxmh-p828 applied from outside while
+  // 1.20.9 is inside the release-age window (server/lib/bodyDecoderGuard.ts).
+  // A request without a Content-Encoding passes straight through.
+  app.use(guardBodyDecoders);
   // Splunk HEC raw-body capture — MUST precede the global parsers below. A body
   // stream is consumable once: express.json() would eat a HEC `application/json`
   // event (leaving the handler a parsed object, not the raw text it must scan for

@@ -131,7 +131,11 @@ overrides:
   "@types/request>form-data": ^2.5.6
   "uuid@<11.1.1": ^11.1.1
   "tsx>esbuild": ^0.28.1
-  ip-address: ^10.7.1
+  # GHSA-rxp7-6hxx-x8q5 (EXSIEM-109-004): Address6 strips a zone identifier with
+  # /%.*$/ BEFORE its length check, so '%'×N + '\n' costs O(N²) synchronous CPU.
+  # Reached via express-rate-limit. 10.7.4 (2026-10-11) is the fix and clears the
+  # release-age window; 10.7.5 (2026-10-25) does not, and the window keeps it out.
+  ip-address: ^10.7.4
   "postcss>nanoid": ^3.3.18
   axios: ^1.20.0
   moment: ^2.31.0
@@ -143,6 +147,13 @@ overrides:
   # (2026-09-15) is inside the tilde range; the pin keeps a re-resolution from
   # sliding back. The same pin sits in package.json "overrides" for npm.
   proxy-addr: ^2.0.8
+  # GHSA-q3jh-wrc6-jgq8 + GHSA-8r9p-f939-6h3c (EXSIEM-109-004): follow-redirects
+  # 1.16.0 forwards Authorization/Cookie across a cross-origin redirect when the
+  # headers arrive in array form, or when a sensitiveHeaders entry has regex
+  # metacharacters. Reached via axios (@sendgrid/client, @slack/web-api). 1.16.1
+  # (2026-10-01) fixes both and clears the window. The same pin sits in
+  # package.json "overrides" for npm.
+  follow-redirects: ^1.16.1
   # ── Release-age pins (B52-INST-001) ───────────────────────────────────────
   # read-cache 1.0.0 shipped in 2016 and the package then sat untouched for over
   # ten years; 1.0.1 and 1.0.2 both appeared on 2026-08-19, four hours apart, and

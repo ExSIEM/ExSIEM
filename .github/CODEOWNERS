@@ -33,3 +33,10 @@
 # privileged package reaches a server at all (M-07).
 /tools/supply-chain-age-audit.mjs  @Arkus626
 /tools/fetch-agent-msi.sh          @Arkus626
+# The production-advisory release policy (EXSIEM-109-004). An exception in the
+# register lets a release ship a known advisory, so the Code Owner review of
+# that file IS the approval the policy requires; the gate and its policy module
+# decide what the register means.
+/security/advisory-exceptions.json     @Arkus626
+/tools/production-advisory-gate.mjs    @Arkus626
+/tools/lib/advisory-policy.mjs         @Arkus626

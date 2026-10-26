@@ -48,7 +48,21 @@ See `docs/UBUNTU_DEPLOYMENT.md` for the full deployment hardening guide.
 
 ## Dependency Vulnerability Posture
 
-CI runs `npm audit`, CodeQL (JavaScript/TypeScript + Go), and Dependabot.
+CI runs CodeQL (JavaScript/TypeScript + Go), Dependabot, and a **production
+advisory gate** over both lockfiles (`npm audit --omit=dev` and
+`pnpm audit --prod`). The release policy: a production dependency with a known
+advisory of moderate severity or above does not ship unless
+[`security/advisory-exceptions.json`](security/advisory-exceptions.json) holds
+an explicit exception for that exact advisory — saying why the fix cannot be
+taken yet, whether the code is reachable, what mitigates it and which test
+proves the mitigation — approved by Code Owner review and expiring after at
+most 30 days. That file is the authoritative list of what is currently
+excepted and until when. A fix younger than the seven-day release-age window
+is not adopted early; it is excepted and mitigated until the window admits it.
+`tools/production-advisory-gate.mjs` enforces the policy against the live
+audit; `tests/production-advisories-are-fixed-or-excepted.test.ts` enforces it
+offline against both lockfiles.
+
 The following advisories are **assessed and accepted** as not reachable in
 ExSIEM's usage; they are tracked for upstream fixes:
 

@@ -142,6 +142,19 @@ We welcome contributions in these areas:
 - Follow OWASP security guidelines
 - Test for common vulnerabilities
 
+**When the production advisory gate fails** (`node tools/production-advisory-gate.mjs --npm`
+or `--pnpm`, policy in [SECURITY.md](SECURITY.md#dependency-vulnerability-posture)):
+add the advisory it prints to `advisories` in `security/advisory-exceptions.json`, then
+either upgrade past it in **both** package managers (the pin goes in `package.json`
+`overrides` *and* `pnpm-workspace.yaml`; regenerate the npm lock with
+`npm run lock:npm`, never a bare `npm install`) or, if the fix cannot be taken yet,
+record an exception there — why, whether it is reachable, the mitigation, a
+`tests/*.test.ts` gate that proves the mitigation and runs in CI, and an expiry no
+more than 30 days out. A fix younger than the release-age window is a reason for an
+exception, never for bypassing the window. Fixed advisories stay listed: that is what
+lets `tests/production-advisories-are-fixed-or-excepted.test.ts` catch a lockfile
+regenerated back onto a vulnerable version.
+
 ### Linting
 
 ESLint runs type-aware over `server/`, `shared/`, `client/src/`, `tests/` and

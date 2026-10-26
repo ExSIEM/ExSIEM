@@ -716,8 +716,27 @@ jobs:
       # moderate: the last three were qs (DoS, array-limit bypass) and xmldom
       # (XML fragment injection) reachable from a shipped Express/SAML stack.
       # Dev-only advisories are triaged separately (npm audit, not --omit=dev).
-      - name: Production dependency audit (npm audit --omit=dev, blocking at moderate)
-        run: npm audit --omit=dev --audit-level=moderate
+      #
+      # EXSIEM-109-004: "unaccepted" now has a definition. This step used to be a
+      # bare `npm audit --omit=dev --audit-level=moderate`, which cannot honour a
+      # decision — so when the fixes for body-parser and multer were younger than
+      # the seven-day release-age window, main could only go red or break the age
+      # policy. The gate runs the same audit at the same floor and passes an
+      # advisory only if security/advisory-exceptions.json (Code Owner-reviewed)
+      # holds an unexpired, documented, gated exception for it. It fails closed on
+      # a report it cannot read. The offline half checks both lockfiles against
+      # the register with no network; the three mitigation gates prove what each
+      # exception relies on.
+      - name: Production advisory gate, npm view (live audit; blocks at moderate unless an unexpired documented exception exists)
+        run: node tools/production-advisory-gate.mjs --npm
+      - name: Known production advisories are fixed in BOTH lockfiles or excepted for exactly what is locked (offline; register valid and unexpired)
+        run: npx tsx tests/production-advisories-are-fixed-or-excepted.test.ts
+      - name: 'GHSA-27r3-jxmh-p828 mitigation: a compressed body''s decoder is listened to, detached and destroyed after the read (body-parser 1.20.9 fix, applied from outside)'
+        run: npx tsx tests/compressed-body-decoders-are-detached-after-the-read.test.ts
+      - name: 'GHSA-q7qp-rjg7-q26m mitigation: every multer fileFilter answers synchronously while multer < 2.5.0 is locked'
+        run: npx tsx tests/multer-file-filters-are-synchronous.test.ts
+      - name: 'GHSA-mrhx-c7xc-m3w5 mitigation: zod 3 stops an oversized capped array/set at its cap (zod 4.6.6 rule)'
+        run: npx tsx tests/zod-capped-collections-stop-at-the-cap.test.ts
       - name: Built-in parser corpus ReDoS gate (no catastrophic literals + hot-path length guards)
         run: npx tsx tests/parser-corpus-redos.test.ts
       - name: SSRF / DNS-rebinding guard on server-side fetches (pin resolved IP, refuse redirect/private)
@@ -4095,8 +4114,12 @@ jobs:
           # proof that this version is one the repository claims to support.
       - name: The documented clean install must exit zero with no manual approval
         run: pnpm install --frozen-lockfile
-      - name: Production dependency audit (pnpm audit --prod, blocking at moderate)
-        run: pnpm audit --prod --audit-level moderate
+      # Same policy as security-gate's npm view (EXSIEM-109-004): pnpm's own
+      # audit, blocking at moderate unless security/advisory-exceptions.json
+      # holds an unexpired documented exception. Runs `pnpm audit --prod --json`
+      # with the matrix pnpm.
+      - name: Production advisory gate, pnpm view (pnpm audit --prod; blocks at moderate unless excepted)
+        run: node tools/production-advisory-gate.mjs --pnpm
       - name: No build script may be ignored by DEFAULT — every one is a declared decision
         run: |
           set -eu

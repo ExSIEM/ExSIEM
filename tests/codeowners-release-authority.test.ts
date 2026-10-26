@@ -64,6 +64,11 @@ const MUST_BE_OWNED = [
   ".github/CODEOWNERS",
   "tools/release-notes.mjs",
   "tools/stamp-docs-version.mjs",
+  // EXSIEM-109-004: an entry in the register lets a release ship a known
+  // advisory, so its Code Owner review is the approval the policy requires.
+  "security/advisory-exceptions.json",
+  "tools/production-advisory-gate.mjs",
+  "tools/lib/advisory-policy.mjs",
   ...readdirSync(join(ROOT, ".github", "workflows")).filter((f) => /\.ya?ml$/.test(f)).map((f) => `.github/workflows/${f}`),
 ];
 
