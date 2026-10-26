@@ -232,7 +232,8 @@ try {
 
   ok(["gnu:wget", "sqlite:sqlite", "xmlsoft:libxml2"].every((k) => curatedProducts().map(productKeyOf).includes(k)), "the store and its refresher hold gnu:wget, sqlite:sqlite, xmlsoft:libxml2");
   const agentSrc = read("agent/exsiem-agent.js");
-  ok(/packages: data\.packages,/.test(agentSrc) && /manager\?: "homebrew" \| "macports" \| null;/.test(read("server/vulnScanner.ts")),
+  // (the union also names a Linux host's "snap" and "flatpak" since those are inventoried)
+  ok(/packages: data\.packages,/.test(agentSrc) && /manager\?: "homebrew" \| "macports" \|[^;\n]* null;/.test(read("server/vulnScanner.ts")),
     "the agent sends its package objects as they are (manager included), and the scan reads manager");
 
   // ───────────────────────── 8. docs and CI

@@ -53,7 +53,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import {
-  ALSO_FILED_UNDER, CPE_MAP, OS_PRODUCTS, PACKAGE_MANAGER_CPE, clearNvdCache, curatedProducts, fetchProductDetailed, matchInstalledSoftware, nvdEnabled, nvdMinRequestGapMs,
+  ALSO_FILED_UNDER, CPE_MAP, LINUX_APP_CPE, MSIX_PACKAGES, OS_PRODUCTS, PACKAGE_MANAGER_CPE, clearNvdCache, curatedProducts, fetchProductDetailed, matchInstalledSoftware, nvdEnabled, nvdMinRequestGapMs,
   productKeyOf, type NvdFetchLike,
 } from "../server/nvdFeed";
 import {
@@ -696,11 +696,13 @@ async function main() {
 
       // The validator is the one the importer uses, and the curated set is the map's, not a copy:
       // the map's products, the other CPEs NVD files them under (Oracle Java's JDK beside its
-      // JRE), the operating systems the scan matches (a Mac's macOS), and the Homebrew and
-      // MacPorts packages it matches.
+      // JRE), the operating systems the scan matches (a Mac's macOS), the Homebrew and
+      // MacPorts packages it matches, a Linux host's snaps and Flatpaks (a Firefox one as
+      // firefox_esr too) and the Store apps it matches.
       const withAlso = (p: { vendor: string; product: string }) => [p, ...(ALSO_FILED_UNDER[`${p.vendor}:${p.product}`] ?? [])];
-      const lookedUp = [...Object.values(CPE_MAP).flatMap(withAlso), ...OS_PRODUCTS, ...Object.values(PACKAGE_MANAGER_CPE).flatMap(withAlso)];
-      eq([...curatedProductKeys()].sort(), [...new Set(lookedUp.map((p) => `${p.vendor}:${p.product}`))].sort(), "the accepted keys are exactly the CPE map's products, the CPEs they are also filed under, the matched operating systems and the package-manager products");
+      const linuxApps = [...Object.values(LINUX_APP_CPE.snap), ...Object.values(LINUX_APP_CPE.flatpak)].flatMap((p) => (p.vendor === "mozilla" && p.product === "firefox" ? [p, CPE_MAP["firefox esr"]] : [p]));
+      const lookedUp = [...Object.values(CPE_MAP).flatMap(withAlso), ...OS_PRODUCTS, ...Object.values(PACKAGE_MANAGER_CPE).flatMap(withAlso), ...linuxApps.flatMap(withAlso), ...MSIX_PACKAGES.map((m) => m.product).flatMap(withAlso)];
+      eq([...curatedProductKeys()].sort(), [...new Set(lookedUp.map((p) => `${p.vendor}:${p.product}`))].sort(), "the accepted keys are exactly the CPE map's products, the CPEs they are also filed under, the matched operating systems and the package-manager, snap, Flatpak and Store products");
       const names = [...curatedProductKeys()].map(exportFileName);
       eq(new Set(names).size, names.length, "every curated product has its own export file name");
       ok(names.every((n) => /^[a-zA-Z0-9._+-]+\.json$/.test(n)), "…and none can escape the directory it is written to");

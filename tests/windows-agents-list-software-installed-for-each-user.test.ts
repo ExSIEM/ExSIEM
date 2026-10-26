@@ -147,6 +147,8 @@ case "$*" in
   *-EncodedCommand*)
     for a in "$@"; do last="$a"; done; printf '%s\\n' "$last" >> "${argsFile}"
     [ "$last" = "${inv.encodePowerShell(inv.WINDOWS_PROFILE_HIVES_SCRIPT)}" ] && { printf '{"profiles":[],"programs":[]}\\r\\n'; exit 0; }
+    # The Store and MSIX listing: its own gate (tests/windows-agents-list-store-and-msix-apps.test.ts).
+    [ "$last" = "${inv.encodePowerShell(inv.WINDOWS_APPX_SCRIPT)}" ] && { printf '{"status":"read","packages":[]}\\r\\n'; exit 0; }
     case "$FAKE_PS_MODE" in
       reg-empty) exit 1 ;;
       reg-hangs) printf '"Name","Version"\\r\\n"Google Chrome","130.0.6723.92"\\r\\n'; sleep 10 ;;

@@ -16,7 +16,7 @@ Lightweight Node.js agent (v1.29.7) for shipping logs, system metrics, and secur
 - **Windows Registry FIM** — poll-based value diffing of the classic persistence keys (Run/RunOnce, Services, Image File Execution Options, Winlogon), reported as registry-kind file-integrity events
 - **Configuration Assessment (SCA)** — runs small JSON policy checks (file/process/command-based) against the host and reports pass/fail per check
 - **Asset Inventory** — installed packages (dpkg, rpm and Alpine apk; each with the source package it was built from and, on rpm, its epoch — the form OSV's advisories are keyed on), listening ports, local users, pending OS updates, and firewall status, on a slow interval; feeds the SIEM's network asset inventory and its vulnerability matching
-- **Application-Dependency Scanning (SCA)** — walks deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven), and for Python and npm packages *installed* without one (virtualenvs and other site-packages, `node_modules`, global npm), and reports `{name, version, ecosystem}` for OSV CVE matching. Files only — no code execution, no installs, no network. **Off by default.**
+- **Application-Dependency Scanning (SCA)** — walks deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven), and for Python and npm packages *installed* without one (virtualenvs and other site-packages, `node_modules`, global npm), and for deployed Java archives (`.jar`/`.war`/`.ear`, read for the `pom.properties` Maven builds into them), and reports `{name, version, ecosystem}` for OSV CVE matching. Files only — no code execution, no installs, nothing extracted, no network. **Off by default.**
 - **Windows Missing-Update Inventory** — installed hotfix KBs plus, best-effort, pending Windows updates from the Windows Update Agent. The server records each missing update as a finding (source `windows-update`) and maps its KB to the CVEs it fixes, with CVSS scores, through Microsoft's monthly MSRC security-release feed; installed Windows and macOS software is matched against NVD by CPE through a curated product map (source `nvd`). The agent itself does no CVE matching, and the Windows OS is never matched against OSV, which has no Windows ecosystem
 - **Rootkit & Anomaly Checks (rootcheck)** — cross-view detection: hidden processes (`/proc` vs `ps`), hidden listening ports (`/proc/net` vs `ss`/`netstat`), new SUID/SGID binaries against a persisted baseline, world-writable directories missing the sticky bit, unowned files, LD_PRELOAD injection (`ld.so.preload`, profile and unit environments, live process environments), fileless executables (`memfd:` and deleted images) and non-debugger ptrace attachments
 - **On-Endpoint Threat Scanning** — when FIM flags a file as added/modified, scans it against server-distributed known-bad hash lists (MD5/SHA-1/SHA-256) and a built-in **YARA-subset** engine (no external `yara` binary). Matches raise a higher-severity `threat-scan`/`malware` event. **Off by default.** See the dedicated section below for the rule schema and honest limits
@@ -91,8 +91,8 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `SCA_INTERVAL_SECS` | No | `86400` | Seconds between configuration assessment scans |
 | `ENABLE_INVENTORY` | No | `true` | Asset inventory — the installed packages the server checks for vulnerabilities. Set `false` to turn it off |
 | `INVENTORY_INTERVAL_SECS` | No | `86400` | Seconds between inventory collection runs |
-| `ENABLE_DEP_SCAN` | No | `false` | Set `true` to scan deployed code roots for dependency lockfiles and installed Python/npm packages (app SCA); reported with the inventory snapshot |
-| `DEP_SCAN_PATHS` | No | platform default**** | JSON array of directory roots to walk for lockfiles and installed packages |
+| `ENABLE_DEP_SCAN` | No | `false` | Set `true` to scan deployed code roots for dependency lockfiles, installed Python/npm packages and Java archives (app SCA); reported with the inventory snapshot |
+| `DEP_SCAN_PATHS` | No | platform default**** | JSON array of directory roots to walk for lockfiles, installed packages and Java archives |
 | `ENABLE_ROOTCHECK` | No | `false` | Set `true` to enable rootkit & anomaly checks |
 | `ROOTCHECK_INTERVAL_SECS` | No | `3600` | Seconds between rootcheck scans (minimum 300) |
 | `ROOTCHECK_PATHS` | No | built-in list** | JSON array of directories for the SUID/world-writable audit |
@@ -145,7 +145,7 @@ Hash lists (`threatHashes`) and YARA-subset rules (`threatYaraRules`) are normal
 
 \*\*\* Default registry watch list: `HKLM\Software\Microsoft\Windows\CurrentVersion\Run` + `RunOnce`, the `HKCU` equivalents, `HKLM\SYSTEM\CurrentControlSet\Services`, `HKLM\Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options`, and `...\Winlogon`. In `agent-config.json` / remote config, `registryPaths` is a normal JSON string array; an explicitly empty array disables registry FIM (unset means the defaults).
 
-\*\*\*\* Default dependency-scan roots: Linux — `/var/www`, `/opt`, `/srv`, `/home`, plus where installers put packages outside any app: `/usr/local/lib/python3*/dist-packages` and `/usr/local/lib/python3*/site-packages` (`sudo pip install`), `/usr/local/lib64/python3*/site-packages`, `/usr/local/lib/node_modules` and `/usr/lib/node_modules` (global npm), `/root/.local`, `/root/.nvm/versions/node/*/lib/node_modules`. macOS — `/Users`, `/opt`, `/srv`, `/Library/WebServer`, plus `/usr/local/lib/python3*/site-packages`, `/usr/local/lib/node_modules`, `/Library/Frameworks/Python.framework/Versions/*/lib/python3*/site-packages`, `/Library/Python/*/site-packages`. Windows — `C:\inetpub\wwwroot`, `C:\Apps`, `C:\Users`, plus `C:\Program Files\Python3*\Lib\site-packages`, `C:\Python3*\Lib\site-packages`, `C:\Program Files\nodejs\node_modules`. A `*` in a root matches the directories that exist. Setting `depScanPaths` replaces the defaults, these included (add `/usr/local/lib` to keep the system-wide installs). In `agent-config.json` / remote config, `depScanPaths` is a normal JSON string array. Nonexistent roots are skipped.
+\*\*\*\* Default dependency-scan roots: Linux — `/var/www`, `/opt`, `/srv`, `/home`, each packaged servlet container's `/var/lib/tomcat*`, `/var/lib/tomcats` and `/var/lib/jetty*` that exists, plus where installers put packages outside any app: `/usr/local/lib/python3*/dist-packages` and `/usr/local/lib/python3*/site-packages` (`sudo pip install`), `/usr/local/lib64/python3*/site-packages`, `/usr/local/lib/node_modules` and `/usr/lib/node_modules` (global npm), `/root/.local`, `/root/.nvm/versions/node/*/lib/node_modules`. macOS — `/Users`, `/opt`, `/srv`, `/Library/WebServer`, plus `/usr/local/lib/python3*/site-packages`, `/usr/local/lib/node_modules`, `/Library/Frameworks/Python.framework/Versions/*/lib/python3*/site-packages`, `/Library/Python/*/site-packages`. Windows — `C:\inetpub\wwwroot`, `C:\Apps`, `C:\Users`, `C:\Program Files\Apache Software Foundation` (Tomcat's installer default), plus `C:\Program Files\Python3*\Lib\site-packages`, `C:\Python3*\Lib\site-packages`, `C:\Program Files\nodejs\node_modules`. A `*` in a root matches the directories that exist. Setting `depScanPaths` replaces the defaults, these included (add `/usr/local/lib` to keep the system-wide installs). In `agent-config.json` / remote config, `depScanPaths` is a normal JSON string array. Nonexistent roots are skipped.
 
 ### agent-config.json
 
@@ -902,7 +902,7 @@ that could not run.
 ### Asset Inventory
 
 `exsiem-inventory.js` ships alongside the other two files and collects
-installed packages (`dpkg`/`rpm`/`Get-Package`), listening ports
+installed packages (`dpkg`/`rpm`/`Get-Package`, and Linux snaps and Flatpaks), listening ports
 (`ss`/`netstat`, listening sockets only), every local account — service
 accounts included, flagged `canLogin: false` rather than omitted — with
 admin/sudo/wheel membership, pending OS updates
@@ -941,6 +941,21 @@ its time limit is unloaded and deleted at the start of the next. Entries
 Windows hides, updates to another product and Windows updates are left out, and
 the listing is written as UTF-8 so a non-ASCII name arrives intact.
 
+A Store or MSIX app is in neither the uninstall registry nor `Get-Package` — the
+new Microsoft Teams (`MSTeams`, MSIX only), the Store's Python, Windows
+Terminal, PowerShell 7 from the Store, WhatsApp, Spotify — so the agent also
+runs `Get-AppxPackage -AllUsers` (every user's packages; it needs an
+administrator, and the agent runs as SYSTEM), in its own PowerShell run.
+Frameworks and resource packages (parts of other packages), bundles, and the
+inbox system apps (`SignatureKind` `System`, serviced by Windows Update and
+assessed through it) are left out. Each entry is the package's identity name
+and version (`PythonSoftwareFoundation.Python.3.12`, `3.12.2032.0`) with
+`manager: "msix"`. The listing is whole only when it returned without an error:
+one user's registration that could not be read, a denied `-AllUsers`, a
+`Get-AppxPackage` that cannot be loaded, or a run cut off at its limit makes
+the package list partial; a Windows without the AppX Deployment Service has no
+packaged apps, and that is whole.
+
 On a Mac the installed software is the applications `system_profiler` lists
 **and** what Homebrew and MacPorts installed. `brew` refuses to run as root,
 and the agent runs as root under launchd, so Homebrew is read from its Cellar —
@@ -959,6 +974,34 @@ exists but cannot be read, a formula directory that cannot, or a `port`
 listing that failed or ran past its 60-second limit makes the package list
 partial (`packagesComplete: false`, below) — a read that failed is not
 "nothing installed"; a Mac without Homebrew or MacPorts is simply without them.
+
+On Linux the installed software is the distribution's packages (`dpkg`, `rpm`
+or `apk`) **and** the snaps and Flatpaks installed beside them: on Ubuntu 22.04
+and later Firefox and Chromium are snaps (`dpkg` holds only a transitional
+`firefox 1:1snap1-0ubuntu…` package), and Flatpak is how Fedora, Mint and the
+Steam Deck install desktop applications. Both are read from the files their
+daemons write, not by running `snap` or `flatpak` — no daemon, `PATH` or output
+format to depend on. A snap is read from `/snap/<name>/current`, the symlink to
+its active revision, and that revision's `meta/snap.yaml` (`version:`, what
+`snap list` shows), under `/snap` and under `/var/lib/snapd/snap` (Fedora,
+Arch, openSUSE). Only the **active** revision is listed: snapd keeps the
+previous one mounted for `snap revert`, but every command a snap provides runs
+the current one. A disabled snap has no `current` and is not listed; a parallel
+install is listed under its instance name (`firefox_esr`). A Flatpak is read
+from every installation — the system's (`/var/lib/flatpak`) and each user's
+(`~/.local/share/flatpak`, for every home under `/home` and for `/root`) — as
+`<installation>/app/<app-id>/<arch>/<branch>/active`, every installed branch,
+with the version `flatpak list` shows: the newest dated release in the app's
+AppStream data. Runtimes are shared platforms, not applications, and are not
+listed. Each entry carries `manager: "snap"` or `manager: "flatpak"`, named by
+the snap (`firefox`) or the application ID (`org.mozilla.firefox`). snapd is not
+installed, or Flatpak is not: nothing, and the list is whole. A mount
+directory, an installation, `/home` or a snap's `snap.yaml` that exists but
+cannot be read — or an AppStream file that is not a regular file of bounded
+size — makes the package list partial (`packagesComplete: false`, below), and
+with it no finding on the host is marked fixed from that inventory, the
+distribution packages' included. A home directory that is not mounted when the
+agent runs (an automounted or network home) is not seen at all.
 
 On a Mac the inventory's OS string — `macOS 14.2.1 (23C71) Darwin 23.2.0`, from
 `sw_vers` — is what the server matches the **macOS release** itself against NVD
@@ -990,7 +1033,8 @@ stops PowerShell itself.
 
 `exsiem-deps.js` walks a configurable set of filesystem roots (`depScanPaths`,
 per-platform defaults above) looking for **lockfiles** — the resolved, pinned
-dependency manifests package managers write — and reports each dependency as
+dependency manifests package managers write — and for **Java archives**
+(below), and reports each dependency as
 `{name, version, ecosystem}` on the inventory POST (`dependencies` field,
 separate from OS `packages`). The server groups them by ecosystem and matches
 each against OSV, producing findings with source `osv-dep` alongside the
@@ -1012,7 +1056,80 @@ Ecosystems and lockfiles supported (OSV ecosystem in parentheses):
 - **PHP** (`Packagist`) — `composer.lock`
 - **Rust** (`crates.io`) — `Cargo.lock`
 - **.NET** (`NuGet`) — `packages.lock.json`
-- **Java/Kotlin** (`Maven`) — `gradle.lockfile`
+- **Java/Kotlin** (`Maven`) — `gradle.lockfile`, and the `.jar`, `.war` and
+  `.ear` files themselves (below)
+
+#### Java archives (.jar, .war, .ear)
+
+A deployed Java application has no lockfile: it is its archives — jars in
+`/opt/app/lib`, a `.war` in Tomcat's `webapps/`, a Spring Boot fat jar. Maven
+writes each artifact's coordinates into the archive it builds, as
+`META-INF/maven/<groupId>/<artifactId>/pom.properties`, and the walk reports
+every one it finds as the Maven dependency `groupId:artifactId` (the name OSV
+files it under) at its version — so `log4j-core-2.14.1.jar` on disk is
+`org.apache.logging.log4j:log4j-core` 2.14.1, which the server matches to
+CVE-2021-44228 (Log4Shell) and the fix in its own release line (2.15.0; a
+2.12.1 host is told 2.12.2).
+
+- **What is read.** Each archive's own `pom.properties` — a shaded (uber) jar
+  carries several, and each is reported — and the archives nested in it:
+  a war's `WEB-INF/lib`, a Spring Boot jar's `BOOT-INF/lib`, an ear's `lib/`
+  and its web modules, and any other `.jar`, `.war` or `.ear` inside an
+  archive, up to three levels down. The same artifact found in several
+  places is one dependency. A fully executable Spring Boot jar, with its
+  launch script in front, reads like any other.
+- **How.** A small zip reader built into the agent (Node's own `fs` and
+  `zlib`, no dependency) reads the end of the file, the central directory, and
+  then only the entries it needs. An archive is **never read whole**: a 200 MB
+  war costs the agent its directory and a few small entries. A nested archive
+  *stored* in its parent (Spring Boot requires that) is read in place; one
+  *deflated* in it is inflated into memory, up to 64 MiB. Nothing is extracted
+  to disk and nothing is executed — no `java`, `jar` or `mvn`.
+- **Bounds.** Per archive: 65,535 entries, a 16 MiB central directory, a
+  64 KiB `pom.properties`, and a compression ratio of 100:1 for any entry over
+  1 MiB — a zip bomb is refused before it is inflated, and every inflate stops
+  at the size the entry's header declares. Per walk: 20,000 archives opened
+  (nested ones included) and 1 GiB inflated; past either, the walk is cut
+  short and flagged truncated like any other budget, so nothing is resolved
+  from it. A zip64, spanned, encrypted, damaged or otherwise unreadable archive
+  (or entry) is skipped with a warning; it never stops the walk.
+- **A jar without `pom.properties` is not identified, and nothing is reported
+  for it.** Its file name gives an artifactId and a version but no groupId,
+  and its manifest does not state one either: in Apache's own
+  `struts2-showcase-2.5.26.war`, 19 of 68 libraries carry no `pom.properties`
+  — Spring's manifests say only `Implementation-Title: spring-core` and a
+  version, `Implementation-Vendor-Id` is `org.apache` in commons-chain and
+  velocity (neither is the groupId), ASM's `Bundle-SymbolicName` is
+  `org.objectweb.asm` while its groupId is `org.ow2.asm`, and `dom4j-1.1.jar`
+  says it is version 1.2. A guessed groupId is how one project's advisories
+  are filed against another's artifact, so the walk counts such jars instead
+  (`javaArchivesUnidentified` on the inventory event) and names them in its
+  warnings. The cost: a library built without Maven's descriptor — Spring
+  Framework's own jars among them — is not assessed.
+- **Not opened.** Jars in a distribution's own jar directories
+  (`/usr/share/java`, `/usr/lib/java`, `/usr/share/maven-repo`, `/usr/lib/jvm`)
+  belong to dpkg/rpm packages that the OS-package scan already matches against
+  the distribution's advisories — reading them again would report each CVE
+  twice. Homebrew's `Cellar` and `Caskroom` likewise: the inventory reports
+  each formula's keg (and a cask's application from `/Applications`), and a
+  jar a formula bundles is fixed by upgrading the formula, not the jar — the
+  cost is that such a bundled jar is not assessed on its own. Java download caches (`.m2`, `.gradle`, `.ivy2`, `.sbt`,
+  `.coursier`) hold every version a build ever fetched, none of them deployed.
+  A symlinked jar is not followed, as no symlink is anywhere in the walk. No
+  default root is under `/usr`, and `/usr/share/tomcat*` is not one: there
+  the distribution keeps Tomcat itself and `webapps/` is a symlink to
+  `/var/lib/tomcat*`, which is.
+- **Where else to look.** Jenkins (`/var/lib/jenkins`) is not a default root:
+  its workspaces and build records hold every project built there, not what
+  is deployed. To cover Jenkins itself and its plugins' libraries, add the
+  directory it unpacks its war into (its `--webroot`) and
+  `$JENKINS_HOME/plugins` to `depScanPaths` (`.hpi` / `.jpi` files are not
+  opened; the directories Jenkins unpacks plugins into are walked like any
+  other). Add any other install location the same way.
+- **Two versions of one artifact on one host** are one finding per advisory
+  (the server keys a dependency finding by advisory, package and ecosystem):
+  it names one installed version and its fix, and stays open until no
+  affected version is left.
 
 **Installed packages without a lockfile.** What is installed is what runs, and
 much deployed code has no lockfile: an app pip-installed into a virtualenv from
@@ -1062,12 +1179,13 @@ installed:
 Honest limits — read before enabling:
 
 - **Files only. Nothing is executed.** The agent never runs
-  `npm`/`pip`/`mvn`/`go`/`bundler`/etc., never installs anything, and never
-  reaches the network. It reads and parses files — lockfiles and the
-  installers' own records — with no arbitrary-code execution surface.
+  `npm`/`pip`/`mvn`/`java`/`go`/`bundler`/etc., never installs or extracts
+  anything, and never reaches the network. It reads and parses files —
+  lockfiles, the installers' own records and Java archives' own descriptors —
+  with no arbitrary-code execution surface.
 - **Unpinned manifests are skipped, not guessed.** `pom.xml` has no resolved
-  versions, so it is skipped with a note (add a `gradle.lockfile` for Maven
-  coverage). `requirements.txt` lines without an exact `==` pin, `package.json`
+  versions, so it is skipped with a note (add a `gradle.lockfile`, or let the
+  walk read the built `.jar`/`.war`, for Maven coverage). `requirements.txt` lines without an exact `==` pin, `package.json`
   ranges, and git/url/`file:` versions are ignored — only resolved versions
   are queryable against OSV.
 - **`vendor`, `.git`** and download caches are pruned, and a `node_modules`
@@ -1082,7 +1200,8 @@ Honest limits — read before enabling:
 - **A removed app's findings close on evidence, not on absence.** The agent
   keeps the lockfiles and installed trees (each `site-packages` and
   `node_modules` it read) of its last finished walk the server received in
-  `agent-deps-state.json`. On the next finished walk, an ecosystem whose
+  `agent-deps-state.json` — every Java archive on disk the walk opened counts
+  as a Maven one, readable or not. On the next finished walk, an ecosystem whose
   every lockfile and installed tree from that walk is gone from disk — each
   looked up again by its exact path, and the filesystem says it does not exist — is reported
   removed, with the paths, and the server resolves that ecosystem's findings:
@@ -1102,8 +1221,8 @@ against OSV. What IS matched, server-side:
 - **Linux OS packages** against OSV.dev by source package and release (Ubuntu,
   Debian, Alpine, Rocky Linux, AlmaLinux, openSUSE/SUSE, Red Hat Enterprise
   Linux) — source `osv`.
-- **Application dependencies** from lockfiles and installed Python/npm
-  packages against OSV.dev by ecosystem — source `osv-dep`.
+- **Application dependencies** from lockfiles, installed Python/npm
+  packages and Java archives against OSV.dev by ecosystem — source `osv-dep`.
 - **Windows missing updates** — the agent reports installed hotfix KBs
   (`Get-HotFix`), the OS build and, best-effort, the pending (missing) updates
   from the Windows Update Agent COM API (`Microsoft.Update.Session`). The

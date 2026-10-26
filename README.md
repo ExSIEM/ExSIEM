@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1398.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,326 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1399.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,326 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -272,8 +272,13 @@ also reads what is installed with no lockfile at all, because what is installed 
 runs: virtualenvs and other `site-packages`/`dist-packages` (system-wide and per-user
 `pip install`s — never the distribution's own `/usr/lib/python3/dist-packages`, which
 the OS-package scan covers) and a `node_modules` with no lockfile beside it, global npm
-prefixes included. A removed app's dependency findings close on the agent's next full
-walk, once it has confirmed every lockfile or installed tree that listed them is gone.
+prefixes included. A deployed Java application is
+read too: the scan opens each .jar, .war and .ear it finds (and the jars nested in
+them, such as a war's `WEB-INF/lib` or a Spring Boot jar's `BOOT-INF/lib`) for the
+pom.properties Maven builds into it, without extracting or running anything, so a
+`log4j-core-2.14.1.jar` on disk is Log4Shell (CVE-2021-44228) with its fix; a jar
+without one is counted, not guessed at ([agent/README.md](agent/README.md#java-archives-jar-war-ear)). A removed app's dependency findings close on the agent's next full
+walk, once it has confirmed every lockfile, installed tree or Java archive that listed them is gone.
 
 **Every agent checks its own host for vulnerabilities from the first day.** The
 asset inventory — the installed packages the server matches against that data — is
@@ -284,7 +289,9 @@ uptime, which such hosts never reached). On Windows that includes software
 installed for a single user — the Chrome, Zoom, Slack or VS Code a user installed
 for themselves, which the agent (running as SYSTEM) used to miss — whether or not
 they are signed in: a signed-out user's is read from a copy of their registry
-hive, never the live file ([agent/README.md](agent/README.md#asset-inventory)). Turn it off per
+hive, never the live file ([agent/README.md](agent/README.md#asset-inventory)).
+It includes the Store and MSIX apps too — the new Teams, the Store's Python,
+Windows Terminal — which neither the registry nor Get-Package lists. Turn it off per
 agent or group under **Configure → Asset inventory**. A finding is marked fixed only by an inventory
 that was read whole: a package listing cut off at its time limit, or a Mac
 inventory without versions, records what it shows and closes nothing, and the
@@ -295,13 +302,19 @@ the product it updates, and a CVE NVD records for another platform's build is no
 filed against your laptop
 ([docs/CONFIGURATION.md](docs/CONFIGURATION.md#installed-software-on-windows-and-macos-nvd)).
 A Mac's own macOS release is matched as well, not only its applications;
-Oracle Java by its release line and update; Adobe Acrobat and Reader on
+Oracle Java by its release line and update; python.org's Python on Windows at
+the release its installer's version encodes (`3.12.7150.0` is 3.12.7, where it
+used never to be matched); Adobe Acrobat and Reader on
 their own track, Continuous or Classic; and Zoom Workplace and Docker Desktop
 under every CPE NVD files them under
 ([what each install is matched as](docs/CONFIGURATION.md#what-each-install-is-matched-as)).
 A Mac's Homebrew formulae and MacPorts ports are inventoried and matched too,
 and each finding names the formula or port to update
 ([agent/README.md](agent/README.md#asset-inventory)).
+A Linux host's snaps and Flatpaks are inventoried and matched too — on a
+current Ubuntu desktop the browser itself is a snap, which no distribution
+advisory covers — and each finding names the snap or Flatpak to update
+([what each install is matched as](docs/CONFIGURATION.md#what-each-install-is-matched-as)).
 
 A syslog sender with no Log Sources row is unauthenticated — UDP source
 addresses are trivially spoofed — so ExSIEM accepts unmatched senders only from
@@ -342,7 +355,9 @@ figures transfer to your hardware, which to measure first) ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1398.0)** — **two critical rules were shipping enabled and dead, and only a probe could tell.** Seven of the twelve rules sitting at UNTESTED at CRITICAL are rewritten onto what real records say; two are withdrawn; two are recorded as unprovable rather than given a record that would pretend otherwise. Critical UNTESTED **15 → 7**. The finding is the two that were dead: a pattern `isSafeRegexShape` refuses is **skipped**, so the rule ships enabled and matches nothing — one at 580 characters over the 500-char cap, and one because `approval(?:Policy)?` trips the ReDoS heuristic, whose `[^)]*` runs from the OUTER alternation's paren through a `.*` to the first `)` it finds. An optional **group** anywhere after a `.*` in the same pattern is refused, however far apart they are; `craft(ed)?` had been sitting in the ICS rule all along for the same reason. The rewrites read what the vendor writes: Medidata states a subject count and a site scope, a custody platform states whether the approval policy was bypassed, gitleaks writes `rule=ethereum-private-key` and stops, and an IDS **flags** an ICS write rather than calling it an injection — which is why the rule still does not fire on a plain coil write, because a PLC is written to continuously by the equipment meant to write to it.
+> **Latest (2.1399.0)** — **The parser only a fixture could reach.** Five products were filed as "reach no parser"; measured, all five do — through a `<vendor>_version` marker invented for their own test records, while a record shaped the way the vendor actually emits it fell to the generic JSON parser. Ironscales and USM Anywhere now match on documented fields. FortiSIEM already worked, as CEF. Devo emits no log format at all. Two remain open for want of a real sample, and now say so.
+
+> **2.1398.0** — **two critical rules were shipping enabled and dead, and only a probe could tell.** Seven of the twelve rules sitting at UNTESTED at CRITICAL are rewritten onto what real records say; two are withdrawn; two are recorded as unprovable rather than given a record that would pretend otherwise. Critical UNTESTED **15 → 7**. The finding is the two that were dead: a pattern `isSafeRegexShape` refuses is **skipped**, so the rule ships enabled and matches nothing — one at 580 characters over the 500-char cap, and one because `approval(?:Policy)?` trips the ReDoS heuristic, whose `[^)]*` runs from the OUTER alternation's paren through a `.*` to the first `)` it finds. An optional **group** anywhere after a `.*` in the same pattern is refused, however far apart they are; `craft(ed)?` had been sitting in the ICS rule all along for the same reason. The rewrites read what the vendor writes: Medidata states a subject count and a site scope, a custody platform states whether the approval policy was bypassed, gitleaks writes `rule=ethereum-private-key` and stops, and an IDS **flags** an ICS write rather than calling it an injection — which is why the rule still does not fire on a plain coil write, because a PLC is written to continuously by the equipment meant to write to it.
 
 > **2.1397.0** — **A gate that named the file its subject lived in.** The DoS-guard gate imported `_hasLongUnbrokenRun` from `logParsers.ts`; a module-size extraction moved the parse guards to `logParseGuards.ts` — predicate, whitespace table and boundary all unchanged — and the gate died on a refactor that broke nothing. It now finds whichever server module defines the predicate, verified by extracting it again into a third module and watching the gate follow.
 
@@ -8714,8 +8729,8 @@ is honest — and the docs say so in the same words.
 - **Vulnerability Reports** — The findings table as a document, the artefact Wazuh's vulnerability module is known for: for a tenant or one host, over a chosen window, the severity summary, what is new and what was resolved, the most exposed hosts, the most widespread vulnerabilities, per-host detail with the fixed version or the missing update, and a coverage statement of what the numbers do and do not assess. PDF, CSV or JSON from the Vulnerabilities page (`GET /api/vulnerabilities/report`), recorded in the Reports list on demand, or delivered on a schedule as the **Vulnerability** report type.
 - **Vulnerabilities section** — Its own sidebar section, led by an overview that aggregates the whole estate the way Wazuh's vulnerability module does: severity totals, hosts affected, how many findings have a fix, the most widespread CVEs and packages, the most exposed hosts, discovered-versus-resolved over the window, which detector found what, and the oldest findings still open. Every number on it counts findings, and a host nothing has ever scanned produces none — so the assessed-versus-total coverage is stated above the totals, not in a footnote, and an empty table says it is only good news when coverage is complete. The findings table is still there, one click below. `GET /api/vulnerabilities/overview`, analyst-gated and tenant-scoped
 - **Agent Hub** — One live screen with every enrolled agent: connection state, whether inventory is enabled and has reported, and the vulnerability posture the scanner holds for the host (critical/high/medium/low, top CVSS, last scan, new this week), with per-agent findings, report and rescan actions and a gallery of every agent page. A host with no findings is only called clean when it was actually assessed; findings for hosts with no enrolled agent are listed, not dropped. Rescanning one host no longer disables every OTHER host's rescan button — each is scoped to its own row, the way the spinner beside it always was. **The fleet tiles count every enrolled agent, not just the first 1,000** — they used to fold over a 1,000-row display page (worst-heartbeat-first), so a tenant past that count could see an online/stale/offline/never breakdown, inventory and findings tiles that undercounted everything but the total; only the per-agent row list is capped now, after the fleet is counted in full.
-- **Application-Dependency SCA** — The agent walks dependency lockfiles (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven — no code execution), and the Python and npm packages installed without one (virtualenvs, site-packages, `node_modules`, global npm), and the server matches them against OSV per ecosystem, surfacing CVEs in the code deployed on a host, not just its OS packages; Windows hosts get an honest missing-security-updates inventory
-- **Application-Dependency (SCA) CVE Detection** — Agents walk deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and correlate them against OSV on **any** OS — endpoint software-composition analysis of code dependencies, from lockfiles and from the Python and npm packages installed without one (files only, no code execution). Windows hosts additionally surface **missing security updates** (installed/pending KBs — honest patch inventory, not Windows-OS CVE matching)
+- **Application-Dependency SCA** — The agent walks dependency lockfiles (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven — no code execution), the Python and npm packages installed without one (virtualenvs, site-packages, `node_modules`, global npm), and deployed Java archives (.jar/.war/.ear and the jars nested in them, by their pom.properties), and the server matches them against OSV per ecosystem, surfacing CVEs in the code deployed on a host, not just its OS packages; Windows hosts get an honest missing-security-updates inventory
+- **Application-Dependency (SCA) CVE Detection** — Agents walk deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and Java archives (.jar/.war/.ear, read by their pom.properties) and correlate them against OSV on **any** OS — endpoint software-composition analysis of code dependencies, from lockfiles, from the Python and npm packages installed without one, and from archives' own descriptors (files only, no code execution, nothing extracted). Windows hosts additionally surface **missing security updates** (installed/pending KBs — honest patch inventory, not Windows-OS CVE matching)
 - **AI Incident Narratives** — One-click auto-generated structured narrative (executive summary, timeline, blast radius, MITRE techniques) stored as offense notes
 - **Deep Health Readiness** — `/api/health` reports module-level readiness (`reportScheduler`, `dataExport`, `threatHunting`) separately from core liveness — operators see exactly which modules initialized successfully
 - **Zero-Drop Durable Ingest** — Under load, a valid security log is **never dropped for performance**. When an ingest lane saturates or the database is briefly unreachable, events spill to a durable, `fsync`-policied on-disk NDJSON spool (`0o600`, per-worker, disk-MB bounded) instead of being discarded; on boot the spool is replayed **straight to storage** with an idempotent, dedup-on-`id` write path (`INSERT … ON CONFLICT (id) DO NOTHING`) so at-least-once replay lands **exactly once**. Source backpressure (TCP syslog `pause()`/`resume()` at spool high/low-water, HTTP/OTLP `503 + Retry-After`) throttles the sender rather than shedding. The only sanctioned losses are malformed/non-security lines (dead-lettered loudly) and a physically-full disk (counted, alerted). SLO: `exsiem_ingest_dropped_total == 0`. On by default in production and off elsewhere (`INGEST_SPOOL_ENABLED`; `false` opts out) — the same rule on a manager's batch writer and on an ingest node's forward buffer — and byte-for-byte identical to prior behavior when disabled. An ingest node that could not hold a batch says so: any loss is a `503 + Retry-After` to the shipper, never a 200

@@ -354,7 +354,10 @@ async function main() {
     ok(/softwareFindings/.test(routes), "…and the rescan response reports its result separately");
 
     const scanner = readFileSync(join(ROOT, "server/vulnScanner.ts"), "utf8");
-    ok(/if \(!isWindowsOrMac\) return null;/.test(scanner), "a host with an OSV ecosystem is left to runAssetScan");
+    // Its snaps and Flatpaks are matched here since they are in no distribution's advisories
+    // (tests/linux-snaps-and-flatpaks-are-inventoried-and-matched-against-nvd.test.ts).
+    ok(/const assessed = isWindowsOrMac \? packages : packages\.filter\(isOutsideTheDistribution\);/.test(scanner),
+      "a host with an OSV ecosystem is left to runAssetScan — only what it installed outside the distribution is matched here");
     // (…&& a complete inventory: tests/vulnerability-scans-resolve-only-what-they-assessed.test.ts)
     ok(/if \(!scan\.truncated && !scan\.incomplete(?: && input\.packagesComplete !== false)?\) \{/.test(scanner),
       "nothing is resolved on a truncated or incomplete scan — a product never queried, or a feed that could not be read, is not evidence a host was fixed");

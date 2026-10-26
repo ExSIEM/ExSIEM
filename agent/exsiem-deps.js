@@ -3,16 +3,19 @@
  *
  * Walks a bounded set of filesystem roots looking for *lockfiles* — the
  * resolved, pinned dependency manifests that package managers write — and
- * parses them into a flat {name, version, ecosystem} list for OSV.dev CVE
- * correlation on the server. This is endpoint Software Composition Analysis
- * of the CODE dependencies deployed on a host, distinct from the OS package
+ * for Java archives (.jar/.war/.ear, read for the Maven coordinates they
+ * carry; see "Java archives" below), and parses them into a flat
+ * {name, version, ecosystem} list for OSV.dev CVE correlation on the server.
+ * This is endpoint Software Composition Analysis of the CODE dependencies
+ * deployed on a host, distinct from the OS package
  * inventory collected by exsiem-inventory.js.
  *
  * Honest, safe-by-construction:
- *   - Files ONLY: lockfiles, and the records installers leave beside what they
+ *   - Files ONLY: lockfiles, the records installers leave beside what they
  *     installed (site-packages *.dist-info, node_modules package.json — see
- *     "Installed trees"). We never execute npm/pip/mvn/go/etc. — no arbitrary
- *     code runs, nothing is installed, nothing hits the network.
+ *     "Installed trees") and Java archives' own pom.properties (see "Java
+ *     archives"). We never execute npm/pip/mvn/java/go/etc. — no arbitrary
+ *     code runs, nothing is installed or extracted, nothing hits the network.
  *   - Unpinned manifests (pom.xml, bare requirements without ==, package.json)
  *     are skipped with a note rather than guessed at.
  *   - vendor/.git and cache dirs are pruned; a node_modules is read only where
@@ -31,6 +34,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const zlib = require("zlib");
 
 // ── Bounds ─────────────────────────────────────────────────────────────────
 const DEFAULT_MAX_DEPS = 5000;      // total parsed dependencies (then truncate)
@@ -581,6 +585,384 @@ function expandRoots(roots, platform) {
   return out;
 }
 
+// ── Java archives (.jar / .war / .ear) ──────────────────────────────────────
+//
+// A deployed Java application has no lockfile: it IS its archives — jars in
+// /opt/app/lib, a .war in Tomcat's webapps/, a Spring Boot fat jar. Maven
+// writes each artifact's coordinates INTO the archive it builds, as
+// META-INF/maven/<groupId>/<artifactId>/pom.properties; a war, an ear or a fat
+// jar carries its libraries as nested archives (WEB-INF/lib, lib/,
+// BOOT-INF/lib), and a shaded jar keeps the pom.properties of every library
+// folded into it. Each one is reported as the Maven dependency
+// "groupId:artifactId" (OSV's Maven name) at its version.
+//
+// The reader is a small zip central-directory reader over positioned reads:
+// the file's tail for the end-of-central-directory record, the central
+// directory, then only the entries it needs (pom.properties and nested
+// archives). A file is never read whole, nothing is extracted to disk and
+// nothing is executed (no java, jar or mvn). A nested archive STORED in its
+// parent — Spring Boot requires that — is read in place through the parent;
+// one DEFLATED in it is inflated into memory, bounded. Bounds per archive:
+// entries, central-directory size, an entry's inflated size and its
+// compression ratio (a zip bomb is refused before it is inflated, and every
+// inflate is capped at the size its header declares), nesting depth. Per walk:
+// archives opened and bytes inflated, beyond the walk's own budgets. A zip64,
+// spanned, encrypted, damaged or otherwise unreadable archive is skipped with a
+// warning, never thrown.
+//
+// IDENTIFICATION IS pom.properties ONLY. A jar without one is counted
+// (stats.archivesUnidentified) and reported as nothing. Its file name gives an
+// artifactId and a version but no groupId, and a groupId guessed from a name
+// is how a scanner files one project's advisories against another's artifact.
+// MANIFEST.MF does not state Maven coordinates either. In the 19 jars without
+// pom.properties in Apache's own struts2-showcase-2.5.26.war: Spring's say
+// only "Implementation-Title: spring-core" and a version (no groupId at all);
+// Implementation-Vendor-Id is "org.apache" in commons-chain and velocity,
+// neither of which is its groupId; velocity and velocity-tools carry the same
+// Implementation-Title; ASM's Bundle-SymbolicName is org.objectweb.asm while
+// its groupId is org.ow2.asm; and dom4j-1.1.jar's manifest says version 1.2.
+// No manifest rule is unambiguous, so none is used. The cost is stated in
+// agent/README.md: a library built without Maven's descriptor (Spring
+// Framework's own jars among them) is not identified.
+//
+// Not opened: archives in a package manager's own directories — a
+// distribution's (/usr/share/java and friends: those jars belong to dpkg/rpm
+// packages that the OS-package scan matches against the distribution's own
+// advisories, so reading them again reports each CVE twice) and Homebrew's
+// Cellar and Caskroom (the inventory reports each formula's keg, and a cask's
+// application from /Applications; a formula's fix is its own upgrade) — and
+// archives in Java download caches (.m2, .gradle, .ivy2, .sbt, .coursier:
+// every version a build ever fetched, none of them deployed). A symlinked jar
+// is not followed, as no symlink is anywhere in the walk.
+
+const ARCHIVE_RE = /\.(?:jar|war|ear)$/i;
+const POM_PROPERTIES_RE = /^META-INF\/maven\/([^/]+)\/([^/]+)\/pom\.properties$/;
+const MAVEN_ID_RE = /^[A-Za-z0-9_.-]+$/;
+
+const ARCHIVE_LIMITS = {
+  maxArchives: 20000,                     // archives opened per walk, nested ones included (then truncate)
+  maxInflateBytes: 1024 * 1024 * 1024,    // bytes inflated per walk (then truncate)
+  maxEntries: 65535,                      // central-directory entries in one archive
+  maxCentralDirBytes: 16 * 1024 * 1024,   // one archive's central directory
+  maxNestedBytes: 64 * 1024 * 1024,       // a deflated nested archive, inflated into memory
+  maxPomBytes: 64 * 1024,                 // one pom.properties
+  maxRatio: 100,                          // inflated:compressed, for an entry over ratioFloor
+  ratioFloor: 1024 * 1024,
+  maxDepth: 3,                            // ear → war → jar → jar
+  maxWarnings: 100,
+};
+
+// Archives here belong to a package manager, whose packages are reported and
+// matched elsewhere. Absolute POSIX paths; a Windows path never matches.
+const PACKAGE_MANAGED_JAR_DIRS = [
+  "/usr/share/java", "/usr/lib/java", "/usr/share/maven-repo", "/usr/lib/jvm",
+  "/opt/homebrew/Cellar", "/opt/homebrew/Caskroom", "/usr/local/Cellar", "/usr/local/Caskroom",
+  "/home/linuxbrew/.linuxbrew/Cellar", "/home/linuxbrew/.linuxbrew/Caskroom",
+];
+const JAVA_CACHE_DIRS = new Set([".m2", ".gradle", ".ivy2", ".sbt", ".coursier"]);
+
+/** Whether archives in `dir` are an application's to read (not a package manager's or a download cache's). */
+function archivesReadableIn(dir, managedDirs = PACKAGE_MANAGED_JAR_DIRS) {
+  const posix = String(dir).replace(/\\/g, "/");
+  if (managedDirs.some((m) => posix === m || posix.startsWith(`${m}/`))) return false;
+  return !posix.split("/").some((c) => JAVA_CACHE_DIRS.has(c));
+}
+
+/**
+ * Where a packaged servlet container keeps its deployed applications, beyond
+ * the default roots. Debian/Ubuntu and Red Hat put Tomcat's CATALINA_BASE in
+ * /var/lib/tomcat<N> (/var/lib/tomcats/<instance> for Red Hat's instances):
+ * webapps/, and lib/ for the jars an admin shares between apps. Debian's jetty
+ * packages likewise use /var/lib/jetty<N>. Tomcat's Windows installer defaults
+ * to C:\Program Files\Apache Software Foundation\Tomcat <N>. NOT
+ * /usr/share/tomcat*: the distribution keeps Tomcat itself there (lib/ links
+ * into /usr/share/java) and its webapps/ is a symlink into /var/lib.
+ * Tarball installs (/opt/tomcat, /opt/<app>/lib, /srv) are already roots.
+ */
+function javaServerRoots(platform, listDir) {
+  if (platform === "win32") return ["C:\\Program Files\\Apache Software Foundation"];
+  if (platform === "darwin") return [];
+  let names;
+  try { names = listDir("/var/lib") || []; } catch { names = []; }
+  return names.filter((n) => /^(?:tomcat\d*|tomcats|jetty\d*)$/.test(n)).sort().map((n) => `/var/lib/${n}`);
+}
+
+/** A pom.properties → {name: "groupId:artifactId", version, ecosystem: "Maven"}, or null. */
+function parsePomProperties(text, entryName) {
+  const props = Object.create(null);
+  for (const raw of String(text).split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line[0] === "#" || line[0] === "!") continue;
+    const m = line.match(/^([^=:\s]+)\s*[=:\s]\s*(.*)$/);
+    if (m) props[m[1]] = m[2].trim().replace(/\\(.)/g, "$1"); // java.util.Properties: the last one wins
+  }
+  // The directory names are the build's own record too; the file's values win.
+  const seg = POM_PROPERTIES_RE.exec(String(entryName || ""));
+  const groupId = props.groupId || (seg ? seg[1] : "");
+  const artifactId = props.artifactId || (seg ? seg[2] : "");
+  const version = props.version || "";
+  if (!MAVEN_ID_RE.test(groupId) || !MAVEN_ID_RE.test(artifactId) || groupId.length + artifactId.length > 250) return null;
+  if (!isPlainVersion(version) || version.length > 100) return null;
+  return { name: `${groupId}:${artifactId}`, version, ecosystem: "Maven" };
+}
+
+class ArchiveSkip extends Error {}
+const refuse = (why) => { throw new ArchiveSkip(why); };
+
+// A byte source: an open file (positioned reads), an inflated buffer, or a
+// stored entry read in place through its parent.
+function fileSource(fd, size) {
+  return {
+    size,
+    read(offset, length) {
+      if (offset < 0 || length < 0 || offset + length > size) refuse("a read past the end of the file");
+      const buf = Buffer.alloc(length);
+      let got = 0;
+      while (got < length) {
+        const n = fs.readSync(fd, buf, got, length - got, offset + got);
+        if (n <= 0) break;
+        got += n;
+      }
+      if (got !== length) refuse("the file is shorter than it says");
+      return buf;
+    },
+  };
+}
+function bufferSource(buf) {
+  return {
+    size: buf.length,
+    read(offset, length) {
+      if (offset < 0 || length < 0 || offset + length > buf.length) refuse("a read past the end of the archive");
+      return buf.subarray(offset, offset + length);
+    },
+  };
+}
+function sliceSource(parent, base, size) {
+  return {
+    size,
+    read(offset, length) {
+      if (offset < 0 || length < 0 || offset + length > size) refuse("a read past the end of the archive");
+      return parent.read(base + offset, length);
+    },
+  };
+}
+
+/**
+ * The entries of a zip archive that `want(name)` selects, from its central
+ * directory. Throws ArchiveSkip for anything it will not read: no EOCD record,
+ * zip64, spanned, too many entries, a central directory too large or damaged.
+ * `shift` is the number of bytes in front of the archive proper (a launch
+ * script, a self-extractor stub), computed as Java's own reader does.
+ */
+function readZipDirectory(src, limits, want) {
+  const size = src.size;
+  if (size < 22) refuse("too small to be a zip archive");
+  const tailLen = Math.min(size, 22 + 0xffff);
+  const tail = src.read(size - tailLen, tailLen);
+  let eocd = -1;
+  for (let i = tailLen - 22; i >= 0; i--) {
+    if (tail.readUInt32LE(i) === 0x06054b50 && i + 22 + tail.readUInt16LE(i + 20) === tailLen) { eocd = i; break; }
+  }
+  if (eocd < 0) refuse("not a zip archive (no end-of-central-directory record)");
+  const eocdPos = size - tailLen + eocd;
+  const disk = tail.readUInt16LE(eocd + 4), cdDisk = tail.readUInt16LE(eocd + 6);
+  const onDisk = tail.readUInt16LE(eocd + 8), total = tail.readUInt16LE(eocd + 10);
+  const cdSize = tail.readUInt32LE(eocd + 12), cdOffset = tail.readUInt32LE(eocd + 16);
+  const locator = eocdPos >= 20 && (eocd >= 20 ? tail.readUInt32LE(eocd - 20) : src.read(eocdPos - 20, 4).readUInt32LE(0)) === 0x07064b50;
+  if (locator || total === 0xffff || onDisk === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) refuse("a zip64 archive (not read)");
+  if (disk !== 0 || cdDisk !== 0 || onDisk !== total) refuse("a spanned (multi-disk) archive");
+  if (total > limits.maxEntries) refuse(`${total} entries (the limit is ${limits.maxEntries})`);
+  if (cdSize > limits.maxCentralDirBytes) refuse(`a ${cdSize}-byte central directory (the limit is ${limits.maxCentralDirBytes})`);
+  const cdStart = eocdPos - cdSize;
+  const shift = cdStart - cdOffset;
+  if (cdStart < 0 || shift < 0) refuse("a damaged central directory (out of bounds)");
+  const cd = src.read(cdStart, cdSize);
+  const entries = [];
+  let p = 0;
+  for (let i = 0; i < total; i++) {
+    if (p + 46 > cd.length || cd.readUInt32LE(p) !== 0x02014b50) refuse("a damaged central directory");
+    const flags = cd.readUInt16LE(p + 8), method = cd.readUInt16LE(p + 10);
+    const csize = cd.readUInt32LE(p + 20), usize = cd.readUInt32LE(p + 24);
+    const nameLen = cd.readUInt16LE(p + 28), next = p + 46 + nameLen + cd.readUInt16LE(p + 30) + cd.readUInt16LE(p + 32);
+    if (next > cd.length) refuse("a damaged central directory");
+    const name = cd.toString(flags & 0x800 ? "utf8" : "latin1", p + 46, p + 46 + nameLen);
+    if (want(name)) {
+      const lho = cd.readUInt32LE(p + 42);
+      entries.push({ name, flags, method, csize, usize, lho, zip64: csize === 0xffffffff || usize === 0xffffffff || lho === 0xffffffff });
+    }
+    p = next;
+  }
+  return { entries, shift };
+}
+
+/** Where an entry's data starts in its archive, after the checks every entry must pass. */
+function entryDataStart(src, zip, e) {
+  if (e.zip64) refuse("a zip64 entry");
+  if (e.flags & 0x41) refuse("encrypted");
+  if (e.method !== 0 && e.method !== 8) refuse(`compression method ${e.method}`);
+  const at = e.lho + zip.shift;
+  const lh = src.read(at, 30);
+  if (lh.readUInt32LE(0) !== 0x04034b50) refuse("no local header where the directory says");
+  const start = at + 30 + lh.readUInt16LE(26) + lh.readUInt16LE(28);
+  if (start + e.csize > src.size) refuse("data past the end of the archive");
+  return start;
+}
+
+/** An entry's bytes, at most `max` of them, deflate bounded by its declared size and ratio. */
+function inflateEntry(src, zip, e, max, limits) {
+  const start = entryDataStart(src, zip, e);
+  if (e.usize > max) refuse(`${e.usize} bytes inflated (the limit is ${max})`);
+  if (e.method === 0) {
+    if (e.csize !== e.usize) refuse("stored, but its two sizes disagree");
+    return src.read(start, e.csize);
+  }
+  // Deflate never needs much more than the bytes it inflates to (its worst case
+  // is a few bytes per stored block). An entry that declares more would have
+  // the walk read that many compressed bytes into memory before any other limit
+  // applied — a "pom.properties" of 64 bytes carrying a gigabyte — so it is
+  // refused unread.
+  if (e.csize > e.usize + (e.usize >>> 10) + 64) refuse(`${e.csize} compressed bytes declared for ${e.usize} inflated — not read`);
+  if (e.usize > limits.ratioFloor && e.usize > e.csize * limits.maxRatio) {
+    refuse(`a compression ratio over ${limits.maxRatio}:1 (${e.csize} bytes declared to inflate to ${e.usize}) — not inflated`);
+  }
+  let out;
+  try {
+    out = zlib.inflateRawSync(src.read(start, e.csize), { maxOutputLength: Math.max(1, e.usize) });
+  } catch (err) {
+    refuse(err && err.code === "ERR_BUFFER_TOO_LARGE" ? `it inflates past its declared ${e.usize} bytes — stopped there` : "damaged deflate data");
+  }
+  if (out.length !== e.usize) refuse(`inflated to ${out.length} bytes, its header says ${e.usize}`);
+  return out;
+}
+
+/**
+ * The Java-archive half of a walk. `ctx`: { addDep, full(), stopped(why),
+ * outOfTime(), warnings, stats, record(path), limits, managedDirs }. Sets
+ * stats.archivesRead / archivesUnidentified / archivesSkipped /
+ * archivesNotOpened. Never throws.
+ */
+function createArchiveScanner(ctx) {
+  const L = ctx.limits;
+  const stats = ctx.stats;
+  stats.archivesRead = 0; stats.archivesUnidentified = 0; stats.archivesSkipped = 0; stats.archivesNotOpened = 0;
+  let opened = 0, inflated = 0, warned = 0;
+  const warn = (msg) => {
+    if (warned < L.maxWarnings) ctx.warnings.push(msg);
+    else if (warned === L.maxWarnings) ctx.warnings.push(`further Java-archive warnings not listed (limit ${L.maxWarnings})`);
+    warned++;
+  };
+  const reason = (err) => (err instanceof ArchiveSkip ? err.message : (err && err.code) || (err && err.message) || String(err));
+  const want = (name) => POM_PROPERTIES_RE.test(name) || ARCHIVE_RE.test(name);
+
+  // Every stop marks the walk truncated (ctx.stopped), so the server resolves nothing from it.
+  const canGoOn = () => {
+    if (ctx.outOfTime()) { ctx.stopped("dependency walk hit time budget"); return false; }
+    if (ctx.full()) return false;
+    if (opened >= L.maxArchives) { ctx.stopped(`dependency walk stopped at ${L.maxArchives} Java archives`); return false; }
+    return true;
+  };
+  // Bytes about to be inflated, against the per-walk budget (declared sizes, checked before inflating).
+  const spend = (n) => {
+    if (inflated + n > L.maxInflateBytes) { ctx.stopped(`dependency walk stopped at ${L.maxInflateBytes} bytes inflated from Java archives`); return false; }
+    inflated += n;
+    return true;
+  };
+
+  // One archive, from an open source; its nested archives below it.
+  const scan = (src, label, depth) => {
+    if (!canGoOn()) return false;
+    opened++;
+    let zip;
+    try { zip = readZipDirectory(src, L, want); } catch (err) {
+      stats.archivesSkipped++;
+      warn(`skipped Java archive ${label}: ${reason(err)}`);
+      return true;
+    }
+    stats.archivesRead++;
+    const poms = zip.entries.filter((e) => POM_PROPERTIES_RE.test(e.name));
+    const nested = zip.entries.filter((e) => ARCHIVE_RE.test(e.name));
+    let own = 0;
+    for (const e of poms) {
+      // A crafted archive can list thousands of entries over the same bytes:
+      // each one is on the clock and the inflate budget.
+      if (!canGoOn()) return false;
+      if (!spend(Math.min(e.usize, L.maxPomBytes))) return false;
+      let dep;
+      try { dep = parsePomProperties(inflateEntry(src, zip, e, L.maxPomBytes, L).toString("utf8"), e.name); } catch (err) {
+        warn(`skipped ${label}!/${e.name}: ${reason(err)}`);
+        continue;
+      }
+      if (dep) { own++; ctx.addDep(dep); }
+    }
+    if (own === 0 && nested.length === 0) {
+      stats.archivesUnidentified++;
+      warn(`not identified (no META-INF/maven/*/*/pom.properties; nothing reported): ${label}`);
+    }
+    for (const e of nested) {
+      if (!canGoOn()) return false;
+      const child = `${label}!/${e.name}`;
+      if (depth >= L.maxDepth) { stats.archivesSkipped++; warn(`skipped Java archive ${child}: nested more than ${L.maxDepth} archives deep`); continue; }
+      let childSrc;
+      try {
+        if (e.method === 0) {
+          const start = entryDataStart(src, zip, e);
+          if (e.csize !== e.usize) refuse("stored, but its two sizes disagree");
+          childSrc = sliceSource(src, start, e.csize); // read in place, never copied
+        } else {
+          if (!spend(e.usize)) return false;
+          childSrc = bufferSource(inflateEntry(src, zip, e, L.maxNestedBytes, L));
+        }
+      } catch (err) {
+        stats.archivesSkipped++;
+        warn(`skipped Java archive ${child}: ${reason(err)}`);
+        continue;
+      }
+      if (!scan(childSrc, child, depth + 1)) return false;
+    }
+    return true;
+  };
+
+  // One archive on disk. Recorded as Maven evidence for removedEcosystems()
+  // whether or not it can be read: an archive still on disk is not a removed app.
+  const scanFile = (filePath) => {
+    ctx.record(filePath);
+    if (!canGoOn()) return false;
+    let fd = null;
+    try {
+      fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) return true;
+      return scan(fileSource(fd, st.size), filePath, 0);
+    } catch (err) {
+      stats.archivesSkipped++;
+      warn(`skipped Java archive ${filePath}: ${reason(err)}`);
+      return true;
+    } finally {
+      if (fd !== null) { try { fs.closeSync(fd); } catch { /* already closed */ } }
+    }
+  };
+
+  return {
+    /** The archives among one directory's regular files. */
+    scanDir(dir, fileNames) {
+      try {
+        let readable = null;
+        for (const name of fileNames) {
+          if (!ARCHIVE_RE.test(name)) continue;
+          if (readable === null) {
+            readable = archivesReadableIn(dir, ctx.managedDirs);
+            if (!readable) warn(`Java archives in ${dir} not opened: a package manager's directory or a download cache`);
+          }
+          if (!readable) { stats.archivesNotOpened++; continue; }
+          if (!scanFile(path.join(dir, name))) return;
+        }
+      } catch (err) {
+        warn(`Java archives in ${dir} not read: ${reason(err)}`);
+      }
+    },
+  };
+}
+
 // ── Default roots per platform ──────────────────────────────────────────────
 // Beside the app roots, where installers put packages outside any app:
 // system-wide pip and global npm. Per-user ones are under /home, /Users and
@@ -594,21 +976,26 @@ const INSTALLED_ROOTS = {
   win32: ["C:\\Program Files\\Python3*\\Lib\\site-packages", "C:\\Python3*\\Lib\\site-packages", "C:\\Program Files\\nodejs\\node_modules"],
 };
 
-function defaultRoots(platform) {
-  if (platform === "win32") return ["C:\\inetpub\\wwwroot", "C:\\Apps", "C:\\Users", ...INSTALLED_ROOTS.win32];
+function safeListDir(dir) {
+  try { return fs.readdirSync(dir); } catch { return []; }
+}
+
+function defaultRoots(platform, listDir = safeListDir) {
+  if (platform === "win32") return ["C:\\inetpub\\wwwroot", "C:\\Apps", "C:\\Users", ...javaServerRoots(platform, listDir), ...INSTALLED_ROOTS.win32];
   if (platform === "darwin") return ["/Users", "/opt", "/srv", "/Library/WebServer", ...INSTALLED_ROOTS.darwin];
-  return ["/var/www", "/opt", "/srv", "/home", ...INSTALLED_ROOTS.linux];
+  return ["/var/www", "/opt", "/srv", "/home", ...javaServerRoots(platform, listDir), ...INSTALLED_ROOTS.linux];
 }
 
 // ── Walk + collect ──────────────────────────────────────────────────────────
 /**
- * Collect application dependencies from lockfiles and installed trees under `roots`.
+ * Collect application dependencies from lockfiles, installed trees and Java archives under `roots`.
  *
  * opts: { roots?, platform?, maxDeps?, maxFiles?, maxDirs?, maxDepth?,
- *         timeBudgetMs?, now? }  (now() injectable for tests)
+ *         timeBudgetMs?, now?, archiveLimits?, managedJarDirs? }
+ *         (now(), archiveLimits and managedJarDirs injectable for tests)
  * Returns: { dependencies, truncated, stats, warnings, lockfiles } — never throws.
- * `lockfiles` is every lockfile the walk passed and every installed tree it
- * read (a site-packages or node_modules directory), [{path, ecosystem}].
+ * `lockfiles` is every lockfile and Java archive the walk passed and every
+ * installed tree it read (a site-packages or node_modules directory), [{path, ecosystem}].
  */
 function collectDependencies(opts = {}) {
   const platform = opts.platform || process.platform;
@@ -697,6 +1084,18 @@ function collectDependencies(opts = {}) {
     add: (d, project) => { stats.installedPackages++; addDep(d, { installedIn: project }); },
     evidence: (dir, ecosystem) => { stats.installedTrees++; if (lockfiles.length < 5000) lockfiles.push({ path: dir, ecosystem }); },
   };
+  // Java archives (.jar/.war/.ear) — see "Java archives" above.
+  const archives = createArchiveScanner({
+    addDep, stopped, outOfTime, warnings, stats,
+    full: () => {
+      if (dependencies.length < maxDeps) return false;
+      stopped(`dependency walk stopped at ${maxDeps} dependencies`);
+      return true;
+    },
+    record: (p) => { if (lockfiles.length < 5000) lockfiles.push({ path: p, ecosystem: "Maven" }); },
+    limits: { ...ARCHIVE_LIMITS, ...(opts.archiveLimits || {}) },
+    managedDirs: Array.isArray(opts.managedJarDirs) ? opts.managedJarDirs : PACKAGE_MANAGED_JAR_DIRS,
+  });
 
   const walk = (root) => {
     // Iterative DFS so a deep tree can't blow the call stack.
@@ -728,6 +1127,7 @@ function collectDependencies(opts = {}) {
         const parser = LOCKFILE_PARSERS[name];
         if (parser) parseFile(path.join(dir, name), parser);
       }
+      archives.scanDir(dir, names);
 
       if (depth >= maxDepth) continue;
       const here = path.basename(dir);
@@ -770,6 +1170,13 @@ module.exports = {
   readDepsState,
   writeDepsState,
   LOCKFILE_ECOSYSTEM,
+  // Java archives
+  ARCHIVE_LIMITS,
+  PACKAGE_MANAGED_JAR_DIRS,
+  archivesReadableIn,
+  javaServerRoots,
+  parsePomProperties,
+  readZipDirectory,
   // parsers exported for unit testing
   parseNpmLock,
   parseYarnLock,

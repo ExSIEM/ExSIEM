@@ -1803,7 +1803,8 @@ produces noise. Three rules keep it honest:
   than its release. A CVE NVD records for another platform's build — a CPE
   whose `target_sw` is Android or iOS, or a configuration that ANDs the
   application with Android, iOS or Linux — is not filed against a Windows or
-  Mac host.
+  Mac host, and one for Windows or Android is not filed against a Linux host's
+  snap or Flatpak.
 - **An incomplete scan resolves nothing.** If the feed could not be read for a
   product, or the product list was capped, existing findings stay open. An
   unreachable feed is not evidence a host was fixed. The same holds for the
@@ -1835,6 +1836,55 @@ installed version, and the version the fix lands in where NVD names one.
 
 ### What each install is matched as
 
+- **A Windows host's Store and MSIX apps.** The agent lists them with
+  `Get-AppxPackage -AllUsers` (see
+  [agent/README.md](../agent/README.md#asset-inventory)), by the package's
+  identity name, and they are matched through a map of their own — never
+  through the display-name map, and only where both the CPE and the version
+  are certain. A Store app's version is the package's, not necessarily the
+  product's. That holds for one so far: the Store's Python
+  (`PythonSoftwareFoundation.Python.3.12` → `python:python`), whose package
+  version is `3.12.2032.0` for Python 3.12.7 — the third field is the micro
+  version shifted left eight bits with the release level and serial below it
+  (CPython's own packaging, `PC/layout/support/constants.py`) — and is read
+  back as `3.12.7`; an alpha, beta or release candidate is recognised,
+  decided by nothing, and keeps its findings. A finding names where it is
+  patched — `Python (MSIX PythonSoftwareFoundation.Python.3.12)` — and a Store
+  Python beside a python.org one is two installs and two findings. Listed but
+  not matched: the new Teams (`MSTeams`; NVD's entries for it mix build
+  schemes), Firefox's MSIX (`Mozilla.Firefox`, `Mozilla.MozillaFirefox` — one
+  identity for the release and ESR, and the version loses ESR's `esr`:
+  `128.3.1esr` is `128.3.1.0`), Windows Terminal, PowerShell, WhatsApp,
+  Spotify, and every other package.
+- **A Linux host's snaps and Flatpaks.** What a Linux host installed outside
+  its distribution — on a current Ubuntu desktop, the browser — is in no
+  distribution's advisories, so it is matched here against NVD, never through
+  OSV; OSV is asked only about the distribution's packages (`dpkg`, `rpm`,
+  `apk`), and those are never matched here. The agent lists them (see
+  [agent/README.md](../agent/README.md#asset-inventory) for how they are read),
+  and they are matched by the snap's name or the Flatpak's application ID,
+  exactly, through a map of their own: snaps `firefox` (`mozilla:firefox`),
+  `thunderbird` (`mozilla:thunderbird`) and `chromium` (`google:chrome`);
+  Flatpaks `org.mozilla.firefox`, `org.mozilla.Thunderbird`, `com.google.Chrome`
+  and `org.chromium.Chromium` (`google:chrome`). Chromium is Chrome's CPE
+  because NVD files Chromium's CVEs there ("in Google Chrome prior to …");
+  `chromium:chromium` holds a few stray entries from 2011, and Chromium's
+  versions are Chrome's. The packager's iteration is not the release
+  (`131.0.3-1` is 131.0.3, Flathub's Chrome `156.0.8078.47-1` is
+  156.0.8078.47); Firefox from the snap's `esr` channel (`128.3.1esr-1`) is
+  `mozilla:firefox_esr`; Thunderbird's ESR and monthly lines are both
+  `mozilla:thunderbird`, which NVD writes as two ranges; a Firefox beta or
+  nightly (`132.0b9`) is recognised, decided by nothing, and keeps its
+  findings. The host's platform is Linux: a CVE whose `target_sw` is Windows or
+  Android, or a configuration that ANDs the product with Windows, is not filed.
+  A finding names where to patch it — `Mozilla Firefox (snap firefox)`,
+  `Google Chrome (Flatpak com.google.Chrome)` — and that name is the same on
+  every scan. Listed but not matched, for want of a certain CPE or version:
+  VS Code's snap (its version is a commit), VLC's (a `git describe`), certbot
+  (no NVD CPE was found for it), Docker's snap (Docker Engine, not Docker
+  Desktop), and every
+  other ID. A Linux host with no snap or Flatpak, and none of their findings to
+  close, is not assessed here; a whole list without one closes its findings.
 - **A Mac's Homebrew and MacPorts packages.** The agent lists Homebrew's
   formulae and MacPorts' active ports beside the applications (see
   [agent/README.md](../agent/README.md#asset-inventory) for how they are read),
@@ -1868,6 +1918,17 @@ installed version, and the version the fix lands in where NVD names one.
   no finding is raised from it, and none of the OS's findings is resolved on
   that scan. A Windows host's OS is assessed by its missing updates, through
   MSRC (the `windows-update` source), not here.
+- **python.org's Python on Windows, at its release.** The python.org installer
+  writes the release into its version's third field as
+  `micro × 1000 + level × 10 + serial` (CPython's `PCbuild/python.props`: level 10
+  alpha, 11 beta, 12 release candidate, 15 final), so the uninstall entry for
+  Python 3.12.7 says `3.12.7150.0`, 3.13.0 `3.13.150.0`, and 2.7.18 `2.7.18150`.
+  Compared as written, `3.12.7150` sat above every fix NVD names, and a python.org
+  Python on Windows was never matched. It is read as its release (`3.12.7`); an
+  alpha, beta or release candidate is undecided (its findings stand). A third
+  field under 100 is no encoding — no CPython micro release reaches 100 — and is
+  read as written: what another installer, or a Mac's application, reports. The
+  Store's Python is matched by its package (below).
 - **Oracle Java, by its release line.** Windows names the JRE `Java 8 Update
   381` (DisplayVersion `8.0.3810.9` — the update ×10, then the build) and the
   JDK `Java(TM) SE Development Kit 17.0.9 (64-bit)` (`17.0.9.0`); the name
@@ -2006,6 +2067,10 @@ report's *Coverage and method* section names the gap.
 | Amazon Linux | **not assessed** | Publishes ALAS advisories, which OSV does not carry. |
 | Fedora | **not assessed** | Not carried by OSV. |
 | macOS | assessed differently | No OSV ecosystem. Installed applications are matched against NVD by CPE — see the section below. |
+
+The table is about a distribution's own packages. A Linux host's snaps and
+Flatpaks are matched against NVD on any distribution, Fedora's included
+([what each install is matched as](#what-each-install-is-matched-as)).
 
 **Red Hat, SUSE and openSUSE hosts are matched against their own release.** OSV
 files these three vendors' advisories under one family name per vendor, with every
@@ -2168,8 +2233,8 @@ bound by the network, which was not timed.
 
 ### Application dependencies from the mirror
 
-The same mirror answers an agent's **application dependencies** — the lockfiles
-and installed packages its dependency scan reads — for npm, PyPI, Maven, Go, RubyGems, Packagist,
+The same mirror answers an agent's **application dependencies** — the lockfiles,
+installed packages and Java archives its dependency scan reads — for npm, PyPI, Maven, Go, RubyGems, Packagist,
 crates.io and NuGet, so a manager that cannot reach `api.osv.dev` (air-gapped,
 offline, or an egress policy that does not allow it) still assesses them.
 `auto` adds every one of those ecosystems an agent's dependency scan has

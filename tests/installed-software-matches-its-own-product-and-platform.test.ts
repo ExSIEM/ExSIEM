@@ -134,7 +134,9 @@ console.log("\n3. a CVE for another platform's build is not this host's");
     `a Windows host: its own target_sw, any platform, an AND with Windows among the desktops, an AND it cannot decide — never Android's or the Mac's (${ids("windows")})`);
   ok(ids("macos") === "CVE-AND-APP,CVE-AND-DESKTOP,CVE-AND-MAC,CVE-ANY,CVE-MAC-TSW", `a Mac: macos / mac_os_x, not Windows or Android (${ids("macos")})`);
   ok(ids(null).split(",").length === 8, "an unknown platform filters nothing (the old behaviour)");
-  ok(hostPlatformOf("Windows_NT 10.0.22631") === "windows" && hostPlatformOf("macOS 14.2.1 (23C71) Darwin 23.2.0") === "macos" && hostPlatformOf("Ubuntu 24.04") === null,
+  // A Linux host is "linux" since its snaps and Flatpaks are matched here
+  // (tests/linux-snaps-and-flatpaks-are-inventoried-and-matched-against-nvd.test.ts).
+  ok(hostPlatformOf("Windows_NT 10.0.22631") === "windows" && hostPlatformOf("macOS 14.2.1 (23C71) Darwin 23.2.0") === "macos" && hostPlatformOf("Ubuntu 24.04") === "linux" && hostPlatformOf("FreeBSD 14.0-RELEASE") === null,
     "the platform is read from the agent's OS string");
 }
 
@@ -182,7 +184,7 @@ console.log("\n4. through runSoftwareScan: the audits' reproductions");
   ok(rows.length === 0 && asked.includes("mozilla:firefox_esr") && !asked.includes("mozilla:firefox"),
     `a Mac's patched "Firefox" 115.16.1esr is looked up as ESR and has no finding (${rows.map((r) => r.vulnId).join(",") || "none"}; asked ${asked.join(",")})`);
 
-  ok(/platform: hostPlatformOf\(os\)/.test(read("server/vulnScanner.ts")), "the scan hands the host's platform to the matcher");
+  ok(/platform: isWindowsOrMac \? hostPlatformOf\(os\) : "linux"/.test(read("server/vulnScanner.ts")), "the scan hands the host's platform to the matcher (a snap or Flatpak runs on Linux)");
 }
 
 // ───────────────────────── 5. docs and CI

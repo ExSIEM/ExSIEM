@@ -282,6 +282,8 @@ console.log("\n2. the collector: the signed-out users' software merged, whole on
     } else {
       const UNINSTALL = inv.encodePowerShell(inv.WINDOWS_UNINSTALL_SCRIPT);
       const HIVES = inv.encodePowerShell(script);
+      // The Store and MSIX listing, the fourth run (tests/windows-agents-list-store-and-msix-apps.test.ts).
+      const APPX = inv.encodePowerShell(inv.WINDOWS_APPX_SCRIPT);
       const argsFile = join(fakeBin, "encoded.txt");
       writeFileSync(join(fakeBin, "powershell.exe"), `#!/bin/sh
 case "$*" in
@@ -307,6 +309,10 @@ case "$*" in
       esac
       exit 0
     fi
+    if [ "$last" = "${APPX}" ]; then
+      printf 'appx\\n' >> "${argsFile}"
+      printf '{"status":"read","packages":[]}\\r\\n'; exit 0
+    fi
     printf 'unknown script\\n' >> "${argsFile}" ;;
 esac
 `);
@@ -324,7 +330,7 @@ esac
         `the signed-out users' software is merged with Get-Package's and the uninstall listing's (${names.join(" | ")})`);
       ok(names.filter((n: string) => n === "Google Chrome").length === 1, "…each program once");
       ok(whole.complete === true, "every signed-out profile read (or without a hive): the list is whole");
-      ok(JSON.stringify(whole.scripts) === JSON.stringify(["uninstall", "hives"]), `both scripts are passed as -EncodedCommand byte for byte (${whole.scripts.join(", ")})`);
+      ok(JSON.stringify(whole.scripts) === JSON.stringify(["uninstall", "hives", "appx"]), `the scripts are passed as -EncodedCommand byte for byte, the Store listing's last (${whole.scripts.join(", ")})`);
       ok(collect("all-signed-in").complete === true, "every user signed in (nothing to copy): whole");
       const failedRun = collect("failed");
       ok(failedRun.complete === false && failedRun.packages.some((x: any) => x.name === "Slack"), "a profile that could not be read makes the list partial — and the profiles that were read are still listed");
