@@ -531,7 +531,10 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects bypass of mutual TLS authentication in service mesh environments.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(service.*mesh.*mTLS.*bypass|Istio.*mTLS.*evade|Linkerd.*mutual.*TLS.*bypass|mTLS.*cert.*bypass.*service.*mesh|service.*mesh.*auth.*bypass.*detect)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. Istio states the PeerAuthentication mode going from STRICT to PERMISSIVE, which IS the bypass. THE DIRECTION IS PART OF THE FINDING: the first
+      // draft read PERMISSIVE anywhere near the mode, so `from PERMISSIVE to STRICT` —
+      // which is the remediation — alerted too. `to` must precede the value.
+      { field: "message", operator: "regex", value: "(?i)(service[^\\n]{0,20}mesh[^\\n]{0,20}mTLS[^\\n]{0,20}bypass|Istio[^\\n]{0,20}mTLS[^\\n]{0,20}evade|Linkerd[^\\n]{0,30}mutual[^\\n]{0,20}TLS[^\\n]{0,20}bypass|PeerAuthentication[^\\n]{0,80}to[\\s\\\"']{0,3}PERMISSIVE|\\bmtls\\b[^\\n]{0,30}mode[^\\n]{0,24}to[\\s\\\"']{0,3}(?:PERMISSIVE|DISABLE))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -984,7 +987,8 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects delivery of source code that is compiled on the target to evade AV detection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(compile.*after.*delivery.*detect|source.*code.*compile.*target|CSC.*compile.*suspicious.*source|csc\\.exe.*malicious.*cs.*compile|gcc.*malicious.*source.*compile)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. Sysmon names the compiler, the source file and the path it came from. Nothing writes 'compile after delivery'.
+      { field: "message", operator: "regex", value: "(?i)((?:csc|vbc|jsc)\\.exe[^\\n]{0,120}\\.(?:cs|vb|js)\\b|(?:csc|vbc)\\.exe[^\\n]{0,90}(?:AppData|\\\\Temp\\\\|\\\\Public\\\\|/tmp/)|\\bgcc\\b[^\\n]{0,60}(?:/tmp/|/dev/shm/)[^\\n]{0,40}\\.c\\b|compile[^\\n]{0,30}after[^\\n]{0,30}delivery)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1660,7 +1664,7 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects PowerShell downgrade to version 2 to bypass Script Block Logging.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(powershell[^\\n]{0,100}-version[^\\n]{0,100}2|powershell[^\\n]{0,100}downgrade[^\\n]{0,100}version[^\\n]{0,100}2|PS[^\\n]{0,100}v2[^\\n]{0,100}bypass[^\\n]{0,100}logging|PowerShell[^\\n]{0,100}2\\.0[^\\n]{0,100}scriptblock[^\\n]{0,100}bypass|powershell[^\\n]{0,100}-v[^\\n]{0,100}2[^\\n]{0,100}bypass)" },
+      { field: "message", operator: "regex", value: "(?i)(engineVersion[\\s:=]{1,3}2\\.0\\b|powershell[^\\n]{0,100}-version[^\\n]{0,100}2|powershell[^\\n]{0,100}downgrade[^\\n]{0,100}version[^\\n]{0,100}2|PS[^\\n]{0,100}v2[^\\n]{0,100}bypass[^\\n]{0,100}logging|PowerShell[^\\n]{0,100}2\\.0[^\\n]{0,100}scriptblock[^\\n]{0,100}bypass|powershell[^\\n]{0,100}-v[^\\n]{0,100}2[^\\n]{0,100}bypass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

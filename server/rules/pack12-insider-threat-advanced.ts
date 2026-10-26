@@ -315,7 +315,10 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects malware deleting itself or payloads after execution to remove evidence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(self.*delete.*malware|payload.*delete.*after.*exec|malware.*file.*remove.*self|del.*\\/f.*\\/q.*exec.*cleanup|payload.*self.*destruct|dropper.*delete.*after.*run)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. The self-delete is `timeout 5 && del /f /q <own path>`; the rule wanted the words exec cleanup. AND THE DELETED PATH MUST BE THE
+      // EXECUTABLE: `/q [^\n]{0,60}\.exe` matched every Sysmon `del` of anything, because
+      // `ParentImage: ...exe` is 40 characters further along the same line.
+      { field: "message", operator: "regex", value: "(?i)(self[^\\n]{0,20}delete[^\\n]{0,20}malware|payload[^\\n]{0,20}delete[^\\n]{0,20}after[^\\n]{0,20}exec|dropper[^\\n]{0,20}delete[^\\n]{0,20}after[^\\n]{0,20}run|payload[^\\n]{0,20}self[^\\n]{0,20}destruct|(?:timeout|ping)[^\\n]{0,40}&&[^\\n]{0,30}\\bdel\\b[^\\n]{0,40}\\.exe|\\bdel\\b[^\\n]{0,10}/f[^\\n]{0,10}/q[\\s\\\"]{0,2}[^\\s\\n]{0,70}\\.exe)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

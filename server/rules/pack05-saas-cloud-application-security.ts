@@ -312,7 +312,8 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects techniques used to bypass Windows Defender Application Control (WDAC/Device Guard) policies.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(WDAC.*bypass|Device.*Guard.*bypass|wmic.*WDAC|regsvr32.*wdac.*bypass|msbuild.*WDAC.*bypass|WDAC.*policy.*circumvent)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. CodeIntegrity 3077 states the violation and that the policy is in audit mode, which is the control not enforcing.
+      { field: "message", operator: "regex", value: "(?i)(WDAC[^\\n]{0,30}bypass|Device[^\\n]{0,10}Guard[^\\n]{0,20}bypass|regsvr32[^\\n]{0,20}wdac[^\\n]{0,20}bypass|msbuild[^\\n]{0,20}WDAC[^\\n]{0,20}bypass|WDAC[^\\n]{0,20}policy[^\\n]{0,20}circumvent|WDAC[^\\n]{0,30}audit[\\s_-]?mode|Code[\\s_]Integrity[^\\n]{0,100}violated[^\\n]{0,40}polic)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -843,7 +844,8 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects modifications to proxy auto-configuration (PAC) files that could redirect traffic through attacker-controlled proxies.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(proxy.*pac.*file.*modified|\\.pac.*file.*changed|WPAD.*modified|proxy.*auto-config.*tampered|wpad\\.dat.*unauthori[sz]ed.*change)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. Windows states the registry value — AutoConfigURL — and the URL it was pointed at.
+      { field: "message", operator: "regex", value: "(?i)(proxy[^\\n]{0,20}pac[^\\n]{0,20}file[^\\n]{0,20}modif|\\.pac\\b[^\\n]{0,30}(?:file[^\\n]{0,10})?chang|WPAD[^\\n]{0,20}modif|proxy[^\\n]{0,20}auto-config[^\\n]{0,20}tamper|AutoConfigURL|wpad\\.dat[^\\n]{0,40}(?:unauthori[sz]ed|chang))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -858,7 +860,8 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects unauthorized changes to DNS server configurations that could enable DNS hijacking or cache poisoning.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DNS.*server.*config.*changed|named\\.conf.*modified|DNS.*forwarder.*changed.*unauthori[sz]ed|resolv\\.conf.*tampered|DNS.*zone.*transfer.*new.*server)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. A DNS server being given a plugin DLL is the takeover, and Windows states the setting name. `serverlevelplugindll` is the finding.
+      { field: "message", operator: "regex", value: "(?i)(DNS[^\\n]{0,30}server[^\\n]{0,20}config[^\\n]{0,20}chang|named\\.conf[^\\n]{0,40}(?:modif|key[\\s:=])|resolv\\.conf[^\\n]{0,40}(?:tamper|key[\\s:=])|serverlevelplugindll|dnscmd[^\\n]{0,40}/config|DNS[^\\n]{0,30}forwarder[^\\n]{0,30}chang)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1972,7 +1975,8 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\
     description: "Detects reduction of Windows Security Event Log maximum size to cause log overwrites.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Security.*EventLog.*MaxSize.*reduced|wevtutil.*Security.*maxsize.*decrease|EventLog.*Security.*size.*shrink|audit.*log.*overwrite.*enable|Security.*log.*size.*decrease)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. `wevtutil sl Security /ms:` IS the reduction; the rule wanted the word 'decrease' beside it.
+      { field: "message", operator: "regex", value: "(?i)(Security[^\\n]{0,20}EventLog[^\\n]{0,20}MaxSize[^\\n]{0,20}reduc|wevtutil[^\\n]{0,30}\\bsl\\b[^\\n]{0,20}Security[^\\n]{0,20}/ms:|EventLog[^\\n]{0,20}Security[^\\n]{0,20}size[^\\n]{0,20}shrink|audit[^\\n]{0,20}log[^\\n]{0,20}overwrite[^\\n]{0,20}enable|Eventlog\\\\\\\\Security[^\\n]{0,40}MaxSize)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

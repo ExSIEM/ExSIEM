@@ -1947,7 +1947,49 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
     ?? WIN_EVENT_ACTION[eid];
 
   const evt = WIN_EVENT_MAP[eid] ?? { level: "info" as const, category: "windows", desc: "" };
-  const description = evt.desc || msgField || `Windows Event ${eid}`;
+  // ── THE RENDERED PROSE, FOR EVERY ID THE MAP DOES NOT COVER ───────────────
+  //
+  // WIN_EVENT_MAP names a few dozen Security ids. Windows has thousands, and for
+  // every other one the message came out as the literal string `Windows Event
+  // <id>` — the whole content of the record discarded, because `msgField` only
+  // fires on an explicit `Message=` key and a RENDERED event has no such key: the
+  // description simply follows the id on the line. Measured, five ordinary records
+  // arrived carrying nothing at all:
+  //
+  //   541   The setting serverlevelplugindll on scope . has been configured to
+  //         C:\Windows\Temp\evil.dll        -> "[EventID 541] Windows Event 541"
+  //   400   EngineVersion=2.0 ...             -> "[EventID 400] Windows Event 400"
+  //   36874 TLS 1.0 ... downgrade negotiated   -> "[EventID 36874] Windows Event 36874"
+  //   3077  Code Integrity ... violated code integrity policy, WDAC policy in
+  //         audit mode                         -> "[EventID 3077] Windows Event 3077"
+  //
+  // A DNS server being given a plugin DLL out of Temp is a server takeover; an
+  // audit-mode WDAC block is the control not enforcing. Neither reached any rule,
+  // and no rule could have read them.
+  //
+  // So the tail of the line after the id is used when it reads as prose. Guards,
+  // because this is attacker-influenced text on a hot path: only when the id is
+  // NOT in the map (a mapped description is better), only when the tail is not
+  // XML or a key=value soup, only with three or more words, and cut at 300.
+  const renderedTail = (() => {
+    if (evt.desc || msgField) return undefined;
+    const after = line.split(new RegExp(`\\b${eid}\\b`))[1];
+    if (!after) return undefined;
+    const t = after.replace(/^[\s:;,\-]+/, "").trim();
+    if (!t || t.startsWith("<") || t.startsWith("{")) return undefined;
+    if (t.split(/\s+/).length < 3) return undefined;
+    // A key=value run carries no sentence of its own and the field readers above
+    // already have it — but a record often reads as a SENTENCE followed by a run
+    // (PowerShell 400: "Engine state is changed from None to Available.
+    // EngineVersion=2.0 HostName=…"). Keep the prose head and drop the run; decline
+    // only when there is no sentence in front of it.
+    const head = t.split(/\s+\w+=/)[0].trim();
+    if ((t.match(/\w+=/g) ?? []).length >= 3) {
+      return head.split(/\s+/).length >= 4 ? head.slice(0, 300) : undefined;
+    }
+    return t.slice(0, 300);
+  })();
+  const description = evt.desc || msgField || renderedTail || `Windows Event ${eid}`;
   const subject = user ? `${description} — user=${user}` : description;
 
   // Append process execution context to message when available
@@ -2111,6 +2153,15 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
     // assertion that cannot fail is the thing this repo refuses to ship.
     push("status", dataOrKv("Status"));
     push("subStatus", dataOrKv("SubStatus"));
+  }
+  // POWERSHELL'S ENGINE VERSION, which is the whole of a downgrade attack. Event
+  // 400 states it as `EngineVersion=2.0`, and v2 has no script-block logging, no
+  // AMSI and no constrained language — which is exactly why an operator asks for
+  // it. The value sat in the key=value run the message does not carry, so the one
+  // event that records the downgrade reached nothing.
+  if (eid === "400" || eid === "403" || eid === "800" || eid === "600") {
+    push("engineVersion", dataOrKv("EngineVersion"));
+    push("hostName", dataOrKv("HostName"));
   }
   if (eid === "4768" || eid === "4769" || eid === "4771") {
     push("ticketEncryption", dataOrKv("TicketEncryptionType"));

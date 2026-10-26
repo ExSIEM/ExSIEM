@@ -19,6 +19,7 @@ import { otlpLogsToEntries, otlpMetricsToEntries, otlpTracesToEntries, countOtlp
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from "../server/otlpProtobuf";
 import { resolveRuleLibrary, OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
 import { parseLogLine } from "../server/logParsers";
+import { SCENARIOS as EFFICACY_SCENARIOS } from "./detection-efficacy.scenarios";
 import { normalizeAction, safeProto as safeProtoLive } from "../server/parsers/common";
 import { isSafeRegexShape } from "../server/customParserEngine";
 import { ALL_AI_SECURITY_RULES } from "../server/aiSecurityRules";
@@ -28182,6 +28183,223 @@ function goCaseWords(src: string, probe: string): string[] {
     const lib = new Set(resolveRuleLibrary(OUT_OF_BOX_RULES as any, isSafeRegexShape).map((r: any) => r.name));
     for (const n of ["Nuclear Facility IT Intrusion", "Aviation Ground Systems Unauthorized Command"]) {
       ok(!lib.has(n), `942: …and "${n}" is gone from the resolved library`);
+    }
+  }
+}
+
+// ── 943. The defence-evasion cluster: when a rule asks the log to name the attack ──
+//
+// Fifty-six rules sat at UNTESTED under Defense Evasion — the largest unproven
+// category in the library. Probed against real vendor records BEFORE any edit: 34
+// already fired, 22 reached nothing. Every one of the 22 failed the same way. The
+// rule required the LOG to state the conclusion:
+//
+//   · `PPID.*spoof` — CrowdStrike writes "parent process spoofing" and names
+//     UpdateProcThreadAttribute; it does not put PPID first.
+//   · `QueueUserAPC.*inject` — SentinelOne writes "injection via QueueUserAPC".
+//     The rule demanded the API before the word, which is the reverse.
+//   · `velociraptor.*killed` — `taskkill /F /IM velociraptor.exe` puts the verb first.
+//   · `ctsProfileMatch` is a FLAG. Play Integrity never writes "root detection bypass".
+//
+// FIVE OF THE MISSES WERE A PARSER DEFECT, NOT A RULE. The Windows parser emitted the
+// literal string `Windows Event <id>` for every event id outside WIN_EVENT_MAP, so a
+// DNS server being handed a plugin DLL out of Temp (541), a WDAC block in audit mode
+// (3077) and a Schannel downgrade (36874) all arrived carrying no prose at all. No
+// rule could ever have matched them. That is fixed at the parser and pinned below.
+//
+// AND ONE OF THE REWRITES WAS WRONG IN THE SAME WAY BATCH 940's WAS: the service-mesh
+// rule read PERMISSIVE anywhere near the mode, so `from PERMISSIVE to STRICT` — the
+// HARDENING — alerted too. The quiet halves of these assertions are what caught it.
+{
+  const c943 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `943: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `943: "${name}" is inside the 500-char cap, or the engine skips it  [${cleaned.length}]`);
+      ok(isSafeRegexShape(cleaned), `943: "${name}" passes the shape gate, so it is not silently skipped`);
+      ok(!/\([^)]*[+*][^)]*\)[+*?]/.test(cleaned),
+        `943: …and "${name}" carries no optional group after a quantifier, which the ReDoS heuristic refuses`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    ok(pos.length > 0, `943: "${name}" carries a positive message pattern`);
+    return (l: string) => pos.some((r) => r.test(l)) && !neg.some((r) => r.test(l));
+  };
+
+  // THE LOUD LINE IS NOT COPIED HERE. It is fetched out of the efficacy corpus by a
+  // short anchor, so deleting the scenario turns this gate red too, and the record the
+  // gate proves against is the same one the efficacy run measures.
+  const record = (anchor: string) => {
+    const hits = EFFICACY_SCENARIOS.filter((s: any) => s.line.includes(anchor));
+    ok(hits.length === 1, `943: the anchor "${anchor}" names exactly one corpus record  [${hits.length}]`);
+    return hits[0]?.line ?? `__anchor ${anchor} not in corpus__`;
+  };
+
+  for (const [file, name, anchor, quiet, why] of [
+    ["server/rules/pack07-mobile-security-advanced.ts", "Android Root Detection Bypass",
+     "ctsProfileMatch=false",
+     "<134>Oct 26 10:01:00 mdm01 intune: device SM-G998B compliance evaluation passed, SafetyNet attestation ctsProfileMatch=true basicIntegrity=true, Play Integrity verdict MEETS_STRONG_INTEGRITY",
+     "a device that passed attestation — the verdict is the same field with the opposite value"],
+
+    ["server/rules/pack09-final-batch-miscellaneous-advanced-detection.ts", "Compile After Delivery - Source Code Execution",
+     "csc.exe /noconfig",
+     "<13>Oct 26 10:02:00 BUILD01 Sysmon: Process Create: Image: C:\\Program Files\\dotnet\\dotnet.exe CommandLine: dotnet build C:\\build\\src\\Corp.Api.csproj ParentImage: azure-pipelines-agent.exe",
+     "a build server building a project, which is the whole point of a build server"],
+
+    ["server/rules/pack08-data-discovery-classification.ts", "Conditional Access Policy Evaluation Failure",
+     "\"conditionalAccessStatus\":\"failure\"",
+     "{\"time\":\"2026-10-26T10:03:00Z\",\"category\":\"SignInLogs\",\"properties\":{\"userPrincipalName\":\"jdoe@corp.example\",\"conditionalAccessStatus\":\"success\",\"appliedConditionalAccessPolicies\":[{\"displayName\":\"Require MFA\",\"result\":\"success\"}]}}",
+     "a sign-in where Conditional Access was evaluated and satisfied"],
+
+    ["server/rules/pack05-saas-cloud-application-security.ts", "DNS Server Configuration Change",
+     "serverlevelplugindll",
+     "<13>Oct 26 10:04:00 DNS01 named: client 10.0.0.9#53421 query: www.corp.example IN A + (10.0.0.2)",
+     "a DNS server answering a query, which is every line a DNS server writes"],
+
+    ["server/rules/pack07-mobile-security-advanced.ts", "Log Forwarding Configuration Changed",
+     "log_forwarding_change",
+     "<85>Oct 26 10:05:00 lnx01 audispd: type=PATH msg=audit(1761003900.200:9300): item=0 name=\"/etc/hosts\" nametype=NORMAL key=\"network_config\"",
+     "an auditd watch firing on a different file under a different key"],
+
+    ["server/rules/pack08-data-discovery-classification.ts", "Network Device Syslog Stopped",
+     "no logging host 10.0.0.5",
+     "<134>Oct 26 10:06:00 sw01 %SYS-5-CONFIG_I: Configured from console by admin on vty0, logging host 10.0.0.5",
+     "the same command WITHOUT `no` — which is an administrator turning logging ON"],
+
+    ["server/rules/pack07-mobile-security-advanced.ts", "Obfuscated PowerShell with String Concatenation",
+     "'In'+'voke-Mimi'",
+     "<13>Oct 26 10:07:00 WS-04 Microsoft-Windows-PowerShell: 4104 Creating Scriptblock text: $path = Join-Path $env:TEMP 'report.csv'; Export-Csv -Path $path -NoTypeInformation",
+     "an ordinary script that happens to contain a quoted string"],
+
+    ["server/rules/pack06-supply-chain-third-party-risk.ts", "Parent Process Spoofing (PPID Spoofing)",
+     "UpdateProcThreadAttribute",
+     "<13>Oct 26 10:08:00 WS-04 Sysmon: Process Create: Image: C:\\Windows\\System32\\notepad.exe ParentImage: C:\\Windows\\explorer.exe ParentProcessId: 1234 User: CORP\\jdoe",
+     "a process create that states its parent, as every process create does"],
+
+    ["server/rules/pack11-cryptocurrency-blockchain-security.ts", "Process Injection via QueueUserAPC",
+     "early-bird APC pattern",
+     "<134>Oct 26 10:09:00 edr01 SentinelOne: Threat on WS-09: process injection via CreateRemoteThread into svchost.exe, engine=Behavioral",
+     "injection by a DIFFERENT technique — this rule names one API, and another rule owns that one"],
+
+    ["server/rules/pack05-saas-cloud-application-security.ts", "Proxy PAC File Modified",
+     "AutoConfigURL",
+     "<13>Oct 26 10:10:00 WS-04 Sysmon: Registry value set: TargetObject: HKU\\S-1-5-21-9f2b\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ProxyEnable Details: DWORD (0x00000001)",
+     "a different value under the same key — proxy ON is not the proxy REPOINTED"],
+
+    ["server/rules/pack06-supply-chain-third-party-risk.ts", "Sandbox Evasion - Anti-Analysis Techniques",
+     "computersystem get model",
+     "<13>Oct 26 10:11:00 WS-04 Sysmon: Process Create: CommandLine: wmic.exe bios get serialnumber ParentImage: C:\\Program Files\\LANDesk\\inventory.exe",
+     "an inventory agent asking WMI for a serial number"],
+
+    ["server/rules/pack05-saas-cloud-application-security.ts", "Security Log Maximum Size Reduced",
+     "sl Security /ms:",
+     "<13>Oct 26 10:12:00 WS-04 Sysmon: Process Create: CommandLine: wevtutil.exe qe Security /c:10 /rd:true /f:text ParentImage: cmd.exe",
+     "the same tool QUERYING the log instead of resizing it"],
+
+    ["server/rules/pack09-final-batch-miscellaneous-advanced-detection.ts", "Service Mesh mTLS Certificate Bypass",
+     "from STRICT to PERMISSIVE",
+     "<134>Oct 26 10:13:00 istiod istio: PeerAuthentication default/default mtls mode changed from PERMISSIVE to STRICT by user system:serviceaccount:default:ops",
+     "THE SAME CHANGE IN THE OTHER DIRECTION, which is the hardening and must never alert"],
+
+    ["server/rules/pack08-data-discovery-classification.ts", "Sysmon Configuration Tampered",
+     "Sysmon config state changed",
+     "<13>Oct 26 10:14:00 WS-04 Microsoft-Windows-Sysmon: 4 Sysmon service state changed: Started, version 15.15",
+     "Sysmon's SERVICE starting — the neighbouring event id, and a reboot writes it"],
+
+    ["server/rules/pack12-insider-threat-advanced.ts", "T1070.004 File Deletion After Execution",
+     "timeout 5 && del /f /q",
+     "<13>Oct 26 10:15:00 BUILD01 Sysmon: Process Create: CommandLine: cmd.exe /c del /f /q D:\\reports\\2026-09\\draft.csv ParentImage: C:\\Windows\\System32\\taskeng.exe",
+     "a scheduled job deleting a report — the rule reads the deletion of an EXECUTABLE"],
+
+    ["server/rules/pack08-data-discovery-classification.ts", "Velociraptor Hunt Agent Killed",
+     "/IM velociraptor.exe",
+     "<134>Oct 26 10:16:00 WS-04 velociraptor: service started, client id C.9f2b41c, connected to frontend https://dfir.corp.example",
+     "the agent starting up and connecting, which is the agent working"],
+
+    ["server/rules/pack11-cryptocurrency-blockchain-security.ts", "Weak Cryptography Downgrade for Future Decryption",
+     "none of the cipher suites",
+     "<13>Oct 26 10:17:00 WS-04 Microsoft-Windows-Schannel: 36880 A TLS client connection was established, protocol TLS 1.3, cipher AES_256_GCM, negotiated successfully",
+     "a modern handshake that also contains the word negotiated"],
+
+    ["server/rules/pack05-saas-cloud-application-security.ts", "Windows Defender Application Control (WDAC) Bypass",
+     "WDAC policy in audit mode",
+     "<13>Oct 26 10:18:00 WS-04 Microsoft-Windows-CodeIntegrity: 3033 Code Integrity determined that a process attempted to load C:\\lib\\signed.dll that did not meet the Enterprise signing level requirement",
+     "Code Integrity ENFORCING — the block is the control working, not a bypass"],
+
+    ["server/rules/pack08-data-discovery-classification.ts", "ZTNA Policy Bypass via Legacy Protocol",
+     "application segment not matched",
+     "<134>Oct 26 10:19:00 zscaler zpa: user jdoe@corp.example access allowed to application segment corp-crm over HTTPS, policy allow-crm matched",
+     "an allowed session where the segment WAS matched"],
+
+    ["server/rules/pack03-powershell-advanced-attacks.ts", "PowerShell Constrained Language Mode Bypass",
+     "LanguageMode = 'FullLanguage'",
+     "<13>Oct 26 10:20:00 WS-04 Microsoft-Windows-PowerShell: 4104 Creating Scriptblock text: if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { throw 'constrained mode required' }",
+     "a script CHECKING the language mode and refusing to run — the opposite intent"],
+  ] as Array<[string, string, string, string, string]>) {
+    const fires = c943(file, name);
+    ok(fires(record(anchor)), `943: "${name}" fires on the real vendor record`);
+    ok(!fires(quiet), `943: …and "${name}" stays quiet on ${why}`);
+  }
+
+  // ── THE PARSER HALF ───────────────────────────────────────────────────────────
+  //
+  // Five records reached nothing because the parser threw their prose away. A Windows
+  // event id outside WIN_EVENT_MAP used to render as the literal `Windows Event <id>`,
+  // so the text that IS the finding never reached a rule.
+  {
+    const msg = (l: string) => String((parseLogLine(l, undefined, "t") as any)?.message ?? "");
+
+    for (const [anchor, keep, eid] of [
+      ["serverlevelplugindll", "serverlevelplugindll", "541"],
+      ["WDAC policy in audit mode", "audit mode", "3077"],
+      ["none of the cipher suites", "TLS 1.0", "36874"],
+    ] as Array<[string, string, string]>) {
+      const m = msg(record(anchor));
+      ok(m.includes(keep),
+        `943: event ${eid} keeps the prose that IS the finding ("${keep}"), instead of being flattened`);
+      ok(!/\bWindows Event \d+\s*$/.test(m),
+        `943: …and event ${eid} does not render as the bare string "Windows Event ${eid}"`);
+    }
+
+    // THE FALLBACK MUST NOT INVENT PROSE OUT OF A KEY=VALUE PAYLOAD. An unmapped event
+    // whose tail is structured fields has no prose to keep, and `Windows Event <id>` is
+    // the honest answer there — this is the half that stops the fallback over-reaching.
+    ok(/Windows Event 9999/.test(msg("<13>Oct 26 10:30:00 WS-04 Microsoft-Windows-Thing: 9999 a=1 b=2 c=3 d=4")),
+      "943: an unmapped event whose tail is only key=value pairs still renders as Windows Event <id>");
+
+    // POWERSHELL 400 STATES THE ENGINE VERSION, and that is the whole of the downgrade
+    // evidence: v2 has no script-block logging, no AMSI and no constrained language.
+    const ps400 = msg(record("Engine state is changed from None to Available"));
+    ok(/engineVersion[\s:=]{1,3}2\.0\b/i.test(ps400),
+      "943: PowerShell event 400 carries EngineVersion through to the message");
+    ok(/hostName/i.test(ps400), "943: …and HostName, which says which host asked for it");
+    ok(c943("server/rules/pack09-final-batch-miscellaneous-advanced-detection.ts",
+      "Downgrade Attack - PowerShell Version 2")(ps400),
+      "943: …and the downgrade rule reads it, so event 400 alone proves the downgrade");
+    ok(!c943("server/rules/pack09-final-batch-miscellaneous-advanced-detection.ts",
+      "Downgrade Attack - PowerShell Version 2")(
+        msg("<13>Oct 26 10:31:00 WS-04 Microsoft-Windows-PowerShell: 400 Engine state is changed from None to Available. EngineVersion=5.1 HostName=ConsoleHost")),
+      "943: …and stays quiet on EngineVersion=5.1, which is the supported engine");
+  }
+
+  // ── THE TWO DECLARED GAPS ─────────────────────────────────────────────────────
+  //
+  // `Indicator Blocking via Null Route` is NOT rewritten, and that is a decision, not
+  // an omission. Its premise is that the blocked destination is a security-update or
+  // threat-intel endpoint — and nothing in a routing record says which addresses those
+  // are. That needs a vendor-endpoint reference set the product does not hold. Routing
+  // one host to null is also how an attacker is legitimately blocked, so firing on the
+  // route alone would be noise. The corpus carries both records as declared gaps so the
+  // efficacy cross-check keeps checking that they are still unreached.
+  {
+    const gaps = EFFICACY_SCENARIOS.filter((s: any) => s.desc.startsWith("GAP —") && /route add blackhole|route\.exe add/.test(s.line));
+    ok(gaps.length === 2, `943: both null-route records are declared gaps, not silent misses  [${gaps.length}]`);
+    for (const g of gaps) {
+      ok(/reference set/.test(g.desc),
+        "943: …and each says WHY — the reference set the product does not hold");
     }
   }
 }

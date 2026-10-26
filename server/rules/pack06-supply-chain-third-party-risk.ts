@@ -172,7 +172,8 @@ export const RULES_PACK06: SeedRule[] = [
     description: "Detects malware sandbox evasion including sleep, mouse movement checks, and VM detection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sandbox.*evasion.*sleep.*long|CPUID.*hypervisor.*check|vmware.*artifact.*check|IsDebuggerPresent.*anti.*analysis|mouse.*movement.*check.*sandbox|anti.*vm.*technique)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. A dropper asks WMI for the model and manufacturer, or calls IsDebuggerPresent. It does not announce an anti-analysis technique.
+      { field: "message", operator: "regex", value: "(?i)(sandbox[^\\n]{0,20}evasion|IsDebuggerPresent|CheckRemoteDebuggerPresent|NtQueryInformationProcess[^\\n]{0,40}Debug|computersystem[^\\n]{0,20}get[^\\n]{0,30}model|Win32_ComputerSystem[^\\n]{0,40}(?:model|manufacturer)|\\bSbieDll\\b|anti[\\s_-]?vm[^\\n]{0,20}technique|cpuid[^\\n]{0,30}hypervisor)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1524,7 +1525,8 @@ export const RULES_PACK06: SeedRule[] = [
     description: "Detects PPID spoofing where malicious processes fake their parent to avoid detection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PPID.*spoof.*detect|parent.*process.*ID.*spoof|UpdateProcThreadAttribute.*PARENT|CreateProcess.*fake.*parent|process.*parent.*ID.*manipulate)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. An EDR names the API — UpdateProcThreadAttribute — and writes 'parent process spoofing', in that order. The rule demanded the reverse.
+      { field: "message", operator: "regex", value: "(?i)(PPID[^\\n]{0,40}spoof|spoof[^\\n]{0,40}\\bPPID\\b|parent[\\s_]process[^\\n]{0,30}spoof|spoof[^\\n]{0,30}parent[\\s_]process|UpdateProcThreadAttribute|PROC_THREAD_ATTRIBUTE_PARENT_PROCESS|parent[^\\n]{0,20}process[^\\n]{0,20}ID[^\\n]{0,20}manipulat)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

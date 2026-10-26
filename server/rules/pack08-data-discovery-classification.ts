@@ -198,7 +198,8 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects network devices stopping syslog transmission to SIEM/logging infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(network.*device.*syslog.*stop|router.*syslog.*disable|switch.*logging.*stop|no.*logging.*syslog.*config|syslog.*host.*remove.*network.*device)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. Cisco writes the negated command — `no logging host 10.0.0.5` — and nothing else.
+      { field: "message", operator: "regex", value: "(?i)(network[^\\n]{0,20}device[^\\n]{0,20}syslog[^\\n]{0,20}stop|router[^\\n]{0,20}syslog[^\\n]{0,20}disabl|switch[^\\n]{0,20}logging[^\\n]{0,20}stop|\\bno[\\s_]logging[\\s_](?:host|trap|buffered|console)|\\bno[\\s_]logging\\b[^\\n]{0,20}\\d{1,3}\\.\\d{1,3})" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -848,7 +849,8 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects modifications to Sysmon configuration that would reduce detection coverage.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sysmon.*config.*modify|sysmon.*-c.*new.*config|Sysmon.*configuration.*change.*detection|sysmon.*uninstall|sysmon.*config.*replace.*minimal)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. Sysmon's own event 16 says 'Sysmon config state changed' — the rule required the word modify.
+      { field: "message", operator: "regex", value: "(?i)(sysmon[^\\n]{0,30}config[^\\n]{0,40}(?:modif|chang|updat|replac)|sysmon[^\\n]{0,20}-c\\b|sysmon[^\\n]{0,20}-u\\b|Sysmon[^\\n]{0,40}configuration[^\\n]{0,30}chang|sysmon[^\\n]{0,20}uninstall|Sysmon[^\\n]{0,20}config[^\\n]{0,20}state[^\\n]{0,20}chang)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -885,7 +887,8 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects killing or stopping of Velociraptor DFIR agent on endpoints.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(velociraptor.*agent.*killed|velociraptor.*service.*stop|Velociraptor.*client.*disconnect.*forced|DFIR.*velociraptor.*stop|velociraptor.*kill.*process)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. `taskkill /F /IM velociraptor.exe` names the tool AFTER the verb; the rule required it before.
+      { field: "message", operator: "regex", value: "(?i)(velociraptor[^\\n]{0,40}(?:kill|stop|disconnect|terminat)|(?:taskkill|kill|pkill|sc[\\s_]stop|systemctl[\\s_]stop)[^\\n]{0,40}velociraptor|DFIR[^\\n]{0,20}velociraptor[^\\n]{0,20}stop)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1347,7 +1350,8 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects bypass of Zero Trust Network Access controls using legacy protocols.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ZTNA.*bypass.*legacy.*protocol|zero.*trust.*bypass.*VPN.*legacy|ZTNA.*policy.*legacy.*workaround|zero-trust.*evade.*old.*protocol|ZTNA.*policy.*circumvent)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. The broker states that the application segment was not matched and the user connected over a legacy protocol anyway.
+      { field: "message", operator: "regex", value: "(?i)(ZTNA[^\\n]{0,30}bypass[^\\n]{0,30}legacy|zero[^\\n]{0,10}trust[^\\n]{0,20}bypass[^\\n]{0,20}legacy|ZTNA[^\\n]{0,20}policy[^\\n]{0,20}legacy|zero-trust[^\\n]{0,20}evade|ZTNA[^\\n]{0,20}policy[^\\n]{0,20}circumvent|bypassed[^\\n]{0,30}ZTNA[^\\n]{0,40}polic|application[\\s_]segment[^\\n]{0,20}not[\\s_]matched)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1362,7 +1366,8 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects access attempts where Conditional Access policies fail to evaluate (potential bypass).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(conditional.*access.*eval.*fail|CA.*policy.*not.*evaluated|conditional.*access.*error.*bypass|CAP.*evaluation.*skip|conditional.*access.*timeout.*fail)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. Entra states conditionalAccessStatus and the per-policy result; it does not say the evaluation failed.
+      { field: "message", operator: "regex", value: "(?i)(conditional[^\\n]{0,20}access[^\\n]{0,30}(?:eval|evaluat)[^\\n]{0,20}fail|conditionalAccessStatus[\\s:=\\\"]{1,4}(?:failure|notApplied)|appliedConditionalAccessPolicies[^\\n]{0,120}result[\\s:=\\\"]{1,4}failure|CAP[^\\n]{0,20}evaluation[^\\n]{0,20}skip)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 10,

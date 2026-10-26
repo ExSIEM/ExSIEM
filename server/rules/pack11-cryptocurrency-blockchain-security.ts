@@ -159,7 +159,8 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects forced downgrade to weak cryptographic algorithms susceptible to quantum decryption.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(TLS.*downgrade.*weak.*cipher|RSA.*512.*forced|DH.*512.*downgrade|crypto.*downgrade.*weak.*algorithm|SSL.*forced.*weak.*cipher|TLS.*1\\.0.*force.*downgrade)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. Schannel states the version and that a downgrade was negotiated; the rule wanted the word forced.
+      { field: "message", operator: "regex", value: "(?i)(TLS[^\\n]{0,20}downgrade[^\\n]{0,20}weak|RSA[^\\n]{0,10}512[^\\n]{0,20}forc|DH[^\\n]{0,10}512[^\\n]{0,20}downgrade|crypto[^\\n]{0,20}downgrade[^\\n]{0,20}weak|SSL[^\\n]{0,20}forc[^\\n]{0,20}weak|(?:TLS[\\s_]?1\\.0|SSL[\\s_]?3\\.0)[^\\n]{0,170}(?:downgrade|negotiated)|EXPORT[\\s_](?:cipher|grade))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "src_ip" },
     timeWindowMinutes: 10,
@@ -1738,7 +1739,8 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects process injection using QueueUserAPC for asynchronous procedure call injection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(QueueUserAPC.*inject|APC.*inject.*process|NtQueueApcThread.*inject|QueueUserAPC.*shellcode|APC.*injection.*detect|earlybird.*APC.*inject)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. The API name alone is the finding, and an EDR writes 'injection via QueueUserAPC' — the rule required QueueUserAPC first.
+      { field: "message", operator: "regex", value: "(?i)(QueueUserAPC|NtQueueApcThread|early[\\s_-]?bird[^\\n]{0,30}APC|APC[^\\n]{0,30}inject|inject[^\\n]{0,40}\\bAPC\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

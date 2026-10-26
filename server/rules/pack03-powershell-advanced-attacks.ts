@@ -37,7 +37,8 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects attempts to bypass PowerShell Constrained Language Mode restrictions.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(__PSLockDownPolicy|LanguageMode.*bypass|constrained.*language.*bypass|PSLockdown.*override|powershell.*clm.*bypass)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. Setting LanguageMode to FullLanguage IS the bypass, and that is what the script block says.
+      { field: "message", operator: "regex", value: "(?i)(__PSLockDownPolicy|LanguageMode[^\\n]{0,20}bypass|constrained[^\\n]{0,20}language[^\\n]{0,20}bypass|PSLockdown[^\\n]{0,20}overrid|powershell[^\\n]{0,20}clm[^\\n]{0,20}bypass|LanguageMode[\\s:=]{1,4}[\\s']{0,2}FullLanguage)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

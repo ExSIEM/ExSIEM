@@ -16,7 +16,8 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects attempts to bypass root detection in corporate Android apps.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Magisk.*root.*hide.*bypass|RootBeer.*bypass.*android|android.*root.*detection.*bypass|Magisk.*DenyList.*bypass|android.*rooted.*corp.*app)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. Play Integrity and SafetyNet state the verdict as a flag; the rule wanted the words root detection bypass.
+      { field: "message", operator: "regex", value: "(?i)(Magisk[^\\n]{0,40}(?:root|hide|denylist)|RootBeer[^\\n]{0,30}bypass|android[^\\n]{0,30}root[^\\n]{0,30}bypass|ctsProfileMatch[\\s:=\\\"]{1,4}false|basicIntegrity[\\s:=\\\"]{1,4}false|SafetyNet[^\\n]{0,40}(?:fail|false)|Play[\\s_]?Integrity[^\\n]{0,40}(?:fail|MEETS_NONE))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -103,7 +104,8 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects changes to syslog forwarder or SIEM agent configuration redirecting logs.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(syslog.*destination.*changed|rsyslog.*config.*modified|syslog-ng.*forward.*changed|SIEM.*agent.*config.*modified|log.*forward.*destination.*new)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. auditd states the watched path and the key the administrator named, exactly as the nginx rule now does.
+      { field: "message", operator: "regex", value: "(?i)(syslog[^\\n]{0,30}destination[^\\n]{0,20}chang|rsyslog[^\\n]{0,30}config[^\\n]{0,20}modif|syslog-ng[^\\n]{0,30}forward[^\\n]{0,20}chang|SIEM[^\\n]{0,20}agent[^\\n]{0,20}config[^\\n]{0,20}modif|(?:name|path)[\\s:=]{1,4}[^\\n]{0,3}/etc/(?:rsyslog|syslog-ng|nxlog)|log_forwarding_change|CONFIG_CHANGE[^\\n]{0,60}/etc/(?:rsyslog|syslog-ng))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1280,7 +1282,8 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects highly obfuscated PowerShell commands using string concatenation to evade detection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(powershell.*['\"]\\+['\"].*['\"]\\+['\"].*exec|ps1.*concat.*obfusc|powershell.*char.*join.*exec|iex.*'.*'\\s*\\+\\s*'.*'|invoke.*expression.*concat.*obfusc)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. The obfuscation IS the concatenation operator between quoted fragments; the rule wanted the word obfuscated.
+      { field: "message", operator: "regex", value: "(?i)('[^'\\n]{1,24}'[\\s]{0,3}\\+[\\s]{0,3}'[^'\\n]{1,24}'[\\s]{0,3}\\+|\\[char\\][\\s]{0,2}\\d{2,3}[^\\n]{0,20}\\+|-join[^\\n]{0,40}\\[char\\]|powershell[^\\n]{0,60}concat[^\\n]{0,30}obfusc|invoke[^\\n]{0,20}expression[^\\n]{0,30}concat)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
