@@ -304,8 +304,12 @@ try {
     ok(opt && opt.filename === installerFilename("macos-pkg") && INSTALLER_OS_LIST.includes("macos-pkg"),
       "the Agents page offers it, under the filename the server serves, and both installer routes accept it");
     ok(capabilityOsFor("macos-pkg") === "macos", "its capabilities are the Mac's — packaging is not a platform");
+    // The stand-in server is this server, on PORT: the download probes only that (EXSIEM-109-012).
+    const portBefore = process.env.PORT;
+    process.env.PORT = new URL(url).port;
     ok((TRUST_CARRYING_INSTALLER_VARIANTS as string[]).includes("macos-pkg") && (await installerTrustFor({ setHeader: () => undefined }, "macos-pkg", url))?.mode === "anchor",
       "its download resolves the server's certificate like every other Node-agent installer");
+    if (portBefore === undefined) delete process.env.PORT; else process.env.PORT = portBefore;
     const page = readFileSync(join(ROOT, "client", "src", "pages", "agents.tsx"), "utf8");
     ok(/data-testid="list-macos-pkg-steps"/.test(page) && /Open Anyway/.test(page) && /Control-click/.test(page),
       "the dialog walks through Gatekeeper on macOS 15 (Open Anyway) and 14 and earlier (Control-click → Open)");

@@ -671,7 +671,7 @@ Outbound calls obey the SSRF policy below like every other integration target.
 
 | Variable | Default | Description |
 |---|---|---|
-| `PUBLIC_BASE_URL` | derived from the request | Canonical external URL of this instance. Used for the Mobile App QR code / install link and agent-installer callback URLs. |
+| `PUBLIC_BASE_URL` | derived from the request | Canonical external URL of this instance. Used for the Mobile App QR code / install link and agent-installer callback URLs. It is also the one address the server will connect to when it is **not** one of this host's own — to read the certificate agent installers carry ([Agents and the server's certificate](#agents-and-the-servers-certificate)); behind NAT, a load balancer or the Docker TLS overlay, set it or the installers carry no certificate. |
 
 Without it, each surface resolves an address per request. That used to mean the administrator's own browser origin verbatim — commonly `http://127.0.0.1:5000` — which a phone scanning a QR code resolves to itself, and which an endpoint agent dials as *itself*. Both surfaces now refuse a loopback answer they were not explicitly given:
 
@@ -2433,6 +2433,29 @@ mount the CA and set `SERVER_CA_PATH` to it, or set `SERVER_FINGERPRINT` with
 A leaf issued **by** a CA is never pinned: it is re-issued on renewal (Caddy's
 live twelve hours), and a pin that works today and cuts off the fleet at the
 next renewal is worse than an honest failure now.
+
+**The server only connects to itself.** The baked address can come from the
+request — the address typed in the install dialog, or the `Host` /
+`X-Forwarded-Host` the page was loaded through — so the handshake is made only
+when that address is this server:
+
+- exactly `PUBLIC_BASE_URL`; or
+- an address this host holds (one of its interfaces, or loopback), or a name
+  that resolves **on this host** only to such addresses, on a port the server
+  serves: 443, `PORT` (default 5000), or `PUBLIC_BASE_URL`'s port. The name is
+  looked up once and the handshake goes to the address that was checked.
+
+Any other address gets **no connection at all**: the installer carries no
+certificate, and the dialog (amber) and `X-ExSIEM-Installer-Trust` say the server
+did not connect and what to set. Through 2.1400.0 the handshake went to whatever
+address the request named, so a content developer — and, through the install
+dialog's capability call and a forged `X-Forwarded-Host`, any signed-in user —
+could make the server open a TLS connection to any host and port and read back
+what answered (EXSIEM-109-012). If agents reach this server at an address it
+cannot see as its own — NAT, a load balancer, or the **Docker TLS overlay**,
+where the app runs in its own container and Caddy answers on the host — set
+`PUBLIC_BASE_URL` to that address (for the overlay, `https://<EXSIEM_DOMAIN>`),
+or set `AGENT_SERVER_CA_FILE`, which needs no handshake.
 
 | Variable | Default | Description |
 |---|---|---|

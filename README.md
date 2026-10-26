@@ -8273,7 +8273,11 @@ and importing the certificate into Windows did nothing. The server now reads its
 own certificate from a handshake with the address it bakes in, and every Windows
 installer (`.exe`, `.msi`, PowerShell) carries it; the install dialog shows what
 it decided (**Server certificate: …**). Nothing to configure unless your root CA
-is one the server cannot see — then point `AGENT_SERVER_CA_FILE` at it. Details:
+is one the server cannot see — then point `AGENT_SERVER_CA_FILE` at it — or
+agents reach the server at an address that is not its own (NAT, a load balancer,
+the Docker TLS overlay): it connects only to `PUBLIC_BASE_URL` or to an address of
+its own on a port it serves, so a typed or forwarded address cannot point that
+handshake at another machine — set `PUBLIC_BASE_URL` to it. Details:
 [Agents and the server's certificate](docs/CONFIGURATION.md#agents-and-the-servers-certificate).
 
 **Behind a proxy it finds Windows' own.** When a direct connection fails, the

@@ -44,6 +44,11 @@ the macOS keychain, so this is what lets the server bake the root into every
 agent installer — Windows, macOS, Linux and the `.deb` — after checking its own
 chain verifies against it
 ([details](docs/CONFIGURATION.md#agents-and-the-servers-certificate)).
+**Set `PUBLIC_BASE_URL=https://<EXSIEM_DOMAIN>` in `deploy/.env` for that to
+happen:** the server reads a certificate only at `PUBLIC_BASE_URL` or at an address
+of its own, and in this overlay the app runs in its own container while Caddy
+answers on the host — without it the installers carry no certificate and the
+install dialog says so.
 
 TLS terminates at Caddy, which forwards `X-Forwarded-Proto`; `express-session` runs
 with `proxy: true`, so the session cookie is `Secure` behind it whatever the trusted

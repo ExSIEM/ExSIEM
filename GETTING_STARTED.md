@@ -85,6 +85,8 @@ cp .env.example .env
 #     own DNS name or LAN address when you are browsing on the box itself, so it
 #     never hands an agent a 127.0.0.1 that resolves to the endpoint — but the
 #     answer then depends on which interface it picks. Set it and it does not.
+#     Behind NAT or a load balancer it is also the only address that is not this
+#     host's own at which the server reads the certificate agent installers carry.
 # BACKUP_DIR=/var/lib/exsiem/backups   <- see step 3b; unset means backups fail at first use
 # TRUSTED_PROXY_HOPS=0  <- on THIS path nothing proxies for you: browsers reach Node
 #     directly on port 5000, and the template's default of 1 lets any of them forge

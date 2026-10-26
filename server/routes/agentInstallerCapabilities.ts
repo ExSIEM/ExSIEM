@@ -20,7 +20,7 @@ import type { Express, Request, Response } from "express";
 import { windowsMsiCapability } from "../agentMsi";
 import { isAuthenticated } from "../auth";
 import { InstallerBaseUrlError, resolveInstallerBaseUrl, type ResolvedInstallerBaseUrl } from "../lib/installerBaseUrl";
-import { resolveServerTrust } from "../lib/serverTrustAnchor";
+import { resolveRequestedServerTrust } from "../lib/serverTrustAnchor";
 import { createChildLogger } from "../logger";
 import { apiLimiter, enforceTenantIsolation } from "../security";
 
@@ -52,8 +52,10 @@ export function registerAgentInstallerCapabilitiesRoute(app: Express): void {
       // beside it, so an operator sees "the agent will verify the server
       // against its self-signed certificate" (or what to set) BEFORE an
       // endpoint fails its first handshake. Same resolver the downloads use;
-      // the certificate itself is not sent, only what it is.
-      const trust = "url" in serverAddress ? await resolveServerTrust(serverAddress.url) : null;
+      // the certificate itself is not sent, only what it is. Any signed-in
+      // user can call this with a forged Host, so the server connects only to
+      // an address that is itself (EXSIEM-109-012).
+      const trust = "url" in serverAddress ? await resolveRequestedServerTrust(serverAddress.url) : null;
       res.json({
         windowsExe: { available: exe.ok, ...(exe.reason ? { reason: exe.reason } : {}) },
         windowsMsi: windowsMsiCapability(),

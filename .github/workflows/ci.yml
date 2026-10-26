@@ -3566,6 +3566,11 @@ jobs:
       # every tile but the total on a tenant with more agents than that.
       - name: Agent Hub's fleet tiles count every agent
         run: npx tsx tests/agent-hub-fleet-counts-every-agent.test.ts
+      # EXSIEM-109-012: the agent-installer trust probe connected to whatever
+      # address the request named — a content developer's baseUrl, or any
+      # signed-in user's forged X-Forwarded-Host — and reported what answered.
+      - name: 'The agent-installer trust probe connects only to this server (a content developer''s baseUrl and a viewer''s forged X-Forwarded-Host reach no local listener; PUBLIC_BASE_URL and this host''s own address on a served port are still probed)'
+        run: npx tsx tests/the-installer-trust-probe-connects-only-to-this-server.test.ts
       # /api/system-status averaged severity weights, so one critical offense
       # among twenty lows lit the top bar NOMINAL; the bell said "SIEM alerts".
       - name: The top-bar risk light is the worst active offense, and the bell and badge open the queue they count
