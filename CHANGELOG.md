@@ -3,6 +3,32 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1399.0] - 2026-10-26
+
+### Fixed
+
+- **A real Ironscales or USM Anywhere record now reaches its own parser.** The ledger carried five products as "Ironscales, FortiSIEM, Devo, AT&T USM and BlackBerry UEM each reach no parser". Measured, that was wrong: every one of them reaches its parser. Each has a record in `coverage_synth_gates.json` carrying the invented `<vendor>_version` marker, and that record is claimed. The defect is the other way round — a record shaped the way the *vendor* emits it reached the generic `json` parser, losing the vendor attribution and every field the parser would have lifted, because the invented marker was the only key to the door.
+
+  Evidence came from vendor documentation and from implementations written against the live APIs, never from this repo's own fixtures.
+
+  **Ironscales — fixed.** A Get Incident Details response carries `incident_id`, `classification` (Attack / False Positive / Spam), `company_id`, `first_reported_date`, `affected_mailbox_count`, and nested `mail_server` and `federation` objects. The parser's *second* gate demanded `mailbox` or `simulation_id`, neither of which a real incident has: the first gate admitted the record on `incident_id` and the second dropped it.
+
+  **AT&T / LevelBlue USM Anywhere — fixed.** None of its five markers (`usm_version`, `alarm_id`, `otx_pulse`, `event_name`, `sensor_id`) is a field USM emits. A real alarm names itself by `uuid` and carries `rule_id`, `status`, `priority`, `timestamp_occured`, `sensor_uuid` and an `events` array — a shape four independent implementations agree on, which is why it is treated as evidence where one third-party page would not be.
+
+  `incident_id` and `uuid` are among the commonest keys in security JSON and these parsers sit in a chain of ~3,900 others, so a real record must carry its identifier **and** a field distinctive to its product. `timestamp_occured` — the vendor's own misspelling of "occurred" — is the best detector in the set, because a field name nobody else has cannot collide with anybody. Blast radius against a worktree control: 0 of 3,255 corpus records differ, so nothing was hijacked from another parser.
+
+  Gated by `tests/a-real-vendor-record-reaches-its-own-parser.test.ts`, shown to fail on four sabotages including the hijack case.
+
+### Does not reproduce
+
+- **FortiSIEM was already handled correctly.** FortiSIEM forwards to an external SIEM as CEF, mapping `phCustId` to `cn1Label=CustomerID` and `incidentId` to `cn2Label=IncidentID`. A real FortiSIEM CEF line is already claimed by the CEF parser and attributed `Fortinet/FortiSIEM`, and the corpus's `incidentId=9001` record reaches `fortisiem-alert`. The KV parser gated on `fortisiem_version=` is for a shape Fortinet does not emit; it is left in place in case a relay composes one, but it is not what makes FortiSIEM work. Stated rather than quietly changed.
+
+- **The Devo entry rested on a false premise.** Devo is a log *destination*, not a source: data arrives tagged `cef0.<vendor>.<product>` and lands in a table of that same name whose first field is `eventdate`. There is no documented outbound "Devo log" for a SIEM to parse, so `devo_version=`, `table_name=`, `relay_id=` and `ingest_rate=` describe a wire format that does not exist, and widening that parser would be inventing one.
+
+### Still open
+
+- **BlackBerry UEM and Citrix ShareFile, both for want of a real sample.** UEM can route system events to syslog and its log files are TXT and CSV, but no public page states a field layout for either, and nothing supports or replaces `uem_version=` / `device_pin=` / `activation_type=`. No ShareFile audit-log field documentation was found at all, so `sharefile_audit_event` has nothing evidence-based to be replaced with. The ShareFile entry had carried **no note whatsoever** and now records what is wrong and what would close it — an open defect with no statement of the problem is how a real bug gets filed away.
+
 ## [2.1398.0] - 2026-10-21
 
 ### Two critical rules were shipping enabled and dead
