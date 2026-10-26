@@ -220,6 +220,11 @@ try {
   put(T("opt/bad/zip64-locator.jar"), zip([pom("com.example", "zip64-locator", "1.0")], { zip64Locator: true }));
   put(T("opt/bad/offsets-out-of-bounds.jar"), zip([pom("com.example", "oob", "1.0")], { cdOffsetDelta: 1_000_000 }));
   put(T("opt/bad/encrypted.jar"), zip([{ ...pom("com.example", "secret", "1.0"), flags: 1 }, pom("com.example", "open", "1.0")]));
+  // A real deflate stream followed by 2 MiB the entry also claims as compressed data:
+  // reading it would pull the whole claim into memory before the ratio check.
+  const padProps = pomProps("com.example", "padded", "1.0");
+  put(T("opt/bad/padded.jar"), zip([{ name: "META-INF/maven/com.example/padded/pom.properties", data: padProps, raw: Buffer.concat([zlib.deflateRawSync(padProps), Buffer.alloc(2 * 1024 * 1024)]), method: 8 },
+    pom("com.example", "beside-padded", "1.0")]));
   put(T("opt/bad/bzip2.jar"), zip([{ ...pom("com.example", "bzip2", "1.0"), method: 12 }, pom("com.example", "deflated-sibling", "1.0")]));
   const zeros = Buffer.alloc(50 * MiB);
   put(T("opt/bad/bomb.war"), zip([
@@ -298,6 +303,8 @@ try {
     "an encrypted entry is not read; the archive's other pom.properties still is");
   ok(warned("bzip2.jar!/META-INF/maven/com.example/bzip2/pom.properties", /^compression method 12/) && has(D, "com.example:deflated-sibling", "1.0"),
     "an unsupported compression method: that entry skipped, the rest read");
+  ok(warned("padded.jar!/META-INF/maven/com.example/padded/pom.properties", /compressed bytes declared for \d+ inflated — not read/) && !has(D, "com.example:padded", "1.0") && has(D, "com.example:beside-padded", "1.0"),
+    "an entry declaring far more compressed bytes than it inflates to is refused unread (it would be read into memory whole), and its neighbour still read");
   ok(warned("bomb.war!/WEB-INF/lib/bomb.jar", /^a compression ratio over 100:1/) && has(D, "com.example:after-bomb", "1.0"),
     "a zip bomb (50 MiB of zeros in ~50 KB) is refused by its ratio before it is inflated; the next jar in the war is read");
   ok(!inflates.some((c) => (c.maxOutputLength ?? Infinity) >= 50 * MiB), "…nothing was ever inflated toward 50 MiB");

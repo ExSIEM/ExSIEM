@@ -816,6 +816,12 @@ function inflateEntry(src, zip, e, max, limits) {
     if (e.csize !== e.usize) refuse("stored, but its two sizes disagree");
     return src.read(start, e.csize);
   }
+  // Deflate never needs much more than the bytes it inflates to (its worst case
+  // is a few bytes per stored block). An entry that declares more would have
+  // the walk read that many compressed bytes into memory before any other limit
+  // applied — a "pom.properties" of 64 bytes carrying a gigabyte — so it is
+  // refused unread.
+  if (e.csize > e.usize + (e.usize >>> 10) + 64) refuse(`${e.csize} compressed bytes declared for ${e.usize} inflated — not read`);
   if (e.usize > limits.ratioFloor && e.usize > e.csize * limits.maxRatio) {
     refuse(`a compression ratio over ${limits.maxRatio}:1 (${e.csize} bytes declared to inflate to ${e.usize}) — not inflated`);
   }
