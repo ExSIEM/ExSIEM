@@ -1462,6 +1462,8 @@ jobs:
         run: npx tsx tests/shutdown-drains-in-memory-state.test.ts
       - name: A new test file carries the ExSIEM label on line 1 (EXSIEM-105-002; the pre-policy exemption list only shrinks)
         run: npx tsx tests/exsiem-label-policy.test.ts
+      - name: 'Every file the workflows, the package scripts and the Dockerfiles run or copy is in the tree (a truncated archive fails here, naming what is missing, not as 389 broken steps)'
+        run: npx tsx tests/every-file-ci-and-the-package-scripts-run-is-in-the-tree.test.ts
       - name: SAML session shape (SAML principal carries claims.sub + expires_at so SSO sessions authenticate, not 401)
         run: npx tsx tests/saml-session-shape.test.ts
       - name: OIDC account-takeover guard (SSO can't rebind a password account by email; unverified IdP email refused)
