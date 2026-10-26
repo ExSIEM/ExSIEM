@@ -3,6 +3,98 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1400.0] - 2026-10-26
+
+### Detection — the defence-evasion cluster
+
+Fifty-six rules were unproven under Defense Evasion. Each was probed against a real
+vendor record against the whole library BEFORE any edit: 34 fired, 22 reached nothing.
+
+**Twenty rules rewritten onto what the record says.** The common defect was a prose
+chain that required the log to narrate the conclusion:
+
+- `Parent Process Spoofing` demanded `PPID` before `spoof`; CrowdStrike writes
+  "parent process spoofing" and names `UpdateProcThreadAttribute`.
+- `Process Injection via QueueUserAPC` required the API before the word "injection";
+  SentinelOne writes "injection via QueueUserAPC".
+- `Velociraptor Hunt Agent Killed` required the tool before the verb;
+  `taskkill /F /IM velociraptor.exe` is the other way round.
+- `Android Root Detection Bypass` wanted the words "root detection bypass"; Play
+  Integrity and SafetyNet state `ctsProfileMatch=false` — a flag.
+- `Network Device Syslog Stopped` wanted "syslog stopped"; Cisco writes
+  `no logging host 10.0.0.5` and nothing else.
+- `Sysmon Configuration Tampered` required "modify"; Sysmon's own event 16 says
+  "Sysmon config state changed".
+- also: Compile After Delivery, Conditional Access Policy Evaluation Failure, DNS
+  Server Configuration Change, Log Forwarding Configuration Changed, Obfuscated
+  PowerShell with String Concatenation, Proxy PAC File Modified, Sandbox Evasion,
+  Security Log Maximum Size Reduced, Service Mesh mTLS Certificate Bypass,
+  T1070.004 File Deletion After Execution, Weak Cryptography Downgrade, WDAC Bypass,
+  ZTNA Policy Bypass via Legacy Protocol, PowerShell Constrained Language Mode Bypass.
+
+**Three of those rewrites were wrong, and this repo's own gates caught all three.**
+
+- `Service Mesh mTLS Certificate Bypass` read `PERMISSIVE` anywhere within 80
+  characters of `PeerAuthentication`, so Istio moving *from* PERMISSIVE *to* STRICT —
+  the hardening — alerted as a bypass. The direction is now part of the finding.
+- `T1070.004 File Deletion After Execution` read `/q` followed by `.exe` within 60
+  characters, which matches every Sysmon `del` of anything, because `ParentImage:
+  C:\…\x.exe` is on the same line. The deleted path must itself be the executable.
+- `Conditional Access Policy Evaluation Failure` was pointed at
+  `conditionalAccessStatus: failure` — and `rules:verify` refused it, because the
+  benign corpus holds error 53003, a non-compliant laptop blocked by Conditional
+  Access. That is the control **working**, and it happens all day; `notApplied` is
+  just as ordinary, meaning no policy targeted the sign-in. A single sign-in record
+  cannot tell an attacker's blocked attempt from a user's, which is why the threshold
+  ratchet caught it as "a slow false positive waiting for volume" (24 → 25). The rule
+  now reads the one spelling that **is** a finding: a policy whose result is
+  `reportOnlyFailure` — it would have blocked this sign-in and did not, because it
+  sits in report-only. The estate believes the control is enforcing and it is not.
+  Nothing else in the library read that; 2.1396.0's rule reads a policy being
+  *demoted* to report-only, which is a different event.
+
+### Parsing — five records that no rule could ever have matched
+
+`server/parsers/pack01-cef.ts` rendered every Windows event id outside `WIN_EVENT_MAP`
+as the literal string `Windows Event <id>`, discarding the prose that *was* the finding:
+
+- **541** — `The setting serverlevelplugindll … has been configured to C:\Windows\Temp\x.dll`
+- **3077** — a Code Integrity block with `WDAC policy in audit mode`
+- **36874** — `An TLS 1.0 connection request was received … none of the cipher suites`
+
+The prose is now kept when the tail is prose, and still rendered as `Windows Event <id>`
+when the tail is only key=value pairs — a fallback that invents prose out of structured
+fields would be worse than the bug. PowerShell events 400/403/600/800 additionally carry
+`EngineVersion` and `HostName`, and `Downgrade Attack - PowerShell Version 2` now reads
+`EngineVersion=2.0`, which is where event 400 states it.
+
+### Carried deliberately
+
+`Indicator Blocking via Null Route` is **not** rewritten. Its premise is that the
+blocked destination is a security-update or threat-intel endpoint, and nothing in a
+routing record says which addresses those are — that needs a vendor-endpoint reference
+set the product does not hold. Routing one host to null is also how an attacker is
+legitimately blocked, so firing on the route alone would be noise. Both records are in
+the efficacy corpus as declared gaps, so the cross-check keeps verifying they are still
+unreached rather than quietly forgotten.
+
+### Verification
+
+- `tests/security-regression.test.ts` gate 943 — the 20 rewrites (fires on the real
+  record, quiet on the routine one), the 500-char cap and shape gate on each pattern,
+  the three parser records, the key=value guard, the EngineVersion path, and both
+  declared gaps. The loud lines are fetched out of the efficacy corpus by anchor rather
+  than copied, so deleting a scenario turns the gate red too.
+- Every claim in gate 943 was reintroduced as its defect and shown to go red.
+- Detection efficacy **1615/1618**. The three non-detections are the two declared
+  null-route gaps and the one known undeclared miss.
+- False-positive bench **0.00% over 103,900** clean events; threshold bench **0 of 215**
+  with its positive control firing; multiplicity **1.40** over 1,469 detected.
+- Ledger: PROVEN 840 → **875**, UNTESTED 471 → **434**, critical UNTESTED **5**, dead 0,
+  noisy 0. `rules:verify` back to 7/7 with the threshold ratchet at 24, not 25.
+- README's false-positive row had drifted: it claimed 100,300 events and 1,276 rules
+  against a measured 103,900 and 1,312. Corrected to what the two benches print.
+
 ## [2.1399.0] - 2026-10-26
 
 ### Fixed

@@ -1363,11 +1363,20 @@ export const RULES_PACK08: SeedRule[] = [
   },
   {
     name: "Conditional Access Policy Evaluation Failure",
-    description: "Detects access attempts where Conditional Access policies fail to evaluate (potential bypass).",
+    description: "A Conditional Access policy that would have blocked this sign-in is in report-only mode, so it did not. The estate believes the control is enforcing and it is not.",
     ruleType: "pattern_match",
     conditions: [
-      // REWRITTEN ONTO WHAT THE RECORD SAYS. Entra states conditionalAccessStatus and the per-policy result; it does not say the evaluation failed.
-      { field: "message", operator: "regex", value: "(?i)(conditional[^\\n]{0,20}access[^\\n]{0,30}(?:eval|evaluat)[^\\n]{0,20}fail|conditionalAccessStatus[\\s:=\\\"]{1,4}(?:failure|notApplied)|appliedConditionalAccessPolicies[^\\n]{0,120}result[\\s:=\\\"]{1,4}failure|CAP[^\\n]{0,20}evaluation[^\\n]{0,20}skip)" },
+      // REWRITTEN TWICE. The first rewrite read `conditionalAccessStatus: failure`, and the
+      // benign corpus refused it: error 53003, a non-compliant laptop blocked by Conditional
+      // Access, is the control WORKING and happens all day. `notApplied` is just as ordinary —
+      // it means no policy targeted that sign-in. Neither is a finding, and a single sign-in
+      // record cannot tell an attacker's blocked attempt from a user's.
+      //
+      // What IS a finding is a policy that WOULD have blocked and did not, because it sits in
+      // report-only: the estate believes it is protected and the sign-in went through. That is
+      // `reportOnlyFailure` / `reportOnlyInterrupted`, and nothing else in the library reads it
+      // — rule 940 reads the policy being DEMOTED to report-only, which is a different event.
+      { field: "message", operator: "regex", value: "(?i)(conditional[^\\n]{0,20}access[^\\n]{0,30}(?:eval|evaluat)[^\\n]{0,20}fail|result[\\s:=\\\"]{1,4}reportOnly(?:Failure|Interrupted)|appliedConditionalAccessPolicies[^\\n]{0,160}reportOnly(?:Failure|Interrupted)|conditionalAccessStatus[\\s:=\\\"]{1,4}(?:unknownFutureValue|error)|CAP[^\\n]{0,20}evaluation[^\\n]{0,20}skip)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 10,

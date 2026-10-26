@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1399.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,326 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1400.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,326 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -28,7 +28,7 @@ pricing, no license key.
 | 95-day investigation across all three tiers (download + decrypt + merge) | **458–661 ms p50** |
 | Recent-window search | **15 ms p50** |
 | Detection latency, event in → alert queryable (unloaded) | **13.7 ms p50 · 21.6 ms p95**, 150/150 detected |
-| Single-event false positives over a benign day | **0.00 %** over 100,300 events, 1,276 rules; threshold rules: 0 of 215 fire |
+| Single-event false positives over a benign day | **0.00 %** over 103,900 events, 1,312 rules loaded; threshold rules: 0 of 215 fire |
 | 50 analysts working the case queue at once (humanlike pace, 4 vCPU shared with PostgreSQL) | 25 analysts open a case in **28 ms p50 / 81 ms p95**, 50 in 201 / 481 ms; 0 errors; 50 simultaneous "Take next" → 50 distinct cases. The per-tenant API quota that capped this at ~40 analysts is skipped on single-organisation installs and defaults to 10,000/min where tenants share a server |
 
 Writing a spec sheet or an SLA from these? [docs/WHAT-TO-PROMISE.md](docs/WHAT-TO-PROMISE.md)
@@ -355,7 +355,36 @@ figures transfer to your hardware, which to measure first) ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1399.0)** — **The parser only a fixture could reach.** Five products were filed as "reach no parser"; measured, all five do — through a `<vendor>_version` marker invented for their own test records, while a record shaped the way the vendor actually emits it fell to the generic JSON parser. Ironscales and USM Anywhere now match on documented fields. FortiSIEM already worked, as CEF. Devo emits no log format at all. Two remain open for want of a real sample, and now say so.
+> **Latest (2.1400.0)** — **the defence-evasion cluster: twenty rules that asked the log to name the attack, and a parser that threw the evidence away.**
+>
+> Fifty-six rules sat unproven under Defense Evasion, the largest untested category in
+> the library. Probed against real vendor records before anything was edited: 34 already
+> fired, 22 reached nothing — and every one of the 22 failed the same way. The rule
+> required the LOG to state the conclusion. CrowdStrike writes "parent process spoofing"
+> and names `UpdateProcThreadAttribute`; the rule demanded `PPID` first. SentinelOne
+> writes "injection via QueueUserAPC"; the rule required the API before the word.
+> `taskkill /F /IM velociraptor.exe` puts the verb first. Play Integrity states
+> `ctsProfileMatch=false` — a flag, never the phrase "root detection bypass".
+>
+> Five of the misses were not a rule defect at all. The Windows parser rendered every
+> event id outside its map as the literal string `Windows Event <id>`, so a DNS server
+> being handed a plugin DLL out of `C:\Windows\Temp` (541), a WDAC block sitting in
+> audit mode (3077) and a Schannel downgrade to SSL 3.0 (36874) arrived carrying no
+> prose at all. No rule could have matched them. The parser now keeps that prose, and
+> PowerShell events 400/403/600/800 carry `EngineVersion` through — which is the whole
+> of the evidence for a v2 downgrade, since v2 has no script-block logging, no AMSI and
+> no constrained language.
+>
+> Three of the rewrites were wrong, and this repo's own gates caught all three. The
+> service-mesh rule read `PERMISSIVE` anywhere near the mode, so `from PERMISSIVE to
+> STRICT` — the hardening — alerted too. The self-delete rule matched any `del /f /q`,
+> because `ParentImage: …exe` sits forty characters further along the same line. And
+> the Conditional Access rule was pointed at `conditionalAccessStatus: failure`, which
+> is error 53003 — a non-compliant laptop being blocked, the control working, all day
+> long. It now reads `reportOnlyFailure`: a policy that would have blocked this sign-in
+> and did not, because it is not enforcing.
+
+> **2.1399.0** — **The parser only a fixture could reach.** Five products were filed as "reach no parser"; measured, all five do — through a `<vendor>_version` marker invented for their own test records, while a record shaped the way the vendor actually emits it fell to the generic JSON parser. Ironscales and USM Anywhere now match on documented fields. FortiSIEM already worked, as CEF. Devo emits no log format at all. Two remain open for want of a real sample, and now say so.
 
 > **2.1398.0** — **two critical rules were shipping enabled and dead, and only a probe could tell.** Seven of the twelve rules sitting at UNTESTED at CRITICAL are rewritten onto what real records say; two are withdrawn; two are recorded as unprovable rather than given a record that would pretend otherwise. Critical UNTESTED **15 → 7**. The finding is the two that were dead: a pattern `isSafeRegexShape` refuses is **skipped**, so the rule ships enabled and matches nothing — one at 580 characters over the 500-char cap, and one because `approval(?:Policy)?` trips the ReDoS heuristic, whose `[^)]*` runs from the OUTER alternation's paren through a `.*` to the first `)` it finds. An optional **group** anywhere after a `.*` in the same pattern is refused, however far apart they are; `craft(ed)?` had been sitting in the ICS rule all along for the same reason. The rewrites read what the vendor writes: Medidata states a subject count and a site scope, a custody platform states whether the approval policy was bypassed, gitleaks writes `rule=ethereum-private-key` and stops, and an IDS **flags** an ICS write rather than calling it an injection — which is why the rule still does not fire on a plain coil write, because a PLC is written to continuously by the equipment meant to write to it.
 

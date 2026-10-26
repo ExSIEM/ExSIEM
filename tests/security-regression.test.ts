@@ -28250,9 +28250,9 @@ function goCaseWords(src: string, probe: string): string[] {
      "a build server building a project, which is the whole point of a build server"],
 
     ["server/rules/pack08-data-discovery-classification.ts", "Conditional Access Policy Evaluation Failure",
-     "\"conditionalAccessStatus\":\"failure\"",
-     "{\"time\":\"2026-10-26T10:03:00Z\",\"category\":\"SignInLogs\",\"properties\":{\"userPrincipalName\":\"jdoe@corp.example\",\"conditionalAccessStatus\":\"success\",\"appliedConditionalAccessPolicies\":[{\"displayName\":\"Require MFA\",\"result\":\"success\"}]}}",
-     "a sign-in where Conditional Access was evaluated and satisfied"],
+     "\"result\":\"reportOnlyFailure\"",
+     "{\"category\":\"SignInLogs\",\"properties\":{\"status\":{\"errorCode\":53003,\"failureReason\":\"Access has been blocked by Conditional Access policies.\"},\"deviceDetail\":{\"isCompliant\":false},\"conditionalAccessStatus\":\"failure\"}}",
+     "error 53003 — a non-compliant laptop BLOCKED by Conditional Access, which is the control working and happens all day; the first rewrite counted it, and rules:verify refused it"],
 
     ["server/rules/pack05-saas-cloud-application-security.ts", "DNS Server Configuration Change",
      "serverlevelplugindll",
