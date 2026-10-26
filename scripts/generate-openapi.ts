@@ -223,6 +223,7 @@ function toMarkdown(routes: Route[], version: string, provenance: string): strin
   lines.push(`> | \`fallbackReason\` | \`"query-rewrite"\` (a strict predicate matched zero; keyword evidence is shown) or \`"indexing-lag"\`. |`);
   lines.push(`> | \`aggregateFallbackEvidence\` | For an AGGREGATE query the executed result is kept intact and the evidence-store control is attached **here**, separately — never folded into the aggregate. |`);
   lines.push(`> | \`exqlQuery\`, \`queryOrigin\`, \`warnings\` | The query actually executed, how it was derived (\`ai\`/\`heuristic\`), and anything ignored. |`);
+  lines.push(`> | \`completeness\` | The multi-tier receipt: \`partial\` (a tier failed or was not read, or rows could not be evaluated — not the whole answer), \`totalIsLowerBound\` (read the count as "at least N"), \`degraded\` (the tiers that did not answer, and why), \`tiers\`, \`reason\`. A sweep carries one per tenant and a rolled-up one. \`null\` for a source with no tiers. |`);
   lines.push("");
   lines.push(`> A consumer that needs strict predicate semantics must treat \`reliability !== "direct"\` as **zero direct matches** ` +
     `and present the rows as evidence, the way the Log Search UI does (it renders "the executed query matched 0 events ` +

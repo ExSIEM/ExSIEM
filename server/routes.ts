@@ -15,6 +15,7 @@ const REPORT_PDF_TTL_MS = 60 * 60 * 1000;
 const REPORT_PDF_CACHE_MAX = 50;
 import { recordAlertFeedback, correlationRuleStats } from "./alertFeedback";
 import { computeSearchFacets, buildSearchSummary } from "./searchFacets";
+import { searchCompleteness, sweepCompleteness } from "@shared/searchCompleteness";
 import { creditAnalystAction } from "./socGamificationRoutes";
 import { validatePasswordStrength } from "./passwordPolicy";
 import { probeObjectStore } from "./objectStoreProbe";
@@ -413,9 +414,6 @@ async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments
   }
 }
 
-
-
-
 // AI Log Search Implementation — powered by ExQL
 // Translates natural language → ExQL → executes against real DB
 // Works with or without LLM configured
@@ -759,6 +757,8 @@ async function performAiLogSearch(query: string, filters: {
     // null when no fallback was served. The UI must not render one as the other.
     fallbackReason,
     facets,
+    // The multi-tier receipt (EXSIEM-109-011): partial, "at least N", failed tiers — shared/searchCompleteness.ts.
+    completeness: searchCompleteness(result.plan),
   };
 }
 
@@ -10589,7 +10589,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           queryOrigin: result?.queryOrigin ?? null,
           reliability: result ? (result.reliability ?? "direct") : null,
           hotStoreFallback: result?.hotStoreFallback ?? false,
-          fallbackReason: result?.fallbackReason ?? null,
+          fallbackReason: result?.fallbackReason ?? null, completeness: result?.completeness ?? null,
           ...(result?.aggregateFallbackEvidence ? { aggregateFallbackEvidence: result.aggregateFallbackEvidence } : {}),
         }));
         const sweepTotal = tenantCounts.reduce((n, t) => n + t.count, 0);
@@ -10658,7 +10658,7 @@ Be specific, actionable, and concise. Use security terminology.`;
             ((result?.warnings ?? []) as string[]).map((w) => `[${tenant.name}] ${w}`)).slice(0, 20),
           hotStoreFallback: sweepHotStoreFallback,
           fallbackReason: sweepFallbackReason,
-          reliability: sweepReliability,
+          reliability: sweepReliability, completeness: sweepCompleteness(tenantCounts),
         });
       }
 

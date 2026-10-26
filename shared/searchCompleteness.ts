@@ -1,0 +1,77 @@
+/**
+ * How complete a search answer is — the receipt Log Search and the ExQL
+ * Explorer show beside their count.
+ *
+ * A long-range search is answered by up to three tiers: Postgres (hot/warm),
+ * ClickHouse and the cold archive. The ExQL engine knows when that answer is
+ * not the whole one — a tier failed or could not be asked, a read stopped at its
+ * row limit, rows could not be evaluated — and says so on its query plan
+ * (`incomplete`, `degraded`, `totalCountIsLowerBound`). The ExQL Explorer read
+ * some of those fields; Log Search, where most searches are run, dropped the
+ * plan and printed "Total Logs: 1" over a 95-day search ClickHouse never
+ * answered (EXSIEM-109-011). This turns a plan into one small receipt: the
+ * search API returns it, and both pages render it with the same component
+ * (client/src/components/search-completeness.tsx).
+ *
+ * Shared, so the server and the page read a plan by ONE rule. Pure.
+ */
+
+/** The parts of an ExQL query plan (server/exqlEngine.ts ExQLResult["plan"]) a receipt reads. */
+export interface SearchPlanLike {
+  tiers: readonly string[];
+  reason: string;
+  degraded?: ReadonlyArray<{ tier: string; error: string }>;
+  incomplete?: boolean;
+  totalCountIsLowerBound?: boolean;
+}
+
+export interface SearchCompleteness {
+  /** The tiers that answered, in the engine's names (hot_warm, clickhouse, cold_parquet). */
+  tiers: string[];
+  /** The rows are NOT the exhaustive answer for the window asked — never present them as one. */
+  partial: boolean;
+  /** totalCount is a floor: read it as "at least N". */
+  totalIsLowerBound: boolean;
+  /** Tiers that should have answered and did not, and why. */
+  degraded: Array<{ tier: string; error: string }>;
+  /** The engine's own account of how the query was answered. */
+  reason: string;
+}
+
+/** The receipt for one executed query, or null when the source has no tiered plan (alerts, assets, …). */
+export function searchCompleteness(plan: SearchPlanLike | null | undefined): SearchCompleteness | null {
+  if (!plan) return null;
+  const degraded = (plan.degraded ?? []).map((d) => ({ tier: d.tier, error: d.error }));
+  return {
+    tiers: [...plan.tiers],
+    partial: plan.incomplete === true || degraded.length > 0,
+    totalIsLowerBound: plan.totalCountIsLowerBound === true,
+    degraded,
+    reason: plan.reason,
+  };
+}
+
+/**
+ * A sweep's receipt: the same query run per tenant and summed, so the sum is a
+ * floor when any tenant's count is, and the answer is partial when any
+ * tenant's is. A tenant leg that THREW has no plan — the sweep's own
+ * `reliability: "partial"` carries that.
+ */
+export function sweepCompleteness(legs: ReadonlyArray<{ tenantName?: string; completeness?: SearchCompleteness | null }>): SearchCompleteness | null {
+  const withPlan = legs.filter((l) => l.completeness);
+  if (withPlan.length === 0) return null;
+  const name = (l: { tenantName?: string }) => `[${l.tenantName ?? "tenant"}]`;
+  const short = withPlan.filter((l) => l.completeness!.partial || l.completeness!.totalIsLowerBound);
+  return {
+    tiers: [...new Set(withPlan.flatMap((l) => l.completeness!.tiers))],
+    partial: short.some((l) => l.completeness!.partial),
+    totalIsLowerBound: short.some((l) => l.completeness!.totalIsLowerBound),
+    degraded: withPlan.flatMap((l) => l.completeness!.degraded.map((d) => ({ tier: d.tier, error: `${name(l)} ${d.error}` }))),
+    reason: short.length === 0 ? "every tenant's answer is complete" : short.map((l) => `${name(l)} ${l.completeness!.reason}`).join(" | "),
+  };
+}
+
+/** A tier's name as an analyst reads it. */
+export function tierLabel(tier: string): string {
+  return tier === "hot_warm" ? "hot/warm (PostgreSQL)" : tier === "clickhouse" ? "ClickHouse" : tier === "cold_parquet" ? "cold archive" : tier;
+}

@@ -31,6 +31,8 @@ import { Search, ArrowLeft, Database, Clock, AlertTriangle, Filter, Download, Lo
 import { Link, useLocation, useSearch } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { SearchFacetsPanel, type SearchFacetsData } from "@/components/SearchFacets";
+import { SearchCompletenessReceipt, countWithBound } from "@/components/SearchCompleteness";
+import type { SearchCompleteness } from "@shared/searchCompleteness";
 import { LogFieldTable } from "@/components/LogFieldTable";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { formatDateTime, formatNumber } from "@/lib/clock";
@@ -96,6 +98,8 @@ interface TenantHitCount {
   hotStoreFallback?: boolean;
   fallbackReason?: "indexing-lag" | "query-rewrite" | null;
   aggregateFallbackEvidence?: { total: number; rows: LogEntry[] };
+  /** This tenant's multi-tier receipt (EXSIEM-109-011). */
+  completeness?: SearchCompleteness | null;
 }
 
 interface SearchResult {
@@ -162,6 +166,13 @@ interface SearchResult {
   reliability?: "direct" | "fallback" | "unverified-zero" | "partial";
   /** The matching raw evidence behind an unverified-zero aggregate. */
   aggregateFallbackEvidence?: { total: number; rows: LogEntry[] };
+  /**
+   * The multi-tier receipt (EXSIEM-109-011, shared/searchCompleteness.ts): whether
+   * the answer is partial (a tier failed or was not read, rows could not be
+   * evaluated), whether totalCount is a floor, and which tiers did not answer.
+   * This page used to print a plain "Total Logs" over all of it.
+   */
+  completeness?: SearchCompleteness | null;
 }
 
 interface LearnedSearch {
@@ -974,19 +985,23 @@ export default function LogSearchPage() {
       const sweepCaveatTenants = data?.sweep
         ? ((data.tenantCounts ?? []) as any[]).filter((t) => t.reliability === "unverified-zero" || t.hotStoreFallback || t.error)
         : [];
+      // EXSIEM-109-011: a partial multi-tier answer is not "Search Completed —
+      // Found N"; the receipt (data.completeness) says what is missing.
+      const partialAnswer = !!data?.completeness?.partial;
       toast({
         title: data?.sweep
-          ? (sweepCaveatTenants.length > 0 ? "Sweep completed — some tenants need review" : "Sweep Completed")
-          : data?.reliability === "unverified-zero" ? "Query matched 0 — but matching evidence exists" : "Search Completed",
+          ? (sweepCaveatTenants.length > 0 ? "Sweep completed — some tenants need review" : partialAnswer ? "Sweep completed — partial result" : "Sweep Completed")
+          : data?.reliability === "unverified-zero" ? "Query matched 0 — but matching evidence exists"
+          : partialAnswer ? "Search completed — partial result" : "Search Completed",
         description: data?.sweep
           ? (sweepCaveatTenants.length > 0
               ? `${sweepCaveatTenants.length} of ${data.tenantCounts?.length ?? 0} tenant(s) returned fallback, unverified or failed results — see the marked badges.`
-              : `Found ${data.totalCount} matching logs across ${data.tenantCounts?.length ?? 0} tenant(s) in ${data.executionTime}ms`)
+              : `Found ${countWithBound(data.totalCount, data.completeness)} matching logs across ${data.tenantCounts?.length ?? 0} tenant(s) in ${data.executionTime}ms`)
           : data?.reliability === "unverified-zero"
           ? `The executed query found nothing, yet ${data.aggregateFallbackEvidence?.total ?? 0} matching event(s) exist — review the evidence and refine the query.`
           : data.hotStoreFallback
           ? `The query matched 0 directly — showing ${data.totalCount} evidence-store match(es), in ${data.executionTime}ms`
-          : `Found ${data.totalCount} matching logs in ${data.executionTime}ms`,
+          : `Found ${countWithBound(data.totalCount, data.completeness)} matching logs in ${data.executionTime}ms${partialAnswer ? " — not every tier answered; see the notice above the results" : ""}`,
         ...((!data?.sweep && data?.reliability === "unverified-zero") || (data?.sweep && sweepCaveatTenants.length > 0) ? { variant: "destructive" as const } : {}),
       });
     },
@@ -2364,6 +2379,12 @@ export default function LogSearchPage() {
                 </CardContent>
               </Card>
 
+              {/* The multi-tier receipt (EXSIEM-109-011): a partial answer, a count
+                  that is a floor, a tier that did not answer — said above the
+                  numbers, not left for the analyst to guess. Sweeps carry the
+                  rolled-up receipt of every tenant. */}
+              <SearchCompletenessReceipt completeness={searchResults.completeness} />
+
               {/* Results Statistics */}
               <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                 <Card>
@@ -2371,7 +2392,12 @@ export default function LogSearchPage() {
                     <div className="flex items-center gap-2">
                       <Database className="h-4 w-4 text-blue-600" />
                       <div>
-                        <p className="text-2xl font-bold" data-testid="text-total-count">{searchResults.totalCount ?? 0}</p>
+                        <p className="text-2xl font-bold" data-testid="text-total-count">
+                          {searchResults.completeness?.totalIsLowerBound && !searchResults.hotStoreFallback && (
+                            <span className="text-base font-medium" data-testid="text-total-count-lower-bound">at least </span>
+                          )}
+                          {searchResults.totalCount ?? 0}
+                        </p>
                         {/* A shared "Total Logs" label over a number that is
                             sometimes the query's and sometimes the evidence
                             store's is the other half of the contradiction. */}

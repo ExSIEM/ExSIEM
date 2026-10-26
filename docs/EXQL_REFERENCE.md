@@ -864,6 +864,26 @@ residual was skipped on those tiers and such a query returned the historical win
 unfiltered while the plan said the filters were re-applied. Column-backed fields
 (`user`, `source.ip`, `event.action`, …) are pushed down and were never affected.
 
+**A tier that fails, or is not read.** A ClickHouse leg that errors is named in
+`plan.degraded` and the plan is `incomplete`; since EXSIEM-109-010 a cold-archive
+read that throws is too (`tier: "cold_parquet"`), on the gap-fill past
+ClickHouse's TTL and on the cold-only path — the gap-fill plan used to read
+complete and the cold-only plan claimed the range needed no fan-out. A cold read
+that stops at its row limit makes the total a floor (`totalCountIsLowerBound`),
+and `incomplete` when the residual pass then dropped rows from it; unreadable or
+capped-away cold objects set `incomplete` as well as the WARNING text. A
+long-range query whose page Postgres filled reads no historical tier, and its plan
+now says so, with the total marked a lower bound. Still true and not changed: a
+small `head`/`tail` reads only that many historical rows before the residual pass,
+so it can miss matches past them — the plan then says the answer is short.
+
+**The completeness receipt.** `POST /api/logs/ai-search` (Log Search) returns
+`completeness: { partial, totalIsLowerBound, degraded, tiers, reason }` built from
+the plan (`shared/searchCompleteness.ts`); a sweep returns one per tenant and a
+rolled-up one. Log Search and the ExQL Explorer render it with the same component:
+*Partial result* with the tiers that did not answer, and **at least N** when the
+count is a floor. A complete hot-only answer shows nothing extra (EXSIEM-109-011).
+
 ---
 
 ## 12. The HTTP API

@@ -90,6 +90,8 @@ import { SECURITY_LOG_DB_FIELDS, LOG_GROUPABLE_FIELDS } from "./exqlLogColumns";
 import { virtualSourceCondition } from "./exqlVirtualSources";
 import { planKeywordSearch, keywordResidueTerms, keywordFilterCondition, familyKeywordCondition, isAnywhereKeyword, keywordTerms, type KeywordWordRole } from "./exqlKeywordSearch";
 import { keywordTermMatches, keywordDocument } from "./lib/keywordText";
+import { documentTierFilters, tierDocument, noteDocumentRefusals, noteColdTierFailure, coldOnlyFailurePlan, noteColdReadShortfall, type TierDocumentStats } from "./exqlTierResidual";
+export { documentTierFilters, tierDocument, noteDocumentRefusals, type TierDocumentStats } from "./exqlTierResidual";
 import { dbColName, fieldSqlExpr } from "./exqlFieldSql";
 import { ungroupableKeyFindings, emptyBucketWarning } from "./exqlGroupKeyWarnings";
 import { hydratePayloadFields, payloadFieldRefs, readPayloadPath, isAggregatableJsonbPath, jsonbNumericExpr } from "./exqlPayloadFields";
@@ -4672,8 +4674,12 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 // failed/dropped read yields zero rows and still must be surfaced).
                 // Same causes, same phrasing as the CH-off cold-only path below.
                 queryPlan.reason += buildColdWarnings(gapCold);
+                noteColdReadShortfall(queryPlan, gapCold, gapFiltered.length < gapNorm.length);
               } catch (gapErr) {
+                // Logged AND recorded: a gap-fill that threw left the plan reading
+                // complete (EXSIEM-109-010). Same contract as a failed ClickHouse leg.
                 log.warn(`cold-tier gap-fill after CH fan-out failed: ${String(gapErr)}`);
+                noteColdTierFailure(queryPlan, gapErr, `the (${CH_RAW_TTL_DAYS}d, retention] window ClickHouse's TTL no longer covers`);
               }
             }
             // Rows the historical tiers handed back without a document could not
@@ -4801,8 +4807,12 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 ],
               };
               noteDocumentRefusals(queryPlan, tierDocumentStats, tierDocumentFilters);
+              noteColdReadShortfall(queryPlan, cold, coldFiltered.length < normalized.length);
             } catch (err: any) {
+              // The plan was left unset here, so the fallback below said the range
+              // needed no fan-out at all (EXSIEM-109-010). Name the failed tier.
               log.warn(`cold-tier fan-out failed: ${err?.message ?? String(err)}`);
+              queryPlan = coldOnlyFailurePlan(fanoutBoundaryDays, rows.length, err);
             }
           }
 
@@ -4853,19 +4863,27 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               tiers: ["hot_warm"],
               reason: `time range crosses the ${fanoutBoundaryDays}d warm-retention boundary, but post-processing pipes (stats/dedup/transaction/ioclookup/eval-where/…) limit this query to the hot/warm tier — historical-tier rows cannot be merged into a transformed result; results may be incomplete for the older window`,
               perTier: [{ tier: "hot_warm", rows: rows.length }],
+              incomplete: true,
             };
           }
 
           // No-fanout case: only hot/warm Postgres was queried. Still
           // useful to surface so the UI can show "hot_warm only — no
-          // historical tier inspected" instead of an empty plan.
+          // historical tier inspected" instead of an empty plan. A LONG-RANGE
+          // raw-row query lands here too when no historical tier was read — the
+          // hot rows filled the page (the cold read only fills what is missing),
+          // or a cross-tenant query had no tenant to read the cold tier with —
+          // and this said "within the boundary — no fanout needed". The page is
+          // right in the first case; the total counts hot/warm rows only.
           if (!queryPlan) {
+            const _notRead = isLongRange && rowsAreRawLogRows;
             queryPlan = {
               tiers: ["hot_warm"],
-              reason: since
-                ? `time range within the ${fanoutBoundaryDays}d warm-retention boundary — no long-range fanout needed`
-                : "no time range — defaulted to hot/warm only",
+              reason: _notRead
+                ? `time range crosses the ${fanoutBoundaryDays}d warm-retention boundary, but no historical tier was read (${tenantId ? "the hot/warm tier filled the page" : "a cross-tenant query cannot read the tenant-scoped cold tier"}) — totalCount counts hot/warm rows only, a LOWER BOUND`
+                : since ? `time range within the ${fanoutBoundaryDays}d warm-retention boundary — no long-range fanout needed` : "no time range — defaulted to hot/warm only",
               perTier: [{ tier: "hot_warm", rows: rows.length }],
+              ...(_notRead ? { totalCountIsLowerBound: true, ...(tenantId ? {} : { incomplete: true }) } : {}),
             };
           }
         }
@@ -7475,20 +7493,6 @@ export function splitDisplayPipes(pipes: Pipe[], rowsAreRawLogRows: boolean): { 
   return { shaping: pipes.filter(p => !isDisplay(p)), display: pipes.filter(isDisplay) };
 }
 
-/** How many historical rows a document predicate refused because the row carried no document. */
-export interface TierDocumentStats { refusedNoDocument: number }
-
-/**
- * The residual filters that read the normalized document: `np.<path>`, the
- * labels map aside (`np.labels.*` reads the custom_fields map, see
- * filterTierRows). Every spelling of a document-backed ExNorm field — the
- * canonical name, the CIM short name, the aliases — resolves to such a path
- * (normalizeField), so this is the whole set.
- */
-export function documentTierFilters(filters: Filter[]): Filter[] {
-  return filters.filter(f => typeof f.field === "string" && f.field.startsWith("np.") && f.field.length > 3 && !f.field.startsWith("np.labels."));
-}
-
 /**
  * One document predicate against one row's document, with the hot tier's
  * array semantics (buildCondition's `np.` branch): a positive operator holds
@@ -7503,40 +7507,6 @@ export function documentFilterMatches(doc: unknown, f: Filter): boolean {
   if (!Array.isArray(v)) return one(v);
   if (v.length === 0) return one(undefined);
   return isNegatedFilterOperator(f.operator) ? v.every(one) : v.some(one);
-}
-
-/**
- * The normalized document on a historical-tier row. ClickHouse and Parquet
- * hand it back as JSON text in `normalized_payload` ('' when the row has none —
- * written before the column existed, or by a writer that produces no
- * document); legacy NDJSON rows carry the object. Anything unreadable is no
- * document.
- */
-export function tierDocument(r: any): Record<string, unknown> | undefined {
-  const v = r?.normalized_payload ?? r?.normalizedPayload;
-  if (v == null || v === "") return undefined;
-  if (typeof v === "object") return Array.isArray(v) ? undefined : v;
-  if (typeof v !== "string") return undefined;
-  try {
-    const o = JSON.parse(v);
-    return o != null && typeof o === "object" && !Array.isArray(o) ? o : undefined;
-  } catch { return undefined; }
-}
-
-/**
- * Say in the plan what a document predicate could not evaluate. A row with no
- * document is REFUSED rather than passed: passing it is the over-inclusion
- * this replaces (every historical row, presented as filtered); refusing it
- * silently would hide that older rows exist which the predicate never saw. So
- * the count and the fields go in the reason, and the answer is marked
- * incomplete, since a refused row might have matched.
- */
-export function noteDocumentRefusals(plan: ExQLResult["plan"] | undefined, stats: TierDocumentStats, filters: Filter[]): void {
-  if (!plan || stats.refusedNoDocument === 0) return;
-  const fields = [...new Set(filters.map(f => f.field.slice(3)))].join(", ");
-  const n = stats.refusedNoDocument;
-  plan.reason += `; ${n} historical row${n === 1 ? "" : "s"} carried no normalized document and could not be evaluated against ${fields} — not in the result (rows written before the document reached this tier, or by a writer that produces none)`;
-  plan.incomplete = true;
 }
 
 /**

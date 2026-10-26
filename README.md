@@ -7294,8 +7294,14 @@ window you asked for). The summary sentence names the account, the address and
 the span. **Clicking any facet value narrows the search** to it rather than
 making you retype it.
 
-Two things it will not do:
+Three things it will not do:
 
+- **It never presents a partial answer as the whole one.** A long-range search is
+  answered by PostgreSQL, ClickHouse and the cold archive; when one of them failed
+  or was not read, rows could not be evaluated, or the count is a floor, Log Search
+  says so above the numbers — *Partial result*, the tiers that did not answer, and
+  **at least N** instead of a bare Total Logs — the same receipt the ExQL Explorer
+  shows (*The completeness receipt* in [docs/EXQL_REFERENCE.md](docs/EXQL_REFERENCE.md)).
 - **It never presents a sample as the whole result.** Facets are counted from the
   returned page, so when the result set is larger the panel says
   *"counted from the 200 rows returned of 40,000 — a sample, not the whole

@@ -13,6 +13,8 @@ import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { toCsv } from "@/lib/csv";
 import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
+import { searchCompleteness } from "@shared/searchCompleteness";
+import { SearchCompletenessReceipt } from "@/components/SearchCompleteness";
 import {
   Search, Play, Clock, HelpCircle, Terminal, BarChart3,
   ChevronRight, ChevronDown, Loader2, AlertTriangle, Zap,
@@ -52,6 +54,8 @@ interface ExQLResult {
     reason?: string;
     incomplete?: boolean;
     totalCountIsLowerBound?: boolean;
+    /** Tiers that should have answered and did not (rendered by the shared receipt, as on Log Search). */
+    degraded?: Array<{ tier: string; error: string }>;
   };
 }
 
@@ -771,6 +775,12 @@ export default function ExQLExplorer() {
                 </div>
               </div>
 
+              {/* The same multi-tier receipt Log Search shows (EXSIEM-109-011):
+                  partial answers and tiers that did not answer, not only the
+                  lower-bound total above. */}
+              {result.success && result.plan?.tiers && (
+                <SearchCompletenessReceipt className="mx-4 mt-4" completeness={searchCompleteness({ ...result.plan, tiers: result.plan.tiers, reason: result.plan.reason ?? "" })} />
+              )}
               {(result.warnings ?? []).length > 0 && (
                 /* Engine advisories must be as visible as the rows: an unknown
                    where-field fails closed, so without this banner the analyst

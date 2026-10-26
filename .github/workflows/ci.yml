@@ -3276,6 +3276,14 @@ jobs:
       # object under a temporary COLD_STORAGE_PATH, real 95-day queries.
       - name: A display pipe projects every tier (table/fields run once over the merged rows; historical rows were returned unprojected)
         run: npx tsx tests/a-display-pipe-projects-every-tier.test.ts
+      # EXSIEM-109-010/011, same harness: a cold read that throws is named as a
+      # degraded tier (the real executor, the read forced through the cold
+      # reader's test hook), and Log Search returns and renders the receipt (the
+      # real route; a real refused ClickHouse connection).
+      - name: A failed cold tier is never a complete answer (a thrown gap-fill or cold-only read is named as degraded; a short cold read is a floor)
+        run: npx tsx tests/a-failed-cold-tier-is-never-a-complete-answer.test.ts
+      - name: Log Search shows what the tiers did not answer (the completeness receipt, per tenant on a sweep, rendered as on the ExQL Explorer)
+        run: npx tsx tests/log-search-shows-what-the-tiers-did-not-answer.test.ts
       - name: "`sort <computed field> | head N` is the top N of the match set, not the newest N sorted (and says so when the pool cannot hold the match set)"
         run: npx tsx tests/exql-computed-sort-is-not-the-newest-n.test.ts
       - name: "A catalogued payload field is read at the spelling the catalogue advertises (101 mixed-case paths; search and the rule engine agree on all 1,011)"
