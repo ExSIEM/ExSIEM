@@ -60,7 +60,10 @@ const PROSE_FILES = new Set(["shared/brand.ts", "install.sh", "tools/fetch-agent
 console.log("\n── 1. one place says who owns the repository ──");
 {
   const brand = read("shared/brand.ts");
-  for (const k of ["BRAND_REPO_OWNER", "BRAND_REPO_NAME", "BRAND_REPO_SLUG", "BRAND_REPO_URL", "BRAND_REPO_API", "BRAND_REPO_ISSUES", "BRAND_REPO_WIKI"])
+  // BRAND_REPO_WIKI is gone on purpose: the repository is private during the
+  // beta, so its wiki was a 404 for every tester the Support Access page sent
+  // there. Help links use BRAND_SUPPORT_URL (help-links-reach-the-support-site).
+  for (const k of ["BRAND_REPO_OWNER", "BRAND_REPO_NAME", "BRAND_REPO_SLUG", "BRAND_REPO_URL", "BRAND_REPO_API", "BRAND_REPO_ISSUES"])
     ok(new RegExp(`^export const ${k}\\b`, "m").test(brand), `shared/brand.ts exports ${k}`);
   ok(BRAND_REPO_SLUG === `${BRAND_REPO_OWNER}/${BRAND_REPO_NAME}`, `the slug composes from owner and name (${BRAND_REPO_SLUG})`);
   ok(BRAND_REPO_URL === `https://github.com/${BRAND_REPO_SLUG}`, "…and the URL from the slug");
@@ -210,10 +213,16 @@ for (const f of ["server/lib/releaseDownloads.ts", "server/updateService.ts", "c
   // check reads latest.json from the public release repository instead.
   ok(/releaseFileUrl\(LATEST_MANIFEST\)/.test(upd) && !/BRAND_REPO_API/.test(upd),
     "the update check reads latest.json from the public release repository, never the private one's API");
+  // These two pinned links into the repository's issues and wiki — the right
+  // repository, which is what this gate checks, but a PRIVATE one during the
+  // beta, so a 404 for the testers they were shown to. They link to the support
+  // site now; tests/help-links-reach-the-support-site.test.ts renders both pages
+  // and fails any user-facing link into the private repository.
   const sup = read("client/src/pages/support.tsx");
-  ok((sup.match(/href=\{BRAND_REPO_ISSUES\}/g) ?? []).length === 2 && /href=\{BRAND_REPO_WIKI\}/.test(sup),
-    "Support links to the shared issues URL (both buttons) and wiki");
-  ok(/href=\{BRAND_REPO_WIKI\}/.test(read("client/src/pages/license.tsx")), "License links to the shared wiki URL");
+  ok((sup.match(/href=\{BRAND_SUPPORT_URL\}/g) ?? []).length === 2 && !/BRAND_REPO_(ISSUES|WIKI|URL)/.test(sup),
+    "Support links its issue and documentation buttons to the shared support-site URL, never the private repository");
+  const lic = read("client/src/pages/license.tsx");
+  ok(/href=\{BRAND_SUPPORT_URL\}/.test(lic) && !/BRAND_REPO_(ISSUES|WIKI|URL)/.test(lic), "License links its setup guide to the shared support-site URL");
 }
 
 console.log("\n── 4. install.sh carries ONE literal, and passes it on ──");

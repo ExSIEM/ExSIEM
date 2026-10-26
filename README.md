@@ -8924,7 +8924,8 @@ is honest — and the docs say so in the same words.
 | **Asset Risk** | Per-asset 0–100 risk score: criticality weight × alert severity score × exposure multiplier; top-risk summary view; auto-refreshed every 15 min |
 | **Agents** | Native endpoint agent fleet: register, monitor heartbeat/health, push remote config, generate per-OS installers (deb/rpm/PowerShell/macOS); capability badges for FIM, SCA, inventory, dep-scan. **Revoke Access** is scoped to the agent it was clicked on — revoking one compromised host during an incident no longer disables revoking every other active agent until that first request finishes. **Revoke Access on a single agent asks first**, as the bulk revoke already did — it cannot be undone |
 | **Vulnerabilities** | Agent-inventory CVE findings via OSV.dev correlation across OS packages and application dependencies (npm/PyPI/Maven/Go/RubyGems/Packagist/crates.io/NuGet), plus missing Windows security updates mapped to their CVEs and CVSS scores via MSRC: severity/status/hostname + source-ecosystem filters, CVSS scores, fixed-in versions, OSV + NVD links, per-asset on-demand rescan, active→resolved lifecycle; PDF/CSV/JSON vulnerability report on demand or on a schedule. Clicking a CVE or package on the **Vulnerability Overview**'s "Most widespread CVEs" / "Most exposed packages" tables jumps here filtered to exactly that one, shown as a dismissible chip. The **report carries the CVE/package filter** (`q`) the findings list honours — a CVE-filtered view used to produce a whole-tenant report; the report now applies the same predicate, records it and names it in the narrative |
-| **Support** | Installation ID, registration status, support tier |
+| **Support** | Installation ID, registration status, support tier. Its **Report an Issue** / **Documentation & Setup Guide** buttons, and the Support Access page's **Documentation & setup guide**, go to the ExSIEM support site (`BRAND_SUPPORT_URL` in `shared/brand.ts`) — never the source repository, which is private during the beta and answers a 404 to anyone without access. A build with no support site shows no such link rather than a dead one |
+| **Storage Settings** (`/storage-settings`) | Storage buckets per role (hot, warm, cold, frozen, export…) on GCS, S3, Azure Blob, MinIO — or a **directory on this server** (Local). A local bucket needs no bucket name, and its directory may be left blank: ExSIEM then creates one of its own under the cold-storage directory (`COLD_STORAGE_PATH`, `/var/lib/exsiem/cold` on a default install), because an installed service can write only under `/var/lib/exsiem`, `/var/log/exsiem` and its install directory. **Save writes to the directory first**, and a directory the service cannot use is refused with the reason (permission, read-only file system, a file in the path) instead of being saved and failing on the first tiering run; **Test** performs the same write |
 
 ---
 
@@ -10743,10 +10744,10 @@ Windows hosts report the security updates the Windows Update Agent says are miss
 | `GET` | `/api/storage/usage` | Storage usage by tier (hot/warm/cold) |
 | `GET` | `/api/storage/buckets` | List configured S3/GCS/Azure buckets |
 | `GET` | `/api/storage/buckets/:id` | Get bucket details |
-| `POST` | `/api/storage/buckets` | Add bucket `{"name","provider":"s3\|gcs\|azure","config":{...}}` |
+| `POST` | `/api/storage/buckets` | Add bucket `{"name","storageBackend":"local\|gcs\|s3\|azure_blob\|minio","bucketName","basePath","role",…}`. Local: `bucketName` defaults to `name`, a blank `basePath` to a directory of its own under `COLD_STORAGE_PATH`, and a directory the service cannot write is a `400` with the reason |
 | `PATCH` | `/api/storage/buckets/:id` | Update bucket configuration |
 | `DELETE` | `/api/storage/buckets/:id` | Remove bucket |
-| `POST` | `/api/storage/buckets/:id/test` | Test bucket connectivity and permissions |
+| `POST` | `/api/storage/buckets/:id/test` | Test bucket connectivity and permissions (local: writes, reads back and removes a probe file in its directory) |
 | `GET` | `/api/storage-info` | Storage info summary for backups |
 
 #### Retention Policies (`/api/retention-policies/...`)

@@ -1,6 +1,6 @@
 import type { Express } from "express";
 import { customCssProblem } from "./brandingCss";
-import { localStoragePathProblem } from "./lib/localStoragePath";
+import { localStoragePathProblem, localBucketDir, localDirectoryProblem, probeLocalDirectory, coldStorageRoot, localBucketsRoot } from "./lib/localStoragePath";
 import {
   resolveInstallerBaseUrl,
   InstallerBaseUrlError,
@@ -8734,8 +8734,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       let testResult = { success: false, message: '', details: {} as any };
 
       if (storageBackend === 'local') {
-        // Local storage always works
-        testResult = { success: true, message: 'Local storage is available', details: { path: '/logs' } };
+        // A real write (server/lib/localStoragePath.ts) — this used to answer "always works" without touching the disk.
+        testResult = await probeLocalDirectory(req.body.basePath || coldStorageRoot());
       } else if (storageBackend === 'gcs') {
         // Test GCS connection
         try {
@@ -9075,17 +9075,17 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/storage/buckets", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      // Accept common aliases: `provider` for storageBackend, derive
-      // bucketName from name if the operator is creating a local-filesystem
-      // bucket (where the "bucket name" is purely informational).
+      // Accept common aliases: `provider` for storageBackend. A local bucket's "bucket name" is purely informational,
+      // so it falls back to the display name — also when it is "", which is what the dialog sends for Local (it has
+      // no bucket-name field there), and which `?? name` alone never replaced: every local bucket was refused.
       const b: any = req.body;
       const storageBackend = b.storageBackend ?? b.provider ?? b.backend;
-      const bucketName = b.bucketName ?? b.bucket ?? b.name;
+      const bucketName = (b.bucketName ?? b.bucket ?? b.name) || (storageBackend === "local" ? b.name : "");
       const {
         name,
         description,
         bucketRegion,
-        basePath,
+        basePath: givenBasePath,
         customEndpoint,
         role,
         isPrimary,
@@ -9134,9 +9134,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       const _allowedFormats = new Set(["ndjson", "parquet"]);
       const _storageFormat = _allowedFormats.has(storageFormat) ? storageFormat : "ndjson";
 
-      // Prepare bucket data with encrypted credentials
+      const basePath = storageBackend === 'local' ? await localBucketDir(givenBasePath, name) : givenBasePath; // blank → its own dir under COLD_STORAGE_PATH
       if ((storageBackend || 'local') === 'local' && basePath !== undefined && basePath !== null && basePath !== '') {
-        const problem = localStoragePathProblem(basePath);
+        const problem = localStoragePathProblem(basePath) ?? await localDirectoryProblem(basePath); // …and it must take a write NOW
         if (problem) return res.status(400).json({ message: problem });
       }
       const bucketData: any = {
@@ -9154,7 +9154,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         compressionEnabled: compressionEnabled ?? true,
         retentionDays,
         storageFormat: _storageFormat,
-        connectionStatus: 'untested',
+        ...(storageBackend === 'local' ? { connectionStatus: 'connected', lastConnectionTest: new Date() } : { connectionStatus: 'untested' }),
       };
 
       // Store credentials encrypted at rest
@@ -9275,7 +9275,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (bucketName !== undefined) updateData.bucketName = bucketName;
       if (bucketRegion !== undefined) updateData.bucketRegion = bucketRegion;
       if (basePath !== undefined) {
-        const problem = localStoragePathProblem(basePath);
+        const problem = localStoragePathProblem(basePath) ?? ((storageBackendRaw ?? provider ?? backend ?? existingBucket.storageBackend) === 'local' ? await localDirectoryProblem(basePath) : null);
         if (problem) return res.status(400).json({ message: problem });
         updateData.basePath = basePath;
       }
@@ -9417,7 +9417,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       let testResult = { success: false, message: '', details: {} as any };
 
       if (bucket.storageBackend === 'local') {
-        testResult = { success: true, message: 'Local storage is available', details: { path: bucket.basePath } };
+        testResult = await probeLocalDirectory(bucket.basePath); // a real write, not "available" without touching the disk
       } else if (bucket.storageBackend === 'gcs') {
         try {
           if (!bucket.gcpServiceAccountKey) {
@@ -9508,7 +9508,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       let testResult = { success: false, message: '', details: {} as any };
 
       if (storageBackend === 'local') {
-        testResult = { success: true, message: 'Local storage is available', details: { path: '/logs' } };
+        testResult = await probeLocalDirectory(req.body.basePath || localBucketsRoot()); // where a blank directory would go
       } else if (storageBackend === 'gcs') {
         try {
           if (!gcpServiceAccountJson) {

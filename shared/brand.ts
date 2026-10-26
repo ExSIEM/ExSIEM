@@ -100,7 +100,8 @@ export const BRAND_LICENSE = "GPL-2.0-only";
  *   - `tools/fetch-agent-msi.sh` defaulted `EXSIEM_RELEASE_REPO` to the same
  *     stale slug, and what it downloads from there is a Windows installer.
  *   - The Support and License pages linked operators to issues and a wiki
- *     under an owner that no longer holds the project.
+ *     under an owner that no longer holds the project. (They now link to the
+ *     support site instead — see BRAND_SUPPORT_URL at the end of this file.)
  *   - `GETTING_STARTED.md` told you to clone from the new owner while `README.md`
  *     told you to curl from the old one. Two install guides, two answers.
  *
@@ -155,6 +156,16 @@ export const BRAND_RELEASE_REPO_URL = `https://github.com/${BRAND_RELEASE_REPO_S
  */
 export const BRAND_RELEASE_DOWNLOADS = true;
 
-/** Where an operator is sent to file something, and to read the wiki. */
+/**
+ * The repository's issue tracker — package metadata (package.json `bugs`) for
+ * people who can open the repository. NEVER a link in the product: during the
+ * beta the repository is private, so to a tester this, and the wiki beside it
+ * that used to be here, are a 404. The Support Access page's "Documentation &
+ * setup guide" link was exactly that. Help, documentation and "report an issue"
+ * links use BRAND_SUPPORT_URL; tests/help-links-reach-the-support-site.test.ts
+ * fails any user-facing link into the private repository.
+ */
 export const BRAND_REPO_ISSUES = `${BRAND_REPO_URL}/issues`;
-export const BRAND_REPO_WIKI = `${BRAND_REPO_URL}/wiki`;
+
+/** The ExSIEM support site, where in-product help, documentation and "report an issue" links go ("" = none: those links are not shown). */
+export const BRAND_SUPPORT_URL: string = "";

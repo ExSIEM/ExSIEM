@@ -1893,6 +1893,12 @@ jobs:
         run: npx tsx tests/brand-identity.test.ts
       - name: 'The repository is named in ONE place (the move to the ExSIEM org updated install.sh and left the update check, the agent-MSI download, the Support/License links, both Go modules and package.json on the old owner)'
         run: npx tsx tests/one-repository-slug.test.ts
+      # Beta report: the Support Access page's "Documentation & setup guide" was
+      # a 404 — it, the Support page's issue/wiki buttons and SCIM's
+      # documentationUri all led into the source repository, which is private
+      # during the beta. Renders both pages and scans client/, server/, agent/.
+      - name: 'Help links reach the support site (no user-facing link leads into the private repository — a 404 for every tester)'
+        run: npx tsx tests/help-links-reach-the-support-site.test.ts
       - name: Shipped correlation-rule regexes are ReDoS-safe (every seeded rule under budget on a 4 KB adversarial input)
         run: npx tsx tests/redos-shipped-rules.test.ts
       - name: Every shipped rule COMPILES (a pattern the shape gate rejects ships enabled and matches nothing — silently)
@@ -3716,6 +3722,13 @@ jobs:
       # page could not be opened on a rule from an alert.
       - name: An alert names its rule and a rule links to its alerts
         run: npx tsx tests/alert-rule-round-trip.test.ts
+      # Beta report: "Adding a bucket locally is broken." Every local bucket was
+      # refused ("bucket name … required") because the dialog sends "" and the
+      # route's `?? name` never replaced it; its directory would have been /logs,
+      # which an installed service cannot write; and Test said "available"
+      # without touching the disk.
+      - name: A local storage bucket can be added from the dialog, gets a directory the service can write, and the tiering cycle archives into it
+        run: npx tsx tests/local-storage-bucket-can-be-added.test.ts
       # Deleting a rule nulled its alerts' correlation_rule_id (route and FK), so a
       # restored rule read 0 fired and its alerts no longer named it.
       - name: Deleting a rule keeps its alerts' link, and a restore reattaches them

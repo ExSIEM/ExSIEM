@@ -1448,6 +1448,17 @@ cold-tier check exists because an unusable path otherwise surfaces as `EACCES`
 inside a scheduled lifecycle run, days after go-live, on the job whose whole
 purpose is moving data off the hot tier.
 
+**Local storage buckets** (Storage Settings → Add Bucket → Local) live under
+`COLD_STORAGE_PATH` too, unless you type a directory: a blank one becomes
+`$COLD_STORAGE_PATH/buckets/<bucket name>` (`-2`, `-3`… if that name is taken —
+two buckets never share a directory). Saving writes a probe file there first,
+and a directory the service cannot use is refused with the reason. On an
+install made by `install.sh` the service runs under systemd with
+`ProtectSystem=strict`, so a directory you type must be under `/var/lib/exsiem`,
+`/var/log/exsiem` or the install directory — or be added to `ReadWritePaths` in
+`exsiem.service`. System directories (`/etc`, `/usr`, `/tmp`, …) are refused
+whatever the permissions.
+
 ## Request Filtering
 
 | Variable | Default | Description |
