@@ -84,7 +84,10 @@ console.log("\n=== federated dedup logic (non-CH branch) ===");
 console.log("\n=== source invariants ===");
 {
   const exql = read("server/exqlEngine.ts");
-  ok(/const pgIds = new Set\(rows\.map\(\(r: any\) => r\.id\)\.filter\(\(v: any\) => v != null\)\);\s*const coldDeduped = coldFiltered\.filter/.test(exql),
+  // 650316fd wrapped the deduped rows in shapeTierRows (display pipes project
+  // every tier's rows once). The dedup is what this pins, so the wrapper is
+  // allowed and the id predicate itself is required.
+  ok(/const pgIds = new Set\(rows\.map\(\(r: any\) => r\.id\)\.filter\(\(v: any\) => v != null\)\);\s*const coldDeduped = (?:shapeTierRows\()?coldFiltered\.filter\(\(r: any\) => r\.id == null \|\| !pgIds\.has\(r\.id\)\)/.test(exql),
     "the non-CH cold fan-out dedups cold rows against PG ids");
   ok(/totalCount \+= coldDeduped\.length;/.test(exql), "totalCount counts the deduped cold rows");
 
