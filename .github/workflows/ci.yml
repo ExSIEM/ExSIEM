@@ -1334,6 +1334,8 @@ jobs:
         run: npx tsx tests/windows-agents-list-software-installed-for-each-user.test.ts
       - name: 'A Windows agent lists the software of users who are signed out, from a COPY of their hive (never the live NTUSER.DAT): copied, loaded as HKU\ExSIEM_<sid>, read, unloaded, deleted, in try/finally; whole only when every signed-out profile was read'
         run: npx tsx tests/windows-agents-list-software-of-users-who-are-signed-out.test.ts
+      - name: 'A Windows agent lists the Store and MSIX apps (Get-AppxPackage -AllUsers, run in PowerShell with a stand-in): no frameworks, resource packs, bundles or inbox system apps; partial unless the listing returned cleanly; the Store''s Python matched as python:python with its version translated'
+        run: npx tsx tests/windows-agents-list-store-and-msix-apps.test.ts
       - name: 'A Windows host behind on updates carries every CVE it lacks: the agent reads the full build (UBR) from the registry, and the pending cumulative update carries every CVE of the MSRC window fixed in a newer build, not only its own month''s'
         run: npx tsx tests/a-windows-host-behind-on-updates-carries-every-cve-it-lacks.test.ts
       - name: Windows event channels (cursor per channel, whitelisted specs, ship once, resume after restart, no Sysmon double-ship)

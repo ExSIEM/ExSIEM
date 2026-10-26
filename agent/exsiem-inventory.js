@@ -340,6 +340,77 @@ function profileHivesWhole(result) {
   return !!result && result.profiles.every((p) => p.status === "read" || p.status === "no-hive");
 }
 
+// The Store and MSIX apps. A packaged app is in neither the uninstall
+// registry nor Get-Package: the new Microsoft Teams (MSIX only), the Store's
+// Python, Windows Terminal, PowerShell 7 from the Store, WhatsApp, Spotify …
+// were never listed, so never assessed. Get-AppxPackage -AllUsers lists every
+// user's packages (it needs an administrator; the agent runs as SYSTEM). Left
+// out: frameworks and resource packages (parts of other packages, not
+// programs), bundles, and the inbox system apps (SignatureKind System, serviced
+// by Windows Update — the windows-update scan's). The status starts as
+// "failed" and becomes "read" only when the listing returned without an error:
+// one per-user registration that could not be read, a denied -AllUsers, or a
+// cmdlet that cannot be loaded is not "no Store apps". "absent" only when the
+// Appx module is missing AND the AppX Deployment Service does not exist — no
+// packaged app can be installed there at all. It prints {status, packages:
+// [{Name, Version}]} — the package's identity name ("MSTeams",
+// "PythonSoftwareFoundation.Python.3.12") and version. UTF-8; Windows
+// PowerShell 5.1 syntax only.
+const WINDOWS_APPX_SCRIPT = [
+  "$ErrorActionPreference = 'SilentlyContinue'",
+  "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false",
+  "$status = 'failed'",
+  "$rows = New-Object System.Collections.ArrayList",
+  "if (Get-Command -Name Get-AppxPackage -ErrorAction SilentlyContinue) {",
+  "  $failures = $null",
+  "  $found = @()",
+  "  try {",
+  "    $found = @(Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue -ErrorVariable failures)",
+  "    if (@($failures).Count -eq 0) { $status = 'read' }",
+  "  } catch { $found = @() }",
+  "  foreach ($p in $found) {",
+  "    if (-not $p.Name -or $p.IsFramework -or $p.IsResourcePackage -or $p.IsBundle) { continue }",
+  "    if ([string]$p.SignatureKind -eq 'System') { continue }",
+  "    [void]$rows.Add([pscustomobject]@{ Name = [string]$p.Name; Version = [string]$p.Version })",
+  "  }",
+  "} elseif (-not (Get-Service -Name AppXSvc -ErrorAction SilentlyContinue)) {",
+  "  $status = 'absent'",
+  "}",
+  "@{ status = $status; packages = @($rows) } | ConvertTo-Json -Depth 3 -Compress",
+].join("\n");
+
+/**
+ * WINDOWS_APPX_SCRIPT's output → { status, packages: [{name, version, manager:
+ * "msix"}] }, each package once, or null when it is not that result. Pure.
+ * Tolerates a single package written as an object (ConvertTo-Json unwraps a
+ * one-element list in some positions) and a byte-order mark.
+ */
+function parseAppxPackages(text) {
+  let s = String(text || "").trim();
+  if (s.charCodeAt(0) === 0xfeff) s = s.slice(1);
+  let o;
+  try { o = JSON.parse(s); } catch { return null; }
+  if (!o || typeof o !== "object" || Array.isArray(o) || typeof o.status !== "string") return null;
+  const list = Array.isArray(o.packages) ? o.packages : o.packages && typeof o.packages === "object" ? [o.packages] : [];
+  const seen = new Set();
+  const packages = [];
+  for (const p of list) {
+    const name = p && typeof p.Name === "string" ? p.Name.trim() : "";
+    if (!name) continue;
+    const version = typeof p.Version === "string" && p.Version.trim() ? p.Version.trim() : null;
+    const key = `${name.toLowerCase()}\u0000${version || ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    packages.push({ name, version, manager: "msix" });
+  }
+  return { status: o.status, packages };
+}
+
+/** Whether the Store and MSIX listing is whole: read, or no MSIX on the host at all. No result, or any other status, is partial. */
+function appxListingWhole(result) {
+  return !!result && (result.status === "read" || result.status === "absent");
+}
+
 /** A script for powershell.exe -EncodedCommand: UTF-16LE, base64 — no quoting can break it. */
 function encodePowerShell(script) {
   return Buffer.from(String(script), "utf16le").toString("base64");
@@ -368,8 +439,9 @@ function mergeInstalledSoftware(...lists) {
  * be read (Homebrew's Cellar, a Linux host's snaps or Flatpaks), or the list
  * reached PACKAGE_CAP — the server then records what the list shows and
  * resolves nothing from it. An entry from outside the OS package database
- * carries `manager` (homebrew, macports, snap, flatpak); one without it is the
- * OS package database's (dpkg, rpm, apk) or an installed application's.
+ * carries `manager` (homebrew, macports, snap, flatpak, msix); one without it
+ * is the OS package database's (dpkg, rpm, apk) or an installed application's.
+ * A Windows list is also partial when the Store and MSIX listing was not read.
  * opts.timeoutMs overrides PACKAGE_LIST_TIMEOUT_MS (the gates use a short one).
  */
 function collectPackagesDetailed(opts = {}) {
@@ -456,9 +528,19 @@ function collectPackagesDetailed(opts = {}) {
       timeout,
     );
     const hives = hivesRun.complete ? parseProfileHives(hivesRun.out) : null;
+    // The Store and MSIX apps (WINDOWS_APPX_SCRIPT), which neither listing
+    // above holds. Its own run, like the hives', so a slow Get-AppxPackage
+    // cannot cut the others off; whole only when the script says it read the
+    // list (appxListingWhole), and never when cut off at its limit.
+    const appxRun = runProgram(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(WINDOWS_APPX_SCRIPT)],
+      timeout,
+    );
+    const appx = appxRun.complete ? parseAppxPackages(appxRun.out) : null;
     return capped(
-      mergeInstalledSoftware(parseGetPackageCsv(run.out), registry, hives ? hives.packages : []),
-      run.complete && reg.complete && registry.length > 0 && profileHivesWhole(hives),
+      [...mergeInstalledSoftware(parseGetPackageCsv(run.out), registry, hives ? hives.packages : []), ...(appx ? appx.packages : [])],
+      run.complete && reg.complete && registry.length > 0 && profileHivesWhole(hives) && appxListingWhole(appx),
     );
   }
   return { packages: [], complete: true };
@@ -1176,6 +1258,9 @@ module.exports = {
   WINDOWS_PROFILE_HIVES_SCRIPT,
   parseProfileHives,
   profileHivesWhole,
+  WINDOWS_APPX_SCRIPT,
+  parseAppxPackages,
+  appxListingWhole,
   WINDOWS_BUILD_SCRIPT,
   parseWindowsBuildReport,
   collectWindowsPatchStatus,

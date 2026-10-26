@@ -941,6 +941,21 @@ its time limit is unloaded and deleted at the start of the next. Entries
 Windows hides, updates to another product and Windows updates are left out, and
 the listing is written as UTF-8 so a non-ASCII name arrives intact.
 
+A Store or MSIX app is in neither the uninstall registry nor `Get-Package` — the
+new Microsoft Teams (`MSTeams`, MSIX only), the Store's Python, Windows
+Terminal, PowerShell 7 from the Store, WhatsApp, Spotify — so the agent also
+runs `Get-AppxPackage -AllUsers` (every user's packages; it needs an
+administrator, and the agent runs as SYSTEM), in its own PowerShell run.
+Frameworks and resource packages (parts of other packages), bundles, and the
+inbox system apps (`SignatureKind` `System`, serviced by Windows Update and
+assessed through it) are left out. Each entry is the package's identity name
+and version (`PythonSoftwareFoundation.Python.3.12`, `3.12.2032.0`) with
+`manager: "msix"`. The listing is whole only when it returned without an error:
+one user's registration that could not be read, a denied `-AllUsers`, a
+`Get-AppxPackage` that cannot be loaded, or a run cut off at its limit makes
+the package list partial; a Windows without the AppX Deployment Service has no
+packaged apps, and that is whole.
+
 On a Mac the installed software is the applications `system_profiler` lists
 **and** what Homebrew and MacPorts installed. `brew` refuses to run as root,
 and the agent runs as root under launchd, so Homebrew is read from its Cellar —

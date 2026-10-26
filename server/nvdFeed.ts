@@ -315,7 +315,7 @@ export const PACKAGE_MANAGER_CPE: Readonly<Record<string, CpeProduct>> = {
 };
 
 /** The package managers an inventory names, as a finding names them. */
-const PACKAGE_MANAGER_NAME = { homebrew: "Homebrew", macports: "MacPorts", snap: "snap", flatpak: "Flatpak" } as const;
+const PACKAGE_MANAGER_NAME = { homebrew: "Homebrew", macports: "MacPorts", snap: "snap", flatpak: "Flatpak", msix: "MSIX" } as const;
 
 /**
  * Chromium is filed in NVD under Google Chrome's CPE: Chromium's CVEs are
@@ -379,6 +379,51 @@ function linuxAppTarget(manager: "snap" | "flatpak", name: string, version: stri
   const label = `${product.label} (${PACKAGE_MANAGER_NAME[manager]} ${name})`;
   if (product.vendor === "mozilla" && /\d[ab]\d+$/i.test(release)) return { label, cpes: [], version: release, unassessable: true, manager };
   return { label, cpes: cpesOf(product), version: release, manager };
+}
+
+/**
+ * Store and MSIX packages whose CPE AND version are certain, by the package's
+ * identity name. A Store app's version is the package's, which need not be the
+ * product's: each entry translates it, or the install is undecided.
+ *
+ * Only the Store's Python. Its identity is PythonSoftwareFoundation.Python.<X.Y>
+ * and its version <X>.<Y>.<micro << 8 | level << 4 | serial>.0 (CPython's
+ * PC/layout/support/appxmanifest.py and constants.py: VER_FIELD3 = VER_MICRO
+ * << 8 | VER_FIELD4, the last byte of sys.hexversion) — 3.12.2032.0 is 3.12.7.
+ * Not mapped: the new Teams (MSTeams; NVD's entries for it mix build schemes),
+ * Firefox's MSIX (one identity for the release and ESR, whose version loses
+ * its "esr" — 128.3.1esr is 128.3.1.0), Windows Terminal, PowerShell,
+ * WhatsApp, Spotify: no CPE and version scheme certain enough.
+ */
+export const MSIX_PACKAGES: ReadonlyArray<{ name: RegExp; product: CpeProduct; release: (identity: RegExpMatchArray, version: string) => string | null }> = [
+  { name: /^PythonSoftwareFoundation\.Python\.(\d+)\.(\d+)$/, product: CPE_MAP["python"], release: storePythonRelease },
+];
+
+/**
+ * The CPython release a Store Python package version is: "3.12.2032.0" → "3.12.7"
+ * (2032 = 7 << 8 | 0xF0, a final release). Null for an alpha, beta or release
+ * candidate (level 0xA–0xC), or a version that is not this identity's X.Y.
+ */
+export function storePythonRelease(identity: RegExpMatchArray, version: string): string | null {
+  const v = String(version ?? "").trim().match(/^(\d+)\.(\d+)\.(\d+)\.0$/);
+  if (!v || v[1] !== identity[1] || v[2] !== identity[2]) return null;
+  const field3 = Number(v[3]);
+  if (field3 > 0xffff || (field3 & 0xff) !== 0xf0) return null;
+  return `${v[1]}.${v[2]}.${field3 >> 8}`;
+}
+
+/** A Store or MSIX entry as what it is matched as: "Python (MSIX PythonSoftwareFoundation.Python.3.12)". */
+function msixTarget(name: string, version: string): InstallTarget | null {
+  for (const entry of MSIX_PACKAGES) {
+    const identity = name.match(entry.name);
+    if (!identity) continue;
+    const label = `${entry.product.label} (${PACKAGE_MANAGER_NAME.msix} ${name})`;
+    if (!version) return { label, cpes: cpesOf(entry.product), version: "", manager: "msix" };
+    const release = entry.release(identity, version);
+    if (!release) return { label, cpes: [], version, unassessable: true, manager: "msix" };
+    return { label, cpes: cpesOf(entry.product), version: release, manager: "msix" };
+  }
+  return null;
 }
 
 /**
@@ -491,7 +536,7 @@ export function curatedProducts(): CpeProduct[] {
   const byKey = new Map<string, CpeProduct>();
   // A Firefox snap or Flatpak may be ESR (productForInstall): firefox_esr is a product it can be read as.
   const linuxApps = [...Object.values(LINUX_APP_CPE.snap), ...Object.values(LINUX_APP_CPE.flatpak)].flatMap((p) => [p, productForInstall(p, "esr")]);
-  for (const p of [...Object.values(CPE_MAP).flatMap(cpesOf), ...OS_PRODUCTS, ...Object.values(PACKAGE_MANAGER_CPE).flatMap(cpesOf), ...linuxApps.flatMap(cpesOf)]) {
+  for (const p of [...Object.values(CPE_MAP).flatMap(cpesOf), ...OS_PRODUCTS, ...Object.values(PACKAGE_MANAGER_CPE).flatMap(cpesOf), ...linuxApps.flatMap(cpesOf), ...MSIX_PACKAGES.map((m) => m.product).flatMap(cpesOf)]) {
     if (!byKey.has(productKeyOf(p))) byKey.set(productKeyOf(p), p);
   }
   return [...byKey.values()];
@@ -951,8 +996,9 @@ export interface InstalledSoftware {
    * its formula or port name (PACKAGE_MANAGER_CPE).
    * "snap" / "flatpak": a Linux application installed outside the
    * distribution, by its snap name or Flatpak application ID (LINUX_APP_CPE).
+   * "msix": a Windows Store or MSIX app, by its package identity name (MSIX_PACKAGES).
    */
-  origin?: "os" | "homebrew" | "macports" | "snap" | "flatpak";
+  origin?: "os" | "homebrew" | "macports" | "snap" | "flatpak" | "msix";
 }
 
 /**
@@ -970,7 +1016,7 @@ export interface InstallTarget {
   /** Recognised, with a version, but nothing NVD holds can decide it: matched to nothing, and its findings stand. */
   unassessable?: boolean;
   /** The package manager it came from, when it did not come from an application listing. */
-  manager?: "homebrew" | "macports" | "snap" | "flatpak";
+  manager?: "homebrew" | "macports" | "snap" | "flatpak" | "msix";
 }
 
 /** What `sw` is matched as, or null when the map does not cover it (counted, never guessed at). */
@@ -987,6 +1033,8 @@ export function targetFor(sw: InstalledSoftware): InstallTarget | null {
   }
   // A snap or Flatpak: "Mozilla Firefox (snap firefox)" — `snap refresh firefox`.
   if (sw?.origin === "snap" || sw?.origin === "flatpak") return linuxAppTarget(sw.origin, String(sw.name ?? "").trim(), version);
+  // A Store or MSIX app: by its identity name, never by the display-name map.
+  if (sw?.origin === "msix") return msixTarget(String(sw.name ?? "").trim(), version);
   const named = cpeFor(sw?.name);
   if (!named) return null;
   if (productKeyOf(named) === "oracle:jre") return javaTarget(named, String(sw.name ?? ""), version);
@@ -1220,8 +1268,9 @@ export async function matchInstalledSoftware(
   // version: the same product at the same version from an application listing
   // and from a package manager is the package manager's — the name that says
   // where to patch it. Two versions are two installs, and each is matched.
-  // A snap or Flatpak puts no application of its own into another listing:
-  // only Homebrew's and MacPorts' entries stand in for one.
+  // A snap, Flatpak or Store app puts no application of its own into another
+  // listing — a Store Python beside a python.org one is two installs — so only
+  // Homebrew's and MacPorts' entries stand in for one.
   const sameInstall = (t: InstallTarget) => `${t.cpes.map(productKeyOf).join("+")}|${cleanVersion(t.version).replace(/(?:\.0+)+$/, "")}`;
   const listsAnApplication = (t: InstallTarget) => t.manager === "homebrew" || t.manager === "macports";
   const managed = new Set(installs.filter((i) => listsAnApplication(i.target)).map((i) => sameInstall(i.target)));

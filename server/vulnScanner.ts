@@ -73,10 +73,12 @@ export interface InventoryPackage {
    * ("homebrew": read from its Cellar; "macports": `port -q installed`), the
    * name then the formula or port ("python@3.12"); a Linux host's snaps and
    * Flatpaks ("snap", "flatpak"), the name then the snap or the application ID
-   * ("org.mozilla.firefox"). Such a package is NVD's to match
+   * ("org.mozilla.firefox"); a Windows host's Store and MSIX apps ("msix",
+   * Get-AppxPackage -AllUsers), the name then the package's identity name
+   * ("PythonSoftwareFoundation.Python.3.12"). Such a package is NVD's to match
    * (runSoftwareScan), never a distribution advisory's (runAssetScan).
    */
-  manager?: "homebrew" | "macports" | "snap" | "flatpak" | null;
+  manager?: "homebrew" | "macports" | "snap" | "flatpak" | "msix" | null;
 }
 
 /**
@@ -1617,9 +1619,9 @@ async function runSoftwareScanUnlocked(
   if (assessed.length > 0 && !assessed.some((p) => String(p?.version ?? "").trim())) return null;
 
   // A package manager's entry is matched by its package name (a formula, port,
-  // snap or application ID), and its finding names where it is patched.
+  // snap, application ID or Store package), and its finding names where it is patched.
   const software: InstalledSoftware[] = assessed.map((p) => ({
-    name: p.name, version: p.version, ...(p.manager === "homebrew" || p.manager === "macports" || isOutsideTheDistribution(p) ? { origin: p.manager! } : {}),
+    name: p.name, version: p.version, ...(p.manager === "homebrew" || p.manager === "macports" || p.manager === "msix" || isOutsideTheDistribution(p) ? { origin: p.manager! } : {}),
   }));
   // A Mac's own macOS release is matched as well (apple:macos, apple:mac_os_x):
   // its applications were, and the OS NVD files hundreds of CVEs a year against

@@ -1836,6 +1836,26 @@ installed version, and the version the fix lands in where NVD names one.
 
 ### What each install is matched as
 
+- **A Windows host's Store and MSIX apps.** The agent lists them with
+  `Get-AppxPackage -AllUsers` (see
+  [agent/README.md](../agent/README.md#asset-inventory)), by the package's
+  identity name, and they are matched through a map of their own — never
+  through the display-name map, and only where both the CPE and the version
+  are certain. A Store app's version is the package's, not necessarily the
+  product's. That holds for one so far: the Store's Python
+  (`PythonSoftwareFoundation.Python.3.12` → `python:python`), whose package
+  version is `3.12.2032.0` for Python 3.12.7 — the third field is the micro
+  version shifted left eight bits with the release level and serial below it
+  (CPython's own packaging, `PC/layout/support/constants.py`) — and is read
+  back as `3.12.7`; an alpha, beta or release candidate is recognised,
+  decided by nothing, and keeps its findings. A finding names where it is
+  patched — `Python (MSIX PythonSoftwareFoundation.Python.3.12)` — and a Store
+  Python beside a python.org one is two installs and two findings. Listed but
+  not matched: the new Teams (`MSTeams`; NVD's entries for it mix build
+  schemes), Firefox's MSIX (`Mozilla.Firefox`, `Mozilla.MozillaFirefox` — one
+  identity for the release and ESR, and the version loses ESR's `esr`:
+  `128.3.1esr` is `128.3.1.0`), Windows Terminal, PowerShell, WhatsApp,
+  Spotify, and every other package.
 - **A Linux host's snaps and Flatpaks.** What a Linux host installed outside
   its distribution — on a current Ubuntu desktop, the browser — is in no
   distribution's advisories, so it is matched here against NVD, never through
