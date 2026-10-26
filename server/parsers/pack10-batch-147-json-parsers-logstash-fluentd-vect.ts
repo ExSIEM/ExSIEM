@@ -1012,14 +1012,47 @@ export function parseLogSentinelJson(obj: any): NormalizedLog | null {
   };
 }
 
+/**
+ * NONE of this parser's five original markers is a field USM Anywhere emits.
+ *
+ * It gated on `usm_version`, `alarm_id`, `otx_pulse`, `event_name` and
+ * `sensor_id`. A real alarm names the incident `uuid` (or `id`) and carries
+ * `rule_id`, `status`, `priority`, `timestamp_occured`, `sensor_uuid` and an
+ * `events` array of objects with their own `uuid`. That shape is agreed by
+ * FOUR independent implementations against the live API — Fortinet's FortiSOAR
+ * connector schema, BlinkOps' Get Alarm sample, Palo Alto's Cortex XSOAR
+ * integration, and D3 Security's filter keys (`rule_intent`, `rule_method`,
+ * `rule_strategy`, `priority_label`, `alarm_sensor_sources`) — which is why it
+ * is treated as evidence while any single third-party page would not be.
+ *
+ * `uuid`, `rule_id`, `status` and `priority` are far too common to claim a
+ * record on. The markers added here are the ones that are not:
+ *
+ *   · `timestamp_occured` — the vendor's own misspelling of "occurred". A
+ *     field name nobody else has is the best possible detector.
+ *   · `sensor_uuid`, `alarm_sensor_sources`, `rule_intent`, `rule_method`,
+ *     `rule_strategy`, `priority_label` — USM's own vocabulary.
+ *
+ * The original five are kept: they cost nothing and a relay may compose them.
+ */
+const _USM_DISTINCTIVE = ["timestamp_occured", "sensor_uuid", "alarm_sensor_sources",
+  "rule_intent", "rule_method", "rule_strategy", "priority_label"] as const;
+
 export function parseATTUSMJson(obj: any): NormalizedLog | null {
-  if (!obj?.usm_version && !obj?.alarm_id && !obj?.otx_pulse) return null;
-  if (!obj?.event_name && !obj?.sensor_id) return null;
-  const level = obj.severity === "error" || obj.alarm_id ? "error" : obj.severity === "warn" ? "warn" : "info";
+  const distinctive = _USM_DISTINCTIVE.some((k) => obj?.[k] !== undefined);
+  if (!obj?.usm_version && !obj?.alarm_id && !obj?.otx_pulse && !distinctive) return null;
+  if (!obj?.event_name && !obj?.sensor_id && !distinctive) return null;
+  // A real alarm identifies itself by uuid; `alarm_id` is the fixture spelling.
+  const alarmId = obj.alarm_id ?? obj.uuid ?? obj.id;
+  const ruleName = obj.event_name ?? obj.rule_intent ?? obj.rule_method ?? obj.rule_id;
+  const level = obj.severity === "error" || alarmId ? "error" : obj.severity === "warn" ? "warn" : "info";
   return {
-    timestamp: obj.timestamp ?? new Date().toISOString(),
+    timestamp: obj.timestamp ?? obj.timestamp_occured ?? new Date().toISOString(),
     source: "att-usm", level, category: "siem",
-    message: `ATTUSM: alarm=${obj.alarm_id ?? "?"}${obj.event_name ? ` event=${obj.event_name}` : ""}${obj.otx_pulse ? ` pulse=${obj.otx_pulse}` : ""}`,
+    message: `ATTUSM: alarm=${alarmId ?? "?"}${ruleName ? ` event=${ruleName}` : ""}${obj.otx_pulse ? ` pulse=${obj.otx_pulse}` : ""}`,
+    user: safeUser(obj.username ?? obj.user),
+    sourceIp: safeIp(obj.source_address ?? obj.src_ip),
+    destinationIp: safeIp(obj.destination_address ?? obj.dest_ip),
     rawLine: JSON.stringify(obj), parserUsed: "parseATTUSMJson",
   };
 }
@@ -1426,12 +1459,39 @@ export function parseAgariEmailJson(obj: any): NormalizedLog | null {
   };
 }
 
+/**
+ * The SECOND gate used to be `mailbox || simulation_id`, and a real IRONSCALES
+ * incident has neither.
+ *
+ * The documented shape of a Get Incident Details response — Google's SecOps
+ * marketplace integration for IRONSCALES v3.0, which is an implementation
+ * against the live API rather than a fixture — carries `incident_id`,
+ * `classification` (Attack / False Positive / Spam), `company_id`,
+ * `first_reported_date`, `affected_mailbox_count`, and nested `mail_server`
+ * and `federation` objects. `mailbox` and `simulation_id` are not among them,
+ * so the first gate admitted a real record on `incident_id` and the second
+ * one dropped it: the parser was unreachable for anything but a fixture.
+ *
+ * `incident_id` ALONE IS NOT ENOUGH to claim a record — it is one of the most
+ * common field names in security JSON, and this parser sits in a chain of
+ * ~3,900 others. So a real record must carry `incident_id` AND one of the
+ * fields distinctive to this product. `affected_mailbox_count` and the
+ * `mail_server`/`federation` objects are distinctive; `classification` and
+ * `company_id` are weaker and only count beside the incident id.
+ */
+const _IRONSCALES_DISTINCTIVE = ["affected_mailbox_count", "mail_server", "federation",
+  "classification", "company_id", "first_reported_date"] as const;
+
 export function parseIronscalesJson(obj: any): NormalizedLog | null {
   if (!obj?.ironscales_version && !obj?.incident_id && !obj?.threat_verdict) return null;
-  if (!obj?.mailbox && !obj?.simulation_id) return null;
+  const documented = obj?.incident_id !== undefined
+    && _IRONSCALES_DISTINCTIVE.some((k) => obj?.[k] !== undefined);
+  if (!obj?.mailbox && !obj?.simulation_id && !documented) return null;
   const incidentId = obj.incident_id;
-  const verdict = obj.threat_verdict;
-  const mailbox = obj.mailbox;
+  const verdict = obj.threat_verdict ?? obj.classification;
+  // A real record counts affected mailboxes rather than naming one.
+  const mailbox = obj.mailbox ?? (obj.affected_mailbox_count !== undefined
+    ? `${obj.affected_mailbox_count} affected` : undefined);
   const attackType = obj.attack_type;
   const level = /malicious|attack/i.test(verdict ?? "") ? "error" : /suspicious/i.test(verdict ?? "") ? "warn" : "info";
   return {
