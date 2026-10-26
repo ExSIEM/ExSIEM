@@ -68,6 +68,29 @@ export function brandCopyright(year: number = BRAND_COPYRIGHT_UNTIL): string {
 export const BRAND_ATTRIBUTION = `${BRAND_PRODUCT} — a ${BRAND_VENDOR} product`;
 
 /**
+ * "Powered by ExSIEM" — the mark every signed-in page carries in its sidebar.
+ *
+ * A tenant can rebrand the shell (its own logo, name and colours in the sidebar
+ * header, plus custom CSS), and that rebrand used to remove every ExSIEM mark:
+ * the tenant logo REPLACED the only one, and custom CSS could hide anything
+ * else. Co-branding is the product decision — the tenant's identity in the
+ * header, this mark beside it, always. The mark is rendered unconditionally
+ * (client/src/components/PoweredByExsiem.tsx) and tenant CSS that hides or
+ * covers it is dropped at runtime (client/src/lib/attributionGuard.ts).
+ */
+export const BRAND_POWERED_BY = `Powered by ${BRAND_PRODUCT}`;
+
+/**
+ * The mark's DOM hooks, named once. The element carries the id (and the same
+ * value as its data-testid) and the data attribute; the guard finds it by the
+ * attribute. server/brandingCss.ts refuses to SAVE custom CSS that names any of
+ * them — a cheap first layer only, because CSS reaches an element by structure
+ * just as well as by name. The runtime guard is the enforcement.
+ */
+export const BRAND_ATTRIBUTION_ID = "exsiem-attribution";
+export const BRAND_ATTRIBUTION_ATTR = "data-exsiem-attribution";
+
+/**
  * The house tag. Sprinkled through the source headers and the release notes for
  * the fun of it.
  *

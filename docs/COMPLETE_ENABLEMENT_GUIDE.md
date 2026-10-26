@@ -458,7 +458,11 @@ at itself), then **Mobile App** (`/mobile-app`) shows the install QR;
   and signed with `FIELD_ENCRYPTION_KEY`); verification endpoints prove chain
   integrity.
 - **Branding** (`/branding`) and theming: README → *Theming & Accent Color* —
-  the palette is variable-driven from one file.
+  the palette is variable-driven from one file. Tenant branding is co-branding:
+  the tenant's logo, name, colours and custom CSS apply inside the signed-in
+  console, and the "Powered by ExSIEM" mark at the foot of the sidebar always
+  stays — custom CSS that hides or covers it is removed at runtime (admins see
+  why), and CSS that names it is refused when saved.
 - **Licensing**: there is none to configure — no feature gating, no keys
   required ([LICENSING.md](../LICENSING.md)). **Support Access** (`/license`)
   manages the optional, revocable support-access grant.

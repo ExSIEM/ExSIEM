@@ -640,8 +640,8 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         icon: Paintbrush, label: "Branding", href: "/branding", minRole: "admin", requires: "admin",
-        description: "Logo, colours and white-labelling",
-        keywords: ["branding", "logo", "colour", "color", "theme", "white label", "custom css", "company name"],
+        description: "Your logo, name and colours, co-branded with ExSIEM",
+        keywords: ["branding", "logo", "colour", "color", "theme", "white label", "co-branding", "custom css", "company name"],
       },
       {
         icon: Share2, label: "Data Export", href: "/data-export", minRole: "admin", requires: "admin",

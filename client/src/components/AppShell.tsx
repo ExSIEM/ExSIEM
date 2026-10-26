@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import {
   Shield, Globe, Settings, ChevronLeft, ChevronRight, ChevronDown,
-  RefreshCw, User, Lock, Building2, LogOut, Moon, Sun, Check, Clock,
+  RefreshCw, User, Lock, Building2, LogOut, Moon, Sun, Check, Clock, AlertTriangle, X,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole } from "@/hooks/useRole";
@@ -20,6 +20,8 @@ import { useClockPreference } from "@/hooks/useClockPreference";
 import { zoneLabel } from "@/lib/clock";
 import { Button } from "@/components/ui/button";
 import { defaultSidebarCollapsed, isPhoneWidth } from "@/lib/phoneShell";
+import PoweredByExsiem from "@/components/PoweredByExsiem";
+import { useTenantBranding } from "@/hooks/useTenantBranding";
 // Lazy: LiveEpsWidget pulls recharts + framer-motion (~560K of JS) that the
 // pre-auth login card never uses; statically importing it put both in the
 // entry chunk of every cold load.
@@ -269,6 +271,12 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
           <Suspense fallback={null}><LiveEpsWidget compact /></Suspense>
         </div>
       )}
+
+      {/* "Powered by ExSIEM" — always, outside every condition: branded or not,
+          any role, rail or expanded. A tenant's logo and name above are
+          co-branding; this is the mark they sit beside. Tenant CSS that hides
+          or covers it is removed (useTenantBranding → lib/attributionGuard). */}
+      <PoweredByExsiem collapsed={collapsed} surface="dark" />
     </nav>
   );
 }
@@ -652,25 +660,14 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     retry: false,
   });
 
-  useEffect(() => {
-    if (!branding) return;
-    const root = document.documentElement;
-    if (branding.primaryColor) {
-      root.style.setProperty("--brand-primary", branding.primaryColor);
-    }
-    if (branding.accentColor) {
-      root.style.setProperty("--brand-accent", branding.accentColor);
-    }
-    const existingStyle = document.getElementById("tenant-custom-css");
-    if (branding.customCss) {
-      const style = existingStyle ?? document.createElement("style");
-      style.id = "tenant-custom-css";
-      style.textContent = branding.customCss;
-      if (!existingStyle) document.head.appendChild(style);
-    } else if (existingStyle) {
-      existingStyle.remove();
-    }
-  }, [branding]);
+  // Colours and custom CSS, applied while the shell is mounted and removed when
+  // it unmounts (the <style> used to outlive the shell and style the sign-in
+  // page); custom CSS that hides the "Powered by ExSIEM" mark is not applied.
+  const { theme } = useTheme();
+  const [location] = useLocation();
+  const { isAdmin } = useRole();
+  const cssRejection = useTenantBranding(branding, { location, collapsed, theme });
+  const [dismissedCss, setDismissedCss] = useState<string | null>(null);
 
   // Sidebar critical badge — read the server-computed count, NOT the full offense
   // list. Fetching up to 500 offenses on every page just to count criticals was
@@ -717,6 +714,29 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             isRefreshing={isRefreshing}
             onRefresh={handleRefresh}
           />
+          {/* Why the tenant's custom CSS is not in effect — for the people who
+              can change it. Everyone else gets the shell without it. */}
+          {cssRejection && isAdmin && dismissedCss !== cssRejection.css && (
+            <div
+              role="alert"
+              data-testid="tenant-css-rejected"
+              className="flex items-start gap-2 shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+              <p className="flex-1">
+                {cssRejection.sentence} Your logo, name and colours are still applied.{" "}
+                <Link href="/branding"><a className="font-medium underline">Edit branding</a></Link>
+              </p>
+              <button
+                type="button"
+                aria-label="Dismiss"
+                onClick={() => setDismissedCss(cssRejection.css)}
+                className="shrink-0 rounded p-0.5 hover:bg-amber-500/20"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
           {/* No section tab strip: the sidebar is the one list of a section's
               pages. A dashboard tab strip here repeated the DASHBOARD HUB
               section on every dashboard (tests/hub-buttons-appear-once.test.ts). */}

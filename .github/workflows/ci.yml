@@ -359,6 +359,13 @@ jobs:
       # the controls leading to each of the section's pages.
       - name: A section's pages are offered once per screen (the Dashboard Hub showed each dashboard 3×, the Agent Hub each agent page 2×)
         run: npx tsx tests/hub-buttons-appear-once.test.ts
+      # Owner's request: "With the rebrand can the user also get rid of all my
+      # exsiem logos? If so take that ability away." They could: the tenant
+      # logo replaced the only mark and custom CSS could hide the rest. The
+      # browser half of this gate runs in http-integration (it needs Chromium
+      # and a server).
+      - name: 'The "Powered by ExSIEM" mark survives a rebrand (AppShell rendered for 5 roles × 5 brandings × both sidebar states; the guard''s verdict per hiding technique; CSS naming the mark refused at save; tenant styles leave with the shell)'
+        run: npx tsx tests/exsiem-attribution-always-shown.test.ts
       - name: Agent Hub (one AGENT HUB sidebar section with every agent page beneath the hub, the live per-agent posture endpoint assembled honestly and analyst-gated, the hub page does not repeat the section)
         run: npx tsx tests/agent-hub.test.ts
       - name: Vulnerabilities section (its own sidebar section led by the overview, the aggregate endpoint analyst-gated and aggregated in SQL, coverage stated beside every count, one axis on the trend)
@@ -3262,6 +3269,27 @@ jobs:
       # was only just installed, by the first-run-journey step above.
       - name: 'The Cases/Offenses "/" shortcut is not stolen by the global search palette (capture-phase order proven in a real browser, both registration orders)'
         run: npx tsx tests/keyboard-shortcut-collision.test.ts
+      # The browser half of tests/exsiem-attribution-always-shown.test.ts: every
+      # hiding technique saved as a tenant's custom CSS through the real API, at
+      # 1440 and 390 px with the sidebar expanded and collapsed, must end with
+      # the tenant CSS removed and the mark's pixels matching a clean render —
+      # and each must first be shown to really hide the mark when injected
+      # unguarded. Boots against the first-run journey's database (its admin is
+      # the user it signs in as) and leaves that tenant's branding empty again.
+      - name: 'Tenant CSS cannot hide the "Powered by ExSIEM" mark (21 hiding techniques × 4 windows in Chromium; legitimate CSS still applies; CSS naming the mark is a 400; tenant styles leave with the shell)'
+        run: |
+          set -e
+          DATABASE_URL="postgresql://exsiem_it:exsiem_it_pw@localhost:5432/exsiem_it_firstrun" NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5213 node dist/index.js > attribution-server.log 2>&1 &
+          SRV=$!
+          for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:5213/api/health && break; sleep 2; done
+          set +e
+          npx tsx tests/exsiem-attribution-browser.test.ts http://127.0.0.1:5213 firstuser@local.test 'FirstUser1234!'
+          RC=$?
+          set -e
+          kill "$SRV" 2>/dev/null || true
+          if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -60 attribution-server.log; fi
+          exit "$RC"
+        timeout-minutes: 15
       - name: HTTP integration (boots dist/index.js, drives it over HTTP)
         run: npx tsx tests/integration-http.test.ts
       - name: API coverage (boots server, sweeps every GET endpoint + CRUD smoke)

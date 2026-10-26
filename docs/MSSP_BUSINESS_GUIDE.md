@@ -57,10 +57,16 @@ ExSIEM enables MSSPs to deliver enterprise-grade threat intelligence services at
 - Compliance reporting (SOX, HIPAA, PCI): $3,000-$8,000 per report
 - Incident response services: $250-$400/hour
 
-### 3. White-Label Opportunities
+### 3. Co-Branding Opportunities
 - License platform to other MSSPs: $10,000-$50,000/year
 - Revenue sharing on client referrals: 10-20% commission
 - Co-branded solutions for enterprise partners
+
+Branding is **co-branding, not a full white-label**. Each tenant can put its own
+logo, name and colours on its console (`/branding`) and add custom CSS, but a
+small **"Powered by ExSIEM"** mark always stays at the foot of the sidebar — for
+every user, on every page. Custom CSS that hides, covers or restyles it is not
+applied. Sell it as "your brand, powered by ExSIEM", not as an unbranded product.
 
 ## Market Positioning
 
@@ -289,7 +295,7 @@ ExSIEM enables MSSPs to deliver enterprise-grade threat intelligence services at
 - Built specifically for service providers
 - Multi-client management capabilities
 - Automated billing and reporting
-- White-label opportunities
+- Co-branding opportunities (tenant logo, name and colours; the "Powered by ExSIEM" mark stays)
 
 **Flexible Deployment:**
 - On-premises, cloud, or hybrid options
