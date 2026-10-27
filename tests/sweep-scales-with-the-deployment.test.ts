@@ -12,7 +12,7 @@
  *
  * WHAT THIS PINS.
  *   1. DB-free: the capacity rule (resolveSweepCapacity — server alone 20, each
- *      online data node +20, a replica or ClickHouse +20, SWEEP_MAX_TENANTS
+ *      online data node +20, ClickHouse +20, a read replica +0, SWEEP_MAX_TENANTS
  *      replaces it, the concurrency it derives), the leg runner (bounded pool,
  *      order kept, budget + grace, unreached legs named), the receipt and the
  *      merge, the page's picker rendered by react-dom/server, and the wiring.
@@ -41,8 +41,10 @@
  *
  * NOT exercised here: a browser (see the screenshots in the change's report),
  * a real multi-host cluster (nodes are registered through the real API from
- * one host), ClickHouse and a read replica (their units are checked through
- * the pure rule only).
+ * one host), and a live ClickHouse (its unit is checked through the pure rule
+ * only). A read replica is "configured" by setting DATABASE_REPLICA_URL after
+ * the pools exist — enough to prove the limit ignores it, since searches read
+ * the primary and so a replica must add no unit.
  *
  * Run: npx tsx tests/sweep-scales-with-the-deployment.test.ts
  */
@@ -80,7 +82,7 @@ const { SweepTenantPickerBody, SweepNotSearchedPanel, selectUpTo } = await impor
 const renderReceipt = (c: any) => renderToStaticMarkup(React.createElement(SearchCompletenessReceipt, { completeness: c }));
 
 const box = {
-  perNode: 20, dataNodes: [] as Array<{ type: string; ip: string }>, replicaUrl: null as string | null, clickhouseUrl: null as string | null,
+  perNode: 20, dataNodes: [] as Array<{ type: string; ip: string }>, clickhouseUrl: null as string | null,
   overrideLimit: null as number | null, overrideConcurrency: null as number | null, timeBudgetMs: 90_000, mainPoolMax: 50, workerSearchCap: 16,
 };
 
@@ -92,8 +94,10 @@ console.log("\n── 1a. the capacity rule: 20 per data node ──");
   ok(two.limit === 40 && two.explanation === "20 per data node × 2: this server + 1 database node", `a database node adds 20  [${two.explanation}]`);
   const four = resolveSweepCapacity({ ...box, dataNodes: [{ type: "database", ip: "10.0.0.5" }, { type: "database", ip: "10.0.0.6" }, { type: "data", ip: "10.0.0.7" }] });
   ok(four.limit === 80 && /this server \+ 1 data node \+ 2 database nodes/.test(four.explanation), `…and each further data node another 20  [${four.explanation}]`);
-  const rep = resolveSweepCapacity({ ...box, replicaUrl: "postgresql://u:p@10.0.0.9:5432/exsiem", clickhouseUrl: "http://10.0.0.10:8123" });
-  ok(rep.limit === 60 && /1 read replica/.test(rep.explanation) && /ClickHouse/.test(rep.explanation), `a read replica and ClickHouse add 20 each  [${rep.explanation}]`);
+  const ch = resolveSweepCapacity({ ...box, clickhouseUrl: "http://10.0.0.10:8123" });
+  ok(ch.limit === 40 && ch.explanation === "20 per data node × 2: this server + ClickHouse", `ClickHouse adds 20  [${ch.explanation}]`);
+  ok(!/replica/i.test(read("server/lib/sweepRunner.ts").replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "")),
+    "the capacity rule has no read-replica input at all (searches read the primary, so a replica adds nothing a sweep uses)");
   const same = resolveSweepCapacity({ ...box, dataNodes: [{ type: "clickhouse", ip: "10.0.0.10" }], clickhouseUrl: "http://10.0.0.10:8123" });
   ok(same.limit === 40, `ClickHouse registered as a node AND configured is one machine, counted once (limit ${same.limit})`);
   const ovr = resolveSweepCapacity({ ...box, overrideLimit: 150 });
@@ -330,6 +334,15 @@ try {
   ok(scaled.limit === 80 && scaled.units === 4 && scaled.explanation === "20 per data node × 4: this server + 1 data node + 2 database nodes",
     `three online data nodes → 80; the stale, the offline and the ingest node do not count  [${scaled.explanation}]`);
   ok(scaled.concurrency > single.concurrency && scaled.concurrency < N, `concurrency scales with capacity (${single.concurrency} → ${scaled.concurrency}) and stays below the ${N} tenants`);
+  // A read replica relieves dashboards and reports, but Log Search — every
+  // sweep leg — reads the primary, so configuring one must not raise the limit.
+  process.env.DATABASE_REPLICA_URL = "postgresql://exsiem:x@10.77.0.9:5432/exsiem";
+  __resetSweepCapacityCacheForTests();
+  r = await call("GET", "/api/logs/sweep-capacity");
+  delete process.env.DATABASE_REPLICA_URL;
+  __resetSweepCapacityCacheForTests();
+  ok(r.body.limit === 80 && r.body.units === 4 && !/replica/i.test(JSON.stringify(r.body.parts)) && !/replica/i.test(r.body.explanation ?? ""),
+    `a configured read replica adds no unit (searches read the primary): still ${r.body.limit}  [${r.body.explanation}]`);
 
   console.log(`\n── 2c. all ${N} tenants in one sweep ──`);
   resetObservers();

@@ -15,8 +15,10 @@
  *   HOW MANY TENANTS — 20 per data node. One capacity unit is this server, plus
  *     every data-serving node registered with the manager that is online with
  *     a fresh heartbeat (cluster_nodes, node_type database/data/clickhouse/
- *     search — an ingest node forwards logs and adds no search capacity), plus a
- *     configured read replica, plus ClickHouse. An all-in-one box sweeps 20; a
+ *     search — an ingest node forwards logs and adds no search capacity), plus
+ *     ClickHouse. NOT a read replica: Log Search, and so every sweep leg, reads
+ *     the primary (exqlEngine's `db`), so a replica would raise the number
+ *     without adding anything a sweep uses. An all-in-one box sweeps 20; a
  *     manager with one database node sweeps 40. SWEEP_TENANTS_PER_NODE changes
  *     the 20; SWEEP_MAX_TENANTS replaces the computed number outright for an
  *     operator who knows their hardware.
@@ -71,7 +73,6 @@ export interface SweepCapacityInputs {
   perNode: number;
   /** Online, freshly heartbeating data-serving nodes. */
   dataNodes: ReadonlyArray<DataNode>;
-  replicaUrl: string | null;
   /** CLICKHOUSE_URL when the ClickHouse client is enabled. */
   clickhouseUrl: string | null;
   overrideLimit: number | null;
@@ -96,11 +97,12 @@ export function resolveSweepCapacity(i: SweepCapacityInputs): SweepCapacity {
   for (const [type, n] of [...byType].sort(([a], [b]) => a.localeCompare(b))) {
     parts.push({ kind: "data-node", label: `${n} ${type} node${n === 1 ? "" : "s"}`, units: n });
   }
-  // A replica or ClickHouse that is ALSO registered as a data node is the same
+  // A ClickHouse host that is ALSO registered as a data node is the same
   // machine — count it once.
   const nodeHosts = new Set(i.dataNodes.map((n) => n.ip.toLowerCase()));
   const separate = (url: string) => { const h = hostOf(url); return !h || !nodeHosts.has(h); };
-  if (i.replicaUrl && separate(i.replicaUrl)) parts.push({ kind: "read-replica", label: "1 read replica", units: 1 });
+  // No read-replica unit, on purpose: the search path reads the primary, so a
+  // replica takes dashboard and report reads off it but carries no sweep leg.
   // ClickHouse counts as ONE unit, not one per node of its cluster: the app
   // reads it through one CLICKHOUSE_URL into a table that is not Distributed,
   // so a sweep's reads do not fan out across ClickHouse replicas.
@@ -178,7 +180,6 @@ export async function getSweepCapacity(): Promise<SweepCapacity> {
   return resolveSweepCapacity({
     perNode: positiveInt(process.env.SWEEP_TENANTS_PER_NODE) ?? DEFAULT_SWEEP_TENANTS_PER_NODE,
     dataNodes,
-    replicaUrl: process.env.DATABASE_REPLICA_URL?.trim() || null,
     clickhouseUrl: clickhouse?.isEnabled ? (process.env.CLICKHOUSE_URL?.trim() || null) : null,
     overrideLimit: positiveInt(process.env.SWEEP_MAX_TENANTS),
     overrideConcurrency: positiveInt(process.env.SWEEP_CONCURRENCY),

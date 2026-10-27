@@ -39,8 +39,9 @@ export const DEFAULT_SWEEP_TENANTS_PER_NODE = 20;
 
 /** One contributor to the deployment's search capacity. */
 export interface SweepCapacityPart {
-  kind: "server" | "data-node" | "read-replica" | "clickhouse";
-  /** As an operator reads it: "this server", "2 database nodes", "1 read replica", "ClickHouse". */
+  /** No "read replica": searches read the primary, so a replica adds nothing a sweep uses. */
+  kind: "server" | "data-node" | "clickhouse";
+  /** As an operator reads it: "this server", "2 database nodes", "ClickHouse". */
   label: string;
   units: number;
 }
@@ -51,7 +52,7 @@ export interface SweepCapacity {
   limit: number;
   /** Tenants per capacity unit (SWEEP_TENANTS_PER_NODE, default 20). */
   perNode: number;
-  /** Capacity units: this server + online data nodes + a read replica + ClickHouse. */
+  /** Capacity units: this server + online data nodes + ClickHouse. */
   units: number;
   parts: SweepCapacityPart[];
   /** perNode × units — what the limit would be without SWEEP_MAX_TENANTS. */
@@ -80,7 +81,7 @@ export function explainSweepCapacity(perNode: number, parts: ReadonlyArray<Sweep
 /** What to do to sweep more tenants at once. */
 export function howToRaiseSweepLimit(perNode: number, override: number | null): string {
   return override == null
-    ? `Each data node registered and online adds ${perNode} (a read replica or ClickHouse adds ${perNode} too); or set SWEEP_MAX_TENANTS.`
+    ? `Each data node registered and online adds ${perNode} (ClickHouse adds ${perNode} too; a read replica does not, since searches read the primary); or set SWEEP_MAX_TENANTS.`
     : "Raise SWEEP_MAX_TENANTS, or unset it to use the computed limit.";
 }
 

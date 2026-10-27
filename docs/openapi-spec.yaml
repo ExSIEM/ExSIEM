@@ -16774,7 +16774,7 @@ paths:
     get:
       tags:
         - logs
-      summary: "How many tenants one Log Search sweep may name on this deployment (20 per data node: this server, online data nodes, a read replica, ClickHouse — or SWEEP_MAX_TENANTS), how it was computed, and the sweep's concurrency and time budget"
+      summary: "How many tenants one Log Search sweep may name on this deployment (20 per data node: this server, online data nodes, ClickHouse — or SWEEP_MAX_TENANTS), how it was computed, and the sweep's concurrency and time budget"
       operationId: get_api_logs_sweep_capacity
       responses:
         200:

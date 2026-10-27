@@ -1263,7 +1263,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/logs/search` | Create search |
 | `GET` | `/api/logs/statistics` | List statistics |
 | `GET` | `/api/logs/suggest` | List suggests |
-| `GET` | `/api/logs/sweep-capacity` | How many tenants one Log Search sweep may name on this deployment (20 per data node: this server, online data nodes, a read replica, ClickHouse — or SWEEP_MAX_TENANTS), how it was computed, and the sweep's concurrency and time budget |
+| `GET` | `/api/logs/sweep-capacity` | How many tenants one Log Search sweep may name on this deployment (20 per data node: this server, online data nodes, ClickHouse — or SWEEP_MAX_TENANTS), how it was computed, and the sweep's concurrency and time budget |
 | `POST` | `/api/logs/verify-integrity` | Create verify integrity |
 
 ## maintenance-alerts

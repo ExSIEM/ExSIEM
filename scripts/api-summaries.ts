@@ -20,7 +20,7 @@
 
 export const OVERRIDES: Record<string, string> = {
   "GET /api/logs/sweep-capacity":
-    "How many tenants one Log Search sweep may name on this deployment (20 per data node: this server, online data nodes, a read replica, ClickHouse — or SWEEP_MAX_TENANTS), how it was computed, and the sweep's concurrency and time budget",
+    "How many tenants one Log Search sweep may name on this deployment (20 per data node: this server, online data nodes, ClickHouse — or SWEEP_MAX_TENANTS), how it was computed, and the sweep's concurrency and time budget",
   "GET /api/soc-command-center/overview":
     "The SOC Command Center's aggregates counted in SQL over every offense created in the last `days` days (1–30, default 7): severity timeline by day, categories, detecting sources, mean time to detect — plus the whole active queue (open or investigating) by assignee",
   "POST /api/siem/correlation-rules/backtest":

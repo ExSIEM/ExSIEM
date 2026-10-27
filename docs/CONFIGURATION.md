@@ -1484,24 +1484,34 @@ whatever the permissions.
 
 A sweep runs one Log Search query over a chosen set of tenants (Tenant Scope →
 *Choose tenants…*). **The rule: 20 tenants per sweep per data node — a single
-all-in-one box sweeps 20, and each added data node adds 20.** A capacity unit is
-this server, plus every node registered with the manager whose type serves data
-(`database`, `data`, `clickhouse`, `search`) and that is online with a heartbeat
-in the last 90 seconds — an `ingest` node forwards logs and adds no search
-capacity — plus a configured read replica (`DATABASE_REPLICA_URL`; it takes the
-dashboard and report reads off the primary — a sweep's own reads still go to the
-primary), plus ClickHouse (`CLICKHOUSE_URL`, one unit: the app reads it through one URL into a
-table that is not `Distributed`, so a sweep does not fan out across ClickHouse
-replicas). A replica or ClickHouse host that is also registered as a node counts
-once. The registered-node count is re-read at most every 30 seconds.
+all-in-one box sweeps 20, and each added data node adds 20.**
 
-A node counts only while it is registered and heartbeating. `install.sh --mode
-database` sets up PostgreSQL alone and runs no ExSIEM process, so nothing
-registers that host for you: either register it (`POST
-/api/cluster/nodes/register` with `nodeType: "database"` and `X-Cluster-Key`,
-then `POST /api/cluster/nodes/heartbeat` with the returned `x-node-id` /
-`x-node-secret` at least every 90 seconds — see [API.md](API.md)), or set
-`SWEEP_MAX_TENANTS` to what your hardware carries.
+What counts today, one unit each:
+
+- **this server;**
+- **each node registered with the manager whose type serves data** (`database`,
+  `data`, `clickhouse`, `search`) **and that is online with a heartbeat in the
+  last 90 seconds;**
+- **ClickHouse** when `CLICKHOUSE_URL` is configured — one unit, not one per
+  ClickHouse node: the app reads it through one URL into a table that is not
+  `Distributed`, so a sweep does not fan out across ClickHouse replicas. A
+  ClickHouse host that is also registered as a node counts once.
+
+What does not count:
+
+- an `ingest` or `manager` node — ingest nodes forward logs and serve no searches;
+- a node that is offline, revoked, or has not heartbeated in 90 seconds;
+- **a read replica (`DATABASE_REPLICA_URL`) — it relieves dashboards and reports,
+  but does not raise the sweep limit, because searches read the primary;**
+- a host set up with `install.sh --mode database` that nobody registered. That
+  mode installs PostgreSQL alone and runs no ExSIEM process, so nothing
+  registers or heartbeats the host for you: register it yourself (`POST
+  /api/cluster/nodes/register` with `nodeType: "database"` and `X-Cluster-Key`,
+  then `POST /api/cluster/nodes/heartbeat` with the returned `x-node-id` /
+  `x-node-secret` at least every 90 seconds — see [API.md](API.md)), or set
+  `SWEEP_MAX_TENANTS` to what your hardware carries.
+
+The registered-node count is re-read at most every 30 seconds.
 
 The tenant picker shows the limit and how it was computed (`20 per data node × 2:
 this server + 1 database node`), read from `GET /api/logs/sweep-capacity`; a

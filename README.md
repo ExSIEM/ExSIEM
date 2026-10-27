@@ -7350,8 +7350,9 @@ is capped it says how many it did not show.
 sweeps the same query over the tenants you pick — "this IOC hit Customer A,
 check the others" — with hits counted per tenant. How many one sweep may name
 scales with the deployment: **20 tenants per data node, so a single all-in-one
-box sweeps 20 and each added data node adds 20** (a read replica or ClickHouse
-counts too). The picker shows the limit and how it was computed, and has a
+box sweeps 20 and each added data node adds 20** (ClickHouse counts too; a read
+replica relieves dashboards and reports but does not raise the limit, because
+searches read the primary). The picker shows the limit and how it was computed, and has a
 filter, *Select all* and *Clear* for long tenant lists. Tenants are searched a
 few at a time, never all at once, inside a time budget; any the budget does not
 reach are listed as *not searched*, the result says *partial*, and **Search the
