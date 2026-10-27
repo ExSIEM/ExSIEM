@@ -2243,6 +2243,12 @@ the `.deb` declares it as a dependency). The companion modules
 fetched/installed alongside `exsiem-agent.js` automatically. The installer contains the agent's API key — treat it as a
 secret.
 
+Every installer announces its steps as it runs — the machine check, the
+connection check (before anything is written), the Node runtime, each agent file
+as it downloads, what it writes, and whether the service actually started — and
+appends the same lines to `install.log` beside the agent. If it looks stuck, the
+last line says what it is waiting on.
+
 The manual steps below do the same thing by hand if you prefer.
 
 ### Linux (with pm2)

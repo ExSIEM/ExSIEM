@@ -1386,9 +1386,11 @@ async function status() {
  * looks identical to "registered fine" if nobody asks. Give it a few seconds and
  * ask.
  */
-function confirmRunning(waitMs) {
+function confirmRunning(waitMs, report) {
   const deadline = Date.now() + (waitMs || 20000);
+  const t0 = Date.now();
   let last = "";
+  let polls = 0;
   while (Date.now() < deadline) {
     const r = ps(PS_TASK_RUNSTATE, { EXSIEM_PS_TASK: TASK_NAME });
     last = r.ok ? r.out : (r.err || "unknown");
@@ -1397,6 +1399,10 @@ function confirmRunning(waitMs) {
     // 267009 is "task is currently running"; 0 after a Ready state means it ran
     // and exited cleanly, which for a long-lived agent is a failure.
     if (state === "Ready" && result && result !== "267009") return { ok: false, state, result };
+    // Every third poll — about six seconds — say so. Twenty silent seconds after
+    // "Starting the agent" is the stall this file exists to prevent.
+    polls++;
+    if (report && polls % 3 === 0) report(`still waiting (${Math.round((Date.now() - t0) / 1000)}s) — task state ${state || "unknown"}`);
     if (!ps("Start-Sleep -Seconds 2").ok) break;
   }
   return { ok: false, state: String(last).split("|")[0] || "unknown", result: String(last).split("|")[1] || "" };
@@ -1404,11 +1410,28 @@ function confirmRunning(waitMs) {
 
 async function install(opts) {
   const o = opts || {};
+  // SAY WHAT STEP THIS IS. The window this runs in shows nothing else, and an
+  // installer that goes quiet for the folder hardening, a copy the size of a
+  // Node runtime and a task registration reads as hung — "it looks like it just
+  // stalled out and I can't tell what it is even doing". Six steps, numbered,
+  // each ending in what it found or did, and the whole run timed.
+  const t0 = Date.now();
+  const secs = () => Math.round((Date.now() - t0) / 1000);
+  const STEPS = 6;
+  let stepN = 0;
+  const step = (title) => { stepN++; say(""); say(`[${stepN}/${STEPS}] ${title}`); };
+  const version = BAKED && BAKED.agentVersion ? BAKED.agentVersion : "unknown";
+
   const config = buildAgentConfig(BAKED, process.env, o.url);
   if (o.proxy) config.proxyUrl = o.proxy;
   // The certificate to verify the server against: --ca-file on this machine, or
   // the one the server baked in when this file was downloaded.
   const anchorPem = o.caPem || (BAKED && typeof BAKED.serverCaPem === "string" ? BAKED.serverCaPem : "");
+
+  say(`ExSIEM endpoint agent ${version} — installing on this computer (Windows / scheduled task)`);
+  say(`  server     ${config.url}`);
+
+  step("Checking this machine");
   if (process.platform === "win32" && !isElevated()) {
     throw new Error(
       "this installer needs Administrator rights: it writes to Program Files and registers a task that runs as " +
@@ -1421,11 +1444,14 @@ async function install(opts) {
   // trusts this path. Elevation is asked first only so the more actionable of
   // two refusals is the one printed.
   const dir = installDirFor(process.env);
+  say(`  folder     ${dir}`);
+  say(`  system     ${process.platform === "win32" ? "Windows" : process.platform} ${os.release()} ${process.arch}${process.platform === "win32" ? ", running elevated" : ""}`);
+
   // BEFORE touching the machine. An agent that cannot reach its server is worse
   // than no agent: it looks installed, reports nothing, and nobody finds out
   // until someone needs the logs. Checking first also means a failure leaves the
   // endpoint exactly as it was.
-  say(`Checking this machine can reach ${config.url} ...`);
+  step(`Checking the connection to ${config.url}`);
   if (anchorPem) {
     say(`  trust      ${o.caFile ? `the CA in ${o.caFile}` : "the server certificate this installer carries"}`);
   } else if (config.serverFingerprint) {
@@ -1455,14 +1481,23 @@ async function install(opts) {
   // Create it if it is not there, refuse it if it is there and untrustworthy,
   // and lock it down BEFORE the first write — the executable that lands inside
   // is the one the SYSTEM task launches at every boot.
+  step("Preparing the install folder");
   prepareInstallDir(dir);
+  say(`  secured    ${dir} — SYSTEM and Administrators only, read back from its DACL`);
 
   // Copy THIS executable in. process.execPath is the running .exe, so the
   // installed agent is the same single file — there is no separate Node runtime
   // to download and no second artifact that can go missing.
   const target = path.join(dir, EXE_NAME);
+  let exeBytes = 0;
+  try { exeBytes = fs.statSync(process.execPath).size; } catch { /* unknown size; the copy still says when it is done */ }
+  step(`Copying the agent${exeBytes ? ` (${Math.max(1, Math.round(exeBytes / 1048576))} MB)` : ""}`);
   if (path.resolve(process.execPath) !== path.resolve(target)) {
+    const c0 = Date.now();
     fs.copyFileSync(process.execPath, target);
+    say(`  copied     ${target} (${Math.max(1, Math.round((Date.now() - c0) / 1000))}s)`);
+  } else {
+    say(`  in place   ${target} is this executable already`);
   }
   // The server's certificate, where the agent will read it. Inside the
   // SYSTEM+Administrators-only directory, because a CA here decides who the
@@ -1477,15 +1512,13 @@ async function install(opts) {
   } else {
     try { fs.unlinkSync(caPath); } catch { /* none there */ }
   }
-  writeConfig(dir, config);
-  let taskState = null;
-  if (process.platform === "win32") taskState = registerTask(dir);
 
-  say(`ExSIEM agent installed to ${dir}`);
-  say(`  server     ${config.url}`);
-  say(`  credential ${config.enrollToken ? "enrolment token (this machine will request its own key)" : "agent key"}`);
-  say(`  version    ${BAKED && BAKED.agentVersion ? BAKED.agentVersion : "unknown"}`);
+  step("Writing configuration and registering the scheduled task");
+  writeConfig(dir, config);
+  say(`  config     ${path.join(dir, "agent-config.json")} — ${config.enrollToken ? "enrolment token (this machine will request its own key)" : "agent key"}; readable by SYSTEM and Administrators only`);
+  let taskState = null;
   if (process.platform === "win32") {
+    taskState = registerTask(dir);
     // The state comes from Get-ScheduledTask, not from an assumption. "started"
     // used to be printed unconditionally, including when it had not.
     say(`  task       "${TASK_NAME}" (SYSTEM, at startup) — verified present, state ${taskState}`);
@@ -1499,21 +1532,21 @@ async function install(opts) {
   // accepted the task" and "the agent is running".
   let live = null;
   if (process.platform === "win32") {
-    say("");
-    say(`Waiting for the agent to start ...`);
-    live = confirmRunning(20000);
-    if (live.ok) say(`  agent      RUNNING`);
+    step("Starting the agent");
+    live = confirmRunning(20000, (line) => say(`  ${line}`));
+    if (live.ok) say(`  agent      RUNNING (task "${TASK_NAME}")`);
     else warn(`  agent      NOT RUNNING (task state ${live.state}, last result ${live.result || "?"}) — ` +
       `its own output is in ${path.join(dir, AGENT_LOG)}`);
   }
 
   say("");
   if (pre.ok && (!live || live.ok)) {
-    say(`DONE — this endpoint is installed and talking to ExSIEM.`);
+    say(`DONE — this endpoint is installed and talking to ExSIEM (ExSIEM agent ${version}, ${secs()}s).`);
     say(`It appears on the Agents page within a minute or two.`);
   } else {
-    say(`INSTALLED, but NOT confirmed talking to ExSIEM. See the lines marked above.`);
+    say(`INSTALLED, but NOT confirmed talking to ExSIEM (${secs()}s). See the lines marked above.`);
   }
+  say(`  installed to ${dir}`);
   say(`To check at any time, run:  "${path.join(dir, EXE_NAME)}" --status`);
   return dir;
 }

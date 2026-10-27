@@ -1310,6 +1310,14 @@ jobs:
         run: npx tsx tests/msi-configure.test.ts
       - name: Installer hardening (Node download verifies or aborts on all three OSes; bootstrap tlsVerify follows the runtime URL)
         run: npx tsx tests/agent-installer-linux-hardening.test.ts
+      # The Linux installer downloaded a Node runtime and forty-odd files behind
+      # `curl -s` and printed nothing in between; the PowerShell one printed three
+      # lines in total; the .exe went quiet for the hardening, the copy and the task.
+      # "It looks like it just stalled out and I can't tell what it is even doing."
+      # Runs the generated Linux and macOS scripts against stubs and reads the
+      # PowerShell, the .exe source and the .deb postinst.
+      - name: Every agent installer says what it is doing (numbered steps, each file named, server probed before any write, start verified, install.log)
+        run: npx tsx tests/every-agent-installer-says-what-it-is-doing.test.ts
       - name: Install msitools + wixl (the MSI bake gate builds a fixture package and edits its Property table)
         run: sudo apt-get update -qq && sudo apt-get install -y msitools wixl -qq
       - name: Windows MSI property baking (per-agent and fleet bakes, re-bake replaces, IDT injection refused, source never modified)

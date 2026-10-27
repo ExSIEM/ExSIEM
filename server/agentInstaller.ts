@@ -222,6 +222,65 @@ export function shellTrust(t: InstallerOpts["serverTrust"]): { mode: "anchor" | 
  *                       public certificate keeps working) and TRUST_JSON, the
  *                       agent-config.json fields that make the agent trust it
  */
+/**
+ * How every shell installer talks while it works.
+ *
+ * An installer that downloads a Node runtime and twenty files behind `curl -s`
+ * and prints nothing between "Node ready" and "installed and started" is
+ * indistinguishable from one that has hung — and that is exactly how it read
+ * on a real endpoint: "it looks like it just stalled out and I can't tell what
+ * it is even doing". So every installer now says what step it is on, what it
+ * found, what it is downloading and how far it has got, what it wrote, and what
+ * it verified at the end — and appends the same lines to install.log beside the
+ * agent, so a window that closed still left a record.
+ *
+ * Everything goes to stderr, so it shows through `curl … | sudo bash` too.
+ */
+function shReporterBlock(): string {
+  return `
+# ── Saying what is happening ─────────────────────────────────────────────────
+INSTALL_LOG=""
+STEP_N=0
+STEP_TOTAL=6
+INSTALL_T0=$SECONDS
+say()  { printf '%s\\n' "$*" >&2; if [ -n "$INSTALL_LOG" ]; then printf '%s\\n' "$*" >> "$INSTALL_LOG" 2>/dev/null || true; fi; }
+note() { say "      $*"; }
+step() { STEP_N=$((STEP_N + 1)); say ""; say "[$STEP_N/$STEP_TOTAL] $*"; }
+# Run a download in the background and say how much has arrived every few
+# seconds, so a slow link reads as slow rather than stuck.
+#   with_progress <output file> <command...>
+with_progress() {
+  local out="$1" pid last=-1 size t0=$SECONDS rc=0
+  shift
+  "$@" & pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 3
+    kill -0 "$pid" 2>/dev/null || break
+    size=$(wc -c < "$out" 2>/dev/null | tr -d ' ' || echo 0)
+    if [ "\${size:-0}" != "$last" ]; then note "  $(( \${size:-0} / 1048576 )) MB received so far ($(( SECONDS - t0 ))s)"; fi
+    last="\${size:-0}"
+  done
+  wait "$pid" || rc=$?
+  return "$rc"
+}
+# "set -e" ends the script on the first failing command. This makes sure that
+# moment is named — which step, which exit code, where the log is — rather than
+# the terminal simply getting its prompt back.
+on_exit() {
+  local rc=$?
+  rm -rf "\${EXSIEM_TRUST_DIR:-}" 2>/dev/null || true
+  if [ "$rc" -ne 0 ] && [ "$STEP_N" -gt 0 ]; then
+    say ""
+    say "ExSIEM agent install FAILED at step $STEP_N/$STEP_TOTAL (exit $rc). The lines above say why."
+    say "Fix the cause and run this installer again — it is safe to re-run."
+    [ -n "$INSTALL_LOG" ] && say "Log: $INSTALL_LOG"
+  fi
+  exit "$rc"
+}
+trap on_exit EXIT
+`;
+}
+
 function shTrustBlock(t: InstallerOpts["serverTrust"], os: "linux" | "macos"): string {
   const st = shellTrust(t);
   const wget = os === "linux";
@@ -240,28 +299,32 @@ EXSIEM_TRUST="${st.mode}"
 EXSIEM_SERVER_PIN="${st.pin}"
 EXSIEM_SERVER_KEY_PIN="${st.keyPin}"
 EXSIEM_TRUST_DIR="$(mktemp -d)"
-trap 'rm -rf "$EXSIEM_TRUST_DIR"' EXIT
+# Removed on exit by on_exit (the reporter above), which also names a failure.
 EXSIEM_CA_BUNDLE="$EXSIEM_TRUST_DIR/server-ca.pem"
 ${st.mode === "anchor" ? `cat > "$EXSIEM_CA_BUNDLE" <<'EXSIEM_SERVER_CA'
 ${st.caPem}EXSIEM_SERVER_CA
 ` : ""}# Over http there is no certificate to check.
 case "$EXSIEM_URL" in https://*) ;; *) EXSIEM_TRUST="none" ;; esac
 
+# Extra flags for one download (the connection probe sets timeouts); empty
+# for the long ones, which must be allowed to take as long as the link needs.
+DL_EXTRA=""
+DL_EXTRA_WGET=""
 DL() {   # $1 = a URL on the ExSIEM server, $2 = output file
   if command -v curl >/dev/null 2>&1; then
     case "$EXSIEM_TRUST" in
-      anchor) curl -fsSL --cacert "$EXSIEM_CA_BUNDLE" "$1" -o "$2" ;;
-      pin)    curl -fsSL --insecure --pinnedpubkey "sha256//$EXSIEM_SERVER_KEY_PIN" "$1" -o "$2" ;;
-      *)      curl -fsSL "$1" -o "$2" ;;
+      anchor) curl -fsSL $DL_EXTRA --cacert "$EXSIEM_CA_BUNDLE" "$1" -o "$2" ;;
+      pin)    curl -fsSL $DL_EXTRA --insecure --pinnedpubkey "sha256//$EXSIEM_SERVER_KEY_PIN" "$1" -o "$2" ;;
+      *)      curl -fsSL $DL_EXTRA "$1" -o "$2" ;;
     esac
     return
   fi
 ${wget ? `  command -v wget >/dev/null 2>&1 || { echo "Neither curl nor wget is installed — install curl and re-run." >&2; return 2; }
   local rc=0
   case "$EXSIEM_TRUST" in
-    anchor) wget -q --ca-certificate="$EXSIEM_CA_BUNDLE" -O "$2" "$1" || rc=$? ;;
+    anchor) wget -q $DL_EXTRA_WGET --ca-certificate="$EXSIEM_CA_BUNDLE" -O "$2" "$1" || rc=$? ;;
     pin)    echo "curl is required to pin this server's certificate (wget cannot) — install curl and re-run." >&2; return 2 ;;
-    *)      wget -qO "$2" "$1" || rc=$? ;;
+    *)      wget -q $DL_EXTRA_WGET -O "$2" "$1" || rc=$? ;;
   esac
   # wget's 5 is "SSL verification failed"; report it as curl's 60.
   [ "$rc" -eq 5 ] && rc=60
@@ -271,18 +334,41 @@ PUB_DL() {   # $1 = a URL on a public site, $2 = output file
   curl -fsSL "$1" -o "$2"${wget ? ` 2>/dev/null || wget -qO "$2" "$1"` : ""}
 }
 explain_tls() {
-  echo "" >&2
-  echo "The ExSIEM server's certificate was not accepted at $EXSIEM_URL (exit $1)." >&2
+  say ""
+  say "The ExSIEM server's certificate was not accepted at $EXSIEM_URL (exit $1)."
   case "$EXSIEM_TRUST" in
     anchor|pin)
-      echo "This installer trusts the certificate the server had when the file was downloaded." >&2
-      echo "If the server's certificate has changed since, or --url points at a different server," >&2
-      echo "download the installer again from the Agents page." >&2 ;;
+      say "This installer trusts the certificate the server had when the file was downloaded."
+      say "If the server's certificate has changed since, or --url points at a different server,"
+      say "download the installer again from the Agents page." ;;
     *)
-      echo "This installer carries no certificate for the server, so it trusts public CAs only." >&2
-      echo "If the server uses a private or self-signed certificate, set AGENT_SERVER_CA_FILE on the" >&2
-      echo "ExSIEM server to that CA (docs/CONFIGURATION.md), then download the installer again." >&2 ;;
+      say "This installer carries no certificate for the server, so it trusts public CAs only."
+      say "If the server uses a private or self-signed certificate, set AGENT_SERVER_CA_FILE on the"
+      say "ExSIEM server to that CA (docs/CONFIGURATION.md), then download the installer again." ;;
   esac
+}
+# Is the server there, and does it accept this installer's trust? Asked BEFORE
+# anything is written, so a wrong address or a changed certificate leaves the
+# machine untouched and is named — instead of surfacing as a failed download
+# twenty lines later, or as an agent that installs and then reports nothing.
+# /api/health is the one answer an ExSIEM server gives unauthenticated.
+probe_server() {
+  local rc=0
+  DL_EXTRA="--connect-timeout 15 --max-time 45"
+  DL_EXTRA_WGET="--timeout=15 --tries=1"
+  DL "$EXSIEM_URL/api/health" "$EXSIEM_TRUST_DIR/health.json" || rc=$?
+  DL_EXTRA=""; DL_EXTRA_WGET=""
+  case "$rc" in
+    0)    note "reached — ExSIEM answered at $EXSIEM_URL"; return 0 ;;
+    22|8) note "reached — but $EXSIEM_URL/api/health answered an HTTP error; is that address really an ExSIEM server? Continuing."; return 0 ;;
+    35|51|53|54|58|59|60|66|77|80|82|83|90|91) explain_tls "$rc" ;;
+    6)    say "The hostname in $EXSIEM_URL does not resolve from this machine — check the address (--url), or this machine's DNS." ;;
+    7)    say "Nothing is listening at $EXSIEM_URL — check the port, and that ExSIEM is running." ;;
+    28)   say "$EXSIEM_URL did not answer within 45 seconds — a firewall or proxy between this machine and the server is the usual cause." ;;
+    *)    say "Could not reach $EXSIEM_URL (exit $rc)." ;;
+  esac
+  say "Nothing was installed. Fix the above and run this installer again."
+  exit 1
 }
 TRUST_JSON=""
 finish_trust() {
@@ -310,17 +396,25 @@ finish_trust() {
  * certificate instead of leaving curl's own message as the last line.
  */
 function shDownloadRuntime(): string {
-  return `for f in ${RUNTIME_JS.join(" ")}; do
+  // Each file is named as it is fetched: this is the stretch that used to be
+  // silent, and the one an operator most wants to see moving.
+  return `RUNTIME_N=${RUNTIME_JS.length}; RUNTIME_I=0
+for f in ${RUNTIME_JS.join(" ")}; do
+  RUNTIME_I=$((RUNTIME_I + 1))
+  note "[$RUNTIME_I/$RUNTIME_N] $f"
   rc=0; DL "$EXSIEM_URL/downloads/agent/$f" "$INSTALL_DIR/$f" || rc=$?
   if [ "$rc" -ne 0 ]; then
     case "$rc" in
       35|51|53|54|58|59|60|66|77|80|82|83|90|91) explain_tls "$rc" ;;
-      *) echo "Could not download $f from $EXSIEM_URL (exit $rc)." >&2 ;;
+      *) say "Could not download $f from $EXSIEM_URL (exit $rc)." ;;
     esac
     exit 1
   fi
 done
-DL "$EXSIEM_URL/downloads/agent/${RUNTIME_POLICY}" "$INSTALL_DIR/${RUNTIME_POLICY}" || true`;
+note "[policy] ${RUNTIME_POLICY}"
+DL "$EXSIEM_URL/downloads/agent/${RUNTIME_POLICY}" "$INSTALL_DIR/${RUNTIME_POLICY}" \\
+  || note "  (not on this server — configuration assessment runs without a baseline policy)"
+note "all ${RUNTIME_JS.length} files in $INSTALL_DIR"`;
 }
 
 /** Thrown by generateInstaller("windows") when no MSI can be produced. Carries
@@ -497,7 +591,7 @@ function buildLinuxSh(opts: InstallerOpts): GeneratedInstaller {
   const body = `#!/usr/bin/env bash
 # ExSIEM endpoint agent installer (Linux / systemd) for "${shDq(opts.agentName)}"
 set -euo pipefail
-
+${shReporterBlock()}
 ${opts.bootstrap ? `# Credential-free by design: this script is served unauthenticated, so it must
 # never contain a secret. It takes one at run time.
 #
@@ -576,6 +670,36 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 ${shTrustBlock(opts.serverTrust, "linux")}
+
+# The install directory first, so install.log can hold everything said below.
+mkdir -p "$INSTALL_DIR/sca-policies"
+INSTALL_LOG="$INSTALL_DIR/install.log"
+if printf '\\n==== %s  ExSIEM agent ${AGENT_VERSION} install ====\\n' "$(date '+%Y-%m-%d %H:%M:%S')" >> "$INSTALL_LOG" 2>/dev/null; then
+  chmod 600 "$INSTALL_LOG" 2>/dev/null || true
+else
+  INSTALL_LOG=""
+fi
+say "ExSIEM endpoint agent ${AGENT_VERSION} — installing \\"${shDq(opts.agentName)}\\" (Linux / systemd)"
+note "server   $EXSIEM_URL"
+note "folder   $INSTALL_DIR"
+[ -n "$INSTALL_LOG" ] && note "log      $INSTALL_LOG"
+
+step "Checking this machine"
+SD_MARKER="\${EXSIEM_SYSTEMD_MARKER_DIR:-/run/systemd/system}"
+HAS_SYSTEMD=0
+if command -v systemctl >/dev/null 2>&1 && [ -d "$SD_MARKER" ]; then HAS_SYSTEMD=1; fi
+if [ "$HAS_SYSTEMD" = 1 ]; then note "$(uname -s) $(uname -m), systemd"; else note "$(uname -s) $(uname -m), no systemd — the files will be installed but the service cannot be started here"; fi
+if command -v curl >/dev/null 2>&1; then note "downloads with curl"; elif command -v wget >/dev/null 2>&1; then note "downloads with wget (curl not found)"; else say "Neither curl nor wget is installed — install curl and re-run."; exit 1; fi
+case "$EXSIEM_TRUST" in
+  anchor) note "trust    the server certificate this installer carries" ;;
+  pin)    note "trust    the server certificate pinned in this installer (sha256 $(printf '%s' "$EXSIEM_SERVER_PIN" | cut -c1-16)...)" ;;
+  *)      case "$EXSIEM_URL" in https://*) note "trust    public certificate authorities only (this installer carries no certificate for the server)" ;; *) note "trust    none — plain http" ;; esac ;;
+esac
+
+step "Checking the connection to $EXSIEM_URL"
+probe_server
+
+step "Node.js runtime"
 # Ensure a usable Node 18+. Prefer one already on PATH; otherwise download the
 # official prebuilt Node from nodejs.org into the agent dir and use that — the
 # operator no longer has to install Node by hand.
@@ -600,14 +724,14 @@ ensure_node() {
       # directory, so adopting one let any code running as that user replace
       # node and become root at the next service start. Otherwise fall through
       # to the private, checksum-verified copy below.
-      if node_is_root_owned "$(command -v node)"; then NODE_BIN="$(command -v node)"; return; fi
-      echo "Found Node $(node -v) on PATH but it is not root-owned/read-only — installing a private copy for the service." >&2
+      if node_is_root_owned "$(command -v node)"; then NODE_BIN="$(command -v node)"; note "found $NODE_BIN $(node -v), root-owned — using it"; return; fi
+      note "found Node $(node -v) on PATH but it is not root-owned/read-only — installing a private copy for the service"
     else
-      echo "Found Node $(node -v) but the agent needs 18+ — installing a private copy." >&2
+      note "found Node $(node -v) but the agent needs 18+ — installing a private copy"
     fi
   fi
-  if [ -x "$INSTALL_DIR/node/bin/node" ]; then NODE_BIN="$INSTALL_DIR/node/bin/node"; return; fi
-  echo "Node.js not found — downloading a private copy for the agent (ExSIEM server, then nodejs.org)..." >&2
+  if [ -x "$INSTALL_DIR/node/bin/node" ]; then NODE_BIN="$INSTALL_DIR/node/bin/node"; note "using the private copy already at $NODE_BIN ($("$NODE_BIN" -v 2>/dev/null || echo '?'))"; return; fi
+  note "no usable Node.js on this machine — downloading a private copy for the agent (from the ExSIEM server if it has one, else nodejs.org)"
   local nv="${NODE_DIST_VERSION}" arch narch tarball base tmp want got
   arch=$(uname -m)
   case "$arch" in
@@ -616,19 +740,20 @@ ensure_node() {
     armv7l)        narch=armv7l;;
     ppc64le)       narch=ppc64le;;
     s390x)         narch=s390x;;
-    *) echo "No prebuilt Node for architecture '$arch'. Install Node 18+ manually and re-run." >&2; exit 1;;
+    *) say "No prebuilt Node for architecture '$arch'. Install Node 18+ manually and re-run."; exit 1;;
   esac
   tarball="node-$nv-linux-$narch.tar.gz"
   base="https://nodejs.org/dist/$nv"
   tmp="$(mktemp -d)"
-  echo "  -> $tarball" >&2
+  note "$tarball (a 30–45 MB download; progress below)"
   # Prefer the ExSIEM server's self-hosted Node cache (reachable on air-gapped
   # networks), fall back to nodejs.org.
   fetch_node() {
     if DL "$EXSIEM_URL/downloads/node/$1" "$2" 2>/dev/null; then return 0; fi
     PUB_DL "$base/$1" "$2"
   }
-  fetch_node "$tarball" "$tmp/$tarball" || { echo "Failed to download Node ($tarball) from the ExSIEM server or nodejs.org" >&2; exit 1; }
+  with_progress "$tmp/$tarball" fetch_node "$tarball" "$tmp/$tarball" || { say "Failed to download Node ($tarball) from the ExSIEM server or nodejs.org"; exit 1; }
+  note "received $(( $(wc -c < "$tmp/$tarball" 2>/dev/null | tr -d ' ' || echo 0) / 1048576 )) MB"
   # Verify only when sha256sum exists — guard it so a missing tool doesn't abort
   # the install under 'set -e'.
   #
@@ -643,31 +768,36 @@ ensure_node() {
   #     check, which is strictly easier than forging a matching hash.
   if command -v sha256sum >/dev/null 2>&1; then
     fetch_node "SHASUMS256.txt" "$tmp/SHASUMS256.txt" || {
-      echo "Could not fetch SHASUMS256.txt from the ExSIEM server or nodejs.org." >&2
-      echo "Refusing to install an unverified Node runtime that would run as root." >&2
+      say "Could not fetch SHASUMS256.txt from the ExSIEM server or nodejs.org."
+      say "Refusing to install an unverified Node runtime that would run as root."
       exit 1; }
     want=$(awk -v f="$tarball" '$2==f {print $1}' "$tmp/SHASUMS256.txt")
     got=$(sha256sum "$tmp/$tarball" | awk '{print $1}')
     if [ -z "$want" ]; then
-      echo "SHASUMS256.txt carries no entry for $tarball — refusing to install an unverified Node." >&2
+      say "SHASUMS256.txt carries no entry for $tarball — refusing to install an unverified Node."
       exit 1
     fi
     if [ "$want" != "$got" ]; then
-      echo "Node download checksum mismatch — aborting for safety." >&2; exit 1
+      say "Node download checksum mismatch — aborting for safety."; exit 1
     fi
+    note "checksum verified against SHASUMS256.txt"
+  else
+    note "sha256sum is not installed on this machine, so the download was NOT checksum-verified"
   fi
+  note "unpacking to $INSTALL_DIR/node"
   mkdir -p "$INSTALL_DIR/node"
   tar -xzf "$tmp/$tarball" -C "$INSTALL_DIR/node" --strip-components=1
   rm -rf "$tmp"
   NODE_BIN="$INSTALL_DIR/node/bin/node"
-  echo "  Node ready: $("$NODE_BIN" -v)" >&2
+  note "Node ready: $("$NODE_BIN" -v) (private copy)"
 }
 ensure_node
 
-mkdir -p "$INSTALL_DIR/sca-policies"
+step "Downloading the agent (${RUNTIME_JS.length} files from $EXSIEM_URL)"
 finish_trust
 ${shDownloadRuntime()}
 
+step "Configuring and registering the service"
 cat > "$INSTALL_DIR/agent-config.json" <<EOF
 {
   "url": "$EXSIEM_URL",
@@ -676,6 +806,8 @@ cat > "$INSTALL_DIR/agent-config.json" <<EOF
 }
 EOF
 chmod 600 "$INSTALL_DIR/agent-config.json"
+note "wrote $INSTALL_DIR/agent-config.json (${opts.bootstrap ? "$CRED_KIND" : cred.kind}; TLS verification $TLS_VERIFY) — readable by root only"
+[ "$EXSIEM_TRUST" = anchor ] && note "wrote $INSTALL_DIR/server-ca.pem — the agent verifies the server against it"
 
 cat > /etc/systemd/system/exsiem-agent.service <<EOF
 [Unit]
@@ -692,11 +824,43 @@ RestartSec=10
 [Install]
 WantedBy=multi-user.target
 EOF
+note "wrote /etc/systemd/system/exsiem-agent.service (runs $NODE_BIN $INSTALL_DIR/exsiem-agent.js as root; restarts on failure)"
 
-systemctl daemon-reload
-systemctl enable exsiem-agent
-systemctl restart exsiem-agent
-echo "ExSIEM agent installed and started. Check: systemctl status exsiem-agent"
+step "Starting the agent"
+if [ "$HAS_SYSTEMD" = 1 ]; then
+  systemctl daemon-reload
+  if systemctl enable exsiem-agent >/dev/null 2>&1; then note "enabled at boot"; else say "systemctl enable failed — the agent will NOT start at boot"; fi
+  systemctl restart exsiem-agent
+  # Read the state back rather than trust the exit code: "restart" can return
+  # 0 for a unit that has already died.
+  waited=0; state=""
+  while [ "$waited" -lt 15 ]; do
+    state=$(systemctl is-active exsiem-agent 2>/dev/null || true)
+    [ "$state" = "active" ] && break
+    sleep 1; waited=$((waited + 1))
+  done
+  if [ "$state" = "active" ]; then
+    note "systemd: active (running) after \${waited}s"
+    if command -v journalctl >/dev/null 2>&1; then
+      journalctl -u exsiem-agent -n 3 --no-pager -o cat 2>/dev/null | while IFS= read -r l; do note "  │ $l"; done || true
+    fi
+    say ""
+    say "DONE — ExSIEM agent ${AGENT_VERSION} installed and running ($(( SECONDS - INSTALL_T0 ))s)."
+    note "it appears on the Agents page within a minute or two"
+    note "check:   systemctl status exsiem-agent"
+    note "follow:  journalctl -u exsiem-agent -f"
+  else
+    say ""
+    say "INSTALLED, but the agent is NOT running (systemd reports: \${state:-unknown})."
+    note "diagnose:  systemctl status exsiem-agent; journalctl -u exsiem-agent -n 50"
+    exit 1
+  fi
+else
+  say "systemd is not managing this system, so the agent was NOT started."
+  note "start it with your init system, or run:  $NODE_BIN $INSTALL_DIR/exsiem-agent.js"
+  say ""
+  say "ExSIEM agent ${AGENT_VERSION} files installed ($(( SECONDS - INSTALL_T0 ))s); the service was not started (no systemd)."
+fi
 `;
   return { filename: "exsiem-agent-install-linux.sh", contentType: "text/x-shellscript; charset=utf-8", body: Buffer.from(body, "utf8") };
 }
@@ -712,7 +876,7 @@ function buildMacCommand(opts: InstallerOpts): GeneratedInstaller {
 # Double-clicking does not work: a browser saves the file without permission to
 # run, and macOS blocks a downloaded script that is not signed by Apple.
 set -euo pipefail
-
+${shReporterBlock()}
 EXSIEM_CREDENTIAL="${shDq(cred.value)}"
 ${shUrlOverrideBlock(url, "exsiem-agent-install-macos.command")}
 INSTALL_DIR="/opt/exsiem-agent"
@@ -723,6 +887,33 @@ if [ "$(id -u)" -ne 0 ]; then
   exec sudo bash "$0" "$@"
 fi
 ${shTrustBlock(opts.serverTrust, "macos")}
+
+# The install directory first, so install.log can hold everything said below.
+mkdir -p "$INSTALL_DIR/sca-policies"
+INSTALL_LOG="$INSTALL_DIR/install.log"
+if printf '\\n==== %s  ExSIEM agent ${AGENT_VERSION} install ====\\n' "$(date '+%Y-%m-%d %H:%M:%S')" >> "$INSTALL_LOG" 2>/dev/null; then
+  chmod 600 "$INSTALL_LOG" 2>/dev/null || true
+else
+  INSTALL_LOG=""
+fi
+say "ExSIEM endpoint agent ${AGENT_VERSION} — installing \\"${shDq(opts.agentName)}\\" (macOS / launchd)"
+note "server   $EXSIEM_URL"
+note "folder   $INSTALL_DIR"
+[ -n "$INSTALL_LOG" ] && note "log      $INSTALL_LOG"
+
+step "Checking this machine"
+note "$(sw_vers -productName 2>/dev/null || uname -s) $(sw_vers -productVersion 2>/dev/null || uname -r), $(uname -m)"
+command -v curl >/dev/null 2>&1 || { say "curl is required."; exit 1; }
+case "$EXSIEM_TRUST" in
+  anchor) note "trust    the server certificate this installer carries" ;;
+  pin)    note "trust    the server certificate pinned in this installer (sha256 $(printf '%s' "$EXSIEM_SERVER_PIN" | cut -c1-16)...)" ;;
+  *)      case "$EXSIEM_URL" in https://*) note "trust    public certificate authorities only (this installer carries no certificate for the server)" ;; *) note "trust    none — plain http" ;; esac ;;
+esac
+
+step "Checking the connection to $EXSIEM_URL"
+probe_server
+
+step "Node.js runtime"
 # Ensure a usable Node 18+. Prefer one already on PATH; otherwise download the
 # official prebuilt Node for macOS from nodejs.org into the agent dir.
 NODE_BIN=""
@@ -746,60 +937,64 @@ ensure_node() {
       # directory, so adopting one let any code running as that user replace
       # node and become root at the next service start. Otherwise fall through
       # to the private, checksum-verified copy below.
-      if node_is_root_owned "$(command -v node)"; then NODE_BIN="$(command -v node)"; return; fi
-      echo "Found Node $(node -v) on PATH but it is not root-owned/read-only — installing a private copy for the service." >&2
+      if node_is_root_owned "$(command -v node)"; then NODE_BIN="$(command -v node)"; note "found $NODE_BIN $(node -v), root-owned — using it"; return; fi
+      note "found Node $(node -v) on PATH but it is not root-owned/read-only — installing a private copy for the service"
     else
-      echo "Found Node $(node -v) but the agent needs 18+ — installing a private copy." >&2
+      note "found Node $(node -v) but the agent needs 18+ — installing a private copy"
     fi
   fi
-  if [ -x "$INSTALL_DIR/node/bin/node" ]; then NODE_BIN="$INSTALL_DIR/node/bin/node"; return; fi
-  echo "Node.js not found — downloading a private copy for the agent (nodejs.org)..." >&2
+  if [ -x "$INSTALL_DIR/node/bin/node" ]; then NODE_BIN="$INSTALL_DIR/node/bin/node"; note "using the private copy already at $NODE_BIN ($("$NODE_BIN" -v 2>/dev/null || echo '?'))"; return; fi
+  note "no usable Node.js on this machine — downloading a private copy for the agent (from the ExSIEM server if it has one, else nodejs.org)"
   local nv="${NODE_DIST_VERSION}" arch narch tarball base tmp want got
   arch=$(uname -m)
   case "$arch" in
     arm64)  narch=arm64;;
     x86_64) narch=x64;;
-    *) echo "No prebuilt Node for architecture '$arch'. Install Node 18+ (e.g. 'brew install node') and re-run." >&2; exit 1;;
+    *) say "No prebuilt Node for architecture '$arch'. Install Node 18+ (e.g. 'brew install node') and re-run."; exit 1;;
   esac
   tarball="node-$nv-darwin-$narch.tar.gz"
   base="https://nodejs.org/dist/$nv"
   tmp="$(mktemp -d)"
-  echo "  -> $tarball" >&2
+  note "$tarball (a 30–45 MB download; progress below)"
   # Prefer the ExSIEM server's self-hosted Node cache (reachable on air-gapped
   # networks), fall back to nodejs.org.
   fetch_node() {
     if DL "$EXSIEM_URL/downloads/node/$1" "$2" 2>/dev/null; then return 0; fi
     PUB_DL "$base/$1" "$2"
   }
-  fetch_node "$tarball" "$tmp/$tarball" || { echo "Failed to download Node ($tarball) from the ExSIEM server or nodejs.org" >&2; exit 1; }
+  with_progress "$tmp/$tarball" fetch_node "$tarball" "$tmp/$tarball" || { say "Failed to download Node ($tarball) from the ExSIEM server or nodejs.org"; exit 1; }
+  note "received $(( $(wc -c < "$tmp/$tarball" 2>/dev/null | tr -d ' ' || echo 0) / 1048576 )) MB"
   # Fails closed on all three of: no checksum file, no entry for this tarball,
   # and a mismatch. See the Linux builder for why an empty $want was the easier
   # attack than forging a hash.
   fetch_node "SHASUMS256.txt" "$tmp/SHASUMS256.txt" || {
-    echo "Could not fetch SHASUMS256.txt from the ExSIEM server or nodejs.org." >&2
-    echo "Refusing to install an unverified Node runtime that would run as root." >&2
+    say "Could not fetch SHASUMS256.txt from the ExSIEM server or nodejs.org."
+    say "Refusing to install an unverified Node runtime that would run as root."
     exit 1; }
   want=$(awk -v f="$tarball" '$2==f {print $1}' "$tmp/SHASUMS256.txt")
   got=$(shasum -a 256 "$tmp/$tarball" | awk '{print $1}')
   if [ -z "$want" ]; then
-    echo "SHASUMS256.txt carries no entry for $tarball — refusing to install an unverified Node." >&2
+    say "SHASUMS256.txt carries no entry for $tarball — refusing to install an unverified Node."
     exit 1
   fi
   if [ "$want" != "$got" ]; then
-    echo "Node download checksum mismatch — aborting for safety." >&2; exit 1
+    say "Node download checksum mismatch — aborting for safety."; exit 1
   fi
+  note "checksum verified against SHASUMS256.txt"
+  note "unpacking to $INSTALL_DIR/node"
   mkdir -p "$INSTALL_DIR/node"
   tar -xzf "$tmp/$tarball" -C "$INSTALL_DIR/node" --strip-components=1
   rm -rf "$tmp"
   NODE_BIN="$INSTALL_DIR/node/bin/node"
-  echo "  Node ready: $("$NODE_BIN" -v)" >&2
+  note "Node ready: $("$NODE_BIN" -v) (private copy)"
 }
 ensure_node
 
-mkdir -p "$INSTALL_DIR/sca-policies"
+step "Downloading the agent (${RUNTIME_JS.length} files from $EXSIEM_URL)"
 finish_trust
 ${shDownloadRuntime()}
 
+step "Configuring and registering the launchd daemon"
 cat > "$INSTALL_DIR/agent-config.json" <<EOF
 {
   "url": "$EXSIEM_URL",
@@ -808,6 +1003,8 @@ cat > "$INSTALL_DIR/agent-config.json" <<EOF
 }
 EOF
 chmod 600 "$INSTALL_DIR/agent-config.json"
+note "wrote $INSTALL_DIR/agent-config.json (${cred.kind}; TLS verification $TLS_VERIFY) — readable by root only"
+[ "$EXSIEM_TRUST" = anchor ] && note "wrote $INSTALL_DIR/server-ca.pem — the agent verifies the server against it"
 
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -823,10 +1020,28 @@ cat > "$PLIST" <<EOF
 </dict>
 </plist>
 EOF
+note "wrote $PLIST (com.exsiem.agent: runs $NODE_BIN at boot, kept alive)"
 
+step "Starting the agent"
 launchctl unload "$PLIST" 2>/dev/null || true
 launchctl load "$PLIST"
-echo "ExSIEM agent installed and started (launchd: com.exsiem.agent)."
+note "launchd loaded com.exsiem.agent"
+# launchctl list prints "PID Status Label"; a number in the first column is
+# the agent running. Checked briefly — launchd may need a moment.
+waited=0; agent_pid=""
+while [ "$waited" -lt 5 ]; do
+  agent_pid=$(launchctl list 2>/dev/null | awk '$3 == "com.exsiem.agent" && $1 != "-" { print $1 }' || true)
+  [ -n "$agent_pid" ] && break
+  sleep 1; waited=$((waited + 1))
+done
+say ""
+if [ -n "$agent_pid" ]; then
+  say "DONE — ExSIEM agent ${AGENT_VERSION} installed and running as pid $agent_pid ($(( SECONDS - INSTALL_T0 ))s)."
+else
+  say "DONE — ExSIEM agent ${AGENT_VERSION} installed and loaded by launchd ($(( SECONDS - INSTALL_T0 ))s); it has not reported a pid yet."
+fi
+note "it appears on the Agents page within a minute or two"
+note "check:  sudo launchctl list | grep com.exsiem.agent"
 `;
   return { filename: "exsiem-agent-install-macos.command", contentType: "text/x-shellscript; charset=utf-8", body: Buffer.from(body, "utf8") };
 }
@@ -850,6 +1065,34 @@ param(
   [string]$Url = "${psDq(url)}"
 )
 $ErrorActionPreference = "Stop"
+
+# -- Saying what is happening ---------------------------------------------------
+# An installer that downloads a Node runtime and twenty files and prints three
+# lines in total is indistinguishable from one that has hung. Every step is
+# announced below, and everything said is written to install.log beside the
+# agent at the end - on failure too, naming the step that failed.
+$script:ExsiemLog = New-Object System.Collections.Generic.List[string]
+$script:ExsiemStep = 0
+$ExsiemSteps = 6
+$ExsiemStarted = Get-Date
+function Say([string]$line) { [void]$script:ExsiemLog.Add($line); Write-Host $line }
+function Note([string]$line) { Say ("      " + $line) }
+function Step([string]$title) { $script:ExsiemStep++; Say ""; Say ("[" + $script:ExsiemStep + "/" + $ExsiemSteps + "] " + $title) }
+function Write-InstallLog {
+  try {
+    if ($InstallDir -and (Test-Path -LiteralPath $InstallDir)) {
+      $stamp = "==== " + (Get-Date -Format "yyyy-MM-dd HH:mm:ss") + "  ExSIEM agent ${AGENT_VERSION} install ===="
+      [System.IO.File]::AppendAllText((Join-Path $InstallDir "install.log"), ($stamp + "\`r\`n" + ($script:ExsiemLog -join "\`r\`n") + "\`r\`n"), (New-Object System.Text.UTF8Encoding $false))
+    }
+  } catch { }
+}
+trap {
+  Say ""
+  Say ("ExSIEM agent install FAILED at step " + $script:ExsiemStep + "/" + $ExsiemSteps + ": " + $_.Exception.Message)
+  Say "Fix the cause above and run this installer again - it is safe to re-run."
+  Write-InstallLog
+  exit 1
+}
 
 # Windows Server 2016 and older Windows 10 builds run PowerShell 5.1, whose
 # .NET default negotiates only TLS 1.0/1.1 — so Invoke-WebRequest to a modern
@@ -1021,7 +1264,40 @@ function Initialize-SecureInstallDir($path) {
     }
   }
 }
+Say "ExSIEM endpoint agent ${AGENT_VERSION} - installing '${psDq(opts.agentName)}' (Windows / scheduled task)"
+Note "server   $ExsiemUrl"
+Note "folder   $InstallDir"
+
+Step "Checking this machine"
+$ExsiemIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$ExsiemIsAdmin = (New-Object Security.Principal.WindowsPrincipal($ExsiemIdentity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $ExsiemIsAdmin) {
+  throw "this installer needs an elevated PowerShell (right-click PowerShell, Run as administrator): it writes $InstallDir and registers a task that runs as SYSTEM."
+}
+Note ("Windows " + [Environment]::OSVersion.Version.ToString() + ", PowerShell " + $PSVersionTable.PSVersion.ToString() + ", " + $env:PROCESSOR_ARCHITECTURE + ", running as " + $ExsiemIdentity.Name)
+if ($global:ExsiemAnchors.Count -gt 0) { Note "trust    the server certificate this installer carries" }
+elseif ($global:ExsiemPin) { Note ("trust    the server certificate pinned in this installer (sha256 " + $global:ExsiemPin.Substring(0, 16) + "...)") }
+elseif ($ExsiemHttps) { Note "trust    certificates Windows already trusts (this installer carries none for the server)" }
+else { Note "trust    none - plain http" }
+
+# BEFORE anything is written: a wrong address or a changed certificate leaves
+# the machine untouched and is named here, instead of surfacing as a failed
+# download later or as an agent that installs and then reports nothing.
+Step "Checking the connection to $ExsiemUrl"
+try {
+  $ExsiemHealth = Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/api/health" -TimeoutSec 45
+  Note ("reached - ExSIEM answered (HTTP " + $ExsiemHealth.StatusCode + ")")
+} catch {
+  if ($_.Exception.Response) {
+    Note ("reached - but $ExsiemUrl/api/health answered an HTTP error (" + $_.Exception.Message + "); is that address really an ExSIEM server? Continuing.")
+  } else {
+    throw ("could not reach $ExsiemUrl from this machine: " + $_.Exception.Message + " Nothing was installed. Check the address (-Url), DNS, firewall or proxy, then run this installer again.")
+  }
+}
+
+Step "Securing the install folder $InstallDir"
 Initialize-SecureInstallDir $InstallDir
+Note "access   SYSTEM and Administrators only, read back from the folder's DACL"
 
 # Ensure a usable Node 18+. Prefer one already on PATH; otherwise download the
 # official prebuilt Node for Windows from nodejs.org into the install dir and
@@ -1040,17 +1316,17 @@ function Ensure-Node {
         $trusted = @($env:ProgramFiles, \${env:ProgramFiles(x86)}, $env:SystemRoot) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\\') + '\\' }
         $inTrusted = $false
         foreach ($t in $trusted) { if ($src.StartsWith($t, [System.StringComparison]::OrdinalIgnoreCase)) { $inTrusted = $true } }
-        if ($inTrusted) { return $src }
-        Write-Host "Found Node v$ver at $src but it is outside Program Files/Windows — installing a private copy for the SYSTEM task."
+        if ($inTrusted) { Note ("found Node v" + $ver + " at " + $src + " - using it"); return $src }
+        Note "found Node v$ver at $src but it is outside Program Files/Windows - installing a private copy for the SYSTEM task"
       } else {
-        Write-Host "Found Node v$ver but the agent needs 18+ — installing a private copy."
+        Note "found Node v$ver but the agent needs 18+ - installing a private copy"
       }
     } catch { }
   }
   $localNode = Join-Path $InstallDir "node\\node.exe"
-  if (Test-Path $localNode) { return $localNode }
+  if (Test-Path $localNode) { Note ("using the private copy already at " + $localNode); return $localNode }
 
-  Write-Host "Node.js not found — downloading a private copy for the agent (nodejs.org)..."
+  Note "no usable Node.js on this machine - downloading a private copy for the agent (from the ExSIEM server if it has one, else nodejs.org)"
   switch ($env:PROCESSOR_ARCHITECTURE) {
     "AMD64" { $narch = "x64" }
     "ARM64" { $narch = "arm64" }
@@ -1059,6 +1335,7 @@ function Ensure-Node {
   }
   $nv = "${NODE_DIST_VERSION}"
   $zip = "node-$nv-win-$narch.zip"
+  Note "$zip (about 30 MB; PowerShell shows the download's progress)"
   $base = "https://nodejs.org/dist/$nv"
   $tmp = Join-Path $env:TEMP ("exsiem-node-" + [System.Guid]::NewGuid().ToString())
   New-Item -ItemType Directory -Force -Path $tmp | Out-Null
@@ -1093,6 +1370,8 @@ function Ensure-Node {
   if ($wantHash.ToLower() -ne $gotHash.ToLower()) {
     throw "Node download checksum mismatch — aborting for safety."
   }
+  Note "checksum verified against SHASUMS256.txt"
+  Note ("unpacking to " + (Join-Path $InstallDir "node"))
   $unzip = Join-Path $InstallDir "node-tmp"
   if (Test-Path $unzip) { Remove-Item -Recurse -Force $unzip }
   Expand-Archive -Path "$tmp\\$zip" -DestinationPath $unzip -Force
@@ -1102,20 +1381,33 @@ function Ensure-Node {
   Move-Item -Force $extracted $target
   Remove-Item -Recurse -Force $unzip
   Remove-Item -Recurse -Force $tmp
-  Write-Host ("  Node ready: " + (& (Join-Path $target "node.exe") -v))
+  Note ("Node ready: " + (& (Join-Path $target "node.exe") -v) + " (private copy)")
   return (Join-Path $InstallDir "node\\node.exe")
 }
+Step "Node.js runtime"
 $nodePath = Ensure-Node
+Note ("using " + $nodePath)
 
+Step "Downloading the agent (${RUNTIME_JS.length} files from $ExsiemUrl)"
 New-Item -ItemType Directory -Force -Path "$InstallDir\\sca-policies" | Out-Null
 # -UseBasicParsing: required on Server Core / freshly-imaged hosts where the IE
 # engine Invoke-WebRequest otherwise depends on has never been initialized (it
 # is the default and harmless on Windows 10/11 and Server 2019+).
-foreach ($f in @(${RUNTIME_JS.map((f) => JSON.stringify(f)).join(", ")})) {
+# Each file is named as it is fetched: this is the stretch that used to be
+# silent, and the one an operator most wants to see moving.
+$ExsiemFiles = @(${RUNTIME_JS.map((f) => JSON.stringify(f)).join(", ")})
+$ExsiemI = 0
+foreach ($f in @($ExsiemFiles)) {
+  $ExsiemI++
+  Note ("[" + $ExsiemI + "/" + $ExsiemFiles.Count + "] " + $f)
   Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/downloads/agent/$f" -OutFile "$InstallDir\\$f"
 }
-try { Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/downloads/agent/${RUNTIME_POLICY_WINDOWS}" -OutFile "$InstallDir\\${RUNTIME_POLICY_WINDOWS.replace("/", "\\")}" } catch {}
+Note "[policy] ${RUNTIME_POLICY_WINDOWS}"
+try { Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/downloads/agent/${RUNTIME_POLICY_WINDOWS}" -OutFile "$InstallDir\\${RUNTIME_POLICY_WINDOWS.replace("/", "\\")}" }
+catch { Note "  (not on this server - configuration assessment runs without a baseline policy)" }
+Note ("all " + $ExsiemFiles.Count + " files in " + $InstallDir)
 
+Step "Configuring and registering the scheduled task"
 $cfg = @{ url = $ExsiemUrl; ${cred.kind} = $ExsiemCredential; tlsVerify = $ExsiemTlsVerify${signingKeyPsEntry()} }
 # The carried CA, where the agent reads it: the server's certificate plus the
 # roots compiled into the agent's Node, so a later move to a public certificate
@@ -1128,6 +1420,7 @@ if ($global:ExsiemAnchors.Count -gt 0) {
   $roots = (& $nodePath -e "process.stdout.write(require('tls').rootCertificates.join('\\n'))") -join "\`n"
   [System.IO.File]::WriteAllText($caFile, (($pems + $roots) -join "\`n") + "\`n", (New-Object System.Text.UTF8Encoding $false))
   $cfg.serverCaPath = $caFile
+  Note ("wrote " + $caFile + " - the agent verifies the server against it")
 } elseif (Test-Path -LiteralPath $caFile) {
   Remove-Item -LiteralPath $caFile -Force
 }
@@ -1141,6 +1434,7 @@ $config = $cfg | ConvertTo-Json
 # JSON.parse in the agent refused the file, and every host this script set up
 # exited "EXSIEM_URL is required" and never registered.
 [System.IO.File]::WriteAllText("$InstallDir\\agent-config.json", $config, (New-Object System.Text.UTF8Encoding $false))
+Note "wrote $InstallDir\\agent-config.json (${cred.kind}; TLS verification $ExsiemTlsVerify) - readable by SYSTEM and Administrators only"
 
 $action = New-ScheduledTaskAction -Execute $nodePath -Argument "$InstallDir\\exsiem-agent.js" -WorkingDirectory $InstallDir
 $trigger = New-ScheduledTaskTrigger -AtStartup
@@ -1153,8 +1447,40 @@ $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccou
 #  - RestartCount/Interval → auto-recover from a crash without a reboot.
 $settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName "ExSIEM Agent" -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+Note "registered scheduled task 'ExSIEM Agent' (SYSTEM, at startup, restarts on failure, no 72-hour limit)"
+
+Step "Starting the agent"
 Start-ScheduledTask -TaskName "ExSIEM Agent"
-Write-Host "ExSIEM agent installed and started (scheduled task 'ExSIEM Agent')."
+# Read the task's state back rather than trust Start-ScheduledTask: the
+# scheduler accepting a task is not the agent running. Up to 20 seconds, saying
+# so every few, because twenty silent seconds here is the stall this file
+# exists to prevent.
+$ExsiemDeadline = (Get-Date).AddSeconds(20)
+$ExsiemState = ""
+$ExsiemPolls = 0
+while ((Get-Date) -lt $ExsiemDeadline) {
+  $ExsiemState = [string](Get-ScheduledTask -TaskName "ExSIEM Agent" -ErrorAction SilentlyContinue).State
+  if ($ExsiemState -eq "Running") { break }
+  $ExsiemPolls++
+  if ($ExsiemPolls % 3 -eq 0) { Note ("still waiting (" + [int]((Get-Date) - $ExsiemStarted).TotalSeconds + "s) - task state " + $ExsiemState) }
+  Start-Sleep -Seconds 2
+}
+$ExsiemTook = [int]((Get-Date) - $ExsiemStarted).TotalSeconds
+if ($ExsiemState -eq "Running") {
+  Note "scheduled task 'ExSIEM Agent': Running"
+  Say ""
+  Say ("DONE - ExSIEM agent ${AGENT_VERSION} installed and running (" + $ExsiemTook + "s).")
+  Note "it appears on the Agents page within a minute or two"
+  Note "check:  Get-ScheduledTask 'ExSIEM Agent' | Select-Object State; Get-ScheduledTaskInfo 'ExSIEM Agent'"
+  Write-InstallLog
+} else {
+  Say ""
+  Say ("INSTALLED, but the scheduled task is not running (state: " + $ExsiemState + ", after " + $ExsiemTook + "s).")
+  Note "diagnose:  Get-ScheduledTaskInfo 'ExSIEM Agent' (LastTaskResult), then run the agent by hand to see its output:"
+  Note ("           & '" + $nodePath + "' '" + $InstallDir + "\\exsiem-agent.js'")
+  Write-InstallLog
+  exit 1
+}
 `;
   return { filename: installerFilename("windows-ps1"), contentType: "application/octet-stream", body: windowsPowerShellText(body) };
 }
@@ -1318,6 +1644,7 @@ function buildDeb(opts: InstallerOpts, runtimeFiles: RuntimeFile[]): GeneratedIn
 set -e
 CONFIG="/opt/exsiem-agent/agent-config.json"
 chmod 600 "$CONFIG" 2>/dev/null || true
+echo "ExSIEM agent: files unpacked to /opt/exsiem-agent"
 cat > /etc/systemd/system/exsiem-agent.service <<EOF
 [Unit]
 Description=ExSIEM Endpoint Agent
@@ -1333,6 +1660,7 @@ RestartSec=10
 [Install]
 WantedBy=multi-user.target
 EOF
+echo "ExSIEM agent: wrote /etc/systemd/system/exsiem-agent.service"
 # ── Activation ───────────────────────────────────────────────────────────────
 # Every step used to end in "|| true" and the script ended in "exit 0", so dpkg
 # reported a clean install even when daemon-reload, enable and restart had ALL
@@ -1360,6 +1688,7 @@ if ! command -v systemctl >/dev/null 2>&1 || [ ! -d "$SD_MARKER" ]; then
   exit 0
 fi
 
+echo "ExSIEM agent: enabling and starting the service..."
 activation_failed=0
 systemctl daemon-reload   || { echo "ExSIEM agent: systemctl daemon-reload FAILED" >&2; activation_failed=1; }
 systemctl enable exsiem-agent  || { echo "ExSIEM agent: systemctl enable FAILED — the agent will NOT start at boot" >&2; activation_failed=1; }

@@ -8348,6 +8348,22 @@ lines of the agent's own `agent.log` (the task has no console, so that log is
 where a rejected key or certificate now shows up). A failed install says so in
 words, leaves nothing running, and exits non-zero.
 
+**Every installer says what it is doing.** The `.exe`, the PowerShell script and
+the Linux and macOS scripts announce six numbered steps as they run — checking
+the machine, checking the connection to the server *before anything is written*,
+the Node runtime (which one it found, or how much of the download has arrived),
+downloading the agent with each file named, configuration and service
+registration with each file it wrote, and starting the agent — and then read the
+service's state back rather than assume it started, ending with `DONE`, the
+version and how long it took. Everything said is also appended to `install.log`
+beside the agent (`/opt/exsiem-agent/install.log`, `C:\ExSIEM-Agent\install.log`,
+or next to `ExSIEMAgent.exe`), so a window that closed still left a record, and a
+failure names the step it died at. Before this the scripts downloaded a Node
+runtime and forty-odd files behind `curl -s` and printed nothing in between,
+which on a slow link was indistinguishable from a hang. The `.msi` and the `.pkg`
+are driven by Windows Installer and Apple's Installer, whose own progress bars
+are all they show; the `.pkg` writes the same step log to `/var/log/install.log`.
+
 **Re-downloading replaces the key.** The key is minted at download time and
 never stored readable, so a new installer for an agent that is already
 connected cuts the running copy off until the new file is run there. The dialog
