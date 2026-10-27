@@ -71,6 +71,13 @@ export const ACTION_SURFACE: Record<string, ExecutionSurface> = {
   tag_entity: "local",
   set_variable: "local",
   wait: "local",
+  // The AI steps ask the tenant's ASSIGNED model and write their verdict to the
+  // run, the audit trail and the offense timeline — this install's own data.
+  // Which endpoint answers is the AI harness's decision (its assignment, ACL
+  // and budget), the same path every other AI feature in the product takes,
+  // not a third-party system this playbook reaches for on its own.
+  ai_triage: "local",
+  ai_investigate: "local",
 };
 
 /**

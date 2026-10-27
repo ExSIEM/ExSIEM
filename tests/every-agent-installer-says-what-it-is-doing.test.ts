@@ -49,7 +49,7 @@ async function main() {
   const files = RUNTIME_JS.map((name: string) => ({ name, content: Buffer.from("x") }));
   const gen = (os: string, o: Record<string, unknown> = base) => generateInstaller(os as never, o as never, files as never).body.toString("utf8");
   const linux = gen("linux"), boot = gen("linux", { agentName: "fleet", bootstrap: true, baseUrl: base.baseUrl });
-  const mac = gen("macos"), ps1 = gen("windows-ps1").replace(/^﻿/, "");
+  const mac = gen("macos"), ps1 = gen("windows-ps1").replace(/^\uFEFF/, "");
   const sea = readFileSync(join(ROOT, "agent", "exsiem-agent-sea.js"), "utf8");
 
   const work = mkdtempSync(join(tmpdir(), "exsiem-installer-voice-"));

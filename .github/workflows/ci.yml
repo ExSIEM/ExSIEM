@@ -2524,6 +2524,12 @@ jobs:
         run: npx tsx tests/custom-parser-tenant-stats.test.ts
       - name: AI SOAR playbook generation validation (catalog grounded in engine, run_script never AI-authored, containment forces approval)
         run: npx tsx tests/soar-ai-playbook-generation.test.ts
+      # ai_triage / ai_investigate: a playbook can ask the AI for a verdict, and the
+      # AI can only ever answer. Evidence through read-only actions only, no grant
+      # for the investigator, low confidence = human review, bad answers are not
+      # guesses, every verdict audited. Runs the steps against a scripted model.
+      - name: SOAR AI steps decide and never act (ai_triage verdict and threshold, ai_investigate with no capability grant, audit trail)
+        run: npx tsx tests/soar-ai-triage-step.test.ts
       - name: SOAR cancelled run counts neither success nor failure (per-playbook counters agree with /api/soar/metrics)
         run: npx tsx tests/soar-cancel-metrics.test.ts
       - name: SOAR /check-triggers honors playbook cooldown (same predicate + status set as the auto-trigger path)

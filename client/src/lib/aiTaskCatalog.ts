@@ -480,10 +480,10 @@ ${DEFER}`,
     phase: "SOC & Triage",
     controls: "AI first-pass triage and categorisation of incoming alerts.",
     details:
-      "Intended as a generic first-pass alert triage and categorisation step. NOTE: no code path requests this task type today — alert triage runs through the severity-banded `threat_analysis_*` tasks and the case triage score, which is computed, not modelled. An assignment here saves and health-tests, but nothing calls it yet.",
+      "First-pass alert triage. The SOAR `ai_triage` playbook step requests this task: it gathers the trigger, the recent logs around its entities, local threat intel, BLADE anomalies and MITRE matches, and asks the model assigned here for one structured verdict (true_positive, false_positive or needs_human with a confidence) that the playbook branches on. The step decides and never acts; a confidence below the step's threshold is always human review.",
     unassigned:
-      "Triage runs on the computed case triage score and the threat_analysis_* tasks — which is what runs regardless today.",
-    routed: false,
+      "Every ai_triage playbook step answers needs_human (human_review) until a model is assigned here, so playbooks keep running but nothing is auto-decided. Alert scoring elsewhere still runs on the threat_analysis_* tasks.",
+    routed: true,
     templates: [
       {
         name: "Alert Triage (recommended)",

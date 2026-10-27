@@ -158,6 +158,8 @@ const actionTypes = [
   { value: "enrichment", label: "Enrichment Lookup", icon: Settings },
   { value: "wait", label: "Wait/Delay", icon: Clock },
   { value: "condition", label: "Conditional Branch", icon: GitBranch },
+  { value: "ai_triage", label: "AI Triage (verdict to branch on)", icon: Sparkles },
+  { value: "ai_investigate", label: "AI Investigate (report)", icon: Sparkles },
 ];
 
 const playbookCategories = [
@@ -756,6 +758,93 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                     }
                     className="text-sm"
                   />
+                </div>
+              )}
+
+              {selectedStep.actionType === "ai_triage" && (
+                <>
+                  <div className="space-y-2">
+                    <Label className="text-xs text-muted-foreground">Confidence threshold (0.5 to 1)</Label>
+                    <Input
+                      type="number"
+                      step="0.05"
+                      min={0.5}
+                      max={1}
+                      value={(selectedStep.actionConfig?.confidenceThreshold as number | string) ?? 0.85}
+                      onChange={(e) =>
+                        updateStep({
+                          ...selectedStep,
+                          actionConfig: { ...selectedStep.actionConfig, confidenceThreshold: e.target.value === "" ? undefined : Number(e.target.value) },
+                        })
+                      }
+                      className="text-sm"
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      Below this the decision is <code>human_review</code>. Later steps branch on{" "}
+                      <code>triage.decision</code> (auto_true_positive, auto_false_positive, human_review) and may use{" "}
+                      <code>{"{{triage.summary}}"}</code>, <code>{"{{triage.confidence}}"}</code>, <code>{"{{triage.severity}}"}</code>.
+                    </p>
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-xs text-muted-foreground">When the AI is not confident</Label>
+                    <Select
+                      value={(selectedStep.actionConfig?.onLowConfidence as string) ?? "continue"}
+                      onValueChange={(v) =>
+                        updateStep({ ...selectedStep, actionConfig: { ...selectedStep.actionConfig, onLowConfidence: v } })
+                      }
+                    >
+                      <SelectTrigger className="text-sm">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="continue">Continue and let a condition branch on the decision</SelectItem>
+                        <SelectItem value="end">End the playbook here</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-xs text-muted-foreground">Guidance for the model (optional)</Label>
+                    <Textarea
+                      placeholder="e.g. Vulnerability scans from 10.9.0.0/16 run nightly and are expected."
+                      value={(selectedStep.actionConfig?.instructions as string) ?? ""}
+                      onChange={(e) =>
+                        updateStep({
+                          ...selectedStep,
+                          actionConfig: { ...selectedStep.actionConfig, instructions: e.target.value },
+                        })
+                      }
+                      className="text-sm resize-none"
+                      rows={3}
+                    />
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    Reads only: the trigger, the last 24 hours of logs around its entities, local threat intel, BLADE anomalies and
+                    MITRE matches. The verdict changes nothing by itself; block, isolate and disable steps you add after a condition
+                    keep their approval gate. Routed by the <strong>triage</strong> task on AI Task Assignments.
+                  </p>
+                </>
+              )}
+
+              {selectedStep.actionType === "ai_investigate" && (
+                <div className="space-y-2">
+                  <Label className="text-xs text-muted-foreground">Question (optional)</Label>
+                  <Textarea
+                    placeholder="Defaults to: what happened, is it a true positive, what is the blast radius, what response is recommended?"
+                    value={(selectedStep.actionConfig?.question as string) ?? ""}
+                    onChange={(e) =>
+                      updateStep({
+                        ...selectedStep,
+                        actionConfig: { ...selectedStep.actionConfig, question: e.target.value },
+                      })
+                    }
+                    className="text-sm resize-none"
+                    rows={3}
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    Runs the AI investigator with read-only actions and attaches its report as{" "}
+                    <code>investigation.summary</code> and <code>investigation.report</code>. A response action it proposes is
+                    recorded under <code>investigation.proposedActions</code>, never executed from here.
+                  </p>
                 </div>
               )}
 

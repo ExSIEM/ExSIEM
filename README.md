@@ -9129,8 +9129,57 @@ Docker, Kubernetes (API server/audit), AWS ECS, GitLab, GitHub Actions, Jenkins,
 | `create_ticket` | Create an offense or ticket |
 | `condition` | Evaluate condition and branch execution |
 | `wait` | Pause execution for a specified duration |
+| `ai_triage` | Ask the assigned AI model for a structured verdict on the trigger (true positive, false positive, or needs a human) with a confidence, and branch on it |
+| `ai_investigate` | Run the AI investigator read-only against the trigger and attach its report |
 
 Variable interpolation: use `{{triggerData.sourceIp}}`, `{{step_1_output.userId}}` in any config field.
+
+### AI triage inside a playbook
+
+`ai_triage` gathers what a triage analyst would pull for the triggering alert or
+offense (the record itself, the last 24 hours of logs around its source IP, user
+and host, local threat intelligence, BLADE anomalies and profile, MITRE ATT&CK
+matches) and asks the model assigned to the **triage** task on the AI Task
+Assignments page for one structured verdict. The step's output, also available
+as `{{triage.*}}`, carries `verdict` (`true_positive`, `false_positive`,
+`needs_human`), `confidence`, `severity`, `summary`, `reasoning`,
+`recommendedActions`, `indicators`, and the `decision` the playbook branches on:
+`auto_true_positive`, `auto_false_positive` or `human_review`. A confidence
+below the step's threshold (default 0.85, floor 0.5) is always `human_review`;
+it is never rounded up. With no model assigned to the task every verdict is
+`needs_human`, so playbooks keep running and nothing is auto-decided.
+
+**The AI decides; it never acts.** The step holds no capability to block,
+isolate or disable, the verdict changes nothing by itself, and the playbook's
+own containment steps keep their approval gate and protected-target list. That
+is the only shape in which a model that reads attacker-controlled log text
+belongs in a response playbook: the text can steer what the model says, and the
+engine, not the model, decides what runs on that. The model is told the
+evidence is data, not instructions, and the engine would ignore it if it were
+not. Every verdict is written to the security audit trail
+(`ai_triage_verdict`, with the model that produced it) and to the offense
+timeline when the trigger is an offense.
+
+```json
+[
+  { "name": "Triage with AI", "actionType": "ai_triage",
+    "actionConfig": { "confidenceThreshold": 0.9, "instructions": "Vulnerability scans from 10.9.0.0/16 run nightly and are expected." } },
+  { "name": "Confirmed?", "actionType": "condition",
+    "actionConfig": { "condition": "triage.decision == auto_true_positive", "trueAction": "continue", "falseAction": "skip_next" } },
+  { "name": "Block the source", "actionType": "block_ip",
+    "actionConfig": { "ip": "{{triggerData.sourceIp}}", "reason": "{{triage.summary}}" } },
+  { "name": "Tell the SOC", "actionType": "send_notification",
+    "actionConfig": { "channelName": "soc", "message": "AI triage: {{triage.verdict}} ({{triage.confidence}}) — {{triage.summary}}" } }
+]
+```
+
+`ai_investigate` runs the full AI investigator for the trigger with read-only
+actions and attaches its report to the step output (and `{{investigation.*}}`);
+a response action the planner names is recorded under `proposedActions`, not
+executed. Both steps are in the AI playbook generator's catalogue, so "triage
+this with AI and block only when it is confident" produces exactly the shape
+above. Both default to a longer step timeout (3 and 5 minutes) because a model
+call does not fit the engine's 30-second default.
 
 ---
 

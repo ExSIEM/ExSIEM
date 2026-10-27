@@ -1017,3 +1017,21 @@ function buildFallbackReport(query: string, results: ActionResult[]): string {
 }
 
 export function getAvailableActions() { return ACTION_CATALOG(); }
+
+/**
+ * Run ONE catalogue action that cannot change the world. A side-effecting action
+ * is refused BY NAME, before any parameter is looked at, so a caller that holds
+ * no capability grant — the SOAR ai_triage step gathering evidence — has no path
+ * to one. Everything else is the same executor the investigator runs.
+ */
+export async function runReadOnlyAction(name: string, params: Record<string, any>, ctx: InvestigationContext): Promise<ActionResult> {
+  const def = actions.get(name);
+  if (!def) throw new Error(`unknown investigator action: ${name}`);
+  if (def.sideEffect) throw new Error(`"${name}" changes the world and is not available as a read-only action`);
+  return def.execute(params ?? {}, ctx);
+}
+
+/** The catalogue actions that only read. */
+export function readOnlyActionNames(): string[] {
+  return [...actions.values()].filter((d) => !d.sideEffect).map((d) => d.name);
+}

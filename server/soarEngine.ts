@@ -31,6 +31,9 @@ function isAllowedSoarUrl(raw: string): Promise<boolean> {
  *   - collect_evidence: Gathers log evidence for a host/IP into context
  *   - tag_entity: Adds a tag label to an alert or offense
  *   - rate_limit: Records a rate-limit action for an IP (soft block)
+ *   - ai_triage: Asks the assigned AI model for a structured verdict on the
+ *     trigger (true/false positive/needs a human) to branch on — decides, never acts
+ *   - ai_investigate: Runs the AI investigator read-only and attaches its report
  *
  * Triggered by: manual, alert_based, offense_based, scheduled
  *
@@ -50,6 +53,9 @@ import { resolveCaseIdForSoarTrigger, recordPlaybookRunOnCase, createCaseFromSoa
 import { findOrCreateOffenseByTitle } from "./offenseTitleStitch";
 import { isActionAllowed, parseStoredPolicy, refusalReason, surfaceOf } from "./soarExecutionSurface";
 import { creditAnalystAction } from "./socGamificationRoutes";
+// The AI steps live in server/soarAiSteps.ts and are imported where they run:
+// that module reaches the investigator, which reaches back into this engine for
+// run_playbook, and a static import here would close that cycle.
 
 // ── Playbook-step action_config secret hygiene ───────────────────────────────
 // A step's action_config (jsonb) routinely carries live secrets — a ticketing/IdP
@@ -1212,6 +1218,28 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         break;
       }
 
+      case "ai_triage": {
+        // The AI decides; this step never acts. It holds no capability to block,
+        // isolate or disable, and its verdict changes nothing by itself: the
+        // playbook branches on `triage.decision` and its own containment steps
+        // act, under the approval gate exactly as before. See server/soarAiSteps.ts.
+        const { runAiTriage } = await import("./soarAiSteps");
+        output = await runAiTriage(context, config);
+        context.triage = output;
+        // The author asked for the playbook to stop when the AI is not confident.
+        if (output.stopPlaybook) context._endPlaybook = true;
+        break;
+      }
+
+      case "ai_investigate": {
+        // The investigator with no capability grant: a response action its plan
+        // names is recorded as proposed in the output and not executed.
+        const { runAiInvestigate } = await import("./soarAiSteps");
+        output = await runAiInvestigate(context, config);
+        context.investigation = output;
+        break;
+      }
+
       case "wait": {
         // `seconds` is the alias the out-of-box pack authors (e.g. { seconds: 15 });
         // accept it so a step doesn't silently fall back to the 30s default.
@@ -2114,6 +2142,13 @@ async function runPlaybookSteps(
       const waitSecs = Number.isFinite(rawSecs) && rawSecs > 0 ? rawSecs : MAX_WAIT_MS / 1000;
       const waitMs = Math.min(waitSecs * 1000, MAX_WAIT_MS);
       stepTimeoutMs = Math.max(stepTimeoutMs, waitMs + 5_000);
+    }
+    // An AI step is one or two model calls plus the evidence behind them, which
+    // the 30 s default cuts off mid-answer — and a timed-out step is terminal,
+    // never retried. Floor it at the step's own default unless the author set one.
+    if ((step.actionType === "ai_triage" || step.actionType === "ai_investigate") && !step.timeoutSeconds) {
+      const { AI_STEP_DEFAULT_TIMEOUT_MS } = await import("./soarAiSteps");
+      stepTimeoutMs = Math.max(stepTimeoutMs, AI_STEP_DEFAULT_TIMEOUT_MS[step.actionType as "ai_triage" | "ai_investigate"]);
     }
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
