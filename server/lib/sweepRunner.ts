@@ -25,8 +25,8 @@
  *
  *   HOW MANY AT ONCE — a pool, never all of them. A quarter of this worker's
  *     main DB pool per capacity unit (at least 2), never more than half that
- *     pool and never more than EXQL_MAX_INFLIGHT_PER_WORKER, the worker's own
- *     bound on concurrent searches: one leg can hold two connections at once
+ *     pool and never more than the worker's own bound on concurrent ExQL
+ *     searches (server/exqlInFlight.ts): one leg can hold two connections at once
  *     (the hot tier counts and fetches in parallel), and every other request
  *     on the worker shares that pool. SWEEP_CONCURRENCY overrides it, clamped
  *     to the pool.
@@ -47,7 +47,7 @@
  * #StumpIndustriesLLC;)
  */
 import { sql } from "drizzle-orm";
-import { EXQL_MAX_INFLIGHT_PER_WORKER } from "../exqlInFlight";
+import { inFlightSnapshot } from "../exqlInFlight";
 import { createChildLogger } from "../logger";
 import {
   DEFAULT_SWEEP_TENANTS_PER_NODE, NOT_SEARCHED_TIME_BUDGET, explainSweepCapacity, howToRaiseSweepLimit,
@@ -80,7 +80,7 @@ export interface SweepCapacityInputs {
   timeBudgetMs: number;
   /** This worker's main DB pool size (`max`). */
   mainPoolMax: number;
-  /** EXQL_MAX_INFLIGHT_PER_WORKER; 0 = no bound. */
+  /** The worker's ExQL in-flight cap (server/exqlInFlight.ts, its only reader); 0 = no bound. */
   workerSearchCap: number;
 }
 
@@ -185,7 +185,7 @@ export async function getSweepCapacity(): Promise<SweepCapacity> {
     overrideConcurrency: positiveInt(process.env.SWEEP_CONCURRENCY),
     timeBudgetMs: positiveInt(process.env.SWEEP_TIME_BUDGET_MS) ?? DEFAULT_SWEEP_TIME_BUDGET_MS,
     mainPoolMax: Number((pool as any)?.options?.max) || 10,
-    workerSearchCap: EXQL_MAX_INFLIGHT_PER_WORKER,
+    workerSearchCap: inFlightSnapshot().perWorkerMax,
   });
 }
 
