@@ -4692,6 +4692,25 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# ── Work from the install tree, whatever directory the operator is standing in ─
+# Every npm step below — `npm ci`, `npm run build`, `npm run db:migrate` — runs
+# as the service user and reads package.json from the CURRENT DIRECTORY, and
+# nothing in this script set it. The git path used to `cd "$INSTALL_DIR"` before
+# its fetch+merge and every later step leaned on that without saying so; when
+# EXSIEM-106-001 moved the git work into a root-owned staging clone, the cd went
+# with it. From then on the helper inherited whatever directory it was started
+# in: `cd ~/Downloads && sudo exsiem-update --source ./ExSIEM-fixed-main` ran
+# npm three times in ~/Downloads, as an account that cannot even read it —
+# "EACCES: permission denied, open '/home/<you>/Downloads/package.json'" — and
+# the Update button's path unit started it from /, where there is no
+# package.json at all. Resolve the operator's --source first, because it may be
+# relative to where they are standing; then make the install tree the working
+# directory for everything that follows.
+if [[ -n "$SRC_DIR" && -d "$SRC_DIR" ]]; then
+    SRC_DIR="$(cd -- "$SRC_DIR" && pwd -P)" || die "Source not found: $SRC_DIR"
+fi
+cd "$INSTALL_DIR" || die "Cannot enter $INSTALL_DIR"
+
 echo -e "${BOLD}"
 echo "╔══════════════════════════════════════════════════╗"
 echo "║        ExSIEM Safe Update                        ║"
@@ -5004,7 +5023,7 @@ unset _nm _nm_bak _nm_snapshot _npm_log
 # ── Step 4: Build ─────────────────────────────────────────────────────────────
 _step "build"
 log "Building application..."
-sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build || die "Build failed. The running process keeps serving until the next restart, but the NEW source tree and node_modules are already on disk — run: sudo exsiem-rollback $TS  (or fix the build error and re-run the update)"
+sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build || die "Build failed. The running process keeps serving until the next restart, but the NEW source tree and node_modules are already on disk — run: sudo exsiem-rollback $TIMESTAMP  (or fix the build error and re-run the update)"
 
 # Rebuild the Windows agent executable for the version this update installs.
 # AGENT_VERSION is part of the cache key, so an update that moves it leaves the

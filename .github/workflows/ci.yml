@@ -2106,6 +2106,14 @@ jobs:
         run: bash tests/update-rollback-root-state.test.sh
       - name: exsiem-update script-integrity guard (root refuses to execute/source validate-install.sh or install.sh if either changed after the chown to the service account)
         run: bash tests/update-helper-script-integrity-guard.test.sh
+      # An operator in ~/Downloads ran `sudo exsiem-update --source ./ExSIEM-fixed-main`
+      # and every npm step ran THERE, as the service account, which cannot read it
+      # (EACCES on ~/Downloads/package.json); the die that should have named the
+      # rollback command then tripped set -u ("TS: unbound variable"). The helper
+      # lost its `cd "$INSTALL_DIR"` with EXSIEM-106-001. Runs the generated helper
+      # end to end with stubbed sudo/npm and checks the directory npm ran in.
+      - name: exsiem-update runs npm in the install tree from any directory, and a failed build names the rollback command
+        run: bash tests/exsiem-update-runs-npm-in-the-install-dir.test.sh
       - name: Cert-helper output dir is not service-writable (apply.log/apply.result write into a root-owned, non-service-writable dir, not tls-staging)
         run: bash tests/cert-helper-output-dir-not-service-writable.test.sh
       # SIEM Alerts had its own copy of AiInvestigationPanel's B42-P3-02 fix —

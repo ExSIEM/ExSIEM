@@ -236,6 +236,19 @@ source it just pulled, and says so if that fails. A server installed before this
 needs **one** `bash install.sh` re-run to pick it up — re-running the installer
 is safe and preserves the database and `.env` — after which updates are enough.
 
+**Run it from any directory.** Earlier helpers ran `npm ci`, `npm run build` and
+`npm run db:migrate` in whatever directory they were *started* from:
+`cd ~/Downloads && sudo exsiem-update --source ./ExSIEM-fixed-main` ran all three
+in `~/Downloads`, as the service account, which cannot read it (`EACCES …
+Downloads/package.json`), and the message that should then have named the
+rollback command died with `TS: unbound variable`. The Update button's path unit
+started it from `/`, with the same result. The helper now works from the install
+tree wherever you stand. Because it only replaces itself after a *successful*
+update, a server whose helper predates this runs the old one once more — start
+that one update from the install directory, `cd /opt/exsiem && sudo
+exsiem-update --source /path/to/that/clone`, and every update after it is free
+of the requirement.
+
 ### Updating a fleet after it is deployed
 
 Nothing to redeploy. The Agents page counts the agents behind this server's
