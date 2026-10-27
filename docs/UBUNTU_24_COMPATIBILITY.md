@@ -142,7 +142,7 @@ host upgrade rather than an in-place option:
 
 1. **Backup** your current installation
 2. **Upgrade** the host to Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS — ExSIEM will not install until you have
-3. **Run** the update script: `sudo exsiem-update`
+3. **Run** the update script from the install directory, pointing it at the downloaded release (the repository is private during the beta): `cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main`
 4. **Verify** all services are running correctly
 
 ### Database Migration

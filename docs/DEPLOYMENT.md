@@ -464,20 +464,19 @@ docker compose exec ollama ollama pull llama3.2
 
 ### Ubuntu (systemd)
 
+Use the update helper the installer added. It takes a rollback point, copies the
+new code in, reinstalls dependencies, rebuilds, migrates and restarts, keeping
+`.env`, the database and your custom content. During the private beta get the new
+source first (**Code → Download ZIP** on the beta repository, or `git pull` in
+your clone) and start the helper from the install directory:
+
 ```bash
-# Stop service, pull updates, reinstall, restart
-sudo systemctl stop exsiem
-sudo -u exsiem git -C /opt/exsiem pull
-sudo -u exsiem npm --prefix /opt/exsiem install --production
-sudo -u exsiem npm --prefix /opt/exsiem run build
-sudo -u exsiem npm --prefix /opt/exsiem run db:push
-sudo systemctl start exsiem
+cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main
 ```
 
-Or use the included update script:
-```bash
-sudo exsiem-update
-```
+Details, including why it is started from the install directory and what a
+rollback can restore, are in
+[DEPLOYMENT.md → Updating ExSIEM itself](../DEPLOYMENT.md#updating-exsiem-itself).
 
 ### Docker
 

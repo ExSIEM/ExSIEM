@@ -71,7 +71,8 @@ export function parseLatestManifest(body: string): LatestManifest | null {
  */
 export const PRIVATE_BETA_UPDATE_NOTE =
   "ExSIEM is in private beta and its source repository is private: Update Now works only on a server that can " +
-  "clone it. Otherwise pull the clone you installed from and run:  sudo exsiem-update --source /path/to/your/clone";
+  "clone it. Otherwise download the new release (or pull the clone you installed from) and run it from the " +
+  "install directory:  cd /opt/exsiem && sudo exsiem-update --source /path/to/ExSIEM-fixed-main";
 
 /** Shown when this server has release downloads switched off. */
 export const RELEASE_DOWNLOADS_OFF_NOTE =

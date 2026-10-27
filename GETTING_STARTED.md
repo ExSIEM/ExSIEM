@@ -433,6 +433,21 @@ The AI analyst runs a multi-step investigation: it plans actions, queries your d
 
 ---
 
+## Updating ExSIEM
+
+During the private beta the repository is private, so download the new release
+(**Code → Download ZIP** on the beta repository, or `git pull` in your clone) and
+run the update helper against it from the install directory:
+
+```bash
+cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main
+```
+
+It keeps `.env`, the database and your custom content, takes a rollback point
+first, and regenerates itself from the release it installs. Why it is started from
+the install directory, and what a rollback can restore, are in
+[DEPLOYMENT.md → Updating ExSIEM itself](DEPLOYMENT.md#updating-exsiem-itself).
+
 ## Troubleshooting
 
 ### App won't start

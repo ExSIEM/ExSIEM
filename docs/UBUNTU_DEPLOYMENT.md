@@ -499,8 +499,8 @@ The system includes automated maintenance scripts:
 # Manual backup
 exsiem-backup
 
-# Manual update
-exsiem-update
+# Manual update — from the install directory, pointing at the downloaded release
+cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main
 
 # View backup status
 ls -la /opt/exsiem-backups/
