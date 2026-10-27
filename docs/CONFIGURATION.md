@@ -697,6 +697,7 @@ Two consequences worth knowing:
 
 - The choice is visible before it is baked in. The Agents page shows the address in the install dialog, names where it came from, and offers this host's other addresses to pick from. The download responses carry it in `X-ExSIEM-Installer-Base-Url`.
 - The address is not a credential, so an already-downloaded installer can be re-pointed rather than regenerated: `--url https://siem.example.com` (Linux `.sh`, macOS `.command`, `ExSIEMAgent.exe`), `-Url https://siem.example.com` (Windows `.ps1`), or `EXSIEM_URL` in the environment. `tlsVerify` is derived from the address in force, so re-pointing an HTTP-generated installer at HTTPS verifies the certificate.
+- An endpoint that cannot reach the address is told so within seconds. The Linux `.sh` and macOS `.command` installers stop after **15 seconds** without an answer (`EXSIEM_CONNECT_TIMEOUT=<seconds>` in the environment changes it) and say which failure it was — refused, no answer (usually a firewall dropping the port, or an address that is no longer the server's) or a name that does not resolve — then what to check from the endpoint and on the server (`curl -vk …/api/health`, `ip -4 addr`, `ss -ltnp`, `ufw status`) and that `--url` re-points the same file. They used to wait out the kernel's retries, over two minutes, and print only curl's "Couldn't connect to server".
 
 On a multi-homed host — several NICs, a VPN, an overlay — steps 4 and 5 can only pick the address that *looks* best from inside the machine. Set `PUBLIC_BASE_URL` and the question does not arise.
 

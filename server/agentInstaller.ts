@@ -247,28 +247,55 @@ ${st.caPem}EXSIEM_SERVER_CA
 ` : ""}# Over http there is no certificate to check.
 case "$EXSIEM_URL" in https://*) ;; *) EXSIEM_TRUST="none" ;; esac
 
+# How long to wait for the server to answer a connection, in seconds. Without a
+# limit curl waits out the kernel's own retries — over two minutes when a
+# firewall drops the port — and then says only "Couldn't connect to server".
+EXSIEM_CONNECT_TIMEOUT="\${EXSIEM_CONNECT_TIMEOUT:-15}"
 DL() {   # $1 = a URL on the ExSIEM server, $2 = output file
   if command -v curl >/dev/null 2>&1; then
     case "$EXSIEM_TRUST" in
-      anchor) curl -fsSL --cacert "$EXSIEM_CA_BUNDLE" "$1" -o "$2" ;;
-      pin)    curl -fsSL --insecure --pinnedpubkey "sha256//$EXSIEM_SERVER_KEY_PIN" "$1" -o "$2" ;;
-      *)      curl -fsSL "$1" -o "$2" ;;
+      anchor) curl -fsSL --connect-timeout "$EXSIEM_CONNECT_TIMEOUT" --cacert "$EXSIEM_CA_BUNDLE" "$1" -o "$2" ;;
+      pin)    curl -fsSL --connect-timeout "$EXSIEM_CONNECT_TIMEOUT" --insecure --pinnedpubkey "sha256//$EXSIEM_SERVER_KEY_PIN" "$1" -o "$2" ;;
+      *)      curl -fsSL --connect-timeout "$EXSIEM_CONNECT_TIMEOUT" "$1" -o "$2" ;;
     esac
     return
   fi
 ${wget ? `  command -v wget >/dev/null 2>&1 || { echo "Neither curl nor wget is installed — install curl and re-run." >&2; return 2; }
   local rc=0
   case "$EXSIEM_TRUST" in
-    anchor) wget -q --ca-certificate="$EXSIEM_CA_BUNDLE" -O "$2" "$1" || rc=$? ;;
+    anchor) wget -q --timeout="$EXSIEM_CONNECT_TIMEOUT" --tries=1 --ca-certificate="$EXSIEM_CA_BUNDLE" -O "$2" "$1" || rc=$? ;;
     pin)    echo "curl is required to pin this server's certificate (wget cannot) — install curl and re-run." >&2; return 2 ;;
-    *)      wget -qO "$2" "$1" || rc=$? ;;
+    *)      wget -q --timeout="$EXSIEM_CONNECT_TIMEOUT" --tries=1 -O "$2" "$1" || rc=$? ;;
   esac
-  # wget's 5 is "SSL verification failed"; report it as curl's 60.
+  # wget's 5 is "SSL verification failed"; report it as curl's 60. Its 4 is any
+  # network failure (refused, timed out, unresolvable), which curl tells apart.
   [ "$rc" -eq 5 ] && rc=60
+  [ "$rc" -eq 4 ] && rc=200
   return "$rc"` : `  echo "curl is required." >&2; return 2`}
 }
 PUB_DL() {   # $1 = a URL on a public site, $2 = output file
-  curl -fsSL "$1" -o "$2"${wget ? ` 2>/dev/null || wget -qO "$2" "$1"` : ""}
+  curl -fsSL --connect-timeout "$EXSIEM_CONNECT_TIMEOUT" "$1" -o "$2"${wget ? ` 2>/dev/null || wget -q --timeout="$EXSIEM_CONNECT_TIMEOUT" --tries=1 -O "$2" "$1"` : ""}
+}
+explain_unreachable() {   # $1 = curl's exit code (wget's network failure arrives as 200: a shell status is 0-255, and curl uses up to 101)
+  local hp="\${EXSIEM_URL#*://}" port
+  hp="\${hp%%/*}"
+  case "$hp" in *:*) port="\${hp##*:}" ;; *) case "$EXSIEM_URL" in https://*) port=443 ;; *) port=80 ;; esac ;; esac
+  local host="\${hp%:*}"
+  echo "" >&2
+  case "$1" in
+    6)  echo "This machine cannot resolve $host, the server address this installer carries ($EXSIEM_URL)." >&2 ;;
+    28) echo "Nothing answered at $host port $port within $EXSIEM_CONNECT_TIMEOUT s ($EXSIEM_URL)." >&2
+        echo "The connection was attempted and never answered: usually a firewall dropping port $port, or an" >&2
+        echo "address that is no longer the server's." >&2 ;;
+    7)  echo "Nothing accepted a connection at $host port $port ($EXSIEM_URL): refused, or no route to it." >&2 ;;
+    *)  echo "Could not reach $host port $port ($EXSIEM_URL): refused, timed out after $EXSIEM_CONNECT_TIMEOUT s, or not resolvable." >&2 ;;
+  esac
+  echo "  From this machine:   curl -vk --connect-timeout 5 $EXSIEM_URL/api/health" >&2
+  echo "  On the ExSIEM server: ip -4 addr          — is $host still its address?" >&2
+  echo "                        sudo ss -ltnp | grep ':$port '   — is anything listening on $port?" >&2
+  echo "                        sudo ufw status       — does the firewall allow $port from this machine?" >&2
+  echo "If the server is at another address, re-run this installer with --url https://<that address>," >&2
+  echo "or set PUBLIC_BASE_URL on the server and download the installer again." >&2
 }
 explain_tls() {
   echo "" >&2
@@ -315,6 +342,7 @@ function shDownloadRuntime(): string {
   if [ "$rc" -ne 0 ]; then
     case "$rc" in
       35|51|53|54|58|59|60|66|77|80|82|83|90|91) explain_tls "$rc" ;;
+      6|7|28|200) echo "Could not download $f from $EXSIEM_URL." >&2; explain_unreachable "$rc" ;;
       *) echo "Could not download $f from $EXSIEM_URL (exit $rc)." >&2 ;;
     esac
     exit 1

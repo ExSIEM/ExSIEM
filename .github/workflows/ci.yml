@@ -1326,6 +1326,12 @@ jobs:
       # (launchctl/systemctl stubbed) and the agent each one installed.
       - name: 'A Mac or Linux agent reaches a self-signed server (the .command, .sh, install-agent.sh and .deb carry the certificate; each installs against install.sh''s certificate and the agent it installed registers over verified TLS; impostors refused; pin by key; wget path; Terminal, not double-click, on the Mac)'
         run: npx tsx tests/a-mac-or-linux-agent-reaches-a-self-signed-server.test.ts
+      # A beta tester's Linux install waited 135 s on a dropped port 443 and then
+      # printed only "Couldn't connect to server". The shell installers now stop
+      # after EXSIEM_CONNECT_TIMEOUT (15 s) and say refused / no answer / does
+      # not resolve, what to check, and that --url re-points the file.
+      - name: An unreachable server is explained within seconds (Linux .sh, the one-liner and the macOS .command stop at EXSIEM_CONNECT_TIMEOUT and say what to check)
+        run: npx tsx tests/an-unreachable-server-is-explained-within-seconds.test.ts
       # The macOS Installer package the server builds (server/agentPkg.ts): read
       # back with a reader of its own, its BOM compared block for block with a
       # real Apple BOM, and its postinstall run as Installer runs it.

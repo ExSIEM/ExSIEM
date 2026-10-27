@@ -8377,7 +8377,10 @@ script, run from **Terminal**:
 be double-clicked: the browser saves it without permission to run).
 `sudo installer -pkg ExSIEMAgent.pkg -target /` installs the package from
 Terminal or an MDM with no prompt. **On Linux**, `sudo bash exsiem-agent-install-linux.sh`
-or the `.deb`. Like the Windows installers, these **carry your server's
+or the `.deb`. If the endpoint cannot reach the server, the Linux and macOS installers stop
+within 15 seconds and say whether the address was refused, never answered or does not resolve,
+what to check on the server, and that `--url` re-points the same file
+([details](docs/CONFIGURATION.md#public-address)). Like the Windows installers, these **carry your server's
 certificate**, so they install and connect on the default self-signed setup;
 before, they stopped at their first download with curl's certificate error.
 
