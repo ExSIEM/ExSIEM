@@ -22,6 +22,7 @@ import DetectionContentPage from "@/pages/detection-content";
 
 // All other pages are lazy-loaded — downloaded only when navigated to
 const Tenants             = lazyWithReload(() => import("@/pages/tenants"));
+const TenantOverview      = lazyWithReload(() => import("@/pages/tenant-overview"));
 const AiModels            = lazyWithReload(() => import("@/pages/ai-models"));
 const AiTaskAssignments   = lazyWithReload(() => import("@/pages/ai-task-assignments"));
 const SystemHealth        = lazyWithReload(() => import("@/pages/system-health"));
@@ -224,6 +225,7 @@ function Router() {
       <Route path="/" component={Home} />
       <Route path="/dashboard" component={Dashboard} />
       <Route path="/tenants" component={Tenants} />
+      <Route path="/tenants/overview" component={TenantOverview} />
       <Route path="/ai-models" component={AiModels} />
       <Route path="/ai-task-assignments" component={AiTaskAssignments} />
       <Route path="/system-health" component={SystemHealth} />

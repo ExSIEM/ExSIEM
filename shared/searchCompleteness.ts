@@ -36,6 +36,12 @@ export interface SearchCompleteness {
   degraded: Array<{ tier: string; error: string }>;
   /** The engine's own account of how the query was answered. */
   reason: string;
+  /**
+   * A sweep only: tenants whose leg never ran (or never finished) — the time
+   * budget ran out first. Their rows are not in the answer at all, so a sweep
+   * carrying any is partial whatever every other tenant's tiers said.
+   */
+  notSearched?: Array<{ tenantName: string; reason: string }>;
 }
 
 /** The receipt for one executed query, or null when the source has no tiered plan (alerts, assets, …). */
@@ -54,20 +60,30 @@ export function searchCompleteness(plan: SearchPlanLike | null | undefined): Sea
 /**
  * A sweep's receipt: the same query run per tenant and summed, so the sum is a
  * floor when any tenant's count is, and the answer is partial when any
- * tenant's is. A tenant leg that THREW has no plan — the sweep's own
- * `reliability: "partial"` carries that.
+ * tenant's is — or when any tenant was not searched at all (`status:
+ * "not-searched"`: the sweep's time budget ran out before its leg started or
+ * finished), which is named in `notSearched` and in the reason. A tenant leg
+ * that THREW has no plan — the sweep's own `reliability: "partial"` carries that.
  */
-export function sweepCompleteness(legs: ReadonlyArray<{ tenantName?: string; completeness?: SearchCompleteness | null }>): SearchCompleteness | null {
+export function sweepCompleteness(legs: ReadonlyArray<{ tenantName?: string; completeness?: SearchCompleteness | null; status?: string; notSearchedReason?: string | null }>): SearchCompleteness | null {
   const withPlan = legs.filter((l) => l.completeness);
-  if (withPlan.length === 0) return null;
+  const unreached = legs.filter((l) => l.status === "not-searched")
+    .map((l) => ({ tenantName: l.tenantName ?? "tenant", reason: l.notSearchedReason || "time budget reached" }));
+  if (withPlan.length === 0 && unreached.length === 0) return null;
   const name = (l: { tenantName?: string }) => `[${l.tenantName ?? "tenant"}]`;
   const short = withPlan.filter((l) => l.completeness!.partial || l.completeness!.totalIsLowerBound);
+  const reasons = short.map((l) => `${name(l)} ${l.completeness!.reason}`);
+  if (unreached.length > 0) {
+    const named = unreached.slice(0, 5).map(name).join(", ") + (unreached.length > 5 ? ` and ${unreached.length - 5} more` : "");
+    reasons.unshift(`${unreached.length} of ${legs.length} tenant(s) not searched — ${unreached[0].reason}: ${named}`);
+  }
   return {
     tiers: [...new Set(withPlan.flatMap((l) => l.completeness!.tiers))],
-    partial: short.some((l) => l.completeness!.partial),
+    partial: unreached.length > 0 || short.some((l) => l.completeness!.partial),
     totalIsLowerBound: short.some((l) => l.completeness!.totalIsLowerBound),
     degraded: withPlan.flatMap((l) => l.completeness!.degraded.map((d) => ({ tier: d.tier, error: `${name(l)} ${d.error}` }))),
-    reason: short.length === 0 ? "every tenant's answer is complete" : short.map((l) => `${name(l)} ${l.completeness!.reason}`).join(" | "),
+    reason: reasons.length === 0 ? "every tenant's answer is complete" : reasons.join(" | "),
+    ...(unreached.length > 0 ? { notSearched: unreached } : {}),
   };
 }
 

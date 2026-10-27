@@ -135,8 +135,8 @@ const ALLOWED: Record<string, { reason: string; opensWithTry: Array<[rel: string
     opensWithTry: [["server/forensicExporter.ts", "handleForensicExportRequest"]],
   },
   "server/security.ts enforceTenantIsolation": {
-    reason: "userMayViewTenant (server/tenantGrants.ts) and passesIpAccessGate (server/security.ts) wrap their whole bodies in try and return a boolean (fail-closed / documented fail-open); the dynamic import of tenantGrants resolves from the module cache",
-    opensWithTry: [["server/tenantGrants.ts", "userMayViewTenant"], ["server/security.ts", "passesIpAccessGate"]],
+    reason: "userMayViewTenant (server/tenantGrants.ts), hierarchyAccessFor (server/tenantHierarchy.ts) and passesIpAccessGate (server/security.ts) wrap their whole bodies in try and return a value (fail-closed: no grant / 'unavailable' grants nothing; the IP gate's documented fail-open); the dynamic imports of tenantGrants and tenantHierarchy resolve from the module cache",
+    opensWithTry: [["server/tenantGrants.ts", "userMayViewTenant"], ["server/tenantHierarchy.ts", "hierarchyAccessFor"], ["server/security.ts", "passesIpAccessGate"]],
   },
 };
 let handlers = 0; const escapes: string[] = [];

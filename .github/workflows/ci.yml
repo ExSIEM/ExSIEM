@@ -1334,6 +1334,12 @@ jobs:
       # (launchctl/systemctl stubbed) and the agent each one installed.
       - name: 'A Mac or Linux agent reaches a self-signed server (the .command, .sh, install-agent.sh and .deb carry the certificate; each installs against install.sh''s certificate and the agent it installed registers over verified TLS; impostors refused; pin by key; wget path; Terminal, not double-click, on the Mac)'
         run: npx tsx tests/a-mac-or-linux-agent-reaches-a-self-signed-server.test.ts
+      # A beta tester's Linux install waited 135 s on a dropped port 443 and then
+      # printed only "Couldn't connect to server". The shell installers now stop
+      # after EXSIEM_CONNECT_TIMEOUT (15 s) and say refused / no answer / does
+      # not resolve, what to check, and that --url re-points the file.
+      - name: An unreachable server is explained within seconds (Linux .sh, the one-liner and the macOS .command stop at EXSIEM_CONNECT_TIMEOUT and say what to check)
+        run: npx tsx tests/an-unreachable-server-is-explained-within-seconds.test.ts
       # The macOS Installer package the server builds (server/agentPkg.ts): read
       # back with a reader of its own, its BOM compared block for block with a
       # real Apple BOM, and its postinstall run as Installer runs it.
@@ -2397,6 +2403,9 @@ jobs:
         run: npx tsx tests/endpoint-hardening-posture.test.ts
       - name: 'Build 84 audit findings (grant revocation reaches every worker; compliance never says compliant on incomplete evidence and never truncates silently)'
         run: npx tsx tests/b84-audit-findings.test.ts
+      - name: 'Tenant hierarchy reaches every worker (a link set to triage or a parent removed bites on the next request on EVERY cluster worker — real forked workers over real IPC, the EX84-005 fan-out; a worker without a fresh snapshot answers "unknown", never the stale role)'
+        run: npx tsx tests/tenant-hierarchy-cluster-invalidation.test.ts
+        timeout-minutes: 5
       - name: Agent poll batch storage (markAgentActionsSent/markAgentQueriesSent bulk UPDATE, getUsersByIds bulk SELECT)
         run: npx tsx tests/agent-poll-batch.test.ts
       # Moved here from typecheck-and-tests, which has no database at all: both
@@ -3371,6 +3380,14 @@ jobs:
         run: npx tsx tests/a-failed-cold-tier-is-never-a-complete-answer.test.ts
       - name: Log Search shows what the tiers did not answer (the completeness receipt, per tenant on a sweep, rendered as on the ExQL Explorer)
         run: npx tsx tests/log-search-shows-what-the-tiers-did-not-answer.test.ts
+      # Owner: "If it's a single box all in one, 20 tenants can be a limit. But
+      # we can have more if we have more data nodes." Same harness, 65 tenants
+      # with seeded rows: 20 per data node (nodes registered through the real
+      # endpoint; stale, offline and ingest nodes do not count), legs through a
+      # bounded pool (peak observed at the leg and in the database), and a time
+      # budget whose unreached tenants are named and can be finished.
+      - name: A cross-tenant sweep scales with the deployment (20 per data node; never all legs at once; a time budget that names who it did not reach)
+        run: npx tsx tests/sweep-scales-with-the-deployment.test.ts
       # Beta report: "Moving from Engineering data to log management buttons on
       # the top do not work". Same harness (express + registerRoutes + a
       # stand-in session): every Log Management tab, through the real list,
@@ -3445,6 +3462,9 @@ jobs:
         run: npx tsx tests/mssp-tenant-search.test.ts
       - name: "MSSP analyst tenant grants (isolation spine honors grants fail-closed + fail-loud, live middleware exercise, superadmin-only durable-audited management)"
         run: npx tsx tests/mssp-tenant-grants.test.ts
+      - name: "MSSP tenant hierarchy, phase 1 (real routes over HTTP: a parent tenant's users reach every descendant with their own role under manage links and at most analyst under any triage link — the most restrictive wins; never a parent, sibling or unrelated tenant; cycles and deleting a parent refused by the API and the database; a link change bites on the next request; superadmin, grants and API keys unchanged; every change audited; the overview's legend, table and graph render from the real API)"
+        run: npx tsx tests/tenant-hierarchy-access.test.ts
+        timeout-minutes: 10
       - name: "Offense delete detaches its case (ON DELETE SET NULL in all three places + boot repair of deployed DBs; never CASCADE)"
         run: npx tsx tests/offense-delete-detaches-case.test.ts
       - name: "Universal exact-title offense stitch (identical open incident absorbs recurrences across every automated creator; advisory-locked concurrency collapse; breaker gates creation, never stitching)"

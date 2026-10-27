@@ -24,6 +24,7 @@ import type { Request, Response, NextFunction } from "express";
 // unchanged. See the header of ./lib/roleRank.ts.
 export { type Role, ROLE_ORDER, roleAtLeast } from "./lib/roleRank";
 import { roleAtLeast, ROLE_ORDER, type Role } from "./lib/roleRank";
+import { peekHierarchyAccess } from "./tenantHierarchy";
 
 /**
  * The role an API key authenticates with: the LOWER of its owner's current role
@@ -83,6 +84,13 @@ export function hasAnyRole(userRole: string | undefined, ...roles: Role[]): bool
  * far: if a tenant switch is being asked for, the effective role is at most
  * analyst, whether or not the clamp has happened yet. Order stops mattering.
  *
+ * The one switch that keeps the caller's role is into a tenant BELOW their home
+ * tenant in the tenant hierarchy, through links that all allow 'manage'
+ * (shared/tenantHierarchy.ts). That answer also comes from the request — the
+ * selected tenant and the caller's home — and from a per-worker snapshot of
+ * the links that is invalidated fleet-wide on every change; when the snapshot
+ * is missing the answer is analyst, as for any other switch.
+ *
  * The switch conditions mirror server/security.ts exactly — same header, same
  * "all"/"*" handling, same api_key exemption — because two places deciding what
  * "switched" means is how they drift apart.
@@ -113,6 +121,21 @@ export function effectiveRoleFor(req: Request): Role {
   // the unknown case fails closed.
   const home = (req as any).homeTenantId ?? user?.tenantId;
   if (home && sel === home) return role;
+
+  // A tenant BELOW the caller's home in the tenant hierarchy, reached through
+  // links that all allow 'manage': the caller keeps their own role there. Any
+  // 'triage' link on the path, a tenant that is not below home (a parent, a
+  // sibling, an unrelated tenant), and an answer this worker does not have yet
+  // all fall through to analyst — the same clamp as a tenant grant.
+  //
+  // Same order-independence as above. After isolation, its recorded decision
+  // for THIS selection is the answer, so a guard after it agrees with the
+  // middleware even if a hierarchy change lands mid-request; before isolation,
+  // the worker's fresh snapshot is (primeTenantHierarchy loads it ahead of the
+  // route, and an invalidated or cold one is no answer at all).
+  const decided = (req as any).tenantAccess as { tenantId?: string; access?: string } | undefined;
+  if (decided && decided.tenantId === sel) return decided.access === "manage" ? role : "analyst";
+  if (home && peekHierarchyAccess(home, sel) === "manage") return role;
 
   return "analyst";
 }

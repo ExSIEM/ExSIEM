@@ -142,7 +142,8 @@ async function main() {
     section("2. a server that cannot be reached is named, before anything is written");
     const b = run(linux, { EXSIEM_GATE_FAIL_HEALTH: "7" });
     ok(b.code !== 0, `exits non-zero (${b.code})`);
-    ok(/Nothing is listening at https:\/\/siem\.example\.com/.test(b.out), "curl's 'connection refused' is translated into what it means");
+    ok(/Nothing accepted a connection at siem\.example\.com port 443/.test(b.out) && /From this machine:\s+curl -vk/.test(b.out),
+      "curl's 'connection refused' is translated into what it means, with what to check from here and on the server");
     ok(/FAILED at step 2\/6/.test(b.out), "the failure footer names the step it died at");
     ok(b.curl.length === 1, `nothing else was downloaded (${b.curl.length} request)`);
     ok(!existsSync(join(b.dir, "agent-config.json")) && !existsSync(b.unit), "no config or unit was written");

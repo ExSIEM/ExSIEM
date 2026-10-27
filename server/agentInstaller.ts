@@ -306,32 +306,58 @@ ${st.caPem}EXSIEM_SERVER_CA
 ` : ""}# Over http there is no certificate to check.
 case "$EXSIEM_URL" in https://*) ;; *) EXSIEM_TRUST="none" ;; esac
 
-# Extra flags for one download (the connection probe sets timeouts); empty
-# for the long ones, which must be allowed to take as long as the link needs.
+# How long to wait for the server to answer a connection, in seconds. Without a
+# limit curl waits out the kernel's own retries — over two minutes when a
+# firewall drops the port — and then says only "Couldn't connect to server".
+EXSIEM_CONNECT_TIMEOUT="\${EXSIEM_CONNECT_TIMEOUT:-15}"
+# Extra curl flags for ONE download: the connection probe bounds its whole
+# request, the long downloads must be allowed to take as long as the link needs.
 DL_EXTRA=""
-DL_EXTRA_WGET=""
 DL() {   # $1 = a URL on the ExSIEM server, $2 = output file
   if command -v curl >/dev/null 2>&1; then
     case "$EXSIEM_TRUST" in
-      anchor) curl -fsSL $DL_EXTRA --cacert "$EXSIEM_CA_BUNDLE" "$1" -o "$2" ;;
-      pin)    curl -fsSL $DL_EXTRA --insecure --pinnedpubkey "sha256//$EXSIEM_SERVER_KEY_PIN" "$1" -o "$2" ;;
-      *)      curl -fsSL $DL_EXTRA "$1" -o "$2" ;;
+      anchor) curl -fsSL --connect-timeout "$EXSIEM_CONNECT_TIMEOUT" $DL_EXTRA --cacert "$EXSIEM_CA_BUNDLE" "$1" -o "$2" ;;
+      pin)    curl -fsSL --connect-timeout "$EXSIEM_CONNECT_TIMEOUT" $DL_EXTRA --insecure --pinnedpubkey "sha256//$EXSIEM_SERVER_KEY_PIN" "$1" -o "$2" ;;
+      *)      curl -fsSL --connect-timeout "$EXSIEM_CONNECT_TIMEOUT" $DL_EXTRA "$1" -o "$2" ;;
     esac
     return
   fi
 ${wget ? `  command -v wget >/dev/null 2>&1 || { echo "Neither curl nor wget is installed — install curl and re-run." >&2; return 2; }
   local rc=0
   case "$EXSIEM_TRUST" in
-    anchor) wget -q $DL_EXTRA_WGET --ca-certificate="$EXSIEM_CA_BUNDLE" -O "$2" "$1" || rc=$? ;;
-    pin)    echo "curl is required to pin this server's certificate (wget cannot) — install curl and re-run." >&2; return 2 ;;
-    *)      wget -q $DL_EXTRA_WGET -O "$2" "$1" || rc=$? ;;
+    anchor) wget -q --timeout="$EXSIEM_CONNECT_TIMEOUT" --tries=1 --ca-certificate="$EXSIEM_CA_BUNDLE" -O "$2" "$1" || rc=$? ;;
+    pin)    say "curl is required to pin this server's certificate (wget cannot) — install curl and re-run."; return 2 ;;
+    *)      wget -q --timeout="$EXSIEM_CONNECT_TIMEOUT" --tries=1 -O "$2" "$1" || rc=$? ;;
   esac
-  # wget's 5 is "SSL verification failed"; report it as curl's 60.
+  # wget's 5 is "SSL verification failed"; report it as curl's 60. Its 4 is any
+  # network failure (refused, timed out, unresolvable), which curl tells apart.
   [ "$rc" -eq 5 ] && rc=60
+  [ "$rc" -eq 4 ] && rc=200
   return "$rc"` : `  echo "curl is required." >&2; return 2`}
 }
 PUB_DL() {   # $1 = a URL on a public site, $2 = output file
-  curl -fsSL "$1" -o "$2"${wget ? ` 2>/dev/null || wget -qO "$2" "$1"` : ""}
+  curl -fsSL --connect-timeout "$EXSIEM_CONNECT_TIMEOUT" "$1" -o "$2"${wget ? ` 2>/dev/null || wget -q --timeout="$EXSIEM_CONNECT_TIMEOUT" --tries=1 -O "$2" "$1"` : ""}
+}
+explain_unreachable() {   # $1 = curl's exit code (wget's network failure arrives as 200: a shell status is 0-255, and curl uses up to 101)
+  local hp="\${EXSIEM_URL#*://}" port
+  hp="\${hp%%/*}"
+  case "$hp" in *:*) port="\${hp##*:}" ;; *) case "$EXSIEM_URL" in https://*) port=443 ;; *) port=80 ;; esac ;; esac
+  local host="\${hp%:*}"
+  say ""
+  case "$1" in
+    6)  say "This machine cannot resolve $host, the server address this installer carries ($EXSIEM_URL)." ;;
+    28) say "Nothing answered at $host port $port within $EXSIEM_CONNECT_TIMEOUT s ($EXSIEM_URL)."
+        say "The connection was attempted and never answered: usually a firewall dropping port $port, or an"
+        say "address that is no longer the server's." ;;
+    7)  say "Nothing accepted a connection at $host port $port ($EXSIEM_URL): refused, or no route to it." ;;
+    *)  say "Could not reach $host port $port ($EXSIEM_URL): refused, timed out after $EXSIEM_CONNECT_TIMEOUT s, or not resolvable." ;;
+  esac
+  say "  From this machine:   curl -vk --connect-timeout 5 $EXSIEM_URL/api/health"
+  say "  On the ExSIEM server: ip -4 addr          — is $host still its address?"
+  say "                        sudo ss -ltnp | grep ':$port '   — is anything listening on $port?"
+  say "                        sudo ufw status       — does the firewall allow $port from this machine?"
+  say "If the server is at another address, re-run this installer with --url https://<that address>,"
+  say "or set PUBLIC_BASE_URL on the server and download the installer again."
 }
 explain_tls() {
   say ""
@@ -354,17 +380,14 @@ explain_tls() {
 # /api/health is the one answer an ExSIEM server gives unauthenticated.
 probe_server() {
   local rc=0
-  DL_EXTRA="--connect-timeout 15 --max-time 45"
-  DL_EXTRA_WGET="--timeout=15 --tries=1"
+  DL_EXTRA="--max-time 45"
   DL "$EXSIEM_URL/api/health" "$EXSIEM_TRUST_DIR/health.json" || rc=$?
-  DL_EXTRA=""; DL_EXTRA_WGET=""
+  DL_EXTRA=""
   case "$rc" in
     0)    note "reached — ExSIEM answered at $EXSIEM_URL"; return 0 ;;
     22|8) note "reached — but $EXSIEM_URL/api/health answered an HTTP error; is that address really an ExSIEM server? Continuing."; return 0 ;;
     35|51|53|54|58|59|60|66|77|80|82|83|90|91) explain_tls "$rc" ;;
-    6)    say "The hostname in $EXSIEM_URL does not resolve from this machine — check the address (--url), or this machine's DNS." ;;
-    7)    say "Nothing is listening at $EXSIEM_URL — check the port, and that ExSIEM is running." ;;
-    28)   say "$EXSIEM_URL did not answer within 45 seconds — a firewall or proxy between this machine and the server is the usual cause." ;;
+    6|7|28|200) say "Could not reach $EXSIEM_URL."; explain_unreachable "$rc" ;;
     *)    say "Could not reach $EXSIEM_URL (exit $rc)." ;;
   esac
   say "Nothing was installed. Fix the above and run this installer again."
@@ -406,6 +429,7 @@ for f in ${RUNTIME_JS.join(" ")}; do
   if [ "$rc" -ne 0 ]; then
     case "$rc" in
       35|51|53|54|58|59|60|66|77|80|82|83|90|91) explain_tls "$rc" ;;
+      6|7|28|200) echo "Could not download $f from $EXSIEM_URL." >&2; explain_unreachable "$rc" ;;
       *) say "Could not download $f from $EXSIEM_URL (exit $rc)." ;;
     esac
     exit 1

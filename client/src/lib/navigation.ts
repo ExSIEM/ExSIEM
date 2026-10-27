@@ -599,6 +599,11 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["tenant", "organisation", "organization", "customer", "msp", "multi tenant", "workspace"],
       },
       {
+        icon: Network, label: "Tenant Overview", href: "/tenants/overview", minRole: "admin", requires: "admin",
+        description: "Parent tenants and their children, as a graph and a table",
+        keywords: ["tenant hierarchy", "parent tenant", "child tenant", "mssp", "estate", "propagation", "aggregation", "flight control", "cid", "tree"],
+      },
+      {
         icon: Bot, label: "AI Models", href: "/ai-models", minRole: "admin", requires: "admin",
         description: "Model providers, endpoints and routing",
         keywords: ["ai", "model", "llm", "provider", "ollama", "openai", "anthropic", "endpoint", "gpu", "inference"],

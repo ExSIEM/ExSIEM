@@ -19,6 +19,8 @@
  */
 
 export const OVERRIDES: Record<string, string> = {
+  "GET /api/logs/sweep-capacity":
+    "How many tenants one Log Search sweep may name on this deployment (20 per data node: this server, online data nodes, ClickHouse — or SWEEP_MAX_TENANTS), how it was computed, and the sweep's concurrency and time budget",
   "GET /api/soc-command-center/overview":
     "The SOC Command Center's aggregates counted in SQL over every offense created in the last `days` days (1–30, default 7): severity timeline by day, categories, detecting sources, mean time to detect — plus the whole active queue (open or investigating) by assignee",
   "POST /api/siem/correlation-rules/backtest":
@@ -41,6 +43,16 @@ export const OVERRIDES: Record<string, string> = {
     "Propose suppression rules built from this offense's primary event, each measured against real history first (read-only)",
   "POST /api/offenses/:id/logs":
     "Link log rows to an existing offense (tenant-checked: every id must be a log in the caller's tenant, or the request is refused with the ids named); returns how many were newly linked",
+  "GET /api/tenant-hierarchy":
+    "The caller's tenant estate, flat in tree order with counts: every tenant for a superadmin; for an administrator, their home tenant and everything below it — never its parent or a sibling. Each node carries its link's switches, the caller's access (manage/triage) and whether they may edit it",
+  "GET /api/tenant-hierarchy/tree": "The same estate as GET /api/tenant-hierarchy, nested parent → children",
+  "GET /api/tenant-hierarchy/switchable":
+    "What the tenant switcher offers this user: their home tenant and every tenant below it in the hierarchy, each with its path and the access the links give (manage or triage)",
+  "PUT /api/tenant-hierarchy/:tenantId/parent":
+    "Put a tenant under a parent tenant (superadmin): refuses a tenant under itself and any cycle; switches not given start from the defaults on a new parent. Audited with before and after",
+  "DELETE /api/tenant-hierarchy/:tenantId/parent": "Make a tenant top-level again (superadmin); answers changed:false when it already was. Audited",
+  "PATCH /api/tenant-hierarchy/:tenantId/link":
+    "Change a child's link switches — parentAccess (manage or triage, in effect now), policyPropagationEnabled, detectionAggregationEnabled, parentVisibleToChild (stored for the next phases) — as a superadmin or an administrator who manages that tenant. Audited with before and after",
   "POST /api/auth/login": "Log in with email + password; returns a session cookie",
   "POST /api/auth/register": "Create the first admin account (bootstrap)",
   "GET /api/auth/user": "Get the current authenticated user",

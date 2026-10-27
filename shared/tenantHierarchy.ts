@@ -1,0 +1,202 @@
+/**
+ * The tenant hierarchy as data — pure functions over the parent links, shared
+ * by the server (authorization, the overview API) and the client (the overview
+ * graph). No imports, no I/O: what decides who may act where must be testable
+ * without a database and must be ONE implementation, not a server copy and a
+ * client copy that drift.
+ *
+ * The model. Each child tenant has at most one link to its parent
+ * (tenant_parent_links, shared/schema.ts). A tenant with no link is top-level.
+ * Links chain to any depth: grandparent → parents → tenants.
+ *
+ * The access rule. A user whose HOME tenant is a strict ancestor of tenant T may
+ * act inside T. What they may do there is decided by every link on the path
+ * from their home down to T — the links of T, of T's parent, and so on up to
+ * (not including) the home tenant itself:
+ *
+ *   every link on the path is 'manage'  → the user keeps their own role
+ *   any link on the path is 'triage'    → at most analyst (view and triage)
+ *
+ * The most restrictive link wins. Access flows DOWN only: nothing here ever
+ * answers "yes" for the home tenant's parent, a sibling, or an unrelated tenant,
+ * and `parentVisibleToChild` is not consulted — it is for phase 2's read-only
+ * inherited content and never grants access to the parent's data.
+ */
+
+export type ParentAccess = "manage" | "triage";
+
+/** One child's link to its parent, as the hierarchy code reads it. */
+export interface HierarchyLink {
+  tenantId: string;
+  parentTenantId: string;
+  policyPropagationEnabled: boolean;
+  detectionAggregationEnabled: boolean;
+  parentAccess: ParentAccess;
+  parentVisibleToChild: boolean;
+}
+
+export interface HierarchyIndex {
+  /** child → its link */
+  links: ReadonlyMap<string, HierarchyLink>;
+  /** parent → its children, sorted for a stable order */
+  children: ReadonlyMap<string, readonly string[]>;
+}
+
+/** Anything other than an explicit 'manage' reads as the restrictive value. */
+export function normalizeParentAccess(v: unknown): ParentAccess {
+  return v === "manage" ? "manage" : "triage";
+}
+
+export function buildHierarchyIndex(links: Iterable<HierarchyLink>): HierarchyIndex {
+  const byChild = new Map<string, HierarchyLink>();
+  const kids = new Map<string, string[]>();
+  for (const l of links) {
+    const link: HierarchyLink = { ...l, parentAccess: normalizeParentAccess(l.parentAccess) };
+    byChild.set(link.tenantId, link);
+    const list = kids.get(link.parentTenantId);
+    if (list) list.push(link.tenantId); else kids.set(link.parentTenantId, [link.tenantId]);
+  }
+  for (const list of kids.values()) list.sort();
+  return { links: byChild, children: kids };
+}
+
+export interface ResolvedAccess {
+  access: ParentAccess;
+  /** Tenant ids from the home tenant down to the target, both included. */
+  path: string[];
+}
+
+/**
+ * What a user whose home tenant is `home` may do inside `target`, or null when
+ * `target` is not STRICTLY below `home`. Walks up from the target; a loop in
+ * the data (the database refuses one, but this does not assume it) answers
+ * null — access is never granted through a cycle.
+ */
+export function resolveHierarchyAccess(index: HierarchyIndex, home: string | null | undefined, target: string | null | undefined): ResolvedAccess | null {
+  if (!home || !target || home === target) return null;
+  let access: ParentAccess = "manage";
+  const up: string[] = [target];
+  const seen = new Set<string>([target]);
+  let cur = target;
+  for (;;) {
+    const link = index.links.get(cur);
+    if (!link) return null;                       // reached a top-level tenant without passing home
+    if (link.parentAccess !== "manage") access = "triage";
+    const parent = link.parentTenantId;
+    if (parent === home) { up.push(home); return { access, path: up.reverse() }; }
+    if (seen.has(parent)) return null;            // a loop: never grant through one
+    seen.add(parent);
+    up.push(parent);
+    cur = parent;
+  }
+}
+
+/** The chain above a tenant, nearest first. Stops (without the repeat) on a loop. */
+export function ancestorsOf(index: HierarchyIndex, tenantId: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>([tenantId]);
+  let cur = tenantId;
+  for (;;) {
+    const link = index.links.get(cur);
+    if (!link || seen.has(link.parentTenantId)) return out;
+    out.push(link.parentTenantId);
+    seen.add(link.parentTenantId);
+    cur = link.parentTenantId;
+  }
+}
+
+export interface Descendant {
+  tenantId: string;
+  /** 1 for a direct child of the root. */
+  depth: number;
+  /** Tenant ids from the root down to this tenant, both included. */
+  path: string[];
+  /** The most restrictive link between the root and this tenant. */
+  access: ParentAccess;
+}
+
+/**
+ * Every tenant strictly below `root`, breadth-first. Each tenant is reported
+ * once even if the data were to contain a loop.
+ */
+export function descendantsOf(index: HierarchyIndex, root: string): Descendant[] {
+  const out: Descendant[] = [];
+  const seen = new Set<string>([root]);
+  let frontier: Descendant[] = [{ tenantId: root, depth: 0, path: [root], access: "manage" }];
+  while (frontier.length) {
+    const next: Descendant[] = [];
+    for (const node of frontier) {
+      for (const child of index.children.get(node.tenantId) ?? []) {
+        if (seen.has(child)) continue;
+        seen.add(child);
+        const link = index.links.get(child);
+        const d: Descendant = {
+          tenantId: child,
+          depth: node.depth + 1,
+          path: [...node.path, child],
+          access: node.access === "triage" || link?.parentAccess !== "manage" ? "triage" : "manage",
+        };
+        out.push(d);
+        next.push(d);
+      }
+    }
+    frontier = next;
+  }
+  return out;
+}
+
+/** The effective role of `role` inside a tenant reached with `access`. Only ever lowers. */
+export function roleUnderHierarchyAccess(role: string, access: ParentAccess): string {
+  if (access === "manage") return role;
+  return role === "admin" || role === "content_developer" ? "analyst" : role;
+}
+
+/** One tenant as the overview reports it. */
+export interface HierarchyNodeView {
+  id: string;
+  name: string;
+  /** null for a root of the caller's view — including the caller's own home, whose parent is never disclosed. */
+  parentTenantId: string | null;
+  depth: number;
+  /** Names from the root of the view down to this tenant. */
+  path: string[];
+  childCount: number;
+  descendantCount: number;
+  /** The link to the parent, when the caller may see it; null for a root of the view. */
+  link: Omit<HierarchyLink, "tenantId" | "parentTenantId"> & { updatedAt: string | null; updatedBy: string | null } | null;
+  /** How the caller reaches this tenant. */
+  access: "superadmin" | "home" | ParentAccess;
+  canEditLink: boolean;
+}
+
+export interface HierarchyCounts {
+  /** Every tenant in the view. */
+  entities: number;
+  /** Tenants with at least one child. */
+  parents: number;
+  /** Tenants with no children. */
+  tenants: number;
+  /** Links (child → parent) visible in the view. */
+  links: number;
+  propagationEnabled: number;
+  propagationDisabled: number;
+  aggregationEnabled: number;
+  aggregationDisabled: number;
+  triageLinks: number;
+}
+
+export function hierarchyCounts(nodes: readonly Pick<HierarchyNodeView, "childCount" | "link">[]): HierarchyCounts {
+  const c: HierarchyCounts = {
+    entities: nodes.length, parents: 0, tenants: 0, links: 0,
+    propagationEnabled: 0, propagationDisabled: 0, aggregationEnabled: 0, aggregationDisabled: 0, triageLinks: 0,
+  };
+  for (const n of nodes) {
+    if (n.childCount > 0) c.parents++; else c.tenants++;
+    if (!n.link) continue;
+    c.links++;
+    if (n.link.policyPropagationEnabled) c.propagationEnabled++; else c.propagationDisabled++;
+    if (n.link.detectionAggregationEnabled) c.aggregationEnabled++; else c.aggregationDisabled++;
+    if (n.link.parentAccess !== "manage") c.triageLinks++;
+  }
+  return c;
+}

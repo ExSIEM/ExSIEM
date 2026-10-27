@@ -21,7 +21,6 @@ import { valueContextAt, seenNameSuggestions, nameToken, type ValueContext } fro
 import { useSeenNames } from "@/hooks/useSeenNames";
 import { SeenNameInput } from "@/components/SeenNameInput";
 import { aiAvailabilityTenantHint } from "@/lib/aiSearchTenantScope";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { apiJson, apiRequest, getSelectedTenant } from "@/lib/queryClient";
 import { localInputToIso, isoToLocalInput } from "@/lib/dates";
@@ -33,6 +32,8 @@ import SIEMNavigation from "@/components/SIEMNavigation";
 import { SearchFacetsPanel, type SearchFacetsData } from "@/components/SearchFacets";
 import { SearchCompletenessReceipt, countWithBound } from "@/components/SearchCompleteness";
 import type { SearchCompleteness } from "@shared/searchCompleteness";
+import { SweepTenantPicker, SweepNotSearchedPanel, sweepLimitOf } from "@/components/SweepTenantPicker";
+import { mergeSweepResults, notSearchedLabel, type SweepCapacity } from "@shared/sweep";
 import { LogFieldTable } from "@/components/LogFieldTable";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { formatDateTime, formatNumber } from "@/lib/clock";
@@ -87,6 +88,12 @@ interface TenantHitCount {
   count: number;
   error?: string | null;
   /**
+   * "not-searched": the sweep's time budget ran out before this tenant's leg
+   * started or finished — no result, never a zero (shared/sweep.ts).
+   */
+  status?: "searched" | "error" | "not-searched";
+  notSearchedReason?: string | null;
+  /**
    * The canonical per-tenant receipt (H-101-01): preserved so an analyst can
    * tell WHICH tenant's count came from a direct query vs. evidence-store
    * fallback vs. an unverified aggregate zero, instead of one blanket
@@ -108,6 +115,10 @@ interface SearchResult {
   /** Multi-tenant sweep response: one query fanned out across a tenant set. */
   sweep?: boolean;
   tenantCounts?: TenantHitCount[];
+  /** The tenants this sweep did not search (time budget) — "Search the remaining N" runs exactly these. */
+  notSearchedTenants?: Array<{ tenantId: string; tenantName: string; reason: string }>;
+  /** How the sweep ran: its tenant limit, legs at once, time budget. */
+  sweepRun?: { tenants: number; limit: number; concurrency: number; peakInFlight: number; timeBudgetMs: number; budgetReached: boolean };
   aiSummary: string;
   /** Who / where / when / what, counted from the returned rows (server/searchFacets.ts). */
   facets?: SearchFacetsData | null;
@@ -718,6 +729,11 @@ export default function LogSearchPage() {
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [sourceFilter, setSourceFilter] = useState("all");
   const [searchResults, setSearchResults] = useState<SearchResult | null>(null);
+  // The fields the result on screen was RUN with, and the sweep a "Search the
+  // remaining N tenants" run is to be merged into (keyed by that run's own
+  // request, so a different search finishing first can never be merged).
+  const resultFieldsRef = useRef<SearchRunFields | null>(null);
+  const sweepMergeRef = useRef<{ vars: unknown; base: SearchResult } | null>(null);
   const [selectedLog, setSelectedLog] = useState<LogEntry | null>(null);
   // The case a deep link came from (`?case=`), kept after the URL is cleaned:
   // Log Search names it and attaches results to it.
@@ -883,6 +899,16 @@ export default function LogSearchPage() {
   const scopeTenantOptions: Array<{ id: string; name: string }> = isSuperAdmin
     ? (Array.isArray(tenants) ? tenants : []).map((t: any) => ({ id: t.id, name: t.name ?? t.id }))
     : grantList.map((g) => ({ id: g.tenantId, name: g.tenantName }));
+  // How many tenants one sweep may name on THIS deployment — 20 per data node,
+  // computed by the server that enforces it (GET /api/logs/sweep-capacity), so
+  // the picker stops where the server would refuse, and says why.
+  const { data: sweepCapacity } = useQuery<SweepCapacity>({
+    queryKey: ["/api/logs/sweep-capacity"],
+    enabled: canScopeTenants,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const sweepLimit = sweepLimitOf(sweepCapacity);
 
   const tenantNameById = useMemo(() => {
     const m = new Map<string, string>();
@@ -962,7 +988,18 @@ export default function LogSearchPage() {
     }) => {
       return apiJson<SearchResult>("/api/logs/ai-search", "POST", searchData);
     },
-    onSuccess: (data: any) => {
+    onSuccess: (data: any, variables) => {
+      // "Search the remaining N tenants" completes the sweep on screen: its
+      // answer is merged into that sweep, with every verdict (total,
+      // reliability, completeness, who is still not searched) re-derived from
+      // the combined legs by the server's own rules (shared/sweep.ts).
+      const mergeBase = sweepMergeRef.current;
+      if (mergeBase?.vars === variables) {
+        sweepMergeRef.current = null;
+        if (data?.sweep) data = mergeSweepResults(mergeBase.base, data);
+      } else {
+        resultFieldsRef.current = variables as SearchRunFields;
+      }
       // V72-AI-001: an aggregate zero contradicted by matching evidence ships
       // its evidence in aggregateFallbackEvidence (the aggregate's own rows are
       // empty). Surface those rows in the normal table — clearly labeled by the
@@ -988,6 +1025,14 @@ export default function LogSearchPage() {
       // EXSIEM-109-011: a partial multi-tier answer is not "Search Completed —
       // Found N"; the receipt (data.completeness) says what is missing.
       const partialAnswer = !!data?.completeness?.partial;
+      // Tenants the sweep's time budget never reached: the receipt already
+      // reads partial (sweepCompleteness); the toast names how many, and where
+      // to finish the job.
+      const unreached: Array<{ reason: string }> = data?.sweep ? (data.notSearchedTenants ?? []) : [];
+      const sweepTenants = data?.tenantCounts?.length ?? 0;
+      const unreachedNote = unreached.length > 0
+        ? ` ${unreached.length} ${notSearchedLabel(unreached[0].reason)} — use “Search the remaining ${unreached.length}” below.`
+        : "";
       toast({
         title: data?.sweep
           ? (sweepCaveatTenants.length > 0 ? "Sweep completed — some tenants need review" : partialAnswer ? "Sweep completed — partial result" : "Sweep Completed")
@@ -995,8 +1040,10 @@ export default function LogSearchPage() {
           : partialAnswer ? "Search completed — partial result" : "Search Completed",
         description: data?.sweep
           ? (sweepCaveatTenants.length > 0
-              ? `${sweepCaveatTenants.length} of ${data.tenantCounts?.length ?? 0} tenant(s) returned fallback, unverified or failed results — see the marked badges.`
-              : `Found ${countWithBound(data.totalCount, data.completeness)} matching logs across ${data.tenantCounts?.length ?? 0} tenant(s) in ${data.executionTime}ms`)
+              ? `${sweepCaveatTenants.length} of ${sweepTenants} tenant(s) returned fallback, unverified or failed results — see the marked badges.${unreachedNote}`
+              : unreached.length > 0
+              ? `Found ${countWithBound(data.totalCount, data.completeness)} matching logs in ${sweepTenants - unreached.length} of ${sweepTenants} tenant(s).${unreachedNote}`
+              : `Found ${countWithBound(data.totalCount, data.completeness)} matching logs across ${sweepTenants} tenant(s) in ${data.executionTime}ms`)
           : data?.reliability === "unverified-zero"
           ? `The executed query found nothing, yet ${data.aggregateFallbackEvidence?.total ?? 0} matching event(s) exist — review the evidence and refine the query.`
           : data.hotStoreFallback
@@ -1005,7 +1052,9 @@ export default function LogSearchPage() {
         ...((!data?.sweep && data?.reliability === "unverified-zero") || (data?.sweep && sweepCaveatTenants.length > 0) ? { variant: "destructive" as const } : {}),
       });
     },
-    onError: (error: any) => {
+    onError: (error: any, variables) => {
+      // A failed "search the remaining tenants" leaves the sweep on screen as it was.
+      if (sweepMergeRef.current?.vars === variables) sweepMergeRef.current = null;
       toast({
         title: "Search Failed",
         description: error?.message || 'Operation failed',
@@ -1135,6 +1184,22 @@ export default function LogSearchPage() {
       : currentSearchFields(query);
     searchMutation.mutate(fields);
     rememberRun(fields);
+  };
+
+  /**
+   * "Search the remaining N tenants": the same sweep — its executed query and
+   * the fields it ran with, never the live controls — over exactly the tenants
+   * its time budget did not reach. The answer is merged into the sweep on
+   * screen (onSuccess above); the URL keeps naming the whole sweep.
+   */
+  const searchRemainingTenants = () => {
+    const base = searchResults;
+    const remaining = (base?.notSearchedTenants ?? []).map((t) => t.tenantId);
+    if (!base?.sweep || remaining.length === 0) return;
+    const ran = resultFieldsRef.current ?? currentSearchFields(base.query);
+    const vars: SearchRunFields = { ...ran, query: base.query, scopeAll: undefined, tenantIds: remaining };
+    sweepMergeRef.current = { vars, base };
+    searchMutation.mutate(vars);
   };
 
   /**
@@ -1952,36 +2017,14 @@ export default function LogSearchPage() {
                         </SelectContent>
                       </Select>
                       {tenantScope === "custom" && (
-                        <Popover>
-                          <PopoverTrigger asChild>
-                            <Button variant="outline" className="shrink-0" data-testid="button-pick-tenants">
-                              <Building2 className="h-4 w-4 mr-1" />
-                              {selectedTenants.size || 0}/{Math.min(20, scopeTenantOptions.length)}
-                            </Button>
-                          </PopoverTrigger>
-                          <PopoverContent className="w-64 max-h-72 overflow-y-auto" align="start">
-                            <p className="text-xs font-medium mb-2">Sweep these tenants (max 20)</p>
-                            <div className="space-y-1">
-                              {scopeTenantOptions.map((t) => (
-                                <label key={t.id} className="flex items-center gap-2 text-sm cursor-pointer">
-                                  <Checkbox
-                                    checked={selectedTenants.has(t.id)}
-                                    onCheckedChange={(on) => {
-                                      setSelectedTenants((prev) => {
-                                        const next = new Set(prev);
-                                        if (on) { if (next.size < 20) next.add(t.id); }
-                                        else next.delete(t.id);
-                                        return next;
-                                      });
-                                    }}
-                                    aria-label={`Include tenant ${t.name}`}
-                                  />
-                                  <span className="truncate">{t.name}</span>
-                                </label>
-                              ))}
-                            </div>
-                          </PopoverContent>
-                        </Popover>
+                        // No fixed cap: the limit is the deployment's (20 per
+                        // data node), read from the server that enforces it.
+                        <SweepTenantPicker
+                          options={scopeTenantOptions}
+                          selected={selectedTenants}
+                          onChange={setSelectedTenants}
+                          capacity={sweepCapacity}
+                        />
                       )}
                     </div>
                   </div>
@@ -1997,7 +2040,10 @@ export default function LogSearchPage() {
                 {isSuperAdmin && tenantScope === "all" ? (
                   <><Globe className="h-3.5 w-3.5 text-blue-500" /> Searching: <span className="font-medium text-foreground">all tenants</span></>
                 ) : canScopeTenants && tenantScope === "custom" && selectedTenants.size > 0 ? (
-                  <><Building2 className="h-3.5 w-3.5 text-blue-500" /> Sweeping <span className="font-medium text-foreground">{selectedTenants.size} tenant{selectedTenants.size === 1 ? "" : "s"}</span>: {Array.from(selectedTenants).slice(0, 3).map((id) => tenantNameById.get(id) ?? id).join(", ")}{selectedTenants.size > 3 ? "…" : ""}</>
+                  <><Building2 className="h-3.5 w-3.5 text-blue-500" /> Sweeping <span className="font-medium text-foreground">{selectedTenants.size} tenant{selectedTenants.size === 1 ? "" : "s"}</span>: {Array.from(selectedTenants).slice(0, 3).map((id) => tenantNameById.get(id) ?? id).join(", ")}{selectedTenants.size > 3 ? "…" : ""}
+                    {selectedTenants.size > sweepLimit && (
+                      <span className="text-amber-700 dark:text-amber-400" data-testid="sweep-over-limit"> — over this deployment's {sweepLimit}-tenant sweep limit{sweepCapacity ? ` (${sweepCapacity.explanation})` : ""}; the sweep will be refused</span>
+                    )}</>
                 ) : canScopeTenants ? (
                   <><Building2 className="h-3.5 w-3.5" /> Searching: <span className="font-medium text-foreground">current tenant view</span> (top-bar selection)</>
                 ) : (
@@ -2211,6 +2257,18 @@ export default function LogSearchPage() {
                         </div>
                       </div>
                     </div>
+                  )}
+
+                  {/* The tenants the sweep's time budget did not reach, by name,
+                      and the one action that searches exactly those — merged
+                      into this view, so the sweep completes in place. */}
+                  {searchResults.sweep && (
+                    <SweepNotSearchedPanel
+                      notSearched={searchResults.notSearchedTenants ?? []}
+                      total={(searchResults.tenantCounts ?? []).length}
+                      onSearchRemaining={searchRemainingTenants}
+                      pending={searchMutation.isPending}
+                    />
                   )}
 
                   {/* Exact-mode receipt: input was ExQL (typed or compiled from the
@@ -2465,7 +2523,10 @@ export default function LogSearchPage() {
                         const unverified = t.reliability === "unverified-zero";
                         const fallback = !!t.hotStoreFallback;
                         const caveat = unverified || fallback;
-                        const tooltip = t.error
+                        const notSearched = t.status === "not-searched";
+                        const tooltip = notSearched
+                          ? `${notSearchedLabel(t.notSearchedReason)} — no result, not a zero. Click to search just this tenant, or use “Search the remaining” above.`
+                          : t.error
                           ? `Search failed for this tenant: ${t.error}`
                           : unverified
                             ? `Unverified: the executed query matched 0 events here, but matching evidence exists — not a verified no-match. Click to narrow and inspect.`
@@ -2476,9 +2537,10 @@ export default function LogSearchPage() {
                           <Badge
                             key={t.tenantId}
                             variant={t.count > 0 ? "default" : "outline"}
-                            className={`cursor-pointer ${t.error ? "border-red-500 text-red-500" : caveat ? "border-amber-500 text-amber-700 dark:text-amber-400" : t.count > 0 ? "" : "text-muted-foreground"}`}
+                            className={`cursor-pointer ${notSearched ? "border-dashed border-red-500 text-red-600 dark:text-red-400" : t.error ? "border-red-500 text-red-500" : caveat ? "border-amber-500 text-amber-700 dark:text-amber-400" : t.count > 0 ? "" : "text-muted-foreground"}`}
                             title={tooltip}
                             data-testid={caveat ? `tenant-badge-caveat-${t.tenantId}` : undefined}
+                            data-status={t.status}
                             onClick={() => {
                               setTenantScope("custom");
                               setSelectedTenants(new Set([t.tenantId]));
@@ -2490,7 +2552,7 @@ export default function LogSearchPage() {
                               runSearch(searchResults.query, { tenantIds: [t.tenantId] });
                             }}
                           >
-                            {t.tenantName}: {t.error ? "error" : formatNumber(t.count)}
+                            {t.tenantName}: {notSearched ? "not searched" : t.error ? "error" : formatNumber(t.count)}
                             {caveat && <AlertTriangle className="h-3 w-3 ml-1 inline" />}
                           </Badge>
                         );

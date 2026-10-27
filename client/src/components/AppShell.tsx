@@ -313,27 +313,49 @@ export function offenseQueueHref(severity?: string | null): string {
 // to a specific tenant, to their own tenant ("My tenant" — the default), or to
 // an aggregate "All tenants" view. The choice is persisted and sent as a header
 // on every request (see queryClient.withTenantHeader + enforceTenantIsolation).
-// MSSP analyst tenant switcher — for non-superadmins whose account holds
-// tenant grants. Same header channel as the superadmin switcher; the isolation
-// middleware verifies the grant server-side on every request, so this control
-// is convenience, not authority. Renders nothing for the ungranted majority.
+// MSSP tenant switcher — for non-superadmins who can work in other tenants:
+// every tenant BELOW their home tenant in the tenant hierarchy (shown with the
+// path to it), plus any tenant their account holds a grant for. Same header
+// channel as the superadmin switcher; the isolation middleware decides every
+// request server-side (hierarchy links, then grants), so this control is
+// convenience, not authority. It never lists the home tenant's parent or a
+// sibling — the server does not send them. Renders nothing for an account with
+// neither descendants nor grants.
+const SWITCHER_FILTER_AT = 12;
 function GrantedTenantSwitcher() {
   const [selected, setSelected] = useState<string>(() => getSelectedTenant());
+  const [filter, setFilter] = useState("");
   const { data } = useQuery<{ homeTenantId: string; grants: Array<{ tenantId: string; tenantName: string }> }>({
     queryKey: ["/api/users/me/tenant-grants"],
     staleTime: 300_000,
     retry: false,
   });
-  const grants = data?.grants ?? [];
-  if (grants.length === 0) return null;
+  const { data: tree } = useQuery<{
+    homeTenantName: string | null;
+    descendants: Array<{ tenantId: string; tenantName: string; depth: number; path: string[]; access: "manage" | "triage" }>;
+  }>({
+    queryKey: ["/api/tenant-hierarchy/switchable"],
+    staleTime: 300_000,
+    retry: false,
+  });
+  const descendants = Array.isArray(tree?.descendants) ? tree.descendants : [];
+  const below = new Set(descendants.map((d) => d.tenantId));
+  // A tenant reachable both ways is listed once, under the hierarchy.
+  const grants = (data?.grants ?? []).filter((g) => !below.has(g.tenantId));
+  if (grants.length === 0 && descendants.length === 0) return null;
 
   const apply = (value: string) => {
     setSelected(value);
     setSelectedTenant(value); // persists + invalidates all queries (refetch under new scope)
   };
+  const homeLabel = tree?.homeTenantName ? `${tree.homeTenantName} (my tenant)` : "My tenant";
   const label = selected === ""
-    ? "My tenant"
-    : (grants.find((g) => g.tenantId === selected)?.tenantName ?? "My tenant");
+    ? (tree?.homeTenantName ?? "My tenant")
+    : (descendants.find((d) => d.tenantId === selected)?.tenantName
+      ?? grants.find((g) => g.tenantId === selected)?.tenantName ?? "My tenant");
+  const q = filter.trim().toLowerCase();
+  const shownDescendants = q ? descendants.filter((d) => d.path.join(" ").toLowerCase().includes(q)) : descendants;
+  const shownGrants = q ? grants.filter((g) => g.tenantName.toLowerCase().includes(q)) : grants;
 
   return (
     <DropdownMenu>
@@ -342,24 +364,51 @@ function GrantedTenantSwitcher() {
           variant="ghost"
           size="sm"
           className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground max-w-[180px]"
-          title="Customer tenant view (granted)"
+          title="Tenant view"
           data-testid="granted-tenant-switcher"
         >
           <Building2 className="h-3.5 w-3.5 shrink-0" />
           <span className="truncate">{label}</span>
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56 max-h-80 overflow-y-auto">
+      <DropdownMenuContent align="end" className="w-72 max-h-96 overflow-y-auto">
         <div className="px-2 py-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
           Tenant view
         </div>
+        {descendants.length + grants.length > SWITCHER_FILTER_AT && (
+          <div className="px-2 pb-1.5">
+            <input
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              // The menu's type-ahead would otherwise take every keystroke.
+              onKeyDown={(e) => e.stopPropagation()}
+              placeholder="Find a tenant…"
+              aria-label="Find a tenant"
+              className="h-7 w-full rounded border border-border bg-background px-2 text-xs"
+              data-testid="tenant-switcher-filter"
+            />
+          </div>
+        )}
         <DropdownMenuItem onSelect={(e) => { e.preventDefault(); apply(""); }}>
           <Building2 className="h-3.5 w-3.5 mr-2" />
-          <span className="flex-1">My tenant</span>
+          <span className="flex-1 truncate">{homeLabel}</span>
           {selected === "" && <Check className="h-3.5 w-3.5" />}
         </DropdownMenuItem>
-        {grants.length > 0 && <DropdownMenuSeparator />}
-        {grants.map((g) => (
+        {shownDescendants.map((d) => (
+          <DropdownMenuItem key={d.tenantId} onSelect={(e) => { e.preventDefault(); apply(d.tenantId); }}
+            data-testid={`tenant-switcher-descendant-${d.tenantId}`}>
+            <span style={{ paddingLeft: `${Math.min(d.depth, 6) * 10}px` }} className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate">{d.tenantName}{d.access === "triage" ? " · triage" : ""}</span>
+              {d.path.length > 1 && <span className="truncate text-[10px] text-muted-foreground">{d.path.join(" › ")}</span>}
+            </span>
+            {selected === d.tenantId && <Check className="h-3.5 w-3.5" />}
+          </DropdownMenuItem>
+        ))}
+        {shownGrants.length > 0 && <DropdownMenuSeparator />}
+        {shownGrants.length > 0 && (
+          <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">Granted</div>
+        )}
+        {shownGrants.map((g) => (
           <DropdownMenuItem key={g.tenantId} onSelect={(e) => { e.preventDefault(); apply(g.tenantId); }}>
             <Building2 className="h-3.5 w-3.5 mr-2" />
             <span className="flex-1 truncate">{g.tenantName}</span>

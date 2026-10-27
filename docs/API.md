@@ -40,7 +40,7 @@ All endpoints are prefixed with the base URL of your ExSIEM instance (e.g. `http
 [Reports](#reports) · [Security & Access Control](#security--access-control) (IP rules, SSO configs, SCIM provisioning tokens, audit log) · [Webhooks & Notifications](#webhooks--notifications) · [Reference Sets & Network Inventory](#reference-sets--network-inventory)
 
 **Platform administration**
-[Data Export](#data-export) · [Storage, Retention & Backups](#storage-retention--backups) · [Cluster / HA](#cluster--ha) · [Multi-Tenant Management](#multi-tenant-management) · [Users, Roles & LDAP](#user-management-roles--ldap) · [GeoIP & Reputation](#geoip-enrichment--reputation) · [Executive Risk & ROI](#executive-risk--roi) · [License, Community & Support](#license-community--support) · [System & Observability](#system--observability) · [Mobile & Push](#mobile-api--push) · [WebSocket API](#websocket-api)
+[Data Export](#data-export) · [Storage, Retention & Backups](#storage-retention--backups) · [Cluster / HA](#cluster--ha) · [Multi-Tenant Management](#multi-tenant-management) (incl. the parent/child tenant hierarchy) · [Users, Roles & LDAP](#user-management-roles--ldap) · [GeoIP & Reputation](#geoip-enrichment--reputation) · [Executive Risk & ROI](#executive-risk--roi) · [License, Community & Support](#license-community--support) · [System & Observability](#system--observability) · [Mobile & Push](#mobile-api--push) · [WebSocket API](#websocket-api)
 
 ---
 
@@ -74,6 +74,8 @@ Every session/key acts as a user with one of five roles, lowest → highest priv
 ### Tenant isolation
 
 Every query, API response, and WebSocket message is scoped to the caller's tenant. `superadmin` may pass `?tenantId=<uuid>` on many list endpoints to scope to a specific tenant; all other roles are pinned to their own tenant and cross-tenant access attempts are rejected by the `enforceTenantIsolation` middleware.
+
+Two things let a non-superadmin session work in another tenant, both through the `X-Selected-Tenant: <tenantId>` header and nothing else (`?tenantId` and a body `tenantId` naming another tenant stay `403`): a **tenant below their home tenant** in the [tenant hierarchy](#tenant-hierarchy-parent-and-child-tenants) — with their own role when every link on the way down allows `manage`, at most `analyst` when any says `triage` — and a tenant their account holds a **grant** for (always at most `analyst`). Neither ever reaches a parent, a sibling or an unrelated tenant, and an API key never switches at all.
 
 ### Error responses
 
@@ -484,6 +486,13 @@ POST /api/logs/ai-search
 Natural-language search across logs (analyst+, AI rate limit; queries are audit-logged). **Request:** `{ "query": "failed SSH logins from external IPs in the last hour" (≤2000 chars), "timeRange"?, "startDate"?, "endDate"?, "logLevel"?, "category"?, "source"?, "executionMode"?: "interpreted" | "deterministic" }`. A query that is already ExQL runs verbatim and is metered on the structured-search budget instead of the AI one; so is plain English when no model would answer it (none resolves for the tenant and the `log_search` task, or the user's grant excludes the task) — on a server with no AI a keyword search used to answer `429 Too many AI search requests` after ten in five minutes. A bare keyword matches anywhere in the event, payload values included (`docs/EXQL_REFERENCE.md` § Keyword search). `executionMode: "deterministic"` refuses the model outright (the Log Search page's **Search** tab); prose is then translated by the built-in translator (`server/nlHeuristicTranslator.ts`). **Response:** the rows, the executed `exqlQuery`, `queryOrigin` (`ai` | `learned-cache` | `heuristic`), `naturalLanguage`, and `aiFallbackReason` (`model-unavailable` | `model-rejected` | `deterministic-mode` | `null`) saying why a natural-language input did not run through a model, plus the zero-result consistency fields (`reliability`, `hotStoreFallback`, `fallbackReason`, `warnings`) documented in `docs/EXQL_REFERENCE.md` §14, and `completeness` — the multi-tier receipt (`partial`, `totalIsLowerBound`, `degraded`, `tiers`, `reason`; per tenant and rolled up on a sweep) that says when a tier failed or was not read and when the count is a floor (`docs/EXQL_REFERENCE.md`, "The completeness receipt").
 
 `POST /api/logs/search`, `POST /api/log-search`, and `POST /api/siem/logs/search` are `307` redirects to this endpoint.
+
+**Cross-tenant sweep.** `"tenantIds": ["…", …]` runs the same query over each named tenant (superadmin, or an analyst whose tenant grants cover every one; never an API key — `403` otherwise). How many one sweep may name scales with the deployment — 20 per data node, see `GET /api/logs/sweep-capacity` below; more is `400 { code: "SWEEP_TENANT_LIMIT", message, requested, limit, capacity }`, the message saying how the limit was computed and how to raise it. The tenants are searched a few at a time (`SWEEP_CONCURRENCY`) inside a time budget (`SWEEP_TIME_BUDGET_MS`, default 90 s); a tenant the budget did not reach is still answered for. **Response (sweep):** `sweep: true`, the merged `logs` (newest first, first 200), `totalCount` (searched tenants only), and `tenantCounts[]` — one per tenant, in the order asked — each `{ tenantId, tenantName, count, status, notSearchedReason, error, exqlQuery, queryOrigin, reliability, hotStoreFallback, fallbackReason, completeness }`, where `status` is `searched`, `error` (the leg threw; `error` says why) or `not-searched` (`notSearchedReason: "time budget reached"`; `count` is 0 and means **no result**, not zero matches). `notSearchedTenants[]` lists `{ tenantId, tenantName, reason }` for the latter — send exactly those ids as `tenantIds` to finish the sweep — and the rolled-up `completeness` is `partial` with them named in `notSearched` and in `reason`. `reliability` is `partial` when any leg errored or was not searched. `sweepRun` is `{ tenants, limit, concurrency, peakInFlight, timeBudgetMs, budgetReached }`. `warnings` (each prefixed with its tenant's name) is capped at 20 messages; no tenant is ever capped out of `tenantCounts`.
+
+```
+GET /api/logs/sweep-capacity
+```
+How many tenants one sweep may name on this deployment, and why (superadmin, or an analyst with tenant grants beyond their home tenant; not API keys). **Response:** `{ limit, perNode, units, parts: [{ kind: "server" | "data-node" | "clickhouse", label, units }], computedLimit, override, explanation, howToRaise, concurrency, timeBudgetMs, graceMs }` — e.g. `limit: 40, explanation: "20 per data node × 2: this server + 1 database node"`. A unit is this server, each registered node of type `database`/`data`/`clickhouse`/`search` that is online with a heartbeat in the last 90 s (not `ingest`), and ClickHouse — not a read replica, which relieves dashboards and reports but carries no search (searches read the primary); `override` is `SWEEP_MAX_TENANTS` when set. The node count is cached for 30 s. Settings: `docs/CONFIGURATION.md` § Cross-tenant sweep.
 
 ### Search suggestions
 
@@ -1857,6 +1866,32 @@ PATCH /api/tenants/:id    — update (":id" or "current" for the caller's own te
 **Create request:** `{ "name" (required), "contactEmail" (required), "alertThreshold"?: "critical|high|medium|low", "emailEnabled"?, "mfaRequired"?, "allowBackupCodes"?, "apiQuotaPerMinute"?: >= 0, "bindplaneAgentId"?, "fluentbitAgentId"? }`. Creating a tenant is **superadmin-only** (it fans out heavy per-tenant seeding — roles, detection rules, cloud rules) and seeds the built-in Administrator/Analyst/Viewer roles automatically. Unknown fields are ignored. `bindplaneAgentId`/`fluentbitAgentId` are unique (blank is stored as null); `apiQuotaPerMinute` must be a non-negative integer.
 
 All data is tenant-scoped; see [Conventions](#conventions). Per-tenant AI budgets live at `GET|POST /api/enterprise/budget/:tenantId`.
+
+### Tenant hierarchy (parent and child tenants)
+
+A tenant may sit under a parent tenant, at any depth (an MSSP over regional parents over customer tenants). Each child has one **link** to its parent, carrying four switches:
+
+| Switch | Default | What it does today |
+|---|---|---|
+| `parentAccess` | `manage` | **In effect.** What the parent's users are inside this child: `manage` — their own role; `triage` — at most `analyst`. The most restrictive link on the path from a user's home tenant down to the child wins. |
+| `policyPropagationEnabled` | `true` | Stored. Inherited content from the parent (detection rules first) is not delivered yet. |
+| `detectionAggregationEnabled` | `true` | Stored. The parent's queue, dashboards and search do not include the child's detections yet. |
+| `parentVisibleToChild` | `false` | Stored. Will let the child see inherited content read-only. It never grants access to the parent's data. |
+
+```
+GET    /api/tenant-hierarchy                — the caller's estate, flat, in tree order, with counts (superadmin; admin)
+GET    /api/tenant-hierarchy/tree           — the same, nested                                   (superadmin; admin)
+GET    /api/tenant-hierarchy/switchable     — home tenant + every tenant below it, with paths      (any role)
+PUT    /api/tenant-hierarchy/:id/parent     — { "parentTenantId", ...switches? }                   (superadmin)
+DELETE /api/tenant-hierarchy/:id/parent     — make the tenant top-level again                     (superadmin)
+PATCH  /api/tenant-hierarchy/:id/link       — { any of the four switches }                         (superadmin, or an admin who manages that tenant)
+```
+
+**Who sees what.** A superadmin's view is every tenant. Anyone else's view is their home tenant and everything below it — never their tenant's parent, never their own link (it describes what the parent may do to them), never a sibling. Each node carries `id`, `name`, `parentTenantId` (null for a root of the view), `depth`, `path` (names), `childCount`, `descendantCount`, `link` (the four switches plus `updatedAt`/`updatedBy`, or null), `access` (`superadmin` | `home` | `manage` | `triage`) and `canEditLink`. `counts` gives `entities`, `parents`, `tenants` (no children), `links`, `propagationEnabled`/`Disabled`, `aggregationEnabled`/`Disabled` and `triageLinks`. The flat and tree reads are for superadmins and administrators (`403` otherwise); `switchable` is for every user, since a parent tenant's analysts work in its children too.
+
+**Who changes what.** Setting or clearing a parent is superadmin-only — moving a tenant between MSSPs is an estate decision. `PUT` refuses a tenant under itself (`400`) and a cycle (`409 hierarchy_cycle`, naming both tenants); switches it does not give start from the defaults on a new parent and are kept on the same one. A link's switches may be changed by a superadmin, or by an administrator whose home tenant is above that tenant **and who manages it** (every link on the way down is `manage`, this one included) — so nobody below a `triage` link can loosen it, and a tenant can never change its own link (`404`, as for a tenant outside the caller's estate). An unknown field is a `400`, never a silent `200`. Every change is durably audited as `tenant_hierarchy_changed` with the link's before and after, and takes effect on every cluster worker on the next request.
+
+**What else holds.** A tenant that is a parent cannot be deleted (`DELETE FROM tenants` is refused by the database with a message naming its children; nothing cascades). An API key is confined to its own tenant: it cannot call these routes, and `POST /api/api-keys` is refused inside a child reached through the hierarchy, as it is inside a granted tenant. There is no cap on depth or on the number of children; the cycle check is the safety.
 
 ---
 

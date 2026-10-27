@@ -697,6 +697,7 @@ Two consequences worth knowing:
 
 - The choice is visible before it is baked in. The Agents page shows the address in the install dialog, names where it came from, and offers this host's other addresses to pick from. The download responses carry it in `X-ExSIEM-Installer-Base-Url`.
 - The address is not a credential, so an already-downloaded installer can be re-pointed rather than regenerated: `--url https://siem.example.com` (Linux `.sh`, macOS `.command`, `ExSIEMAgent.exe`), `-Url https://siem.example.com` (Windows `.ps1`), or `EXSIEM_URL` in the environment. `tlsVerify` is derived from the address in force, so re-pointing an HTTP-generated installer at HTTPS verifies the certificate.
+- An endpoint that cannot reach the address is told so within seconds. The Linux `.sh` and macOS `.command` installers stop after **15 seconds** without an answer (`EXSIEM_CONNECT_TIMEOUT=<seconds>` in the environment changes it) and say which failure it was — refused, no answer (usually a firewall dropping the port, or an address that is no longer the server's) or a name that does not resolve — then what to check from the endpoint and on the server (`curl -vk …/api/health`, `ip -4 addr`, `ss -ltnp`, `ufw status`) and that `--url` re-points the same file. They used to wait out the kernel's retries, over two minutes, and print only curl's "Couldn't connect to server".
 
 On a multi-homed host — several NICs, a VPN, an overlay — steps 4 and 5 can only pick the address that *looks* best from inside the machine. Set `PUBLIC_BASE_URL` and the question does not arise.
 
@@ -1478,6 +1479,55 @@ whatever the permissions.
 | `CLUSTER_KEY` | *(unset)* | Shared secret an ingest node presents (`X-Cluster-Key`) to the manager for node-to-node calls, and that a manager's cluster update presents to each ingest node. Compared in constant time. Set the same value on every node; a node-to-node request must additionally satisfy the cluster mTLS policy (`EXSIEM_CLUSTER_MTLS`). |
 | `CLUSTER_LEADER_ELECTION` | `false` | Elect ONE node (Postgres advisory lock) to run the singleton engines — UEBA, alert stitching, storage tiering, the SOAR scheduler, partition/rollup refreshers. Leave off on a single node. **Set `true` on every node of a multi-node deployment**: without it each node runs every scheduled engine once per node, so a scheduled playbook can fire on each of them (only `maxConcurrentExecutions` and the cooldown then stand between a two-node cluster and a double-fired containment). Leadership is released and re-elected when the leader stops. Per-node engines (ingest drain, capacity monitor) stay per-node either way. |
 | `EXSIEM_CLUSTER_PRIVATE_CIDRS` | *(unset)* | Comma-separated private CIDRs (`10.0.0.0/8,192.168.0.0/16,fd00::/8`) the outbound-URL guard re-permits for cluster calls — polling and updating peers on a private network, which the guard otherwise rejects. Cloud-metadata ranges are never re-permitted. |
+
+## Cross-tenant sweep (Log Search)
+
+A sweep runs one Log Search query over a chosen set of tenants (Tenant Scope →
+*Choose tenants…*). **The rule: 20 tenants per sweep per data node — a single
+all-in-one box sweeps 20, and each added data node adds 20.**
+
+What counts today, one unit each:
+
+- **this server;**
+- **each node registered with the manager whose type serves data** (`database`,
+  `data`, `clickhouse`, `search`) **and that is online with a heartbeat in the
+  last 90 seconds;**
+- **ClickHouse** when `CLICKHOUSE_URL` is configured — one unit, not one per
+  ClickHouse node: the app reads it through one URL into a table that is not
+  `Distributed`, so a sweep does not fan out across ClickHouse replicas. A
+  ClickHouse host that is also registered as a node counts once.
+
+What does not count:
+
+- an `ingest` or `manager` node — ingest nodes forward logs and serve no searches;
+- a node that is offline, revoked, or has not heartbeated in 90 seconds;
+- **a read replica (`DATABASE_REPLICA_URL`) — it relieves dashboards and reports,
+  but does not raise the sweep limit, because searches read the primary;**
+- a host set up with `install.sh --mode database` that nobody registered. That
+  mode installs PostgreSQL alone and runs no ExSIEM process, so nothing
+  registers or heartbeats the host for you: register it yourself (`POST
+  /api/cluster/nodes/register` with `nodeType: "database"` and `X-Cluster-Key`,
+  then `POST /api/cluster/nodes/heartbeat` with the returned `x-node-id` /
+  `x-node-secret` at least every 90 seconds — see [API.md](API.md)), or set
+  `SWEEP_MAX_TENANTS` to what your hardware carries.
+
+The registered-node count is re-read at most every 30 seconds.
+
+The tenant picker shows the limit and how it was computed (`20 per data node × 2:
+this server + 1 database node`), read from `GET /api/logs/sweep-capacity`; a
+sweep over it is refused with a `400` (`code: "SWEEP_TENANT_LIMIT"`) saying the
+same and how to raise it. The tenants' searches run a few at a time, never all at
+once, and the sweep stops starting new ones when its time budget runs out: those
+tenants come back by name as *not searched — time budget reached* (a partial
+result, never a zero and never a `504`), and the page offers **Search the
+remaining N tenants**.
+
+| Variable | Default | Description |
+|---|---|---|
+| `SWEEP_TENANTS_PER_NODE` | `20` | Tenants one sweep may name per capacity unit. The limit is this × the units above. |
+| `SWEEP_MAX_TENANTS` | *(computed)* | Replaces the computed limit outright, for an operator who knows their hardware — higher or lower. The picker and the refusal then say the limit comes from this setting, and what the computed one would be. |
+| `SWEEP_CONCURRENCY` | *(computed)* | How many tenants' searches one sweep runs at once. Computed: a quarter of this worker's main database pool per capacity unit (at least 2), never more than half that pool and never more than `EXQL_MAX_INFLIGHT_PER_WORKER` — one tenant's search can hold two connections at once, and every other request on the worker shares the pool. A single box with the default pool (50) runs 12; a box with data nodes added runs 16. Set explicitly, it is clamped to the pool size. A tenant search abandoned at the time budget still counts against the next sweep's concurrency until it ends. |
+| `SWEEP_TIME_BUDGET_MS` | `90000` | After this long no new tenant search starts; one already running gets a tenth of the budget more (at most 20 s) to finish. Sized under the tightest timeout in front of the request: the Log Search page's own request gives up at **120 s**, install.sh's nginx at 300 s, the Compose nginx at 300 s for this route (`deploy/nginx.conf`). Raise it past ~105 s and the page will abandon a sweep before the server answers; if you put your own proxy in front, its read timeout must exceed this plus the grace. |
 
 ## Storage disk tiers
 

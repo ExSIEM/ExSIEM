@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1400.0 · 1184 endpoints · generated from the live route table.
+> Version 2.1400.0 · 1191 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -15,7 +15,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 > | `fallbackReason` | `"query-rewrite"` (a strict predicate matched zero; keyword evidence is shown) or `"indexing-lag"`. |
 > | `aggregateFallbackEvidence` | For an AGGREGATE query the executed result is kept intact and the evidence-store control is attached **here**, separately — never folded into the aggregate. |
 > | `exqlQuery`, `queryOrigin`, `warnings` | The query actually executed, how it was derived (`ai`/`heuristic`), and anything ignored. |
-> | `completeness` | The multi-tier receipt: `partial` (a tier failed or was not read, or rows could not be evaluated — not the whole answer), `totalIsLowerBound` (read the count as "at least N"), `degraded` (the tiers that did not answer, and why), `tiers`, `reason`. A sweep carries one per tenant and a rolled-up one. `null` for a source with no tiers. |
+> | `completeness` | The multi-tier receipt: `partial` (a tier failed or was not read, or rows could not be evaluated — not the whole answer), `totalIsLowerBound` (read the count as "at least N"), `degraded` (the tiers that did not answer, and why), `tiers`, `reason`. A sweep carries one per tenant and a rolled-up one, which is also partial when tenants were not searched (time budget — named in `notSearched`; each such `tenantCounts[i].status` is `"not-searched"` and its count means no result, not zero). `null` for a source with no tiers. |
 
 > A consumer that needs strict predicate semantics must treat `reliability !== "direct"` as **zero direct matches** and present the rows as evidence, the way the Log Search UI does (it renders "the executed query matched 0 events directly" and labels the count "Evidence-Store Matches"). Reporting a fallback row as a field-filter hit is a client bug, not a server one.
 
@@ -119,7 +119,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [log-pipeline-rules](#log-pipeline-rules) (4)
 - [log-search](#log-search) (1)
 - [log-sources](#log-sources) (2)
-- [logs](#logs) (24)
+- [logs](#logs) (25)
 - [maintenance-alerts](#maintenance-alerts) (5)
 - [me](#me) (3)
 - [meta](#meta) (2)
@@ -179,6 +179,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [system-security](#system-security) (5)
 - [system-settings](#system-settings) (1)
 - [system-status](#system-status) (1)
+- [tenant-hierarchy](#tenant-hierarchy) (6)
 - [tenants](#tenants) (11)
 - [themes](#themes) (5)
 - [threat-actors](#threat-actors) (3)
@@ -1263,6 +1264,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/logs/search` | Create search |
 | `GET` | `/api/logs/statistics` | List statistics |
 | `GET` | `/api/logs/suggest` | List suggests |
+| `GET` | `/api/logs/sweep-capacity` | How many tenants one Log Search sweep may name on this deployment (20 per data node: this server, online data nodes, ClickHouse — or SWEEP_MAX_TENANTS), how it was computed, and the sweep's concurrency and time budget |
 | `POST` | `/api/logs/verify-integrity` | Create verify integrity |
 
 ## maintenance-alerts
@@ -2047,6 +2049,17 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/system-status` | List system status |
+
+## tenant-hierarchy
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/tenant-hierarchy` | The caller's tenant estate, flat in tree order with counts: every tenant for a superadmin; for an administrator, their home tenant and everything below it — never its parent or a sibling. Each node carries its link's switches, the caller's access (manage/triage) and whether they may edit it |
+| `PATCH` | `/api/tenant-hierarchy/:tenantId/link` | Change a child's link switches — parentAccess (manage or triage, in effect now), policyPropagationEnabled, detectionAggregationEnabled, parentVisibleToChild (stored for the next phases) — as a superadmin or an administrator who manages that tenant. Audited with before and after |
+| `DELETE` | `/api/tenant-hierarchy/:tenantId/parent` | Make a tenant top-level again (superadmin); answers changed:false when it already was. Audited |
+| `PUT` | `/api/tenant-hierarchy/:tenantId/parent` | Put a tenant under a parent tenant (superadmin): refuses a tenant under itself and any cycle; switches not given start from the defaults on a new parent. Audited with before and after |
+| `GET` | `/api/tenant-hierarchy/switchable` | What the tenant switcher offers this user: their home tenant and every tenant below it in the hierarchy, each with its path and the access the links give (manage or triage) |
+| `GET` | `/api/tenant-hierarchy/tree` | The same estate as GET /api/tenant-hierarchy, nested parent → children |
 
 ## tenants
 

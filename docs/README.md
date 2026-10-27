@@ -315,6 +315,8 @@ ExSIEM is designed for MSSP use with complete data isolation between tenants:
 
 All database queries, WebSocket channels, API responses, and AI calls are automatically scoped to the requesting user's tenant. The middleware (`enforceTenantIsolation`) rejects cross-tenant access attempts.
 
+6. **Arrange the estate (optional):** **Tenants → Tenant Overview** places tenants under parent tenants, at any depth. A parent tenant's users then work in every tenant below theirs from the tenant switcher — with their own role where every link down says *manage*, at most analyst where one says *triage* — and a child never sees its parent. The links' propagation and aggregation switches are stored now and act in later releases. See [MSSP_BUSINESS_GUIDE.md → Running a Multi-Level Estate](MSSP_BUSINESS_GUIDE.md#running-a-multi-level-estate).
+
 ---
 
 ## Documentation Index
