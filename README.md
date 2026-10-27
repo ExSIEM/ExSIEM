@@ -9131,6 +9131,7 @@ Docker, Kubernetes (API server/audit), AWS ECS, GitLab, GitHub Actions, Jenkins,
 | `wait` | Pause execution for a specified duration |
 | `ai_triage` | Ask the assigned AI model for a structured verdict on the trigger (true positive, false positive, or needs a human) with a confidence, and branch on it |
 | `ai_investigate` | Run the AI investigator read-only against the trigger and attach its report |
+| `ai_agent` | Have the AI harness run an autonomous agent for this run (a goal, a toolset, limits) on the model assigned to the `agent_run` task; it acts only with capabilities the step grants, inside an approval-gated playbook |
 
 Variable interpolation: use `{{triggerData.sourceIp}}`, `{{step_1_output.userId}}` in any config field.
 
@@ -9180,6 +9181,53 @@ executed. Both steps are in the AI playbook generator's catalogue, so "triage
 this with AI and block only when it is confident" produces exactly the shape
 above. Both default to a longer step timeout (3 and 5 minutes) because a model
 call does not fit the engine's 30-second default.
+
+### Spawning an AI agent from a playbook
+
+`ai_agent` hands the AI harness a **goal**, a **toolset** and **limits**, and the
+harness runs an autonomous agent for this playbook run on the model assigned to
+the **agent_run** task: one tool call per turn, the result read back, the next
+call decided, until the agent finishes with a structured result or hits a limit.
+Every turn goes through the same provider call as every other AI feature, so the
+AI Task Assignments page decides which provider and model answers (Anthropic,
+OpenAI, a local Ollama, anything the harness speaks), per-user task ACLs apply
+when a user spawned the run, the tenant's monthly token budget is checked on
+every turn, and every turn is recorded as an inference event. The run adds its
+own caps: `maxSteps` (default 8, cap 25), `maxTokens` (default 40,000 estimated,
+cap 200,000) and `maxSeconds` (default 180, cap 600), and stops at the first one
+it hits, saying which. The protocol is plain JSON, so it needs no
+provider-specific tool-calling API and runs on a small local model.
+
+The tools are the AI investigator's actions. `"tools": "read_only"` (the
+default) offers every action that cannot change the world; `"all"` adds the
+side-effecting ones the step **grants**; a list is an allowlist. A grant
+(`block_ip`, `isolate_host`, `create_ticket`, `run_playbook`,
+`draft_response_playbook`) is honoured only inside a playbook that **requires
+approval**, so a human approved the run that lets an agent act; in any other
+playbook the grants are refused, recorded in the output, and the agent runs
+read-only. Each run is an agent instance in the
+[Agent Identity Service](docs/AGENT_IDENTITY_SERVICE.md): an Ed25519 key pair
+generated at spawn, every side-effecting call signed, attested and verified
+against the policy in force and the principal's recent behaviour, every allow and
+refusal recorded with signed provenance, the private key dropped when the run
+ends. Tool results reach the model as data under a system prompt that says so;
+whatever the model makes of them, the engine decides which tools exist, what was
+granted and when the run stops. The AI playbook generator forces approval on a
+playbook whose `ai_agent` step grants anything that can reach the estate.
+
+```json
+{ "name": "Work the offense", "actionType": "ai_agent",
+  "actionConfig": { "goal": "Establish whether {{triggerData.title}} is a real intrusion, what else the source touched, and what to do about it.",
+                    "tools": "all", "grant": ["create_ticket"], "maxSteps": 10, "maxSeconds": 240 } }
+```
+
+The step's output (also `{{agent.*}}`) carries `status` (`completed`,
+`limit_reached`, `stopped`, `no_model`, `failed`), `stoppedBecause`, the
+`result` the agent finished with (`summary`, `verdict`, `findings`,
+`recommendedActions`, `data`), every step with its outcome (`ran`, `refused`,
+`failed`), the grants and the refused grants with their reasons, the model, the
+turns and the estimated tokens. The same runtime answers
+`POST /api/ai-agent/runs` for analysts, with grants bounded by the caller's role.
 
 ---
 
@@ -10297,6 +10345,7 @@ curl -X POST /api/iocs/quick-import \
 | `GET` | `/api/insights` | List AI-generated security insights |
 | `POST` | `/api/ai-analyst/investigate` | Ask AI to investigate an offense, IOC, or log pattern `{"type","id","question"}` |
 | `GET` | `/api/ai-analyst/actions` | List available AI analyst actions |
+| `POST` | `/api/ai-agent/runs` | Spawn an autonomous agent on the model assigned to `agent_run` `{"goal","tools","grantedActions","limits","instructions"}`; grants are bounded by your role and verified per call |
 | `GET` | `/api/ai-models` | List configured AI model endpoints |
 | `POST` | `/api/ai-models` | Add AI model `{"name","provider","baseUrl","apiKey","model"}` |
 | `GET` | `/api/ai-models/:id` | Get AI model config |

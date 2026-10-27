@@ -1035,3 +1035,21 @@ export async function runReadOnlyAction(name: string, params: Record<string, any
 export function readOnlyActionNames(): string[] {
   return [...actions.values()].filter((d) => !d.sideEffect).map((d) => d.name);
 }
+
+/** Every catalogue action with whether it changes the world — what the agent runtime offers as tools. */
+export function actionCatalogWithEffects(): Array<{ name: string; description: string; parameters: string; sideEffect: boolean }> {
+  return [...actions.values()].map((d) => ({ name: d.name, description: d.description, parameters: d.parameters, sideEffect: !!d.sideEffect }));
+}
+
+/**
+ * Run ANY catalogue action. The CALLER holds the authorisation: the agent
+ * runtime (server/aiAgentRuntime.ts) reaches this only after the run's grant
+ * and the gateway both allowed a side-effecting action. Nothing here checks —
+ * which is why it is not the function to reach for from anywhere else; use
+ * runReadOnlyAction.
+ */
+export async function runCatalogAction(name: string, params: Record<string, any>, ctx: InvestigationContext): Promise<ActionResult> {
+  const def = actions.get(name);
+  if (!def) throw new Error(`unknown investigator action: ${name}`);
+  return def.execute(params ?? {}, ctx);
+}

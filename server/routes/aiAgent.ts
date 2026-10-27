@@ -11,8 +11,9 @@ import { DEFAULT_POLICY_RULES, getActivePolicyHash, getActivePolicyRules, setAct
 import { clearRevocation, listRevocations, revocationCacheAge, revokeAgent } from "../aiAgentRevocation";
 import { listInstances } from "../aiAgentService";
 import { isAuthenticated } from "../auth";
-import { effectiveRoleFor, requireAdmin } from "../rbac";
-import { apiLimiter, enforceTenantIsolation } from "../security";
+import { effectiveRoleFor, requireAdmin, requireAnalyst } from "../rbac";
+import { aiSearchLimiter, apiLimiter, enforceTenantIsolation } from "../security";
+import { runAgentTask } from "../aiAgentRuntime";
 import { storage } from "../storage";
 import { createChildLogger } from "../logger";
 
@@ -188,4 +189,54 @@ app.put("/api/ai-agent/policy", apiLimiter, isAuthenticated, requireAdmin, enfor
     res.status(500).json({ error: "Failed to set agent policy" });
   }
 });
+
+  // ─── Spawn an agent ──────────────────────────────────────────────────────────
+  // The harness runs an autonomous, tool-using agent for this caller
+  // (server/aiAgentRuntime.ts): a goal, a toolset and limits, on the model
+  // assigned to the agent_run task, every turn budget-checked and recorded like
+  // any other call. Side-effecting capabilities are granted per action, bounded
+  // by the caller's role, then verified per call through the Agent Identity
+  // Service. Synchronous and bounded by the run's own caps (at most ten minutes);
+  // the result carries every step, every refusal and the run id the audit trail
+  // and the Decisions page use. A client that goes away cancels the run.
+  // `void (async () => …)()`: the handler answers on every path; the disable
+  // covers enforceTenantIsolation, an async middleware, as the other route
+  // files register it (no-misused-promises).
+  // eslint-disable-next-line @typescript-eslint/no-misused-promises
+  app.post("/api/ai-agent/runs", aiSearchLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, (req: any, res) => { void (async () => {
+    try {
+      const tenantId = req.tenantId;
+      const userId: string | null = req.user?.claims?.sub || req.user?.id || null;
+      const role: string | null = req.user?.role ?? null;
+      const b = req.body ?? {};
+      const goal = typeof b.goal === "string" ? b.goal.trim() : "";
+      if (!goal) return res.status(400).json({ error: "goal is required" });
+      if (goal.length > 2000) return res.status(400).json({ error: "goal must be 2000 characters or fewer" });
+      const tools = Array.isArray(b.tools)
+        ? b.tools.filter((t: unknown) => typeof t === "string")
+        : b.tools === "all" || b.tools === "read_only" ? b.tools : "read_only";
+      const grantedActions = Array.isArray(b.grantedActions) ? b.grantedActions.filter((x: unknown) => typeof x === "string") : [];
+      const ac = new AbortController();
+      req.on("close", () => { if (!res.writableEnded) ac.abort(); });
+      const result = await runAgentTask(
+        {
+          goal,
+          instructions: typeof b.instructions === "string" ? b.instructions : null,
+          tools,
+          grantedActions,
+          taskType: typeof b.taskType === "string" ? b.taskType : null,
+          limits: b.limits && typeof b.limits === "object" ? b.limits : null,
+          situation: b.situation && typeof b.situation === "object" ? b.situation : null,
+          offenseId: typeof b.offenseId === "string" ? b.offenseId : null,
+        },
+        { tenantId, userId, role, source: "api", sourceLabel: `API user ${userId ?? "unknown"}` },
+        {},
+        ac.signal,
+      );
+      res.json(result);
+    } catch (error: any) {
+      routeLog.error(`agent run failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Agent run failed" });
+    }
+  })(); });
 }

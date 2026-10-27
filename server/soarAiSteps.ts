@@ -22,8 +22,15 @@
  *                   human review; it is never rounded up.
  *   ai_investigate  Run the full investigator (plan → read-only actions →
  *                   narrative) for the trigger and attach its report.
+ *   ai_agent        Hand the AI harness a goal, a toolset and limits and let it
+ *                   run an autonomous agent for this playbook run
+ *                   (server/aiAgentRuntime.ts). The one step that MAY act: with
+ *                   capabilities the step grants — and only inside a playbook
+ *                   that requires approval, so a human approved the run that
+ *                   lets an agent block or isolate. Anywhere else the grants are
+ *                   refused, recorded, and the agent runs read-only.
  *
- * THE RULE: these steps decide; they never act. Neither holds a side-effecting
+ * THE RULE for the first two: they decide; they never act. Neither holds a side-effecting
  * capability. The investigator is called with no grant, so a plan that names
  * block_ip or isolate_host is recorded as PROPOSED and not executed; the triage
  * verdict changes nothing by itself. The playbook's own block_ip, isolate_host
@@ -47,6 +54,8 @@ import { storage } from "./storage";
 import { db } from "./db";
 import { offenseActivities } from "@shared/schema";
 import { investigate, runReadOnlyAction, type ActionResult, type InvestigationContext } from "./agenticAI";
+import { runAgentTask, clampAgentLimits, type AgentRunResult, type AgentToolMode } from "./aiAgentRuntime";
+import { SIDE_EFFECT_CAPABILITIES } from "./aiAgentIdentity";
 
 const log = createChildLogger("soar-ai");
 
@@ -580,4 +589,114 @@ export async function runAiInvestigate(
   };
   log.info("ai_investigate", { tenantId: ctx.tenantId, actions: ran.length, proposed: proposed.length, model: output.model, ms: output.durationMs });
   return output;
+}
+
+// ── ai_agent ──────────────────────────────────────────────────────────────────
+
+/** What an ai_agent step may grant: the identity layer's side-effecting capabilities. */
+export const AGENT_GRANTABLE: readonly string[] = SIDE_EFFECT_CAPABILITIES;
+
+export interface AgentStepConfig {
+  goal: string;
+  instructions: string;
+  tools: AgentToolMode | string[];
+  grant: string[];
+  limits: Partial<Record<"maxSteps" | "maxTokens" | "maxSeconds", unknown>>;
+  taskType: string | null;
+  warnings: string[];
+}
+
+/** Grants as the author wrote them: an array, or a comma-separated string. */
+export function agentGrantList(raw: Record<string, any> | null | undefined): string[] {
+  const v = raw?.grant ?? raw?.grantedActions ?? raw?.capabilities;
+  const list: unknown[] = Array.isArray(v) ? v : typeof v === "string" ? v.split(",") : [];
+  return [...new Set(list.map((x) => String(x).trim()).filter(Boolean))];
+}
+
+export function normalizeAgentStepConfig(raw: Record<string, any> | null | undefined): AgentStepConfig {
+  const cfg = raw ?? {};
+  const warnings: string[] = [];
+  const goal = String(cfg.goal ?? cfg.task ?? cfg.objective ?? "").trim().slice(0, 2000);
+  const instructions = String(cfg.instructions ?? cfg.guidance ?? "").trim().slice(0, 2000);
+  let tools: AgentToolMode | string[] = "read_only";
+  const rawTools = cfg.tools ?? cfg.toolset;
+  if (Array.isArray(rawTools)) tools = rawTools.map((t: unknown) => String(t).trim()).filter(Boolean);
+  else if (typeof rawTools === "string" && rawTools.trim()) {
+    const t = rawTools.trim().toLowerCase();
+    if (t === "all") tools = "all";
+    else if (t === "read_only" || t === "readonly" || t === "read-only") tools = "read_only";
+    else tools = t.split(",").map((x) => x.trim()).filter(Boolean);
+  }
+  const grant: string[] = [];
+  for (const g of agentGrantList(cfg)) {
+    if (AGENT_GRANTABLE.includes(g)) grant.push(g);
+    else warnings.push(`"${g}" is not a grantable capability (one of ${AGENT_GRANTABLE.join(", ")}) — ignored`);
+  }
+  const limits = { maxSteps: cfg.maxSteps ?? cfg.limits?.maxSteps, maxTokens: cfg.maxTokens ?? cfg.limits?.maxTokens, maxSeconds: cfg.maxSeconds ?? cfg.limits?.maxSeconds };
+  warnings.push(...clampAgentLimits(limits).warnings);
+  const taskType = typeof cfg.taskType === "string" && cfg.taskType.trim() ? cfg.taskType.trim() : null;
+  return { goal, instructions, tools, grant, limits, taskType, warnings };
+}
+
+/** The engine's step timeout for an agent: its own time cap plus a margin for the wrap-up and the audit write. */
+export function agentStepTimeoutMs(raw: Record<string, any> | null | undefined): number {
+  const cfg = raw ?? {};
+  const { limits } = clampAgentLimits({ maxSeconds: cfg.maxSeconds ?? cfg.limits?.maxSeconds });
+  return limits.maxSeconds * 1000 + 30_000;
+}
+
+export interface AgentStepOutput extends AgentRunResult {
+  aiStep: "ai_agent";
+  goal: string;
+  configWarnings: string[];
+}
+
+export async function runAiAgentStep(
+  context: Record<string, any>,
+  rawConfig: Record<string, any> | null | undefined,
+  overrides: { runAgent?: typeof runAgentTask } = {},
+  signal?: AbortSignal,
+): Promise<AgentStepOutput> {
+  const cfg = normalizeAgentStepConfig(rawConfig);
+  let goal = cfg.goal;
+  if (!goal) {
+    goal = defaultInvestigateQuestion(context);
+    cfg.warnings.push("no goal was given — the agent investigates the trigger");
+  }
+  // THE APPROVAL RULE. A playbook may hand an agent the power to act only when a
+  // human approves each run of that playbook: the SOAR approval gate is the
+  // sign-off on the grant as well as on the run. Anywhere else the grants are
+  // refused here, recorded in the output, and the agent runs read-only.
+  const refusedGrants: Array<{ capability: string; reason: string }> = [];
+  let grant = cfg.grant;
+  const approvalGated = context.playbookRequiresApproval === true;
+  if (grant.length && !approvalGated) {
+    for (const g of grant) refusedGrants.push({ capability: g, reason: "a playbook that grants an agent the power to act must require approval; this playbook does not, so the agent ran read-only" });
+    grant = [];
+  }
+  const runAgent = overrides.runAgent ?? runAgentTask;
+  const ents = triggerEntities(context);
+  const result = await runAgent(
+    {
+      goal, instructions: cfg.instructions, tools: cfg.tools, grantedActions: grant, taskType: cfg.taskType,
+      limits: cfg.limits,
+      situation: {
+        playbook: context.playbookName ?? null, executionId: context.executionId ?? null,
+        triggerEntityType: context.triggerEntityType ?? null, triggerEntityId: context.triggerEntityId ?? null,
+        trigger: context.triggerData ?? null,
+      },
+      offenseId: ents.offenseId ?? null,
+    },
+    {
+      tenantId: String(context.tenantId ?? ""), userId: null,
+      // The role the grants are bounded by. An approval-gated playbook's grants
+      // were signed off by an approver (the approval route enforces who may), so
+      // they are resolved as an administrator's; a read-only run needs none.
+      role: grant.length ? "admin" : null,
+      source: "playbook", sourceLabel: `playbook "${context.playbookName ?? "?"}" execution ${context.executionId ?? "?"}`,
+    },
+    {},
+    signal,
+  );
+  return { aiStep: "ai_agent", goal, ...result, refusedGrants: [...refusedGrants, ...result.refusedGrants], configWarnings: cfg.warnings };
 }

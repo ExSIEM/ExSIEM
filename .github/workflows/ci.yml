@@ -2530,6 +2530,12 @@ jobs:
       # guesses, every verdict audited. Runs the steps against a scripted model.
       - name: SOAR AI steps decide and never act (ai_triage verdict and threshold, ai_investigate with no capability grant, audit trail)
         run: npx tsx tests/soar-ai-triage-step.test.ts
+      # The harness spawns autonomous agents (ai_agent step, POST /api/ai-agent/runs):
+      # every turn a harness call for the task's assigned model, step/token/time
+      # caps, side effects only with a role-bounded grant verified per call, grants
+      # honoured only in an approval-gated playbook, tool results as data.
+      - name: The AI harness spawns agents and keeps hold of them (limits, grants, gateway, approval rule, audit)
+        run: npx tsx tests/ai-agent-runtime.test.ts
       - name: SOAR cancelled run counts neither success nor failure (per-playbook counters agree with /api/soar/metrics)
         run: npx tsx tests/soar-cancel-metrics.test.ts
       - name: SOAR /check-triggers honors playbook cooldown (same predicate + status set as the auto-trigger path)

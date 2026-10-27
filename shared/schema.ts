@@ -645,6 +645,7 @@ export const AI_TASK_TYPES = [
   "entity_profiling",        // ML entity profiling and artifact stitching
   "parser_generation",       // Generate custom log parsers from sample lines
   "dashboard_generation",    // Design a custom dashboard from a plain-English brief
+  "agent_run",               // Autonomous agent runs spawned by playbooks (ai_agent) and POST /api/ai-agent/runs
 ] as const;
 
 export type AiTaskType = typeof AI_TASK_TYPES[number];
@@ -4427,7 +4428,7 @@ export const soarPlaybookSteps = pgTable("soar_playbook_steps", {
   stepOrder: integer("step_order").notNull(),
   name: text("name").notNull(),
   description: text("description"),
-  actionType: text("action_type").notNull(), // block_ip, isolate_host, send_notification, create_ticket, run_script, api_call, query_logs, enrichment, wait, condition, ai_triage, ai_investigate
+  actionType: text("action_type").notNull(), // block_ip, isolate_host, send_notification, create_ticket, run_script, api_call, query_logs, enrichment, wait, condition, ai_triage, ai_investigate, ai_agent
   actionConfig: jsonb("action_config").notNull(), // Action-specific configuration
   onSuccess: text("on_success").default("continue"), // continue, skip_next, goto_step, end
   onFailure: text("on_failure").default("stop"), // stop, continue, retry, goto_step

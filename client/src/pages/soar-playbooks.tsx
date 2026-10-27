@@ -160,6 +160,7 @@ const actionTypes = [
   { value: "condition", label: "Conditional Branch", icon: GitBranch },
   { value: "ai_triage", label: "AI Triage (verdict to branch on)", icon: Sparkles },
   { value: "ai_investigate", label: "AI Investigate (report)", icon: Sparkles },
+  { value: "ai_agent", label: "AI Agent (autonomous, with limits)", icon: Sparkles },
 ];
 
 const playbookCategories = [
@@ -846,6 +847,106 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                     recorded under <code>investigation.proposedActions</code>, never executed from here.
                   </p>
                 </div>
+              )}
+
+              {selectedStep.actionType === "ai_agent" && (
+                <>
+                  <div className="space-y-2">
+                    <Label className="text-xs text-muted-foreground">Goal</Label>
+                    <Textarea
+                      placeholder="e.g. Establish whether {{triggerData.title}} is a real intrusion, what else the source touched, and what to do about it."
+                      value={(selectedStep.actionConfig?.goal as string) ?? ""}
+                      onChange={(e) =>
+                        updateStep({ ...selectedStep, actionConfig: { ...selectedStep.actionConfig, goal: e.target.value } })
+                      }
+                      className="text-sm resize-none"
+                      rows={3}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-xs text-muted-foreground">Tools</Label>
+                    <Select
+                      value={typeof selectedStep.actionConfig?.tools === "string" ? (selectedStep.actionConfig.tools as string) : "read_only"}
+                      onValueChange={(v) => updateStep({ ...selectedStep, actionConfig: { ...selectedStep.actionConfig, tools: v } })}
+                    >
+                      <SelectTrigger className="text-sm">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="read_only">Read-only investigator actions</SelectItem>
+                        <SelectItem value="all">Read-only actions plus the capabilities granted below</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-xs text-muted-foreground">Grant the agent the power to</Label>
+                    <div className="grid grid-cols-1 gap-1 text-sm">
+                      {["create_ticket", "draft_response_playbook", "block_ip", "isolate_host", "run_playbook"].map((cap) => {
+                        const current: string[] = Array.isArray(selectedStep.actionConfig?.grant) ? (selectedStep.actionConfig.grant as string[]) : [];
+                        const on = current.includes(cap);
+                        return (
+                          <label key={cap} className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={on}
+                              onChange={(e) =>
+                                updateStep({
+                                  ...selectedStep,
+                                  actionConfig: {
+                                    ...selectedStep.actionConfig,
+                                    grant: e.target.checked ? [...current, cap] : current.filter((c) => c !== cap),
+                                  },
+                                })
+                              }
+                            />
+                            <code>{cap}</code>
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      Honoured only when this playbook <strong>requires approval</strong>, so a human approves the run that lets an
+                      agent act. Otherwise the grants are refused, recorded in the output, and the agent runs read-only. Every granted
+                      call is still verified through the Agent Identity Service.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {([["maxSteps", "Max tool calls", 8], ["maxTokens", "Max tokens", 40000], ["maxSeconds", "Max seconds", 180]] as const).map(([key, label, dflt]) => (
+                      <div key={key} className="space-y-1">
+                        <Label className="text-xs text-muted-foreground">{label}</Label>
+                        <Input
+                          type="number"
+                          min={1}
+                          value={(selectedStep.actionConfig?.[key] as number | string) ?? dflt}
+                          onChange={(e) =>
+                            updateStep({
+                              ...selectedStep,
+                              actionConfig: { ...selectedStep.actionConfig, [key]: e.target.value === "" ? undefined : Number(e.target.value) },
+                            })
+                          }
+                          className="text-sm"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-xs text-muted-foreground">Guidance for the agent (optional)</Label>
+                    <Textarea
+                      placeholder="e.g. Treat 10.9.0.0/16 as the scanner range; open a ticket only for confirmed intrusions."
+                      value={(selectedStep.actionConfig?.instructions as string) ?? ""}
+                      onChange={(e) =>
+                        updateStep({ ...selectedStep, actionConfig: { ...selectedStep.actionConfig, instructions: e.target.value } })
+                      }
+                      className="text-sm resize-none"
+                      rows={2}
+                    />
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    Runs on the model assigned to the <strong>agent_run</strong> task; every turn is budget-checked and recorded like
+                    any other AI call, and the run stops at the first cap it hits. Later steps read <code>agent.status</code>,{" "}
+                    <code>agent.result.summary</code>, <code>agent.result.verdict</code> and <code>agent.steps</code>.
+                  </p>
+                </>
               )}
 
               {selectedStep.actionType === "send_notification" && (

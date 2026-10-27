@@ -34,6 +34,8 @@ function isAllowedSoarUrl(raw: string): Promise<boolean> {
  *   - ai_triage: Asks the assigned AI model for a structured verdict on the
  *     trigger (true/false positive/needs a human) to branch on — decides, never acts
  *   - ai_investigate: Runs the AI investigator read-only and attaches its report
+ *   - ai_agent: Has the AI harness run an autonomous agent (goal, toolset, limits)
+ *     for this run; it acts only with granted capabilities, inside an approval-gated playbook
  *
  * Triggered by: manual, alert_based, offense_based, scheduled
  *
@@ -335,7 +337,7 @@ function resolvedTarget(v: any): string | undefined {
 // that would write into the shared context object (set_variable name, storeAs alias) is
 // checked against this set so a name like __proto__/constructor/prototype can never touch
 // the context object's prototype, and engine-managed keys can't be clobbered.
-const PROTECTED_CONTEXT_KEYS = new Set(["tenantId", "playbookName", "executionId", "triggerData", "triggerEntityId", "triggerEntityType", "caseId", "__proto__", "constructor", "prototype"]);
+const PROTECTED_CONTEXT_KEYS = new Set(["tenantId", "playbookName", "executionId", "triggerData", "triggerEntityId", "triggerEntityType", "caseId", "playbookRequiresApproval", "__proto__", "constructor", "prototype"]);
 
 // A `wait` step is an INTENTIONAL pause (e.g. "hold 15 min for the IR team to
 // take over"), not a hung action. It is capped so it can't hold an execution
@@ -1240,6 +1242,19 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         break;
       }
 
+      case "ai_agent": {
+        // The harness spawns an autonomous agent for this run — a goal, a toolset
+        // and limits, on the model assigned to the agent_run task. It may act only
+        // with capabilities this step grants, and a step may grant them only
+        // inside a playbook that requires approval, so a human approved the run
+        // that lets an agent block or isolate. See server/soarAiSteps.ts and
+        // server/aiAgentRuntime.ts.
+        const { runAiAgentStep } = await import("./soarAiSteps");
+        output = await runAiAgentStep(context, config, {}, signal);
+        context.agent = output;
+        break;
+      }
+
       case "wait": {
         // `seconds` is the alias the out-of-box pack authors (e.g. { seconds: 15 });
         // accept it so a step doesn't silently fall back to the 30s default.
@@ -2017,6 +2032,10 @@ async function runPlaybookSteps(
     tenantId: playbook.tenantId,
     triggerData: { ...hydrated, ...(inputData || {}) },
     executionId: execution.id,
+    // Whether a human approves each run of this playbook. Read by the ai_agent
+    // step: a capability grant to an agent is honoured only here. Protected, so
+    // trigger data cannot claim an approval that never happened.
+    playbookRequiresApproval: !!(playbook as any).requiresApproval,
     // The case this run was resolved to at insert (a case trigger, or the
     // offense's/alert's case). create_case overwrites it when it opens one;
     // create_ticket links its external ticket to it. Protected from template
@@ -2078,15 +2097,15 @@ async function runPlaybookSteps(
     // configured after the fact. The step is refused and RECORDED — never
     // silently dropped, because an analyst reading the run needs to see that
     // something was withheld and why.
-    if (persistedPolicy && !isActionAllowed(step.actionType, persistedPolicy)) {
-      slog.warn(`Playbook "${playbook.name}" step "${step.name}" (${step.actionType}) blocked: ${refusalReason(step.actionType)}`);
+    if (persistedPolicy && !isActionAllowed(step.actionType, persistedPolicy, step.actionConfig)) {
+      slog.warn(`Playbook "${playbook.name}" step "${step.name}" (${step.actionType}) blocked: ${refusalReason(step.actionType, step.actionConfig)}`);
       executionLog.push({
         stepId: step.id, stepName: step.name, status: "skipped",
         output: {
           policyBlocked: true,
           actionType: step.actionType,
-          surface: surfaceOf(step.actionType),
-          reason: refusalReason(step.actionType),
+          surface: surfaceOf(step.actionType, step.actionConfig),
+          reason: refusalReason(step.actionType, step.actionConfig),
         },
         durationMs: 0,
       });
@@ -2149,6 +2168,11 @@ async function runPlaybookSteps(
     if ((step.actionType === "ai_triage" || step.actionType === "ai_investigate") && !step.timeoutSeconds) {
       const { AI_STEP_DEFAULT_TIMEOUT_MS } = await import("./soarAiSteps");
       stepTimeoutMs = Math.max(stepTimeoutMs, AI_STEP_DEFAULT_TIMEOUT_MS[step.actionType as "ai_triage" | "ai_investigate"]);
+    }
+    // An agent runs up to its own time cap, then wraps up and writes its audit.
+    if (step.actionType === "ai_agent" && !step.timeoutSeconds) {
+      const { agentStepTimeoutMs } = await import("./soarAiSteps");
+      stepTimeoutMs = Math.max(stepTimeoutMs, agentStepTimeoutMs(step.actionConfig));
     }
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
