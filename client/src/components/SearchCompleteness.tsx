@@ -10,7 +10,8 @@
  * now returns (shared/searchCompleteness.ts), the same way on Log Search and
  * on the ExQL Explorer:
  *
- *   · partial — amber, with the tiers that did not answer named;
+ *   · partial — amber, with the tiers that did not answer named, and on a
+ *     sweep the tenants the time budget never reached;
  *   · a count that is a floor — "at least", never a bare number;
  *   · complete across several tiers — one quiet line saying which answered.
  *
@@ -21,7 +22,7 @@ import { tierLabel, type SearchCompleteness } from "@shared/searchCompleteness";
 
 export function SearchCompletenessReceipt({ completeness, className = "" }: { completeness?: SearchCompleteness | null; className?: string }) {
   if (!completeness) return null;
-  const { partial, totalIsLowerBound, degraded, tiers, reason } = completeness;
+  const { partial, totalIsLowerBound, degraded, tiers, reason, notSearched } = completeness;
   if (!partial && !totalIsLowerBound) {
     if (tiers.length < 2) return null;
     return (
@@ -47,6 +48,11 @@ export function SearchCompletenessReceipt({ completeness, className = "" }: { co
         {degraded.length > 0 && (
           <p data-testid="search-completeness-degraded" title={degraded.map((d) => `${tierLabel(d.tier)}: ${d.error}`).join("\n")}>
             Not answered: {degraded.map((d) => tierLabel(d.tier)).join(", ")}.
+          </p>
+        )}
+        {notSearched && notSearched.length > 0 && (
+          <p data-testid="search-completeness-not-searched" title={notSearched.map((t) => t.tenantName).join("\n")}>
+            Not searched: {notSearched.length} tenant{notSearched.length === 1 ? "" : "s"} — {notSearched[0].reason}.
           </p>
         )}
         {totalIsLowerBound && <p>The count is at least this many, not the number of matches.</p>}

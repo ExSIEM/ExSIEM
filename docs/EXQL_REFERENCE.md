@@ -900,7 +900,10 @@ so it can miss matches past them — the plan then says the answer is short.
 **The completeness receipt.** `POST /api/logs/ai-search` (Log Search) returns
 `completeness: { partial, totalIsLowerBound, degraded, tiers, reason }` built from
 the plan (`shared/searchCompleteness.ts`); a sweep returns one per tenant and a
-rolled-up one. Log Search and the ExQL Explorer render it with the same component:
+rolled-up one, which is also partial when the sweep's time budget left tenants
+not searched (named in `notSearched`; see `SWEEP_TIME_BUDGET_MS` in
+[CONFIGURATION.md](CONFIGURATION.md#cross-tenant-sweep-log-search)). Log Search
+and the ExQL Explorer render it with the same component:
 *Partial result* with the tiers that did not answer, and **at least N** when the
 count is a floor. A complete hot-only answer shows nothing extra (EXSIEM-109-011).
 

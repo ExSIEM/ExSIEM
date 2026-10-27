@@ -485,6 +485,13 @@ Natural-language search across logs (analyst+, AI rate limit; queries are audit-
 
 `POST /api/logs/search`, `POST /api/log-search`, and `POST /api/siem/logs/search` are `307` redirects to this endpoint.
 
+**Cross-tenant sweep.** `"tenantIds": ["…", …]` runs the same query over each named tenant (superadmin, or an analyst whose tenant grants cover every one; never an API key — `403` otherwise). How many one sweep may name scales with the deployment — 20 per data node, see `GET /api/logs/sweep-capacity` below; more is `400 { code: "SWEEP_TENANT_LIMIT", message, requested, limit, capacity }`, the message saying how the limit was computed and how to raise it. The tenants are searched a few at a time (`SWEEP_CONCURRENCY`) inside a time budget (`SWEEP_TIME_BUDGET_MS`, default 90 s); a tenant the budget did not reach is still answered for. **Response (sweep):** `sweep: true`, the merged `logs` (newest first, first 200), `totalCount` (searched tenants only), and `tenantCounts[]` — one per tenant, in the order asked — each `{ tenantId, tenantName, count, status, notSearchedReason, error, exqlQuery, queryOrigin, reliability, hotStoreFallback, fallbackReason, completeness }`, where `status` is `searched`, `error` (the leg threw; `error` says why) or `not-searched` (`notSearchedReason: "time budget reached"`; `count` is 0 and means **no result**, not zero matches). `notSearchedTenants[]` lists `{ tenantId, tenantName, reason }` for the latter — send exactly those ids as `tenantIds` to finish the sweep — and the rolled-up `completeness` is `partial` with them named in `notSearched` and in `reason`. `reliability` is `partial` when any leg errored or was not searched. `sweepRun` is `{ tenants, limit, concurrency, peakInFlight, timeBudgetMs, budgetReached }`. `warnings` (each prefixed with its tenant's name) is capped at 20 messages; no tenant is ever capped out of `tenantCounts`.
+
+```
+GET /api/logs/sweep-capacity
+```
+How many tenants one sweep may name on this deployment, and why (superadmin, or an analyst with tenant grants beyond their home tenant; not API keys). **Response:** `{ limit, perNode, units, parts: [{ kind: "server" | "data-node" | "read-replica" | "clickhouse", label, units }], computedLimit, override, explanation, howToRaise, concurrency, timeBudgetMs, graceMs }` — e.g. `limit: 40, explanation: "20 per data node × 2: this server + 1 database node"`. A unit is this server, each registered node of type `database`/`data`/`clickhouse`/`search` that is online with a heartbeat in the last 90 s (not `ingest`), a configured read replica, and ClickHouse; `override` is `SWEEP_MAX_TENANTS` when set. The node count is cached for 30 s. Settings: `docs/CONFIGURATION.md` § Cross-tenant sweep.
+
 ### Search suggestions
 
 ```

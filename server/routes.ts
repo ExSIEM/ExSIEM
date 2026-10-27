@@ -16,6 +16,8 @@ const REPORT_PDF_CACHE_MAX = 50;
 import { recordAlertFeedback, correlationRuleStats } from "./alertFeedback";
 import { computeSearchFacets, buildSearchSummary } from "./searchFacets";
 import { searchCompleteness, sweepCompleteness } from "@shared/searchCompleteness";
+import { rollUpSweep, sweepLimitRefusal, sweepSummary, SWEEP_ROWS_RETURNED } from "@shared/sweep";
+import { getSweepCapacity, runSweepLegs } from "./lib/sweepRunner";
 import { creditAnalystAction } from "./socGamificationRoutes";
 import { validatePasswordStrength } from "./passwordPolicy";
 import { probeObjectStore } from "./objectStoreProbe";
@@ -245,6 +247,7 @@ import { calculatedRoiMetricsHandler } from "./routes/roiMetrics";
 import { summarizeActiveRisk } from "./lib/activeRisk";
 import { foldOffenseDistributions } from "./lib/offenseDistributions";
 import { registerSocCommandCenterRoutes } from "./routes/socCommandCenter";
+import { registerSweepCapacityRoutes } from "./routes/sweepCapacity";
 import { getAllAgentsForTenant } from "./agentFleetQuery";
 import { registerCredentialMonitoringRoutes } from './routes/credentialMonitoring';
 import { registerPerformanceRoutes } from './routes/performance';
@@ -2503,6 +2506,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   registerPurpleTeamRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerBreachLikelihoodRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerSocCommandCenterRoutes(app);                  // /api/soc-command-center/overview
+  registerSweepCapacityRoutes(app);                     // /api/logs/sweep-capacity
 
   // POST /api/offenses/:id/export-forensic — tamper-evident forensic evidence bundle
   app.post("/api/offenses/:id/export-forensic", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
@@ -10476,15 +10480,15 @@ Be specific, actionable, and concise. Use security terminology.`;
         // Sweep: one query fanned out across an explicit tenant set — the MSSP
         // "this IOC hit Customer A, check the others" motion. Ids are
         // syntactically validated and resolved against the tenants table
-        // (unknown ids are dropped, not guessed), and the fan-out is capped.
-        const SWEEP_MAX_TENANTS = 20;
+        // (unknown ids are dropped, not guessed). How many tenants one sweep may
+        // name (20 per data node), how many legs run at once and how long it may
+        // take all scale with the deployment — server/lib/sweepRunner.ts.
         const ids = Array.from(new Set(
           rawTenantIds.filter((t: any) => typeof t === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(t)),
         )) as string[];
         if (ids.length === 0) return res.status(400).json({ message: "tenantIds must contain valid tenant ids" });
-        if (ids.length > SWEEP_MAX_TENANTS) {
-          return res.status(400).json({ message: `Sweep is capped at ${SWEEP_MAX_TENANTS} tenants per query — narrow the selection` });
-        }
+        const sweepCapacity = await getSweepCapacity();
+        if (ids.length > sweepCapacity.limit) return res.status(400).json(sweepLimitRefusal(sweepCapacity, ids.length));
         const validTenants = await db.select({ id: tenantsTable.id, name: tenantsTable.name })
           .from(tenantsTable).where(inArray(tenantsTable.id, ids));
         if (validTenants.length === 0) return res.status(400).json({ message: "No matching tenants" });
@@ -10538,24 +10542,21 @@ Be specific, actionable, and concise. Use security terminology.`;
           }
         }
 
-        const perTenant = await Promise.all(validTenants.map(async (t: { id: string; name: string }) => {
-          try {
-            const r = await performAiLogSearch(sweepQuery, {
-              timeRange,
-              startDate: validatedStartDate,
-              endDate: validatedEndDate,
-              logLevel,
-              category: typeof category === "string" ? category : undefined,
-              source: typeof source === "string" ? source : undefined,
-              tenantId: t.id,
-              userId: sweepUserId,
-              executionMode,
-            });
-            return { tenant: t, result: r, error: null as string | null };
-          } catch (e: any) {
-            return { tenant: t, result: null as any, error: (e?.message ?? String(e)).slice(0, 300) };
-          }
-        }));
+        // Never all at once: a pool of sweepCapacity.concurrency legs, inside a
+        // time budget the proxy and the page's own fetch both outlast. A tenant
+        // the budget did not reach comes back "not searched", by name.
+        const sweepRun = await runSweepLegs(validTenants, (t: { id: string; name: string }) => performAiLogSearch(sweepQuery, {
+          timeRange,
+          startDate: validatedStartDate,
+          endDate: validatedEndDate,
+          logLevel,
+          category: typeof category === "string" ? category : undefined,
+          source: typeof source === "string" ? source : undefined,
+          tenantId: t.id,
+          userId: sweepUserId,
+          executionMode,
+        }), { concurrency: sweepCapacity.concurrency, timeBudgetMs: sweepCapacity.timeBudgetMs, graceMs: sweepCapacity.graceMs, startedAt: sweepStart });
+        const perTenant = sweepRun.legs;
 
         const merged = perTenant.flatMap(({ tenant, result }) =>
           ((result?.logs ?? []) as any[]).map((l) => ({ ...l, tenantId: l.tenantId ?? tenant.id })));
@@ -10569,10 +10570,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         // could show evidence-store substitutes or an unverified aggregate zero as
         // ordinary direct-query output. Preserving the receipt here is what lets
         // the rollup be DERIVED, not asserted, and lets the UI warn per tenant.
-        const tenantCounts = perTenant.map(({ tenant, result, error }) => ({
+        const tenantCounts = perTenant.map(({ tenant, result, error, status, notSearchedReason }) => ({
           tenantId: tenant.id,
           tenantName: tenant.name,
           count: result?.totalCount ?? 0,
+          status, notSearchedReason,
           error,
           exqlQuery: result?.exqlQuery ?? sweepQuery,
           queryOrigin: result?.queryOrigin ?? null,
@@ -10581,44 +10583,11 @@ Be specific, actionable, and concise. Use security terminology.`;
           fallbackReason: result?.fallbackReason ?? null, completeness: result?.completeness ?? null,
           ...(result?.aggregateFallbackEvidence ? { aggregateFallbackEvidence: result.aggregateFallbackEvidence } : {}),
         }));
-        const sweepTotal = tenantCounts.reduce((n, t) => n + t.count, 0);
-        const tenantsWithHits = tenantCounts.filter((t) => t.count > 0).length;
-        // Sweep-level reliability is the WORST case across tenants, never a
-        // hardcoded "direct" — a reader of only the top-line summary must not be
-        // told a sweep containing a fallback or unverified-zero tenant is clean.
-        // "partial" (a tenant leg never ran at all) outranks unverified-zero
-        // (no risk conclusion possible for those rows) outranks fallback (rows
-        // are evidence-store substitutes) outranks direct.
-        //
-        // M-102-04 (Differential Hotfix Assessment, 2026-10-01): a thrown
-        // tenant leg becomes `{ result: null, error }`, so `t.reliability` is
-        // null for it — and `if (t.reliability && …)` is false for null,
-        // which SKIPPED that tenant in this ranking entirely. A sweep where
-        // one tenant errored out (auth failure, a refused query, a timeout)
-        // and every other tenant was a clean direct hit rolled up as
-        // sweep-level "direct": the one tenant that was never actually
-        // searched was invisible to the only signal a reader of the top-line
-        // summary sees. An errored leg now ranks as "partial" — ahead of
-        // every other state, since "some tenant wasn't searched" is a worse
-        // guarantee than "every tenant was searched but some result needs
-        // scrutiny".
-        const RELIABILITY_RANK: Record<string, number> = { partial: 3, "unverified-zero": 2, fallback: 1, direct: 0 };
-        let sweepReliability: "direct" | "fallback" | "unverified-zero" | "partial" = "direct";
-        for (const t of tenantCounts) {
-          const rank = t.error ? "partial" : t.reliability;
-          if (rank && (RELIABILITY_RANK[rank] ?? 0) > RELIABILITY_RANK[sweepReliability]) {
-            sweepReliability = rank as typeof sweepReliability;
-          }
-        }
-        const sweepHotStoreFallback = tenantCounts.some((t) => t.hotStoreFallback);
-        // Fallback REASON has different remedies ("retry" vs "rewrite the query"),
-        // so when tenants disagree the more actionable one wins: query-rewrite
-        // means retrying is useless for at least one of them.
-        let sweepFallbackReason: "indexing-lag" | "query-rewrite" | null = null;
-        for (const t of tenantCounts) {
-          if (t.fallbackReason === "query-rewrite") { sweepFallbackReason = "query-rewrite"; break; }
-          if (t.fallbackReason === "indexing-lag") sweepFallbackReason = "indexing-lag";
-        }
+        // The sweep-level verdict — worst-case reliability (an errored or
+        // unreached leg is "partial", M-102-04), fallback, and the tenants not
+        // searched — by the rule the page re-applies when it merges a "search
+        // the remaining tenants" run (shared/sweep.ts).
+        const sweepRollup = rollUpSweep(tenantCounts);
         // M-102-03 (Differential Hotfix Assessment, 2026-10-01): the top-level
         // query/exqlQuery used to be `sweepQuery` — the PRE-EXECUTION text,
         // resolved before performAiLogSearch injects the shared category/
@@ -10630,24 +10599,27 @@ Be specific, actionable, and concise. Use security terminology.`;
         // the identical resolved query by design (same base filters, same
         // time bounds), so any one successful leg's own executed exqlQuery is
         // the sweep's real answer; sweepQuery survives only as the fallback
-        // for the (pathological) case where every leg errored.
-        const executedSweepQuery = tenantCounts.find((t) => !t.error && t.exqlQuery)?.exqlQuery ?? sweepQuery;
+        // for the case where no leg ran to an answer (all errored or unreached).
+        const executedSweepQuery = tenantCounts.find((t) => t.status === "searched" && t.exqlQuery)?.exqlQuery ?? sweepQuery;
         return res.json({
           sweep: true,
-          logs: merged.slice(0, 200),
-          totalCount: sweepTotal,
+          logs: merged.slice(0, SWEEP_ROWS_RETURNED),
+          totalCount: sweepRollup.totalCount,
           tenantCounts,
+          notSearchedTenants: sweepRollup.notSearched,
+          sweepRun: { tenants: validTenants.length, limit: sweepCapacity.limit, concurrency: sweepRun.workers, peakInFlight: sweepRun.peakInFlight, timeBudgetMs: sweepCapacity.timeBudgetMs, budgetReached: sweepRun.budgetReached },
           executionTime: Date.now() - sweepStart,
           query: executedSweepQuery,
           exqlQuery: executedSweepQuery,
-          aiSummary: `Sweep across ${validTenants.length} tenant(s): ${sweepTotal} matching event(s); ${tenantsWithHits} tenant(s) had hits.`,
+          aiSummary: sweepSummary(tenantCounts),
           naturalLanguage: !looksLikeExQL(query),
           queryOrigin: "sweep",
+          // A display cap on MESSAGES (each already names its tenant), not on tenants.
           warnings: perTenant.flatMap(({ tenant, result }) =>
             ((result?.warnings ?? []) as string[]).map((w) => `[${tenant.name}] ${w}`)).slice(0, 20),
-          hotStoreFallback: sweepHotStoreFallback,
-          fallbackReason: sweepFallbackReason,
-          reliability: sweepReliability, completeness: sweepCompleteness(tenantCounts),
+          hotStoreFallback: sweepRollup.hotStoreFallback,
+          fallbackReason: sweepRollup.fallbackReason,
+          reliability: sweepRollup.reliability, completeness: sweepCompleteness(tenantCounts),
         });
       }
 

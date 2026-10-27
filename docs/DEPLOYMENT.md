@@ -341,7 +341,10 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_connect_timeout 30;
-        proxy_read_timeout 60;
+        # 300 s, as install.sh writes it: a long-range Log Search or a
+        # cross-tenant sweep (which answers by SWEEP_TIME_BUDGET_MS, 90 s by
+        # default — docs/CONFIGURATION.md) must not be cut off with a 504 first.
+        proxy_read_timeout 300;
     }
 }
 EOF

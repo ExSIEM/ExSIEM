@@ -71,8 +71,16 @@ console.log("\n=== 2. every request site sends what the builder returns ===");
 // tests/saved-search-round-trip.test.ts): it sends the builder's body too, with
 // the preset range the stored text carries, so the property — every request
 // carries the window, the filters and the scope — still holds at every site.
+// Five since a sweep cut short by its time budget offers "Search the remaining
+// N tenants" (tests/sweep-scales-with-the-deployment.test.ts): it re-sends the
+// fields the sweep itself RAN with — the builder's body as it was then, never
+// the live controls — over only the unreached tenants, so the property holds
+// there too.
 const sites = ls.match(/searchMutation\.mutate\(/g) ?? [];
-ok(sites.length === 4, `four request sites: URL restore, runSearch, narrow-to, saved-search run  [${sites.length}]`);
+ok(sites.length === 5, `five request sites: URL restore, runSearch, narrow-to, saved-search run, search-the-remaining-tenants  [${sites.length}]`);
+ok(/const ran = resultFieldsRef\.current \?\? currentSearchFields\(base\.query\);\s*const vars: SearchRunFields = \{ \.\.\.ran, query: base\.query, scopeAll: undefined, tenantIds: remaining \};\s*sweepMergeRef\.current = \{ vars, base \};\s*searchMutation\.mutate\(vars\);/.test(ls)
+   && /resultFieldsRef\.current = variables as SearchRunFields;/.test(ls),
+  "…the remaining-tenants run sends the fields the sweep ran with (the builder's body), narrowed to the unreached tenants");
 ok(/const fields: SearchRunFields = \{\s*\.\.\.currentSearchFields\(q\),\s*\.\.\.\(preset \? \{ timeRange: preset, startDate: undefined, endDate: undefined \} : \{\}\),\s*executionMode: "deterministic",\s*\};\s*searchMutation\.mutate\(fields\);/.test(ls),
   "…the saved-search run sends the builder's body with the stored query's own preset range");
 const runs = ls.match(/\brunSearch\(/g) ?? [];

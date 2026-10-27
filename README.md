@@ -7346,6 +7346,20 @@ at all, because half a command line silently matches nothing. Same two honesty
 rules as the facets: an absent field is never drawn as a blank, and when the list
 is capped it says how many it did not show.
 
+**One search across many customers (MSSP).** Tenant Scope → *Choose tenants…*
+sweeps the same query over the tenants you pick — "this IOC hit Customer A,
+check the others" — with hits counted per tenant. How many one sweep may name
+scales with the deployment: **20 tenants per data node, so a single all-in-one
+box sweeps 20 and each added data node adds 20** (a read replica or ClickHouse
+counts too). The picker shows the limit and how it was computed, and has a
+filter, *Select all* and *Clear* for long tenant lists. Tenants are searched a
+few at a time, never all at once, inside a time budget; any the budget does not
+reach are listed as *not searched*, the result says *partial*, and **Search the
+remaining N tenants** finishes the job in the same view. The knobs —
+`SWEEP_TENANTS_PER_NODE`, `SWEEP_MAX_TENANTS`, `SWEEP_CONCURRENCY`,
+`SWEEP_TIME_BUDGET_MS` — are in
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md#cross-tenant-sweep-log-search).
+
 ### 7. Work the case queue from the top
 
 **The shift starts on the landing page.** The Operations Center opens with three

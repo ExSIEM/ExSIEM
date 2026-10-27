@@ -3357,6 +3357,14 @@ jobs:
         run: npx tsx tests/a-failed-cold-tier-is-never-a-complete-answer.test.ts
       - name: Log Search shows what the tiers did not answer (the completeness receipt, per tenant on a sweep, rendered as on the ExQL Explorer)
         run: npx tsx tests/log-search-shows-what-the-tiers-did-not-answer.test.ts
+      # Owner: "If it's a single box all in one, 20 tenants can be a limit. But
+      # we can have more if we have more data nodes." Same harness, 65 tenants
+      # with seeded rows: 20 per data node (nodes registered through the real
+      # endpoint; stale, offline and ingest nodes do not count), legs through a
+      # bounded pool (peak observed at the leg and in the database), and a time
+      # budget whose unreached tenants are named and can be finished.
+      - name: A cross-tenant sweep scales with the deployment (20 per data node; never all legs at once; a time budget that names who it did not reach)
+        run: npx tsx tests/sweep-scales-with-the-deployment.test.ts
       # Beta report: "Moving from Engineering data to log management buttons on
       # the top do not work". Same harness (express + registerRoutes + a
       # stand-in session): every Log Management tab, through the real list,
