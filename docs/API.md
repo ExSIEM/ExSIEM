@@ -40,7 +40,7 @@ All endpoints are prefixed with the base URL of your ExSIEM instance (e.g. `http
 [Reports](#reports) · [Security & Access Control](#security--access-control) (IP rules, SSO configs, SCIM provisioning tokens, audit log) · [Webhooks & Notifications](#webhooks--notifications) · [Reference Sets & Network Inventory](#reference-sets--network-inventory)
 
 **Platform administration**
-[Data Export](#data-export) · [Storage, Retention & Backups](#storage-retention--backups) · [Cluster / HA](#cluster--ha) · [Multi-Tenant Management](#multi-tenant-management) · [Users, Roles & LDAP](#user-management-roles--ldap) · [GeoIP & Reputation](#geoip-enrichment--reputation) · [Executive Risk & ROI](#executive-risk--roi) · [License, Community & Support](#license-community--support) · [System & Observability](#system--observability) · [Mobile & Push](#mobile-api--push) · [WebSocket API](#websocket-api)
+[Data Export](#data-export) · [Storage, Retention & Backups](#storage-retention--backups) · [Cluster / HA](#cluster--ha) · [Multi-Tenant Management](#multi-tenant-management) (incl. the parent/child tenant hierarchy) · [Users, Roles & LDAP](#user-management-roles--ldap) · [GeoIP & Reputation](#geoip-enrichment--reputation) · [Executive Risk & ROI](#executive-risk--roi) · [License, Community & Support](#license-community--support) · [System & Observability](#system--observability) · [Mobile & Push](#mobile-api--push) · [WebSocket API](#websocket-api)
 
 ---
 
@@ -74,6 +74,8 @@ Every session/key acts as a user with one of five roles, lowest → highest priv
 ### Tenant isolation
 
 Every query, API response, and WebSocket message is scoped to the caller's tenant. `superadmin` may pass `?tenantId=<uuid>` on many list endpoints to scope to a specific tenant; all other roles are pinned to their own tenant and cross-tenant access attempts are rejected by the `enforceTenantIsolation` middleware.
+
+Two things let a non-superadmin session work in another tenant, both through the `X-Selected-Tenant: <tenantId>` header and nothing else (`?tenantId` and a body `tenantId` naming another tenant stay `403`): a **tenant below their home tenant** in the [tenant hierarchy](#tenant-hierarchy-parent-and-child-tenants) — with their own role when every link on the way down allows `manage`, at most `analyst` when any says `triage` — and a tenant their account holds a **grant** for (always at most `analyst`). Neither ever reaches a parent, a sibling or an unrelated tenant, and an API key never switches at all.
 
 ### Error responses
 
@@ -1864,6 +1866,32 @@ PATCH /api/tenants/:id    — update (":id" or "current" for the caller's own te
 **Create request:** `{ "name" (required), "contactEmail" (required), "alertThreshold"?: "critical|high|medium|low", "emailEnabled"?, "mfaRequired"?, "allowBackupCodes"?, "apiQuotaPerMinute"?: >= 0, "bindplaneAgentId"?, "fluentbitAgentId"? }`. Creating a tenant is **superadmin-only** (it fans out heavy per-tenant seeding — roles, detection rules, cloud rules) and seeds the built-in Administrator/Analyst/Viewer roles automatically. Unknown fields are ignored. `bindplaneAgentId`/`fluentbitAgentId` are unique (blank is stored as null); `apiQuotaPerMinute` must be a non-negative integer.
 
 All data is tenant-scoped; see [Conventions](#conventions). Per-tenant AI budgets live at `GET|POST /api/enterprise/budget/:tenantId`.
+
+### Tenant hierarchy (parent and child tenants)
+
+A tenant may sit under a parent tenant, at any depth (an MSSP over regional parents over customer tenants). Each child has one **link** to its parent, carrying four switches:
+
+| Switch | Default | What it does today |
+|---|---|---|
+| `parentAccess` | `manage` | **In effect.** What the parent's users are inside this child: `manage` — their own role; `triage` — at most `analyst`. The most restrictive link on the path from a user's home tenant down to the child wins. |
+| `policyPropagationEnabled` | `true` | Stored. Inherited content from the parent (detection rules first) is not delivered yet. |
+| `detectionAggregationEnabled` | `true` | Stored. The parent's queue, dashboards and search do not include the child's detections yet. |
+| `parentVisibleToChild` | `false` | Stored. Will let the child see inherited content read-only. It never grants access to the parent's data. |
+
+```
+GET    /api/tenant-hierarchy                — the caller's estate, flat, in tree order, with counts (superadmin; admin)
+GET    /api/tenant-hierarchy/tree           — the same, nested                                   (superadmin; admin)
+GET    /api/tenant-hierarchy/switchable     — home tenant + every tenant below it, with paths      (any role)
+PUT    /api/tenant-hierarchy/:id/parent     — { "parentTenantId", ...switches? }                   (superadmin)
+DELETE /api/tenant-hierarchy/:id/parent     — make the tenant top-level again                     (superadmin)
+PATCH  /api/tenant-hierarchy/:id/link       — { any of the four switches }                         (superadmin, or an admin who manages that tenant)
+```
+
+**Who sees what.** A superadmin's view is every tenant. Anyone else's view is their home tenant and everything below it — never their tenant's parent, never their own link (it describes what the parent may do to them), never a sibling. Each node carries `id`, `name`, `parentTenantId` (null for a root of the view), `depth`, `path` (names), `childCount`, `descendantCount`, `link` (the four switches plus `updatedAt`/`updatedBy`, or null), `access` (`superadmin` | `home` | `manage` | `triage`) and `canEditLink`. `counts` gives `entities`, `parents`, `tenants` (no children), `links`, `propagationEnabled`/`Disabled`, `aggregationEnabled`/`Disabled` and `triageLinks`. The flat and tree reads are for superadmins and administrators (`403` otherwise); `switchable` is for every user, since a parent tenant's analysts work in its children too.
+
+**Who changes what.** Setting or clearing a parent is superadmin-only — moving a tenant between MSSPs is an estate decision. `PUT` refuses a tenant under itself (`400`) and a cycle (`409 hierarchy_cycle`, naming both tenants); switches it does not give start from the defaults on a new parent and are kept on the same one. A link's switches may be changed by a superadmin, or by an administrator whose home tenant is above that tenant **and who manages it** (every link on the way down is `manage`, this one included) — so nobody below a `triage` link can loosen it, and a tenant can never change its own link (`404`, as for a tenant outside the caller's estate). An unknown field is a `400`, never a silent `200`. Every change is durably audited as `tenant_hierarchy_changed` with the link's before and after, and takes effect on every cluster worker on the next request.
+
+**What else holds.** A tenant that is a parent cannot be deleted (`DELETE FROM tenants` is refused by the database with a message naming its children; nothing cascades). An API key is confined to its own tenant: it cannot call these routes, and `POST /api/api-keys` is refused inside a child reached through the hierarchy, as it is inside a granted tenant. There is no cap on depth or on the number of children; the cycle check is the safety.
 
 ---
 

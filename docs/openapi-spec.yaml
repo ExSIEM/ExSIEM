@@ -332,6 +332,8 @@ tags:
   -
     name: system-status
   -
+    name: tenant-hierarchy
+  -
     name: tenants
   -
     name: themes
@@ -31017,6 +31019,183 @@ paths:
         - system
       summary: List versions
       operationId: get_api_system_version
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/tenant-hierarchy:
+    get:
+      tags:
+        - tenant-hierarchy
+      summary: "The caller's tenant estate, flat in tree order with counts: every tenant for a superadmin; for an administrator, their home tenant and everything below it — never its parent or a sibling. Each node carries its link's switches, the caller's access (manage/triage) and whether they may edit it"
+      operationId: get_api_tenant_hierarchy
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/tenant-hierarchy/{tenantId}/link:
+    patch:
+      tags:
+        - tenant-hierarchy
+      summary: "Change a child's link switches — parentAccess (manage or triage, in effect now), policyPropagationEnabled, detectionAggregationEnabled, parentVisibleToChild (stored for the next phases) — as a superadmin or an administrator who manages that tenant. Audited with before and after"
+      operationId: patch_api_tenant_hierarchy_tenantId_link
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: tenantId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: tenantId identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/tenant-hierarchy/{tenantId}/parent:
+    delete:
+      tags:
+        - tenant-hierarchy
+      summary: "Make a tenant top-level again (superadmin); answers changed:false when it already was. Audited"
+      operationId: delete_api_tenant_hierarchy_tenantId_parent
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: tenantId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: tenantId identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+    put:
+      tags:
+        - tenant-hierarchy
+      summary: "Put a tenant under a parent tenant (superadmin): refuses a tenant under itself and any cycle; switches not given start from the defaults on a new parent. Audited with before and after"
+      operationId: put_api_tenant_hierarchy_tenantId_parent
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: tenantId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: tenantId identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/tenant-hierarchy/switchable:
+    get:
+      tags:
+        - tenant-hierarchy
+      summary: "What the tenant switcher offers this user: their home tenant and every tenant below it in the hierarchy, each with its path and the access the links give (manage or triage)"
+      operationId: get_api_tenant_hierarchy_switchable
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/tenant-hierarchy/tree:
+    get:
+      tags:
+        - tenant-hierarchy
+      summary: "The same estate as GET /api/tenant-hierarchy, nested parent → children"
+      operationId: get_api_tenant_hierarchy_tree
       responses:
         200:
           description: Success

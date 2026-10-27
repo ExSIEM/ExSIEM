@@ -12,9 +12,10 @@ This guide helps Managed Security Service Providers (MSSPs) leverage ExSIEM to b
 5. [Service Packages](#service-packages)
 6. [Pricing Strategy](#pricing-strategy)
 7. [Operational Efficiency](#operational-efficiency)
-8. [Scaling Your Business](#scaling-your-business)
-9. [Competitive Advantages](#competitive-advantages)
-10. [Implementation Roadmap](#implementation-roadmap)
+8. [Running a Multi-Level Estate](#running-a-multi-level-estate)
+9. [Scaling Your Business](#scaling-your-business)
+10. [Competitive Advantages](#competitive-advantages)
+11. [Implementation Roadmap](#implementation-roadmap)
 
 ## Business Model Overview
 
@@ -208,6 +209,7 @@ applied. Sell it as "your brand, powered by ExSIEM", not as an unbranded product
 
 **Monitoring and Management:**
 - Centralized multi-tenant dashboard
+- A parent tenant over customer tenants, so the SOC works in every customer without per-user grants ([Running a Multi-Level Estate](#running-a-multi-level-estate))
 - Automated threat correlation and analysis
 - Self-healing infrastructure components
 
@@ -227,6 +229,68 @@ applied. Sell it as "your brand, powered by ExSIEM", not as an unbranded product
 - Sales representatives
 - Marketing specialists
 - Administrative support
+
+## Running a Multi-Level Estate
+
+ExSIEM models an MSSP estate the way the operators who run one think about it: a **parent tenant** over **child tenants**, at
+any depth. The top of the estate is usually your own SOC; below it you may have regional or reseller parents, and below those
+the customer tenants. There is no limit on how deep the estate goes or how many children a parent has.
+
+### What a parent can do today
+
+- **Work in every tenant below it without per-user grants.** A user whose home tenant is a parent picks any descendant from the
+  top-bar tenant switcher (each is listed with its path, e.g. *EMEA › Acme Ltd*). Nothing has to be granted user by user.
+- **Keep their own role there — or be held to triage.** Each child's link to its parent has a **parent access** setting:
+  - *manage* (the default) — the parent's users act with their own role: an administrator can change the child's settings,
+    manage its users and author its detection rules; an analyst stays an analyst.
+  - *triage* — the parent's users are at most **analysts** there: they can read, search and work alerts and cases, but not
+    administer the tenant or change its detection content.
+
+  The most restrictive link on the way down wins: if the link from your SOC to a reseller says *triage*, your SOC's users are
+  analysts in every customer under that reseller, whatever the customers' own links say.
+- **See the whole estate.** **Tenants → Tenant Overview** shows the estate as a graph (parents on the left, customer tenants on the
+  right, edges styled by each link's switches, a legend with counts) and as a table. Selecting a tenant shows its parent, its
+  children and its link. Large estates open folded to their top levels and can be searched.
+
+### What a child sees
+
+Nothing of its parent. A child tenant's users cannot switch into the parent or into sibling tenants, and nothing the hierarchy
+adds — the overview, the tenant switcher, its own audit log — shows them the parent's name, its id, or the settings of their own
+link (which describe what the parent may do to them). A child can never change its own link. When one of your SOC staff works
+inside a customer tenant, the customer's audit trail records that person by name, as it would anyone who acts there — that is
+accountability, and it is deliberate.
+
+### Who arranges the estate
+
+- **Placing a tenant under a parent, moving it, or making it top-level again** is a superadmin decision: moving a customer
+  between resellers is an estate decision, not a tenant one.
+- **A link's switches** can be changed by a superadmin, or by an administrator of a tenant above the child **who manages it**.
+  Setting a link to *triage* therefore hands it back to the superadmin: nobody held to triage can loosen it.
+- A parent that still has children cannot be deleted; move or detach the children first. Every change is recorded in the
+  security audit log with its before and after.
+
+### What is recorded now and arrives next
+
+Every link also carries two switches you can set today:
+
+- **Policy propagation from parent** — content the parent marks as inherited (detection rules first, then exclusions, saved
+  searches, playbooks, parsers and agent policies) will apply to the child, read-only there, without copying it.
+- **Detection aggregation to parent** — the parent's offense queue, dashboards and search will include the child's detections.
+
+Both are **stored and shown now but not yet acted on**: no content is inherited and no parent queue includes a child's
+detections in this release. Setting them now means the estate is already described correctly when those features ship. A
+fourth switch, **parent visible to child**, will let a child see inherited content read-only; it never shows the parent's own
+data.
+
+### Setting up an estate
+
+1. As a superadmin, create the tenants (**Tenants → Add Tenant**).
+2. Open **Tenants → Tenant Overview**, select a tenant, and choose its parent under *Parent tenant*. Repeat for each tenant.
+3. For any customer whose contract gives your SOC view-and-triage only, set its link's *parent access* to *triage*.
+4. Give your SOC staff accounts in the parent tenant. They see every customer below it in their tenant switcher.
+
+Use **tenant grants** (Users → Tenant Access) for the exceptions the tree does not express — a named analyst who needs view
+access to one tenant outside their part of the estate. A grant is always view and triage only.
 
 ## Scaling Your Business
 

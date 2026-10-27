@@ -123,6 +123,7 @@ export const BOOT_REGISTRARS = {
     ["registerFleetRoutes", "../server/fleetRoutes"],
     ["registerExNormRoutes", "../server/routes/exnorm"],
     ["registerSearchSuggestionRoutes", "../server/routes/searchSuggestions"],
+    ["registerTenantHierarchyRoutes", "../server/routes/tenantHierarchy"],
   ] as [string, string][],
 };
 

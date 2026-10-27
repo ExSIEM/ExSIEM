@@ -4180,6 +4180,60 @@ export const userTenantGrants = pgTable("user_tenant_grants", {
   // redundant (L-03); migrations/0033 drops it on existing installs.
 ]);
 
+// The tenant hierarchy: an MSSP parent tenant over its child tenants, at any
+// depth (grandparent → parents → tenants). ONE ROW PER CHILD, keyed by the
+// child, describing the child's link to its parent; a tenant with no row is
+// top-level, which is every tenant that existed before this table did.
+//
+// A table of its own rather than columns on `tenants`, deliberately: every
+// tenant row the API already returns (GET /api/tenants, /current, /:id, the
+// PATCH response, the secure-backup export) would otherwise carry the parent's
+// id to the child's own administrators. "A child sees nothing of its parent"
+// holds here by construction instead of by stripping at each of those sites.
+//
+// What the switches mean, and which phase reads them:
+//   parent_access              who the PARENT's users are inside this child —
+//                              'manage' (their own role) or 'triage' (at most
+//                              analyst). Enforced now (server/tenantHierarchy.ts,
+//                              enforceTenantIsolation, effectiveRoleFor). The
+//                              most restrictive link on the path down wins.
+//   policy_propagation_enabled content the parent marks inherited applies here
+//                              (phase 2). Stored now; nothing reads it yet.
+//   detection_aggregation_enabled  this child's detections roll up into the
+//                              parent's queue/dashboards/search (phase 3).
+//                              Stored now; nothing reads it yet.
+//   parent_visible_to_child    the child may SEE inherited content read-only
+//                              (phase 2). It never grants access to the
+//                              parent's data, now or later.
+//
+// Integrity lives in the database as well as the API (migrations/0041):
+// a trigger refuses a cycle (a tenant becoming its own ancestor) under an
+// advisory lock, refuses a parent_access outside manage|triage, and a delete
+// of a tenant that still has children is refused with a message naming them —
+// parent_tenant_id is ON DELETE RESTRICT, never CASCADE. Deleting a CHILD drops
+// its link (tenant_id cascades). No cap on depth or fan-out: the cycle check is
+// the safety, not a limit.
+export const TENANT_PARENT_ACCESS = ["manage", "triage"] as const;
+export type TenantParentAccess = (typeof TENANT_PARENT_ACCESS)[number];
+
+export const tenantParentLinks = pgTable("tenant_parent_links", {
+  tenantId: varchar("tenant_id").primaryKey().references(() => tenants.id, { onDelete: "cascade" }),
+  parentTenantId: varchar("parent_tenant_id").notNull().references(() => tenants.id, { onDelete: "restrict" }),
+  policyPropagationEnabled: boolean("policy_propagation_enabled").notNull().default(true),
+  detectionAggregationEnabled: boolean("detection_aggregation_enabled").notNull().default(true),
+  parentAccess: text("parent_access").notNull().default("manage"),
+  parentVisibleToChild: boolean("parent_visible_to_child").notNull().default(false),
+  createdAt: timestamp("created_at").defaultNow(),
+  createdBy: varchar("created_by"),
+  updatedAt: timestamp("updated_at").defaultNow(),
+  updatedBy: varchar("updated_by"),
+}, (table) => [
+  // "Who are this tenant's children" is the read every descendant walk, the
+  // delete guard and phases 2/3 make; the primary key answers the other way.
+  index("idx_tenant_parent_links_parent").on(table.parentTenantId),
+]);
+export type TenantParentLink = typeof tenantParentLinks.$inferSelect;
+
 export const slaConfigurations = pgTable("sla_configurations", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),

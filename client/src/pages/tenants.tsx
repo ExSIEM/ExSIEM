@@ -419,6 +419,10 @@ export default function TenantsPage() {
         icon={Building2}
         backTo="/"
       >
+        {/* Parent tenants and their children — the MSSP hierarchy. */}
+        <Button asChild variant="outline" size="sm" data-testid="link-tenant-overview">
+          <Link href="/tenants/overview">Tenant Overview</Link>
+        </Button>
         {/* Creating a tenant is superadmin-only server-side (POST /api/tenants
             enforces an inline superadmin check); a plain tenant admin who saw this
             got a hard 403 on submit. */}

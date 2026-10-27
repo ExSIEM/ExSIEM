@@ -901,6 +901,7 @@ export class TenantIsolatedStorage implements IStorage {
 - **Database Level**: Enforce isolation at the database query level
 - **Cross-Tenant Checks**: Verify all data belongs to the requesting tenant
 - **Audit Everything**: Log all cross-tenant access attempts
+- **Prefer the hierarchy to grants for a SOC over its customers**: place customer tenants under the SOC's tenant (Tenants → Tenant Overview) instead of granting each analyst each customer; keep tenant grants (Users → Tenant Access) for the named exceptions. A grant is always view and triage only; the hierarchy gives the parent's users their own role unless a link says *triage* ([AUTHENTICATION_GUIDE.md → What a parent tenant can do in its children](AUTHENTICATION_GUIDE.md#what-a-parent-tenant-can-do-in-its-children))
 
 ### 3. Role Management
 - **Clear Hierarchy**: Maintain simple, understandable role structure

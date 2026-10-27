@@ -848,8 +848,10 @@ function setupPrimaryMetrics(): void {
     // clear only the worker that served the revoke, so for up to the 30s TTL the
     // revoked analyst still read the customer's tenant on every other worker —
     // and with N workers, landing on a stale one is the common case. Fan it out so
-    // "revoked" means revoked fleet-wide, not eventually.
-    if (msg?.type === "TENANT_GRANTS_INVALIDATE" || msg?.type === "SESSION_POLICY_INVALIDATE") {
+    // "revoked" means revoked fleet-wide, not eventually. The tenant hierarchy
+    // (server/tenantHierarchy.ts) is the same kind of answer — whether a parent
+    // tenant's admin is an admin inside a child — and travels the same way.
+    if (msg?.type === "TENANT_GRANTS_INVALIDATE" || msg?.type === "SESSION_POLICY_INVALIDATE" || msg?.type === "TENANT_HIERARCHY_INVALIDATE") {
       for (const id in cluster.workers) {
         const w = cluster.workers[id];
         if (w && w.process.pid !== worker.process.pid) {

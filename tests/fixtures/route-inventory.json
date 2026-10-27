@@ -1,7 +1,7 @@
 {
   "note": "Ground truth for tests/route-inventory-stable.test.ts. Regenerate ONLY with `npx tsx tools/route-inventory.ts --write`, and read the diff: a behaviour-preserving refactor produces none.",
-  "count": 1292,
-  "routes": 1217,
+  "count": 1298,
+  "routes": 1223,
   "lines": [
     "0000 USE / [query]",
     "0001 USE / [expressInit]",
@@ -1294,6 +1294,12 @@
     "1271 POST /api/fleet/nodes/:nodeId/ping [isAuthenticated → <anonymous> → <anonymous>]",
     "1272 GET /api/exnorm [apiLimiter → isAuthenticated → <anonymous>]",
     "1273 GET /api/exnorm/resolve [apiLimiter → isAuthenticated → <anonymous>]",
-    "1274 GET /api/logs/suggest [isAuthenticated → apiLimiter → <anonymous> → <anonymous> → <anonymous>]"
+    "1274 GET /api/logs/suggest [isAuthenticated → apiLimiter → <anonymous> → <anonymous> → <anonymous>]",
+    "1275 GET /api/tenant-hierarchy/switchable [isAuthenticated → apiLimiter → denyApiKey → enforceTenantIsolation → <anonymous>]",
+    "1276 GET /api/tenant-hierarchy [isAuthenticated → apiLimiter → denyApiKey → enforceTenantIsolation → <anonymous>]",
+    "1277 GET /api/tenant-hierarchy/tree [isAuthenticated → apiLimiter → denyApiKey → enforceTenantIsolation → <anonymous>]",
+    "1278 PUT /api/tenant-hierarchy/:tenantId/parent [isAuthenticated → apiLimiter → denyApiKey → enforceTenantIsolation → <anonymous>]",
+    "1279 DELETE /api/tenant-hierarchy/:tenantId/parent [isAuthenticated → apiLimiter → denyApiKey → enforceTenantIsolation → <anonymous>]",
+    "1280 PATCH /api/tenant-hierarchy/:tenantId/link [isAuthenticated → apiLimiter → denyApiKey → enforceTenantIsolation → <anonymous>]"
   ]
 }

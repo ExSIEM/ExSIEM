@@ -108,9 +108,12 @@ async function main() {
     "the Users page offers Tenant Access only to superadmins, only for non-superadmin targets");
   ok(/function TenantGrantsDialog/.test(usersPage) && /\/tenant-grants`, "PUT", \{ tenantIds: Array\.from\(checked\) \}/.test(usersPage),
     "…via a checkbox dialog that PUTs the full set");
-  ok(/function GrantedTenantSwitcher/.test(appShell) && /if \(grants\.length === 0\) return null;/.test(appShell) &&
+  // The switcher also lists the tenants BELOW the account's home tenant in the
+  // tenant hierarchy (tests/tenant-hierarchy-access.test.ts), so "nothing to
+  // switch into" is now "no grants AND no descendants".
+  ok(/function GrantedTenantSwitcher/.test(appShell) && /if \(grants\.length === 0 && descendants\.length === 0\) return null;/.test(appShell) &&
      /role === "superadmin" \? <TenantSwitcher \/> : <GrantedTenantSwitcher \/>/.test(appShell),
-    "granted analysts get a top-bar tenant switcher (their granted set only); everyone else sees nothing");
+    "granted analysts (and a parent tenant's users) get a top-bar tenant switcher — their granted set and the tenants below their home only; everyone else sees nothing");
   ok(/const canScopeTenants = isSuperAdmin \|\| grantList\.length > 0;/.test(logSearch) &&
      /\{isSuperAdmin && <SelectItem value="all">All tenants<\/SelectItem>\}/.test(logSearch),
     "Log Search offers the sweep to granted analysts too — but the all-tenants aggregate stays superadmin-only");

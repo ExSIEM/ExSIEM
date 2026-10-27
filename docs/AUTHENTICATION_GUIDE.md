@@ -481,6 +481,49 @@ user row and served the customer's session audit with a 200.
 An API key is confined to the tenant that issued it and cannot switch at all;
 the header is ignored on key-authenticated requests.
 
+### What a parent tenant can do in its children
+
+The tenant hierarchy (Tenants → Tenant Overview; `docs/API.md` → *Tenant
+hierarchy*) is the other way into a tenant that is not your own. A user whose
+HOME tenant is above tenant T — at any depth — may switch into T with the same
+`X-Selected-Tenant` header and **no grant row**. Unlike a grant, this is not
+always view-only. Each child's link to its parent says what the parent's users
+are inside it, and the most restrictive link on the path from the user's home
+down to T decides:
+
+| Home role | Every link on the path is `manage` | Any link on the path is `triage` |
+|---|---|---|
+| `viewer` | `viewer` | `viewer` |
+| `analyst` | `analyst` | `analyst` |
+| `content_developer` | `content_developer` | `analyst` |
+| `admin` | `admin` | `analyst` |
+
+Access flows **down only**. A user can never switch into, or read, their home
+tenant's parent, a grandparent, a sibling or an unrelated tenant through the
+hierarchy, and the switch is still the header alone (`?tenantId` and a body
+`tenantId` naming another tenant stay `403`). A superadmin's explicit tenant
+grant keeps working exactly as described above and is the only way to give a
+user view access outside their part of the tree.
+
+The verdict follows the same two rules as the grant clamp. It is **derived from
+the request** — `effectiveRoleFor(req)` reads the selected tenant and the
+caller's home and answers from the parent links, so a role guard registered
+before tenant isolation agrees with one registered after it. And it is **current
+on every worker**: each worker answers from an in-memory copy of the links, and
+every change drops that copy on all cluster workers at once (the same fan-out as
+grant revocation), so a link set to `triage` or a parent removed bites on the
+next request. A worker that has no fresh copy answers `analyst` until it has
+reloaded, never the stale role.
+
+**API keys.** A key minted inside a child would freeze a role that is otherwise
+decided per request from the current links, and keep it after the link is set
+to `triage` or the tenant is moved. So `POST /api/api-keys` is refused inside a
+child reached through the hierarchy, exactly as inside a granted tenant: a key
+for a child tenant is created by a user of that tenant. Accounts and SCIM
+tokens a parent administrator creates inside a child *with* `manage` belong to
+the child and remain after the link changes — the same as if the child's own
+administrator had created them.
+
 ### API keys cannot outlive the clamp
 
 The clamp above is **per request**. An API key is not, so a key minted while

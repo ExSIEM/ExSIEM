@@ -151,6 +151,25 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
           error: "API keys must be created from your own tenant. A tenant grant is view and triage only, so a key issued from it would outlive that limit.",
         });
       }
+      // The same rule for a tenant reached through the tenant hierarchy. Even
+      // where the parent's admin keeps their role (a 'manage' link), that role
+      // is decided per request from the CURRENT links; a key would freeze it,
+      // and keep working after the link is set to triage or the tenant is moved
+      // to another parent. A key for a child tenant is created by a user of
+      // that tenant.
+      if ((req as any).hierarchySwitched) {
+        // Filed under the caller's HOME tenant, not the child's: the row names
+        // the home tenant, and a child's audit log must not show its parent.
+        const filedUnder = Object.create(req);
+        filedUnder.user = { ...(req.user ?? {}), tenantId: (req as any).homeTenantId };
+        auditLog(SecurityEvents.UNAUTHORIZED_ACCESS, {
+          reason: "api_key_create_in_hierarchy_child", childTenantId: tenantId,
+          homeTenantId: (req as any).homeTenantId, userId,
+        }, filedUnder);
+        return res.status(403).json({
+          error: "API keys must be created from your own tenant. Your access to this child tenant comes from the tenant hierarchy and is decided on every request; a key issued here would keep it after the link changes. Ask a user of this tenant to create the key.",
+        });
+      }
       const { name, description, scopes, expiresAt, allowedIps, rateLimitPerMin } = req.body;
       if (!name || typeof name !== "string" || !name.trim()) {
         return res.status(400).json({ error: "Name is required" });
