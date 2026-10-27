@@ -463,6 +463,7 @@ export async function runAiTriage(
     if (!parsed.ok) {
       // One retry with the schema spelled out. Prose around the JSON is the
       // usual cause and the usual cure; a second miss is a refusal.
+      const firstErrors = parsed.errors;
       retried = true;
       try {
         const again = await deps.chat(
@@ -471,7 +472,7 @@ export async function runAiTriage(
         );
         if (again) { model = again.modelUsed ?? model; parsed = parseTriageVerdict(again.content); }
       } catch (e: any) {
-        parsed = { ok: false, errors: [...parsed.errors, `retry failed: ${e?.message ?? String(e)}`] };
+        parsed = { ok: false, errors: [...firstErrors, `retry failed: ${e?.message ?? String(e)}`] };
       }
     }
     if (parsed.ok) verdict = parsed.verdict;

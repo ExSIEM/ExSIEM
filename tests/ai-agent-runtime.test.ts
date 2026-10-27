@@ -223,6 +223,11 @@ async function main() {
     steps: [{ name: "Agent", actionType: "ai_agent", actionConfig: { goal: "g" } }] } as any);
   ok(draft2.playbook.requiresApproval === false, "…while a read-only agent does not");
   ok((schema.AI_TASK_TYPES as readonly string[]).includes("agent_run"), "agent_run is an AI task type, so the AI Task Assignments page can route it to any configured model");
+  const policies = await import("../server/aiTaskPolicies");
+  const pol = policies.DEFAULT_TASK_POLICIES.agent_run;
+  ok(pol && pol.requireJson === true && pol.minimumTier === "gpu_small" && pol.preferredTier === "gpu_medium" && pol.escalateOnInvalidJson === true,
+    "the harness's task policy for agent_run requires JSON and prefers a GPU-tier model (local GPU servers and cloud both qualify; cpu_small is below the floor)");
+  ok(/Local models on GPU servers\./.test(read("README.md")) && /LOCAL_AI_ENDPOINTS/.test(read("README.md").slice(read("README.md").indexOf("### Spawning an AI agent"))), "README says how to run agents on a local GPU server");
   ok(/agent_run: \{[\s\S]*?routed: true/.test(read("client/src/lib/aiTaskCatalog.ts")), "…and the catalog explains what the assignment drives");
   const route = read("server/routes/aiAgent.ts");
   ok(/app\.post\("\/api\/ai-agent\/runs", aiSearchLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation/.test(route) && /runAgentTask\(/.test(route), "POST /api/ai-agent/runs spawns a run for an analyst, rate-limited and tenant-scoped");

@@ -9221,6 +9221,19 @@ playbook whose `ai_agent` step grants anything that can reach the estate.
                     "tools": "all", "grant": ["create_ticket"], "maxSteps": 10, "maxSeconds": 240 } }
 ```
 
+**Local models on GPU servers.** Nothing about an agent needs a cloud API. Add
+the GPU box under **Settings → AI Models** as an Ollama, vLLM or any
+OpenAI-compatible endpoint with its base URL (`http://gpu-box:11434`), or list it
+in `LOCAL_AI_ENDPOINTS` so discovery finds it, then assign that model to
+`agent_run` on AI Task Assignments: every agent turn goes there, and if the box
+is down the harness's self-healing escalates the turn to the next enabled model
+rather than losing the run. Because the protocol is plain JSON, any instruct
+model that holds a schema across many turns works; the harness's task policy for
+`agent_run` prefers a `gpu_medium` tier and treats `cpu_small` as below the
+floor, because a run is many tool-protocol turns over a growing context and a
+small CPU model rarely stays in protocol. A model that drifts is nudged once and
+the run then fails with the reason, never with a guess.
+
 The step's output (also `{{agent.*}}`) carries `status` (`completed`,
 `limit_reached`, `stopped`, `no_model`, `failed`), `stoppedBecause`, the
 `result` the agent finished with (`summary`, `verdict`, `findings`,
