@@ -107,6 +107,16 @@ for (const m of routesTs.matchAll(/app\.use\(\s*(['"])(\/[^'"]+)\1\s*,([^;]*?)\)
   const file = routerVarFile.get(last);
   if (file) mountOf.set(file, m[2]);
 }
+// A module whose routes are registered ON a mounted router (`registerXRoutes(router)`
+// inside it — the alert list since the aggregated tenant view, the rule list, …)
+// serves under that router's prefix too.
+for (const [file, prefix] of [...mountOf]) {
+  if (!existsSync(join(ROOT, file))) continue;
+  const src = code(file);
+  for (const m of src.matchAll(/import \{[^}]*\b(register\w+Routes)\b[^}]*\}\s+from\s+['"]\.\/([\w/-]+)['"]/g)) {
+    if (new RegExp(`\\b${m[1]}\\(router\\b`).test(src)) mountOf.set(`${dirname(file)}/${m[2]}.ts`, prefix);
+  }
+}
 // Template holes first: `${caseData?.id}` holds a "?" that is not a query string.
 const norm = (p: string) => p.replace(/\$\{[^}]*\}/g, ":param").replace(/\?.*$/, "").replace(/:\w+/g, ":param").replace(/\/+$/, "");
 const serverRoutes = new Set<string>();

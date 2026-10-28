@@ -33,8 +33,8 @@ import { eq, sql } from "drizzle-orm";
 import { db } from "./db";
 import { tenantParentLinks, tenants } from "@shared/schema";
 import {
-  buildHierarchyIndex, normalizeParentAccess, resolveHierarchyAccess,
-  type HierarchyIndex, type HierarchyLink, type ParentAccess, type ResolvedAccess,
+  aggregationScope, buildHierarchyIndex, normalizeParentAccess, resolveHierarchyAccess,
+  type AggregationTarget, type HierarchyIndex, type HierarchyLink, type ParentAccess, type ResolvedAccess,
 } from "@shared/tenantHierarchy";
 import { createChildLogger } from "./logger";
 
@@ -212,6 +212,56 @@ export function peekHierarchyAccess(home: string | null | undefined, target: str
   const snap = peekHierarchy();
   if (!snap) return null;
   return resolveHierarchyAccess(snap, home, target)?.access ?? null;
+}
+
+// ── Detection aggregation (phase 3): the set a parent reads ──────────────────
+
+export interface AggregationScope {
+  /** The parent (home) tenant. */
+  home: string;
+  /** The tenants below `home` whose detections aggregate to it — never home itself. */
+  targets: AggregationTarget[];
+  /** home + every target, in a stable order (home first, then breadth-first). */
+  tenantIds: string[];
+  /** The access the links give per target tenant (manage / triage). */
+  access: ReadonlyMap<string, ParentAccess>;
+}
+
+/**
+ * Memoised PER SNAPSHOT: the WeakMap is keyed on the snapshot object, so the
+ * memo lives exactly as long as the links it was computed from. An
+ * invalidation — this worker's own or one the cluster primary relayed — drops
+ * the snapshot, and with it every scope derived from it; there is no second
+ * cache to forget. Computing it is cheap (a breadth-first walk over the links
+ * below one tenant), so the memo is for the per-request readers, not for
+ * correctness.
+ */
+const scopeMemo = new WeakMap<HierarchySnapshot, Map<string, AggregationScope>>();
+
+export function aggregationScopeOf(snap: HierarchySnapshot, home: string): AggregationScope {
+  let perHome = scopeMemo.get(snap);
+  if (!perHome) { perHome = new Map(); scopeMemo.set(snap, perHome); }
+  let scope = perHome.get(home);
+  if (!scope) {
+    const targets = aggregationScope(snap, home);
+    scope = {
+      home,
+      targets,
+      tenantIds: [home, ...targets.map((t) => t.tenantId)],
+      access: new Map(targets.map((t) => [t.tenantId, t.access])),
+    };
+    perHome.set(home, scope);
+  }
+  return scope;
+}
+
+/**
+ * The aggregation scope of `home` from a fresh snapshot. THROWS when the
+ * hierarchy cannot be read — the isolation middleware turns that into a
+ * refusal of the aggregated view (never into a silently narrower one).
+ */
+export async function aggregationScopeFor(home: string): Promise<AggregationScope> {
+  return aggregationScopeOf(await getHierarchy(), home);
 }
 
 /**

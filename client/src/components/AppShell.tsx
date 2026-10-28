@@ -27,6 +27,7 @@ import { useTenantBranding } from "@/hooks/useTenantBranding";
 // entry chunk of every cold load.
 const LiveEpsWidget = lazy(() => import("@/components/LiveEpsWidget").then((m) => ({ default: m.LiveEpsWidget })));
 import { getSelectedTenant, setSelectedTenant, clearSelectedTenant } from "@/lib/queryClient";
+import { TenantScopeToggle } from "@/components/TenantScopeControls";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -565,7 +566,12 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
         {/* A single-organisation install with one tenant has nothing to switch
             between; the MSSP control is noise there (ADM-07). */}
         {!(shape?.shape === "single_org" && (shape?.tenantCount ?? 1) <= 1) && (
-          role === "superadmin" ? <TenantSwitcher /> : <GrantedTenantSwitcher />
+          <>
+            {role === "superadmin" ? <TenantSwitcher /> : <GrantedTenantSwitcher />}
+            {/* "This tenant" / "This tenant + N aggregated" — only where something
+                aggregates to the tenant being read (tenant hierarchy, phase 3). */}
+            <TenantScopeToggle />
+          </>
         )}
 
         {/* Threat level — a link into the queue that lit it */}

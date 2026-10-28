@@ -31194,7 +31194,7 @@ paths:
     patch:
       tags:
         - tenant-hierarchy
-      summary: "Change a child's link switches — parentAccess (manage or triage), policyPropagationEnabled (whether rules a tenant above marks as applying to child tenants are evaluated for this one), parentVisibleToChild (whether this tenant may list the rules it inherits, read-only), detectionAggregationEnabled (stored for the next phase) — as a superadmin or an administrator who manages that tenant. Audited with before and after"
+      summary: "Change a child's link switches — parentAccess (manage or triage), policyPropagationEnabled (whether rules a tenant above marks as applying to child tenants are evaluated for this one), parentVisibleToChild (whether this tenant may list the rules it inherits, read-only), detectionAggregationEnabled (whether this tenant's offenses, alerts, cases, counts and Log Search results appear in the parent's aggregated view, X-Tenant-Scope: aggregated) — as a superadmin or an administrator who manages that tenant. Audited with before and after"
       operationId: patch_api_tenant_hierarchy_tenantId_link
       responses:
         200:
@@ -31290,6 +31290,30 @@ paths:
           application/json:
             schema:
               type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/tenant-hierarchy/aggregation-scope:
+    get:
+      tags:
+        - tenant-hierarchy
+      summary: "What the aggregated tenant view (X-Tenant-Scope: aggregated) reads for this user: their home tenant plus every tenant below it whose link path has detection aggregation on at every hop, by name, with the access the links give there. A tenant below a link with aggregation off is not listed. Read without the header; session only"
+      operationId: get_api_tenant_hierarchy_aggregation_scope
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
       security:
         -
           cookieAuth: []

@@ -52,6 +52,7 @@ export const ROUTER_PREFIX: Record<string, string | string[]> = {
   // Likewise registered on productionSiem's router (register*Routes(router)):
   // the rule list, the backtest/test evaluators and the suppression PATCH/DELETE.
   "correlationRuleListRoutes.ts": "/api/siem",
+  "alertListRoutes.ts": "/api/siem",
   "inheritedRuleRoutes.ts": "/api/siem",
   "ruleEvaluationRoutes.ts": "/api/siem",
   "suppressionRuleRoutes.ts": "/api/siem",

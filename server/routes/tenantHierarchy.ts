@@ -31,7 +31,7 @@
  * the hierarchy on every cluster worker (server/tenantHierarchy.ts).
  */
 import type { Express } from "express";
-import { inArray } from "drizzle-orm";
+import { inArray, sql } from "drizzle-orm";
 import { DEFAULT_TENANT_ID, tenants as tenantsTable } from "@shared/schema";
 import {
   descendantsOf, hierarchyCounts, resolveHierarchyAccess,
@@ -45,9 +45,10 @@ import { SecurityEvents, apiLimiter, auditLog, enforceTenantIsolation } from "..
 import { asyncHandler } from "../lib/asyncHandler";
 import { propagationCountsFor } from "../inheritedContent";
 import {
-  HierarchyError, clearTenantParent, getHierarchy, parseLinkSettings, setTenantParent, updateTenantLink,
+  HierarchyError, aggregationScopeOf, clearTenantParent, getHierarchy, parseLinkSettings, setTenantParent, updateTenantLink,
   type HierarchyChange, type HierarchySnapshot,
 } from "../tenantHierarchy";
+import { isAggregated } from "../tenantScope";
 
 const routeLog = createChildLogger("routes:tenant-hierarchy");
 
@@ -182,6 +183,22 @@ async function buildView(snap: HierarchySnapshot, caller: Caller): Promise<View>
     routeLog.warn(`propagation counts unavailable for the overview: ${err?.message ?? String(err)}`);
   }
 
+  // Detection aggregation (phase 3): per tenant, whether its own link sends
+  // its detections up, and how many open offenses it holds — the number its
+  // parent sees from it in the aggregated view. One grouped read for the
+  // whole view; a failure leaves the numbers off rather than failing the page.
+  try {
+    const ids = nodes.map((n) => n.id);
+    const rows: any = ids.length === 0 ? { rows: [] } : await db.execute(sql`
+      SELECT tenant_id, COUNT(*)::int AS n FROM offenses
+      WHERE tenant_id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)}) AND status IN ('open','investigating')
+      GROUP BY tenant_id`);
+    const open = new Map<string, number>((rows.rows ?? rows).map((r: any) => [String(r.tenant_id), Number(r.n) || 0]));
+    for (const n of nodes) n.aggregation = { toParent: n.link ? n.link.detectionAggregationEnabled : null, openOffenses: open.get(n.id) ?? 0 };
+  } catch (err: any) {
+    routeLog.warn(`open-offense counts unavailable for the overview: ${err?.message ?? String(err)}`);
+  }
+
   return {
     caller: { isSuperAdmin: caller.isSuperAdmin, homeTenantId: caller.isSuperAdmin ? null : caller.homeTenantId, canSetParents: caller.isSuperAdmin },
     roots: nodes.filter((n) => n.depth === 0).map((n) => n.id),
@@ -284,6 +301,39 @@ export function registerTenantHierarchyRoutes(app: Express): void {
           .sort((a, b) => a.path.join("\u0000").localeCompare(b.path.join("\u0000"))),
       });
     } catch (err: any) { fail(res, err, "GET /api/tenant-hierarchy/switchable"); }
+  }));
+
+  // The aggregated view (phase 3): what X-Tenant-Scope: aggregated reads for
+  // this user — their home tenant plus every tenant below it whose link path
+  // has detection aggregation on at every hop. The top-bar toggle and the
+  // tenant facets read it. A tenant below a link with aggregation off is not
+  // listed — not even by name. Read WITHOUT the scope header: with it, a home
+  // that has nothing aggregating is refused before any route runs.
+  app.get("/api/tenant-hierarchy/aggregation-scope", isAuthenticated, apiLimiter, denyApiKey, tenantIsolation, asyncHandler(async (req: any, res: any) => {
+    try {
+      const caller = callerOf(req);
+      res.set("Cache-Control", "no-store, private");
+      // The tenant the view is read FROM: the home tenant, or a superadmin's concrete selection.
+      const home: string | null = caller.isSuperAdmin ? (req.viewAllTenants ? null : (req.tenantId ?? null)) : caller.homeTenantId;
+      const switched = !caller.isSuperAdmin && req.tenantId !== caller.homeTenantId;
+      if (!home || switched) {
+        return res.json({ available: false, active: false, reason: switched ? "switched" : "all_tenants", homeTenantId: home, homeTenantName: null, tenants: [] });
+      }
+      const snap = await loadHierarchyOr503(res);
+      if (!snap) return;
+      const scope = aggregationScopeOf(snap, home);
+      const names = await namesOf(scope.tenantIds);
+      res.json({
+        available: scope.targets.length > 0,
+        // Whether THIS request was answered in the aggregated view (the header was sent and accepted).
+        active: isAggregated(req),
+        homeTenantId: home,
+        homeTenantName: names[home] ?? null,
+        tenants: scope.targets
+          .filter((t) => names[t.tenantId] != null)
+          .map((t) => ({ tenantId: t.tenantId, tenantName: names[t.tenantId], depth: t.depth, access: t.access })),
+      });
+    } catch (err: any) { fail(res, err, "GET /api/tenant-hierarchy/aggregation-scope"); }
   }));
 
   const readGuard = (req: any, res: any): Caller | null => {

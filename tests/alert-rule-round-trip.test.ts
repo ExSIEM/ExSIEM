@@ -127,8 +127,11 @@ async function main() {
     console.log("\n=== 3. the names come from one query per page, and the rules page closes the loop ===");
     {
       const ps = stripComments(read("server/routes/productionSiem.ts"));
-      const listAt = ps.indexOf('router.get("/alerts", isAuthenticated');
-      const listSrc = listAt >= 0 ? ps.slice(listAt, ps.indexOf('router.get("/alerts/clustered"', listAt)) : "";
+      // GET /alerts lives in server/routes/alertListRoutes.ts since the aggregated
+      // tenant view (phase 3); it is registered on productionSiem's router.
+      const al = stripComments(read("server/routes/alertListRoutes.ts"));
+      const listAt = al.indexOf('router.get("/alerts", isAuthenticated');
+      const listSrc = listAt >= 0 ? al.slice(listAt, al.indexOf('router.get("/alerts/stats/summary"', listAt)) : "";
       ok(listAt >= 0 && (listSrc.match(/ruleNameMap\(/g) ?? []).length === 1 && /\.\.\.ruleFieldsFor\(alert, ruleNames\),/.test(listSrc),
         "GET /alerts resolves the page's rule names with ONE ruleNameMap call before the row map (server/alertRuleNames.ts), never per row");
       ok(/if \(ruleId\) conditions\.push\(eq\(alerts\.correlationRuleId, ruleId\)\);/.test(listSrc), "…and ?ruleId= is a predicate on the same query the count uses");

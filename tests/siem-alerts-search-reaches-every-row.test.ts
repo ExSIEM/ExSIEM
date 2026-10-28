@@ -118,7 +118,9 @@ async function main() {
     ok(/`Alerts \(\$\{filteredAlerts\.length\} of \$\{alertsTotal\}\)`/.test(page), "the header reads N of M when more exist on the server");
     ok(/data-testid="button-load-more-alerts"/.test(page) && /onClick=\{\(\) => void fetchNextPage\(\)\}/.test(page), "…and a Load more control fetches the next page");
     ok(/const kpiTotal = mAlerts\?\.total \?\? alertsTotal;/.test(page), "the Total tile's fallback is the population, not the loaded subset");
-    const srv = read("server/routes/productionSiem.ts");
+    // GET /alerts lives in server/routes/alertListRoutes.ts since the aggregated
+    // tenant view (phase 3); it is registered on productionSiem's router.
+    const srv = read("server/routes/alertListRoutes.ts");
     ok(/ilike\(alerts\.category, `%\$\{escapeLike\(String\(search\)\)\}%`\)/.test(srv), "the route's search covers category");
     const readme = read("README.md");
     ok(/The search box searches every alert the tenant has, on the server/.test(readme), "README says so");

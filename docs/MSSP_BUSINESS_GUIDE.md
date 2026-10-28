@@ -289,11 +289,28 @@ Write a detection rule once, in the parent, and every customer below runs it —
   the rule back in force everywhere. The Tenant Overview shows, per tenant, how many rules it propagates, inherits and opted
   out of.
 
-### What is recorded now and arrives next
+### What aggregates today: the detection queue
 
-- **Detection aggregation to parent** — the parent's offense queue, dashboards and search will include the child's detections.
-  It is **stored and shown now but not yet acted on**; setting it now means the estate is already described correctly when it
-  ships.
+Work every customer's detections from one queue without switching tenant by tenant:
+
+- Your SOC staff, in your own tenant, click **This tenant + N aggregated** in the top bar (it appears only when at least one
+  tenant aggregates to yours). The offense queue, its counts, the SIEM alert list, the case queue, the dashboard numbers and
+  risk light, the SOC overview and Log Search then cover your tenant **plus every customer below it whose link has
+  *detection aggregation to parent* on at every hop** — a reseller whose link is off keeps its own customers out of your
+  queue too. Every row names its tenant; a tenant filter narrows any list to one customer; Log Search runs one query across
+  the set as a sweep (within the deployment's per-sweep limit, in chunks past it, with "search the remaining" to finish).
+- Acting on a customer's row — assign, close, resolve, comment, acknowledge — is allowed by that customer's link: your own
+  role under *manage*, view-and-triage under *triage* (an admin-only action there, such as deleting, is refused). The action
+  lands in the customer's tenant, where their own analysts see it as usual; creating something new while the aggregated view
+  is on still lands in your tenant.
+- The customer notices nothing: their console shows their own data only, never yours. Switching a link's aggregation off takes
+  that customer (and everything below it) out of your queue on the next request. The Tenant Overview shows, per customer,
+  whether it aggregates and how many open offenses you currently see from it.
+- Not in the aggregated view: the live event streams (the Live Logs and threat map follow one tenant), web-push alerting
+  recipients and scheduled reports — each is still per tenant.
+
+### What arrives next
+
 - Alert exclusions (suppression rules), saved searches, SOAR playbooks, custom parsers and agent policies follow the same
   propagation model next: a scope flag on the item, run-time evaluation for the tenants below, read-only visibility under the
   same switch, and the same opt-out table.

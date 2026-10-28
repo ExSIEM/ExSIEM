@@ -94,6 +94,7 @@ import {
 } from "lucide-react";
 import { formatDateTime, formatTick, type ClockPreference } from "@/lib/clock";
 import { useClockPreference } from "@/hooks/useClockPreference";
+import { TenantBadge } from "@/components/TenantScopeControls";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -104,6 +105,9 @@ interface Offense {
   severity: string;
   status: string;
   category: string;
+  tenantId?: string;
+  /** The tenant's name — carried when the offense was opened from the aggregated view (tenant hierarchy, phase 3). */
+  tenantName?: string;
   source: string;
   assignedTo?: string;
   riskScore: number;
@@ -2247,6 +2251,7 @@ export default function OffenseDetail() {
                 <h1 className="font-bold text-foreground truncate text-base leading-tight">
                   {offense.title}
                 </h1>
+                <TenantBadge tenantId={offense.tenantId} tenantName={offense.tenantName} className="flex-shrink-0 text-xs" />
                 <Badge className={`flex-shrink-0 text-xs ${getSeverityBadge(offense.severity)}`}>
                   {offense.severity?.toUpperCase()}
                 </Badge>

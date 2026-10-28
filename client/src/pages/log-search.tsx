@@ -37,6 +37,7 @@ import { mergeSweepResults, notSearchedLabel, type SweepCapacity } from "@shared
 import { LogFieldTable } from "@/components/LogFieldTable";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { formatDateTime, formatNumber } from "@/lib/clock";
+import { useAggregatedView } from "@/lib/tenantScope";
 
 interface LogEntry {
   id: string;
@@ -910,12 +911,18 @@ export default function LogSearchPage() {
   });
   const sweepLimit = sweepLimitOf(sweepCapacity);
 
+  // The aggregated view (tenant hierarchy, phase 3): with it on, a search with
+  // no explicit scope IS a sweep over the parent's set — the server runs the
+  // same fan-out, chunked to the deployment's limit, and labels every row.
+  const { on: aggregatedView, scope: aggregationScope } = useAggregatedView();
   const tenantNameById = useMemo(() => {
     const m = new Map<string, string>();
     for (const t of Array.isArray(tenants) ? tenants : []) m.set(t.id, t.name ?? t.id);
     for (const g of grantList) m.set(g.tenantId, g.tenantName);
+    if (aggregationScope?.homeTenantId && aggregationScope.homeTenantName) m.set(aggregationScope.homeTenantId, aggregationScope.homeTenantName);
+    for (const t of aggregationScope?.tenants ?? []) m.set(t.tenantId, t.tenantName);
     return m;
-  }, [tenants, grantList]);
+  }, [tenants, grantList, aggregationScope]);
 
   // The scope fields sent with every search request. Empty custom selection
   // falls back to the current view rather than sending an empty sweep.
@@ -2044,6 +2051,8 @@ export default function LogSearchPage() {
                     {selectedTenants.size > sweepLimit && (
                       <span className="text-amber-700 dark:text-amber-400" data-testid="sweep-over-limit"> — over this deployment's {sweepLimit}-tenant sweep limit{sweepCapacity ? ` (${sweepCapacity.explanation})` : ""}; the sweep will be refused</span>
                     )}</>
+                ) : aggregatedView && aggregationScope ? (
+                  <><Building2 className="h-3.5 w-3.5 text-blue-500" /> Searching: <span className="font-medium text-foreground" data-testid="search-scope-aggregated">this tenant + {aggregationScope.tenants.length} aggregated</span> — one sweep, every row labelled by tenant{aggregationScope.tenants.length + 1 > sweepLimit ? `, in chunks of ${sweepLimit}` : ""}</>
                 ) : canScopeTenants ? (
                   <><Building2 className="h-3.5 w-3.5" /> Searching: <span className="font-medium text-foreground">current tenant view</span> (top-bar selection)</>
                 ) : (

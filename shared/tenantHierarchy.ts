@@ -208,6 +208,56 @@ export function propagationSources(index: HierarchyIndex, tenantId: string): Pro
   }
 }
 
+// ── Detection aggregation (phase 3) ───────────────────────────────────────────
+//
+// A parent tenant's users may READ, from their home tenant and without
+// switching, their own rows plus the rows of every tenant below them whose link
+// path has detectionAggregationEnabled on EVERY link on the way down. A link
+// with it off cuts the whole subtree below that link, whatever the links
+// further down say — a reseller that does not aggregate to the MSSP keeps its
+// own customers out of the MSSP's queue too. What the parent may DO to a row
+// it sees is still the access rule above (manage / triage, the most
+// restrictive link wins), decided per row against the row's own tenant.
+
+export interface AggregationTarget {
+  tenantId: string;
+  /** 1 for a direct child of the parent. */
+  depth: number;
+  /** The most restrictive link between the parent and this tenant. */
+  access: ParentAccess;
+}
+
+/**
+ * Every tenant whose detections aggregate up to `parent`: breadth-first, each
+ * tenant once, stopping at a link with aggregation off. Never includes the
+ * parent itself, anything above it or beside it.
+ */
+export function aggregationScope(index: HierarchyIndex, parent: string): AggregationTarget[] {
+  const out: AggregationTarget[] = [];
+  const seen = new Set<string>([parent]);
+  let frontier: AggregationTarget[] = [{ tenantId: parent, depth: 0, access: "manage" }];
+  while (frontier.length) {
+    const next: AggregationTarget[] = [];
+    for (const node of frontier) {
+      for (const child of index.children.get(node.tenantId) ?? []) {
+        if (seen.has(child)) continue;
+        seen.add(child);
+        const link = index.links.get(child);
+        if (!link || !link.detectionAggregationEnabled) continue;   // cut: nothing below this link
+        const t: AggregationTarget = {
+          tenantId: child,
+          depth: node.depth + 1,
+          access: node.access === "triage" || link.parentAccess !== "manage" ? "triage" : "manage",
+        };
+        out.push(t);
+        next.push(t);
+      }
+    }
+    frontier = next;
+  }
+  return out;
+}
+
 /** The effective role of `role` inside a tenant reached with `access`. Only ever lowers. */
 export function roleUnderHierarchyAccess(role: string, access: ParentAccess): string {
   if (access === "manage") return role;
@@ -230,6 +280,18 @@ export interface HierarchyNodeView {
   /** How the caller reaches this tenant. */
   access: "superadmin" | "home" | ParentAccess;
   canEditLink: boolean;
+  /**
+   * Detection aggregation (phase 3): whether this tenant's own link sends its
+   * detections to its parent, and how many open offenses it holds — the
+   * number its parent sees from it in the aggregated view. Absent on a
+   * partial view.
+   */
+  aggregation?: {
+    /** The link's own switch; null for a root of the view (its link is not shown). */
+    toParent: boolean | null;
+    /** Open + investigating offenses in this tenant. */
+    openOffenses: number;
+  };
   /** Policy propagation, as it stands for this tenant (phase 2). Absent on a partial view. */
   propagation?: {
     /** Rules this tenant marks as applying to its children (enabled). */
