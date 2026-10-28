@@ -75,7 +75,7 @@ Every session/key acts as a user with one of five roles, lowest → highest priv
 
 Every query, API response, and WebSocket message is scoped to the caller's tenant. `superadmin` may pass `?tenantId=<uuid>` on many list endpoints to scope to a specific tenant; all other roles are pinned to their own tenant and cross-tenant access attempts are rejected by the `enforceTenantIsolation` middleware.
 
-Two things let a non-superadmin session work in another tenant, both through the `X-Selected-Tenant: <tenantId>` header and nothing else (`?tenantId` and a body `tenantId` naming another tenant stay `403`): a **tenant below their home tenant** in the [tenant hierarchy](#tenant-hierarchy-parent-and-child-tenants) — with their own role when every link on the way down allows `manage`, at most `analyst` when any says `triage` — and a tenant their account holds a **grant** for (always at most `analyst`). Neither ever reaches a parent, a sibling or an unrelated tenant, and an API key never switches at all.
+Two things let a non-superadmin session work in another tenant, both through the `X-Selected-Tenant: <tenantId>` header and nothing else (`?tenantId` and a body `tenantId` naming another tenant stay `403`): a **tenant below their home tenant** in the [tenant hierarchy](#tenant-hierarchy-parent-and-child-tenants) — with their own role when every link on the way down allows `manage`, at most `analyst` when any says `triage` — and a tenant their account holds a **grant** for (always at most `analyst`). Neither ever reaches a parent, a sibling or an unrelated tenant, and an API key never switches at all. A third mode, for reads only: `X-Tenant-Scope: aggregated` from a parent tenant's home reads its own rows plus those of every tenant below whose links aggregate at every hop — the [aggregated tenant view](#detection-aggregation-the-aggregated-tenant-view).
 
 ### Error responses
 
@@ -1880,7 +1880,7 @@ A tenant may sit under a parent tenant, at any depth (an MSSP over regional pare
 |---|---|---|
 | `parentAccess` | `manage` | **In effect.** What the parent's users are inside this child: `manage` — their own role; `triage` — at most `analyst`. The most restrictive link on the path from a user's home tenant down to the child wins. |
 | `policyPropagationEnabled` | `true` | **In effect for detection rules.** A correlation rule a tenant above marks `appliesToChildren` is evaluated for this child's events when every link on the path down has it on; a link with it off cuts the whole subtree below that link. |
-| `detectionAggregationEnabled` | `true` | Stored. The parent's queue, dashboards and search do not include the child's detections yet. |
+| `detectionAggregationEnabled` | `true` | **In effect.** With it on at every link on the path down, the child's offenses, alerts, cases, dashboard counts and Log Search results appear in the parent's [aggregated view](#detection-aggregation-the-aggregated-tenant-view) (`X-Tenant-Scope: aggregated`). A link with it off cuts the whole subtree below that link out of that view. |
 | `parentVisibleToChild` | `false` | **In effect.** When every link on the path from the rule's owner down has it on, the child may list its inherited rules read-only (marked with the owner's name). Off, they are evaluated but appear nowhere in the child's API. It never grants access to the parent's data. |
 
 ```
@@ -1890,6 +1890,7 @@ GET    /api/tenant-hierarchy/switchable     — home tenant + every tenant below
 PUT    /api/tenant-hierarchy/:id/parent     — { "parentTenantId", ...switches? }                   (superadmin)
 DELETE /api/tenant-hierarchy/:id/parent     — make the tenant top-level again                     (superadmin)
 PATCH  /api/tenant-hierarchy/:id/link       — { any of the four switches }                         (superadmin, or an admin who manages that tenant)
+GET    /api/tenant-hierarchy/aggregation-scope — what the aggregated view reads for this user: home + every aggregating tenant, by name (any role)
 ```
 
 **Who sees what.** A superadmin's view is every tenant. Anyone else's view is their home tenant and everything below it — never their tenant's parent, never their own link (it describes what the parent may do to them), never a sibling. Each node carries `id`, `name`, `parentTenantId` (null for a root of the view), `depth`, `path` (names), `childCount`, `descendantCount`, `link` (the four switches plus `updatedAt`/`updatedBy`, or null), `access` (`superadmin` | `home` | `manage` | `triage`) and `canEditLink`. `counts` gives `entities`, `parents`, `tenants` (no children), `links`, `propagationEnabled`/`Disabled`, `aggregationEnabled`/`Disabled` and `triageLinks`. The flat and tree reads are for superadmins and administrators (`403` otherwise); `switchable` is for every user, since a parent tenant's analysts work in its children too.
@@ -1899,6 +1900,27 @@ PATCH  /api/tenant-hierarchy/:id/link       — { any of the four switches }    
 **Inherited detection rules (policy propagation).** See [Correlation Rules](#correlation-rules-apisiemcorrelation-rules-aliased-at-apicorrelation-rules): `appliesToChildren` and `childMayDisable` on a rule, the read-only inherited rows a child lists, and the opt-out routes. A hierarchy change (a link's propagation switch, a tenant moved) reaches the engine's compiled rule set on every worker at its next refresh; a rule or opt-out change is picked up within the refresh interval (two minutes).
 
 **What else holds.** A tenant that is a parent cannot be deleted (`DELETE FROM tenants` is refused by the database with a message naming its children; nothing cascades). An API key is confined to its own tenant: it cannot call these routes, and `POST /api/api-keys` is refused inside a child reached through the hierarchy, as it is inside a granted tenant. There is no cap on depth or on the number of children; the cycle check is the safety.
+
+### Detection aggregation (the aggregated tenant view)
+
+A parent tenant's user reads, from their HOME tenant and without switching, their own rows plus the rows of every tenant below them whose link path has `detectionAggregationEnabled` on **at every hop** — a link with it off cuts the whole subtree below it. It is a third scope mode beside the single tenant and the superadmin's "all tenants", for **reads only**:
+
+```
+X-Tenant-Scope: aggregated        (a session header; sent alone, never with X-Selected-Tenant naming a child)
+```
+
+| What | In the aggregated view |
+|---|---|
+| `GET /api/offenses`, `GET /api/offenses/counts` | The set's offenses; `counts` adds `byTenant: [{ tenantId, tenantName, total, open }]`. |
+| `GET /api/siem/alerts`, `GET /api/siem/alerts/stats/summary` | The set's alerts and totals. Rule names resolve against the viewer's tenant first (openable), then the row's tenant (named, `ruleOpenable: false`). |
+| `GET /api/cases`, `GET /api/cases/stats/summary` | The set's cases and totals. |
+| `GET /api/dashboard/metrics`, `GET /api/dashboard-stats`, `GET /api/system-status`, `GET /api/soc-command-center/overview` | KPIs, the risk light and the SOC overview over the set (cached under a key of the set's own, never shared with the single-tenant entry). |
+| `POST /api/logs/ai-search` | With no `tenantIds`, a **sweep over the set** — the existing fan-out, with `sweep: true`, `tenantCounts` and the deployment's per-sweep limit; a set past the limit is searched in chunks (the rest come back `not-searched` with the reason) and `tenantIds` naming the remaining tenants completes it. An explicit `tenantIds` inside the set is allowed; one reaching outside it is `403`. |
+| Every list row | carries `tenantId` and `tenantName`. `?scopeTenant=<id>` narrows a list to one tenant of the set (`400 scope_tenant_outside_view` for any other id). |
+| A by-id route (`GET`/`PATCH`/`POST …/:id…`, `DELETE`) | A row of a tenant in the set is handled as a switch into that tenant: the request is bound to the row's tenant (the write, the audit row and the cache invalidation land there) with the role the links give — the caller's own under `manage`, at most `analyst` under `triage`; a route that demands more than that (an admin-only delete under a triage link) answers `403 aggregation_triage_only`. A row outside the set is `404`, as any other tenant's. A create (`POST /api/offenses`, …) still lands in the caller's home tenant. |
+| `GET /api/tenant-hierarchy/aggregation-scope` | `{ available, active, homeTenantId, homeTenantName, tenants: [{ tenantId, tenantName, depth, access }] }` — read it **without** the header. A tenant below a link with aggregation off is not listed, not even by name. |
+
+The header is refused with a stable `error` code, never silently narrowed to one tenant: `403 aggregation_not_for_api_keys` (an API key), `403 aggregation_requires_home_tenant` (the request is switched into another tenant), `403 aggregation_no_descendants` (nothing aggregates to this tenant), `503 aggregation_unavailable` (the hierarchy could not be read). A superadmin's "all tenants" view is unchanged by it; with a concrete tenant selected, a superadmin gets that tenant's set. The child is unaffected: its own views never include the parent, and a link change (a tenant moved, aggregation switched off) removes the subtree from the parent's view on the next request, on every cluster worker. Not in the aggregated view, deliberately: the live event streams (SSE and WebSocket stay single-tenant), web-push recipients, scheduled reports, and the log-rollup dashboards (`/api/dashboards/top`, `/distinct`).
 
 ---
 

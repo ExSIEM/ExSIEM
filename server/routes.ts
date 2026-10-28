@@ -94,7 +94,7 @@ import { rejectedRegexConditions } from "./realtimePipeline";
 import { z } from "zod";
 import { db, readQuery } from "./db";
 import { invalidateReadiness } from "./readiness";
-import { sql, and, eq, inArray, desc, ilike, or } from "drizzle-orm";
+import { sql, and, eq, inArray, desc } from "drizzle-orm";
 import { sendThreatAlertEmail } from "./emailService";
 import { broadcastToTenant } from "./webPushService";
 import multer from "multer";
@@ -248,6 +248,8 @@ import { summarizeActiveRisk } from "./lib/activeRisk";
 import { foldOffenseDistributions } from "./lib/offenseDistributions";
 import { registerSocCommandCenterRoutes } from "./routes/socCommandCenter";
 import { registerSweepCapacityRoutes } from "./routes/sweepCapacity";
+import { registerOffenseQueueRoutes } from "./routes/offenseQueueRoutes";
+import { isAggregated, scopeCacheKey, scopeTenantIds, tenantNameField, tenantNamesFor, tenantScopeOf, tenantScopeSql, tenantScopeWhere } from "./tenantScope";
 import { getAllAgentsForTenant } from "./agentFleetQuery";
 import { registerCredentialMonitoringRoutes } from './routes/credentialMonitoring';
 import { registerPerformanceRoutes } from './routes/performance';
@@ -260,7 +262,7 @@ import { applyOffenseStatusChange } from './routes/offenseStatusTransition';
 import { recordOffenseChanges } from './offenseActivityLog';
 import { notifyOffenseAssigned } from './userNotifications';
 import { resolveContainmentCase, recordCaseContainment } from './caseContainmentLog';
-import { offenseSlaDeadline, withOffenseSlaDeadlines } from './offenseSla';
+import { offenseSlaDeadline } from './offenseSla';
 import { recordInvestigationInsight } from './routes/investigationInsight';
 import { registerAiAgentRoutes } from './routes/aiAgent';
 import { registerScheduledReportRoutes } from './routes/scheduledReports';
@@ -7427,7 +7429,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // pipeline/ingestion stats stay live — they're in-memory reads.
       const clusterSnapshot = getClusterStats();
       const statusCache = CacheService.getInstance();
-      const statusCacheKey = `system-status:${tenantId ?? "all"}`;
+      const statusCacheKey = `system-status:${scopeCacheKey(req)}`; // one tenant, "all", or the aggregated set
       let dbStats = statusCache.get<{
         aiModelsActive: number; aiModelsTotal: number;
         recentAlerts: number; threatScore: number;
@@ -7448,7 +7450,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         // offense, not a mean (one critical among twenty lows used to read
         // NOMINAL). storage.getOffenses() pulled up to 500 full rows per hit
         // (and capped the count at 500 on larger tenants) purely for these scalars.
-        const tFilter = tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`;
+        const tFilter = tenantScopeSql(req); // one tenant, TRUE for "all", or the aggregated set (phase 3)
         const offRows: any = await db.execute(sql`
           SELECT COALESCE(severity,'low') AS severity, COUNT(*)::int AS n
           FROM offenses
@@ -7550,7 +7552,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     try {
       const tenantId = req.tenantId;
       const cache = CacheService.getInstance();
-      const cacheKey = `dash-metrics:${tenantId}`;
+      const cacheKey = `dash-metrics:${scopeCacheKey(req)}`; // one tenant, or the aggregated set (phase 3)
       const cached = cache.get<any>('query', cacheKey);
       if (cached) {
         res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
@@ -7569,7 +7571,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         const rows: any = await readQuery((d) => d.execute(sql`
           SELECT COALESCE(severity,'low') AS severity, COUNT(*)::int AS n
           FROM offenses
-          WHERE tenant_id = ${tenantId} AND status IN ('open','new','investigating')
+          WHERE ${tenantScopeSql(req)} AND status IN ('open','new','investigating')
           GROUP BY COALESCE(severity,'low')
         `));
         for (const r of ((rows as any).rows ?? [])) {
@@ -7825,7 +7827,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // by every MetricCardWidget — uncached, each open tab multiplied the
       // full query set.
       const statsCache = CacheService.getInstance();
-      const statsCacheKey = `dashboard-stats:${tenantId ?? "all"}`;
+      const statsCacheKey = `dashboard-stats:${scopeCacheKey(req)}`; // one tenant, "all", or the aggregated set (phase 3)
       const cachedStats = statsCache.get<any>('query', statsCacheKey);
       if (cachedStats) {
         res.set("Cache-Control", "no-store, private"); // mutation-backed read (B56-CONFIG-001/B56-AGENT-001): the client invalidates this key after a mutation, and a browser-cached response answers that refetch with the pre-mutation state
@@ -7835,10 +7837,12 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // Superadmins have tenantId === null and see ALL tenants (matches
       // storage.getOffenses(null)). For them, drop the tenant filter from the
       // raw aggregation queries instead of `tenant_id = NULL` (matches nothing).
-      const tFilter = tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`;
+      const tFilter = tenantScopeSql(req); // …and the aggregated set reads every aggregate below over the whole set
 
-      // Get real offenses for threat feed
-      const offenses = await storage.getOffenses(tenantId);
+      // Get real offenses for threat feed (the set's newest in the aggregated view)
+      const offenses = isAggregated(req)
+        ? await db.select().from(offensesTable).where(tenantScopeWhere(req, offensesTable.tenantId)).orderBy(desc(offensesTable.lastUpdated), desc(offensesTable.id)).limit(500)
+        : await storage.getOffenses(tenantId);
       
       // Transform offenses into threat events
       const threatEvents = offenses.slice(0, 10).map((offense: any) => ({
@@ -10442,7 +10446,13 @@ Be specific, actionable, and concise. Use security terminology.`;
       // authoritative for THIS request regardless of the top-bar view, and
       // REFUSED with a 403 for non-superadmins instead of silently ignored.
       const scopeAll = req.body?.scopeAll === true;
-      const rawTenantIds = Array.isArray(req.body?.tenantIds) ? req.body.tenantIds : null;
+      // The aggregated view (tenant hierarchy, phase 3, server/tenantScope.ts):
+      // with no explicit set the search IS a sweep over the parent's set — one
+      // query, the existing fan-out, its capacity and time budget — and an
+      // explicit set is allowed exactly when it stays inside that set.
+      const aggregatedSet = tenantScopeOf(req);
+      const rawTenantIds = Array.isArray(req.body?.tenantIds) ? req.body.tenantIds
+        : aggregatedSet && !scopeAll ? aggregatedSet.tenantIds : null;
       if (scopeAll && !(req as any).isSuperAdmin) {
         return res.status(403).json({ message: "The all-tenants view requires superadmin" });
       }
@@ -10470,6 +10480,10 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
         const sweepHome = (req as any).homeTenantId ?? (req as any).tenantId;
         if (sweepHome) allowedSweep.add(sweepHome);
+        // A parent's aggregation set is an allowed sweep set too (phase 3): the
+        // tenants whose queue it already reads. Not its other descendants — a
+        // link with aggregation off keeps that subtree out of the sweep as well.
+        for (const t of aggregatedSet?.tenantIds ?? []) allowedSweep.add(t);
         const ungranted = rawTenantIds.filter((t: any) => typeof t !== "string" || !allowedSweep.has(t));
         if (allowedSweep.size <= 1 || ungranted.length > 0) {
           return res.status(403).json({ message: "Cross-tenant search scope requires superadmin or tenant grants covering every selected tenant" });
@@ -10488,6 +10502,12 @@ Be specific, actionable, and concise. Use security terminology.`;
         )) as string[];
         if (ids.length === 0) return res.status(400).json({ message: "tenantIds must contain valid tenant ids" });
         const sweepCapacity = await getSweepCapacity();
+        // The aggregated view is never refused for being large — it is the
+        // parent's own queue — but searched in chunks of the deployment's
+        // limit: the first `limit` tenants now, the rest reported "not
+        // searched" by name, so the page's "Search the remaining N" runs
+        // exactly those (shared/sweep.ts merges the runs into one answer).
+        const overflow: string[] = aggregatedSet ? ids.splice(sweepCapacity.limit) : [];
         if (ids.length > sweepCapacity.limit) return res.status(400).json(sweepLimitRefusal(sweepCapacity, ids.length));
         const validTenants = await db.select({ id: tenantsTable.id, name: tenantsTable.name })
           .from(tenantsTable).where(inArray(tenantsTable.id, ids));
@@ -10556,7 +10576,12 @@ Be specific, actionable, and concise. Use security terminology.`;
           userId: sweepUserId,
           executionMode,
         }), { concurrency: sweepCapacity.concurrency, timeBudgetMs: sweepCapacity.timeBudgetMs, graceMs: sweepCapacity.graceMs, startedAt: sweepStart });
-        const perTenant = sweepRun.legs;
+        // The chunked-out tenants of an aggregated sweep are legs too — not searched, by name, with the reason.
+        const overflowNames = overflow.length ? await tenantNamesFor(overflow) : new Map<string, string>();
+        const perTenant: typeof sweepRun.legs = [...sweepRun.legs, ...overflow.filter((id) => overflowNames.has(id)).map((id) => ({
+          tenant: { id, name: overflowNames.get(id)! }, status: "not-searched" as const, result: null, error: null,
+          notSearchedReason: `over this deployment's ${sweepCapacity.limit}-tenant sweep limit`,
+        }))];
 
         const merged = perTenant.flatMap(({ tenant, result }) =>
           ((result?.logs ?? []) as any[]).map((l) => ({ ...l, tenantId: l.tenantId ?? tenant.id })));
@@ -11684,161 +11709,10 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Offense management API endpoints
-  app.get("/api/offenses", apiLimiter, isAuthenticated, requireScope("read:offenses"), enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      // Pagination: ?limit (1..500, default 500) + ?offset (>=0). Previously both were
-      // ignored, so a client could never page past the first slice X-Total-Count advertised.
-      const limit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 500, 1), 500);
-      const offset = Math.max(parseInt(req.query.offset as string, 10) || 0, 0);
-
-      // Optional SERVER-SIDE filters so the offenses page can paginate through
-      // thousands of rows without loading them all: status (a single value, or
-      // "active" = open+investigating), severity, and a text search over
-      // title/description/category. When any filter is present the query is
-      // computed live (cache bypassed) and X-Total-Count reflects the FILTERED
-      // total, so the client's page controls are correct.
-      const statusParam = typeof req.query.status === "string" ? req.query.status.trim() : "";
-      const severityParam = typeof req.query.severity === "string" ? req.query.severity.trim() : "";
-      const searchParam = typeof req.query.search === "string" ? req.query.search.trim() : "";
-      const hasFilters = (!!statusParam && statusParam !== "all") || (!!severityParam && severityParam !== "all") || !!searchParam;
-
-      if (hasFilters) {
-        const conds: any[] = [];
-        if (tenantId) conds.push(eq(offensesTable.tenantId, tenantId));
-        if (statusParam === "active") conds.push(inArray(offensesTable.status, ["open", "investigating"]));
-        else if (statusParam.includes(",")) {
-          // Comma-separated status list (e.g. resolved,closed,false_positive for the
-          // artifacts page's closed tab), validated against the real vocabulary so a
-          // junk value can't silently widen the filter to nothing.
-          const OFFENSE_STATUSES = ["open", "investigating", "resolved", "closed", "false_positive"];
-          const statuses = statusParam.split(",").map((v: string) => v.trim()).filter((v: string) => OFFENSE_STATUSES.includes(v));
-          if (statuses.length) conds.push(inArray(offensesTable.status, statuses));
-        }
-        else if (statusParam && statusParam !== "all") conds.push(eq(offensesTable.status, statusParam));
-        if (severityParam && severityParam !== "all") conds.push(eq(offensesTable.severity, severityParam));
-        if (searchParam) {
-          const esc = (v: string) => v.replace(/[%_]/g, (m: string) => "\\" + m);
-          const like = `%${esc(searchParam)}%`;
-          // Also match the offense ID. The UI shows a short `#xxxxxxxx` prefix, so
-          // accept a pasted full UUID, a bare prefix, or one with a leading `#`.
-          const idLike = `%${esc(searchParam.replace(/^#/, ""))}%`;
-          conds.push(or(
-            ilike(offensesTable.title, like),
-            ilike(offensesTable.description, like),
-            ilike(offensesTable.category, like),
-            sql`${offensesTable.id}::text ILIKE ${idLike}`,
-          ));
-        }
-        const whereExpr = conds.length ? and(...conds) : undefined;
-        // sort=risk|severity ranks the whole predicate (the priority lists); default is recency.
-        const rank = req.query.sort === "risk" ? [desc(offensesTable.riskScore)] : req.query.sort === "severity" ? [sql`CASE ${offensesTable.severity} WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END`] : [];
-        const [items, totalRows] = await Promise.all([
-          db.select().from(offensesTable).where(whereExpr)
-            .orderBy(...rank, desc(offensesTable.lastUpdated), desc(offensesTable.id)).limit(limit).offset(offset),
-          db.select({ n: sql<number>`count(*)::int` }).from(offensesTable).where(whereExpr),
-        ]);
-        const total = Number((totalRows as any)[0]?.n ?? items.length);
-        // no-store, not max-age: the page refetches this URL right after creating an
-        // offense, and a browser-cached copy hid the new offense until a reload
-        // (B48-UI-P2-02). Load protection is the in-process CacheService, which POST invalidates.
-        res.set("Cache-Control", "private, no-store");
-        res.setHeader("X-Total-Count", String(total));
-        return res.json(await withOffenseSlaDeadlines(tenantId, items)); // slaDeadline from the tenant policy (server/offenseSla.ts)
-      }
-
-      // Only the default full page is cached (its invalidation key is
-      // `offenses:${tenantId}`, deleted on create/update). Explicit paginated
-      // requests bypass the cache so they never serve a stale or wrong slice.
-      const isDefaultPage = limit === 500 && offset === 0;
-      const cache = CacheService.getInstance();
-      const cacheKey = `offenses:${tenantId}`;
-      if (isDefaultPage) {
-        const cached = cache.get<any[]>('query', cacheKey);
-        if (cached) {
-          // Cached body already includes the count value from the original
-          // computation; we still need to set X-Total-Count on every response.
-          const total = (cached as any)._total ?? cached.length;
-          res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
-          res.setHeader("X-Total-Count", String(total));
-          return res.json(await withOffenseSlaDeadlines(tenantId, (cached as any)._items ?? cached));
-        }
-      }
-      // Run page + total count concurrently. The count uses the same tenant
-      // predicate so the UI knows the full size regardless of the page slice.
-      const [items, totalRows] = await Promise.all([
-        storage.getOffenses(tenantId, limit, offset),
-        db.select({ n: sql<number>`count(*)::int` }).from(offensesTable).where(eq(offensesTable.tenantId, tenantId)),
-      ]);
-      const total = Number((totalRows as any)[0]?.n ?? items.length);
-      if (isDefaultPage) cache.set('query', cacheKey, { _items: items, _total: total } as any);
-      res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
-      res.setHeader("X-Total-Count", String(total));
-      res.json(await withOffenseSlaDeadlines(tenantId, items));
-    } catch (error: any) {
-      routeLog.error(`Error fetching offenses: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch offenses" });
-    }
-  });
-
-  // Lightweight offense COUNTS — computed entirely in SQL so callers that only
-  // need aggregates (the sidebar critical badge on EVERY page, dashboard KPIs,
-  // the offenses stat cards) don't fetch up to 500 offense rows just to reduce
-  // them client-side. That pattern was both wasteful (a large payload app-wide)
-  // AND wrong: the client tally was over the capped 500-row page, so on a busy
-  // tenant the counts silently under-reported. Single grouped query, tenant
-  // scoped, short-cached with explicit invalidation on offense create/update.
-  // Registered BEFORE `/api/offenses/:id` so "counts" isn't captured as an id.
-  app.get("/api/offenses/counts", apiLimiter, isAuthenticated, requireScope("read:offenses"), enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const cache = CacheService.getInstance();
-      const cacheKey = `offenses:counts:${tenantId}`;
-      const cached = cache.get<any>('query', cacheKey);
-      if (cached) {
-        res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
-        return res.json(cached);
-      }
-      // Superadmin (tenantId null) aggregates across all tenants — drop the
-      // predicate rather than `tenant_id = NULL` (which matches nothing).
-      const tFilter = tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`;
-      const rows: any = await db.execute(sql`
-        SELECT COALESCE(severity,'low') AS severity, COALESCE(status,'open') AS status,
-               COUNT(*)::int AS n, SUM(COALESCE(artifact_count,0))::int AS artifacts
-        FROM offenses WHERE ${tFilter}
-        GROUP BY 1, 2
-      `);
-      const bySeverity = { critical: 0, high: 0, medium: 0, low: 0 };
-      // Active = still in the queue (open/investigating), split by severity so the
-      // dashboard's critical/high tiles are accurate without loading the list.
-      const activeBySeverity = { critical: 0, high: 0, medium: 0, low: 0 };
-      const byStatus = { open: 0, investigating: 0, resolved: 0, closed: 0, false_positive: 0 };
-      const DISPOSITIONED = new Set(["resolved", "closed", "false_positive"]);
-      let total = 0, open = 0, resolved = 0, activeCritical = 0, totalArtifacts = 0;
-      for (const r of ((rows as any).rows ?? [])) {
-        const n = Number(r.n) || 0;
-        const sev = String(r.severity);
-        const st = String(r.status);
-        total += n;
-        totalArtifacts += Number(r.artifacts) || 0;
-        if (sev in bySeverity) (bySeverity as any)[sev] += n;
-        if (st in byStatus) (byStatus as any)[st] += n;
-        if (st === "open" || st === "investigating") open += n;
-        else if (DISPOSITIONED.has(st)) resolved += n;
-        if (!DISPOSITIONED.has(st) && sev in activeBySeverity) (activeBySeverity as any)[sev] += n;
-        // Sidebar badge semantics: high-severity offenses still in the active
-        // queue (not dispositioned).
-        if ((sev === "critical" || sev === "high") && !DISPOSITIONED.has(st)) activeCritical += n;
-      }
-      const payload = { total, open, resolved, activeCritical, totalArtifacts, bySeverity, activeBySeverity, byStatus };
-      cache.set('query', cacheKey, payload, 15_000);
-      res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
-      res.json(payload);
-    } catch (error: any) {
-      routeLog.error(`Error fetching offense counts: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch offense counts" });
-    }
-  });
+  // GET /api/offenses and GET /api/offenses/counts — one tenant, or the
+  // aggregated set (tenant hierarchy, phase 3). Registered HERE so "counts"
+  // keeps its place ahead of /api/offenses/:id (server/routes/offenseQueueRoutes.ts).
+  registerOffenseQueueRoutes(app);
 
   app.post("/api/offenses", apiLimiter, isAuthenticated, requireScope("write:offenses"), requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
@@ -11964,6 +11838,7 @@ Be specific, actionable, and concise. Use security terminology.`;
            GROUP BY l.source_ip ORDER BY n DESC LIMIT 1`);
         sourceIp = (top.rows ?? top)[0]?.ip ?? null;
       } catch { /* evidence lookup is best-effort */ }
+      Object.assign(offense, await tenantNameField(req, offense.tenantId)); // + tenantName when opened from the aggregated view (phase 3)
       res.json({ ...offense, sourceIp, slaDeadline: await offenseSlaDeadline(offense.tenantId, offense) });
     } catch (error: any) {
       routeLog.error(`Error fetching offense: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -12609,10 +12484,10 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(403).json({ message: "Tenant context required" });
       }
       
-      // Verify tenant match
+      // Verify tenant match (in the aggregated view this binds the request to the offense's tenant)
       if (!assertTenantAccess(req, res, (offense as any).tenantId, "Offense")) return;
-      
-      const notes = await storage.getOffenseNotes(offenseId, tenantId);
+
+      const notes = await storage.getOffenseNotes(offenseId, (offense as any).tenantId ?? tenantId);
       // Enrich with the author's display name. The raw rows carry only `authorId`
       // (a user UUID); the client rendered a non-existent `createdBy`, so every note
       // showed author "System" / initials "??". Resolve authorId → name once per
@@ -12681,7 +12556,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         title: derivedTitle,
         offenseId,
         authorId: userId,
-        tenantId: tenantId || offense.tenantId,
+        tenantId: offense.tenantId || tenantId, // the OFFENSE's tenant: a note on a child's offense (aggregated view) lands with it
       });
       if (!_noteDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _noteDataParsed.error.errors });
       const noteData = _noteDataParsed.data;
@@ -20531,7 +20406,10 @@ Be specific, actionable, and concise. Use security terminology.`;
   // ─── Offenses: Bulk Operations ────────────────────────────────────────────
   // Accept `offenseIds` or `ids`. Status changes are scoped to the caller's
   // tenant so a bad id list can't touch another tenant's offenses.
-  async function bulkUpdateOffenses(offenseIds: string[], status: string, tenantId: string): Promise<number> {
+  // In the aggregated view (phase 3) `tenantId` is the SET — home plus every tenant aggregating to it, where
+  // the caller is at least an analyst (both link modes allow these two actions); ids outside it are not matched.
+  const offenseTenantIn = (t: string | string[]) => (Array.isArray(t) ? inArray(offensesTable.tenantId, t) : eq(offensesTable.tenantId, t));
+  async function bulkUpdateOffenses(offenseIds: string[], status: string, tenantId: string | string[]): Promise<number> {
     if (!offenseIds?.length) return 0;
     // Mirror the single-item state machine: closed/false_positive are terminal and
     // cannot be transitioned out of. Without this, POST /bulk/acknowledge could
@@ -20552,21 +20430,26 @@ Be specific, actionable, and concise. Use security terminology.`;
       .set({ status: status as any, resolvedAt: (status === "resolved" || status === "closed") ? sql`COALESCE(${offensesTable.resolvedAt}, now())` : null })
       .where(and(
         inArray(offensesTable.id, offenseIds),
-        eq(offensesTable.tenantId, tenantId),
+        offenseTenantIn(tenantId),
         sql`(${offensesTable.status} NOT IN ('closed','false_positive') OR ${offensesTable.status} = ${status})`,
       ));
     return (result as any)?.rowCount ?? offenseIds.length;
   }
+  const dropOffenseCaches = (req: any) => {
+    for (const t of scopeTenantIds(req) ?? [req.tenantId]) {
+      CacheService.getInstance().delete('query', `offenses:${t}`);
+      CacheService.getInstance().delete('query', `offenses:counts:${t}`);
+    }
+  };
 
   app.post("/api/offenses/bulk/acknowledge", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId = (req as any).tenantId;
+      const tenantId = scopeTenantIds(req) ?? (req as any).tenantId;
       const offenseIds = req.body.offenseIds ?? req.body.ids;
       if (!Array.isArray(offenseIds) || offenseIds.length === 0) return res.status(400).json({ error: "offenseIds array required" });
       if (offenseIds.length > BULK_ALERT_MAX) return res.status(400).json({ error: `Too many offenseIds (max ${BULK_ALERT_MAX})` });
       const updated = await bulkUpdateOffenses(offenseIds, "investigating", tenantId);
-      CacheService.getInstance().delete('query', `offenses:${tenantId}`);
-      CacheService.getInstance().delete('query', `offenses:counts:${tenantId}`);
+      dropOffenseCaches(req);
       res.json({ success: true, updated });
     } catch (error: any) {
       routeLog.error(`Bulk acknowledge offenses failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -20576,13 +20459,12 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   app.post("/api/offenses/bulk/close", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId = (req as any).tenantId;
+      const tenantId = scopeTenantIds(req) ?? (req as any).tenantId;
       const offenseIds = req.body.offenseIds ?? req.body.ids;
       if (!Array.isArray(offenseIds) || offenseIds.length === 0) return res.status(400).json({ error: "offenseIds array required" });
       if (offenseIds.length > BULK_ALERT_MAX) return res.status(400).json({ error: `Too many offenseIds (max ${BULK_ALERT_MAX})` });
       const updated = await bulkUpdateOffenses(offenseIds, "closed", tenantId);
-      CacheService.getInstance().delete('query', `offenses:${tenantId}`);
-      CacheService.getInstance().delete('query', `offenses:counts:${tenantId}`);
+      dropOffenseCaches(req);
       res.json({ success: true, updated });
     } catch (error: any) {
       routeLog.error(`Bulk close offenses failed: ${error?.message ?? String(error)}`, { stack: error?.stack });

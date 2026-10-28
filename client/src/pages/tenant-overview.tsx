@@ -145,9 +145,23 @@ function DetailsPanel({ node, data, byId, onSelect, onPatch, onSetParent, onClea
                       {c.propagation.rulesOptedOut > 0 && <>, opted out of {c.propagation.rulesOptedOut}</>}
                     </span>
                   )}
+                  {/* Detection aggregation (phase 3): this child's own link, and the open
+                      offenses this tenant currently sees from it in the aggregated view. */}
+                  {c.aggregation && (
+                    <span className="text-xs text-muted-foreground" data-testid={`details-child-${c.id}-aggregation`} data-aggregates={c.aggregation.toParent ? "on" : "off"}>
+                      {c.aggregation.toParent
+                        ? <> · aggregates {c.aggregation.openOffenses} open offense{c.aggregation.openOffenses === 1 ? "" : "s"} here</>
+                        : <> · <span className="text-amber-700 dark:text-amber-400">not aggregated</span> ({c.aggregation.openOffenses} open offense{c.aggregation.openOffenses === 1 ? "" : "s"} stay{c.aggregation.openOffenses === 1 ? "s" : ""} with it)</>}
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>
+          )}
+          {node.aggregation && node.childCount > 0 && (
+            <p className="mt-1 text-xs text-muted-foreground" data-testid="details-aggregation-summary">
+              In the aggregated view ("This tenant + N aggregated" in the top bar) this tenant's users read its own {node.aggregation.openOffenses} open offense{node.aggregation.openOffenses === 1 ? "" : "s"} plus those of every tenant below it whose links aggregate at every hop.
+            </p>
           )}
         </div>
 
@@ -182,7 +196,7 @@ function DetailsPanel({ node, data, byId, onSelect, onPatch, onSetParent, onClea
                 checked={link.policyPropagationEnabled} disabled={!editable}
                 onChange={(v) => onPatch(node.id, { policyPropagationEnabled: v })} />
               <SwitchRow id="switch-aggregation" label="Detection aggregation to parent"
-                help="Recorded now. This tenant's detections join the parent's queue and dashboards when aggregation ships."
+                help="In effect now. On: this tenant's offenses, alerts, cases, dashboard counts and Log Search results appear in the parent's aggregated view (read from the parent's own tenant, with the access the links give). Off cuts everything below this link out of that view."
                 checked={link.detectionAggregationEnabled} disabled={!editable}
                 onChange={(v) => onPatch(node.id, { detectionAggregationEnabled: v })} />
               <div className="flex items-start justify-between gap-3 py-2">

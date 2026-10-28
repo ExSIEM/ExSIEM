@@ -43,12 +43,16 @@ import { useRole } from "@/hooks/useRole";
 import { useWebSocket } from "@/hooks/use-websocket";
 import { cn } from "@/lib/utils";
 import { formatDate, formatNumber } from "@/lib/clock";
+import { TenantBadge, TenantFacet } from "@/components/TenantScopeControls";
+import { useAggregatedView } from "@/lib/tenantScope";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 interface Case {
   id: string;
   tenantId: string;
+  /** The tenant's name — present on every row of the aggregated view (tenant hierarchy, phase 3). */
+  tenantName?: string;
   title: string;
   description?: string;
   status: "open" | "in_progress" | "pending" | "resolved" | "closed";
@@ -787,6 +791,10 @@ export default function Cases() {
   const [queueTab, setQueueTab] = useState<QueueTab>(initialView.tab as QueueTab);
   const [statusFilter, setStatusFilter] = useState(initialView.status);
   const [priorityFilter, setPriorityFilter] = useState(initialView.priority);
+  // The aggregated view (tenant hierarchy, phase 3): one tenant of the set, or all of it ("").
+  const [tenantFilter, setTenantFilter] = useState("");
+  const { on: aggregated } = useAggregatedView();
+  const scopeTenant = aggregated ? tenantFilter : "";
   const [search, setSearch] = useState(initialView.q);
   const [createOpen, setCreateOpen] = useState(false);
   const [createPrefill, setCreatePrefill] = useState<{ title?: string; description?: string } | null>(null);
@@ -917,6 +925,7 @@ export default function Cases() {
   if (queueTab === "unassigned") params.set("unassigned", "true");
   if (queueTab === "at_risk") params.set("sla", "at_risk");
   if (queueTab === "breached") params.set("sla", "breached");
+  if (scopeTenant) params.set("scopeTenant", scopeTenant); // one tenant of the aggregated set
   params.set("limit", String(CASES_PAGE_SIZE));
   params.set("offset", String(casePage * CASES_PAGE_SIZE));
   const queryStr = params.toString();
@@ -1277,6 +1286,8 @@ export default function Cases() {
                     <SelectItem value="low">Low</SelectItem>
                   </SelectContent>
                 </Select>
+                {/* The tenant facet of the aggregated view (tenant hierarchy, phase 3): renders only there. */}
+                <TenantFacet value={tenantFilter} onChange={(v) => { setTenantFilter(v); setCasePage(0); }} className="w-[200px]" testId="select-case-tenant" />
               </div>
             </CardHeader>
 
@@ -1356,6 +1367,7 @@ export default function Cases() {
                           <TableCell>
                             <div className="font-medium">{c.title}</div>
                             <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                              <TenantBadge tenantId={c.tenantId} tenantName={c.tenantName} className="text-[10px] px-1 py-0" />
                               {c.category && (
                                 <span className="text-xs text-muted-foreground capitalize">
                                   {c.category.replace(/_/g, " ")}

@@ -152,6 +152,14 @@ export function requireRole(...allowedRoles: Role[]) {
     // against the CUSTOMER tenant the handler goes on to read (V88-001).
     const role = effectiveRoleFor(req);
 
+    // What this route demanded, recorded for the one decision that is made
+    // AFTER the guard: a request in the aggregated tenant view (phase 3,
+    // server/tenantScope.ts) is admitted here with the caller's HOME role and
+    // only learns which tenant's row it is acting on inside the handler. If
+    // that row's link says 'triage', the handler re-checks the clamped role
+    // against this list before the request binds to that tenant.
+    ((req as any).routeRoles ??= [] as Role[][]).push(allowedRoles);
+
     // superadmin bypasses all role checks
     if (role === "superadmin") return next();
 

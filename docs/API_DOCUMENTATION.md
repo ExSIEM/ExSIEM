@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1400.0 · 1199 endpoints · generated from the live route table.
+> Version 2.1400.0 · 1200 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -180,7 +180,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [system-security](#system-security) (5)
 - [system-settings](#system-settings) (1)
 - [system-status](#system-status) (1)
-- [tenant-hierarchy](#tenant-hierarchy) (6)
+- [tenant-hierarchy](#tenant-hierarchy) (7)
 - [tenants](#tenants) (11)
 - [themes](#themes) (5)
 - [threat-actors](#threat-actors) (3)
@@ -2069,9 +2069,10 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/tenant-hierarchy` | The caller's tenant estate, flat in tree order with counts: every tenant for a superadmin; for an administrator, their home tenant and everything below it — never its parent or a sibling. Each node carries its link's switches, the caller's access (manage/triage) and whether they may edit it |
-| `PATCH` | `/api/tenant-hierarchy/:tenantId/link` | Change a child's link switches — parentAccess (manage or triage), policyPropagationEnabled (whether rules a tenant above marks as applying to child tenants are evaluated for this one), parentVisibleToChild (whether this tenant may list the rules it inherits, read-only), detectionAggregationEnabled (stored for the next phase) — as a superadmin or an administrator who manages that tenant. Audited with before and after |
+| `PATCH` | `/api/tenant-hierarchy/:tenantId/link` | Change a child's link switches — parentAccess (manage or triage), policyPropagationEnabled (whether rules a tenant above marks as applying to child tenants are evaluated for this one), parentVisibleToChild (whether this tenant may list the rules it inherits, read-only), detectionAggregationEnabled (whether this tenant's offenses, alerts, cases, counts and Log Search results appear in the parent's aggregated view, X-Tenant-Scope: aggregated) — as a superadmin or an administrator who manages that tenant. Audited with before and after |
 | `DELETE` | `/api/tenant-hierarchy/:tenantId/parent` | Make a tenant top-level again (superadmin); answers changed:false when it already was. Audited |
 | `PUT` | `/api/tenant-hierarchy/:tenantId/parent` | Put a tenant under a parent tenant (superadmin): refuses a tenant under itself and any cycle; switches not given start from the defaults on a new parent. Audited with before and after |
+| `GET` | `/api/tenant-hierarchy/aggregation-scope` | What the aggregated tenant view (X-Tenant-Scope: aggregated) reads for this user: their home tenant plus every tenant below it whose link path has detection aggregation on at every hop, by name, with the access the links give there. A tenant below a link with aggregation off is not listed. Read without the header; session only |
 | `GET` | `/api/tenant-hierarchy/switchable` | What the tenant switcher offers this user: their home tenant and every tenant below it in the hierarchy, each with its path and the access the links give (manage or triage) |
 | `GET` | `/api/tenant-hierarchy/tree` | The same estate as GET /api/tenant-hierarchy, nested parent → children |
 

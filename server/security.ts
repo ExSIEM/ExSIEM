@@ -5,6 +5,7 @@ import cors from "cors";
 import type { Express, Request, Response, NextFunction, RequestHandler } from "express";
 import { tenantQuotaMiddleware } from "./tenantQuotas";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
+import { aggregatedScopeRequested, applyAggregatedScope, assertRowInScope } from "./tenantScope";
 import { createChildLogger as _ipGateChildLogger } from "./logger";
 
 // Declared up here because the IP access gate below runs on every tenant-scoped
@@ -584,6 +585,8 @@ export const enforceTenantIsolation = async (req: Request, res: Response, next: 
       user.tenantId = keyTenant;
       (req as any).isSuperAdmin = false;
       user.isSuperAdmin = false;
+      // A key never gets the aggregated view either (phase 3): refused, not ignored.
+      if (aggregatedScopeRequested(req) && !(await applyAggregatedScope(req, res, { home: keyTenant, switched: false }))) return;
       return next();
     }
     (req as any).isSuperAdmin = true;
@@ -617,6 +620,10 @@ export const enforceTenantIsolation = async (req: Request, res: Response, next: 
     }
     (req as any).tenantId = resolved;
     if (resolved) user.tenantId = resolved;
+    // The aggregated view (phase 3, server/tenantScope.ts) from a CONCRETE
+    // selection: that tenant plus what aggregates to it. "All tenants" is
+    // already everything, so the header changes nothing there.
+    if (resolved && aggregatedScopeRequested(req) && !(await applyAggregatedScope(req, res, { home: resolved, switched: false }))) return;
     return next();
   }
 
@@ -716,6 +723,14 @@ export const enforceTenantIsolation = async (req: Request, res: Response, next: 
   (req as any).homeTenantId = userTenantId;
   (req as any).isSuperAdmin = false;
 
+  // ── Detection aggregation (phase 3): the tenant SET scope for reads ──────
+  // X-Tenant-Scope: aggregated from the HOME tenant adds every descendant that
+  // aggregates to it (server/tenantScope.ts). tenantId stays home — writes do
+  // not widen — and the header is refused, never silently narrowed, when it
+  // cannot mean that: an API key, a switched request, nothing aggregating.
+  if (aggregatedScopeRequested(req) &&
+      !(await applyAggregatedScope(req, res, { home: userTenantId, switched: effectiveTenantId !== userTenantId }))) return;
+
   // Per-tenant IP allow/block enforcement (superadmins exempt above as recovery
   // authority). Blocks the request when the tenant's active rules deny this client IP.
   // Deliberately keyed on the analyst's HOME tenant even in a switched view:
@@ -791,12 +806,20 @@ export function assertTenantAccess(
   // workspace tenant is the authorization fact: an object outside it is 404,
   // exactly as it is for a normal user. Cross-tenant access remains available
   // deliberately through the "All tenants" aggregate view.
+  // The aggregated view (phase 3, server/tenantScope.ts), decided first on both
+  // branches: the caller's own row is admitted as it always was ("home"); a row
+  // of a tenant in the set is handled as a switch into that tenant — bound
+  // here, with the role the links give there; a row outside the set is the
+  // same 404 as any other tenant's. Nothing below changes for a request that
+  // did not ask for the set.
   if (req.isSuperAdmin) {
     if (req.viewAllTenants || !req.tenantId) return true;   // aggregate view
+    if (req.tenantScope) return assertRowInScope(req, res, resourceTenantId, resourceLabel);
     if (resourceTenantId && resourceTenantId === req.tenantId) return true;
     res.status(404).json({ message: `${resourceLabel} not found` });
     return false;
   }
+  if (req.tenantScope) return assertRowInScope(req, res, resourceTenantId, resourceLabel);
   // A null/empty resource tenant is NOT public: a row that lost its tenant stamp
   // must never become cross-tenant readable/writable. Require an exact match to
   // the caller's (always-concrete for a normal user) session tenant; superadmin

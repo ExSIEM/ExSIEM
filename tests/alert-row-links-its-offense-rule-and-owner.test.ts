@@ -83,7 +83,8 @@ console.log("\n=== 2. the page renders what the row already carried ===");
   ok(/const ruleIdFilter = new URLSearchParams\(searchString\)\.get\("ruleId"\)\?\.trim\(\) \?\? "";/.test(page),
     "?ruleId= is read from the page's URL");
   ok(/if \(ruleIdFilter\) alertQueryParams\.set\("ruleId", ruleIdFilter\);/.test(page), "…sent to the list route");
-  ok(/queryKey: \['\/api\/siem\/alerts', severityFilter, statusFilter, searchTerm, ruleIdFilter\]/.test(page),
+  // scopeTenant joined the key with the aggregated tenant view (phase 3): the tenant facet refetches the same way.
+  ok(/queryKey: \['\/api\/siem\/alerts', severityFilter, statusFilter, searchTerm, ruleIdFilter, scopeTenant\]/.test(page),
     "…part of the query key, so changing it refetches");
   ok(/const matchesRule = !ruleIdFilter \|\| \(alert\?\.correlationRuleId \?\? alert\?\.ruleId\) === ruleIdFilter;/.test(page)
      && /return matchesStatus && matchesSeverity && matchesRule;/.test(page),

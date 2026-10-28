@@ -28,6 +28,7 @@ import { sql } from "drizzle-orm";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
 import { apiLimiter, enforceTenantIsolation } from "../security";
+import { scopeTenantIds } from "../tenantScope";
 import { asyncHandler } from "../lib/asyncHandler";
 import { createChildLogger } from "../logger";
 
@@ -63,8 +64,15 @@ export function clampOverviewDays(raw: unknown): number {
   return n;
 }
 
-export async function buildSocOverview(tenantId: string | null | undefined, days: number, now = new Date()): Promise<SocOverview> {
-  const tf = tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`;
+/**
+ * `tenantId` is one tenant, every tenant (null — the superadmin all-tenants
+ * view) or, in the aggregated view (tenant hierarchy, phase 3), the parent's
+ * SET: its own rows plus those of every tenant aggregating to it.
+ */
+export async function buildSocOverview(tenantId: string | string[] | null | undefined, days: number, now = new Date()): Promise<SocOverview> {
+  const tf = Array.isArray(tenantId)
+    ? (tenantId.length === 1 ? sql`tenant_id = ${tenantId[0]}` : sql`tenant_id IN (${sql.join(tenantId.map((id) => sql`${id}`), sql`, `)})`)
+    : tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`;
   // The window is `days` whole UTC days ending today, so the timeline's last
   // bucket is today and the first is (days − 1) days ago.
   const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
@@ -156,7 +164,7 @@ export function registerSocCommandCenterRoutes(app: Express): void {
   app.get("/api/soc-command-center/overview", apiLimiter, isAuthenticated, tenantIsolation, asyncHandler(async (req: any, res: Response) => {
     try {
       res.set("Cache-Control", "private, no-store");
-      res.json(await buildSocOverview(req.tenantId, clampOverviewDays(req.query?.days)));
+      res.json(await buildSocOverview(scopeTenantIds(req), clampOverviewDays(req.query?.days)));
     } catch (err: any) {
       log.error(`GET /api/soc-command-center/overview failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to build the SOC overview" });

@@ -1,7 +1,7 @@
 {
   "note": "Ground truth for tests/route-inventory-stable.test.ts. Regenerate ONLY with `npx tsx tools/route-inventory.ts --write`, and read the diff: a behaviour-preserving refactor produces none.",
-  "count": 1306,
-  "routes": 1231,
+  "count": 1307,
+  "routes": 1232,
   "lines": [
     "0000 USE / [query]",
     "0001 USE / [expressInit]",
@@ -108,8 +108,8 @@
     "0099 POST /api/siem/correlation-rules/:id/test [isAuthenticated → enforceTenantIsolation → <anonymous>]",
     "0100 GET /api/siem/logs [isAuthenticated → <anonymous> → enforceTenantIsolation → <anonymous>]",
     "0101 GET /api/siem/alerts [isAuthenticated → <anonymous> → enforceTenantIsolation → <anonymous>]",
-    "0102 GET /api/siem/alerts/clustered [isAuthenticated → enforceTenantIsolation → <anonymous>]",
-    "0103 GET /api/siem/alerts/stats/summary [isAuthenticated → enforceTenantIsolation → <anonymous>]",
+    "0102 GET /api/siem/alerts/stats/summary [isAuthenticated → enforceTenantIsolation → <anonymous>]",
+    "0103 GET /api/siem/alerts/clustered [isAuthenticated → enforceTenantIsolation → <anonymous>]",
     "0104 GET /api/siem/alerts/:id [isAuthenticated → enforceTenantIsolation → <anonymous>]",
     "0105 POST /api/siem/alerts [isAuthenticated → <anonymous> → enforceTenantIsolation → <anonymous>]",
     "0106 PATCH /api/siem/alerts/:id [isAuthenticated → <anonymous> → enforceTenantIsolation → <anonymous>]",
@@ -1304,10 +1304,11 @@
     "1281 GET /api/exnorm/resolve [apiLimiter → isAuthenticated → <anonymous>]",
     "1282 GET /api/logs/suggest [isAuthenticated → apiLimiter → <anonymous> → <anonymous> → <anonymous>]",
     "1283 GET /api/tenant-hierarchy/switchable [isAuthenticated → apiLimiter → denyApiKey → enforceTenantIsolation → <anonymous>]",
-    "1284 GET /api/tenant-hierarchy [isAuthenticated → apiLimiter → denyApiKey → enforceTenantIsolation → <anonymous>]",
-    "1285 GET /api/tenant-hierarchy/tree [isAuthenticated → apiLimiter → denyApiKey → enforceTenantIsolation → <anonymous>]",
-    "1286 PUT /api/tenant-hierarchy/:tenantId/parent [isAuthenticated → apiLimiter → denyApiKey → enforceTenantIsolation → <anonymous>]",
-    "1287 DELETE /api/tenant-hierarchy/:tenantId/parent [isAuthenticated → apiLimiter → denyApiKey → enforceTenantIsolation → <anonymous>]",
-    "1288 PATCH /api/tenant-hierarchy/:tenantId/link [isAuthenticated → apiLimiter → denyApiKey → enforceTenantIsolation → <anonymous>]"
+    "1284 GET /api/tenant-hierarchy/aggregation-scope [isAuthenticated → apiLimiter → denyApiKey → enforceTenantIsolation → <anonymous>]",
+    "1285 GET /api/tenant-hierarchy [isAuthenticated → apiLimiter → denyApiKey → enforceTenantIsolation → <anonymous>]",
+    "1286 GET /api/tenant-hierarchy/tree [isAuthenticated → apiLimiter → denyApiKey → enforceTenantIsolation → <anonymous>]",
+    "1287 PUT /api/tenant-hierarchy/:tenantId/parent [isAuthenticated → apiLimiter → denyApiKey → enforceTenantIsolation → <anonymous>]",
+    "1288 DELETE /api/tenant-hierarchy/:tenantId/parent [isAuthenticated → apiLimiter → denyApiKey → enforceTenantIsolation → <anonymous>]",
+    "1289 PATCH /api/tenant-hierarchy/:tenantId/link [isAuthenticated → apiLimiter → denyApiKey → enforceTenantIsolation → <anonymous>]"
   ]
 }

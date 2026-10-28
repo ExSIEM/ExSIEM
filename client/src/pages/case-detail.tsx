@@ -62,6 +62,7 @@ import { CommentThread } from "@/components/CommentThread";
 import { caseActivityLabel, caseCommentThread, caseHistory } from "@/lib/commentThread";
 import { useWebSocket } from "@/hooks/use-websocket";
 import { formatDate, formatDateTime } from "@/lib/clock";
+import { TenantBadge } from "@/components/TenantScopeControls";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -108,6 +109,8 @@ interface TicketLink {
 interface CaseDetail {
   id: string;
   tenantId: string;
+  /** The tenant's name — carried when the case was opened from the aggregated view (tenant hierarchy, phase 3). */
+  tenantName?: string;
   title: string;
   description?: string;
   status: string;
@@ -1458,6 +1461,7 @@ export default function CaseDetailPage() {
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-xl font-bold">{caseData.title}</h1>
+                <TenantBadge tenantId={caseData.tenantId} tenantName={caseData.tenantName} />
                 <PriorityBadge priority={caseData.priority} />
                 <StatusBadge status={caseData.status} />
                 <DispositionBadge disposition={caseData.disposition} />

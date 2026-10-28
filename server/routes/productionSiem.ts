@@ -32,6 +32,8 @@ import { compileRuleBody, compileConditionChecks, matches, entryFromRawLine, loa
 import { registerRuleEvaluationRoutes } from "./ruleEvaluationRoutes";
 import { registerCorrelationRuleListRoutes } from "./correlationRuleListRoutes";
 import { registerInheritedRuleRoutes } from "./inheritedRuleRoutes";
+import { registerAlertListRoutes } from "./alertListRoutes";
+import { bindRequestToRowTenant } from "../tenantScope";
 import { RULE_CONTENT, answerRuleNotOwned, clearOptOutsOfContent, inheritedRuleFor, inheritedRulesFor, presentInheritedRule, tenantNames } from "../inheritedContent";
 import { presentCorrelationRule } from "../correlationRulePresenter";
 import { ruleNameMap, ruleFieldsFor } from "../alertRuleNames";
@@ -1415,71 +1417,8 @@ router.get("/logs", isAuthenticated, requireScope("read:logs"), enforceTenantIso
 
 // ===== ALERTS WITH LIFECYCLE MANAGEMENT =====
 
-router.get("/alerts", isAuthenticated, requireScope("read:alerts"), enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = requestTenantId(req);
-    if (!tenantId) {
-      return res.status(400).json({ error: "Tenant context required" });
-    }
-
-    const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 50, 1), 200);
-    const offset = Math.max(parseInt(req.query.offset as string) || 0, 0);
-    const severity = req.query.severity as string | undefined;
-    const status = req.query.status as string | undefined;
-    const search = req.query.search as string | undefined;
-    const ruleId = req.query.ruleId as string | undefined;
-
-    const conditions: any[] = [eq(alerts.tenantId, tenantId)];
-    if (severity && severity !== 'all') conditions.push(eq(alerts.severity, severity as any));
-    if (status && status !== 'all') conditions.push(eq(alerts.status, status as any));
-    if (ruleId) conditions.push(eq(alerts.correlationRuleId, ruleId)); // the rule → alerts half of the round trip
-    if (search) conditions.push( // title, description, category: what the page's old client-side search matched
-      or(
-        ilike(alerts.title, `%${escapeLike(String(search))}%`),
-        ilike(alerts.description, `%${escapeLike(String(search))}%`),
-        ilike(alerts.category, `%${escapeLike(String(search))}%`)
-      )
-    );
-
-    // Page and count in parallel, against the SAME predicate, so the UI can
-    // show "N of M" and page without a follow-up round-trip (it used to guess
-    // via "rows.length === limit", which breaks on the last page).
-    const [pageResult, countResult] = await Promise.all([
-      db.select().from(alerts)
-        .where(and(...conditions))
-        .orderBy(desc(alerts.createdAt))
-        .limit(limit)
-        .offset(offset),
-      db.select({ n: sql<number>`count(*)::int` }).from(alerts).where(and(...conditions)),
-    ]);
-    const total = Number((countResult as any)[0]?.n ?? 0);
-
-    // The real rule name for every row, resolved with ONE query for the page (server/alertRuleNames.ts).
-    const ruleNames = await ruleNameMap(tenantId, pageResult.map((a: any) => a.correlationRuleId));
-    // Transform to include fields the frontend expects
-    const enriched = pageResult.map((alert: any) => {
-      // Extract IPs from description
-      const ips = (alert.description || "").match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) || [];
-      const techniques = alert.mitreTechniqueIds || [];
-
-      return {
-        ...alert,
-        sourceIp: ips[0] || null,
-        destinationIp: ips[1] || null,
-        source: alert.category || "alert",
-        ...ruleFieldsFor(alert, ruleNames),
-        mitreAttackId: techniques[0] || null,
-        mitreAttackIds: techniques,
-      };
-    });
-
-    res.setHeader("X-Total-Count", String(total));
-    res.json(enriched);
-  } catch (error: any) {
-    siemLog.error(`Error fetching alerts: ${error?.message ?? String(error)}`, { stack: error?.stack });
-    res.status(500).json({ error: "Failed to fetch alerts" });
-  }
-});
+// GET /alerts + /alerts/stats/summary (one tenant, or the aggregated set — phase 3): registered HERE so the literal paths stay ahead of /alerts/:id.
+registerAlertListRoutes(router);
 
 // GET /api/siem/alerts/clustered — ML-based alert deduplication / clustering view
 // Query params: severity?, limit=50, hours=1
@@ -1548,49 +1487,19 @@ router.get("/alerts/clustered", isAuthenticated, enforceTenantIsolation, async (
   }
 });
 
-router.get("/alerts/stats/summary", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = requestTenantId(req);
-    if (!tenantId) {
-      return res.status(400).json({ error: "Tenant context required" });
-    }
-    
-    const [statusRows, severityRows, totalRow] = await Promise.all([
-      db.select({ status: alerts.status, count: sql<number>`count(*)::int` })
-        .from(alerts).where(eq(alerts.tenantId, tenantId)).groupBy(alerts.status),
-      db.select({ severity: alerts.severity, count: sql<number>`count(*)::int` })
-        .from(alerts).where(eq(alerts.tenantId, tenantId)).groupBy(alerts.severity),
-      db.select({ count: sql<number>`count(*)::int` }).from(alerts).where(eq(alerts.tenantId, tenantId)),
-    ]);
-
-    const byStatus = { new: 0, acknowledged: 0, investigating: 0, escalated: 0, resolved: 0, closed: 0, false_positive: 0 } as Record<string, number>;
-    for (const r of statusRows) byStatus[r.status] = r.count;
-    const bySeverity = { critical: 0, high: 0, medium: 0, low: 0, informational: 0 } as Record<string, number>;
-    for (const r of severityRows) bySeverity[r.severity] = r.count;
-
-    const stats = {
-      total: totalRow[0]?.count || 0,
-      byStatus,
-      bySeverity,
-    };
-    
-    res.json(stats);
-  } catch (error: any) {
-    siemLog.error(`Error fetching alert statistics: ${error?.message ?? String(error)}`, { stack: error?.stack });
-    res.status(500).json({ error: "Failed to fetch statistics" });
-  }
-});
-
 router.get("/alerts/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = requestTenantId(req);
+    // The alert's own tenant in the aggregated view (bound to the request), the
+    // request's tenant otherwise — see resolveAlertTenant.
+    const { tenantId, notFound } = await resolveAlertTenant(req, req.params.id);
+    if (notFound) return res.status(404).json({ error: "Alert not found" });
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
-    
+
     const [alert] = await db.select().from(alerts)
       .where(and(eq(alerts.id, req.params.id), eq(alerts.tenantId, tenantId)));
-    
+
     if (!alert) {
       return res.status(404).json({ error: "Alert not found" });
     }
@@ -1742,6 +1651,7 @@ async function resolveAlertTenant(
   alertId: string,
 ): Promise<{ tenantId: string | null; notFound: boolean }> {
   const reqTenant = (req as any).tenantId as string | null | undefined;
+  if (reqTenant && (req as any).tenantScope) return resolveAlertTenantInSet(req, alertId); // the aggregated view (phase 3)
   if (reqTenant) return { tenantId: reqTenant, notFound: false };
   if (!(req as any).isSuperAdmin) return { tenantId: null, notFound: false };
   const [row] = await db
@@ -1750,6 +1660,15 @@ async function resolveAlertTenant(
     .where(eq(alerts.id, alertId));
   if (!row) return { tenantId: null, notFound: true };
   return { tenantId: row.tenantId, notFound: false };
+}
+
+// The aggregated view (phase 3): an alert of a tenant in the set binds the request to that tenant — the caller acts there as if
+// switched in (server/tenantScope.ts; every alert action is analyst-level, so a 'triage' link refuses none); outside the set, "not found".
+async function resolveAlertTenantInSet(req: Request, alertId: string): Promise<{ tenantId: string | null; notFound: boolean }> {
+  const [row] = await db.select({ tenantId: alerts.tenantId }).from(alerts).where(eq(alerts.id, alertId));
+  if (!row) return { tenantId: null, notFound: true };
+  const outcome = bindRequestToRowTenant(req, row.tenantId);
+  return outcome === "home" || outcome === "bound" ? { tenantId: row.tenantId, notFound: false } : { tenantId: null, notFound: true };
 }
 
 router.patch("/alerts/:id", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
@@ -1875,11 +1794,13 @@ router.post("/alerts/:id/notes", isAuthenticated, requireAnalyst, enforceTenantI
 
 router.get("/alerts/:id/notes", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = requestTenantId(req);
+    // The alert's own tenant in the aggregated view, the request's otherwise.
+    const { tenantId, notFound } = await resolveAlertTenant(req, req.params.id);
+    if (notFound) return res.status(404).json({ error: "Alert not found" });
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
-    
+
     // Verify alert belongs to tenant
     const ownsAlert = await verifyAlertTenantOwnership(req.params.id, tenantId);
     if (!ownsAlert) {

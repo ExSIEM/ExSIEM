@@ -49,6 +49,8 @@ import { BULK_ALERT_MAX, retainVisibleSelection, selectAllWithin, allSelectableS
 import { formatDateTime } from "@/lib/clock";
 import { CommentThread } from "@/components/CommentThread";
 import { alertCommentThread, alertHistory } from "@/lib/commentThread";
+import { TenantBadge, TenantFacet } from "@/components/TenantScopeControls";
+import { useAggregatedView } from "@/lib/tenantScope";
 
 interface Alert {
   id: string;
@@ -57,6 +59,8 @@ interface Alert {
   severity: string;
   status: string;
   source: string;
+  /** The tenant's name — present on every row of the aggregated view (tenant hierarchy, phase 3). */
+  tenantName?: string;
   sourceIp?: string;
   destinationIp?: string;
   ruleId?: string;
@@ -255,6 +259,10 @@ export default function SIEMAlerts() {
     return s && Object.prototype.hasOwnProperty.call(statusColors, s) ? s : "all";
   });
   const [severityFilter, setSeverityFilter] = useState("all");
+  // The aggregated view (tenant hierarchy, phase 3): one tenant of the set, or all of it ("").
+  const [tenantFilter, setTenantFilter] = useState("");
+  const { on: aggregated } = useAggregatedView();
+  const scopeTenant = aggregated ? tenantFilter : "";
   const [selectedAlert, setSelectedAlert] = useState<Alert | null>(null);
   const [isDetailOpen, setIsDetailOpen] = useState(false);
   const [expandedAlertId, setExpandedAlertId] = useState<string | null>(null);
@@ -361,12 +369,13 @@ export default function SIEMAlerts() {
   if (statusFilter !== "all") alertQueryParams.set("status", statusFilter);
   if (searchTerm) alertQueryParams.set("search", searchTerm);
   if (ruleIdFilter) alertQueryParams.set("ruleId", ruleIdFilter);
+  if (scopeTenant) alertQueryParams.set("scopeTenant", scopeTenant); // one tenant of the aggregated set
 
   const {
     data: alertPages, isLoading, isError: alertsError, fetchNextPage, hasNextPage, isFetchingNextPage,
   } = useInfiniteQuery<{ items: Alert[]; total: number }>({
     // Prefix-matches the ['/api/siem/alerts'] invalidations the mutations fire.
-    queryKey: ['/api/siem/alerts', severityFilter, statusFilter, searchTerm, ruleIdFilter],
+    queryKey: ['/api/siem/alerts', severityFilter, statusFilter, searchTerm, ruleIdFilter, scopeTenant],
     // Tenant-aware: the raw request omitted X-Selected-Tenant, so the alert list
     // queried the default tenant and missed the selected tenant's alerts entirely.
     queryFn: async ({ pageParam }) => {
@@ -713,6 +722,8 @@ export default function SIEMAlerts() {
                       <SelectItem value="informational">Informational</SelectItem>
                     </SelectContent>
                   </Select>
+                  {/* The tenant facet of the aggregated view (tenant hierarchy, phase 3): renders only there. */}
+                  <TenantFacet value={tenantFilter} onChange={setTenantFilter} className="w-56" testId="select-alert-tenant" />
                 </div>
               </CardContent>
             </Card>
@@ -841,6 +852,7 @@ export default function SIEMAlerts() {
                             <div className="flex-1">
                               <div className="flex items-center gap-2 mb-1">
                                 <span className="font-medium text-foreground">{alert.title}</span>
+                                <TenantBadge tenantId={alert.tenantId} tenantName={alert.tenantName} />
                                 <Badge className={severityColors[alert.severity]}>{alert.severity}</Badge>
                                 <Badge className={statusColors[alert.status]}>{(alert.status || '').replace('_', ' ')}</Badge>
                                 {alert.duplicateCount > 1 && (
