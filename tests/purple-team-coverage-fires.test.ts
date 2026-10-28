@@ -157,14 +157,19 @@ console.log("\n── Part A: the simulator injects through the engine and shape
   const fit = fitStart >= 0 ? rp.slice(fitStart, rp.indexOf("function evaluateCondition(", fitStart)) : "";
   ok(/const simulated = isSimulatedTrigger\(log\);/.test(fit),
     "fireIfThresholdMet: decides drill-ness with the shared predicate");
-  ok(/if \(!simulated && isGroupOnCooldown\(rule\.id, groupVal, rule\.timeWindowMs, evtAnchorMs\)\) return;/.test(fit),
+  // The cooldown key is `cooldownKeyOf(groupVal)` since the tenant hierarchy's
+  // phase 2 (an inherited fire is keyed by the child it fires in); the drill
+  // exemption in front of it is unchanged.
+  ok(/if \(!simulated && isGroupOnCooldown\(rule\.id, cooldownKeyOf\(groupVal\), rule\.timeWindowMs, evtAnchorMs\)\) return;/.test(fit),
     "fireIfThresholdMet: the per-group cooldown does not gate a drill");
   ok(/const cooldownGate = simulated \? sql`TRUE` : sql`\(last_triggered IS NULL OR last_triggered < \$\{windowStart\}\)`;/.test(fit),
     "fireIfThresholdMet: the rule-level last_triggered cooldown does not gate a drill (and still gates production)");
-  ok(/const stampTriggered = simulated \? sql`` : sql`last_triggered = NOW\(\),`;/.test(fit) &&
+  // `simulated || inherited`: an inherited fire (phase 2) never stamps the
+  // owner's last_triggered either — the same gate, for the same reason.
+  ok(/const stampTriggered = simulated \|\| inherited \? sql`` : sql`last_triggered = NOW\(\),`;/.test(fit) &&
      (fit.match(/SET \$\{stampTriggered\}/g) ?? []).length === 2 && !/SET last_triggered = NOW\(\)/.test(fit),
     "fireIfThresholdMet: a drill never stamps last_triggered (both branches), so it cannot silence a real alert");
-  ok(/if \(usePerGroup && groupVal && !simulated\) markGroupFired\(/.test(fit),
+  ok(/if \(usePerGroup && \(groupVal \|\| inherited\) && !simulated\) markGroupFired\(/.test(fit),
     "fireIfThresholdMet: a drill never marks its group fired");
   const fpStart = rp.indexOf("export function alertFingerprint(");
   const fp = fpStart >= 0 ? rp.slice(fpStart, rp.indexOf("async function createAlertFromRule(", fpStart)) : "";

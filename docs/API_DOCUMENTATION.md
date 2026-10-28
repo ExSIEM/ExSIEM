@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1400.0 · 1191 endpoints · generated from the live route table.
+> Version 2.1400.0 · 1195 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -28,7 +28,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [agent-version](#agent-version) (1)
 - [agents](#agents) (48)
 - [ai](#ai) (20)
-- [ai-agent](#ai-agent) (7)
+- [ai-agent](#ai-agent) (8)
 - [ai-analyses](#ai-analyses) (2)
 - [ai-analyst](#ai-analyst) (2)
 - [ai-cache-stats](#ai-cache-stats) (1)
@@ -162,7 +162,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [security-brief](#security-brief) (1)
 - [security-logs](#security-logs) (1)
 - [setup](#setup) (3)
-- [siem](#siem) (123)
+- [siem](#siem) (126)
 - [soar](#soar) (28)
 - [soc](#soc) (23)
 - [soc-command-center](#soc-command-center) (1)
@@ -333,6 +333,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/ai-agent/revocations` | List revocations |
 | `POST` | `/api/ai-agent/revocations` | Create revocation |
 | `DELETE` | `/api/ai-agent/revocations/:id` | Delete revocation by id |
+| `POST` | `/api/ai-agent/runs` | Create run |
 
 ## ai-analyses
 
@@ -1759,6 +1760,9 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/siem/correlation-rules/:id` | Get correlation rule by id |
 | `PATCH` | `/api/siem/correlation-rules/:id` | Update correlation rule |
 | `POST` | `/api/siem/correlation-rules/:id/backtest` | Backtest a saved rule over the last N days with the production evaluator — matches, simulated firings, the span actually covered and whether the replay was truncated |
+| `DELETE` | `/api/siem/correlation-rules/:id/opt-out` | Undo a child tenant's opt-out of an inherited rule (content_developer+); answers changed:false when there was none. Audited |
+| `POST` | `/api/siem/correlation-rules/:id/opt-out` | A child tenant switches an inherited rule off for ITSELF (content_developer+): allowed only when the owner set childMayDisable on that rule and the links let this tenant see it; honoured by the engine at its next refresh. Optional { reason }. Audited |
+| `GET` | `/api/siem/correlation-rules/:id/opt-outs` | For the rule's OWNER: which child tenants opted out of it, by name, when, by whom and why (recorded opt-outs are listed even while childMayDisable is off). For a child that may see the rule: its own opt-out only |
 | `GET` | `/api/siem/correlation-rules/:id/sigma` | Get sigma sigma |
 | `GET` | `/api/siem/correlation-rules/:id/stats` | Get stat stat |
 | `POST` | `/api/siem/correlation-rules/:id/suppress` | Suppres suppres |
@@ -2055,7 +2059,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/tenant-hierarchy` | The caller's tenant estate, flat in tree order with counts: every tenant for a superadmin; for an administrator, their home tenant and everything below it — never its parent or a sibling. Each node carries its link's switches, the caller's access (manage/triage) and whether they may edit it |
-| `PATCH` | `/api/tenant-hierarchy/:tenantId/link` | Change a child's link switches — parentAccess (manage or triage, in effect now), policyPropagationEnabled, detectionAggregationEnabled, parentVisibleToChild (stored for the next phases) — as a superadmin or an administrator who manages that tenant. Audited with before and after |
+| `PATCH` | `/api/tenant-hierarchy/:tenantId/link` | Change a child's link switches — parentAccess (manage or triage), policyPropagationEnabled (whether rules a tenant above marks as applying to child tenants are evaluated for this one), parentVisibleToChild (whether this tenant may list the rules it inherits, read-only), detectionAggregationEnabled (stored for the next phase) — as a superadmin or an administrator who manages that tenant. Audited with before and after |
 | `DELETE` | `/api/tenant-hierarchy/:tenantId/parent` | Make a tenant top-level again (superadmin); answers changed:false when it already was. Audited |
 | `PUT` | `/api/tenant-hierarchy/:tenantId/parent` | Put a tenant under a parent tenant (superadmin): refuses a tenant under itself and any cycle; switches not given start from the defaults on a new parent. Audited with before and after |
 | `GET` | `/api/tenant-hierarchy/switchable` | What the tenant switcher offers this user: their home tenant and every tenant below it in the hierarchy, each with its path and the access the links give (manage or triage) |

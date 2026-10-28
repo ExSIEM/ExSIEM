@@ -74,6 +74,27 @@ interface CorrelationRule {
   untriaged: number;
   /** TP / (TP + FP), 0..1, or null with no verdict yet. */
   precision: number | null;
+  // Policy propagation (tenant hierarchy, phase 2). A rule this tenant owns
+  // can apply to the tenants below it (appliesToChildren) and let them opt out
+  // (childMayDisable); a row inherited from above arrives read-only, marked
+  // with the owner's NAME — the only thing about the parent a child ever sees.
+  appliesToChildren?: boolean;
+  childMayDisable?: boolean;
+  inherited?: boolean;
+  inheritedFrom?: string | null;
+  readOnly?: boolean;
+  optedOut?: boolean;
+  optedOutAt?: string | null;
+  /** The owner's view: tenants the rule reaches, and how many opted out. */
+  inheritedBy?: number;
+  optOutCount?: number;
+}
+
+/** What GET /api/siem/correlation-rules says about this workspace's place in the hierarchy. */
+interface RuleListScope {
+  descendants: number;
+  inherited: number;
+  inheritedVisible: boolean;
 }
 
 const RULE_SORTS = [
@@ -195,7 +216,9 @@ export default function CorrelationRules() {
       uniqueField: null as string | null,
       customExpression: ""
     },
-    isEnabled: true
+    isEnabled: true,
+    appliesToChildren: false,
+    childMayDisable: false,
   });
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -238,7 +261,7 @@ export default function CorrelationRules() {
   }, [searchQuery]);
   useEffect(() => { setPage(0); }, [sortBy, severityFilter, enabledFilter, mitreFilter]);
 
-  const { data: rulesResp, isLoading, isError: rulesError } = useQuery<{ rules: CorrelationRule[]; total: number }>({
+  const { data: rulesResp, isLoading, isError: rulesError } = useQuery<{ rules: CorrelationRule[]; total: number; scope?: RuleListScope }>({
     queryKey: ['/api/siem/correlation-rules', page, debouncedSearch, sortBy, severityFilter, enabledFilter, mitreFilter],
     queryFn: () => {
       const qs = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE), sort: sortBy });
@@ -260,9 +283,11 @@ export default function CorrelationRules() {
   });
   const rules: CorrelationRule[] = rulesResp?.rules ?? [];
   const totalRules = rulesResp?.total ?? 0;
+  // The propagation switches are offered only where they can reach something.
+  const hasDescendants = (rulesResp?.scope?.descendants ?? 0) > 0;
   const pageCount = Math.max(1, Math.ceil(totalRules / PAGE_SIZE));
 
-  const { data: rulesStats } = useQuery<{ total: number; active: number; mitreTechniques: number }>({
+  const { data: rulesStats } = useQuery<{ total: number; active: number; mitreTechniques: number; inherited?: number; propagated?: number }>({
     queryKey: ['/api/siem/correlation-rules/stats'],
   });
 
@@ -437,6 +462,21 @@ export default function CorrelationRules() {
     },
   });
 
+  // A child's opt-out of an inherited rule (where the owner allows it): the
+  // engine stops evaluating that rule for THIS tenant at its next refresh.
+  const optOutMutation = useMutation({
+    mutationFn: async ({ id, optOut }: { id: string; optOut: boolean }) =>
+      apiJson(`/api/siem/correlation-rules/${id}/opt-out`, optOut ? "POST" : "DELETE", optOut ? { reason: "opted out from the rules page" } : undefined),
+    onSuccess: (_data: any, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
+      void queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules/stats'] });
+      toast({ title: vars.optOut ? "Opted out" : "Opted back in", description: vars.optOut ? "This inherited rule stops applying to your tenant at the engine's next refresh (within two minutes)." : "This inherited rule applies to your tenant again at the engine's next refresh." });
+    },
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Could not change the opt-out.", variant: "destructive" });
+    },
+  });
+
   const aiGenerateMutation = useMutation({
     mutationFn: async (description: string) => {
       setAiGeneratedRule(null);
@@ -536,7 +576,9 @@ export default function CorrelationRules() {
         // A generated rule starts DISABLED, like an AI SOAR draft: it is a
         // draft until a human has read its conditions, and a wrong one going
         // live on save spams the alert queue (2026-10-09).
-        isEnabled: false
+        isEnabled: false,
+        appliesToChildren: false,
+        childMayDisable: false,
       });
       setLegacyExpression("");
       setIsAIGenerateOpen(false);
@@ -563,7 +605,9 @@ export default function CorrelationRules() {
         uniqueField: null,
         customExpression: ""
       },
-      isEnabled: true
+      isEnabled: true,
+      appliesToChildren: false,
+      childMayDisable: false,
     });
     setLegacyExpression("");
   };
@@ -597,7 +641,9 @@ export default function CorrelationRules() {
         // legacy expression is inert anyway (notice below).
         customExpression: ""
       },
-      isEnabled: rule.isEnabled
+      isEnabled: rule.isEnabled,
+      appliesToChildren: rule.appliesToChildren === true,
+      childMayDisable: rule.childMayDisable === true,
     });
     setLegacyExpression(String(ruleLogicData.customExpression ?? "").trim());
   };
@@ -668,6 +714,12 @@ export default function CorrelationRules() {
                   <div>
                     <p className="text-sm font-medium text-muted-foreground">Total Rules</p>
                     <p className="text-3xl font-bold text-blue-600">{rulesStats?.total ?? rules.length}</p>
+                    {(rulesStats?.inherited ?? 0) > 0 && (
+                      <p className="text-xs text-muted-foreground" data-testid="text-rules-inherited">incl. {rulesStats?.inherited} inherited from the parent tenant</p>
+                    )}
+                    {(rulesStats?.propagated ?? 0) > 0 && (
+                      <p className="text-xs text-muted-foreground" data-testid="text-rules-propagated">{rulesStats?.propagated} applied to child tenants</p>
+                    )}
                   </div>
                   <GitBranch className="h-8 w-8 text-blue-500" />
                 </div>
@@ -836,6 +888,21 @@ export default function CorrelationRules() {
                             {!rule.isEnabled && (
                               <Badge variant="secondary">Disabled</Badge>
                             )}
+                            {rule.inherited && (
+                              <Badge variant="outline" className="text-sky-600 border-sky-500/50" data-testid={`badge-inherited-${rule.id}`}
+                                title="Evaluated for this tenant from the parent tenant's own rule; read-only here">
+                                Inherited from {rule.inheritedFrom ?? "parent tenant"}
+                              </Badge>
+                            )}
+                            {rule.inherited && rule.optedOut && (
+                              <Badge variant="secondary" data-testid={`badge-opted-out-${rule.id}`} title="Your tenant opted out: the engine does not evaluate this rule here">Opted out</Badge>
+                            )}
+                            {!rule.inherited && rule.appliesToChildren && (
+                              <Badge variant="outline" className="text-emerald-600 border-emerald-500/50" data-testid={`badge-propagated-${rule.id}`}
+                                title={`Evaluated for the ${rule.inheritedBy ?? 0} tenant(s) below through links with propagation on${rule.childMayDisable ? "; children may opt out" : ""}`}>
+                                Applies to {rule.inheritedBy ?? 0} child tenant{(rule.inheritedBy ?? 0) === 1 ? "" : "s"}{(rule.optOutCount ?? 0) > 0 ? ` · ${rule.optOutCount} opted out` : ""}
+                              </Badge>
+                            )}
                             {snoozedUntil(rule) && (
                               <Badge variant="outline" className="text-amber-600 border-amber-500/50" data-testid={`badge-snoozed-${rule.id}`}
                                 title={`Snoozed: ${rule.ruleLogic?.suppressReason || "no reason given"} — ${rule.ruleLogic?.suppressedHits ?? 0} alert(s) swallowed so far`}>
@@ -882,6 +949,24 @@ export default function CorrelationRules() {
                             )}
                           </div>
                         </div>
+                        {rule.inherited ? (
+                          // Read-only here: the parent edits it, once, for every tenant it reaches.
+                          <div className="flex items-center gap-2" data-testid={`row-readonly-${rule.id}`}>
+                            <span className="text-xs text-muted-foreground">Read-only</span>
+                            {rule.childMayDisable && (
+                              <Button size="sm" variant="outline"
+                                onClick={() => optOutMutation.mutate({ id: rule.id, optOut: !rule.optedOut })}
+                                disabled={optOutMutation.isPending}
+                                data-testid={`btn-opt-${rule.optedOut ? "in" : "out"}-${rule.id}`}
+                                title={rule.optedOut ? "Apply this inherited rule to your tenant again" : "Stop applying this inherited rule to your tenant (the parent allows it)"}>
+                                {rule.optedOut ? "Opt back in" : "Opt out"}
+                              </Button>
+                            )}
+                            <Button size="sm" variant="ghost" className="text-blue-500 hover:text-blue-700" onClick={() => setTestRule(rule)} data-testid={`btn-test-${rule.id}`} title="Test this rule">
+                              <FlaskConical className="h-4 w-4" />
+                            </Button>
+                          </div>
+                        ) : (
                         <div className="flex items-center gap-2">
                           <Switch
                             checked={rule.isEnabled}
@@ -973,6 +1058,7 @@ export default function CorrelationRules() {
                             <Trash2 className="h-4 w-4" />
                           </Button>
                         </div>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -1309,6 +1395,29 @@ export default function CorrelationRules() {
               />
               <Label>Enable Rule</Label>
             </div>
+            {hasDescendants && !selectedRule?.inherited && (
+              <div className="rounded-md border border-border p-3 space-y-3" data-testid="editor-propagation">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Child tenants</p>
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <Label htmlFor="switch-applies-to-children" className="text-sm font-medium">Applies to child tenants</Label>
+                    <p className="text-xs text-muted-foreground mt-0.5">Evaluated for every tenant below this one whose links have policy propagation on — from this one rule, never a copy. Alerts land in the child. Edit it here and every child follows at the next refresh.</p>
+                  </div>
+                  <Switch id="switch-applies-to-children" checked={formData.appliesToChildren}
+                    onCheckedChange={(checked) => setFormData({ ...formData, appliesToChildren: checked, childMayDisable: checked ? formData.childMayDisable : false })}
+                    data-testid="switch-applies-to-children" />
+                </div>
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <Label htmlFor="switch-child-may-disable" className="text-sm font-medium">Children may disable it</Label>
+                    <p className="text-xs text-muted-foreground mt-0.5">Lets a child tenant opt out of this rule for itself. Off, a child can see it (where the link allows) but never switch it off.</p>
+                  </div>
+                  <Switch id="switch-child-may-disable" checked={formData.childMayDisable} disabled={!formData.appliesToChildren}
+                    onCheckedChange={(checked) => setFormData({ ...formData, childMayDisable: checked })}
+                    data-testid="switch-child-may-disable" />
+                </div>
+              </div>
+            )}
           </div>
           <DialogFooter className="sm:justify-between">
             {/* The body on screen can be tested and backtested before it is

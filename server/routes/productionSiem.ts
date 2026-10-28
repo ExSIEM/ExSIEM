@@ -31,6 +31,8 @@ import { isSafeRegex } from "../customParserEngine";
 import { compileRuleBody, compileConditionChecks, matches, entryFromRawLine, loadReferenceSetsIfUsed } from "../ruleEvaluator";
 import { registerRuleEvaluationRoutes } from "./ruleEvaluationRoutes";
 import { registerCorrelationRuleListRoutes } from "./correlationRuleListRoutes";
+import { registerInheritedRuleRoutes } from "./inheritedRuleRoutes";
+import { RULE_CONTENT, answerRuleNotOwned, clearOptOutsOfContent, inheritedRuleFor, inheritedRulesFor, presentInheritedRule, tenantNames } from "../inheritedContent";
 import { presentCorrelationRule } from "../correlationRulePresenter";
 import { ruleNameMap, ruleFieldsFor } from "../alertRuleNames";
 import { recordAlertFeedback, correlationRuleStats, correlationRuleEfficacy } from "../alertFeedback";
@@ -292,7 +294,10 @@ const correlationRuleSchema = z.object({
   // to resend the whole ruleLogic, and a PATCH { uniqueField: null } was a 400.
   groupBy: z.string().max(100).nullable().optional(),
   uniqueField: z.string().max(100).nullable().optional(),
-  ruleLogic: ruleLogicSchema.optional()
+  ruleLogic: ruleLogicSchema.optional(),
+  // Policy propagation (phase 2): evaluated for the child tenants this one reaches; and whether they may opt out.
+  appliesToChildren: z.boolean().optional(),
+  childMayDisable: z.boolean().optional(),
 });
 
 // PATCH validates the nested object as .partial() too, so zod invents no
@@ -1231,8 +1236,9 @@ router.post("/correlation-rules/:id/test", isAuthenticated, enforceTenantIsolati
     const tenantId = (req as any).tenantId;
     const ruleId = req.params.id;
 
-    const [rule] = await db.select().from(correlationRules)
-      .where(and(eq(correlationRules.id, ruleId), eq(correlationRules.tenantId, tenantId)));
+    const rule = (await db.select().from(correlationRules)
+      .where(and(eq(correlationRules.id, ruleId), eq(correlationRules.tenantId, tenantId))))[0]
+      ?? (await inheritedRuleFor(tenantId, ruleId))?.rule.row; // an inherited rule it may see, tested on its own event (phase 2)
 
     if (!rule) return res.status(404).json({ error: "Rule not found" });
 
@@ -2344,46 +2350,8 @@ router.get("/alerts/sla/metrics", isAuthenticated, enforceTenantIsolation, async
 // each rule's efficacy joined in (server/correlationRuleList.ts). Registered
 // here so it keeps its place in the route order.
 registerCorrelationRuleListRoutes(router);
-
-// Correlation rules stats (total + active counts)
-router.get("/correlation-rules/stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = requestTenantId(req);
-    const isSuperAdmin = (req as any).isSuperAdmin;
-    if (!isSuperAdmin && !tenantId) return res.status(400).json({ error: "Tenant context required" });
-    // The caller's WORKSPACE, not their role. This used to be
-    // `isSuperAdmin ? [] : [eq(tenantId)]`, so a superadmin who had selected a
-    // customer workspace (X-Selected-Tenant) still got platform-wide counts on
-    // the rules page while the list beside them showed only that tenant's rules.
-    // workspacePredicate() is undefined only for the explicit "All tenants" view.
-    const scope = workspacePredicate(correlationRules.tenantId, req);
-
-    const [totalRes] = await db.select({ count: count() }).from(correlationRules)
-      .where(scope);
-    const [activeRes] = await db.select({ count: count() }).from(correlationRules)
-      .where(and(scope, eq(correlationRules.isEnabled, true)));
-
-    // Distinct MITRE techniques mapped BY THE RULES themselves. The UI counter
-    // previously read /api/siem/mitre-techniques (the global ATT&CK reference
-    // library, which is empty unless separately seeded → showed 0), so it never
-    // reflected the rules' own coverage. Count distinct entries of the rules'
-    // mitre_technique_ids array instead.
-    const mitreRes: any = await db.execute(sql`
-      SELECT COUNT(DISTINCT t) AS n
-      FROM (
-        SELECT UNNEST(mitre_technique_ids) AS t
-        FROM correlation_rules
-        ${scope ? sql`WHERE ${scope}` : sql``}
-      ) s
-    `);
-    const mitreTechniques = Number((mitreRes.rows ?? mitreRes)[0]?.n ?? 0);
-
-    res.json({ total: Number(totalRes.count), active: Number(activeRes.count), mitreTechniques });
-  } catch (error: any) {
-    siemLog.error(`Error fetching correlation rules stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
-    res.status(500).json({ error: "Failed to fetch rules stats" });
-  }
-});
+// The stats card (its route order kept) and a child's opt-out of an inherited rule — phase 2.
+registerInheritedRuleRoutes(router, workspacePredicate);
 
 // AI-powered correlation rule generation
 router.post("/correlation-rules/ai-generate", aiSearchLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
@@ -2589,9 +2557,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
     const [previousRow] = await db.select().from(correlationRules)
       .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
       .limit(1);
-    if (!previousRow) {
-      return res.status(404).json({ error: "Rule not found" });
-    }
+    if (!previousRow) return answerRuleNotOwned(req, res, req.params.id); // 403 when inherited and visible (phase 2), else 404
     if (ruleLogic !== undefined || groupBy !== undefined || uniqueField !== undefined || threshold !== undefined || timeWindow !== undefined) {
       // A PATCH merges INTO the stored ruleLogic: a key the client did not send
       // (sigmaId, provenance, suppressedUntil, the threshold beside a grouping
@@ -2647,9 +2613,8 @@ router.delete("/correlation-rules/:id", isAuthenticated, requireContentDev, enfo
       .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
       .returning();
 
-    if (!deleted) {
-      return res.status(404).json({ error: "Rule not found" });
-    }
+    if (!deleted) return answerRuleNotOwned(req, res, req.params.id); // 403 when inherited and visible (phase 2), else 404
+    await clearOptOutsOfContent(RULE_CONTENT, deleted.id); // the children's opt-outs of it go with it
 
     auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: 'correlation_rule_deleted',
@@ -2959,8 +2924,10 @@ router.get("/mitre/techniques/:techniqueId/rules", isAuthenticated, enforceTenan
         sql`${req.params.techniqueId} = ANY(${correlationRules.mitreTechniqueIds})`
       ))
       .limit(500);
-
-    res.json(rules);
+    // Inherited rules this tenant may see, presented read-only under its own tenant (phase 2).
+    const inherited = (await inheritedRulesFor(tenantId, { visibleOnly: true, subjectTo: true })).filter((r) => ((r.row.mitreTechniqueIds ?? []) as string[]).includes(req.params.techniqueId));
+    const names = await tenantNames(inherited.map((r) => r.ownerTenantId));
+    res.json([...rules, ...inherited.map((r) => presentInheritedRule(r, tenantId, names.get(r.ownerTenantId) ?? null))]);
   } catch (error: any) {
     siemLog.error(`Error fetching rules by MITRE technique: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch rules" });
@@ -3090,13 +3057,14 @@ router.get("/mitre/coverage", isAuthenticated, enforceTenantIsolation, async (re
     }).from(mitreAttackTechniques).limit(5000);
 
     // Get all correlation rules for tenant (only columns needed)
-    const rules = await db.select({ mitreTechniqueIds: correlationRules.mitreTechniqueIds })
-      .from(correlationRules)
-      .where(and(
-        eq(correlationRules.tenantId, tenantId),
-        eq(correlationRules.isEnabled, true)
-      ))
-      .limit(5000);
+    const rules = [
+      ...await db.select({ mitreTechniqueIds: correlationRules.mitreTechniqueIds })
+        .from(correlationRules)
+        .where(and(eq(correlationRules.tenantId, tenantId), eq(correlationRules.isEnabled, true)))
+        .limit(5000),
+      // Inherited rules the engine evaluates here are coverage this tenant has (phase 2).
+      ...(await inheritedRulesFor(tenantId, { subjectTo: true })).map((r) => ({ mitreTechniqueIds: r.row.mitreTechniqueIds as string[] | null })),
+    ];
     
     // Calculate coverage by technique. v10 QA: rules can reference technique
     // IDs that don't exist in the mitre_attack_techniques table (operator
@@ -6037,7 +6005,7 @@ router.post("/correlation-rules/:id/suppress", isAuthenticated, requireContentDe
       RETURNING id, name
     `).then((r: any) => r.rows ?? r).catch(() => [null]);
 
-    if (!updated) return res.status(404).json({ error: "Rule not found" });
+    if (!updated) return answerRuleNotOwned(req, res, req.params.id); // 403 when inherited and visible (phase 2), else 404
 
     auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: "correlation_rule_suppressed",
@@ -6797,7 +6765,12 @@ router.get("/correlation-rules/:id", isAuthenticated, enforceTenantIsolation, as
       workspacePredicate(correlationRules.tenantId, req),
     );
     const [rule] = await db.select().from(correlationRules).where(where);
-    if (!rule) return res.status(404).json({ error: "Rule not found" });
+    if (!rule) {
+      // An inherited rule this workspace may see (phase 2): the owner's row, read-only, under the viewer's tenant.
+      const hit = tenantId ? await inheritedRuleFor(tenantId, req.params.id) : null;
+      if (!hit) return res.status(404).json({ error: "Rule not found" });
+      return res.json(presentCorrelationRule(presentInheritedRule(hit.rule, tenantId!, hit.ownerName)));
+    }
     res.json(presentCorrelationRule(rule));
   } catch (error: any) {
     siemLog.error(`GET /correlation-rules/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });

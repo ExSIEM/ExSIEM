@@ -164,8 +164,11 @@ async function main() {
       ok(rl.suppressedHits === 2 && typeof rl.lastSuppressedAt === "string" && rl.suppressedUntil && rl.suppressReason === "scan window",
         `two swallowed alerts are counted beside the snooze  [hits=${rl.suppressedHits} last=${rl.lastSuppressedAt}]`);
       const pipeline = stripComments(read("server/realtimePipeline.ts"));
-      ok(/if \(suppressedUntil > new Date\(\)\) \{\s*recordRuleSuppressionHit\(rule\.id, tenantId\);\s*return;\s*\}/.test(pipeline),
-        "the pipeline's rule-level branch counts the hit before skipping the alert");
+      // The hit is counted on the rule's OWN row (rule.tenantId): since the
+      // tenant hierarchy's phase 2 a rule may fire in a child tenant it is
+      // propagated to, and the child's id would match no rule row.
+      ok(/if \(suppressedUntil > new Date\(\)\) \{\s*recordRuleSuppressionHit\(rule\.id, rule\.tenantId \|\| tenantId\);\s*return;\s*\}/.test(pipeline),
+        "the pipeline's rule-level branch counts the hit (on the rule's own row) before skipping the alert");
       const rowAfter = ((await api("GET", `/api/siem/correlation-rules?limit=50`)).body?.rules ?? []).find((r: any) => r.id === ruleA);
       ok(rowAfter?.ruleLogic?.suppressedHits === 2 && rowAfter?.ruleLogic?.suppressedUntil, "…and the rules list carries the snooze and the count for the page");
     }

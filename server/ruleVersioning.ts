@@ -73,6 +73,9 @@ export const VERSIONED_RULE_FIELDS = [
   "alertTitle",
   "mitreTactics",
   "mitreTechniqueIds",
+  // Policy propagation (phase 2): whether the rule applies to child tenants, and whether they may opt out.
+  "appliesToChildren",
+  "childMayDisable",
 ] as const;
 export type VersionedRuleField = (typeof VERSIONED_RULE_FIELDS)[number];
 

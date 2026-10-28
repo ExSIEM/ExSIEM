@@ -2468,6 +2468,35 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/ai-agent/runs:
+    post:
+      tags:
+        - ai-agent
+      summary: Create run
+      operationId: post_api_ai_agent_runs
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/ai-analyses:
     get:
       tags:
@@ -24994,6 +25023,106 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/siem/correlation-rules/{id}/opt-out:
+    delete:
+      tags:
+        - siem
+      summary: "Undo a child tenant's opt-out of an inherited rule (content_developer+); answers changed:false when there was none. Audited"
+      operationId: delete_api_siem_correlation_rules_id_opt_out
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+    post:
+      tags:
+        - siem
+      summary: "A child tenant switches an inherited rule off for ITSELF (content_developer+): allowed only when the owner set childMayDisable on that rule and the links let this tenant see it; honoured by the engine at its next refresh. Optional { reason }. Audited"
+      operationId: post_api_siem_correlation_rules_id_opt_out
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/siem/correlation-rules/{id}/opt-outs:
+    get:
+      tags:
+        - siem
+      summary: "For the rule's OWNER: which child tenants opted out of it, by name, when, by whom and why (recorded opt-outs are listed even while childMayDisable is off). For a child that may see the rule: its own opt-out only"
+      operationId: get_api_siem_correlation_rules_id_opt_outs
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/siem/correlation-rules/{id}/sigma:
     get:
       tags:
@@ -31065,7 +31194,7 @@ paths:
     patch:
       tags:
         - tenant-hierarchy
-      summary: "Change a child's link switches — parentAccess (manage or triage, in effect now), policyPropagationEnabled, detectionAggregationEnabled, parentVisibleToChild (stored for the next phases) — as a superadmin or an administrator who manages that tenant. Audited with before and after"
+      summary: "Change a child's link switches — parentAccess (manage or triage), policyPropagationEnabled (whether rules a tenant above marks as applying to child tenants are evaluated for this one), parentVisibleToChild (whether this tenant may list the rules it inherits, read-only), detectionAggregationEnabled (stored for the next phase) — as a superadmin or an administrator who manages that tenant. Audited with before and after"
       operationId: patch_api_tenant_hierarchy_tenantId_link
       responses:
         200:

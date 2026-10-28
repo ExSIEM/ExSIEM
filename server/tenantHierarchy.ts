@@ -150,6 +150,23 @@ export function invalidateHierarchyCache(): void {
 function dropLocalHierarchyCache(): void {
   generation++;
   current = null;
+  for (const fn of invalidationListeners) {
+    try { fn(); } catch (err: any) { log.warn(`hierarchy invalidation listener failed: ${err?.message ?? String(err)}`); }
+  }
+}
+
+const invalidationListeners = new Set<() => void>();
+
+/**
+ * Run `fn` on THIS worker every time the hierarchy is invalidated here —
+ * whether this worker served the change or the primary relayed it. Phase 2's
+ * rule engine subscribes, so a link change (propagation turned off, a tenant
+ * moved) reaches the compiled rule set on every worker at its next refresh,
+ * not after the snapshot TTL plus a refresh interval. Returns the unsubscribe.
+ */
+export function onHierarchyInvalidated(fn: () => void): () => void {
+  invalidationListeners.add(fn);
+  return () => { invalidationListeners.delete(fn); };
 }
 
 // Worker side: the primary fans the invalidation out here. Applied locally and

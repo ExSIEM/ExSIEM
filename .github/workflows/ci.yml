@@ -3465,6 +3465,9 @@ jobs:
       - name: "MSSP tenant hierarchy, phase 1 (real routes over HTTP: a parent tenant's users reach every descendant with their own role under manage links and at most analyst under any triage link — the most restrictive wins; never a parent, sibling or unrelated tenant; cycles and deleting a parent refused by the API and the database; a link change bites on the next request; superadmin, grants and API keys unchanged; every change audited; the overview's legend, table and graph render from the real API)"
         run: npx tsx tests/tenant-hierarchy-access.test.ts
         timeout-minutes: 10
+      - name: "MSSP tenant hierarchy, phase 2 — policy propagation (real routes + the real correlation engine: a grandparent's propagated rule fires in a leaf and a sibling subtree from the ONE parent row, never for an unrelated tenant; an edit in the parent changes what fires below with no row copied; a link with propagation off cuts its subtree at the next refresh; the child lists nothing until the links make it visible, then read-only with 403s; opt-out refused until the parent allows it, honoured per child, visible to the parent; stats aggregate across children; the child never receives the parent's ids)"
+        run: npx tsx tests/tenant-policy-propagation.test.ts
+        timeout-minutes: 10
       - name: "Offense delete detaches its case (ON DELETE SET NULL in all three places + boot repair of deployed DBs; never CASCADE)"
         run: npx tsx tests/offense-delete-detaches-case.test.ts
       - name: "Universal exact-title offense stitch (identical open incident absorbs recurrences across every automated creator; advisory-locked concurrency collapse; breaker gates creation, never stitching)"

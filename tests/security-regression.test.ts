@@ -1098,9 +1098,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const rp = stripComments(read("server/realtimePipeline.ts"));
   ok(/ne\(correlationRules\.tenantId, ""\)/.test(rp),
     "realtimePipeline.ts: rule refresh must exclude empty-string tenantId (a '' rule would match every tenant)");
+  // Since the tenant hierarchy's phase 2 (policy propagation) the guard is ONE
+  // function, ruleAppliesTo: strict equality with the owner first (empty-tenant
+  // rule ≠ all tenants), then the child set precomputed at refresh for a rule
+  // that applies to child tenants. Every match path must call it.
   ok(!/if \(rule\.tenantId && rule\.tenantId !== \(log\.tenantId \|\| ""\)\)/.test(rp) &&
-     /\(rule\.tenantId \|\| ""\) !== \(log\.tenantId \|\| ""\)/.test(rp),
-    "realtimePipeline.ts: rule-vs-log tenant guard must be strict equality (empty-tenant rule ≠ all tenants)");
+     /const t = tenantId \|\| "";\s*\n\s*if \(\(rule\.tenantId \|\| ""\) === t\) return true;/.test(rp) &&
+     /return rule\.childTenants !== undefined && rule\.childTenants\.has\(t\);/.test(rp) &&
+     (rp.match(/if \(!ruleAppliesTo\(rule, (?:log\.tenantId|tenantId)\)\) (?:continue|return false)/g) ?? []).length === 5,
+    "realtimePipeline.ts: rule-vs-log tenant guard must be strict equality (empty-tenant rule ≠ all tenants) — in ruleAppliesTo, which all five match paths call");
 }
 
 // ── 55. Deception honeypot path must be a literal (no global catch-all route) ──
@@ -6168,10 +6174,14 @@ function goCaseWords(src: string, probe: string): string[] {
     "maintenanceMonitor TLS check: a missing cert at a configured SSL_CERT_PATH must be critical, not ok");
   // FIND (MITRE): the correlation-rules stat counted the global reference library
   // (empty → 0) instead of the rules' own mitre_technique_ids.
-  const ps = read("server/routes/productionSiem.ts");
-  ok(/SELECT UNNEST\(mitre_technique_ids\) AS t\s*\n\s*FROM correlation_rules/.test(ps) &&
-     /res\.json\(\{ total: Number\(totalRes\.count\), active: Number\(activeRes\.count\), mitreTechniques \}\)/.test(ps),
-    "productionSiem correlation-rules/stats must return distinct mitre_technique_ids count");
+  // The stats route lives in server/routes/inheritedRuleRoutes.ts since the
+  // tenant hierarchy's phase 2 (productionSiem.ts is at its size cap); the
+  // count is the distinct techniques of the workspace's own rules plus the
+  // rules it inherits.
+  const ir = read("server/routes/inheritedRuleRoutes.ts");
+  ok(/SELECT UNNEST\(mitre_technique_ids\) AS t\s*\n\s*FROM correlation_rules/.test(ir) &&
+     /const techniques = new Set<string>/.test(ir) && /mitreTechniques: techniques\.size,/.test(ir),
+    "correlation-rules/stats (inheritedRuleRoutes.ts) must return the distinct mitre_technique_ids count from the rules themselves");
   const cr = read("client/src/pages/correlation-rules.tsx");
   ok(/\{rulesStats\?\.mitreTechniques \?\? 0\}/.test(cr) && !/queryKey: \['\/api\/siem\/mitre-techniques'\]/.test(cr),
     "correlation-rules page must render the rules' mitreTechniques stat, not the reference-library length");

@@ -18,6 +18,14 @@ export interface AlertRuleRef {
   ruleName?: string | null;
   correlationRuleId?: string | null;
   ruleId?: string | null;
+  /** True when the rule is inherited from a parent tenant (evaluated here, owned above). */
+  ruleInherited?: boolean;
+  /**
+   * False when this tenant may not open the rule: an inherited rule the links
+   * keep hidden is named on the alert (an alert must say what fired) but
+   * cannot be opened from it.
+   */
+  ruleOpenable?: boolean;
 }
 
 /**
@@ -33,8 +41,9 @@ export function alertRuleLabel(a: AlertRuleRef): string | null {
   return name || null;
 }
 
-/** The rule's page, filtered to that rule. Null when the alert names no rule. */
+/** The rule's page, filtered to that rule. Null when the alert names no rule — or names one this tenant may not open. */
 export function alertRuleHref(a: AlertRuleRef): string | null {
+  if (a.ruleOpenable === false) return null;
   const id = a.correlationRuleId ?? a.ruleId ?? null;
   return id ? `/correlation-rules?rule=${encodeURIComponent(id)}` : null;
 }

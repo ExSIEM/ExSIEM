@@ -11,6 +11,7 @@
  */
 import { db } from "./db";
 import { sql, type SQL } from "drizzle-orm";
+import { inheritedRuleFor, propagationFactsFor } from "./inheritedContent";
 import { creditAnalystAction } from "./socGamificationRoutes";
 
 export interface AlertFeedbackInput {
@@ -101,6 +102,11 @@ export interface CorrelationRuleStats {
   /** The rule row's own counters (trigger_count / false_positive_count). */
   triggerCount: number;
   falsePositiveCount: number;
+  /** Policy propagation: the children this rule reaches from this tenant, and the alerts it raised there (counted in the totals above). */
+  childTenants: number;
+  childAlerts: number;
+  /** True when the rule is inherited from above and this tenant reads only its own alerts from it. */
+  inherited: boolean;
   avgDailyAlerts: number;
 }
 
@@ -156,8 +162,21 @@ export function alertVerdictSql(): { isFp: SQL; isTp: SQL } {
   return { isFp, isTp };
 }
 
+const textArray = (ids: readonly string[]): SQL => sql`ARRAY[${sql.join(ids.map((id) => sql`${id}`), sql`, `)}]::text[]`;
+
 export async function correlationRuleEfficacy(tenantId: string, limit = 100): Promise<RuleEfficacyRow[]> {
   const { isFp, isTp } = alertVerdictSql();
+  // Policy propagation (phase 2): a rule THIS tenant propagates is judged on
+  // the alerts it raised in every child it reaches as well as its own; a rule
+  // inherited from above (listed when the links make it visible) is judged on
+  // this tenant's own alerts from it, never the owner's or a sibling's.
+  const { scope, targets } = await propagationFactsFor(tenantId);
+  const alertJoin = targets.length
+    ? sql`(a.tenant_id = ${tenantId} OR (r.tenant_id = ${tenantId} AND r.applies_to_children AND a.tenant_id = ANY(${textArray(targets)})))`
+    : sql`a.tenant_id = ${tenantId}`;
+  const ruleScope = scope.visibleOwners.length
+    ? sql`(r.tenant_id = ${tenantId} OR (r.tenant_id = ANY(${textArray(scope.visibleOwners)}) AND r.applies_to_children AND r.is_enabled))`
+    : sql`r.tenant_id = ${tenantId}`;
   const res: any = await db.execute(sql`
     SELECT r.id, r.name, r.is_enabled, r.output_severity,
            COUNT(a.id)::int AS fired,
@@ -166,9 +185,9 @@ export async function correlationRuleEfficacy(tenantId: string, limit = 100): Pr
            COUNT(a.id) FILTER (WHERE ${isFp})::int AS false_positives,
            COUNT(a.id) FILTER (WHERE NOT ${isFp} AND ${isTp})::int AS true_positives
       FROM correlation_rules r
-      JOIN alerts a ON a.correlation_rule_id = r.id AND a.tenant_id = r.tenant_id
-      LEFT JOIN offenses o ON o.id = a.offense_id AND o.tenant_id = r.tenant_id
-     WHERE r.tenant_id = ${tenantId}
+      JOIN alerts a ON a.correlation_rule_id = r.id AND ${alertJoin}
+      LEFT JOIN offenses o ON o.id = a.offense_id AND o.tenant_id = a.tenant_id
+     WHERE ${ruleScope}
      GROUP BY r.id, r.name, r.is_enabled, r.output_severity
   `);
   const rows: RuleEfficacyRow[] = ((res.rows ?? res) as any[]).map((x) => {
@@ -194,19 +213,33 @@ export async function correlationRuleEfficacy(tenantId: string, limit = 100): Pr
 
 export async function correlationRuleStats(tenantId: string, ruleId: string): Promise<CorrelationRuleStats | null> {
   const ruleRes: any = await db.execute(sql`
-    SELECT id, name, trigger_count, false_positive_count, last_triggered
+    SELECT id, name, trigger_count, false_positive_count, last_triggered, applies_to_children
       FROM correlation_rules WHERE id = ${ruleId} AND tenant_id = ${tenantId} LIMIT 1
   `);
-  const rule = (ruleRes.rows ?? ruleRes)[0];
-  if (!rule) return null;
+  let rule = (ruleRes.rows ?? ruleRes)[0];
+  // Not this tenant's own: an inherited rule it may see reads its OWN alerts
+  // from it (phase 2); anything else is not found.
+  let inherited = false;
+  if (!rule) {
+    const hit = await inheritedRuleFor(tenantId, ruleId);
+    if (!hit) return null;
+    const r = hit.rule.row;
+    rule = { id: r.id, name: r.name, trigger_count: r.triggerCount, false_positive_count: r.falsePositiveCount, last_triggered: r.lastTriggered, applies_to_children: false };
+    inherited = true;
+  }
+  // The owner of a propagated rule aggregates the alerts it raised in every
+  // child it reaches; the per-child share is reported beside the total.
+  const targets = rule.applies_to_children && !inherited ? (await propagationFactsFor(tenantId)).targets : [];
+  const tenantScope = targets.length ? sql`tenant_id = ANY(${textArray([tenantId, ...targets])})` : sql`tenant_id = ${tenantId}`;
   const aggRes: any = await db.execute(sql`
     SELECT COUNT(*)::int AS total,
+           COUNT(*) FILTER (WHERE tenant_id <> ${tenantId})::int AS child_total,
            MAX(created_at) AS last_fired,
            COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '24 hours')::int AS last_24h,
            COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '7 days')::int AS last_7d,
            COUNT(*) FILTER (WHERE metadata->'feedback' IS NOT NULL OR status = 'false_positive')::int AS feedback_count,
            COUNT(*) FILTER (WHERE status = 'false_positive' OR (metadata->'feedback'->>'isFalsePositive')::boolean = true)::int AS fp_count
-      FROM alerts WHERE tenant_id = ${tenantId} AND correlation_rule_id = ${ruleId}
+      FROM alerts WHERE ${tenantScope} AND correlation_rule_id = ${ruleId}
   `);
   const a = (aggRes.rows ?? aggRes)[0] ?? {};
   const total = Number(a.total ?? 0), fb = Number(a.feedback_count ?? 0), fp = Number(a.fp_count ?? 0);
@@ -219,5 +252,6 @@ export async function correlationRuleStats(tenantId: string, ruleId: string): Pr
     fpRate: fb > 0 ? parseFloat((fp / fb).toFixed(4)) : null,
     triggerCount: Number(rule.trigger_count ?? 0), falsePositiveCount: Number(rule.false_positive_count ?? 0),
     avgDailyAlerts: last24h,
+    childTenants: targets.length, childAlerts: Number(a.child_total ?? 0), inherited,
   };
 }

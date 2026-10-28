@@ -3923,7 +3923,16 @@ export const correlationRules = pgTable("correlation_rules", {
   triggerCount: integer("trigger_count").default(0),
   lastTriggered: timestamp("last_triggered"),
   falsePositiveCount: integer("false_positive_count").default(0),
-  
+
+  // Policy propagation (tenant hierarchy, phase 2 — migrations/0042). A rule
+  // with appliesToChildren is evaluated, from this ONE row, for every event of
+  // every tenant below its owner whose link path has policy propagation on at
+  // every link; the alert lands in the child. childMayDisable lets a child opt
+  // out of it (tenant_content_opt_outs). Both default off: nothing changes for
+  // a rule, or an install, that never sets them.
+  appliesToChildren: boolean("applies_to_children").notNull().default(false),
+  childMayDisable: boolean("child_may_disable").notNull().default(false),
+
   createdBy: varchar("created_by").references(() => users.id),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
@@ -4234,6 +4243,28 @@ export const tenantParentLinks = pgTable("tenant_parent_links", {
   index("idx_tenant_parent_links_parent").on(table.parentTenantId),
 ]);
 export type TenantParentLink = typeof tenantParentLinks.$inferSelect;
+
+// A child tenant's opt-out of ONE piece of inherited content (tenant
+// hierarchy, phase 2 — migrations/0042). One table for every content type
+// that propagates: contentType names the kind ("correlation_rule" today),
+// contentId the row. Written only when the owner allows it for that content
+// (correlation_rules.child_may_disable) and honoured only while it does; no
+// foreign key to the content row because the id column is shared across
+// types — the content's delete route removes its opt-outs, and the engine
+// ignores one whose content is gone.
+export const tenantContentOptOuts = pgTable("tenant_content_opt_outs", {
+  tenantId: varchar("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  contentType: text("content_type").notNull(),
+  contentId: varchar("content_id").notNull(),
+  optedOutBy: varchar("opted_out_by"),
+  optedOutAt: timestamp("opted_out_at").defaultNow().notNull(),
+  reason: text("reason"),
+}, (table) => [
+  primaryKey({ columns: [table.tenantId, table.contentType, table.contentId], name: "tenant_content_opt_outs_pkey" }),
+  // The owner's question: which tenants opted out of this content?
+  index("idx_tenant_content_opt_outs_content").on(table.contentType, table.contentId),
+]);
+export type TenantContentOptOut = typeof tenantContentOptOuts.$inferSelect;
 
 export const slaConfigurations = pgTable("sla_configurations", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),

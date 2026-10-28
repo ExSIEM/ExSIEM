@@ -86,6 +86,7 @@ import { z } from "zod";
 import { and, eq, sql } from "drizzle-orm";
 import { db, readQuery } from "./db";
 import { correlationRules, logIngestionSources } from "@shared/schema";
+import { inheritedRulesFor } from "./inheritedContent";
 import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation } from "./security";
 import { requireAnalyst, requireContentDev } from "./rbac";
@@ -1237,6 +1238,18 @@ export async function computeDataSourceCoverage(
     }).from(correlationRules)
       .where(eq(correlationRules.tenantId, tenantId))
       .limit(MAX_RULES_SCANNED)) as unknown as RuleRow[];
+    // Policy propagation (phase 2): the enabled rules inherited from above
+    // that the engine evaluates for this tenant are coverage it HAS, so they
+    // count here — by the same columns, from the parent's own rows.
+    for (const r of await inheritedRulesFor(tenantId, { subjectTo: true })) {
+      if (ruleRows.length >= MAX_RULES_SCANNED) break;
+      const x = r.row;
+      ruleRows.push({
+        id: x.id, name: x.name, isEnabled: x.isEnabled, ruleType: x.ruleType, conditions: x.conditions, ruleLogic: x.ruleLogic,
+        timeWindowMinutes: x.timeWindowMinutes, outputSeverity: x.outputSeverity, outputCategory: x.outputCategory,
+        mitreTactics: x.mitreTactics, mitreTechniqueIds: x.mitreTechniqueIds,
+      } as RuleRow);
+    }
   } catch (err: any) {
     log.error(`rule load failed for tenant ${tenantId}: ${err?.message ?? String(err)}`);
     throw err;

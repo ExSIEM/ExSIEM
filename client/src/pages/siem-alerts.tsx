@@ -65,6 +65,11 @@ interface Alert {
   // used to render none of them, so an alert's offense, owner and rule were
   // one page away each.
   correlationRuleId?: string | null;
+  // Policy propagation (tenant hierarchy, phase 2): the rule is a parent's,
+  // evaluated here; ruleOpenable is false when the links keep it hidden — the
+  // name is shown, with no link to a rule this tenant cannot open.
+  ruleInherited?: boolean;
+  ruleOpenable?: boolean;
   offenseId?: string | null;
   assignedTo?: string | null;
   mitreAttackId?: string;
@@ -210,7 +215,10 @@ function AlertRuleLink({ alert, fallback }: { alert: Alert; fallback?: string })
   const label = alertRuleLabel(alert);
   const href = alertRuleHref(alert);
   if (!label) return fallback ? <span>{fallback}</span> : null;
-  if (!href) return <span>Rule: {label}</span>;
+  if (!href) {
+    // An inherited rule this tenant may not open: named, never linked.
+    return <span data-testid={`text-alert-rule-${alert.id}`}>{fallback ? label : `Rule: ${label}`}{alert.ruleInherited ? " (inherited from the parent tenant)" : ""}</span>;
+  }
   return (
     <Link href={href} className="text-blue-600 hover:underline dark:text-blue-400" title={alert.correlationRuleId ?? alert.ruleId ?? undefined} data-testid={`link-alert-rule-${alert.id}`}>
       {fallback ? label : `Rule: ${label}`}

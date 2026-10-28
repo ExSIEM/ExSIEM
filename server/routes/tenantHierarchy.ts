@@ -43,6 +43,7 @@ import { createChildLogger } from "../logger";
 import { roleAtLeast } from "../lib/roleRank";
 import { SecurityEvents, apiLimiter, auditLog, enforceTenantIsolation } from "../security";
 import { asyncHandler } from "../lib/asyncHandler";
+import { propagationCountsFor } from "../inheritedContent";
 import {
   HierarchyError, clearTenantParent, getHierarchy, parseLinkSettings, setTenantParent, updateTenantLink,
   type HierarchyChange, type HierarchySnapshot,
@@ -170,6 +171,16 @@ async function buildView(snap: HierarchySnapshot, caller: Caller): Promise<View>
   // A tenant no root reaches can only sit in a loop the database refuses to
   // create; list it at the top rather than lose it from the superadmin's view.
   if (caller.isSuperAdmin) for (const id of [...names.keys()].sort(byName)) if (!placed.has(id)) walk(id, 0, []);
+
+  // Policy propagation (phase 2): what each tenant in the view propagates and
+  // inherits. Three bounded reads for the whole view; a failure leaves the
+  // counts off the nodes rather than failing the overview.
+  try {
+    const counts = await propagationCountsFor(snap, nodes.map((n) => n.id));
+    for (const n of nodes) n.propagation = counts.get(n.id) ?? { rulesPropagated: 0, rulesInherited: 0, rulesOptedOut: 0 };
+  } catch (err: any) {
+    routeLog.warn(`propagation counts unavailable for the overview: ${err?.message ?? String(err)}`);
+  }
 
   return {
     caller: { isSuperAdmin: caller.isSuperAdmin, homeTenantId: caller.isSuperAdmin ? null : caller.homeTenantId, canSetParents: caller.isSuperAdmin },

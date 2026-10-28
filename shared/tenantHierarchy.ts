@@ -145,6 +145,69 @@ export function descendantsOf(index: HierarchyIndex, root: string): Descendant[]
   return out;
 }
 
+// ── Policy propagation (phase 2) ──────────────────────────────────────────────
+//
+// Content a tenant marks as applying to its children (a detection rule with
+// appliesToChildren) reaches every tenant below it whose link path has
+// policyPropagationEnabled on EVERY link on the way down. A link with it off
+// cuts the whole subtree below that link, whatever the links further down say.
+// Whether the child may SEE what it inherits is a second question: every link
+// on the same path must also have parentVisibleToChild on — the most
+// restrictive link wins, as it does for access.
+
+/**
+ * Every tenant that content owned by `owner` propagates to. Breadth-first;
+ * stops descending at a link with propagation off; each tenant once.
+ */
+export function propagationTargets(index: HierarchyIndex, owner: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>([owner]);
+  let frontier = [owner];
+  while (frontier.length) {
+    const next: string[] = [];
+    for (const parent of frontier) {
+      for (const child of index.children.get(parent) ?? []) {
+        if (seen.has(child)) continue;
+        seen.add(child);
+        const link = index.links.get(child);
+        if (!link || !link.policyPropagationEnabled) continue;   // cut: nothing below this link
+        out.push(child);
+        next.push(child);
+      }
+    }
+    frontier = next;
+  }
+  return out;
+}
+
+export interface PropagationSource {
+  tenantId: string;
+  /** 1 for the direct parent. */
+  depth: number;
+  /** Every link from this source down to the tenant has parentVisibleToChild on. */
+  visible: boolean;
+}
+
+/**
+ * The tenants above `tenantId` whose propagated content reaches it, nearest
+ * first. The walk up stops at the first link with propagation off: nothing
+ * above that link reaches this tenant. Stops (without the repeat) on a loop.
+ */
+export function propagationSources(index: HierarchyIndex, tenantId: string): PropagationSource[] {
+  const out: PropagationSource[] = [];
+  const seen = new Set<string>([tenantId]);
+  let cur = tenantId;
+  let visible = true;
+  for (let depth = 1; ; depth++) {
+    const link = index.links.get(cur);
+    if (!link || !link.policyPropagationEnabled || seen.has(link.parentTenantId)) return out;
+    visible = visible && link.parentVisibleToChild;
+    out.push({ tenantId: link.parentTenantId, depth, visible });
+    seen.add(link.parentTenantId);
+    cur = link.parentTenantId;
+  }
+}
+
 /** The effective role of `role` inside a tenant reached with `access`. Only ever lowers. */
 export function roleUnderHierarchyAccess(role: string, access: ParentAccess): string {
   if (access === "manage") return role;
@@ -167,6 +230,15 @@ export interface HierarchyNodeView {
   /** How the caller reaches this tenant. */
   access: "superadmin" | "home" | ParentAccess;
   canEditLink: boolean;
+  /** Policy propagation, as it stands for this tenant (phase 2). Absent on a partial view. */
+  propagation?: {
+    /** Rules this tenant marks as applying to its children (enabled). */
+    rulesPropagated: number;
+    /** Enabled rules from above that reach this tenant through propagation-enabled links. */
+    rulesInherited: number;
+    /** Of those, the ones this tenant has opted out of (where the owner allows it). */
+    rulesOptedOut: number;
+  };
 }
 
 export interface HierarchyCounts {

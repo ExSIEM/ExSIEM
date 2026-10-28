@@ -52,7 +52,12 @@ export const OVERRIDES: Record<string, string> = {
     "Put a tenant under a parent tenant (superadmin): refuses a tenant under itself and any cycle; switches not given start from the defaults on a new parent. Audited with before and after",
   "DELETE /api/tenant-hierarchy/:tenantId/parent": "Make a tenant top-level again (superadmin); answers changed:false when it already was. Audited",
   "PATCH /api/tenant-hierarchy/:tenantId/link":
-    "Change a child's link switches — parentAccess (manage or triage, in effect now), policyPropagationEnabled, detectionAggregationEnabled, parentVisibleToChild (stored for the next phases) — as a superadmin or an administrator who manages that tenant. Audited with before and after",
+    "Change a child's link switches — parentAccess (manage or triage), policyPropagationEnabled (whether rules a tenant above marks as applying to child tenants are evaluated for this one), parentVisibleToChild (whether this tenant may list the rules it inherits, read-only), detectionAggregationEnabled (stored for the next phase) — as a superadmin or an administrator who manages that tenant. Audited with before and after",
+  "POST /api/siem/correlation-rules/:id/opt-out":
+    "A child tenant switches an inherited rule off for ITSELF (content_developer+): allowed only when the owner set childMayDisable on that rule and the links let this tenant see it; honoured by the engine at its next refresh. Optional { reason }. Audited",
+  "DELETE /api/siem/correlation-rules/:id/opt-out": "Undo a child tenant's opt-out of an inherited rule (content_developer+); answers changed:false when there was none. Audited",
+  "GET /api/siem/correlation-rules/:id/opt-outs":
+    "For the rule's OWNER: which child tenants opted out of it, by name, when, by whom and why (recorded opt-outs are listed even while childMayDisable is off). For a child that may see the rule: its own opt-out only",
   "POST /api/auth/login": "Log in with email + password; returns a session cookie",
   "POST /api/auth/register": "Create the first admin account (bootstrap)",
   "GET /api/auth/user": "Get the current authenticated user",

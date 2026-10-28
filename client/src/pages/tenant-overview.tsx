@@ -139,11 +139,34 @@ function DetailsPanel({ node, data, byId, onSelect, onPatch, onSetParent, onClea
                 <li key={c.id}>
                   <button type="button" className="text-sky-600 hover:underline dark:text-sky-400" onClick={() => onSelect(c.id)}>{c.name}</button>
                   {c.childCount > 0 && <span className="text-xs text-muted-foreground"> · {c.descendantCount} below</span>}
+                  {c.propagation && (
+                    <span className="text-xs text-muted-foreground" data-testid={`details-child-${c.id}-inherits`}>
+                      {" "}· inherits {c.propagation.rulesInherited} rule{c.propagation.rulesInherited === 1 ? "" : "s"}
+                      {c.propagation.rulesOptedOut > 0 && <>, opted out of {c.propagation.rulesOptedOut}</>}
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>
           )}
         </div>
+
+        {node.propagation && (
+          <div className="rounded-md border border-border p-3" data-testid="details-propagation">
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Policy propagation</p>
+            <p className="mt-1 text-sm">
+              <span data-testid="details-rules-propagated">{node.propagation.rulesPropagated}</span>
+              {" "}detection rule{node.propagation.rulesPropagated === 1 ? "" : "s"} marked <em>applies to child tenants</em>
+              {node.childCount > 0 ? " — evaluated for every tenant below through links with propagation on, from this tenant's own rows" : " (no children to reach yet)"}.
+            </p>
+            {node.propagation.rulesInherited > 0 && (
+              <p className="mt-1 text-sm">
+                Inherits <span data-testid="details-rules-inherited">{node.propagation.rulesInherited}</span> rule{node.propagation.rulesInherited === 1 ? "" : "s"} from above
+                {node.propagation.rulesOptedOut > 0 && <>, opted out of <span data-testid="details-rules-opted-out">{node.propagation.rulesOptedOut}</span></>}.
+              </p>
+            )}
+          </div>
+        )}
 
         {link && (
           <div className="rounded-md border border-border p-3" data-testid="details-link">
@@ -155,7 +178,7 @@ function DetailsPanel({ node, data, byId, onSelect, onPatch, onSetParent, onClea
             )}
             <div className="divide-y divide-border">
               <SwitchRow id="switch-propagation" label="Policy propagation from parent"
-                help="Recorded now. Inherited content (rules first) starts applying here when policy propagation ships."
+                help="In effect now for detection rules: rules a tenant above marks as applying to child tenants are evaluated here from the parent's own row, and their alerts land in this tenant. Off cuts everything below this link."
                 checked={link.policyPropagationEnabled} disabled={!editable}
                 onChange={(v) => onPatch(node.id, { policyPropagationEnabled: v })} />
               <SwitchRow id="switch-aggregation" label="Detection aggregation to parent"
@@ -178,7 +201,7 @@ function DetailsPanel({ node, data, byId, onSelect, onPatch, onSetParent, onClea
                 </Select>
               </div>
               <SwitchRow id="switch-parent-visible" label="Parent visible to child"
-                help="Recorded now. Lets this tenant see inherited content read-only once propagation ships. It never shows the parent's own data."
+                help="In effect now: lets this tenant list the rules it inherits, read-only, marked with the parent's name. Off, they are evaluated but listed nowhere. It never shows the parent's own data."
                 checked={link.parentVisibleToChild} disabled={!editable}
                 onChange={(v) => onPatch(node.id, { parentVisibleToChild: v })} />
             </div>

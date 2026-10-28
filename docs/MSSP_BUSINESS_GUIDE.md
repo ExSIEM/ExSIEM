@@ -269,18 +269,34 @@ accountability, and it is deliberate.
 - A parent that still has children cannot be deleted; move or detach the children first. Every change is recorded in the
   security audit log with its before and after.
 
+### What propagates today: detection rules
+
+Write a detection rule once, in the parent, and every customer below runs it — without a copy to re-create or keep in step:
+
+- In the rule editor (SIEM → Correlation Rules), switch on **Applies to child tenants**. The engine then evaluates that one rule
+  for every event of every tenant below yours whose link has **policy propagation from parent** on (a link with it off cuts
+  everything below it — a reseller you do not propagate to keeps its own customers out of it too). The alert lands in the
+  customer's tenant, named after the rule, and your SOC works it there as usual. Edit the rule and every customer follows at
+  the engine's next refresh, within two minutes. The rule's stats in your tenant add up the hits across every customer it
+  reaches.
+- Inherited rules are **locked** for the customer — they cannot edit, delete, disable or snooze them — and **hidden** by default:
+  evaluated and counted in the customer's rule totals and MITRE coverage, named on its alerts, but listed nowhere. Switch on
+  **parent visible to child** on the link(s) down to a customer and its administrators see the inherited rules in their rule
+  list, read-only, marked *Inherited from &lt;your tenant's name&gt;*. The name is the only thing about you a customer's
+  console ever shows; never your tenant id, never your staff.
+- A customer may switch an inherited rule off for itself only when you allow it per rule (**Children may disable it**). Each
+  opt-out is recorded with who and why, you see it on the rule and in the Tenant Overview, and withdrawing the allowance puts
+  the rule back in force everywhere. The Tenant Overview shows, per tenant, how many rules it propagates, inherits and opted
+  out of.
+
 ### What is recorded now and arrives next
 
-Every link also carries two switches you can set today:
-
-- **Policy propagation from parent** — content the parent marks as inherited (detection rules first, then exclusions, saved
-  searches, playbooks, parsers and agent policies) will apply to the child, read-only there, without copying it.
 - **Detection aggregation to parent** — the parent's offense queue, dashboards and search will include the child's detections.
-
-Both are **stored and shown now but not yet acted on**: no content is inherited and no parent queue includes a child's
-detections in this release. Setting them now means the estate is already described correctly when those features ship. A
-fourth switch, **parent visible to child**, will let a child see inherited content read-only; it never shows the parent's own
-data.
+  It is **stored and shown now but not yet acted on**; setting it now means the estate is already described correctly when it
+  ships.
+- Alert exclusions (suppression rules), saved searches, SOAR playbooks, custom parsers and agent policies follow the same
+  propagation model next: a scope flag on the item, run-time evaluation for the tenants below, read-only visibility under the
+  same switch, and the same opt-out table.
 
 ### Setting up an estate
 
