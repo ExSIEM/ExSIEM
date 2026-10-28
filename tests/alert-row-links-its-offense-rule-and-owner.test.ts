@@ -63,7 +63,11 @@ console.log("\n=== 1. the label and the links ===");
 console.log("\n=== 2. the page renders what the row already carried ===");
 {
   const page = read("client/src/pages/siem-alerts.tsx");
-  ok(/correlationRuleId\?: string \| null;\s*offenseId\?: string \| null;\s*assignedTo\?: string \| null;/.test(page),
+  // Each declaration on its own: the interface gained fields between these
+  // three (ruleInherited/ruleOpenable for policy propagation), and a pin on
+  // their adjacency went red while the page still carried all three.
+  const alertInterface = (page.match(/interface Alert \{[\s\S]*?\n\}/) ?? [""])[0];
+  ok(["correlationRuleId", "offenseId", "assignedTo"].every((f) => new RegExp(`^\\s*${f}\\?: string \\| null;`, "m").test(alertInterface)),
     "the Alert interface declares offenseId, assignedTo and correlationRuleId");
   ok(/<AlertRuleLink alert=\{alert\} \/>/.test(page) && /const label = alertRuleLabel\(alert\);\s*const href = alertRuleHref\(alert\);/.test(page),
     "the row's rule is rendered through the helper, as a link");

@@ -1516,9 +1516,8 @@ async function install(opts) {
   step("Writing configuration and registering the scheduled task");
   writeConfig(dir, config);
   say(`  config     ${path.join(dir, "agent-config.json")} — ${config.enrollToken ? "enrolment token (this machine will request its own key)" : "agent key"}; readable by SYSTEM and Administrators only`);
-  let taskState = null;
   if (process.platform === "win32") {
-    taskState = registerTask(dir);
+    const taskState = registerTask(dir);
     // The state comes from Get-ScheduledTask, not from an assumption. "started"
     // used to be printed unconditionally, including when it had not.
     say(`  task       "${TASK_NAME}" (SYSTEM, at startup) — verified present, state ${taskState}`);
