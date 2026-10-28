@@ -136,7 +136,7 @@ async function main(): Promise<void> {
     const route = slice(read("server/routes/productionSiem.ts"), 'router.post("/correlation-rules/ai-generate"', "router.post(\"/correlation-rules\"");
     ok(/userId: \(req as any\)\.user\?\.id/.test(route) && /validation: result\.validation/.test(route), "the route passes the caller for the per-user ACL and returns the verdict");
     const page = read("client/src/pages/correlation-rules.tsx");
-    ok(/data-testid="ai-rule-validation"/.test(page) && /isEnabled: false\n/.test(slice(page, "const applyAIGeneratedRule", "setLegacyExpression")) && !/Please (?:contact your administrator to )?set up the Anthropic API key/.test(page),
+    ok(/data-testid="ai-rule-validation"/.test(page) && /isEnabled: false,?\n/.test(slice(page, "const applyAIGeneratedRule", "setLegacyExpression")) && !/Please (?:contact your administrator to )?set up the Anthropic API key/.test(page),
       "the page shows the verdict, applies the draft disabled, and no longer blames an Anthropic key");
   }
 
