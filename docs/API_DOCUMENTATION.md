@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1400.0 · 1195 endpoints · generated from the live route table.
+> Version 2.1400.0 · 1199 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -27,7 +27,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [agent-groups](#agent-groups) (4)
 - [agent-version](#agent-version) (1)
 - [agents](#agents) (48)
-- [ai](#ai) (20)
+- [ai](#ai) (21)
 - [ai-agent](#ai-agent) (8)
 - [ai-analyses](#ai-analyses) (2)
 - [ai-analyst](#ai-analyst) (2)
@@ -121,6 +121,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [log-sources](#log-sources) (2)
 - [logs](#logs) (25)
 - [maintenance-alerts](#maintenance-alerts) (5)
+- [mcp](#mcp) (3)
 - [me](#me) (3)
 - [meta](#meta) (2)
 - [metrics](#metrics) (4)
@@ -305,6 +306,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/ai/discover-local` | List discover locals |
 | `GET` | `/api/ai/harness/config` | Get config config |
 | `POST` | `/api/ai/harness/feedback` | Feedback feedback |
+| `GET` | `/api/ai/harness/feedback/by-subject` | This tenant's analyst ratings of the given agent runs or AI playbook steps (`type` of agent_run | ai_triage | ai_investigate, `id` comma-separated: a runId, or <executionId>:<stepIndex>), newest first |
 | `GET` | `/api/ai/harness/feedback/stats` | Get stat stat |
 | `GET` | `/api/ai/harness/hardware` | Get hardware hardware |
 | `GET` | `/api/ai/harness/inferences` | Get inference inference |
@@ -1277,6 +1279,14 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/maintenance-alerts/config` | List configs |
 | `PUT` | `/api/maintenance-alerts/config/:key` | Update config |
 | `POST` | `/api/maintenance-alerts/run` | Create run |
+
+## mcp
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `DELETE` | `/api/mcp` | Always 405: this MCP server keeps no session to end — every POST stands alone |
+| `GET` | `/api/mcp` | Always 405: this MCP server offers no server-initiated stream — speak to it over POST |
+| `POST` | `/api/mcp` | ExSIEM as a Model Context Protocol server (Streamable HTTP, JSON-RPC 2.0): initialize, ping, tools/list and tools/call for an external AI client holding an API key — the AI investigator's read-only actions as tools, `exsiem_agent_run` (an agent on the model this tenant assigned to agent_run) and `exsiem_rate_run`; side-effecting actions only with EXSIEM_MCP_SIDE_EFFECTS=on and an admin key, each verified and recorded |
 
 ## me
 

@@ -71,6 +71,8 @@ import {
   Search,
   Sparkles,
   Upload,
+  ThumbsUp,
+  ThumbsDown,
 } from "lucide-react";
 import { formatDateTime } from "@/lib/clock";
 
@@ -1455,6 +1457,181 @@ function ExecutionSummaryButton({ executionId }: { executionId: string }) {
   );
 }
 
+// ── Analyst feedback on the AI steps of a run ────────────────────────────────
+// A finished run's ai_triage / ai_investigate / ai_agent steps, each with its
+// verdict or summary and Right / Partly / Wrong. The rating is stored against
+// the step (subjectType + subjectId on POST /api/ai/harness/feedback) and joins
+// the tenant's AI feedback, which the harness turns into model-routing
+// recommendations. An ai_agent step is rated by its runId, the same subject an
+// API or MCP caller rates, so one run has one record wherever it was judged.
+type AiStepKind = "ai_triage" | "ai_investigate" | "ai_agent";
+type FeedbackSubjectType = "ai_triage" | "ai_investigate" | "agent_run";
+interface ReviewableStep {
+  index: number;
+  name: string;
+  kind: AiStepKind;
+  subjectType: FeedbackSubjectType;
+  subjectId: string;
+  headline: string;
+  detail: string;
+}
+interface FeedbackRow {
+  id: string;
+  rating: string;
+  notes?: string | null;
+  subjectType?: string | null;
+  subjectId?: string | null;
+  createdAt?: string | null;
+}
+const RATING_LABEL: Record<string, string> = { correct: "Right", partial: "Partly right", incorrect: "Wrong" };
+
+/** The AI steps of an execution log, read defensively: the log is untyped jsonb. */
+function reviewableSteps(executionId: string, log: unknown): ReviewableStep[] {
+  const holder = log as { steps?: unknown } | null | undefined;
+  const arr: unknown[] = Array.isArray(log) ? log : Array.isArray(holder?.steps) ? (holder!.steps as unknown[]) : [];
+  const str = (v: unknown): string => (typeof v === "string" ? v : "");
+  const out: ReviewableStep[] = [];
+  arr.forEach((entry, index) => {
+    const s = entry as { stepName?: unknown; output?: Record<string, unknown> | null } | null;
+    const o = s?.output ?? null;
+    const kind = o?.aiStep;
+    if (kind !== "ai_triage" && kind !== "ai_investigate" && kind !== "ai_agent") return;
+    const result = (o?.result ?? null) as Record<string, unknown> | null;
+    let headline: string;
+    let detail: string;
+    if (kind === "ai_triage") {
+      const confidence = o?.confidence;
+      const conf = typeof confidence === "number" ? ` · ${Math.round(confidence * 100)}% confidence` : "";
+      headline = `${str(o?.verdict) || "no verdict"}${conf}${o?.decision ? ` → ${str(o.decision)}` : ""}`;
+      detail = str(o?.summary);
+    } else if (kind === "ai_investigate") {
+      const runs = o?.actionsRun;
+      headline = `${Array.isArray(runs) ? runs.length : 0} action(s) run${o?.model ? ` · ${str(o.model)}` : ""}`;
+      detail = str(o?.summary);
+    } else {
+      headline = `${str(o?.status) || "unknown"}${result?.verdict ? ` · ${str(result.verdict)}` : ""}${o?.stoppedBecause ? ` — ${str(o.stoppedBecause)}` : ""}`;
+      detail = str(result?.summary);
+    }
+    const subjectType: FeedbackSubjectType = kind === "ai_agent" ? "agent_run" : kind;
+    const runId = o?.runId;
+    const subjectId = kind === "ai_agent" && typeof runId === "string" && runId ? runId : `${executionId}:${index}`;
+    out.push({ index, name: str(s?.stepName) || `Step ${index + 1}`, kind, subjectType, subjectId, headline, detail });
+  });
+  return out;
+}
+
+function AiStepReviewButton({ executionId }: { executionId: string }) {
+  const [open, setOpen] = useState(false);
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  // The (potentially large) executionLog loads only when the dialog opens.
+  const { data: detail, isLoading } = useQuery<{ executionLog?: unknown }>({
+    queryKey: [`/api/soar/executions/${executionId}`],
+    queryFn: () => apiJson<{ executionLog?: unknown }>(`/api/soar/executions/${executionId}`),
+    enabled: open,
+  });
+  const steps = useMemo(() => reviewableSteps(executionId, detail?.executionLog), [executionId, detail]);
+  const subjectKey = steps.map((s) => `${s.subjectType}:${s.subjectId}`).join(",");
+  const { data: feedback = [] } = useQuery<FeedbackRow[]>({
+    queryKey: ["/api/ai/harness/feedback/by-subject", subjectKey],
+    queryFn: async () => {
+      const byType = new Map<FeedbackSubjectType, string[]>();
+      for (const s of steps) byType.set(s.subjectType, [...(byType.get(s.subjectType) ?? []), s.subjectId]);
+      const pages = await Promise.all([...byType].map(([type, ids]) =>
+        apiJson<FeedbackRow[]>(`/api/ai/harness/feedback/by-subject?type=${type}&id=${encodeURIComponent(ids.join(","))}`)));
+      return pages.flat();
+    },
+    enabled: open && steps.length > 0,
+  });
+  const rate = useMutation({
+    mutationFn: (v: { step: ReviewableStep; rating: "correct" | "partial" | "incorrect" }) =>
+      apiJson("/api/ai/harness/feedback", "POST", {
+        subjectType: v.step.subjectType, subjectId: v.step.subjectId, rating: v.rating,
+        notes: notes[v.step.subjectId]?.trim() || undefined,
+      }),
+    onSuccess: (_d, v) => {
+      void queryClient.invalidateQueries({ queryKey: ["/api/ai/harness/feedback/by-subject", subjectKey] });
+      toast({ title: `Recorded: ${RATING_LABEL[v.rating]}`, description: "Your rating joins this tenant's AI feedback and its model-routing recommendations." });
+    },
+    onError: (e: any) => toast({ title: "Rating failed", description: e?.message || "Could not record the rating.", variant: "destructive" }),
+  });
+  const latestFor = (s: ReviewableStep): FeedbackRow | null =>
+    feedback.find((f) => f.subjectType === s.subjectType && f.subjectId === s.subjectId) ?? null;
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => setOpen(true)}
+        title="Review AI steps — say whether each AI verdict in this run was right"
+        data-testid={`review-ai-steps-${executionId}`}
+      >
+        <ThumbsUp className="h-4 w-4" />
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><Sparkles className="h-5 w-5" /> Review AI steps</DialogTitle>
+          </DialogHeader>
+          {isLoading && <p className="text-sm text-muted-foreground">Loading the run…</p>}
+          {!isLoading && steps.length === 0 && (
+            <p className="text-sm text-muted-foreground">
+              This run has no AI step to review. An <code>ai_triage</code>, <code>ai_investigate</code> or <code>ai_agent</code> step would appear here with its verdict.
+            </p>
+          )}
+          <div className="space-y-3">
+            {steps.map((s) => {
+              const latest = latestFor(s);
+              const busy = rate.isPending && rate.variables?.step.subjectId === s.subjectId;
+              return (
+                <div key={s.subjectId} className="rounded border p-3 space-y-2" data-testid={`ai-step-review-${s.index}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-medium text-sm truncate">[{s.index + 1}] {s.name}</div>
+                    <Badge variant="outline" className="font-mono text-xs">{s.kind}</Badge>
+                  </div>
+                  <p className="text-sm">{s.headline}</p>
+                  {s.detail && (
+                    <p className="text-xs text-muted-foreground whitespace-pre-wrap">{s.detail.length > 600 ? `${s.detail.slice(0, 600)}…` : s.detail}</p>
+                  )}
+                  <Textarea
+                    rows={2}
+                    placeholder="What was right or wrong (optional)"
+                    value={notes[s.subjectId] ?? ""}
+                    onChange={(e) => setNotes((n) => ({ ...n, [s.subjectId]: e.target.value }))}
+                    className="text-sm"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => rate.mutate({ step: s, rating: "correct" })} data-testid={`rate-correct-${s.index}`}>
+                      <ThumbsUp className="h-4 w-4 mr-1" /> Right
+                    </Button>
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => rate.mutate({ step: s, rating: "partial" })} data-testid={`rate-partial-${s.index}`}>
+                      <AlertTriangle className="h-4 w-4 mr-1" /> Partly
+                    </Button>
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => rate.mutate({ step: s, rating: "incorrect" })} data-testid={`rate-incorrect-${s.index}`}>
+                      <ThumbsDown className="h-4 w-4 mr-1" /> Wrong
+                    </Button>
+                    {latest && (
+                      <span className="text-xs text-muted-foreground" data-testid={`ai-step-rated-${s.index}`}>
+                        Rated {RATING_LABEL[latest.rating] ?? latest.rating}
+                        {latest.createdAt ? ` · ${relativeTime(new Date(latest.createdAt))}` : ""}
+                        {latest.notes ? ` — ${latest.notes}` : ""}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            Ratings are stored against the step and join this tenant's AI feedback (AI Harness → recommendations).
+          </p>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
 export default function SoarPlaybooksPage() {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
@@ -2536,7 +2713,10 @@ export default function SoarPlaybooksPage() {
                           </div>
                           <div className="flex shrink-0 items-center gap-3">
                             {["completed", "completed_with_errors", "failed"].includes(execution.status) && (
-                              <ExecutionSummaryButton executionId={execution.id} />
+                              <>
+                                <ExecutionSummaryButton executionId={execution.id} />
+                                <AiStepReviewButton executionId={execution.id} />
+                              </>
                             )}
                             {execution.status === "waiting_approval" && (
                               <div className="flex items-center gap-2">

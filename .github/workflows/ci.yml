@@ -2521,6 +2521,10 @@ jobs:
         run: npx tsx tests/session-cookie-http.test.ts
       - name: SOAR create-with-steps legacy params alias (no NOT NULL 500)
         run: npx tsx tests/soar-step-params-alias.test.ts
+      # Analyst feedback on an agent run or an AI playbook step: stored by subject,
+      # read back by subject, counted per kind of decision, never across tenants.
+      - name: Analyst feedback closes the loop on agent runs and AI playbook steps (by subject, tenant-scoped, counted per kind)
+        run: npx tsx tests/ai-feedback-closes-the-loop-on-agent-runs.test.ts
       - name: Ingestion capacity benchmark (COPY-writer throughput, no silent loss)
         run: npx tsx tests/ingestion-load.bench.ts 20000 5000
       - name: Gamification score lost-update (analyst counters serialized under a row lock)
@@ -2545,6 +2549,11 @@ jobs:
       # honoured only in an approval-gated playbook, tool results as data.
       - name: The AI harness spawns agents and keeps hold of them (limits, grants, gateway, approval rule, audit)
         run: npx tsx tests/ai-agent-runtime.test.ts
+      # ExSIEM as an MCP server: JSON-RPC over Streamable HTTP, the investigator's
+      # actions as tools (read-only unless the server offers side effects to an
+      # admin), parameter prose → JSON Schema, Origin and protocol-version checks.
+      - name: The MCP server speaks Streamable HTTP and offers only what the role and the server allow
+        run: npx tsx tests/mcp-server-speaks-streamable-http.test.ts
       - name: SOAR cancelled run counts neither success nor failure (per-playbook counters agree with /api/soar/metrics)
         run: npx tsx tests/soar-cancel-metrics.test.ts
       - name: SOAR /check-triggers honors playbook cooldown (same predicate + status set as the auto-trigger path)
@@ -3836,6 +3845,11 @@ jobs:
       # no messages, and enabled every pasted rule at once.
       - name: A Sigma import says what it dropped and why a rule failed, and imports disabled unless told otherwise
         run: npx tsx tests/sigma-import-warns-and-imports-disabled.test.ts
+      # The MCP endpoint through the real route stack: an API key as the bearer
+      # token initializes, lists and calls tools inside its own tenant; no key,
+      # a viewer's key and a foreign Origin are refused; GET answers 405.
+      - name: The MCP endpoint answers an API key, and only an API key that may (tenant, role, Origin, no stream)
+        run: npx tsx tests/mcp-endpoint-answers-an-api-key.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

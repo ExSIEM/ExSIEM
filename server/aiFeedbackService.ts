@@ -11,7 +11,7 @@
 import { db } from "./db";
 import { aiFeedbackEvents, aiImprovementRecommendations, aiInferenceEvents, aiHealthEvents, aiModels, aiTaskAssignments } from "@shared/schema";
 import type { AiModel } from "@shared/schema";
-import { eq, and, sql, count, avg, gte } from "drizzle-orm";
+import { eq, and, sql, count, avg, gte, inArray, desc, isNotNull } from "drizzle-orm";
 import { storage } from "./storage";
 import { tierIndex } from "./aiHarnessProfiler";
 import { createChildLogger } from "./logger";
@@ -23,8 +23,22 @@ const WEAK_MODEL_THRESHOLD = 20; // higher bar for "use weaker model" suggestion
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
+/**
+ * What a rating is about when it is not one inference event: an agent run
+ * (subjectId = the run id, from POST /api/ai-agent/runs, the ai_agent playbook
+ * step or MCP's exsiem_agent_run) or an AI playbook step (subjectId =
+ * "<executionId>:<stepIndex>"). The execution view rates these; a single model
+ * call is still rated by its inferenceEventId.
+ */
+export const AI_FEEDBACK_SUBJECT_TYPES = ["agent_run", "ai_triage", "ai_investigate"] as const;
+export type AiFeedbackSubjectType = (typeof AI_FEEDBACK_SUBJECT_TYPES)[number];
+export function isFeedbackSubjectType(x: unknown): x is AiFeedbackSubjectType {
+  return typeof x === "string" && (AI_FEEDBACK_SUBJECT_TYPES as readonly string[]).includes(x);
+}
+
 export interface FeedbackInput {
-  inferenceEventId: string;
+  /** One inference event — or none, when the rating is about a subject below. */
+  inferenceEventId?: string | null;
   tenantId: string;
   analystId: string;
   rating: "correct" | "incorrect" | "partial";
@@ -32,11 +46,13 @@ export interface FeedbackInput {
   falsePositive?: boolean;
   falseNegative?: boolean;
   notes?: string;
+  subjectType?: AiFeedbackSubjectType | null;
+  subjectId?: string | null;
 }
 
 export interface AiFeedbackEvent {
   id: string;
-  inferenceEventId: string;
+  inferenceEventId: string | null;
   tenantId: string;
   analystId: string;
   rating: string;
@@ -44,6 +60,8 @@ export interface AiFeedbackEvent {
   falsePositive?: boolean | null;
   falseNegative?: boolean | null;
   notes?: string | null;
+  subjectType?: string | null;
+  subjectId?: string | null;
   createdAt: Date | null;
 }
 
@@ -66,6 +84,13 @@ export interface AiRecommendation {
 // ── Submit feedback ───────────────────────────────────────────────────────────
 
 export async function submitFeedback(feedback: FeedbackInput): Promise<AiFeedbackEvent> {
+  const hasSubject = !!(feedback.subjectType && feedback.subjectId);
+  if (!feedback.inferenceEventId && !hasSubject) {
+    throw new Error("feedback needs an inference event or a subject (subjectType + subjectId)");
+  }
+  if (feedback.subjectType && !isFeedbackSubjectType(feedback.subjectType)) {
+    throw new Error(`unknown feedback subject type: ${String(feedback.subjectType)}`);
+  }
   // Verify the inference event belongs to this tenant before accepting feedback
   if (feedback.inferenceEventId) {
     const [event] = await db
@@ -84,7 +109,9 @@ export async function submitFeedback(feedback: FeedbackInput): Promise<AiFeedbac
   const [row] = await db
     .insert(aiFeedbackEvents)
     .values({
-      inferenceEventId: feedback.inferenceEventId,
+      inferenceEventId: feedback.inferenceEventId ?? null,
+      subjectType: hasSubject ? feedback.subjectType : null,
+      subjectId: hasSubject ? String(feedback.subjectId).slice(0, 200) : null,
       tenantId: feedback.tenantId,
       analystId: feedback.analystId,
       rating: feedback.rating,
@@ -101,6 +128,47 @@ export async function submitFeedback(feedback: FeedbackInput): Promise<AiFeedbac
   );
 
   return row as AiFeedbackEvent;
+}
+
+/** This tenant's ratings of the given subjects, newest first — shown beside each AI step on the execution view. */
+export async function getFeedbackForSubjects(tenantId: string, subjects: Array<{ type: string; id: string }>): Promise<AiFeedbackEvent[]> {
+  const ids = [...new Set(subjects.map((s) => s.id).filter((s) => typeof s === "string" && s.length > 0))].slice(0, 200);
+  const types = [...new Set(subjects.map((s) => s.type).filter(isFeedbackSubjectType))];
+  if (!ids.length || !types.length) return [];
+  const rows = await db
+    .select()
+    .from(aiFeedbackEvents)
+    .where(and(
+      eq(aiFeedbackEvents.tenantId, tenantId),
+      inArray(aiFeedbackEvents.subjectType, types),
+      inArray(aiFeedbackEvents.subjectId, ids),
+    ))
+    .orderBy(desc(aiFeedbackEvents.createdAt))
+    .limit(1000);
+  return rows as AiFeedbackEvent[];
+}
+
+export interface SubjectFeedbackStats { total: number; correct: number; partial: number; incorrect: number; agreementRate: number }
+
+/** Agreement per kind of AI decision: how often analysts said an agent run, a triage verdict or an investigation was right. */
+export async function getFeedbackSubjectStats(tenantId: string): Promise<Record<string, SubjectFeedbackStats>> {
+  const rows = await db
+    .select({ subjectType: aiFeedbackEvents.subjectType, rating: aiFeedbackEvents.rating, cnt: count() })
+    .from(aiFeedbackEvents)
+    .where(and(eq(aiFeedbackEvents.tenantId, tenantId), isNotNull(aiFeedbackEvents.subjectType)))
+    .groupBy(aiFeedbackEvents.subjectType, aiFeedbackEvents.rating);
+  const out: Record<string, SubjectFeedbackStats> = {};
+  for (const r of rows) {
+    const k = r.subjectType ?? "unknown";
+    const s = (out[k] ??= { total: 0, correct: 0, partial: 0, incorrect: 0, agreementRate: 0 });
+    const n = Number(r.cnt ?? 0);
+    s.total += n;
+    if (r.rating === "correct") s.correct += n;
+    else if (r.rating === "partial") s.partial += n;
+    else if (r.rating === "incorrect") s.incorrect += n;
+  }
+  for (const s of Object.values(out)) s.agreementRate = s.total ? Math.round((s.correct / s.total) * 1000) / 10 : 0;
+  return out;
 }
 
 // ── Recommendation generation ─────────────────────────────────────────────────

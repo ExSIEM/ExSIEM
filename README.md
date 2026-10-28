@@ -6911,7 +6911,7 @@ npx tsx tests/harness-hardware.test.ts
 
 ### Analyst Feedback Loop
 
-After any AI-assisted analysis, analysts can rate results (correct / partial / incorrect) via `POST /api/ai/harness/feedback`. The system accumulates feedback and automatically generates improvement recommendations:
+After any AI-assisted analysis, analysts can rate results (correct / partial / incorrect) via `POST /api/ai/harness/feedback` — against one inference event (`inferenceEventId`), or against what an AI agent run or an AI playbook step concluded (`subjectType` of `agent_run`, `ai_triage` or `ai_investigate` with a `subjectId`; the SOAR executions tab offers this as **Review AI steps**, see [Telling the AI it was wrong](#telling-the-ai-it-was-wrong)). The system accumulates feedback and automatically generates improvement recommendations:
 
 | Pattern | Recommendation | Threshold |
 |---|---|---|
@@ -9262,6 +9262,53 @@ The step's output (also `{{agent.*}}`) carries `status` (`completed`,
 turns and the estimated tokens. The same runtime answers
 `POST /api/ai-agent/runs` for analysts, with grants bounded by the caller's role.
 
+### Connecting an external AI client over MCP
+
+ExSIEM is also a [Model Context Protocol](https://modelcontextprotocol.io) server,
+so an AI client you already run — Claude Desktop, an IDE agent, your own
+orchestration — can work your estate from where it sits. It connects to
+`POST /api/mcp` (Streamable HTTP, protocol `2025-06-18` or `2025-03-26`) with an
+ExSIEM **API key** as its bearer token and gets the AI investigator's actions as
+tools — `query_logs`, `exql_query`, `get_offense`, `list_alerts`, `enrich_ip`,
+`check_threat_intel`, `get_mitre_coverage` and the rest — scoped to the key's
+tenant and bounded by its role. Two tools are the harness's own:
+`exsiem_agent_run` hands a goal to ExSIEM's agent runtime, which runs it on the
+model **this tenant** assigned to `agent_run` (a local GPU box included), within
+the tenant's token budget, and returns the verdict, findings, steps and a
+`runId`; `exsiem_rate_run` records whether that conclusion was right, which feeds
+the feedback loop below. Viewers are refused, and a scoped key needs `use:ai`.
+
+By default no MCP tool changes the estate. `EXSIEM_MCP_SIDE_EFFECTS=on` offers
+the side-effecting actions (`block_ip`, `isolate_host`, `create_ticket`,
+`run_playbook`) to **admin** keys only, each marked destructive, and each call
+then goes the way an agent's would: the capability resolved against the role, a
+run identity minted for that one action, the gateway asked with a signed request,
+the decision recorded with signed provenance. `EXSIEM_MCP=off` closes the
+endpoint. Every result reaches the client as data, under server instructions that
+say so; a browser-borne request whose `Origin` is not this server is refused; and
+there is no server-initiated stream, so `GET /api/mcp` answers 405.
+
+```json
+{ "mcpServers": { "exsiem": {
+    "type": "http", "url": "https://siem.example.com/api/mcp",
+    "headers": { "Authorization": "Bearer exsiem_…" } } } }
+```
+
+### Telling the AI it was wrong
+
+Every AI decision a playbook makes can be rated where it is read. On **SOAR →
+Executions**, a finished run with an `ai_triage`, `ai_investigate` or `ai_agent`
+step shows **Review AI steps**: each step's verdict or summary with
+**Right / Partly / Wrong** and a note, recorded against that step (`subjectType`
+and `subjectId` on `POST /api/ai/harness/feedback`, which still takes an
+`inferenceEventId` for a single model call). An agent run spawned over the API or
+MCP is rated by its `runId` (`exsiem_rate_run`, or the same route with
+`subjectType: "agent_run"`). The ratings join the tenant's analyst feedback: the
+AI harness turns them into model-routing recommendations,
+`GET /api/ai/harness/feedback/stats` reports agreement per kind of decision
+(`bySubjectType`), and `GET /api/ai/harness/feedback/by-subject` returns what was
+said about a given run or step.
+
 ---
 
 ## Notification Channels
@@ -10389,6 +10436,9 @@ curl -X POST /api/iocs/quick-import \
 | `POST` | `/api/ai-analyst/investigate` | Ask AI to investigate an offense, IOC, or log pattern `{"type","id","question"}` |
 | `GET` | `/api/ai-analyst/actions` | List available AI analyst actions |
 | `POST` | `/api/ai-agent/runs` | Spawn an autonomous agent on the model assigned to `agent_run` `{"goal","tools","grantedActions","limits","instructions"}`; grants are bounded by your role and verified per call |
+| `POST` | `/api/mcp` | ExSIEM as an MCP server (Streamable HTTP, JSON-RPC 2.0): the investigator's actions as tools for an external AI client holding an API key, plus `exsiem_agent_run` and `exsiem_rate_run`; side-effecting tools only with `EXSIEM_MCP_SIDE_EFFECTS=on` and an admin key. `GET`/`DELETE` answer 405 |
+| `POST` | `/api/ai/harness/feedback` | Rate an AI decision `{"rating","notes"}` with either `inferenceEventId` or `subjectType` (`agent_run`\|`ai_triage`\|`ai_investigate`) + `subjectId` |
+| `GET` | `/api/ai/harness/feedback/by-subject` | The tenant's ratings of given runs or steps `?type=ai_triage&id=<executionId>:<stepIndex>,…` |
 | `GET` | `/api/ai-models` | List configured AI model endpoints |
 | `POST` | `/api/ai-models` | Add AI model `{"name","provider","baseUrl","apiKey","model"}` |
 | `GET` | `/api/ai-models/:id` | Get AI model config |

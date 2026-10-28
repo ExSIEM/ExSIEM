@@ -14,6 +14,7 @@ import { isAuthenticated } from "../auth";
 import { effectiveRoleFor, requireAdmin, requireAnalyst } from "../rbac";
 import { aiSearchLimiter, apiLimiter, enforceTenantIsolation } from "../security";
 import { runAgentTask } from "../aiAgentRuntime";
+import { registerMcpRoutes } from "./mcp";
 import { storage } from "../storage";
 import { createChildLogger } from "../logger";
 
@@ -239,4 +240,9 @@ app.put("/api/ai-agent/policy", apiLimiter, isAuthenticated, requireAdmin, enfor
       res.status(500).json({ error: "Agent run failed" });
     }
   })(); });
+
+  // ─── MCP: the same agent surface for an external AI client ───────────────
+  // POST /api/mcp (server/routes/mcp.ts) offers the investigator's actions as
+  // MCP tools and the runtime above as exsiem_agent_run, behind an API key.
+  registerMcpRoutes(app);
 }

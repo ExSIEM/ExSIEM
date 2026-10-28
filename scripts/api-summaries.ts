@@ -19,6 +19,14 @@
  */
 
 export const OVERRIDES: Record<string, string> = {
+  "POST /api/mcp":
+    "ExSIEM as a Model Context Protocol server (Streamable HTTP, JSON-RPC 2.0): initialize, ping, tools/list and tools/call for an external AI client holding an API key — the AI investigator's read-only actions as tools, `exsiem_agent_run` (an agent on the model this tenant assigned to agent_run) and `exsiem_rate_run`; side-effecting actions only with EXSIEM_MCP_SIDE_EFFECTS=on and an admin key, each verified and recorded",
+  "GET /api/mcp":
+    "Always 405: this MCP server offers no server-initiated stream — speak to it over POST",
+  "DELETE /api/mcp":
+    "Always 405: this MCP server keeps no session to end — every POST stands alone",
+  "GET /api/ai/harness/feedback/by-subject":
+    "This tenant's analyst ratings of the given agent runs or AI playbook steps (`type` of agent_run | ai_triage | ai_investigate, `id` comma-separated: a runId, or <executionId>:<stepIndex>), newest first",
   "GET /api/logs/sweep-capacity":
     "How many tenants one Log Search sweep may name on this deployment (20 per data node: this server, online data nodes, ClickHouse — or SWEEP_MAX_TENANTS), how it was computed, and the sweep's concurrency and time budget",
   "GET /api/soc-command-center/overview":

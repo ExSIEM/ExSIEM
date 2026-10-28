@@ -21,8 +21,13 @@ import {
   updateRecommendationStatus,
   applyRecommendation,
   getFeedbackStats,
+  getFeedbackForSubjects,
+  getFeedbackSubjectStats,
+  isFeedbackSubjectType,
+  AI_FEEDBACK_SUBJECT_TYPES,
 } from "./aiFeedbackService";
 import { createChildLogger } from "./logger";
+import { asyncHandler } from "./lib/asyncHandler";
 import { requireAnalyst } from "./rbac";
 import { aiModels } from "@shared/schema";
 import { assessHarnessHealth } from "@shared/aiHarnessHealth";
@@ -282,16 +287,27 @@ export function registerAiHarnessRoutes(
         falsePositive,
         falseNegative,
         notes,
-      } = req.body;
+        subjectType,
+        subjectId,
+      } = req.body ?? {};
 
-      if (!inferenceEventId || !["correct", "incorrect", "partial"].includes(rating)) {
+      // Either one inference event, or a subject: an agent run by its runId, or
+      // an AI playbook step by "<executionId>:<stepIndex>" (the execution view).
+      const hasSubject = typeof subjectType === "string" && typeof subjectId === "string" && subjectId.length > 0;
+      if ((!inferenceEventId && !hasSubject) || !["correct", "incorrect", "partial"].includes(rating)) {
         return res.status(400).json({
-          error: "inferenceEventId and rating (correct|incorrect|partial) are required",
+          error: "rating (correct|incorrect|partial) and either inferenceEventId or subjectType + subjectId are required",
         });
+      }
+      const subject = hasSubject && isFeedbackSubjectType(subjectType) ? { type: subjectType, id: String(subjectId) } : null;
+      if (hasSubject && !subject) {
+        return res.status(400).json({ error: `subjectType must be one of ${AI_FEEDBACK_SUBJECT_TYPES.join(", ")}` });
       }
 
       const event = await submitFeedback({
-        inferenceEventId,
+        inferenceEventId: inferenceEventId || null,
+        subjectType: subject?.type ?? null,
+        subjectId: subject?.id ?? null,
         tenantId: req.tenantId,
         analystId: req.user?.claims?.sub ?? "unknown",
         rating,
@@ -308,11 +324,30 @@ export function registerAiHarnessRoutes(
     }
   });
 
+  // ── GET /api/ai/harness/feedback/by-subject?type=ai_triage&id=a,b ─────────
+  // What this tenant said about these agent runs or AI playbook steps — the
+  // execution view reads it to show the rating beside each AI step.
+  router.get("/feedback/by-subject", ...mw, asyncHandler(async (req: any, res: any) => {
+    try {
+      const type = String(req.query?.type ?? "");
+      const ids = String(req.query?.id ?? "").split(",").map((s: string) => s.trim()).filter(Boolean).slice(0, 200);
+      if (!isFeedbackSubjectType(type) || !ids.length) {
+        return res.status(400).json({ error: `type (${AI_FEEDBACK_SUBJECT_TYPES.join("|")}) and id (comma-separated) are required` });
+      }
+      const rows = await getFeedbackForSubjects(req.tenantId, ids.map((id: string) => ({ type, id })));
+      res.json(rows);
+    } catch (err) {
+      log.error(`feedback by-subject endpoint error: ${(err as Error)?.message ?? String(err)}`, { stack: (err as Error)?.stack });
+      res.status(500).json({ error: "Failed to retrieve feedback" });
+    }
+  }));
+
   // ── GET /api/ai/harness/feedback/stats ────────────────────────────────────
   router.get("/feedback/stats", ...mw, async (req: any, res: any) => {
     try {
-      const stats = await getFeedbackStats(req.tenantId);
-      res.json(stats);
+      // bySubjectType: agreement per kind of AI decision (agent runs, triage verdicts, investigations).
+      const [stats, bySubjectType] = await Promise.all([getFeedbackStats(req.tenantId), getFeedbackSubjectStats(req.tenantId)]);
+      res.json({ ...stats, bySubjectType });
     } catch (err) {
       log.error(`feedback stats endpoint error: ${(err as Error)?.message ?? String((err as Error))}`, { stack: (err as Error)?.stack });
       res.status(500).json({ error: "Failed to retrieve feedback stats" });

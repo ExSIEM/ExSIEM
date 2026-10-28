@@ -5582,6 +5582,12 @@ export const aiFeedbackEvents = pgTable("ai_feedback_events", {
   falsePositive: boolean("false_positive").default(false),
   falseNegative: boolean("false_negative").default(false),
   notes: text("notes"),
+  // What the rating is about when it is not one inference event: an agent run
+  // (subjectId = the run id) or an AI playbook step (subjectId =
+  // "<executionId>:<stepIndex>"). A row carries either this pair or
+  // inferenceEventId. migrations/0043_ai_feedback_subject.sql mirrors these.
+  subjectType: varchar("subject_type", { length: 40 }),
+  subjectId: varchar("subject_id"),
   createdAt: timestamp("created_at").defaultNow(),
 }, (t) => [
   index("idx_ai_feedback_inference").on(t.inferenceEventId),

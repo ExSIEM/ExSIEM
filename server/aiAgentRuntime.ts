@@ -562,3 +562,72 @@ export async function runAgentTask(
   log.info("agent run", { tenantId, runId: agentRun.runId, status, steps: steps.length, turns, tokensApprox, model, ms: out.durationMs });
   return out;
 }
+
+// ── One governed action ───────────────────────────────────────────────────────
+
+export type GovernedOutcome =
+  | { allowed: true; result: ActionResult; runId: string }
+  | { allowed: false; reason: string; runId: string };
+
+/**
+ * Run ONE catalogue action for a principal outside an agent loop — the MCP
+ * server's tools/call. A read-only action simply runs. A side-effecting one goes
+ * the way a run's would: the capability resolved against the principal's role, a
+ * run identity minted for this one action, the run's own grant and revocation
+ * state checked, the gateway asked with a signed and attested request, the
+ * decision recorded with signed provenance, the instance's key dropped after.
+ * A refusal is an answer, not an exception; the two fail-closed rules of the
+ * loop hold here too (no identity → refused; a gateway that fails → refused).
+ */
+export async function runGovernedAction(
+  tool: string,
+  params: Record<string, unknown>,
+  principal: AgentPrincipalSpec,
+  overrides: Partial<AgentRuntimeDeps> = {},
+): Promise<GovernedOutcome> {
+  const deps: AgentRuntimeDeps = { ...defaultAgentRuntimeDeps(), ...overrides };
+  const def = deps.catalog().find((d) => d.name === tool);
+  if (!def) throw new Error(`unknown catalogue action: ${tool}`);
+  const tenantId = principal.tenantId;
+  const p = params as Record<string, any>;
+  const { granted, refused } = resolveGrantedCapabilities({ grantedActions: def.sideEffect ? [tool] : [] }, principal.role);
+  const agentRun: AgentRunIdentity = newAgentRun({ userId: principal.userId, role: principal.role, tenantId }, granted);
+  const ctx: InvestigationContext = { tenantId, userId: principal.userId ?? undefined, allowResponseActions: false, agentRun };
+  if (!def.sideEffect) return { allowed: true, result: await deps.runReadOnly(tool, p, ctx), runId: agentRun.runId };
+
+  const source = principal.source === "playbook" ? "soar-ai-agent" : "ai-agent-api";
+  const record = async (decision: "allowed" | "refused", reason?: string): Promise<void> => {
+    try { await deps.recordProvenance(buildActionProvenance(agentRun, tool, p, decision, reason), { source }); }
+    catch (e: any) { log.warn(`provenance record failed for ${tool}: ${e?.message ?? String(e)}`); }
+  };
+  if (!(granted as readonly string[]).includes(tool)) {
+    const reason = refused.find((r) => r.capability === tool)?.reason ?? `"${tool}" is not grantable to role ${principal.role ?? "none"}`;
+    await record("refused", reason);
+    return { allowed: false, reason, runId: agentRun.runId };
+  }
+
+  let identity: AgentIdentityHandle | null = null;
+  let identityError: string | null = null;
+  try { identity = await deps.identity({ tenantId, principal, granted, goal: `one action for ${principal.sourceLabel ?? principal.source}: ${tool}`, runId: agentRun.runId }); }
+  catch (e: any) { identityError = e?.message ?? String(e); }
+  try {
+    const local = deps.authorize(agentRun, tool);
+    let decision: { allowed: boolean; reason: string } = local.allowed ? { allowed: true, reason: "granted" } : { allowed: false, reason: local.reason ?? "not granted" };
+    if (decision.allowed) {
+      if (!identity) decision = { allowed: false, reason: `no verification gateway — refusing to act unverified (${identityError ?? "no identity"})` };
+      else {
+        try {
+          const v = await identity.verify(tool, p);
+          if (!v.allowed) decision = { allowed: false, reason: `${v.reason} (stage: ${v.stage})` };
+        } catch (e: any) {
+          decision = { allowed: false, reason: `verification gateway failed: ${e?.message ?? String(e)}` };
+        }
+      }
+    }
+    await record(decision.allowed ? "allowed" : "refused", decision.allowed ? undefined : decision.reason);
+    if (!decision.allowed) return { allowed: false, reason: decision.reason, runId: agentRun.runId };
+    return { allowed: true, result: await deps.runSideEffect(tool, p, ctx), runId: agentRun.runId };
+  } finally {
+    if (identity) await identity.release().catch((e: any) => log.warn(`agent instance release failed: ${e?.message ?? String(e)}`));
+  }
+}
