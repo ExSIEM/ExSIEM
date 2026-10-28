@@ -798,7 +798,7 @@ export default function LogSearchPage() {
   // scheduler, alerting) that the whole tenant sees. New saves land HERE;
   // the localStorage list below is legacy "this browser only" data kept
   // readable with a one-click migration.
-  const { data: teamSavedSearches = [] } = useQuery<Array<{ id: string; name: string; query: string; description?: string }>>({
+  const { data: teamSavedSearches = [] } = useQuery<Array<{ id: string; name: string; query: string; description?: string; inherited?: boolean; inheritedFrom?: string | null }>>({
     queryKey: ["/api/saved-searches"],
   });
 
@@ -1841,15 +1841,16 @@ export default function LogSearchPage() {
                                 key={saved.id}
                                 variant="secondary"
                                 className="cursor-pointer hover:bg-primary/20"
-                                title={saved.description || "Team saved search"}
+                                title={saved.inherited ? `Inherited from ${saved.inheritedFrom ?? "the parent tenant"} — runs here over this tenant's events` : saved.description || "Team saved search"}
                                 data-testid={`team-saved-${saved.id}`}
+                                data-inherited={saved.inherited ? "true" : undefined}
                                 onClick={() => {
                                   setShowSuggestions(false);
                                   runSavedSearch(saved.query);
                                 }}
                               >
                                 <FileText className="h-3 w-3 mr-1" />
-                                {saved.name}
+                                {saved.name}{saved.inherited ? <span className="ml-1 text-[10px] text-sky-600 dark:text-sky-400">· inherited</span> : null}
                               </Badge>
                             ))}
                             {savedSearches.map((saved, idx) => (

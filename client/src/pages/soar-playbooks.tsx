@@ -19,6 +19,7 @@ import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { useRole } from "@/hooks/useRole";
 import { apiJson, apiRequest } from "@/lib/queryClient";
+import { InheritedBadge, OptOutButton, PropagatedBadge, PropagationSwitches, usePropagationScope } from "@/components/tenants/PropagationControls";
 import { relativeTime } from "@/lib/relativeTime";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
@@ -98,6 +99,17 @@ interface Playbook {
   failureCount: number;
   lastExecutedAt: string;
   createdAt: string;
+  // Policy propagation (tenant hierarchy, phase 2b): an own playbook can be
+  // fired by the tenants below and run THERE with their connectors; an
+  // inherited one arrives read-only, marked with the owner's NAME.
+  appliesToChildren?: boolean;
+  childMayDisable?: boolean;
+  inherited?: boolean;
+  inheritedFrom?: string | null;
+  readOnly?: boolean;
+  optedOut?: boolean;
+  inheritedBy?: number;
+  optOutCount?: number;
 }
 
 /** SQL-counted, estate-wide playbook totals from GET /api/soar/playbooks/stats. */
@@ -113,6 +125,9 @@ interface PlaybookStats {
   successRate: number;
   /** Every category in the estate, for the filter — not just those on the loaded page. */
   categories?: string[];
+  /** The hierarchy's share: enabled playbooks inherited from above, and own ones applied to child tenants. */
+  inherited?: number;
+  propagated?: number;
 }
 
 interface PlaybookStep {
@@ -1645,8 +1660,15 @@ export default function SoarPlaybooksPage() {
     requiresApproval: false,
     priority: 5,
     icon: null as string | null,
+    appliesToChildren: false,
+    childMayDisable: false,
   });
-  const [newPlaybook, setNewPlaybook] = useState({
+  // The two propagation flags are optional on the form: a template copy and
+  // the reset leave them unset (= off), the create dialog's switches set them.
+  const [newPlaybook, setNewPlaybook] = useState<{
+    name: string; description: string; category: string; triggerType: string; isEnabled: boolean; requiresApproval: boolean;
+    priority: number; tags: string[]; icon: string | null; appliesToChildren?: boolean; childMayDisable?: boolean;
+  }>({
     name: "",
     description: "",
     category: "incident_response",
@@ -1656,6 +1678,19 @@ export default function SoarPlaybooksPage() {
     priority: 5,
     tags: [] as string[],
     icon: null as string | null,
+  });
+  // The propagation switches are offered only where they can reach something.
+  const { hasDescendants } = usePropagationScope();
+  // A child's opt-out of an inherited playbook (where the owner allows it).
+  const optOutMutation = useMutation({
+    mutationFn: async ({ id, optOut }: { id: string; optOut: boolean }) =>
+      apiJson(`/api/soar/playbooks/${id}/opt-out`, optOut ? "POST" : "DELETE", optOut ? { reason: "opted out from the playbooks page" } : undefined),
+    onSuccess: (_d, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks/stats"] });
+      toast({ title: vars.optOut ? "Opted out" : "Opted back in", description: vars.optOut ? "This inherited playbook no longer fires in your tenant." : "This inherited playbook fires in your tenant again." });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e?.message || "Could not change the opt-out.", variant: "destructive" }),
   });
   // Visual builder state
   const [activeView, setActiveView] = useState<"list" | "visual">("list");
@@ -2122,6 +2157,10 @@ export default function SoarPlaybooksPage() {
                     <Label>Require Approval</Label>
                   </div>
                 </div>
+                {hasDescendants && (
+                  <PropagationSwitches kind="playbook" idPrefix="new-playbook" value={{ appliesToChildren: newPlaybook.appliesToChildren ?? false, childMayDisable: newPlaybook.childMayDisable ?? false }}
+                    onChange={(next) => setNewPlaybook({ ...newPlaybook, ...next })} />
+                )}
                 <Button
                   onClick={() => createMutation.mutate(newPlaybook)}
                   disabled={!newPlaybook.name || createMutation.isPending}
@@ -2215,6 +2254,10 @@ export default function SoarPlaybooksPage() {
                   <Label>Require Approval</Label>
                 </div>
               </div>
+              {hasDescendants && (
+                <PropagationSwitches kind="playbook" idPrefix="edit-playbook" value={{ appliesToChildren: editPlaybook.appliesToChildren, childMayDisable: editPlaybook.childMayDisable }}
+                  onChange={(next) => setEditPlaybook({ ...editPlaybook, ...next })} />
+              )}
               <Button
                 onClick={() => selectedPlaybook && updateMutation.mutate({ id: selectedPlaybook.id, data: editPlaybook })}
                 disabled={!editPlaybook.name || updateMutation.isPending}
@@ -2514,6 +2557,8 @@ export default function SoarPlaybooksPage() {
                               <Shield className="h-2.5 w-2.5" /> Approval
                             </span>
                           )}
+                          {playbook.inherited && <InheritedBadge id={playbook.id} from={playbook.inheritedFrom} optedOut={playbook.optedOut} kind="playbook" />}
+                          {!playbook.inherited && playbook.appliesToChildren && <PropagatedBadge id={playbook.id} reaches={playbook.inheritedBy} optOutCount={playbook.optOutCount} childMayDisable={playbook.childMayDisable} />}
                         </div>
                         {density === "comfortable" && playbook.description && (
                           <p className="mt-0.5 truncate text-xs text-muted-foreground" title={playbook.description}>
@@ -2553,6 +2598,27 @@ export default function SoarPlaybooksPage() {
                         )}
                       </div>
 
+                      {playbook.inherited ? (
+                        // Read-only here: the parent edits it, once, for every tenant it reaches. A run from here lands in THIS tenant.
+                        <div className="flex shrink-0 items-center gap-1.5" data-testid={`row-readonly-${playbook.id}`}>
+                          <span className="text-xs text-muted-foreground">Read-only</span>
+                          {playbook.childMayDisable && (
+                            <OptOutButton id={playbook.id} optedOut={playbook.optedOut === true} pending={optOutMutation.isPending} onToggle={(optOut) => optOutMutation.mutate({ id: playbook.id, optOut })} />
+                          )}
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => executeMutation.mutate(playbook.id)}
+                            disabled={playbook.optedOut === true || (executeMutation.isPending && executeMutation.variables === playbook.id)}
+                            title={playbook.optedOut ? "Opted out: this playbook no longer applies here" : "Run this inherited playbook now, in your tenant, with your tenant's connectors"}
+                            className="h-8 border-primary/40 text-primary hover:bg-primary hover:text-primary-foreground"
+                            data-testid={`btn-run-inherited-${playbook.id}`}
+                          >
+                            <Play className="mr-1 h-3.5 w-3.5" />
+                            Run
+                          </Button>
+                        </div>
+                      ) : (
                       <div className="flex shrink-0 items-center gap-1.5">
                         <Switch
                           checked={playbook.isEnabled}
@@ -2613,6 +2679,8 @@ export default function SoarPlaybooksPage() {
                                   requiresApproval: playbook.requiresApproval || false,
                                   priority: playbook.priority || 5,
                                   icon: playbook.icon ?? null,
+                                  appliesToChildren: playbook.appliesToChildren === true,
+                                  childMayDisable: playbook.childMayDisable === true,
                                 });
                                 setSelectedPlaybook(playbook);
                                 setIsEditOpen(true);
@@ -2636,6 +2704,7 @@ export default function SoarPlaybooksPage() {
                           </DropdownMenuContent>
                         </DropdownMenu>
                       </div>
+                      )}
                     </div>
                   );
                 })}

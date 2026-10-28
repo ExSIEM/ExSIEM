@@ -242,7 +242,8 @@ import { isAllowedFetchUrl, upload } from './routes/shared';
 import { registerOriRoutes } from './routes/ori';
 import { registerPlaybookRoutes } from './routes/playbooks';
 import { registerRetentionPolicyRoutes } from './routes/retentionPolicies';
-import { soarPlaybookListHandler, withPlaybookNames } from "./soarPlaybookList";
+import { soarPlaybookListHandler, soarPlaybookStatsHandler, withPlaybookNames } from "./soarPlaybookList";
+import { assertPlaybookExecutable, assertPlaybookReadable, assertPlaybookWritable, deletePlaybookWithOptOuts, presentPlaybookForViewer, registerSoarPlaybookPropagationRoutes } from "./routes/soarPlaybookPropagation";
 import { calculatedRoiMetricsHandler } from "./routes/roiMetrics";
 import { summarizeActiveRisk } from "./lib/activeRisk";
 import { foldOffenseDistributions } from "./lib/offenseDistributions";
@@ -17549,60 +17550,21 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   app.get("/api/soar/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, soarPlaybookListHandler);
 
-  // Registered BEFORE /:id so "stats" is not matched as a playbook id.
-  //
-  // getSoarPlaybooks() caps at 200 per tenant (createdAt DESC) and the console
-  // folded its whole health strip over that array: "Playbooks" topped out at
-  // 200, and "Executions" / "Success rate" were lifetime figures computed from
-  // only the 200 most recently CREATED playbooks — so a mature estate silently
-  // dropped the run history of everything older.
-  app.get("/api/soar/playbooks/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const result: any = await db.execute(sql`
-        SELECT
-          COUNT(*)::int                                              AS total,
-          COUNT(*) FILTER (WHERE is_enabled)::int                    AS enabled,
-          COUNT(*) FILTER (WHERE is_template)::int                   AS templates,
-          COUNT(*) FILTER (WHERE COALESCE(execution_count,0) = 0)::int AS never_run,
-          COALESCE(SUM(execution_count), 0)::int                     AS total_executions,
-          COALESCE(SUM(success_count), 0)::int                       AS total_successes,
-          COALESCE(SUM(failure_count), 0)::int                       AS total_failures,
-          ARRAY(SELECT DISTINCT category FROM soar_playbooks WHERE tenant_id = ${tenantId} AND category <> '' ORDER BY 1) AS categories
-        FROM soar_playbooks
-        WHERE tenant_id = ${tenantId}
-      `);
-      const r = ((result as any).rows ?? result)[0] ?? {};
-      const total = Number(r.total) || 0;
-      const enabled = Number(r.enabled) || 0;
-      const totalExecutions = Number(r.total_executions) || 0;
-      const totalSuccesses = Number(r.total_successes) || 0;
-      res.json({
-        total,
-        enabled,
-        disabled: total - enabled,
-        templates: Number(r.templates) || 0,
-        neverRun: Number(r.never_run) || 0,
-        totalExecutions,
-        totalSuccesses,
-        totalFailures: Number(r.total_failures) || 0,
-        categories: Array.isArray(r.categories) ? r.categories.map(String) : [],
-        successRate: totalExecutions > 0 ? Math.round((totalSuccesses / totalExecutions) * 100) : 0,
-      });
-    } catch (error: any) {
-      routeLog.error(`Error fetching playbook stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch playbook stats" });
-    }
-  });
+  // Registered BEFORE /:id so "stats" is not matched as a playbook id. SQL-
+  // counted over every playbook of the workspace (server/soarPlaybookList.ts),
+  // with what the tenant hierarchy adds (inherited, propagated).
+  app.get("/api/soar/playbooks/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, soarPlaybookStatsHandler);
+  // A child's opt-out of an inherited playbook, and the owner's view of who opted out (phase 2b).
+  registerSoarPlaybookPropagationRoutes(app);
 
   app.get("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookReadable(req, res, playbook))) return; // own, or inherited and visible (read-only, phase 2b)
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
-      res.json({ ...playbook, steps: _redactSteps(steps) });
+      res.json(presentPlaybookForViewer(req, playbook, _redactSteps(steps)));
     } catch (error: any) {
       routeLog.error(`Error fetching playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch playbook" });
@@ -17742,7 +17704,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const existing = await storage.getSoarPlaybook(req.params.id);
       if (!existing) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookWritable(req, res, existing))) return;
       const version = Number(req.body?.version);
       if (!Number.isInteger(version) || version < 1) {
         return res.status(400).json({ message: "version (positive integer) is required" });
@@ -17792,7 +17754,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const existing = await storage.getSoarPlaybook(req.params.id);
       if (!existing) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookWritable(req, res, existing))) return;
       const existingSteps = await storage.getSoarPlaybookSteps(req.params.id);
 
       const { refinePlaybookDraft, validateDraft } = await import("./soarPlaybookGenerator");
@@ -17902,7 +17864,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         isEnabled: z.boolean().optional(),
         priority: z.number().int().min(1).max(10).optional(),
         estimatedDuration: z.number().int().min(0).max(86_400).optional(),
-        requiresApproval: z.boolean().optional(),
+        requiresApproval: z.boolean().optional(), appliesToChildren: z.boolean().optional(), childMayDisable: z.boolean().optional(), // phase 2b
         // Preserve create-time governance controls rather than silently falling
         // back to database defaults. Zero approval timeout explicitly opts out.
         approvalTimeoutMinutes: z.number().int().min(0).max(10_080).optional(),
@@ -17991,13 +17953,13 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const existing = await storage.getSoarPlaybook(req.params.id);
       if (!existing) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookWritable(req, res, existing))) return;
 
       // Whitelist mutable fields — prevent tenantId/createdBy/executionCount injection
       const {
         name, description, category, triggerType, triggerConditions,
         isEnabled, isTemplate, priority, estimatedDuration, requiresApproval,
-        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags, icon
+        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags, icon, appliesToChildren, childMayDisable
       } = req.body;
       // icon: same contract as create — an inline image data-URL (or null to
       // clear). Reject anything else so a raw API client can't store an
@@ -18014,7 +17976,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!bounded(maxConcurrentExecutions, 1, 100) || !bounded(approvalTimeoutMinutes, 0, 10_080) || !bounded(cooldownMinutes, 0, 1440) || !bounded(estimatedDuration, 0, 86_400)) {
         return res.status(400).json({ message: "maxConcurrentExecutions 1-100, approvalTimeoutMinutes 0-10080, cooldownMinutes 0-1440 and estimatedDuration 0-86400 must be integers" });
       }
-      for (const [k, v] of Object.entries({ isEnabled, isTemplate, requiresApproval })) {
+      for (const [k, v] of Object.entries({ isEnabled, isTemplate, requiresApproval, appliesToChildren, childMayDisable })) {
         if (v !== undefined && v !== null && typeof v !== "boolean") return res.status(400).json({ message: `${k} must be a boolean` });
       }
       // Authoring a run_script step is admin-only; loosening the gates around
@@ -18029,7 +17991,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       const updateData: Record<string, any> = { lastModifiedBy: userId };
       const safe = { name, description, category, triggerType, triggerConditions,
         isEnabled, isTemplate, priority, estimatedDuration, requiresApproval,
-        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags, icon };
+        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags, icon, appliesToChildren,
+        childMayDisable: appliesToChildren === false ? false : childMayDisable }; // the allowance means nothing without propagation (phase 2b)
       for (const [k, v] of Object.entries(safe)) {
         if (v !== undefined) updateData[k] = v;
       }
@@ -18059,8 +18022,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       const tenantId = (req as any).tenantId;
       const existing = await storage.getSoarPlaybook(req.params.id);
       if (!existing) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Playbook")) return;
-      await storage.deleteSoarPlaybook(req.params.id, (req as any).tenantId);
+      if (!(await assertPlaybookWritable(req, res, existing))) return;
+      await deletePlaybookWithOptOuts(req.params.id, (req as any).tenantId); // and its children's opt-outs (phase 2b)
       res.json({ success: true });
     } catch (error: any) {
       routeLog.error(`Error deleting playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -18084,7 +18047,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookReadable(req, res, playbook))) return;
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
       res.json(_redactSteps(steps));
     } catch (error: any) {
@@ -18097,7 +18060,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookWritable(req, res, playbook))) return;
       const { name, description, actionType, actionConfig, stepOrder, onSuccess, onFailure, retryCount, retryDelaySeconds, timeoutSeconds, isParallel, conditionLogic, positionX, positionY } = req.body ?? {};
       if (!name || !actionType) return res.status(400).json({ message: "name and actionType are required" });
       { const masked = maskedActionConfigField(actionConfig); if (masked) return res.status(400).json({ message: `actionConfig.${masked} is the redaction placeholder shown in API responses, not a credential — supply the real value (on an update, omit the field to keep the stored one)` }); }
@@ -18144,7 +18107,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookWritable(req, res, playbook))) return;
       // Verify the step belongs to this playbook (defence-in-depth against ID confusion)
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
       const existingStep = steps.find(s => s.id === req.params.stepId);
@@ -18197,7 +18160,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookWritable(req, res, playbook))) return;
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
       if (!steps.some(s => s.id === req.params.stepId)) {
         return res.status(404).json({ message: "Step not found" });
@@ -18226,7 +18189,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const tenantId = (req as any).tenantId;
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookReadable(req, res, playbook))) return; // a child may dry-run an inherited playbook over its own data
 
       // Build the trigger context — same fields the live executor sees.
       const { offenseId, alertId, inputData } = req.body ?? {};
@@ -18359,7 +18322,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if ((playbook as any).tenantId !== tenantId) return res.status(403).json({ message: "Forbidden" });
+      if (!(await assertPlaybookExecutable(req, res, playbook))) return; // own, or inherited and in force here: it then runs IN this tenant (phase 2b)
 
       // V70-SOAR-002: refuse a disabled playbook HERE, before any execution
       // row exists — the approval-gated path included. Without this, a
@@ -18398,7 +18361,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         triggerSource || "manual",
         triggerEntityId,
         triggerEntityType,
-        inputData,
+        inputData, undefined, { tenantId },
       ).catch(err => routeLog.error(`Playbook ${req.params.id} execution error: ${err instanceof Error ? err.message : String(err)}`, { stack: err instanceof Error ? err.stack : undefined }));
     } catch (error: any) {
       routeLog.error(`Error executing playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -18744,7 +18707,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const tenantId = (req as any).tenantId;
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookReadable(req, res, playbook))) return;
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
       const exportData = {
         exportVersion: "1.0",

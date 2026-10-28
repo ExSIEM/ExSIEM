@@ -317,7 +317,7 @@ function asRule(conditions: SuppressionCondition[], tenantId: string): Suppressi
   return {
     id: "proposal", name: "proposal", description: "", tenantId, conditions,
     suppressDurationMinutes: 0, reason: "", createdBy: "", hitCount: 0,
-    isActive: true, createdAt: new Date(),
+    isActive: true, createdAt: new Date(), appliesToChildren: false, childMayDisable: false,
   };
 }
 

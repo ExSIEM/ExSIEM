@@ -269,9 +269,13 @@ accountability, and it is deliberate.
 - A parent that still has children cannot be deleted; move or detach the children first. Every change is recorded in the
   security audit log with its before and after.
 
-### What propagates today: detection rules
+### What propagates today: detection rules, suppression rules, saved searches, playbooks and parsers
 
-Write a detection rule once, in the parent, and every customer below runs it — without a copy to re-create or keep in step:
+Write it once, in the parent, and every customer below runs it — without a copy to re-create or keep in step. Five kinds
+of content follow one model: a switch on the item (**Applies to child tenants**), in force for every customer below whose
+link has **policy propagation from parent** on, locked for the customer and hidden from it unless the link says
+otherwise, and an opt-out only where you allow it per item (**Children may disable it**). Detection rules in full first;
+the other four differ only in what "in force" means for them.
 
 - In the rule editor (SIEM → Correlation Rules), switch on **Applies to child tenants**. The engine then evaluates that one rule
   for every event of every tenant below yours whose link has **policy propagation from parent** on (a link with it off cuts
@@ -286,8 +290,30 @@ Write a detection rule once, in the parent, and every customer below runs it —
   console ever shows; never your tenant id, never your staff.
 - A customer may switch an inherited rule off for itself only when you allow it per rule (**Children may disable it**). Each
   opt-out is recorded with who and why, you see it on the rule and in the Tenant Overview, and withdrawing the allowance puts
-  the rule back in force everywhere. The Tenant Overview shows, per tenant, how many rules it propagates, inherits and opted
-  out of.
+  the rule back in force everywhere. The Tenant Overview shows, per tenant and per kind, how many items it propagates,
+  inherits and opted out of.
+- **Alert suppression rules** (SIEM → Suppression Rules): a suppression you mark as applying to child tenants silences the
+  matching alerts in every customer it reaches, at once — a customer's effective suppression set is its own rules plus the
+  inherited ones, minus the opt-outs you allow. The hit counter stays on your row and adds up the whole estate; a customer
+  that may see the rule sees it read-only, with no hit count.
+- **SOAR playbooks** (SOAR → Playbooks): a playbook you mark as applying to child tenants is matched by the customer's own
+  alerts and offenses and **runs in the customer's tenant** — the run is recorded there, and every step resolves its
+  connectors (firewall, EDR, ticketing, notification channels, cases) from the customer's own integrations, never yours. A
+  step that needs a connector the customer does not have fails the way a missing connector fails today, logged against the
+  customer; your playbook's run counters add it up across the estate. Cooldown, the concurrency cap and the per-entity dedup
+  are applied per tenant the playbook runs in, so one customer's run never holds another in cooldown. A customer that may see
+  the playbook may also run it by hand, in its own tenant; a scheduled playbook still runs only in yours. A platform playbook
+  (no tenant) is a different thing and is unchanged.
+- **Custom parsers** (Log Sources → Custom Parsers): a parser you mark as applying to child tenants parses the customer's
+  events, compiled once and referenced from each customer's parser set; its match counter stays on your row, and the
+  customer's parser stats count it ("inherited") even while the links keep it hidden. A platform-global parser is unchanged.
+- **Saved searches** (Saved Searches): a search you mark as applying to child tenants is listed in the customer's Saved
+  Searches and Log Search (where the link lets it see it) and runs there on demand, over the customer's own events, with
+  nothing written back. Its schedule, its alerting and its result cache stay with your tenant: a scheduled, alerting search
+  does not fire alerts in your customers — a per-customer schedule needs per-customer run state the table does not hold, so
+  what propagates is the search definition.
+- **Agent policies** are not a tenant-level object: an agent's configuration is its agent group's template under the
+  agent's own overrides, and groups belong to one tenant. There is nothing to propagate, and the Tenant Overview says so.
 
 ### What aggregates today: the detection queue
 
@@ -311,9 +337,8 @@ Work every customer's detections from one queue without switching tenant by tena
 
 ### What arrives next
 
-- Alert exclusions (suppression rules), saved searches, SOAR playbooks, custom parsers and agent policies follow the same
-  propagation model next: a scope flag on the item, run-time evaluation for the tenants below, read-only visibility under the
-  same switch, and the same opt-out table.
+- Per-customer scheduling and alerting of an inherited saved search, and scheduled runs of an inherited playbook in the
+  customer's tenant: both need per-customer run state the tables do not hold today, so they stay with the owner for now.
 
 ### Setting up an estate
 

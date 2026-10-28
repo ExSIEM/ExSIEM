@@ -43,7 +43,7 @@ import { createChildLogger } from "../logger";
 import { roleAtLeast } from "../lib/roleRank";
 import { SecurityEvents, apiLimiter, auditLog, enforceTenantIsolation } from "../security";
 import { asyncHandler } from "../lib/asyncHandler";
-import { propagationCountsFor } from "../inheritedContent";
+import { emptyPropagationCounts, propagationCountsFor, propagationScopeFor } from "../inheritedContent";
 import {
   HierarchyError, aggregationScopeOf, clearTenantParent, getHierarchy, parseLinkSettings, setTenantParent, updateTenantLink,
   type HierarchyChange, type HierarchySnapshot,
@@ -178,7 +178,7 @@ async function buildView(snap: HierarchySnapshot, caller: Caller): Promise<View>
   // counts off the nodes rather than failing the overview.
   try {
     const counts = await propagationCountsFor(snap, nodes.map((n) => n.id));
-    for (const n of nodes) n.propagation = counts.get(n.id) ?? { rulesPropagated: 0, rulesInherited: 0, rulesOptedOut: 0 };
+    for (const n of nodes) n.propagation = counts.get(n.id) ?? emptyPropagationCounts();
   } catch (err: any) {
     routeLog.warn(`propagation counts unavailable for the overview: ${err?.message ?? String(err)}`);
   }
@@ -334,6 +334,21 @@ export function registerTenantHierarchyRoutes(app: Express): void {
           .map((t) => ({ tenantId: t.tenantId, tenantName: names[t.tenantId], depth: t.depth, access: t.access })),
       });
     } catch (err: any) { fail(res, err, "GET /api/tenant-hierarchy/aggregation-scope"); }
+  }));
+
+  // Policy propagation (phases 2 and 2b): this workspace's place in it, for
+  // the pages that author propagatable content — whether the switches have
+  // anything to reach (descendants), whether what it inherits is visible to
+  // it, and how many items of each kind it propagates, inherits and opted
+  // out of. Answered for the request's WORKSPACE tenant (a superadmin's
+  // selection included), never for anything above it.
+  app.get("/api/tenant-hierarchy/propagation", isAuthenticated, apiLimiter, denyApiKey, tenantIsolation, asyncHandler(async (req: any, res: any) => {
+    try {
+      res.set("Cache-Control", "no-store, private");
+      const tenantId: string | null = req.tenantId ?? null;
+      if (!tenantId) return res.json({ tenantId: null, descendants: 0, inheritedVisible: false, types: emptyPropagationCounts().types });
+      res.json(await propagationScopeFor(tenantId));
+    } catch (err: any) { fail(res, err, "GET /api/tenant-hierarchy/propagation"); }
   }));
 
   const readGuard = (req: any, res: any): Caller | null => {

@@ -1,4 +1,5 @@
 import { createChildLogger } from "./logger";
+import { executionTenantFor, triggerablePlaybooksFor } from "./inheritedPlaybooks";
 import { wsManager } from "./websocket";
 import { createHash } from "crypto";
 import { isPublicFetchUrlSafe, safeFetchJson } from "./lib/ssrfGuard";
@@ -1776,11 +1777,21 @@ export async function executePlaybook(
   triggerEntityType?: string,
   inputData?: any,
   existingExecutionId?: string,
+  /** The tenant to run IN (policy propagation, phase 2b): a child the playbook reaches. Defaults to the owner's. */
+  opts?: { tenantId?: string },
 ): Promise<any> {
   // Load playbook
-  const [playbook] = await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.id, playbookId));
-  if (!playbook) throw new Error("Playbook not found");
-  if (playbook.isEnabled === false) throw new Error("Playbook is disabled");
+  const [stored] = await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.id, playbookId));
+  if (!stored) throw new Error("Playbook not found");
+  if (stored.isEnabled === false) throw new Error("Playbook is disabled");
+  // The tenant this run belongs to. An inherited playbook (phase 2b) runs in
+  // the CHILD: from here on `playbook.tenantId` is the execution tenant —
+  // the execution row, the case, the trigger entity, every step's
+  // connectors and the audit all resolve there — while `playbook.id` stays
+  // the owner's row, whose counters add the run up. Refused when the tenant
+  // asked for is not one the playbook reaches (server/inheritedPlaybooks.ts).
+  const executionTenantId = await executionTenantFor(stored, existingExecutionId, opts?.tenantId);
+  const playbook = executionTenantId === stored.tenantId ? stored : { ...stored, tenantId: executionTenantId };
 
   // Load steps in order
   const steps = await db.select().from(soarPlaybookSteps)
@@ -1880,6 +1891,7 @@ export async function executePlaybook(
         const countRes = await tx.execute(sql`
           SELECT COUNT(*)::int AS running FROM soar_playbook_executions
           WHERE playbook_id = ${playbookId} AND status = 'running'
+            AND tenant_id IS NOT DISTINCT FROM ${playbook.tenantId}
             AND id <> ${existingExecutionId}
             AND started_at >= NOW() - INTERVAL '6 hours'
         `);
@@ -1917,9 +1929,12 @@ export async function executePlaybook(
         // hold a concurrency slot forever — cleanupOrphanedExecutions only runs
         // at leader startup and only clears rows ≥6h old, so an unbounded count
         // here wedged the playbook (default cap 1) until the next restart.
+        // Per tenant the playbook runs in (phase 2b): a child's runs of an
+        // inherited playbook never hold the owner's, or another child's, slot.
         const countRes = await tx.execute(sql`
           SELECT COUNT(*)::int AS running FROM soar_playbook_executions
           WHERE playbook_id = ${playbookId} AND status = 'running'
+            AND tenant_id IS NOT DISTINCT FROM ${playbook.tenantId}
             AND started_at >= NOW() - INTERVAL '6 hours'
         `);
         const runningCount = Number(countRes.rows?.[0]?.running ?? 0);
@@ -2486,13 +2501,10 @@ export async function checkPlaybookTriggers(
 ): Promise<void> {
   try {
     const triggerType = entityType === "alert" ? "alert_based" : "offense_based";
-    const playbooks = await db.select().from(soarPlaybooks).where(
-      and(
-        eq(soarPlaybooks.tenantId, tenantId),
-        eq(soarPlaybooks.isEnabled, true),
-        eq(soarPlaybooks.triggerType, triggerType),
-      )
-    );
+    // This tenant's own enabled playbooks of the trigger type, plus the ones it
+    // inherits from above (phase 2b) — each re-stamped with THIS tenant as the
+    // tenant it runs in, the owner's id kept beside it.
+    const playbooks = await triggerablePlaybooksFor(tenantId, triggerType);
 
     // Nothing can fire — skip the sort, the field caching, and the case
     // resolution below (which would otherwise cost 1-2 point SELECTs on every
@@ -2628,9 +2640,12 @@ export async function checkPlaybookTriggers(
             // every partial-failure run invisible to the throttle, re-opening the
             // action-storm gap for the rest of the window; failed/cancelled are
             // included for the same reason.
+            // Per tenant the playbook runs in (phase 2b): one child's run of an
+            // inherited playbook does not hold the owner or another child in cooldown.
             const coolRes = await tx.execute(sql`
               SELECT MAX(created_at) AS last_exec FROM soar_playbook_executions
               WHERE playbook_id = ${playbook.id}
+                AND tenant_id IS NOT DISTINCT FROM ${tenantId}
                 AND status IN ('waiting_approval', 'approved', 'running', 'completed', 'completed_with_errors', 'failed', 'cancelled')
             `);
             const lastExec = coolRes.rows?.[0]?.last_exec;
@@ -2656,6 +2671,7 @@ export async function checkPlaybookTriggers(
             const runRes = await tx.execute(sql`
               SELECT COUNT(*)::int AS n FROM soar_playbook_executions
               WHERE playbook_id = ${playbook.id} AND status = 'running'
+                AND tenant_id IS NOT DISTINCT FROM ${tenantId}
                 AND started_at >= NOW() - INTERVAL '6 hours'
             `);
             const running = Number((runRes as any).rows?.[0]?.n ?? 0);
@@ -2805,11 +2821,14 @@ export async function playbookCooldownActive(
   playbookId: string,
   cooldownMinutes: number | null | undefined,
   executor: { execute: (q: any) => Promise<any> } = db,
+  /** Count only the runs in this tenant (phase 2b: an inherited playbook's throttle is per tenant it runs in). Omitted: every run. */
+  tenantId?: string | null,
 ): Promise<boolean> {
   if (!cooldownMinutes || cooldownMinutes <= 0) return false;
   const coolRes = await executor.execute(sql`
     SELECT MAX(created_at) AS last_exec FROM soar_playbook_executions
     WHERE playbook_id = ${playbookId}
+      ${tenantId !== undefined ? sql`AND tenant_id IS NOT DISTINCT FROM ${tenantId}` : sql``}
       AND status IN ('waiting_approval', 'approved', 'running', 'completed', 'completed_with_errors', 'failed', 'cancelled')
   `);
   const lastExec = (coolRes as any).rows?.[0]?.last_exec;

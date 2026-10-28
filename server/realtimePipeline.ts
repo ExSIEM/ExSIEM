@@ -4085,7 +4085,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
             suppressionRuleName: matchedRule.name,
             tenantId,
           });
-          recordSuppressionHit(matchedRule.id, tenantId);
+          recordSuppressionHit(matchedRule.id, matchedRule.tenantId); // on the rule's OWN row — an inherited rule's owner, not the event's tenant (phase 2b)
           return;
         }
       }

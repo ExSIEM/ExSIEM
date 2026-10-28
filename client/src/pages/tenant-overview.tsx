@@ -32,6 +32,7 @@ import {
   initialCollapsed, layoutTenantGraph, visibleTenantNodes,
   type HierarchyNodeView, type TenantHierarchyData,
 } from "@/components/tenants/TenantHierarchyViews";
+import { PROPAGATED_CONTENT_KINDS, PROPAGATED_CONTENT_LABEL } from "@shared/tenantHierarchy";
 
 const QUERY_KEY = ["/api/tenant-hierarchy"];
 const TOP_LEVEL = "__top_level__";
@@ -179,6 +180,37 @@ function DetailsPanel({ node, data, byId, onSelect, onPatch, onSetParent, onClea
                 {node.propagation.rulesOptedOut > 0 && <>, opted out of <span data-testid="details-rules-opted-out">{node.propagation.rulesOptedOut}</span></>}.
               </p>
             )}
+            {/* Phase 2b: the same three numbers for every kind that propagates, in one table. Agent policies
+                are per agent group with no tenant-level default, so they have no row. */}
+            {node.propagation.types && (
+              <table className="mt-2 w-full text-xs" data-testid="details-propagation-types">
+                <thead>
+                  <tr className="text-muted-foreground">
+                    <th className="py-0.5 text-left font-medium">Kind</th>
+                    <th className="py-0.5 text-right font-medium">Propagated</th>
+                    <th className="py-0.5 text-right font-medium">Inherited</th>
+                    <th className="py-0.5 text-right font-medium">Opted out</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {PROPAGATED_CONTENT_KINDS.map((kind) => {
+                    const c = node.propagation!.types[kind];
+                    return (
+                      <tr key={kind} data-testid={`details-propagation-${kind}`}>
+                        <td className="py-0.5 capitalize">{PROPAGATED_CONTENT_LABEL[kind].plural}</td>
+                        <td className="py-0.5 text-right tabular-nums" data-testid={`details-${kind}-propagated`}>{c?.propagated ?? 0}</td>
+                        <td className="py-0.5 text-right tabular-nums" data-testid={`details-${kind}-inherited`}>{c?.inherited ?? 0}</td>
+                        <td className="py-0.5 text-right tabular-nums" data-testid={`details-${kind}-opted-out`}>{c?.optedOut ?? 0}</td>
+                      </tr>
+                    );
+                  })}
+                  <tr className="text-muted-foreground" data-testid="details-propagation-policies">
+                    <td className="py-0.5">Agent policies</td>
+                    <td className="py-0.5 text-right" colSpan={3}>not a tenant-level object: an agent's config is its group's template under its own overrides</td>
+                  </tr>
+                </tbody>
+              </table>
+            )}
           </div>
         )}
 
@@ -192,7 +224,7 @@ function DetailsPanel({ node, data, byId, onSelect, onPatch, onSetParent, onClea
             )}
             <div className="divide-y divide-border">
               <SwitchRow id="switch-propagation" label="Policy propagation from parent"
-                help="In effect now for detection rules: rules a tenant above marks as applying to child tenants are evaluated here from the parent's own row, and their alerts land in this tenant. Off cuts everything below this link."
+                help="In effect now for detection rules, suppression rules, saved searches, SOAR playbooks and custom parsers: what a tenant above marks as applying to child tenants is in force here from the parent's own row — rules alert here, suppressions silence here, playbooks run here with this tenant's connectors, parsers parse this tenant's events, saved searches run here on demand. Off cuts everything below this link."
                 checked={link.policyPropagationEnabled} disabled={!editable}
                 onChange={(v) => onPatch(node.id, { policyPropagationEnabled: v })} />
               <SwitchRow id="switch-aggregation" label="Detection aggregation to parent"

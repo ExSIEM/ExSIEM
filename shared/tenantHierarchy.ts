@@ -292,7 +292,7 @@ export interface HierarchyNodeView {
     /** Open + investigating offenses in this tenant. */
     openOffenses: number;
   };
-  /** Policy propagation, as it stands for this tenant (phase 2). Absent on a partial view. */
+  /** Policy propagation, as it stands for this tenant (phase 2 / 2b). Absent on a partial view. */
   propagation?: {
     /** Rules this tenant marks as applying to its children (enabled). */
     rulesPropagated: number;
@@ -300,8 +300,38 @@ export interface HierarchyNodeView {
     rulesInherited: number;
     /** Of those, the ones this tenant has opted out of (where the owner allows it). */
     rulesOptedOut: number;
+    /**
+     * The same three numbers per content type that propagates (phase 2b):
+     * detection rules again under `rules`, then alert suppression rules,
+     * saved searches, SOAR playbooks and custom parsers. Agent policies are
+     * not a tenant-level object (an agent's config is its group's template
+     * under its own overrides), so they have no entry.
+     */
+    types: Record<PropagatedContentKind, PropagationTypeCounts>;
   };
 }
+
+/** The content kinds the hierarchy propagates, in the order the overview lists them. */
+export const PROPAGATED_CONTENT_KINDS = ["rules", "suppressions", "savedSearches", "playbooks", "parsers"] as const;
+export type PropagatedContentKind = (typeof PROPAGATED_CONTENT_KINDS)[number];
+
+export interface PropagationTypeCounts {
+  /** Enabled items this tenant marks as applying to its children. */
+  propagated: number;
+  /** Enabled items from above that reach this tenant through propagation-enabled links. */
+  inherited: number;
+  /** Of those, the ones this tenant has opted out of (where the owner allows it). */
+  optedOut: number;
+}
+
+/** What each kind is called on a page. */
+export const PROPAGATED_CONTENT_LABEL: Record<PropagatedContentKind, { singular: string; plural: string }> = {
+  rules: { singular: "detection rule", plural: "detection rules" },
+  suppressions: { singular: "suppression rule", plural: "suppression rules" },
+  savedSearches: { singular: "saved search", plural: "saved searches" },
+  playbooks: { singular: "SOAR playbook", plural: "SOAR playbooks" },
+  parsers: { singular: "custom parser", plural: "custom parsers" },
+};
 
 export interface HierarchyCounts {
   /** Every tenant in the view. */

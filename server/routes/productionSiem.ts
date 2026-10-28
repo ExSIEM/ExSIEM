@@ -6458,19 +6458,18 @@ router.get("/compliance/coverage-matrix", isAuthenticated, requireAnalyst, enfor
 // ===== TASK 3: ALERT SUPPRESSION RULE ENGINE =====
 
 import {
-  getSuppressionRules, createSuppressionRule, suggestSuppressionRule,
+  createSuppressionRule, suggestSuppressionRule,
   suggestSuppressionRulesFromHistory, isSuppressionField, SUPPRESSION_ALERT_FIELDS } from "../suppressionEngine";
+import { findSuppressionRuleForTenant, suppressionListResponse } from "../inheritedSuppressionRules";
 import { registerTuningRoutes } from "../tuningRoutes";
 import { registerSuppressionRuleRoutes } from "./suppressionRuleRoutes";
 import { recordSuppressionOrigin } from "../suppressionOrigin";
 registerTuningRoutes(router);   // POST /offenses/:id/tuning-proposals — server/tuningRoutes.ts
 
-// GET /api/siem/suppression-rules — list rules
+// GET /api/siem/suppression-rules — the tenant's rules, then the inherited ones it may see (phase 2b), and `scope`
 router.get("/suppression-rules", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
-    const rules = await getSuppressionRules(tenantId);
-    res.json({ rules });
+    res.json(await suppressionListResponse((req as any).tenantId));
   } catch (err: any) {
     siemLog.error(`List suppression rules error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to fetch suppression rules" });
@@ -6545,6 +6544,7 @@ router.post("/suppression-rules", isAuthenticated, requireContentDev, enforceTen
       createdBy: userId,
       isActive: true,
       expiresAt: expiresAt ? new Date(expiresAt) : undefined,
+      appliesToChildren: req.body.appliesToChildren === true, childMayDisable: req.body.childMayDisable === true, // phase 2b
     });
 
     // Tuned from a case or an offense? Say so on the object itself — the rule's
@@ -6721,7 +6721,7 @@ router.get("/suppression-rules/:id", isAuthenticated, enforceTenantIsolation, as
   try {
     const tenantId = requestTenantId(req);
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
-    const rule = (await getSuppressionRules(tenantId)).find((r) => r.id === req.params.id);
+    const rule = await findSuppressionRuleForTenant(tenantId, req.params.id); // own, or inherited and visible (read-only)
     if (!rule) return res.status(404).json({ error: "Suppression rule not found" });
     res.json(rule);
   } catch (error: any) {

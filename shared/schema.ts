@@ -184,6 +184,15 @@ export const customParsers = pgTable("custom_parsers", {
   // Override: if set, replaces a built-in parser instead of adding a new one
   overridesBuiltIn: text("overrides_built_in"),    // e.g., "fortigate" to replace the built-in Fortinet parser
 
+  // Policy propagation (tenant hierarchy, phase 2b). A tenant-owned parser with
+  // appliesToChildren is compiled ONCE and placed in the bucket of every tenant
+  // below its owner whose link path has policy propagation on at every link —
+  // the same compiled object, never a copy. A NULL-tenant parser is already
+  // global to every tenant; the flags mean nothing on it. childMayDisable lets
+  // a child opt out (tenant_content_opt_outs, content_type "custom_parser").
+  appliesToChildren: boolean("applies_to_children").notNull().default(false),
+  childMayDisable: boolean("child_may_disable").notNull().default(false),
+
   // Stats
   matchCount: integer("match_count").default(0),
   lastMatchAt: timestamp("last_match_at"),
@@ -4248,10 +4257,12 @@ export type TenantParentLink = typeof tenantParentLinks.$inferSelect;
 // hierarchy, phase 2 — migrations/0042). One table for every content type
 // that propagates: contentType names the kind ("correlation_rule" today),
 // contentId the row. Written only when the owner allows it for that content
-// (correlation_rules.child_may_disable) and honoured only while it does; no
-// foreign key to the content row because the id column is shared across
-// types — the content's delete route removes its opt-outs, and the engine
-// ignores one whose content is gone.
+// (the row's child_may_disable) and honoured only while it does; no foreign
+// key to the content row because the id column is shared across types —
+// "correlation_rule", "suppression_rule", "saved_search", "soar_playbook" and
+// "custom_parser" (server/inheritedContent.ts CONTENT_TYPES) — the content's
+// delete route removes its opt-outs, and each engine ignores one whose
+// content is gone.
 export const tenantContentOptOuts = pgTable("tenant_content_opt_outs", {
   tenantId: varchar("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
   contentType: text("content_type").notNull(),
@@ -4494,6 +4505,17 @@ export const soarPlaybooks = pgTable("soar_playbooks", {
   // A boot ADD COLUMN IF NOT EXISTS in server/index.ts backfills existing DBs.
   icon: text("icon"),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  // Policy propagation (tenant hierarchy, phase 2b). A tenant-owned playbook
+  // with appliesToChildren is matched by the trigger sweep of every tenant
+  // below its owner whose link path has policy propagation on at every link,
+  // and RUNS THERE: the execution is recorded against the child, and every
+  // step resolves its connectors (firewall, EDR, ticketing, notifications)
+  // from the child's own integrations — never the owner's. The row stays ONE
+  // row owned by the parent; its counters add up the runs across the estate.
+  // A NULL tenantId still means a platform playbook, which is a different
+  // thing. childMayDisable lets a child opt out ("soar_playbook").
+  appliesToChildren: boolean("applies_to_children").notNull().default(false),
+  childMayDisable: boolean("child_may_disable").notNull().default(false),
   createdBy: varchar("created_by").references(() => users.id),
   lastModifiedBy: varchar("last_modified_by").references(() => users.id),
   executionCount: integer("execution_count").default(0),
@@ -5641,6 +5663,15 @@ export const savedSearches = pgTable("saved_searches", {
   alertSeverity: text("alert_severity").default("medium").notNull(),
   alertMinResults: integer("alert_min_results").default(1).notNull(),
   tags: text("tags").array().default(sql`ARRAY[]::text[]`),
+  // Policy propagation (tenant hierarchy, phase 2b). A saved search with
+  // appliesToChildren is listed read-only in every tenant below its owner
+  // whose link path has policy propagation on at every link (and parent
+  // visible to child on, for it to be listed), and can be RUN there on demand
+  // over the child's own events — from this one row, never a copy. Its
+  // schedule, alerting and result cache stay with the owner's tenant.
+  // childMayDisable lets a child opt out ("saved_search").
+  appliesToChildren: boolean("applies_to_children").notNull().default(false),
+  childMayDisable: boolean("child_may_disable").notNull().default(false),
   createdBy: varchar("created_by"),
   runCount: integer("run_count").default(0).notNull(),
   lastRunAt: timestamp("last_run_at"),

@@ -15,6 +15,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
+import { InheritedBadge, OptOutButton, PropagatedBadge, PropagationSwitches, usePropagationScope } from "@/components/tenants/PropagationControls";
 import { copyText } from "@/lib/copyText";
 import { useDropzone } from "react-dropzone";
 import { useRole } from "@/hooks/useRole";
@@ -2608,6 +2609,9 @@ function CustomParsersSection() {
   // B47-P2-02: deliberate global authoring — superadmin only, explicit
   // acknowledgement, and the server enforces both again.
   const [globalScope, setGlobalScope] = useState(false);
+  // Policy propagation (tenant hierarchy, phase 2b): the two switches an owner sets, offered only where the workspace has tenants below it.
+  const [propagation, setPropagation] = useState({ appliesToChildren: false, childMayDisable: false });
+  const { hasDescendants } = usePropagationScope();
   const [formData, setFormData] = useState({
     name: "", description: "", priority: 100, detectRegex: "", detectContains: "",
     defaultSource: "", defaultCategory: "", defaultLevel: "info",
@@ -2646,6 +2650,18 @@ function CustomParsersSection() {
       toast({ title: "Parser deleted" });
     },
     onError: (e: any) => toast({ title: "Failed", description: e?.message || "Failed to delete parser", variant: "destructive" }),
+  });
+
+  // A child's opt-out of an inherited parser (where the owner allows it).
+  const optOutMutation = useMutation({
+    mutationFn: ({ id, optOut }: { id: string; optOut: boolean }) =>
+      apiJson(`/api/custom-parsers/${id}/opt-out`, optOut ? "POST" : "DELETE", optOut ? { reason: "opted out from the parsers page" } : undefined),
+    onSuccess: (_d, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ["/api/custom-parsers"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/custom-parsers/stats"] });
+      toast({ title: vars.optOut ? "Opted out" : "Opted back in", description: vars.optOut ? "This inherited parser stops parsing your tenant's events at the engine's next refresh (within a minute)." : "This inherited parser parses your tenant's events again at the engine's next refresh." });
+    },
+    onError: (e: any) => toast({ title: "Failed", description: e?.message || "Could not change the opt-out", variant: "destructive" }),
   });
 
   const testMutation = useMutation({
@@ -2708,6 +2724,7 @@ function CustomParsersSection() {
     setTestResult(null);
     setTestLines("");
     setGlobalScope(false);
+    setPropagation({ appliesToChildren: false, childMayDisable: false });
     setAiHint("");
     setAiRefineText("");
     setAiResult(null);
@@ -2724,7 +2741,7 @@ function CustomParsersSection() {
         ...(aiExtras.timestampFormat ? { timestampFormat: aiExtras.timestampFormat } : {}),
         // Global scope requires the explicit acknowledgement; the server
         // re-checks superadmin + confirmGlobal regardless.
-        ...(globalScope ? { scope: "global", confirmGlobal: true } : {}),
+        ...(globalScope ? { scope: "global", confirmGlobal: true } : propagation),
       });
     } catch {
       toast({ title: "Invalid JSON in field rules", variant: "destructive" });
@@ -2799,6 +2816,9 @@ function CustomParsersSection() {
                   {stats.tenantParserCount} custom parser{stats.tenantParserCount === 1 ? "" : "s"} active for this tenant
                   {stats.effectiveGlobalParserCount > 0 && (
                     <>, {stats.effectiveGlobalParserCount} platform-global parser{stats.effectiveGlobalParserCount === 1 ? " also applies" : "s also apply"}</>
+                  )}
+                  {(stats.inheritedParserCount ?? 0) > 0 && (
+                    <span data-testid="text-parsers-inherited">, {stats.inheritedParserCount} inherited from the parent tenant also appl{stats.inheritedParserCount === 1 ? "ies" : "y"}</span>
                   )}.
                 </>
               ) : stats?.scope === "platform" ? (
@@ -2879,6 +2899,9 @@ function CustomParsersSection() {
             </div>
             <div><label className="text-sm font-medium">Field Extraction Rules (JSON)</label><Textarea rows={6} value={formData.fieldRules} onChange={e => setFormData(f => ({...f, fieldRules: e.target.value}))} className="font-mono text-xs" /></div>
             <div><label className="text-sm font-medium">Sample Log Lines (for live test)</label><Textarea rows={3} value={testLines} onChange={e => setTestLines(e.target.value)} placeholder="Paste sample log lines here, one per line" className="font-mono text-xs" /></div>
+            {hasDescendants && !globalScope && (
+              <PropagationSwitches kind="parser" value={propagation} onChange={setPropagation} />
+            )}
             {isSuperAdmin && (
               <div className={`border rounded-md p-3 ${globalScope ? "border-amber-500 bg-amber-500/5" : ""}`}>
                 <label className="flex items-start gap-2 text-sm cursor-pointer">
@@ -2936,12 +2959,20 @@ function CustomParsersSection() {
                     </Badge>
                   )}
                   {p.isEnabled === false && <Badge variant="secondary" className="ml-2 text-xs">Disabled</Badge>}
+                  {p.inherited && <span className="ml-2 inline-flex gap-1"><InheritedBadge id={p.id} from={p.inheritedFrom} optedOut={p.optedOut} kind="parser" /></span>}
+                  {!p.inherited && p.appliesToChildren && <span className="ml-2"><PropagatedBadge id={p.id} reaches={p.inheritedBy} optOutCount={p.optOutCount} childMayDisable={p.childMayDisable} /></span>}
                   <p className="text-xs text-muted-foreground font-mono mt-1">detect: {p.detectRegex?.substring(0, 60)}</p>
                   {p.matchCount > 0 && <p className="text-xs text-green-600 mt-0.5">{p.matchCount} matches</p>}
                 </div>
                 {/* Global rows are superadmin-managed; tenants see them (they run
-                    on their stream) but cannot delete them. */}
-                {(p.tenantId != null || isSuperAdmin) && (
+                    on their stream) but cannot delete them. An inherited row is the
+                    parent's: read-only here, with an opt-out where the parent allows it. */}
+                {p.inherited ? (
+                  <div className="inline-flex items-center gap-2" data-testid={`row-readonly-${p.id}`}>
+                    <span className="text-xs text-muted-foreground">Read-only</span>
+                    {p.childMayDisable && <OptOutButton id={p.id} optedOut={p.optedOut === true} pending={optOutMutation.isPending} onToggle={(optOut) => optOutMutation.mutate({ id: p.id, optOut })} />}
+                  </div>
+                ) : (p.tenantId != null || isSuperAdmin) && (
                 <Button size="sm" variant="ghost" aria-label={`Delete parser ${p.id}`} onClick={() => { if (confirm(p.tenantId == null ? "Delete this PLATFORM-GLOBAL parser? It runs for every tenant." : "Delete this parser?")) deleteMutation.mutate(p.id); }} disabled={deleteMutation.isPending && deleteMutation.variables === p.id}>
                   <Trash2 className="h-4 w-4 text-red-500" />
                 </Button>

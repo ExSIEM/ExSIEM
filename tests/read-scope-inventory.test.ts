@@ -112,6 +112,7 @@ const UNCLASSIFIED_BASELINE: Record<string, string> = {
   "/api/tenant-hierarchy/tree": "Session-only (API keys refused): the same estate, nested.",
   "/api/tenant-hierarchy/switchable": "Session-only (API keys refused): what the caller's own tenant switcher offers.",
   "/api/tenant-hierarchy/aggregation-scope": "Session-only (API keys refused): which tenants aggregate to the caller's home tenant.",
+  "/api/tenant-hierarchy/propagation": "Session-only (API keys refused): the caller's workspace's own place in policy propagation — counts of what it propagates and inherits, per kind.",
 };
 
 // ── The inventory ───────────────────────────────────────────────────────────

@@ -94,7 +94,8 @@ async function main() {
 
     // Disclosure check: the tenant shape must not carry process-wide metadata —
     // no override names, no compiled-parser lists, nothing beyond the counts.
-    const allowed = new Set(["tenantId", "tenantParserCount", "effectiveGlobalParserCount", "effectiveParserCount", "lastRefresh"]);
+    // inheritedParserCount (tenant hierarchy, phase 2b) is a COUNT of parsers inherited from the tenants above — never their names.
+    const allowed = new Set(["tenantId", "tenantParserCount", "effectiveGlobalParserCount", "inheritedParserCount", "effectiveParserCount", "lastRefresh"]);
     const extraKeys = Object.keys(b).filter((k) => !allowed.has(k));
     ok(extraKeys.length === 0, `tenant stats expose only scoped counts (extra keys: ${extraKeys.join(",") || "none"})`);
     ok(!("overrides" in (b as any)) && !("loaded" in (b as any)),

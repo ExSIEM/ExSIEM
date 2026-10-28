@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { NumberInput } from "@/components/ui/number-input";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ComboboxInput } from "@/components/ui/combobox-input";
 import {
@@ -24,6 +25,7 @@ import {
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { RoleGuard, ContentDevOnly } from "@/components/RoleGuard";
 import { formatDate, formatDateTime } from "@/lib/clock";
+import { InheritedBadge, OptOutButton, PropagatedBadge, PropagationSwitches, usePropagationScope } from "@/components/tenants/PropagationControls";
 
 interface SuppressionCondition {
   field: string;
@@ -46,6 +48,17 @@ interface SuppressionRule {
   isActive: boolean;
   createdBy?: string;
   createdAt: string;
+  // Policy propagation (tenant hierarchy, phase 2b). A rule this tenant owns
+  // can apply to the tenants below it and let them opt out; a row inherited
+  // from above arrives read-only, marked with the owner's NAME.
+  appliesToChildren?: boolean;
+  childMayDisable?: boolean;
+  inherited?: boolean;
+  inheritedFrom?: string | null;
+  readOnly?: boolean;
+  optedOut?: boolean;
+  inheritedBy?: number;
+  optOutCount?: number;
 }
 
 /** 30 days: a suppression should lapse unless someone decides otherwise. 0 = permanent, chosen on purpose. */
@@ -102,6 +115,8 @@ const defaultForm = () => ({
   suppressDurationMinutes: DEFAULT_SUPPRESSION_MINUTES,
   reason: "",
   conditions: [defaultCondition()],
+  appliesToChildren: false,
+  childMayDisable: false,
 });
 
 export default function SuppressionRules() {
@@ -112,9 +127,11 @@ export default function SuppressionRules() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data, isLoading, isError: suppressionError } = useQuery<{ rules: SuppressionRule[] }>({
+  const { data, isLoading, isError: suppressionError } = useQuery<{ rules: SuppressionRule[]; scope?: { descendants: number; inherited: number; inheritedVisible: boolean } }>({
     queryKey: ["/api/siem/suppression-rules"],
   });
+  // The propagation switches are offered only where they can reach something.
+  const { hasDescendants } = usePropagationScope();
 
   const rules: SuppressionRule[] = data?.rules ?? [];
   const activeRules = rules.filter((r) => { const k = suppressionStatus(r).kind; return k === "expiring" || k === "permanent"; }).length;
@@ -147,15 +164,27 @@ export default function SuppressionRules() {
 
   // Expiry and enable/disable without recreating the rule (PATCH /suppression-rules/:id).
   const patchMutation = useMutation({
-    mutationFn: ({ id, body }: { id: string; body: { expiresAt?: string | null; isActive?: boolean } }) =>
+    mutationFn: ({ id, body }: { id: string; body: { expiresAt?: string | null; isActive?: boolean; appliesToChildren?: boolean; childMayDisable?: boolean } }) =>
       apiJson(`/api/siem/suppression-rules/${id}`, "PATCH", body),
     onSuccess: (_d, vars) => {
       void queryClient.invalidateQueries({ queryKey: ["/api/siem/suppression-rules"] });
-      toast({ title: vars.body.isActive === false ? "Rule disabled" : vars.body.isActive === true ? "Rule enabled" : "Expiry updated" });
+      toast({ title: vars.body.isActive === false ? "Rule disabled" : vars.body.isActive === true ? "Rule enabled"
+        : vars.body.appliesToChildren !== undefined || vars.body.childMayDisable !== undefined ? "Child tenants updated" : "Expiry updated" });
     },
     onError: (e: any) => {
       toast({ title: "Error", description: e?.message || "Failed to update rule.", variant: "destructive" });
     },
+  });
+  // A child's opt-out of an inherited rule (where the owner allows it): the
+  // engine stops applying that rule to THIS tenant at its next refresh.
+  const optOutMutation = useMutation({
+    mutationFn: async ({ id, optOut }: { id: string; optOut: boolean }) =>
+      apiJson(`/api/siem/suppression-rules/${id}/opt-out`, optOut ? "POST" : "DELETE", optOut ? { reason: "opted out from the suppression rules page" } : undefined),
+    onSuccess: (_d, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ["/api/siem/suppression-rules"] });
+      toast({ title: vars.optOut ? "Opted out" : "Opted back in", description: vars.optOut ? "This inherited rule stops suppressing alerts in your tenant at the engine's next refresh (within a minute)." : "This inherited rule suppresses alerts in your tenant again at the engine's next refresh." });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e?.message || "Could not change the opt-out.", variant: "destructive" }),
   });
   const expiryFor = (key: string): string | null => {
     const c = EXPIRY_CHOICES.find((x) => x.key === key);
@@ -209,6 +238,8 @@ export default function SuppressionRules() {
       conditions: (suggestion.conditions ?? [defaultCondition()]).map(
         (c: SuppressionCondition) => ({ ...c, _key: c._key ?? nextConditionKey() }),
       ),
+      appliesToChildren: false,
+      childMayDisable: false,
     });
     setIsSuggestOpen(false);
     setIsCreateOpen(true);
@@ -343,6 +374,13 @@ export default function SuppressionRules() {
                             {rule.description && (
                               <p className="text-xs text-gray-500 dark:text-gray-400 truncate max-w-xs">{rule.description}</p>
                             )}
+                            {(rule.inherited || rule.appliesToChildren) && (
+                              <div className="mt-1 flex flex-wrap gap-1">
+                                {rule.inherited
+                                  ? <InheritedBadge id={rule.id} from={rule.inheritedFrom} optedOut={rule.optedOut} kind="suppression" />
+                                  : <PropagatedBadge id={rule.id} reaches={rule.inheritedBy} optOutCount={rule.optOutCount} childMayDisable={rule.childMayDisable} />}
+                              </div>
+                            )}
                           </div>
                         </TableCell>
                         <TableCell>
@@ -360,7 +398,8 @@ export default function SuppressionRules() {
                           {rule.expiresAt ? fmtWhen(rule.expiresAt) : "never"}
                         </TableCell>
                         <TableCell>
-                          <span className="font-mono">{rule.hitCount ?? 0}</span>
+                          {/* An inherited rule's hits are counted on the owner's row, for the whole estate: not this tenant's number. */}
+                          <span className="font-mono">{rule.inherited ? "—" : rule.hitCount ?? 0}</span>
                         </TableCell>
                         <TableCell className="text-sm text-gray-500 dark:text-gray-400" data-testid={`suppression-last-hit-${rule.id}`}>
                           {fmtWhen(rule.lastHitAt)}
@@ -372,8 +411,34 @@ export default function SuppressionRules() {
                           {formatDate(rule.createdAt)}
                         </TableCell>
                         <TableCell className="text-right">
+                          {rule.inherited ? (
+                            // Read-only here: the parent edits it, once, for every tenant it reaches.
+                            <div className="inline-flex items-center gap-2" data-testid={`row-readonly-${rule.id}`}>
+                              <span className="text-xs text-muted-foreground">Read-only</span>
+                              {rule.childMayDisable && (
+                                <ContentDevOnly>
+                                  <OptOutButton id={rule.id} optedOut={rule.optedOut === true} pending={optOutMutation.isPending} onToggle={(optOut) => optOutMutation.mutate({ id: rule.id, optOut })} />
+                                </ContentDevOnly>
+                              )}
+                            </div>
+                          ) : (
                           <ContentDevOnly>
                             <div className="inline-flex items-center gap-1">
+                            {/* The owner's two propagation switches, inline (the rule has no edit dialog): offered only where the workspace has tenants below it. */}
+                            {hasDescendants && (
+                              <div className="mr-2 inline-flex flex-col items-end gap-1 text-xs" data-testid={`row-propagation-${rule.id}`}>
+                                <label className="inline-flex items-center gap-1.5 cursor-pointer" title="In force for every tenant below this one whose links have policy propagation on — from this one rule">
+                                  <Switch checked={rule.appliesToChildren === true} data-testid={`switch-applies-to-children-${rule.id}`}
+                                    onCheckedChange={(v) => patchMutation.mutate({ id: rule.id, body: { appliesToChildren: v, ...(v ? {} : { childMayDisable: false }) } })} />
+                                  <span>Applies to child tenants</span>
+                                </label>
+                                <label className="inline-flex items-center gap-1.5 cursor-pointer" title="Lets a child tenant opt out of this rule for itself">
+                                  <Switch checked={rule.childMayDisable === true} disabled={rule.appliesToChildren !== true} data-testid={`switch-child-may-disable-${rule.id}`}
+                                    onCheckedChange={(v) => patchMutation.mutate({ id: rule.id, body: { childMayDisable: v } })} />
+                                  <span>Children may disable it</span>
+                                </label>
+                              </div>
+                            )}
                             <Select onValueChange={(k) => patchMutation.mutate({ id: rule.id, body: { expiresAt: expiryFor(k) } })}>
                               <SelectTrigger className="h-8 w-36 text-xs" data-testid={`select-suppression-expiry-${rule.id}`} aria-label="Change expiry">
                                 <SelectValue placeholder="Set expiry…" />
@@ -408,6 +473,7 @@ export default function SuppressionRules() {
                             </Button>
                             </div>
                           </ContentDevOnly>
+                          )}
                         </TableCell>
                       </TableRow>
                     ))}
@@ -560,6 +626,11 @@ export default function SuppressionRules() {
                   );
                 })}
               </div>
+
+              {hasDescendants && (
+                <PropagationSwitches kind="suppression" value={{ appliesToChildren: formData.appliesToChildren, childMayDisable: formData.childMayDisable }}
+                  onChange={(next) => setFormData((p) => ({ ...p, ...next }))} />
+              )}
 
               <DialogFooter>
                 <Button
