@@ -13,7 +13,7 @@ import { db } from "../db";
 import { requireAnalyst, requireContentDev } from "../rbac";
 import { apiLimiter, assertTenantAccess, enforceTenantIsolation } from "../security";
 import { storage } from "../storage";
-import { insertUebaAnomalySchema, insertUebaRiskRuleSchema, insertUebaUserProfileSchema, securityLogs, uebaAnomalies, uebaRiskRules, uebaUserProfiles } from "@shared/schema";
+import { insertUebaAnomalySchema, insertUebaRiskRuleSchema, insertUebaUserProfileSchema, partialForPatch, securityLogs, uebaAnomalies, uebaRiskRules, uebaUserProfiles } from "@shared/schema";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { createChildLogger } from "../logger";
 
@@ -153,7 +153,7 @@ app.patch("/api/ueba/user-profiles/:id", apiLimiter, isAuthenticated, requireAna
     const existing = await storage.getUebaUserProfile(req.params.id);
     if (!existing) return res.status(404).json({ message: "User profile not found" });
     if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
-    const updateData = insertUebaUserProfileSchema.partial().omit({ tenantId: true }).parse(req.body);
+    const updateData = partialForPatch(insertUebaUserProfileSchema).omit({ tenantId: true }).parse(req.body);
     const profile = await storage.updateUebaUserProfile(req.params.id, updateData);
     res.json(profile);
   } catch (error: any) {
@@ -259,7 +259,7 @@ app.patch("/api/ueba/anomalies/:id", apiLimiter, isAuthenticated, requireAnalyst
       .from(uebaAnomalies).where(eq(uebaAnomalies.id, req.params.id)).limit(1);
     if (!existing) return res.status(404).json({ message: "Anomaly not found" });
     if (!assertTenantAccess(req, res, (existing as any).tenantId, "Anomaly")) return;
-    const updateData = insertUebaAnomalySchema.partial().omit({ tenantId: true }).parse(req.body);
+    const updateData = partialForPatch(insertUebaAnomalySchema).omit({ tenantId: true }).parse(req.body);
     const anomaly = await storage.updateUebaAnomaly(req.params.id, updateData);
     // The list GET above serves a 15-second cache; the page invalidates and
     // refetches right after this answer, and was answered with the row's OLD
@@ -378,7 +378,7 @@ app.patch("/api/ueba/risk-rules/:id", apiLimiter, isAuthenticated, requireConten
     // consumer clamps/normalizes at read time, so impact is low — but validating
     // here keeps create and update symmetric and turns a would-be 500 into a 400.
     const { tenantId: _, createdBy: _cb, ...rawUpdate } = req.body;
-    const _updateParsed = insertUebaRiskRuleSchema.partial().safeParse(rawUpdate);
+    const _updateParsed = partialForPatch(insertUebaRiskRuleSchema).safeParse(rawUpdate);
     if (!_updateParsed.success) return res.status(400).json({ message: "Validation failed", details: _updateParsed.error.issues });
     const rule = await storage.updateUebaRiskRule(req.params.id, _updateParsed.data);
     res.json(rule);

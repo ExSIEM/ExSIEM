@@ -5467,7 +5467,7 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 366. Offense-note PATCH must persist the full editable field set, not just content/isPrivate ─
 {
   const rt = readRouteSource();
-  ok(/insertOffenseNoteSchema\.pick\(\{[\s\S]{0,160}noteType: true, priority: true, tags: true,[\s\S]{0,60}aiAccessible: true,[\s\S]{0,20}\}\)\.partial\(\)/.test(rt),
+  ok(/partialForPatch\(insertOffenseNoteSchema\.pick\(\{[\s\S]{0,160}noteType: true, priority: true, tags: true,[\s\S]{0,60}aiAccessible: true,[\s\S]{0,20}\}\)\)/.test(rt),
     "routes PATCH /api/offense-notes/:id: must partial-validate+apply title/noteType/priority/tags/aiAccessible, not silently drop them");
 }
 
@@ -5768,7 +5768,7 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 389. Credential-breach PATCH must validate/whitelist the body (no raw spread) ─
 {
   const rt = readRouteSource();
-  ok(/insertCredentialBreachSchema\.partial\(\)\.omit\(\{ tenantId: true \}\)\.safeParse\(req\.body\)/.test(rt),
+  ok(/partialForPatch\(insertCredentialBreachSchema\)\.omit\(\{ tenantId: true \}\)\.safeParse\(req\.body\)/.test(rt),
     "routes PATCH /api/credential-breaches/:id: must partial-validate the body, not spread req.body into the DB update");
 }
 
@@ -7146,14 +7146,14 @@ function goCaseWords(src: string, probe: string): string[] {
   // IOC type, breaking the live matcher which keys on the canonical group).
   const rt = stripComments(readRouteSource());
   // detection-rules PATCH: validate against the same schema as POST.
-  ok(/insertDetectionRuleSchema\.partial\(\)\.safeParse\(rawUpdate\)/.test(rt),
-    "routes PATCH /api/detection-rules: validates the body against insertDetectionRuleSchema.partial() (no off-enum severity/category/ruleType)");
+  ok(/partialForPatch\(insertDetectionRuleSchema\)\.safeParse\(rawUpdate\)/.test(rt),
+    "routes PATCH /api/detection-rules: validates the body against partialForPatch(insertDetectionRuleSchema) (no off-enum severity/category/ruleType)");
   // threat-rules PATCH: the row severity must pass VALID_SEVERITIES before write.
   ok(/const sev = req\.body\.severity\.toLowerCase\(\);\s*\n\s*if \(!VALID_SEVERITIES\.has\(sev\)\)/.test(rt),
     "routes PATCH /api/threat-rules: severity must pass VALID_SEVERITIES (maps to a real agent log level)");
   // iocs PATCH: canonicalize type + validate enums like POST.
-  ok(/normalizeIocType\(type\)/.test(rt) && /insertIocEntrySchema\.partial\(\)\.safeParse\(updateData\)/.test(rt),
-    "routes PATCH /api/iocs: canonicalizes type and validates type/threatLevel/tlp against insertIocEntrySchema.partial()");
+  ok(/normalizeIocType\(type\)/.test(rt) && /partialForPatch\(insertIocEntrySchema\)\.safeParse\(updateData\)/.test(rt),
+    "routes PATCH /api/iocs: canonicalizes type and validates type/threatLevel/tlp against partialForPatch(insertIocEntrySchema)");
   // The shared IOC normalizers must exist (one source for POST + PATCH).
   ok(/const normalizeIocType = /.test(rt) && /const normalizeIocValue = /.test(rt),
     "routes: IOC type/value normalizers are shared so POST and PATCH canonicalize identically");
@@ -16462,8 +16462,8 @@ function goCaseWords(src: string, probe: string): string[] {
 
   // ueba/risk-rules: POST ran insertUebaRiskRuleSchema; PATCH passed req.body
   // straight to .set() — a non-numeric riskScoreImpact (real NOT NULL) would 500.
-  ok(/insertUebaRiskRuleSchema\.partial\(\)\.safeParse\(rawUpdate\)/.test(rt),
-    "routes.ts: PATCH /api/ueba/risk-rules validates via insertUebaRiskRuleSchema.partial(), matching create");
+  ok(/partialForPatch\(insertUebaRiskRuleSchema\)\.safeParse\(rawUpdate\)/.test(rt),
+    "routes.ts: PATCH /api/ueba/risk-rules validates via partialForPatch(insertUebaRiskRuleSchema), matching create");
 }
 
 

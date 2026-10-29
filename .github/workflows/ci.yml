@@ -754,6 +754,8 @@ jobs:
         run: npx tsx tests/production-advisories-are-fixed-or-excepted.test.ts
       - name: 'GHSA-27r3-jxmh-p828 defence in depth: a compressed body''s decoder is listened to, detached and destroyed after the read (the body-parser 1.20.9 fix, kept applied from outside)'
         run: npx tsx tests/compressed-body-decoders-are-detached-after-the-read.test.ts
+      - name: A PATCH leaves the fields it does not name alone (zod 4 applies defaults under .partial(); every PATCH shape goes through partialForPatch)
+        run: npx tsx tests/a-patch-leaves-the-fields-it-does-not-name-alone.test.ts
       - name: Built-in parser corpus ReDoS gate (no catastrophic literals + hot-path length guards)
         run: npx tsx tests/parser-corpus-redos.test.ts
       - name: SSRF / DNS-rebinding guard on server-side fetches (pin resolved IP, refuse redirect/private)

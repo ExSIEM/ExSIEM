@@ -7,7 +7,7 @@ const entityLog = createChildLogger("entity");
 import { storage } from "./storage";
 import { db } from "./db";
 import { and, eq, ne } from "drizzle-orm";
-import { entitySightings } from "@shared/schema";
+import { entitySightings, partialForPatch } from "@shared/schema";
 import { z } from "zod";
 
 const router = Router();
@@ -40,7 +40,7 @@ const createConfigSchema = z.object({
   customPromptSuffix: z.string().optional(),
 });
 
-const updateConfigSchema = createConfigSchema.partial().strict();
+const updateConfigSchema = partialForPatch(createConfigSchema).strict();
 
 router.get("/entity-profiles", async (req: Request, res: Response) => {
   try {

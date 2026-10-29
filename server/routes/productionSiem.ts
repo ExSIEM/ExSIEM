@@ -86,7 +86,7 @@ import {
   insertAiTaskAssignmentSchema,
   insertDataFieldSchema,
   DATA_FIELD_CATEGORIES,
-  DATA_FIELD_DATA_TYPES
+  DATA_FIELD_DATA_TYPES, partialForPatch
 } from "@shared/schema";
 import { BUILT_IN_DATA_FIELDS, BUILT_IN_DATA_FIELD_COUNT } from "../dataFieldCatalog";
 import { discoverFieldsForTenant, discoveryMessage } from "../fieldDiscovery";
@@ -217,7 +217,7 @@ export const logSourceCreateSchema = z.object({
   }).optional().nullable(),
 });
 
-export const logSourceUpdateSchema = logSourceCreateSchema.partial().extend({
+export const logSourceUpdateSchema = partialForPatch(logSourceCreateSchema).extend({
   status: z.enum(['active', 'paused', 'error', 'configuring']).optional(),
 });
 
@@ -302,10 +302,10 @@ const correlationRuleSchema = z.object({
   childMayDisable: z.boolean().optional(),
 });
 
-// PATCH validates the nested object as .partial() too, so zod invents no
-// default (conditions: [], timeWindow: 300) for a key the client left out; the
-// route then merges what WAS sent into the stored object (mergeRuleLogicPatch).
-const correlationRulePatchSchema = correlationRuleSchema.partial().extend({ ruleLogic: ruleLogicSchema.partial().optional() });
+// PATCH validates the nested object with partialForPatch too (shared/zodPatch.ts; a plain
+// .partial() would apply every .default() on zod 4), so no default (conditions: [], timeWindow:
+// 300) is invented for a key the client left out; the route then merges what WAS sent (mergeRuleLogicPatch).
+const correlationRulePatchSchema = partialForPatch(correlationRuleSchema).extend({ ruleLogic: partialForPatch(ruleLogicSchema).optional() });
 
 const complianceReportSchema = z.object({
   name: z.string().min(1).max(255),
@@ -3372,7 +3372,7 @@ router.post("/compliance-reports", isAuthenticated, requireContentDev, enforceTe
 
 // PATCH /api/siem/compliance-reports/:id — name/description/schedule/recipients.
 // Recipients are admin-only: the scheduler mails the tenant's attestation to them.
-const compliancePatchSchema = complianceReportSchema.partial();
+const compliancePatchSchema = partialForPatch(complianceReportSchema);
 router.patch("/compliance-reports/:id", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = requestTenantId(req);
@@ -4061,7 +4061,7 @@ router.patch("/integrations/:id", isAuthenticated, requireAdmin, enforceTenantIs
       return res.status(400).json({ error: "Tenant context required" });
     }
     
-    const validation = integrationConnectorSchema.partial().safeParse(req.body);
+    const validation = partialForPatch(integrationConnectorSchema).safeParse(req.body);
     if (!validation.success) {
       return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
@@ -4209,7 +4209,7 @@ router.patch("/sla-configs/:id", isAuthenticated, requireAdmin, enforceTenantIso
     // Partial update — the SLA-config page's Edit dialog reuses the create form,
     // so accept any subset of the create schema. Without this route, "Update
     // Policy" fell through to POST and created a duplicate policy.
-    const validation = slaConfigSchema.partial().safeParse(req.body);
+    const validation = partialForPatch(slaConfigSchema).safeParse(req.body);
     if (!validation.success) {
       return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
@@ -5111,7 +5111,7 @@ router.patch("/ai-task-assignments/:id", isAuthenticated, requireAdmin, enforceT
     const tenantId = configTenantId(req);
     const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
 
-    const updates = insertAiTaskAssignmentSchema.partial().omit({ tenantId: true } as any).parse(req.body);
+    const updates = partialForPatch(insertAiTaskAssignmentSchema).omit({ tenantId: true } as any).parse(req.body);
     const assignment = await aiModelProvider.updateTaskAssignment(id, updates, tenantId);
     if (!assignment) {
       return res.status(404).json({ error: "Task assignment not found" });
@@ -5494,7 +5494,7 @@ router.patch("/data-fields/:id", isAuthenticated, requireContentDev, enforceTena
   try {
     const { id } = req.params;
     const tenantId = (req as any).tenantId;
-    const validatedData = dataFieldSchema.partial().parse(req.body);
+    const validatedData = partialForPatch(dataFieldSchema).parse(req.body);
 
     const [updated] = await db.update(dataFields)
       .set({

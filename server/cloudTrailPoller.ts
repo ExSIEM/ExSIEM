@@ -45,6 +45,7 @@
  */
 
 import crypto from "crypto";
+import { partialForPatch } from "@shared/schema";
 import { isIP } from "net";
 import { gunzipSync } from "zlib";
 import { Router, type Request, type Response, type Express } from "express";
@@ -2529,7 +2530,7 @@ const createSchema = z.object({
   extraConfig: z.record(z.string(), z.string()).optional(),
 }).strict();
 
-const updateSchema = createSchema.partial().strict();
+const updateSchema = partialForPatch(createSchema).strict();
 
 const router = Router();
 router.use(isAuthenticated);

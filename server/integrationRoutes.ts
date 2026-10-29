@@ -1,4 +1,5 @@
 import { isAuthenticated } from "./auth";
+import { partialForPatch } from "@shared/schema";
 import { requireAdmin } from "./rbac";
 import { Router, Request, Response } from 'express';
 import { createChildLogger } from "./logger";
@@ -204,7 +205,7 @@ router.patch('/:id', isAuthenticated, requireAdmin, async (req: Request, res: Re
     const tenantId = getTenantId(req);
     const { id } = req.params;
 
-    const updateSchema = createIntegrationSchema.partial();
+    const updateSchema = partialForPatch(createIntegrationSchema);
     const validation = updateSchema.safeParse(req.body);
     if (!validation.success) {
       return res.status(400).json({ error: 'Invalid request', details: validation.error.issues });

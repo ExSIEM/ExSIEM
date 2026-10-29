@@ -9,6 +9,8 @@ const bytea = customType<{ data: Buffer; driverData: Buffer }>({
 });
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
+import { partialForPatch } from "./zodPatch";
+export { partialForPatch };
 import { isIpOrCidr, isCidr, blankToUndefined, IP_OR_CIDR_MESSAGE, CIDR_MESSAGE } from "./netAddress";
 
 // Canonical "default" tenant. ExSIEM works as a single organization out of the
@@ -1656,8 +1658,7 @@ export const insertNetworkAssetSchema = createInsertSchema(networkAssets).omit({
  * server-assigned. Validation is total: zod parses every supplied field before the
  * route touches storage, so a rejected PATCH never half-writes a valid asset.
  */
-export const patchNetworkAssetSchema = insertNetworkAssetSchema
-  .partial()
+export const patchNetworkAssetSchema = partialForPatch(insertNetworkAssetSchema)
   .omit({ tenantId: true })
   .strict();
 
@@ -1674,8 +1675,7 @@ export const insertNetworkSegmentSchema = createInsertSchema(networkSegments).om
   networkRange: z.string().trim().max(64).refine(isCidr, { message: `networkRange ${CIDR_MESSAGE}` }),
 });
 
-export const patchNetworkSegmentSchema = insertNetworkSegmentSchema
-  .partial()
+export const patchNetworkSegmentSchema = partialForPatch(insertNetworkSegmentSchema)
   .omit({ tenantId: true })
   .strict();
 

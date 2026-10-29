@@ -20,7 +20,7 @@ import { requireContentDev } from "../rbac";
 import { refreshIocCache } from "../realtimePipeline";
 import { SecurityEvents, apiLimiter, assertTenantAccess, auditLog, enforceTenantIsolation } from "../security";
 import { storage } from "../storage";
-import { insertIocEntrySchema, iocEntries as iocEntriesTable } from "@shared/schema";
+import { insertIocEntrySchema, iocEntries as iocEntriesTable, partialForPatch } from "@shared/schema";
 import { and, eq, sql } from "drizzle-orm";
 import { createChildLogger } from "../logger";
 
@@ -300,7 +300,7 @@ app.patch("/api/iocs/:id", apiLimiter, isAuthenticated, requireContentDev, enfor
     // storage.updateIocEntry does a bare .set(...). Without this a PATCH persists
     // e.g. threatLevel:"info" or tlp:"purple" that no threat filter matches.
     // .partial() because a PATCH sets any subset; validate only what we're writing.
-    const iocParsed = insertIocEntrySchema.partial().safeParse(updateData);
+    const iocParsed = partialForPatch(insertIocEntrySchema).safeParse(updateData);
     if (!iocParsed.success) {
       return res.status(400).json({ message: "Invalid IOC data", errors: iocParsed.error.issues });
     }

@@ -20,6 +20,7 @@ import {
   soarPlaybooks, soarPlaybookSteps, soarPlaybookExecutions,
   uebaUserProfiles, uebaAnomalies, uebaRiskRules,
   credentialMonitoringDomains, credentialBreaches, alerts,
+  partialForPatch,
 } from "@shared/schema";
 import { eq, and, or, isNull, desc, sql, inArray } from "drizzle-orm";
 import { scanDomainNow } from "../darkWebMonitor";
@@ -463,7 +464,7 @@ router.patch("/custom-parsers/:id", isAuthenticated, requireContentDev, enforceT
       // An inherited parser the tenant may see is a 403 that says where to change it (phase 2b); anything else the 404 it always was.
       return answerParserNotOwned(res, tenantId, req.params.id);
     }
-    const parsed = customParserSchema.partial().safeParse(req.body);
+    const parsed = partialForPatch(customParserSchema).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.issues });
 
     // Validate regex safety AND compilability on update — exactly as create does.

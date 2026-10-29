@@ -88,7 +88,7 @@ import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, enrollLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId, agentLimiter } from "./security";
 import { parseCsvTable } from "@shared/csvRecords";
 import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
-import { insertUploadedFileSchema, insertReportSchema, insertTenantSchema, insertUserSchema, insertOffenseSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable, planRolloutWaves } from "@shared/schema";
+import { insertUploadedFileSchema, insertReportSchema, insertTenantSchema, insertUserSchema, insertOffenseSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable, planRolloutWaves, partialForPatch } from "@shared/schema";
 import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
 import { rejectedRegexConditions } from "./realtimePipeline";
 import { z } from "zod";
@@ -10842,7 +10842,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
       }
       const patchBody = { ...patchRest, ...(configuration !== undefined && { config: mergedConfig }) };
-      const updateData = insertNotificationChannelSchema.partial().omit({ tenantId: true, createdBy: true }).parse(patchBody);
+      const updateData = partialForPatch(insertNotificationChannelSchema).omit({ tenantId: true, createdBy: true }).parse(patchBody);
       const channel = await storage.updateNotificationChannel(id, updateData);
       CacheService.getInstance().delete('query', `notif-channels:${tenantId}`);
       res.json(maskChannelSecrets(channel));
@@ -12613,10 +12613,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       // silently discarded every other changed field while still returning 200 and a
       // "Note updated" toast (masked data loss; the aiAccessible toggle was a no-op).
       // Partial-validate so types/enums are enforced without requiring all fields.
-      const _noteUpdSchema = insertOffenseNoteSchema.pick({
+      const _noteUpdSchema = partialForPatch(insertOffenseNoteSchema.pick({
         content: true, title: true, noteType: true, priority: true, tags: true,
         isPrivate: true, aiAccessible: true,
-      }).partial();
+      }));
       const _noteUpdParsed = _noteUpdSchema.safeParse(req.body ?? {});
       if (!_noteUpdParsed.success) {
         return res.status(400).json({ message: "Validation failed", details: _noteUpdParsed.error.issues });
@@ -17096,7 +17096,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (_bodyIn.companyName !== undefined && _bodyIn.platformName === undefined) {
         _bodyIn.platformName = _bodyIn.companyName;
       }
-      const brandingFields = insertBrandingConfigurationSchema.partial().omit({ tenantId: true }).parse(_bodyIn);
+      const brandingFields = partialForPatch(insertBrandingConfigurationSchema).omit({ tenantId: true }).parse(_bodyIn);
       { const problem = customCssProblem((brandingFields as any).customCss); if (problem) return res.status(400).json({ message: problem }); }
       let branding;
       if (existing) {
@@ -17346,7 +17346,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           unsupported: _patchBadFields,
         });
       }
-      const parsed = insertDetectionRuleSchema.partial().safeParse(rawUpdate);
+      const parsed = partialForPatch(insertDetectionRuleSchema).safeParse(rawUpdate);
       if (!parsed.success) return res.status(400).json({ message: "Validation failed", details: parsed.error.issues });
       const updated = await storage.updateDetectionRule(req.params.id, parsed.data);
       CacheService.getInstance().delete('query', `rules:${tenantId}`);
@@ -19095,7 +19095,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Validate + whitelist the body (the sibling dark-web-mentions PATCH does the
       // same). The handler previously spread req.body straight into the DB update, so a
       // bad-typed or unexpected field would reach the write instead of a clean 400.
-      const _parsed = insertCredentialBreachSchema.partial().omit({ tenantId: true }).safeParse(req.body);
+      const _parsed = partialForPatch(insertCredentialBreachSchema).omit({ tenantId: true }).safeParse(req.body);
       if (!_parsed.success) return res.status(400).json({ message: "Validation failed", details: _parsed.error.issues });
       const updateData = _parsed.data;
       const breach = await storage.updateCredentialBreach(req.params.id, updateData);
@@ -19153,7 +19153,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         .from(darkWebMentions).where(eq(darkWebMentions.id, req.params.id)).limit(1);
       if (!existing) return res.status(404).json({ message: "Mention not found" });
       if (!assertTenantAccess(req, res, (existing as any).tenantId, "Mention")) return;
-      const updateData = insertDarkWebMentionSchema.partial().omit({ tenantId: true }).parse(req.body);
+      const updateData = partialForPatch(insertDarkWebMentionSchema).omit({ tenantId: true }).parse(req.body);
       const mention = await storage.updateDarkWebMention(req.params.id, updateData);
       res.json(mention);
     } catch (error: any) {
@@ -19851,7 +19851,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       // through PUT (the supplied values were silently dropped), and no field was
       // regex-validated. Use the insert schema (partial) so only real columns are
       // written and the same enum/type/regex guarantees apply as on create.
-      const parsed = insertGateRuleSchema.partial().safeParse(req.body);
+      const parsed = partialForPatch(insertGateRuleSchema).safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: parsed.error.format() });
       for (const f of ["pattern", "source", "category"] as const) {
         const v = (parsed.data as any)[f];
