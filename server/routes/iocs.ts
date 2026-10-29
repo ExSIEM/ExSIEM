@@ -302,7 +302,7 @@ app.patch("/api/iocs/:id", apiLimiter, isAuthenticated, requireContentDev, enfor
     // .partial() because a PATCH sets any subset; validate only what we're writing.
     const iocParsed = insertIocEntrySchema.partial().safeParse(updateData);
     if (!iocParsed.success) {
-      return res.status(400).json({ message: "Invalid IOC data", errors: iocParsed.error.errors });
+      return res.status(400).json({ message: "Invalid IOC data", errors: iocParsed.error.issues });
     }
 
     const ioc = await storage.updateIocEntry(id, iocParsed.data);

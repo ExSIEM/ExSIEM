@@ -40,7 +40,7 @@ app.post("/api/credential-monitoring/domains", apiLimiter, isAuthenticated, requ
       createdBy: userId,
       verificationCode: randomBytes(8).toString('hex'),
     });
-    if (!_domainDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _domainDataParsed.error.errors });
+    if (!_domainDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _domainDataParsed.error.issues });
     const domainData = _domainDataParsed.data;
     const domain = await storage.createCredentialMonitoringDomain(domainData);
     res.status(201).json(domain);

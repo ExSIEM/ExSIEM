@@ -8,10 +8,6 @@ import { REQUESTED_TZ, TZ_WAS_OVERRIDDEN } from "./bootTimezone";
 import express, { type Request, Response, NextFunction } from "express";
 import compression from "compression";
 import { guardBodyDecoders } from "./lib/bodyDecoderGuard";
-// Side effect: zod 3 rejects an oversized CAPPED array/set before parsing its
-// elements (GHSA-mrhx-c7xc-m3w5 — see the module header and
-// security/advisory-exceptions.json). Must load before any request is served.
-import "./lib/zodCollectionCap";
 import { createChildLogger } from "./logger";
 // Egress proxy for every raw fetch() in the process — wrapped once, before any
 // module has a chance to call it. No proxy configured → fetch is untouched.

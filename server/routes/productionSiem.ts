@@ -208,7 +208,7 @@ export const logSourceCreateSchema = z.object({
     apiKeyValue: z.string().max(2048).optional(),
     username: z.string().max(256).optional(),
     password: z.string().max(2048).optional(),
-    customHeaders: z.record(z.string().max(2048)).optional(),
+    customHeaders: z.record(z.string(), z.string().max(2048)).optional(),
     eventsPath: z.string().max(256).optional(),
     timestampField: z.string().max(128).optional(),
     messageField: z.string().max(128).optional(),
@@ -255,7 +255,7 @@ const alertEscalateSchema = z.object({ escalatedTo: z.string().max(255).optional
 // and the rest KEPT (.passthrough()); a plain z.object stripped them on every
 // edit (server/correlationRuleLogic.ts).
 const ruleLogicSchema = z.object({
-  conditions: z.array(z.record(z.unknown())).optional().default([]).superRefine(refineRuleConditions),
+  conditions: z.array(z.record(z.string(), z.unknown())).optional().default([]).superRefine(refineRuleConditions),
   timeWindow: z.number().int().min(1).max(10080).optional(),
   threshold: z.number().int().min(1).optional(),
   groupBy: z.string().max(100).nullable().optional(),
@@ -270,7 +270,7 @@ const correlationRuleSchema = z.object({
   isEnabled: z.boolean().optional().default(true),
   severity: z.enum(['critical', 'high', 'medium', 'low']).optional().default('medium'),
   category: z.string().max(100).optional().default('threat_detection'),
-  conditions: z.array(z.record(z.unknown())).optional().default([]).superRefine(refineRuleConditions),
+  conditions: z.array(z.record(z.string(), z.unknown())).optional().default([]).superRefine(refineRuleConditions),
   timeWindow: z.number().int().min(1).max(10080).optional(),
   threshold: z.number().int().min(1).optional().default(1),
   mitreTechniqueIds: z.array(z.string()).optional(),
@@ -332,7 +332,7 @@ const integrationConnectorSchema = z.object({
   description: z.string().max(2000).optional(),
   provider: z.enum(['slack', 'discord', 'teams', 'telegram', 'mattermost', 'email_smtp', 'custom_webhook', 'jira', 'servicenow', 'pagerduty', 'opsgenie', 'ntfy', 'twilio']),
   connectorType: z.enum(['ticketing', 'notification', 'threat_intel', 'siem_export', 'soar', 'email', 'sms', 'chat']).optional().default('notification'),
-  config: z.record(z.unknown()).optional().default({}),
+  config: z.record(z.string(), z.unknown()).optional().default({}),
   isEnabled: z.boolean().optional().default(true),
   apiEndpoint: z.string().url().optional(),
   apiVersion: z.string().max(50).optional(),
@@ -368,8 +368,8 @@ export const webhookLogSchema = z.object({
   // "fatal" → whole event dropped) and accepted "critical", which was then stored
   // verbatim (out of the level enum) and routed to the LOW-priority lane.
   level: z.union([z.string().max(20), z.number()]).optional(),
-  source: z.union([z.string().max(255), z.record(z.unknown())]).optional(),
-  metadata: z.record(z.unknown()).optional()
+  source: z.union([z.string().max(255), z.record(z.string(), z.unknown())]).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional()
 }).passthrough();
 
 const aiLogSearchSchema = z.object({
@@ -606,7 +606,7 @@ router.post("/log-sources", isAuthenticated, requireAdmin, enforceTenantIsolatio
     
     const validation = logSourceCreateSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
 
     // Note: listenPort is informational metadata indicating which shared syslog
@@ -671,7 +671,7 @@ router.patch("/log-sources/:id", isAuthenticated, requireAdmin, enforceTenantIso
 
     const validation = logSourceUpdateSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
 
     // Superadmins can update any source; regular users only their own tenant's sources
@@ -1532,7 +1532,7 @@ router.post("/alerts", isAuthenticated, requireAnalyst, enforceTenantIsolation, 
     
     const validation = alertCreateSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     
     // Deduplication: Check for similar recent alerts (same title, severity, category within 1 hour).
@@ -1684,7 +1684,7 @@ router.patch("/alerts/:id", isAuthenticated, requireAnalyst, enforceTenantIsolat
 
     const validation = alertUpdateSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     
     const [existingAlert] = await db.select().from(alerts)
@@ -1769,7 +1769,7 @@ router.post("/alerts/:id/notes", isAuthenticated, requireAnalyst, enforceTenantI
     
     const validation = alertNoteSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     
     const [note] = await db.insert(alertNotes).values({
@@ -1832,7 +1832,7 @@ router.post("/alerts/:id/escalate", isAuthenticated, requireAnalyst, enforceTena
     
     const validation = alertEscalateSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     // escalated_to is a users.id foreign key: resolved and tenant-checked
     // first (server/routes/alertEscalation.ts), so a bad target is a 400 here
@@ -1947,7 +1947,7 @@ router.post("/alerts/:id/resolve", isAuthenticated, requireAnalyst, enforceTenan
     
     const validation = alertResolveSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     
     const [alert] = await db.select().from(alerts)
@@ -2338,7 +2338,7 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
     
     const validation = correlationRuleSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     
     // A catalogued field used in a way the engine cannot evaluate is inert in
@@ -2428,7 +2428,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
     
     const validation = correlationRulePatchSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
 
     // A catalogued field used in a way the engine cannot evaluate is inert in
@@ -3272,7 +3272,7 @@ router.post("/compliance-reports/from-template", isAuthenticated, requireContent
 
     const validation = templateSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
 
     const frameworkNames: Record<string, string> = {
@@ -3344,7 +3344,7 @@ router.post("/compliance-reports", isAuthenticated, requireContentDev, enforceTe
     
     const validation = complianceReportSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     if (validation.data.emailRecipients?.length && effectiveRoleFor(req) !== "superadmin" && effectiveRoleFor(req) !== "admin") {
       return res.status(403).json({ error: "Only an admin may set email recipients for a compliance report" });
@@ -3380,7 +3380,7 @@ router.patch("/compliance-reports/:id", isAuthenticated, requireContentDev, enfo
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     const validation = compliancePatchSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     const role = effectiveRoleFor(req);
     if (validation.data.emailRecipients !== undefined && role !== "superadmin" && role !== "admin") {
@@ -3471,7 +3471,7 @@ router.post("/compliance-reports/:id/generate", isAuthenticated, requireAnalyst,
 
     const validation = complianceGenerateSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
 
     const [report] = await db.select().from(complianceReports)
@@ -3724,13 +3724,13 @@ router.post("/integrations/from-provider", isAuthenticated, requireAdmin, enforc
     const providerSchema = z.object({
       provider: z.string().min(1).max(100),
       name: z.string().min(1).max(255),
-      config: z.record(z.unknown()),
+      config: z.record(z.string(), z.unknown()),
       isEnabled: z.boolean().optional().default(true)
     });
 
     const validation = providerSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
 
     // Map provider IDs to DB enum values
@@ -3895,7 +3895,7 @@ router.post("/integrations", isAuthenticated, requireAdmin, enforceTenantIsolati
 
     const validation = integrationConnectorSchema.safeParse(normalisedBody);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     
     // Encrypt the webhook bearer secrets (apiEndpoint column + config.webhookUrl) at rest
@@ -4063,7 +4063,7 @@ router.patch("/integrations/:id", isAuthenticated, requireAdmin, enforceTenantIs
     
     const validation = integrationConnectorSchema.partial().safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
 
     // MERGE the config jsonb, never full-replace it. The edit form sends
@@ -4177,7 +4177,7 @@ router.post("/sla-configs", isAuthenticated, requireAdmin, enforceTenantIsolatio
     
     const validation = slaConfigSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     
     const [config] = await db.insert(slaConfigurations).values({
@@ -4211,7 +4211,7 @@ router.patch("/sla-configs/:id", isAuthenticated, requireAdmin, enforceTenantIso
     // Policy" fell through to POST and created a duplicate policy.
     const validation = slaConfigSchema.partial().safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
 
     const [updated] = await db.update(slaConfigurations)
@@ -4766,7 +4766,7 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
     
     const validation = aiLogSearchSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     
     const { query, storageBackend, maxResults } = validation.data;
@@ -5448,7 +5448,7 @@ router.post("/data-fields", isAuthenticated, requireContentDev, enforceTenantIso
     // catch (which logs at error level even though it's a client mistake).
     const parsed = dataFieldSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: "Validation error", details: parsed.error.errors });
+      return res.status(400).json({ error: "Validation error", details: parsed.error.issues });
     }
     const validatedData = parsed.data;
     

@@ -137,7 +137,7 @@ app.post("/api/ueba/user-profiles", apiLimiter, isAuthenticated, requireAnalyst,
   try {
     const tenantId = (req as any).tenantId;
     const _profileDataParsed = insertUebaUserProfileSchema.safeParse({ ...req.body, tenantId });
-    if (!_profileDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _profileDataParsed.error.errors });
+    if (!_profileDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _profileDataParsed.error.issues });
     const profileData = _profileDataParsed.data;
     const profile = await storage.createUebaUserProfile(profileData);
     res.status(201).json(profile);
@@ -224,7 +224,7 @@ app.post("/api/ueba/anomalies", apiLimiter, isAuthenticated, requireAnalyst, enf
   try {
     const tenantId = (req as any).tenantId;
     const _anomalyDataParsed = insertUebaAnomalySchema.safeParse({ ...req.body, tenantId });
-    if (!_anomalyDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _anomalyDataParsed.error.errors });
+    if (!_anomalyDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _anomalyDataParsed.error.issues });
     const anomalyData = _anomalyDataParsed.data;
     const anomaly = await storage.createUebaAnomaly(anomalyData);
     res.status(201).json(anomaly);
@@ -341,7 +341,7 @@ app.post("/api/ueba/risk-rules", apiLimiter, isAuthenticated, requireContentDev,
     const tenantId = (req as any).tenantId;
     const userId = req.user?.claims?.sub;
     const _ruleDataParsed = insertUebaRiskRuleSchema.safeParse({ ...req.body, tenantId, createdBy: userId });
-    if (!_ruleDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _ruleDataParsed.error.errors });
+    if (!_ruleDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _ruleDataParsed.error.issues });
     const ruleData = _ruleDataParsed.data;
     const rule = await storage.createUebaRiskRule(ruleData);
     res.status(201).json(rule);
@@ -379,7 +379,7 @@ app.patch("/api/ueba/risk-rules/:id", apiLimiter, isAuthenticated, requireConten
     // here keeps create and update symmetric and turns a would-be 500 into a 400.
     const { tenantId: _, createdBy: _cb, ...rawUpdate } = req.body;
     const _updateParsed = insertUebaRiskRuleSchema.partial().safeParse(rawUpdate);
-    if (!_updateParsed.success) return res.status(400).json({ message: "Validation failed", details: _updateParsed.error.errors });
+    if (!_updateParsed.success) return res.status(400).json({ message: "Validation failed", details: _updateParsed.error.issues });
     const rule = await storage.updateUebaRiskRule(req.params.id, _updateParsed.data);
     res.json(rule);
   } catch (error: any) {

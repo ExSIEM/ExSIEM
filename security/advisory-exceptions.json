@@ -82,19 +82,5 @@
       "recorded": "2026-10-26"
     }
   ],
-  "exceptions": [
-    {
-      "id": "GHSA-mrhx-c7xc-m3w5",
-      "package": "zod",
-      "lockedVersions": ["3.25.76"],
-      "why": "The only fix is zod 4.6.6+, a major. There is no patched 3.x, and the zod/v3 that zod 4.6.7 ships is byte-for-byte the same unfixed ZodArray parse, so switching imports to it would silence the scanner without fixing anything. A trial install of zod 4.6.7 + drizzle-zod 0.8.3 + @hookform/resolvers 5.9.2 + openai 6.49.0 type-checks with 170 errors in 29 files: ZodError.errors (removed) read by the 400 responses, 17 single-argument z.record() calls, and the react-hook-form Control types of every client form built on zodResolver. The runtime contract of those 400 responses and forms changes too. That is its own change, with its own review.",
-      "reachable": "Yes, by authenticated callers, wherever a capped array is parsed from a request body. Measured on zod 3.25.76, one parse: updateAgentConfigSchema.dnsBlocklist (.max(10000)) under the 10 MB /api/agents limit retains 1.29 GB and blocks the event loop 12.6 s; at the 1 MB default limit, 129 MB and 0.95 s. PATCH /api/agents/:id/config (admin) then serialises every issue into its 400 body.",
-      "mitigation": "server/lib/zodCollectionCap.ts, loaded by server/index.ts: the 4.6.6 rule applied to zod 3's ZodArray/ZodSet. An oversized capped collection raises the same size issue zod 3 raises first and stops, with no element parsed (1 issue, under 3 ms, for the case above). Within-cap, uncapped and .min() parsing is unchanged. NOT covered, by zod 4.6.7 either: uncapped arrays, bounded only by the body limits.",
-      "mitigationGate": "tests/zod-capped-collections-stop-at-the-cap.test.ts",
-      "exit": "Migrate to zod >= 4.6.6 (with drizzle-zod 0.8, @hookform/resolvers 5, openai >= 6) in a change of its own; then delete server/lib/zodCollectionCap.ts, its import, its gate and this exception. If that is not done by the expiry, a renewal is a new Code Owner review.",
-      "recorded": "2026-10-26",
-      "expires": "2026-11-25",
-      "approval": "Code Owner review of this file (.github/CODEOWNERS)"
-    }
-  ]
+  "exceptions": []
 }

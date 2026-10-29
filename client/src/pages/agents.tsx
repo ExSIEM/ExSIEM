@@ -583,7 +583,7 @@ export default function AgentsPage() {
     onError: (e: any) => toast({ title: "Assignment failed", description: e?.message || "Could not update group", variant: "destructive" }),
   });
 
-  const form = useForm<AgentRegistrationForm>({
+  const form = useForm<z.input<typeof agentRegistrationSchema>, unknown, AgentRegistrationForm>({
     resolver: zodResolver(agentRegistrationSchema),
     defaultValues: {
       name: "",

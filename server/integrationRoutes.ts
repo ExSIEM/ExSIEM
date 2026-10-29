@@ -120,7 +120,7 @@ const createIntegrationSchema = z.object({
   provider: z.enum(['slack', 'discord', 'teams', 'telegram', 'mattermost', 'email_smtp', 'custom_webhook', 'jira', 'servicenow', 'pagerduty', 'opsgenie', 'ntfy', 'twilio']),
   isEnabled: z.boolean().default(true),
   apiEndpoint: z.string().url().optional(),
-  config: z.record(z.any()),
+  config: z.record(z.string(), z.any()),
 });
 
 router.post('/', isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
@@ -149,7 +149,7 @@ router.post('/', isAuthenticated, requireAdmin, async (req: Request, res: Respon
 
     const validation = createIntegrationSchema.safeParse(normalisedBody);
     if (!validation.success) {
-      return res.status(400).json({ error: 'Invalid request', details: validation.error.errors });
+      return res.status(400).json({ error: 'Invalid request', details: validation.error.issues });
     }
 
     const data = validation.data;
@@ -207,7 +207,7 @@ router.patch('/:id', isAuthenticated, requireAdmin, async (req: Request, res: Re
     const updateSchema = createIntegrationSchema.partial();
     const validation = updateSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: 'Invalid request', details: validation.error.errors });
+      return res.status(400).json({ error: 'Invalid request', details: validation.error.issues });
     }
 
     const [existing] = await db.select()
@@ -398,7 +398,7 @@ router.post('/broadcast', isAuthenticated, requireAdmin, async (req: Request, re
 
     const validation = broadcastSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: 'Invalid request', details: validation.error.errors });
+      return res.status(400).json({ error: 'Invalid request', details: validation.error.issues });
     }
 
     const data = validation.data;

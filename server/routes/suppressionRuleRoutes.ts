@@ -69,7 +69,7 @@ export function registerSuppressionRuleRoutes(router: Router): void {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     const parsed = patchSchema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
+    if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.issues });
     const body = parsed.data;
     if (Object.keys(body).length === 0) return res.status(400).json({ error: "Nothing to change: send expiresAt, isActive, name, description, reason, appliesToChildren or childMayDisable" });
     let expiresAt: Date | null | undefined;

@@ -72,7 +72,7 @@ const widgetConfigSchema = z.object({
       start: z.string().optional(),
       end: z.string().optional(),
     }).optional(),
-  }).default({}),
+  }).prefault({}),
   refreshInterval: z.number().min(30).max(3600).default(300),
   isVisible: z.boolean().default(true),
 });
@@ -108,7 +108,7 @@ export function WidgetConfigurationModal({
 }: WidgetConfigurationModalProps) {
   const [activeTab, setActiveTab] = useState("general");
 
-  const form = useForm<WidgetConfigForm>({
+  const form = useForm<z.input<typeof widgetConfigSchema>, unknown, WidgetConfigForm>({
     resolver: zodResolver(widgetConfigSchema),
     defaultValues: {
       title: widget.title || widgetType?.name || '',
@@ -478,7 +478,7 @@ export function WidgetConfigurationModal({
                               {severityOptions.map((severity) => (
                                 <Badge
                                   key={severity.value}
-                                  variant={field.value.includes(severity.value) ? "default" : "outline"}
+                                  variant={(field.value ?? []).includes(severity.value) ? "default" : "outline"}
                                   className="cursor-pointer"
                                   onClick={() => {
                                     const current = field.value || [];

@@ -232,7 +232,7 @@ export function registerDeceptionRoutes(app: Express): void {
       res.status(201).json(hp);
     } catch (err: any) {
       if (err instanceof z.ZodError) {
-        return res.status(400).json({ message: "Validation error", errors: err.errors });
+        return res.status(400).json({ message: "Validation error", errors: err.issues });
       }
       if (err?.code === "HONEYPOT_PATH_TAKEN") {
         return res.status(409).json({ message: err.message });
@@ -336,7 +336,7 @@ export function registerDeceptionRoutes(app: Express): void {
       res.json(updated);
     } catch (err: any) {
       if (err instanceof z.ZodError) {
-        return res.status(400).json({ message: "Validation error", errors: err.errors });
+        return res.status(400).json({ message: "Validation error", errors: err.issues });
       }
       if (err?.code === "HONEYPOT_PATH_TAKEN") {
         return res.status(409).json({ message: err.message });
@@ -508,7 +508,7 @@ export function registerDeceptionRoutes(app: Express): void {
       res.status(201).json(hp);
     } catch (err: any) {
       if (err instanceof z.ZodError) {
-        return res.status(400).json({ message: "Validation error", errors: err.errors });
+        return res.status(400).json({ message: "Validation error", errors: err.issues });
       }
       log.error(`POST /honey-tokens error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });

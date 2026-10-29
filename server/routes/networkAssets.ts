@@ -96,7 +96,7 @@ app.post(['/api/network-assets', '/api/network/assets'], apiLimiter, isAuthentic
       lastSeen: new Date(),
       discoveredAt: new Date(),
     });
-    if (!_assetDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _assetDataParsed.error.errors });
+    if (!_assetDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _assetDataParsed.error.issues });
     const assetData = _assetDataParsed.data;
     const asset = await storage.createNetworkAsset(assetData);
     res.json(asset);
@@ -134,7 +134,7 @@ app.patch('/api/network-assets/:id', apiLimiter, isAuthenticated, requireAdmin, 
     // whole body is validated before storage is touched so a rejected PATCH
     // cannot half-write over a previously valid asset.
     const _updateParsed = patchNetworkAssetSchema.safeParse(req.body);
-    if (!_updateParsed.success) return res.status(400).json({ message: "Validation failed", details: _updateParsed.error.errors });
+    if (!_updateParsed.success) return res.status(400).json({ message: "Validation failed", details: _updateParsed.error.issues });
     const updateData = _updateParsed.data;
     const asset = await storage.updateNetworkAsset(id, updateData);
     res.json(asset);
@@ -252,7 +252,7 @@ app.post('/api/network-assets/import-csv', uploadLimiter, isAuthenticated, requi
           discoveredAt: new Date()
         });
         if (!parsedRow.success) {
-          const detail = parsedRow.error.errors.map((e: any) => `${e.path.join(".") || "row"}: ${e.message}`).join("; ");
+          const detail = parsedRow.error.issues.map((e: any) => `${e.path.join(".") || "row"}: ${e.message}`).join("; ");
           results.errors.push(`${assetTable.labelOf(i)}: ${detail}`);
           results.failed++;
           continue;

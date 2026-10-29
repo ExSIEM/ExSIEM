@@ -80,13 +80,23 @@ console.log("\n=== 2. the register is valid, dated and inside its own limits ===
   // validateRegister must actually refuse what it claims to: an expired entry,
   // an over-long one, and one naming a version outside its advisory's range.
   const probe = structuredClone(register);
-  probe.exceptions = [{ ...register.exceptions[0], recorded: "2020-01-01", expires: "2020-01-10" }];
+  // The self-checks mutate a recorded exception. When none is recorded (every
+  // fix adopted — the state this policy works towards), a synthetic one inside
+  // the first advisory's range stands in; each check only looks for its own
+  // complaint, so the template's other fields need only be well-formed.
+  const template = register.exceptions[0] ?? {
+    id: register.advisories[0].id, package: register.advisories[0].package, lockedVersions: ["0.0.1"],
+    why: "self-check template", reachable: "self-check template", mitigation: "self-check template",
+    mitigationGate: "tests/production-advisories-are-fixed-or-excepted.test.ts", exit: "self-check template",
+    recorded: "2026-01-01", expires: "2026-01-10", approval: "self-check template",
+  };
+  probe.exceptions = [{ ...template, recorded: "2020-01-01", expires: "2020-01-10" }];
   ok(validateRegister(probe, NOW).some((p: string) => /EXPIRED/.test(p)), "self-check: an expired exception is refused");
-  probe.exceptions = [{ ...register.exceptions[0], recorded: "2026-01-01", expires: "2026-12-31" }];
+  probe.exceptions = [{ ...template, recorded: "2026-01-01", expires: "2026-12-31" }];
   ok(validateRegister(probe, new Date("2026-02-01T00:00:00Z")).some((p: string) => /maximum/.test(p)), "self-check: an exception longer than maxExceptionDays is refused");
-  probe.exceptions = [{ ...register.exceptions[0], lockedVersions: ["99.0.0"] }];
+  probe.exceptions = [{ ...template, lockedVersions: ["99.0.0"] }];
   ok(validateRegister(probe, NOW).some((p: string) => /not inside/.test(p)), "self-check: an exception for a version outside the advisory's range is refused");
-  probe.exceptions = [{ ...register.exceptions[0], mitigation: "" }];
+  probe.exceptions = [{ ...template, mitigation: "" }];
   ok(validateRegister(probe, NOW).some((p: string) => /mitigation/.test(p)), "self-check: an undocumented exception is refused");
   ok(isExpired({ expires: "2026-11-05" }, new Date("2026-11-05T00:00:00Z")) && !isExpired({ expires: "2026-11-05" }, new Date("2026-11-04T23:59:59Z")),
     "self-check: an exception stops covering at 00:00 UTC on its expires date");

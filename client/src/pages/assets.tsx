@@ -3,7 +3,7 @@ import { RoleGuard } from "@/components/RoleGuard";
 import { useRole } from "@/hooks/useRole";
 import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useForm } from "react-hook-form";
+import { useForm, type Resolver } from "react-hook-form";
 import { z } from "zod";
 
 import { Button } from "@/components/ui/button";
@@ -139,6 +139,14 @@ const createSegmentSchema = insertNetworkSegmentSchema.omit({
 });
 
 type CreateAssetForm = z.infer<typeof createAssetSchema>;
+// The shared schema normalises these four fields through z.preprocess, whose input
+// type is `unknown`; what the form's controls hold is the string (or nothing).
+type CreateAssetFormInput = Omit<z.input<typeof createAssetSchema>, "assetType" | "criticality" | "status" | "ipAddress"> & {
+  assetType: string;
+  criticality?: string | null;
+  status?: string | null;
+  ipAddress?: string | null;
+};
 type CreateSegmentForm = z.infer<typeof createSegmentSchema>;
 
 export default function AssetsPage() {
@@ -197,8 +205,10 @@ export default function AssetsPage() {
     queryKey: ["/api/network-segments"],
   });
 
-  const assetForm = useForm<CreateAssetForm>({
-    resolver: zodResolver(createAssetSchema),
+  const assetForm = useForm<CreateAssetFormInput, unknown, CreateAssetForm>({
+    // The resolver is typed by the schema's `unknown` preprocess inputs, a superset
+    // of the strings the form holds; the output type is the same either way.
+    resolver: zodResolver(createAssetSchema) as Resolver<CreateAssetFormInput, unknown, CreateAssetForm>,
     defaultValues: {
       name: "",
       assetType: "server",

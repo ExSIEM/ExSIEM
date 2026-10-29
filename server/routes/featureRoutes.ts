@@ -336,7 +336,7 @@ const customParserSchema = z.object({
     group: z.number().int().optional(),
     value: z.string().optional(),
     default: z.string().optional(),
-    map: z.record(z.string()).optional(),
+    map: z.record(z.string(), z.string()).optional(),
     type: z.enum(["string", "number"]).optional(),
   })).min(1),
   defaultSource: z.string().optional(),
@@ -373,7 +373,7 @@ router.post("/custom-parsers", isAuthenticated, requireContentDev, enforceTenant
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.claims?.sub;
     const parsed = customParserSchema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
+    if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.issues });
 
     // Validate regex safety (ReDoS + compilation)
     if (!isSafeRegex(parsed.data.detectRegex)) {
@@ -464,7 +464,7 @@ router.patch("/custom-parsers/:id", isAuthenticated, requireContentDev, enforceT
       return answerParserNotOwned(res, tenantId, req.params.id);
     }
     const parsed = customParserSchema.partial().safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
+    if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.issues });
 
     // Validate regex safety AND compilability on update — exactly as create does.
     // isSafeRegex is a lexical shape/ReDoS check that does NOT compile the pattern,
@@ -614,7 +614,7 @@ router.post("/custom-parsers/ai-generate", aiSearchLimiter, isAuthenticated, req
     const userId = (req.user as any)?.claims?.sub;
     const parsed = aiGenerateSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: parsed.error.issues });
     }
     const result = await generateCustomParser(parsed.data.sampleLines, {
       tenantId,

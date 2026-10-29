@@ -33,7 +33,7 @@ app.post("/api/report-templates", apiLimiter, isAuthenticated, requireAnalyst, e
     const tenantId = (req as any).tenantId;
     const userId = req.user?.claims?.sub || req.user?.id;
     const _templateDataParsed = insertReportTemplateSchema.safeParse({ ...req.body, tenantId, createdBy: userId });
-    if (!_templateDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _templateDataParsed.error.errors });
+    if (!_templateDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _templateDataParsed.error.issues });
     const templateData = _templateDataParsed.data;
     const template = await storage.createReportTemplate(templateData);
     res.json(template);
@@ -75,7 +75,7 @@ app.patch("/api/report-templates/:id", apiLimiter, isAuthenticated, requireAnaly
     // Zod strips id/generationCount/lastGenerated/createdAt/updatedAt (omitted) plus
     // any unknown key, and .omit() also blocks tenantId/createdBy reassignment.
     const _parsed = insertReportTemplateSchema.omit({ tenantId: true, createdBy: true }).partial().safeParse(req.body);
-    if (!_parsed.success) return res.status(400).json({ message: "Validation failed", details: _parsed.error.errors });
+    if (!_parsed.success) return res.status(400).json({ message: "Validation failed", details: _parsed.error.issues });
     const updated = await storage.updateReportTemplate(req.params.id, _parsed.data);
     res.json(updated);
   } catch (error: any) {
