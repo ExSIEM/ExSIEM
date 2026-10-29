@@ -62,6 +62,16 @@
       "recorded": "2026-10-26"
     },
     {
+      "id": "GHSA-6pq8-jhm2-2vcw",
+      "package": "qs",
+      "severity": "moderate",
+      "vulnerable": ">=6.7.0 <=6.16.0",
+      "title": "qs.stringify with arrayFormat 'comma' throws an uncaught TypeError on an array element carrying a non-callable own toString",
+      "via": "express (query parser) and body-parser (urlencoded); ExSIEM itself never calls qs.stringify",
+      "finding": "live advisory gate, 2026-10-29 (GitHub Advisory Database 2026-10-27); fixed by qs 6.16.1 (2026-10-14), adopted the same day",
+      "recorded": "2026-10-29"
+    },
+    {
       "id": "GHSA-mrhx-c7xc-m3w5",
       "package": "zod",
       "severity": "high",
@@ -73,32 +83,6 @@
     }
   ],
   "exceptions": [
-    {
-      "id": "GHSA-27r3-jxmh-p828",
-      "package": "body-parser",
-      "lockedVersions": ["1.20.6"],
-      "why": "The fix, body-parser 1.20.9, was published 2026-10-22T11:38:27.889Z. The release-age window (pnpm-workspace.yaml minimumReleaseAge, 7 days; npm via tools/regenerate-npm-lock.mjs --before) admits it at 2026-10-29T11:38:27.889Z. The window is not bypassed for a fix. express 4.22.2 asks for ~1.20.5, so 1.20.9 is a lockfile-only change once admissible.",
-      "reachable": "Yes, before routing and authentication: every body parser in the app inflates gzip/deflate by default. `inflate: false` (upstream's workaround) would refuse compressed OTLP, Fluent Bit and HEC ingest, so it is not used.",
-      "mitigation": "server/lib/bodyDecoderGuard.ts, registered in server/index.ts ahead of every body parser: the 1.20.9 fix applied from outside. Each zlib decoder a Content-Encoding request is piped into gets an error listener, and is unpiped and destroyed with the request drained when the response ends. Requests without a Content-Encoding are untouched.",
-      "mitigationGate": "tests/compressed-body-decoders-are-detached-after-the-read.test.ts",
-      "exit": "On or after 2026-10-29T11:38:27Z: raise the body-parser override to ^1.20.9 in package.json and pnpm-workspace.yaml, regenerate both lockfiles (tools/regenerate-npm-lock.mjs; pnpm install --lockfile-only), delete this exception. The guard may stay as defence in depth.",
-      "recorded": "2026-10-26",
-      "expires": "2026-11-05",
-      "approval": "Code Owner review of this file (.github/CODEOWNERS)"
-    },
-    {
-      "id": "GHSA-q7qp-rjg7-q26m",
-      "package": "multer",
-      "lockedVersions": ["2.4.0"],
-      "why": "The fix, multer 2.5.0, was published 2026-10-22T11:58:46.216Z. The release-age window admits it at 2026-10-29T11:58:46.216Z. The window is not bypassed for a fix.",
-      "reachable": "No, as configured. The advisory requires an ASYNCHRONOUS fileFilter and states that synchronous ones are unaffected. ExSIEM has three multer instances (server/routes/shared.ts upload, server/routes.ts noteAttachmentUpload, server/caseRoutes.ts caseAttachmentUpload); each fileFilter is an inline synchronous allowlist check, and each limits a request to one file.",
-      "mitigation": "The advisory's own workaround, made a gate: every multer() fileFilter under server/ must be inline and must not defer its callback while a multer below 2.5.0 is locked.",
-      "mitigationGate": "tests/multer-file-filters-are-synchronous.test.ts",
-      "exit": "On or after 2026-10-29T11:58:46Z: set the multer dependency to ^2.5.0, regenerate both lockfiles, delete this exception and tests/multer-file-filters-are-synchronous.test.ts.",
-      "recorded": "2026-10-26",
-      "expires": "2026-11-05",
-      "approval": "Code Owner review of this file (.github/CODEOWNERS)"
-    },
     {
       "id": "GHSA-mrhx-c7xc-m3w5",
       "package": "zod",

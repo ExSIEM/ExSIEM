@@ -7,11 +7,12 @@
  * zlib decoder and, after the read, leaves that decoder piped from the request
  * with no `error` listener; a later decoder error then has nowhere to go and Node
  * raises it as an uncaught exception, which ends the process. It runs before
- * routing and authentication. The fix is body-parser 1.20.9, which is inside
- * this repository's seven-day release-age window until 2026-10-29T11:38:27Z, so
- * the advisory is a recorded exception (security/advisory-exceptions.json) and
- * server/lib/bodyDecoderGuard.ts — the 1.20.9 fix applied from outside — is its
- * mitigation.
+ * routing and authentication. The fix is body-parser 1.20.9; it was inside this
+ * repository's seven-day release-age window until 2026-10-29T11:38:27Z, so for a
+ * week the advisory was a recorded exception (security/advisory-exceptions.json)
+ * and server/lib/bodyDecoderGuard.ts — the 1.20.9 fix applied from outside — was
+ * its mitigation. Both lockfiles now pin >= 1.20.9 and the guard stays as defence
+ * in depth, so this gate keeps proving it.
  *
  * This file checks the guard's MECHANICS against the express/body-parser actually
  * installed, by observing the decoder body-parser pipes the request into:

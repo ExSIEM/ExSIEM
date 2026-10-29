@@ -139,9 +139,16 @@ overrides:
   "postcss>nanoid": ^3.3.18
   axios: ^1.20.0
   moment: ^2.31.0
-  body-parser: ^1.20.6
+  # GHSA-27r3-jxmh-p828 (EXSIEM-109-004): 1.20.9 (2026-10-22) detaches a compressed
+  # body's zlib decoder after the read; express 4.22 asks for ~1.20.5. The same pin
+  # sits in package.json "overrides" for npm.
+  body-parser: ^1.20.9
   # GHSA-x5fp-wj9c-mxmx / GHSA-4mjr-xmp4-gh2g: express 4.22 still pins qs ~6.15.1.
-  qs: ^6.16.0
+  # GHSA-6pq8-jhm2-2vcw: qs <= 6.16.0 throws an uncaught TypeError from stringify
+  # (arrayFormat 'comma') on an element with a non-callable own toString; 6.16.1
+  # (2026-10-14) is the fix and clears the window. The same pin sits in
+  # package.json "overrides" for npm.
+  qs: ^6.16.1
   # GHSA-jqcg-44mw-7w3h: express 4.22 asks for proxy-addr ~2.0.7, and 2.0.7 lets an
   # IPv4-mapped IPv6 peer spoof its way inside a `trust proxy` subnet. 2.0.8
   # (2026-09-15) is inside the tilde range; the pin keeps a re-resolution from

@@ -11,12 +11,14 @@
  * 10/16 MB ingest prefixes, SCIM, the HEC raw capture and the route-level
  * express.raw() on Fluent Bit and OTLP.
  *
- * WHY NOT JUST UPGRADE. 1.20.9 is the fix and express 4.22's `~1.20.5` admits
- * it. It was published 2026-10-22T11:38:27Z, inside this repository's seven-day
- * release-age window (pnpm-workspace.yaml `minimumReleaseAge`), which admits it
- * at 2026-10-29T11:38:27Z. The window is not bypassed for a fix any more than for
- * anything else; the exception is recorded in security/advisory-exceptions.json
- * with an expiry, and THIS is the mitigation that record points at.
+ * THE UPGRADE. 1.20.9 is the fix and express 4.22's `~1.20.5` admits it. It was
+ * published 2026-10-22T11:38:27Z, inside this repository's seven-day release-age
+ * window (pnpm-workspace.yaml `minimumReleaseAge`), so for a week the advisory
+ * was a recorded exception (security/advisory-exceptions.json) and THIS was the
+ * mitigation that record pointed at. Both lockfiles pin >= 1.20.9 since
+ * 2026-10-29, the day the window admitted it; the exception is retired and the
+ * guard stays as defence in depth against a lockfile regenerated back onto an
+ * older body-parser.
  *
  * WHY NOT `inflate: false`. That is upstream's suggested workaround, and it would
  * refuse every compressed body with a 415 — including OTLP exporters, Fluent Bit
