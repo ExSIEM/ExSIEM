@@ -127,6 +127,13 @@ async function main() {
 
     const dispatched = new Set<string>();
     for (const m of corpus.matchAll(/taskType:\s*["']([a-z_]+)["']/g)) dispatched.add(m[1]);
+    // A caller may name the task through a constant (soarAiSteps.ts:
+    // `export const AI_TRIAGE_TASK_TYPE = "triage" as const`, then
+    // `taskType: AI_TRIAGE_TASK_TYPE`): resolve SCREAMING_CASE identifiers to the
+    // literal they hold, so a real dispatch is not read as "nothing calls it".
+    const namedTask = new Map<string, string>();
+    for (const m of corpus.matchAll(/\bconst\s+([A-Z][A-Z0-9_]*)\s*=\s*["']([a-z_]+)["']/g)) namedTask.set(m[1], m[2]);
+    for (const m of corpus.matchAll(/taskType:\s*([A-Z][A-Z0-9_]*)\b/g)) { const t = namedTask.get(m[1]); if (t) dispatched.add(t); }
     // The severity router (getThreatAnalysisTask) picks a band by score — but
     // it is reached only when a caller sends taskType "threat_analysis" or a
     // threatScore in its chat()/getClientForTask() options, and no caller does

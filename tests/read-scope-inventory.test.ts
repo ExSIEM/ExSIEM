@@ -83,6 +83,7 @@ const UNCLASSIFIED_BASELINE: Record<string, string> = {
   "/api/login": "Pre-login. No session exists yet.",
   "/api/logout": "Ends the caller's own session.",
   "/api/callback": "OIDC redirect target; consumed by the browser mid-login.",
+  "/api/mcp": "Answers 405 by design: ExSIEM speaks MCP over POST only, and the GET exists to say so (server/routes/mcp.ts). It reads nothing; the POST beside it is scoped use:ai / manage:ai in apiKeyService.ts.",
   "/api/auth/user": "The caller's own identity — exactly what the key already authenticated as.",
   "/api/me/notifications": "The caller's own inbox — rows addressed to the principal the key already authenticated as (an API key reads as its owner), never another user's.",
   "/api/auth/me": "Alias of /api/auth/user — the caller's own identity.",

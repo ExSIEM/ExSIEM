@@ -21,6 +21,10 @@
 // The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
 // handlers this file pins can move to a split module without warning.
 import { readRouteSource } from "./_route-source";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 let passed = 0, failed = 0;
 function ok(cond: boolean, msg: string) {
@@ -61,8 +65,15 @@ for (const block of auditBlocks) {
 }
 
 console.log("\n=== the template branch never claims a model ===");
-const tmplStart = src.indexOf("function generateOffenseTemplate");
-const tmpl = src.slice(tmplStart, tmplStart + 3000);
+// The template builder moved out of the route corpus into
+// server/offenseSummaryTemplate.ts (module size ratchet); read it where it lives,
+// and read the WHOLE function rather than a fixed 3,000 characters a comment
+// can push the provenance fields past.
+const tmplSrc = src.includes("function generateOffenseTemplate") ? src : readFileSync(join(ROOT, "server/offenseSummaryTemplate.ts"), "utf8");
+const tmplStart = tmplSrc.indexOf("function generateOffenseTemplate");
+const tmplEnd = tmplSrc.indexOf("\n}\n", tmplStart);
+const tmpl = tmplStart < 0 ? "" : tmplSrc.slice(tmplStart, tmplEnd < 0 ? undefined : tmplEnd + 3);
+ok(tmplStart >= 0, "generateOffenseTemplate was found (route corpus or server/offenseSummaryTemplate.ts)");
 ok(/generatedBy:\s*"template"/.test(tmpl) && /modelInvoked:\s*false/.test(tmpl),
   "generateOffenseTemplate self-identifies as template with modelInvoked:false");
 ok(/generatedBy = aiResponse\.generatedBy === "model" \? "model" : "template"/.test(handler),

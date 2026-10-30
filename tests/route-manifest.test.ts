@@ -34,9 +34,45 @@
  */
 // The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
 // handlers this file pins can move to a split module without warning.
-import { readRouteSource } from "./_route-source";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { readRouteSource, routeSourceFiles } from "./_route-source";
 
 const src = readRouteSource();
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+// A module under server/routes/ sits AFTER routes.ts in this corpus, but Express
+// registers it where routes.ts CALLS its register…(app): offenseQueueRoutes.ts
+// is called at routes.ts:11716, ahead of GET /api/offenses/:id at 11823, so its
+// GET /api/offenses/counts is reachable although it comes later in the corpus.
+// For the ordering checks a route's effective line is that call site; a module
+// routes.ts never calls keeps its corpus position (registered from elsewhere,
+// after everything in routes.ts).
+const fileSpans: { file: string; start: number; end: number }[] = [];
+{
+  let cursor = 1;
+  for (const f of routeSourceFiles()) {
+    const n = readFileSync(join(ROOT, f), "utf8").split("\n").length;
+    fileSpans.push({ file: f, start: cursor, end: cursor + n - 1 });
+    cursor += n;
+  }
+}
+const routesTsLines = readFileSync(join(ROOT, "server/routes.ts"), "utf8").split("\n");
+/** module file → the routes.ts line that calls its exported register…(app). */
+const registrarCallLine = new Map<string, number>();
+for (const span of fileSpans.slice(1)) {
+  const text = readFileSync(join(ROOT, span.file), "utf8");
+  for (const m of text.matchAll(/export (?:async )?function (register\w+)\s*\(/g)) {
+    const at = routesTsLines.findIndex((l) => new RegExp(`^\\s*(?:await\\s+)?${m[1]}\\(\\s*app\\b`).test(l));
+    if (at >= 0) { registrarCallLine.set(span.file, at + 1); break; }
+  }
+}
+function effectiveLine(line: number): number {
+  const span = fileSpans.find((s) => line >= s.start && line <= s.end);
+  if (!span || span.file === "server/routes.ts") return line;
+  return registrarCallLine.get(span.file) ?? line;
+}
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -131,6 +167,8 @@ function main(): void {
   }
 
   console.log("\n=== a literal path is never shadowed by its parameterized sibling ===");
+  ok(registrarCallLine.size >= 1,
+    `split modules are ordered by the routes.ts line that registers them  [${[...registrarCallLine].map(([f, l]) => `${f.replace("server/routes/", "")}@${l}`).join(", ")}]`);
   {
     // /api/tenants/current registered AFTER /api/tenants/:id is unreachable —
     // Express matches :id first and "current" becomes the id. The file's own
@@ -156,7 +194,7 @@ function main(): void {
           const rx = new RegExp("^" + par.path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/:[A-Za-z_$][\w$]*/g, "[^/]+") + "$");
           if (!rx.test(lit.path)) continue;
           checked++;
-          if (par.line >= lit.line) continue;   // literal first — reachable
+          if (effectiveLine(par.line) >= effectiveLine(lit.line)) continue;   // literal registered first — reachable
           // A parameterized handler registered first is NOT automatically a
           // shadow: this codebase has already met the problem and defends
           // against it in two legitimate ways, both of which must be recognised
