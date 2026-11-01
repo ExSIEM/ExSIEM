@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1400.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,326 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1402.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,322 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -28,7 +28,7 @@ pricing, no license key.
 | 95-day investigation across all three tiers (download + decrypt + merge) | **458–661 ms p50** |
 | Recent-window search | **15 ms p50** |
 | Detection latency, event in → alert queryable (unloaded) | **13.7 ms p50 · 21.6 ms p95**, 150/150 detected |
-| Single-event false positives over a benign day | **0.00 %** over 103,900 events, 1,312 rules loaded; threshold rules: 0 of 215 fire |
+| Single-event false positives over a benign day | **0.00 %** over 105,100 events, 1,307 rules loaded; threshold rules: 0 of 214 fire |
 | 50 analysts working the case queue at once (humanlike pace, 4 vCPU shared with PostgreSQL) | 25 analysts open a case in **28 ms p50 / 81 ms p95**, 50 in 201 / 481 ms; 0 errors; 50 simultaneous "Take next" → 50 distinct cases. The per-tenant API quota that capped this at ~40 analysts is skipped on single-organisation installs and defaults to 10,000/min where tenants share a server |
 
 Writing a spec sheet or an SLA from these? [docs/WHAT-TO-PROMISE.md](docs/WHAT-TO-PROMISE.md)
@@ -40,8 +40,8 @@ ingest to an unlogged staging table with a background drain — measured 7.6×
 ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
-**In the box:** 3,888 log parsers · 1,326 detection rules mapped to MITRE ATT&CK
-(1,253 out-of-box · 42 cloud · 31 AI/MCP), of which **1,311 are enabled on a fresh
+**In the box:** 3,888 log parsers · 1,322 detection rules mapped to MITRE ATT&CK
+(1,249 out-of-box · 42 cloud · 31 AI/MCP), of which **1,307 are enabled on a fresh
 install** — 15 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,068 built-in data fields aligned to
@@ -366,7 +366,37 @@ figures transfer to your hardware, which to measure first) ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1400.0)** — **the defence-evasion cluster: twenty rules that asked the log to name the attack, and a parser that threw the evidence away.**
+> **Latest (2.1402.0)** — **a critical rule fired on every CI deploy, and nobody had ever seen it.**
+>
+> Thirty-three rules sat unproven under Credential Access — 31 of them high, the
+> densest concentration of untested high-severity rules left in the library. Probed
+> against real vendor records before anything was edited, only **seven fired on their
+> own record**. Thirteen reached nothing. Thirteen more were silent while some *other*
+> rule caught the event, which is not the same as being covered: four were duplicates,
+> and the rest were a different finding — three brute-force rules fired on an SNMP
+> authentication failure while nothing at all read the `running-config` being pulled
+> along with it.
+>
+> Then the **benign twins** were probed, and that is where the worst defect in the
+> batch was: `Cross-Cloud Lateral Movement` matched `AssumeRoleWithWebIdentity`
+> together with `token.actions.githubusercontent` and asked for nothing else — at
+> **critical**, with a threshold of 1. Every ordinary GitHub Actions deploy raised a
+> critical alert, one per CI run. Federating from Actions into AWS is the designed
+> deployment path; the benign corpus had no such record, which is why no bench had
+> ever caught it. Another cloud's identity plane assuming an AWS role is what that
+> rule is for, and Entra and Google are still read.
+>
+> A second critical rule, `Group Policy Object Modification for Persistence`, fired on
+> a **read** of `SYSVOL\…\Groups.xml` — which is GPP credential theft, not persistence
+> — while the rule actually named for that stayed silent. And the GitHub parser filed
+> a **leaked credential as a CodeQL finding**: code scanning, secret scanning and
+> Dependabot share one webhook shape, only code scanning carries `alert.tool`, and the
+> parser defaulted the tool to CodeQL and discarded `secret_type` — the one field that
+> says what leaked.
+
+> **2.1401.0** — **The CASB told you a file was shared externally and not with whom.** `user.target.name` — the account acted upon — was written by the Windows pair alone, on 46 of 1,277 records. An Office 365 `MemberAdded` dropped the outside contractor added to a Teams channel; a MVISION CASB `AnomalousShare` dropped `outside@evil.test`, the address the file went to. Five cloud parsers now lift the target their own schema declares, each gated on the vendor's own type marker, because bare `target` holds a person on 2 of 16 real records.
+
+> **2.1400.0** — **the defence-evasion cluster: twenty rules that asked the log to name the attack, and a parser that threw the evidence away.**
 >
 > Fifty-six rules sat unproven under Defense Evasion, the largest untested category in
 > the library. Probed against real vendor records before anything was edited: 34 already
@@ -8247,7 +8277,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,253 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,249 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -8758,7 +8788,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,253 out-of-box correlation rules, 3,888 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,249 out-of-box correlation rules, 3,888 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -8969,7 +8999,7 @@ is honest — and the docs say so in the same words.
 
 ## Out-of-Box Detection
 
-**1,253 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, NAS snapshot and replication removal, hypervisor mass forced VM termination, rejected hypervisor management logins, any-any firewall rules added, appliance and NAS admin console brute force, pfBlockerNG/Zeek/PAN-OS threat-feed IP matches, PHP framework RCE requests, ransomware admin-share fan-out across servers, browser cookie and session-token theft, Microsoft 365 and database audit logging disabled, Google Workspace OAuth consent phishing, network device administrator creation, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,249 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, NAS snapshot and replication removal, hypervisor mass forced VM termination, rejected hypervisor management logins, any-any firewall rules added, appliance and NAS admin console brute force, pfBlockerNG/Zeek/PAN-OS threat-feed IP matches, PHP framework RCE requests, ransomware admin-share fan-out across servers, browser cookie and session-token theft, Microsoft 365 and database audit logging disabled, Google Workspace OAuth consent phishing, network device administrator creation, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **42 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more

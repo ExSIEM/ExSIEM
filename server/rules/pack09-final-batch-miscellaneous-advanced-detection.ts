@@ -910,7 +910,8 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects access to GPP files containing reversibly encrypted passwords.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GPP.*password.*cPassword|Group.*Policy.*Preferences.*password|SYSVOL.*Groups\\.xml.*cPassword|GPP.*credential.*extract|Get-GPPPassword.*exec)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. The attack is READING Groups.xml out of SYSVOL, where a GPP cPassword is encrypted with a key Microsoft published. The rule wanted `GPP password cPassword` adjacent; the record is a Get-Content of the UNC path.
+      { field: "message", operator: "regex", value: "(?i)(cPassword|Get-GPPPassword|gpp-?decrypt|SYSVOL[^\\n]{0,160}Preferences[^\\n]{0,60}Groups\\.xml|Groups\\.xml[^\\n]{0,60}(?:read|Get-Content|type|copy)|(?:Get-Content|cat|type|copy)[^\\n]{0,160}Groups\\.xml|Policies[^\\n]{0,120}Preferences[^\\n]{0,40}(?:Groups|Services|ScheduledTasks)[^\\n]{0,20}\\.xml)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1025,7 +1026,12 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects credential theft from network devices via misconfigured SNMP.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SNMP.*credential.*steal.*network.*device|SNMP.*v1.*community.*expose|SNMPv2.*community.*string.*steal|network.*device.*SNMP.*password.*expose|SNMP.*write.*community.*default)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. Cisco states the community string and the OID. A
+      // NETWORK-MANAGEMENT STATION LEGITIMATELY BACKS UP running-config OVER SNMP, so
+      // pulling the config is not by itself the finding: an UNAUTHENTICATED attempt at it,
+      // or one using a default community string, is. Brute-force rules fired on the auth
+      // failure; none of them read the config pull that came with it.
+      { field: "message", operator: "regex", value: "(?i)(SNMP-[0-9]-AUTHFAIL[^\\n]{0,140}(?:running-config|1\\.3\\.6\\.1\\.4\\.1\\.9\\.9\\.43|snmpwalk)|community[\\s:=\\\"]{1,4}[\\\"']?(?:private|public)\\b[^\\n]{0,100}(?:running-config|config[\\s_]copy|tftp)|1\\.3\\.6\\.1\\.4\\.1\\.9\\.9\\.96[^\\n]{0,60}(?:tftp|copy|write)|snmp[^\\n]{0,60}(?:unauthori[sz]|authFail|authentication[\\s_]failure)[^\\n]{0,80}config|snmp[^\\n]{0,40}write[^\\n]{0,20}community[^\\n]{0,20}default)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

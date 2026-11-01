@@ -1885,7 +1885,8 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects bulk access to SSH private key files indicating credential theft.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\.ssh.*id_rsa.*copy.*unauthori[sz]ed|ssh.*private.*key.*steal|\\.ssh.*id_ecdsa.*exfil|ssh.*key.*theft|\\.ssh.*authorized_keys.*bulk.*read|private.*key.*pem.*exfil.*ssh)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. auditd states the watched path and the key the administrator named. A private key being READ is the finding; the rule wanted the words `copy unauthorised`.
+      { field: "message", operator: "regex", value: "(?i)(key[\\s:=\\\"]{1,4}[\\\"']?ssh_key_read|name[\\s:=\\\"]{1,4}[^\\n]{0,3}/[^\\n]{0,60}/\\.ssh/id_(?:rsa|ecdsa|ed25519)\\b|\\.ssh/id_(?:rsa|ecdsa|ed25519)[^\\n]{0,60}(?:exfil|steal|copi|copy|upload)|(?:cat|cp|scp|base64|tar|curl)[^\\n]{0,40}\\.ssh/id_(?:rsa|ecdsa|ed25519)\\b|ssh[^\\n]{0,20}private[^\\n]{0,20}key[^\\n]{0,20}(?:theft|steal|exfil))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

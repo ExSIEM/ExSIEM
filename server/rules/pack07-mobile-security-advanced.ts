@@ -784,7 +784,8 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects SSL stripping attacks downgrading HTTPS connections to HTTP for interception.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SSL.*strip.*attack|HTTPS.*downgrade.*HTTP|HSTS.*bypass.*sslstrip|sslstrip.*tool.*detect|SSL.*stripping.*MitM)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. The proxy writes `hsts-downgrade: client redirected from https to http ... sslstrip pattern`. The rule wanted `SSL strip attack`, three words in that order.
+      { field: "message", operator: "regex", value: "(?i)(sslstrip|ssl[\\s_-]?strip|hsts[\\s_-]?downgrade|hsts[^\\n]{0,30}bypass|redirect[^\\n]{0,30}from[\\s_]https[\\s_]to[\\s_]http|https[^\\n]{0,20}downgrade[^\\n]{0,20}http|Location[\\s_]header[^\\n]{0,30}rewritten[^\\n]{0,40}http)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -799,7 +800,8 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects TCP/IP packet injection attacks used for session hijacking or data manipulation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(TCP.*packet.*inject|session.*hijack.*packet|RST.*inject.*session.*terminate|packet.*forge.*inject|network.*session.*inject.*attack)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. Suricata names the anomaly: `STREAM reassembly overlap with different data`, plus the injected segment and TTL mismatch. That IS packet injection, stated in the IDS's own vocabulary.
+      { field: "message", operator: "regex", value: "(?i)(reassembly[^\\n]{0,40}overlap[^\\n]{0,40}different[\\s_]data|injected[\\s_]TCP[\\s_]segment|TTL[\\s_]mismatch[^\\n]{0,40}inject|packet[^\\n]{0,20}inject|session[^\\n]{0,20}hijack[^\\n]{0,30}(?:packet|TCP)|STREAM[^\\n]{0,40}(?:overlap|inconsistent)[^\\n]{0,40}data|RST[^\\n]{0,30}inject)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "src_ip" },
     timeWindowMinutes: 10,
@@ -913,7 +915,8 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects secrets or credentials embedded in Docker container image layers.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*image.*secret.*detect|Docker.*layer.*credential.*scan|image.*build.*hardcoded.*secret|container.*scan.*password.*found|trivy.*secret.*image.*detect)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. Trivy states `class: secret`, the rule id and the layer digest the secret was found in. It does not write `container image secret detect`.
+      { field: "message", operator: "regex", value: "(?i)(class[\\s:=\\\"]{1,4}[\\\"']?secret[^\\n]{0,120}layer[\\s_]sha256|secret[^\\n]{0,40}found[^\\n]{0,40}(?:container[\\s_])?image[\\s_]layer|trivy[^\\n]{0,120}(?:private[\\s_]key|AsymmetricPrivateKey|aws-access-key)|layer[\\s_]sha256[^\\n]{0,80}(?:id_rsa|\\.pem|credentials)|image[^\\n]{0,40}scan[^\\n]{0,60}secret[^\\n]{0,30}(?:found|detect)|grype[^\\n]{0,60}secret[^\\n]{0,30}match)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1026,7 +1029,13 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects abuse of workload identity federation to obtain cloud tokens from non-cloud workloads.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(workload.*identity.*federation.*abuse|OIDC.*federation.*token.*steal|WIF.*token.*misuse|workload.*federation.*external.*abuse|SPIFFE.*SVID.*token.*abuse)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. CloudTrail states the provider and the `sub` claim. THE FIRST DRAFT OF THIS READ ANY
+      // `sub: repo:...`, which is what EVERY legitimate GitHub Actions deploy carries — it
+      // would have fired on every CI run. Telling an unexpected repository from the right
+      // one needs an expected-repository reference set the product does not hold. What is
+      // serviceable without one is the `:pull_request` context holding a deploy role: that
+      // is a fork's workflow, and a fork's workflow has no business assuming it.
+      { field: "message", operator: "regex", value: "(?i)(AssumeRoleWithWebIdentity[^\\n]{0,220}:pull_request\\b|token\\.actions\\.githubusercontent\\.com[^\\n]{0,160}:pull_request\\b|sub[\\s:=\\\"]{1,4}[^\\n]{0,10}repo:[^\\n]{0,80}:pull_request\\b|workload[\\s_]identity[^\\n]{0,40}(?:federation|pool)[^\\n]{0,40}(?:abuse|unexpected|unauthori[sz])|SPIFFE[^\\n]{0,30}SVID[^\\n]{0,30}(?:abuse|misuse))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

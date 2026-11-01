@@ -843,6 +843,79 @@ export function _deriveOutcome(action: unknown, category: unknown): "success" | 
   return undefined;
 }
 
+/**
+ * THE OTHER PERSON ON AN AUDIT RECORD — the account that was acted upon.
+ *
+ * `user.target.name` was written by the Windows pair alone (TargetUserName), 46
+ * of 1,277 non-synthetic corpus records, while cloud and SaaS audit events name
+ * their target under their own spellings and lost it: an Office 365
+ * `MemberAdded` dropped the external contractor added to a Team, a McAfee
+ * MVISION CASB `AnomalousShare` dropped the external address the file was
+ * shared TO — the single most important entity in that alert — a Webex
+ * `user_deactivated` dropped the account deactivated, a Google Workspace
+ * `CHANGE_PASSWORD` dropped whose password changed, and an Atlassian
+ * `user_added_to_group` dropped the user added.
+ *
+ * WHY THIS IS NOT A SPELLING ADDED TO THE MODEL'S INGEST LIST, which is where a
+ * spelling normally goes. Measured over the corpus, bare `target` holds a
+ * person on 2 of 16 real records. The other 14 are an EC2 instance id
+ * (`i-0a9f3c1b2d8e7a44c`), a host with trailing key=value (`srv-db01
+ * protocol=RDP client_ip=…`), a binary (`cmd.exe client_ip=…`), a URL path
+ * (`/api/v2/users`) and JSON fragments. Routing `target` to a person column
+ * would fill it with instances, hosts and paths on seven records out of eight —
+ * worse than the gap, and exactly what server/ingestValueGuards.ts exists to
+ * stop. So each parser lifts the target ITS OWN schema declares, where the
+ * vendor's own type marker says the value is a person: `targetType: "USER"`,
+ * `context[].type: "user"`, a parameter named `USER_EMAIL`, `Members[].UPN`.
+ *
+ * This guard is the second half of that: the shape must still be a principal,
+ * because a vendor type marker can be present on a record whose value is not.
+ *
+ * REFUSED, each for a reason the corpus showed:
+ *   · a path or URL (`/`), a Windows path (`\\`), a bare IP, a port suffix
+ *   · anything carrying whitespace or `=` — that is a composed message, not a
+ *     name (`root@db01.internal protocol=SSH action=open` reached here)
+ *   · a Kerberos realm construct, where the local part equals the domain:
+ *     `corp.example@corp.example` and `example.com@example.com` are a realm
+ *     naming itself, not two people, and five corpus records look like a lost
+ *     principal only because an email regex matched one
+ *   · a placeholder (`x`, `-`, `n/a`, `unknown`, `null`)
+ */
+const _PRINCIPAL_PLACEHOLDER = /^(?:x+|v\d+|-+|n\/?a|unknown|null|none|undefined|system|anonymous)$/i;
+export function targetPrincipal(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const t = v.trim();
+  if (!t || t.length > 254) return undefined;
+  if (/[\s=,;|]/.test(t)) return undefined;          // a composed message, not a name
+  if (t.includes("/")) return undefined;              // a path, a URL, krbtgt/REALM
+  // A single backslash is the NetBIOS DOMAIN\user form, which splitDomainUser
+  // splits downstream; anything else backslashed is a Windows path. The first
+  // draft of this guard tested for TWO backslashes while the comment claimed the
+  // NetBIOS form was allowed, and the name regex below has no backslash in its
+  // class — so CORP\jdoe fell through both and was dropped.
+  const bs = t.indexOf("\\");
+  if (bs >= 0) {
+    const single = bs > 0 && bs === t.lastIndexOf("\\");
+    const named = /^[A-Za-z][A-Za-z0-9._-]{0,63}\\[A-Za-z][A-Za-z0-9._-]{0,63}$/.test(t);
+    return single && named && !t.includes(":") ? t : undefined;
+  }
+  if (_PRINCIPAL_PLACEHOLDER.test(t)) return undefined;
+  // An email or UPN: the one unambiguous principal shape. A realm naming
+  // itself is not one.
+  const at = t.indexOf("@");
+  if (at > 0) {
+    const local = t.slice(0, at), domain = t.slice(at + 1);
+    if (!local || !domain || !domain.includes(".") || domain.includes("@")) return undefined;
+    if (local.toLowerCase() === domain.toLowerCase()) return undefined;  // Kerberos realm
+    return t;
+  }
+  // DOMAIN\user is handled by splitDomainUser downstream; a bare account name
+  // must at least look like one and not like an address or an identifier.
+  if (/^[A-Za-z][A-Za-z0-9._-]{1,63}$/.test(t) && !/^\d+$/.test(t)
+      && !/^i-[0-9a-f]{8,}$/i.test(t)) return t;
+  return undefined;
+}
+
 export function normalizeAction(action: unknown): string | undefined {
   if (action === null || action === undefined || action === "") return undefined;
   // `action` is typed string but nothing enforces it: ~900 parsers assign it

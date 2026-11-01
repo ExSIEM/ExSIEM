@@ -3,6 +3,132 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1402.0] - 2026-11-01
+
+### Detection — the Credential Access cluster
+
+Thirty-three rules were unproven under Credential Access, 31 of them high. Each was
+probed against a real vendor record, against the whole library, **before** any edit.
+Only seven fired on their own record.
+
+**Twenty rules rewritten onto what the record says.** The defect was the prose chain
+again, but more extreme than the defence-evasion cluster: several conclusion-words
+demanded in a fixed order.
+
+- `WPA2/WPA3 Handshake Capture` wanted `wpa.*handshake.*capture`; the WIPS writes
+  `EAPOL 4-way handshake captured … monitor mode detected`.
+- `RPA Bot Credential Theft` wanted `UiPath.*credential.*steal`; UiPath writes
+  `asset credential "SAP_PROD_SVC" retrieved … outside its scheduled window`.
+- `Browser-in-the-Browser (BitB) Attack` — `BrowserInTheBrowser` *does* match
+  `browser.*in.*browser`; the rule also wanted the word `attack`, which no product writes.
+- `Kernel Credential Access via /proc` wanted `/proc.*mem.*credential.*read`; auditd
+  writes the path, `/proc/1842/mem`, and the path is the finding.
+- `SSH Key Theft from Filesystem` wanted `copy.*unauthorised`; auditd states the
+  watched path and the key the administrator named.
+- also: AD Recycle Bin Credential Recovery, SIP Protocol Brute Force, Secrets in
+  Container Image Layer, Network Packet Injection, SSL Stripping, Terraform/IaC State
+  File Exfiltration, API Key Leaked and Used from Unexpected Source, Network Device
+  Credential Theft via SNMP, RADIUS Server Authentication Anomaly, OTP/TOTP Brute
+  Force, Cloud Workload Federation Token Abuse, OIDC Token Leakage via Redirect URI,
+  Dockerfile/Helm Chart Secret Hardcoding, Group Policy Preferences Password Exposure,
+  Cloud Secrets Manager Bulk Retrieval.
+
+`Cloud Secrets Manager Bulk Retrieval` was named "Cloud" and read only AWS spellings,
+so a GCP `AccessSecretVersion` reached nothing; it now reads GCP and Azure Key Vault
+too, which matters because the AWS-only duplicate was withdrawn into it.
+
+**Four withdrawals.** Each was silent on its own record while another rule fired. Two
+rules on one observable is one finding and one duplicate alert, and the duplicate is
+the rule nobody has ever seen fire.
+
+- `AWS Secrets Manager Mass Retrieval` → `Cloud Secrets Manager Bulk Retrieval`
+  (identical threshold, identical groupBy; the AWS-only one wanted `GetSecretValue.*bulk`
+  and matched neither a single read nor a batch of 87).
+- `Malicious DHCP Server on Network` → `Rogue DHCP Server`.
+- `Secret Scanning Alert - Hardcoded Credentials` → `Secret Committed to a Source Repository`.
+- `WPA3/WPA2 PMKID Attack Attempt` → merged into `WPA2/WPA3 Handshake Capture`. The two
+  had **crossed**: the PMKID record fired the handshake rule and the PMKID rule missed it.
+
+### Two critical rules that fired on ordinary activity
+
+**`Cross-Cloud Lateral Movement` fired on every GitHub Actions deploy.** Its first
+branch matched `AssumeRoleWithWebIdentity` with `token.actions.githubusercontent` and
+nothing else, at critical with a threshold of 1 — a critical alert per CI run, which is
+how a SIEM becomes something people stop reading. Federating from Actions into AWS is
+the designed deployment path. The Actions provider is removed; `sts.windows.net`,
+`login.microsoftonline` and `accounts.google.com` — another cloud's identity plane
+assuming an AWS role, which is what the rule is for — are still read. The GitHub
+Actions case now belongs to `Cloud Workload Federation Token Abuse`, which reads the
+`:pull_request` subject claim: a fork's workflow holding a deploy role.
+
+This was found by probing the **benign** twin, not the attack. The benign corpus had no
+GitHub Actions OIDC record, so no bench could have caught it; there is one now.
+
+**`Group Policy Object Modification for Persistence` fired on a read.** Its SYSVOL
+branch matched the policy file *path* alone, so reading
+`\\corp.example\SYSVOL\…\Preferences\Groups\Groups.xml` — GPP credential theft, where
+the cPassword is encrypted with a key Microsoft published — raised this critical rule
+while `Group Policy Preferences Password Exposure` stayed silent. It now requires a
+file write. Its own six detections are unchanged.
+
+### Three of this release's own rewrites were wrong
+
+- `Cloud Workload Federation Token Abuse` first read any `sub: repo:…`, which is what
+  **every** legitimate Actions deploy carries — it would have alerted on every CI run,
+  replacing the defect it was meant to fix. Telling an unexpected repository from the
+  right one needs an expected-repository reference set the product does not hold; the
+  `:pull_request` context is what is serviceable without one.
+- `Terraform/IaC State File Exfiltration` read the object, and Terraform reads its own
+  state on every plan. The **client** is the discriminator, so a `Terraform/`,
+  `aws-sdk-*` or `Boto3/` user agent is now excluded.
+- `Network Device Credential Theft via SNMP` read `SNMP … running-config`, and a
+  network-management station legitimately backs up configs over SNMP. It now requires an
+  unauthenticated attempt or a default community string.
+
+### Parsing — a leaked credential filed as a CodeQL finding
+
+GitHub sends code scanning, secret scanning and Dependabot through one webhook shape,
+and only code scanning carries `alert.tool`. `parseGitHubAdvancedSecurity` defaulted the
+tool to `CodeQL`, so a leaked personal access token read as
+`GitHub Advanced Security: CodeQL [open]  in corp/api — open`: no rule id, because
+secret scanning has none, and `secret_type` dropped entirely. The alert family is now
+derived from the payload, the credential kind is named in the message and carried as
+`secretType`, and a real CodeQL alert is untouched.
+
+### Verification
+
+- `tests/security-regression.test.ts` gate 944 — the 20 rewrites (fires on the real
+  record, **quiet on the routine one**), the 500-char cap and shape gate on each, both
+  critical-rule narrowings in both directions, the four withdrawals, and the parser in
+  both families. Loud lines are fetched from the efficacy corpus by anchor and quiet
+  lines from the **benign** corpus by id, so deleting either record turns the gate red.
+- Every claim in gate 944 was reintroduced as its defect and shown to go red.
+- Efficacy **1648/1651**; FP **0.00% over 105,100** clean events; threshold **0 of 214**
+  with its positive control firing; multiplicity **1.40** over 1,495 detected.
+- The prose-chain ratchet fell from 475 to **421**.
+
+Not verified here: Docker, a live multi-node deployment, and any real provider key.
+
+## [2.1401.0] - 2026-11-01
+
+### Fixed
+
+- **A cloud audit record lost the account it was acted upon.** `user.target.name` — "the account that was acted upon", by its own description in the model — was written by the Windows pair alone (`TargetUserName`) on 46 of 1,277 non-synthetic corpus records. Every cloud and SaaS audit event names its target under its own spelling, and lost it.
+
+  Measured by *shape* rather than key name: 15 records carry two or more distinct email addresses and store only one. Five are a probe artefact (below), leaving 10 genuine losses across 7 parsers, of which seven are fixed — an Office 365 `MemberAdded` dropping `contractor-x@vendor.example` and `external.partner@othertenant.example` (outside parties joining a Teams channel), a MVISION CASB `AnomalousShare` dropping `outside@evil.test` twice, a Webex `user_deactivated` dropping the account deactivated, a Google Workspace `CHANGE_PASSWORD` dropping whose password changed, and an Atlassian `user_added_to_group` dropping the user added. On a CASB share alert the address the file went *to* is the finding; an earlier round put it in the message, where nothing can filter, group or match a rule on it.
+
+  **This is not a spelling added to the model, and the measurement is the reason.** The ingest list is where a spelling normally goes and bare `target` is the obvious one to add — but over the corpus `target` holds a person on 2 of 16 real records. The other 14 are an EC2 instance id (`i-0a9f3c1b2d8e7a44c`), a host with trailing key=value (`srv-db01 protocol=RDP client_ip=…`), a binary (`cmd.exe client_ip=…`), a URL path (`/api/v2/users`) and JSON fragments. Routing it globally would fill a person column with instances, hosts and paths on seven records out of eight.
+
+  So each parser lifts the target *its own schema* declares, where the vendor's own type marker says the value is a person: `Members[0].UPN`; Webex's `targetName` only when `targetType === "USER"`, since the same pair names rooms, devices and licences; the Atlassian `context[]` entry whose `type` is `user`, since the same array carries `type: "group"`; the Google Workspace parameter *named* `USER_EMAIL`, since the `owner` parameter on a download is a document's owner and not a target; and the CASB's `target`, which on that product is the recipient. `targetPrincipal` is the second half, because a type marker can sit on a record whose value is still not a name: it refuses whitespace or `=` (a composed message — `root@db01.internal protocol=SSH action=open` reached it), paths, URLs, bare IPs, instance ids, placeholders, and a Kerberos realm construct where the local part equals the domain, which is what `corp.example@corp.example` is and why those five records only *looked* like a lost principal to an email regex.
+
+  Blast radius against a worktree control: 7 records, one field, 0 targets lost, `user.target.name` 46 → 53. The 20 records whose target equals the actor are pre-existing and deliberate — on a Windows logon the target account *is* the account the event is about — and identical in control and after.
+
+  Gated by `tests/an-audit-record-names-the-other-person.test.ts`, shown to fail on seven sabotages.
+
+### Does not reproduce
+
+- **Five pre-existing stored targets fail the new guard, and none is a parser defect.** OneLogin stores the display name `Priya N` (a space), a Windows record stores an LDAP DN `CN=jdoe,OU=Users,DC=corp,DC=local` (an `=`), and three McAfee ePO records hold `CORP\\mrivera` with *two* backslashes — which the raw fixture line also has, because its author escaped a backslash as if a non-JSON syslog line were JSON. The parsers are faithful to their input, so the fixture is left alone rather than reshaped to suit a gate, and the guard is scoped to the five sites it governs rather than asserted over every value the column has ever held.
+
 ## [2.1400.0] - 2026-10-26
 
 ### Detection — the defence-evasion cluster

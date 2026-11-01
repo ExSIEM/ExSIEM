@@ -458,7 +458,13 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects bulk retrieval of secrets from AWS Secrets Manager, Azure Key Vault, or GCP Secret Manager indicating a compromised identity.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GetSecretValue|\\bGetSecret|secretsmanager.*get.*bulk|keyvault.*secret.*bulk.*get|SecretManager.*access.*multiple)" },
+      // NAMED "Cloud", READ ONLY AWS. GCP writes
+      // `SecretManagerService.AccessSecretVersion` and Azure writes a Key Vault
+      // secret read; neither contains `GetSecretValue`, so a GCP Secret Manager
+      // retrieval reached nothing at all. 2.1402.0 withdrew the AWS-only duplicate
+      // ("AWS Secrets Manager Mass Retrieval") into this rule, which makes covering
+      // the other two providers this rule's job rather than a nicety.
+      { field: "message", operator: "regex", value: "(?i)(GetSecretValue|BatchGetSecretValue|\\bGetSecret\\b|AccessSecretVersion|secretmanager\\.googleapis\\.com|SecretManagerService[^\\n]{0,40}Access|vault\\.azure\\.net[^\\n]{0,60}secret|Microsoft\\.KeyVault[^\\n]{0,60}[Ss]ecret|keyvault[^\\n]{0,40}secret[^\\n]{0,30}(?:get|read|retriev)|secretsmanager[^\\n]{0,40}(?:bulk|mass)|SecretManager[^\\n]{0,40}access[^\\n]{0,40}multiple)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user" },
     timeWindowMinutes: 5,
@@ -1622,23 +1628,7 @@ export const RULES_PACK05: SeedRule[] = [
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1557.001"],
   },
-  {
-    name: "Malicious DHCP Server on Network",
-    description: "Detects rogue DHCP server responses used to redirect traffic or steal credentials.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rogue.*DHCP.*server.*detected|unauthori[sz]ed.*DHCP.*offer|DHCP.*starvation.*attack|DHCP.*server.*conflict.*unknown|malicious.*DHCP.*gateway)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Rogue DHCP Server Detected on Network",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1557"],
-  },
-
-  // ── Endpoint Persistence Techniques ──────────────────────────────────────
+    // ── Endpoint Persistence Techniques ──────────────────────────────────────
   {
     name: "Scheduled Task Created via API",
     description: "Detects scheduled task creation using COM APIs or direct WMI bypassing command-line logging.",

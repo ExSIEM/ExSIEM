@@ -2010,6 +2010,8 @@ jobs:
         run: npx tsx tests/the-dos-guard-was-the-dos.test.ts
       - name: A real vendor record reaches its own parser (Ironscales and USM Anywhere were reachable only through an invented version marker; FortiSIEM already worked via CEF and Devo emits no log at all)
         run: npx tsx tests/a-real-vendor-record-reaches-its-own-parser.test.ts
+      - name: An audit record names the other person (user.target.name was written by the Windows pair alone; five cloud parsers lost the account acted upon, a CASB share recipient among them)
+        run: npx tsx tests/an-audit-record-names-the-other-person.test.ts
       - name: An incident id and a classification are not an IRONSCALES incident (EXSIEM-109-005; New Relic and Blackpoint incidents carrying both were claimed as IRONSCALES email incidents through the full dispatcher)
         run: npx tsx tests/an-incident-id-and-a-classification-are-not-an-ironscales-incident.test.ts
       - name: A USM word without an alarm id is not a USM alarm (EXSIEM-109-006; priority_label or rule_method alone was stored as "ATTUSM alarm=?" through the full dispatcher)

@@ -3807,9 +3807,23 @@ export function parseGitHubAdvancedSecurity(obj: any): NormalizedLog | null {
   const analysisSeverity = String(alert.rule?.severity ?? "").toUpperCase();
   const ruleSeverity = secSeverity || analysisSeverity;
   const state = String(alert.state ?? "");
-  const tool = String(alert.tool?.name ?? "CodeQL");
   const repo = String(obj.repository?.full_name ?? obj.repository?.name ?? "");
   const alertType = String(obj.action ?? "scanning_alert");
+  // ── A SECRET-SCANNING ALERT IS NOT A CODEQL FINDING ────────────────────────
+  //
+  // GitHub sends code scanning, secret scanning and Dependabot through the same
+  // webhook shape, and only code scanning carries `alert.tool`. Defaulting the
+  // tool to "CodeQL" therefore filed a LEAKED CREDENTIAL as a static-analysis
+  // result: `GitHub Advanced Security: CodeQL [open]  in corp/api — open`, with
+  // no rule id (secret scanning has none) and `secret_type` dropped entirely —
+  // so the one field that says WHAT leaked never reached a rule, and the record
+  // was indistinguishable from a lint warning.
+  const secretType = String(alert.secret_type_display_name ?? alert.secret_type ?? "");
+  const isSecretAlert = Boolean(secretType) || /secret_scanning/.test(alertType);
+  const tool = String(alert.tool?.name ?? (isSecretAlert ? "secret scanning" : "CodeQL"));
+  // The subject of a secret alert is the kind of credential, which stands where
+  // the rule id stands for code scanning.
+  const subject = ruleId || (isSecretAlert ? secretType || "secret" : "");
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
     ERROR: "error", WARNING: "warn", NOTE: "info",
@@ -3823,6 +3837,8 @@ export function parseGitHubAdvancedSecurity(obj: any): NormalizedLog | null {
   const extras: Record<string, string> = {};
   if (where) extras.findingLocation = where;
   if (alert.number !== undefined) extras.alertNumber = String(alert.number);
+  if (secretType) extras.secretType = secretType;
+  if (alert.resolution) extras.resolution = String(alert.resolution);
   if (analysisSeverity) extras.analysisSeverity = analysisSeverity;
   if (secSeverity) extras.securitySeverity = secSeverity;
   if (inst.ref) extras.gitRef = String(inst.ref);
@@ -3839,7 +3855,7 @@ export function parseGitHubAdvancedSecurity(obj: any): NormalizedLog | null {
     source: "github-advanced-security",
     level: sevMap[ruleSeverity] ?? (state === "open" ? "warn" : "info"),
     category: "application_security",
-    message: `GitHub Advanced Security: ${tool} [${ruleSeverity || state}] ${ruleId}${repo ? ` in ${repo}` : ""}`
+    message: `GitHub Advanced Security: ${tool} [${ruleSeverity || state}] ${subject}${repo ? ` in ${repo}` : ""}`
       + `${where ? ` at ${where}` : ""}${cwe.length ? ` ${cwe.join(",")}` : ""} — ${state}`,
     fields: Object.keys(extras).length ? extras : undefined,
     // `alertType` is computed above from obj.action ("created" | "reopened" |

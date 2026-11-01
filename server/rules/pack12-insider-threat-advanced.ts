@@ -808,7 +808,8 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects Browser-in-the-Browser attacks that create fake browser windows to steal credentials from users.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(browser.*in.*browser.*attack|BitB.*phishing|fake.*browser.*window.*credential|BitB.*popup.*spoof|browser.*window.*spoof.*detect|SSO.*popup.*spoof.*BitB)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. The proxy writes the threat name as one word, `threatname=BrowserInTheBrowser`, and describes a spoofed address bar. The rule additionally demanded the word `attack`, which no product writes.
+      { field: "message", operator: "regex", value: "(?i)(BrowserInTheBrowser|browser[\\s_-]?in[\\s_-]?the[\\s_-]?browser|\\bBitB\\b|fake[^\\n]{0,30}browser[^\\n]{0,20}window|address[\\s_]bar[^\\n]{0,20}spoof|spoof[^\\n]{0,30}address[\\s_]bar|window[^\\n]{0,20}spoof[^\\n]{0,40}login\\.microsoftonline)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1669,7 +1670,8 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects unauthorized use of AD Recycle Bin to recover deleted privileged accounts or credentials.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AD.*Recycle.*Bin.*recover.*account|Active.*Directory.*recycle.*bin.*privileged|Restore-ADObject.*privileged.*account|AD.*deleted.*object.*recover.*unauthori[sz]ed|recycle.*bin.*AD.*credential.*recover)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. Windows states the tombstone DN — `CN=svc_backup\0ADEL:...,CN=Deleted Objects` — and the isDeleted attribute being cleared. Nothing writes `AD recycle bin recover account`.
+      { field: "message", operator: "regex", value: "(?i)(Restore-ADObject|CN=Deleted[\\s_]Objects[^\\n]{0,120}isDeleted|isDeleted[^\\n]{0,80}(?:Value[\\s_]Deleted|deleted[\\s_]value)|\\bDEL:[0-9a-f]{8}[^\\n]{0,120}Deleted[\\s_]Objects|msDS-DeletedObjectLifetime|AD[^\\n]{0,20}Recycle[^\\n]{0,20}Bin[^\\n]{0,40}restor)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1791,7 +1793,16 @@ export const RULES_PACK12: SeedRule[] = [
       // over federation, and CloudTrail records exactly which: AssumeRoleWithWebIdentity
       // carrying an issuer that belongs to another provider. That issuer URL is the
       // detection, and it is in the event.
-      { field: "message", operator: "regex", value: "(?i)((AssumeRoleWithWebIdentity|AssumeRoleWithSAML)[^\\n]{0,220}(sts\\.windows\\.net|login\\.microsoftonline|accounts\\.google\\.com|token\\.actions\\.githubusercontent)|(workload[\\s_-]?identity[\\s_-]?federation|OIDC[\\s_-]?federat\\w{0,3})[^\\n]{0,70}(assume|token[\\s_-]?exchange|impersonat)|cross[\\s_-]?cloud[^\\n]{0,50}(lateral|pivot|credential[\\s_-]?reuse)|(AWS|Azure|GCP)[^\\n]{0,30}(credential|token)[^\\n]{0,40}(used|replay)[^\\n]{0,40}(Azure|AWS|GCP))" },
+      // GITHUB ACTIONS OIDC IS NOT CROSS-CLOUD LATERAL MOVEMENT. This branch matched
+      // AssumeRoleWithWebIdentity together with token.actions.githubusercontent and
+      // asked for nothing else, at CRITICAL with a threshold of 1 — so EVERY ordinary
+      // GitHub Actions deploy raised a critical alert, one per CI run. Federating from
+      // Actions into AWS is the designed deployment path; another CLOUD's identity
+      // plane assuming an AWS role is what this rule is about, and Azure, Entra and
+      // Google are still read. The Actions provider is owned by "Cloud Workload
+      // Federation Token Abuse", which reads the :pull_request context — a fork's
+      // workflow holding a deploy role.
+      { field: "message", operator: "regex", value: "(?i)((AssumeRoleWithWebIdentity|AssumeRoleWithSAML)[^\\n]{0,220}(sts\\.windows\\.net|login\\.microsoftonline|accounts\\.google\\.com)|(workload[\\s_-]?identity[\\s_-]?federation|OIDC[\\s_-]?federat\\w{0,3})[^\\n]{0,70}(assume|token[\\s_-]?exchange|impersonat)|cross[\\s_-]?cloud[^\\n]{0,50}(lateral|pivot|credential[\\s_-]?reuse)|(AWS|Azure|GCP)[^\\n]{0,30}(credential|token)[^\\n]{0,40}(used|replay)[^\\n]{0,40}(Azure|AWS|GCP))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -1861,7 +1872,12 @@ export const RULES_PACK12: SeedRule[] = [
       // part worth keeping, and are carried across. Group Policy is edited
       // through the DIRECTORY: Windows logs 5136 against the GPO's own object,
       // and the policy lands in SYSVOL as scripts and Registry.pol.
-      { field: "message", operator: "regex", value: "(?i)((?:^|[^\\d])5136\\b[^\\n]{0,200}(groupPolicyContainer|gPCFileSysPath|gPCMachineExtensionNames)|SYSVOL[^\\n]{0,160}(ScheduledTasks\\.xml|Groups\\.xml|psscripts\\.ini|(\\bMachine|\\bUser)\\\\{1,2}(Scripts|Preferences|Registry\\.pol))|gPCFileSysPath|Registry\\.pol\\b|(New-GPO|Set-GPRegistryValue|New-GPLink|Set-GPLink|Set-GPPrefRegistryValue|Set-GPPermission|Backup-GPO)\\b|(?:^|[^\\d])(4739|5137|5141)\\b[^\\n]{0,160}(groupPolicyContainer|Group Policy))" },
+      // THE SYSVOL BRANCH NOW REQUIRES A WRITE. It used to match the policy file PATH
+      // alone, so READING `\\corp.example\SYSVOL\...\Preferences\Groups\Groups.xml` —
+      // which is GPP credential THEFT, not persistence — raised this CRITICAL rule and
+      // left `Group Policy Preferences Password Exposure` silent. A read and a write of
+      // the same file are different findings owned by different rules.
+      { field: "message", operator: "regex", value: "(?i)((?:^|[^\\d])5136\\b[^\\n]{0,200}(groupPolicyContainer|gPCFileSysPath|gPCMachineExtensionNames)|(?:File creat|FileCreat|File modif|File writ|overwritt|Set-Content|Out-File|Copy-Item)[^\\n]{0,200}SYSVOL[^\\n]{0,200}Policies\\\\|gPCFileSysPath|Registry\\.pol\\b|(New-GPO|Set-GPRegistryValue|New-GPLink|Set-GPLink|Set-GPPrefRegistryValue|Set-GPPermission|Backup-GPO)\\b|(?:^|[^\\d])(4739|5137|5141)\\b[^\\n]{0,160}(groupPolicyContainer|Group Policy))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

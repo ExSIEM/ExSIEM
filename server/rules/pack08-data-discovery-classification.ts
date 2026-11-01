@@ -79,7 +79,8 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects brute forcing of time-based one-time password codes.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(TOTP.*brute.*force|OTP.*invalid.*rapid|MFA.*code.*wrong.*multiple|TOTP.*guess.*rapid|one-time.*password.*brute.*force)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. Okta writes `user.mfa.factor.verify` with `INVALID_OTP_CODE` and the factor type. The threshold of 10 per user still gates the alert; the generic brute-force rules read passwords, not MFA factors.
+      { field: "message", operator: "regex", value: "(?i)(INVALID_OTP_CODE|OTP[\\s_]?(?:code)?[\\s_]?(?:invalid|incorrect|mismatch)|factor[\\s:=\\\"]{1,4}[^\\n]{0,30}TOTP[^\\n]{0,80}(?:FAILURE|invalid|denied)|mfa[^\\n]{0,30}(?:factor[\\s_])?verify[^\\n]{0,40}FAILURE|totp[^\\n]{0,30}(?:fail|invalid|reject)|one[\\s_-]time[\\s_]password[^\\n]{0,30}(?:invalid|incorrect))" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user" },
     timeWindowMinutes: 5,
@@ -1204,7 +1205,8 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects SIP authentication brute force attacks targeting VoIP infrastructure.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SIP.*auth.*brute.*force|SIP.*401.*rapid.*retry|VoIP.*SIP.*password.*guess|SIP.*REGISTER.*fail.*rapid|SIP.*brute.*force.*extension)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. Asterisk writes `chan_sip.c: Registration from \"<sip:1001@...>\" failed ... - Wrong password`. The threshold of 20 per source still gates the alert; this only makes the pattern able to see a real failure.
+      { field: "message", operator: "regex", value: "(?i)(chan_sip[^\\n]{0,80}(?:Wrong[\\s_]password|No[\\s_]matching[\\s_]peer|failed[\\s_]for)|Registration[^\\n]{0,80}failed[^\\n]{0,60}Wrong[\\s_]password|SIP/2\\.0[\\s_]40[13]\\b[^\\n]{0,60}(?:REGISTER|INVITE)|sip[^\\n]{0,40}REGISTER[^\\n]{0,40}(?:fail|unauthori[sz]|reject)|SIP[^\\n]{0,30}brute[\\s_-]?force|asterisk[^\\n]{0,60}SECURITY[^\\n]{0,40}(?:InvalidPassword|ChallengeResponseFailed))" },
     ],
     ruleLogic: { threshold: 20, groupBy: "src_ip" },
     timeWindowMinutes: 5,
@@ -1729,7 +1731,8 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects anomalous RADIUS authentication patterns indicating attack or misconfiguration.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(RADIUS.*auth.*anomaly|RADIUS.*access.*reject.*spike|RADIUS.*server.*attack.*detect|RADIUS.*shared.*secret.*mismatch.*multiple|FreeRADIUS.*attack.*detect)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. NPS writes event 6273 with a Reason Code; 16 is a credentials mismatch. The threshold of 10 per source still gates the alert.
+      { field: "message", operator: "regex", value: "(?i)(\\b627[34]\\b[^\\n]{0,160}Network[\\s_]Policy[\\s_]Server|Reason[\\s_]Code[\\s:=\\\"]{1,4}(?:16|65|66|49)\\b|credentials[\\s_]mismatch|RADIUS[^\\n]{0,40}(?:Access-Reject|reject)|shared[\\s_]secret[^\\n]{0,30}(?:mismatch|invalid)|FreeRADIUS[^\\n]{0,60}(?:Login[\\s_]incorrect|Access-Reject)|radiusd[^\\n]{0,60}Login[\\s_]incorrect)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "sourceIp" },
     timeWindowMinutes: 5,
@@ -1898,7 +1901,8 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects theft of credentials stored in RPA platforms (UiPath, Automation Anywhere).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(UiPath.*credential.*steal|RPA.*bot.*credential.*unauth|Automation.*Anywhere.*vault.*unauth|RPA.*credential.*store.*access|Blue.*Prism.*credential.*theft)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. UiPath writes `asset credential \"SAP_PROD_SVC\" retrieved by process ... outside its scheduled window`. The retrieval and the window are the finding; the rule wanted `credential steal`.
+      { field: "message", operator: "regex", value: "(?i)((?:UiPath|Automation[\\s_]Anywhere|Blue[\\s_]Prism|Power[\\s_]Automate)[^\\n]{0,160}credential[^\\n]{0,60}(?:retriev|access|read|unauth)|asset[\\s_]credential[^\\n]{0,80}retriev|\\bRobot\\b[^\\n]{0,60}credential[^\\n]{0,60}(?:retriev|outside)|credential[^\\n]{0,60}outside[^\\n]{0,30}(?:its[\\s_])?schedul|RPA[^\\n]{0,40}credential[^\\n]{0,30}(?:store|vault)[^\\n]{0,30}access)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
