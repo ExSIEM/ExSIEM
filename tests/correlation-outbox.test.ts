@@ -195,7 +195,8 @@ console.log("\n── 5. Wiring: DDL at start, sweeper on a timer and on the idl
   const { fileURLToPath } = await import("url");
   const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "server", "ingestQueueDrain.ts"), "utf8");
   const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-  ok(/\.then\(async \(\) => \{ for \(const ddl of OUTBOX_DDL\) await copyPool\.query\(ddl\); \}\)/.test(code), "startIngestQueueDrain creates the outbox tables before the first drain");
+  ok(/await runSerializedDdl\(\[DEAD_TABLE_DDL, \.\.\.OUTBOX_DDL\], pool\);/.test(code) && /initIngestQueueTables\(pool\)\s*\.then\(/.test(code),
+    "startIngestQueueDrain creates the outbox tables (under the queue's DDL lock) before the first drain");
   ok(/_sweepTimer = setInterval\(\(\) => \{ void sweepCorrelationOutbox\(\); \}, CORRELATION_SWEEP_MS\);\s*_sweepTimer\.unref\?\.\(\);/.test(code), "the sweeper runs on its own unref'd interval");
   ok(/void sweepCorrelationOutbox\(copyPool, \{ force: true \}\);/.test(code), "…with a forced run at start, so debt left by a crash is picked up at boot");
   ok(/else \{\s*void sweepCorrelationOutbox\(\);\s*_timer = setTimeout\(tick, FLUSH_MS\);/.test(code), "…and from the drain's idle path");

@@ -1,9 +1,9 @@
 {
-  "total": 3354,
+  "total": 3353,
   "byRule": {
     "@typescript-eslint/no-floating-promises": 398,
     "@typescript-eslint/no-misused-promises": 1934,
-    "@typescript-eslint/no-unused-vars": 841,
+    "@typescript-eslint/no-unused-vars": 840,
     "eqeqeq": 3,
     "no-async-promise-executor": 1,
     "no-case-declarations": 2,
@@ -385,7 +385,6 @@
     "tests/onboarding-progress-persistence.test.ts": 1,
     "tests/otlp-export-metrics.test.ts": 1,
     "tests/otlp-exporter.test.ts": 4,
-    "tests/page-crash-scan-readiness.test.ts": 1,
     "tests/page-walk.mjs": 5,
     "tests/parser-universe.test.ts": 10,
     "tests/purple-team-coverage.test.ts": 1,

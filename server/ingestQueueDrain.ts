@@ -33,7 +33,7 @@
 
 import { copyPool } from "./db";
 import { createChildLogger } from "./logger";
-import { ingestQueueEnabled, ensureIngestQueueTable } from "./ingestQueue";
+import { ingestQueueEnabled, ensureIngestQueueTable, runSerializedDdl, type PgConnectable } from "./ingestQueue";
 import { correlateDrainedRows } from "./realtimePipeline";
 
 const dlog = createChildLogger("ingest-queue-drain");
@@ -519,57 +519,90 @@ async function drainCycle(): Promise<number> {
   return total;
 }
 
-export function startIngestQueueDrain(): void {
+/**
+ * Every table the drain needs, in dependency order (ingest_queue_dead is LIKE
+ * ingest_queue), each batch under the queue's DDL lock — see runSerializedDdl.
+ */
+export async function initIngestQueueTables(pool: PgConnectable = copyPool): Promise<void> {
+  await ensureIngestQueueTable(pool);
+  await runSerializedDdl([DEAD_TABLE_DDL, ...OUTBOX_DDL], pool);
+}
+
+// A node whose table init failed used to log one line and never drain — for
+// the life of the process, while the other nodes' logs showed nothing wrong
+// (two of four nodes in the 2026-11-01 drill). Init now retries on this
+// schedule, then every 30 s, until it succeeds or the drain is stopped: a
+// connect timeout at boot costs seconds, not the node.
+export const INIT_RETRY_MS: readonly number[] = [1_000, 2_000, 5_000, 10_000, 30_000];
+let _initTimer: NodeJS.Timeout | null = null;
+let _initAttempts = 0;
+
+export function startIngestQueueDrain(opts: { pool?: PgConnectable; initRetryMs?: readonly number[] } = {}): void {
   if (!ingestQueueEnabled()) return;
   // Double-start guard: a second call would spawn a second drain loop and
   // orphan the prior handle — stopIngestQueueDrain can only clear the latest.
-  if (_timer) return;
+  if (_timer || _initTimer) return;
   _stopped = false;
-  ensureIngestQueueTable()
-    .then(() => copyPool.query(DEAD_TABLE_DDL))
-    .then(async () => { for (const ddl of OUTBOX_DDL) await copyPool.query(ddl); })
-    .then(() => {
-      // Re-check after the async table init: two synchronous start calls both
-      // pass the guard above (the timer only exists once init resolves).
-      if (_stopped || _timer) return;
-      dlog.info(
-        `[IngestQueueDrain] started — interval=${FLUSH_MS}ms lanes=${BASE_LANES}..${MAX_LANES} ` +
-        `batch=${BATCH_MAX} maxDrain=${MAX_DRAIN_MS}ms correlationOutbox(maxAttempts=${CORRELATION_MAX_ATTEMPTS})`,
-      );
-      // Continuous-drain: if a cycle moved a full-ish batch the queue is still
-      // hot, so re-run on the next tick instead of sleeping FLUSH_MS. Prevents
-      // the setInterval "missed tick" pathology when writers monopolize the loop.
-      const tick = () => {
-        drainCycle()
-          .then((moved) => {
-            if (_stopped) return;
-            if (moved > 0) setImmediate(tick);
-            else {
-              // Idle: pay down correlation debt while there is nothing to move
-              // (min-gap-limited inside, so this is not a 500 ms poll).
-              void sweepCorrelationOutbox();
-              _timer = setTimeout(tick, FLUSH_MS); _timer.unref?.();
-            }
-          })
-          .catch((err) => {
-            dlog.error(`[IngestQueueDrain] unhandled: ${err?.message}`);
-            if (!_stopped) { _timer = setTimeout(tick, FLUSH_MS); _timer.unref?.(); }
-          });
-      };
-      _timer = setTimeout(tick, FLUSH_MS);
-      _timer.unref?.();
-      // The sweeper's own cadence, independent of the drain being idle: a node
-      // that is never idle still has to retry what it owes. The first run is
-      // forced so debt left by a crash is picked up at boot, not 30 s later.
-      void sweepCorrelationOutbox(copyPool, { force: true });
-      _sweepTimer = setInterval(() => { void sweepCorrelationOutbox(); }, CORRELATION_SWEEP_MS);
-      _sweepTimer.unref?.();
-    })
-    .catch((err) => dlog.error(`[IngestQueueDrain] table init failed: ${err?.message ?? err}`));
+  const pool = opts.pool ?? copyPool;
+  const retryMs = opts.initRetryMs ?? INIT_RETRY_MS;
+  const attempt = (n: number): void => {
+    _initTimer = null;
+    _initAttempts = n + 1;
+    initIngestQueueTables(pool)
+      .then(() => {
+        // Re-check after the async table init: two synchronous start calls both
+        // pass the guard above (the timer only exists once init resolves).
+        if (_stopped || _timer) return;
+        dlog.info(
+          `[IngestQueueDrain] started — interval=${FLUSH_MS}ms lanes=${BASE_LANES}..${MAX_LANES} ` +
+          `batch=${BATCH_MAX} maxDrain=${MAX_DRAIN_MS}ms correlationOutbox(maxAttempts=${CORRELATION_MAX_ATTEMPTS})`,
+        );
+        // Continuous-drain: if a cycle moved a full-ish batch the queue is still
+        // hot, so re-run on the next tick instead of sleeping FLUSH_MS. Prevents
+        // the setInterval "missed tick" pathology when writers monopolize the loop.
+        const tick = () => {
+          drainCycle()
+            .then((moved) => {
+              if (_stopped) return;
+              if (moved > 0) setImmediate(tick);
+              else {
+                // Idle: pay down correlation debt while there is nothing to move
+                // (min-gap-limited inside, so this is not a 500 ms poll).
+                void sweepCorrelationOutbox();
+                _timer = setTimeout(tick, FLUSH_MS); _timer.unref?.();
+              }
+            })
+            .catch((err) => {
+              dlog.error(`[IngestQueueDrain] unhandled: ${err?.message}`);
+              if (!_stopped) { _timer = setTimeout(tick, FLUSH_MS); _timer.unref?.(); }
+            });
+        };
+        _timer = setTimeout(tick, FLUSH_MS);
+        _timer.unref?.();
+        // The sweeper's own cadence, independent of the drain being idle: a node
+        // that is never idle still has to retry what it owes. The first run is
+        // forced so debt left by a crash is picked up at boot, not 30 s later.
+        void sweepCorrelationOutbox(copyPool, { force: true });
+        _sweepTimer = setInterval(() => { void sweepCorrelationOutbox(); }, CORRELATION_SWEEP_MS);
+        _sweepTimer.unref?.();
+      })
+      .catch((err) => {
+        if (_stopped || _timer) return;
+        const delay = retryMs[Math.min(n, retryMs.length - 1)];
+        dlog.error(
+          `[IngestQueueDrain] table init failed (attempt ${n + 1}), retrying in ${delay} ms — ` +
+          `this node is not draining until it succeeds: ${err?.message ?? err}`,
+        );
+        _initTimer = setTimeout(() => attempt(n + 1), delay);
+        _initTimer.unref?.();
+      });
+  };
+  attempt(0);
 }
 
 export function stopIngestQueueDrain(): void {
   _stopped = true;
+  if (_initTimer) { clearTimeout(_initTimer); _initTimer = null; }
   if (_timer) { clearTimeout(_timer); _timer = null; }
   if (_sweepTimer) { clearInterval(_sweepTimer); _sweepTimer = null; }
 }
@@ -578,6 +611,14 @@ export function getIngestQueueDrainStats(): {
   drainedTotal: number;
   cycleCount: number;
   correlationOutbox: ReturnType<typeof getCorrelationOutboxStats>;
+  /** The drain loop is scheduled: table init succeeded and the node drains. */
+  started: boolean;
+  /** Table-init attempts so far (1 on a clean boot); a pending retry means the node is not draining yet. */
+  initAttempts: number;
+  initRetryPending: boolean;
 } {
-  return { drainedTotal: _drainedTotal, cycleCount: _cycleCount, correlationOutbox: getCorrelationOutboxStats() };
+  return {
+    drainedTotal: _drainedTotal, cycleCount: _cycleCount, correlationOutbox: getCorrelationOutboxStats(),
+    started: _timer !== null, initAttempts: _initAttempts, initRetryPending: _initTimer !== null,
+  };
 }

@@ -342,7 +342,7 @@ POST /api/logs/ingest
 
 > Note the three distinct machine credentials: **platform API keys** (`exsiem_…`, work here and across the API), **per-log-source ingest tokens** (work on that source's `/api/siem/log-sources/:id/ingest`/`webhook` endpoints), and **endpoint-agent keys** (`exs_…`, returned once by `POST /api/agents` and work only on the `/api/agents/*` machine endpoints — not here).
 
-**Content-Type:** `application/json` (array), `application/x-ndjson`, or `text/plain` (raw syslog lines).
+**Content-Type:** `application/json` (an array of records, one record, or a `{ "logs": [...] }` / `{ "events": [...] }` / `{ "records": [...] }` envelope), `application/x-ndjson`, or `text/plain` (raw syslog lines).
 
 **JSON array format:**
 ```json
@@ -399,7 +399,7 @@ POST /api/files/upload
 
 ```
 POST /api/agents/logs                — endpoint agent bulk ingest (agent token; max 10,000 entries — see Endpoint Agents)
-POST /api/fluentbit/logs/:agentId    — Fluent Bit agent configs
+POST /api/fluentbit/logs/:agentId    — Fluent Bit http output (json / json_lines / json_stream; X-API-Key: the tenant's forwarder secret). Every record is gated and stored as a security log, and the 201 answer carries recordsReceived, accepted, policyDropped and backpressureDropped
 POST /api/bindplane/logs/:agentId    — BindPlane agent configs
 ```
 

@@ -49,24 +49,58 @@ let _tableReady = false;
 let _enqueuedTotal = 0;
 
 /**
- * Create the durable queue table if absent. LOGGED (survives crash, unlike the
- * UNLOGGED staging table) and shaped `LIKE security_logs INCLUDING DEFAULTS`
- * so `id`/`timestamp`/`created_at` defaults apply to a column-subset INSERT and
- * the drain's `SELECT *` lines up column-for-column with security_logs.
+ * The durable queue table. LOGGED (survives crash, unlike the UNLOGGED staging
+ * table) and shaped `LIKE security_logs INCLUDING DEFAULTS` so `id`/`timestamp`/
+ * `created_at` defaults apply to a column-subset INSERT and the drain's
+ * `SELECT *` lines up column-for-column with security_logs. LIKE does not copy
+ * the source PK, so one cheap unique btree on id follows — needed for the
+ * enqueue ON CONFLICT (id) (collapses source-resend duplicates before they
+ * reach the drain) and deliberately the ONLY index: the queue stays index-light
+ * for fast append/drain; the heavy security_logs GIN/trigram indexes are not
+ * copied.
  */
-export async function ensureIngestQueueTable(): Promise<void> {
+export const INGEST_QUEUE_DDL: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS ingest_queue (LIKE security_logs INCLUDING DEFAULTS)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS ingest_queue_id_uidx ON ingest_queue (id)`,
+];
+
+/**
+ * Every runtime table of the queue subsystem (this one, ingest_queue_dead and
+ * the correlation outbox in ingestQueueDrain.ts) is created through
+ * runSerializedDdl: one transaction, under one transaction-scoped advisory lock.
+ * `CREATE TABLE IF NOT EXISTS` is not safe between two sessions — when two nodes
+ * boot together and reach the catalog at once, PostgreSQL answers the loser
+ * `duplicate key value violates unique constraint "pg_type_typname_nsp_index"`
+ * (23505), not a skip — and the 2026-11-01 four-node drill lost two of its four
+ * drain workers to exactly that. Under the lock the second node waits for the
+ * first to commit, and its IF NOT EXISTS then finds the table and does nothing.
+ */
+export const INGEST_QUEUE_DDL_LOCK = "exsiem:ingest_queue_tables";
+
+/** The slice of a pg pool this module needs; tests pass a fake. */
+export type PgConnectable = {
+  connect: () => Promise<{ query: (q: string, p?: any[]) => Promise<any>; release: (err?: any) => void }>;
+};
+
+export async function runSerializedDdl(statements: readonly string[], pool: PgConnectable = copyPool): Promise<void> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [INGEST_QUEUE_DDL_LOCK]);
+    for (const statement of statements) await client.query(statement);
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/** Create the durable queue table if absent (INGEST_QUEUE_DDL, through runSerializedDdl). */
+export async function ensureIngestQueueTable(pool: PgConnectable = copyPool): Promise<void> {
   if (_tableReady) return;
-  await copyPool.query(
-    `CREATE TABLE IF NOT EXISTS ingest_queue (LIKE security_logs INCLUDING DEFAULTS)`,
-  );
-  // LIKE does not copy the source PK, so add a single cheap unique btree on id.
-  // Needed for the enqueue ON CONFLICT (id) (collapses source-resend duplicates
-  // before they reach the drain). Deliberately the ONLY index — the queue stays
-  // index-light for fast append/drain; the heavy security_logs GIN/trigram
-  // indexes are not copied.
-  await copyPool.query(
-    `CREATE UNIQUE INDEX IF NOT EXISTS ingest_queue_id_uidx ON ingest_queue (id)`,
-  );
+  await runSerializedDdl(INGEST_QUEUE_DDL, pool);
   _tableReady = true;
   qlog.info("[IngestQueue] durable ingest_queue table ready (INGEST_QUEUE_MODE=pg)");
 }

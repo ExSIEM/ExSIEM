@@ -224,6 +224,12 @@ jobs:
         run: npx tsx tests/forward-spool-production-default.test.ts
       - name: Correlation owed by a drained row is durable, retried and dead-lettered (M-11)
         run: npx tsx tests/correlation-outbox.test.ts
+      - name: A Fluent Bit forwarder's records become security events (gate → writer), not only an uploaded-file analysis
+        run: npx tsx tests/fluentbit-records-become-security-events.test.ts
+      - name: The generic ingest route reads records out of a logs / events / records envelope instead of dropping it as noise
+        run: npx tsx tests/generic-ingest-unwraps-the-logs-envelope.test.ts
+      - name: A failed threshold check names the database's own error, not just the SQL
+        run: npx tsx tests/threshold-check-errors-name-their-cause.test.ts
       - name: The threshold scheduler's waiter queue is bounded and fair (M-12)
         run: npx tsx tests/threshold-scheduler-bounds.test.ts
       # M-04: overload used to refuse a threshold check and forget it, so a
@@ -4019,6 +4025,9 @@ jobs:
       - name: Real multi-worker ingest node acceptance
         run: npx tsx tests/ingest-node-live-acceptance.test.ts
         timeout-minutes: 20
+      - name: Two nodes creating the ingest queue's tables at once never lose a drain worker (DDL under one advisory lock; a failed init retries)
+        run: npx tsx tests/drain-table-init-is-serialized-and-retried.test.ts
+        timeout-minutes: 10
 
   # ── The container install path must actually build and migrate (F-001) ──────
   # THE OTHER JOB THAT WAS MISSING, and the one that would have caught F-001.

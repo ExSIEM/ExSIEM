@@ -3638,7 +3638,7 @@ function scheduleThresholdCheck(key: string, rule: CompiledRule, log: BatchLogEn
       let current: { rule: CompiledRule; log: BatchLogEntry } | null = { rule, log };
       while (current) {
         await _thresholdRunner(current.rule, current.log).catch((err: any) =>
-          plog.error(` Threshold check failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack })
+          plog.error(` Threshold check failed: ${(err as any)?.message ?? String(err)}${(err as any)?.cause?.message ? ` — cause: ${(err as any).cause.message}` : ""}`, { stack: (err as any)?.stack })
         );
         current = _inFlightChecks.get(key) ?? null; // trailing re-check if events coalesced
         if (current) _inFlightChecks.set(key, null);

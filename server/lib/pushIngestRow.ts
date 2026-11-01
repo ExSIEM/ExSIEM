@@ -357,3 +357,25 @@ export function receivedRowColumns(log: ReceivedRowLike, gate: GateVerdictLike):
   };
   return { ...row, normalizedPayload: withSelectedAddresses(row.normalizedPayload, gated.sourceIp, gated.destinationIp) };
 }
+
+/**
+ * The records of a JSON ingest body: a bare array, a single record, or the
+ * `{ logs: [...] }` / `{ events: [...] }` / `{ records: [...] }` envelope that
+ * ExSIEM's own agent endpoint and most shippers use. Until 2026-11-01 the
+ * envelope was ONE record whose message was the whole body as text: the
+ * kv-generic parser claimed it, scored it 0, and the gate dropped it as noise
+ * while the route answered 200 (accepted 0, policyDropped 1), so a mis-shaped
+ * sender saw "working" and nothing ever landed. An object whose `logs` is not
+ * an array is still one record — a log about log rotation is not an envelope.
+ */
+export const ENVELOPE_KEYS = ["logs", "events", "records"] as const;
+export function ingestItems(body: unknown): unknown[] {
+  if (Array.isArray(body)) return body;
+  if (body !== null && typeof body === "object") {
+    for (const key of ENVELOPE_KEYS) {
+      const inner = (body as Record<string, unknown>)[key];
+      if (Array.isArray(inner)) return inner;
+    }
+  }
+  return [body];
+}

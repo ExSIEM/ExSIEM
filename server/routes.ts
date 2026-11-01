@@ -1,5 +1,6 @@
 import type { Express } from "express";
 import { customCssProblem } from "./brandingCss";
+import { fluentbitRecordsToLogs } from "./fluentbitIngest";
 import { localStoragePathProblem, localBucketDir, localDirectoryProblem, probeLocalDirectory, coldStorageRoot, localBucketsRoot } from "./lib/localStoragePath";
 import {
   resolveInstallerBaseUrl,
@@ -234,7 +235,7 @@ import { registerWebhookRoutes } from './routes/webhooks';
 import { registerReportTemplateRoutes } from './routes/reportTemplates';
 import { registerGeoipRoutes } from './routes/geoip';
 import { normalizeLog } from './logNormalizer';
-import { pushedLogRow, gatedPushedRow, receivedRowColumns } from './lib/pushIngestRow';
+import { pushedLogRow, gatedPushedRow, receivedRowColumns, ingestItems } from './lib/pushIngestRow';
 import { registerForwarderLegacyWindowRoutes } from './routes/forwarderLegacyWindow';
 // Shared route helpers (upload config + SSRF guards) — moved to
 // server/routes/shared.ts so the extracted domain modules can use them too.
@@ -7248,20 +7249,19 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
 
       const uploadedFile = await storage.createUploadedFile(fileData);
 
-      // Process the log data through our AI pipeline
+      // Every record is a security event first — gate → writer, the path Beats
+      // and the generic route take (until 2026-11-01 this route only fed the
+      // uploaded-file analysis, so nothing a forwarder sent was searchable).
+      const logs = fluentbitRecordsToLogs(logData, req.ip);
+      const ingest = await processIngestedLogs(logs, tenant.id, randomUUID(), "fluentbit");
       await performFluentbitLogProcessing(uploadedFile, tenant, logData);
-
-      let recordsReceived = 1;
-      try {
-        const parsed = JSON.parse(logData.toString());
-        recordsReceived = Array.isArray(parsed) ? parsed.length : 1;
-      } catch { /* non-JSON body — single record */ }
 
       res.status(201).json({
         message: "Fluent Bit logs processed successfully",
         fileId: uploadedFile.id,
         tenant: tenant.name,
-        recordsReceived,
+        recordsReceived: logs.length,
+        accepted: ingest.accepted, policyDropped: ingest.policyDropped, backpressureDropped: ingest.backpressureDropped,
       });
     } catch (error: any) {
       routeLog.error(`Fluent Bit log processing error: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -19240,7 +19240,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       if (contentType.includes("application/json") || contentType.includes("application/x-ndjson") || contentType.includes("application/nd-json")) {
         const body = req.body;
-        const items = Array.isArray(body) ? body : [body];
+        const items = ingestItems(body);
         // Bound per-request work — reachable with only an API key (no session),
         // so a 10 MB array of tiny objects shouldn't enqueue ~1M entries at once.
         const MAX_LOGS_PER_REQUEST = 10_000;
@@ -19264,7 +19264,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         // changes the element count), so a length match is sufficient to zip
         // them by index.
         const rawBody = (req as any).rawBody;
-        const rawItems: any[] = Array.isArray(rawBody) ? rawBody : rawBody !== undefined ? [rawBody] : [];
+        const rawItems: any[] = rawBody !== undefined ? ingestItems(rawBody) : [];
         const rawAvailable = rawItems.length === items.length;
         // One row contract for every JSON ingress — the same server/lib/pushIngestRow.ts
         // the push and webhook routes use (XNF-001): the ExNorm normalizer reads the
