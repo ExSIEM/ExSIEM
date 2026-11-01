@@ -58,12 +58,16 @@ async function main() {
   console.log("\n=== every user-term ILIKE escapes %, _ and \\ ===");
   const st = await import("../server/storage");
   ok(st.escapeLike("100%_done\\") === "100\\%\\_done\\\\", "escapeLike escapes %, _ and backslash");
-  const ps = read("server/routes/productionSiem.ts");
-  const raw = ps.match(/ilike\([^)]*`%\$\{(?!escapeLike)[^}]*\}%`\)/g) ?? [];
-  ok(raw.length === 0, `productionSiem.ts has no ilike(col, \`%\${raw}%\`) left${raw.length ? " — " + raw.join(" | ") : ""}`);
+  // The alert list's search moved out of productionSiem.ts into
+  // server/routes/alertListRoutes.ts (detection aggregation, 72ef5347); the raw-ILIKE
+  // scan follows the code to both files.
+  for (const f of ["server/routes/productionSiem.ts", "server/routes/alertListRoutes.ts"]) {
+    const raw = read(f).match(/ilike\([^)]*`%\$\{(?!escapeLike)[^}]*\}%`\)/g) ?? [];
+    ok(raw.length === 0, `${f.split("/").pop()} has no ilike(col, \`%\${raw}%\`) left${raw.length ? " — " + raw.join(" | ") : ""}`);
+  }
   for (const [file, needle] of [
     ["server/routes/productionSiem.ts", "ilike(logIngestionSources.name, `%${escapeLike(String(search))}%`)"],
-    ["server/routes/productionSiem.ts", "ilike(alerts.title, `%${escapeLike(String(search))}%`)"],
+    ["server/routes/alertListRoutes.ts", "ilike(alerts.title, `%${escapeLike(String(search))}%`)"],
     // The rule list's search moved to server/correlationRuleList.ts (name,
     // description and technique ids share one escaped pattern).
     ["server/correlationRuleList.ts", "const like = `%${escapeLike(search)}%`;"],

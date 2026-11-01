@@ -42,6 +42,16 @@
       "recorded": "2026-10-26"
     },
     {
+      "id": "GHSA-mrwp-f3q8-3g9p",
+      "package": "follow-redirects",
+      "severity": "high",
+      "vulnerable": ">=1.16.0 <=1.16.1",
+      "title": "A sensitiveHeaders array built in another realm is discarded, so a custom credential header can follow a cross-origin redirect",
+      "via": "axios (@sendgrid/client, @slack/web-api)",
+      "finding": "live advisory gate, 2026-11-01 (GitHub Advisory Database 2026-10-30); fixed by follow-redirects 1.16.2 (2026-10-25), adopted the day the window admitted it",
+      "recorded": "2026-11-01"
+    },
+    {
       "id": "GHSA-rxp7-6hxx-x8q5",
       "package": "ip-address",
       "severity": "moderate",

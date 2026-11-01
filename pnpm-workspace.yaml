@@ -158,9 +158,11 @@ overrides:
   # 1.16.0 forwards Authorization/Cookie across a cross-origin redirect when the
   # headers arrive in array form, or when a sensitiveHeaders entry has regex
   # metacharacters. Reached via axios (@sendgrid/client, @slack/web-api). 1.16.1
-  # (2026-10-01) fixes both and clears the window. The same pin sits in
-  # package.json "overrides" for npm.
-  follow-redirects: ^1.16.1
+  # (2026-10-01) fixes both. GHSA-mrwp-f3q8-3g9p: 1.16.0–1.16.1 then discard a
+  # sensitiveHeaders array built in another realm, so a custom credential header
+  # can follow a cross-origin redirect; 1.16.2 (2026-10-25) fixes it and cleared
+  # the window on 2026-11-01. The same pin sits in package.json "overrides" for npm.
+  follow-redirects: ^1.16.2
   # ── Release-age pins (B52-INST-001) ───────────────────────────────────────
   # read-cache 1.0.0 shipped in 2016 and the package then sat untouched for over
   # ten years; 1.0.1 and 1.0.2 both appeared on 2026-08-19, four hours apart, and

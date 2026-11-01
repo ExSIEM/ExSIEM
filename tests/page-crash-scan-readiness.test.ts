@@ -34,7 +34,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  classifyRoute, flagThinRoutes, probeReadiness, LOADING_SELECTOR, DEFAULTS,
+  classifyRoute, flagThinRoutes, probeReadiness, LOADING_SELECTOR,
 } from "../tools/lib/page-readiness.mjs";
 import { startFakeApp } from "./fixtures/fake-app.mjs";
 
@@ -147,13 +147,44 @@ const series = (pairs: Array<[number, number]>) =>
 
   g.document = { body: null } as any;
   check("5e a missing body reads as blank rather than throwing", probeReadiness(LOADING_SELECTOR).textLen === 0);
+
+  // What the selector matches is not always a page still loading (2026-11-01,
+  // every route STALLed): the header's 8 x 8 px pulsing live dot, shadcn Progress
+  // gauges (role=progressbar, dropped from the selector), a pulsing radio icon beside
+  // "Waiting for log events…", a slow-spinning refresh icon beside "Auto". A
+  // skeleton block, a Loader spinner, an indeterminate progress bar, an aria-busy
+  // element and a layout-less pulse still count.
+  const el = (tag: string, classes: string[], w: number, h: number, attrs: Record<string, string> = {}) => ({
+    tagName: tag.toUpperCase(),
+    classList: { contains: (c: string) => classes.includes(c) },
+    getAttribute: (a: string) => (a === "class" ? classes.join(" ") : attrs[a] ?? null),
+    getBoundingClientRect: () => ({ width: w, height: h }),
+  });
+  const cases: Array<[string, ReturnType<typeof el>, boolean]> = [
+    ["8x8 pulsing status dot", el("span", ["animate-pulse", "rounded-full"], 8, 8), false],
+    ["pulsing skeleton block", el("div", ["animate-pulse", "rounded-md", "bg-muted"], 200, 20), true],
+    ["layout-less pulsing element", el("div", ["animate-pulse"], 0, 0), true],
+    ["pulsing lucide radio icon (empty state)", el("svg", ["lucide", "lucide-radio", "animate-pulse"], 32, 32), false],
+    ["spinning lucide refresh icon (auto-refresh)", el("svg", ["lucide", "lucide-refresh-cw", "animate-spin"], 18, 18), false],
+    ["spinning Loader2", el("svg", ["lucide", "lucide-loader-circle", "animate-spin"], 24, 24), true],
+    ["spinning custom div", el("div", ["animate-spin"], 24, 24), true],
+    ["aria-busy region", el("section", [], 400, 200, { "aria-busy": "true" }), true],
+  ];
+  g.document = { body: { innerText: "page", innerHTML: "<div>page</div>" }, title: "ExSIEM", querySelectorAll: () => cases.map((c) => c[1]) };
+  const expected = cases.filter((c) => c[2]).length;
+  const probed = probeReadiness(LOADING_SELECTOR);
+  check(`5g status animations and gauges are not loading markers; skeletons, Loaders and aria-busy are (${expected} of ${cases.length})`, probed.loaders === expected, String(probed.loaders));
+  for (const [name, node, counts] of cases) {
+    g.document = { body: { innerText: "page", innerHTML: "<div>page</div>" }, title: "ExSIEM", querySelectorAll: () => [node] };
+    check(`5h ${name} ${counts ? "counts" : "does not count"}`, probeReadiness(LOADING_SELECTOR).loaders === (counts ? 1 : 0));
+  }
   g.document = prev;
 
   for (const cls of ["animate-shimmer", "animate-spin", "animate-pulse"]) {
     check(`5f the selector covers .${cls}`, LOADING_SELECTOR.includes(`.${cls}`));
   }
-  check("5g the selector covers aria-busy and progressbar",
-    LOADING_SELECTOR.includes('[aria-busy="true"]') && LOADING_SELECTOR.includes('[role="progressbar"]'));
+  check("5g the selector covers aria-busy, and NOT role=progressbar — every progress bar here is a shadcn metric gauge that stays on the page",
+    LOADING_SELECTOR.includes('[aria-busy="true"]') && !LOADING_SELECTOR.includes('[role="progressbar"]'));
   check("5h this repo's Skeleton class is the shimmer one",
     fs.readFileSync(path.join(ROOT, "client/src/components/ui/skeleton.tsx"), "utf8").includes("animate-shimmer"),
     "Skeleton no longer uses animate-shimmer — the scanner selector must follow it");

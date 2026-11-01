@@ -46,13 +46,18 @@
  * used by the page-level loading branches; the aria/role entries catch anything
  * that announces itself properly.
  */
+// `[role="progressbar"]` is deliberately NOT here: every progress bar in this
+// app is a shadcn <Progress value=…> metric gauge (CPU 40 %, coverage 0 %,
+// severity counts) that stays on the page for good, and Radix does not always
+// write aria-valuenow for it, so it cannot be told from an indeterminate bar.
+// Nothing in client/src uses a progress bar as a loading state; loading is a
+// Loader spinner, a skeleton or aria-busy.
 export const LOADING_SELECTOR = [
   ".animate-shimmer",
   ".animate-spin",
   ".animate-pulse",
   '[aria-busy="true"]',
   '[data-loading="true"]',
-  '[role="progressbar"]',
 ].join(",");
 
 /**
@@ -66,10 +71,40 @@ export function probeReadiness(selector) {
   const body = document.body;
   if (!body) return { textLen: 0, htmlLen: 0, loaders: 0, title: "" };
   const text = (body.innerText || "").trim();
+  // What the selector matches is not always a page still loading. Measured on
+  // 2026-11-01, when every route STALLed: the header's live-connection indicator
+  // is an 8 x 8 px `animate-pulse` span on every page; /live-logs pulses a radio
+  // icon beside "Waiting for log events…"; the SOC command centre spins a
+  // refresh icon beside "Auto". None of those is a loader, and a scan that
+  // counts them never settles. So a match counts as LOADING unless it is:
+  //   · a pulsing element laid out as a dot (16 px or less both ways),
+  //   · a pulsing lucide icon (an empty-state or status animation, not a skeleton),
+  //   · a spinning lucide icon that is not a Loader (refresh-cw "Auto").
+  // A pulsing element with no layout box, an aria-busy element, a skeleton block
+  // and a Loader spinner still count, as before.
+  let loaders = 0;
+  const nodes = document.querySelectorAll(selector);
+  for (let i = 0; i < nodes.length; i++) {
+    const el = nodes[i];
+    if (el && el.classList && el.getAttribute) {
+      const cls = el.classList;
+      const isIcon = String(el.tagName).toLowerCase() === "svg" && cls.contains("lucide");
+      const busy = el.getAttribute("aria-busy") === "true";
+      if (!busy) {
+        if (cls.contains("animate-pulse")) {
+          if (isIcon) continue;
+          const r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+          if (r.width > 0 && r.height > 0 && r.width <= 16 && r.height <= 16) continue;
+        }
+        if (cls.contains("animate-spin") && isIcon && !/(^|\s)lucide-loader/.test(String(el.getAttribute("class") || ""))) continue;
+      }
+    }
+    loaders++;
+  }
   return {
     textLen: text.length,
     htmlLen: (body.innerHTML || "").length,
-    loaders: document.querySelectorAll(selector).length,
+    loaders,
     title: document.title || "",
   };
 }

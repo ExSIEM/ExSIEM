@@ -172,6 +172,14 @@ async function main() {
     return r.ok;
   }, EMAIL, PASSWORD);
   if (!loginOk) { console.error("LOGIN FAILED"); await browser.close(); process.exit(2); }
+  // The GPL notice (client/src/components/EulaModal.tsx) opens over every page
+  // until the account has accepted it once, and a scan that never accepts reads
+  // every route as "still loading" (every page STALLed on 2026-11-01). Accept it
+  // the way a first-time admin does, with the version the client ships.
+  const EULA_VERSION = /export const EULA_VERSION = "([^"]+)"/.exec(readFileSync(new URL("../client/src/components/EulaModal.tsx", import.meta.url), "utf8"))?.[1] ?? "";
+  await page.evaluate(async (v) => {
+    await fetch("/api/auth/accept-eula", { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" }, body: JSON.stringify({ version: v }), credentials: "include" }).catch(() => {});
+  }, EULA_VERSION);
 
   // A route whose navigation never completes leaves the tab mid-load, and
   // page.evaluate() on a tab in that state does not resolve — one such route
