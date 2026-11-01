@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1401.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,322 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1402.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,322 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -366,7 +366,35 @@ figures transfer to your hardware, which to measure first) ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1401.0)** — **The CASB told you a file was shared externally and not with whom.** `user.target.name` — the account acted upon — was written by the Windows pair alone, on 46 of 1,277 records. An Office 365 `MemberAdded` dropped the outside contractor added to a Teams channel; a MVISION CASB `AnomalousShare` dropped `outside@evil.test`, the address the file went to. Five cloud parsers now lift the target their own schema declares, each gated on the vendor's own type marker, because bare `target` holds a person on 2 of 16 real records.
+> **Latest (2.1402.0)** — **a critical rule fired on every CI deploy, and nobody had ever seen it.**
+>
+> Thirty-three rules sat unproven under Credential Access — 31 of them high, the
+> densest concentration of untested high-severity rules left in the library. Probed
+> against real vendor records before anything was edited, only **seven fired on their
+> own record**. Thirteen reached nothing. Thirteen more were silent while some *other*
+> rule caught the event, which is not the same as being covered: four were duplicates,
+> and the rest were a different finding — three brute-force rules fired on an SNMP
+> authentication failure while nothing at all read the `running-config` being pulled
+> along with it.
+>
+> Then the **benign twins** were probed, and that is where the worst defect in the
+> batch was: `Cross-Cloud Lateral Movement` matched `AssumeRoleWithWebIdentity`
+> together with `token.actions.githubusercontent` and asked for nothing else — at
+> **critical**, with a threshold of 1. Every ordinary GitHub Actions deploy raised a
+> critical alert, one per CI run. Federating from Actions into AWS is the designed
+> deployment path; the benign corpus had no such record, which is why no bench had
+> ever caught it. Another cloud's identity plane assuming an AWS role is what that
+> rule is for, and Entra and Google are still read.
+>
+> A second critical rule, `Group Policy Object Modification for Persistence`, fired on
+> a **read** of `SYSVOL\…\Groups.xml` — which is GPP credential theft, not persistence
+> — while the rule actually named for that stayed silent. And the GitHub parser filed
+> a **leaked credential as a CodeQL finding**: code scanning, secret scanning and
+> Dependabot share one webhook shape, only code scanning carries `alert.tool`, and the
+> parser defaulted the tool to CodeQL and discarded `secret_type` — the one field that
+> says what leaked.
+
+> **2.1401.0** — **The CASB told you a file was shared externally and not with whom.** `user.target.name` — the account acted upon — was written by the Windows pair alone, on 46 of 1,277 records. An Office 365 `MemberAdded` dropped the outside contractor added to a Teams channel; a MVISION CASB `AnomalousShare` dropped `outside@evil.test`, the address the file went to. Five cloud parsers now lift the target their own schema declares, each gated on the vendor's own type marker, because bare `target` holds a person on 2 of 16 real records.
 
 > **2.1400.0** — **the defence-evasion cluster: twenty rules that asked the log to name the attack, and a parser that threw the evidence away.**
 >
