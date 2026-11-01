@@ -2945,4 +2945,33 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Oct 20 06:2{i}:00 plc-gw dnp3: outstation {i} responded to class 1 poll from master 10.20.0.9, 42 objects, status SUCCESS` },
   { id: "s7-normal-read", bucket: "clean", why: "…and an S7comm read of a data block by the HMI, which is how the screen knows what to show.",
     line: `<134>Oct 20 06:3{i}:00 claroty ctd: {"alert_type":"Baseline Activity","protocol":"S7comm","source_asset":"10.20.0.9","destination_asset":"PLC-LINE{i}","operation":"Read Variable","severity":"Info"}` },
+
+  // ── The Credential Access cluster's benign counterparts (2.1402.0) ─────────
+  // Each is the legitimate twin of a record in that batch. The first one is the
+  // reason the batch exists: probing it found a CRITICAL rule firing on every
+  // ordinary CI deploy.
+  { id: "gha-oidc-deploy-main", bucket: "clean", why: "A GitHub Actions deploy federating into AWS from the default branch. THIS IS THE DESIGNED DEPLOYMENT PATH \u2014 `Cross-Cloud Lateral Movement` raised a CRITICAL alert on every one of these until 2.1402.0.",
+    line: "{\"eventSource\":\"sts.amazonaws.com\",\"eventName\":\"AssumeRoleWithWebIdentity\",\"awsRegion\":\"us-east-1\",\"sourceIPAddress\":\"140.82.114.9\",\"requestParameters\":{\"roleArn\":\"arn:aws:iam::123456789012:role/github-actions-deploy\",\"roleSessionName\":\"gha\"},\"additionalEventData\":{\"identityProvider\":\"token.actions.githubusercontent.com\",\"sub\":\"repo:corp/api:ref:refs/heads/main\"},\"eventTime\":\"2026-11-01T10:19:00Z\"}" },
+  { id: "tfstate-read-by-terraform", bucket: "clean", why: "Terraform reading its own state file on a plan. It does this every run; the client is what tells it from somebody pulling credentials.",
+    line: "<134>Nov  1 10:25:00 s3-access aws: REST.GET.OBJECT corp-infra-tfstate prod/terraform.tfstate \"GET /prod/terraform.tfstate HTTP/1.1\" 200 - 4812934 10.0.0.44 arn:aws:iam::123456789012:role/ci-terraform referrer=- useragent=Terraform/1.9.5" },
+  { id: "snmp-coldstart-authpriv", bucket: "clean", why: "An authenticated NMS saving running-config after a cold start \u2014 config backup over SNMP is routine.",
+    line: "<134>Nov  1 10:11:00 rtr01 %SNMP-5-COLDSTART: SNMP agent on host rtr01 is undergoing a cold start, running-config saved by nms01 community authPriv" },
+  { id: "gpupdate-force", bucket: "clean", why: "A workstation refreshing Group Policy, which touches SYSVOL constantly.",
+    line: "<13>Nov  1 10:12:00 WS-04 Sysmon: Process Create: CommandLine: gpupdate.exe /force ParentImage: C:\\Windows\\System32\\svchost.exe User: CORP\\jdoe" },
+  { id: "proc-meminfo-exporter", bucket: "clean", why: "node_exporter reading /proc/meminfo. Monitoring agents read /proc all day; another process's /proc/PID/mem is the finding.",
+    line: "<85>Nov  1 10:05:00 lnx01 audispd: type=SYSCALL msg=audit(1762006000.100:9501): arch=c000003e syscall=257 success=yes comm=\"node_exporter\" exe=\"/usr/bin/node_exporter\" SYSCALL_PATH name=\"/proc/meminfo\" uid=65534 auid=4294967295" },
+  { id: "ssh-known-hosts-read", bucket: "clean", why: "ssh reading the user's own known_hosts \u2014 not a private key, and not another user's.",
+    line: "<85>Nov  1 10:06:00 lnx01 audispd: type=SYSCALL msg=audit(1762006100.100:9502): arch=c000003e syscall=257 success=yes comm=\"ssh\" exe=\"/usr/bin/ssh\" SYSCALL_PATH name=\"/home/jdoe/.ssh/known_hosts\" uid=1002 auid=1002" },
+  { id: "oidc-code-to-token-ok", bucket: "clean", why: "A successful OIDC code-to-token exchange against the registered redirect URI.",
+    line: "<134>Nov  1 10:27:00 idp01 keycloak: type=CODE_TO_TOKEN realmId=corp clientId=portal redirect_uri=https://portal.corp.example/cb ipAddress=10.0.0.9 username=jdoe@corp.example" },
+  { id: "api-key-usual-range", bucket: "clean", why: "An API key used from the range it is always used from.",
+    line: "<134>Nov  1 10:31:00 apigw kong: api key kc_live_9f2b41c for consumer billing-service used from 10.0.0.55, request GET /v1/invoices 200" },
+  { id: "http-to-https-redirect", bucket: "clean", why: "A 301 up to HTTPS with HSTS enforced \u2014 the opposite direction from stripping.",
+    line: "<134>Nov  1 10:22:00 proxy01 squid: 1762006920.000 120 10.0.0.9 TCP_MISS/301 420 GET http://portal.corp.example/ - HIER_DIRECT/10.0.0.20 text/html redirected to https://portal.corp.example/ hsts enforced" },
+  { id: "suricata-et-info", bucket: "clean", why: "An ET INFO signature in the Not Suspicious Traffic category.",
+    line: "<134>Nov  1 10:21:00 ids01 suricata: {\"event_type\":\"alert\",\"src_ip\":\"10.0.0.9\",\"dest_ip\":\"10.0.0.20\",\"alert\":{\"signature\":\"ET INFO Observed DNS Query to .cloud TLD\",\"category\":\"Not Suspicious Traffic\",\"severity\":3}}" },
+  { id: "aws-console-login-mfa", bucket: "clean", why: "An AWS console sign-in WITH MFA.",
+    line: "{\"eventSource\":\"signin.amazonaws.com\",\"eventName\":\"ConsoleLogin\",\"awsRegion\":\"us-east-1\",\"sourceIPAddress\":\"10.0.0.9\",\"userIdentity\":{\"type\":\"IAMUser\",\"userName\":\"jdoe\",\"sessionContext\":{\"attributes\":{\"mfaAuthenticated\":\"true\"}}},\"responseElements\":{\"ConsoleLogin\":\"Success\"},\"additionalEventData\":{\"MFAUsed\":\"Yes\"},\"eventTime\":\"2026-11-01T10:09:00Z\"}" },
+  { id: "okta-totp-verify-ok", bucket: "clean", why: "A TOTP factor verifying successfully.",
+    line: "{\"eventType\":\"user.mfa.factor.verify\",\"outcome\":{\"result\":\"SUCCESS\"},\"actor\":{\"alternateId\":\"jdoe@corp.example\"},\"client\":{\"ipAddress\":\"10.0.0.9\"},\"debugContext\":{\"debugData\":{\"factor\":\"TOKEN:SOFTWARE:TOTP\"}},\"published\":\"2026-11-01T10:18:00Z\"}" },
 ];

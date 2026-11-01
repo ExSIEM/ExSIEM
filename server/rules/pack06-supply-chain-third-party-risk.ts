@@ -772,7 +772,8 @@ export const RULES_PACK06: SeedRule[] = [
     description: "Detects OIDC/OAuth token leakage through open redirect exploitation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(OIDC.*token.*leak.*redirect|OAuth.*open.*redirect.*token|redirect_uri.*mismatch.*token.*expose|OIDC.*fragment.*token.*leak|OAuth.*code.*intercept.*redirect)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. Keycloak writes `error=invalid_redirect_uri` with the URI it was asked to send the code to. `portal.corp.example.attacker.io` is a different registrable domain from `portal.corp.example`, and the error IS the attempt.
+      { field: "message", operator: "regex", value: "(?i)(error[\\s:=\\\"]{1,4}[\\\"']?invalid_redirect_uri|redirect_uri[^\\n]{0,120}(?:unregistered|not[\\s_]registered|mismatch)|CODE_TO_TOKEN_ERROR[^\\n]{0,120}redirect|unregistered[\\s_]redirect[\\s_]URI|redirect[\\s_]uri[^\\n]{0,60}id_token[^\\n]{0,30}fragment|authorization[\\s_]code[^\\n]{0,60}delivered[^\\n]{0,60}unregistered)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1233,23 +1234,7 @@ export const RULES_PACK06: SeedRule[] = [
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1498"],
   },
-  {
-    name: "WPA3/WPA2 PMKID Attack Attempt",
-    description: "Detects PMKID attacks attempting to crack WPA2/WPA3 passwords offline.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PMKID.*attack.*detected|hcxdumptool.*PMKID|WPA2.*offline.*crack.*attempt|WiFi.*PMKID.*capture|hcxpcaptool.*PMKID)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "WPA2/WPA3 PMKID Attack Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1110"],
-  },
-
-  // ── DNS Security Advanced ─────────────────────────────────────────────────
+    // ── DNS Security Advanced ─────────────────────────────────────────────────
   {
     name: "Malicious DNS CNAME Redirect Chain",
     description: "Detects DNS CNAME chains redirecting to malicious infrastructure for phishing.",
@@ -1508,7 +1493,13 @@ export const RULES_PACK06: SeedRule[] = [
     description: "Detects unauthorized access to Terraform state files containing sensitive infrastructure secrets.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(terraform\\.tfstate.*unauthori[sz]ed.*read|tfstate.*secret.*exfil|Terraform.*state.*S3.*unauth|IaC.*state.*file.*access.*unusual|terraform.*backend.*state.*steal)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. An S3 access log states the operation and the key: `REST.GET.OBJECT ... prod/terraform.tfstate ... 200`, with the user agent. A state file holds every credential Terraform manages.
+      { field: "message", operator: "regex", value: "(?i)(REST\\.GET\\.OBJECT[^\\n]{0,120}\\.tfstate\\b|GET[^\\n]{0,80}\\.tfstate\\b[^\\n]{0,60}20[0-9]\\b|\\.tfstate\\b[^\\n]{0,80}(?:curl|wget|python-requests|aws-cli)|terraform\\.tfstate[^\\n]{0,60}(?:download|exfil|unauthori[sz])|tfstate[^\\n]{0,40}(?:copied|downloaded)[^\\n]{0,40}extern)" },
+      // TERRAFORM ITSELF READS THE STATE FILE on every plan and apply, so the object
+      // alone is not a finding — the CLIENT is. A state file pulled by a browser or a
+      // shell tool is somebody reading credentials; one pulled by Terraform or an AWS
+      // SDK is Terraform doing its job.
+      { field: "message", operator: "not_regex", value: "(?i)(Terraform/[0-9]|HashiCorp|aws-sdk-[a-z]{2,6}/|APN/[0-9]|Boto3/|aws-cli/[0-9][^\\n]{0,40}terraform)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1615,38 +1606,7 @@ export const RULES_PACK06: SeedRule[] = [
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1555"],
   },
-  {
-    name: "Secret Scanning Alert - Hardcoded Credentials",
-    description: "Detects hardcoded credentials or secrets detected by secret scanning in code.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(secret.*scan.*hardcoded.*credential|trufflehog.*secret.*found|gitleaks.*detect.*secret|hardcoded.*password.*commit|credential.*code.*scan.*alert)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Hardcoded Credentials Detected by Secret Scanner",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1552.001"],
-  },
-  {
-    name: "AWS Secrets Manager Mass Retrieval",
-    description: "Detects bulk retrieval of multiple secrets from AWS Secrets Manager.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GetSecretValue.*bulk|SecretsManager.*list.*all.*retrieve|AWS.*Secrets.*mass.*read|secrets.*manager.*bulk.*access|GetSecretValue.*multiple.*secrets)" },
-    ],
-    ruleLogic: { threshold: 10, groupBy: "user" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "AWS Secrets Manager Bulk Secret Retrieval",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1555"],
-  },
-
-  // ── Container Security Advanced ───────────────────────────────────────────
+      // ── Container Security Advanced ───────────────────────────────────────────
   {
     name: "Container Running as Root User",
     description: "Detects containers running as root user, violating container security best practices.",

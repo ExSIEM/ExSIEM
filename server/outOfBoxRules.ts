@@ -136,6 +136,37 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1402.0 ─────────────────────────────────────────────────────────────
+  // FOUR WITHDRAWALS FROM THE CREDENTIAL ACCESS CLUSTER. Each was probed against a
+  // real vendor record alongside the whole library, and in each case ANOTHER rule
+  // already fired on that record while this one stayed silent. Two rules on one
+  // observable is not twice the coverage; it is one finding and one duplicate
+  // alert, and the duplicate is the rule nobody has ever seen fire.
+  //
+  // "AWS Secrets Manager Mass Retrieval" and "Cloud Secrets Manager Bulk
+  // Retrieval" are the same rule twice — both threshold 10 grouped by user. The
+  // cloud-wide one fires on a real BatchGetSecretValue and covers Azure Key Vault
+  // and GCP Secret Manager too; the AWS-only one matched neither a single
+  // GetSecretValue nor a batch of 87, because it wanted `GetSecretValue.*bulk`.
+  //
+  // "Malicious DHCP Server on Network" wanted `rogue.*DHCP.*server.*detected`.
+  // "Rogue DHCP Server" reads what Cisco actually writes — DHCP snooping denying
+  // an offer from an untrusted port — and fired on the real record.
+  //
+  // "Secret Scanning Alert - Hardcoded Credentials" wanted
+  // `secret.*scan.*hardcoded.*credential`. "Secret Committed to a Source
+  // Repository" is critical, reads `secret_scanning_alert` and the token shapes
+  // themselves, and fired on the real GitHub webhook.
+  //
+  // "WPA3/WPA2 PMKID Attack Attempt" is merged INTO "WPA2/WPA3 Handshake
+  // Capture", which now reads both the EAPOL capture and the PMKID retrieval.
+  // The two rules had crossed: the PMKID record fired the handshake rule and the
+  // PMKID rule missed it. Withdrawn rather than renamed, because the surviving
+  // rule already has its own row and a rename would collide with it.
+  "AWS Secrets Manager Mass Retrieval": null,
+  "Malicious DHCP Server on Network": null,
+  "Secret Scanning Alert - Hardcoded Credentials": null,
+  "WPA3/WPA2 PMKID Attack Attempt": null,
   // ── 2.1397.0 ─────────────────────────────────────────────────────────────
   // TWO WITHDRAWALS FROM THE CRITICAL UNTESTED SET, both for the same reason: the
   // rule's own premise is not in any record this product can receive, and the

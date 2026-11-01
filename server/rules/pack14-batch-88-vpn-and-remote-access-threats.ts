@@ -138,7 +138,8 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects Wi-Fi handshake capture attempts for offline cracking",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wpa.*handshake.*capture|pmkid.*attack|4-way.*handshake.*sniff|airodump.*capture|hcxdumptool|wpa.*crack.*detect|wpa2.*deauth.*handshake|hashcat.*wpa.*crack|wpa.*pmkid.*exfil)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. The WIPS writes `EAPOL 4-way handshake captured ... monitor mode detected`, and the PMKID variant writes PMKID retrieval. This rule owns BOTH now; `WPA3/WPA2 PMKID Attack Attempt` is withdrawn into it.
+      { field: "message", operator: "regex", value: "(?i)(EAPOL[^\\n]{0,40}handshake[^\\n]{0,30}captur|4[\\s-]?way[^\\n]{0,20}handshake[^\\n]{0,30}(?:captur|sniff)|handshake[^\\n]{0,30}captur[^\\n]{0,40}monitor[\\s_]mode|\\bPMKID\\b[^\\n]{0,60}(?:retriev|captur|request|attack)|hcxdumptool|hcxpcaptool|airodump|\\bwpa\\b[^\\n]{0,30}crack[^\\n]{0,20}detect|hashcat[^\\n]{0,30}\\b2250[02]\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

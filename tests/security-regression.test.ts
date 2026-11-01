@@ -20,6 +20,7 @@ import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from "../server/o
 import { resolveRuleLibrary, OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
 import { parseLogLine } from "../server/logParsers";
 import { SCENARIOS as EFFICACY_SCENARIOS } from "./detection-efficacy.scenarios";
+import { BENIGN_TEMPLATES } from "./fixtures/benign-corpus";
 import { normalizeAction, safeProto as safeProtoLive } from "../server/parsers/common";
 import { isSafeRegexShape } from "../server/customParserEngine";
 import { ALL_AI_SECURITY_RULES } from "../server/aiSecurityRules";
@@ -18763,7 +18764,7 @@ function goCaseWords(src: string, probe: string): string[] {
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 475;
+  const CEILING = 421;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops
@@ -28401,6 +28402,206 @@ function goCaseWords(src: string, probe: string): string[] {
       ok(/reference set/.test(g.desc),
         "943: …and each says WHY — the reference set the product does not hold");
     }
+  }
+}
+
+// Where each rule referenced by gate 944's withdrawal checks lives.
+const RULE_FILE_OF: Record<string, string> = {
+  "Cloud Secrets Manager Bulk Retrieval": "server/rules/pack05-saas-cloud-application-security.ts",
+  "Rogue DHCP Server": "server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts",
+  "Secret Committed to a Source Repository": "server/rules/pack06-supply-chain-third-party-risk.ts",
+  "WPA2/WPA3 Handshake Capture": "server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts",
+};
+
+// ── 944. The Credential Access cluster, and a critical rule that fired on every CI run ──
+//
+// Thirty-three rules sat UNTESTED under Credential Access — 31 of them HIGH, the
+// densest concentration of unproven high-severity rules left. Probed against real
+// vendor records BEFORE any edit, only SEVEN fired on their own record: thirteen
+// reached nothing, and thirteen were silent while some other rule caught the event.
+//
+// THE SECOND GROUP IS THE INTERESTING ONE, because "something caught it" is not
+// coverage. Four were genuine duplicates and are withdrawn. The rest were a
+// different finding: three brute-force rules fired on an SNMP auth failure while
+// nothing read the running-config being pulled with it, and a CRITICAL
+// "Group Policy Object Modification for Persistence" fired on a READ of Groups.xml
+// — which is GPP credential theft, not persistence — while the rule named for that
+// stayed silent.
+//
+// AND PROBING THE BENIGN TWINS FOUND THE WORST DEFECT IN THE BATCH, in a rule this
+// work was not aiming at. "Cross-Cloud Lateral Movement" matched
+// AssumeRoleWithWebIdentity together with token.actions.githubusercontent and asked
+// for nothing else, at CRITICAL with a threshold of 1 — so EVERY ordinary GitHub
+// Actions deploy raised a critical alert, one per CI run. The benign corpus had no
+// such record, which is why no bench had ever caught it.
+{
+  const c944 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `944: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/field: "message", operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `944: "${name}" is inside the 500-char cap, or the engine skips it  [${cleaned.length}]`);
+      ok(isSafeRegexShape(cleaned), `944: "${name}" passes the shape gate, so it is not silently skipped`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    ok(pos.length > 0, `944: "${name}" carries a positive message pattern`);
+    return (l: string) => pos.some((r) => r.test(l)) && !neg.some((r) => r.test(l));
+  };
+
+  // Loud lines come out of the efficacy corpus by anchor; quiet lines out of the
+  // BENIGN corpus by id. Neither is copied here, so deleting either record turns
+  // this gate red, and the gate proves against exactly what the benches measure.
+  const attack = (anchor: string) => {
+    const hits = EFFICACY_SCENARIOS.filter((s: any) => s.line.includes(anchor));
+    ok(hits.length === 1, `944: the anchor "${anchor}" names exactly one corpus record  [${hits.length}]`);
+    return hits[0]?.line ?? `__anchor ${anchor} missing__`;
+  };
+  const benign = (id: string) => {
+    const hits = (BENIGN_TEMPLATES as any[]).filter((b) => b.id === id);
+    ok(hits.length === 1, `944: the benign template "${id}" exists exactly once  [${hits.length}]`);
+    return String(hits[0]?.line ?? `__benign ${id} missing__`)
+      .replace(/\{i\}/g, "7").replace(/\{user\}/g, "jdoe").replace(/\{ip\}/g, "10.0.0.7")
+      .replace(/\{host\}/g, "ws07").replace(/\{port\}/g, "443");
+  };
+
+  // ── THE REWRITES: fires on the real record, quiet on the routine one ────────
+  for (const [file, name, anchor, quiet, why] of [
+    ["server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts", "WPA2/WPA3 Handshake Capture",
+     "EAPOL 4-way handshake captured", "wips: association request accepted for station 00:11:22:33:44:55 on BSSID aa:bb:cc:dd:ee:ff SSID CORP-WIFI, WPA3-SAE, signal -54dBm",
+     "a station simply joining the wireless network"],
+    ["server/rules/pack12-insider-threat-advanced.ts", "Active Directory Recycle Bin Credential Recovery",
+     "CN=Deleted Objects", "<13>Nov  1 10:03:00 DC01 Microsoft-Windows-Security-Auditing: 5136 A directory service object was modified. Object DN: CN=jdoe,OU=Staff,DC=corp,DC=example Attribute: telephoneNumber Operation: Value Added Subject: CORP\\helpdesk1",
+     "an ordinary attribute edit on a live object"],
+    ["server/rules/pack12-insider-threat-advanced.ts", "Browser-in-the-Browser (BitB) Attack",
+     "BrowserInTheBrowser", "<134>Nov  1 10:04:00 proxy01 zscaler: url=https://login.microsoftonline.com/common/oauth2/authorize action=allowed user=jdoe@corp.example reason=clean category=Authentication",
+     "a sign-in to the real Microsoft endpoint"],
+    ["server/rules/pack11-cryptocurrency-blockchain-security.ts", "SSH Key Theft from Filesystem",
+     "ssh_key_read", "ssh-known-hosts-read", "ssh reading the user's own known_hosts"],
+    ["server/rules/pack10-industry-vertical-manufacturing.ts", "Kernel Credential Access via /proc",
+     "proc_mem_read", "proc-meminfo-exporter", "a monitoring agent reading /proc/meminfo"],
+    ["server/rules/pack08-data-discovery-classification.ts", "RPA Bot Credential Theft",
+     "asset credential", "<134>Nov  1 10:15:00 rpa01 uipath: Robot \"InvoiceBot\" started process InvoiceProcess on schedule, orchestrator folder Finance, 41 queue items",
+     "the same robot running its scheduled job"],
+    ["server/rules/pack08-data-discovery-classification.ts", "SIP Protocol Brute Force Attack",
+     "Wrong password, 48 attempts", "<134>Nov  1 10:17:00 pbx01 asterisk: NOTICE[2841] chan_sip.c: Registration from \"<sip:1001@pbx.corp.example>\" succeeded for 10.0.0.41:5060",
+     "a handset registering successfully"],
+    ["server/rules/pack07-mobile-security-advanced.ts", "Secrets in Container Image Layer",
+     "layer sha256:9f2b41c", "{\"tool\":\"trivy\",\"artifact\":\"registry.corp.example/api:1.4.2\",\"class\":\"os-pkgs\",\"severity\":\"MEDIUM\",\"vulnerability_id\":\"CVE-2026-1234\",\"pkg_name\":\"openssl\",\"detail\":\"package vulnerability\"}",
+     "the same scanner reporting a package CVE, which is its ordinary output"],
+    ["server/rules/pack07-mobile-security-advanced.ts", "Network Packet Injection Attack",
+     "reassembly overlap with different data", "suricata-et-info", "an ET INFO signature in the Not Suspicious Traffic category"],
+    ["server/rules/pack07-mobile-security-advanced.ts", "SSL Stripping Attack Detected",
+     "hsts-downgrade", "http-to-https-redirect", "a 301 UP to HTTPS, which is the opposite direction"],
+    ["server/rules/pack06-supply-chain-third-party-risk.ts", "Terraform/IaC State File Exfiltration",
+     "useragent=curl/8.4.0", "tfstate-read-by-terraform", "TERRAFORM READING ITS OWN STATE, which it does on every plan"],
+    ["server/rules/pack04-security-tools-abuse.ts", "API Key Leaked and Used from Unexpected Source",
+     "previously only seen from", "api-key-usual-range", "the same key from the range it always comes from"],
+    ["server/rules/pack09-final-batch-miscellaneous-advanced-detection.ts", "Network Device Credential Theft via SNMP",
+     "SNMP-3-AUTHFAIL", "snmp-coldstart-authpriv", "AN AUTHENTICATED NMS BACKING UP running-config, which is routine"],
+    ["server/rules/pack08-data-discovery-classification.ts", "RADIUS Server Authentication Anomaly",
+     "Reason Code: 16", "<134>Nov  1 10:16:00 nps01 Microsoft-Windows-NPS: 6272 Network Policy Server granted access to a user. User: CORP\\jdoe Client Friendly Name: WLC-01",
+     "the neighbouring event id, which is access being GRANTED"],
+    ["server/rules/pack08-data-discovery-classification.ts", "OTP/TOTP Brute Force Attempt",
+     "INVALID_OTP_CODE", "okta-totp-verify-ok", "a TOTP factor verifying successfully"],
+    ["server/rules/pack07-mobile-security-advanced.ts", "Cloud Workload Federation Token Abuse",
+     ":pull_request", "gha-oidc-deploy-main", "A DEPLOY FROM THE DEFAULT BRANCH — the designed path, and what the first draft of this rewrite would have alerted on"],
+    ["server/rules/pack06-supply-chain-third-party-risk.ts", "OIDC Token Leakage via Redirect URI",
+     "invalid_redirect_uri", "oidc-code-to-token-ok", "a successful exchange against the registered redirect URI"],
+    ["server/rules/pack10-industry-vertical-manufacturing.ts", "Dockerfile/Helm Chart Secret Hardcoding",
+     "CKV_SECRET_6", "{\"tool\":\"checkov\",\"check_id\":\"CKV_AWS_18\",\"check_name\":\"Ensure the S3 bucket has access logging enabled\",\"file_path\":\"/tf/s3.tf\",\"severity\":\"LOW\",\"result\":\"FAILED\"}",
+     "the same scanner reporting a NON-secret policy violation, which `Infrastructure as Code Security Violation` owns"],
+    ["server/rules/pack09-final-batch-miscellaneous-advanced-detection.ts", "Group Policy Preferences Password Exposure",
+     "Preferences\\Groups\\Groups.xml", "gpupdate-force", "a workstation refreshing Group Policy, which touches SYSVOL constantly"],
+    ["server/rules/pack05-saas-cloud-application-security.ts", "Cloud Secrets Manager Bulk Retrieval",
+     "AccessSecretVersion", "<134>Nov  1 10:30:00 gcp audit: methodName=google.cloud.resourcemanager.v3.Projects.GetIamPolicy principal=ops@corp.example",
+     "a different GCP API that is not a secret read at all"],
+  ] as Array<[string, string, string, string, string]>) {
+    const fires = c944(file, name);
+    const loud = attack(anchor);
+    // A quiet line is either a benign-corpus id or a literal counterpart.
+    const quietLine = /^[a-z0-9-]+$/.test(quiet) ? benign(quiet) : quiet;
+    ok(fires(loud), `944: "${name}" fires on the real vendor record`);
+    ok(!fires(quietLine), `944: …and "${name}" stays quiet on ${why}`);
+  }
+
+  // ── THE CRITICAL RULE THAT FIRED ON EVERY CI DEPLOY ────────────────────────
+  //
+  // This is the one that matters most in the batch: a critical alert per CI run is
+  // how a SIEM becomes something people stop reading.
+  {
+    const xcloud = c944("server/rules/pack12-insider-threat-advanced.ts", "Cross-Cloud Lateral Movement");
+    ok(!xcloud(benign("gha-oidc-deploy-main")),
+      "944: `Cross-Cloud Lateral Movement` no longer fires on an ordinary GitHub Actions deploy");
+    {
+      const xsrc = read("server/rules/pack12-insider-threat-advanced.ts");
+      const xblk = xsrc.slice(xsrc.indexOf('name: "Cross-Cloud Lateral Movement"'))
+        .split("ruleLogic")[0]
+        .replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+      ok(!xblk.includes("githubusercontent"),
+        "944: …and the Actions provider is gone from its pattern, not merely out-matched");
+    }
+    // …while ANOTHER CLOUD's identity plane assuming an AWS role is still the subject.
+    ok(xcloud('{"eventName":"AssumeRoleWithWebIdentity","requestParameters":{"roleArn":"arn:aws:iam::123456789012:role/azure-bridge"},"additionalEventData":{"identityProvider":"https://sts.windows.net/9f2b41c-tenant/"}}'),
+      "944: …and an Entra identity assuming an AWS role still fires it, which is what the rule is for");
+  }
+
+  // ── THE CRITICAL RULE THAT FIRED ON A READ ─────────────────────────────────
+  {
+    const gpo = c944("server/rules/pack12-insider-threat-advanced.ts", "Group Policy Object Modification for Persistence");
+    ok(!gpo(attack("Preferences\\Groups\\Groups.xml")),
+      "944: `Group Policy Object Modification for Persistence` no longer fires on a READ of Groups.xml");
+    // Its own detections survive the narrowing — a write under a policy's folder.
+    for (const a of ["SYSVOL\\corp.local\\Policies", "groupPolicyContainer"]) {
+      const recs = EFFICACY_SCENARIOS.filter((s: any) => s.line.includes(a) && gpo(s.line));
+      ok(recs.length > 0, `944: …while a GPO write identified by "${a}" still fires it`);
+    }
+  }
+
+  // ── THE FOUR WITHDRAWALS ───────────────────────────────────────────────────
+  //
+  // Each was silent on its own record while another rule fired. Declared in
+  // RETIRED_RULE_NAMES so an existing database drops the row, AND deleted from
+  // source so the resolved library does not keep serving it.
+  {
+    const src = read("server/outOfBoxRules.ts");
+    const lib = new Set(resolveRuleLibrary(OUT_OF_BOX_RULES as any, isSafeRegexShape).map((r: any) => r.name));
+    for (const [gone, survivor, anchor] of [
+      ["AWS Secrets Manager Mass Retrieval", "Cloud Secrets Manager Bulk Retrieval", "BatchGetSecretValue"],
+      ["Malicious DHCP Server on Network", "Rogue DHCP Server", "Unexpected DHCPOFFER"],
+      ["Secret Scanning Alert - Hardcoded Credentials", "Secret Committed to a Source Repository", "secret_scanning_alert.created"],
+      ["WPA3/WPA2 PMKID Attack Attempt", "WPA2/WPA3 Handshake Capture", "PMKID retrieval attempt"],
+    ] as Array<[string, string, string]>) {
+      ok(new RegExp(`"${gone.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}": null`).test(src),
+        `944: "${gone}" is withdrawn through RETIRED_RULE_NAMES, so an existing database drops it`);
+      ok(!lib.has(gone), `944: …and "${gone}" is gone from the resolved library`);
+      ok(lib.has(survivor), `944: …and the rule it was withdrawn into, "${survivor}", is still here`);
+      ok(c944(RULE_FILE_OF[survivor], survivor)(attack(anchor)),
+        `944: …and "${survivor}" fires on the record "${gone}" could not reach`);
+    }
+  }
+
+  // ── THE PARSER: A LEAKED CREDENTIAL IS NOT A CODEQL FINDING ────────────────
+  //
+  // GitHub sends code scanning, secret scanning and Dependabot through one webhook
+  // shape and only code scanning carries `alert.tool`, so defaulting to "CodeQL"
+  // filed a leaked token as a static-analysis result and dropped `secret_type`
+  // entirely — the one field that says WHAT leaked.
+  {
+    const msg = (l: string) => String((parseLogLine(l, undefined, "t") as any)?.message ?? "");
+    const fields = (l: string) => ((parseLogLine(l, undefined, "t") as any)?.fields ?? {}) as Record<string, string>;
+    const leak = attack("secret_scanning_alert.created");
+    ok(/secret scanning/i.test(msg(leak)), "944: a secret-scanning alert is reported as secret scanning");
+    ok(!/CodeQL/i.test(msg(leak)), "944: …and no longer claims to be a CodeQL finding");
+    ok(/GitHub Personal Access Token/i.test(msg(leak)), "944: …and names the kind of credential that leaked");
+    ok(fields(leak).secretType === "GitHub Personal Access Token",
+      "944: …and carries it as a field, so a rule can read it");
+    // A real code-scanning alert is untouched: it has a tool, and it keeps it.
+    const codeql = '{"action":"created","alert":{"number":42,"rule":{"id":"js/sql-injection","severity":"error","security_severity_level":"critical","tags":["external/cwe/cwe-089"]},"state":"open","tool":{"name":"CodeQL"},"most_recent_instance":{"location":{"path":"src/db.ts","start_line":88}}},"repository":{"full_name":"corp/api"}}';
+    ok(/CodeQL \[CRITICAL\] js\/sql-injection/.test(msg(codeql)),
+      "944: …while a real CodeQL alert still reads as CodeQL, with its rule id and security rating");
   }
 }
 

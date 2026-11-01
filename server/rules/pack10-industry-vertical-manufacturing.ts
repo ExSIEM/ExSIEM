@@ -159,7 +159,8 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects reading of process credentials via /proc filesystem for privilege escalation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(/proc[^\\n]{0,100}mem[^\\n]{0,100}credential[^\\n]{0,100}read|/proc[^\\n]{0,100}[0-9]+[^\\n]{0,100}mem[^\\n]{0,100}access[^\\n]{0,100}unauth|/proc[^\\n]{0,100}environ[^\\n]{0,100}credential[^\\n]{0,100}steal|proc[^\\n]{0,100}mem[^\\n]{0,100}read[^\\n]{0,100}privesc|/proc[^\\n]{0,100}credential[^\\n]{0,100}exfil)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. auditd names the path: `/proc/1842/mem`. Reading another process's memory through /proc IS the credential access; the rule asked the log to also say `credential read`.
+      { field: "message", operator: "regex", value: "(?i)(/proc/[0-9]{1,7}/mem\\b|/proc/[0-9]{1,7}/environ\\b|key[\\s:=\\\"]{1,4}[\\\"']?proc_mem_read|/proc/kcore\\b|/proc/[0-9]{1,7}/maps[^\\n]{0,60}(?:dump|credential|harvest)|proc[^\\n]{0,20}mem[^\\n]{0,20}(?:dump|scrape|harvest))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1659,7 +1660,8 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects hardcoded secrets or credentials discovered in Dockerfiles, Helm charts, or Kubernetes manifests.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dockerfile.*hardcoded.*secret|helm.*chart.*credential.*hardcode|k8s.*manifest.*password.*plain|secret.*hardcode.*container.*image|ENV.*password.*dockerfile|kubernetes.*yaml.*secret.*plain)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. Checkov writes the check id and name — `CKV_SECRET_6 Base64 High Entropy String` — against the chart path. `Infrastructure as Code Security Violation` reads the generic FAILED and is a different, lower-severity claim; the overlap is recorded as a duplication lead.
+      { field: "message", operator: "regex", value: "(?i)(CKV_SECRET_[0-9]{1,3}|Base64[\\s_]High[\\s_]Entropy[\\s_]String|hardcoded[\\s_]secret[^\\n]{0,60}(?:Helm|chart|values\\.yaml|Dockerfile|manifest)|(?:Dockerfile|values\\.yaml|deployment\\.yaml)[^\\n]{0,80}(?:hardcoded|plaintext)[\\s_](?:secret|password|credential)|\\bENV\\b[^\\n]{0,30}(?:PASSWORD|SECRET|TOKEN)[\\s:=][^\\n]{0,60}Dockerfile|secret[^\\n]{0,30}hardcod[^\\n]{0,40}(?:container|image|k8s|kubernetes))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -1102,7 +1102,8 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects API key usage from IP addresses or user agents inconsistent with the key's normal usage pattern.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(api[^\\n]{0,100}key[^\\n]{0,100}new[^\\n]{0,100}ip|api[^\\n]{0,100}key[^\\n]{0,100}anomalous[^\\n]{0,100}source|leaked[^\\n]{0,100}api[^\\n]{0,100}key[^\\n]{0,100}used|api[^\\n]{0,100}credential[^\\n]{0,100}unexpected[^\\n]{0,100}origin|api[^\\n]{0,100}token[^\\n]{0,100}geo[^\\n]{0,100}anomaly)" },
+      // REWRITTEN ONTO WHAT THE RECORD SAYS. The gateway states the key, the new address with its ASN and country, and the range it used to come from. That comparison IS the finding.
+      { field: "message", operator: "regex", value: "(?i)(api[\\s_]?key[^\\n]{0,80}used[\\s_]from[^\\n]{0,60}previously[\\s_]only[\\s_]seen|api[\\s_]?key[^\\n]{0,60}(?:new|unexpected|unfamiliar)[\\s_](?:ip|source|origin|country|asn)|api[\\s_]?(?:key|token)[^\\n]{0,60}geo[^\\n]{0,20}anomal|leaked[^\\n]{0,40}api[\\s_]?key|api[\\s_]?key[^\\n]{0,80}\\bAS[0-9]{3,6}\\b[^\\n]{0,60}previously)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
