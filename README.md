@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1400.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,326 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1401.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,326 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -366,7 +366,9 @@ figures transfer to your hardware, which to measure first) ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1400.0)** — **the defence-evasion cluster: twenty rules that asked the log to name the attack, and a parser that threw the evidence away.**
+> **Latest (2.1401.0)** — **The CASB told you a file was shared externally and not with whom.** `user.target.name` — the account acted upon — was written by the Windows pair alone, on 46 of 1,277 records. An Office 365 `MemberAdded` dropped the outside contractor added to a Teams channel; a MVISION CASB `AnomalousShare` dropped `outside@evil.test`, the address the file went to. Five cloud parsers now lift the target their own schema declares, each gated on the vendor's own type marker, because bare `target` holds a person on 2 of 16 real records.
+
+> **2.1400.0** — **the defence-evasion cluster: twenty rules that asked the log to name the attack, and a parser that threw the evidence away.**
 >
 > Fifty-six rules sat unproven under Defense Evasion, the largest untested category in
 > the library. Probed against real vendor records before anything was edited: 34 already
