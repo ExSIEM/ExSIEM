@@ -3,7 +3,7 @@ import { RoleGuard } from "@/components/RoleGuard";
 import { useRole } from "@/hooks/useRole";
 import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useForm } from "react-hook-form";
+import { useForm, type Resolver } from "react-hook-form";
 import { z } from "zod";
 
 import { Button } from "@/components/ui/button";
@@ -45,7 +45,7 @@ import {
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { ObjectUploader } from "@/components/ObjectUploader";
 import type { UploadResult } from "@uppy/core";
@@ -139,9 +139,18 @@ const createSegmentSchema = insertNetworkSegmentSchema.omit({
 });
 
 type CreateAssetForm = z.infer<typeof createAssetSchema>;
+// The shared schema normalises these four fields through z.preprocess, whose input
+// type is `unknown`; what the form's controls hold is the string (or nothing).
+type CreateAssetFormInput = Omit<z.input<typeof createAssetSchema>, "assetType" | "criticality" | "status" | "ipAddress"> & {
+  assetType: string;
+  criticality?: string | null;
+  status?: string | null;
+  ipAddress?: string | null;
+};
 type CreateSegmentForm = z.infer<typeof createSegmentSchema>;
 
 export default function AssetsPage() {
+  const [, navigate] = useLocation();
   // POST /api/network-segments requires admin; the "Add Segment" button is
   // visible to all analysts on this page (the page itself is analyst-min)
   // so the button-level gate disables it for non-admins with an explanation.
@@ -196,8 +205,10 @@ export default function AssetsPage() {
     queryKey: ["/api/network-segments"],
   });
 
-  const assetForm = useForm<CreateAssetForm>({
-    resolver: zodResolver(createAssetSchema),
+  const assetForm = useForm<CreateAssetFormInput, unknown, CreateAssetForm>({
+    // The resolver is typed by the schema's `unknown` preprocess inputs, a superset
+    // of the strings the form holds; the output type is the same either way.
+    resolver: zodResolver(createAssetSchema) as Resolver<CreateAssetFormInput, unknown, CreateAssetForm>,
     defaultValues: {
       name: "",
       assetType: "server",
@@ -519,7 +530,10 @@ export default function AssetsPage() {
       <div className="space-y-6">
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-4">
-            <Button variant="ghost" size="sm" onClick={() => window.history.back()}>
+            {/* Goes where it says. It was window.history.back(): arriving from
+                Log Management it went back to Log Management, and opened in a
+                fresh tab it left the app. */}
+            <Button variant="ghost" size="sm" onClick={() => navigate("/dashboard")} data-testid="button-back-to-dashboard">
               <ArrowLeft className="h-4 w-4 mr-2" />
               Back to Dashboard
             </Button>

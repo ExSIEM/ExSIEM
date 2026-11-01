@@ -34,7 +34,7 @@ app.post("/api/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, 
     const tenantId = (req as any).tenantId;
     const userId = req.user?.claims?.sub || req.user?.id;
     const _playbookDataParsed = insertAutomationPlaybookSchema.safeParse({ ...req.body, tenantId, createdBy: userId });
-    if (!_playbookDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _playbookDataParsed.error.errors });
+    if (!_playbookDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _playbookDataParsed.error.issues });
     const playbookData = _playbookDataParsed.data;
     const playbook = await (storage as any).createAutomationPlaybook(playbookData);
     res.json(playbook);

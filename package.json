@@ -1,6 +1,6 @@
 {
   "name": "exsiem",
-  "version": "2.1400.0",
+  "version": "2.1401.0",
   "engines": {
     "node": ">=22.9.0",
     "pnpm": ">=10.33.0 <12"
@@ -89,7 +89,7 @@
     "@fontsource-variable/inter": "^5.3.0",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "@google-cloud/storage": "^7.17.0",
-    "@hookform/resolvers": "^3.10.0",
+    "@hookform/resolvers": "^5.9.2",
     "@jridgewell/trace-mapping": "^0.3.25",
     "@neondatabase/serverless": "^0.10.4",
     "@node-saml/node-saml": "^5.1.0",
@@ -156,7 +156,7 @@
     "cors": "^2.8.5",
     "date-fns": "^3.6.0",
     "drizzle-orm": "^0.45.2",
-    "drizzle-zod": "^0.7.0",
+    "drizzle-zod": "^0.8.3",
     "embla-carousel-react": "^8.6.0",
     "express": "^4.21.2",
     "express-rate-limit": "^8.0.1",
@@ -174,11 +174,11 @@
     "lucide-react": "^0.453.0",
     "memoizee": "^0.4.17",
     "memorystore": "^1.6.7",
-    "multer": "^2.4.0",
+    "multer": "^2.5.0",
     "nanoid": "^5.1.16",
     "next-themes": "^0.4.6",
     "node-cron": "^4.2.1",
-    "openai": "^5.15.0",
+    "openai": "^7.42.0",
     "openid-client": "6.8.5",
     "otpauth": "^9.5.0",
     "passport": "^0.7.0",
@@ -209,8 +209,7 @@
     "winston-transport": "^4.9.0",
     "wouter": "^3.3.5",
     "ws": "^8.19.0",
-    "zod": "^3.24.2",
-    "zod-validation-error": "^3.4.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -263,15 +262,16 @@
     "tsx": {
       "esbuild": "^0.28.1"
     },
-    "ip-address": "^10.7.1",
+    "ip-address": "^10.7.4",
     "moment": "^2.31.0",
     "postcss": {
       "nanoid": "^3.3.18"
     },
     "axios": "^1.20.0",
-    "body-parser": "^1.20.6",
-    "qs": "^6.16.0",
+    "body-parser": "^1.20.9",
+    "qs": "^6.16.1",
     "proxy-addr": "^2.0.8",
+    "follow-redirects": "^1.16.1",
     "read-cache": "1.0.0",
     "is-unsafe": "2.0.0",
     "electron-to-chromium": "1.5.405",

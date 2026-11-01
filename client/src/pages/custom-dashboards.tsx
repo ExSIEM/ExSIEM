@@ -32,9 +32,7 @@ import { DashboardCreationModal } from "@/components/DashboardCreationModal";
 import { DashboardBuilder } from "@/components/DashboardBuilder";
 import { ToastAction } from "@/components/ui/toast";
 import { useToast } from "@/hooks/use-toast";
-import { useRole } from "@/hooks/useRole";
 import { copyText } from "@/lib/copyText";
-import { DASHBOARD_CATALOG } from "@/lib/navigation";
 import type { CustomDashboard } from "@shared/schema";
 import { useExternalAddress } from "@/hooks/useExternalAddress";
 import { formatDate, formatTime } from "@/lib/clock";
@@ -83,20 +81,10 @@ function DashboardListView() {
     d.description?.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
-  // Built-in gallery, from the navigation catalog (the single source of truth
-  // for every routed page). Role-gated with the same effectiveRole contract the
-  // sidebar and global search use, so the hub never advertises a view that
-  // answers with "Access Restricted". The search box filters both sections.
-  const { canAccess } = useRole();
-  const q = searchQuery.toLowerCase();
-  const builtIns = DASHBOARD_CATALOG
-    .filter((d) => !d.effectiveRole || canAccess(d.effectiveRole))
-    .filter((d) =>
-      !q ||
-      d.label.toLowerCase().includes(q) ||
-      d.description?.toLowerCase().includes(q) ||
-      (d.keywords ?? []).some((k) => k.includes(q))
-    );
+  // No built-in gallery here. The built-in dashboards are listed by the
+  // DASHBOARD HUB sidebar section; a gallery of them on this page (plus a tab
+  // strip above it) put every dashboard button on screen three times. The hub
+  // holds what only it can: the dashboards you build.
 
   return (
     <div className="p-6 space-y-6">
@@ -108,7 +96,8 @@ function DashboardListView() {
             Dashboard Hub
           </h1>
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-            Every dashboard in one place — open a built-in view, or build your own by hand or with AI
+            Build your own dashboards by hand or with AI. The built-in views are listed under
+            Dashboard Hub in the sidebar.
           </p>
         </div>
         <Button onClick={() => setShowCreateModal(true)} data-testid="button-create-dashboard">
@@ -121,51 +110,13 @@ function DashboardListView() {
       <div className="relative max-w-sm">
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
         <Input
-          placeholder="Search dashboards..."
+          placeholder="Search your dashboards..."
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           className="pl-9"
           data-testid="input-search-dashboards"
         />
       </div>
-
-      {/* Built-in dashboards */}
-      {builtIns.length > 0 && (
-        <div className="space-y-3">
-          <h2 className="text-sm font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
-            Built-in dashboards
-          </h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            {builtIns.map((d) => {
-              const Icon = d.icon;
-              return (
-                <Card
-                  key={d.href}
-                  role="link"
-                  tabIndex={0}
-                  aria-label={`Open ${d.label}`}
-                  className="hover:shadow-md hover:border-blue-500/40 transition-all cursor-pointer"
-                  onClick={() => navigate(d.href)}
-                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); navigate(d.href); } }}
-                  data-testid={`card-builtin${d.href.replace(/\//g, "-")}`}
-                >
-                  <CardHeader className="pb-2">
-                    <CardTitle className="text-base flex items-center gap-2">
-                      <Icon className="h-4 w-4 text-blue-600 flex-shrink-0" />
-                      <span className="truncate">{d.label}</span>
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 line-clamp-2">
-                      {d.description}
-                    </p>
-                  </CardContent>
-                </Card>
-              );
-            })}
-          </div>
-        </div>
-      )}
 
       {/* Your dashboards */}
       <h2 className="text-sm font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">

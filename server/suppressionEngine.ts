@@ -15,6 +15,8 @@ import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { randomUUID } from "crypto";
 import { isSafeRegex } from "./customParserEngine";
+import { SUPPRESSION_CONTENT, clearOptOutsOfContent, inheritanceScopeFor, onOptOutChanged, optOutsOf, sqlInList } from "./inheritedContent";
+import { onHierarchyInvalidated } from "./tenantHierarchy";
 
 const log = createChildLogger("suppression-engine");
 
@@ -90,6 +92,7 @@ export interface SuppressionRule {
   id: string;
   name: string;
   description: string;
+  /** The OWNER's tenant — for an inherited rule, the parent that wrote it (never shown to a child; see inheritedSuppressionRules.ts). */
   tenantId: string;
   conditions: SuppressionCondition[];
   suppressDurationMinutes: number; // 0 = permanent
@@ -100,6 +103,13 @@ export interface SuppressionRule {
   expiresAt?: Date;   // undefined = no expiry
   isActive: boolean;
   createdAt: Date;
+  // Policy propagation (tenant hierarchy, phase 2b): in force for every tenant
+  // below the owner whose link path has propagation on at every link, from this
+  // one row; a child may opt out only where childMayDisable is set.
+  appliesToChildren: boolean;
+  childMayDisable: boolean;
+  /** Set on the entries of a CHILD's effective set that come from an ancestor. */
+  inherited?: boolean;
 }
 
 // ── In-memory cache ───────────────────────────────────────────────────────────
@@ -131,6 +141,8 @@ const SETTINGS_TABLE_ENSURE = `
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
   CREATE INDEX IF NOT EXISTS idx_suppression_rules_tenant ON suppression_rules(tenant_id);
+  ALTER TABLE suppression_rules ADD COLUMN IF NOT EXISTS applies_to_children BOOLEAN NOT NULL DEFAULT false;
+  ALTER TABLE suppression_rules ADD COLUMN IF NOT EXISTS child_may_disable BOOLEAN NOT NULL DEFAULT false;
 `;
 
 let tableEnsured = false;
@@ -276,6 +288,68 @@ export function shouldSuppress(
 
 // ── DB CRUD ───────────────────────────────────────────────────────────────────
 
+const SELECT_COLUMNS = sql`id, tenant_id, name, description, conditions, suppress_duration_minutes,
+             reason, created_by, hit_count, last_hit_at, expires_at, is_active, created_at,
+             applies_to_children, child_may_disable`;
+
+/** One stored row → the compiled rule the matcher runs. */
+export function rowToSuppressionRule(r: any): SuppressionRule {
+  return {
+    id: r.id,
+    tenantId: r.tenant_id,
+    name: r.name,
+    description: r.description ?? "",
+    conditions: (Array.isArray(r.conditions) ? r.conditions : JSON.parse(r.conditions ?? "[]"))
+      .map((c: SuppressionCondition) => compileCondition(c)),
+    suppressDurationMinutes: r.suppress_duration_minutes ?? 0,
+    reason: r.reason ?? "",
+    createdBy: r.created_by ?? "system",
+    hitCount: r.hit_count ?? 0,
+    lastHitAt: r.last_hit_at ? new Date(r.last_hit_at) : undefined,
+    expiresAt: r.expires_at ? new Date(r.expires_at) : undefined,
+    isActive: r.is_active ?? true,
+    createdAt: new Date(r.created_at),
+    appliesToChildren: r.applies_to_children === true,
+    childMayDisable: r.child_may_disable === true,
+  };
+}
+
+/**
+ * The ACTIVE, propagated rules of the tenants above `tenantId` that reach it
+ * through links with propagation on, minus the ones it opted out of where the
+ * owner allows that. Each carries the OWNER's tenant id and `inherited: true`;
+ * the hit counter lands on the owner's row. Fails closed: an unreadable
+ * hierarchy or table is "nothing inherited".
+ */
+export async function inheritedSuppressionRulesFor(tenantId: string): Promise<SuppressionRule[]> {
+  const scope = await inheritanceScopeFor(tenantId);
+  if (scope.owners.length === 0) return [];
+  const [result, optOuts] = await Promise.all([
+    db.execute(sql`
+      SELECT ${SELECT_COLUMNS}
+        FROM suppression_rules
+       WHERE tenant_id IN (${sqlInList(scope.owners)}) AND applies_to_children = true AND is_active = true
+       ORDER BY created_at DESC
+    `),
+    optOutsOf(tenantId, SUPPRESSION_CONTENT),
+  ]);
+  const rows: any[] = (result as any).rows ?? (result as any) ?? [];
+  const out: SuppressionRule[] = [];
+  for (const r of rows) {
+    const rule = rowToSuppressionRule(r);
+    // An opt-out is honoured only while the owner allows one for this rule.
+    if (rule.childMayDisable && optOuts.has(rule.id)) continue;
+    rule.inherited = true;
+    out.push(rule);
+  }
+  return out;
+}
+
+/**
+ * The EFFECTIVE suppression set of a tenant: its own rules, then the ones it
+ * inherits from above (phase 2b). This is what the pipeline and the rule test
+ * harness consult; the list route presents it (server/inheritedSuppressionRules.ts).
+ */
 export async function getSuppressionRules(tenantId: string): Promise<SuppressionRule[]> {
   await ensureTable();
 
@@ -286,30 +360,18 @@ export async function getSuppressionRules(tenantId: string): Promise<Suppression
 
   try {
     const result = await db.execute(sql`
-      SELECT id, tenant_id, name, description, conditions, suppress_duration_minutes,
-             reason, created_by, hit_count, last_hit_at, expires_at, is_active, created_at
+      SELECT ${SELECT_COLUMNS}
         FROM suppression_rules
        WHERE tenant_id = ${tenantId}
        ORDER BY created_at DESC
     `);
 
     const rows: any[] = (result as any).rows ?? (result as any) ?? [];
-    const rules: SuppressionRule[] = rows.map((r: any) => ({
-      id: r.id,
-      tenantId: r.tenant_id,
-      name: r.name,
-      description: r.description ?? "",
-      conditions: (Array.isArray(r.conditions) ? r.conditions : JSON.parse(r.conditions ?? "[]"))
-        .map((c: SuppressionCondition) => compileCondition(c)),
-      suppressDurationMinutes: r.suppress_duration_minutes ?? 0,
-      reason: r.reason ?? "",
-      createdBy: r.created_by ?? "system",
-      hitCount: r.hit_count ?? 0,
-      lastHitAt: r.last_hit_at ? new Date(r.last_hit_at) : undefined,
-      expiresAt: r.expires_at ? new Date(r.expires_at) : undefined,
-      isActive: r.is_active ?? true,
-      createdAt: new Date(r.created_at),
-    }));
+    const own: SuppressionRule[] = rows.map(rowToSuppressionRule);
+    let inherited: SuppressionRule[] = [];
+    try { inherited = await inheritedSuppressionRulesFor(tenantId); }
+    catch (err: any) { log.warn(`Inherited suppression rules unavailable for tenant ${tenantId} this refresh: ${err?.message ?? String(err)}`); }
+    const rules = own.concat(inherited);
 
     ruleCache.set(tenantId, { rules, loadedAt: Date.now() });
     return rules;
@@ -318,6 +380,19 @@ export async function getSuppressionRules(tenantId: string): Promise<Suppression
     return [];
   }
 }
+
+/**
+ * Drop every tenant's cached set on this worker. A rule write anywhere in the
+ * estate can change a child's effective set (the owner's cache alone would
+ * leave the children on the old set for up to CACHE_TTL_MS), and so can a
+ * hierarchy change or an opt-out — both are wired below. Other workers pick
+ * the change up when their 60 s entry expires.
+ */
+export function invalidateSuppressionCache(): void {
+  ruleCache.clear();
+}
+onHierarchyInvalidated(invalidateSuppressionCache);
+onOptOutChanged((contentType) => { if (contentType === SUPPRESSION_CONTENT) invalidateSuppressionCache(); });
 
 export async function createSuppressionRule(
   rule: Omit<SuppressionRule, "id" | "hitCount" | "lastHitAt" | "createdAt">
@@ -342,18 +417,19 @@ export async function createSuppressionRule(
   await db.execute(sql`
     INSERT INTO suppression_rules
       (id, tenant_id, name, description, conditions, suppress_duration_minutes,
-       reason, created_by, hit_count, expires_at, is_active)
+       reason, created_by, hit_count, expires_at, is_active, applies_to_children, child_may_disable)
     VALUES
       (${id}, ${rule.tenantId}, ${rule.name}, ${rule.description ?? ""},
        ${JSON.stringify(rule.conditions)}::jsonb,
        ${rule.suppressDurationMinutes ?? 0},
        ${rule.reason}, ${rule.createdBy}, 0,
        ${expiresAt ? expiresAt.toISOString() : null},
-       ${rule.isActive ?? true})
+       ${rule.isActive ?? true},
+       ${rule.appliesToChildren === true}, ${rule.appliesToChildren === true && rule.childMayDisable === true})
   `);
 
-  // Invalidate cache
-  ruleCache.delete(rule.tenantId);
+  // Invalidate cache — every tenant's: a propagated rule is in the children's sets too.
+  invalidateSuppressionCache();
 
   const created: SuppressionRule = {
     ...rule,
@@ -361,18 +437,25 @@ export async function createSuppressionRule(
     hitCount: 0,
     expiresAt: expiresAt ?? undefined,
     createdAt: new Date(),
+    appliesToChildren: rule.appliesToChildren === true,
+    childMayDisable: rule.appliesToChildren === true && rule.childMayDisable === true,
   };
   log.info("Suppression rule created", { id, tenantId: rule.tenantId, name: rule.name });
   return created;
 }
 
-export async function deleteSuppressionRule(id: string, tenantId: string): Promise<void> {
+/** Returns whether a row of THIS tenant was removed (its children's opt-outs go with it). */
+export async function deleteSuppressionRule(id: string, tenantId: string): Promise<boolean> {
   await ensureTable();
-  await db.execute(sql`
-    DELETE FROM suppression_rules WHERE id = ${id} AND tenant_id = ${tenantId}
+  const result = await db.execute(sql`
+    DELETE FROM suppression_rules WHERE id = ${id} AND tenant_id = ${tenantId} RETURNING id
   `);
-  ruleCache.delete(tenantId);
+  const rows: any[] = (result as any).rows ?? (result as any) ?? [];
+  invalidateSuppressionCache();
+  if (rows.length === 0) return false;
+  await clearOptOutsOfContent(SUPPRESSION_CONTENT, id).catch((err: any) => log.warn(`opt-outs of deleted suppression rule ${id} not cleared: ${err?.message ?? String(err)}`));
   log.info("Suppression rule deleted", { id, tenantId });
+  return true;
 }
 
 export interface SuppressionRulePatch {
@@ -382,6 +465,9 @@ export interface SuppressionRulePatch {
   name?: string;
   description?: string;
   reason?: string;
+  /** Policy propagation (phase 2b): the two switches an owner sets. */
+  appliesToChildren?: boolean;
+  childMayDisable?: boolean;
 }
 
 /**
@@ -400,16 +486,19 @@ export async function updateSuppressionRule(id: string, tenantId: string, patch:
   if (patch.name !== undefined) sets.push(sql`name = ${patch.name}`);
   if (patch.description !== undefined) sets.push(sql`description = ${patch.description}`);
   if (patch.reason !== undefined) sets.push(sql`reason = ${patch.reason}`);
-  if (sets.length === 0) return (await getSuppressionRules(tenantId)).find((r) => r.id === id) ?? null;
+  if (patch.appliesToChildren !== undefined) sets.push(sql`applies_to_children = ${patch.appliesToChildren}`);
+  if (patch.childMayDisable !== undefined) sets.push(sql`child_may_disable = ${patch.childMayDisable}`);
+  // Only the tenant's OWN row: an inherited rule in its effective set is the owner's to change.
+  if (sets.length === 0) return (await getSuppressionRules(tenantId)).find((r) => r.id === id && !r.inherited) ?? null;
   const result = await db.execute(sql`
     UPDATE suppression_rules SET ${sql.join(sets, sql`, `)}
      WHERE id = ${id} AND tenant_id = ${tenantId}
     RETURNING id`);
   const rows: any[] = (result as any).rows ?? (result as any) ?? [];
-  ruleCache.delete(tenantId);
+  invalidateSuppressionCache();
   if (rows.length === 0) return null;
   log.info("Suppression rule updated", { id, tenantId, changes: Object.keys(patch) });
-  return (await getSuppressionRules(tenantId)).find((r) => r.id === id) ?? null;
+  return (await getSuppressionRules(tenantId)).find((r) => r.id === id && !r.inherited) ?? null;
 }
 
 /**

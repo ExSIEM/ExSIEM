@@ -57,6 +57,8 @@ import { isSafeRegexShape } from "./customParserEngine";
 import { regexTest } from "./lib/regexPrefilter";
 import { canonicalIpVariants } from "./threatIntelHub";
 import ipaddr from "ipaddr.js";
+import { childTenantsOf, loadPropagationPlan } from "./inheritedContent";
+import { onHierarchyInvalidated } from "./tenantHierarchy";
 
 const plog = createChildLogger("pipeline");
 
@@ -99,6 +101,13 @@ export interface CompiledRule {
   // all of them were structurally zero for correlation offenses).
   mitreTechniqueIds?: string[] | null;
   enabled: boolean;
+  // Policy propagation (tenant hierarchy, phase 2). The tenants BELOW the
+  // owner this rule also applies to — every descendant reached through links
+  // with policy propagation on, minus the children that opted out where the
+  // owner allows it — precomputed at refresh from the hierarchy snapshot and
+  // the opt-out table, never looked up per event. Undefined for the common
+  // rule, so the per-event test stays one string comparison (ruleAppliesTo).
+  childTenants?: ReadonlySet<string>;
   // Compiled closure (built at refresh time). One tight function per rule
   // that returns true if every condition matches the log. Pre-lowered
   // condition values, pre-built Set for in-operator, no per-check switch
@@ -138,6 +147,20 @@ let rulesAlwaysEvaluate: CompiledRule[] = []; // no sound required literal (all 
 // identical.
 let rulesAlwaysEvaluateByTenant: Map<string, CompiledRule[]> = new Map();
 let prefilterEnabled = !/^(off|0|false)$/i.test(process.env.RULE_PREFILTER ?? "");
+
+/**
+ * Does this rule apply to an event of `tenantId`? The owner's own events —
+ * strict equality on both sides, with null/undefined read as "": a rule with
+ * an empty tenant matches ONLY tenantless logs, never every tenant's stream —
+ * and, for a propagated rule, the child tenants precomputed at refresh. The
+ * hot path's per-event cost: one string compare and one undefined test for
+ * the common rule, plus one Set lookup for a propagated one.
+ */
+export function ruleAppliesTo(rule: CompiledRule, tenantId: string | null | undefined): boolean {
+  const t = tenantId || "";
+  if ((rule.tenantId || "") === t) return true; // strict: empty-tenant rule ≠ all tenants
+  return rule.childTenants !== undefined && rule.childTenants.has(t);
+}
 
 /**
  * Compile a rule's conditions into a single boolean closure.
@@ -339,7 +362,7 @@ export function _fullScanMatchIds(log: BatchLogEntry): Set<string> {
   const lc = buildLowerCache(log);
   const ids = new Set<string>();
   for (const rule of compiledRules) {
-    if ((rule.tenantId || "") !== (log.tenantId || "")) continue; // strict: empty-tenant rule ≠ all tenants
+    if (!ruleAppliesTo(rule, log.tenantId)) continue; // strict: empty-tenant rule ≠ all tenants; a propagated rule's children too
     if (rule.match ? rule.match(log, lc) : evaluateRule(log, rule)) ids.add(rule.id);
   }
   return ids;
@@ -353,7 +376,7 @@ export function _prefilterMatchIds(log: BatchLogEntry): Set<string> {
   const lc = buildLowerCache(log);
   const ids = new Set<string>();
   for (const rule of getBatchRuleCandidates(log, lc)) {
-    if ((rule.tenantId || "") !== (log.tenantId || "")) continue; // strict: empty-tenant rule ≠ all tenants
+    if (!ruleAppliesTo(rule, log.tenantId)) continue; // strict: empty-tenant rule ≠ all tenants; a propagated rule's children too
     if (rule.match ? rule.match(log, lc) : evaluateRule(log, rule)) ids.add(rule.id);
   }
   return ids;
@@ -1291,6 +1314,11 @@ async function refreshCorrelationRules(): Promise<void> {
         isNotNull(correlationRules.tenantId),
         ne(correlationRules.tenantId, ""),
       ));
+    // Policy propagation (phase 2): which child tenants each propagated rule
+    // also applies to — from the hierarchy snapshot and the opt-out table, once
+    // per refresh. Read only when some rule needs it, so an install that never
+    // set a parent pays nothing here.
+    const plan = rules.some((r: any) => r.appliesToChildren === true) ? await loadPropagationPlan() : null;
 
     // Build the new array locally, THEN swap the reference in one assignment.
     // The previous code wrote `compiledRules = rules.map(...)` which is also
@@ -1345,6 +1373,7 @@ async function refreshCorrelationRules(): Promise<void> {
         outputCategory: rule.outputCategory ?? null,
         mitreTechniqueIds: Array.isArray(rule.mitreTechniqueIds) ? rule.mitreTechniqueIds : null,
         enabled: true,
+        childTenants: childTenantsOf(rule, plan),
       };
       // Build the tight match closure once per rule. See compileRule.
       compiled.match = compileRule(compiled);
@@ -1467,12 +1496,21 @@ async function refreshCorrelationRules(): Promise<void> {
     nextPrefilter.build();
     // Per-tenant view of the always-evaluate bucket (O-01) — built in the same
     // pass so the two can never disagree.
+    // A propagated rule sits in each child's bucket too: the bucket is what
+    // getBatchRuleCandidates offers a child's event, and a literal-less
+    // inherited rule it did not contain would never be evaluated for the child.
     const nextAlwaysByTenant = new Map<string, CompiledRule[]>();
-    for (const r of nextAlways) {
-      const key = r.tenantId || "";
+    const addAlways = (key: string, r: CompiledRule) => {
       const arr = nextAlwaysByTenant.get(key);
       if (arr) arr.push(r); else nextAlwaysByTenant.set(key, [r]);
+    };
+    let propagatedRules = 0;
+    for (const r of nextAlways) {
+      addAlways(r.tenantId || "", r);
+      if (r.childTenants) for (const child of r.childTenants) addAlways(child, r);
     }
+    for (const r of usableRules) if (r.childTenants) propagatedRules++;
+    if (propagatedRules > 0) plog.info(`${propagatedRules} correlation rule(s) propagate to child tenants (evaluated from the parent's row, never copied)`);
 
     compiledRules = usableRules;
     rulesBySource = nextBySource;
@@ -2637,6 +2675,12 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
   // the same trust createAlertFromRule already places in it for paging and SOAR.
   const simulated = isSimulatedTrigger(log);
 
+  // An INHERITED fire (a child the rule reaches, not its owner) is gated per
+  // child on the grouped path — one last_triggered cannot hold a cooldown per
+  // child — with the cooldown key and the alert fingerprint carrying the child.
+  const inherited = (rule.tenantId || "") !== tenantId;
+  const cooldownKeyOf = (groupValue: string) => inherited ? `${tenantId}\u0000${groupValue}` : groupValue;
+
   // If groupBy is set, restrict the count to events sharing the group value.
   // `rule.groupByField` is already alias-normalized at compile time (see the
   // CompiledRule build: normalizeGroupByField(ruleLogic.groupBy)).
@@ -2653,7 +2697,7 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
     if (!groupVal) return;
     // Per-group cooldown (the rule's global last_triggered can't express it),
     // measured in EVENT time so replayed/backfilled distinct bursts aren't coalesced.
-    if (!simulated && isGroupOnCooldown(rule.id, groupVal, rule.timeWindowMs, evtAnchorMs)) return;
+    if (!simulated && isGroupOnCooldown(rule.id, cooldownKeyOf(groupVal), rule.timeWindowMs, evtAnchorMs)) return;
     usePerGroup = true;
     // When the group maps to a real column, narrow the candidate fetch in SQL as a
     // pure optimization; the authoritative grouping is done in memory below. Fold the
@@ -2730,7 +2774,17 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
   // branches): production triggers keep both; a drill is exempt from both, so a
   // drill can neither be silenced by nor silence a real alert on the same rule.
   const cooldownGate = simulated ? sql`TRUE` : sql`(last_triggered IS NULL OR last_triggered < ${windowStart})`;
-  const stampTriggered = simulated ? sql`` : sql`last_triggered = NOW(),`;
+  // An inherited fire bumps the owner's trigger_count but does NOT stamp its
+  // last_triggered: that column is the OWNER's own cooldown gate (the
+  // non-grouped branch below), and a child's fire stamping it would silence
+  // the owner's own detection for the rest of the window. The owner's "last
+  // fired" across the estate is read from the alerts (server/correlationRuleList.ts).
+  const stampTriggered = simulated || inherited ? sql`` : sql`last_triggered = NOW(),`;
+
+  if (inherited && !usePerGroup) {
+    if (!simulated && isGroupOnCooldown(rule.id, cooldownKeyOf(""), rule.timeWindowMs, evtAnchorMs)) return;
+    usePerGroup = true; // per-child gating; see `inherited` above
+  }
 
   let fired = false;
   if (usePerGroup) {
@@ -2784,7 +2838,7 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
     // of truth and only counts a real INSERT (after rule/alert suppression and the
     // ON-CONFLICT dedup gate). Counting on the threshold-fire double-counted genuine
     // alerts and over-counted every suppressed/deduped fire.
-    if (usePerGroup && groupVal && !simulated) markGroupFired(rule.id, groupVal, evtAnchorMs);
+    if (usePerGroup && (groupVal || inherited) && !simulated) markGroupFired(rule.id, cooldownKeyOf(groupVal), evtAnchorMs);
 
     // F-001/F-008 (evidence completeness + accuracy): the offense/alert preserves
     // EVERY contributing event as evidence — and it is now the EXACT set of in-memory
@@ -2901,7 +2955,10 @@ function evaluateRule(log: BatchLogEntry, rule: CompiledRule): boolean {
   // tenantless logs bypass the guard and be evaluated against every tenant's rules.
   // Strict equality on both sides (normalize null/undefined → ""): a rule with an
   // empty tenant must match ONLY tenantless logs, never every tenant's stream.
-  if ((rule.tenantId || "") !== (log.tenantId || "")) return false;
+  // A propagated rule also applies to its children (ruleAppliesTo) — the
+  // threshold recount hydrates the CHILD's rows, so this must agree with the
+  // streaming check or an inherited threshold rule could never count to N.
+  if (!ruleAppliesTo(rule, log.tenantId)) return false;
   return rule.conditions.every(cond => evaluateCondition(log, cond));
 }
 
@@ -3042,7 +3099,7 @@ function evaluateLogImmediate(entry: BatchLogEntry): void {
       // correlation route instead, which is why a dropped check HERE is always a
       // single-event rule and always unrecoverable.)
       if (rule.threshold !== 1) continue;
-      if ((rule.tenantId || "") !== (tenantId || "")) continue; // strict: empty-tenant rule ≠ all tenants
+      if (!ruleAppliesTo(rule, tenantId)) continue; // strict: empty-tenant rule ≠ all tenants; a propagated rule's children too
       // Compiled closure path; falls back to the legacy evaluateRule if
       // compile somehow didn't run (shouldn't happen but defensive).
       if (rule.match) { if (!rule.match(entry, lc)) continue; }
@@ -3789,7 +3846,7 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       // with rule count. Falls back to a full scan if disabled or not yet built.
       const candidates = getBatchRuleCandidates(log, lcBatch);
       for (const rule of candidates) {
-        if ((rule.tenantId || "") !== (log.tenantId || "")) continue; // strict: empty-tenant rule ≠ all tenants
+        if (!ruleAppliesTo(rule, log.tenantId)) continue; // strict: empty-tenant rule ≠ all tenants; a propagated rule's children too
         if (rule.match ? rule.match(log, lcBatch) : evaluateRule(log, rule)) {
           ruleMatches.push({ rule, log });
         }
@@ -3828,7 +3885,9 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
         // mass-rename rule, groupBy:host) produced NO alert. Column-grouped rules
         // (sourceIp/user/source) were unaffected because those are flat fields.
         const groupVal = m.rule.groupByField ? resolveGroupKey(m.log, m.rule.groupByField) : "";
-        const key = `${m.rule.id}|${groupVal}`;
+        // The event's tenant leads the key: a propagated rule matching two
+        // children in one flush is two checks, one per child, not one.
+        const key = `${m.log.tenantId || ""}|${m.rule.id}|${groupVal}`;
         const prev = dedup.get(key);
         if (!prev || ts(m) > ts(prev)) dedup.set(key, m);
       }
@@ -3968,7 +4027,9 @@ export function alertFingerprint(rule: CompiledRule, log: BatchLogEntry, groupVa
   const drill = isSimulatedTrigger(log)
     ? `:drill:${String((log.rawPayload as any)?.scenarioId ?? (log.rawPayload as any)?.purpleTeamRunId ?? "")}`
     : "";
-  const key = `${rule.tenantId}:${rule.id}:${discriminator}${drill}:${bucket}`;
+  // The ALERT's tenant (the event's), not the rule's owner: an inherited rule
+  // firing on the same source in two children is two alerts, one in each.
+  const key = `${log.tenantId || rule.tenantId}:${rule.id}:${discriminator}${drill}:${bucket}`;
   return createHash("sha256").update(key).digest("hex").slice(0, 32);
 }
 
@@ -4001,7 +4062,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
       if (ruleLogic.suppressedUntil) {
         const suppressedUntil = new Date(ruleLogic.suppressedUntil);
         if (suppressedUntil > new Date()) {
-          recordRuleSuppressionHit(rule.id, tenantId); // counted on the rule, like recordSuppressionHit below
+          recordRuleSuppressionHit(rule.id, rule.tenantId || tenantId); // counted on the rule's own row (its owner's), like recordSuppressionHit below
           return;
         }
       }
@@ -4024,7 +4085,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
             suppressionRuleName: matchedRule.name,
             tenantId,
           });
-          recordSuppressionHit(matchedRule.id, tenantId);
+          recordSuppressionHit(matchedRule.id, matchedRule.tenantId); // on the rule's OWN row — an inherited rule's owner, not the event's tenant (phase 2b)
           return;
         }
       }
@@ -5126,6 +5187,28 @@ export async function dispatchAlertNotifications(alert: any, tenantId: string): 
     plog.error(` Notification dispatch error: ${err?.message ?? String(err)}${(err as any)?.cause?.message ? ` | cause: ${(err as any).cause.message}` : ''}`, { stack: err?.stack });
   }
 }
+
+// A tenant-hierarchy change (a link's propagation switch, a tenant moved) must
+// reach the compiled rule set on THIS worker without waiting out the refresh
+// interval: the snapshot is dropped on every worker (server/tenantHierarchy.ts),
+// and each worker marks its rules stale here, so the next flush refreshes —
+// and a started pipeline refreshes shortly on its own, coalescing a burst of
+// link edits into one read.
+let _hierarchyRefreshTimer: NodeJS.Timeout | null = null;
+onHierarchyInvalidated(() => {
+  rulesLastRefreshed = 0;
+  if (!_pipelineStarted || _hierarchyRefreshTimer) return;
+  _hierarchyRefreshTimer = setTimeout(() => {
+    _hierarchyRefreshTimer = null;
+    refreshCorrelationRules().catch((err) => plog.warn(`Rule refresh after a hierarchy change failed: ${(err as any)?.message ?? String(err)}`));
+  }, 250);
+  _hierarchyRefreshTimer.unref();
+});
+
+/** Test hook: refresh the compiled rule set now — what the 120 s timer and a stale flush do. */
+export async function _refreshCorrelationRulesForTests(): Promise<void> { await refreshCorrelationRules(); }
+/** Test hook: would the next flush refresh the rules (stale, or marked stale by a hierarchy change)? */
+export function _rulesRefreshDueForTests(): boolean { return Date.now() - rulesLastRefreshed > RULES_REFRESH_INTERVAL; }
 
 /** Test/diagnostic hook: the current compiled rule set. */
 export function _compiledRulesSnapshot(): CompiledRule[] { return compiledRules; }

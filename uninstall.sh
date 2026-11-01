@@ -36,6 +36,12 @@ UNINSTALL_LOG="$LOG_DIR/uninstall.log"
 # /srv/exsiem-backups (matches install.sh's exsiem-update / exsiem-rollback
 # helpers which derive the same path).
 BACKUP_DIR="${INSTALL_DIR%/}-backups"
+# What install.sh opened in ufw (install_nginx, setup_database_node). The
+# override exists for tests/uninstall-removes-what-install-creates.test.ts.
+UFW_RULES_MARKER="${EXSIEM_UFW_RULES_MARKER:-/etc/exsiem/installer-ufw-rules}"
+# Where install.sh and scripts/pg-tune.sh find PostgreSQL's configuration (the
+# same override install.sh's tests use).
+PG_CONF_ROOT="${EXSIEM_PG_CONF_DIR:-/etc/postgresql}"
 START_TIME=$(date +%s)
 CLEANUP_LOG_DIR=""
 
@@ -260,6 +266,41 @@ confirm_uninstall() {
     fi
 }
 
+# Return the directory the final backup may be written under, creating it 0700
+# when missing — or fail. It and every directory above it must be owned by root
+# (or whoever runs this) and writable by nobody else unless sticky.
+#
+# WHY. The final backup holds a full DB dump and .env — every secret the install
+# had. It used to go to "$BACKUP_DIR/final-backup-<second>", and BACKUP_DIR
+# (${INSTALL_DIR}-backups) is the in-app backup directory install.sh gives to the
+# SERVICE USER, whose processes are still running at this point (stop_services
+# comes after). Owning the parent let that account pre-create final-backup-<second>
+# as a symlink: `mkdir -p` accepted it, `chmod 700` re-moded whatever it pointed at
+# (/etc, say), and the dump, the tarball and .env were written there as root —
+# the class exsiem-update's snapshots were moved out of for the same reason.
+final_backup_root() {
+    local d="${1%/}" at st owner mode
+    [[ "$d" == /?* && ! -L "$d" ]] || return 1
+    if [[ ! -e "$d" ]]; then install -d -m 0700 "$d" 2>/dev/null || return 1; fi
+    [[ -d "$d" && ! -L "$d" ]] || return 1
+    # Walk the physical path: a symlinked /opt is fine when what it names is.
+    d=$(CDPATH='' cd -P -- "$d" 2>/dev/null && pwd -P) || return 1
+    at="$d"
+    while :; do
+        st=$(stat -c '%u %a' -- "$at" 2>/dev/null) || return 1
+        owner="${st%% *}"; mode="${st##* }"
+        [[ "$owner" == 0 || "$owner" == "$EUID" ]] || return 1
+        (( (8#$mode & 8#022) == 0 || (8#$mode & 8#1000) != 0 )) || return 1
+        [[ "$at" == / ]] && break
+        at=$(dirname -- "$at")
+    done
+    printf '%s\n' "$d"
+}
+
+# Set by create_final_backup; under --keep-data it outlives --remove-backups,
+# because the .env it holds carries the keys that read the data that was kept.
+FINAL_BACKUP_DIR=""
+
 # Create final backup before uninstall
 create_final_backup() {
     if [[ "$KEEP_DATA" == true ]] || [[ "$KEEP_BACKUPS" == true ]]; then
@@ -274,11 +315,23 @@ create_final_backup() {
 
         local backup_timestamp
         backup_timestamp=$(date +%Y%m%d-%H%M%S)
-        local final_backup_dir="$BACKUP_DIR/final-backup-$backup_timestamp"
+        # Root-only parent: the nightly-backup directory install.sh creates
+        # root:root, else the update snapshots' root-only directory. Never
+        # $BACKUP_DIR, which the service user owns (see final_backup_root). The
+        # name is unpredictable as well (mktemp -d, 0700).
+        local final_root="" final_backup_dir="" _cand
+        for _cand in "${INSTALL_DIR%/}-backup" "${EXSIEM_UPDATE_STATE_DIR:-/var/backups/exsiem}"; do
+            final_root=$(final_backup_root "$_cand") && break
+            print_warning "Not writing the final backup under $_cand: it is not a root-owned directory only root can change"
+            final_root=""
+        done
+        [[ -n "$final_root" ]] && final_backup_dir=$(mktemp -d "$final_root/final-backup-$backup_timestamp.XXXXXX" 2>/dev/null)
+        if [[ -z "$final_backup_dir" ]]; then
+            print_error "No safe place for the final backup — skipping it. Back up ${DB_NAME} and ${INSTALL_DIR}/.env yourself before continuing."
+            return 0
+        fi
+        FINAL_BACKUP_DIR="$final_backup_dir"
 
-        mkdir -p "$final_backup_dir"
-        chmod 700 "$final_backup_dir" 2>/dev/null || true
-        
         # Backup application files
         if [[ -d "$INSTALL_DIR" ]]; then
             print_info "Backing up application files..."
@@ -322,7 +375,11 @@ create_final_backup() {
         cp /etc/nginx/sites-available/exsiem "$final_backup_dir/config/" 2>/dev/null || true
         cp /etc/systemd/system/exsiem.service "$final_backup_dir/config/" 2>/dev/null || true
         cp "$INSTALL_DIR/.env" "$final_backup_dir/config/" 2>/dev/null || true
-        
+        # The cold-tier key file install.sh documents (EXSIEM_COLD_MASTER_KEY_FILE).
+        # remove_application deletes /etc/exsiem in every mode, so under --keep-data
+        # this copy is what keeps the kept cold tier readable.
+        cp /etc/exsiem/cold-master.key "$final_backup_dir/config/" 2>/dev/null || true
+
         # Create backup manifest
         cat > "$final_backup_dir/backup-manifest.txt" << EOF
 ExSIEM Final Backup - $(date)
@@ -775,6 +832,18 @@ remove_systemd_service() {
     log_message "SUCCESS" "Services removed"
 }
 
+# The access log install.sh's nginx site writes (exsiem_noquery format: client
+# address, path, status, user agent), and its rotated copies. Regular files only.
+remove_nginx_exsiem_logs() {
+    local dir="${1%/}" f n=0
+    for f in "$dir"/exsiem.access.log "$dir"/exsiem.access.log.*; do
+        [[ -f "$f" && ! -L "$f" ]] || continue
+        rm -f -- "$f" && n=$((n + 1))
+    done
+    if (( n > 0 )); then print_info "Removed $n ExSIEM nginx access log file(s) from $dir"; fi
+    return 0
+}
+
 # Remove Nginx configuration
 remove_nginx_config() {
     print_step "Removing Nginx configuration..."
@@ -791,6 +860,10 @@ remove_nginx_config() {
         rm -f /etc/nginx/sites-available/exsiem
     fi
     
+    # install.sh's site writes /var/log/nginx/exsiem.access.log, and nginx's own
+    # logrotate keeps rotated copies beside it. The site is gone; so are they.
+    remove_nginx_exsiem_logs /var/log/nginx
+
     # Test and reload Nginx if it's running
     if systemctl is-active --quiet nginx; then
         print_info "Reloading Nginx configuration..."
@@ -851,6 +924,25 @@ is_safe_install_dir() {
         [[ "$d" == "$bad" ]] && return 1
     done
     return 0
+}
+
+# Delete a root-only backup directory under --remove-backups — except, under
+# --keep-data, the final backup this run made in it. That backup holds the .env
+# (FIELD_ENCRYPTION_KEY, the cold-tier key, the audit seal chain's key) without
+# which the database and cold tier --keep-data kept cannot be read: the copy in
+# $INSTALL_DIR is deleted with the application, and /etc/exsiem with it.
+remove_backup_root() {
+    local d="${1%/}" phys
+    [[ -d "$d" ]] || return 0
+    # FINAL_BACKUP_DIR was made under the physical path (final_backup_root).
+    phys=$(CDPATH='' cd -P -- "$d" 2>/dev/null && pwd -P) || phys="$d"
+    if [[ "$KEEP_DATA" == true && -n "$FINAL_BACKUP_DIR" && "$(dirname -- "$FINAL_BACKUP_DIR")" == "$phys" && -d "$FINAL_BACKUP_DIR" ]]; then
+        find "$phys" -mindepth 1 -maxdepth 1 ! -path "$FINAL_BACKUP_DIR" -exec rm -rf -- {} + 2>/dev/null || true
+        print_info "Removed the backups in $d except $FINAL_BACKUP_DIR — under --keep-data it holds the keys that read the data you kept"
+    else
+        rm -rf -- "$d"
+        print_info "Removed $d"
+    fi
 }
 
 remove_application() {
@@ -932,8 +1024,7 @@ remove_application() {
         if [[ "$KEEP_BACKUPS" == true ]]; then
             print_info "Keeping nightly backup directory ($_backup_dir) per --keep-backups"
         else
-            rm -rf "$_backup_dir"
-            print_info "Removed $_backup_dir"
+            remove_backup_root "$_backup_dir"
         fi
     fi
 
@@ -945,8 +1036,7 @@ remove_application() {
         if [[ "$KEEP_BACKUPS" == true ]]; then
             print_info "Keeping update/rollback snapshots ($_update_state_dir) per --keep-backups"
         else
-            rm -rf "$_update_state_dir"
-            print_info "Removed $_update_state_dir"
+            remove_backup_root "$_update_state_dir"
         fi
     fi
 
@@ -1101,6 +1191,78 @@ remove_database() {
     log_message "SUCCESS" "Database removal completed"
 }
 
+# Delete the block install.sh / scripts/pg-tune.sh append to postgresql.conf
+# between its markers — only when both markers are there, the same number of
+# times, so an unterminated block can never make the range delete to the end of
+# the file. A copy of the file is kept beside it. Returns 0 when it changed it.
+strip_exsiem_pg_tuning() {
+    local f="$1" begin='# >>> ExSIEM tuning (managed) >>>' end='# <<< ExSIEM tuning (managed) <<<' nb ne
+    [[ -f "$f" && ! -L "$f" ]] || return 1
+    nb=$(grep -cxF "$begin" "$f" 2>/dev/null); ne=$(grep -cxF "$end" "$f" 2>/dev/null)
+    [[ "$nb" =~ ^[0-9]+$ && "$ne" =~ ^[0-9]+$ ]] || return 1
+    if (( nb == 0 )); then return 1; fi
+    if (( nb != ne )); then
+        print_warning "$f has $nb ExSIEM tuning start marker(s) but $ne end marker(s) — not editing it; remove the block by hand"
+        return 1
+    fi
+    cp -p -- "$f" "$f.exsiem-uninstall.bak" 2>/dev/null || true
+    sed -i '/^# >>> ExSIEM tuning (managed) >>>$/,/^# <<< ExSIEM tuning (managed) <<<$/d' "$f"
+}
+
+# Delete the pg_hba.conf lines install.sh marked as its own (a database node's
+# Manager/Ingest client lines end in "# exsiem-installer"). An older installer
+# wrote the same line unmarked; those are listed, not guessed at. Returns 0 when
+# it changed the file.
+strip_exsiem_pg_hba() {
+    local f="$1" legacy
+    [[ -f "$f" && ! -L "$f" ]] || return 1
+    legacy=$(grep -E '^host    all    all    [0-9./]+    md5$' "$f" 2>/dev/null || true)
+    if [[ -n "$legacy" ]]; then
+        print_warning "$f has client lines in the form an older ExSIEM installer wrote, unmarked — review them:"
+        printf '       %s\n' "$legacy"
+    fi
+    grep -qE '[[:space:]]# exsiem-installer$' "$f" 2>/dev/null || return 1
+    cp -p -- "$f" "$f.exsiem-uninstall.bak" 2>/dev/null || true
+    sed -i '/[[:space:]]# exsiem-installer$/d' "$f"
+}
+
+# PostgreSQL configuration the installer changed for ExSIEM: the managed tuning
+# block (on a database node it also sets listen_addresses = '*'), the pg_hba
+# lines it marked, and pg-tune.sh's systemd drop-in. Kept under --keep-data: the
+# database stays, and so does what it was tuned and opened with. PostgreSQL is
+# reloaded, not restarted — the tuning block reverts at its next restart.
+remove_postgres_config() {
+    if [[ "$KEEP_DATA" == true ]]; then
+        print_info "Keeping ExSIEM's PostgreSQL tuning and client access per --keep-data"
+        return 0
+    fi
+    print_step "Removing ExSIEM's PostgreSQL configuration..."
+    local f tuned=false hba=false
+    for f in "$PG_CONF_ROOT"/*/*/postgresql.conf; do
+        [[ -e "$f" ]] || continue
+        if strip_exsiem_pg_tuning "$f"; then tuned=true; print_info "Removed ExSIEM's tuning block from $f (a copy is at $f.exsiem-uninstall.bak)"; fi
+    done
+    for f in "$PG_CONF_ROOT"/*/*/pg_hba.conf; do
+        [[ -e "$f" ]] || continue
+        if strip_exsiem_pg_hba "$f"; then hba=true; print_info "Removed the client lines install.sh added to $f"; fi
+    done
+    local dropin=/etc/systemd/system/postgresql@.service.d/exsiem-resilience.conf
+    if [[ -f "$dropin" ]]; then
+        rm -f "$dropin"
+        rmdir /etc/systemd/system/postgresql@.service.d 2>/dev/null || true
+        systemctl daemon-reload 2>/dev/null || true
+        print_info "Removed $dropin"
+    fi
+    if [[ "$hba" == true ]]; then
+        sudo -u postgres psql -tAc "SELECT pg_reload_conf();" >/dev/null 2>&1 \
+            || print_warning "Could not reload PostgreSQL — run: sudo systemctl reload postgresql"
+    fi
+    if [[ "$tuned" == true ]]; then
+        print_info "PostgreSQL keeps ExSIEM's tuning until it restarts: sudo systemctl restart postgresql"
+    fi
+    log_message "SUCCESS" "PostgreSQL configuration cleanup completed"
+}
+
 # Remove log files and directories
 remove_logs() {
     print_step "Removing log files..."
@@ -1240,7 +1402,7 @@ remove_firewall_rules() {
         # sites-enabled (besides the stock `default`) is someone else's and the
         # rule is shared. Without a record (an install older than the marker)
         # nothing is guessed and 80/443 are left, as before.
-        local _marker="/etc/exsiem/installer-ufw-rules" _rule _other_sites=""
+        local _marker="$UFW_RULES_MARKER" _rule _other_sites=""
         if [[ -f "$_marker" ]]; then
             local _site
             for _site in /etc/nginx/sites-enabled/*; do
@@ -1263,6 +1425,21 @@ remove_firewall_rules() {
                         # 5514-only (EXSIEM-108-001).
                         if ufw status 2>/dev/null | grep -q "5044/tcp"; then
                             ufw delete allow 5044/tcp 2>/dev/null && print_info "Removed UFW rule: allow 5044/tcp (opened by install.sh --enable-beats)"
+                        fi
+                        ;;
+                    'from '*' to any port '*' proto tcp')
+                        # A database node's per-client rule (setup_database_node, one
+                        # per Manager/Ingest address it was given). Closed with the database it served;
+                        # under --keep-data the database stays reachable as it was.
+                        # Only the exact shape the installer writes is replayed.
+                        if [[ "$_rule" =~ ^from\ [0-9./]+\ to\ any\ port\ [0-9]+\ proto\ tcp$ ]]; then
+                            if [[ "$KEEP_DATA" == true ]]; then
+                                print_info "Keeping UFW rule 'allow $_rule' per --keep-data (the database it admits to is kept)"
+                            else
+                                local -a _words
+                                read -ra _words <<< "$_rule"
+                                ufw delete allow "${_words[@]}" >/dev/null 2>&1 && print_info "Removed UFW rule: allow $_rule (opened by install.sh for a database client)"
+                            fi
                         fi
                         ;;
                 esac
@@ -1556,6 +1733,11 @@ verify_removal() {
         check_removed "Cold-tier data (/var/lib/exsiem)" "test -d /var/lib/exsiem"
     fi
     check_removed "Helper bin (exsiem-rollback)" "test -f /usr/local/bin/exsiem-rollback"
+    check_removed "nginx access log (exsiem.access.log)" "ls /var/log/nginx/exsiem.access.log* 2>/dev/null | grep -q ."
+    if [[ "$KEEP_DATA" == false ]]; then
+        check_removed "PostgreSQL drop-in (exsiem-resilience.conf)" \
+            "test -f /etc/systemd/system/postgresql@.service.d/exsiem-resilience.conf"
+    fi
 
     # ── Processes ───────────────────────────────────────────────────────────────────────
     # Only check for processes that have the install directory in their cmdline.
@@ -1634,6 +1816,12 @@ display_uninstall_completion() {
         printf "${CYAN}│${NC}  %-28s %-30s ${CYAN}│${NC}\n" "Location:" "$BACKUP_DIR"
         printf "${CYAN}│${NC}  %-28s %-30s ${CYAN}│${NC}\n" "Items:" "$(ls -1 "$BACKUP_DIR" 2>/dev/null | wc -l)"
         echo -e "${CYAN}└───────────────────────────────────────────────────────────────┘${NC}"
+        echo ""
+    fi
+
+    if [[ -n "$FINAL_BACKUP_DIR" && -d "$FINAL_BACKUP_DIR" ]]; then
+        echo -e "  Final backup (database dump, .env and its keys, configuration): ${CYAN}$FINAL_BACKUP_DIR${NC}"
+        echo -e "  It is root-only; keep it with the data — without its .env the kept database's encrypted fields cannot be read."
         echo ""
     fi
 
@@ -1728,6 +1916,7 @@ main() {
     remove_application
     remove_system_user
     remove_database
+    remove_postgres_config
     remove_logs
     remove_dependencies
     remove_backups

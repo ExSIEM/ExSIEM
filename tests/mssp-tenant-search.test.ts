@@ -14,7 +14,8 @@
  *      REFUSED with a 403 for non-superadmins (fail-loud, never silently
  *      rescoped), is authoritative per request regardless of the top-bar
  *      view, and the page hides the control from single-tenant users.
- *   2. SWEEP: one query fans out across a validated, capped tenant set with
+ *   2. SWEEP: one query fans out across a validated tenant set, bounded by
+ *      the deployment's sweep capacity (20 per data node), with
  *      per-tenant hit counts — the "this IOC hit Customer A, check the other
  *      39" motion. The NL→ExQL translation is resolved ONCE so every tenant
  *      runs the SAME query and the counts are comparable.
@@ -61,16 +62,20 @@ ok(/data-testid="search-scope-chip"/.test(page) && /Searching: <span className="
   "a scope chip says WHAT will be searched before the search runs — for every role");
 
 console.log("\n=== sweep: validated, capped, one query for all ===");
-ok(/const SWEEP_MAX_TENANTS = 20;/.test(routes) && /Sweep is capped at \$\{SWEEP_MAX_TENANTS\} tenants/.test(routes),
-  "the fan-out is capped, with a clear message instead of an unbounded scan");
+// The fixed 20 became the deployment's own limit — 20 per data node, computed
+// by server/lib/sweepRunner.ts and refused with a message that says how
+// (tests/sweep-scales-with-the-deployment.test.ts drives it live).
+ok(!/const SWEEP_MAX_TENANTS = 20;/.test(routes) &&
+   /if \(ids\.length > sweepCapacity\.limit\) return res\.status\(400\)\.json\(sweepLimitRefusal\(sweepCapacity, ids\.length\)\);/.test(routes),
+  "the fan-out is bounded by the deployment's sweep capacity, with a clear message instead of an unbounded scan");
 ok(/rawTenantIds\.filter\(\(t: any\) => typeof t === "string" && \/\^\[A-Za-z0-9\]\[A-Za-z0-9_-\]\{0,63\}\$\/\.test\(t\)\)/.test(routes),
   "tenant ids are syntactically validated with the same alphabet the tenant selector enforces");
 ok(/\.from\(tenantsTable\)\.where\(inArray\(tenantsTable\.id, ids\)\)/.test(routes),
   "…and resolved against the tenants table — unknown ids are dropped, not guessed");
 {
-  const sweep = routes.slice(routes.indexOf("const SWEEP_MAX_TENANTS"), routes.indexOf("const effectiveSearchTenantId"));
+  const sweep = routes.slice(routes.indexOf("const sweepCapacity = await getSweepCapacity()"), routes.indexOf("const effectiveSearchTenantId"));
   const genIdx = sweep.indexOf("generateExQL(sweepQuery");
-  const fanIdx = sweep.indexOf("Promise.all(validTenants.map");
+  const fanIdx = sweep.indexOf("runSweepLegs(validTenants");
   ok(genIdx > 0 && fanIdx > genIdx,
     "natural language is resolved to ExQL ONCE, before the fan-out — every tenant runs the SAME query, so counts are comparable");
   ok(/tenantId: t\.id,/.test(sweep),
@@ -106,8 +111,11 @@ ok(/runSearch\(searchResults\.query, \{ tenantIds: \[t\.tenantId\] \}\)/.test(pa
   "…re-running with the SWEEP'S OWN executed query (searchResults.query), not the live search box, via the shared runSearch path");
 ok(!/searchMutation\.mutate\(\{ \.\.\.currentSearchFields\(searchQuery\), scopeAll: undefined, tenantIds: \[t\.tenantId\] \}\)/.test(page),
   "…the old direct mutate call, built from the live search box, is gone");
-ok(/if \(on\) \{ if \(next\.size < 20\) next\.add\(t\.id\); \}/.test(page),
-  "the tenant picker enforces the same 20-tenant cap client-side");
+{
+  const picker = read("client/src/components/SweepTenantPicker.tsx");
+  ok(/capacity=\{sweepCapacity\}/.test(page) && /if \(on\) onChange\(selectUpTo\(selected, \[t\], limit\)\);/.test(picker) && /const limit = sweepLimitOf\(capacity\);/.test(picker),
+    "the tenant picker enforces the server's own limit client-side (GET /api/logs/sweep-capacity), not a fixed 20");
+}
 
 console.log("\n=== saved searches: team store, not this-browser-only ===");
 // Save now posts the EXECUTED query the mutation is handed (searchResults.query),

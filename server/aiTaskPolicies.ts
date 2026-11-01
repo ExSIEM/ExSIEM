@@ -23,7 +23,8 @@ export type TaskType =
   | "attack_chain_reasoning"
   | "executive_summary"
   | "false_positive_review"
-  | "anomaly_detection";
+  | "anomaly_detection"
+  | "agent_run";
 
 export interface AiTaskPolicy {
   id?: string;
@@ -44,6 +45,28 @@ export interface AiTaskPolicy {
 
 // Built-in defaults matching spec section 18.3 / task_policy.yaml
 export const DEFAULT_TASK_POLICIES: Record<string, Omit<AiTaskPolicy, "id">> = {
+  // Autonomous agent turns (server/aiAgentRuntime.ts): a run is many JSON
+  // tool-protocol turns, so the model has to hold a schema across a long,
+  // growing context. A CPU-only small model rarely does; a model on a local GPU
+  // server, or a cloud model, does. The floor says so to the tier router and the
+  // Task Policies page; the assignment on AI Task Assignments still decides
+  // which model actually answers, and the runtime adds its own step, token and
+  // time caps on top of this.
+  agent_run: {
+    taskType: "agent_run",
+    defaultStrategy: "confidence_based",
+    minimumTier: "gpu_small",
+    preferredTier: "gpu_medium",
+    maxTier: "enterprise_large",
+    confidenceThreshold: 0.75,
+    requireJson: true,
+    maxRetries: 1,
+    timeoutSeconds: 120,
+    escalateOnInvalidJson: true,
+    escalateOnLowConfidence: false,
+    escalateOnTimeout: true,
+    isEnabled: true,
+  },
   log_parse: {
     taskType: "log_parse",
     defaultStrategy: "small_first",

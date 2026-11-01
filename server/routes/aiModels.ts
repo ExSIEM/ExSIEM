@@ -532,7 +532,7 @@ app.post("/api/ai-models", isAuthenticated, apiLimiter, requireAdmin, requireSco
       ..._normalisedModelBody,
       tenantId,
     });
-    if (!_modelDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _modelDataParsed.error.errors });
+    if (!_modelDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _modelDataParsed.error.issues });
     const modelData = _modelDataParsed.data;
     const model = await storage.createAiModel(modelData);
     CacheService.getInstance().delete('query', `ai-models:${tenantId}`);

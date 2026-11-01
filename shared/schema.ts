@@ -9,6 +9,8 @@ const bytea = customType<{ data: Buffer; driverData: Buffer }>({
 });
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
+import { partialForPatch } from "./zodPatch";
+export { partialForPatch };
 import { isIpOrCidr, isCidr, blankToUndefined, IP_OR_CIDR_MESSAGE, CIDR_MESSAGE } from "./netAddress";
 
 // Canonical "default" tenant. ExSIEM works as a single organization out of the
@@ -183,6 +185,15 @@ export const customParsers = pgTable("custom_parsers", {
 
   // Override: if set, replaces a built-in parser instead of adding a new one
   overridesBuiltIn: text("overrides_built_in"),    // e.g., "fortigate" to replace the built-in Fortinet parser
+
+  // Policy propagation (tenant hierarchy, phase 2b). A tenant-owned parser with
+  // appliesToChildren is compiled ONCE and placed in the bucket of every tenant
+  // below its owner whose link path has policy propagation on at every link —
+  // the same compiled object, never a copy. A NULL-tenant parser is already
+  // global to every tenant; the flags mean nothing on it. childMayDisable lets
+  // a child opt out (tenant_content_opt_outs, content_type "custom_parser").
+  appliesToChildren: boolean("applies_to_children").notNull().default(false),
+  childMayDisable: boolean("child_may_disable").notNull().default(false),
 
   // Stats
   matchCount: integer("match_count").default(0),
@@ -645,6 +656,7 @@ export const AI_TASK_TYPES = [
   "entity_profiling",        // ML entity profiling and artifact stitching
   "parser_generation",       // Generate custom log parsers from sample lines
   "dashboard_generation",    // Design a custom dashboard from a plain-English brief
+  "agent_run",               // Autonomous agent runs spawned by playbooks (ai_agent) and POST /api/ai-agent/runs
 ] as const;
 
 export type AiTaskType = typeof AI_TASK_TYPES[number];
@@ -1646,8 +1658,7 @@ export const insertNetworkAssetSchema = createInsertSchema(networkAssets).omit({
  * server-assigned. Validation is total: zod parses every supplied field before the
  * route touches storage, so a rejected PATCH never half-writes a valid asset.
  */
-export const patchNetworkAssetSchema = insertNetworkAssetSchema
-  .partial()
+export const patchNetworkAssetSchema = partialForPatch(insertNetworkAssetSchema)
   .omit({ tenantId: true })
   .strict();
 
@@ -1664,8 +1675,7 @@ export const insertNetworkSegmentSchema = createInsertSchema(networkSegments).om
   networkRange: z.string().trim().max(64).refine(isCidr, { message: `networkRange ${CIDR_MESSAGE}` }),
 });
 
-export const patchNetworkSegmentSchema = insertNetworkSegmentSchema
-  .partial()
+export const patchNetworkSegmentSchema = partialForPatch(insertNetworkSegmentSchema)
   .omit({ tenantId: true })
   .strict();
 
@@ -3922,7 +3932,16 @@ export const correlationRules = pgTable("correlation_rules", {
   triggerCount: integer("trigger_count").default(0),
   lastTriggered: timestamp("last_triggered"),
   falsePositiveCount: integer("false_positive_count").default(0),
-  
+
+  // Policy propagation (tenant hierarchy, phase 2 — migrations/0042). A rule
+  // with appliesToChildren is evaluated, from this ONE row, for every event of
+  // every tenant below its owner whose link path has policy propagation on at
+  // every link; the alert lands in the child. childMayDisable lets a child opt
+  // out of it (tenant_content_opt_outs). Both default off: nothing changes for
+  // a rule, or an install, that never sets them.
+  appliesToChildren: boolean("applies_to_children").notNull().default(false),
+  childMayDisable: boolean("child_may_disable").notNull().default(false),
+
   createdBy: varchar("created_by").references(() => users.id),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
@@ -4180,6 +4199,84 @@ export const userTenantGrants = pgTable("user_tenant_grants", {
   // redundant (L-03); migrations/0033 drops it on existing installs.
 ]);
 
+// The tenant hierarchy: an MSSP parent tenant over its child tenants, at any
+// depth (grandparent → parents → tenants). ONE ROW PER CHILD, keyed by the
+// child, describing the child's link to its parent; a tenant with no row is
+// top-level, which is every tenant that existed before this table did.
+//
+// A table of its own rather than columns on `tenants`, deliberately: every
+// tenant row the API already returns (GET /api/tenants, /current, /:id, the
+// PATCH response, the secure-backup export) would otherwise carry the parent's
+// id to the child's own administrators. "A child sees nothing of its parent"
+// holds here by construction instead of by stripping at each of those sites.
+//
+// What the switches mean, and which phase reads them:
+//   parent_access              who the PARENT's users are inside this child —
+//                              'manage' (their own role) or 'triage' (at most
+//                              analyst). Enforced now (server/tenantHierarchy.ts,
+//                              enforceTenantIsolation, effectiveRoleFor). The
+//                              most restrictive link on the path down wins.
+//   policy_propagation_enabled content the parent marks inherited applies here
+//                              (phase 2). Stored now; nothing reads it yet.
+//   detection_aggregation_enabled  this child's detections roll up into the
+//                              parent's queue/dashboards/search (phase 3).
+//                              Stored now; nothing reads it yet.
+//   parent_visible_to_child    the child may SEE inherited content read-only
+//                              (phase 2). It never grants access to the
+//                              parent's data, now or later.
+//
+// Integrity lives in the database as well as the API (migrations/0041):
+// a trigger refuses a cycle (a tenant becoming its own ancestor) under an
+// advisory lock, refuses a parent_access outside manage|triage, and a delete
+// of a tenant that still has children is refused with a message naming them —
+// parent_tenant_id is ON DELETE RESTRICT, never CASCADE. Deleting a CHILD drops
+// its link (tenant_id cascades). No cap on depth or fan-out: the cycle check is
+// the safety, not a limit.
+export const TENANT_PARENT_ACCESS = ["manage", "triage"] as const;
+export type TenantParentAccess = (typeof TENANT_PARENT_ACCESS)[number];
+
+export const tenantParentLinks = pgTable("tenant_parent_links", {
+  tenantId: varchar("tenant_id").primaryKey().references(() => tenants.id, { onDelete: "cascade" }),
+  parentTenantId: varchar("parent_tenant_id").notNull().references(() => tenants.id, { onDelete: "restrict" }),
+  policyPropagationEnabled: boolean("policy_propagation_enabled").notNull().default(true),
+  detectionAggregationEnabled: boolean("detection_aggregation_enabled").notNull().default(true),
+  parentAccess: text("parent_access").notNull().default("manage"),
+  parentVisibleToChild: boolean("parent_visible_to_child").notNull().default(false),
+  createdAt: timestamp("created_at").defaultNow(),
+  createdBy: varchar("created_by"),
+  updatedAt: timestamp("updated_at").defaultNow(),
+  updatedBy: varchar("updated_by"),
+}, (table) => [
+  // "Who are this tenant's children" is the read every descendant walk, the
+  // delete guard and phases 2/3 make; the primary key answers the other way.
+  index("idx_tenant_parent_links_parent").on(table.parentTenantId),
+]);
+export type TenantParentLink = typeof tenantParentLinks.$inferSelect;
+
+// A child tenant's opt-out of ONE piece of inherited content (tenant
+// hierarchy, phase 2 — migrations/0042). One table for every content type
+// that propagates: contentType names the kind ("correlation_rule" today),
+// contentId the row. Written only when the owner allows it for that content
+// (the row's child_may_disable) and honoured only while it does; no foreign
+// key to the content row because the id column is shared across types —
+// "correlation_rule", "suppression_rule", "saved_search", "soar_playbook" and
+// "custom_parser" (server/inheritedContent.ts CONTENT_TYPES) — the content's
+// delete route removes its opt-outs, and each engine ignores one whose
+// content is gone.
+export const tenantContentOptOuts = pgTable("tenant_content_opt_outs", {
+  tenantId: varchar("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  contentType: text("content_type").notNull(),
+  contentId: varchar("content_id").notNull(),
+  optedOutBy: varchar("opted_out_by"),
+  optedOutAt: timestamp("opted_out_at").defaultNow().notNull(),
+  reason: text("reason"),
+}, (table) => [
+  primaryKey({ columns: [table.tenantId, table.contentType, table.contentId], name: "tenant_content_opt_outs_pkey" }),
+  // The owner's question: which tenants opted out of this content?
+  index("idx_tenant_content_opt_outs_content").on(table.contentType, table.contentId),
+]);
+export type TenantContentOptOut = typeof tenantContentOptOuts.$inferSelect;
+
 export const slaConfigurations = pgTable("sla_configurations", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
@@ -4408,6 +4505,17 @@ export const soarPlaybooks = pgTable("soar_playbooks", {
   // A boot ADD COLUMN IF NOT EXISTS in server/index.ts backfills existing DBs.
   icon: text("icon"),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  // Policy propagation (tenant hierarchy, phase 2b). A tenant-owned playbook
+  // with appliesToChildren is matched by the trigger sweep of every tenant
+  // below its owner whose link path has policy propagation on at every link,
+  // and RUNS THERE: the execution is recorded against the child, and every
+  // step resolves its connectors (firewall, EDR, ticketing, notifications)
+  // from the child's own integrations — never the owner's. The row stays ONE
+  // row owned by the parent; its counters add up the runs across the estate.
+  // A NULL tenantId still means a platform playbook, which is a different
+  // thing. childMayDisable lets a child opt out ("soar_playbook").
+  appliesToChildren: boolean("applies_to_children").notNull().default(false),
+  childMayDisable: boolean("child_may_disable").notNull().default(false),
   createdBy: varchar("created_by").references(() => users.id),
   lastModifiedBy: varchar("last_modified_by").references(() => users.id),
   executionCount: integer("execution_count").default(0),
@@ -4427,7 +4535,7 @@ export const soarPlaybookSteps = pgTable("soar_playbook_steps", {
   stepOrder: integer("step_order").notNull(),
   name: text("name").notNull(),
   description: text("description"),
-  actionType: text("action_type").notNull(), // block_ip, isolate_host, send_notification, create_ticket, run_script, api_call, query_logs, enrichment, wait, condition
+  actionType: text("action_type").notNull(), // block_ip, isolate_host, send_notification, create_ticket, run_script, api_call, query_logs, enrichment, wait, condition, ai_triage, ai_investigate, ai_agent
   actionConfig: jsonb("action_config").notNull(), // Action-specific configuration
   onSuccess: text("on_success").default("continue"), // continue, skip_next, goto_step, end
   onFailure: text("on_failure").default("stop"), // stop, continue, retry, goto_step
@@ -5496,6 +5604,12 @@ export const aiFeedbackEvents = pgTable("ai_feedback_events", {
   falsePositive: boolean("false_positive").default(false),
   falseNegative: boolean("false_negative").default(false),
   notes: text("notes"),
+  // What the rating is about when it is not one inference event: an agent run
+  // (subjectId = the run id) or an AI playbook step (subjectId =
+  // "<executionId>:<stepIndex>"). A row carries either this pair or
+  // inferenceEventId. migrations/0043_ai_feedback_subject.sql mirrors these.
+  subjectType: varchar("subject_type", { length: 40 }),
+  subjectId: varchar("subject_id"),
   createdAt: timestamp("created_at").defaultNow(),
 }, (t) => [
   index("idx_ai_feedback_inference").on(t.inferenceEventId),
@@ -5549,6 +5663,15 @@ export const savedSearches = pgTable("saved_searches", {
   alertSeverity: text("alert_severity").default("medium").notNull(),
   alertMinResults: integer("alert_min_results").default(1).notNull(),
   tags: text("tags").array().default(sql`ARRAY[]::text[]`),
+  // Policy propagation (tenant hierarchy, phase 2b). A saved search with
+  // appliesToChildren is listed read-only in every tenant below its owner
+  // whose link path has policy propagation on at every link (and parent
+  // visible to child on, for it to be listed), and can be RUN there on demand
+  // over the child's own events — from this one row, never a copy. Its
+  // schedule, alerting and result cache stay with the owner's tenant.
+  // childMayDisable lets a child opt out ("saved_search").
+  appliesToChildren: boolean("applies_to_children").notNull().default(false),
+  childMayDisable: boolean("child_may_disable").notNull().default(false),
   createdBy: varchar("created_by"),
   runCount: integer("run_count").default(0).notNull(),
   lastRunAt: timestamp("last_run_at"),

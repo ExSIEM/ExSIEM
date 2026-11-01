@@ -16,7 +16,7 @@
  * validated, the rest kept), and on PATCH the keys the client sent are MERGED
  * into the stored ruleLogic here: a key not sent survives, a key sent as null
  * is cleared, a key sent with a value is replaced. The PATCH variant of the
- * nested schema is .partial(), so zod's own defaults (conditions: [],
+ * nested schema is partialForPatch (shared/zodPatch.ts), so zod's own defaults (conditions: [],
  * timeWindow: 300, customExpression: "") are not invented for keys the client
  * left out — a partial nested PATCH no longer wipes the conditions or resets
  * the window to five hours.

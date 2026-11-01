@@ -1099,9 +1099,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const rp = stripComments(read("server/realtimePipeline.ts"));
   ok(/ne\(correlationRules\.tenantId, ""\)/.test(rp),
     "realtimePipeline.ts: rule refresh must exclude empty-string tenantId (a '' rule would match every tenant)");
+  // Since the tenant hierarchy's phase 2 (policy propagation) the guard is ONE
+  // function, ruleAppliesTo: strict equality with the owner first (empty-tenant
+  // rule ≠ all tenants), then the child set precomputed at refresh for a rule
+  // that applies to child tenants. Every match path must call it.
   ok(!/if \(rule\.tenantId && rule\.tenantId !== \(log\.tenantId \|\| ""\)\)/.test(rp) &&
-     /\(rule\.tenantId \|\| ""\) !== \(log\.tenantId \|\| ""\)/.test(rp),
-    "realtimePipeline.ts: rule-vs-log tenant guard must be strict equality (empty-tenant rule ≠ all tenants)");
+     /const t = tenantId \|\| "";\s*\n\s*if \(\(rule\.tenantId \|\| ""\) === t\) return true;/.test(rp) &&
+     /return rule\.childTenants !== undefined && rule\.childTenants\.has\(t\);/.test(rp) &&
+     (rp.match(/if \(!ruleAppliesTo\(rule, (?:log\.tenantId|tenantId)\)\) (?:continue|return false)/g) ?? []).length === 5,
+    "realtimePipeline.ts: rule-vs-log tenant guard must be strict equality (empty-tenant rule ≠ all tenants) — in ruleAppliesTo, which all five match paths call");
 }
 
 // ── 55. Deception honeypot path must be a literal (no global catch-all route) ──
@@ -5462,7 +5468,7 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 366. Offense-note PATCH must persist the full editable field set, not just content/isPrivate ─
 {
   const rt = readRouteSource();
-  ok(/insertOffenseNoteSchema\.pick\(\{[\s\S]{0,160}noteType: true, priority: true, tags: true,[\s\S]{0,60}aiAccessible: true,[\s\S]{0,20}\}\)\.partial\(\)/.test(rt),
+  ok(/partialForPatch\(insertOffenseNoteSchema\.pick\(\{[\s\S]{0,160}noteType: true, priority: true, tags: true,[\s\S]{0,60}aiAccessible: true,[\s\S]{0,20}\}\)\)/.test(rt),
     "routes PATCH /api/offense-notes/:id: must partial-validate+apply title/noteType/priority/tags/aiAccessible, not silently drop them");
 }
 
@@ -5763,7 +5769,7 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 389. Credential-breach PATCH must validate/whitelist the body (no raw spread) ─
 {
   const rt = readRouteSource();
-  ok(/insertCredentialBreachSchema\.partial\(\)\.omit\(\{ tenantId: true \}\)\.safeParse\(req\.body\)/.test(rt),
+  ok(/partialForPatch\(insertCredentialBreachSchema\)\.omit\(\{ tenantId: true \}\)\.safeParse\(req\.body\)/.test(rt),
     "routes PATCH /api/credential-breaches/:id: must partial-validate the body, not spread req.body into the DB update");
 }
 
@@ -6169,10 +6175,14 @@ function goCaseWords(src: string, probe: string): string[] {
     "maintenanceMonitor TLS check: a missing cert at a configured SSL_CERT_PATH must be critical, not ok");
   // FIND (MITRE): the correlation-rules stat counted the global reference library
   // (empty → 0) instead of the rules' own mitre_technique_ids.
-  const ps = read("server/routes/productionSiem.ts");
-  ok(/SELECT UNNEST\(mitre_technique_ids\) AS t\s*\n\s*FROM correlation_rules/.test(ps) &&
-     /res\.json\(\{ total: Number\(totalRes\.count\), active: Number\(activeRes\.count\), mitreTechniques \}\)/.test(ps),
-    "productionSiem correlation-rules/stats must return distinct mitre_technique_ids count");
+  // The stats route lives in server/routes/inheritedRuleRoutes.ts since the
+  // tenant hierarchy's phase 2 (productionSiem.ts is at its size cap); the
+  // count is the distinct techniques of the workspace's own rules plus the
+  // rules it inherits.
+  const ir = read("server/routes/inheritedRuleRoutes.ts");
+  ok(/SELECT UNNEST\(mitre_technique_ids\) AS t\s*\n\s*FROM correlation_rules/.test(ir) &&
+     /const techniques = new Set<string>/.test(ir) && /mitreTechniques: techniques\.size,/.test(ir),
+    "correlation-rules/stats (inheritedRuleRoutes.ts) must return the distinct mitre_technique_ids count from the rules themselves");
   const cr = read("client/src/pages/correlation-rules.tsx");
   ok(/\{rulesStats\?\.mitreTechniques \?\? 0\}/.test(cr) && !/queryKey: \['\/api\/siem\/mitre-techniques'\]/.test(cr),
     "correlation-rules page must render the rules' mitreTechniques stat, not the reference-library length");
@@ -7137,14 +7147,14 @@ function goCaseWords(src: string, probe: string): string[] {
   // IOC type, breaking the live matcher which keys on the canonical group).
   const rt = stripComments(readRouteSource());
   // detection-rules PATCH: validate against the same schema as POST.
-  ok(/insertDetectionRuleSchema\.partial\(\)\.safeParse\(rawUpdate\)/.test(rt),
-    "routes PATCH /api/detection-rules: validates the body against insertDetectionRuleSchema.partial() (no off-enum severity/category/ruleType)");
+  ok(/partialForPatch\(insertDetectionRuleSchema\)\.safeParse\(rawUpdate\)/.test(rt),
+    "routes PATCH /api/detection-rules: validates the body against partialForPatch(insertDetectionRuleSchema) (no off-enum severity/category/ruleType)");
   // threat-rules PATCH: the row severity must pass VALID_SEVERITIES before write.
   ok(/const sev = req\.body\.severity\.toLowerCase\(\);\s*\n\s*if \(!VALID_SEVERITIES\.has\(sev\)\)/.test(rt),
     "routes PATCH /api/threat-rules: severity must pass VALID_SEVERITIES (maps to a real agent log level)");
   // iocs PATCH: canonicalize type + validate enums like POST.
-  ok(/normalizeIocType\(type\)/.test(rt) && /insertIocEntrySchema\.partial\(\)\.safeParse\(updateData\)/.test(rt),
-    "routes PATCH /api/iocs: canonicalizes type and validates type/threatLevel/tlp against insertIocEntrySchema.partial()");
+  ok(/normalizeIocType\(type\)/.test(rt) && /partialForPatch\(insertIocEntrySchema\)\.safeParse\(updateData\)/.test(rt),
+    "routes PATCH /api/iocs: canonicalizes type and validates type/threatLevel/tlp against partialForPatch(insertIocEntrySchema)");
   // The shared IOC normalizers must exist (one source for POST + PATCH).
   ok(/const normalizeIocType = /.test(rt) && /const normalizeIocValue = /.test(rt),
     "routes: IOC type/value normalizers are shared so POST and PATCH canonicalize identically");
@@ -16453,8 +16463,8 @@ function goCaseWords(src: string, probe: string): string[] {
 
   // ueba/risk-rules: POST ran insertUebaRiskRuleSchema; PATCH passed req.body
   // straight to .set() — a non-numeric riskScoreImpact (real NOT NULL) would 500.
-  ok(/insertUebaRiskRuleSchema\.partial\(\)\.safeParse\(rawUpdate\)/.test(rt),
-    "routes.ts: PATCH /api/ueba/risk-rules validates via insertUebaRiskRuleSchema.partial(), matching create");
+  ok(/partialForPatch\(insertUebaRiskRuleSchema\)\.safeParse\(rawUpdate\)/.test(rt),
+    "routes.ts: PATCH /api/ueba/risk-rules validates via partialForPatch(insertUebaRiskRuleSchema), matching create");
 }
 
 

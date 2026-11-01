@@ -97,7 +97,7 @@ router.post("/roles", isAuthenticated, requireAdmin, enforceTenantIsolation, asy
     const tenantId = (req as any).tenantId;
     const parsed = roleCreateSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
+      return res.status(400).json({ message: "Validation failed", details: parsed.error.issues });
     }
     // Reserve the privileged built-in role names. Effective authz role is resolved as
     // COALESCE(roles.name, users.role), so a tenant-local role NAMED 'superadmin'/'admin'
@@ -170,7 +170,7 @@ router.patch("/roles/:id", isAuthenticated, requireAdmin, enforceTenantIsolation
     }
     const parsed = roleUpdateSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
+      return res.status(400).json({ message: "Validation failed", details: parsed.error.issues });
     }
     // Mirror the POST guard: the effective authz role is COALESCE(roles.name,
     // users.role), so renaming a tenant-local role TO 'superadmin'/'admin' would
@@ -457,7 +457,7 @@ router.post("/ai-analyses", aiSearchLimiter, isAuthenticated, requireAnalyst, en
     const tenantId = (req as any).tenantId;
     const parsed = aiAnalysisSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
+      return res.status(400).json({ message: "Validation failed", details: parsed.error.issues });
     }
     const { query } = parsed.data;
 

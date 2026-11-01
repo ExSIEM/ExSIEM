@@ -1,0 +1,220 @@
+/**
+ * What a long-range ExQL search re-checks on the rows its historical tiers hand
+ * back, and what the query plan says about the rows and tiers it could not.
+ *
+ * Postgres answers the hot/warm window in SQL. ClickHouse and the cold archive
+ * answer the older window with only a few predicates pushed down, and the
+ * executor re-applies the rest in memory (exqlEngine's filterTierRows). Every
+ * predicate that pass skips is a predicate the older window does not have: the
+ * result looks filtered and is not. Every tier that fails without the plan
+ * saying so is a window that looks searched and was not. Both have shipped:
+ *
+ *   • EXSIEM-109-009 — `| where a OR b` was never re-applied to historical
+ *     rows, so the older window came back unfiltered. It is now carried in the
+ *     residual list as one entry (whereOrResidual) and evaluated per row with
+ *     the hot tier's OR-of-ANDs; a leg the row cannot answer is not guessed —
+ *     the row is refused, counted, and the plan says so.
+ *   • EXSIEM-109-010 — a cold-archive read that THREW was logged and dropped:
+ *     the gap-fill plan read complete, and the cold-only plan claimed the range
+ *     needed no fan-out at all. The tier is now named as degraded.
+ *
+ * Kept out of exqlEngine.ts on purpose — that module is at its size cap
+ * (tests/module-size-ratchet.test.ts). Everything here is pure: the engine
+ * passes in what it alone can evaluate.
+ */
+import type { ExQLResult } from "./exqlEngine";
+
+type QueryPlan = NonNullable<ExQLResult["plan"]>;
+
+/** The parser's filter, as far as this module reads it. */
+export interface TierFilter {
+  field: string;
+  operator: string;
+  value: any;
+  /** On a `_where_or` residual: the OR of AND-groups, legs prepared as the hot tier reads them. */
+  orGroups?: TierFilter[][];
+}
+
+/**
+ * What the residual pass refused, by cause. Both counts are rows that MIGHT
+ * have matched — which is why neither is silent (noteDocumentRefusals).
+ */
+export interface TierDocumentStats {
+  /** Rows a document predicate refused because the row carried no document. */
+  refusedNoDocument: number;
+  /** Rows a `where … OR …` refused because a leg it needed is a field the row does not carry. */
+  refusedUnevaluated?: number;
+  /** …and those fields. */
+  unevaluatedFields?: Set<string>;
+}
+
+/**
+ * The residual filters that read the normalized document: `np.<path>`, the
+ * labels map aside (`np.labels.*` reads the custom_fields map, see
+ * filterTierRows). Every spelling of a document-backed ExNorm field — the
+ * canonical name, the CIM short name, the aliases — resolves to such a path
+ * (normalizeField), so this is the whole set.
+ */
+export function documentTierFilters<F extends TierFilter>(filters: F[]): F[] {
+  return filters.filter(f => typeof f.field === "string" && f.field.startsWith("np.") && f.field.length > 3 && !f.field.startsWith("np.labels."));
+}
+
+/**
+ * The normalized document on a historical-tier row. ClickHouse and Parquet
+ * hand it back as JSON text in `normalized_payload` ('' when the row has none —
+ * written before the column existed, or by a writer that produces no
+ * document); legacy NDJSON rows carry the object. Anything unreadable is no
+ * document.
+ */
+export function tierDocument(r: any): Record<string, unknown> | undefined {
+  const v = r?.normalized_payload ?? r?.normalizedPayload;
+  if (v == null || v === "") return undefined;
+  if (typeof v === "object") return Array.isArray(v) ? undefined : v;
+  if (typeof v !== "string") return undefined;
+  try {
+    const o = JSON.parse(v);
+    return o != null && typeof o === "object" && !Array.isArray(o) ? o : undefined;
+  } catch { return undefined; }
+}
+
+/**
+ * Say in the plan what the residual pass could not evaluate. A row with no
+ * document is REFUSED rather than passed: passing it is the over-inclusion
+ * this replaces (every historical row, presented as filtered); refusing it
+ * silently would hide that older rows exist which the predicate never saw. So
+ * the count and the fields go in the reason, and the answer is marked
+ * incomplete, since a refused row might have matched. The same holds for a
+ * row refused by an OR whose deciding leg names a field the row lacks.
+ */
+export function noteDocumentRefusals(plan: ExQLResult["plan"] | undefined, stats: TierDocumentStats, filters: TierFilter[]): void {
+  if (!plan) return;
+  const rows = (n: number) => `${n} historical row${n === 1 ? "" : "s"}`;
+  if (stats.refusedNoDocument > 0) {
+    const fields = [...new Set(filters.map(f => f.field.slice(3)))].join(", ");
+    plan.reason += `; ${rows(stats.refusedNoDocument)} carried no normalized document and could not be evaluated against ${fields} — not in the result (rows written before the document reached this tier, or by a writer that produces none)`;
+    plan.incomplete = true;
+  }
+  if ((stats.refusedUnevaluated ?? 0) > 0) {
+    const fields = [...(stats.unevaluatedFields ?? [])].join(", ");
+    plan.reason += `; ${rows(stats.refusedUnevaluated!)} matched no alternative of a \`where … OR …\` this tier can evaluate and could not be evaluated against ${fields} (not carried on historical-tier rows) — not in the result`;
+    plan.incomplete = true;
+  }
+}
+
+// ── `where … OR …` on historical rows (EXSIEM-109-009) ──────────────────────
+
+/** The field a `where … OR …` residual carries, so it rides the residual list without matching any column. */
+export const WHERE_OR_RESIDUAL = "_where_or";
+
+/**
+ * One `| where … OR …` pipe as a residual filter. `prepareLeg` is the hot
+ * tier's reading of a leg — normalized, or null for a leg its SQL leaves out
+ * (IOC fields, computed fields: the pipes apply those). A group left with no
+ * leg is left out as the SQL leaves it out; with no group left there is no
+ * condition at all.
+ */
+export function whereOrResidual<F extends TierFilter>(orGroups: F[][], prepareLeg: (f: F) => F | null): F {
+  const groups = orGroups
+    .map(g => g.map(prepareLeg).filter((f): f is F => f != null))
+    .filter(g => g.length > 0);
+  return { field: WHERE_OR_RESIDUAL, operator: "=", value: "", orGroups: groups } as TierFilter as F;
+}
+
+/** Every leaf predicate of a residual list — a `where … OR …` entry contributes its legs. */
+export function residualLegs<F extends TierFilter>(filters: F[]): F[] {
+  return filters.flatMap(f => f.field === WHERE_OR_RESIDUAL ? (f.orGroups ?? []).flat() as F[] : [f]);
+}
+
+/**
+ * The OR on one row, with three outcomes: true when some group holds, false
+ * when every group fails on a leg the row can answer, and null when the answer
+ * hangs on a leg it cannot (`leg` returns null) — those legs' fields are added
+ * to `undecided`. No group left means no condition: true.
+ */
+export function whereOrVerdict<F extends TierFilter>(row: any, entry: F, leg: (row: any, f: F) => boolean | null, undecided: string[]): boolean | null {
+  const groups = (entry.orGroups ?? []) as F[][];
+  if (groups.length === 0) return true;
+  let open = false;
+  for (const g of groups) {
+    let groupOpen = false, failed = false;
+    const missing: string[] = [];
+    for (const f of g) {
+      const v = leg(row, f);
+      if (v === false) { failed = true; break; }
+      if (v === null) { groupOpen = true; missing.push(f.field); }
+    }
+    if (failed) continue;
+    if (!groupOpen) return true;
+    open = true;
+    undecided.push(...missing);
+  }
+  return open ? null : false;
+}
+
+/** Count one row an OR refused because it could not be decided (see noteDocumentRefusals). */
+export function countUndecidedRow(stats: TierDocumentStats | undefined, row: any, fields: string[]): void {
+  if (!stats) return;
+  const hasDoc = row?.normalizedPayload != null && typeof row.normalizedPayload === "object";
+  if (!hasDoc && fields.length > 0 && fields.every(f => f.startsWith("np.") && !f.startsWith("np.labels."))) {
+    stats.refusedNoDocument++;
+    return;
+  }
+  stats.refusedUnevaluated = (stats.refusedUnevaluated ?? 0) + 1;
+  stats.unevaluatedFields ??= new Set();
+  for (const f of fields) stats.unevaluatedFields.add(f);
+}
+
+// ── A cold-archive read that failed or stopped short (EXSIEM-109-010) ───────
+
+const errorText = (err: unknown): string => String((err as any)?.message ?? err).slice(0, 300);
+
+/**
+ * The cold gap-fill (the window past ClickHouse's TTL) threw. The rows already
+ * merged stand; the plan names the tier, keeps the error, and is incomplete —
+ * exactly what the ClickHouse failure path does for its own tier.
+ */
+export function noteColdTierFailure(plan: QueryPlan | undefined, err: unknown, window: string): void {
+  if (!plan) return;
+  plan.degraded = [...(plan.degraded ?? []), { tier: "cold_parquet", error: errorText(err) }];
+  plan.incomplete = true;
+  plan.reason += `; BUT the cold tier FAILED — ${window} is not in these results`;
+}
+
+/** The plan for a cold-only fan-out (ClickHouse off) whose cold read threw. */
+export function coldOnlyFailurePlan(boundaryDays: number, hotRows: number, err: unknown): QueryPlan {
+  return {
+    tiers: ["hot_warm"],
+    reason: `time range crosses the ${boundaryDays}d warm-retention boundary; ClickHouse off — BUT the Parquet cold tier FAILED; these results cover only what Postgres still retains`,
+    perTier: [{ tier: "hot_warm", rows: hotRows }],
+    degraded: [{ tier: "cold_parquet", error: errorText(err) }],
+    incomplete: true,
+  };
+}
+
+/** What a cold read reports about its own shortfalls (coldTierQuery's ColdSearchResult). */
+export interface ColdReadOutcome {
+  truncated?: boolean;
+  filesFailed?: number;
+  remoteFilesFailed?: number;
+  remoteTruncated?: boolean;
+  filesTruncated?: boolean;
+}
+
+/**
+ * Turn a cold read's shortfalls into the plan's flags; the WARNING text for
+ * the unread objects is buildColdWarnings', already on the reason. Objects that
+ * failed or were capped away are rows that may be missing: incomplete. A read
+ * that filled its row limit stopped before the end of the window, so the rows
+ * past it are not counted and the total is a floor — and when the residual
+ * pass then DROPPED rows from that read, the limit was spent on non-matches
+ * and matches past it are missing from the page as well: incomplete. The cold
+ * counterpart of ClickHouse's full-page floor; both used to be silent here.
+ */
+export function noteColdReadShortfall(plan: QueryPlan | undefined, cold: ColdReadOutcome, residualDropped: boolean): void {
+  if (!plan) return;
+  if ((cold.filesFailed ?? 0) > 0 || (cold.remoteFilesFailed ?? 0) > 0 || cold.remoteTruncated || cold.filesTruncated) plan.incomplete = true;
+  if (!cold.truncated) return;
+  plan.totalCountIsLowerBound = true;
+  if (residualDropped) plan.incomplete = true;
+  plan.reason += `; the cold read filled its row limit${residualDropped ? " and filters it cannot evaluate then dropped rows of it in memory — matching rows past the limit are missing" : ""} — totalCount is a LOWER BOUND, not the number of matches`;
+}

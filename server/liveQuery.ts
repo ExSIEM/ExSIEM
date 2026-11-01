@@ -163,7 +163,7 @@ export function validateQuery(queryType: any, params: any): ValidatedQuery {
   const schema = PARAM_SCHEMAS[queryType];
   const parsed = schema.safeParse(params ?? {});
   if (!parsed.success) {
-    return { ok: false, error: parsed.error.errors.map((e) => `${e.path.join(".") || "params"}: ${e.message}`).join("; ") };
+    return { ok: false, error: parsed.error.issues.map((e) => `${e.path.join(".") || "params"}: ${e.message}`).join("; ") };
   }
   return { ok: true, queryType, params: (parsed.data ?? {}) as Record<string, any> };
 }

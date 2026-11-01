@@ -196,8 +196,8 @@ async function main() {
       const ps = stripComments(read("server/routes/productionSiem.ts"));
       ok(/const ruleLogicSchema = z\.object\(\{[\s\S]{0,900}?\}\)\.passthrough\(\);/.test(ps),
         "the nested ruleLogic schema is .passthrough(): known keys validated, the rest kept");
-      ok(/const correlationRulePatchSchema = correlationRuleSchema\.partial\(\)\.extend\(\{ ruleLogic: ruleLogicSchema\.partial\(\)\.optional\(\) \}\);/.test(ps),
-        "…and PATCH validates the nested object as .partial(), so no default is invented for a key the client left out");
+      ok(/const correlationRulePatchSchema = partialForPatch\(correlationRuleSchema\)\.extend\(\{ ruleLogic: partialForPatch\(ruleLogicSchema\)\.optional\(\) \}\);/.test(ps),
+        "…and PATCH validates the nested object with partialForPatch, so no default is invented for a key the client left out");
       ok(/correlationRulePatchSchema\.safeParse\(req\.body\)/.test(ps), "…which is the schema the PATCH route parses with");
       ok(/let base = mergeRuleLogicPatch\(previousRow\.ruleLogic, ruleLogic\);/.test(ps),
         "…and the stored ruleLogic is the base the PATCH merges into (server/correlationRuleLogic.ts)");

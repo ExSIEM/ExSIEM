@@ -130,6 +130,43 @@ export function preferStructuredIp(structuredIp: string | undefined, parsedIp: s
   return structuredIp !== undefined && isIP(structuredIp) !== 0 ? structuredIp : parsedIp;
 }
 
+/**
+ * EXSIEM-109-007 (2.1399.0 release assessment, High) — preferStructuredIp kept
+ * a malformed structured address out of the COLUMN, but the document was built
+ * from the record as received: columnsDocument copied the receiver's address
+ * whatever it held, a pushed record's ExNorm document carried it too, and both
+ * win the leaf-by-leaf merge over the parser's leaf. So a Beats document whose
+ * source.ip was "999.999.999.999", an OTLP record whose server.address was a
+ * host name, or a pushed record with a garbage src_ip stored the parser's valid
+ * address in source_ip / destination_ip and the garbage in the document's
+ * source.ip / destination.ip — a column predicate and a document predicate
+ * disagreed about one event.
+ *
+ * So the document's two address leaves are the addresses the columns
+ * selected: set to the selected address when there is one, and a leaf that is
+ * not an address at all is dropped when there is none. The record's own text
+ * is still in rawPayload. Returns a new object; the inputs are not mutated (a
+ * merge may hand back the gate's own document).
+ */
+export function withSelectedAddresses(
+  doc: Record<string, unknown>, sourceIp: string | undefined, destinationIp: string | undefined,
+): Record<string, unknown> {
+  let out = doc;
+  for (const [family, selected] of [["source", sourceIp], ["destination", destinationIp]] as const) {
+    const fam = out[family];
+    const leaf = isPlainObject(fam) ? fam.ip : undefined;
+    if (selected !== undefined) {
+      if (leaf !== selected) out = { ...out, [family]: { ...(isPlainObject(fam) ? fam : {}), ip: selected } };
+    } else if (leaf !== undefined && !(typeof leaf === "string" && isIP(leaf) !== 0)) {
+      const { ip: _malformed, ...rest } = fam as Record<string, unknown>;
+      out = { ...out };
+      if (Object.keys(rest).length > 0) out[family] = rest;
+      else delete out[family];
+    }
+  }
+  return out;
+}
+
 export interface PushedLogRow {
   message: string;
   level: PushedLevel;
@@ -236,11 +273,14 @@ export interface GatedPushedRow {
  *     also refuses a malformed structured value (EXSIEM-104-001).
  *   - IOCs are the union, the parser's first, each once.
  *   - The two documents merge leaf by leaf, the record's leaves retained
- *     (mergeNormalizedPayload, XN103-001).
+ *     (mergeNormalizedPayload, XN103-001) — except the two address leaves,
+ *     which hold what the address columns selected (withSelectedAddresses,
+ *     EXSIEM-109-007), so a malformed structured address that lost its column
+ *     does not keep its document leaf.
  */
 export function gatedPushedRow(row: StructuredRowLike, gate: GateVerdictLike): GatedPushedRow {
   const iocs = [...(gate.parsedFields.iocs ?? []), ...(row.iocs ?? [])].filter((v, i, a) => a.indexOf(v) === i);
-  return {
+  const out: GatedPushedRow = {
     level: gate.level,
     category: gate.category,
     message: gate.message,
@@ -253,6 +293,7 @@ export function gatedPushedRow(row: StructuredRowLike, gate: GateVerdictLike): G
     iocs: iocs.length > 0 ? iocs : undefined,
     normalizedPayload: mergeNormalizedPayload(gate.normalizedPayload, row.normalizedPayload),
   };
+  return { ...out, normalizedPayload: withSelectedAddresses(out.normalizedPayload, out.sourceIp, out.destinationIp) };
 }
 
 /**
@@ -300,15 +341,19 @@ export interface ReceivedRowLike extends StructuredRowLike {
  *   - An agent-relayed syslog line keeps its canonical category and listener
  *     protocol over the gate's re-derivation (F-003), unless the record itself
  *     states a protocol.
+ *   - The document's address leaves are the record's or the parser's address
+ *     the columns selected (withSelectedAddresses, EXSIEM-109-007) — never the
+ *     sender's fallback, which stays a column-only value (D6).
  */
 export function receivedRowColumns(log: ReceivedRowLike, gate: GateVerdictLike): GatedPushedRow {
   const gated = gatedPushedRow(log, gate);
   const sc = log.syslog ?? undefined;
-  return {
+  const row: GatedPushedRow = {
     ...gated,
     category: sc?.category ?? gated.category,
     protocol: log.protocol ?? sc?.protocol ?? gate.parsedFields.protocol,
     sourceIp: gated.sourceIp ?? log.posterIp,
     normalizedPayload: mergeNormalizedPayload(gate.normalizedPayload, mergeNormalizedPayload(columnsDocument(log), log.normalizedPayload)),
   };
+  return { ...row, normalizedPayload: withSelectedAddresses(row.normalizedPayload, gated.sourceIp, gated.destinationIp) };
 }

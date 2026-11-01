@@ -38,6 +38,7 @@ import {
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { formatDateTime, formatNumber } from "@/lib/clock";
+import { LOG_TYPES, type LogTypeValue } from "@shared/logTypes";
 
 // Enhanced log entry interface for comprehensive log management
 interface LogEntry {
@@ -67,7 +68,7 @@ interface LogEntry {
 }
 
 interface LogQuery {
-  logType: 'all' | 'application' | 'audit' | 'security' | 'performance' | 'error';
+  logType: LogTypeValue;
   level?: string;
   timeRange: string;
   search?: string;
@@ -113,14 +114,18 @@ const TIME_RANGES = [
   { value: 'custom', label: 'Custom Range' }
 ];
 
-const LOG_TYPES = [
-  { value: 'all', label: 'All Logs', icon: FileText },
-  { value: 'application', label: 'Application', icon: Activity },
-  { value: 'audit', label: 'Audit', icon: Shield },
-  { value: 'security', label: 'Security', icon: AlertTriangle },
-  { value: 'performance', label: 'Performance', icon: BarChart3 },
-  { value: 'error', label: 'Errors', icon: Bug }
-];
+// The tabs along the top come from shared/logTypes.ts — the same list the
+// server turns into a filter — so a tab cannot exist that narrows nothing. They
+// used to be a list of their own here, sent as `logType=` to routes that never
+// applied it: every tab listed every log. Only the icons are the page's.
+const LOG_TYPE_ICONS: Record<LogTypeValue, typeof FileText> = {
+  all: FileText,
+  application: Activity,
+  audit: Shield,
+  security: AlertTriangle,
+  performance: BarChart3,
+  error: Bug,
+};
 
 export default function LogManagementPage() {
   const [query, setQuery] = useState<LogQuery>({
@@ -308,12 +313,22 @@ export default function LogManagementPage() {
       </SIEMNavigation>
 
       <div className="container mx-auto px-4 py-6">
-        <Tabs value={query.logType} onValueChange={(value) => setQuery(prev => ({ ...prev, logType: value as any }))}>
-          <TabsList className="mb-6">
+        {/* A new tab is a new question: back to the first page of its answer,
+            not page N of the previous tab's (which may not exist). */}
+        <Tabs value={query.logType} onValueChange={(value) => setQuery(prev => ({ ...prev, logType: value as LogTypeValue, offset: 0 }))}>
+          {/* Wraps instead of running off the right edge: on a phone the last
+              three tabs used to sit outside the screen. */}
+          <TabsList className="mb-6 h-auto flex-wrap justify-start">
             {LOG_TYPES.map((type) => {
-              const Icon = type.icon;
+              const Icon = LOG_TYPE_ICONS[type.value];
               return (
-                <TabsTrigger key={type.value} value={type.value} className="flex items-center space-x-2">
+                <TabsTrigger
+                  key={type.value}
+                  value={type.value}
+                  className="flex items-center space-x-2"
+                  title={type.selects}
+                  data-testid={`tab-log-type-${type.value}`}
+                >
                   <Icon className="h-4 w-4" />
                   <span>{type.label}</span>
                 </TabsTrigger>
@@ -388,7 +403,7 @@ export default function LogManagementPage() {
               <div className="grid grid-cols-1 md:grid-cols-6 gap-4 mb-4">
                 <div>
                   <label className="block text-sm font-medium mb-1">Log Level</label>
-                  <Select value={query.level} onValueChange={(value) => setQuery(prev => ({ ...prev, level: value }))}>
+                  <Select value={query.level} onValueChange={(value) => setQuery(prev => ({ ...prev, level: value, offset: 0 }))}>
                     <SelectTrigger data-testid="select-log-level">
                       <SelectValue placeholder="Select level" />
                     </SelectTrigger>
@@ -408,7 +423,7 @@ export default function LogManagementPage() {
                 <div>
                   <label className="block text-sm font-medium mb-1">Time Range</label>
                   <Select value={query.timeRange} onValueChange={(value) => {
-                    setQuery(prev => ({ ...prev, timeRange: value }));
+                    setQuery(prev => ({ ...prev, timeRange: value, offset: 0 }));
                     if (value !== 'custom') setCustomDateRange({ start: '', end: '' });
                   }}>
                     <SelectTrigger data-testid="select-time-range">
@@ -456,7 +471,7 @@ export default function LogManagementPage() {
 
                 <div>
                   <label className="block text-sm font-medium mb-1">Limit</label>
-                  <Select value={query.limit.toString()} onValueChange={(value) => setQuery(prev => ({ ...prev, limit: parseInt(value) }))}>
+                  <Select value={query.limit.toString()} onValueChange={(value) => setQuery(prev => ({ ...prev, limit: parseInt(value), offset: 0 }))}>
                     <SelectTrigger data-testid="select-limit">
                       <SelectValue />
                     </SelectTrigger>

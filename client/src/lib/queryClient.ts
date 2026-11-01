@@ -17,6 +17,10 @@ export function setSelectedTenant(value: string): void {
     if (value) localStorage.setItem(SELECTED_TENANT_KEY, value);
     else localStorage.removeItem(SELECTED_TENANT_KEY);
   } catch { /* ignore */ }
+  // A switch leaves the aggregated view: it is read from the HOME tenant, and
+  // the server refuses the header on a switched request. The toggle reappears
+  // wherever the server says the view is available again.
+  if (getTenantScope()) { try { localStorage.removeItem(TENANT_SCOPE_KEY); } catch { /* ignore */ } }
   // DROP everything under the previous tenant scope, don't merely invalidate.
   // invalidateQueries marks entries stale but KEEPS their data, so every mounted
   // component keeps rendering the OLD tenant's rows until each refetch lands —
@@ -38,7 +42,36 @@ export function setSelectedTenant(value: string): void {
  * the observed identity changes.
  */
 export function clearSelectedTenant(): void {
-  try { localStorage.removeItem(SELECTED_TENANT_KEY); } catch { /* ignore */ }
+  try { localStorage.removeItem(SELECTED_TENANT_KEY); localStorage.removeItem(TENANT_SCOPE_KEY); } catch { /* ignore */ }
+}
+
+// ── Aggregated tenant view (tenant hierarchy, phase 3) ───────────────────────
+// A parent tenant's user may read, from their home tenant, their own rows plus
+// those of every tenant aggregating to them. The choice is per user on this
+// browser and sent as `X-Tenant-Scope: aggregated` on every request; the
+// server honours it for reads (the offense queue, alerts, cases, the
+// dashboard KPIs, Log Search as a sweep), keeps writes home-scoped, and
+// refuses it where it cannot mean that (an API key, a switched view, nothing
+// aggregating). Never sent beside the superadmin's "all tenants" view, which
+// is already everything.
+const TENANT_SCOPE_KEY = "exsiem-tenant-scope";
+export const AGGREGATED_SCOPE = "aggregated";
+
+/** "aggregated" while the aggregated view is on for this browser, else "". */
+export function getTenantScope(): "" | typeof AGGREGATED_SCOPE {
+  try { return localStorage.getItem(TENANT_SCOPE_KEY) === AGGREGATED_SCOPE ? AGGREGATED_SCOPE : ""; } catch { return ""; }
+}
+
+/** Turn the aggregated view on or off; drops every cached list, as a tenant switch does. */
+export function setTenantScope(mode: "" | typeof AGGREGATED_SCOPE): void {
+  if (getTenantScope() === mode) return;
+  try {
+    if (mode) localStorage.setItem(TENANT_SCOPE_KEY, mode);
+    else localStorage.removeItem(TENANT_SCOPE_KEY);
+  } catch { /* ignore */ }
+  queryClient.removeQueries({ predicate: (q) => String(q.queryKey[0] ?? "") !== "/api/auth/user" });
+  void queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+  window.dispatchEvent(new Event("exsiem:tenant-scope"));
 }
 
 /** Per-viewer conveniences that must not follow a different user onto the same browser. */
@@ -51,7 +84,23 @@ function clearPerUserLocalState(): void {
 function withTenantHeader(headers: Record<string, string>): Record<string, string> {
   const sel = getSelectedTenant();
   if (sel) headers["X-Selected-Tenant"] = sel;
+  if (getTenantScope() && sel !== "all" && sel !== "*") headers["X-Tenant-Scope"] = AGGREGATED_SCOPE;
   return headers;
+}
+
+/**
+ * The server refused the aggregated view for THIS browser's selection (a
+ * link changed, the user switched, the estate shrank). Leave the view rather
+ * than let every page fail the same way: the toggle reappears where the
+ * server says the view is available again. Returns true when it did so.
+ */
+async function leaveRefusedAggregatedView(res: Response): Promise<boolean> {
+  if ((res.status !== 403 && res.status !== 503) || !getTenantScope()) return false;
+  let body: any;
+  try { body = await res.clone().json(); } catch { return false; }
+  if (typeof body?.error !== "string" || !body.error.startsWith("aggregation_")) return false;
+  setTenantScope("");
+  return true;
 }
 
 /**
@@ -124,6 +173,12 @@ async function extractMessage(res: Response): Promise<string> {
     const j: any = await res.clone().json();
     const m = j?.message || j?.error;
     if (m && typeof m === "string" && !REASON_PHRASE.test(m.trim())) return withServerAdvice(m, j);
+    // An action that was RECORDED but did not take effect answers non-2xx with
+    // { status: "failed", result } (POST /api/soar/execute's 502). Its reason is
+    // `result`, and it cannot move to `message`: in production errorSanitizer
+    // replaces a 5xx whose message is over 120 characters with "Internal server
+    // error". Without this the SOAR Quick Actions read "try again", not why.
+    if (j?.status === "failed" && typeof j?.result === "string" && j.result.trim()) return withServerAdvice(j.result, j);
   } catch { /* body not JSON */ }
   try {
     const t = (await res.text())?.trim();
@@ -244,6 +299,7 @@ export async function apiRequest(
 
   // MFA-gated session: same redirect a read gets; the write still fails.
   if (await redirectForMfaGate(res)) throw new Error(`403: ${MFA_STEP_UP_MESSAGE}`);
+  await leaveRefusedAggregatedView(res);
   await throwIfResNotOk(res);
   return res;
 }
@@ -275,6 +331,7 @@ export async function apiJson<T = unknown>(
   // Handle non-OK responses with a curated/friendly message (never raw statusText).
   if (!res.ok) {
     if (await redirectForMfaGate(res)) throw new Error(MFA_STEP_UP_MESSAGE);
+    await leaveRefusedAggregatedView(res);
     throw new Error(await extractMessage(res));
   }
 
@@ -401,6 +458,8 @@ export const getQueryFn: <T>(options: {
     // Tenant-enforced MFA: enrol (setup) or prove the factor for this session
     // (step-up). The query answers null while the browser navigates.
     if (await redirectForMfaGate(res)) return null;
+    // A refused aggregated view leaves that view (the query is dropped and refetched single-tenant).
+    await leaveRefusedAggregatedView(res);
 
     await throwIfResNotOk(res);
     // A 2xx with a non-JSON body on an API GET is a misrouted response — the

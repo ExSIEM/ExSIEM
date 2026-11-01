@@ -5,6 +5,7 @@ import cors from "cors";
 import type { Express, Request, Response, NextFunction, RequestHandler } from "express";
 import { tenantQuotaMiddleware } from "./tenantQuotas";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
+import { aggregatedScopeRequested, applyAggregatedScope, assertRowInScope } from "./tenantScope";
 import { createChildLogger as _ipGateChildLogger } from "./logger";
 
 // Declared up here because the IP access gate below runs on every tenant-scoped
@@ -584,6 +585,8 @@ export const enforceTenantIsolation = async (req: Request, res: Response, next: 
       user.tenantId = keyTenant;
       (req as any).isSuperAdmin = false;
       user.isSuperAdmin = false;
+      // A key never gets the aggregated view either (phase 3): refused, not ignored.
+      if (aggregatedScopeRequested(req) && !(await applyAggregatedScope(req, res, { home: keyTenant, switched: false }))) return;
       return next();
     }
     (req as any).isSuperAdmin = true;
@@ -617,6 +620,10 @@ export const enforceTenantIsolation = async (req: Request, res: Response, next: 
     }
     (req as any).tenantId = resolved;
     if (resolved) user.tenantId = resolved;
+    // The aggregated view (phase 3, server/tenantScope.ts) from a CONCRETE
+    // selection: that tenant plus what aggregates to it. "All tenants" is
+    // already everything, so the header changes nothing there.
+    if (resolved && aggregatedScopeRequested(req) && !(await applyAggregatedScope(req, res, { home: resolved, switched: false }))) return;
     return next();
   }
 
@@ -636,18 +643,24 @@ export const enforceTenantIsolation = async (req: Request, res: Response, next: 
     return res.status(403).json({ error: "Access denied: you do not have permission to access another tenant's data" });
   }
 
-  // ── MSSP analyst tenant switching (grant-based) ───────────────────────────
-  // A non-superadmin whose account holds explicit rows in user_tenant_grants
-  // may switch their tenant VIEW through the same X-Selected-Tenant channel
-  // the superadmin switcher uses — and ONLY that channel (?tenantId/body stay
-  // rejected above; one honest path, not three). Everything here is fail-loud
-  // and fail-closed: an ungranted or unknown selection is a 403, a lookup
+  // ── MSSP tenant switching (tenant hierarchy, then grants) ─────────────────
+  // A non-superadmin may switch their tenant VIEW through the same
+  // X-Selected-Tenant channel the superadmin switcher uses — and ONLY that
+  // channel (?tenantId/body stay rejected above; one honest path, not three) —
+  // into a tenant BELOW their home tenant in the tenant hierarchy, or into one
+  // their account holds an explicit user_tenant_grants row for. Everything here
+  // is fail-loud and fail-closed: an ungranted or unknown selection is a 403, a lookup
   // error is a 403, "all" stays superadmin-only, and the common request (no
   // selection, or the home tenant selected) never touches the database.
   // isSuperAdmin stays false in a switched view — per-row checks confine the
   // request to exactly the one granted tenant. Non-session auth (api_key
   // requests carry no switcher) gets no switching either way.
   let effectiveTenantId = userTenantId;
+  // The account's own role, before any clamp below narrows user.role for this
+  // request. Read only by the tenant-hierarchy routes, which decide what the
+  // caller may do to the estate BELOW their home tenant — a question about the
+  // home tenant, not about whichever tenant this request is switched into.
+  (req as any).homeRole = user.role;
   const analystHeaderSel = (req.headers["x-selected-tenant"] as string) || "";
   if (analystHeaderSel && analystHeaderSel !== userTenantId && (req as any).authMethod !== "api_key") {
     if (analystHeaderSel === "all" || analystHeaderSel === "*") {
@@ -656,27 +669,47 @@ export const enforceTenantIsolation = async (req: Request, res: Response, next: 
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(analystHeaderSel)) {
       return res.status(400).json({ error: "Invalid tenant selector" });
     }
-    const { userMayViewTenant } = await import("./tenantGrants");
-    if (!(await userMayViewTenant(user.id ?? user.claims?.sub, analystHeaderSel))) {
-      return res.status(403).json({ error: "Access denied: your account has no grant for the selected tenant" });
+    // ── Tenant hierarchy: a tenant BELOW the caller's home tenant ────────────
+    // A parent tenant's users may work in every descendant without a grant row.
+    // Their role there is their own when every link on the path down allows
+    // 'manage', and at most analyst when any link says 'triage' — the most
+    // restrictive link wins (shared/tenantHierarchy.ts). Access flows down
+    // only: a parent, a sibling or an unrelated tenant is "not below" and falls
+    // to the grant check, exactly as before. hierarchyAccessFor never throws;
+    // an unreadable hierarchy is "unavailable", which grants nothing.
+    const { hierarchyAccessFor } = await import("./tenantHierarchy");
+    const viaTree = await hierarchyAccessFor(userTenantId, analystHeaderSel);
+    if (viaTree.status === "below") {
+      effectiveTenantId = analystHeaderSel;
+      if (viaTree.access !== "manage" && ["admin", "content_developer"].includes(user.role)) user.role = "analyst";
+      (req as any).hierarchySwitched = true;
+      (req as any).tenantAccess = { tenantId: analystHeaderSel, via: "hierarchy", access: viaTree.access, path: viaTree.path };
+    } else {
+      const { userMayViewTenant } = await import("./tenantGrants");
+      if (!(await userMayViewTenant(user.id ?? user.claims?.sub, analystHeaderSel))) {
+        return res.status(403).json({ error: viaTree.status === "unavailable"
+          ? "Access denied: your account has no grant for the selected tenant, and the tenant hierarchy could not be read to check for a parent link"
+          : "Access denied: your account has no grant for the selected tenant" });
+      }
+      effectiveTenantId = analystHeaderSel;
+      // A grant is VIEW/TRIAGE only. The switch rewrites the effective tenant but
+      // leaves the account's HOME role — and downstream RBAC (requireRole,
+      // requirePermission) reads user.role — so without this an admin granted a
+      // customer "view" would pass requireAdmin IN that customer's tenant and
+      // could manage its users/config, and even a plain analyst would get full
+      // WRITE. Clamp the effective role to at most analyst in a switched view:
+      // viewer stays viewer, analyst stays analyst, and content_developer/admin
+      // collapse to analyst so they can read and triage the customer but cannot
+      // perform admin/content actions there. The home-tenant role is untouched —
+      // this mutation lives on the per-request user object, and both auth paths
+      // re-stamp role from the DB on the next request. superadmin never reaches
+      // this branch.
+      if (user.role === "admin" || user.role === "content_developer") {
+        user.role = "analyst";
+      }
+      (req as any).grantSwitched = true;
+      (req as any).tenantAccess = { tenantId: analystHeaderSel, via: "grant", access: "triage" };
     }
-    effectiveTenantId = analystHeaderSel;
-    // A grant is VIEW/TRIAGE only. The switch rewrites the effective tenant but
-    // leaves the account's HOME role — and downstream RBAC (requireRole,
-    // requirePermission) reads user.role — so without this an admin granted a
-    // customer "view" would pass requireAdmin IN that customer's tenant and
-    // could manage its users/config, and even a plain analyst would get full
-    // WRITE. Clamp the effective role to at most analyst in a switched view:
-    // viewer stays viewer, analyst stays analyst, and content_developer/admin
-    // collapse to analyst so they can read and triage the customer but cannot
-    // perform admin/content actions there. The home-tenant role is untouched —
-    // this mutation lives on the per-request user object, and both auth paths
-    // re-stamp role from the DB on the next request. superadmin never reaches
-    // this branch.
-    if (user.role === "admin" || user.role === "content_developer") {
-      user.role = "analyst";
-    }
-    (req as any).grantSwitched = true;
   }
 
   // Add tenant ID to user object and request for downstream processing.
@@ -689,6 +722,14 @@ export const enforceTenantIsolation = async (req: Request, res: Response, next: 
   (req as any).tenantId = effectiveTenantId;
   (req as any).homeTenantId = userTenantId;
   (req as any).isSuperAdmin = false;
+
+  // ── Detection aggregation (phase 3): the tenant SET scope for reads ──────
+  // X-Tenant-Scope: aggregated from the HOME tenant adds every descendant that
+  // aggregates to it (server/tenantScope.ts). tenantId stays home — writes do
+  // not widen — and the header is refused, never silently narrowed, when it
+  // cannot mean that: an API key, a switched request, nothing aggregating.
+  if (aggregatedScopeRequested(req) &&
+      !(await applyAggregatedScope(req, res, { home: userTenantId, switched: effectiveTenantId !== userTenantId }))) return;
 
   // Per-tenant IP allow/block enforcement (superadmins exempt above as recovery
   // authority). Blocks the request when the tenant's active rules deny this client IP.
@@ -765,12 +806,20 @@ export function assertTenantAccess(
   // workspace tenant is the authorization fact: an object outside it is 404,
   // exactly as it is for a normal user. Cross-tenant access remains available
   // deliberately through the "All tenants" aggregate view.
+  // The aggregated view (phase 3, server/tenantScope.ts), decided first on both
+  // branches: the caller's own row is admitted as it always was ("home"); a row
+  // of a tenant in the set is handled as a switch into that tenant — bound
+  // here, with the role the links give there; a row outside the set is the
+  // same 404 as any other tenant's. Nothing below changes for a request that
+  // did not ask for the set.
   if (req.isSuperAdmin) {
     if (req.viewAllTenants || !req.tenantId) return true;   // aggregate view
+    if (req.tenantScope) return assertRowInScope(req, res, resourceTenantId, resourceLabel);
     if (resourceTenantId && resourceTenantId === req.tenantId) return true;
     res.status(404).json({ message: `${resourceLabel} not found` });
     return false;
   }
+  if (req.tenantScope) return assertRowInScope(req, res, resourceTenantId, resourceLabel);
   // A null/empty resource tenant is NOT public: a row that lost its tenant stamp
   // must never become cross-tenant readable/writable. Require an exact match to
   // the caller's (always-concrete for a normal user) session tenant; superadmin
@@ -917,6 +966,10 @@ const DURABLE_AUDIT_EVENTS: ReadonlySet<string> = new Set([
   // Who may see WHICH customer tenants is itself a security posture — every
   // grant-set change must be queryable, not a rotating log line.
   'tenant_grants_updated',
+  // …and so is the tenant hierarchy, which hands a parent tenant's users their
+  // own role inside every child: every parent set, cleared or link switch
+  // flipped is recorded with its before and after.
+  'tenant_hierarchy_changed',
   'alert_created', 'alert_updated', 'alert_deleted',
   'ioc_created', 'ioc_updated', 'ioc_deleted',
   'dashboard_created', 'dashboard_updated', 'dashboard_deleted', 'dashboard_shared',
@@ -1104,6 +1157,7 @@ export const SecurityEvents = {
   OFFENSE_UPDATED: 'offense_updated',
   OFFENSE_DELETED: 'offense_deleted',
   TENANT_GRANTS_UPDATED: 'tenant_grants_updated',
+  TENANT_HIERARCHY_CHANGED: 'tenant_hierarchy_changed',
   CASE_CREATED: 'case_created',
   CASE_UPDATED: 'case_updated',
   CASE_ASSIGNED: 'case_assigned',

@@ -209,6 +209,12 @@ export function keyAllowsWrite(scopes: string[] | null | undefined): boolean {
 const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // Active response — the most dangerous mutations (isolate host, block IP).
   { prefixes: ["/api/response/", "/api/active-response", "/api/block-ip", "/api/unblock-ip", "/api/isolate-host", "/api/unisolate-host"], scopes: ["respond:actions", "manage:soar"] },
+  // The MCP endpoint (server/routes/mcp.ts): an external AI client's tool calls.
+  // Reads unless the server offers side effects (EXSIEM_MCP_SIDE_EFFECTS) and the
+  // key's role may act — the per-call grant and the gateway decide that; this
+  // scope decides whether the key may reach the endpoint at all. A write:logs
+  // ingest key must not; a use:ai key must.
+  { prefixes: ["/api/mcp"], scopes: ["use:ai", "manage:ai"] },
   // Destructive log administration (mass delete / archive / cleanup). Checked BEFORE
   // the ingestion rule (first match wins), so a narrowly-scoped write:logs ingestion
   // key can't reach these — they require config-management. Otherwise an admin who

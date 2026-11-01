@@ -1,6 +1,6 @@
 /**
- * All dashboards live under the single DASHBOARD HUB sidebar section, every
- * dashboard page carries the tab strip, and every sidebar section folds.
+ * All dashboards live under the single DASHBOARD HUB sidebar section, that
+ * section is the only list of them, and every sidebar section folds.
  *
  * Before this gate existed, the ten dashboard views were scattered through
  * four sidebar sections — OPERATIONS held four of them next to the offense
@@ -28,10 +28,14 @@
  *    put a dashboard gallery above the offense queue for every analyst, which
  *    is the opposite of "their own work first". Moved 2026-09.)
  *
- * 3. TABS ON EVERY DASHBOARD. DASHBOARD_TABS is the hub plus DASHBOARD_CATALOG
- *    in catalog order, AppShell renders the strip shell-wide, and the strip
- *    gates each tab on the same effectiveRole contract as the sidebar (viewer
- *    exempt) and renders nothing off dashboard routes.
+ * 3. NO SECOND LIST. There is no dashboard tab strip any more. AppShell drew
+ *    one (DashboardTabs, from a DASHBOARD_TABS list) across every dashboard
+ *    page, the hub added a gallery of the same entries, and beta testers
+ *    reported the Dashboard Hub showing each dashboard button three times.
+ *    The sidebar section is the one list; tests/hub-buttons-appear-once.test.ts
+ *    renders the pages and counts. Pinned here: the strip and its list are gone.
+ *    (Changed deliberately with that fix — this section used to require the
+ *    strip.)
  *
  * 4. SECTIONS FOLD. Each sidebar section header is a collapse/expand toggle,
  *    persisted per browser, announced via aria-expanded, and a folded section
@@ -39,12 +43,13 @@
  *
  * Usage: npx tsx tests/dashboard-section-nav.test.ts
  */
-import { readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
-import {
-  NAV_SECTIONS, DASHBOARD_CATALOG, DASHBOARD_TABS,
-} from "../client/src/lib/navigation";
+import { NAV_SECTIONS, CATALOG } from "../client/src/lib/navigation";
+
+// The dashboard family, straight from the catalog flag.
+const DASHBOARD_CATALOG = CATALOG.filter((e) => e.dashboard);
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "..");
@@ -79,12 +84,11 @@ console.log("\n1. Every dashboard lives under the single DASHBOARD HUB section, 
   ok(intruders.length === 0,
     `the section holds only the hub and dashboards${intruders.length ? ` — intruders: ${intruders.map((i) => i.href).join(", ")}` : ""}`);
 
-  // The set the section shows is exactly the set the hub gallery and the tab
-  // strip render — one flag, three surfaces, no drift.
+  // The section shows exactly the flagged family — the one list of it.
   const inSection = new Set(visible.filter((i) => i.dashboard).map((i) => i.href));
   const inCatalog = new Set(DASHBOARD_CATALOG.map((e) => e.href));
   ok(inSection.size === inCatalog.size && [...inCatalog].every((h) => inSection.has(h)),
-    `the section and DASHBOARD_CATALOG agree (${inSection.size} dashboards)`);
+    `the section and the dashboard flag agree (${inSection.size} dashboards)`);
   ok(inCatalog.size >= 10, `the family is complete — ${inCatalog.size} dashboards carried over`);
 }
 
@@ -133,27 +137,15 @@ console.log("\n2. Sections read in persona priority: analyst, then content, then
     `every dual-declared item has minRole aligned with the page's RoleGuard${misaligned.length ? ` — misaligned: ${misaligned.join(", ")}` : ""}`);
 }
 
-console.log("\n3. The tab strip covers hub + every dashboard, shell-wide, role-gated");
+console.log("\n3. No second list of the dashboards: the sidebar section is the one list");
 {
-  ok(DASHBOARD_TABS[0]?.href === "/custom-dashboards", "the hub is the first tab");
-  const rest = DASHBOARD_TABS.slice(1).map((t) => t.href);
-  ok(rest.length === DASHBOARD_CATALOG.length &&
-     rest.every((h, i) => h === DASHBOARD_CATALOG[i].href),
-    "the remaining tabs are DASHBOARD_CATALOG, in catalog order");
-
-  const shell = read("client/src/components/AppShell.tsx");
-  ok(/import \{ DashboardTabs \} from "@\/components\/DashboardTabs"/.test(shell) &&
-     /<DashboardTabs \/>/.test(shell),
-    "AppShell renders the strip once for every page (each dashboard need not remember to)");
-
-  const tabs = read("client/src/components/DashboardTabs.tsx");
-  ok(/DASHBOARD_TABS/.test(tabs), "the strip renders from DASHBOARD_TABS — no hand list");
-  ok(/role !== "viewer" \? t\.effectiveRole : t\.minRole/.test(tabs),
-    "tabs gate on effectiveRole with the viewer exemption — the sidebar's exact contract");
-  ok(/if \(!tabs\.some\(\(t\) => isActive\(t\.href\)\)\) return null;/.test(tabs),
-    "off dashboard routes the strip renders nothing");
-  ok(/href === "\/custom-dashboards" && location === "\/dashboards"/.test(tabs),
-    "the /dashboards alias route lights the hub tab");
+  // Code only — a comment explaining why the strip is gone may name it.
+  const code = (p: string) => read(p).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  const shell = code("client/src/components/AppShell.tsx");
+  ok(!/DashboardTabs|DASHBOARD_TABS/.test(shell),
+    "AppShell renders no dashboard tab strip (it repeated the DASHBOARD HUB section on every dashboard)");
+  ok(!existsSync(join(root, "client/src/components/DashboardTabs.tsx")), "the DashboardTabs component is gone");
+  ok(!/export const DASHBOARD_TABS/.test(code("client/src/lib/navigation.ts")), "navigation exports no tab-strip list");
 }
 
 console.log("\n4. Every sidebar section collapses, and remembers");

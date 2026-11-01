@@ -183,8 +183,7 @@ const FORTISIEM_CEF =
 // Remove the distinctive field and the record must stop being claimed; that is
 // what proves the marker, not the identifier, is doing the work.
 {
-  const IRON_MARKERS = ["affected_mailbox_count", "mail_server", "federation",
-    "classification", "company_id", "first_reported_date"];
+  const IRON_MARKERS = ["affected_mailbox_count", "mail_server", "federation"];
   for (const k of IRON_MARKERS) {
     const only: any = { incident_id: 48213, [k]: (IRONSCALES_REAL as any)[k] ?? 1 };
     ok((P10 as any).parseIronscalesJson(only) !== null,
@@ -192,16 +191,33 @@ const FORTISIEM_CEF =
     ok((P10 as any).parseIronscalesJson({ incident_id: 48213 }) === null,
       `4: …and incident_id without ${k} is not`);
   }
+  // These three were in the marker list in 2.1399.0 and are not distinctive:
+  // `classification` beside an incident id is how a New Relic or a Blackpoint
+  // alert was claimed as an IRONSCALES incident (EXSIEM-109-005). They are
+  // still documented IRONSCALES fields and still read; they no longer decide
+  // ownership. tests/an-incident-id-and-a-classification-are-not-an-ironscales-incident.test.ts
+  // holds that through the full dispatcher.
+  for (const k of ["classification", "company_id", "first_reported_date"]) {
+    ok((P10 as any).parseIronscalesJson({ incident_id: 48213, [k]: (IRONSCALES_REAL as any)[k] }) === null,
+      `4: incident_id + ${k} is NOT enough for IRONSCALES (EXSIEM-109-005)`);
+  }
   const USM_MARKERS = ["timestamp_occured", "sensor_uuid", "alarm_sensor_sources",
     "rule_intent", "rule_method", "rule_strategy", "priority_label"];
   for (const k of USM_MARKERS) {
     const only: any = { uuid: "a1b2c3d4", [k]: (USM_REAL as any)[k] ?? "x" };
-    ok((P10 as any).parseATTUSMJson(only) !== null, `4: ${k} alone identifies a USM alarm`);
+    ok((P10 as any).parseATTUSMJson(only) !== null, `4: ${k} beside a uuid identifies a USM alarm`);
   }
-  // The vendor's misspelling is the detector worth naming.
-  ok((P10 as any).parseATTUSMJson({ timestamp_occured: "2026-10-20T14:22:31Z" }) !== null,
-    "4: `timestamp_occured`, the vendor's own misspelling, identifies USM on its own");
-  ok((P10 as any).parseATTUSMJson({ timestamp_occurred: "2026-10-20T14:22:31Z" }) === null,
+  // The vendor's misspelling is the detector worth naming — beside the alarm's
+  // identity. In 2.1399.0 this asserted the misspelling identified USM ON ITS
+  // OWN, and so did every other marker: `{"priority_label":"High"}` alone was
+  // stored as `ATTUSM: alarm=?` (EXSIEM-109-006). A marker is not an alarm;
+  // tests/a-usm-word-without-an-alarm-id-is-not-a-usm-alarm.test.ts holds that
+  // through the full dispatcher.
+  ok((P10 as any).parseATTUSMJson({ uuid: "a1b2c3d4", timestamp_occured: "2026-10-20T14:22:31Z" }) !== null,
+    "4: `timestamp_occured`, the vendor's own misspelling, identifies a USM alarm beside its uuid");
+  ok((P10 as any).parseATTUSMJson({ timestamp_occured: "2026-10-20T14:22:31Z" }) === null,
+    "4: …but not on its own: a marker without an alarm identity is not an alarm (EXSIEM-109-006)");
+  ok((P10 as any).parseATTUSMJson({ uuid: "a1b2c3d4", timestamp_occurred: "2026-10-20T14:22:31Z" }) === null,
     "4: …and the CORRECT spelling does not, because USM does not send it");
 }
 
@@ -224,7 +240,8 @@ const FORTISIEM_CEF =
     const undocumented = keys.filter((k) => !documented.has(k));
     ok(undocumented.length === 0,
       `5: every ${who} marker is one the vendor documents (${undocumented.join(", ") || "none undocumented"})`);
-    ok(keys.length >= 6, `5: ${who} declares ${keys.length} documented markers`);
+    // IRONSCALES keeps three: the three weak fields left the list (EXSIEM-109-005).
+    ok(keys.length >= (who === "IRONSCALES" ? 3 : 6), `5: ${who} declares ${keys.length} documented markers`);
     // No invented `<vendor>_version` marker was ADDED to the evidence lists.
     // The first version of this check scanned a character window after the
     // constant's name, which ran into the function body below — where the
@@ -261,9 +278,12 @@ const FORTISIEM_CEF =
       try { r = parseLogLine(line); } catch { continue; }
       if (!WIDENED.has(String(r?.parserUsed))) continue;
       // A record the widened parsers claim must actually name that vendor.
+      // `incident_id` used to count as naming IRONSCALES here, which is why this
+      // check could not see a New Relic or Blackpoint incident being claimed
+      // (EXSIEM-109-005); only the vendor's own name or structure counts now.
       const low = line.toLowerCase();
       const own = r.parserUsed === "parseIronscalesJson"
-        ? /ironscales|incident_id|simulation_id/.test(low)
+        ? /ironscales|simulation_id|affected_mailbox_count|"mail_server"|"federation"/.test(low)
         : /usm|alarm_id|otx_pulse|timestamp_occured|sensor_uuid/.test(low);
       if (!own && stolen.length < 6) stolen.push(`${r.parserUsed} claimed ${line.slice(0, 80)}`);
     }

@@ -25,7 +25,7 @@
  * #StumpIndustriesLLC;)
  */
 import { createHash, randomBytes } from "crypto";
-import { BRAND_REPO_URL } from "@shared/brand";
+import { BRAND_SUPPORT_URL } from "@shared/brand";
 
 export const SCIM_USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User";
 export const SCIM_LIST_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
@@ -362,11 +362,13 @@ export function serviceProviderConfig(baseUrl: string) {
   return {
     schemas: [SCIM_SPC_SCHEMA],
     // An IdP FETCHES this document and shows the link to the administrator
-    // wiring up provisioning, so a wrong repository here is a 404 on their
-    // configuration screen. It named `StumpIndustries/ExSIEM`, a repository
-    // that has never existed under any owner — the vendor name where the owner
-    // belongs. The path is right; only the repository was invented.
-    documentationUri: `${BRAND_REPO_URL}/blob/main/docs/USER_MANAGEMENT_GUIDE.md`,
+    // wiring up provisioning, so a link that does not open is a 404 on their
+    // configuration screen. It first named `StumpIndustries/ExSIEM`, a
+    // repository that has never existed under any owner; then a /blob/ link
+    // into ExSIEM's own repository — which is private during the beta, so that
+    // was a 404 too for anyone without access. It is the support site now, and
+    // omitted (RFC 7643 §5: documentationUri is OPTIONAL) when there is none.
+    ...(BRAND_SUPPORT_URL ? { documentationUri: BRAND_SUPPORT_URL } : {}),
     patch: { supported: true },
     bulk: { supported: false, maxOperations: 0, maxPayloadSize: 0 },
     filter: { supported: true, maxResults: 200 },

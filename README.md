@@ -9,7 +9,11 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
+<<<<<<< HEAD
 **Version 2.1400.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,322 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+=======
+**Version 2.1401.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,326 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+>>>>>>> origin/main
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -57,13 +61,12 @@ statistical UEBA (self-baseline **and**
 peer-group cohort analysis) · agentic AI triage (bring your own model — local LLMs
 supported; when the model does not return a usable write-up the investigation
 report is built deterministically from what was actually collected, and is
-labelled as such rather than attributed to the model) · a **Dashboard Hub** landing page listing every built-in view next to
+labelled as such rather than attributed to the model) · a **Dashboard Hub** for
 custom dashboards you build by hand or have your configured AI model design from a
 prompt (local model or API; falls back to a deterministic generator — and says so —
-when no model is configured); every built-in dashboard is grouped under the single
-**DASHBOARD HUB** sidebar section, each dashboard page carries a tab strip for
-one-click switching between them, and every sidebar section collapses to keep the
-menu short · multi-tenancy with per-tenant isolation · **per-tenant SAML/OIDC SSO** —
+when no model is configured); every built-in dashboard is listed once, under the
+single **DASHBOARD HUB** sidebar section (no tab strip or gallery repeating the same
+buttons), and every sidebar section collapses to keep the menu short · multi-tenancy with per-tenant isolation · **per-tenant SAML/OIDC SSO** —
 each tenant's stored IdP configuration now drives the login itself, so one install
 can serve several organisations each signing in against their own identity provider,
 with the tenant taken from the configuration rather than from the request (the
@@ -123,7 +126,12 @@ in priority order — the endpoint agent's own host firewall (HMAC-signed action
 queue), then EDR/identity write-back (CrowdStrike network-contain, Defender
 isolate, SentinelOne disconnect, Entra disable, Okta suspend), then the perimeter
 firewall (PAN-OS, FortiGate, OPNsense/pfSense). When nothing can enforce an action
-it **fails loudly** rather than recording a phantom containment. The 52 out-of-box
+it **fails loudly** rather than recording a phantom containment. The **SOAR Quick
+Actions** on an alert, offense or case — Block IP, Isolate Host, Disable User — take
+that same path and show its answer: what carried the action out, or which effector
+is missing (they used to say only "Action failed. Please try again."); taken from a
+case, the attempt lands on the case's timeline. Tickets are raised from a case's
+Ticket card and files quarantined from an agent's response actions. The 52 out-of-box
 playbooks address *your* IdP, WAF and mail gateway by relative path, so point
 `SOAR_INTEGRATION_BASE_URL` at the host serving that API before enabling them —
 until you do, those steps fail naming the endpoint they wanted instead of
@@ -207,7 +215,11 @@ curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh
 crosses the network in clear; replace it later from **System Health → TLS
 Certificate**, or pass `--tls-cert`/`--tls-key` with your own. The installer will
 not run a standalone or manager install without a transport choice — plain HTTP
-exists only as `--allow-plaintext`, for a lab.
+exists only as `--allow-plaintext`, for a lab. Its own scratch files go in a
+private directory under `/tmp`, or under a `TMPDIR` only root can change: a
+`TMPDIR` that `sudo -E` or `su` carried in from an account that owns or can write
+it is ignored, with a warning, because that account could swap the directory
+root writes into ([details](docs/CONFIGURATION.md#the-installers-scratch-directory-and-tmpdir)).
 
 **Docker Compose** (any host with Docker — generates secrets for you):
 
@@ -246,6 +258,9 @@ Winlogbeat) is off on a fresh install** — the installer writes `BEATS_ENABLED=
 into `.env` because that listener accepts events from any sender until a shared token,
 client CA or source match is configured; `sudo bash install.sh --enable-beats`, or
 `BEATS_ENABLED=true` with one of those, turns it on (an upgrade keeps your value).
+The installer opens 5044 in ufw only for `--enable-beats`, and a re-run that leaves
+Beats off closes the 5044 it opened — so the firewall never holds a port open for a
+listener that is off ([details](docs/CONFIGURATION.md#beats-lumberjack-receiver)).
 
 **Vulnerability data.** A fresh install — the installer, either Compose stack, the
 Helm chart — starts downloading Linux advisories (OSV: Ubuntu 22.04/24.04/26.04,
@@ -355,7 +370,9 @@ figures transfer to your hardware, which to measure first) ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1400.0)** — **the defence-evasion cluster: twenty rules that asked the log to name the attack, and a parser that threw the evidence away.**
+> **Latest (2.1401.0)** — **The CASB told you a file was shared externally and not with whom.** `user.target.name` — the account acted upon — was written by the Windows pair alone, on 46 of 1,277 records. An Office 365 `MemberAdded` dropped the outside contractor added to a Teams channel; a MVISION CASB `AnomalousShare` dropped `outside@evil.test`, the address the file went to. Five cloud parsers now lift the target their own schema declares, each gated on the vendor's own type marker, because bare `target` holds a person on 2 of 16 real records.
+
+> **2.1400.0** — **the defence-evasion cluster: twenty rules that asked the log to name the attack, and a parser that threw the evidence away.**
 >
 > Fifty-six rules sat unproven under Defense Evasion, the largest untested category in
 > the library. Probed against real vendor records before anything was edited: 34 already
@@ -6406,9 +6423,11 @@ cd ExSIEM-fixed-main
 sudo bash install.sh --tls-self-signed      # or --tls-cert/--tls-key; --allow-plaintext is lab-only
 ```
 
+Use GitHub's download **as it comes** — don't extract it and zip it up again before passing it on. GitHub's zip is already compressed, so re-packing saves almost nothing, and a re-pack that stops part-way leaves a zip that opens fine but is missing files: the 2.1399.0 copy an assessor received was GitHub's complete zip re-packed, with 563 of its 2,701 files gone (`tools/`, `tsconfig.json`, `uninstall.sh` among them). Before you send or install from a zip, `node tools/check-release-zip.mjs ExSIEM-fixed-main.zip` (from a clone) says whether it is a whole release — see [CONTRIBUTING.md → Sending a release archive](CONTRIBUTING.md#sending-a-release-archive).
+
 The installer automatically sets up everything: **Node.js 22**, **PostgreSQL** (16 on Ubuntu 24.04, 18 on 26.04, + optional TimescaleDB), **Nginx** reverse proxy serving HTTPS, **PM2** process manager, and a **systemd** service. It takes ~5 minutes on a clean server. When done, open `https://<your-server>` (the summary prints it; a self-signed certificate warns once) and register your admin account. A standalone install binds the app itself to loopback, so nginx is the only way in — see [All Install Flags](#all-install-flags) for the transport choice it insists on.
 
-For day-to-day upgrades, use **`sudo exsiem-update`** (installed automatically) — it pulls the latest code, rebuilds, migrates, and restarts with a rollback point. **During the private beta** it cannot pull from the private repository on its own: `git pull` in your clone, then `sudo exsiem-update --source /path/to/your/clone`. The Update Center checks ExSIEM's public release repository ([`Arkus626/EXSIEM-Agents`](https://github.com/Arkus626/EXSIEM-Agents) — release files and a `latest.json`, never source) for a newer version, and says *no release published yet* rather than "latest" until the first one is ([docs/CONFIGURATION.md → The public release repository](docs/CONFIGURATION.md#the-public-release-repository)). The installer is also **safe to re-run** for infrastructure changes (nginx, systemd, kernel tuning): it detects an existing install, preserves the database and all secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`), and only re-applies what changed.
+For day-to-day upgrades, use **`exsiem-update`** (installed automatically) — it rebuilds, migrates, and restarts with a rollback point. **During the private beta** it cannot pull from the private repository on its own: download the new release zip (or `git pull` in your clone), then run it from the install directory, `cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main` — see [Updating ExSIEM](#updating-exsiem). The Update Center checks ExSIEM's public release repository ([`Arkus626/EXSIEM-Agents`](https://github.com/Arkus626/EXSIEM-Agents) — release files and a `latest.json`, never source) for a newer version, and says *no release published yet* rather than "latest" until the first one is ([docs/CONFIGURATION.md → The public release repository](docs/CONFIGURATION.md#the-public-release-repository)). The installer is also **safe to re-run** for infrastructure changes (nginx, systemd, kernel tuning): it detects an existing install, preserves the database and all secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`), and only re-applies what changed.
 
 > **Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS required — and nothing else.** The interim releases (22.10, 23.04, 23.10, 24.10, 25.04, 25.10, 26.10), every LTS older than 22.04, and a future LTS are all refused. The installer matches an explicit list of releases rather than accepting "22.04 or newer": a floor silently claims support for releases nobody has tested, and the interim ones ship newer glibc/Node/PostgreSQL combinations and reach end-of-life nine months after release. Every point release (22.04.x, 24.04.1 … 24.04.4, 26.04.x) is the same release and is accepted. **22.04 was dropped once and is back on measurement, not on optimism.** The reason recorded for dropping it — TimescaleDB / glibc / Node mismatches — was re-checked against a real 22.04 image: NodeSource serves the release-agnostic `nodistro` channel, 22.04's glibc 2.35 clears Node 22's 2.28 floor, every package the installer needs is in the 22.04 archive, and its nginx 1.18 takes the `listen 443 ssl http2` form the installer writes. What is genuinely different is **PostgreSQL 14** (24.04 ships 16, 26.04 ships 18), so the schema push, the 44 SQL migrations and a server boot were run against a live PostgreSQL 14 first — see [docs/UBUNTU_24_COMPATIBILITY.md](docs/UBUNTU_24_COMPATIBILITY.md) for exactly what was and was not verified on each release. The one thing that may be missing on 22.04 is TimescaleDB, which is optional: a channel or package Timescale has not published for a release is reported by name and the install continues on plain PostgreSQL. 26.04 was added deliberately: it ships **PostgreSQL 18** (24.04 ships 16), and the schema push, the SQL migrations, the fresh-database smoke test and a server boot were exercised against PostgreSQL 18.3 from the 26.04 archive before the release was accepted — see [docs/UBUNTU_24_COMPATIBILITY.md](docs/UBUNTU_24_COMPATIBILITY.md) for exactly what was and was not verified. The installer detects the running PostgreSQL major version and selects the matching TimescaleDB package automatically. TimescaleDB is optional: when Timescale has not yet published an apt channel for the host's release the installer tries the previous LTS channel (same PostgreSQL builds) and warns that it did; when no channel or package exists it says so and continues on plain PostgreSQL; and after preloading the library it proves PostgreSQL came back, restoring `postgresql.conf` if it did not. `EXSIEM_SKIP_TIMESCALEDB=1` skips the step and `EXSIEM_TSDB_CODENAME=<codename>` pins the channel (see [CONTRIBUTING.md](CONTRIBUTING.md#installer-environment-overrides)). A database credential smoke test runs after setup and auto-repairs missing GRANT privileges if needed. Hostname resolution and Nginx port-80 reachability are both verified before the installer exits.
 
@@ -6541,13 +6560,16 @@ sudo bash install.sh --mode database \
 
 ### Updating ExSIEM
 
-**Routine updates** — use the `exsiem-update` command installed automatically at `/usr/local/bin/exsiem-update`. It creates a rollback point, pulls the latest code, rebuilds, runs migrations, restarts the service, and verifies health:
+**Routine updates** use the `exsiem-update` command the installer puts at `/usr/local/bin/exsiem-update`. During the private beta the repository is private, so an update is two steps: download the new release (**Code → Download ZIP** on the beta repository, as GitHub made it — or `git pull` in the clone you installed from), then run the helper against it **from the install directory**:
 
 ```bash
-sudo exsiem-update
+rm -rf ~/ExSIEM-fixed-main && unzip ~/ExSIEM-fixed-main.zip -d ~
+cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main
 ```
 
-To roll back a bad update: `sudo exsiem-rollback <timestamp>` (timestamp is printed at the end of each update run).
+It creates a rollback point, copies the new code over the install (keeping `.env`, the database, uploads and your custom content), reinstalls dependencies, rebuilds, runs migrations, restarts the service, verifies the new process is healthy and regenerates itself from the source it just installed. Start it from the install directory: a helper generated before October 2026 ran its npm steps in whatever directory it was started from and failed with `EACCES` on `~/Downloads/package.json`, and a helper only replaces itself after a *successful* update — so the `cd` is what gets an older server through its first one, and it is harmless after. Without `--source`, `sudo exsiem-update` clones `main` from GitHub, which works once the repository is public. Details: [DEPLOYMENT.md → Updating ExSIEM itself](DEPLOYMENT.md#updating-exsiem-itself).
+
+To roll back a bad update: `sudo exsiem-rollback <timestamp>` (printed at the end of each run). It restores `.env` and rebuilds; during the beta it cannot fetch the previous release's code from the private repository, so to return to an earlier release run the update again with that release's tree.
 
 **Every update now prints where its time went** — rollback point, dependency install, build, database migration, service restart, health check, and a total — so "is the upgrade slower than it used to be?" is answered by the run itself rather than estimated. Before this, the only step the script timed was the `node_modules` snapshot.
 
@@ -6595,10 +6617,10 @@ For a cluster, update the manager first, then each ingest node:
 
 ```bash
 # On manager
-sudo exsiem-update        # or: sudo bash install.sh --mode manager
+cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main   # or: sudo bash install.sh --mode manager
 
 # On each ingest node
-sudo exsiem-update        # or: sudo bash install.sh --mode ingest --manager-ip 10.0.0.1 --cluster-key YOUR_KEY
+cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main   # or: sudo bash install.sh --mode ingest --manager-ip 10.0.0.1 --cluster-key YOUR_KEY
 ```
 
 ### Licensing
@@ -6741,10 +6763,11 @@ The uninstaller auto-detects your installation settings from the existing `.env`
 - Nginx site configuration
 - PostgreSQL database and user (unless `--keep-data`)
 - Docker containers, volumes and networks of the ExSIEM Compose project — found by **Compose label**, so the documented `deploy/` stack's `deploy_postgres_data`, `deploy_app_backups`, … are covered; anything that only *looks* ExSIEM-named is listed and confirmed, never removed unasked (volumes unless `--keep-data`)
-- UFW firewall rules added by the installer, including the nginx profile it opened (kept if another nginx site on the host still uses it)
+- UFW firewall rules added by the installer, including the nginx profile it opened (kept if another nginx site on the host still uses it), Beats' 5044 when the installer opened it, and — on a database node — the per-client rules on the database port (those, unless `--keep-data`)
+- ExSIEM's PostgreSQL configuration, unless `--keep-data`: the managed tuning block in `postgresql.conf` (on a database node it also set `listen_addresses = '*'`; it reverts at PostgreSQL's next restart), the `pg_hba.conf` client lines the installer marked as its own, and `pg-tune.sh`'s systemd drop-in. A copy of each edited file is left beside it as `*.exsiem-uninstall.bak`
 - `sysctl.conf` kernel tuning entries
 - `/etc/security/limits.conf` entries
-- `/var/log/exsiem*` log directories
+- `/var/log/exsiem*` log directories, and nginx's `exsiem.access.log` with its rotated copies
 - SysV init scripts (for old-version compatibility)
 
 `uninstall.sh` removes a Compose stack only when it can prove the stack is yours:
@@ -6764,7 +6787,7 @@ sudo bash uninstall.sh [OPTIONS]
 | `--keep-data` / `-d` | Keep the PostgreSQL database and all data — including every Docker volume: with it no `docker volume rm` runs at all, and the summary lists the volumes kept by name |
 | `--force` / `-f` | Skip interactive confirmation prompts |
 | `--remove-deps` | Also remove Node.js, PM2, PostgreSQL, and Nginx packages from the system |
-| `--remove-backups` | Also delete any ExSIEM backups found on disk |
+| `--remove-backups` | Also delete any ExSIEM backups found on disk — except, with `--keep-data`, the final backup this run made (see below) |
 | `--dir <path>` | Override install directory if it differs from `/opt/exsiem` |
 
 ```bash
@@ -6784,7 +6807,7 @@ sudo bash uninstall.sh --force --remove-deps
 sudo bash uninstall.sh --dir /srv/exsiem --force
 ```
 
-The uninstaller creates a final database backup before removing data (unless `--force` is used without confirmation). It is compatible with both current and older ExSIEM versions — including installs that ran under PM2: the app is deleted from PM2, its saved process dump overwritten and its boot unit removed *before* the process kill, so nothing resurrects on the next line or the next reboot, and a surviving PM2 unit is reported in the final verification.
+Before removing anything the uninstaller writes a **final backup** — a database dump, `.env` with its keys, `/etc/exsiem/cold-master.key` if there is one, and the nginx and systemd configuration — to a root-only directory under an unpredictable name, `/opt/exsiem-backup/final-backup-<time>.<random>` (or under `/var/backups/exsiem` when that is not usable), and the summary prints where. It is skipped only by `--remove-backups` without `--keep-data`. It used to go to `/opt/exsiem-backups`, which belongs to the service account — still running when the backup is taken — so that account could plant a symlink there for root to write the dump and `.env` through. With `--keep-data` it survives `--remove-backups`: `/opt/exsiem` and `/etc/exsiem` are deleted in every mode, so its `.env` is the only copy of the keys (`FIELD_ENCRYPTION_KEY`, the cold-tier key) that read the database and cold tier you kept. It is compatible with both current and older ExSIEM versions — including installs that ran under PM2: the app is deleted from PM2, its saved process dump overwritten and its boot unit removed *before* the process kill, so nothing resurrects on the next line or the next reboot, and a surviving PM2 unit is reported in the final verification.
 
 ---
 
@@ -6894,7 +6917,7 @@ npx tsx tests/harness-hardware.test.ts
 
 ### Analyst Feedback Loop
 
-After any AI-assisted analysis, analysts can rate results (correct / partial / incorrect) via `POST /api/ai/harness/feedback`. The system accumulates feedback and automatically generates improvement recommendations:
+After any AI-assisted analysis, analysts can rate results (correct / partial / incorrect) via `POST /api/ai/harness/feedback` — against one inference event (`inferenceEventId`), or against what an AI agent run or an AI playbook step concluded (`subjectType` of `agent_run`, `ai_triage` or `ai_investigate` with a `subjectId`; the SOAR executions tab offers this as **Review AI steps**, see [Telling the AI it was wrong](#telling-the-ai-it-was-wrong)). The system accumulates feedback and automatically generates improvement recommendations:
 
 | Pattern | Recommendation | Threshold |
 |---|---|---|
@@ -6909,7 +6932,7 @@ View and approve/reject recommendations at `/ai-harness` or via `GET /api/ai/har
 
 Open **PLATFORM → AI Tasks** to wire a model to each security task (log identification, severity scoring, BLADE anomaly triage, threat-hunt analysis, …). The page makes the control plane self-documenting and safe to run on a budget:
 
-- **What each task controls** — hover the ⓘ on any task for a one-line summary, or click it for a popup describing the phase it drives and what happens if no model is assigned. The popup also says when **nothing requests that task yet**: every one of the 20 task types is assignable and health-testable, but 9 are driven by a code path today and 11 are configuration you can fill in ahead of time. An assignment that will never be called should say so rather than look like it is working.
+- **What each task controls** — hover the ⓘ on any task for a one-line summary, or click it for a popup describing the phase it drives and what happens if no model is assigned. The popup also says when **nothing requests that task yet**: every one of the 21 task types is assignable and health-testable, but 11 are driven by a code path today and 10 are configuration you can fill in ahead of time. An assignment that will never be called should say so rather than look like it is working.
 - **Starting prompts for every task** — pick a template or write your own. A task's system prompt is a **prefix**: ExSIEM sends it, then the feature's own instructions — the exact JSON shape, the widget catalogue, the single line of ExQL. So a good prompt sets standards (what counts as evidence, when to say "unknown", what not to guess) and leaves the output format to the contract that follows it. A prompt that invents its own format does not add instructions, it argues with them, and the answer gets discarded.
 - **Per-task connection test** — a **Test** button on each assignment runs the real task → model routing with a tiny prompt and reports success, the model used, and round-trip latency. Works for cloud APIs, local runtimes (Ollama/vLLM/llamafile), and remote GPU VMs alike. Models also have their own connection test on the **AI Models** page (local runtimes are now actually contacted, not faked).
 - **Per-call token cap** — each assignment's *Max Tokens* limits output size per request.
@@ -7286,8 +7309,14 @@ window you asked for). The summary sentence names the account, the address and
 the span. **Clicking any facet value narrows the search** to it rather than
 making you retype it.
 
-Two things it will not do:
+Three things it will not do:
 
+- **It never presents a partial answer as the whole one.** A long-range search is
+  answered by PostgreSQL, ClickHouse and the cold archive; when one of them failed
+  or was not read, rows could not be evaluated, or the count is a floor, Log Search
+  says so above the numbers — *Partial result*, the tiers that did not answer, and
+  **at least N** instead of a bare Total Logs — the same receipt the ExQL Explorer
+  shows (*The completeness receipt* in [docs/EXQL_REFERENCE.md](docs/EXQL_REFERENCE.md)).
 - **It never presents a sample as the whole result.** Facets are counted from the
   returned page, so when the result set is larger the panel says
   *"counted from the 200 rows returned of 40,000 — a sample, not the whole
@@ -7323,6 +7352,21 @@ that would error, and a value long enough to be cut for display offers no filter
 at all, because half a command line silently matches nothing. Same two honesty
 rules as the facets: an absent field is never drawn as a blank, and when the list
 is capped it says how many it did not show.
+
+**One search across many customers (MSSP).** Tenant Scope → *Choose tenants…*
+sweeps the same query over the tenants you pick — "this IOC hit Customer A,
+check the others" — with hits counted per tenant. How many one sweep may name
+scales with the deployment: **20 tenants per data node, so a single all-in-one
+box sweeps 20 and each added data node adds 20** (ClickHouse counts too; a read
+replica relieves dashboards and reports but does not raise the limit, because
+searches read the primary). The picker shows the limit and how it was computed, and has a
+filter, *Select all* and *Clear* for long tenant lists. Tenants are searched a
+few at a time, never all at once, inside a time budget; any the budget does not
+reach are listed as *not searched*, the result says *partial*, and **Search the
+remaining N tenants** finishes the job in the same view. The knobs —
+`SWEEP_TENANTS_PER_NODE`, `SWEEP_MAX_TENANTS`, `SWEEP_CONCURRENCY`,
+`SWEEP_TIME_BUDGET_MS` — are in
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md#cross-tenant-sweep-log-search).
 
 ### 7. Work the case queue from the top
 
@@ -8273,7 +8317,11 @@ and importing the certificate into Windows did nothing. The server now reads its
 own certificate from a handshake with the address it bakes in, and every Windows
 installer (`.exe`, `.msi`, PowerShell) carries it; the install dialog shows what
 it decided (**Server certificate: …**). Nothing to configure unless your root CA
-is one the server cannot see — then point `AGENT_SERVER_CA_FILE` at it. Details:
+is one the server cannot see — then point `AGENT_SERVER_CA_FILE` at it — or
+agents reach the server at an address that is not its own (NAT, a load balancer,
+the Docker TLS overlay): it connects only to `PUBLIC_BASE_URL` or to an address of
+its own on a port it serves, so a typed or forwarded address cannot point that
+handshake at another machine — set `PUBLIC_BASE_URL` to it. Details:
 [Agents and the server's certificate](docs/CONFIGURATION.md#agents-and-the-servers-certificate).
 
 **Behind a proxy it finds Windows' own.** When a direct connection fails, the
@@ -8321,6 +8369,22 @@ lines of the agent's own `agent.log` (the task has no console, so that log is
 where a rejected key or certificate now shows up). A failed install says so in
 words, leaves nothing running, and exits non-zero.
 
+**Every installer says what it is doing.** The `.exe`, the PowerShell script and
+the Linux and macOS scripts announce six numbered steps as they run — checking
+the machine, checking the connection to the server *before anything is written*,
+the Node runtime (which one it found, or how much of the download has arrived),
+downloading the agent with each file named, configuration and service
+registration with each file it wrote, and starting the agent — and then read the
+service's state back rather than assume it started, ending with `DONE`, the
+version and how long it took. Everything said is also appended to `install.log`
+beside the agent (`/opt/exsiem-agent/install.log`, `C:\ExSIEM-Agent\install.log`,
+or next to `ExSIEMAgent.exe`), so a window that closed still left a record, and a
+failure names the step it died at. Before this the scripts downloaded a Node
+runtime and forty-odd files behind `curl -s` and printed nothing in between,
+which on a slow link was indistinguishable from a hang. The `.msi` and the `.pkg`
+are driven by Windows Installer and Apple's Installer, whose own progress bars
+are all they show; the `.pkg` writes the same step log to `/var/log/install.log`.
+
 **Re-downloading replaces the key.** The key is minted at download time and
 never stored readable, so a new installer for an agent that is already
 connected cuts the running copy off until the new file is run there. The dialog
@@ -8351,7 +8415,10 @@ script, run from **Terminal**:
 be double-clicked: the browser saves it without permission to run).
 `sudo installer -pkg ExSIEMAgent.pkg -target /` installs the package from
 Terminal or an MDM with no prompt. **On Linux**, `sudo bash exsiem-agent-install-linux.sh`
-or the `.deb`. Like the Windows installers, these **carry your server's
+or the `.deb`. If the endpoint cannot reach the server, the Linux and macOS installers stop
+within 15 seconds and say whether the address was refused, never answered or does not resolve,
+what to check on the server, and that `--url` re-points the same file
+([details](docs/CONFIGURATION.md#public-address)). Like the Windows installers, these **carry your server's
 certificate**, so they install and connect on the default self-signed setup;
 before, they stopped at their first download with curl's certificate error.
 
@@ -8711,8 +8778,9 @@ is honest — and the docs say so in the same words.
 - **Cloud-Native Detection** — 50+ built-in rules for AWS CloudTrail, Azure AD, GCP Audit Logs
 - **SOAR Visual Canvas** — Drag-and-drop playbook builder with ReactFlow nodes (trigger, action, condition, end) and properties panel; list view preserved
 - **Case Command Center** — Every high/critical offense auto-opens a linked case from **every** creation path — correlation, alert stitching, UEBA/BLADE, AI batch, manual escalation — idempotent under an advisory lock. Case SLA deadlines come from the tenant's SLA policy (per-severity, editable via the **SLA** button on the case queue or the full `/sla-config` page; 4h/24h/72h defaults when unset), a leader-only sweeper latches newly breached cases once a minute (durable timeline entry, live `case:sla-breached` event, one digest notification per tenant through the configured channels), and every case write broadcasts a WebSocket event so the queue and detail pages update live. Evidence supports real file attachments (25MB, allowlisted types, stored in object storage, downloadable, carried through the recycle-bin snapshot/restore), a one-click **AI Briefing** summarizes the timeline, evidence, and automation runs into a hand-off brief persisted on the case record, and the whole case lifecycle (created/updated/assigned/deleted) dual-writes to the durable security-audit store. The case is the one place to see what happened *and what automation did about it*: every SOAR playbook run is stamped with its case, its outcome lands on the case timeline as an engine-only `playbook_run` entry, and case detail shows an Automation panel (live runs, per-step logs, approve/reject/cancel, run-a-playbook), the linked offense with its AI narrative, and resolve-with-disposition. The case queue has My Cases / Unassigned / SLA At Risk tabs with live SLA countdowns and a per-case SOAR digest column; the offense page has a one-click Case / Create Case button.
-- **MSSP White-Label** — Per-tenant logo, primary/accent colors, and custom CSS injected at runtime; `/branding` settings page with live preview
+- **MSSP Co-Branding** — Per-tenant logo, name, primary/accent colors, and custom CSS applied at runtime; `/branding` settings page with live preview. It is co-branding, not a full white-label: a small **"Powered by ExSIEM"** mark always stays at the foot of the sidebar, for every user on every page, and custom CSS that hides, covers or restyles it is not applied (the console removes it — the tenant's logo, name and colours stay — and tells administrators why; CSS that names the mark is refused when saved)
 - **MSSP Analyst Role (Tenant Grants)** — a superadmin can grant a non-superadmin account view access to specific customer tenants (Users → Tenant Access). Granted analysts get a top-bar tenant switcher limited to their granted set and can sweep-search exactly those tenants; the isolation middleware enforces every grant server-side on each request, fail-closed (a lookup error denies) and fail-loud (an ungranted selection is a 403, never a silent rescope), the all-tenants aggregate stays superadmin-only, API-key requests get no switching, and every grant change is durably audited
+- **MSSP Tenant Hierarchy** — a tenant can sit under a parent tenant, at any depth (an MSSP over regional parents over customer tenants), with no cap on depth or on the number of children. A parent tenant's users work in every tenant below theirs straight from the top-bar switcher, which lists each one with its path — no per-user grant needed: with their **own role** where every link on the way down says *manage*, and **at most analyst** where any link says *triage* (the most restrictive link wins). Access flows **down only**: a tenant never reaches or reads its parent or its siblings, and nothing the hierarchy shows a child names them or gives their ids — not the overview, not the switcher, not its own audit log (a parent's user who acts inside a child is recorded there by name, like anyone who acts there). **Tenants → Tenant Overview** (`/tenants/overview`) draws the estate as a graph and a table — parents and tenants, edges styled by each link's switches, a legend with counts, collapse and search for estates of hundreds — and a details panel where a superadmin places a tenant under a parent or moves it, and an admin who manages a child edits its link. **What propagates today — detection rules, alert suppression rules, saved searches, SOAR playbooks and custom parsers**, each from the parent's ONE row, never a copy, in force for every tenant below it whose links have *policy propagation from parent* on, locked for the child and hidden from it unless the link says otherwise, with an opt-out only where the parent allows it per item (`tenant_content_opt_outs`, one table for every kind). Detection rules first: a parent marks a correlation rule *Applies to child tenants* (rule editor, or `appliesToChildren` on the API) and the engine evaluates that ONE row for every event of every tenant below it whose links have *policy propagation from parent* on (a link with it off cuts everything below it); the alert lands in the child, naming the rule. Nothing is ever copied: the parent edits the rule once and every child follows at the engine's next refresh (within two minutes; a link change is picked up at once). Inherited rules are **locked** for the child and **hidden** from it by default — evaluated, counted in its rule and MITRE totals, named on its alerts, but listed nowhere; with *parent visible to child* on along the whole path they appear in the child's rule list **read-only**, marked *Inherited from <parent name>* (the parent's name is the only thing about the parent a child's response ever carries — never its id). A child may switch an inherited rule off for itself only when the parent allows it per rule (*Children may disable it*), and the parent sees every such opt-out by tenant name. The parent's rule stats aggregate the hits across its children. The other four kinds follow the same model from their own pages (Suppression Rules, Saved Searches, SOAR Playbooks, Log Sources → Custom Parsers — the same two switches, the same *Inherited from <parent name>* badge, the same opt-out): an **alert suppression rule** silences matching alerts in every tenant it reaches at once (the child's effective suppression set is its own rules plus the inherited ones, minus its honoured opt-outs; the hit counter stays on the parent's row); a **SOAR playbook** is matched by the child's own alerts and offenses and **runs in the child** — the execution is recorded against the child, and every step resolves its connectors (firewall, EDR, ticketing, notification channels, cases) from the child's own integrations, never the parent's, so a step that needs a connector the child does not have fails the way a missing connector fails today, logged against the child, while the parent's run counters add up the estate (cooldown, concurrency and dedup are per tenant the playbook runs in; a child's analyst may also run a visible inherited playbook by hand, in the child); a **custom parser** is compiled once and parses the child's events from the same compiled object (its match counter stays on the parent's row, and the child's parser stats count it); a **saved search** is listed in the child (where visible) and runs there on demand over the child's own events, with nothing written back — its schedule, its alerting and its result cache stay with the parent's tenant (a per-child schedule needs per-child run state the table does not hold, so a scheduled, alerting search does not fire alerts in its children). A platform-global parser or playbook (no tenant) is a different thing and is unchanged. **Agent policies are not a tenant-level object** — an agent's configuration is its agent group's template under the agent's own overrides, and groups belong to one tenant — so there is nothing to propagate and the overview says so. **What aggregates today — the detection queue.** With *Detection aggregation to parent* on, a parent's users read, from their own tenant and without switching, **This tenant + N aggregated** (a toggle in the top bar, next to the tenant switcher): the offense queue and its counts, the SIEM alert list, the case queue, the dashboard KPIs and risk light, the SOC overview, and Log Search — which runs the existing cross-tenant sweep over the set (one query, the deployment's per-sweep limit honoured in chunks, "search the remaining N"). The set is the parent plus every tenant below it whose links aggregate **at every hop** (a link with it off cuts everything below it, so a reseller that does not aggregate keeps its customers out too); every row names its tenant, a tenant facet narrows a list to one of them, and the Tenant Overview shows per child whether it aggregates and how many open offenses the parent sees from it. Acting on a row — assign, close, resolve, comment, acknowledge — is authorized per row by that tenant's links (own role under *manage*, at most analyst under *triage*; an admin-only action under a triage link is refused) and lands in the row's tenant, never the parent's; a create in the aggregated view still lands at home. Nothing changes for the child, which still sees nothing of the parent. The view is refused rather than narrowed for an API key, for a request switched into a child, and for a tenant with nothing aggregating to it; it never widens the superadmin's "all tenants" view. Live streams (SSE/WebSocket), web-push recipients and scheduled reports stay single-tenant. The database refuses a cycle and refuses to delete a parent that still has children (nothing cascades); every change is durably audited with its before and after and takes effect on every cluster worker on the next request; an API key stays confined to its own tenant and cannot be minted from inside a child. Existing installs are unchanged until a superadmin sets a parent. See [docs/MSSP_BUSINESS_GUIDE.md](docs/MSSP_BUSINESS_GUIDE.md#running-a-multi-level-estate) and [docs/API.md](docs/API.md#tenant-hierarchy-parent-and-child-tenants)
 - **MSSP Tenant Search** — Log Search carries an explicit tenant scope for the MSSP operator: current view, all tenants, or a **sweep** — one query fanned out across up to 20 selected customer tenants (validated against the tenant table, natural language translated to ExQL once so counts are comparable) with per-tenant hit counts and tenant-labeled result rows; a scope chip states what will be searched before it runs, cross-tenant scope is refused loudly (403) for non-superadmins instead of silently rescoped, and searches save to the team's server-backed store rather than one browser's localStorage
 - **Asset Risk Scoring** — Criticality × alert-weight × exposure formula (0–100); public IPs 2× multiplier; scores updated every 15 min; top-risk API endpoint
 - **EDR Pull Integrations** — Native pollers for CrowdStrike, SentinelOne, Microsoft Defender, AWS Security Hub, Okta, GitHub Audit, Cloudflare
@@ -8757,7 +8825,7 @@ is honest — and the docs say so in the same words.
 - **Local vulnerability mirror** — Linux package scans are answered from OSV's distribution advisories (Ubuntu, Debian, Alpine, Rocky Linux, AlmaLinux, SUSE/openSUSE, Red Hat) kept in the manager's own database instead of one `api.osv.dev` call per package: downloaded once, refreshed daily as a delta, and importable from zip archives carried across an air gap. An install starts it on a starter set of the mainstream distributions (see Quick Start); with plain `OSV_MIRROR_ECOSYSTEMS=auto` it mirrors only the releases your registered hosts run, so a manager with no Linux hosts downloads nothing; a release it does not hold, or an archive past its freshness window, is answered online and the **Vulnerability Overview** says which and why. The disk cost per release, the offline procedure and `OSV_MIRROR_ECOSYSTEMS` / `OSV_MIRROR_ENABLED` are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md#the-local-vulnerability-data-mirror)
 - **Vulnerability Reports** — The findings table as a document, the artefact Wazuh's vulnerability module is known for: for a tenant or one host, over a chosen window, the severity summary, what is new and what was resolved, the most exposed hosts, the most widespread vulnerabilities, per-host detail with the fixed version or the missing update, and a coverage statement of what the numbers do and do not assess. PDF, CSV or JSON from the Vulnerabilities page (`GET /api/vulnerabilities/report`), recorded in the Reports list on demand, or delivered on a schedule as the **Vulnerability** report type.
 - **Vulnerabilities section** — Its own sidebar section, led by an overview that aggregates the whole estate the way Wazuh's vulnerability module does: severity totals, hosts affected, how many findings have a fix, the most widespread CVEs and packages, the most exposed hosts, discovered-versus-resolved over the window, which detector found what, and the oldest findings still open. Every number on it counts findings, and a host nothing has ever scanned produces none — so the assessed-versus-total coverage is stated above the totals, not in a footnote, and an empty table says it is only good news when coverage is complete. The findings table is still there, one click below. `GET /api/vulnerabilities/overview`, analyst-gated and tenant-scoped
-- **Agent Hub** — One live screen with every enrolled agent: connection state, whether inventory is enabled and has reported, and the vulnerability posture the scanner holds for the host (critical/high/medium/low, top CVSS, last scan, new this week), with per-agent findings, report and rescan actions and a gallery of every agent page. A host with no findings is only called clean when it was actually assessed; findings for hosts with no enrolled agent are listed, not dropped. Rescanning one host no longer disables every OTHER host's rescan button — each is scoped to its own row, the way the spinner beside it always was. **The fleet tiles count every enrolled agent, not just the first 1,000** — they used to fold over a 1,000-row display page (worst-heartbeat-first), so a tenant past that count could see an online/stale/offline/never breakdown, inventory and findings tiles that undercounted everything but the total; only the per-agent row list is capped now, after the fleet is counted in full.
+- **Agent Hub** — One live screen with every enrolled agent: connection state, whether inventory is enabled and has reported, and the vulnerability posture the scanner holds for the host (critical/high/medium/low, top CVSS, last scan, new this week), with per-agent findings, report and rescan actions; the agent pages themselves are listed once, in the AGENT HUB sidebar section. A host with no findings is only called clean when it was actually assessed; findings for hosts with no enrolled agent are listed, not dropped. Rescanning one host no longer disables every OTHER host's rescan button — each is scoped to its own row, the way the spinner beside it always was. **The fleet tiles count every enrolled agent, not just the first 1,000** — they used to fold over a 1,000-row display page (worst-heartbeat-first), so a tenant past that count could see an online/stale/offline/never breakdown, inventory and findings tiles that undercounted everything but the total; only the per-agent row list is capped now, after the fleet is counted in full.
 - **Application-Dependency SCA** — The agent walks dependency lockfiles (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven — no code execution), the Python and npm packages installed without one (virtualenvs, site-packages, `node_modules`, global npm), and deployed Java archives (.jar/.war/.ear and the jars nested in them, by their pom.properties), and the server matches them against OSV per ecosystem, surfacing CVEs in the code deployed on a host, not just its OS packages; Windows hosts get an honest missing-security-updates inventory
 - **Application-Dependency (SCA) CVE Detection** — Agents walk deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and Java archives (.jar/.war/.ear, read by their pom.properties) and correlate them against OSV on **any** OS — endpoint software-composition analysis of code dependencies, from lockfiles, from the Python and npm packages installed without one, and from archives' own descriptors (files only, no code execution, nothing extracted). Windows hosts additionally surface **missing security updates** (installed/pending KBs — honest patch inventory, not Windows-OS CVE matching)
 - **AI Incident Narratives** — One-click auto-generated structured narrative (executive summary, timeline, blast radius, MITRE techniques) stored as offense notes
@@ -8844,20 +8912,20 @@ is honest — and the docs say so in the same words.
 | **Dashboard** | Live alert counts, event timeline, threat heatmap, EPS gauge. A threat event in the feed opens **its** offense, not the queue; **Export Data** opens Data Export, not the offense queue. **Critical Offenses**, **Threat Level**, the severity donut and the **Security Score** count the **active queue** (open / investigating) and say so on the tile — they used to fold every offense the tenant had ever had, so the Security Score sat at 0 for good after fifty offenses in the tenant's life |
 | **Home** (`/`) | Start-of-shift view: my cases, waiting, at risk, and offense tiles. **Critical offenses** opens the queue filtered to critical and **Open offenses** to open — both used to open the unfiltered queue. The priority list ranks every active offense by severity on the server (`sort=severity`) — it used to rank the 50 most recently touched, so a critical offense nobody had touched in a week was the one it missed |
 | **SOC Command Center** (`/soc-command-center`) | Live SOC view: KPI tiles, offense timeline, category and analyst-workload charts, active attack chains. **Priority Queue ranks every active offense by risk on the server** (`GET /api/offenses?status=active&sort=risk`) — it used to take the top 15 by risk among the 50 most recently updated, so the highest-risk untouched offense never appeared. The severity timeline, category breakdown, attack-source table and MTTD are **counted in SQL over every offense created in the last 7 days** (`GET /api/soc-command-center/overview?days=7`), the workload strip is the whole active queue by assignee, and every card names its window — they used to be built in the browser from the 50 most recently updated offenses. **Active Offenses** means open or investigating everywhere on the page (the tile used to count status *open* only under a subtitle that counted both). The Priority Queue's **SLA chip is the deadline the server computed from the tenant's SLA policy**, and a row with no deadline shows no chip — the page used to count 8/24/72/168 hours from the offense's creation on its own. The **LIVE badge reads PAUSED while auto-refresh is off**, Refresh refetches every query on the page, and "Refreshed Nm ago" follows the data and keeps counting (it used to read LIVE always, and pausing stamped "just now" over numbers that were not refetched) |
-| **SIEM Alerts** | Alert triage with auto-enrichment (GeoIP, IOC, MITRE, threat score), IP reputation badge, SLA tracking, bulk actions. **Acknowledge / Resolve / False Positive / Escalate** are each scoped to the row they were clicked on — in an alert storm, acknowledging one alert used to disable Acknowledge on every other alert until the request resolved; resolving a row inline no longer closes an unrelated open Alert Details dialog, and marking a false positive now says so instead of toasting "Alert resolved". **The search box searches every alert the tenant has, on the server** — it used to filter the newest 200 rows in the browser, so on a busy tenant a search for "phishing" found only the matches among the newest 200 and nothing on the page reached row 201; the header now reads "N of M" and a **Load more** control pages through the rest. The **bulk toasts report the server's count** — "Acknowledged 2 of 4 alerts" when two of the selection were no longer in this tenant, and a refusal when none were; they used to fall back to the selection size, so nothing changed read as "Acknowledged 4 alerts". **Escalate names a person**: the row's Escalate opens a picker over the same assignable-users directory the case and offense pages assign from and sends that user's id — or escalates to the next level with no one named; it used to send the label "security-team" into a user foreign key and fail with a 500 every time, and the row now shows the escalation level and target it really holds. **The Critical Alerts tile counts the critical alerts still being worked** (new, acknowledged, investigating or escalated) and says so — it used to read the all-status severity breakdown, so it was every critical alert the tenant had ever had and could only go up. **An alert row links to its offense and its rule and names its owner** — the row always carried all three and showed none; the rule reads as its name once the list joins it (a short id until then) and opens the rules page filtered to it, a rules-page link opens this page as `?ruleId=` filtered the other way, and the details dialog shows the alert's own history (every acknowledge, escalation and resolution). **The selection follows the filter**: ticked alerts that a new status, search or refresh no longer shows are dropped from the selection, so a bulk action never reaches rows you cannot see; select-all stops at the 500 a bulk request may carry and says so; and the outcome toast of a bulk action is no longer replaced by the next "N new alerts" notice |
+| **SIEM Alerts** | Alert triage with auto-enrichment (GeoIP, IOC, MITRE, threat score), IP reputation badge, SLA tracking, bulk actions. **Acknowledge / Resolve / False Positive / Escalate** are each scoped to the row they were clicked on — in an alert storm, acknowledging one alert used to disable Acknowledge on every other alert until the request resolved; resolving a row inline no longer closes an unrelated open Alert Details dialog, and marking a false positive now says so instead of toasting "Alert resolved". **The search box searches every alert the tenant has, on the server** — it used to filter the newest 200 rows in the browser, so on a busy tenant a search for "phishing" found only the matches among the newest 200 and nothing on the page reached row 201; the header now reads "N of M" and a **Load more** control pages through the rest. The **bulk toasts report the server's count** — "Acknowledged 2 of 4 alerts" when two of the selection were no longer in this tenant, and a refusal when none were; they used to fall back to the selection size, so nothing changed read as "Acknowledged 4 alerts". **Escalate names a person**: the row's Escalate opens a picker over the same assignable-users directory the case and offense pages assign from and sends that user's id — or escalates to the next level with no one named; it used to send the label "security-team" into a user foreign key and fail with a 500 every time, and the row now shows the escalation level and target it really holds. **The Critical Alerts tile counts the critical alerts still being worked** (new, acknowledged, investigating or escalated) and says so — it used to read the all-status severity breakdown, so it was every critical alert the tenant had ever had and could only go up. **An alert row links to its offense and its rule and names its owner** — the row always carried all three and showed none; the rule reads as its name once the list joins it (a short id until then) and opens the rules page filtered to it, a rules-page link opens this page as `?ruleId=` filtered the other way, and the details dialog shows the alert's own history (every acknowledge, escalation and resolution) beside its **Comments** thread, where an analyst reads and adds comments — the dialog used to list a comment among the history rows, say "No notes yet." when there were none, and offer no way to write one. **The selection follows the filter**: ticked alerts that a new status, search or refresh no longer shows are dropped from the selection, so a bulk action never reaches rows you cannot see; select-all stops at the 500 a bulk request may carry and says so; and the outcome toast of a bulk action is no longer replaced by the next "N new alerts" notice |
 | **Artifacts** (`/artifacts`) | View, edit and manage digital artifacts (IOCs, files) across all offenses. Deleting one artifact no longer disables Delete on every other row until the request resolves. The Closed Offenses tab searches and pages on the server, so an older closed offense is found and the tab reads "N of M"; the tab shows a load error instead of "No closed offenses found" when the fetch fails |
-| **Offenses** | Grouped incidents with SmartScore risk ranking, timeline, notes, AI summary. An offense has **one** case: escalating to high/critical creates it before the page hears back, so the header's button reads **Open Case** instead of offering to create a second one, and a create for an offense that already has an active case opens that case rather than forking a duplicate. Status, assignee and severity changes made on the page refresh the queue's counts and Home's Priority Offenses, which used to show a closed offense as open until their stale window passed. On the offense and case pages, **every dialog the page can open silences its single-key shortcuts** — the Add Artifact dialog (offense) and the Tune dialog (case) were missing from the guard, so "a" pressed on a dialog button assigned the offense and "r" resolved the case. Ticking rows selects them on this page only: the **selection clears on a page or filter change**, and bulk Close asks first because closed offenses cannot be reopened. **The offense page refreshes itself** every 30 seconds — the offense, its evidence, notes and history — and its **activity feed carries the offense's own history**: every status, severity and owner change is recorded by the server and shown beside the notes (the feed used to be notes only, and the page never refetched, so a colleague's change stayed invisible until a reload) |
+| **Offenses** | Grouped incidents with SmartScore risk ranking, timeline, comments, AI summary. An offense has **one** case: escalating to high/critical creates it before the page hears back, so the header's button reads **Open Case** instead of offering to create a second one, and a create for an offense that already has an active case opens that case rather than forking a duplicate. Status, assignee and severity changes made on the page refresh the queue's counts and Home's Priority Offenses, which used to show a closed offense as open until their stale window passed. On the offense and case pages, **every dialog the page can open silences its single-key shortcuts** — the Add Artifact dialog (offense) and the Tune dialog (case) were missing from the guard, so "a" pressed on a dialog button assigned the offense and "r" resolved the case. Ticking rows selects them on this page only: the **selection clears on a page or filter change**, and bulk Close asks first because closed offenses cannot be reopened. **The offense page refreshes itself** every 30 seconds — the offense, its evidence, comments and history — and its **History carries the offense's own record**: every status, severity and owner change is recorded by the server and listed beside the comments (the feed used to be notes only, and the page never refetched, so a colleague's change stayed invisible until a reload). **Notes and comments are one thread**: on the offense, case and alert pages alike, what analysts write is one **Comments** thread — read and added in the same place, oldest first, each with its author and time — kept apart from the History. The offense page used to call the same rows "notes", in an "Add Note" feed that showed every note twice (the note, then a "note added" row) among the status changes, while the case page called them comments and the alert dialog had no way to write one |
 | **AI Analyst** | Agentic natural language investigation — ask questions, get structured findings. Every investigation is recorded and appears under **Recent analyses** by its question — the history used to show uploaded-file insights only, so a run never appeared |
 | **Log Search (ExQL)** | ExQL query language (similar to Splunk SPL / QRadar AQL), saved searches; a parse cache for repeated-query speed that **re-resolves a relative window (`last 24h`, `yesterday`) against the clock on every run** — a cached query used to keep its first run's window, so a repeated search, a scheduled saved search and a scheduled hunt never saw new events. **The Time Range and Level/Category/Source dropdowns reach every typed query:** a pipe-first query (`where …`, `count by …`) gets the dropdown window as its base instead of the engine's own 24 hours, and the dropdown filters land after the source keyword, so `alerts severity:high` with Level = error still searches alerts (they used to be prefixed as text, which rerouted it to logs). Attack strings are searched **verbatim** — `UNION SELECT`, `<script>`, apostrophes and `&` reach the engine unaltered, because on a SIEM those are the evidence (see `EXSIEM_BLOCK_SQLI_PATTERNS` in [docs/CONFIGURATION.md](docs/CONFIGURATION.md)). **Create Offense** from a log row links the log and the panel shows the offense at once, with an Open offense action on the toast — the panel used to keep offering Create Offense after the first one, and a second click made a second offense for the same log. **Link to offense…** adds the row to an offense that already exists: a picker over the tenant's active offenses (highest risk first, searchable) posting to `POST /api/offenses/:id/logs`, which refuses an id outside the tenant, dedupes a repeat and says how many were newly linked — "Browse Offenses" used to open the queue and say linking was not available. **Saved searches round-trip:** Save Search (in the results header, both modes) stores the exact ExQL that ran, window and filters included, so the Saved Searches page, the scheduler and alerting run what you saw; a team saved search is runnable from the search bar in one click and reopens on the range it carries (loading one used to only fill the Ask AI box, and saving stored the English question, which the scheduler then ran as ExQL). **Narrowing a search keeps its window, filters and tenant scope, and builds on the query that ran:** clicking a facet, a field value or a "hits by tenant" chip appends `| where …` to the executed ExQL, puts the result in the search bar and re-runs it with the same custom dates, level, category and source you searched with — it used to send the range name without its dates, which the server then read as the last 24 hours, so a narrowed search over last March silently ran over today, and in Search mode it built on the empty Ask AI box, so the first facet click ran `| where user = "x"` alone. **The URL carries every range the page offers, the 90-day one included, and a restored custom range lands back in the From/To inputs** — Back, refresh and a shared link used to turn a 90-day search into a 24-hour one, and a restored custom range fed one run only, so the next narrow sent a custom range with no dates. **A custom range with neither a From nor a To is now refused**, by the page before it sends and by `POST /api/logs/ai-search` itself (400 `INCOMPLETE_CUSTOM_RANGE`) — it names no window, and what it used to search depended on the shape of the query: an implicit last-24h window for a pipe-first query, an unbounded scan of every log the tenant has for anything else. A query whose own text names a window (`last 7d`, `after 2026-01-01`) is already bounded and still runs. Both search boxes run on **Ctrl+Enter or ⌘+Enter**, and the hint names the key for your platform. **Every pivot returns the rows it names:** an array field (`related.ip`) offers one pivot per member instead of one on the joined text, a value containing a quote or a backslash round-trips through the where parser, and a field path the engine cannot parse renders as text. **The validator reads every leaf of a `where`** — `NOT user = "svc"` is no longer "unknown field NOT", the second leaf of an AND is checked, and a path the parser cannot read gets a warning saying the clause was ignored; a refused query's toast carries the server's "did you mean" and its warnings. One query-length limit (4,000 characters) is shared by the search boxes, the route and the engine. **Export Results says when it is partial** — the filename, a leading comment line and the toast all name the rows on screen out of the total matched. **The ExQL Explorer pages and exports from the query that ran**, not from a textarea edited since. **Clear all** learned searches asks first — it wipes every analyst's learned searches for the tenant. **The ExQL Explorer's export reaches every row** the query matched (up to a 10,000-row ceiling), not the one loaded page — it used to serialise only the visible `Showing 1-200 of …` page with no warning that the file was partial |
 | **Live Logs** (`/live-logs`) | SSE-based real-time terminal log viewer; filter by level/category/search; requestAnimationFrame batching; auto-scroll. **Pause freezes the view, not the stream:** what arrives while paused is held (up to the buffer size) and the button shows "N new while paused"; Resume releases it in order — Pause used to discard every event. **Export writes the rows on screen** — the level, category, search and exclude filters applied — not the whole buffer |
-| **Log Management** (`/log-management`) | Structured log browser: level/time-range/search/component/User ID filters, per-level and per-source analytics, CSV/JSON export. **The export covers the filtered set, not the page on screen** — it used to send the table's own limit (50) and offset, so "Export Successful" delivered one page; it now asks for the route's 10,000-row ceiling, honours the User ID filter (which the route used to drop), and the toast reads the server's row count, total and truncation flag: "Exported 10,000 of 43,210 matching rows" instead of "downloaded" |
+| **Log Management** (`/log-management`) | Structured log browser: level/time-range/search/component/User ID filters, per-level and per-source analytics, CSV/JSON export. **The export covers the filtered set, not the page on screen** — it used to send the table's own limit (50) and offset, so "Export Successful" delivered one page; it now asks for the route's 10,000-row ceiling, honours the User ID filter (which the route used to drop), and the toast reads the server's row count, total and truncation flag: "Exported 10,000 of 43,210 matching rows" instead of "downloaded". **The tabs along the top filter what they name** — the list, the four cards and the export alike: *Errors* is level error; *Application*, *Audit*, *Security* and *Performance* are logs whose category contains that word (*Audit* takes `audit` and `cloud_audit`, not `auditd`). They used to send a parameter no route applied, so every tab listed every log; each tab's tooltip says what it selects |
 | **Threat Intel** | IOC management, STIX/TAXII feeds, MISP integration; **Active Feeds** / **Total IOCs** cards refresh on every poll, add, or remove — not just the feed table below them. MISP **Test** and **Sync** are scoped to the configuration they were clicked on. The IOC and reference-set dialogs close and say "Added"/"Updated" only once the server has saved — they used to do so before it answered, so a rejected entry showed success, then failure, with the typed values gone. **Every write path that stores IOCs — MISP sync and import, the SOC bulk import, Block IP / Unblock IP, every feed poll — clears the cached list**, so the Threat Intel page shows what was just written; only the IOC routes' own create/update/delete used to, and "MISP sync successful: synced 120 IOCs" was followed by the pre-sync list for up to five minutes. **MISP sync and import say what happened, batch errors included** — a batch insert that failed used to leave the answer at "success" and the page toasting "MISP sync successful"; the routes now answer success only when nothing failed, mark a partial write, and the toast names the count and the errors. **Poll All Feeds polls every feed now and says what it skipped or why it did not run** — it used to hand the click to the scheduler's cycle, which skips feeds inside their interval and refuses to run while another cycle runs, and the page called both "Poll Complete — 0 feeds polled". **Export on the IOC list is the server's export** of the filtered set (up to 100,000 rows, with an audit record), not a CSV of the rows loaded in the browser — it used to write at most the 5,000 loaded rows and call that complete; the list says how many indicators are on the server beyond the rows it loaded |
 | **BLADE / UEBA** | 22 behavioral anomaly detectors: Z-score baselines, impossible travel, lateral hopping, data staging, off-hours privileged access, mass file access; per-entity risk timeline and peer comparison. **Watch User / Stop Watching** on a profile now flips on the click — the detail panel rendered the list card you clicked, a snapshot, so a successful watch left the label unchanged and a second click quietly un-watched the profile. **AI Triage, Investigate, Resolve, Confirm and False Positive** on an anomaly are each scoped to that anomaly — one AI triage (a synchronous model call, seconds to tens of seconds) used to disable AI Triage on every anomaly with no indication which was running. **UEBA anomaly triage is visible on the very next read** — the status change and the confirmed / false-positive feedback used to leave the 15-second list cache in place, so the row kept reading "new" with Investigate enabled right after "Anomaly status updated". The **User Profiles search and risk filter run on the server** and page through every profile — the page used to search its first 500 rows in the browser |
 | **Threat Hunting** | Hypothesis-driven hunt management, query tracking, AI-assisted analysis, escalation. A hunt escalates to **one** offense: a second Escalate used to mint a second offense and re-point the hunt at it, so the button now gives way to **Open Offense** once one is linked and the server answers with the existing offense if asked again; the linked offense is a link, concluding a hunt refreshes the TP/month and duration tiles, and a hunt can be deleted from the list. **A hunt's scope — its time window and sources — is applied to every query it runs:** the scope used to be stored and shown but never applied, so a hunt scoped to last March over two firewalls drew its evidence from every row the tenant had; and an **ExQL** hunt query now runs as ExQL (`category:malware AND sourceIp:10.0.0.0/8` used to be a literal substring match over the message, so the page's own example returned nothing). The response says when the 50-row cap was hit |
 | **Saved Searches** (`/saved-searches`) | Named ExQL searches with schedules and a cached last result per row. Running one refreshes that row's "Last result N · ago" badge at once, and the spinner clears only on the row that ran. **Run says when the query failed** — a parse error or timeout used to toast "Search executed — 0 results" and overwrite the last good result count with 0. **Open in Log Search** runs a saved search on the Log Search page, exactly as stored and on the range its text carries, with the facets, rows and pivots that page offers — this page's own result view is a raw dump |
 | **Hunt Workbench** (`/hunt-workbench`) | Saved ExQL hunts with schedules, alert thresholds and run history. The editor shows the freshest copy of the selected hunt, so **Last Run** moves when a run finishes (it used to stay on the value from when the hunt was clicked); a run that returns after you have moved to another hunt is announced by name instead of being filed under the hunt now on screen. **A refused query is recorded as refused, not as 0 events** — a parse error or an unsupported field used to be stored as a run with 0 results (the scheduler and Run Now alike), overwrite the last real count and check the alert threshold against that 0; the run now stores the engine's error, keeps the last count, fires nothing, and the history says how many runs were refused. **Run Now runs what the editor shows:** with unsaved edits it asks, saves, then runs (it used to run the saved query while the editor showed something else). The Threat Hunting page records a refused query the same way |
 | **MITRE ATT&CK** | The detections table shows a load error instead of "No alert data yet" when the coverage fetch fails. Live coverage heatmap across all 14 tactics, gap analysis, recommended rules — an uncovered technique's **Add Detection Rule** opens Correlation Rules with the create form already open and the technique ID filled in. **A sub-technique the heatmap does not list counts under its parent** (a rule on `T1027.002` counts for `T1027`; it used to count for nothing), in the heatmap and in the data-source coverage report alike, and an id that neither can place — a typo, or one outside the shipped library — is listed on the page and in the report's caveats instead of being dropped |
-| **Cases** | Full incident management: evidence upload, activity timeline, offense linking; **auto-created** on high/critical offense escalation with SLA deadlines; linked Jira/ServiceNow tickets sync status both ways. Posting a comment returns **the comment you posted** — with two analysts commenting on the same case at once, the old handler answered the first with the second's comment (it returned the newest row on the case, after reading the whole timeline to find it). Asking a question of a colleague from the case, or recording their answer, refreshes the timeline and triage score at once — they used to wait for the next poll. Running a playbook from the case says "queued — awaiting approval" or "started" from what the server answered, not from the cached playbook list. The **Activity Timeline shows the newest activity first** — it used to reverse the server's newest-first list and show the oldest 50, hiding a comment just added behind "Show more … older". **Settling a case always records a verdict**: Resolved and Closed in the status control open the disposition dialog, bulk Close asks for one disposition for the batch, and the API refuses a resolved or closed case that has none — the fastest ways to settle used to record no verdict, and the precision and tuning figures lost those cases. **Every edit is on the timeline**: priority, severity, SLA deadline, tags, title, category and the linked offense each write a row with the old and new value, Escalate writes an escalation row, and assignment rows name the analyst rather than printing a user id — only status, assignment and SLA breach used to be recorded. **Settling a case can settle its offense**: the Resolve dialog offers "also mark the linked offense resolved" (or a false positive, when that is the disposition) and the server does it in the same request, under the case's tenant, recording it on both timelines — the case PATCH never touched the offense before, so a false-positive case left its offense open in the queue. **A containment dispatched from the case is on the case**: Block / Isolate / Disable from the Artifacts panel writes a containment row with the action, the target and the outcome — a failed one included — and a containment that was carried out stops the "To containment" clock; the route used to record it in the SOAR log only, so the timeline and the tile said nothing ran. **One SLA clock**: a case created by hand gets its deadline from the tenant's SLA policy like an offense-created one (it used to get none, so it never reached SLA At Risk), and the offense page's countdown reads a deadline the server computes from that same policy instead of hard-coded 8/24/72-hour constants. **Every artifact pivots into Log Search**: each row of the case's Artifacts panel has a Search-logs button that carries the case (so a hit can be attached back to it), the Observables chips on both pages include the offense's artifacts and its source address, and the offense page's IOC list — cut to ten while its badge counted all — can show them all, with a search button per row |
+| **Cases** | Full incident management: evidence upload, activity timeline, offense linking; **auto-created** on high/critical offense escalation with SLA deadlines; linked Jira/ServiceNow tickets sync status both ways. Posting a comment returns **the comment you posted** — with two analysts commenting on the same case at once, the old handler answered the first with the second's comment (it returned the newest row on the case, after reading the whole timeline to find it). Asking a question of a colleague from the case, or recording their answer, refreshes the timeline and triage score at once — they used to wait for the next poll. Running a playbook from the case says "queued — awaiting approval" or "started" from what the server answered, not from the cached playbook list. The **Activity Timeline shows the newest activity first** — it used to reverse the server's newest-first list and show the oldest 50, hiding a comment just added behind "Show more … older". **Settling a case always records a verdict**: Resolved and Closed in the status control open the disposition dialog, bulk Close asks for one disposition for the batch, and the API refuses a resolved or closed case that has none — the fastest ways to settle used to record no verdict, and the precision and tuning figures lost those cases. **Every edit is on the timeline**: priority, severity, SLA deadline, tags, title, category and the linked offense each write a row with the old and new value, Escalate writes an escalation row, and assignment rows name the analyst rather than printing a user id — only status, assignment and SLA breach used to be recorded. **Settling a case can settle its offense**: the Resolve dialog offers "also mark the linked offense resolved" (or a false positive, when that is the disposition) and the server does it in the same request, under the case's tenant, recording it on both timelines — the case PATCH never touched the offense before, so a false-positive case left its offense open in the queue. **A containment dispatched from the case is on the case**: Block / Isolate / Disable from the Artifacts panel writes a containment row with the action, the target and the outcome — a failed one included — and a containment that was carried out stops the "To containment" clock; the route used to record it in the SOAR log only, so the timeline and the tile said nothing ran. **One SLA clock**: a case created by hand gets its deadline from the tenant's SLA policy like an offense-created one (it used to get none, so it never reached SLA At Risk), and the offense page's countdown reads a deadline the server computes from that same policy instead of hard-coded 8/24/72-hour constants. **Every artifact pivots into Log Search**: each row of the case's Artifacts panel has a Search-logs button that carries the case (so a hit can be attached back to it), the Observables chips on both pages include the offense's artifacts and its source address, and the offense page's IOC list — cut to ten while its badge counted all — can show them all, with a search button per row. **A case's comments are one thread**: one Comments card holds them and the box to add one, and the Activity Timeline lists everything else — comments used to be read in the timeline among status changes and written in a separate box, and a `note` posted through the API was shown apart from them; it is stored as a comment now, and the ones posted before are in the thread |
 | **Network Hierarchy** | Asset and network segment management, attack path visualization. Deleting one asset or segment no longer disables Delete on every other row until the request resolves. Saving an edited asset closes the dialog — it used to stay open retitled "Add Network Asset" with the edited values, so a second Save created a duplicate. The four headline tiles refresh on every segment or asset create, edit and CSV import. The **CSV import toast says what happened to the rows** — nothing imported is a refusal naming the failures, a partial import says "Imported N of T"; it used to read "Import Successful — Successfully imported 0 asset(s)" when every row failed. The **asset list searches and pages on the server** (name, hostname, IP, MAC, owner; segment filter) and reads "Showing N of M" — it used to receive the newest 1,000 assets and render every one, so a larger estate silently lost the rest |
 | **Attack Path Analysis** | Causality-engine chain discovery across offenses; **Discover Chains** refreshes both the path list and its estate-wide summary cards (Attack Paths, High Severity, Affected Nodes, Active Threats — separate, uncapped counts, kept in sync with the list on every run). The selected path's header shows the freshest copy after Causality Analysis, not the card that was clicked |
 | **Attack Chains** (`/attack-chains`) | Predicted multi-stage attack chains with kill-chain progress and per-chain details. **View** on a chain in the SOC Command Center opens that chain's details (`?chain=<id>`), not the unopened list; the details' offense button says "Browse Offenses" when no offense is linked, since linking a chain from there is not available yet. **Analyze** reports the active-chain count when the run completes, instead of "running" plus a three-second guess |
@@ -8889,17 +8957,19 @@ is honest — and the docs say so in the same words.
 | **Integrations** (`/integrations`) | Notification connectors — Slack, Teams, PagerDuty, Jira, Discord, Mattermost, and more; **Total/Active** tiles refresh on every create, edit, delete, or connectivity test — the only way a connector reaches "active" in the first place. **Test** and **Delete** are each scoped to the connector they were clicked on — testing one connector used to grey out testing every other one. **Test** says "not verified" when the transport has nothing to probe, instead of "connection verified" for a request that contacted nothing |
 | **Users** (`/users`) | Directory, role assignment, per-model/task AI access controls; **Total/Admins/Non-Admins/Active** tiles refresh on every create, edit, or delete — not just the table below them. The **Roles** page's Delete Role and the active-sessions table's Terminate are each scoped to the row they were clicked on — deleting one role, or ending one hijacked session during an incident, used to disable that same action for every other role or session until the request resolved. Saving an edited role or user closes its dialog — both used to stay open in Create mode, so a second Save created a duplicate. The Active Sessions tile refreshes when a session is terminated. The **Users directory searches every user on the server** (`GET /api/users?search=`) and pages through the rest with the count shown — the page used to fetch the first 1000 and filter them in the browser, so a directory above 1000 could not find the 1001st; the **Roles & Access page's User Management tab uses the same server search** |
 | **Tenants** (`/tenants`) | MSSP tenant management with per-tenant plan, quota and health. The health banner refreshes on every tenant create and edit |
+| **Tenant Overview** (`/tenants/overview`) | The MSSP estate as a graph and a table: parent tenants over their child tenants, each link's switches (all four in effect now: parent access, policy propagation, detection aggregation and parent-visible-to-child), counts, per tenant how many detection rules, suppression rules, saved searches, playbooks and parsers it propagates, inherits and opted out of (agent policies: not a tenant-level object, stated as such), and per child whether it aggregates to its parent and how many open offenses the parent currently sees from it. A superadmin sees and places every tenant; an administrator sees their own tenant and everything below it, never anything above |
 | **Billing** (`/billing`) | Plan, usage tiles and charts, invoices and a CSV export. The **period selector drives the usage figures** (Current Period is the last 30 days; Last Month, This Quarter and This Year are calendar windows) — it used to change nothing but the CSV filename — and the storage tile says it measures the log table on disk for all tenants |
 | **SLA Config** (`/sla-config`) | Per-severity response and resolution SLAs. The compliance metrics refresh when an SLA is saved, deleted or the list is refreshed — they are computed from the configs and used to lag by up to five minutes |
 | **Mobile App** (PWA) | Installable dashboard, offense queue, and on-device push for critical offenses; **Enable Offense Alerts** reports honestly — a subscription the server rejected (or never saved) shows an error instead of the green "enabled" banner an on-call analyst would otherwise trust, and one the server can no longer deliver to (its push signing key changed, or it dropped the endpoint) is shown as stale with a Re-enable action. The installer mints and carries the push key pair (`VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`) so alerts survive a restart. iPhones get a home-screen icon, a notch-safe layout, an Add-to-Home-Screen hint in Safari, and install steps that say to sign in inside the installed app (iOS keeps its session apart from Safari's). On a phone the app's screens render full-width without the desktop sidebar, the installed app opens on the phone dashboard, and tapping an offense alert opens that offense |
 | **Settings** | AI models, notification channels, API keys, retention policies, branding. **Agent Groups**' Delete and **IP Access Rules**' Activate/Deactivate and Delete are each scoped to the row they were clicked on, not every group or rule configured. **Deleting a notification channel asks first** |
-| **Branding** (`/branding`) | Per-tenant logo URL, primary/accent color pickers, custom CSS — changes apply instantly across the UI; admin-only |
+| **Branding** (`/branding`) | Per-tenant logo URL, name, primary/accent color pickers, custom CSS — changes apply instantly across the UI; admin-only. Co-branding: the **"Powered by ExSIEM"** mark at the foot of the sidebar always stays, and custom CSS that hides or covers it is removed at runtime with a banner telling admins why. The tenant's styles apply only inside the signed-in console — never on the sign-in page |
 | **Log Sources** (`/log-sources`) | Syslog/HEC/OTLP/agent receivers, plus the legacy BindPlane and Fluent Bit forwarders — which take a **secret in the `X-API-Key` header**, not a credential in the URL path (`POST /api/tenants/:id/forwarder-secret` mints one). **A tenant with no secret is refused by default**; a collector that cannot be reconfigured yet gets a dated exception of at most 90 days (`POST /api/tenants/:id/forwarder-legacy-window`), and upgrading grants existing tenants 30 days so no deployed collector stops mid-upgrade — see [docs/CONFIGURATION.md](docs/CONFIGURATION.md#legacy-forwarder-ingest). The **Total Sources / Active / Total Events** cards refresh on every create, edit, delete, enable/disable, test, poll, and bulk import — not just the table below them. Pause/resume, test, poll now, rotate token and delete are each scoped to the one source (or custom parser) they were clicked on — testing Source A used to grey out testing every OTHER source until A's call finished. "N custom parsers active" refreshes when a parser is created or deleted. The **source search runs on the server**, over name and description, so a source beyond the 500 the page loads is found |
 | **EDR Integrations** (`/edr-integrations`) | Pull-based collectors for CrowdStrike, SentinelOne, MS Defender, AWS Security Hub, Okta, GitHub Audit, Cloudflare — configurable poll interval, cursor-deduplication, live connectivity test. On-prem targets need `EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true`, which permits RFC1918 and never cloud metadata ([docs/CONFIGURATION.md](docs/CONFIGURATION.md)). **Poll now** is scoped to the connector it was clicked on, not every configured connector. **Editing a collector keeps its enabled switch as it was** — the edit used to send enabled:true and silently re-enable a collector that had been switched off |
 | **Asset Risk** | Per-asset 0–100 risk score: criticality weight × alert severity score × exposure multiplier; top-risk summary view; auto-refreshed every 15 min |
 | **Agents** | Native endpoint agent fleet: register, monitor heartbeat/health, push remote config, generate per-OS installers (deb/rpm/PowerShell/macOS); capability badges for FIM, SCA, inventory, dep-scan. **Revoke Access** is scoped to the agent it was clicked on — revoking one compromised host during an incident no longer disables revoking every other active agent until that first request finishes. **Revoke Access on a single agent asks first**, as the bulk revoke already did — it cannot be undone |
 | **Vulnerabilities** | Agent-inventory CVE findings via OSV.dev correlation across OS packages and application dependencies (npm/PyPI/Maven/Go/RubyGems/Packagist/crates.io/NuGet), plus missing Windows security updates mapped to their CVEs and CVSS scores via MSRC: severity/status/hostname + source-ecosystem filters, CVSS scores, fixed-in versions, OSV + NVD links, per-asset on-demand rescan, active→resolved lifecycle; PDF/CSV/JSON vulnerability report on demand or on a schedule. Clicking a CVE or package on the **Vulnerability Overview**'s "Most widespread CVEs" / "Most exposed packages" tables jumps here filtered to exactly that one, shown as a dismissible chip. The **report carries the CVE/package filter** (`q`) the findings list honours — a CVE-filtered view used to produce a whole-tenant report; the report now applies the same predicate, records it and names it in the narrative |
-| **Support** | Installation ID, registration status, support tier |
+| **Support** | Installation ID, registration status, support tier. Its **Report an Issue** / **Documentation & Setup Guide** buttons, and the Support Access page's **Documentation & setup guide**, go to the ExSIEM support site, [exsiem.com/support](https://exsiem.com/support) (`BRAND_SUPPORT_URL` in `shared/brand.ts`) — never the source repository, which is private during the beta and answers a 404 to anyone without access. A build with no support site shows no such link rather than a dead one |
+| **Storage Settings** (`/storage-settings`) | Storage buckets per role (hot, warm, cold, frozen, export…) on GCS, S3, Azure Blob, MinIO — or a **directory on this server** (Local). A local bucket needs no bucket name, and its directory may be left blank: ExSIEM then creates one of its own under the cold-storage directory (`COLD_STORAGE_PATH`, `/var/lib/exsiem/cold` on a default install), because an installed service can write only under `/var/lib/exsiem`, `/var/log/exsiem` and its install directory. **Save writes to the directory first**, and a directory the service cannot use is refused with the reason (permission, read-only file system, a file in the path) instead of being saved and failing on the first tiering run; **Test** performs the same write |
 
 ---
 
@@ -9085,8 +9155,165 @@ Docker, Kubernetes (API server/audit), AWS ECS, GitLab, GitHub Actions, Jenkins,
 | `create_ticket` | Create an offense or ticket |
 | `condition` | Evaluate condition and branch execution |
 | `wait` | Pause execution for a specified duration |
+| `ai_triage` | Ask the assigned AI model for a structured verdict on the trigger (true positive, false positive, or needs a human) with a confidence, and branch on it |
+| `ai_investigate` | Run the AI investigator read-only against the trigger and attach its report |
+| `ai_agent` | Have the AI harness run an autonomous agent for this run (a goal, a toolset, limits) on the model assigned to the `agent_run` task; it acts only with capabilities the step grants, inside an approval-gated playbook |
 
 Variable interpolation: use `{{triggerData.sourceIp}}`, `{{step_1_output.userId}}` in any config field.
+
+### AI triage inside a playbook
+
+`ai_triage` gathers what a triage analyst would pull for the triggering alert or
+offense (the record itself, the last 24 hours of logs around its source IP, user
+and host, local threat intelligence, BLADE anomalies and profile, MITRE ATT&CK
+matches) and asks the model assigned to the **triage** task on the AI Task
+Assignments page for one structured verdict. The step's output, also available
+as `{{triage.*}}`, carries `verdict` (`true_positive`, `false_positive`,
+`needs_human`), `confidence`, `severity`, `summary`, `reasoning`,
+`recommendedActions`, `indicators`, and the `decision` the playbook branches on:
+`auto_true_positive`, `auto_false_positive` or `human_review`. A confidence
+below the step's threshold (default 0.85, floor 0.5) is always `human_review`;
+it is never rounded up. With no model assigned to the task every verdict is
+`needs_human`, so playbooks keep running and nothing is auto-decided.
+
+**The AI decides; it never acts.** The step holds no capability to block,
+isolate or disable, the verdict changes nothing by itself, and the playbook's
+own containment steps keep their approval gate and protected-target list. That
+is the only shape in which a model that reads attacker-controlled log text
+belongs in a response playbook: the text can steer what the model says, and the
+engine, not the model, decides what runs on that. The model is told the
+evidence is data, not instructions, and the engine would ignore it if it were
+not. Every verdict is written to the security audit trail
+(`ai_triage_verdict`, with the model that produced it) and to the offense
+timeline when the trigger is an offense.
+
+```json
+[
+  { "name": "Triage with AI", "actionType": "ai_triage",
+    "actionConfig": { "confidenceThreshold": 0.9, "instructions": "Vulnerability scans from 10.9.0.0/16 run nightly and are expected." } },
+  { "name": "Confirmed?", "actionType": "condition",
+    "actionConfig": { "condition": "triage.decision == auto_true_positive", "trueAction": "continue", "falseAction": "skip_next" } },
+  { "name": "Block the source", "actionType": "block_ip",
+    "actionConfig": { "ip": "{{triggerData.sourceIp}}", "reason": "{{triage.summary}}" } },
+  { "name": "Tell the SOC", "actionType": "send_notification",
+    "actionConfig": { "channelName": "soc", "message": "AI triage: {{triage.verdict}} ({{triage.confidence}}) — {{triage.summary}}" } }
+]
+```
+
+`ai_investigate` runs the full AI investigator for the trigger with read-only
+actions and attaches its report to the step output (and `{{investigation.*}}`);
+a response action the planner names is recorded under `proposedActions`, not
+executed. Both steps are in the AI playbook generator's catalogue, so "triage
+this with AI and block only when it is confident" produces exactly the shape
+above. Both default to a longer step timeout (3 and 5 minutes) because a model
+call does not fit the engine's 30-second default.
+
+### Spawning an AI agent from a playbook
+
+`ai_agent` hands the AI harness a **goal**, a **toolset** and **limits**, and the
+harness runs an autonomous agent for this playbook run on the model assigned to
+the **agent_run** task: one tool call per turn, the result read back, the next
+call decided, until the agent finishes with a structured result or hits a limit.
+Every turn goes through the same provider call as every other AI feature, so the
+AI Task Assignments page decides which provider and model answers (Anthropic,
+OpenAI, a local Ollama, anything the harness speaks), per-user task ACLs apply
+when a user spawned the run, the tenant's monthly token budget is checked on
+every turn, and every turn is recorded as an inference event. The run adds its
+own caps: `maxSteps` (default 8, cap 25), `maxTokens` (default 40,000 estimated,
+cap 200,000) and `maxSeconds` (default 180, cap 600), and stops at the first one
+it hits, saying which. The protocol is plain JSON, so it needs no
+provider-specific tool-calling API and runs on a small local model.
+
+The tools are the AI investigator's actions. `"tools": "read_only"` (the
+default) offers every action that cannot change the world; `"all"` adds the
+side-effecting ones the step **grants**; a list is an allowlist. A grant
+(`block_ip`, `isolate_host`, `create_ticket`, `run_playbook`,
+`draft_response_playbook`) is honoured only inside a playbook that **requires
+approval**, so a human approved the run that lets an agent act; in any other
+playbook the grants are refused, recorded in the output, and the agent runs
+read-only. Each run is an agent instance in the
+[Agent Identity Service](docs/AGENT_IDENTITY_SERVICE.md): an Ed25519 key pair
+generated at spawn, every side-effecting call signed, attested and verified
+against the policy in force and the principal's recent behaviour, every allow and
+refusal recorded with signed provenance, the private key dropped when the run
+ends. Tool results reach the model as data under a system prompt that says so;
+whatever the model makes of them, the engine decides which tools exist, what was
+granted and when the run stops. The AI playbook generator forces approval on a
+playbook whose `ai_agent` step grants anything that can reach the estate.
+
+```json
+{ "name": "Work the offense", "actionType": "ai_agent",
+  "actionConfig": { "goal": "Establish whether {{triggerData.title}} is a real intrusion, what else the source touched, and what to do about it.",
+                    "tools": "all", "grant": ["create_ticket"], "maxSteps": 10, "maxSeconds": 240 } }
+```
+
+**Local models on GPU servers.** Nothing about an agent needs a cloud API. Add
+the GPU box under **Settings → AI Models** as an Ollama, vLLM or any
+OpenAI-compatible endpoint with its base URL (`http://gpu-box:11434`), or list it
+in `LOCAL_AI_ENDPOINTS` so discovery finds it, then assign that model to
+`agent_run` on AI Task Assignments: every agent turn goes there, and if the box
+is down the harness's self-healing escalates the turn to the next enabled model
+rather than losing the run. Because the protocol is plain JSON, any instruct
+model that holds a schema across many turns works; the harness's task policy for
+`agent_run` prefers a `gpu_medium` tier and treats `cpu_small` as below the
+floor, because a run is many tool-protocol turns over a growing context and a
+small CPU model rarely stays in protocol. A model that drifts is nudged once and
+the run then fails with the reason, never with a guess.
+
+The step's output (also `{{agent.*}}`) carries `status` (`completed`,
+`limit_reached`, `stopped`, `no_model`, `failed`), `stoppedBecause`, the
+`result` the agent finished with (`summary`, `verdict`, `findings`,
+`recommendedActions`, `data`), every step with its outcome (`ran`, `refused`,
+`failed`), the grants and the refused grants with their reasons, the model, the
+turns and the estimated tokens. The same runtime answers
+`POST /api/ai-agent/runs` for analysts, with grants bounded by the caller's role.
+
+### Connecting an external AI client over MCP
+
+ExSIEM is also a [Model Context Protocol](https://modelcontextprotocol.io) server,
+so an AI client you already run — Claude Desktop, an IDE agent, your own
+orchestration — can work your estate from where it sits. It connects to
+`POST /api/mcp` (Streamable HTTP, protocol `2025-06-18` or `2025-03-26`) with an
+ExSIEM **API key** as its bearer token and gets the AI investigator's actions as
+tools — `query_logs`, `exql_query`, `get_offense`, `list_alerts`, `enrich_ip`,
+`check_threat_intel`, `get_mitre_coverage` and the rest — scoped to the key's
+tenant and bounded by its role. Two tools are the harness's own:
+`exsiem_agent_run` hands a goal to ExSIEM's agent runtime, which runs it on the
+model **this tenant** assigned to `agent_run` (a local GPU box included), within
+the tenant's token budget, and returns the verdict, findings, steps and a
+`runId`; `exsiem_rate_run` records whether that conclusion was right, which feeds
+the feedback loop below. Viewers are refused, and a scoped key needs `use:ai`.
+
+By default no MCP tool changes the estate. `EXSIEM_MCP_SIDE_EFFECTS=on` offers
+the side-effecting actions (`block_ip`, `isolate_host`, `create_ticket`,
+`run_playbook`) to **admin** keys only, each marked destructive, and each call
+then goes the way an agent's would: the capability resolved against the role, a
+run identity minted for that one action, the gateway asked with a signed request,
+the decision recorded with signed provenance. `EXSIEM_MCP=off` closes the
+endpoint. Every result reaches the client as data, under server instructions that
+say so; a browser-borne request whose `Origin` is not this server is refused; and
+there is no server-initiated stream, so `GET /api/mcp` answers 405.
+
+```json
+{ "mcpServers": { "exsiem": {
+    "type": "http", "url": "https://siem.example.com/api/mcp",
+    "headers": { "Authorization": "Bearer exsiem_…" } } } }
+```
+
+### Telling the AI it was wrong
+
+Every AI decision a playbook makes can be rated where it is read. On **SOAR →
+Executions**, a finished run with an `ai_triage`, `ai_investigate` or `ai_agent`
+step shows **Review AI steps**: each step's verdict or summary with
+**Right / Partly / Wrong** and a note, recorded against that step (`subjectType`
+and `subjectId` on `POST /api/ai/harness/feedback`, which still takes an
+`inferenceEventId` for a single model call). An agent run spawned over the API or
+MCP is rated by its `runId` (`exsiem_rate_run`, or the same route with
+`subjectType: "agent_run"`). The ratings join the tenant's analyst feedback: the
+AI harness turns them into model-routing recommendations,
+`GET /api/ai/harness/feedback/stats` reports agreement per kind of decision
+(`bySubjectType`), and `GET /api/ai/harness/feedback/by-subject` returns what was
+said about a given run or step.
 
 ---
 
@@ -9396,7 +9623,7 @@ ExSIEM enforces a four-tier role hierarchy on both the backend (Express middlewa
 
 **The top bar's three offense indicators each open the queue they count.** The top-bar risk light is the **most severe active offense** — one critical in the queue reads HIGH RISK however many lows sit beside it, a high reads ELEVATED, and the light is a link into the queue narrowed to that severity (it used to average severity weights, so one critical among twenty lows read NOMINAL and each new low offense *lowered* the light). The bell counts **active offenses** and opens the active offense queue (it used to say "SIEM alerts" and open the unfiltered alert list). The sidebar's red badge counts **critical active offenses**, polls every minute, and opens the queue filtered to critical (it used to fold high in, never refresh, and open the unfiltered queue).
 
-**Sidebar navigation** is automatically filtered by role — analysts see only the pages their role can open; the `ENGINEERING · PLATFORM` section (users, tenants, billing, audit) disappears entirely for analysts and content developers because every item in it is admin-gated. Sections are organised by persona, in priority order: the `ANALYST` sections first (triage, hunt & search, intel & exposure — the queue is the first thing on screen, not a dashboard gallery), then `DASHBOARD HUB` (the hub plus every built-in dashboard), then `VULNERABILITIES` (the estate-wide overview first, then the findings table), then `AGENT HUB` (the live per-agent hub and every page about ExSIEM's own agents: enrolment, groups, identity, live query, health and the rules agents evaluate), then `CONTENT DEVELOPMENT` (rule and playbook authoring), then the `ENGINEERING` sections (data, platform), with `GENERAL` utilities last. A role-gated tab strip across the top of every dashboard page switches between dashboards without a trip back to the sidebar, and every sidebar section header is a collapse/expand toggle, remembered per browser. On a first visit the menu opens **already folded to the role's own work** — an analyst sees triage and hunt & search open and everything else as a one-click header, a content developer also sees content development open, an admin sees the whole menu — so the first shift starts on the queue rather than on a 48-item taxonomy; any fold you change is remembered from then on.
+**Sidebar navigation** is automatically filtered by role — analysts see only the pages their role can open; the `ENGINEERING · PLATFORM` section (users, tenants, billing, audit) disappears entirely for analysts and content developers because every item in it is admin-gated. **Quick actions** on the home page, the dashboard and the phone dashboard follow the same rule — a shortcut is shown only to a role its page admits, so none ends on "Access Restricted" — and Create Offense, Acknowledge Alert and Generate Report open the create dialog, the alerts still awaiting acknowledgement and the board report rather than just the page. Sections are organised by persona, in priority order: the `ANALYST` sections first (triage, hunt & search, intel & exposure — the queue is the first thing on screen, not a dashboard gallery), then `DASHBOARD HUB` (the hub plus every built-in dashboard), then `VULNERABILITIES` (the estate-wide overview first, then the findings table), then `AGENT HUB` (the live per-agent hub and every page about ExSIEM's own agents: enrolment, groups, identity, live query, health and the rules agents evaluate), then `CONTENT DEVELOPMENT` (rule and playbook authoring), then the `ENGINEERING` sections (data, platform), with `GENERAL` utilities last. Each section's pages are listed once, here: the Dashboard Hub, the Agent Hub and the Vulnerability Overview do not repeat them as a tab strip or a gallery of the same buttons. Every sidebar section header is a collapse/expand toggle, remembered per browser. On a first visit the menu opens **already folded to the role's own work** — an analyst sees triage and hunt & search open and everything else as a one-click header, a content developer also sees content development open, an admin sees the whole menu — so the first shift starts on the queue rather than on a 48-item taxonomy; any fold you change is remembered from then on.
 
 #### Users (`/api/users/...`)
 
@@ -9417,11 +9644,23 @@ ExSIEM enforces a four-tier role hierarchy on both the backend (Express middlewa
 | `PATCH` | `/api/tenants/:id` | Update tenant settings |
 | `GET` | `/api/tenants/:id` | Get tenant details |
 | `GET` | `/api/tenants/health` | Tenant health and ingestion metrics |
+| `GET` | `/api/tenant-hierarchy` | The caller's tenant estate (superadmin: every tenant; admin: home tenant and below) |
+| `GET` | `/api/tenant-hierarchy/switchable` | Home tenant + every tenant below it, for the switcher |
+| `PUT` / `DELETE` | `/api/tenant-hierarchy/:id/parent` | Place a tenant under a parent / make it top-level (superadmin) |
+| `PATCH` | `/api/tenant-hierarchy/:id/link` | Change a link's switches (superadmin, or an admin who manages that tenant) |
+| `POST` / `DELETE` | `/api/siem/correlation-rules/:id/opt-out` | A child tenant switches an inherited rule off for itself / back on (only where the parent allows it per rule) |
+| `GET` | `/api/siem/correlation-rules/:id/opt-outs` | The rule's owner: which child tenants opted out of it, by name |
 
 > **New tenants are usable immediately.** Creating a tenant seeds its built-in
 > Administrator / Analyst / Viewer roles (idempotent) plus default detection
 > rules, so `/api/roles` and RBAC work for the new tenant without a manual seed
 > step.
+
+#### Parent tenant scope
+
+A user whose home tenant is a **parent** in the tenant hierarchy may send `X-Selected-Tenant: <id>` for any tenant below it, with no grant row: their own role there when every link on the way down is `manage`, at most `analyst` when any is `triage`. A parent, a sibling or an unrelated tenant stays `403`, `?tenantId` stays rejected, and API keys never switch. Full rules: [docs/API.md → Tenant hierarchy](docs/API.md#tenant-hierarchy-parent-and-child-tenants).
+
+The same user may instead send `X-Tenant-Scope: aggregated` from their home tenant (no `X-Selected-Tenant`) to READ their own rows plus those of every tenant below whose links have *detection aggregation* on at every hop: `GET /api/offenses` and `/counts`, `/api/siem/alerts` and `/stats/summary`, `/api/cases` and `/stats/summary`, `/api/dashboard/metrics`, `/api/dashboard-stats`, `/api/system-status`, `/api/soc-command-center/overview`, and `POST /api/logs/ai-search` (which becomes a sweep over the set). Every row carries `tenantId` and `tenantName`; `?scopeTenant=<id>` narrows a list to one tenant of the set. A by-id route for a row in the set binds the request to that row's tenant with the access its links give. The header is `403` with a stable `error` code — never silently narrowed — when switched into a child, for an API key, or for a tenant with nothing aggregating to it. `GET /api/tenant-hierarchy/aggregation-scope` says what the set is. Details: [docs/API.md → Detection aggregation](docs/API.md#detection-aggregation-the-aggregated-tenant-view).
 
 #### Superadmin tenant scope
 
@@ -10204,6 +10443,10 @@ curl -X POST /api/iocs/quick-import \
 | `GET` | `/api/insights` | List AI-generated security insights |
 | `POST` | `/api/ai-analyst/investigate` | Ask AI to investigate an offense, IOC, or log pattern `{"type","id","question"}` |
 | `GET` | `/api/ai-analyst/actions` | List available AI analyst actions |
+| `POST` | `/api/ai-agent/runs` | Spawn an autonomous agent on the model assigned to `agent_run` `{"goal","tools","grantedActions","limits","instructions"}`; grants are bounded by your role and verified per call |
+| `POST` | `/api/mcp` | ExSIEM as an MCP server (Streamable HTTP, JSON-RPC 2.0): the investigator's actions as tools for an external AI client holding an API key, plus `exsiem_agent_run` and `exsiem_rate_run`; side-effecting tools only with `EXSIEM_MCP_SIDE_EFFECTS=on` and an admin key. `GET`/`DELETE` answer 405 |
+| `POST` | `/api/ai/harness/feedback` | Rate an AI decision `{"rating","notes"}` with either `inferenceEventId` or `subjectType` (`agent_run`\|`ai_triage`\|`ai_investigate`) + `subjectId` |
+| `GET` | `/api/ai/harness/feedback/by-subject` | The tenant's ratings of given runs or steps `?type=ai_triage&id=<executionId>:<stepIndex>,…` |
 | `GET` | `/api/ai-models` | List configured AI model endpoints |
 | `POST` | `/api/ai-models` | Add AI model `{"name","provider","baseUrl","apiKey","model"}` |
 | `GET` | `/api/ai-models/:id` | Get AI model config |
@@ -10718,10 +10961,10 @@ Windows hosts report the security updates the Windows Update Agent says are miss
 | `GET` | `/api/storage/usage` | Storage usage by tier (hot/warm/cold) |
 | `GET` | `/api/storage/buckets` | List configured S3/GCS/Azure buckets |
 | `GET` | `/api/storage/buckets/:id` | Get bucket details |
-| `POST` | `/api/storage/buckets` | Add bucket `{"name","provider":"s3\|gcs\|azure","config":{...}}` |
+| `POST` | `/api/storage/buckets` | Add bucket `{"name","storageBackend":"local\|gcs\|s3\|azure_blob\|minio","bucketName","basePath","role",…}`. Local: `bucketName` defaults to `name`, a blank `basePath` to a directory of its own under `COLD_STORAGE_PATH`, and a directory the service cannot write is a `400` with the reason |
 | `PATCH` | `/api/storage/buckets/:id` | Update bucket configuration |
 | `DELETE` | `/api/storage/buckets/:id` | Remove bucket |
-| `POST` | `/api/storage/buckets/:id/test` | Test bucket connectivity and permissions |
+| `POST` | `/api/storage/buckets/:id/test` | Test bucket connectivity and permissions (local: writes, reads back and removes a probe file in its directory) |
 | `GET` | `/api/storage-info` | Storage info summary for backups |
 
 #### Retention Policies (`/api/retention-policies/...`)
@@ -11375,9 +11618,10 @@ _Consolidated from commit history between v1.3.0 and v2.3.0 (intermediate versio
 - SLA wired automatically: critical → P1 due in 4h, high → P2 due in 24h; duplicate check prevents double-creation
 - Case ↔ SOAR linkage: playbook executions carry a `case_id` (resolved from the trigger entity at every insert point, alert → offense → case included), terminal outcomes are written to the case timeline as engine-only `playbook_run` activities, `GET /api/cases/:id/soar` lists a case's runs, and a `create_case` SOAR action opens the case from inside a playbook
 
-**MSSP White-Label Branding (Tier 2)**
-- Per-tenant logo, primary/accent CSS variables, and custom CSS injected at runtime via `/api/branding`
+**MSSP Co-Branding (Tier 2)**
+- Per-tenant logo, name, primary/accent CSS variables, and custom CSS applied at runtime via `/api/branding`
 - `/branding` settings page with live preview panel; Paintbrush nav entry for admins
+- The **"Powered by ExSIEM"** mark is not removable: it is rendered in the sidebar for every role, branded or not, and the browser checks it is really visible whenever the tenant CSS, the route, the window or the sidebar changes — CSS that hides it is removed. `POST /api/branding` refuses CSS that names the mark with a 400
 
 **Asset Risk Scoring Engine (Tier 2)**
 - Formula: `criticalityWeight × alertScore × exposureMultiplier`, normalized 0–100

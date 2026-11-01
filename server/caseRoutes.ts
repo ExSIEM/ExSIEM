@@ -1,10 +1,11 @@
-import { sql, and, eq, or, desc, count, notInArray } from "drizzle-orm";
+import { sql, and, eq, or, desc, count, notInArray, isNull, isNotNull, notLike } from "drizzle-orm";
 import {
   pgTable, text, varchar, timestamp, jsonb, integer, boolean, index,
 } from "drizzle-orm/pg-core";
 import { randomUUID } from "crypto";
 import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation, getEffectiveTenantId, auditLog, SecurityEvents, apiLimiter, uploadLimiter } from "./security";
+import { bindRequestToRowTenant, narrowScopeToParam, tenantScopeSql, tenantScopeWhere, withTenantNames } from "./tenantScope";
 import { db, withStartupDdlLock } from "./db";
 import { safeDate } from "./lib/dates";
 import { tenants, users, offenses, alerts, soarPlaybookExecutions, soarPlaybooks, slaConfigurations } from "@shared/schema";
@@ -367,6 +368,43 @@ async function logActivity(
 
 /** The timeline writer, for the ticket-sync module (notes about ticket movement). */
 export { logActivity as logCaseActivity };
+
+// ─── The case's ONE comment thread ────────────────────────────────────────────
+//
+// "Notes are the same as comments" (beta report). What people write on a case
+// lives in one place — case_activities rows of type "comment" — and the page
+// reads it as one Comments thread, apart from the history (GET /api/cases/:id
+// answers it as `comments`, oldest first). POST /:id/activities stores the old
+// name "note" as "comment" now; a "note" an API caller posted BEFORE that is a
+// person's words with no old/new value, so it belongs in the thread too. The
+// only other person-attributed, value-less "note" rows are the two this module
+// writes for its own events, under these prefixes — the writer and the reader
+// share them, so the thread cannot pick up "Case created: …" as a comment.
+// (ticket-sync's "note" rows always carry a new value; automation's have no
+// author.)
+export const CASE_CREATED_NOTE = "Case created: ";
+export const EVIDENCE_REMOVED_NOTE = "Evidence removed: ";
+/** The newest this many comments are answered, oldest first. */
+export const CASE_COMMENT_LIMIT = 500;
+
+export async function listCaseComments(caseId: string, tenantId: string) {
+  const rows = await db.select().from(caseActivities).where(and(
+    eq(caseActivities.caseId, caseId),
+    eq(caseActivities.tenantId, tenantId),
+    or(
+      eq(caseActivities.activityType, "comment"),
+      and(
+        eq(caseActivities.activityType, "note"),
+        isNotNull(caseActivities.performedBy),
+        isNull(caseActivities.oldValue),
+        isNull(caseActivities.newValue),
+        notLike(caseActivities.content, `${CASE_CREATED_NOTE}%`),
+        notLike(caseActivities.content, `${EVIDENCE_REMOVED_NOTE}%`),
+      ),
+    ),
+  )).orderBy(desc(caseActivities.createdAt), desc(caseActivities.id)).limit(CASE_COMMENT_LIMIT);
+  return rows.reverse();
+}
 
 // ─── Case status transitions: ONE path for every writer ──────────────────────
 //
@@ -890,6 +928,16 @@ export function registerCaseRoutes(app: any) {
     // other object — this helper kept the older "any superadmin, any tenant"
     // rule, so with Tenant C selected a case URL from Tenant B still opened,
     // edited, closed and took evidence.
+    // The aggregated view (tenant hierarchy, phase 3): a case of a tenant in the
+    // set binds the request to that tenant FIRST — req.tenantId becomes the
+    // row's, with the role the links give there — so the uniform check below
+    // admits it; a case outside the set is left to that check and is the same
+    // 404 as any other tenant's. A row the caller can see but may not act on
+    // this way (an admin-only route under a 'triage' link) is refused by name.
+    if (row && req.tenantScope && bindRequestToRowTenant(req, row.tenantId) === "refused") {
+      res.status(403).json({ error: "aggregation_triage_only", message: "The link to this tenant allows triage only: case actions there are limited to an analyst's." });
+      return null;
+    }
     const superadminReach = !!req.isSuperAdmin && (!!req.viewAllTenants || !req.tenantId);
     if (!row || (!superadminReach && (!row.tenantId || row.tenantId !== req.tenantId))) {
       res.status(404).json({ error: "Case not found" });
@@ -904,23 +952,27 @@ export function registerCaseRoutes(app: any) {
     try {
       const tenantId: string | null = getEffectiveTenantId(req);
       if (!tenantId) return res.status(400).json({ error: "tenantId required" });
+      // One tenant, or the aggregated set (tenant hierarchy, phase 3) — the
+      // same predicate the list below runs, so the cards and the queue agree.
+      if (!narrowScopeToParam(req, res)) return;
+      const tf = tenantScopeSql(req);
 
       const [statusRows, priorityRows, slaRow, totalRow] = await Promise.all([
         db.execute(sql`
           SELECT status, COUNT(*)::int AS cnt FROM cases
-          WHERE tenant_id = ${tenantId} GROUP BY status
+          WHERE ${tf} GROUP BY status
         `),
         db.execute(sql`
           SELECT priority, COUNT(*)::int AS cnt FROM cases
-          WHERE tenant_id = ${tenantId} GROUP BY priority
+          WHERE ${tf} GROUP BY priority
         `),
         db.execute(sql`
           SELECT COUNT(*)::int AS cnt FROM cases
-          WHERE tenant_id = ${tenantId}
+          WHERE ${tf}
             AND ${SLA_BREACHED_SQL}
         `),
         db.execute(sql`
-          SELECT COUNT(*)::int AS cnt FROM cases WHERE tenant_id = ${tenantId}
+          SELECT COUNT(*)::int AS cnt FROM cases WHERE ${tf}
         `),
       ]);
 
@@ -950,6 +1002,9 @@ export function registerCaseRoutes(app: any) {
     try {
       const tenantId = getEffectiveTenantId(req);
       if (!tenantId) return res.status(400).json({ error: "tenantId required" });
+      // The aggregated view (tenant hierarchy, phase 3) reads the parent's cases
+      // plus those of every tenant aggregating to it; ?scopeTenant narrows to one.
+      if (!narrowScopeToParam(req, res)) return;
       // `as Record<string,string>` is a CAST, not a guarantee: Express's qs parser
       // turns a repeated param (?search=a&search=b or search[]=) into an ARRAY, and
       // validateInput only sanitizes values that are already strings. Reaching
@@ -981,7 +1036,7 @@ export function registerCaseRoutes(app: any) {
       const limit = Math.min(Math.max(Number.isFinite(rawLimit) ? rawLimit : 100, 1), 200);
       const offset = Math.max(Number.isFinite(rawOffset) ? rawOffset : 0, 0);
 
-      const conditions: any[] = [eq(cases.tenantId, tenantId)];
+      const conditions: any[] = [tenantScopeWhere(req, cases.tenantId) ?? eq(cases.tenantId, tenantId)];
       if (status) conditions.push(eq(cases.status, status as any));
       if (priority) conditions.push(eq(cases.priority, priority as any));
       if (assignedTo) conditions.push(eq(cases.assignedTo, assignedTo));
@@ -1072,7 +1127,7 @@ export function registerCaseRoutes(app: any) {
               ON e.tenant_id = c.tenant_id
              AND (e.case_id = c.id
                   OR (c.offense_id IS NOT NULL AND e.trigger_entity_type = 'offense' AND e.trigger_entity_id = c.offense_id))
-            WHERE c.id IN (${idList}) AND c.tenant_id = ${tenantId}
+            WHERE c.id IN (${idList}) AND ${tenantScopeSql(req, sql`c.tenant_id`)}
             GROUP BY c.id
           `);
           const byCase = new Map<string, any>(
@@ -1094,7 +1149,8 @@ export function registerCaseRoutes(app: any) {
       // matched on — a hit inside a comment is invisible in a list of titles.
       if (queryText.length > 0) res.setHeader("X-Query-Text", encodeURIComponent(queryText.slice(0, 8).join("\u0001")));
 
-      res.json(withLiveSla);
+      // In the aggregated view every row names its tenant (id + name).
+      res.json(await withTenantNames(req, withLiveSla));
     } catch (error: any) {
       caseLog.error(`GET /api/cases failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to fetch cases" });
@@ -1276,7 +1332,7 @@ export function registerCaseRoutes(app: any) {
         await db.insert(cases).values(row);
       }
 
-      await logActivity(id, tenantId, "note", `Case created: ${title}`, userId);
+      await logActivity(id, tenantId, "note", `${CASE_CREATED_NOTE}${title}`, userId);
 
       // Score it before it is read back, so a case never appears in the queue
       // at 0 — the sweeper would fix it within the minute, but a brand-new
@@ -1381,7 +1437,13 @@ export function registerCaseRoutes(app: any) {
       // case (key, URL, last provider status, last sync) — never the raw payload.
       const ticketLinks = (await listTicketLinksForCase(tenantId, id)).map(publicTicketLink);
 
-      res.json({ ...refreshed[0], activities, evidence: evidenceWithFiles, ticketLinks });
+      // The Comments thread, read on its own: `activities` stops at the newest
+      // 200 of every kind, and a comment must not fall out of the thread
+      // because automation wrote 200 rows after it.
+      const comments = await listCaseComments(id, tenantId);
+
+      // + tenantName when opened from the aggregated view (tenant hierarchy, phase 3)
+      res.json((await withTenantNames(req, [{ ...refreshed[0], activities, comments, evidence: evidenceWithFiles, ticketLinks }]))[0]);
     } catch (error: any) {
       caseLog.error(`GET /api/cases/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to fetch case" });
@@ -1986,7 +2048,9 @@ export function registerCaseRoutes(app: any) {
       const cappedContent = String(content).slice(0, 10000);
 
       const VALID_ACTIVITY_TYPES = new Set(["comment", "status_change", "assignment", "evidence_added", "linked_offense", "sla_breach", "escalation", "note"]);
-      const resolvedType = activityType ?? "comment";
+      // "note" is the old name for the same thing — notes ARE comments — so a
+      // caller still sending it lands in the case's one Comments thread.
+      const resolvedType = activityType == null || activityType === "note" ? "comment" : activityType;
       if (!VALID_ACTIVITY_TYPES.has(resolvedType)) return res.status(400).json({ error: "Invalid activityType" });
 
       const c = await getCaseWithAccessCheck(req, res, id);
@@ -2213,7 +2277,7 @@ export function registerCaseRoutes(app: any) {
         .set({ evidenceCount: sql`GREATEST(${cases.evidenceCount} - 1, 0)`, updatedAt: new Date() })
         .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
 
-      await logActivity(id, tenantId, "note", `Evidence removed: ${ev[0].title}`, userId);
+      await logActivity(id, tenantId, "note", `${EVIDENCE_REMOVED_NOTE}${ev[0].title}`, userId);
 
       // Same factor, the other direction: removing evidence must be able to
       // lower the score, or a case only ever climbs.

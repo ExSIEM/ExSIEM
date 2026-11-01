@@ -32,9 +32,12 @@ import { useQueueCursor } from "@/hooks/use-queue-cursor";
 import { useAuth } from "@/hooks/useAuth";
 import { ShortcutsDialog, type Shortcut } from "@/components/ShortcutsDialog";
 import { decodeQueueState, encodeQueueState, syncQueueUrl, OFFENSE_QUEUE_SPEC } from "@/lib/queueUrlState";
+import { quickActionParam } from "@/lib/quickActions";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { formatDateTime, formatNumber } from "@/lib/clock";
+import { TenantBadge, TenantFacet } from "@/components/TenantScopeControls";
+import { useAggregatedView } from "@/lib/tenantScope";
 
 interface Offense {
   id: string;
@@ -54,6 +57,8 @@ interface Offense {
   relatedOffenses?: string[];
   mispTags?: string[];
   tenantId?: string;
+  /** The tenant's name — present on every row of the aggregated view (tenant hierarchy, phase 3). */
+  tenantName?: string;
   createdBy?: string;
   firstSeen: string;
   lastUpdated: string;
@@ -82,14 +87,20 @@ const OFFENSE_QUEUE_SHORTCUTS: ReadonlyArray<Shortcut> = [
 ];
 
 export default function OffensesPage() {
-  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   // The view lives in the URL (see cases.tsx): read once on mount, written
   // on every change, replacing the history entry rather than pushing one.
   const searchString = useSearch();
+  // `?new=1` is the phone dashboard's Create Offense: open the dialog, not
+  // just the list. The URL sync below rewrites the query, so a reload does not reopen it.
+  const [isCreateModalOpen, setIsCreateModalOpen] = useState(() => quickActionParam(searchString, "new") === "1");
   const [initialView] = useState(() => decodeQueueState(searchString, OFFENSE_QUEUE_SPEC));
   const [searchQuery, setSearchQuery] = useState(initialView.q);
   const [statusFilter, setStatusFilter] = useState(initialView.status);
   const [severityFilter, setSeverityFilter] = useState(initialView.severity);
+  // The aggregated view (tenant hierarchy, phase 3): one tenant of the set, or all of it ("").
+  const [tenantFilter, setTenantFilter] = useState("");
+  const { on: aggregated } = useAggregatedView();
+  const scopeTenant = aggregated ? tenantFilter : "";
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -224,13 +235,14 @@ export default function OffensesPage() {
   }, [searchQuery, statusFilter, severityFilter, offensePage]);
 
   const { data: offensesPage, isLoading, isError: offensesError } = useQuery<{ items: Offense[]; total: number }>({
-    queryKey: ["/api/offenses", "page", statusFilter, severityFilter, debouncedSearch, offensePage],
+    queryKey: ["/api/offenses", "page", statusFilter, severityFilter, debouncedSearch, offensePage, scopeTenant],
     queryFn: async () => {
       const params = new URLSearchParams();
       // The offenses page is active-only; "all" means "all active statuses".
       params.set("status", statusFilter === "all" ? "active" : statusFilter);
       if (severityFilter !== "all") params.set("severity", severityFilter);
       if (debouncedSearch) params.set("search", debouncedSearch);
+      if (scopeTenant) params.set("scopeTenant", scopeTenant); // one tenant of the aggregated set
       params.set("limit", String(OFFENSES_PAGE_SIZE));
       params.set("offset", String(offensePage * OFFENSES_PAGE_SIZE));
       const res = await apiRequest(`/api/offenses?${params.toString()}`, "GET");
@@ -259,6 +271,8 @@ export default function OffensesPage() {
   const { data: offenseCounts } = useQuery<{
     totalArtifacts?: number;
     byStatus?: { open: number; investigating: number; resolved: number; closed: number };
+    /** The aggregated view's per-tenant open counts (the tenant facet's numbers). */
+    byTenant?: Array<{ tenantId: string; tenantName: string; total: number; open: number }>;
   }>({
     queryKey: ["/api/offenses/counts"],
     refetchInterval: 30000,
@@ -550,6 +564,13 @@ export default function OffensesPage() {
                     </SelectContent>
                   </Select>
                 </div>
+                {/* The tenant facet of the aggregated view (tenant hierarchy, phase 3): renders only there. */}
+                <TenantFacet
+                  value={tenantFilter}
+                  onChange={(v) => { setTenantFilter(v); setOffensePage(0); }}
+                  counts={Object.fromEntries((offenseCounts?.byTenant ?? []).map((t) => [t.tenantId, t.open]))}
+                  testId="select-offense-tenant"
+                />
               </div>
             </CardContent>
           </Card>
@@ -724,6 +745,7 @@ export default function OffensesPage() {
                               #{String(offense.id).slice(0, 8)}
                             </span>
                           )}
+                          <TenantBadge tenantId={offense.tenantId} tenantName={offense.tenantName} />
                           <Badge
                             variant="outline"
                             className={getSeverityColor(offense.severity)}

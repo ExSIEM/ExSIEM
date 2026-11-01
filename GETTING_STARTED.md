@@ -85,6 +85,8 @@ cp .env.example .env
 #     own DNS name or LAN address when you are browsing on the box itself, so it
 #     never hands an agent a 127.0.0.1 that resolves to the endpoint — but the
 #     answer then depends on which interface it picks. Set it and it does not.
+#     Behind NAT or a load balancer it is also the only address that is not this
+#     host's own at which the server reads the certificate agent installers carry.
 # BACKUP_DIR=/var/lib/exsiem/backups   <- see step 3b; unset means backups fail at first use
 # TRUSTED_PROXY_HOPS=0  <- on THIS path nothing proxies for you: browsers reach Node
 #     directly on port 5000, and the template's default of 1 lets any of them forge
@@ -279,7 +281,8 @@ events from any sender that can reach it until `BEATS_SHARED_TOKEN`,
 `BEATS_TLS_CLIENT_CA` or `BEATS_REQUIRE_SOURCE_MATCH` is set. Install with
 `sudo bash install.sh --enable-beats`, or set `BEATS_ENABLED=true` together with one
 of those three and restart; an upgrade keeps whatever your `.env` already says.
-The settings are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md) under
+The installer opens 5044 in ufw only for `--enable-beats`; re-running it after you
+set `BEATS_ENABLED=false` closes the 5044 it opened. The settings are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md) under
 *Beats (Lumberjack) Receiver*.
 
 **REST API:**
@@ -429,6 +432,21 @@ Go to **AI Analyst** and type a natural language question:
 The AI analyst runs a multi-step investigation: it plans actions, queries your data, enriches indicators, and synthesizes a report.
 
 ---
+
+## Updating ExSIEM
+
+During the private beta the repository is private, so download the new release
+(**Code → Download ZIP** on the beta repository, or `git pull` in your clone) and
+run the update helper against it from the install directory:
+
+```bash
+cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main
+```
+
+It keeps `.env`, the database and your custom content, takes a rollback point
+first, and regenerates itself from the release it installs. Why it is started from
+the install directory, and what a rollback can restore, are in
+[DEPLOYMENT.md → Updating ExSIEM itself](DEPLOYMENT.md#updating-exsiem-itself).
 
 ## Troubleshooting
 

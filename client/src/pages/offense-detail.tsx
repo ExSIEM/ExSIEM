@@ -30,7 +30,8 @@ import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/useAuth";
 import { ShortcutsDialog, type Shortcut } from "@/components/ShortcutsDialog";
 import { extractObservablesFrom, logSearchHref } from "@/lib/observables";
-import { mergeOffenseFeed, type OffenseActivity } from "@/lib/offenseFeed";
+import { offenseCommentThread, offenseHistory, type OffenseActivity, type OffenseCommentRow } from "@/lib/commentThread";
+import { CommentThread } from "@/components/CommentThread";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { OffenseKillChain } from "@/components/OffenseKillChain";
@@ -93,6 +94,7 @@ import {
 } from "lucide-react";
 import { formatDateTime, formatTick, type ClockPreference } from "@/lib/clock";
 import { useClockPreference } from "@/hooks/useClockPreference";
+import { TenantBadge } from "@/components/TenantScopeControls";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -103,6 +105,9 @@ interface Offense {
   severity: string;
   status: string;
   category: string;
+  tenantId?: string;
+  /** The tenant's name — carried when the offense was opened from the aggregated view (tenant hierarchy, phase 3). */
+  tenantName?: string;
   source: string;
   assignedTo?: string;
   riskScore: number;
@@ -149,15 +154,6 @@ interface LogEntry {
   message: string;
   category: string;
   threatScore: number;
-}
-
-interface NoteEntry {
-  id: string;
-  content: string;
-  authorId?: string;
-  authorName?: string;
-  createdAt: string;
-  noteType?: string;
 }
 
 
@@ -1540,132 +1536,86 @@ export function LinkedCaseButton({ offense, actionRef }: {
   );
 }
 
-// ─── Case Activity Feed ───────────────────────────────────────────────────────
+// ─── Comments + History ───────────────────────────────────────────────────────
+//
+// What people wrote on the offense and what happened to it are two lists, so a
+// comment is shown once and a status change never reads as something someone
+// wrote. The comments are offense_notes rows ("notes" in the schema and the
+// API) — on the page they are Comments, the one thread every analyst page
+// shows: notes are the same as comments. client/src/lib/commentThread.ts
+// decides which row goes where.
 
-function getInitials(name?: string): string {
-  if (!name) return "??";
-  return name
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((w) => w[0]?.toUpperCase() || "")
-    .join("");
-}
-
-const noteTypeColor: Record<string, string> = {
-  note: "bg-blue-900/50 text-blue-300 border-blue-800",
-  comment: "bg-muted text-foreground/80 border-border",
-  action: "bg-green-900/50 text-green-300 border-green-800",
-  escalation: "bg-red-900/50 text-red-300 border-red-800",
-  status_change: "bg-purple-900/50 text-purple-300 border-purple-800",
+const historyTypeColor: Record<string, string> = {
   status_changed: "bg-purple-900/50 text-purple-300 border-purple-800",
   assigned: "bg-green-900/50 text-green-300 border-green-800",
   updated: "bg-amber-900/50 text-amber-300 border-amber-800",
+  comment_added: "bg-blue-900/50 text-blue-300 border-blue-800",
 };
 
-function CaseActivityFeed({ offenseId, notes, activities = [], userLabel }: {
-  offenseId: string; notes: NoteEntry[]; activities?: OffenseActivity[]; userLabel?: (uid?: string | null) => string;
-}) {
-  const feed = mergeOffenseFeed(notes, activities, userLabel);
-  const [showInput, setShowInput] = useState(false);
-  const [noteText, setNoteText] = useState("");
+function OffenseComments({ offenseId, notes }: { offenseId: string; notes: OffenseCommentRow[] }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const addNote = useMutation({
-    mutationFn: () =>
-      apiJson(`/api/offenses/${offenseId}/notes`, "POST", { content: noteText, noteType: "general" }),
+  const addComment = useMutation({
+    mutationFn: (content: string) =>
+      apiJson(`/api/offenses/${offenseId}/notes`, "POST", { content, noteType: "general" }),
     onSuccess: () => {
-      // Refresh the notes list — the parent fetches it under this key and passes it
-      // in as a prop, so without invalidation a new note didn't appear until reload.
-      queryClient.invalidateQueries({ queryKey: [`/api/offenses/${offenseId}/notes`] });
-      setNoteText("");
-      setShowInput(false);
+      // The parent fetches the thread under this key and passes it in as a
+      // prop, so without invalidation a new comment didn't appear until reload.
+      void queryClient.invalidateQueries({ queryKey: [`/api/offenses/${offenseId}/notes`] });
     },
     onError: (error: any) => {
-      toast({ title: "Error", description: error?.message || "Failed to add note", variant: "destructive" });
+      toast({ title: "Could not add the comment", description: error?.message || "Operation failed", variant: "destructive" });
     },
   });
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <p className="text-sm font-medium text-foreground/80">
-          {feed.length} {feed.length === 1 ? "entry" : "entries"}
-        </p>
-        <Button
-          size="sm"
-          onClick={() => setShowInput(!showInput)}
-          className="bg-blue-700 hover:bg-blue-600 text-zinc-50 text-xs"
-        >
-          <Plus className="h-3 w-3 mr-1" />
-          Add Note
-        </Button>
-      </div>
+    <CommentThread
+      comments={offenseCommentThread(notes)}
+      onAdd={(content) => addComment.mutateAsync(content)}
+      isPosting={addComment.isPending}
+      titleClassName="text-sm text-foreground/90"
+    />
+  );
+}
 
-      {showInput && (
-        <div className="bg-muted border border-border rounded-lg p-3 space-y-2">
-          <Textarea
-            value={noteText}
-            onChange={(e) => setNoteText(e.target.value)}
-            placeholder="Enter investigation note..."
-            className="bg-card border-border text-foreground/90 text-sm resize-none"
-            rows={3}
-          />
-          <div className="flex justify-end gap-2">
-            <Button variant="ghost" size="sm" onClick={() => setShowInput(false)} className="text-muted-foreground text-xs">
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => addNote.mutate()}
-              disabled={!noteText.trim() || addNote.isPending}
-              className="bg-blue-700 hover:bg-blue-600 text-zinc-50 text-xs"
-            >
-              {addNote.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : "Submit"}
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {feed.length === 0 ? (
-        <div className="py-10 text-center text-muted-foreground">
-          <FileText className="h-10 w-10 mx-auto mb-3 opacity-40" />
-          <p className="text-sm font-medium">No activity yet</p>
-          <p className="text-xs mt-1">Add notes or perform actions to build the activity feed</p>
-        </div>
+function OffenseHistory({ activities, userLabel }: {
+  activities: OffenseActivity[]; userLabel?: (uid?: string | null) => string;
+}) {
+  const history = offenseHistory(activities, userLabel);
+  return (
+    <section className="space-y-3" aria-label="History" data-testid="offense-history">
+      <h3 className="flex items-center gap-2 text-sm font-semibold text-foreground/90">
+        <Activity className="h-4 w-4 text-purple-400" />
+        History
+        <span className="text-xs font-normal text-muted-foreground">{history.length}</span>
+      </h3>
+      {history.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No status, severity or owner change yet.</p>
       ) : (
         <ScrollArea className="h-[320px]">
-          <div className="space-y-4 pr-2">
-            {feed.map((entry) => (
-                <div key={entry.id} className="flex gap-3" data-testid={`feed-${entry.kind}`}>
-                  <div className={`flex-shrink-0 w-8 h-8 rounded-full flex items-center justify-center ${entry.kind === "activity" ? "bg-muted border border-border" : "bg-gradient-to-br from-blue-600 to-purple-600"}`}>
-                    {entry.kind === "activity"
-                      ? <Activity className="h-4 w-4 text-muted-foreground" />
-                      : <span className="text-xs font-bold text-foreground">{getInitials(entry.author)}</span>}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 mb-1">
-                      <span className="text-xs font-medium text-foreground/80">{entry.author || "System"}</span>
-                      {entry.type && (
-                        <Badge
-                          variant="outline"
-                          className={`text-xs px-1 py-0 ${noteTypeColor[entry.type] || noteTypeColor.comment}`}
-                        >
-                          {entry.type.replace(/_/g, " ")}
-                        </Badge>
-                      )}
-                      <span className="text-xs text-muted-foreground ml-auto">{timeAgo(entry.createdAt)}</span>
-                    </div>
-                    <p className="text-sm text-foreground/80 leading-relaxed bg-muted/40 border border-border/60 rounded-lg p-2.5">
-                      {entry.content}
-                    </p>
-                  </div>
+          <div className="space-y-3 pr-2">
+            {history.map((entry) => (
+              <div key={entry.id} className="flex gap-3" data-testid="history-entry">
+                <div className="flex-shrink-0 w-8 h-8 rounded-full flex items-center justify-center bg-muted border border-border">
+                  <Activity className="h-4 w-4 text-muted-foreground" />
                 </div>
-              ))}
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="text-xs font-medium text-foreground/80">{entry.author}</span>
+                    <Badge variant="outline" className={`text-xs px-1 py-0 ${historyTypeColor[entry.type] ?? "bg-muted text-foreground/80 border-border"}`}>
+                      {entry.label}
+                    </Badge>
+                    <span className="text-xs text-muted-foreground ml-auto">{timeAgo(entry.createdAt)}</span>
+                  </div>
+                  <p className="text-sm text-foreground/80">{entry.content}</p>
+                </div>
+              </div>
+            ))}
           </div>
         </ScrollArea>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -2034,9 +1984,9 @@ export default function OffenseDetail() {
     refetchInterval: OFFENSE_PAGE_POLL_MS,
   });
 
-  const { data: notes = [] } = useQuery<NoteEntry[]>({
+  const { data: notes = [] } = useQuery<OffenseCommentRow[]>({
     queryKey: [`/api/offenses/${id}/notes`],
-    queryFn: () => apiJson<NoteEntry[]>(`/api/offenses/${id}/notes`),
+    queryFn: () => apiJson<OffenseCommentRow[]>(`/api/offenses/${id}/notes`),
     enabled: !!id,
     refetchInterval: OFFENSE_PAGE_POLL_MS,
   });
@@ -2148,7 +2098,7 @@ export default function OffenseDetail() {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       const tag = t?.tagName?.toLowerCase();
-      // Never steal a keystroke from something being typed into — the note box,
+      // Never steal a keystroke from something being typed into — the comment box,
       // the assignee picker, a dialog.
       if (tag === "input" || tag === "textarea" || tag === "select" || t?.isContentEditable) return;
       // Every dialog this page can open. A key pressed with focus on a dialog's
@@ -2301,6 +2251,7 @@ export default function OffenseDetail() {
                 <h1 className="font-bold text-foreground truncate text-base leading-tight">
                   {offense.title}
                 </h1>
+                <TenantBadge tenantId={offense.tenantId} tenantName={offense.tenantName} className="flex-shrink-0 text-xs" />
                 <Badge className={`flex-shrink-0 text-xs ${getSeverityBadge(offense.severity)}`}>
                   {offense.severity?.toUpperCase()}
                 </Badge>
@@ -2660,18 +2611,19 @@ export default function OffenseDetail() {
             </Card>
           </div>
 
-          {/* ── Case Activity Feed ──────────────────────────────────────────── */}
-          <Card className="bg-card border-border">
-            <CardHeader className="pb-2 pt-4 px-4">
-              <CardTitle className="text-sm font-semibold text-foreground/90 flex items-center gap-2">
-                <FileText className="h-4 w-4 text-purple-400" />
-                Case Activity Feed
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="px-4 pb-4">
-              <CaseActivityFeed offenseId={id!} notes={notes} activities={offenseActivities} userLabel={userLabel} />
-            </CardContent>
-          </Card>
+          {/* ── Comments + History ──────────────────────────────────────────── */}
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            <Card className="bg-card border-border">
+              <CardContent className="p-4">
+                <OffenseComments offenseId={id!} notes={notes} />
+              </CardContent>
+            </Card>
+            <Card className="bg-card border-border">
+              <CardContent className="p-4">
+                <OffenseHistory activities={offenseActivities} userLabel={userLabel} />
+              </CardContent>
+            </Card>
+          </div>
 
           {/* ── Related Offenses ─────────────────────────────────────────────── */}
           {offense.relatedOffenses && offense.relatedOffenses.length > 0 && (

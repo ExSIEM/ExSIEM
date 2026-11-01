@@ -71,14 +71,38 @@ export const ACTION_SURFACE: Record<string, ExecutionSurface> = {
   tag_entity: "local",
   set_variable: "local",
   wait: "local",
+  // The AI steps ask the tenant's ASSIGNED model and write their verdict to the
+  // run, the audit trail and the offense timeline — this install's own data.
+  // Which endpoint answers is the AI harness's decision (its assignment, ACL
+  // and budget), the same path every other AI feature in the product takes,
+  // not a third-party system this playbook reaches for on its own.
+  ai_triage: "local",
+  ai_investigate: "local",
+  // The agent step's REAL surface is config-aware (surfaceOf below): read-only
+  // is local; a grant that can reach the estate makes it containment. This
+  // entry is what a caller that has no config to show gets, and the coverage
+  // gate's proof that the action was classified at all.
+  ai_agent: "local",
 };
+
+/** Capabilities an ai_agent step may grant that reach the estate. run_playbook can run anything, so it counts. */
+export const AGENT_CONTAINMENT_GRANTS: ReadonlySet<string> = new Set(["block_ip", "isolate_host", "run_playbook"]);
+
+/** The grants an ai_agent step's config asks for, as written (array or comma string). */
+export function agentGrantsOf(config: Record<string, any> | null | undefined): string[] {
+  const raw = config?.grant ?? config?.grantedActions ?? config?.capabilities;
+  const list: unknown[] = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(",") : [];
+  return [...new Set(list.map((x) => String(x).trim()).filter(Boolean))];
+}
 
 /**
  * Fail CLOSED. An action nobody classified is treated as the most restricted
  * surface, so adding an action to the engine without touching this file makes it
  * unavailable under a restrictive policy rather than silently permitted by it.
  */
-export function surfaceOf(actionType: string): ExecutionSurface {
+export function surfaceOf(actionType: string, config?: Record<string, any> | null): ExecutionSurface {
+  // An agent's reach is what it was GRANTED, not a fixed class.
+  if (actionType === "ai_agent") return agentGrantsOf(config).some((g) => AGENT_CONTAINMENT_GRANTS.has(g)) ? "containment" : "local";
   return ACTION_SURFACE[actionType] ?? "external_integration";
 }
 
@@ -95,8 +119,8 @@ export const RESTRICTIVE_POLICY: ExecutionPolicy = {
   allowExternalActions: false, allowNotifications: false, allowContainmentActions: false,
 };
 
-export function isActionAllowed(actionType: string, policy: ExecutionPolicy): boolean {
-  switch (surfaceOf(actionType)) {
+export function isActionAllowed(actionType: string, policy: ExecutionPolicy, config?: Record<string, any> | null): boolean {
+  switch (surfaceOf(actionType, config)) {
     case "local": return true;
     case "external_notification": return policy.allowNotifications;
     case "external_integration": return policy.allowExternalActions;
@@ -105,8 +129,8 @@ export function isActionAllowed(actionType: string, policy: ExecutionPolicy): bo
 }
 
 /** Why a surface is refused, in words an analyst can act on. */
-export function refusalReason(actionType: string): string {
-  switch (surfaceOf(actionType)) {
+export function refusalReason(actionType: string, config?: Record<string, any> | null): string {
+  switch (surfaceOf(actionType, config)) {
     case "external_notification": return "notifications are disallowed by the requested execution policy";
     case "external_integration": return "external actions are disallowed by the requested execution policy";
     case "containment": return "containment actions are disallowed by the requested execution policy";
@@ -268,15 +292,15 @@ export interface DroppedAction { name: string; actionType: string; surface: Exec
  * so the caller can tell the analyst instead of quietly shipping a shorter
  * playbook than the model wrote.
  */
-export function applyExecutionPolicy<T extends { name?: string; actionType: string }>(
+export function applyExecutionPolicy<T extends { name?: string; actionType: string; actionConfig?: Record<string, any> | null }>(
   steps: T[],
   policy: ExecutionPolicy,
 ): { steps: T[]; dropped: DroppedAction[] } {
   const kept: T[] = [];
   const dropped: DroppedAction[] = [];
   for (const s of steps) {
-    if (isActionAllowed(s.actionType, policy)) kept.push(s);
-    else dropped.push({ name: s.name ?? s.actionType, actionType: s.actionType, surface: surfaceOf(s.actionType), reason: refusalReason(s.actionType) });
+    if (isActionAllowed(s.actionType, policy, s.actionConfig)) kept.push(s);
+    else dropped.push({ name: s.name ?? s.actionType, actionType: s.actionType, surface: surfaceOf(s.actionType, s.actionConfig), reason: refusalReason(s.actionType, s.actionConfig) });
   }
   return { steps: kept, dropped };
 }

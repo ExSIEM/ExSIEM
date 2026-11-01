@@ -129,6 +129,12 @@ async function main() {
       const r = await execute({ actionType: "block_ip", target: "10.0.0.9", offenseId: offenseA, caseId: caseA });
       ok(r.status === 201 || r.status === 502, `the route dispatches and answers 201 (effected) or 502 (nothing could carry it out)  [${r.status}]`);
       ok(typeof r.body?.result === "string" && r.body.result.length > 0, "…and answers `result` — the field the panel now reads");
+      // A 502 reaches the client's error path, which takes the reason from
+      // `result` when status is "failed" (client/src/lib/queryClient.ts). It must
+      // not move to message/error: production's errorSanitizer replaces a 5xx
+      // body whose message runs past 120 characters (tests/quick-actions-work).
+      ok(r.status === 201 || (r.body?.status === "failed" && r.body?.message === undefined && r.body?.error === undefined),
+        `…and a 502 says failed with its reason in \`result\` alone  [${r.status} ${Object.keys(r.body ?? {}).join(",")}]`);
       const a = await rows(caseA);
       const c = a.filter((x) => x.activity_type === "containment");
       ok(c.length === 1, `one containment row on the case  [${c.length}]`);

@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1400.0 · 1184 endpoints · generated from the live route table.
+> Version 2.1401.0 · 1213 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -15,6 +15,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 > | `fallbackReason` | `"query-rewrite"` (a strict predicate matched zero; keyword evidence is shown) or `"indexing-lag"`. |
 > | `aggregateFallbackEvidence` | For an AGGREGATE query the executed result is kept intact and the evidence-store control is attached **here**, separately — never folded into the aggregate. |
 > | `exqlQuery`, `queryOrigin`, `warnings` | The query actually executed, how it was derived (`ai`/`heuristic`), and anything ignored. |
+> | `completeness` | The multi-tier receipt: `partial` (a tier failed or was not read, or rows could not be evaluated — not the whole answer), `totalIsLowerBound` (read the count as "at least N"), `degraded` (the tiers that did not answer, and why), `tiers`, `reason`. A sweep carries one per tenant and a rolled-up one, which is also partial when tenants were not searched (time budget — named in `notSearched`; each such `tenantCounts[i].status` is `"not-searched"` and its count means no result, not zero). `null` for a source with no tiers. |
 
 > A consumer that needs strict predicate semantics must treat `reliability !== "direct"` as **zero direct matches** and present the rows as evidence, the way the Log Search UI does (it renders "the executed query matched 0 events directly" and labels the count "Evidence-Store Matches"). Reporting a fallback row as a field-filter hit is a client bug, not a server one.
 
@@ -26,8 +27,8 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [agent-groups](#agent-groups) (4)
 - [agent-version](#agent-version) (1)
 - [agents](#agents) (48)
-- [ai](#ai) (20)
-- [ai-agent](#ai-agent) (7)
+- [ai](#ai) (21)
+- [ai-agent](#ai-agent) (8)
 - [ai-analyses](#ai-analyses) (2)
 - [ai-analyst](#ai-analyst) (2)
 - [ai-cache-stats](#ai-cache-stats) (1)
@@ -65,7 +66,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [credential-breaches](#credential-breaches) (4)
 - [credential-monitoring](#credential-monitoring) (6)
 - [custom-dashboards](#custom-dashboards) (13)
-- [custom-parsers](#custom-parsers) (8)
+- [custom-parsers](#custom-parsers) (11)
 - [dark-web](#dark-web) (1)
 - [dark-web-mentions](#dark-web-mentions) (4)
 - [dashboard](#dashboard) (3)
@@ -118,8 +119,9 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [log-pipeline-rules](#log-pipeline-rules) (4)
 - [log-search](#log-search) (1)
 - [log-sources](#log-sources) (2)
-- [logs](#logs) (24)
+- [logs](#logs) (25)
 - [maintenance-alerts](#maintenance-alerts) (5)
+- [mcp](#mcp) (3)
 - [me](#me) (3)
 - [meta](#meta) (2)
 - [metrics](#metrics) (4)
@@ -154,15 +156,15 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [response](#response) (5)
 - [retention-policies](#retention-policies) (8)
 - [roles](#roles) (5)
-- [saved-searches](#saved-searches) (8)
+- [saved-searches](#saved-searches) (11)
 - [scheduled-reports](#scheduled-reports) (6)
 - [scim](#scim) (3)
 - [security](#security) (17)
 - [security-brief](#security-brief) (1)
 - [security-logs](#security-logs) (1)
 - [setup](#setup) (3)
-- [siem](#siem) (123)
-- [soar](#soar) (28)
+- [siem](#siem) (129)
+- [soar](#soar) (31)
 - [soc](#soc) (23)
 - [soc-command-center](#soc-command-center) (1)
 - [soc-metrics](#soc-metrics) (7)
@@ -178,6 +180,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [system-security](#system-security) (5)
 - [system-settings](#system-settings) (1)
 - [system-status](#system-status) (1)
+- [tenant-hierarchy](#tenant-hierarchy) (8)
 - [tenants](#tenants) (11)
 - [themes](#themes) (5)
 - [threat-actors](#threat-actors) (3)
@@ -303,6 +306,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/ai/discover-local` | List discover locals |
 | `GET` | `/api/ai/harness/config` | Get config config |
 | `POST` | `/api/ai/harness/feedback` | Feedback feedback |
+| `GET` | `/api/ai/harness/feedback/by-subject` | This tenant's analyst ratings of the given agent runs or AI playbook steps (`type` of agent_run | ai_triage | ai_investigate, `id` comma-separated: a runId, or <executionId>:<stepIndex>), newest first |
 | `GET` | `/api/ai/harness/feedback/stats` | Get stat stat |
 | `GET` | `/api/ai/harness/hardware` | Get hardware hardware |
 | `GET` | `/api/ai/harness/inferences` | Get inference inference |
@@ -331,6 +335,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/ai-agent/revocations` | List revocations |
 | `POST` | `/api/ai-agent/revocations` | Create revocation |
 | `DELETE` | `/api/ai-agent/revocations/:id` | Delete revocation by id |
+| `POST` | `/api/ai-agent/runs` | Create run |
 
 ## ai-analyses
 
@@ -586,10 +591,10 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/cases` | List cases |
 | `POST` | `/api/cases` | Create case |
 | `DELETE` | `/api/cases/:id` | Delete case by id |
-| `GET` | `/api/cases/:id` | Get case by id |
+| `GET` | `/api/cases/:id` | One case with its timeline (`activities`, the newest 200 of every kind), its Comments thread (`comments`, oldest first), evidence and linked tickets |
 | `PATCH` | `/api/cases/:id` | Update case |
-| `GET` | `/api/cases/:id/activities` | Get activitie activitie |
-| `POST` | `/api/cases/:id/activities` | Activitie activitie |
+| `GET` | `/api/cases/:id/activities` | The case's whole timeline, newest first (max 500), comments included |
+| `POST` | `/api/cases/:id/activities` | Add a comment to the case ({ content }); activityType defaults to "comment", and "note" — the old name for the same thing — is stored as "comment" |
 | `POST` | `/api/cases/:id/ai-summary` | Ai summary ai summary |
 | `POST` | `/api/cases/:id/assign` | Assign assign |
 | `GET` | `/api/cases/:id/attachments` | Get attachment attachment |
@@ -746,6 +751,9 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `DELETE` | `/api/custom-parsers/:id` | Delete custom parser by id |
 | `GET` | `/api/custom-parsers/:id` | Get custom parser by id |
 | `PATCH` | `/api/custom-parsers/:id` | Update custom parser |
+| `DELETE` | `/api/custom-parsers/:id/opt-out` | Undo a child tenant's opt-out of an inherited custom parser (content_developer+); answers changed:false when there was none. Audited |
+| `POST` | `/api/custom-parsers/:id/opt-out` | A child tenant switches an inherited custom parser off for ITSELF (content_developer+): 403 child_may_not_disable until the owner allows it, 404 while the links keep it hidden, 400 on the tenant's own parser. The parser set is rebuilt at once on this worker, within a minute elsewhere. Audited |
+| `GET` | `/api/custom-parsers/:id/opt-outs` | For the parser's OWNER: which child tenants opted out of it, by name, when, by whom and why. For a child that may see it: its own opt-out only |
 | `POST` | `/api/custom-parsers/ai-generate` | Create ai generate |
 | `GET` | `/api/custom-parsers/stats` | List stats |
 | `POST` | `/api/custom-parsers/test` | Create test |
@@ -1262,6 +1270,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/logs/search` | Create search |
 | `GET` | `/api/logs/statistics` | List statistics |
 | `GET` | `/api/logs/suggest` | List suggests |
+| `GET` | `/api/logs/sweep-capacity` | How many tenants one Log Search sweep may name on this deployment (20 per data node: this server, online data nodes, ClickHouse — or SWEEP_MAX_TENANTS), how it was computed, and the sweep's concurrency and time budget |
 | `POST` | `/api/logs/verify-integrity` | Create verify integrity |
 
 ## maintenance-alerts
@@ -1273,6 +1282,14 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/maintenance-alerts/config` | List configs |
 | `PUT` | `/api/maintenance-alerts/config/:key` | Update config |
 | `POST` | `/api/maintenance-alerts/run` | Create run |
+
+## mcp
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `DELETE` | `/api/mcp` | Always 405: this MCP server keeps no session to end — every POST stands alone |
+| `GET` | `/api/mcp` | Always 405: this MCP server offers no server-initiated stream — speak to it over POST |
+| `POST` | `/api/mcp` | ExSIEM as a Model Context Protocol server (Streamable HTTP, JSON-RPC 2.0): initialize, ping, tools/list and tools/call for an external AI client holding an API key — the AI investigator's read-only actions as tools, `exsiem_agent_run` (an agent on the model this tenant assigned to agent_run) and `exsiem_rate_run`; side-effecting actions only with EXSIEM_MCP_SIDE_EFFECTS=on and an admin key, each verified and recorded |
 
 ## me
 
@@ -1467,8 +1484,8 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/offenses/:offenseId/attachments` | Get attachment attachment |
 | `GET` | `/api/offenses/:offenseId/kill-chain` | Get kill chain kill chain |
 | `GET` | `/api/offenses/:offenseId/logs` | Get log log |
-| `GET` | `/api/offenses/:offenseId/notes` | Get note note |
-| `POST` | `/api/offenses/:offenseId/notes` | Note note |
+| `GET` | `/api/offenses/:offenseId/notes` | The offense's comments (stored as offense notes), newest first, each with its author's name |
+| `POST` | `/api/offenses/:offenseId/notes` | Add a comment to the offense (stored as an offense note): content, optional title, noteType, priority, tags |
 | `GET` | `/api/offenses/:offenseId/timeline` | Get timeline timeline |
 | `POST` | `/api/offenses/bulk/acknowledge` | Acknowledge acknowledge |
 | `POST` | `/api/offenses/bulk/close` | Close close |
@@ -1646,6 +1663,9 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `PATCH` | `/api/saved-searches/:id` | Update saved searche |
 | `GET` | `/api/saved-searches/:id/cached` | Get cached cached |
 | `GET` | `/api/saved-searches/:id/history` | Get history history |
+| `DELETE` | `/api/saved-searches/:id/opt-out` | Undo a child tenant's opt-out of an inherited saved search (analyst+); answers changed:false when there was none. Audited |
+| `POST` | `/api/saved-searches/:id/opt-out` | A child tenant switches an inherited saved search off for ITSELF (analyst+): 403 child_may_not_disable until the owner allows it, 404 while the links keep it hidden, 400 on the tenant's own search. Audited |
+| `GET` | `/api/saved-searches/:id/opt-outs` | For the saved search's OWNER: which child tenants opted out of it, by name, when, by whom and why. For a child that may see it: its own opt-out only |
 | `POST` | `/api/saved-searches/:id/run` | Run run |
 
 ## scheduled-reports
@@ -1733,8 +1753,8 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/siem/alerts/:id/acknowledge` | Acknowledge acknowledge |
 | `POST` | `/api/siem/alerts/:id/escalate` | Escalate escalate |
 | `POST` | `/api/siem/alerts/:id/feedback` | Feedback feedback |
-| `GET` | `/api/siem/alerts/:id/notes` | Get note note |
-| `POST` | `/api/siem/alerts/:id/notes` | Note note |
+| `GET` | `/api/siem/alerts/:id/notes` | The alert's comments (noteType "comment") and its history (the acknowledge, escalation and resolution rows), newest first |
+| `POST` | `/api/siem/alerts/:id/notes` | Add a comment to the alert ({ content }); stored with noteType "comment" |
 | `POST` | `/api/siem/alerts/:id/resolve` | Resolve resolve |
 | `GET` | `/api/siem/alerts/clustered` | Get clustered clustered |
 | `GET` | `/api/siem/alerts/sla/breaches` | Get breache breache |
@@ -1756,6 +1776,9 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/siem/correlation-rules/:id` | Get correlation rule by id |
 | `PATCH` | `/api/siem/correlation-rules/:id` | Update correlation rule |
 | `POST` | `/api/siem/correlation-rules/:id/backtest` | Backtest a saved rule over the last N days with the production evaluator — matches, simulated firings, the span actually covered and whether the replay was truncated |
+| `DELETE` | `/api/siem/correlation-rules/:id/opt-out` | Undo a child tenant's opt-out of an inherited rule (content_developer+); answers changed:false when there was none. Audited |
+| `POST` | `/api/siem/correlation-rules/:id/opt-out` | A child tenant switches an inherited rule off for ITSELF (content_developer+): allowed only when the owner set childMayDisable on that rule and the links let this tenant see it; honoured by the engine at its next refresh. Optional { reason }. Audited |
+| `GET` | `/api/siem/correlation-rules/:id/opt-outs` | For the rule's OWNER: which child tenants opted out of it, by name, when, by whom and why (recorded opt-outs are listed even while childMayDisable is off). For a child that may see the rule: its own opt-out only |
 | `GET` | `/api/siem/correlation-rules/:id/sigma` | Get sigma sigma |
 | `GET` | `/api/siem/correlation-rules/:id/stats` | Get stat stat |
 | `POST` | `/api/siem/correlation-rules/:id/suppress` | Suppres suppres |
@@ -1834,6 +1857,9 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `DELETE` | `/api/siem/suppression-rules/:id` | Delete suppression rule by id |
 | `GET` | `/api/siem/suppression-rules/:id` | Get suppression rule by id |
 | `PATCH` | `/api/siem/suppression-rules/:id` | Change a suppression rule's expiry (an ISO instant, or null for never), active flag, name, description or reason without recreating it; expiry must be in the future and at most a year out |
+| `DELETE` | `/api/siem/suppression-rules/:id/opt-out` | Undo a child tenant's opt-out of an inherited suppression rule (content_developer+); answers changed:false when there was none. Audited |
+| `POST` | `/api/siem/suppression-rules/:id/opt-out` | A child tenant switches an inherited suppression rule off for ITSELF (content_developer+): 403 child_may_not_disable until the owner allows it, 404 while the links keep the rule hidden, 400 on the tenant's own rule. Dropped from the tenant's effective suppression set at once on this worker, within a minute elsewhere. Audited |
+| `GET` | `/api/siem/suppression-rules/:id/opt-outs` | For the suppression rule's OWNER: which child tenants opted out of it, by name, when, by whom and why. For a child that may see the rule: its own opt-out only |
 | `POST` | `/api/siem/suppression-rules/suggest` | Suggest suggest |
 | `GET` | `/api/siem/system-health` | List system healths |
 
@@ -1858,6 +1884,9 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/soar/playbooks/:id/ai-refine` | Ai refine ai refine |
 | `POST` | `/api/soar/playbooks/:id/execute` | Execute execute |
 | `GET` | `/api/soar/playbooks/:id/export` | Get export export |
+| `DELETE` | `/api/soar/playbooks/:id/opt-out` | Undo a child tenant's opt-out of an inherited playbook (content_developer+); answers changed:false when there was none. Audited |
+| `POST` | `/api/soar/playbooks/:id/opt-out` | A child tenant switches an inherited playbook off for ITSELF (content_developer+): 403 child_may_not_disable until the owner allows it, 404 while the links keep it hidden, 400 on the tenant's own playbook. The playbook stops firing in that tenant from the next alert or offense. Audited |
+| `GET` | `/api/soar/playbooks/:id/opt-outs` | For the playbook's OWNER: which child tenants opted out of it, by name, when, by whom and why. For a child that may see it: its own opt-out only |
 | `POST` | `/api/soar/playbooks/:id/revert` | Revert revert |
 | `GET` | `/api/soar/playbooks/:id/steps` | Get step step |
 | `POST` | `/api/soar/playbooks/:id/steps` | Step step |
@@ -1867,7 +1896,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/soar/playbooks/:id/versions` | Get version version |
 | `POST` | `/api/soar/playbooks/ai-generate` | Ai generate ai generate |
 | `POST` | `/api/soar/playbooks/import` | Import import |
-| `GET` | `/api/soar/playbooks/stats` | Get stat stat |
+| `GET` | `/api/soar/playbooks/stats` | The workspace's playbook totals counted in SQL over every playbook it owns — total, enabled, disabled, templates, never run, executions and success rate across the estate (a propagated playbook's runs in child tenants count on its row) — plus `inherited` (enabled playbooks inherited from above and in force here, counted into total and enabled) and `propagated` (own playbooks applied to child tenants) |
 | `GET` | `/api/soar/templates` | List templates |
 
 ## soc
@@ -2046,6 +2075,19 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/system-status` | List system status |
+
+## tenant-hierarchy
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/tenant-hierarchy` | The caller's tenant estate, flat in tree order with counts: every tenant for a superadmin; for an administrator, their home tenant and everything below it — never its parent or a sibling. Each node carries its link's switches, the caller's access (manage/triage) and whether they may edit it |
+| `PATCH` | `/api/tenant-hierarchy/:tenantId/link` | Change a child's link switches — parentAccess (manage or triage), policyPropagationEnabled (whether the rules, suppression rules, saved searches, playbooks and parsers a tenant above marks as applying to child tenants are in force for this one), parentVisibleToChild (whether this tenant may list what it inherits, read-only), detectionAggregationEnabled (whether this tenant's offenses, alerts, cases, counts and Log Search results appear in the parent's aggregated view, X-Tenant-Scope: aggregated) — as a superadmin or an administrator who manages that tenant. Audited with before and after |
+| `DELETE` | `/api/tenant-hierarchy/:tenantId/parent` | Make a tenant top-level again (superadmin); answers changed:false when it already was. Audited |
+| `PUT` | `/api/tenant-hierarchy/:tenantId/parent` | Put a tenant under a parent tenant (superadmin): refuses a tenant under itself and any cycle; switches not given start from the defaults on a new parent. Audited with before and after |
+| `GET` | `/api/tenant-hierarchy/aggregation-scope` | What the aggregated tenant view (X-Tenant-Scope: aggregated) reads for this user: their home tenant plus every tenant below it whose link path has detection aggregation on at every hop, by name, with the access the links give there. A tenant below a link with aggregation off is not listed. Read without the header; session only |
+| `GET` | `/api/tenant-hierarchy/propagation` | This workspace's place in policy propagation (phases 2 and 2b): how many tenants below it its propagated content reaches, whether what it inherits is visible to it, and per kind — detection rules, suppression rules, saved searches, playbooks, parsers — how many it propagates, inherits and opted out of. Session only |
+| `GET` | `/api/tenant-hierarchy/switchable` | What the tenant switcher offers this user: their home tenant and every tenant below it in the hierarchy, each with its path and the access the links give (manage or triage) |
+| `GET` | `/api/tenant-hierarchy/tree` | The same estate as GET /api/tenant-hierarchy, nested parent → children |
 
 ## tenants
 

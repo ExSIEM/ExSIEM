@@ -86,9 +86,9 @@ curl -X PATCH /api/offenses/{id} \
 curl -X POST /api/offenses/bulk/update \
   -d '{"offenseIds": ["id1", "id2"], "status": "closed"}'
 
-# Add note to offense
-curl -X POST /api/offense-notes \
-  -d '{"offenseId": "...", "content": "Investigated, false positive."}'
+# Add a comment to an offense (stored as an offense note — the page's Comments thread)
+curl -X POST /api/offenses/{id}/notes \
+  -d '{"content": "Investigated, false positive."}'
 ```
 
 ## Response Actions

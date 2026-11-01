@@ -23,7 +23,8 @@
  * Run: npx tsx tests/v78-offense-summary-selection.test.ts
  */
 import { fileURLToPath } from "url";
-import { dirname } from "path";
+import { dirname, join } from "path";
+import { readFileSync } from "fs";
 import { selectOffenseSummary, MAX_PROSE_CHARS, type OffenseSummary } from "../server/offenseSummarySelection";
 // The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
 // handlers this file pins can move to a split module without warning.
@@ -135,8 +136,14 @@ console.log("\n=== the route uses it, rather than keeping a second copy ===");
     "…and the offense-summary handler calls it");
   ok(!/\} else if \(isUsableSynthesis\(prose\)\.ok\) \{/.test(routes),
     "the inline branch chain is gone, so there is no second copy to drift");
-  ok(/generatedBy: "template" as const/.test(routes),
+  // The template moved out of routes.ts into server/offenseSummaryTemplate.ts
+  // (module-size ratchet, 57b2e538); the literal is pinned where it lives, and
+  // the route is pinned to import it from there rather than keep a copy.
+  const template = readFileSync(join(__dirname, "..", "server", "offenseSummaryTemplate.ts"), "utf8");
+  ok(/generatedBy: "template" as const/.test(template),
     "the template's provenance keeps its literal type, so the contract is checked at compile time rather than cast away");
+  ok(/import \{ generateOffenseTemplate \} from "\.\/offenseSummaryTemplate"/.test(routes) && !/generatedBy: "template"/.test(routes),
+    "…and routes.ts imports the template rather than carrying a second copy of it");
   // The response must not leak the test-only diagnostics.
   ok(/const \{ branch: _branch, rejectedReason: _rejected, \.\.\.summaryResponse \} = selected/.test(routes),
     "branch and rejectedReason are stripped before the response — they are diagnostics, not API");

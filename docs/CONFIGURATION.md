@@ -389,6 +389,8 @@ parses + MITRE-matches each line, and batch-writes to ClickHouse. It reads:
 | `OPENAI_BASE_URL` | *(unset)* | An OpenAI-compatible base URL added to the endpoint pool (with `AI_ENDPOINTS` and `OLLAMA_BASE_URL`). |
 | `LOCAL_AI_ENDPOINTS` | *(unset)* | Comma-separated extra endpoints local AI discovery scans besides the well-known local ports. |
 | `AI_ALLOWED_LOCAL_HOSTS` | *(unset)* | Comma-separated hostnames trusted as local AI endpoints by exact match. Only loopback literals (`localhost`, `127.x`, `::1`) are trusted on their own; a private-network AI host must be listed here or its endpoint is refused as a rebinding risk. |
+| `EXSIEM_MCP` | `on` | Whether this server answers as a [Model Context Protocol](https://modelcontextprotocol.io) server at `POST /api/mcp` for external AI clients: an ExSIEM API key as the bearer token, analysts and above, a scoped key needing `use:ai`; the AI investigator's read-only actions as tools, plus `exsiem_agent_run` (an agent on the model this tenant assigned to `agent_run`) and `exsiem_rate_run`. `off` closes the endpoint. |
+| `EXSIEM_MCP_SIDE_EFFECTS` | `off` | Whether the MCP endpoint also offers the investigator's side-effecting actions (`block_ip`, `isolate_host`, `create_ticket`, `run_playbook`) to **admin** keys. Off, every MCP tool only reads and `exsiem_agent_run` runs read-only agents. On, each such call is resolved against the role, verified through the Agent Identity Service and recorded with signed provenance — the path an `ai_agent` playbook step takes. |
 
 **AI models are also configurable via the UI** (Settings → AI Models). The UI config is stored in the database and takes precedence over environment variables for model-specific settings. The endpoint shapes the console presets write all work for the Test button and for inference alike: Anthropic `https://api.anthropic.com/v1/messages` (native SDK), Google `…/v1beta/models` (mapped to Gemini's OpenAI-compatible `…/v1beta/openai/`), Ollama `http://host:11434/api/chat`, `http://host:11434` or `http://host:11434/v1` (all mean the OpenAI-compatible `/v1`), an OpenAI-compatible `…/v1` or `…/v1/chat/completions`, and an Azure deployment URL with its `api-version` query. A gateway of your own is used as written.
 
@@ -671,7 +673,7 @@ Outbound calls obey the SSRF policy below like every other integration target.
 
 | Variable | Default | Description |
 |---|---|---|
-| `PUBLIC_BASE_URL` | derived from the request | Canonical external URL of this instance. Used for the Mobile App QR code / install link and agent-installer callback URLs. |
+| `PUBLIC_BASE_URL` | derived from the request | Canonical external URL of this instance. Used for the Mobile App QR code / install link and agent-installer callback URLs. It is also the one address the server will connect to when it is **not** one of this host's own — to read the certificate agent installers carry ([Agents and the server's certificate](#agents-and-the-servers-certificate)); behind NAT, a load balancer or the Docker TLS overlay, set it or the installers carry no certificate. |
 
 Without it, each surface resolves an address per request. That used to mean the administrator's own browser origin verbatim — commonly `http://127.0.0.1:5000` — which a phone scanning a QR code resolves to itself, and which an endpoint agent dials as *itself*. Both surfaces now refuse a loopback answer they were not explicitly given:
 
@@ -697,6 +699,7 @@ Two consequences worth knowing:
 
 - The choice is visible before it is baked in. The Agents page shows the address in the install dialog, names where it came from, and offers this host's other addresses to pick from. The download responses carry it in `X-ExSIEM-Installer-Base-Url`.
 - The address is not a credential, so an already-downloaded installer can be re-pointed rather than regenerated: `--url https://siem.example.com` (Linux `.sh`, macOS `.command`, `ExSIEMAgent.exe`), `-Url https://siem.example.com` (Windows `.ps1`), or `EXSIEM_URL` in the environment. `tlsVerify` is derived from the address in force, so re-pointing an HTTP-generated installer at HTTPS verifies the certificate.
+- An endpoint that cannot reach the address is told so within seconds. The Linux `.sh` and macOS `.command` installers stop after **15 seconds** without an answer (`EXSIEM_CONNECT_TIMEOUT=<seconds>` in the environment changes it) and say which failure it was — refused, no answer (usually a firewall dropping the port, or an address that is no longer the server's) or a name that does not resolve — then what to check from the endpoint and on the server (`curl -vk …/api/health`, `ip -4 addr`, `ss -ltnp`, `ufw status`) and that `--url` re-points the same file. They used to wait out the kernel's retries, over two minutes, and print only curl's "Couldn't connect to server".
 
 On a multi-homed host — several NICs, a VPN, an overlay — steps 4 and 5 can only pick the address that *looks* best from inside the machine. Set `PUBLIC_BASE_URL` and the question does not arise.
 
@@ -730,6 +733,26 @@ file covers that update too.
 
 If you do want the browser on a machine (to run `tools/ui-smoke.mjs` and
 friends): `cd /opt/exsiem && npx puppeteer browsers install chrome`.
+
+### The installer's scratch directory and `TMPDIR`
+
+`install.sh` runs as root and keeps its own logs (schema push, npm, migrations,
+the validator) and its temporary downloads (the NodeSource and TimescaleDB
+signing keys, the git pull/stage/clone it syncs into `/opt/exsiem`, the nginx
+config test) in one private `mktemp -d` directory, mode 0700, named
+`exsiem-install.XXXXXXXX`. It is not deleted on exit: when a step fails the
+installer prints the log path inside it.
+
+That directory is created under `TMPDIR` **only when `TMPDIR` is a directory only
+root can change** — it and every directory above it owned by root (or by whoever
+runs the installer) and writable by nobody else, or sticky like `/tmp` and
+`/var/tmp`. `sudo -E`, `su` without `-`, or a root shell with `TMPDIR` set all
+carry the caller's value, and a 0700 directory is private only while its parent
+is: the parent's owner can rename it away and put their own in its place, with a
+symlink at a name root later writes through (EXSIEM-109-014). Any other `TMPDIR`
+is ignored with a `[WARN]` in the install log and `/tmp` is used. The checked
+directory is then exported as `TMPDIR`, so npm, git and gpg inherit it rather
+than the caller's.
 
 ### Checking it actually works
 
@@ -1276,6 +1299,21 @@ dependency actually answered — a configured-but-unreachable Redis reads
 | `BEATS_MAX_RAW_PAYLOAD_KB` | `256` | Largest document kept verbatim as `rawPayload`. A larger document keeps its first-class fields (timestamp, host, message, level, category) plus a size marker under `@metadata`; the full tree is dropped. The wire cap on a single frame is 16 MiB, and without this bound a shipper could enqueue multi-megabyte documents faster than the writer drained them until the process ran out of memory. |
 | `BEATS_IDLE_TIMEOUT_MS` | `1800000` | Idle connection timeout (floored at 60 s). |
 
+**The installer's ufw rule for 5044 follows the value it writes** (EXSIEM-109-015).
+The firewall step runs before `.env` is rewritten, so the installer works out the
+final `BEATS_ENABLED` first — from `--enable-beats` and the `.env` already there,
+with the same rule the `.env` block uses — and then:
+
+| This run | 5044/tcp in ufw |
+|---|---|
+| `--enable-beats` | Opened, and recorded in `/etc/exsiem/installer-ufw-rules`. |
+| Beats ends up **off**, and the record holds 5044/tcp | **Closed** — exactly that rule — and dropped from the record. A re-run of `install.sh` is what closes it; until then, `ufw delete allow 5044/tcp`. |
+| Beats stays on, and the record holds 5044/tcp | Left open and recorded, so `uninstall.sh` still closes it. |
+| Beats stays on (an upgrade keeps `true`, or the `.env` predates the line), no flag, not recorded | **Not opened.** You may have scoped 5044 to your shippers, and an `.env` that predates the line counts as on, so opening it would widen every such host to the world. When no ufw rule mentions 5044 the installer warns and prints `ufw allow from <cidr> to any port 5044 proto tcp`. |
+
+A 5044 rule the installer did not record — your own, scoped or not — is never
+touched.
+
 On an **ingest node** (events forwarded to the manager), a batch is acknowledged
 to the shipper only once it is held durably: forwarded, or spooled to disk with
 the ingest spool on (the production default; see below). When the manager is
@@ -1413,6 +1451,17 @@ cold-tier check exists because an unusable path otherwise surfaces as `EACCES`
 inside a scheduled lifecycle run, days after go-live, on the job whose whole
 purpose is moving data off the hot tier.
 
+**Local storage buckets** (Storage Settings → Add Bucket → Local) live under
+`COLD_STORAGE_PATH` too, unless you type a directory: a blank one becomes
+`$COLD_STORAGE_PATH/buckets/<bucket name>` (`-2`, `-3`… if that name is taken —
+two buckets never share a directory). Saving writes a probe file there first,
+and a directory the service cannot use is refused with the reason. On an
+install made by `install.sh` the service runs under systemd with
+`ProtectSystem=strict`, so a directory you type must be under `/var/lib/exsiem`,
+`/var/log/exsiem` or the install directory — or be added to `ReadWritePaths` in
+`exsiem.service`. System directories (`/etc`, `/usr`, `/tmp`, …) are refused
+whatever the permissions.
+
 ## Request Filtering
 
 | Variable | Default | Description |
@@ -1432,6 +1481,55 @@ purpose is moving data off the hot tier.
 | `CLUSTER_KEY` | *(unset)* | Shared secret an ingest node presents (`X-Cluster-Key`) to the manager for node-to-node calls, and that a manager's cluster update presents to each ingest node. Compared in constant time. Set the same value on every node; a node-to-node request must additionally satisfy the cluster mTLS policy (`EXSIEM_CLUSTER_MTLS`). |
 | `CLUSTER_LEADER_ELECTION` | `false` | Elect ONE node (Postgres advisory lock) to run the singleton engines — UEBA, alert stitching, storage tiering, the SOAR scheduler, partition/rollup refreshers. Leave off on a single node. **Set `true` on every node of a multi-node deployment**: without it each node runs every scheduled engine once per node, so a scheduled playbook can fire on each of them (only `maxConcurrentExecutions` and the cooldown then stand between a two-node cluster and a double-fired containment). Leadership is released and re-elected when the leader stops. Per-node engines (ingest drain, capacity monitor) stay per-node either way. |
 | `EXSIEM_CLUSTER_PRIVATE_CIDRS` | *(unset)* | Comma-separated private CIDRs (`10.0.0.0/8,192.168.0.0/16,fd00::/8`) the outbound-URL guard re-permits for cluster calls — polling and updating peers on a private network, which the guard otherwise rejects. Cloud-metadata ranges are never re-permitted. |
+
+## Cross-tenant sweep (Log Search)
+
+A sweep runs one Log Search query over a chosen set of tenants (Tenant Scope →
+*Choose tenants…*). **The rule: 20 tenants per sweep per data node — a single
+all-in-one box sweeps 20, and each added data node adds 20.**
+
+What counts today, one unit each:
+
+- **this server;**
+- **each node registered with the manager whose type serves data** (`database`,
+  `data`, `clickhouse`, `search`) **and that is online with a heartbeat in the
+  last 90 seconds;**
+- **ClickHouse** when `CLICKHOUSE_URL` is configured — one unit, not one per
+  ClickHouse node: the app reads it through one URL into a table that is not
+  `Distributed`, so a sweep does not fan out across ClickHouse replicas. A
+  ClickHouse host that is also registered as a node counts once.
+
+What does not count:
+
+- an `ingest` or `manager` node — ingest nodes forward logs and serve no searches;
+- a node that is offline, revoked, or has not heartbeated in 90 seconds;
+- **a read replica (`DATABASE_REPLICA_URL`) — it relieves dashboards and reports,
+  but does not raise the sweep limit, because searches read the primary;**
+- a host set up with `install.sh --mode database` that nobody registered. That
+  mode installs PostgreSQL alone and runs no ExSIEM process, so nothing
+  registers or heartbeats the host for you: register it yourself (`POST
+  /api/cluster/nodes/register` with `nodeType: "database"` and `X-Cluster-Key`,
+  then `POST /api/cluster/nodes/heartbeat` with the returned `x-node-id` /
+  `x-node-secret` at least every 90 seconds — see [API.md](API.md)), or set
+  `SWEEP_MAX_TENANTS` to what your hardware carries.
+
+The registered-node count is re-read at most every 30 seconds.
+
+The tenant picker shows the limit and how it was computed (`20 per data node × 2:
+this server + 1 database node`), read from `GET /api/logs/sweep-capacity`; a
+sweep over it is refused with a `400` (`code: "SWEEP_TENANT_LIMIT"`) saying the
+same and how to raise it. The tenants' searches run a few at a time, never all at
+once, and the sweep stops starting new ones when its time budget runs out: those
+tenants come back by name as *not searched — time budget reached* (a partial
+result, never a zero and never a `504`), and the page offers **Search the
+remaining N tenants**.
+
+| Variable | Default | Description |
+|---|---|---|
+| `SWEEP_TENANTS_PER_NODE` | `20` | Tenants one sweep may name per capacity unit. The limit is this × the units above. |
+| `SWEEP_MAX_TENANTS` | *(computed)* | Replaces the computed limit outright, for an operator who knows their hardware — higher or lower. The picker and the refusal then say the limit comes from this setting, and what the computed one would be. |
+| `SWEEP_CONCURRENCY` | *(computed)* | How many tenants' searches one sweep runs at once. Computed: a quarter of this worker's main database pool per capacity unit (at least 2), never more than half that pool and never more than `EXQL_MAX_INFLIGHT_PER_WORKER` — one tenant's search can hold two connections at once, and every other request on the worker shares the pool. A single box with the default pool (50) runs 12; a box with data nodes added runs 16. Set explicitly, it is clamped to the pool size. A tenant search abandoned at the time budget still counts against the next sweep's concurrency until it ends. |
+| `SWEEP_TIME_BUDGET_MS` | `90000` | After this long no new tenant search starts; one already running gets a tenth of the budget more (at most 20 s) to finish. Sized under the tightest timeout in front of the request: the Log Search page's own request gives up at **120 s**, install.sh's nginx at 300 s, the Compose nginx at 300 s for this route (`deploy/nginx.conf`). Raise it past ~105 s and the page will abandon a sweep before the server answers; if you put your own proxy in front, its read timeout must exceed this plus the grace. |
 
 ## Storage disk tiers
 
@@ -2433,6 +2531,29 @@ mount the CA and set `SERVER_CA_PATH` to it, or set `SERVER_FINGERPRINT` with
 A leaf issued **by** a CA is never pinned: it is re-issued on renewal (Caddy's
 live twelve hours), and a pin that works today and cuts off the fleet at the
 next renewal is worse than an honest failure now.
+
+**The server only connects to itself.** The baked address can come from the
+request — the address typed in the install dialog, or the `Host` /
+`X-Forwarded-Host` the page was loaded through — so the handshake is made only
+when that address is this server:
+
+- exactly `PUBLIC_BASE_URL`; or
+- an address this host holds (one of its interfaces, or loopback), or a name
+  that resolves **on this host** only to such addresses, on a port the server
+  serves: 443, `PORT` (default 5000), or `PUBLIC_BASE_URL`'s port. The name is
+  looked up once and the handshake goes to the address that was checked.
+
+Any other address gets **no connection at all**: the installer carries no
+certificate, and the dialog (amber) and `X-ExSIEM-Installer-Trust` say the server
+did not connect and what to set. Through 2.1400.0 the handshake went to whatever
+address the request named, so a content developer — and, through the install
+dialog's capability call and a forged `X-Forwarded-Host`, any signed-in user —
+could make the server open a TLS connection to any host and port and read back
+what answered (EXSIEM-109-012). If agents reach this server at an address it
+cannot see as its own — NAT, a load balancer, or the **Docker TLS overlay**,
+where the app runs in its own container and Caddy answers on the host — set
+`PUBLIC_BASE_URL` to that address (for the overlay, `https://<EXSIEM_DOMAIN>`),
+or set `AGENT_SERVER_CA_FILE`, which needs no handshake.
 
 | Variable | Default | Description |
 |---|---|---|

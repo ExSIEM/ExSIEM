@@ -111,6 +111,18 @@ export const SOAR_ACTION_CATALOG: Record<string, { summary: string; config: stri
     summary: "Pause the playbook (e.g. before re-checking a condition).",
     config: `{ "durationSeconds": 60 }`,
   },
+  ai_triage: {
+    summary: "Ask the assigned AI model for a structured verdict on the trigger: true_positive, false_positive or needs_human with a confidence. Decides, never acts. Exposes triage.decision (auto_true_positive | auto_false_positive | human_review), triage.verdict, triage.confidence, triage.summary — put it FIRST and branch on triage.decision with a condition before any containment step.",
+    config: `{ "confidenceThreshold": 0.85 (0.5–1; below it the decision is human_review), "onLowConfidence": "continue|end", "instructions": "guidance for the model, e.g. known scanners or maintenance windows" (optional) }`,
+  },
+  ai_investigate: {
+    summary: "Run the AI investigator read-only against the trigger and attach its report as investigation.summary / investigation.report. Any response action it proposes is recorded, not executed.",
+    config: `{ "question": "what to investigate" (optional; defaults to what happened, is it real, blast radius, recommended response) }`,
+  },
+  ai_agent: {
+    summary: "Have the AI harness run an autonomous agent for this run: a goal, a toolset and limits, on the model assigned to the agent_run task; one tool call per turn until it finishes with a structured result (agent.status, agent.result.summary / verdict / findings / recommendedActions, agent.steps). It acts ONLY with capabilities in `grant`, and grants are honoured only in a playbook that requires approval. Use for open-ended work a fixed sequence cannot express; prefer ai_triage for a plain verdict.",
+    config: `{ "goal": "what to achieve, may use {{triggerData.*}}", "tools": "read_only" | "all" | ["enrich_ip", "query_logs", ...], "grant": ["create_ticket" | "block_ip" | "isolate_host" | "run_playbook" | "draft_response_playbook"] (optional; requires requiresApproval), "maxSteps": 8 (cap 25), "maxTokens": 40000 (cap 200000), "maxSeconds": 180 (cap 600), "instructions": "guidance" (optional) }`,
+  },
   // run_script exists in the engine but is intentionally ABSENT here: shell
   // execution stays human-authored (and admin-gated at the create route).
 };
@@ -150,6 +162,16 @@ const ACTION_ALIASES: Record<string, string> = {
   delay: "wait",
   branch: "condition",
   if: "condition",
+  triage: "ai_triage",
+  ai_verdict: "ai_triage",
+  ai_classify: "ai_triage",
+  investigate: "ai_investigate",
+  ai_analysis: "ai_investigate",
+  ask_ai: "ai_investigate",
+  agent: "ai_agent",
+  ai_agent_task: "ai_agent",
+  spawn_agent: "ai_agent",
+  autonomous_agent: "ai_agent",
 };
 
 // ── Output types ─────────────────────────────────────────────────────────────
@@ -223,6 +245,8 @@ DESIGN PRINCIPLES:
 3. Always end with visibility: a create_ticket and/or send_notification step so an analyst sees what happened.
 4. 3–10 steps. Prefer fewer, well-configured steps.
 5. Any webhookUrl or external URL you don't know: leave it as an empty string for the operator to fill in — never invent endpoints.
+6. When the request asks for AI triage, an AI verdict, or acting only when confident: make ai_triage the FIRST step, then a condition on "triage.decision == auto_true_positive" (trueAction continue, falseAction skip_next or end) before any containment step. human_review must reach a person (send_notification or create_ticket), never a containment action. ai_triage never acts by itself.
+7. When the request asks for an AI agent, an autonomous investigation, or open-ended work a fixed sequence cannot express: use ONE ai_agent step with a precise goal and the smallest "tools"/"grant" that can achieve it. Grant a capability only when the request clearly wants the agent itself to act, set requiresApproval true whenever you do, and follow the step with a condition on "agent.status == completed" before anything depends on its result.
 
 Respond with ONLY a JSON object (no markdown fences, no prose outside the JSON):
 {
@@ -565,7 +589,10 @@ export function validateDraft(raw: any, modelUsed?: string, seedEntityType?: "of
     }
   }
 
-  const hasContainment = steps.some((s) => CONTAINMENT_ACTIONS.has(s.actionType));
+  // An ai_agent step whose grants can reach the estate is containment too: the
+  // approval gate is what makes those grants honoured at all (soarAiSteps.ts).
+  const hasContainment = steps.some((s) => CONTAINMENT_ACTIONS.has(s.actionType)
+    || (s.actionType === "ai_agent" && surfaceOf("ai_agent", s.actionConfig) === "containment"));
   let requiresApproval = raw.requiresApproval === true;
   if (hasContainment && !requiresApproval) {
     requiresApproval = true;

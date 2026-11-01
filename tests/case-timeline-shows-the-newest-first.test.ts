@@ -90,10 +90,14 @@ async function main() {
     ok(first50.some((a) => String(a.content).startsWith("Needle comment")) && !first50.some((a) => String(a.content) === `Activity 1 ${S}`), "…so the first 50 the page renders carry the comment, not the oldest entry");
 
     console.log("\n=== 2. source ===");
+    // The timeline is the case's history: the activities minus the Comments
+    // thread (caseHistory filters, it never reorders — see
+    // tests/notes-and-comments-are-one-thread.test.ts), still newest first.
     const page = read("client/src/pages/case-detail.tsx");
-    ok(/\{activities\.slice\(0, activitiesShown\)\.map\(\(a\) => \(/.test(page), "the page slices the list as it arrives (newest first)");
-    ok(!/\[\.\.\.activities\]\.reverse\(\)/.test(page), "…and no longer reverses it");
-    ok(/Show more \(\{activities\.length - activitiesShown\} older\)/.test(page), "…so \"Show more (N older)\" is true to what it reveals");
+    ok(/const history = caseHistory\(activities, comments\);/.test(page) && /\{history\.slice\(0, activitiesShown\)\.map\(\(a\) => \(/.test(page),
+      "the page slices the list as it arrives (newest first), less the comments");
+    ok(!/\[\.\.\.activities\]\.reverse\(\)/.test(page) && !/\[\.\.\.history\]\.reverse\(\)/.test(page), "…and no longer reverses it");
+    ok(/Show more \(\{history\.length - activitiesShown\} older\)/.test(page), "…so \"Show more (N older)\" is true to what it reveals");
     ok(/Activity Timeline shows the newest activity first/.test(read("README.md")), "README says so");
   } finally {
     server.close();

@@ -252,7 +252,7 @@ router.patch('/offenses/:id/status', isAuthenticated, requireAnalyst, async (req
     
     const validation = statusUpdateSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: 'Invalid status', details: validation.error.errors });
+      return res.status(400).json({ error: 'Invalid status', details: validation.error.issues });
     }
     
     const { status } = validation.data;
@@ -536,7 +536,7 @@ router.post('/device-register', isAuthenticated, async (req: Request, res: Respo
 
     const validation = deviceRegisterSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: 'Invalid request', details: validation.error.errors });
+      return res.status(400).json({ error: 'Invalid request', details: validation.error.issues });
     }
     
     const { deviceToken, platform, appVersion } = validation.data;

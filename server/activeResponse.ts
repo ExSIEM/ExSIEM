@@ -341,11 +341,11 @@ export function canonicalRestoreParams(rec: QuarantineRecord): { ok: true; param
   const sha = sha256Schema.safeParse(rec.sha256);
   if (!sha.success) return { ok: false, error: "the recorded sha256 is not a lowercase 64-hex digest" };
   const path = absPathSchema.safeParse(rec.sourcePath);
-  if (!path.success) return { ok: false, error: `the recorded original path is unusable: ${path.error.errors[0]?.message ?? "invalid"}` };
+  if (!path.success) return { ok: false, error: `the recorded original path is unusable: ${path.error.issues[0]?.message ?? "invalid"}` };
   const params: RestoreFileCanonicalParams = { sha256: sha.data, path: path.data };
   if (rec.quarantinePath) {
     const q = absPathSchema.safeParse(rec.quarantinePath);
-    if (!q.success) return { ok: false, error: `the recorded quarantine path is unusable: ${q.error.errors[0]?.message ?? "invalid"}` };
+    if (!q.success) return { ok: false, error: `the recorded quarantine path is unusable: ${q.error.issues[0]?.message ?? "invalid"}` };
     params.quarantinePath = q.data;
   }
   return { ok: true, params };
@@ -366,7 +366,7 @@ export function validateAction(actionType: any, params: any): ValidatedAction {
   const schema = PARAM_SCHEMAS[actionType];
   const parsed = schema.safeParse(params ?? {});
   if (!parsed.success) {
-    return { ok: false, error: parsed.error.errors.map((e) => `${e.path.join(".") || "params"}: ${e.message}`).join("; ") };
+    return { ok: false, error: parsed.error.issues.map((e) => `${e.path.join(".") || "params"}: ${e.message}`).join("; ") };
   }
   return { ok: true, actionType, params: parsed.data as Record<string, any> };
 }

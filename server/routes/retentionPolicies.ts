@@ -13,7 +13,7 @@ import { isAuthenticated } from "../auth";
 import { requireAdmin } from "../rbac";
 import { SecurityEvents, apiLimiter, auditLog, enforceTenantIsolation } from "../security";
 import { storage } from "../storage";
-import { insertRetentionPolicySchema } from "@shared/schema";
+import { insertRetentionPolicySchema, partialForPatch } from "@shared/schema";
 import { createChildLogger } from "../logger";
 
 const routeLog = createChildLogger("routes:retention-policies");
@@ -222,7 +222,7 @@ app.patch("/api/retention-policies/:id", apiLimiter, isAuthenticated, requireAdm
     const userId = req.user?.claims?.sub;
     
     // Strict update schema excluding protected fields that server manages
-    const updateSchema = insertRetentionPolicySchema.omit({ tenantId: true, createdBy: true }).partial().strict();
+    const updateSchema = partialForPatch(insertRetentionPolicySchema.omit({ tenantId: true, createdBy: true })).strict();
     const validation = updateSchema.safeParse(req.body);
     if (!validation.success) {
       return res.status(400).json({ message: "Invalid request body", errors: validation.error.issues });

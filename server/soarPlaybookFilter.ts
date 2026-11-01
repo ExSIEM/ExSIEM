@@ -11,7 +11,7 @@
  * disable it. The route now takes the term and the filters, limit and
  * offset, and answers X-Total-Count; the page pages by offset.
  */
-import { and, eq, ilike, or, type SQL } from "drizzle-orm";
+import { and, eq, ilike, inArray, or, type SQL } from "drizzle-orm";
 import { soarPlaybooks } from "@shared/schema";
 
 export interface SoarPlaybookFilter {
@@ -21,11 +21,23 @@ export interface SoarPlaybookFilter {
   template?: boolean;
   limit?: number;
   offset?: number;
+  /**
+   * Policy propagation (phase 2b): the tenants above the viewer whose
+   * propagated, enabled playbooks it may SEE. Their rows join the viewer's
+   * own in the same page and count, so paging and the search box cover both.
+   */
+  inheritedOwners?: string[];
 }
 
 export function soarPlaybookWhere(tenantId?: string, f?: SoarPlaybookFilter): SQL | undefined {
   const conds: SQL[] = [];
-  if (tenantId) conds.push(eq(soarPlaybooks.tenantId, tenantId));
+  if (tenantId) {
+    const own = eq(soarPlaybooks.tenantId, tenantId);
+    const inherited = f?.inheritedOwners?.length
+      ? and(inArray(soarPlaybooks.tenantId, f.inheritedOwners), eq(soarPlaybooks.appliesToChildren, true), eq(soarPlaybooks.isEnabled, true))!
+      : null;
+    conds.push(inherited ? or(own, inherited)! : own);
+  }
   if (f?.category) conds.push(eq(soarPlaybooks.category, f.category));
   if (f?.enabled !== undefined) conds.push(eq(soarPlaybooks.isEnabled, f.enabled));
   if (f?.template !== undefined) conds.push(eq(soarPlaybooks.isTemplate, f.template));

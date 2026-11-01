@@ -34,7 +34,7 @@ import {
   AlertCircle,
   CheckCircle
 } from "lucide-react";
-import { Link } from "wouter";
+import { useLocation } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 
@@ -81,6 +81,7 @@ function isHighRiskAsset(a: NetworkAsset): boolean {
 }
 
 export default function NetworkHierarchy() {
+  const [, navigate] = useLocation();
   const { user } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -539,7 +540,9 @@ export default function NetworkHierarchy() {
       <header className="border-b border-border bg-background/80 backdrop-blur shadow-sm">
         <div className="container mx-auto px-4 py-4 flex justify-between items-center">
           <div className="flex items-center space-x-4">
-            <Button variant="ghost" size="sm" onClick={() => window.history.back()}>
+            {/* Goes where it says (it was window.history.back() — the previous
+                page, whatever that was, or out of the app in a fresh tab). */}
+            <Button variant="ghost" size="sm" onClick={() => navigate("/")} data-testid="button-back-to-home">
               <ArrowLeft className="h-4 w-4 mr-2" />
               Back to Home
             </Button>

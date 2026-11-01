@@ -78,7 +78,9 @@ console.log("\n── 1. no root-written scratch file sits at a predictable path
     "…while the comment still names the path the assessment planted a file at");
 
   // The private directory is created with mktemp -d and locked down.
-  const decl = /EXSIEM_TMPDIR="\$\(mktemp -d "\$\{TMPDIR:-\/tmp\}\/exsiem-install\.X{6,}"\)"/.test(install);
+  // Under TMPDIR as exsiem_trusted_tmp_parent checked and re-exported it
+  // (EXSIEM-109-014; tests/root-scratch-ignores-an-untrusted-tmpdir.test.ts).
+  const decl = /EXSIEM_TMPDIR="\$\(mktemp -d "\$TMPDIR\/exsiem-install\.X{6,}"\)"/.test(install);
   ok(decl, "install.sh creates EXSIEM_TMPDIR with `mktemp -d` on an unguessable template");
   ok(/chmod 700 "\$EXSIEM_TMPDIR"/.test(install), "…and chmod 700s it");
 
@@ -98,7 +100,11 @@ console.log("\n── 1. no root-written scratch file sits at a predictable path
 console.log("\n── 2. mktemp -d really yields a private directory ──");
 {
   // Executed, not asserted from the string: this is the property the fix buys.
-  const line = install.split("\n").find((l) => l.includes('EXSIEM_TMPDIR="$(mktemp -d'));
+  // The declaration needs the TMPDIR check above it (EXSIEM-109-014), so the
+  // whole block runs: from the check's definition through the declaration.
+  const from = install.indexOf("exsiem_trusted_tmp_parent() {");
+  const declLine = install.split("\n").find((l) => l.includes('EXSIEM_TMPDIR="$(mktemp -d'));
+  const line = from >= 0 && declLine ? install.slice(from, install.indexOf(declLine) + declLine.length) : undefined;
   ok(!!line, "the declaration is in the file to execute");
   const out = bash(`${line}\nchmod 700 "$EXSIEM_TMPDIR"\nprintf '%s %s' "$EXSIEM_TMPDIR" "$(stat -c %a "$EXSIEM_TMPDIR")"`);
   const [dir, mode] = out.split(" ");

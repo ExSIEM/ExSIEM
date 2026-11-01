@@ -69,7 +69,7 @@ export function parseNlSearchIntent(modelText: string): { intent?: NlSearchInten
     for (const k of Object.keys(raw)) if (raw[k] === "" || raw[k] === null) delete raw[k];
   }
   const parsed = nlSearchIntentSchema.safeParse(raw);
-  if (!parsed.success) return { error: `intent failed validation: ${parsed.error.errors.map((e) => `${e.path.join(".")}: ${e.message}`).join("; ")}` };
+  if (!parsed.success) return { error: `intent failed validation: ${parsed.error.issues.map((e) => `${e.path.join(".")}: ${e.message}`).join("; ")}` };
   const hasAnyFilter = Object.keys(parsed.data).some((k) => k !== "interpretation");
   if (!hasAnyFilter) return { error: "intent contains no filters" };
   return { intent: parsed.data };

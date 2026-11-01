@@ -52,6 +52,8 @@ export const ROUTER_PREFIX: Record<string, string | string[]> = {
   // Likewise registered on productionSiem's router (register*Routes(router)):
   // the rule list, the backtest/test evaluators and the suppression PATCH/DELETE.
   "correlationRuleListRoutes.ts": "/api/siem",
+  "alertListRoutes.ts": "/api/siem",
+  "inheritedRuleRoutes.ts": "/api/siem",
   "ruleEvaluationRoutes.ts": "/api/siem",
   "suppressionRuleRoutes.ts": "/api/siem",
 };
@@ -82,6 +84,14 @@ export function scanSource(): Route[] {
   // `r` covers ingestAdminRoutes.ts; the leading `/` requirement keeps
   // non-route calls (headers.get("content-length"), map.get(key), …) out.
   const re = /\b(app|router|r)\.(get|post|patch|put|delete)\(\s*(['"`])(\/[^'"`]*)\3/g;
+  // A path given as a named constant — app.post(MCP_PATH, …) with
+  // `export const MCP_PATH = "/api/mcp"` in server/mcpServer.ts — resolves
+  // through every SCREAMING_CASE const in server/ that holds a /api literal, so
+  // a path can be named once and still be seen here. Without this the MCP
+  // surface was served live and invisible to the scan, which is exactly what
+  // tests/static-route-scan-covers-live.test.ts reports.
+  const reConst = /\b(app|router|r)\.(get|post|patch|put|delete)\(\s*([A-Z][A-Z0-9_]*)\s*,/g;
+  const reNamedPath = /\bconst\s+([A-Z][A-Z0-9_]*)\s*(?::\s*string)?\s*=\s*(['"`])(\/api[^'"`]*)\2/g;
   // Array form: app.get(["/api/a", "/api/b"], …) — emit one route per path.
   const reArr = /\b(app|router|r)\.(get|post|patch|put|delete)\(\s*\[([^\]]*)\]/g;
   const seen = new Set<string>();
@@ -99,19 +109,25 @@ export function scanSource(): Route[] {
       if (!seen.has(key)) { seen.add(key); routes.push({ method: method.toUpperCase(), path: full }); }
     }
   };
-  for (const f of walkTs(join(ROOT, "server"))) {
-    const base = f.split("/").pop()!;
+  const files = walkTs(join(ROOT, "server")).map((f) => ({
+    f,
+    base: f.split("/").pop()!,
     // Strip comment lines before scanning — rbac.ts (and others) carry
     // `app.post('/api/…')` usage examples in doc comments that would otherwise
     // become phantom documented routes. Line-based (drop lines starting with
     // //, /* or *) rather than a cross-line /*…*/ regex, which could eat real
     // code between two glob strings like "**/*.ts".
-    const txt = readFileSync(f, "utf8")
-      .split("\n")
-      .filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l))
-      .join("\n");
+    txt: readFileSync(f, "utf8").split("\n").filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l)).join("\n"),
+  }));
+  const namedPaths = new Map<string, string>();
+  for (const { txt } of files) {
+    let c: RegExpExecArray | null;
+    while ((c = reNamedPath.exec(txt))) namedPaths.set(c[1], c[3]);
+  }
+  for (const { base, txt } of files) {
     let m: RegExpExecArray | null;
     while ((m = re.exec(txt))) add(base, m[1], m[2], m[4]);
+    while ((m = reConst.exec(txt))) { const p = namedPaths.get(m[3]); if (p) add(base, m[1], m[2], p); }
     while ((m = reArr.exec(txt))) {
       const [, obj, method, list] = m;
       let p: RegExpExecArray | null;

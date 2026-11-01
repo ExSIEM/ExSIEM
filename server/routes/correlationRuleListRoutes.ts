@@ -39,14 +39,18 @@ export function registerCorrelationRuleListRoutes(router: Router): void {
     const sort = parseRuleSort(q.sort);
     const order = q.order === "asc" || q.order === "desc" ? q.order : undefined;
     try {
-      const { rows, total } = await listCorrelationRules(tenantId, {
-        limit, offset, search: q.search, sort, order, severity: q.severity, enabled, mitre: q.mitre,
+      const origin = q.origin === "own" || q.origin === "inherited" ? q.origin : undefined;
+      const { rows, total, scope } = await listCorrelationRules(tenantId, {
+        limit, offset, search: q.search, sort, order, severity: q.severity, enabled, mitre: q.mitre, origin,
       });
       const rules = rows.map((r) => presentCorrelationRule(r));
       // no-store: create, edit, delete and enable/disable invalidate the page's
       // query, and a browser-cacheable answer would make that a no-op.
       res.set("Cache-Control", "no-store");
-      res.json({ rules, total, limit, offset, sort, order: order ?? null });
+      // `scope`: the workspace's place in the tenant hierarchy (phase 2) — how
+      // many tenants its propagated rules reach, how many rules it inherits,
+      // and whether those are listed here.
+      res.json({ rules, total, limit, offset, sort, order: order ?? null, scope });
     } catch (error: any) {
       log.error(`Error fetching correlation rules: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to fetch rules" });

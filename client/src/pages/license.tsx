@@ -8,7 +8,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { KeyRound, ShieldCheck, ShieldOff, ExternalLink, Clock } from "lucide-react";
 import { formatDateTime } from "@/lib/clock";
-import { BRAND_REPO_WIKI } from "@shared/brand";
+import { BRAND_SUPPORT_URL } from "@shared/brand";
 
 interface SupportStatus {
   edition?: string;
@@ -215,18 +215,23 @@ export default function LicensePage() {
           </CardContent>
         </Card>
 
-        {/* Help link */}
-        <div className="text-center text-sm text-muted-foreground">
-          <a
-            href={BRAND_REPO_WIKI}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 underline underline-offset-2"
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-            Documentation &amp; setup guide
-          </a>
-        </div>
+        {/* Help link — to the support site, never the source repository: that
+            is private during the beta, so its wiki was a 404 for every tester.
+            A build with no support site shows no link rather than a dead one. */}
+        {BRAND_SUPPORT_URL ? (
+          <div className="text-center text-sm text-muted-foreground">
+            <a
+              href={BRAND_SUPPORT_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 underline underline-offset-2"
+              data-testid="link-support-docs"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              Documentation &amp; setup guide
+            </a>
+          </div>
+        ) : null}
       </div>
     </div>
   );

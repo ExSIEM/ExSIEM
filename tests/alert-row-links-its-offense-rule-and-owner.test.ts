@@ -63,7 +63,11 @@ console.log("\n=== 1. the label and the links ===");
 console.log("\n=== 2. the page renders what the row already carried ===");
 {
   const page = read("client/src/pages/siem-alerts.tsx");
-  ok(/correlationRuleId\?: string \| null;\s*offenseId\?: string \| null;\s*assignedTo\?: string \| null;/.test(page),
+  // Each declaration on its own: the interface gained fields between these
+  // three (ruleInherited/ruleOpenable for policy propagation), and a pin on
+  // their adjacency went red while the page still carried all three.
+  const alertInterface = (page.match(/interface Alert \{[\s\S]*?\n\}/) ?? [""])[0];
+  ok(["correlationRuleId", "offenseId", "assignedTo"].every((f) => new RegExp(`^\\s*${f}\\?: string \\| null;`, "m").test(alertInterface)),
     "the Alert interface declares offenseId, assignedTo and correlationRuleId");
   ok(/<AlertRuleLink alert=\{alert\} \/>/.test(page) && /const label = alertRuleLabel\(alert\);\s*const href = alertRuleHref\(alert\);/.test(page),
     "the row's rule is rendered through the helper, as a link");
@@ -79,7 +83,8 @@ console.log("\n=== 2. the page renders what the row already carried ===");
   ok(/const ruleIdFilter = new URLSearchParams\(searchString\)\.get\("ruleId"\)\?\.trim\(\) \?\? "";/.test(page),
     "?ruleId= is read from the page's URL");
   ok(/if \(ruleIdFilter\) alertQueryParams\.set\("ruleId", ruleIdFilter\);/.test(page), "…sent to the list route");
-  ok(/queryKey: \['\/api\/siem\/alerts', severityFilter, statusFilter, searchTerm, ruleIdFilter\]/.test(page),
+  // scopeTenant joined the key with the aggregated tenant view (phase 3): the tenant facet refetches the same way.
+  ok(/queryKey: \['\/api\/siem\/alerts', severityFilter, statusFilter, searchTerm, ruleIdFilter, scopeTenant\]/.test(page),
     "…part of the query key, so changing it refetches");
   ok(/const matchesRule = !ruleIdFilter \|\| \(alert\?\.correlationRuleId \?\? alert\?\.ruleId\) === ruleIdFilter;/.test(page)
      && /return matchesStatus && matchesSeverity && matchesRule;/.test(page),
@@ -89,8 +94,11 @@ console.log("\n=== 2. the page renders what the row already carried ===");
 
   ok(/queryKey: \[`\/api\/siem\/alerts\/\$\{selectedAlert\?\.id\}\/notes`\],\s*enabled: isDetailOpen && !!selectedAlert,/.test(page),
     "the dialog reads GET /alerts/:id/notes while it is open");
-  ok(/data-testid="alert-notes"/.test(page) && /\{alertNotes\.map\(\(n\) => \(/.test(page) && /\{n\.noteType\.replace/.test(page),
-    "…and renders each note with its type, text, author and time");
+  // The comments among those rows are the dialog's Comments thread now
+  // (tests/notes-and-comments-are-one-thread.test.ts); the history lists the rest.
+  ok(/data-testid="alert-notes"/.test(page) && /const alertHistoryRows = alertHistory\(alertNotes\);/.test(page)
+     && /\{alertHistoryRows\.map\(\(n\) => \(/.test(page) && /\{n\.noteType\.replace/.test(page),
+    "…and renders each history row with its type, text, author and time");
 }
 
 console.log("\n=== 3. README ===");

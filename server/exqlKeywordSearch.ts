@@ -21,8 +21,8 @@
 import { sql, or, not, type SQL } from "drizzle-orm";
 import { securityLogs } from "@shared/schema";
 import { escapeLike } from "./storage";
-import { virtualSourceCondition } from "./exqlVirtualSources";
-import { RAW_BOOKKEEPING_KEYS, termSurvivesJsonEscaping } from "./lib/keywordText";
+import { virtualSourceCondition, virtualSourceMatches } from "./exqlVirtualSources";
+import { RAW_BOOKKEEPING_KEYS, termSurvivesJsonEscaping, keywordTermMatches } from "./lib/keywordText";
 
 /** The parser's filter, as far as keyword search reads it. */
 export interface KeywordFilter {
@@ -127,6 +127,55 @@ export function keywordFilterCondition(f: KeywordFilter): SQL {
   if (terms.length === 0) return sql`1=1`;
   const any = terms.length === 1 ? one(terms[0]) : or(...terms.map(one))!;
   return f.operator === "not_contains" || f.operator === "not_in" ? not(any) : any;
+}
+
+// ── The same three conditions on a row the SQL did not serve ────────────────
+// A ClickHouse or cold-archive row (exqlEngine's filterTierRows), carrying the
+// columns under their camelCase names and the two documents as objects. Each
+// function below is the one above it, term for term — the family included,
+// which the historical tiers used to pass on the benefit of the doubt
+// (EXSIEM-109-008).
+
+/** A tier row as these read it. */
+type TierRow = Readonly<Record<string, unknown>>;
+const familyHolds = (r: TierRow, field: string | undefined): boolean => !!field && virtualSourceMatches(r, field) === true;
+const termAnywhere = (r: TierRow, term: string): boolean => keywordTermMatches(r, r.normalizedPayload, r.rawPayload, term);
+
+/** familyKeywordCondition on one row: the family OR the word anywhere, negated as a whole for `!=`. */
+export function familyKeywordMatches(r: TierRow, f: KeywordFilter): boolean {
+  const any = termAnywhere(r, String(f.keywordText ?? f.value)) || familyHolds(r, f.field);
+  return f.operator === "!=" ? !any : any;
+}
+
+/** keywordFilterCondition on one row: each term anywhere OR its family, negated as a whole. */
+export function keywordFilterMatches(r: TierRow, f: KeywordFilter): boolean {
+  const terms = keywordTerms(f);
+  if (terms.length === 0) return true;
+  const any = terms.some((t) => termAnywhere(r, t) || familyHolds(r, f.keywordVirtual?.[t.toLowerCase()]));
+  return f.operator === "not_contains" || f.operator === "not_in" ? !any : any;
+}
+
+/**
+ * Every `_virtual_*` filter of a query on one row, composed as the hot tier
+ * composes them (exqlEngine, the logs source): a family word typed as a keyword
+ * is its own AND-ed term unless it is one of an `a OR b`; the plain families
+ * and those OR-members are OR-ed together. A field the table does not define
+ * adds no condition, there as here.
+ */
+export function virtualFiltersMatch(r: TierRow, filters: readonly KeywordFilter[]): boolean {
+  const alternatives: boolean[] = [];
+  for (const vf of filters) {
+    if (!vf.field.startsWith("_virtual_")) continue;
+    if (vf.keywordText !== undefined) {
+      const k = familyKeywordMatches(r, vf);
+      if (vf.keywordOrGroup) alternatives.push(k);
+      else if (!k) return false;
+      continue;
+    }
+    const fam = virtualSourceMatches(r, vf.field);
+    if (fam !== undefined) alternatives.push(fam);
+  }
+  return alternatives.length === 0 || alternatives.some(Boolean);
 }
 
 /**

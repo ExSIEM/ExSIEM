@@ -587,7 +587,8 @@ Write-Output ("pin-stranger=" + (& $cb $null (Cert "stranger.crt") $null $chainE
     ok(/e\.code === "no-server-trust" \? null : findGenericMsi\(\)/.test(routes),
       "the fleet route does not fall back to a generic MSI that cannot carry the certificate either");
     const caps = readFileSync(join(ROOT, "server", "routes", "agentInstallerCapabilities.ts"), "utf8");
-    ok(/resolveServerTrust\(serverAddress\.url\)/.test(caps) && /serverTrust:/.test(caps), "the install dialog's capability call reports the decision");
+    // The guarded resolver: any signed-in user reaches this route (EXSIEM-109-012).
+    ok(/resolveRequestedServerTrust\(serverAddress\.url\)/.test(caps) && /serverTrust:/.test(caps), "the install dialog's capability call reports the decision");
     const page = readFileSync(join(ROOT, "client", "src", "pages", "agents.tsx"), "utf8");
     ok(/data-testid="text-installer-trust"/.test(page), "the Agents page shows which certificate the installer carries");
     ok(/data-testid="notice-redownload-rotates-key"/.test(page), "…warns before a re-download cuts off an agent that is already connected");

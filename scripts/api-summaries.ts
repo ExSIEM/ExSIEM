@@ -19,6 +19,16 @@
  */
 
 export const OVERRIDES: Record<string, string> = {
+  "POST /api/mcp":
+    "ExSIEM as a Model Context Protocol server (Streamable HTTP, JSON-RPC 2.0): initialize, ping, tools/list and tools/call for an external AI client holding an API key — the AI investigator's read-only actions as tools, `exsiem_agent_run` (an agent on the model this tenant assigned to agent_run) and `exsiem_rate_run`; side-effecting actions only with EXSIEM_MCP_SIDE_EFFECTS=on and an admin key, each verified and recorded",
+  "GET /api/mcp":
+    "Always 405: this MCP server offers no server-initiated stream — speak to it over POST",
+  "DELETE /api/mcp":
+    "Always 405: this MCP server keeps no session to end — every POST stands alone",
+  "GET /api/ai/harness/feedback/by-subject":
+    "This tenant's analyst ratings of the given agent runs or AI playbook steps (`type` of agent_run | ai_triage | ai_investigate, `id` comma-separated: a runId, or <executionId>:<stepIndex>), newest first",
+  "GET /api/logs/sweep-capacity":
+    "How many tenants one Log Search sweep may name on this deployment (20 per data node: this server, online data nodes, ClickHouse — or SWEEP_MAX_TENANTS), how it was computed, and the sweep's concurrency and time budget",
   "GET /api/soc-command-center/overview":
     "The SOC Command Center's aggregates counted in SQL over every offense created in the last `days` days (1–30, default 7): severity timeline by day, categories, detecting sources, mean time to detect — plus the whole active queue (open or investigating) by assignee",
   "POST /api/siem/correlation-rules/backtest":
@@ -41,6 +51,47 @@ export const OVERRIDES: Record<string, string> = {
     "Propose suppression rules built from this offense's primary event, each measured against real history first (read-only)",
   "POST /api/offenses/:id/logs":
     "Link log rows to an existing offense (tenant-checked: every id must be a log in the caller's tenant, or the request is refused with the ids named); returns how many were newly linked",
+  "GET /api/tenant-hierarchy":
+    "The caller's tenant estate, flat in tree order with counts: every tenant for a superadmin; for an administrator, their home tenant and everything below it — never its parent or a sibling. Each node carries its link's switches, the caller's access (manage/triage) and whether they may edit it",
+  "GET /api/tenant-hierarchy/tree": "The same estate as GET /api/tenant-hierarchy, nested parent → children",
+  "GET /api/tenant-hierarchy/switchable":
+    "What the tenant switcher offers this user: their home tenant and every tenant below it in the hierarchy, each with its path and the access the links give (manage or triage)",
+  "PUT /api/tenant-hierarchy/:tenantId/parent":
+    "Put a tenant under a parent tenant (superadmin): refuses a tenant under itself and any cycle; switches not given start from the defaults on a new parent. Audited with before and after",
+  "DELETE /api/tenant-hierarchy/:tenantId/parent": "Make a tenant top-level again (superadmin); answers changed:false when it already was. Audited",
+  "PATCH /api/tenant-hierarchy/:tenantId/link":
+    "Change a child's link switches — parentAccess (manage or triage), policyPropagationEnabled (whether the rules, suppression rules, saved searches, playbooks and parsers a tenant above marks as applying to child tenants are in force for this one), parentVisibleToChild (whether this tenant may list what it inherits, read-only), detectionAggregationEnabled (whether this tenant's offenses, alerts, cases, counts and Log Search results appear in the parent's aggregated view, X-Tenant-Scope: aggregated) — as a superadmin or an administrator who manages that tenant. Audited with before and after",
+  "GET /api/tenant-hierarchy/propagation":
+    "This workspace's place in policy propagation (phases 2 and 2b): how many tenants below it its propagated content reaches, whether what it inherits is visible to it, and per kind — detection rules, suppression rules, saved searches, playbooks, parsers — how many it propagates, inherits and opted out of. Session only",
+  "POST /api/siem/suppression-rules/:id/opt-out":
+    "A child tenant switches an inherited suppression rule off for ITSELF (content_developer+): 403 child_may_not_disable until the owner allows it, 404 while the links keep the rule hidden, 400 on the tenant's own rule. Dropped from the tenant's effective suppression set at once on this worker, within a minute elsewhere. Audited",
+  "DELETE /api/siem/suppression-rules/:id/opt-out": "Undo a child tenant's opt-out of an inherited suppression rule (content_developer+); answers changed:false when there was none. Audited",
+  "GET /api/siem/suppression-rules/:id/opt-outs":
+    "For the suppression rule's OWNER: which child tenants opted out of it, by name, when, by whom and why. For a child that may see the rule: its own opt-out only",
+  "POST /api/saved-searches/:id/opt-out":
+    "A child tenant switches an inherited saved search off for ITSELF (analyst+): 403 child_may_not_disable until the owner allows it, 404 while the links keep it hidden, 400 on the tenant's own search. Audited",
+  "DELETE /api/saved-searches/:id/opt-out": "Undo a child tenant's opt-out of an inherited saved search (analyst+); answers changed:false when there was none. Audited",
+  "GET /api/saved-searches/:id/opt-outs":
+    "For the saved search's OWNER: which child tenants opted out of it, by name, when, by whom and why. For a child that may see it: its own opt-out only",
+  "POST /api/soar/playbooks/:id/opt-out":
+    "A child tenant switches an inherited playbook off for ITSELF (content_developer+): 403 child_may_not_disable until the owner allows it, 404 while the links keep it hidden, 400 on the tenant's own playbook. The playbook stops firing in that tenant from the next alert or offense. Audited",
+  "DELETE /api/soar/playbooks/:id/opt-out": "Undo a child tenant's opt-out of an inherited playbook (content_developer+); answers changed:false when there was none. Audited",
+  "GET /api/soar/playbooks/:id/opt-outs":
+    "For the playbook's OWNER: which child tenants opted out of it, by name, when, by whom and why. For a child that may see it: its own opt-out only",
+  "GET /api/soar/playbooks/stats":
+    "The workspace's playbook totals counted in SQL over every playbook it owns — total, enabled, disabled, templates, never run, executions and success rate across the estate (a propagated playbook's runs in child tenants count on its row) — plus `inherited` (enabled playbooks inherited from above and in force here, counted into total and enabled) and `propagated` (own playbooks applied to child tenants)",
+  "POST /api/custom-parsers/:id/opt-out":
+    "A child tenant switches an inherited custom parser off for ITSELF (content_developer+): 403 child_may_not_disable until the owner allows it, 404 while the links keep it hidden, 400 on the tenant's own parser. The parser set is rebuilt at once on this worker, within a minute elsewhere. Audited",
+  "DELETE /api/custom-parsers/:id/opt-out": "Undo a child tenant's opt-out of an inherited custom parser (content_developer+); answers changed:false when there was none. Audited",
+  "GET /api/custom-parsers/:id/opt-outs":
+    "For the parser's OWNER: which child tenants opted out of it, by name, when, by whom and why. For a child that may see it: its own opt-out only",
+  "GET /api/tenant-hierarchy/aggregation-scope":
+    "What the aggregated tenant view (X-Tenant-Scope: aggregated) reads for this user: their home tenant plus every tenant below it whose link path has detection aggregation on at every hop, by name, with the access the links give there. A tenant below a link with aggregation off is not listed. Read without the header; session only",
+  "POST /api/siem/correlation-rules/:id/opt-out":
+    "A child tenant switches an inherited rule off for ITSELF (content_developer+): allowed only when the owner set childMayDisable on that rule and the links let this tenant see it; honoured by the engine at its next refresh. Optional { reason }. Audited",
+  "DELETE /api/siem/correlation-rules/:id/opt-out": "Undo a child tenant's opt-out of an inherited rule (content_developer+); answers changed:false when there was none. Audited",
+  "GET /api/siem/correlation-rules/:id/opt-outs":
+    "For the rule's OWNER: which child tenants opted out of it, by name, when, by whom and why (recorded opt-outs are listed even while childMayDisable is off). For a child that may see the rule: its own opt-out only",
   "POST /api/auth/login": "Log in with email + password; returns a session cookie",
   "POST /api/auth/register": "Create the first admin account (bootstrap)",
   "GET /api/auth/user": "Get the current authenticated user",
@@ -62,6 +113,19 @@ export const OVERRIDES: Record<string, string> = {
   "POST /api/exql/execute": "Execute an ExQL query",
   "GET /api/ai/harness/metrics": "AI harness 24h metrics (inferences, escalations, self-heal recoveries)",
   "POST /api/cases/take-next": "Claim the highest-scoring unassigned open case (FOR UPDATE SKIP LOCKED) and return it already assigned",
+  // Notes are the same as comments: each object keeps what people wrote in one
+  // store, and every analyst page shows it as one Comments thread. The paths
+  // keep their old names; the summaries say what the rows are.
+  "GET /api/cases/:id":
+    "One case with its timeline (`activities`, the newest 200 of every kind), its Comments thread (`comments`, oldest first), evidence and linked tickets",
+  "GET /api/cases/:id/activities": "The case's whole timeline, newest first (max 500), comments included",
+  "POST /api/cases/:id/activities":
+    "Add a comment to the case ({ content }); activityType defaults to \"comment\", and \"note\" — the old name for the same thing — is stored as \"comment\"",
+  "GET /api/offenses/:offenseId/notes": "The offense's comments (stored as offense notes), newest first, each with its author's name",
+  "POST /api/offenses/:offenseId/notes": "Add a comment to the offense (stored as an offense note): content, optional title, noteType, priority, tags",
+  "GET /api/siem/alerts/:id/notes":
+    "The alert's comments (noteType \"comment\") and its history (the acknowledge, escalation and resolution rows), newest first",
+  "POST /api/siem/alerts/:id/notes": "Add a comment to the alert ({ content }); stored with noteType \"comment\"",
   // These four used to live as HAND EDITS in docs/API_DOCUMENTATION.md, which is
   // a generated file: the next regeneration silently replaced them with the
   // heuristic's "List forwarder auth inventorys". A curated summary belongs

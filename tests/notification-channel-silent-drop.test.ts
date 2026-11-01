@@ -66,6 +66,13 @@ import { db } from "../server/db";
 import { notificationChannels, tenants } from "@shared/schema";
 import { dispatchAlertNotifications } from "../server/realtimePipeline";
 import { readRouteSource } from "./_route-source";
+import dns from "node:dns";
+
+// Where hooks.slack.com does not resolve (a sandbox with no DNS), the send-time
+// SSRF guard fails closed before any request and the pipeline reports "Webhook
+// URL is not allowed" — a reported failure, not a silent drop. Where it resolves
+// (CI, a real host) the wording is the network's.
+const SLACK_RESOLVES = await dns.promises.lookup("hooks.slack.com").then(() => true, () => false);
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -190,8 +197,8 @@ async function main() {
     "a webhook channel with no URL is reported");
   // With no egress (a sandbox proxy refusing CONNECT) the send still reaches the
   // sender and reports the refusal; either wording proves the attempt was made.
-  ok(traceFor("slack-real").some((l) => /Slack API error|refused|proxy|ENOTFOUND|timeout/i.test(l)),
-    "the pre-existing Slack failure reporting is unchanged");
+  ok(traceFor("slack-real").some((l) => (SLACK_RESOLVES ? /Slack API error|refused|proxy|ENOTFOUND|timeout/i : /Slack API error|refused|proxy|ENOTFOUND|timeout|not allowed/i).test(l)),
+    SLACK_RESOLVES ? "the pre-existing Slack failure reporting is unchanged" : "the pre-existing Slack failure reporting is unchanged (no DNS here: the SSRF guard's refusal is the reported failure)");
 
   // A disabled channel must still be skipped entirely — the fix must not turn
   // "Enabled: off" into a noisy failure.

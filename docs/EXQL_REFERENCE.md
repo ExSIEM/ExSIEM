@@ -236,9 +236,13 @@ The same rule holds on every tier: the hot store evaluates it in SQL
 (`server/exqlKeywordSearch.ts`), ClickHouse narrows by a superset over the row's
 text and both documents and the engine applies the exact rule to what comes
 back, and the cold archive's readers (in-process and worker) apply it per row
-(`server/lib/keywordText.ts`, `server/parquetWorker.cjs`). A family word cannot
-be evaluated on a historical row — its condition exists only as SQL — so on those
-tiers it is over-included, as a bare family filter always was. A keyword `stats
+(`server/lib/keywordText.ts`, `server/parquetWorker.cjs`). A log family is
+evaluated on a historical row too: the family table in `server/exqlVirtualSources.ts`
+is data, built into SQL for the hot store and read against each ClickHouse and
+cold row with PostgreSQL's `ILIKE`/`=` semantics, and composed the way the SQL
+composes it (EXSIEM-109-008). Until then a family's condition existed only as
+SQL and every historical row passed it, so a 95-day `Firewall` returned the older
+window's DNS and SSH events too. A keyword `stats
 count` is not pushed to ClickHouse: its pre-filter is a superset, which in a count
 is an over-count, so the answer keeps the hot/warm partial and its coverage
 warning.
@@ -863,6 +867,45 @@ against which fields, and `plan.incomplete` is set. Until then every `np.*`
 residual was skipped on those tiers and such a query returned the historical window
 unfiltered while the plan said the filters were re-applied. Column-backed fields
 (`user`, `source.ip`, `event.action`, …) are pushed down and were never affected.
+
+**`where … OR …` on the historical tiers.** An OR is re-applied to every ClickHouse
+and cold row as the hot SQL applies it: its legs normalized the same way
+(`severity=high` is `level=error`), legs on IOC or computed fields left to the
+pipes, AND inside a group, OR across groups (`server/exqlTierResidual.ts`). Until
+EXSIEM-109-009 the OR was left out of the residual pass entirely and the older
+window came back unfiltered. A leg the historical row cannot answer — a column
+those tiers do not store (`aiPriorityScore`, …), a document or labels map the row
+was read without — is not guessed: a row the OR hangs on is **refused**, the
+plan's `reason` names the count and the fields, and `plan.incomplete` is set. A
+document leg is also read from the document on a hot row now; it used to drop the
+hot match of `process.name = cmd.exe OR port = 22` in the pipe pass. Every other
+residual is normalized the same way too — `severity:high` and `| where
+severity=high` were skipped on the historical tiers (every severity came back),
+and `| where level=high` / `action=DENY` were pushed to ClickHouse as typed, which
+its exact `=` never matched.
+
+**A tier that fails, or is not read.** A ClickHouse leg that errors is named in
+`plan.degraded` and the plan is `incomplete`; since EXSIEM-109-010 a cold-archive
+read that throws is too (`tier: "cold_parquet"`), on the gap-fill past
+ClickHouse's TTL and on the cold-only path — the gap-fill plan used to read
+complete and the cold-only plan claimed the range needed no fan-out. A cold read
+that stops at its row limit makes the total a floor (`totalCountIsLowerBound`),
+and `incomplete` when the residual pass then dropped rows from it; unreadable or
+capped-away cold objects set `incomplete` as well as the WARNING text. A
+long-range query whose page Postgres filled reads no historical tier, and its plan
+now says so, with the total marked a lower bound. Still true and not changed: a
+small `head`/`tail` reads only that many historical rows before the residual pass,
+so it can miss matches past them — the plan then says the answer is short.
+
+**The completeness receipt.** `POST /api/logs/ai-search` (Log Search) returns
+`completeness: { partial, totalIsLowerBound, degraded, tiers, reason }` built from
+the plan (`shared/searchCompleteness.ts`); a sweep returns one per tenant and a
+rolled-up one, which is also partial when the sweep's time budget left tenants
+not searched (named in `notSearched`; see `SWEEP_TIME_BUDGET_MS` in
+[CONFIGURATION.md](CONFIGURATION.md#cross-tenant-sweep-log-search)). Log Search
+and the ExQL Explorer render it with the same component:
+*Partial result* with the tiers that did not answer, and **at least N** when the
+count is a floor. A complete hot-only answer shows nothing extra (EXSIEM-109-011).
 
 ---
 

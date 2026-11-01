@@ -393,11 +393,12 @@ purple-team scenario and watch its rule fire.
 
 ## 13. Dashboards and reporting
 
-- **Dashboard Hub** (`/custom-dashboards`): every built-in view (Operations
-  Center, SOC Command Center, Security, Executive, ROI, Operations, SOC
-  Metrics, Observability…) next to custom dashboards you build by hand or have
-  your configured AI model design from a prompt (deterministic generator — and
-  labeled — without one). Guide:
+- **Dashboard Hub** (`/custom-dashboards`): custom dashboards you build by hand
+  or have your configured AI model design from a prompt (deterministic
+  generator — and labeled — without one). The built-in views (Dashboard, SOC
+  Command Center, Security, Executive, ROI, Operations, SOC Metrics,
+  Observability…) are listed beneath it in the DASHBOARD HUB sidebar section.
+  Guide:
   [docs/DASHBOARD_VISUALIZATION_GUIDE.md](DASHBOARD_VISUALIZATION_GUIDE.md).
 - **Scheduled Reports** (`/scheduled-reports`): recurring PDF/HTML reports to
   email once notifications (§15) are configured.
@@ -457,7 +458,11 @@ at itself), then **Mobile App** (`/mobile-app`) shows the install QR;
   and signed with `FIELD_ENCRYPTION_KEY`); verification endpoints prove chain
   integrity.
 - **Branding** (`/branding`) and theming: README → *Theming & Accent Color* —
-  the palette is variable-driven from one file.
+  the palette is variable-driven from one file. Tenant branding is co-branding:
+  the tenant's logo, name, colours and custom CSS apply inside the signed-in
+  console, and the "Powered by ExSIEM" mark at the foot of the sidebar always
+  stays — custom CSS that hides or covers it is removed at runtime (admins see
+  why), and CSS that names it is refused when saved.
 - **Licensing**: there is none to configure — no feature gating, no keys
   required ([LICENSING.md](../LICENSING.md)). **Support Access** (`/license`)
   manages the optional, revocable support-access grant.

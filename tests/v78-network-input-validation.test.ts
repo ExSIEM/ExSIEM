@@ -240,7 +240,7 @@ function main() {
     }
     // A validation error must never quote token material back to the caller.
     const err = logSourceCreateSchema.safeParse({ ...VALID_SOURCE, sourceIp: "not-an-ip", pollCredentials: { authType: "bearer" as const, token: "SUPER-SECRET-TOKEN" } });
-    ok(!err.success && !JSON.stringify(err.success ? {} : err.error.errors).includes("SUPER-SECRET-TOKEN"),
+    ok(!err.success && !JSON.stringify(err.success ? {} : err.error.issues).includes("SUPER-SECRET-TOKEN"),
        "the sourceIp rejection carries no credential material");
 
     // ── E. Route wiring (STRUCTURAL — see the header) ───────────────────────

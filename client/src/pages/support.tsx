@@ -19,7 +19,7 @@ import {
   Building2,
 } from "lucide-react";
 import { formatDate } from "@/lib/clock";
-import { BRAND_REPO_ISSUES, BRAND_REPO_WIKI } from "@shared/brand";
+import { BRAND_SUPPORT_URL } from "@shared/brand";
 
 interface SupportStatus {
   registered: boolean;
@@ -197,36 +197,33 @@ export default function SupportPage() {
         </CardContent>
       </Card>
 
-      {/* Support resources */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">
-            {status?.tier === "registered" ? "Registered Support" : "Community Support"}
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {status?.tier === "registered" ? (
+      {/* Support resources — on the support site. These were the source
+          repository's issues and wiki, which are private during the beta: a
+          404 for every tester who clicked them. A build with no support site
+          shows no card rather than dead links. */}
+      {BRAND_SUPPORT_URL ? (
+        <Card data-testid="card-support-resources">
+          <CardHeader>
+            <CardTitle className="text-base">
+              {status?.tier === "registered" ? "Registered Support" : "Community Support"}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
             <Button variant="outline" className="w-full justify-start gap-2" asChild>
-              <a href={BRAND_REPO_ISSUES} target="_blank" rel="noreferrer">
+              <a href={BRAND_SUPPORT_URL} target="_blank" rel="noreferrer" data-testid="link-support-report-issue">
                 <ExternalLink className="h-4 w-4" />
-                Open a Support Ticket
+                {status?.tier === "registered" ? "Open a Support Ticket" : "Report an Issue"}
               </a>
             </Button>
-          ) : null}
-          <Button variant="outline" className="w-full justify-start gap-2" asChild>
-            <a href={BRAND_REPO_ISSUES} target="_blank" rel="noreferrer">
-              <ExternalLink className="h-4 w-4" />
-              GitHub Issues (Community)
-            </a>
-          </Button>
-          <Button variant="outline" className="w-full justify-start gap-2" asChild>
-            <a href={BRAND_REPO_WIKI} target="_blank" rel="noreferrer">
-              <ExternalLink className="h-4 w-4" />
-              Documentation & Wiki
-            </a>
-          </Button>
-        </CardContent>
-      </Card>
+            <Button variant="outline" className="w-full justify-start gap-2" asChild>
+              <a href={BRAND_SUPPORT_URL} target="_blank" rel="noreferrer" data-testid="link-support-docs">
+                <ExternalLink className="h-4 w-4" />
+                Documentation &amp; Setup Guide
+              </a>
+            </Button>
+          </CardContent>
+        </Card>
+      ) : null}
     </div>
     </div>
   );

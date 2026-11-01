@@ -45,6 +45,9 @@ import tls from "node:tls";
 import { X509Certificate, createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
+import { networkInterfaces } from "node:os";
+import { lookup as dnsLookup } from "node:dns/promises";
+import { toBaseUrl } from "./installerBaseUrl";
 
 export type ServerTrustMode = "plain" | "public" | "anchor" | "pin" | "unknown";
 
@@ -58,8 +61,9 @@ export interface ServerTrust {
    *  form `curl --pinnedpubkey sha256//…` takes, so a shell installer can pin
    *  its own downloads to the same server the agent pins. `pin` only. */
   spki?: string;
-  /** Where the decision came from. */
-  source: "AGENT_SERVER_CA_FILE" | "probe" | "scheme";
+  /** Where the decision came from. `policy`: the address is not one this
+   *  server may connect to (thisServerProbeScope), so nothing was probed. */
+  source: "AGENT_SERVER_CA_FILE" | "probe" | "scheme" | "policy";
   /** One sentence for the operator: what the installer trusts, or what to set. */
   summary: string;
   /** The anchor's (or pinned leaf's) subject and expiry, for the Agents page. */
@@ -217,7 +221,7 @@ export function classifyPresentedChain(host: string, p: PresentedChain): ServerT
 function hostOf(u: URL): string { return u.hostname.replace(/^\[|\]$/g, ""); }
 
 /** One handshake; resolves with the result, never rejects. */
-function handshake(u: URL, ca: string[] | readonly string[], timeoutMs: number):
+function handshake(u: URL, ca: string[] | readonly string[], timeoutMs: number, connectHost?: string):
   Promise<{ ok: boolean; error?: string; chain: Buffer[] } | { failed: string }> {
   return new Promise((resolve) => {
     const host = hostOf(u);
@@ -226,7 +230,10 @@ function handshake(u: URL, ca: string[] | readonly string[], timeoutMs: number):
     let socket: tls.TLSSocket;
     try {
       socket = tls.connect({
-        host, port: Number(u.port) || 443,
+        // The address thisServerProbeScope checked, when it checked one: the
+        // name is not looked up a second time, so it cannot answer differently
+        // now. SNI and the identity check still use the name.
+        host: connectHost || host, port: Number(u.port) || 443,
         // SNI only for a name; a literal IP is not a valid server_name.
         ...(isIP(host) ? {} : { servername: host }),
         ca: [...ca],
@@ -269,14 +276,14 @@ export const PUBLISHED_CA_PATH = "/.well-known/exsiem/server-ca.pem";
  * word: the caller bakes it only after a second handshake proves the server's
  * own chain verifies against it for this host.
  */
-function fetchPublishedCa(u: URL, timeoutMs: number): Promise<string | null> {
+function fetchPublishedCa(u: URL, timeoutMs: number, connectHost?: string): Promise<string | null> {
   return new Promise((resolve) => {
     let done = false;
     const finish = (v: string | null) => { if (!done) { done = true; resolve(v); } };
     const host = hostOf(u);
     let socket: tls.TLSSocket;
     try {
-      socket = tls.connect({ host, port: Number(u.port) || 443, ...(isIP(host) ? {} : { servername: host }), rejectUnauthorized: false });
+      socket = tls.connect({ host: connectHost || host, port: Number(u.port) || 443, ...(isIP(host) ? {} : { servername: host }), rejectUnauthorized: false });
     } catch { finish(null); return; }
     socket.setTimeout(timeoutMs, () => { socket.destroy(); finish(null); });
     socket.once("error", () => finish(null));
@@ -294,19 +301,19 @@ function fetchPublishedCa(u: URL, timeoutMs: number): Promise<string | null> {
 }
 
 /** The two handshakes classifyPresentedChain needs. Exposed for the gate. */
-export async function probeServerChain(baseUrl: string, timeoutMs = 5000): Promise<PresentedChain | { failed: string }> {
+export async function probeServerChain(baseUrl: string, timeoutMs = 5000, connectHost?: string): Promise<PresentedChain | { failed: string }> {
   const u = new URL(baseUrl);
   // Node's own bundled roots, explicitly: passing `ca` excludes
   // NODE_EXTRA_CA_CERTS and any system store, so "public" means exactly "a
   // stock agent verifies this".
-  const first = await handshake(u, tls.rootCertificates, timeoutMs);
+  const first = await handshake(u, tls.rootCertificates, timeoutMs, connectHost);
   if ("failed" in first) return first;
   const out: PresentedChain = { chain: first.chain, publicOk: first.ok, publicError: first.error };
   if (first.ok) return out;
   let root = first.chain.map((d) => new X509Certificate(d)).find(isSelfSigned);
   if (!root) {
     // No root in the handshake: ask whether the proxy publishes one.
-    const published = await fetchPublishedCa(u, timeoutMs);
+    const published = await fetchPublishedCa(u, timeoutMs, connectHost);
     const candidate = published ? pemCertificates(published).map((p) => new X509Certificate(p)).find(isSelfSigned) : undefined;
     if (candidate) {
       out.chain = [...first.chain, Buffer.from(candidate.raw)];
@@ -315,7 +322,7 @@ export async function probeServerChain(baseUrl: string, timeoutMs = 5000): Promi
     }
   }
   if (root) {
-    const second = await handshake(u, [root.toString()], timeoutMs);
+    const second = await handshake(u, [root.toString()], timeoutMs, connectHost);
     if ("failed" in second) { out.anchorOk = false; out.anchorError = second.failed; }
     else { out.anchorOk = second.ok; out.anchorError = second.error; }
   }
@@ -329,10 +336,129 @@ const CACHE_MS = 5 * 60_000;
 export function _resetServerTrustCache(): void { cache.clear(); }
 
 /**
+ * The addresses this host holds. Loopback is recognised by range instead (see
+ * isThisHost), so a name that /etc/hosts maps to 127.0.1.1 — Debian and Ubuntu
+ * write that for the machine's own hostname — is still this host.
+ */
+function hostAddresses(): string[] {
+  const out: string[] = [];
+  for (const list of Object.values(networkInterfaces())) for (const a of list || []) out.push(a.address);
+  return out;
+}
+
+const bareAddress = (a: string): string => a.toLowerCase().replace(/%.*$/, "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, "");
+const isLoopbackAddress = (a: string): boolean => a === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(a);
+
+/** Give up on a resolver rather than hold a download behind it. */
+function settleWithin<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  return Promise.race([p.catch(() => null), new Promise<null>((r) => { setTimeout(() => r(null), ms).unref?.(); })]);
+}
+
+export interface ThisServerOpts {
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+  /** The addresses this host holds. The gate injects it; default os.networkInterfaces(). */
+  ownAddresses?: () => Iterable<string>;
+  /** How THIS host resolves a name (getaddrinfo, /etc/hosts included). The gate injects it. */
+  lookup?: (host: string) => Promise<string[]>;
+}
+
+/** Whether the server may connect to an address, and which address to dial. */
+export type ProbeScope = { probe: true; connectHost?: string } | { probe: false; reason: string };
+
+/**
+ * May this server open a connection to `u` to read what it presents?
+ *
+ * WHAT WENT WRONG (EXSIEM-109-012). The address an installer bakes is chosen
+ * per request: a `baseUrl` typed on the Agents page, or — with no
+ * PUBLIC_BASE_URL — the Host / X-Forwarded-Host the request arrived with, which
+ * install.sh's nginx passes through. Every one of those was handed straight to
+ * the probe below. So a content developer could make the server open a TLS
+ * connection to any host and port — 127.0.0.1:5432, a neighbour on the LAN, a
+ * metadata address — and any signed-in user, a viewer included, could do the
+ * same through GET /api/agents/installer-capabilities and a forged
+ * X-Forwarded-Host. X-ExSIEM-Installer-Trust then reported the target's
+ * certificate subject or its connection error: a port scanner, not a blind one.
+ *
+ * THE RULE. The probe exists to read THIS server's certificate ("a handshake
+ * with ourselves"), so it connects only to an address that is this server:
+ *
+ *   - PUBLIC_BASE_URL, exactly — the operator configured it, and it may be a
+ *     load balancer or a NAT address this host cannot see as its own; or
+ *   - an address this host holds (its interfaces, or loopback), or a name that
+ *     resolves HERE only to such addresses — on a port this server serves:
+ *     443, PORT (default 5000), or PUBLIC_BASE_URL's port.
+ *
+ * The name is resolved once and the connection goes to the address that was
+ * checked, so a resolver cannot answer differently between the check and the
+ * connection. Anything else gets no connection at all: the decision is
+ * `unknown` with source `policy`, and the summary names the one setting that
+ * makes such an address probe-able — PUBLIC_BASE_URL, which only someone who
+ * can edit the server's configuration can set — or AGENT_SERVER_CA_FILE, which
+ * needs no probe.
+ */
+export async function thisServerProbeScope(u: URL, opts: ThisServerOpts = {}): Promise<ProbeScope> {
+  // Spelled out for process.env so the env-reference ratchet sees the reads.
+  const configured = toBaseUrl(opts.env ? opts.env.PUBLIC_BASE_URL : process.env.PUBLIC_BASE_URL);
+  if (configured && configured === u.origin) return { probe: true };
+
+  const appPort = Number(String((opts.env ? opts.env.PORT : process.env.PORT) || "").trim()) || 5000;
+  const served = new Set<number>([443, appPort]);
+  if (configured) { const c = new URL(configured); served.add(Number(c.port) || (c.protocol === "https:" ? 443 : 80)); }
+  const port = Number(u.port) || 443;
+  if (!served.has(port)) return { probe: false, reason: `port ${port} is not one this server serves (${[...served].join(", ")})` };
+
+  const host = hostOf(u);
+  let addresses = [host];
+  if (!isIP(host)) {
+    const look = opts.lookup ?? (async (h: string) => (await dnsLookup(h, { all: true, verbatim: true })).map((r) => r.address));
+    addresses = (await settleWithin(look(host), opts.timeoutMs ?? 5000)) ?? [];
+    if (addresses.length === 0) return { probe: false, reason: `${host} does not resolve on this server` };
+  }
+  const own = new Set([...(opts.ownAddresses ?? hostAddresses)()].map(bareAddress));
+  const checked = addresses.map(bareAddress);
+  const foreign = checked.find((a) => !isLoopbackAddress(a) && !own.has(a));
+  if (foreign) {
+    return { probe: false, reason: `${foreign === host ? host : `${host} resolves to ${foreign}, which`} is not an address this server holds` };
+  }
+  // IPv4 first, like the installers themselves (see ownRoutableAddresses).
+  return { probe: true, connectHost: bareAddress(checked.find((a) => isIP(a) === 4) ?? checked[0]) };
+}
+
+function notThisServer(u: URL, reason: string): ServerTrust {
+  return {
+    mode: "unknown", source: "policy",
+    summary: `This server did not connect to ${u.host} to read its certificate: ${reason}, and it is not PUBLIC_BASE_URL. ` +
+      `If agents reach this server at ${u.origin} (NAT, a load balancer, a container port mapping), set PUBLIC_BASE_URL to it, ` +
+      `or ${SERVER_CA_FILE_ENV} to the CA it presents, and download again.`,
+  };
+}
+
+/**
  * What installers for `baseUrl` should carry. Never throws: an installer
  * without a baked anchor is still an installer, and the summary says why.
+ *
+ * This connects to whatever it is given, so it is for an address the OPERATOR
+ * configured (PUBLIC_BASE_URL — see bootstrapInstallerTrust). An address a
+ * request chose goes through resolveRequestedServerTrust.
  */
 export async function resolveServerTrust(baseUrl: string, opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): Promise<ServerTrust> {
+  return resolveTrust(baseUrl, opts);
+}
+
+/**
+ * What installers for `baseUrl` should carry, when `baseUrl` came from a
+ * request (an override, the Host header, this host's own addresses): the same
+ * decision, but the server connects only if thisServerProbeScope says the
+ * address is this server.
+ */
+export async function resolveRequestedServerTrust(baseUrl: string, opts: ThisServerOpts = {}): Promise<ServerTrust> {
+  return resolveTrust(baseUrl, opts, (u) => thisServerProbeScope(u, opts));
+}
+
+async function resolveTrust(
+  baseUrl: string, opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number }, scopeOf?: (u: URL) => Promise<ProbeScope>,
+): Promise<ServerTrust> {
   const env = opts.env ?? process.env;
   let u: URL;
   try { u = new URL(baseUrl); } catch {
@@ -351,17 +477,20 @@ export async function resolveServerTrust(baseUrl: string, opts: { env?: NodeJS.P
     // because a public certificate needs no file at all.
     fileProblem = fromFile.summary;
   }
-  const probed = await probeTrust(u, opts.timeoutMs ?? 5000);
+  // Decided BEFORE the cache is consulted: a cached answer for an address the
+  // caller may not probe would report it just the same.
+  const scope: ProbeScope = scopeOf ? await scopeOf(u) : { probe: true };
+  const probed = scope.probe ? await probeTrust(u, opts.timeoutMs ?? 5000, scope.connectHost) : notThisServer(u, scope.reason);
   if (!fileProblem || probed.mode === "public") return probed;
   return { ...probed, summary: `${probed.summary} Note: ${fileProblem}` };
 }
 
-async function probeTrust(u: URL, timeoutMs: number): Promise<ServerTrust> {
-  const key = `${u.hostname}:${u.port || 443}`;
+async function probeTrust(u: URL, timeoutMs: number, connectHost?: string): Promise<ServerTrust> {
+  const key = `${u.hostname}:${u.port || 443}@${connectHost ?? ""}`;
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
 
-  const probed = await probeServerChain(u.toString(), timeoutMs);
+  const probed = await probeServerChain(u.toString(), timeoutMs, connectHost);
   const value: ServerTrust = "failed" in probed
     ? {
         mode: "unknown", source: "probe",
@@ -417,7 +546,8 @@ export async function installerTrustFor(
   // Windows got this first; the Mac and Linux installers then stopped at their
   // first `curl` of an agent file, before an agent existed to fail.
   if (!(TRUST_CARRYING_INSTALLER_VARIANTS as string[]).includes(os)) return undefined;
-  const trust = await resolveServerTrust(baseUrl);
+  // The address came from the request — an override or the Host header.
+  const trust = await resolveRequestedServerTrust(baseUrl);
   res.setHeader("X-ExSIEM-Installer-Trust", trustHeader(trust));
   return trust;
 }

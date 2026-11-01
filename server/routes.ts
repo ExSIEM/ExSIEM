@@ -1,6 +1,6 @@
 import type { Express } from "express";
 import { customCssProblem } from "./brandingCss";
-import { localStoragePathProblem } from "./lib/localStoragePath";
+import { localStoragePathProblem, localBucketDir, localDirectoryProblem, probeLocalDirectory, coldStorageRoot, localBucketsRoot } from "./lib/localStoragePath";
 import {
   resolveInstallerBaseUrl,
   InstallerBaseUrlError,
@@ -15,6 +15,9 @@ const REPORT_PDF_TTL_MS = 60 * 60 * 1000;
 const REPORT_PDF_CACHE_MAX = 50;
 import { recordAlertFeedback, correlationRuleStats } from "./alertFeedback";
 import { computeSearchFacets, buildSearchSummary } from "./searchFacets";
+import { searchCompleteness, sweepCompleteness } from "@shared/searchCompleteness";
+import { rollUpSweep, sweepLimitRefusal, sweepSummary, SWEEP_ROWS_RETURNED } from "@shared/sweep";
+import { getSweepCapacity, runSweepLegs } from "./lib/sweepRunner";
 import { creditAnalystAction } from "./socGamificationRoutes";
 import { validatePasswordStrength } from "./passwordPolicy";
 import { probeObjectStore } from "./objectStoreProbe";
@@ -85,13 +88,13 @@ import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, enrollLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId, agentLimiter } from "./security";
 import { parseCsvTable } from "@shared/csvRecords";
 import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
-import { insertUploadedFileSchema, insertReportSchema, insertTenantSchema, insertUserSchema, insertOffenseSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable, planRolloutWaves } from "@shared/schema";
+import { insertUploadedFileSchema, insertReportSchema, insertTenantSchema, insertUserSchema, insertOffenseSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable, planRolloutWaves, partialForPatch } from "@shared/schema";
 import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
 import { rejectedRegexConditions } from "./realtimePipeline";
 import { z } from "zod";
 import { db, readQuery } from "./db";
 import { invalidateReadiness } from "./readiness";
-import { sql, and, eq, inArray, desc, ilike, or } from "drizzle-orm";
+import { sql, and, eq, inArray, desc } from "drizzle-orm";
 import { sendThreatAlertEmail } from "./emailService";
 import { broadcastToTenant } from "./webPushService";
 import multer from "multer";
@@ -239,11 +242,15 @@ import { isAllowedFetchUrl, upload } from './routes/shared';
 import { registerOriRoutes } from './routes/ori';
 import { registerPlaybookRoutes } from './routes/playbooks';
 import { registerRetentionPolicyRoutes } from './routes/retentionPolicies';
-import { soarPlaybookListHandler, withPlaybookNames } from "./soarPlaybookList";
+import { soarPlaybookListHandler, soarPlaybookStatsHandler, withPlaybookNames } from "./soarPlaybookList";
+import { assertPlaybookExecutable, assertPlaybookReadable, assertPlaybookWritable, deletePlaybookWithOptOuts, presentPlaybookForViewer, registerSoarPlaybookPropagationRoutes } from "./routes/soarPlaybookPropagation";
 import { calculatedRoiMetricsHandler } from "./routes/roiMetrics";
 import { summarizeActiveRisk } from "./lib/activeRisk";
 import { foldOffenseDistributions } from "./lib/offenseDistributions";
 import { registerSocCommandCenterRoutes } from "./routes/socCommandCenter";
+import { registerSweepCapacityRoutes } from "./routes/sweepCapacity";
+import { registerOffenseQueueRoutes } from "./routes/offenseQueueRoutes";
+import { isAggregated, scopeCacheKey, scopeTenantIds, tenantNameField, tenantNamesFor, tenantScopeOf, tenantScopeSql, tenantScopeWhere } from "./tenantScope";
 import { getAllAgentsForTenant } from "./agentFleetQuery";
 import { registerCredentialMonitoringRoutes } from './routes/credentialMonitoring';
 import { registerPerformanceRoutes } from './routes/performance';
@@ -256,7 +263,7 @@ import { applyOffenseStatusChange } from './routes/offenseStatusTransition';
 import { recordOffenseChanges } from './offenseActivityLog';
 import { notifyOffenseAssigned } from './userNotifications';
 import { resolveContainmentCase, recordCaseContainment } from './caseContainmentLog';
-import { offenseSlaDeadline, withOffenseSlaDeadlines } from './offenseSla';
+import { offenseSlaDeadline } from './offenseSla';
 import { recordInvestigationInsight } from './routes/investigationInsight';
 import { registerAiAgentRoutes } from './routes/aiAgent';
 import { registerScheduledReportRoutes } from './routes/scheduledReports';
@@ -322,6 +329,7 @@ import { generateReport, ReportDataUnavailable, clampPromptField } from './repor
 import { foldLogCategory } from "@shared/logCategory";
 import { autoGenerateArtifactsFromOffense } from "./offenseArtifacts";
 import { generateLogAnalytics } from "./logAnalytics";
+import { logWindowStart } from "./logManagementFilters";
 
 // CSV Processing function
 
@@ -412,9 +420,6 @@ async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments
     throw new Error(`CSV processing failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
-
-
-
 
 // AI Log Search Implementation — powered by ExQL
 // Translates natural language → ExQL → executes against real DB
@@ -759,6 +764,8 @@ async function performAiLogSearch(query: string, filters: {
     // null when no fallback was served. The UI must not render one as the other.
     fallbackReason,
     facets,
+    // The multi-tier receipt (EXSIEM-109-011): partial, "at least N", failed tiers — shared/searchCompleteness.ts.
+    completeness: searchCompleteness(result.plan),
   };
 }
 
@@ -2502,6 +2509,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   registerPurpleTeamRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerBreachLikelihoodRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerSocCommandCenterRoutes(app);                  // /api/soc-command-center/overview
+  registerSweepCapacityRoutes(app);                     // /api/logs/sweep-capacity
 
   // POST /api/offenses/:id/export-forensic — tamper-evident forensic evidence bundle
   app.post("/api/offenses/:id/export-forensic", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
@@ -3309,12 +3317,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         role:      z.enum(["viewer", "analyst", "content_developer", "admin", "superadmin"]).optional(),
       }).strip();
       const _createParsed = _createSchema.safeParse(bodyForSchema);
-      if (!_createParsed.success) return res.status(400).json({ message: "Validation failed", details: _createParsed.error.errors });
+      if (!_createParsed.success) return res.status(400).json({ message: "Validation failed", details: _createParsed.error.issues });
       const userData = {
         ..._createParsed.data,
         tenantId: effectiveTenantId,
         ...(computedPasswordHash ? { passwordHash: computedPasswordHash } : {}),
-      } as typeof insertUserSchema._type;
+      } as z.infer<typeof insertUserSchema>;
 
       const user = await storage.createUser(userData);
       auditLog(SecurityEvents.USER_CREATED, { userId: user.id, email: user.email }, req);
@@ -3391,7 +3399,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }).strict();
       const _patchParsed = _patchSchema.safeParse(req.body ?? {});
       if (!_patchParsed.success) {
-        return res.status(400).json({ message: "Validation failed", details: _patchParsed.error.errors });
+        return res.status(400).json({ message: "Validation failed", details: _patchParsed.error.issues });
       }
       const updateData: Record<string, any> = { ..._patchParsed.data };
 
@@ -3873,7 +3881,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // error-level and gives "Invalid tenant data" with no specifics).
       const parsed = insertTenantSchema.safeParse(req.body);
       if (!parsed.success) {
-        return res.status(400).json({ message: "Invalid tenant data", details: parsed.error.errors });
+        return res.status(400).json({ message: "Invalid tenant data", details: parsed.error.issues });
       }
       const tenantData = parsed.data;
       // Range-check apiQuotaPerMinute on create, mirroring the PATCH path. The
@@ -4602,7 +4610,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       }).strict();
       const _parsed = _agentSchema.safeParse(req.body ?? {});
       if (!_parsed.success) {
-        return res.status(400).json({ message: "Validation failed", details: _parsed.error.errors });
+        return res.status(400).json({ message: "Validation failed", details: _parsed.error.issues });
       }
       const agentData = {
         ..._parsed.data,
@@ -5639,7 +5647,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
 
       const parsed = agentEnrollRequestSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
-        return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
+        return res.status(400).json({ message: "Validation failed", details: parsed.error.issues });
       }
 
       // Consume FIRST. A malformed body must not spend a use, but an
@@ -6858,7 +6866,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
 
       const parsed = updateAgentConfigSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
-        return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
+        return res.status(400).json({ message: "Validation failed", details: parsed.error.issues });
       }
 
       const mergedConfig = { ...(agent.config as any ?? {}), ...parsed.data };
@@ -7422,7 +7430,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // pipeline/ingestion stats stay live — they're in-memory reads.
       const clusterSnapshot = getClusterStats();
       const statusCache = CacheService.getInstance();
-      const statusCacheKey = `system-status:${tenantId ?? "all"}`;
+      const statusCacheKey = `system-status:${scopeCacheKey(req)}`; // one tenant, "all", or the aggregated set
       let dbStats = statusCache.get<{
         aiModelsActive: number; aiModelsTotal: number;
         recentAlerts: number; threatScore: number;
@@ -7443,7 +7451,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         // offense, not a mean (one critical among twenty lows used to read
         // NOMINAL). storage.getOffenses() pulled up to 500 full rows per hit
         // (and capped the count at 500 on larger tenants) purely for these scalars.
-        const tFilter = tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`;
+        const tFilter = tenantScopeSql(req); // one tenant, TRUE for "all", or the aggregated set (phase 3)
         const offRows: any = await db.execute(sql`
           SELECT COALESCE(severity,'low') AS severity, COUNT(*)::int AS n
           FROM offenses
@@ -7545,7 +7553,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     try {
       const tenantId = req.tenantId;
       const cache = CacheService.getInstance();
-      const cacheKey = `dash-metrics:${tenantId}`;
+      const cacheKey = `dash-metrics:${scopeCacheKey(req)}`; // one tenant, or the aggregated set (phase 3)
       const cached = cache.get<any>('query', cacheKey);
       if (cached) {
         res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
@@ -7564,7 +7572,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         const rows: any = await readQuery((d) => d.execute(sql`
           SELECT COALESCE(severity,'low') AS severity, COUNT(*)::int AS n
           FROM offenses
-          WHERE tenant_id = ${tenantId} AND status IN ('open','new','investigating')
+          WHERE ${tenantScopeSql(req)} AND status IN ('open','new','investigating')
           GROUP BY COALESCE(severity,'low')
         `));
         for (const r of ((rows as any).rows ?? [])) {
@@ -7820,7 +7828,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // by every MetricCardWidget — uncached, each open tab multiplied the
       // full query set.
       const statsCache = CacheService.getInstance();
-      const statsCacheKey = `dashboard-stats:${tenantId ?? "all"}`;
+      const statsCacheKey = `dashboard-stats:${scopeCacheKey(req)}`; // one tenant, "all", or the aggregated set (phase 3)
       const cachedStats = statsCache.get<any>('query', statsCacheKey);
       if (cachedStats) {
         res.set("Cache-Control", "no-store, private"); // mutation-backed read (B56-CONFIG-001/B56-AGENT-001): the client invalidates this key after a mutation, and a browser-cached response answers that refetch with the pre-mutation state
@@ -7830,10 +7838,12 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // Superadmins have tenantId === null and see ALL tenants (matches
       // storage.getOffenses(null)). For them, drop the tenant filter from the
       // raw aggregation queries instead of `tenant_id = NULL` (matches nothing).
-      const tFilter = tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`;
+      const tFilter = tenantScopeSql(req); // …and the aggregated set reads every aggregate below over the whole set
 
-      // Get real offenses for threat feed
-      const offenses = await storage.getOffenses(tenantId);
+      // Get real offenses for threat feed (the set's newest in the aggregated view)
+      const offenses = isAggregated(req)
+        ? await db.select().from(offensesTable).where(tenantScopeWhere(req, offensesTable.tenantId)).orderBy(desc(offensesTable.lastUpdated), desc(offensesTable.id)).limit(500)
+        : await storage.getOffenses(tenantId);
       
       // Transform offenses into threat events
       const threatEvents = offenses.slice(0, 10).map((offense: any) => ({
@@ -8295,6 +8305,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         user: userFilter = (req.query as any).userId,
         sourceIp,
         storageTier,
+        logType, // the page's tabs (shared/logTypes.ts); it used to be read by nothing
       } = req.query;
 
       // Calculate date range based on timeRange parameter.
@@ -8321,15 +8332,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         queryStartDate = _mgmtBounds.start;
         windowSource = "explicit";
       } else if (timeRange) {
-        const now = new Date();
-        switch (timeRange) {
-          case '1h': queryStartDate = new Date(now.getTime() - 60 * 60 * 1000); break;
-          case '6h': queryStartDate = new Date(now.getTime() - 6 * 60 * 60 * 1000); break;
-          case '24h': queryStartDate = new Date(now.getTime() - 24 * 60 * 60 * 1000); break;
-          case '7d': queryStartDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000); break;
-          case '30d': queryStartDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000); break;
-          default: queryStartDate = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-        }
+        queryStartDate = logWindowStart(timeRange);
       }
       if (_mgmtBounds.end) {
         queryEndDate = _mgmtBounds.end;
@@ -8357,6 +8360,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         userFilter: userFilter as string | undefined,
         sourceIp: sourceIp as string | undefined,
         storageTier: storageTier as string | undefined,
+        logType: logType as string | undefined,
       });
 
       // Transform logs to match expected format
@@ -8426,6 +8430,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         startDate,
         endDate,
         limit = 1000,
+        logType, // the tab the page is on — exported rows are the rows it lists
         userId, // the actor filter the list route honours; the export dropped it
       } = req.query;
       let queryStartDate: Date | undefined;
@@ -8434,15 +8439,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (startDate) {
         queryStartDate = new Date(startDate as string);
       } else if (timeRange) {
-        const now = new Date();
-        switch (timeRange) {
-          case '1h': queryStartDate = new Date(now.getTime() - 60 * 60 * 1000); break;
-          case '6h': queryStartDate = new Date(now.getTime() - 6 * 60 * 60 * 1000); break;
-          case '24h': queryStartDate = new Date(now.getTime() - 24 * 60 * 60 * 1000); break;
-          case '7d': queryStartDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000); break;
-          case '30d': queryStartDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000); break;
-          default: queryStartDate = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-        }
+        queryStartDate = logWindowStart(timeRange);
       }
       if (endDate) {
         queryEndDate = new Date(endDate as string);
@@ -8462,6 +8459,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         endDate: queryEndDate,
         component: component as string,
         userFilter: userId ? String(userId) : undefined,
+        logType: logType as string | undefined,
       });
       const exportLogs = result.logs.map((log: any) => ({
         id: log.id,
@@ -8734,8 +8732,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       let testResult = { success: false, message: '', details: {} as any };
 
       if (storageBackend === 'local') {
-        // Local storage always works
-        testResult = { success: true, message: 'Local storage is available', details: { path: '/logs' } };
+        // A real write (server/lib/localStoragePath.ts) — this used to answer "always works" without touching the disk.
+        testResult = await probeLocalDirectory(req.body.basePath || coldStorageRoot());
       } else if (storageBackend === 'gcs') {
         // Test GCS connection
         try {
@@ -9075,17 +9073,17 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/storage/buckets", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      // Accept common aliases: `provider` for storageBackend, derive
-      // bucketName from name if the operator is creating a local-filesystem
-      // bucket (where the "bucket name" is purely informational).
+      // Accept common aliases: `provider` for storageBackend. A local bucket's "bucket name" is purely informational,
+      // so it falls back to the display name — also when it is "", which is what the dialog sends for Local (it has
+      // no bucket-name field there), and which `?? name` alone never replaced: every local bucket was refused.
       const b: any = req.body;
       const storageBackend = b.storageBackend ?? b.provider ?? b.backend;
-      const bucketName = b.bucketName ?? b.bucket ?? b.name;
+      const bucketName = (b.bucketName ?? b.bucket ?? b.name) || (storageBackend === "local" ? b.name : "");
       const {
         name,
         description,
         bucketRegion,
-        basePath,
+        basePath: givenBasePath,
         customEndpoint,
         role,
         isPrimary,
@@ -9134,9 +9132,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       const _allowedFormats = new Set(["ndjson", "parquet"]);
       const _storageFormat = _allowedFormats.has(storageFormat) ? storageFormat : "ndjson";
 
-      // Prepare bucket data with encrypted credentials
+      const basePath = storageBackend === 'local' ? await localBucketDir(givenBasePath, name) : givenBasePath; // blank → its own dir under COLD_STORAGE_PATH
       if ((storageBackend || 'local') === 'local' && basePath !== undefined && basePath !== null && basePath !== '') {
-        const problem = localStoragePathProblem(basePath);
+        const problem = localStoragePathProblem(basePath) ?? await localDirectoryProblem(basePath); // …and it must take a write NOW
         if (problem) return res.status(400).json({ message: problem });
       }
       const bucketData: any = {
@@ -9154,7 +9152,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         compressionEnabled: compressionEnabled ?? true,
         retentionDays,
         storageFormat: _storageFormat,
-        connectionStatus: 'untested',
+        ...(storageBackend === 'local' ? { connectionStatus: 'connected', lastConnectionTest: new Date() } : { connectionStatus: 'untested' }),
       };
 
       // Store credentials encrypted at rest
@@ -9275,7 +9273,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (bucketName !== undefined) updateData.bucketName = bucketName;
       if (bucketRegion !== undefined) updateData.bucketRegion = bucketRegion;
       if (basePath !== undefined) {
-        const problem = localStoragePathProblem(basePath);
+        const problem = localStoragePathProblem(basePath) ?? ((storageBackendRaw ?? provider ?? backend ?? existingBucket.storageBackend) === 'local' ? await localDirectoryProblem(basePath) : null);
         if (problem) return res.status(400).json({ message: problem });
         updateData.basePath = basePath;
       }
@@ -9417,7 +9415,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       let testResult = { success: false, message: '', details: {} as any };
 
       if (bucket.storageBackend === 'local') {
-        testResult = { success: true, message: 'Local storage is available', details: { path: bucket.basePath } };
+        testResult = await probeLocalDirectory(bucket.basePath); // a real write, not "available" without touching the disk
       } else if (bucket.storageBackend === 'gcs') {
         try {
           if (!bucket.gcpServiceAccountKey) {
@@ -9508,7 +9506,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       let testResult = { success: false, message: '', details: {} as any };
 
       if (storageBackend === 'local') {
-        testResult = { success: true, message: 'Local storage is available', details: { path: '/logs' } };
+        testResult = await probeLocalDirectory(req.body.basePath || localBucketsRoot()); // where a blank directory would go
       } else if (storageBackend === 'gcs') {
         try {
           if (!gcpServiceAccountJson) {
@@ -10449,7 +10447,13 @@ Be specific, actionable, and concise. Use security terminology.`;
       // authoritative for THIS request regardless of the top-bar view, and
       // REFUSED with a 403 for non-superadmins instead of silently ignored.
       const scopeAll = req.body?.scopeAll === true;
-      const rawTenantIds = Array.isArray(req.body?.tenantIds) ? req.body.tenantIds : null;
+      // The aggregated view (tenant hierarchy, phase 3, server/tenantScope.ts):
+      // with no explicit set the search IS a sweep over the parent's set — one
+      // query, the existing fan-out, its capacity and time budget — and an
+      // explicit set is allowed exactly when it stays inside that set.
+      const aggregatedSet = tenantScopeOf(req);
+      const rawTenantIds = Array.isArray(req.body?.tenantIds) ? req.body.tenantIds
+        : aggregatedSet && !scopeAll ? aggregatedSet.tenantIds : null;
       if (scopeAll && !(req as any).isSuperAdmin) {
         return res.status(403).json({ message: "The all-tenants view requires superadmin" });
       }
@@ -10477,6 +10481,10 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
         const sweepHome = (req as any).homeTenantId ?? (req as any).tenantId;
         if (sweepHome) allowedSweep.add(sweepHome);
+        // A parent's aggregation set is an allowed sweep set too (phase 3): the
+        // tenants whose queue it already reads. Not its other descendants — a
+        // link with aggregation off keeps that subtree out of the sweep as well.
+        for (const t of aggregatedSet?.tenantIds ?? []) allowedSweep.add(t);
         const ungranted = rawTenantIds.filter((t: any) => typeof t !== "string" || !allowedSweep.has(t));
         if (allowedSweep.size <= 1 || ungranted.length > 0) {
           return res.status(403).json({ message: "Cross-tenant search scope requires superadmin or tenant grants covering every selected tenant" });
@@ -10487,15 +10495,21 @@ Be specific, actionable, and concise. Use security terminology.`;
         // Sweep: one query fanned out across an explicit tenant set — the MSSP
         // "this IOC hit Customer A, check the others" motion. Ids are
         // syntactically validated and resolved against the tenants table
-        // (unknown ids are dropped, not guessed), and the fan-out is capped.
-        const SWEEP_MAX_TENANTS = 20;
+        // (unknown ids are dropped, not guessed). How many tenants one sweep may
+        // name (20 per data node), how many legs run at once and how long it may
+        // take all scale with the deployment — server/lib/sweepRunner.ts.
         const ids = Array.from(new Set(
           rawTenantIds.filter((t: any) => typeof t === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(t)),
         )) as string[];
         if (ids.length === 0) return res.status(400).json({ message: "tenantIds must contain valid tenant ids" });
-        if (ids.length > SWEEP_MAX_TENANTS) {
-          return res.status(400).json({ message: `Sweep is capped at ${SWEEP_MAX_TENANTS} tenants per query — narrow the selection` });
-        }
+        const sweepCapacity = await getSweepCapacity();
+        // The aggregated view is never refused for being large — it is the
+        // parent's own queue — but searched in chunks of the deployment's
+        // limit: the first `limit` tenants now, the rest reported "not
+        // searched" by name, so the page's "Search the remaining N" runs
+        // exactly those (shared/sweep.ts merges the runs into one answer).
+        const overflow: string[] = aggregatedSet ? ids.splice(sweepCapacity.limit) : [];
+        if (ids.length > sweepCapacity.limit) return res.status(400).json(sweepLimitRefusal(sweepCapacity, ids.length));
         const validTenants = await db.select({ id: tenantsTable.id, name: tenantsTable.name })
           .from(tenantsTable).where(inArray(tenantsTable.id, ids));
         if (validTenants.length === 0) return res.status(400).json({ message: "No matching tenants" });
@@ -10549,24 +10563,26 @@ Be specific, actionable, and concise. Use security terminology.`;
           }
         }
 
-        const perTenant = await Promise.all(validTenants.map(async (t: { id: string; name: string }) => {
-          try {
-            const r = await performAiLogSearch(sweepQuery, {
-              timeRange,
-              startDate: validatedStartDate,
-              endDate: validatedEndDate,
-              logLevel,
-              category: typeof category === "string" ? category : undefined,
-              source: typeof source === "string" ? source : undefined,
-              tenantId: t.id,
-              userId: sweepUserId,
-              executionMode,
-            });
-            return { tenant: t, result: r, error: null as string | null };
-          } catch (e: any) {
-            return { tenant: t, result: null as any, error: (e?.message ?? String(e)).slice(0, 300) };
-          }
-        }));
+        // Never all at once: a pool of sweepCapacity.concurrency legs, inside a
+        // time budget the proxy and the page's own fetch both outlast. A tenant
+        // the budget did not reach comes back "not searched", by name.
+        const sweepRun = await runSweepLegs(validTenants, (t: { id: string; name: string }) => performAiLogSearch(sweepQuery, {
+          timeRange,
+          startDate: validatedStartDate,
+          endDate: validatedEndDate,
+          logLevel,
+          category: typeof category === "string" ? category : undefined,
+          source: typeof source === "string" ? source : undefined,
+          tenantId: t.id,
+          userId: sweepUserId,
+          executionMode,
+        }), { concurrency: sweepCapacity.concurrency, timeBudgetMs: sweepCapacity.timeBudgetMs, graceMs: sweepCapacity.graceMs, startedAt: sweepStart });
+        // The chunked-out tenants of an aggregated sweep are legs too — not searched, by name, with the reason.
+        const overflowNames = overflow.length ? await tenantNamesFor(overflow) : new Map<string, string>();
+        const perTenant: typeof sweepRun.legs = [...sweepRun.legs, ...overflow.filter((id) => overflowNames.has(id)).map((id) => ({
+          tenant: { id, name: overflowNames.get(id)! }, status: "not-searched" as const, result: null, error: null,
+          notSearchedReason: `over this deployment's ${sweepCapacity.limit}-tenant sweep limit`,
+        }))];
 
         const merged = perTenant.flatMap(({ tenant, result }) =>
           ((result?.logs ?? []) as any[]).map((l) => ({ ...l, tenantId: l.tenantId ?? tenant.id })));
@@ -10580,56 +10596,24 @@ Be specific, actionable, and concise. Use security terminology.`;
         // could show evidence-store substitutes or an unverified aggregate zero as
         // ordinary direct-query output. Preserving the receipt here is what lets
         // the rollup be DERIVED, not asserted, and lets the UI warn per tenant.
-        const tenantCounts = perTenant.map(({ tenant, result, error }) => ({
+        const tenantCounts = perTenant.map(({ tenant, result, error, status, notSearchedReason }) => ({
           tenantId: tenant.id,
           tenantName: tenant.name,
           count: result?.totalCount ?? 0,
+          status, notSearchedReason,
           error,
           exqlQuery: result?.exqlQuery ?? sweepQuery,
           queryOrigin: result?.queryOrigin ?? null,
           reliability: result ? (result.reliability ?? "direct") : null,
           hotStoreFallback: result?.hotStoreFallback ?? false,
-          fallbackReason: result?.fallbackReason ?? null,
+          fallbackReason: result?.fallbackReason ?? null, completeness: result?.completeness ?? null,
           ...(result?.aggregateFallbackEvidence ? { aggregateFallbackEvidence: result.aggregateFallbackEvidence } : {}),
         }));
-        const sweepTotal = tenantCounts.reduce((n, t) => n + t.count, 0);
-        const tenantsWithHits = tenantCounts.filter((t) => t.count > 0).length;
-        // Sweep-level reliability is the WORST case across tenants, never a
-        // hardcoded "direct" — a reader of only the top-line summary must not be
-        // told a sweep containing a fallback or unverified-zero tenant is clean.
-        // "partial" (a tenant leg never ran at all) outranks unverified-zero
-        // (no risk conclusion possible for those rows) outranks fallback (rows
-        // are evidence-store substitutes) outranks direct.
-        //
-        // M-102-04 (Differential Hotfix Assessment, 2026-10-01): a thrown
-        // tenant leg becomes `{ result: null, error }`, so `t.reliability` is
-        // null for it — and `if (t.reliability && …)` is false for null,
-        // which SKIPPED that tenant in this ranking entirely. A sweep where
-        // one tenant errored out (auth failure, a refused query, a timeout)
-        // and every other tenant was a clean direct hit rolled up as
-        // sweep-level "direct": the one tenant that was never actually
-        // searched was invisible to the only signal a reader of the top-line
-        // summary sees. An errored leg now ranks as "partial" — ahead of
-        // every other state, since "some tenant wasn't searched" is a worse
-        // guarantee than "every tenant was searched but some result needs
-        // scrutiny".
-        const RELIABILITY_RANK: Record<string, number> = { partial: 3, "unverified-zero": 2, fallback: 1, direct: 0 };
-        let sweepReliability: "direct" | "fallback" | "unverified-zero" | "partial" = "direct";
-        for (const t of tenantCounts) {
-          const rank = t.error ? "partial" : t.reliability;
-          if (rank && (RELIABILITY_RANK[rank] ?? 0) > RELIABILITY_RANK[sweepReliability]) {
-            sweepReliability = rank as typeof sweepReliability;
-          }
-        }
-        const sweepHotStoreFallback = tenantCounts.some((t) => t.hotStoreFallback);
-        // Fallback REASON has different remedies ("retry" vs "rewrite the query"),
-        // so when tenants disagree the more actionable one wins: query-rewrite
-        // means retrying is useless for at least one of them.
-        let sweepFallbackReason: "indexing-lag" | "query-rewrite" | null = null;
-        for (const t of tenantCounts) {
-          if (t.fallbackReason === "query-rewrite") { sweepFallbackReason = "query-rewrite"; break; }
-          if (t.fallbackReason === "indexing-lag") sweepFallbackReason = "indexing-lag";
-        }
+        // The sweep-level verdict — worst-case reliability (an errored or
+        // unreached leg is "partial", M-102-04), fallback, and the tenants not
+        // searched — by the rule the page re-applies when it merges a "search
+        // the remaining tenants" run (shared/sweep.ts).
+        const sweepRollup = rollUpSweep(tenantCounts);
         // M-102-03 (Differential Hotfix Assessment, 2026-10-01): the top-level
         // query/exqlQuery used to be `sweepQuery` — the PRE-EXECUTION text,
         // resolved before performAiLogSearch injects the shared category/
@@ -10641,24 +10625,27 @@ Be specific, actionable, and concise. Use security terminology.`;
         // the identical resolved query by design (same base filters, same
         // time bounds), so any one successful leg's own executed exqlQuery is
         // the sweep's real answer; sweepQuery survives only as the fallback
-        // for the (pathological) case where every leg errored.
-        const executedSweepQuery = tenantCounts.find((t) => !t.error && t.exqlQuery)?.exqlQuery ?? sweepQuery;
+        // for the case where no leg ran to an answer (all errored or unreached).
+        const executedSweepQuery = tenantCounts.find((t) => t.status === "searched" && t.exqlQuery)?.exqlQuery ?? sweepQuery;
         return res.json({
           sweep: true,
-          logs: merged.slice(0, 200),
-          totalCount: sweepTotal,
+          logs: merged.slice(0, SWEEP_ROWS_RETURNED),
+          totalCount: sweepRollup.totalCount,
           tenantCounts,
+          notSearchedTenants: sweepRollup.notSearched,
+          sweepRun: { tenants: validTenants.length, limit: sweepCapacity.limit, concurrency: sweepRun.workers, peakInFlight: sweepRun.peakInFlight, timeBudgetMs: sweepCapacity.timeBudgetMs, budgetReached: sweepRun.budgetReached },
           executionTime: Date.now() - sweepStart,
           query: executedSweepQuery,
           exqlQuery: executedSweepQuery,
-          aiSummary: `Sweep across ${validTenants.length} tenant(s): ${sweepTotal} matching event(s); ${tenantsWithHits} tenant(s) had hits.`,
+          aiSummary: sweepSummary(tenantCounts),
           naturalLanguage: !looksLikeExQL(query),
           queryOrigin: "sweep",
+          // A display cap on MESSAGES (each already names its tenant), not on tenants.
           warnings: perTenant.flatMap(({ tenant, result }) =>
             ((result?.warnings ?? []) as string[]).map((w) => `[${tenant.name}] ${w}`)).slice(0, 20),
-          hotStoreFallback: sweepHotStoreFallback,
-          fallbackReason: sweepFallbackReason,
-          reliability: sweepReliability,
+          hotStoreFallback: sweepRollup.hotStoreFallback,
+          fallbackReason: sweepRollup.fallbackReason,
+          reliability: sweepRollup.reliability, completeness: sweepCompleteness(tenantCounts),
         });
       }
 
@@ -10804,7 +10791,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         tenantId: (req as any).tenantId ?? user?.tenantId,
         createdBy: userId,
       });
-      if (!_channelDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _channelDataParsed.error.errors });
+      if (!_channelDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _channelDataParsed.error.issues });
       const channelData = _channelDataParsed.data;
       const channel = await storage.createNotificationChannel(channelData);
       CacheService.getInstance().delete('query', `notif-channels:${(req as any).tenantId ?? user?.tenantId}`);
@@ -10855,7 +10842,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
       }
       const patchBody = { ...patchRest, ...(configuration !== undefined && { config: mergedConfig }) };
-      const updateData = insertNotificationChannelSchema.partial().omit({ tenantId: true, createdBy: true }).parse(patchBody);
+      const updateData = partialForPatch(insertNotificationChannelSchema).omit({ tenantId: true, createdBy: true }).parse(patchBody);
       const channel = await storage.updateNotificationChannel(id, updateData);
       CacheService.getInstance().delete('query', `notif-channels:${tenantId}`);
       res.json(maskChannelSecrets(channel));
@@ -11063,7 +11050,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         parentSegmentId,
         tenantId: segmentTenantId,
       });
-      if (!_segmentDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _segmentDataParsed.error.errors });
+      if (!_segmentDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _segmentDataParsed.error.issues });
       const segmentData = _segmentDataParsed.data;
       const segment = await storage.createNetworkSegment(segmentData);
       res.json(segment);
@@ -11112,7 +11099,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         ...(cidr !== undefined && { networkRange: cidr }),
         ...(parentId !== undefined && { parentSegmentId: parentId }),
       });
-      if (!_updateParsed.success) return res.status(400).json({ message: "Validation failed", details: _updateParsed.error.errors });
+      if (!_updateParsed.success) return res.status(400).json({ message: "Validation failed", details: _updateParsed.error.issues });
       const updateData = _updateParsed.data;
       const segment = await storage.updateNetworkSegment(id, updateData);
       res.json(segment);
@@ -11227,7 +11214,7 @@ Be specific, actionable, and concise. Use security terminology.`;
             tenantId: (req as any).tenantId ?? user?.tenantId ?? undefined
           });
           if (!parsedRow.success) {
-            const detail = parsedRow.error.errors.map((e: any) => `${e.path.join(".") || "row"}: ${e.message}`).join("; ");
+            const detail = parsedRow.error.issues.map((e: any) => `${e.path.join(".") || "row"}: ${e.message}`).join("; ");
             results.errors.push(`${segTable.labelOf(i)}: ${detail}`);
             results.failed++;
             continue;
@@ -11723,161 +11710,10 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Offense management API endpoints
-  app.get("/api/offenses", apiLimiter, isAuthenticated, requireScope("read:offenses"), enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      // Pagination: ?limit (1..500, default 500) + ?offset (>=0). Previously both were
-      // ignored, so a client could never page past the first slice X-Total-Count advertised.
-      const limit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 500, 1), 500);
-      const offset = Math.max(parseInt(req.query.offset as string, 10) || 0, 0);
-
-      // Optional SERVER-SIDE filters so the offenses page can paginate through
-      // thousands of rows without loading them all: status (a single value, or
-      // "active" = open+investigating), severity, and a text search over
-      // title/description/category. When any filter is present the query is
-      // computed live (cache bypassed) and X-Total-Count reflects the FILTERED
-      // total, so the client's page controls are correct.
-      const statusParam = typeof req.query.status === "string" ? req.query.status.trim() : "";
-      const severityParam = typeof req.query.severity === "string" ? req.query.severity.trim() : "";
-      const searchParam = typeof req.query.search === "string" ? req.query.search.trim() : "";
-      const hasFilters = (!!statusParam && statusParam !== "all") || (!!severityParam && severityParam !== "all") || !!searchParam;
-
-      if (hasFilters) {
-        const conds: any[] = [];
-        if (tenantId) conds.push(eq(offensesTable.tenantId, tenantId));
-        if (statusParam === "active") conds.push(inArray(offensesTable.status, ["open", "investigating"]));
-        else if (statusParam.includes(",")) {
-          // Comma-separated status list (e.g. resolved,closed,false_positive for the
-          // artifacts page's closed tab), validated against the real vocabulary so a
-          // junk value can't silently widen the filter to nothing.
-          const OFFENSE_STATUSES = ["open", "investigating", "resolved", "closed", "false_positive"];
-          const statuses = statusParam.split(",").map((v: string) => v.trim()).filter((v: string) => OFFENSE_STATUSES.includes(v));
-          if (statuses.length) conds.push(inArray(offensesTable.status, statuses));
-        }
-        else if (statusParam && statusParam !== "all") conds.push(eq(offensesTable.status, statusParam));
-        if (severityParam && severityParam !== "all") conds.push(eq(offensesTable.severity, severityParam));
-        if (searchParam) {
-          const esc = (v: string) => v.replace(/[%_]/g, (m: string) => "\\" + m);
-          const like = `%${esc(searchParam)}%`;
-          // Also match the offense ID. The UI shows a short `#xxxxxxxx` prefix, so
-          // accept a pasted full UUID, a bare prefix, or one with a leading `#`.
-          const idLike = `%${esc(searchParam.replace(/^#/, ""))}%`;
-          conds.push(or(
-            ilike(offensesTable.title, like),
-            ilike(offensesTable.description, like),
-            ilike(offensesTable.category, like),
-            sql`${offensesTable.id}::text ILIKE ${idLike}`,
-          ));
-        }
-        const whereExpr = conds.length ? and(...conds) : undefined;
-        // sort=risk|severity ranks the whole predicate (the priority lists); default is recency.
-        const rank = req.query.sort === "risk" ? [desc(offensesTable.riskScore)] : req.query.sort === "severity" ? [sql`CASE ${offensesTable.severity} WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END`] : [];
-        const [items, totalRows] = await Promise.all([
-          db.select().from(offensesTable).where(whereExpr)
-            .orderBy(...rank, desc(offensesTable.lastUpdated), desc(offensesTable.id)).limit(limit).offset(offset),
-          db.select({ n: sql<number>`count(*)::int` }).from(offensesTable).where(whereExpr),
-        ]);
-        const total = Number((totalRows as any)[0]?.n ?? items.length);
-        // no-store, not max-age: the page refetches this URL right after creating an
-        // offense, and a browser-cached copy hid the new offense until a reload
-        // (B48-UI-P2-02). Load protection is the in-process CacheService, which POST invalidates.
-        res.set("Cache-Control", "private, no-store");
-        res.setHeader("X-Total-Count", String(total));
-        return res.json(await withOffenseSlaDeadlines(tenantId, items)); // slaDeadline from the tenant policy (server/offenseSla.ts)
-      }
-
-      // Only the default full page is cached (its invalidation key is
-      // `offenses:${tenantId}`, deleted on create/update). Explicit paginated
-      // requests bypass the cache so they never serve a stale or wrong slice.
-      const isDefaultPage = limit === 500 && offset === 0;
-      const cache = CacheService.getInstance();
-      const cacheKey = `offenses:${tenantId}`;
-      if (isDefaultPage) {
-        const cached = cache.get<any[]>('query', cacheKey);
-        if (cached) {
-          // Cached body already includes the count value from the original
-          // computation; we still need to set X-Total-Count on every response.
-          const total = (cached as any)._total ?? cached.length;
-          res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
-          res.setHeader("X-Total-Count", String(total));
-          return res.json(await withOffenseSlaDeadlines(tenantId, (cached as any)._items ?? cached));
-        }
-      }
-      // Run page + total count concurrently. The count uses the same tenant
-      // predicate so the UI knows the full size regardless of the page slice.
-      const [items, totalRows] = await Promise.all([
-        storage.getOffenses(tenantId, limit, offset),
-        db.select({ n: sql<number>`count(*)::int` }).from(offensesTable).where(eq(offensesTable.tenantId, tenantId)),
-      ]);
-      const total = Number((totalRows as any)[0]?.n ?? items.length);
-      if (isDefaultPage) cache.set('query', cacheKey, { _items: items, _total: total } as any);
-      res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
-      res.setHeader("X-Total-Count", String(total));
-      res.json(await withOffenseSlaDeadlines(tenantId, items));
-    } catch (error: any) {
-      routeLog.error(`Error fetching offenses: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch offenses" });
-    }
-  });
-
-  // Lightweight offense COUNTS — computed entirely in SQL so callers that only
-  // need aggregates (the sidebar critical badge on EVERY page, dashboard KPIs,
-  // the offenses stat cards) don't fetch up to 500 offense rows just to reduce
-  // them client-side. That pattern was both wasteful (a large payload app-wide)
-  // AND wrong: the client tally was over the capped 500-row page, so on a busy
-  // tenant the counts silently under-reported. Single grouped query, tenant
-  // scoped, short-cached with explicit invalidation on offense create/update.
-  // Registered BEFORE `/api/offenses/:id` so "counts" isn't captured as an id.
-  app.get("/api/offenses/counts", apiLimiter, isAuthenticated, requireScope("read:offenses"), enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const cache = CacheService.getInstance();
-      const cacheKey = `offenses:counts:${tenantId}`;
-      const cached = cache.get<any>('query', cacheKey);
-      if (cached) {
-        res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
-        return res.json(cached);
-      }
-      // Superadmin (tenantId null) aggregates across all tenants — drop the
-      // predicate rather than `tenant_id = NULL` (which matches nothing).
-      const tFilter = tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`;
-      const rows: any = await db.execute(sql`
-        SELECT COALESCE(severity,'low') AS severity, COALESCE(status,'open') AS status,
-               COUNT(*)::int AS n, SUM(COALESCE(artifact_count,0))::int AS artifacts
-        FROM offenses WHERE ${tFilter}
-        GROUP BY 1, 2
-      `);
-      const bySeverity = { critical: 0, high: 0, medium: 0, low: 0 };
-      // Active = still in the queue (open/investigating), split by severity so the
-      // dashboard's critical/high tiles are accurate without loading the list.
-      const activeBySeverity = { critical: 0, high: 0, medium: 0, low: 0 };
-      const byStatus = { open: 0, investigating: 0, resolved: 0, closed: 0, false_positive: 0 };
-      const DISPOSITIONED = new Set(["resolved", "closed", "false_positive"]);
-      let total = 0, open = 0, resolved = 0, activeCritical = 0, totalArtifacts = 0;
-      for (const r of ((rows as any).rows ?? [])) {
-        const n = Number(r.n) || 0;
-        const sev = String(r.severity);
-        const st = String(r.status);
-        total += n;
-        totalArtifacts += Number(r.artifacts) || 0;
-        if (sev in bySeverity) (bySeverity as any)[sev] += n;
-        if (st in byStatus) (byStatus as any)[st] += n;
-        if (st === "open" || st === "investigating") open += n;
-        else if (DISPOSITIONED.has(st)) resolved += n;
-        if (!DISPOSITIONED.has(st) && sev in activeBySeverity) (activeBySeverity as any)[sev] += n;
-        // Sidebar badge semantics: high-severity offenses still in the active
-        // queue (not dispositioned).
-        if ((sev === "critical" || sev === "high") && !DISPOSITIONED.has(st)) activeCritical += n;
-      }
-      const payload = { total, open, resolved, activeCritical, totalArtifacts, bySeverity, activeBySeverity, byStatus };
-      cache.set('query', cacheKey, payload, 15_000);
-      res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
-      res.json(payload);
-    } catch (error: any) {
-      routeLog.error(`Error fetching offense counts: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch offense counts" });
-    }
-  });
+  // GET /api/offenses and GET /api/offenses/counts — one tenant, or the
+  // aggregated set (tenant hierarchy, phase 3). Registered HERE so "counts"
+  // keeps its place ahead of /api/offenses/:id (server/routes/offenseQueueRoutes.ts).
+  registerOffenseQueueRoutes(app);
 
   app.post("/api/offenses", apiLimiter, isAuthenticated, requireScope("write:offenses"), requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
@@ -12003,6 +11839,7 @@ Be specific, actionable, and concise. Use security terminology.`;
            GROUP BY l.source_ip ORDER BY n DESC LIMIT 1`);
         sourceIp = (top.rows ?? top)[0]?.ip ?? null;
       } catch { /* evidence lookup is best-effort */ }
+      Object.assign(offense, await tenantNameField(req, offense.tenantId)); // + tenantName when opened from the aggregated view (phase 3)
       res.json({ ...offense, sourceIp, slaDeadline: await offenseSlaDeadline(offense.tenantId, offense) });
     } catch (error: any) {
       routeLog.error(`Error fetching offense: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -12648,10 +12485,10 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(403).json({ message: "Tenant context required" });
       }
       
-      // Verify tenant match
+      // Verify tenant match (in the aggregated view this binds the request to the offense's tenant)
       if (!assertTenantAccess(req, res, (offense as any).tenantId, "Offense")) return;
-      
-      const notes = await storage.getOffenseNotes(offenseId, tenantId);
+
+      const notes = await storage.getOffenseNotes(offenseId, (offense as any).tenantId ?? tenantId);
       // Enrich with the author's display name. The raw rows carry only `authorId`
       // (a user UUID); the client rendered a non-existent `createdBy`, so every note
       // showed author "System" / initials "??". Resolve authorId → name once per
@@ -12720,9 +12557,9 @@ Be specific, actionable, and concise. Use security terminology.`;
         title: derivedTitle,
         offenseId,
         authorId: userId,
-        tenantId: tenantId || offense.tenantId,
+        tenantId: offense.tenantId || tenantId, // the OFFENSE's tenant: a note on a child's offense (aggregated view) lands with it
       });
-      if (!_noteDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _noteDataParsed.error.errors });
+      if (!_noteDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _noteDataParsed.error.issues });
       const noteData = _noteDataParsed.data;
       const note = await storage.createOffenseNote(noteData);
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId, action: "note_added", noteId: note.id }, req);
@@ -12776,13 +12613,13 @@ Be specific, actionable, and concise. Use security terminology.`;
       // silently discarded every other changed field while still returning 200 and a
       // "Note updated" toast (masked data loss; the aiAccessible toggle was a no-op).
       // Partial-validate so types/enums are enforced without requiring all fields.
-      const _noteUpdSchema = insertOffenseNoteSchema.pick({
+      const _noteUpdSchema = partialForPatch(insertOffenseNoteSchema.pick({
         content: true, title: true, noteType: true, priority: true, tags: true,
         isPrivate: true, aiAccessible: true,
-      }).partial();
+      }));
       const _noteUpdParsed = _noteUpdSchema.safeParse(req.body ?? {});
       if (!_noteUpdParsed.success) {
-        return res.status(400).json({ message: "Validation failed", details: _noteUpdParsed.error.errors });
+        return res.status(400).json({ message: "Validation failed", details: _noteUpdParsed.error.issues });
       }
       const updateData: Record<string, any> = { ..._noteUpdParsed.data, editedBy: userId };
       const note = await storage.updateOffenseNote(id, updateData);
@@ -14109,7 +13946,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const tenantId = (req as any).tenantId;
       const parsed = updateAgentHealthPolicySchema.safeParse(req.body ?? {});
       if (!parsed.success) {
-        return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
+        return res.status(400).json({ message: "Validation failed", details: parsed.error.issues });
       }
       const updated = await storage.upsertAgentHealthPolicy(tenantId, parsed.data as any);
       res.json({ configured: true, policy: resolveHealthPolicy(updated) });
@@ -14148,7 +13985,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const parsed = createAgentEnrollmentTokenSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
-        return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
+        return res.status(400).json({ message: "Validation failed", details: parsed.error.issues });
       }
       const tenantId = (req as any).tenantId;
 
@@ -14345,7 +14182,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const rawConfig = req.body?.config ?? {};
       const parsed = updateAgentConfigSchema.safeParse(rawConfig);
       if (!parsed.success) {
-        return res.status(400).json({ message: "Invalid group config template", details: parsed.error.errors });
+        return res.status(400).json({ message: "Invalid group config template", details: parsed.error.issues });
       }
       const group = await storage.createAgentGroup({
         tenantId: (req as any).tenantId,
@@ -14381,7 +14218,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (req.body?.config !== undefined) {
         const parsed = updateAgentConfigSchema.safeParse(req.body.config ?? {});
         if (!parsed.success) {
-          return res.status(400).json({ message: "Invalid group config template", details: parsed.error.errors });
+          return res.status(400).json({ message: "Invalid group config template", details: parsed.error.issues });
         }
         updates.config = parsed.data;
         // Bump so every member agent re-pulls its effective config.
@@ -15954,7 +15791,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         tenantId,
         createdBy: userId
       });
-      if (!_dashboardDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _dashboardDataParsed.error.errors });
+      if (!_dashboardDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _dashboardDataParsed.error.issues });
       const dashboardData = _dashboardDataParsed.data;
 
       const dashboard = await storage.createCustomDashboard(dashboardData);
@@ -15986,7 +15823,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           isVisible: w.isVisible !== false,
         });
         if (!parsed.success) {
-          routeLog.warn(`Skipping invalid embedded widget on dashboard ${dashboard.id}: ${parsed.error.errors.map((e: any) => e.path.join(".")).join(", ")}`);
+          routeLog.warn(`Skipping invalid embedded widget on dashboard ${dashboard.id}: ${parsed.error.issues.map((e: any) => e.path.join(".")).join(", ")}`);
           continue;
         }
         try {
@@ -16608,7 +16445,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         ...req.body,
         dashboardId
       });
-      if (!_widgetDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _widgetDataParsed.error.errors });
+      if (!_widgetDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _widgetDataParsed.error.issues });
       const widgetData = _widgetDataParsed.data;
 
       const widget = await storage.createDashboardWidget(widgetData);
@@ -16771,7 +16608,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         accessLevel,
         grantedBy
       });
-      if (!_shareDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _shareDataParsed.error.errors });
+      if (!_shareDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _shareDataParsed.error.issues });
       const shareData = _shareDataParsed.data;
 
       const sharedAccess = await storage.shareDashboard(shareData);
@@ -16900,7 +16737,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           isVisible: w.isVisible !== false,
         });
         if (!parsed.success) {
-          routeLog.warn(`Skipping invalid regenerated widget on dashboard ${id}: ${parsed.error.errors.map((e: any) => e.path.join(".")).join(", ")}`);
+          routeLog.warn(`Skipping invalid regenerated widget on dashboard ${id}: ${parsed.error.issues.map((e: any) => e.path.join(".")).join(", ")}`);
           continue;
         }
         createdWidgets.push(await storage.createDashboardWidget(parsed.data));
@@ -17259,7 +17096,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (_bodyIn.companyName !== undefined && _bodyIn.platformName === undefined) {
         _bodyIn.platformName = _bodyIn.companyName;
       }
-      const brandingFields = insertBrandingConfigurationSchema.partial().omit({ tenantId: true }).parse(_bodyIn);
+      const brandingFields = partialForPatch(insertBrandingConfigurationSchema).omit({ tenantId: true }).parse(_bodyIn);
       { const problem = customCssProblem((brandingFields as any).customCss); if (problem) return res.status(400).json({ message: problem }); }
       let branding;
       if (existing) {
@@ -17297,7 +17134,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       // to create theme" with no specifics).
       const parsed = insertCustomThemeSchema.safeParse({ ...req.body, tenantId, createdBy: userId });
       if (!parsed.success) {
-        return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
+        return res.status(400).json({ message: "Validation failed", details: parsed.error.issues });
       }
       const theme = await storage.createCustomTheme(parsed.data);
       res.json(theme);
@@ -17452,7 +17289,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         });
       }
       const _ruleDataParsed = insertDetectionRuleSchema.safeParse({ ...ruleBody, tenantId, createdBy: userId });
-      if (!_ruleDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _ruleDataParsed.error.errors });
+      if (!_ruleDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _ruleDataParsed.error.issues });
       const ruleData = _ruleDataParsed.data;
       const rule = await storage.createDetectionRule(ruleData);
       CacheService.getInstance().delete('query', `rules:${tenantId}`);
@@ -17509,8 +17346,8 @@ Be specific, actionable, and concise. Use security terminology.`;
           unsupported: _patchBadFields,
         });
       }
-      const parsed = insertDetectionRuleSchema.partial().safeParse(rawUpdate);
-      if (!parsed.success) return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
+      const parsed = partialForPatch(insertDetectionRuleSchema).safeParse(rawUpdate);
+      if (!parsed.success) return res.status(400).json({ message: "Validation failed", details: parsed.error.issues });
       const updated = await storage.updateDetectionRule(req.params.id, parsed.data);
       CacheService.getInstance().delete('query', `rules:${tenantId}`);
       res.json(updated);
@@ -17713,60 +17550,21 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   app.get("/api/soar/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, soarPlaybookListHandler);
 
-  // Registered BEFORE /:id so "stats" is not matched as a playbook id.
-  //
-  // getSoarPlaybooks() caps at 200 per tenant (createdAt DESC) and the console
-  // folded its whole health strip over that array: "Playbooks" topped out at
-  // 200, and "Executions" / "Success rate" were lifetime figures computed from
-  // only the 200 most recently CREATED playbooks — so a mature estate silently
-  // dropped the run history of everything older.
-  app.get("/api/soar/playbooks/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const result: any = await db.execute(sql`
-        SELECT
-          COUNT(*)::int                                              AS total,
-          COUNT(*) FILTER (WHERE is_enabled)::int                    AS enabled,
-          COUNT(*) FILTER (WHERE is_template)::int                   AS templates,
-          COUNT(*) FILTER (WHERE COALESCE(execution_count,0) = 0)::int AS never_run,
-          COALESCE(SUM(execution_count), 0)::int                     AS total_executions,
-          COALESCE(SUM(success_count), 0)::int                       AS total_successes,
-          COALESCE(SUM(failure_count), 0)::int                       AS total_failures,
-          ARRAY(SELECT DISTINCT category FROM soar_playbooks WHERE tenant_id = ${tenantId} AND category <> '' ORDER BY 1) AS categories
-        FROM soar_playbooks
-        WHERE tenant_id = ${tenantId}
-      `);
-      const r = ((result as any).rows ?? result)[0] ?? {};
-      const total = Number(r.total) || 0;
-      const enabled = Number(r.enabled) || 0;
-      const totalExecutions = Number(r.total_executions) || 0;
-      const totalSuccesses = Number(r.total_successes) || 0;
-      res.json({
-        total,
-        enabled,
-        disabled: total - enabled,
-        templates: Number(r.templates) || 0,
-        neverRun: Number(r.never_run) || 0,
-        totalExecutions,
-        totalSuccesses,
-        totalFailures: Number(r.total_failures) || 0,
-        categories: Array.isArray(r.categories) ? r.categories.map(String) : [],
-        successRate: totalExecutions > 0 ? Math.round((totalSuccesses / totalExecutions) * 100) : 0,
-      });
-    } catch (error: any) {
-      routeLog.error(`Error fetching playbook stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch playbook stats" });
-    }
-  });
+  // Registered BEFORE /:id so "stats" is not matched as a playbook id. SQL-
+  // counted over every playbook of the workspace (server/soarPlaybookList.ts),
+  // with what the tenant hierarchy adds (inherited, propagated).
+  app.get("/api/soar/playbooks/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, soarPlaybookStatsHandler);
+  // A child's opt-out of an inherited playbook, and the owner's view of who opted out (phase 2b).
+  registerSoarPlaybookPropagationRoutes(app);
 
   app.get("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookReadable(req, res, playbook))) return; // own, or inherited and visible (read-only, phase 2b)
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
-      res.json({ ...playbook, steps: _redactSteps(steps) });
+      res.json(presentPlaybookForViewer(req, playbook, _redactSteps(steps)));
     } catch (error: any) {
       routeLog.error(`Error fetching playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch playbook" });
@@ -17808,7 +17606,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        return res.status(400).json({ message: "Describe the playbook you want (at least 10 characters)", details: parsed.error.errors });
+        return res.status(400).json({ message: "Describe the playbook you want (at least 10 characters)", details: parsed.error.issues });
       }
 
       // Optional seed: a live offense's details ground the generation the way
@@ -17906,7 +17704,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const existing = await storage.getSoarPlaybook(req.params.id);
       if (!existing) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookWritable(req, res, existing))) return;
       const version = Number(req.body?.version);
       if (!Number.isInteger(version) || version < 1) {
         return res.status(400).json({ message: "version (positive integer) is required" });
@@ -17944,19 +17742,19 @@ Be specific, actionable, and concise. Use security terminology.`;
         // validateDraft rules (deterministic — no second model call, so the
         // applied playbook is exactly the previewed one).
         draft: z.object({
-          playbook: z.record(z.any()),
-          steps: z.array(z.record(z.any())).min(1).max(20),
+          playbook: z.record(z.string(), z.any()),
+          steps: z.array(z.record(z.string(), z.any())).min(1).max(20),
           explanation: z.string().optional(),
         }).optional(),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        return res.status(400).json({ message: "Describe the change you want (at least 5 characters)", details: parsed.error.errors });
+        return res.status(400).json({ message: "Describe the change you want (at least 5 characters)", details: parsed.error.issues });
       }
 
       const existing = await storage.getSoarPlaybook(req.params.id);
       if (!existing) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookWritable(req, res, existing))) return;
       const existingSteps = await storage.getSoarPlaybookSteps(req.params.id);
 
       const { refinePlaybookDraft, validateDraft } = await import("./soarPlaybookGenerator");
@@ -18066,7 +17864,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         isEnabled: z.boolean().optional(),
         priority: z.number().int().min(1).max(10).optional(),
         estimatedDuration: z.number().int().min(0).max(86_400).optional(),
-        requiresApproval: z.boolean().optional(),
+        requiresApproval: z.boolean().optional(), appliesToChildren: z.boolean().optional(), childMayDisable: z.boolean().optional(), // phase 2b
         // Preserve create-time governance controls rather than silently falling
         // back to database defaults. Zero approval timeout explicitly opts out.
         approvalTimeoutMinutes: z.number().int().min(0).max(10_080).optional(),
@@ -18098,7 +17896,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       });
       const parsed = _playbookSchema.safeParse(_playbookBody);
       if (!parsed.success) {
-        return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
+        return res.status(400).json({ message: "Validation failed", details: parsed.error.issues });
       }
       const { steps, ...playbookData } = parsed.data;
 
@@ -18155,13 +17953,13 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const existing = await storage.getSoarPlaybook(req.params.id);
       if (!existing) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookWritable(req, res, existing))) return;
 
       // Whitelist mutable fields — prevent tenantId/createdBy/executionCount injection
       const {
         name, description, category, triggerType, triggerConditions,
         isEnabled, isTemplate, priority, estimatedDuration, requiresApproval,
-        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags, icon
+        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags, icon, appliesToChildren, childMayDisable
       } = req.body;
       // icon: same contract as create — an inline image data-URL (or null to
       // clear). Reject anything else so a raw API client can't store an
@@ -18178,7 +17976,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!bounded(maxConcurrentExecutions, 1, 100) || !bounded(approvalTimeoutMinutes, 0, 10_080) || !bounded(cooldownMinutes, 0, 1440) || !bounded(estimatedDuration, 0, 86_400)) {
         return res.status(400).json({ message: "maxConcurrentExecutions 1-100, approvalTimeoutMinutes 0-10080, cooldownMinutes 0-1440 and estimatedDuration 0-86400 must be integers" });
       }
-      for (const [k, v] of Object.entries({ isEnabled, isTemplate, requiresApproval })) {
+      for (const [k, v] of Object.entries({ isEnabled, isTemplate, requiresApproval, appliesToChildren, childMayDisable })) {
         if (v !== undefined && v !== null && typeof v !== "boolean") return res.status(400).json({ message: `${k} must be a boolean` });
       }
       // Authoring a run_script step is admin-only; loosening the gates around
@@ -18193,7 +17991,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       const updateData: Record<string, any> = { lastModifiedBy: userId };
       const safe = { name, description, category, triggerType, triggerConditions,
         isEnabled, isTemplate, priority, estimatedDuration, requiresApproval,
-        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags, icon };
+        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags, icon, appliesToChildren,
+        childMayDisable: appliesToChildren === false ? false : childMayDisable }; // the allowance means nothing without propagation (phase 2b)
       for (const [k, v] of Object.entries(safe)) {
         if (v !== undefined) updateData[k] = v;
       }
@@ -18223,8 +18022,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       const tenantId = (req as any).tenantId;
       const existing = await storage.getSoarPlaybook(req.params.id);
       if (!existing) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Playbook")) return;
-      await storage.deleteSoarPlaybook(req.params.id, (req as any).tenantId);
+      if (!(await assertPlaybookWritable(req, res, existing))) return;
+      await deletePlaybookWithOptOuts(req.params.id, (req as any).tenantId); // and its children's opt-outs (phase 2b)
       res.json({ success: true });
     } catch (error: any) {
       routeLog.error(`Error deleting playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -18248,7 +18047,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookReadable(req, res, playbook))) return;
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
       res.json(_redactSteps(steps));
     } catch (error: any) {
@@ -18261,7 +18060,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookWritable(req, res, playbook))) return;
       const { name, description, actionType, actionConfig, stepOrder, onSuccess, onFailure, retryCount, retryDelaySeconds, timeoutSeconds, isParallel, conditionLogic, positionX, positionY } = req.body ?? {};
       if (!name || !actionType) return res.status(400).json({ message: "name and actionType are required" });
       { const masked = maskedActionConfigField(actionConfig); if (masked) return res.status(400).json({ message: `actionConfig.${masked} is the redaction placeholder shown in API responses, not a credential — supply the real value (on an update, omit the field to keep the stored one)` }); }
@@ -18308,7 +18107,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookWritable(req, res, playbook))) return;
       // Verify the step belongs to this playbook (defence-in-depth against ID confusion)
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
       const existingStep = steps.find(s => s.id === req.params.stepId);
@@ -18361,7 +18160,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookWritable(req, res, playbook))) return;
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
       if (!steps.some(s => s.id === req.params.stepId)) {
         return res.status(404).json({ message: "Step not found" });
@@ -18390,7 +18189,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const tenantId = (req as any).tenantId;
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookReadable(req, res, playbook))) return; // a child may dry-run an inherited playbook over its own data
 
       // Build the trigger context — same fields the live executor sees.
       const { offenseId, alertId, inputData } = req.body ?? {};
@@ -18523,7 +18322,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if ((playbook as any).tenantId !== tenantId) return res.status(403).json({ message: "Forbidden" });
+      if (!(await assertPlaybookExecutable(req, res, playbook))) return; // own, or inherited and in force here: it then runs IN this tenant (phase 2b)
 
       // V70-SOAR-002: refuse a disabled playbook HERE, before any execution
       // row exists — the approval-gated path included. Without this, a
@@ -18562,7 +18361,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         triggerSource || "manual",
         triggerEntityId,
         triggerEntityType,
-        inputData,
+        inputData, undefined, { tenantId },
       ).catch(err => routeLog.error(`Playbook ${req.params.id} execution error: ${err instanceof Error ? err.message : String(err)}`, { stack: err instanceof Error ? err.stack : undefined }));
     } catch (error: any) {
       routeLog.error(`Error executing playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -18908,7 +18707,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const tenantId = (req as any).tenantId;
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
-      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      if (!(await assertPlaybookReadable(req, res, playbook))) return;
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
       const exportData = {
         exportVersion: "1.0",
@@ -19144,7 +18943,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const _metricDataParsed = insertCostMetricSchema.safeParse({ ...req.body, tenantId });
-      if (!_metricDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _metricDataParsed.error.errors });
+      if (!_metricDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _metricDataParsed.error.issues });
       const metricData = _metricDataParsed.data;
       const metric = await storage.createCostMetric(metricData);
       res.status(201).json(metric);
@@ -19263,7 +19062,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const _breachDataParsed = insertCredentialBreachSchema.safeParse({ ...req.body, tenantId });
-      if (!_breachDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _breachDataParsed.error.errors });
+      if (!_breachDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _breachDataParsed.error.issues });
       const breachData = _breachDataParsed.data;
       const breach = await storage.createCredentialBreach(breachData);
       res.status(201).json(breach);
@@ -19296,8 +19095,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Validate + whitelist the body (the sibling dark-web-mentions PATCH does the
       // same). The handler previously spread req.body straight into the DB update, so a
       // bad-typed or unexpected field would reach the write instead of a clean 400.
-      const _parsed = insertCredentialBreachSchema.partial().omit({ tenantId: true }).safeParse(req.body);
-      if (!_parsed.success) return res.status(400).json({ message: "Validation failed", details: _parsed.error.errors });
+      const _parsed = partialForPatch(insertCredentialBreachSchema).omit({ tenantId: true }).safeParse(req.body);
+      if (!_parsed.success) return res.status(400).json({ message: "Validation failed", details: _parsed.error.issues });
       const updateData = _parsed.data;
       const breach = await storage.updateCredentialBreach(req.params.id, updateData);
       res.json(breach);
@@ -19324,7 +19123,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const _mentionDataParsed = insertDarkWebMentionSchema.safeParse({ ...req.body, tenantId });
-      if (!_mentionDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _mentionDataParsed.error.errors });
+      if (!_mentionDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _mentionDataParsed.error.issues });
       const mentionData = _mentionDataParsed.data;
       const mention = await storage.createDarkWebMention(mentionData);
       res.status(201).json(mention);
@@ -19354,7 +19153,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         .from(darkWebMentions).where(eq(darkWebMentions.id, req.params.id)).limit(1);
       if (!existing) return res.status(404).json({ message: "Mention not found" });
       if (!assertTenantAccess(req, res, (existing as any).tenantId, "Mention")) return;
-      const updateData = insertDarkWebMentionSchema.partial().omit({ tenantId: true }).parse(req.body);
+      const updateData = partialForPatch(insertDarkWebMentionSchema).omit({ tenantId: true }).parse(req.body);
       const mention = await storage.updateDarkWebMention(req.params.id, updateData);
       res.json(mention);
     } catch (error: any) {
@@ -20052,7 +19851,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       // through PUT (the supplied values were silently dropped), and no field was
       // regex-validated. Use the insert schema (partial) so only real columns are
       // written and the same enum/type/regex guarantees apply as on create.
-      const parsed = insertGateRuleSchema.partial().safeParse(req.body);
+      const parsed = partialForPatch(insertGateRuleSchema).safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: parsed.error.format() });
       for (const f of ["pattern", "source", "category"] as const) {
         const v = (parsed.data as any)[f];
@@ -20570,7 +20369,10 @@ Be specific, actionable, and concise. Use security terminology.`;
   // ─── Offenses: Bulk Operations ────────────────────────────────────────────
   // Accept `offenseIds` or `ids`. Status changes are scoped to the caller's
   // tenant so a bad id list can't touch another tenant's offenses.
-  async function bulkUpdateOffenses(offenseIds: string[], status: string, tenantId: string): Promise<number> {
+  // In the aggregated view (phase 3) `tenantId` is the SET — home plus every tenant aggregating to it, where
+  // the caller is at least an analyst (both link modes allow these two actions); ids outside it are not matched.
+  const offenseTenantIn = (t: string | string[]) => (Array.isArray(t) ? inArray(offensesTable.tenantId, t) : eq(offensesTable.tenantId, t));
+  async function bulkUpdateOffenses(offenseIds: string[], status: string, tenantId: string | string[]): Promise<number> {
     if (!offenseIds?.length) return 0;
     // Mirror the single-item state machine: closed/false_positive are terminal and
     // cannot be transitioned out of. Without this, POST /bulk/acknowledge could
@@ -20591,21 +20393,26 @@ Be specific, actionable, and concise. Use security terminology.`;
       .set({ status: status as any, resolvedAt: (status === "resolved" || status === "closed") ? sql`COALESCE(${offensesTable.resolvedAt}, now())` : null })
       .where(and(
         inArray(offensesTable.id, offenseIds),
-        eq(offensesTable.tenantId, tenantId),
+        offenseTenantIn(tenantId),
         sql`(${offensesTable.status} NOT IN ('closed','false_positive') OR ${offensesTable.status} = ${status})`,
       ));
     return (result as any)?.rowCount ?? offenseIds.length;
   }
+  const dropOffenseCaches = (req: any) => {
+    for (const t of scopeTenantIds(req) ?? [req.tenantId]) {
+      CacheService.getInstance().delete('query', `offenses:${t}`);
+      CacheService.getInstance().delete('query', `offenses:counts:${t}`);
+    }
+  };
 
   app.post("/api/offenses/bulk/acknowledge", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId = (req as any).tenantId;
+      const tenantId = scopeTenantIds(req) ?? (req as any).tenantId;
       const offenseIds = req.body.offenseIds ?? req.body.ids;
       if (!Array.isArray(offenseIds) || offenseIds.length === 0) return res.status(400).json({ error: "offenseIds array required" });
       if (offenseIds.length > BULK_ALERT_MAX) return res.status(400).json({ error: `Too many offenseIds (max ${BULK_ALERT_MAX})` });
       const updated = await bulkUpdateOffenses(offenseIds, "investigating", tenantId);
-      CacheService.getInstance().delete('query', `offenses:${tenantId}`);
-      CacheService.getInstance().delete('query', `offenses:counts:${tenantId}`);
+      dropOffenseCaches(req);
       res.json({ success: true, updated });
     } catch (error: any) {
       routeLog.error(`Bulk acknowledge offenses failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -20615,13 +20422,12 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   app.post("/api/offenses/bulk/close", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId = (req as any).tenantId;
+      const tenantId = scopeTenantIds(req) ?? (req as any).tenantId;
       const offenseIds = req.body.offenseIds ?? req.body.ids;
       if (!Array.isArray(offenseIds) || offenseIds.length === 0) return res.status(400).json({ error: "offenseIds array required" });
       if (offenseIds.length > BULK_ALERT_MAX) return res.status(400).json({ error: `Too many offenseIds (max ${BULK_ALERT_MAX})` });
       const updated = await bulkUpdateOffenses(offenseIds, "closed", tenantId);
-      CacheService.getInstance().delete('query', `offenses:${tenantId}`);
-      CacheService.getInstance().delete('query', `offenses:counts:${tenantId}`);
+      dropOffenseCaches(req);
       res.json({ success: true, updated });
     } catch (error: any) {
       routeLog.error(`Bulk close offenses failed: ${error?.message ?? String(error)}`, { stack: error?.stack });

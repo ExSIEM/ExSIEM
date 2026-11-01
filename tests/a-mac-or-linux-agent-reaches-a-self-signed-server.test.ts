@@ -198,11 +198,16 @@ try {
   ok(anchor.mode === "anchor" && anchor.caPem && der(anchor.caPem).equals(der(selfsigned.cert)),
     `install.sh's self-signed certificate is the anchor (${anchor.mode}: ${anchor.summary})`);
   ok(!/Windows installers/.test(anchor.summary), "…and the summary no longer says only Windows installers carry it");
+  // The download probes only an address that is this server on a port it
+  // serves (EXSIEM-109-012); the stand-in is this server, on PORT.
+  const portBefore = process.env.PORT;
+  process.env.PORT = new URL(siem.url).port;
   for (const os of ["macos", "linux", "debian", "windows-exe"]) {
     const headers: Record<string, string> = {};
     const t = await installerTrustFor({ setHeader: (k: string, v: string) => { headers[k] = v; } }, os, siem.url);
     ok(t?.mode === "anchor" && /^anchor; /.test(headers["X-ExSIEM-Installer-Trust"] ?? ""), `${os}: the download resolves the certificate and says so in X-ExSIEM-Installer-Trust`);
   }
+  if (portBefore === undefined) delete process.env.PORT; else process.env.PORT = portBefore;
   ok(["macos", "linux", "debian"].every((o) => (TRUST_CARRYING_INSTALLER_VARIANTS as string[]).includes(o)), "the shared list the page and the server read names macos, linux and debian");
 
   // ───────────────────────── 2. each script installs, and its agent connects

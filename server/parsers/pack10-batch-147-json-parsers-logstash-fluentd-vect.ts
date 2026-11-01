@@ -1034,14 +1034,32 @@ export function parseLogSentinelJson(obj: any): NormalizedLog | null {
  *     `rule_strategy`, `priority_label` — USM's own vocabulary.
  *
  * The original five are kept: they cost nothing and a relay may compose them.
+ *
+ * A MARKER IS NOT AN ALARM (EXSIEM-109-006). As first written, any one of
+ * these keys bypassed BOTH gates, so `{"priority_label":"High"}` or
+ * `{"rule_method":"correlation"}` alone was stored as `ATTUSM: alarm=?` — a
+ * USM alarm with no alarm in it, claimed this early in the JSON chain from
+ * whoever else sends a priority label. A real alarm names itself: the vendor's
+ * API reference fetches one by its UUID (GET /api/2.0/alarms/{alarmId}) and
+ * the alarm object it returns leads with `uuid`.
+ * So the documented path needs that identity (or `alarm_id`, the spelling this
+ * parser has always read) AND a distinctive marker. `id` does not count: no
+ * USM document shows an alarm keyed by it, and it is the commonest key in JSON.
+ * The legacy path below is the original gate, unchanged.
  */
 const _USM_DISTINCTIVE = ["timestamp_occured", "sensor_uuid", "alarm_sensor_sources",
   "rule_intent", "rule_method", "rule_strategy", "priority_label"] as const;
 
+/** A non-empty scalar identity — a string or a finite number. */
+function _usmIdentity(v: unknown): boolean {
+  return (typeof v === "string" && v.trim() !== "") || (typeof v === "number" && Number.isFinite(v));
+}
+
 export function parseATTUSMJson(obj: any): NormalizedLog | null {
-  const distinctive = _USM_DISTINCTIVE.some((k) => obj?.[k] !== undefined);
-  if (!obj?.usm_version && !obj?.alarm_id && !obj?.otx_pulse && !distinctive) return null;
-  if (!obj?.event_name && !obj?.sensor_id && !distinctive) return null;
+  const legacy = (obj?.usm_version || obj?.alarm_id || obj?.otx_pulse) && (obj?.event_name || obj?.sensor_id);
+  const documented = (_usmIdentity(obj?.uuid) || _usmIdentity(obj?.alarm_id))
+    && _USM_DISTINCTIVE.some((k) => obj?.[k] !== undefined);
+  if (!legacy && !documented) return null;
   // A real alarm identifies itself by uuid; `alarm_id` is the fixture spelling.
   const alarmId = obj.alarm_id ?? obj.uuid ?? obj.id;
   const ruleName = obj.event_name ?? obj.rule_intent ?? obj.rule_method ?? obj.rule_id;
@@ -1475,17 +1493,33 @@ export function parseAgariEmailJson(obj: any): NormalizedLog | null {
  * `incident_id` ALONE IS NOT ENOUGH to claim a record — it is one of the most
  * common field names in security JSON, and this parser sits in a chain of
  * ~3,900 others. So a real record must carry `incident_id` AND one of the
- * fields distinctive to this product. `affected_mailbox_count` and the
- * `mail_server`/`federation` objects are distinctive; `classification` and
- * `company_id` are weaker and only count beside the incident id.
+ * fields distinctive to this product.
+ *
+ * AND ONLY THE STRUCTURE COUNTS (EXSIEM-109-005). The first version of that
+ * rule also let `classification`, `company_id` or `first_reported_date` stand
+ * beside the incident id, and none of them is distinctive: `classification`
+ * is ordinary alert vocabulary. This parser runs well before New Relic's and
+ * Blackpoint's in the JSON chain, so a New Relic incident or a Blackpoint MDR
+ * alert that carried `incident_id` and a `classification` was claimed here and
+ * stored as an IRONSCALES email incident, with the other vendor's fields lost.
+ * What no other product sends is IRONSCALES's own structure, in the type it
+ * documents: the `affected_mailbox_count` count and the nested `mail_server`
+ * and `federation` objects. The weaker fields still feed the message; they no
+ * longer decide whose record it is.
  */
-const _IRONSCALES_DISTINCTIVE = ["affected_mailbox_count", "mail_server", "federation",
-  "classification", "company_id", "first_reported_date"] as const;
+const _IRONSCALES_DISTINCTIVE = ["affected_mailbox_count", "mail_server", "federation"] as const;
+
+/** The documented type of each distinctive field: a count, or an object. A bare `mail_server: "mx1"` is someone else's. */
+function _ironscalesStructure(obj: any, k: (typeof _IRONSCALES_DISTINCTIVE)[number]): boolean {
+  const v = obj?.[k];
+  if (k === "affected_mailbox_count") return typeof v === "number" ? Number.isFinite(v) : typeof v === "string" && /^\d+$/.test(v);
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
 
 export function parseIronscalesJson(obj: any): NormalizedLog | null {
   if (!obj?.ironscales_version && !obj?.incident_id && !obj?.threat_verdict) return null;
   const documented = obj?.incident_id !== undefined
-    && _IRONSCALES_DISTINCTIVE.some((k) => obj?.[k] !== undefined);
+    && _IRONSCALES_DISTINCTIVE.some((k) => _ironscalesStructure(obj, k));
   if (!obj?.mailbox && !obj?.simulation_id && !documented) return null;
   const incidentId = obj.incident_id;
   const verdict = obj.threat_verdict ?? obj.classification;

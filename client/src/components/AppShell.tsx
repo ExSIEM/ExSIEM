@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import {
   Shield, Globe, Settings, ChevronLeft, ChevronRight, ChevronDown,
-  RefreshCw, User, Lock, Building2, LogOut, Moon, Sun, Check, Clock,
+  RefreshCw, User, Lock, Building2, LogOut, Moon, Sun, Check, Clock, AlertTriangle, X,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole } from "@/hooks/useRole";
@@ -14,18 +14,20 @@ import { NAV_SECTIONS, effectiveMinRole, titleCaseRoute, defaultCollapsedSection
 import { documentTitleFor } from "@/lib/documentTitle";
 import { ReadinessStrip } from "@/components/ReadinessCard";
 import { GlobalSearch } from "@/components/GlobalSearch";
-import { DashboardTabs } from "@/components/DashboardTabs";
 import { InboxBell } from "@/components/InboxBell";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useClockPreference } from "@/hooks/useClockPreference";
 import { zoneLabel } from "@/lib/clock";
 import { Button } from "@/components/ui/button";
 import { defaultSidebarCollapsed, isPhoneWidth } from "@/lib/phoneShell";
+import PoweredByExsiem from "@/components/PoweredByExsiem";
+import { useTenantBranding } from "@/hooks/useTenantBranding";
 // Lazy: LiveEpsWidget pulls recharts + framer-motion (~560K of JS) that the
 // pre-auth login card never uses; statically importing it put both in the
 // entry chunk of every cold load.
 const LiveEpsWidget = lazy(() => import("@/components/LiveEpsWidget").then((m) => ({ default: m.LiveEpsWidget })));
 import { getSelectedTenant, setSelectedTenant, clearSelectedTenant } from "@/lib/queryClient";
+import { TenantScopeToggle } from "@/components/TenantScopeControls";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -270,6 +272,12 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
           <Suspense fallback={null}><LiveEpsWidget compact /></Suspense>
         </div>
       )}
+
+      {/* "Powered by ExSIEM" — always, outside every condition: branded or not,
+          any role, rail or expanded. A tenant's logo and name above are
+          co-branding; this is the mark they sit beside. Tenant CSS that hides
+          or covers it is removed (useTenantBranding → lib/attributionGuard). */}
+      <PoweredByExsiem collapsed={collapsed} surface="dark" />
     </nav>
   );
 }
@@ -306,27 +314,49 @@ export function offenseQueueHref(severity?: string | null): string {
 // to a specific tenant, to their own tenant ("My tenant" — the default), or to
 // an aggregate "All tenants" view. The choice is persisted and sent as a header
 // on every request (see queryClient.withTenantHeader + enforceTenantIsolation).
-// MSSP analyst tenant switcher — for non-superadmins whose account holds
-// tenant grants. Same header channel as the superadmin switcher; the isolation
-// middleware verifies the grant server-side on every request, so this control
-// is convenience, not authority. Renders nothing for the ungranted majority.
+// MSSP tenant switcher — for non-superadmins who can work in other tenants:
+// every tenant BELOW their home tenant in the tenant hierarchy (shown with the
+// path to it), plus any tenant their account holds a grant for. Same header
+// channel as the superadmin switcher; the isolation middleware decides every
+// request server-side (hierarchy links, then grants), so this control is
+// convenience, not authority. It never lists the home tenant's parent or a
+// sibling — the server does not send them. Renders nothing for an account with
+// neither descendants nor grants.
+const SWITCHER_FILTER_AT = 12;
 function GrantedTenantSwitcher() {
   const [selected, setSelected] = useState<string>(() => getSelectedTenant());
+  const [filter, setFilter] = useState("");
   const { data } = useQuery<{ homeTenantId: string; grants: Array<{ tenantId: string; tenantName: string }> }>({
     queryKey: ["/api/users/me/tenant-grants"],
     staleTime: 300_000,
     retry: false,
   });
-  const grants = data?.grants ?? [];
-  if (grants.length === 0) return null;
+  const { data: tree } = useQuery<{
+    homeTenantName: string | null;
+    descendants: Array<{ tenantId: string; tenantName: string; depth: number; path: string[]; access: "manage" | "triage" }>;
+  }>({
+    queryKey: ["/api/tenant-hierarchy/switchable"],
+    staleTime: 300_000,
+    retry: false,
+  });
+  const descendants = Array.isArray(tree?.descendants) ? tree.descendants : [];
+  const below = new Set(descendants.map((d) => d.tenantId));
+  // A tenant reachable both ways is listed once, under the hierarchy.
+  const grants = (data?.grants ?? []).filter((g) => !below.has(g.tenantId));
+  if (grants.length === 0 && descendants.length === 0) return null;
 
   const apply = (value: string) => {
     setSelected(value);
     setSelectedTenant(value); // persists + invalidates all queries (refetch under new scope)
   };
+  const homeLabel = tree?.homeTenantName ? `${tree.homeTenantName} (my tenant)` : "My tenant";
   const label = selected === ""
-    ? "My tenant"
-    : (grants.find((g) => g.tenantId === selected)?.tenantName ?? "My tenant");
+    ? (tree?.homeTenantName ?? "My tenant")
+    : (descendants.find((d) => d.tenantId === selected)?.tenantName
+      ?? grants.find((g) => g.tenantId === selected)?.tenantName ?? "My tenant");
+  const q = filter.trim().toLowerCase();
+  const shownDescendants = q ? descendants.filter((d) => d.path.join(" ").toLowerCase().includes(q)) : descendants;
+  const shownGrants = q ? grants.filter((g) => g.tenantName.toLowerCase().includes(q)) : grants;
 
   return (
     <DropdownMenu>
@@ -335,24 +365,51 @@ function GrantedTenantSwitcher() {
           variant="ghost"
           size="sm"
           className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground max-w-[180px]"
-          title="Customer tenant view (granted)"
+          title="Tenant view"
           data-testid="granted-tenant-switcher"
         >
           <Building2 className="h-3.5 w-3.5 shrink-0" />
           <span className="truncate">{label}</span>
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56 max-h-80 overflow-y-auto">
+      <DropdownMenuContent align="end" className="w-72 max-h-96 overflow-y-auto">
         <div className="px-2 py-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
           Tenant view
         </div>
+        {descendants.length + grants.length > SWITCHER_FILTER_AT && (
+          <div className="px-2 pb-1.5">
+            <input
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              // The menu's type-ahead would otherwise take every keystroke.
+              onKeyDown={(e) => e.stopPropagation()}
+              placeholder="Find a tenant…"
+              aria-label="Find a tenant"
+              className="h-7 w-full rounded border border-border bg-background px-2 text-xs"
+              data-testid="tenant-switcher-filter"
+            />
+          </div>
+        )}
         <DropdownMenuItem onSelect={(e) => { e.preventDefault(); apply(""); }}>
           <Building2 className="h-3.5 w-3.5 mr-2" />
-          <span className="flex-1">My tenant</span>
+          <span className="flex-1 truncate">{homeLabel}</span>
           {selected === "" && <Check className="h-3.5 w-3.5" />}
         </DropdownMenuItem>
-        {grants.length > 0 && <DropdownMenuSeparator />}
-        {grants.map((g) => (
+        {shownDescendants.map((d) => (
+          <DropdownMenuItem key={d.tenantId} onSelect={(e) => { e.preventDefault(); apply(d.tenantId); }}
+            data-testid={`tenant-switcher-descendant-${d.tenantId}`}>
+            <span style={{ paddingLeft: `${Math.min(d.depth, 6) * 10}px` }} className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate">{d.tenantName}{d.access === "triage" ? " · triage" : ""}</span>
+              {d.path.length > 1 && <span className="truncate text-[10px] text-muted-foreground">{d.path.join(" › ")}</span>}
+            </span>
+            {selected === d.tenantId && <Check className="h-3.5 w-3.5" />}
+          </DropdownMenuItem>
+        ))}
+        {shownGrants.length > 0 && <DropdownMenuSeparator />}
+        {shownGrants.length > 0 && (
+          <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">Granted</div>
+        )}
+        {shownGrants.map((g) => (
           <DropdownMenuItem key={g.tenantId} onSelect={(e) => { e.preventDefault(); apply(g.tenantId); }}>
             <Building2 className="h-3.5 w-3.5 mr-2" />
             <span className="flex-1 truncate">{g.tenantName}</span>
@@ -509,7 +566,12 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
         {/* A single-organisation install with one tenant has nothing to switch
             between; the MSSP control is noise there (ADM-07). */}
         {!(shape?.shape === "single_org" && (shape?.tenantCount ?? 1) <= 1) && (
-          role === "superadmin" ? <TenantSwitcher /> : <GrantedTenantSwitcher />
+          <>
+            {role === "superadmin" ? <TenantSwitcher /> : <GrantedTenantSwitcher />}
+            {/* "This tenant" / "This tenant + N aggregated" — only where something
+                aggregates to the tenant being read (tenant hierarchy, phase 3). */}
+            <TenantScopeToggle />
+          </>
         )}
 
         {/* Threat level — a link into the queue that lit it */}
@@ -653,25 +715,14 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     retry: false,
   });
 
-  useEffect(() => {
-    if (!branding) return;
-    const root = document.documentElement;
-    if (branding.primaryColor) {
-      root.style.setProperty("--brand-primary", branding.primaryColor);
-    }
-    if (branding.accentColor) {
-      root.style.setProperty("--brand-accent", branding.accentColor);
-    }
-    const existingStyle = document.getElementById("tenant-custom-css");
-    if (branding.customCss) {
-      const style = existingStyle ?? document.createElement("style");
-      style.id = "tenant-custom-css";
-      style.textContent = branding.customCss;
-      if (!existingStyle) document.head.appendChild(style);
-    } else if (existingStyle) {
-      existingStyle.remove();
-    }
-  }, [branding]);
+  // Colours and custom CSS, applied while the shell is mounted and removed when
+  // it unmounts (the <style> used to outlive the shell and style the sign-in
+  // page); custom CSS that hides the "Powered by ExSIEM" mark is not applied.
+  const { theme } = useTheme();
+  const [location] = useLocation();
+  const { isAdmin } = useRole();
+  const cssRejection = useTenantBranding(branding, { location, collapsed, theme });
+  const [dismissedCss, setDismissedCss] = useState<string | null>(null);
 
   // Sidebar critical badge — read the server-computed count, NOT the full offense
   // list. Fetching up to 500 offenses on every page just to count criticals was
@@ -718,8 +769,32 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             isRefreshing={isRefreshing}
             onRefresh={handleRefresh}
           />
-          {/* Dashboard tab strip — renders only on dashboard routes */}
-          <DashboardTabs />
+          {/* Why the tenant's custom CSS is not in effect — for the people who
+              can change it. Everyone else gets the shell without it. */}
+          {cssRejection && isAdmin && dismissedCss !== cssRejection.css && (
+            <div
+              role="alert"
+              data-testid="tenant-css-rejected"
+              className="flex items-start gap-2 shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+              <p className="flex-1">
+                {cssRejection.sentence} Your logo, name and colours are still applied.{" "}
+                <Link href="/branding"><a className="font-medium underline">Edit branding</a></Link>
+              </p>
+              <button
+                type="button"
+                aria-label="Dismiss"
+                onClick={() => setDismissedCss(cssRejection.css)}
+                className="shrink-0 rounded p-0.5 hover:bg-amber-500/20"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+          {/* No section tab strip: the sidebar is the one list of a section's
+              pages. A dashboard tab strip here repeated the DASHBOARD HUB
+              section on every dashboard (tests/hub-buttons-appear-once.test.ts). */}
           <main className="flex-1 overflow-y-auto bg-background">
             {children}
           </main>

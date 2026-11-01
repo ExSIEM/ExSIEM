@@ -83,6 +83,7 @@ const UNCLASSIFIED_BASELINE: Record<string, string> = {
   "/api/login": "Pre-login. No session exists yet.",
   "/api/logout": "Ends the caller's own session.",
   "/api/callback": "OIDC redirect target; consumed by the browser mid-login.",
+  "/api/mcp": "Answers 405 by design: ExSIEM speaks MCP over POST only, and the GET exists to say so (server/routes/mcp.ts). It reads nothing; the POST beside it is scoped use:ai / manage:ai in apiKeyService.ts.",
   "/api/auth/user": "The caller's own identity — exactly what the key already authenticated as.",
   "/api/me/notifications": "The caller's own inbox — rows addressed to the principal the key already authenticated as (an API key reads as its owner), never another user's.",
   "/api/auth/me": "Alias of /api/auth/user — the caller's own identity.",
@@ -104,6 +105,15 @@ const UNCLASSIFIED_BASELINE: Record<string, string> = {
   "/api/push/vapid-public-key": "A public key, by definition.",
   "/api/demo/status": "Whether demo data is loaded — a build-mode flag, not tenant data.",
   "/api/support/status": "Whether a support bundle is being produced; no bundle content.",
+  // The tenant hierarchy (phases 1–3): session-only — every one of these routes
+  // refuses an API key outright (denyApiKey), so no read scope could ever
+  // admit a key to them. What they return is the caller's own estate (names
+  // and link switches of the tenants below their home), never another's.
+  "/api/tenant-hierarchy": "Session-only (API keys refused): the caller's own estate — their home tenant and the tenants below it.",
+  "/api/tenant-hierarchy/tree": "Session-only (API keys refused): the same estate, nested.",
+  "/api/tenant-hierarchy/switchable": "Session-only (API keys refused): what the caller's own tenant switcher offers.",
+  "/api/tenant-hierarchy/aggregation-scope": "Session-only (API keys refused): which tenants aggregate to the caller's home tenant.",
+  "/api/tenant-hierarchy/propagation": "Session-only (API keys refused): the caller's workspace's own place in policy propagation — counts of what it propagates and inherits, per kind.",
 };
 
 // ── The inventory ───────────────────────────────────────────────────────────

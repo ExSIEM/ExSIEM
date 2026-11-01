@@ -43,7 +43,7 @@ const generatedFieldRuleSchema = z.object({
   group: z.number().int().min(0).max(20).optional(),
   value: z.string().max(512).optional(),
   default: z.string().max(512).optional(),
-  map: z.record(z.string().max(256)).optional(),
+  map: z.record(z.string(), z.string().max(256)).optional(),
   type: z.enum(["string", "number"]).optional(),
 });
 
@@ -309,7 +309,7 @@ export async function generateCustomParser(
 
       const parsed = generatedParserSchema.safeParse(raw);
       if (!parsed.success) {
-        lastIssues = parsed.error.errors.map((e) => `${e.path.join(".")}: ${e.message}`);
+        lastIssues = parsed.error.issues.map((e) => `${e.path.join(".")}: ${e.message}`);
       } else {
         candidate = parsed.data;
         validation = validateGeneratedParser(candidate, samples);

@@ -31,6 +31,10 @@ import { isSafeRegex } from "../customParserEngine";
 import { compileRuleBody, compileConditionChecks, matches, entryFromRawLine, loadReferenceSetsIfUsed } from "../ruleEvaluator";
 import { registerRuleEvaluationRoutes } from "./ruleEvaluationRoutes";
 import { registerCorrelationRuleListRoutes } from "./correlationRuleListRoutes";
+import { registerInheritedRuleRoutes } from "./inheritedRuleRoutes";
+import { registerAlertListRoutes } from "./alertListRoutes";
+import { bindRequestToRowTenant } from "../tenantScope";
+import { RULE_CONTENT, answerRuleNotOwned, clearOptOutsOfContent, inheritedRuleFor, inheritedRulesFor, presentInheritedRule, tenantNames } from "../inheritedContent";
 import { presentCorrelationRule } from "../correlationRulePresenter";
 import { ruleNameMap, ruleFieldsFor } from "../alertRuleNames";
 import { recordAlertFeedback, correlationRuleStats, correlationRuleEfficacy } from "../alertFeedback";
@@ -82,7 +86,7 @@ import {
   insertAiTaskAssignmentSchema,
   insertDataFieldSchema,
   DATA_FIELD_CATEGORIES,
-  DATA_FIELD_DATA_TYPES
+  DATA_FIELD_DATA_TYPES, partialForPatch
 } from "@shared/schema";
 import { BUILT_IN_DATA_FIELDS, BUILT_IN_DATA_FIELD_COUNT } from "../dataFieldCatalog";
 import { discoverFieldsForTenant, discoveryMessage } from "../fieldDiscovery";
@@ -204,7 +208,7 @@ export const logSourceCreateSchema = z.object({
     apiKeyValue: z.string().max(2048).optional(),
     username: z.string().max(256).optional(),
     password: z.string().max(2048).optional(),
-    customHeaders: z.record(z.string().max(2048)).optional(),
+    customHeaders: z.record(z.string(), z.string().max(2048)).optional(),
     eventsPath: z.string().max(256).optional(),
     timestampField: z.string().max(128).optional(),
     messageField: z.string().max(128).optional(),
@@ -213,7 +217,7 @@ export const logSourceCreateSchema = z.object({
   }).optional().nullable(),
 });
 
-export const logSourceUpdateSchema = logSourceCreateSchema.partial().extend({
+export const logSourceUpdateSchema = partialForPatch(logSourceCreateSchema).extend({
   status: z.enum(['active', 'paused', 'error', 'configuring']).optional(),
 });
 
@@ -251,7 +255,7 @@ const alertEscalateSchema = z.object({ escalatedTo: z.string().max(255).optional
 // and the rest KEPT (.passthrough()); a plain z.object stripped them on every
 // edit (server/correlationRuleLogic.ts).
 const ruleLogicSchema = z.object({
-  conditions: z.array(z.record(z.unknown())).optional().default([]).superRefine(refineRuleConditions),
+  conditions: z.array(z.record(z.string(), z.unknown())).optional().default([]).superRefine(refineRuleConditions),
   timeWindow: z.number().int().min(1).max(10080).optional(),
   threshold: z.number().int().min(1).optional(),
   groupBy: z.string().max(100).nullable().optional(),
@@ -266,7 +270,7 @@ const correlationRuleSchema = z.object({
   isEnabled: z.boolean().optional().default(true),
   severity: z.enum(['critical', 'high', 'medium', 'low']).optional().default('medium'),
   category: z.string().max(100).optional().default('threat_detection'),
-  conditions: z.array(z.record(z.unknown())).optional().default([]).superRefine(refineRuleConditions),
+  conditions: z.array(z.record(z.string(), z.unknown())).optional().default([]).superRefine(refineRuleConditions),
   timeWindow: z.number().int().min(1).max(10080).optional(),
   threshold: z.number().int().min(1).optional().default(1),
   mitreTechniqueIds: z.array(z.string()).optional(),
@@ -292,13 +296,16 @@ const correlationRuleSchema = z.object({
   // to resend the whole ruleLogic, and a PATCH { uniqueField: null } was a 400.
   groupBy: z.string().max(100).nullable().optional(),
   uniqueField: z.string().max(100).nullable().optional(),
-  ruleLogic: ruleLogicSchema.optional()
+  ruleLogic: ruleLogicSchema.optional(),
+  // Policy propagation (phase 2): evaluated for the child tenants this one reaches; and whether they may opt out.
+  appliesToChildren: z.boolean().optional(),
+  childMayDisable: z.boolean().optional(),
 });
 
-// PATCH validates the nested object as .partial() too, so zod invents no
-// default (conditions: [], timeWindow: 300) for a key the client left out; the
-// route then merges what WAS sent into the stored object (mergeRuleLogicPatch).
-const correlationRulePatchSchema = correlationRuleSchema.partial().extend({ ruleLogic: ruleLogicSchema.partial().optional() });
+// PATCH validates the nested object with partialForPatch too (shared/zodPatch.ts; a plain
+// .partial() would apply every .default() on zod 4), so no default (conditions: [], timeWindow:
+// 300) is invented for a key the client left out; the route then merges what WAS sent (mergeRuleLogicPatch).
+const correlationRulePatchSchema = partialForPatch(correlationRuleSchema).extend({ ruleLogic: partialForPatch(ruleLogicSchema).optional() });
 
 const complianceReportSchema = z.object({
   name: z.string().min(1).max(255),
@@ -325,7 +332,7 @@ const integrationConnectorSchema = z.object({
   description: z.string().max(2000).optional(),
   provider: z.enum(['slack', 'discord', 'teams', 'telegram', 'mattermost', 'email_smtp', 'custom_webhook', 'jira', 'servicenow', 'pagerduty', 'opsgenie', 'ntfy', 'twilio']),
   connectorType: z.enum(['ticketing', 'notification', 'threat_intel', 'siem_export', 'soar', 'email', 'sms', 'chat']).optional().default('notification'),
-  config: z.record(z.unknown()).optional().default({}),
+  config: z.record(z.string(), z.unknown()).optional().default({}),
   isEnabled: z.boolean().optional().default(true),
   apiEndpoint: z.string().url().optional(),
   apiVersion: z.string().max(50).optional(),
@@ -361,8 +368,8 @@ export const webhookLogSchema = z.object({
   // "fatal" → whole event dropped) and accepted "critical", which was then stored
   // verbatim (out of the level enum) and routed to the LOW-priority lane.
   level: z.union([z.string().max(20), z.number()]).optional(),
-  source: z.union([z.string().max(255), z.record(z.unknown())]).optional(),
-  metadata: z.record(z.unknown()).optional()
+  source: z.union([z.string().max(255), z.record(z.string(), z.unknown())]).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional()
 }).passthrough();
 
 const aiLogSearchSchema = z.object({
@@ -599,7 +606,7 @@ router.post("/log-sources", isAuthenticated, requireAdmin, enforceTenantIsolatio
     
     const validation = logSourceCreateSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
 
     // Note: listenPort is informational metadata indicating which shared syslog
@@ -664,7 +671,7 @@ router.patch("/log-sources/:id", isAuthenticated, requireAdmin, enforceTenantIso
 
     const validation = logSourceUpdateSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
 
     // Superadmins can update any source; regular users only their own tenant's sources
@@ -1231,8 +1238,9 @@ router.post("/correlation-rules/:id/test", isAuthenticated, enforceTenantIsolati
     const tenantId = (req as any).tenantId;
     const ruleId = req.params.id;
 
-    const [rule] = await db.select().from(correlationRules)
-      .where(and(eq(correlationRules.id, ruleId), eq(correlationRules.tenantId, tenantId)));
+    const rule = (await db.select().from(correlationRules)
+      .where(and(eq(correlationRules.id, ruleId), eq(correlationRules.tenantId, tenantId))))[0]
+      ?? (await inheritedRuleFor(tenantId, ruleId))?.rule.row; // an inherited rule it may see, tested on its own event (phase 2)
 
     if (!rule) return res.status(404).json({ error: "Rule not found" });
 
@@ -1409,71 +1417,8 @@ router.get("/logs", isAuthenticated, requireScope("read:logs"), enforceTenantIso
 
 // ===== ALERTS WITH LIFECYCLE MANAGEMENT =====
 
-router.get("/alerts", isAuthenticated, requireScope("read:alerts"), enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = requestTenantId(req);
-    if (!tenantId) {
-      return res.status(400).json({ error: "Tenant context required" });
-    }
-
-    const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 50, 1), 200);
-    const offset = Math.max(parseInt(req.query.offset as string) || 0, 0);
-    const severity = req.query.severity as string | undefined;
-    const status = req.query.status as string | undefined;
-    const search = req.query.search as string | undefined;
-    const ruleId = req.query.ruleId as string | undefined;
-
-    const conditions: any[] = [eq(alerts.tenantId, tenantId)];
-    if (severity && severity !== 'all') conditions.push(eq(alerts.severity, severity as any));
-    if (status && status !== 'all') conditions.push(eq(alerts.status, status as any));
-    if (ruleId) conditions.push(eq(alerts.correlationRuleId, ruleId)); // the rule → alerts half of the round trip
-    if (search) conditions.push( // title, description, category: what the page's old client-side search matched
-      or(
-        ilike(alerts.title, `%${escapeLike(String(search))}%`),
-        ilike(alerts.description, `%${escapeLike(String(search))}%`),
-        ilike(alerts.category, `%${escapeLike(String(search))}%`)
-      )
-    );
-
-    // Page and count in parallel, against the SAME predicate, so the UI can
-    // show "N of M" and page without a follow-up round-trip (it used to guess
-    // via "rows.length === limit", which breaks on the last page).
-    const [pageResult, countResult] = await Promise.all([
-      db.select().from(alerts)
-        .where(and(...conditions))
-        .orderBy(desc(alerts.createdAt))
-        .limit(limit)
-        .offset(offset),
-      db.select({ n: sql<number>`count(*)::int` }).from(alerts).where(and(...conditions)),
-    ]);
-    const total = Number((countResult as any)[0]?.n ?? 0);
-
-    // The real rule name for every row, resolved with ONE query for the page (server/alertRuleNames.ts).
-    const ruleNames = await ruleNameMap(tenantId, pageResult.map((a: any) => a.correlationRuleId));
-    // Transform to include fields the frontend expects
-    const enriched = pageResult.map((alert: any) => {
-      // Extract IPs from description
-      const ips = (alert.description || "").match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) || [];
-      const techniques = alert.mitreTechniqueIds || [];
-
-      return {
-        ...alert,
-        sourceIp: ips[0] || null,
-        destinationIp: ips[1] || null,
-        source: alert.category || "alert",
-        ...ruleFieldsFor(alert, ruleNames),
-        mitreAttackId: techniques[0] || null,
-        mitreAttackIds: techniques,
-      };
-    });
-
-    res.setHeader("X-Total-Count", String(total));
-    res.json(enriched);
-  } catch (error: any) {
-    siemLog.error(`Error fetching alerts: ${error?.message ?? String(error)}`, { stack: error?.stack });
-    res.status(500).json({ error: "Failed to fetch alerts" });
-  }
-});
+// GET /alerts + /alerts/stats/summary (one tenant, or the aggregated set — phase 3): registered HERE so the literal paths stay ahead of /alerts/:id.
+registerAlertListRoutes(router);
 
 // GET /api/siem/alerts/clustered — ML-based alert deduplication / clustering view
 // Query params: severity?, limit=50, hours=1
@@ -1542,49 +1487,19 @@ router.get("/alerts/clustered", isAuthenticated, enforceTenantIsolation, async (
   }
 });
 
-router.get("/alerts/stats/summary", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = requestTenantId(req);
-    if (!tenantId) {
-      return res.status(400).json({ error: "Tenant context required" });
-    }
-    
-    const [statusRows, severityRows, totalRow] = await Promise.all([
-      db.select({ status: alerts.status, count: sql<number>`count(*)::int` })
-        .from(alerts).where(eq(alerts.tenantId, tenantId)).groupBy(alerts.status),
-      db.select({ severity: alerts.severity, count: sql<number>`count(*)::int` })
-        .from(alerts).where(eq(alerts.tenantId, tenantId)).groupBy(alerts.severity),
-      db.select({ count: sql<number>`count(*)::int` }).from(alerts).where(eq(alerts.tenantId, tenantId)),
-    ]);
-
-    const byStatus = { new: 0, acknowledged: 0, investigating: 0, escalated: 0, resolved: 0, closed: 0, false_positive: 0 } as Record<string, number>;
-    for (const r of statusRows) byStatus[r.status] = r.count;
-    const bySeverity = { critical: 0, high: 0, medium: 0, low: 0, informational: 0 } as Record<string, number>;
-    for (const r of severityRows) bySeverity[r.severity] = r.count;
-
-    const stats = {
-      total: totalRow[0]?.count || 0,
-      byStatus,
-      bySeverity,
-    };
-    
-    res.json(stats);
-  } catch (error: any) {
-    siemLog.error(`Error fetching alert statistics: ${error?.message ?? String(error)}`, { stack: error?.stack });
-    res.status(500).json({ error: "Failed to fetch statistics" });
-  }
-});
-
 router.get("/alerts/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = requestTenantId(req);
+    // The alert's own tenant in the aggregated view (bound to the request), the
+    // request's tenant otherwise — see resolveAlertTenant.
+    const { tenantId, notFound } = await resolveAlertTenant(req, req.params.id);
+    if (notFound) return res.status(404).json({ error: "Alert not found" });
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
-    
+
     const [alert] = await db.select().from(alerts)
       .where(and(eq(alerts.id, req.params.id), eq(alerts.tenantId, tenantId)));
-    
+
     if (!alert) {
       return res.status(404).json({ error: "Alert not found" });
     }
@@ -1617,7 +1532,7 @@ router.post("/alerts", isAuthenticated, requireAnalyst, enforceTenantIsolation, 
     
     const validation = alertCreateSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     
     // Deduplication: Check for similar recent alerts (same title, severity, category within 1 hour).
@@ -1736,6 +1651,7 @@ async function resolveAlertTenant(
   alertId: string,
 ): Promise<{ tenantId: string | null; notFound: boolean }> {
   const reqTenant = (req as any).tenantId as string | null | undefined;
+  if (reqTenant && (req as any).tenantScope) return resolveAlertTenantInSet(req, alertId); // the aggregated view (phase 3)
   if (reqTenant) return { tenantId: reqTenant, notFound: false };
   if (!(req as any).isSuperAdmin) return { tenantId: null, notFound: false };
   const [row] = await db
@@ -1744,6 +1660,15 @@ async function resolveAlertTenant(
     .where(eq(alerts.id, alertId));
   if (!row) return { tenantId: null, notFound: true };
   return { tenantId: row.tenantId, notFound: false };
+}
+
+// The aggregated view (phase 3): an alert of a tenant in the set binds the request to that tenant — the caller acts there as if
+// switched in (server/tenantScope.ts; every alert action is analyst-level, so a 'triage' link refuses none); outside the set, "not found".
+async function resolveAlertTenantInSet(req: Request, alertId: string): Promise<{ tenantId: string | null; notFound: boolean }> {
+  const [row] = await db.select({ tenantId: alerts.tenantId }).from(alerts).where(eq(alerts.id, alertId));
+  if (!row) return { tenantId: null, notFound: true };
+  const outcome = bindRequestToRowTenant(req, row.tenantId);
+  return outcome === "home" || outcome === "bound" ? { tenantId: row.tenantId, notFound: false } : { tenantId: null, notFound: true };
 }
 
 router.patch("/alerts/:id", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
@@ -1759,7 +1684,7 @@ router.patch("/alerts/:id", isAuthenticated, requireAnalyst, enforceTenantIsolat
 
     const validation = alertUpdateSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     
     const [existingAlert] = await db.select().from(alerts)
@@ -1844,7 +1769,7 @@ router.post("/alerts/:id/notes", isAuthenticated, requireAnalyst, enforceTenantI
     
     const validation = alertNoteSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     
     const [note] = await db.insert(alertNotes).values({
@@ -1869,11 +1794,13 @@ router.post("/alerts/:id/notes", isAuthenticated, requireAnalyst, enforceTenantI
 
 router.get("/alerts/:id/notes", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = requestTenantId(req);
+    // The alert's own tenant in the aggregated view, the request's otherwise.
+    const { tenantId, notFound } = await resolveAlertTenant(req, req.params.id);
+    if (notFound) return res.status(404).json({ error: "Alert not found" });
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
-    
+
     // Verify alert belongs to tenant
     const ownsAlert = await verifyAlertTenantOwnership(req.params.id, tenantId);
     if (!ownsAlert) {
@@ -1905,7 +1832,7 @@ router.post("/alerts/:id/escalate", isAuthenticated, requireAnalyst, enforceTena
     
     const validation = alertEscalateSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     // escalated_to is a users.id foreign key: resolved and tenant-checked
     // first (server/routes/alertEscalation.ts), so a bad target is a 400 here
@@ -2020,7 +1947,7 @@ router.post("/alerts/:id/resolve", isAuthenticated, requireAnalyst, enforceTenan
     
     const validation = alertResolveSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     
     const [alert] = await db.select().from(alerts)
@@ -2344,46 +2271,8 @@ router.get("/alerts/sla/metrics", isAuthenticated, enforceTenantIsolation, async
 // each rule's efficacy joined in (server/correlationRuleList.ts). Registered
 // here so it keeps its place in the route order.
 registerCorrelationRuleListRoutes(router);
-
-// Correlation rules stats (total + active counts)
-router.get("/correlation-rules/stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = requestTenantId(req);
-    const isSuperAdmin = (req as any).isSuperAdmin;
-    if (!isSuperAdmin && !tenantId) return res.status(400).json({ error: "Tenant context required" });
-    // The caller's WORKSPACE, not their role. This used to be
-    // `isSuperAdmin ? [] : [eq(tenantId)]`, so a superadmin who had selected a
-    // customer workspace (X-Selected-Tenant) still got platform-wide counts on
-    // the rules page while the list beside them showed only that tenant's rules.
-    // workspacePredicate() is undefined only for the explicit "All tenants" view.
-    const scope = workspacePredicate(correlationRules.tenantId, req);
-
-    const [totalRes] = await db.select({ count: count() }).from(correlationRules)
-      .where(scope);
-    const [activeRes] = await db.select({ count: count() }).from(correlationRules)
-      .where(and(scope, eq(correlationRules.isEnabled, true)));
-
-    // Distinct MITRE techniques mapped BY THE RULES themselves. The UI counter
-    // previously read /api/siem/mitre-techniques (the global ATT&CK reference
-    // library, which is empty unless separately seeded → showed 0), so it never
-    // reflected the rules' own coverage. Count distinct entries of the rules'
-    // mitre_technique_ids array instead.
-    const mitreRes: any = await db.execute(sql`
-      SELECT COUNT(DISTINCT t) AS n
-      FROM (
-        SELECT UNNEST(mitre_technique_ids) AS t
-        FROM correlation_rules
-        ${scope ? sql`WHERE ${scope}` : sql``}
-      ) s
-    `);
-    const mitreTechniques = Number((mitreRes.rows ?? mitreRes)[0]?.n ?? 0);
-
-    res.json({ total: Number(totalRes.count), active: Number(activeRes.count), mitreTechniques });
-  } catch (error: any) {
-    siemLog.error(`Error fetching correlation rules stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
-    res.status(500).json({ error: "Failed to fetch rules stats" });
-  }
-});
+// The stats card (its route order kept) and a child's opt-out of an inherited rule — phase 2.
+registerInheritedRuleRoutes(router, workspacePredicate);
 
 // AI-powered correlation rule generation
 router.post("/correlation-rules/ai-generate", aiSearchLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
@@ -2449,7 +2338,7 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
     
     const validation = correlationRuleSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     
     // A catalogued field used in a way the engine cannot evaluate is inert in
@@ -2539,7 +2428,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
     
     const validation = correlationRulePatchSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
 
     // A catalogued field used in a way the engine cannot evaluate is inert in
@@ -2589,9 +2478,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
     const [previousRow] = await db.select().from(correlationRules)
       .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
       .limit(1);
-    if (!previousRow) {
-      return res.status(404).json({ error: "Rule not found" });
-    }
+    if (!previousRow) return answerRuleNotOwned(req, res, req.params.id); // 403 when inherited and visible (phase 2), else 404
     if (ruleLogic !== undefined || groupBy !== undefined || uniqueField !== undefined || threshold !== undefined || timeWindow !== undefined) {
       // A PATCH merges INTO the stored ruleLogic: a key the client did not send
       // (sigmaId, provenance, suppressedUntil, the threshold beside a grouping
@@ -2647,9 +2534,8 @@ router.delete("/correlation-rules/:id", isAuthenticated, requireContentDev, enfo
       .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
       .returning();
 
-    if (!deleted) {
-      return res.status(404).json({ error: "Rule not found" });
-    }
+    if (!deleted) return answerRuleNotOwned(req, res, req.params.id); // 403 when inherited and visible (phase 2), else 404
+    await clearOptOutsOfContent(RULE_CONTENT, deleted.id); // the children's opt-outs of it go with it
 
     auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: 'correlation_rule_deleted',
@@ -2959,8 +2845,10 @@ router.get("/mitre/techniques/:techniqueId/rules", isAuthenticated, enforceTenan
         sql`${req.params.techniqueId} = ANY(${correlationRules.mitreTechniqueIds})`
       ))
       .limit(500);
-
-    res.json(rules);
+    // Inherited rules this tenant may see, presented read-only under its own tenant (phase 2).
+    const inherited = (await inheritedRulesFor(tenantId, { visibleOnly: true, subjectTo: true })).filter((r) => ((r.row.mitreTechniqueIds ?? []) as string[]).includes(req.params.techniqueId));
+    const names = await tenantNames(inherited.map((r) => r.ownerTenantId));
+    res.json([...rules, ...inherited.map((r) => presentInheritedRule(r, tenantId, names.get(r.ownerTenantId) ?? null))]);
   } catch (error: any) {
     siemLog.error(`Error fetching rules by MITRE technique: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch rules" });
@@ -3090,13 +2978,14 @@ router.get("/mitre/coverage", isAuthenticated, enforceTenantIsolation, async (re
     }).from(mitreAttackTechniques).limit(5000);
 
     // Get all correlation rules for tenant (only columns needed)
-    const rules = await db.select({ mitreTechniqueIds: correlationRules.mitreTechniqueIds })
-      .from(correlationRules)
-      .where(and(
-        eq(correlationRules.tenantId, tenantId),
-        eq(correlationRules.isEnabled, true)
-      ))
-      .limit(5000);
+    const rules = [
+      ...await db.select({ mitreTechniqueIds: correlationRules.mitreTechniqueIds })
+        .from(correlationRules)
+        .where(and(eq(correlationRules.tenantId, tenantId), eq(correlationRules.isEnabled, true)))
+        .limit(5000),
+      // Inherited rules the engine evaluates here are coverage this tenant has (phase 2).
+      ...(await inheritedRulesFor(tenantId, { subjectTo: true })).map((r) => ({ mitreTechniqueIds: r.row.mitreTechniqueIds as string[] | null })),
+    ];
     
     // Calculate coverage by technique. v10 QA: rules can reference technique
     // IDs that don't exist in the mitre_attack_techniques table (operator
@@ -3383,7 +3272,7 @@ router.post("/compliance-reports/from-template", isAuthenticated, requireContent
 
     const validation = templateSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
 
     const frameworkNames: Record<string, string> = {
@@ -3455,7 +3344,7 @@ router.post("/compliance-reports", isAuthenticated, requireContentDev, enforceTe
     
     const validation = complianceReportSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     if (validation.data.emailRecipients?.length && effectiveRoleFor(req) !== "superadmin" && effectiveRoleFor(req) !== "admin") {
       return res.status(403).json({ error: "Only an admin may set email recipients for a compliance report" });
@@ -3483,7 +3372,7 @@ router.post("/compliance-reports", isAuthenticated, requireContentDev, enforceTe
 
 // PATCH /api/siem/compliance-reports/:id — name/description/schedule/recipients.
 // Recipients are admin-only: the scheduler mails the tenant's attestation to them.
-const compliancePatchSchema = complianceReportSchema.partial();
+const compliancePatchSchema = partialForPatch(complianceReportSchema);
 router.patch("/compliance-reports/:id", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = requestTenantId(req);
@@ -3491,7 +3380,7 @@ router.patch("/compliance-reports/:id", isAuthenticated, requireContentDev, enfo
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     const validation = compliancePatchSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     const role = effectiveRoleFor(req);
     if (validation.data.emailRecipients !== undefined && role !== "superadmin" && role !== "admin") {
@@ -3582,7 +3471,7 @@ router.post("/compliance-reports/:id/generate", isAuthenticated, requireAnalyst,
 
     const validation = complianceGenerateSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
 
     const [report] = await db.select().from(complianceReports)
@@ -3835,13 +3724,13 @@ router.post("/integrations/from-provider", isAuthenticated, requireAdmin, enforc
     const providerSchema = z.object({
       provider: z.string().min(1).max(100),
       name: z.string().min(1).max(255),
-      config: z.record(z.unknown()),
+      config: z.record(z.string(), z.unknown()),
       isEnabled: z.boolean().optional().default(true)
     });
 
     const validation = providerSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
 
     // Map provider IDs to DB enum values
@@ -4006,7 +3895,7 @@ router.post("/integrations", isAuthenticated, requireAdmin, enforceTenantIsolati
 
     const validation = integrationConnectorSchema.safeParse(normalisedBody);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     
     // Encrypt the webhook bearer secrets (apiEndpoint column + config.webhookUrl) at rest
@@ -4172,9 +4061,9 @@ router.patch("/integrations/:id", isAuthenticated, requireAdmin, enforceTenantIs
       return res.status(400).json({ error: "Tenant context required" });
     }
     
-    const validation = integrationConnectorSchema.partial().safeParse(req.body);
+    const validation = partialForPatch(integrationConnectorSchema).safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
 
     // MERGE the config jsonb, never full-replace it. The edit form sends
@@ -4288,7 +4177,7 @@ router.post("/sla-configs", isAuthenticated, requireAdmin, enforceTenantIsolatio
     
     const validation = slaConfigSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     
     const [config] = await db.insert(slaConfigurations).values({
@@ -4320,9 +4209,9 @@ router.patch("/sla-configs/:id", isAuthenticated, requireAdmin, enforceTenantIso
     // Partial update — the SLA-config page's Edit dialog reuses the create form,
     // so accept any subset of the create schema. Without this route, "Update
     // Policy" fell through to POST and created a duplicate policy.
-    const validation = slaConfigSchema.partial().safeParse(req.body);
+    const validation = partialForPatch(slaConfigSchema).safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
 
     const [updated] = await db.update(slaConfigurations)
@@ -4877,7 +4766,7 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
     
     const validation = aiLogSearchSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     
     const { query, storageBackend, maxResults } = validation.data;
@@ -5222,7 +5111,7 @@ router.patch("/ai-task-assignments/:id", isAuthenticated, requireAdmin, enforceT
     const tenantId = configTenantId(req);
     const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
 
-    const updates = insertAiTaskAssignmentSchema.partial().omit({ tenantId: true } as any).parse(req.body);
+    const updates = partialForPatch(insertAiTaskAssignmentSchema).omit({ tenantId: true } as any).parse(req.body);
     const assignment = await aiModelProvider.updateTaskAssignment(id, updates, tenantId);
     if (!assignment) {
       return res.status(404).json({ error: "Task assignment not found" });
@@ -5559,7 +5448,7 @@ router.post("/data-fields", isAuthenticated, requireContentDev, enforceTenantIso
     // catch (which logs at error level even though it's a client mistake).
     const parsed = dataFieldSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: "Validation error", details: parsed.error.errors });
+      return res.status(400).json({ error: "Validation error", details: parsed.error.issues });
     }
     const validatedData = parsed.data;
     
@@ -5605,7 +5494,7 @@ router.patch("/data-fields/:id", isAuthenticated, requireContentDev, enforceTena
   try {
     const { id } = req.params;
     const tenantId = (req as any).tenantId;
-    const validatedData = dataFieldSchema.partial().parse(req.body);
+    const validatedData = partialForPatch(dataFieldSchema).parse(req.body);
 
     const [updated] = await db.update(dataFields)
       .set({
@@ -6037,7 +5926,7 @@ router.post("/correlation-rules/:id/suppress", isAuthenticated, requireContentDe
       RETURNING id, name
     `).then((r: any) => r.rows ?? r).catch(() => [null]);
 
-    if (!updated) return res.status(404).json({ error: "Rule not found" });
+    if (!updated) return answerRuleNotOwned(req, res, req.params.id); // 403 when inherited and visible (phase 2), else 404
 
     auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: "correlation_rule_suppressed",
@@ -6569,19 +6458,18 @@ router.get("/compliance/coverage-matrix", isAuthenticated, requireAnalyst, enfor
 // ===== TASK 3: ALERT SUPPRESSION RULE ENGINE =====
 
 import {
-  getSuppressionRules, createSuppressionRule, suggestSuppressionRule,
+  createSuppressionRule, suggestSuppressionRule,
   suggestSuppressionRulesFromHistory, isSuppressionField, SUPPRESSION_ALERT_FIELDS } from "../suppressionEngine";
+import { findSuppressionRuleForTenant, suppressionListResponse } from "../inheritedSuppressionRules";
 import { registerTuningRoutes } from "../tuningRoutes";
 import { registerSuppressionRuleRoutes } from "./suppressionRuleRoutes";
 import { recordSuppressionOrigin } from "../suppressionOrigin";
 registerTuningRoutes(router);   // POST /offenses/:id/tuning-proposals — server/tuningRoutes.ts
 
-// GET /api/siem/suppression-rules — list rules
+// GET /api/siem/suppression-rules — the tenant's rules, then the inherited ones it may see (phase 2b), and `scope`
 router.get("/suppression-rules", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
-    const rules = await getSuppressionRules(tenantId);
-    res.json({ rules });
+    res.json(await suppressionListResponse((req as any).tenantId));
   } catch (err: any) {
     siemLog.error(`List suppression rules error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to fetch suppression rules" });
@@ -6656,6 +6544,7 @@ router.post("/suppression-rules", isAuthenticated, requireContentDev, enforceTen
       createdBy: userId,
       isActive: true,
       expiresAt: expiresAt ? new Date(expiresAt) : undefined,
+      appliesToChildren: req.body.appliesToChildren === true, childMayDisable: req.body.childMayDisable === true, // phase 2b
     });
 
     // Tuned from a case or an offense? Say so on the object itself — the rule's
@@ -6797,7 +6686,12 @@ router.get("/correlation-rules/:id", isAuthenticated, enforceTenantIsolation, as
       workspacePredicate(correlationRules.tenantId, req),
     );
     const [rule] = await db.select().from(correlationRules).where(where);
-    if (!rule) return res.status(404).json({ error: "Rule not found" });
+    if (!rule) {
+      // An inherited rule this workspace may see (phase 2): the owner's row, read-only, under the viewer's tenant.
+      const hit = tenantId ? await inheritedRuleFor(tenantId, req.params.id) : null;
+      if (!hit) return res.status(404).json({ error: "Rule not found" });
+      return res.json(presentCorrelationRule(presentInheritedRule(hit.rule, tenantId!, hit.ownerName)));
+    }
     res.json(presentCorrelationRule(rule));
   } catch (error: any) {
     siemLog.error(`GET /correlation-rules/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -6827,7 +6721,7 @@ router.get("/suppression-rules/:id", isAuthenticated, enforceTenantIsolation, as
   try {
     const tenantId = requestTenantId(req);
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
-    const rule = (await getSuppressionRules(tenantId)).find((r) => r.id === req.params.id);
+    const rule = await findSuppressionRuleForTenant(tenantId, req.params.id); // own, or inherited and visible (read-only)
     if (!rule) return res.status(404).json({ error: "Suppression rule not found" });
     res.json(rule);
   } catch (error: any) {

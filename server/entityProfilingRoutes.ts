@@ -7,7 +7,7 @@ const entityLog = createChildLogger("entity");
 import { storage } from "./storage";
 import { db } from "./db";
 import { and, eq, ne } from "drizzle-orm";
-import { entitySightings } from "@shared/schema";
+import { entitySightings, partialForPatch } from "@shared/schema";
 import { z } from "zod";
 
 const router = Router();
@@ -29,10 +29,10 @@ const updateProfileSchema = z.object({
 const createConfigSchema = z.object({
   entityType: z.enum(["ip_address", "domain", "url", "file_hash", "email", "user_account", "hostname", "process"]),
   isEnabled: z.boolean().optional(),
-  enabledSources: z.record(z.boolean()).optional(),
+  enabledSources: z.record(z.string(), z.boolean()).optional(),
   fieldMappings: z.any().optional(),
-  weights: z.record(z.number()).optional(),
-  riskThresholds: z.record(z.number()).optional(),
+  weights: z.record(z.string(), z.number()).optional(),
+  riskThresholds: z.record(z.string(), z.number()).optional(),
   autoProfile: z.boolean().optional(),
   profileIntervalMinutes: z.number().optional(),
   minSightingsForProfile: z.number().optional(),
@@ -40,7 +40,7 @@ const createConfigSchema = z.object({
   customPromptSuffix: z.string().optional(),
 });
 
-const updateConfigSchema = createConfigSchema.partial().strict();
+const updateConfigSchema = partialForPatch(createConfigSchema).strict();
 
 router.get("/entity-profiles", async (req: Request, res: Response) => {
   try {
@@ -133,7 +133,7 @@ router.patch("/entity-profiles/:id", requireAnalyst, async (req: Request, res: R
   } catch (error: any) {
     if (error instanceof z.ZodError) {
       entityLog.error(`PATCH /entity-profiles/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      return res.status(400).json({ error: "Invalid input", details: error.errors });
+      return res.status(400).json({ error: "Invalid input", details: error.issues });
     }
     res.status(500).json({ error: "Internal server error" });
   }
@@ -161,7 +161,7 @@ router.post("/entity-profiling-configs", requireAdmin, async (req: Request, res:
   } catch (error: any) {
     if (error instanceof z.ZodError) {
       entityLog.error(`POST /entity-profiling-configs failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      return res.status(400).json({ error: "Invalid input", details: error.errors });
+      return res.status(400).json({ error: "Invalid input", details: error.issues });
     }
     res.status(500).json({ error: "Internal server error" });
   }
@@ -182,7 +182,7 @@ router.patch("/entity-profiling-configs/:id", requireAdmin, async (req: Request,
   } catch (error: any) {
     if (error instanceof z.ZodError) {
       entityLog.error(`PATCH /entity-profiling-configs/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      return res.status(400).json({ error: "Invalid input", details: error.errors });
+      return res.status(400).json({ error: "Invalid input", details: error.issues });
     }
     res.status(500).json({ error: "Internal server error" });
   }

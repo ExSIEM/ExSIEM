@@ -12,6 +12,7 @@ import { isAuthenticated } from "../auth";
 import { requireContentDev, requireAdmin, requireAnalyst } from "../rbac";
 import { redactPlatformTelemetry } from "../platformTelemetryScope";
 import { enforceTenantIsolation, apiLimiter, aiSearchLimiter, exqlSearchLimiter, requestTenantId, auditLog } from "../security";
+import { asyncHandler } from "../lib/asyncHandler";
 import { exqlInFlightCap } from "../exqlInFlight";
 import { createChildLogger } from "../logger";
 const featureLog = createChildLogger("features");
@@ -19,6 +20,7 @@ import {
   soarPlaybooks, soarPlaybookSteps, soarPlaybookExecutions,
   uebaUserProfiles, uebaAnomalies, uebaRiskRules,
   credentialMonitoringDomains, credentialBreaches, alerts,
+  partialForPatch,
 } from "@shared/schema";
 import { eq, and, or, isNull, desc, sql, inArray } from "drizzle-orm";
 import { scanDomainNow } from "../darkWebMonitor";
@@ -34,6 +36,9 @@ import { batchLogWriter } from "../batchLogWriter";
 import { PARSER_REGISTRY } from "../logParsers";
 import { customParsers } from "@shared/schema";
 import { testParser, getCustomParserStats, getTenantParserStats, refreshCustomParsers, isSafeRegex } from "../customParserEngine";
+import { answerParserNotOwned, inheritedParserFor, inheritedParserRowsFor, ownParserMarks, presentInheritedParser } from "../inheritedParsers";
+import { PARSER_CONTENT, clearOptOutsOfContent } from "../inheritedContent";
+import { optOutHandlersFor } from "../inheritedOptOut";
 import { generateCustomParser } from "../customParserGenerator";
 import { DETECTORS, BLADE_CONFIG } from "../uebaEngine";
 import { runCausalityAnalysis, analyzeOffense } from "../causalityEngine";
@@ -248,9 +253,12 @@ router.get("/parsers", isAuthenticated, async (req: Request, res: Response) => {
 // List custom parsers: the tenant's own rules PLUS the platform-global
 // (NULL-tenant) rules that run against this tenant's stream anyway — showing
 // a rule that already applies to you is transparency, not disclosure (the
-// B47-P2-01 boundary is other TENANTS' rules, which stay invisible). The UI
-// badges global rows and tenant users cannot edit them. Superadmins with no
-// tenant selected see everything.
+// B47-P2-01 boundary is other TENANTS' rules, which stay invisible) — PLUS,
+// where the tenant hierarchy's links let the tenant see them, the parsers it
+// inherits from the tenants above (phase 2b: read-only, under this tenant's
+// id, marked with the owner's name). The UI badges global and inherited rows
+// and tenant users cannot edit them. Superadmins with no tenant selected see
+// everything.
 router.get("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
@@ -260,7 +268,10 @@ router.get("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (re
       : q)
       .orderBy(customParsers.priority)
       .limit(1000);
-    res.json(parsers);
+    if (!tenantId) return res.json(parsers);
+    const marks = await ownParserMarks(tenantId, parsers);
+    const own = parsers.map((p: typeof parsers[number]) => ({ ...p, inherited: false, ...(marks.get(p.id) ?? { inheritedBy: 0, optOutCount: 0 }) }));
+    res.json([...own, ...(await inheritedParserRowsFor(tenantId))]);
   } catch (error: any) {
     featureLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to list custom parsers" });
@@ -298,9 +309,12 @@ router.get("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, async
     const tenantId = (req as any).tenantId;
     const [parser] = await db.select().from(customParsers).where(eq(customParsers.id, req.params.id));
     // Readable: your own tenant's rule, or a platform-global rule (it already
-    // runs on your stream). Another tenant's rule stays a 404.
+    // runs on your stream), or an inherited rule the links let you see
+    // (phase 2b, read-only). Another tenant's rule stays a 404.
     if (!parser || (parser.tenantId !== null && parser.tenantId !== tenantId && !(req as any).isSuperAdmin)) {
-      return res.status(404).json({ error: "Parser not found" });
+      const hit = parser && tenantId ? await inheritedParserFor(tenantId, parser.id) : null;
+      if (!hit) return res.status(404).json({ error: "Parser not found" });
+      return res.json(presentInheritedParser(hit.item, tenantId, hit.ownerName));
     }
     res.json(parser);
   } catch (error: any) {
@@ -323,7 +337,7 @@ const customParserSchema = z.object({
     group: z.number().int().optional(),
     value: z.string().optional(),
     default: z.string().optional(),
-    map: z.record(z.string()).optional(),
+    map: z.record(z.string(), z.string()).optional(),
     type: z.enum(["string", "number"]).optional(),
   })).min(1),
   defaultSource: z.string().optional(),
@@ -338,6 +352,21 @@ const customParserSchema = z.object({
   // supplied tenantId is never accepted as scope authority.
   scope: z.enum(["tenant", "global"]).optional(),
   confirmGlobal: z.boolean().optional(),
+  // Policy propagation (phase 2b): in force for the tenants below this one,
+  // and whether they may opt out. Meaningless on a global parser (it already
+  // runs for every tenant) and dropped there.
+  appliesToChildren: z.boolean().optional(),
+  childMayDisable: z.boolean().optional(),
+});
+
+// A child's opt-out of an inherited parser, and the owner's view of who opted
+// out (server/inheritedOptOut.ts, the contract every content type shares).
+const parserOptOut = optOutHandlersFor({
+  contentType: PARSER_CONTENT,
+  idKey: "parserId",
+  appliesFrom: "the parser engine's next refresh (within a minute)",
+  ownRow: async (tenantId, id) => (await db.select().from(customParsers).where(and(eq(customParsers.id, id), eq(customParsers.tenantId, tenantId))).limit(1))[0] ?? null,
+  inheritedFor: inheritedParserFor,
 });
 
 router.post("/custom-parsers", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
@@ -345,7 +374,7 @@ router.post("/custom-parsers", isAuthenticated, requireContentDev, enforceTenant
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.claims?.sub;
     const parsed = customParserSchema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
+    if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.issues });
 
     // Validate regex safety (ReDoS + compilation)
     if (!isSafeRegex(parsed.data.detectRegex)) {
@@ -397,6 +426,8 @@ router.post("/custom-parsers", isAuthenticated, requireContentDev, enforceTenant
       ...parserData,
       tenantId: wantsGlobal ? null : tenantId,
       createdBy: userId,
+      appliesToChildren: !wantsGlobal && parserData.appliesToChildren === true,
+      childMayDisable: !wantsGlobal && parserData.appliesToChildren === true && parserData.childMayDisable === true,
     } as any).returning();
 
     if (wantsGlobal) {
@@ -430,10 +461,11 @@ router.patch("/custom-parsers/:id", isAuthenticated, requireContentDev, enforceT
         return res.status(403).json({ error: "This is a platform-global parser — only a superadmin may modify it" });
       }
     } else if ((existing as any).tenantId !== tenantId) {
-      return res.status(404).json({ error: "Parser not found" });
+      // An inherited parser the tenant may see is a 403 that says where to change it (phase 2b); anything else the 404 it always was.
+      return answerParserNotOwned(res, tenantId, req.params.id);
     }
-    const parsed = customParserSchema.partial().safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
+    const parsed = partialForPatch(customParserSchema).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.issues });
 
     // Validate regex safety AND compilability on update — exactly as create does.
     // isSafeRegex is a lexical shape/ReDoS check that does NOT compile the pattern,
@@ -467,6 +499,8 @@ router.patch("/custom-parsers/:id", isAuthenticated, requireContentDev, enforceT
     // global (or demoting one) silently changes whose logs it parses. Create a
     // new rule with the intended scope instead.
     const { scope: _scope, confirmGlobal: _confirm, ...updateData } = parsed.data as any;
+    if (isGlobalRow) { delete updateData.appliesToChildren; delete updateData.childMayDisable; }   // a global parser already runs for every tenant
+    else if (updateData.appliesToChildren === false) updateData.childMayDisable = false;          // the allowance means nothing without propagation
     const [result] = await db.update(customParsers)
       .set({ ...updateData, updatedAt: new Date() })
       .where(eq(customParsers.id, req.params.id))
@@ -508,9 +542,10 @@ router.delete("/custom-parsers/:id", isAuthenticated, requireContentDev, enforce
       }, req);
     } else {
       if ((existing as any).tenantId !== tenantId) {
-        return res.status(404).json({ error: "Parser not found" });
+        return answerParserNotOwned(res, tenantId, req.params.id);
       }
       await db.delete(customParsers).where(and(eq(customParsers.id, req.params.id), eq(customParsers.tenantId, tenantId)));
+      await clearOptOutsOfContent(PARSER_CONTENT, req.params.id).catch(() => undefined); // the children's opt-outs go with it
     }
     await refreshCustomParsers();
     res.json({ deleted: true });
@@ -519,6 +554,17 @@ router.delete("/custom-parsers/:id", isAuthenticated, requireContentDev, enforce
     res.status(500).json({ error: "Failed to delete parser" });
   }
 });
+
+// A child tenant's opt-out of an inherited parser (where the owner allows it),
+// and the owner's view of which children opted out (phase 2b).
+// `enforceTenantIsolation` is an async middleware that answers or calls next()
+// itself; the lint rule cannot see that (same note as server/tuningRoutes.ts).
+// eslint-disable-next-line @typescript-eslint/no-misused-promises
+router.post("/custom-parsers/:id/opt-out", isAuthenticated, requireContentDev, enforceTenantIsolation, asyncHandler(async (req: Request, res: Response) => parserOptOut.optOut(req, res)));
+// eslint-disable-next-line @typescript-eslint/no-misused-promises
+router.delete("/custom-parsers/:id/opt-out", isAuthenticated, requireContentDev, enforceTenantIsolation, asyncHandler(async (req: Request, res: Response) => parserOptOut.optIn(req, res)));
+// eslint-disable-next-line @typescript-eslint/no-misused-promises
+router.get("/custom-parsers/:id/opt-outs", isAuthenticated, enforceTenantIsolation, asyncHandler(async (req: Request, res: Response) => parserOptOut.optOuts(req, res)));
 
 // Live test a parser against sample log lines (does NOT save)
 // requireContentDev: testParser compiles + runs the supplied regex SYNCHRONOUSLY
@@ -569,7 +615,7 @@ router.post("/custom-parsers/ai-generate", aiSearchLimiter, isAuthenticated, req
     const userId = (req.user as any)?.claims?.sub;
     const parsed = aiGenerateSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
+      return res.status(400).json({ error: "Validation failed", details: parsed.error.issues });
     }
     const result = await generateCustomParser(parsed.data.sampleLines, {
       tenantId,

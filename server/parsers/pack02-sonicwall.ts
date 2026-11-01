@@ -5,7 +5,7 @@
 import {
   NormalizedLog, _cbProcessFields, _flexibleEventTime, _isJsonDoc, _kvZoneSuffix, _parseRfc3164Utc, _yearlessUtcMs, checkPointSeverityLevel, decodeXmlEntities, extractHashIocs,
   extractIPs, extractTimestamp, normalizeAction, normalizeLevel, parseSeverityFromPRI, safeIp, safePort, safeProto,
-  safeUser, worstLevel, vendorTime, _OPENVPN_CLIENT_PREFIX } from "./common";
+  safeUser, worstLevel, vendorTime, _OPENVPN_CLIENT_PREFIX, targetPrincipal} from "./common";
 import { _isMsgtrkRow } from "./pack03-apache-tomcat";
 import { parseSharePointAudit } from "./pack16-batch-33-json-parsers-email-security-pam-ide";
 
@@ -1148,6 +1148,16 @@ export function parseOffice365(obj: any): NormalizedLog | null {
     // EOP/Defender email records carry the connecting MTA in SenderIp.
     sourceIp: safeIp(obj.ClientIP || obj.ActorIpAddress || obj.SenderIp),
     user: safeUser(obj.UserId || obj.UserKey || obj.MailboxOwnerUPN || obj.Actor?.[0]?.ID),
+    // WHO WAS ADDED. The Management Activity API states a membership change's
+    // subject in `Members[].UPN` — a UPN by the field's own name — and on a
+    // `MemberAdded` the corpus holds `contractor-x@vendor.example` and
+    // `external.partner@othertenant.example`: outside parties joining a Teams
+    // channel, which is the finding. `UserId` is the admin who added them, so
+    // both principals are on the record and only the actor reached a column.
+    // `Members` is an array because an operation may add several; the first is
+    // taken, as the rest of this parser takes `Actor?.[0]`.
+    ...(targetPrincipal(obj.Members?.[0]?.UPN)
+      ? { fields: { targetUser: targetPrincipal(obj.Members[0].UPN)! } } : {}),
     // Prefer the explicit verdict/action fields (EOP DeliveryAction, DLP
     // Actions[]) and fall back to the audit Operation itself.
     // `ResultStatus` is the Unified Audit Log's verdict for EVERY Microsoft 365
@@ -2823,6 +2833,22 @@ export function parseGoogleWorkspace(obj: any): NormalizedLog | null {
     message: `${event?.name || ""} by ${obj.actor?.email || "unknown"}${
       _gwParams(event) ? ` ${_gwParams(event)}` : ""}`,
     sourceIp: safeIp(obj.ipAddress), user: safeUser(obj.actor?.email),
+    // WHOSE PASSWORD CHANGED. The Admin Reports API carries an operation's
+    // details as `events[].parameters[]` name/value pairs, and the parameter
+    // NAMING a person is what makes this safe: `USER_EMAIL` on a
+    // CHANGE_PASSWORD / DELETE_USER / SUSPEND_USER is the account acted upon,
+    // not the admin in `actor.email`. The corpus holds a CHANGE_PASSWORD whose
+    // actor is admin@example.com and whose USER_EMAIL is user@example.com, and
+    // only the admin reached a column — so "who had their password reset" could
+    // not be asked. Only these parameter names are read; `owner` on a download
+    // is a document's owner, which is not the target of the action.
+    ...((): Record<string, never> | { fields: { targetUser: string } } => {
+      const params: any[] = Array.isArray(event?.parameters) ? event.parameters : [];
+      const named = params.find((x) => /^(?:USER_EMAIL|TARGET_USER_EMAIL|AFFECTED_USER_EMAIL)$/i.test(String(x?.name)));
+      const tgt = targetPrincipal(named?.value);
+      return tgt && tgt.toLowerCase() !== String(obj.actor?.email ?? "").toLowerCase()
+        ? { fields: { targetUser: tgt } } : {};
+    })(),
     // events[].name is the canonical Workspace operation (CHANGE_PASSWORD /
     // login_success / download) — the pivot value for detection rules.
     action: event?.name,

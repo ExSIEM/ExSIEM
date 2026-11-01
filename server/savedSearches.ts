@@ -95,9 +95,15 @@ export interface SavedSearch {
   lastRunMs?: number;
   runCount: number;
   tags: string[];
+  // Policy propagation (tenant hierarchy, phase 2b): listed read-only and
+  // runnable on demand in every tenant below the owner whose links allow it,
+  // from this one row; a child may opt out only where childMayDisable is set.
+  // The schedule, the alerting and the result cache stay with the owner.
+  appliesToChildren: boolean;
+  childMayDisable: boolean;
 }
 
-interface RunResult {
+export interface RunResult {
   searchId: string;
   searchName: string;
   query: string;
@@ -131,8 +137,11 @@ function rowToSearch(row: any): SavedSearch {
     lastRunMs: row.lastRunMs ?? undefined,
     runCount: row.runCount ?? 0,
     tags: Array.isArray(row.tags) ? row.tags : [],
+    appliesToChildren: row.appliesToChildren === true,
+    childMayDisable: row.childMayDisable === true,
   };
 }
+export { rowToSearch };
 
 // ── CRUD ─────────────────────────────────────────────────────────────────────
 
@@ -152,7 +161,7 @@ export async function getSavedSearch(id: string, tenantId?: string): Promise<Sav
   return row ? rowToSearch(row) : null;
 }
 
-export async function createSavedSearch(data: Omit<SavedSearch, "id" | "createdAt" | "updatedAt" | "runCount" | "lastRunAt" | "lastRunResults" | "lastRunMs">): Promise<SavedSearch> {
+export async function createSavedSearch(data: Omit<SavedSearch, "id" | "createdAt" | "updatedAt" | "runCount" | "lastRunAt" | "lastRunResults" | "lastRunMs" | "appliesToChildren" | "childMayDisable"> & { appliesToChildren?: boolean; childMayDisable?: boolean }): Promise<SavedSearch> {
   const [row] = await db.insert(savedSearchesTable).values({
     tenantId: data.tenantId,
     name: data.name,
@@ -165,6 +174,8 @@ export async function createSavedSearch(data: Omit<SavedSearch, "id" | "createdA
     alertMinResults: data.alertMinResults ?? 1,
     tags: data.tags ?? [],
     createdBy: data.createdBy,
+    appliesToChildren: data.appliesToChildren === true,
+    childMayDisable: data.appliesToChildren === true && data.childMayDisable === true,
   }).returning();
   log.info("Saved search created", { id: row.id, name: row.name, schedule: row.schedule });
   return rowToSearch(row);
@@ -172,10 +183,12 @@ export async function createSavedSearch(data: Omit<SavedSearch, "id" | "createdA
 
 export async function updateSavedSearch(id: string, updates: Partial<SavedSearch>, tenantId?: string): Promise<SavedSearch | null> {
   const allowed: Record<string, any> = {};
-  const fields = ["name", "description", "query", "schedule", "isEnabled", "tags", "alertOnResults", "alertSeverity", "alertMinResults"] as const;
+  const fields = ["name", "description", "query", "schedule", "isEnabled", "tags", "alertOnResults", "alertSeverity", "alertMinResults", "appliesToChildren", "childMayDisable"] as const;
   for (const f of fields) {
     if (updates[f] !== undefined) allowed[f] = updates[f];
   }
+  // The allowance means nothing without propagation: turning propagation off withdraws it.
+  if (updates.appliesToChildren === false) allowed.childMayDisable = false;
   if (Object.keys(allowed).length === 0) return getSavedSearch(id);
   allowed.updatedAt = new Date();
   // Changing the query invalidates the materialised result cache. Without this,

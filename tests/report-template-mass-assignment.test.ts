@@ -59,8 +59,8 @@ function main() {
     const anchor = src.indexOf('app.patch("/api/report-templates/:id"');
     ok(anchor > 0, "found the PATCH /api/report-templates/:id handler");
     const handler = src.slice(anchor, anchor + 2200);
-    ok(/insertReportTemplateSchema\.omit\(\{ tenantId: true, createdBy: true \}\)\.partial\(\)\.safeParse\(req\.body\)/.test(handler),
-      "the handler allow-lists the body via insertReportTemplateSchema.omit(...).partial().safeParse");
+    ok(/partialForPatch\(insertReportTemplateSchema\.omit\(\{ tenantId: true, createdBy: true \}\)\)\.safeParse\(req\.body\)/.test(handler),
+      "the handler allow-lists the body via partialForPatch(insertReportTemplateSchema.omit(...)).safeParse");
     ok(!/const \{ tenantId: _, createdBy: __, \.\.\.updateData \} = req\.body/.test(handler),
       "the old blacklist rest-spread (`...updateData = req.body`) is gone");
     ok(/updateReportTemplate\(req\.params\.id, _parsed\.data\)/.test(handler),

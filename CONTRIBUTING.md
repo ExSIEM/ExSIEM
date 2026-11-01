@@ -142,6 +142,19 @@ We welcome contributions in these areas:
 - Follow OWASP security guidelines
 - Test for common vulnerabilities
 
+**When the production advisory gate fails** (`node tools/production-advisory-gate.mjs --npm`
+or `--pnpm`, policy in [SECURITY.md](SECURITY.md#dependency-vulnerability-posture)):
+add the advisory it prints to `advisories` in `security/advisory-exceptions.json`, then
+either upgrade past it in **both** package managers (the pin goes in `package.json`
+`overrides` *and* `pnpm-workspace.yaml`; regenerate the npm lock with
+`npm run lock:npm`, never a bare `npm install`) or, if the fix cannot be taken yet,
+record an exception there — why, whether it is reachable, the mitigation, a
+`tests/*.test.ts` gate that proves the mitigation and runs in CI, and an expiry no
+more than 30 days out. A fix younger than the release-age window is a reason for an
+exception, never for bypassing the window. Fixed advisories stay listed: that is what
+lets `tests/production-advisories-are-fixed-or-excepted.test.ts` catch a lockfile
+regenerated back onto a vulnerable version.
+
 ### Linting
 
 ESLint runs type-aware over `server/`, `shared/`, `client/src/`, `tests/` and
@@ -598,6 +611,36 @@ Use conventional commits format:
 - `refactor:` code restructuring
 - `test:` adding tests
 - `chore:` maintenance tasks
+
+### Sending a release archive
+
+Whoever receives a zip — an assessor, a design partner, a server you install on —
+gets exactly what is in it, and a zip that is missing files still opens without
+complaint. The 2.1399.0 assessment was run on a copy holding 2,138 of the tree's
+2,701 files: GitHub's download was complete, the copy re-packed from it before sending
+was not, and the assessor found out one failed command at a time (`db:migrate`,
+`check`, `build`, every test script, 389 CI steps) and held the release over it.
+
+1. **Send GitHub's Download ZIP as it is**, or make the same zip from a clone:
+   ```bash
+   git archive --format=zip --prefix=ExSIEM-fixed-main/ -o ExSIEM-fixed-main.zip HEAD
+   ```
+   Don't extract it and zip it again. It is already compressed — re-packing at
+   "maximum" saves almost nothing — and a re-pack that stops part-way leaves a smaller
+   zip that is missing files. If it must be smaller for an upload limit, it is the
+   upload's limit to raise; a `.tar.xz` of the same tree is about two-thirds the size (15 MB against 23 MB).
+2. **Check it before it leaves**, from a clone:
+   ```bash
+   node tools/check-release-zip.mjs ExSIEM-fixed-main.zip
+   ```
+   It reads the zip without extracting it (Node only, any OS) and fails, by name, on:
+   a file that is cut off; any file missing, added or changed compared with the commit
+   the zip names (`git archive` and GitHub write it as the zip comment — pass
+   `--commit <tag>` for a zip that has lost it); a file the release's CI, package
+   scripts or Dockerfiles need that is not there; a shell script converted to CRLF
+   line endings (a Windows checkout with `core.autocrlf`, which bash then refuses);
+   and names Windows cannot extract. `tests/a-cut-off-release-zip-is-caught-before-it-is-sent.test.ts`
+   holds it to the 2.1399.0 shape.
 
 ## MSSP Business Considerations
 

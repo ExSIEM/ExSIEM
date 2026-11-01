@@ -315,7 +315,45 @@ done
 # `chmod 600` on the install-log fallback would have chmod'd the target.
 # mktemp -d is unguessable and 0700. It is NOT removed on exit: the installer
 # prints these paths when a step fails and the operator needs to read them.
-EXSIEM_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/exsiem-install.XXXXXXXX")"
+#
+# …AND ITS PARENT MUST BE ONE ONLY ROOT CAN CHANGE (EXSIEM-109-014). The parent
+# used to be whatever TMPDIR the root shell inherited — `sudo -E`, `su` without
+# `-`, or a root shell with TMPDIR set all carry the caller's. A 0700 directory
+# is private only while its parent is: the parent's owner can rename it away and
+# put a directory of their own, holding a symlink at drizzle-push.log, in its
+# place, and every later root redirect into it follows that link. So an inherited
+# TMPDIR is used only when it and every directory above it are owned by root (or
+# by whoever runs this) and are writable by nobody else — or are sticky, like
+# /tmp. Anything else falls back to /tmp and says so. TMPDIR is then exported as
+# the checked parent, so npm, git, gpg and every other mktemp in this script
+# inherit the checked one, not the caller's.
+exsiem_trusted_tmp_parent() {
+    local dir at st owner mode
+    # The physical path, symlinks resolved, with shell builtins only.
+    dir="$(CDPATH='' cd -P -- "$1" 2>/dev/null && pwd -P)" || return 1
+    at="$dir"
+    while :; do
+        st="$(stat -c '%u %a' -- "$at" 2>/dev/null)" || return 1
+        owner="${st%% *}"; mode="${st##* }"
+        [[ "$owner" == 0 || "$owner" == "$EUID" ]] || return 1
+        # Writable by group or others, and not sticky: they can replace what root puts in it.
+        (( (8#$mode & 8#022) == 0 || (8#$mode & 8#1000) != 0 )) || return 1
+        [[ "$at" == / ]] && break
+        at="$(dirname -- "$at")"
+    done
+    printf '%s\n' "$dir"
+}
+_EXSIEM_TMP_NOTE=""
+_exsiem_tmp_parent=/tmp
+if [[ -n "${TMPDIR:-}" ]]; then
+    if _exsiem_checked="$(exsiem_trusted_tmp_parent "$TMPDIR")"; then
+        _exsiem_tmp_parent="$_exsiem_checked"
+    else
+        _EXSIEM_TMP_NOTE="TMPDIR=${TMPDIR} is not a directory only root can change (owner, mode, or a parent of it) — using /tmp for the installer's scratch files instead."
+    fi
+fi
+export TMPDIR="$_exsiem_tmp_parent"
+EXSIEM_TMPDIR="$(mktemp -d "$TMPDIR/exsiem-install.XXXXXXXX")" || { echo "ERROR: could not create a scratch directory under $TMPDIR" >&2; exit 1; }
 chmod 700 "$EXSIEM_TMPDIR" 2>/dev/null || true
 
 INSTALLER_LOG_DIR="/var/log/exsiem-installer"
@@ -329,6 +367,7 @@ if [[ -z "${_SUPPRESS_LOG:-}" ]]; then
     # Tee all stdout+stderr to the install log (strip ANSI colours in log file)
     exec > >(tee -a >(sed 's/\x1b\[[0-9;]*m//g' >> "$INSTALL_LOG")) 2>&1
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] ExSIEM installer started (log: $INSTALL_LOG)"
+    if [[ -n "$_EXSIEM_TMP_NOTE" ]]; then echo "[WARN]  $_EXSIEM_TMP_NOTE"; fi
 fi
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
@@ -1516,7 +1555,7 @@ install_nodejs() {
     # Any failure here falls through to snap / the checksummed tarball below.
     mkdir -p /etc/apt/keyrings
     command -v gpg >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y gnupg -qq >/dev/null 2>&1 || true
-    local _ns_key; _ns_key=$(mktemp "${TMPDIR:-/tmp}/nodesource.XXXXXX")
+    local _ns_key; _ns_key=$(mktemp "${EXSIEM_TMPDIR:-/tmp}/nodesource.XXXXXX")
     if curl -fsSL --max-time 60 https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key -o "$_ns_key" 2>/dev/null \
          && gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg < "$_ns_key" 2>/dev/null; then
         rm -f "$_ns_key"
@@ -1749,7 +1788,7 @@ install_timescaledb() {
 
     # Signing key: fetch → validate → dearmor → move.
     local key_tmp
-    key_tmp=$(mktemp)
+    key_tmp=$(mktemp "${EXSIEM_TMPDIR:-/tmp}/timescaledb-key.XXXXXX")
     if ! { wget --quiet -O "$key_tmp" https://packagecloud.io/timescale/timescaledb/gpgkey 2>/dev/null \
             && [[ -s "$key_tmp" ]] \
             && gpg --dearmor --yes -o "${keyring}.tmp" "$key_tmp" 2>/dev/null \
@@ -1955,7 +1994,7 @@ SQL
         # client — pg_hba alone isn't enough: UFW would drop the packets before
         # PostgreSQL ever sees them, silently blocking the very nodes we just
         # whitelisted (the installer opens Nginx/syslog ports but not the DB port).
-        local _ufw_active=false
+        local _ufw_active=false _db_ufw_rules=()
         command -v ufw &>/dev/null && ufw status 2>/dev/null | grep -q "Status: active" && _ufw_active=true
         IFS=',' read -ra client_ips <<< "$ALLOWED_DB_CLIENTS"
         for client_ip in "${client_ips[@]}"; do
@@ -1969,19 +2008,32 @@ SQL
                 print_warning "Skipping invalid CIDR '${client_ip}' in ALLOWED_DB_CLIENTS"
                 continue
             fi
-            # Idempotent — use fixed-string match to prevent regex metachar abuse
+            # Idempotent — use fixed-string match to prevent regex metachar abuse.
+            # The trailing comment marks the line as this installer's, so
+            # uninstall.sh removes exactly these and no operator's own line.
             if ! grep -qF "$client_ip" "$pg_hba" 2>/dev/null; then
-                echo "host    all    all    ${client_ip}    md5" >> "$pg_hba"
+                echo "host    all    all    ${client_ip}    md5    # exsiem-installer" >> "$pg_hba"
                 print_status "pg_hba: allowed ${client_ip}"
             fi
             # Scope the firewall opening to this client + the DB port only, so it
             # mirrors pg_hba rather than exposing the port to the world. ufw is
             # idempotent, so re-runs don't stack duplicate rules.
             if [[ "$_ufw_active" == true ]]; then
-                ufw allow from "${client_ip}" to any port "${_db_port}" proto tcp >/dev/null 2>&1 \
-                    && print_status "ufw: allowed ${client_ip} → :${_db_port}"
+                if ufw allow from "${client_ip}" to any port "${_db_port}" proto tcp >/dev/null 2>&1; then
+                    print_status "ufw: allowed ${client_ip} → :${_db_port}"
+                    _db_ufw_rules+=("from ${client_ip} to any port ${_db_port} proto tcp")
+                fi
             fi
         done
+        # Recorded in the same marker install_nginx writes on an app node, so
+        # uninstall.sh closes exactly these rules (it used to leave the database
+        # port open to every client this install had admitted).
+        if (( ${#_db_ufw_rules[@]} > 0 )); then
+            [[ -d "$(dirname "$UFW_RULES_MARKER")" ]] || install -d -o root -g root -m 0755 "$(dirname "$UFW_RULES_MARKER")"
+            { [[ -f "$UFW_RULES_MARKER" ]] && cat "$UFW_RULES_MARKER"; printf '%s\n' "${_db_ufw_rules[@]}"; } \
+                | grep -v '^$' | sort -u > "${UFW_RULES_MARKER}.tmp" && mv "${UFW_RULES_MARKER}.tmp" "$UFW_RULES_MARKER"
+            chmod 0644 "$UFW_RULES_MARKER" 2>/dev/null || true
+        fi
     fi
 
     # ── postgresql.conf — performance tuning ────────────────────────────────
@@ -2104,14 +2156,36 @@ install_nginx() {
         ufw allow "$_ngx_profile" >/dev/null
         ufw allow 5514/udp        >/dev/null
         ufw allow 5514/tcp        >/dev/null
-        # 5044 only when the operator asked for the Beats listener (--enable-beats):
-        # a NEW .env otherwise says BEATS_ENABLED=false, and a port opened for a
-        # listener that is off is an exposure nothing serves (EXSIEM-108-001).
-        local _beats_ufw=""
-        if [[ "$ENABLE_BEATS" == "true" ]]; then ufw allow 5044/tcp >/dev/null; _beats_ufw="5044/tcp"; fi
+        # Beats 5044 follows the BEATS_ENABLED this run will write — resolved HERE,
+        # before create_env_config rewrites .env (EXSIEM-109-015: this step used to
+        # look at the flag alone, so a re-run that left Beats off kept the 5044 an
+        # earlier --enable-beats had opened). One asymmetry, on purpose:
+        #   OPENED only on --enable-beats, the explicit acknowledgement. A NEW .env
+        #   otherwise says false, and a port opened for a listener that is off is an
+        #   exposure nothing serves (EXSIEM-108-001). An upgrade that keeps
+        #   BEATS_ENABLED=true without the flag does not open it either: the operator
+        #   may have scoped 5044 to their shippers, and an .env that predates the
+        #   line counts as on — opening it would widen every such host to the world.
+        #   CLOSED whenever Beats ends up off and the rule is one this installer
+        #   recorded — exactly that rule, never one an operator added.
+        local _beats_ufw="" _beats_on _beats_was_ours=false
+        _beats_on=$(effective_beats_enabled)
+        if [[ -f "$UFW_RULES_MARKER" ]] && grep -qx '5044/tcp' "$UFW_RULES_MARKER"; then _beats_was_ours=true; fi
+        if [[ "$ENABLE_BEATS" == "true" ]]; then
+            ufw allow 5044/tcp >/dev/null; _beats_ufw="5044/tcp"
+        elif [[ "$_beats_on" == "true" && "$_beats_was_ours" == true ]]; then
+            _beats_ufw="5044/tcp"   # still on, still ours: leave it open and recorded
+        elif [[ "$_beats_was_ours" == true ]]; then
+            ufw delete allow 5044/tcp >/dev/null 2>&1 || true
+            print_status "Firewall: closed 5044/tcp — Beats is off in ${INSTALL_DIR}/.env and this installer had opened it"
+        elif [[ "$_beats_on" == "true" ]] && ! ufw status 2>/dev/null | grep -q '5044'; then
+            print_warning "Beats is on in ${INSTALL_DIR}/.env (BEATS_ENABLED=true, kept by this upgrade) but no firewall rule admits 5044."
+            echo "     Open it to your shippers only — ufw allow from <cidr> to any port 5044 proto tcp — or re-run with --enable-beats."
+        fi
         # Create the config dir only if it is missing; never re-mode one that exists.
         [[ -d "$(dirname "$UFW_RULES_MARKER")" ]] || install -d -o root -g root -m 0755 "$(dirname "$UFW_RULES_MARKER")"
-        { [[ -f "$UFW_RULES_MARKER" ]] && cat "$UFW_RULES_MARKER"; printf '%s\n' "$_ngx_profile" 5514/udp 5514/tcp "$_beats_ufw"; } \
+        # The record is rebuilt with 5044/tcp only when it is open and ours now.
+        { [[ -f "$UFW_RULES_MARKER" ]] && grep -vx '5044/tcp' "$UFW_RULES_MARKER"; printf '%s\n' "$_ngx_profile" 5514/udp 5514/tcp "$_beats_ufw"; } \
             | grep -v '^$' | sort -u > "${UFW_RULES_MARKER}.tmp" && mv "${UFW_RULES_MARKER}.tmp" "$UFW_RULES_MARKER"
         chmod 0644 "$UFW_RULES_MARKER" 2>/dev/null || true
         print_status "Firewall: '${_ngx_profile}' (${_ngx_ports}) and 5514${_beats_ufw:+ and 5044} opened (recorded in ${UFW_RULES_MARKER})"
@@ -2127,7 +2201,7 @@ install_nginx() {
         echo "     SYSLOG_TRUSTED_NETWORKS=<cidr,...>. To refuse every unmatched sender everywhere,"
         echo "     set SYSLOG_REQUIRE_SOURCE_MATCH=1. If this host faces the internet, restrict 5514"
         echo "     to your collectors: ufw delete allow 5514/udp && ufw allow from <cidr> to any port 5514"
-        if [[ "$ENABLE_BEATS" == "true" ]]; then
+        if [[ -n "$_beats_ufw" ]]; then
             print_warning "Beats 5044 is open too (--enable-beats) and accepts events from ANY sender that can reach it"
             echo "     until BEATS_SHARED_TOKEN, BEATS_TLS_CLIENT_CA or BEATS_REQUIRE_SOURCE_MATCH is set in"
             echo "     ${INSTALL_DIR}/.env (docs/CONFIGURATION.md → Beats). BEATS_ENABLED=false turns it off."
@@ -2503,7 +2577,7 @@ setup_application() {
             if [[ "$NETWORK_OFFLINE" != "true" ]] && command -v git &>/dev/null; then
                 print_status "Fetching the latest release instead (use --offline to keep the local tree)..."
                 local _tmp_pull
-                _tmp_pull="$(mktemp -d)"
+                _tmp_pull="$(mktemp -d "${EXSIEM_TMPDIR:-/tmp}/pull.XXXXXX")"
                 if git clone --depth 1 "$GITHUB_REPO" "$_tmp_pull" 2>/dev/null; then
                     local _new_ver; _new_ver="$(tree_version "$_tmp_pull")"
                     if [[ "$(version_cmp "$_new_ver" "$_src_ver")" == "newer" ]]; then
@@ -2554,7 +2628,7 @@ setup_application() {
         # writable by that account. Clone into a root-owned staging directory with
         # hooks off and sync the result in, exactly as the update helper now does.
         local _inst_stage_root="" _inst_stage=""
-        _inst_stage_root="$(mktemp -d)" || _inst_stage_root=""
+        _inst_stage_root="$(mktemp -d "${EXSIEM_TMPDIR:-/tmp}/stage.XXXXXX")" || _inst_stage_root=""
         if [[ -n "$_inst_stage_root" ]]; then
             chmod 700 "$_inst_stage_root"
             _inst_stage="$_inst_stage_root/repo"
@@ -2578,7 +2652,7 @@ setup_application() {
         local _clone_target="$INSTALL_DIR" _tmp_clone=""
         if [[ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]]; then
             # git clone refuses a non-empty dir → clone to temp, then sync in.
-            _tmp_clone="$(mktemp -d)"; _clone_target="$_tmp_clone"
+            _tmp_clone="$(mktemp -d "${EXSIEM_TMPDIR:-/tmp}/clone.XXXXXX")"; _clone_target="$_tmp_clone"
         fi
         if ! git clone --depth 1 "$GITHUB_REPO" "$_clone_target"; then
             [[ -n "$_tmp_clone" ]] && rm -rf "$_tmp_clone"
@@ -4274,7 +4348,7 @@ NGINX
     # Validate before reloading — a bad config (e.g. a TLS cert/key mismatch
     # only warned about earlier) makes nginx keep the old config on reload,
     # so don't hide the error behind `|| true`. Surface it and skip the reload.
-    local _ngx_log; _ngx_log=$(mktemp "${TMPDIR:-/tmp}/exsiem-nginx-test.XXXXXX")
+    local _ngx_log; _ngx_log=$(mktemp "${EXSIEM_TMPDIR:-/tmp}/nginx-test.XXXXXX")
     if nginx -t 2>"$_ngx_log"; then
         svc_reload nginx
     else
@@ -4618,6 +4692,25 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# ── Work from the install tree, whatever directory the operator is standing in ─
+# Every npm step below — `npm ci`, `npm run build`, `npm run db:migrate` — runs
+# as the service user and reads package.json from the CURRENT DIRECTORY, and
+# nothing in this script set it. The git path used to `cd "$INSTALL_DIR"` before
+# its fetch+merge and every later step leaned on that without saying so; when
+# EXSIEM-106-001 moved the git work into a root-owned staging clone, the cd went
+# with it. From then on the helper inherited whatever directory it was started
+# in: `cd ~/Downloads && sudo exsiem-update --source ./ExSIEM-fixed-main` ran
+# npm three times in ~/Downloads, as an account that cannot even read it —
+# "EACCES: permission denied, open '/home/<you>/Downloads/package.json'" — and
+# the Update button's path unit started it from /, where there is no
+# package.json at all. Resolve the operator's --source first, because it may be
+# relative to where they are standing; then make the install tree the working
+# directory for everything that follows.
+if [[ -n "$SRC_DIR" && -d "$SRC_DIR" ]]; then
+    SRC_DIR="$(cd -- "$SRC_DIR" && pwd -P)" || die "Source not found: $SRC_DIR"
+fi
+cd "$INSTALL_DIR" || die "Cannot enter $INSTALL_DIR"
+
 echo -e "${BOLD}"
 echo "╔══════════════════════════════════════════════════╗"
 echo "║        ExSIEM Safe Update                        ║"
@@ -4930,7 +5023,7 @@ unset _nm _nm_bak _nm_snapshot _npm_log
 # ── Step 4: Build ─────────────────────────────────────────────────────────────
 _step "build"
 log "Building application..."
-sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build || die "Build failed. The running process keeps serving until the next restart, but the NEW source tree and node_modules are already on disk — run: sudo exsiem-rollback $TS  (or fix the build error and re-run the update)"
+sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build || die "Build failed. The running process keeps serving until the next restart, but the NEW source tree and node_modules are already on disk — run: sudo exsiem-rollback $TIMESTAMP  (or fix the build error and re-run the update)"
 
 # Rebuild the Windows agent executable for the version this update installs.
 # AGENT_VERSION is part of the cache key, so an update that moves it leaves the
@@ -5405,17 +5498,44 @@ ROLLBACKEOF
 #   $1  "true" when a .env already existed    $2  its BEATS_ENABLED value ("" if none)
 #   $3  "true" when --enable-beats was passed
 # Executed, not only read, by tests/a-fresh-install-does-not-open-beats.test.ts.
+#
+# beats_enabled_value is the decision alone, one word, so the .env block and the
+# firewall (install_nginx, which runs BEFORE the .env is rewritten — see
+# effective_beats_enabled) cannot disagree about it (EXSIEM-109-015).
+beats_enabled_value() {
+    local preexisted="$1" existing="$2" flag="$3"
+    if [[ "$flag" == "true" ]]; then
+        echo true
+    elif [[ "$preexisted" == "true" ]]; then
+        case "$existing" in true|false) echo "$existing" ;; *) echo true ;; esac
+    else
+        echo false
+    fi
+}
+
+# What BEATS_ENABLED this run's .env will say, read from the .env that is there
+# now — the same inputs create_env_config hands beats_env_block.
+effective_beats_enabled() {
+    local preexisted=false existing=""
+    if [[ -f "$INSTALL_DIR/.env" ]]; then
+        preexisted=true
+        existing=$(grep '^BEATS_ENABLED=' "$INSTALL_DIR/.env" | cut -d= -f2- | head -1 | tr -d '[:space:]')
+    fi
+    beats_enabled_value "$preexisted" "$existing" "$ENABLE_BEATS"
+}
+
 beats_env_block() {
     local preexisted="$1" existing="$2" flag="$3" value reason
+    value=$(beats_enabled_value "$preexisted" "$existing" "$flag")
     if [[ "$flag" == "true" ]]; then
-        value=true;  reason="--enable-beats was passed to the installer"
+        reason="--enable-beats was passed to the installer"
     elif [[ "$preexisted" == "true" ]]; then
         case "$existing" in
-            true|false) value="$existing"; reason="this .env already said so (an upgrade keeps it)" ;;
-            *)          value=true;        reason="this .env predates the switch and was running with the listener on" ;;
+            true|false) reason="this .env already said so (an upgrade keeps it)" ;;
+            *)          reason="this .env predates the switch and was running with the listener on" ;;
         esac
     else
-        value=false; reason="this is a new install (sudo bash install.sh --enable-beats turns it on)"
+        reason="this is a new install (sudo bash install.sh --enable-beats turns it on)"
     fi
     cat <<EOB
 # ── Beats (Filebeat / Winlogbeat) listener ────────────────────────────────────

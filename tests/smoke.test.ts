@@ -913,14 +913,15 @@ async function testAiHarnessTaskPolicies() {
 
   const { DEFAULT_TASK_POLICIES } = await import("../server/aiTaskPolicies");
 
-  // All 9 task types present
+  // All 10 task types present (agent_run joined the nine when playbooks
+  // gained the ai_agent step — it prefers a GPU tier and allows no CPU fallback)
   const types = Object.keys(DEFAULT_TASK_POLICIES);
-  assertEq(types.length, 9, "9 default task policies present");
+  assertEq(types.length, 10, "10 default task policies present");
 
   const expectedTypes = [
     "log_parse", "source_classify", "severity_score", "mitre_map",
     "ioc_enrichment", "attack_chain_reasoning", "executive_summary",
-    "false_positive_review", "anomaly_detection",
+    "false_positive_review", "anomaly_detection", "agent_run",
   ];
   for (const t of expectedTypes) {
     assert(t in DEFAULT_TASK_POLICIES, `${t} policy exists`);

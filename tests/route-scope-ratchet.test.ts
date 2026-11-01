@@ -56,6 +56,8 @@ const MOUNTS: Record<string, string> = {
   "server/tuningRoutes.ts": "/api/siem",
   // Likewise registered on productionSiem's router (register*Routes(router)).
   "server/routes/correlationRuleListRoutes.ts": "/api/siem",
+  "server/routes/alertListRoutes.ts": "/api/siem",
+  "server/routes/inheritedRuleRoutes.ts": "/api/siem",
   "server/routes/ruleEvaluationRoutes.ts": "/api/siem",
   "server/routes/suppressionRuleRoutes.ts": "/api/siem",
 };

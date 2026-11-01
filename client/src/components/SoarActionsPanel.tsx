@@ -17,19 +17,20 @@ import { Label } from "@/components/ui/label";
 import {
   Shield,
   Server,
-  FileX,
   UserX,
   CheckCircle,
   XCircle,
   Loader2,
   Zap,
-  Ticket,
 } from "lucide-react";
 
 interface SoarActionsPanelProps {
   alertId?: string;
   offenseId?: string;
+  /** On a case page: the route writes the outcome onto that case's timeline. */
+  caseId?: string;
   sourceIp?: string | null;
+  /** Still passed by the pages; it seeded Create Ticket's target, and no verb left here takes a title. */
   alertTitle?: string;
 }
 
@@ -52,7 +53,18 @@ interface ExecuteResponse {
   completedAt: string;
 }
 
-const PLAYBOOKS = [
+/**
+ * Only the verbs POST /api/soar/execute can carry out: it dispatches these
+ * three through dispatchContainment (endpoint agent → EDR/identity connector
+ * → perimeter firewall). The panel also offered Create Ticket and Quarantine
+ * File, which that route fails closed on in every deployment — it reads no
+ * ITSM connector and no file-quarantine effector — so both buttons could only
+ * ever answer "failed". A Jira/ServiceNow ticket is raised from a case's
+ * Ticket card; a file is quarantined from an agent's response actions.
+ * tests/quick-actions-work.test.ts reads the route's dispatch list, so a verb
+ * it cannot carry out cannot come back here.
+ */
+export const SOAR_QUICK_ACTIONS = [
   {
     id: "block_ip",
     name: "Block IP",
@@ -60,14 +72,7 @@ const PLAYBOOKS = [
     color: "text-red-400",
     bgColor: "hover:bg-red-900/20 border-red-800/30",
     description: "Add IP to firewall block list",
-  },
-  {
-    id: "create_ticket",
-    name: "Create Ticket",
-    icon: Ticket,
-    color: "text-blue-400",
-    bgColor: "hover:bg-blue-900/20 border-blue-800/30",
-    description: "Open incident ticket in ticketing system",
+    placeholder: "e.g. 192.168.1.1",
   },
   {
     id: "isolate_host",
@@ -76,14 +81,7 @@ const PLAYBOOKS = [
     color: "text-orange-400",
     bgColor: "hover:bg-orange-900/20 border-orange-800/30",
     description: "Isolate endpoint from network",
-  },
-  {
-    id: "quarantine_file",
-    name: "Quarantine File",
-    icon: FileX,
-    color: "text-yellow-400",
-    bgColor: "hover:bg-yellow-900/20 border-yellow-800/30",
-    description: "Remove file from all endpoints",
+    placeholder: "e.g. web-01 or 10.0.0.5",
   },
   {
     id: "disable_user",
@@ -92,28 +90,26 @@ const PLAYBOOKS = [
     color: "text-purple-400",
     bgColor: "hover:bg-purple-900/20 border-purple-800/30",
     description: "Lock user account immediately",
+    placeholder: "e.g. username",
   },
 ] as const;
 
-function getDefaultTarget(actionId: string, sourceIp?: string | null, alertTitle?: string): string {
-  switch (actionId) {
-    case "block_ip":
-    case "isolate_host":
-      return sourceIp || "";
-    case "create_ticket":
-      return alertTitle || "";
-    case "quarantine_file":
-      return "";
-    case "disable_user":
-      return "";
-    default:
-      return sourceIp || "";
-  }
+/**
+ * What the panel says when the route did not report success. The route
+ * answers a dispatch nothing could carry out with 502 and its own account of
+ * why ("NOT CONTAINED — no live agent covers …; firewall: no network-firewall
+ * connector configured …"); the panel used to replace every such answer with
+ * "Action failed. Please try again." — advice to retry something that cannot
+ * succeed until an effector exists, and no word of which one.
+ */
+export function soarFailureText(err: unknown): string {
+  const m = String((err as { message?: unknown } | null)?.message ?? "").trim();
+  return m || "The action was not carried out, and the server gave no reason.";
 }
 
-export function SoarActionsPanel({ alertId, offenseId, sourceIp, alertTitle }: SoarActionsPanelProps) {
+export function SoarActionsPanel({ alertId, offenseId, caseId, sourceIp }: SoarActionsPanelProps) {
   const queryClient = useQueryClient();
-  const [pendingAction, setPendingAction] = useState<(typeof PLAYBOOKS)[number] | null>(null);
+  const [pendingAction, setPendingAction] = useState<(typeof SOAR_QUICK_ACTIONS)[number] | null>(null);
   const [targetValue, setTargetValue] = useState("");
   const [lastResult, setLastResult] = useState<{ actionName: string; result: string; status: string } | null>(null);
 
@@ -130,32 +126,33 @@ export function SoarActionsPanel({ alertId, offenseId, sourceIp, alertTitle }: S
     staleTime: 10_000,
   });
 
+  // Every answer — carried out or not — wrote a soar_actions row (and, with a
+  // caseId, a row on the case's timeline), so both outcomes refresh both.
+  const refreshAfterExecute = () => {
+    void queryClient.invalidateQueries({ queryKey: actionsQueryKey });
+    if (caseId) void queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}`] });
+  };
+
   const executeMutation = useMutation({
-    mutationFn: (body: { actionType: string; target: string; alertId?: string; offenseId?: string; playbookName?: string }) =>
+    mutationFn: (body: { actionType: string; target: string; alertId?: string; offenseId?: string; caseId?: string; playbookName: string }) =>
       apiJson<ExecuteResponse>("/api/soar/execute", "POST", body),
-    onSuccess: (data) => {
-      setLastResult({
-        actionName: pendingAction?.name ?? "Action",
-        result: data.result,
-        status: data.status,
-      });
-      queryClient.invalidateQueries({ queryKey: actionsQueryKey });
+    onSuccess: (data, vars) => {
+      setLastResult({ actionName: vars.playbookName, result: data.result, status: data.status });
+      refreshAfterExecute();
       setPendingAction(null);
     },
-    onError: () => {
-      setLastResult({
-        actionName: pendingAction?.name ?? "Action",
-        result: "Action failed. Please try again.",
-        status: "failed",
-      });
+    onError: (err, vars) => {
+      setLastResult({ actionName: vars.playbookName, result: soarFailureText(err), status: "failed" });
+      refreshAfterExecute();
       setPendingAction(null);
     },
   });
 
-  const handleActionClick = (playbook: (typeof PLAYBOOKS)[number]) => {
-    const defaultTarget = getDefaultTarget(playbook.id, sourceIp, alertTitle);
-    setTargetValue(defaultTarget);
-    setPendingAction(playbook);
+  const handleActionClick = (action: (typeof SOAR_QUICK_ACTIONS)[number]) => {
+    // Block IP and Isolate Host both start from the source address; the
+    // account to disable is never guessed.
+    setTargetValue(action.id === "disable_user" ? "" : sourceIp || "");
+    setPendingAction(action);
     setLastResult(null);
   };
 
@@ -166,6 +163,7 @@ export function SoarActionsPanel({ alertId, offenseId, sourceIp, alertTitle }: S
       target: targetValue.trim(),
       alertId,
       offenseId,
+      caseId,
       playbookName: pendingAction.name,
     });
   };
@@ -187,7 +185,7 @@ export function SoarActionsPanel({ alertId, offenseId, sourceIp, alertTitle }: S
       <CardContent className="px-4 pb-4 space-y-3">
         {/* Action Buttons */}
         <div className="flex flex-wrap gap-2">
-          {PLAYBOOKS.map((playbook) => {
+          {SOAR_QUICK_ACTIONS.map((playbook) => {
             const Icon = playbook.icon;
             return (
               <Button
@@ -276,15 +274,7 @@ export function SoarActionsPanel({ alertId, offenseId, sourceIp, alertTitle }: S
               id="soar-target"
               value={targetValue}
               onChange={(e) => setTargetValue(e.target.value)}
-              placeholder={
-                pendingAction?.id === "block_ip" || pendingAction?.id === "isolate_host"
-                  ? "e.g. 192.168.1.1"
-                  : pendingAction?.id === "quarantine_file"
-                  ? "e.g. sha256:abc123..."
-                  : pendingAction?.id === "disable_user"
-                  ? "e.g. username"
-                  : "Enter target"
-              }
+              placeholder={pendingAction?.placeholder ?? "Enter target"}
               className="font-mono text-sm"
             />
           </div>

@@ -6,6 +6,8 @@ import { apiJson, tenantHeaders } from "@/lib/queryClient";
 import { base64UrlToBytes, isIosDevice, pushSubscriptionVerdict } from "@shared/pushSubscriptionState";
 import { useToast } from "@/hooks/use-toast";
 import { useWebSocket } from "@/hooks/use-websocket";
+import { useRole } from "@/hooks/useRole";
+import { visibleQuickActions } from "@/lib/quickActions";
 import {
   ShieldAlert,
   AlertTriangle,
@@ -117,6 +119,13 @@ function StatCard({
     </div>
   );
 }
+
+const MOBILE_QUICK_ACTION_STYLE: Record<string, { icon: LucideIcon; color: string }> = {
+  ack: { icon: CheckCircle, color: "#22c55e" },
+  offense: { icon: AlertTriangle, color: "#ea580c" },
+  logs: { icon: List, color: "#3b82f6" },
+  playbook: { icon: BookOpen, color: "#a855f7" },
+};
 
 function QuickActionButton({
   label,
@@ -247,13 +256,16 @@ function BottomNav({
   active: NavTab;
   onChange: (tab: NavTab) => void;
 }) {
-  const tabs: { id: NavTab; label: string; icon: LucideIcon }[] = [
+  // The SOAR tab opens /soar-playbooks, a content-developer page: shown to an
+  // analyst it led to "Access Restricted", the same dead end as Run Playbook.
+  const { canAccess } = useRole();
+  const tabs: { id: NavTab; label: string; icon: LucideIcon }[] = ([
     { id: "dashboard", label: "Dashboard", icon: Activity },
     { id: "alerts", label: "Alerts", icon: Bell },
     { id: "offenses", label: "Offenses", icon: AlertTriangle },
     { id: "soar", label: "SOAR", icon: BookOpen },
     { id: "more", label: "More", icon: MoreHorizontal },
-  ];
+  ] as const).filter((t) => t.id !== "soar" || canAccess("content_developer"));
 
   return (
     <nav
@@ -425,6 +437,10 @@ export default function MobileDashboard() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const { isConnected } = useWebSocket();
+  // Run Playbook opens a content-developer page; an analyst got "Access
+  // Restricted" from it. Each action is shown only to a role its page admits.
+  const { canAccess } = useRole();
+  const quickActions = visibleQuickActions("mobile", canAccess);
 
   // Push notification state
   const [notifState, setNotifState] = useState<NotifState>("unknown");
@@ -840,30 +856,14 @@ export default function MobileDashboard() {
               Quick Actions
             </h2>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-              <QuickActionButton
-                label="Acknowledge Alert"
-                icon={CheckCircle}
-                color="#22c55e"
-                onClick={() => navigate("/siem-alerts")}
-              />
-              <QuickActionButton
-                label="Create Offense"
-                icon={AlertTriangle}
-                color="#ea580c"
-                onClick={() => navigate("/offenses")}
-              />
-              <QuickActionButton
-                label="View Logs"
-                icon={List}
-                color="#3b82f6"
-                onClick={() => navigate("/log-search")}
-              />
-              <QuickActionButton
-                label="Run Playbook"
-                icon={BookOpen}
-                color="#a855f7"
-                onClick={() => navigate("/soar-playbooks")}
-              />
+              {/* lib/quickActions.ts: Acknowledge Alert opens the queue on alerts
+                  still waiting for one, Create Offense opens the create dialog. */}
+              {quickActions.map((a) => {
+                const { icon, color } = MOBILE_QUICK_ACTION_STYLE[a.id] ?? { icon: ChevronRight, color: "#94a3b8" };
+                return (
+                  <QuickActionButton key={a.id} label={a.label} icon={icon} color={color} onClick={() => navigate(a.href)} />
+                );
+              })}
             </div>
           </section>
 

@@ -144,7 +144,7 @@ export function DashboardCreationModal({
     "Create a SOC analyst dashboard with log volumes and processing metrics",
   ];
 
-  const form = useForm<CreateDashboardForm>({
+  const form = useForm<z.input<typeof createDashboardSchema>, unknown, CreateDashboardForm>({
     resolver: zodResolver(createDashboardSchema),
     defaultValues: {
       name: "",
@@ -159,7 +159,7 @@ export function DashboardCreationModal({
     },
   });
 
-  const aiForm = useForm<AiCreateForm>({
+  const aiForm = useForm<z.input<typeof aiCreateSchema>, unknown, AiCreateForm>({
     resolver: zodResolver(aiCreateSchema),
     defaultValues: {
       prompt: "",
@@ -275,7 +275,7 @@ export function DashboardCreationModal({
     
     aiGenerateDashboard.mutate({
       prompt: refinementPrompt,
-      includeSharing: aiForm.getValues('includeSharing'),
+      includeSharing: aiForm.getValues('includeSharing') ?? false,
       isRefinement: true,
       existingDashboard: aiState.dashboard,
     });
@@ -289,7 +289,7 @@ export function DashboardCreationModal({
     }
     regenerateTimerRef.current = setTimeout(() => {
       regenerateTimerRef.current = null;
-      aiGenerateDashboard.mutate(currentData);
+      aiGenerateDashboard.mutate({ ...currentData, includeSharing: currentData.includeSharing ?? false });
     }, 100);
   };
 
@@ -310,15 +310,15 @@ export function DashboardCreationModal({
   };
 
   const addTag = () => {
-    if (tagInput.trim() && !form.getValues('tags').includes(tagInput.trim())) {
-      const currentTags = form.getValues('tags');
+    if (tagInput.trim() && !(form.getValues('tags') ?? []).includes(tagInput.trim())) {
+      const currentTags = form.getValues('tags') ?? [];
       form.setValue('tags', [...currentTags, tagInput.trim()]);
       setTagInput("");
     }
   };
 
   const removeTag = (tagToRemove: string) => {
-    const currentTags = form.getValues('tags');
+    const currentTags = form.getValues('tags') ?? [];
     form.setValue('tags', currentTags.filter(tag => tag !== tagToRemove));
   };
 
@@ -476,9 +476,9 @@ export function DashboardCreationModal({
                       </Button>
                     </div>
                     
-                    {field.value.length > 0 && (
+                    {(field.value ?? []).length > 0 && (
                       <div className="flex flex-wrap gap-2" data-testid="container-dashboard-tags">
-                        {field.value.map((tag) => (
+                        {(field.value ?? []).map((tag) => (
                           <Badge
                             key={tag}
                             variant="secondary"

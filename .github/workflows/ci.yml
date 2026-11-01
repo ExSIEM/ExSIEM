@@ -349,11 +349,24 @@ jobs:
         run: npx tsx tests/ingest-metrics-cluster-wide.test.ts
       - name: Login events are recorded (the Security Dashboard's login panels are not fed by a table nothing writes)
         run: npx tsx tests/login-events-are-recorded.test.ts
-      - name: Dashboard Hub (catalog-driven gallery; AI generation is model-first, honest, and cannot store an unrenderable widget)
+      - name: Dashboard Hub (no second list of the built-ins on the hub; AI generation is model-first, honest, and cannot store an unrenderable widget)
         run: npx tsx tests/dashboard-hub.test.ts
-      - name: Dashboard section navigation (every dashboard in ONE sidebar section, hub its own section, tab strip on every dashboard)
+      - name: Dashboard section navigation (every dashboard in ONE sidebar section, hub its own section, no tab strip repeating it)
         run: npx tsx tests/dashboard-section-nav.test.ts
-      - name: Agent Hub (one AGENT HUB sidebar section with every agent page beneath the hub, the live per-agent posture endpoint assembled honestly and analyst-gated, the hub page offers every agent page)
+      # Beta report: "Agent hub and dashboard hub double/triple up the same
+      # buttons 3 times". Renders every section page inside the real AppShell
+      # (react-dom/server) for three roles and three sidebar states and counts
+      # the controls leading to each of the section's pages.
+      - name: A section's pages are offered once per screen (the Dashboard Hub showed each dashboard 3×, the Agent Hub each agent page 2×)
+        run: npx tsx tests/hub-buttons-appear-once.test.ts
+      # Owner's request: "With the rebrand can the user also get rid of all my
+      # exsiem logos? If so take that ability away." They could: the tenant
+      # logo replaced the only mark and custom CSS could hide the rest. The
+      # browser half of this gate runs in http-integration (it needs Chromium
+      # and a server).
+      - name: 'The "Powered by ExSIEM" mark survives a rebrand (AppShell rendered for 5 roles × 5 brandings × both sidebar states; the guard''s verdict per hiding technique; CSS naming the mark refused at save; tenant styles leave with the shell)'
+        run: npx tsx tests/exsiem-attribution-always-shown.test.ts
+      - name: Agent Hub (one AGENT HUB sidebar section with every agent page beneath the hub, the live per-agent posture endpoint assembled honestly and analyst-gated, the hub page does not repeat the section)
         run: npx tsx tests/agent-hub.test.ts
       - name: Vulnerabilities section (its own sidebar section led by the overview, the aggregate endpoint analyst-gated and aggregated in SQL, coverage stated beside every count, one axis on the trend)
         run: npx tsx tests/vulnerability-section.test.ts
@@ -486,6 +499,12 @@ jobs:
       # the OCSF importer passes its whole row, the punt consumer always has a time.
       - name: A shipped record keeps its own fields on every receiver
         run: npx tsx tests/a-shipped-record-keeps-its-own-fields-on-every-receiver.test.ts
+      # A stored document holds the address its column holds (EXSIEM-109-007):
+      # a malformed structured address beside a valid parsed one left the
+      # parser's address in source_ip/destination_ip and the sender's string in
+      # the document, on Beats, HEC, OTLP, the batch and the generic route.
+      - name: A stored document holds the address its column holds
+        run: npx tsx tests/a-stored-document-holds-the-address-its-column-holds.test.ts
       # An iPhone keeps getting offense alerts: the push key pair is minted and
       # carried (install.sh, quickstart, both composes), a subscription the
       # server can no longer sign for is shown stale with Re-enable, the page has
@@ -716,8 +735,27 @@ jobs:
       # moderate: the last three were qs (DoS, array-limit bypass) and xmldom
       # (XML fragment injection) reachable from a shipped Express/SAML stack.
       # Dev-only advisories are triaged separately (npm audit, not --omit=dev).
-      - name: Production dependency audit (npm audit --omit=dev, blocking at moderate)
-        run: npm audit --omit=dev --audit-level=moderate
+      #
+      # EXSIEM-109-004: "unaccepted" now has a definition. This step used to be a
+      # bare `npm audit --omit=dev --audit-level=moderate`, which cannot honour a
+      # decision — so when the fixes for body-parser and multer were younger than
+      # the seven-day release-age window, main could only go red or break the age
+      # policy. The gate runs the same audit at the same floor and passes an
+      # advisory only if security/advisory-exceptions.json (Code Owner-reviewed)
+      # holds an unexpired, documented, gated exception for it. It fails closed on
+      # a report it cannot read. The offline half checks both lockfiles against
+      # the register with no network; each exception's mitigation gate proves what
+      # it relies on. body-parser 1.20.9 and multer 2.5.0 were adopted on 2026-10-29,
+      # the day the window admitted them; their exceptions are gone and the
+      # decoder guard stays as defence in depth.
+      - name: Production advisory gate, npm view (live audit; blocks at moderate unless an unexpired documented exception exists)
+        run: node tools/production-advisory-gate.mjs --npm
+      - name: Known production advisories are fixed in BOTH lockfiles or excepted for exactly what is locked (offline; register valid and unexpired)
+        run: npx tsx tests/production-advisories-are-fixed-or-excepted.test.ts
+      - name: 'GHSA-27r3-jxmh-p828 defence in depth: a compressed body''s decoder is listened to, detached and destroyed after the read (the body-parser 1.20.9 fix, kept applied from outside)'
+        run: npx tsx tests/compressed-body-decoders-are-detached-after-the-read.test.ts
+      - name: A PATCH leaves the fields it does not name alone (zod 4 applies defaults under .partial(); every PATCH shape goes through partialForPatch)
+        run: npx tsx tests/a-patch-leaves-the-fields-it-does-not-name-alone.test.ts
       - name: Built-in parser corpus ReDoS gate (no catastrophic literals + hot-path length guards)
         run: npx tsx tests/parser-corpus-redos.test.ts
       - name: SSRF / DNS-rebinding guard on server-side fetches (pin resolved IP, refuse redirect/private)
@@ -1272,6 +1310,14 @@ jobs:
         run: npx tsx tests/msi-configure.test.ts
       - name: Installer hardening (Node download verifies or aborts on all three OSes; bootstrap tlsVerify follows the runtime URL)
         run: npx tsx tests/agent-installer-linux-hardening.test.ts
+      # The Linux installer downloaded a Node runtime and forty-odd files behind
+      # `curl -s` and printed nothing in between; the PowerShell one printed three
+      # lines in total; the .exe went quiet for the hardening, the copy and the task.
+      # "It looks like it just stalled out and I can't tell what it is even doing."
+      # Runs the generated Linux and macOS scripts against stubs and reads the
+      # PowerShell, the .exe source and the .deb postinst.
+      - name: Every agent installer says what it is doing (numbered steps, each file named, server probed before any write, start verified, install.log)
+        run: npx tsx tests/every-agent-installer-says-what-it-is-doing.test.ts
       - name: Install msitools + wixl (the MSI bake gate builds a fixture package and edits its Property table)
         run: sudo apt-get update -qq && sudo apt-get install -y msitools wixl -qq
       - name: Windows MSI property baking (per-agent and fleet bakes, re-bake replaces, IDT injection refused, source never modified)
@@ -1288,6 +1334,12 @@ jobs:
       # (launchctl/systemctl stubbed) and the agent each one installed.
       - name: 'A Mac or Linux agent reaches a self-signed server (the .command, .sh, install-agent.sh and .deb carry the certificate; each installs against install.sh''s certificate and the agent it installed registers over verified TLS; impostors refused; pin by key; wget path; Terminal, not double-click, on the Mac)'
         run: npx tsx tests/a-mac-or-linux-agent-reaches-a-self-signed-server.test.ts
+      # A beta tester's Linux install waited 135 s on a dropped port 443 and then
+      # printed only "Couldn't connect to server". The shell installers now stop
+      # after EXSIEM_CONNECT_TIMEOUT (15 s) and say refused / no answer / does
+      # not resolve, what to check, and that --url re-points the file.
+      - name: An unreachable server is explained within seconds (Linux .sh, the one-liner and the macOS .command stop at EXSIEM_CONNECT_TIMEOUT and say what to check)
+        run: npx tsx tests/an-unreachable-server-is-explained-within-seconds.test.ts
       # The macOS Installer package the server builds (server/agentPkg.ts): read
       # back with a reader of its own, its BOM compared block for block with a
       # real Apple BOM, and its postinstall run as Installer runs it.
@@ -1462,6 +1514,10 @@ jobs:
         run: npx tsx tests/shutdown-drains-in-memory-state.test.ts
       - name: A new test file carries the ExSIEM label on line 1 (EXSIEM-105-002; the pre-policy exemption list only shrinks)
         run: npx tsx tests/exsiem-label-policy.test.ts
+      - name: 'Every file the workflows, the package scripts and the Dockerfiles run or copy is in the tree (a truncated archive fails here, naming what is missing, not as 389 broken steps)'
+        run: npx tsx tests/every-file-ci-and-the-package-scripts-run-is-in-the-tree.test.ts
+      - name: 'A cut-off release zip is caught before it is sent (tools/check-release-zip.mjs: the 2.1399.0 zip lacked 563 of 2,701 files after re-packing)'
+        run: npx tsx tests/a-cut-off-release-zip-is-caught-before-it-is-sent.test.ts
       - name: SAML session shape (SAML principal carries claims.sub + expires_at so SSO sessions authenticate, not 401)
         run: npx tsx tests/saml-session-shape.test.ts
       - name: OIDC account-takeover guard (SSO can't rebind a password account by email; unverified IdP email refused)
@@ -1716,6 +1772,14 @@ jobs:
       # controls survived the move, and every context card is still below it.
       - name: On a case, the controls come before the context
         run: npx tsx tests/case-quick-actions-first.test.ts
+      # "Quick actions are broken" (beta): the SOAR panel said "Action failed. Please try
+      # again." for every verb (the route's reason never reached it, and two verbs could
+      # never succeed); analysts and viewers were shown shortcuts to pages that refuse them.
+      # Reads App.tsx routes, each page's RoleGuard, the server's routes and the verbs
+      # /api/soar/execute dispatches, and pushes the route's 502 through the production
+      # error sanitizer and the real client transport.
+      - name: Every quick action reaches a route that exists, admits whoever sees it, and says what happened
+        run: npx tsx tests/quick-actions-work.test.ts
       # The security-regression gate's own comment stripper used to be two
       # regexes; a `/*` inside a string literal in the parser catalogue paired
       # with a distant closer and erased code from the gate's view (150,008
@@ -1856,6 +1920,12 @@ jobs:
         run: npx tsx tests/brand-identity.test.ts
       - name: 'The repository is named in ONE place (the move to the ExSIEM org updated install.sh and left the update check, the agent-MSI download, the Support/License links, both Go modules and package.json on the old owner)'
         run: npx tsx tests/one-repository-slug.test.ts
+      # Beta report: the Support Access page's "Documentation & setup guide" was
+      # a 404 — it, the Support page's issue/wiki buttons and SCIM's
+      # documentationUri all led into the source repository, which is private
+      # during the beta. Renders both pages and scans client/, server/, agent/.
+      - name: 'Help links reach the support site (no user-facing link leads into the private repository — a 404 for every tester)'
+        run: npx tsx tests/help-links-reach-the-support-site.test.ts
       - name: Shipped correlation-rule regexes are ReDoS-safe (every seeded rule under budget on a 4 KB adversarial input)
         run: npx tsx tests/redos-shipped-rules.test.ts
       - name: Every shipped rule COMPILES (a pattern the shape gate rejects ships enabled and matches nothing — silently)
@@ -1934,6 +2004,12 @@ jobs:
         run: npx tsx tests/the-dos-guard-was-the-dos.test.ts
       - name: A real vendor record reaches its own parser (Ironscales and USM Anywhere were reachable only through an invented version marker; FortiSIEM already worked via CEF and Devo emits no log at all)
         run: npx tsx tests/a-real-vendor-record-reaches-its-own-parser.test.ts
+      - name: An audit record names the other person (user.target.name was written by the Windows pair alone; five cloud parsers lost the account acted upon, a CASB share recipient among them)
+        run: npx tsx tests/an-audit-record-names-the-other-person.test.ts
+      - name: An incident id and a classification are not an IRONSCALES incident (EXSIEM-109-005; New Relic and Blackpoint incidents carrying both were claimed as IRONSCALES email incidents through the full dispatcher)
+        run: npx tsx tests/an-incident-id-and-a-classification-are-not-an-ironscales-incident.test.ts
+      - name: A USM word without an alarm id is not a USM alarm (EXSIEM-109-006; priority_label or rule_method alone was stored as "ATTUSM alarm=?" through the full dispatcher)
+        run: npx tsx tests/a-usm-word-without-an-alarm-id-is-not-a-usm-alarm.test.ts
       - name: The rule that fired and the file it names (rule.id was empty and all twelve rule.name values were firewall rule numbers; every hash column was empty)
         run: npx tsx tests/the-rule-that-fired-and-the-file-it-names.test.ts
       - name: A cloud record names its tenant (the whole cloud.* section was empty on 3,255 records and CloudTrail stored the AWS account id as a hostname)
@@ -2046,6 +2122,14 @@ jobs:
         run: bash tests/update-rollback-root-state.test.sh
       - name: exsiem-update script-integrity guard (root refuses to execute/source validate-install.sh or install.sh if either changed after the chown to the service account)
         run: bash tests/update-helper-script-integrity-guard.test.sh
+      # An operator in ~/Downloads ran `sudo exsiem-update --source ./ExSIEM-fixed-main`
+      # and every npm step ran THERE, as the service account, which cannot read it
+      # (EACCES on ~/Downloads/package.json); the die that should have named the
+      # rollback command then tripped set -u ("TS: unbound variable"). The helper
+      # lost its `cd "$INSTALL_DIR"` with EXSIEM-106-001. Runs the generated helper
+      # end to end with stubbed sudo/npm and checks the directory npm ran in.
+      - name: exsiem-update runs npm in the install tree from any directory, and a failed build names the rollback command
+        run: bash tests/exsiem-update-runs-npm-in-the-install-dir.test.sh
       - name: Cert-helper output dir is not service-writable (apply.log/apply.result write into a root-owned, non-service-writable dir, not tls-staging)
         run: bash tests/cert-helper-output-dir-not-service-writable.test.sh
       # SIEM Alerts had its own copy of AiInvestigationPanel's B42-P3-02 fix —
@@ -2321,6 +2405,9 @@ jobs:
         run: npx tsx tests/endpoint-hardening-posture.test.ts
       - name: 'Build 84 audit findings (grant revocation reaches every worker; compliance never says compliant on incomplete evidence and never truncates silently)'
         run: npx tsx tests/b84-audit-findings.test.ts
+      - name: 'Tenant hierarchy reaches every worker (a link set to triage or a parent removed bites on the next request on EVERY cluster worker — real forked workers over real IPC, the EX84-005 fan-out; a worker without a fresh snapshot answers "unknown", never the stale role)'
+        run: npx tsx tests/tenant-hierarchy-cluster-invalidation.test.ts
+        timeout-minutes: 5
       - name: Agent poll batch storage (markAgentActionsSent/markAgentQueriesSent bulk UPDATE, getUsersByIds bulk SELECT)
         run: npx tsx tests/agent-poll-batch.test.ts
       # Moved here from typecheck-and-tests, which has no database at all: both
@@ -2436,6 +2523,10 @@ jobs:
         run: npx tsx tests/session-cookie-http.test.ts
       - name: SOAR create-with-steps legacy params alias (no NOT NULL 500)
         run: npx tsx tests/soar-step-params-alias.test.ts
+      # Analyst feedback on an agent run or an AI playbook step: stored by subject,
+      # read back by subject, counted per kind of decision, never across tenants.
+      - name: Analyst feedback closes the loop on agent runs and AI playbook steps (by subject, tenant-scoped, counted per kind)
+        run: npx tsx tests/ai-feedback-closes-the-loop-on-agent-runs.test.ts
       - name: Ingestion capacity benchmark (COPY-writer throughput, no silent loss)
         run: npx tsx tests/ingestion-load.bench.ts 20000 5000
       - name: Gamification score lost-update (analyst counters serialized under a row lock)
@@ -2448,6 +2539,23 @@ jobs:
         run: npx tsx tests/custom-parser-tenant-stats.test.ts
       - name: AI SOAR playbook generation validation (catalog grounded in engine, run_script never AI-authored, containment forces approval)
         run: npx tsx tests/soar-ai-playbook-generation.test.ts
+      # ai_triage / ai_investigate: a playbook can ask the AI for a verdict, and the
+      # AI can only ever answer. Evidence through read-only actions only, no grant
+      # for the investigator, low confidence = human review, bad answers are not
+      # guesses, every verdict audited. Runs the steps against a scripted model.
+      - name: SOAR AI steps decide and never act (ai_triage verdict and threshold, ai_investigate with no capability grant, audit trail)
+        run: npx tsx tests/soar-ai-triage-step.test.ts
+      # The harness spawns autonomous agents (ai_agent step, POST /api/ai-agent/runs):
+      # every turn a harness call for the task's assigned model, step/token/time
+      # caps, side effects only with a role-bounded grant verified per call, grants
+      # honoured only in an approval-gated playbook, tool results as data.
+      - name: The AI harness spawns agents and keeps hold of them (limits, grants, gateway, approval rule, audit)
+        run: npx tsx tests/ai-agent-runtime.test.ts
+      # ExSIEM as an MCP server: JSON-RPC over Streamable HTTP, the investigator's
+      # actions as tools (read-only unless the server offers side effects to an
+      # admin), parameter prose → JSON Schema, Origin and protocol-version checks.
+      - name: The MCP server speaks Streamable HTTP and offers only what the role and the server allow
+        run: npx tsx tests/mcp-server-speaks-streamable-http.test.ts
       - name: SOAR cancelled run counts neither success nor failure (per-playbook counters agree with /api/soar/metrics)
         run: npx tsx tests/soar-cancel-metrics.test.ts
       - name: SOAR /check-triggers honors playbook cooldown (same predicate + status set as the auto-trigger path)
@@ -3209,6 +3317,27 @@ jobs:
       # was only just installed, by the first-run-journey step above.
       - name: 'The Cases/Offenses "/" shortcut is not stolen by the global search palette (capture-phase order proven in a real browser, both registration orders)'
         run: npx tsx tests/keyboard-shortcut-collision.test.ts
+      # The browser half of tests/exsiem-attribution-always-shown.test.ts: every
+      # hiding technique saved as a tenant's custom CSS through the real API, at
+      # 1440 and 390 px with the sidebar expanded and collapsed, must end with
+      # the tenant CSS removed and the mark's pixels matching a clean render —
+      # and each must first be shown to really hide the mark when injected
+      # unguarded. Boots against the first-run journey's database (its admin is
+      # the user it signs in as) and leaves that tenant's branding empty again.
+      - name: 'Tenant CSS cannot hide the "Powered by ExSIEM" mark (21 hiding techniques × 4 windows in Chromium; legitimate CSS still applies; CSS naming the mark is a 400; tenant styles leave with the shell)'
+        run: |
+          set -e
+          DATABASE_URL="postgresql://exsiem_it:exsiem_it_pw@localhost:5432/exsiem_it_firstrun" NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5213 node dist/index.js > attribution-server.log 2>&1 &
+          SRV=$!
+          for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:5213/api/health && break; sleep 2; done
+          set +e
+          npx tsx tests/exsiem-attribution-browser.test.ts http://127.0.0.1:5213 firstuser@local.test 'FirstUser1234!'
+          RC=$?
+          set -e
+          kill "$SRV" 2>/dev/null || true
+          if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -60 attribution-server.log; fi
+          exit "$RC"
+        timeout-minutes: 15
       - name: HTTP integration (boots dist/index.js, drives it over HTTP)
         run: npx tsx tests/integration-http.test.ts
       - name: API coverage (boots server, sweeps every GET endpoint + CRUD smoke)
@@ -3245,6 +3374,37 @@ jobs:
       # object under a temporary COLD_STORAGE_PATH, real 95-day queries.
       - name: A display pipe projects every tier (table/fields run once over the merged rows; historical rows were returned unprojected)
         run: npx tsx tests/a-display-pipe-projects-every-tier.test.ts
+      # EXSIEM-109-008/009, same harness shape (hot rows in security_logs, cold
+      # rows in a real Parquet object, ClickHouse as an enabled client on a closed
+      # port with a stand-in reader): a log family and a `where … OR …` hold on
+      # every tier with exact IDs against the hot SQL; the family parity runs
+      # against PostgreSQL itself for every family.
+      - name: A log family holds on every tier (`Firewall` returned the older window's DNS rows too; every family's SQL and row reading agree in PostgreSQL)
+        run: npx tsx tests/a-log-family-holds-on-every-tier.test.ts
+      - name: "`| where a OR b` holds on every tier (it was never re-applied to historical rows; a leg a row cannot answer is refused and counted, never guessed)"
+        run: npx tsx tests/a-where-or-holds-on-every-tier.test.ts
+      # EXSIEM-109-010/011, same harness: a cold read that throws is named as a
+      # degraded tier (the real executor, the read forced through the cold
+      # reader's test hook), and Log Search returns and renders the receipt (the
+      # real route; a real refused ClickHouse connection).
+      - name: A failed cold tier is never a complete answer (a thrown gap-fill or cold-only read is named as degraded; a short cold read is a floor)
+        run: npx tsx tests/a-failed-cold-tier-is-never-a-complete-answer.test.ts
+      - name: Log Search shows what the tiers did not answer (the completeness receipt, per tenant on a sweep, rendered as on the ExQL Explorer)
+        run: npx tsx tests/log-search-shows-what-the-tiers-did-not-answer.test.ts
+      # Owner: "If it's a single box all in one, 20 tenants can be a limit. But
+      # we can have more if we have more data nodes." Same harness, 65 tenants
+      # with seeded rows: 20 per data node (nodes registered through the real
+      # endpoint; stale, offline and ingest nodes do not count), legs through a
+      # bounded pool (peak observed at the leg and in the database), and a time
+      # budget whose unreached tenants are named and can be finished.
+      - name: A cross-tenant sweep scales with the deployment (20 per data node; never all legs at once; a time budget that names who it did not reach)
+        run: npx tsx tests/sweep-scales-with-the-deployment.test.ts
+      # Beta report: "Moving from Engineering data to log management buttons on
+      # the top do not work". Same harness (express + registerRoutes + a
+      # stand-in session): every Log Management tab, through the real list,
+      # analytics and export routes, returns exactly the rows it names.
+      - name: Log Management's top buttons work (every tab filters the list, the cards and the export; an unknown type is none, never all; Back to X goes to X)
+        run: npx tsx tests/log-management-top-buttons-work.test.ts
       - name: "`sort <computed field> | head N` is the top N of the match set, not the newest N sorted (and says so when the pool cannot hold the match set)"
         run: npx tsx tests/exql-computed-sort-is-not-the-newest-n.test.ts
       - name: "A catalogued payload field is read at the spelling the catalogue advertises (101 mixed-case paths; search and the rule engine agree on all 1,011)"
@@ -3313,6 +3473,27 @@ jobs:
         run: npx tsx tests/mssp-tenant-search.test.ts
       - name: "MSSP analyst tenant grants (isolation spine honors grants fail-closed + fail-loud, live middleware exercise, superadmin-only durable-audited management)"
         run: npx tsx tests/mssp-tenant-grants.test.ts
+      - name: "MSSP tenant hierarchy, phase 1 (real routes over HTTP: a parent tenant's users reach every descendant with their own role under manage links and at most analyst under any triage link — the most restrictive wins; never a parent, sibling or unrelated tenant; cycles and deleting a parent refused by the API and the database; a link change bites on the next request; superadmin, grants and API keys unchanged; every change audited; the overview's legend, table and graph render from the real API)"
+        run: npx tsx tests/tenant-hierarchy-access.test.ts
+        timeout-minutes: 10
+      - name: "MSSP tenant hierarchy, phase 2 — policy propagation (real routes + the real correlation engine: a grandparent's propagated rule fires in a leaf and a sibling subtree from the ONE parent row, never for an unrelated tenant; an edit in the parent changes what fires below with no row copied; a link with propagation off cuts its subtree at the next refresh; the child lists nothing until the links make it visible, then read-only with 403s; opt-out refused until the parent allows it, honoured per child, visible to the parent; stats aggregate across children; the child never receives the parent's ids)"
+        run: npx tsx tests/tenant-policy-propagation.test.ts
+        timeout-minutes: 10
+      - name: "MSSP tenant hierarchy, phase 2b — suppression rules propagate (real routes + the real pipeline: a grandparent's propagated suppression rule silences alerts in a leaf and a sibling subtree from the ONE parent row, the hit counted on the owner's row, never for an unrelated tenant; an edit in the parent changes what is suppressed below with no row copied; a link with propagation off cuts its subtree at once; the child lists nothing until the links make it visible, then read-only with 403s and no estate-wide hit count; opt-out refused until the parent allows it, honoured per child, visible to the parent; the migration and the engine's inline ensure agree; the child never receives the parent's ids)"
+        run: npx tsx tests/tenant-suppression-propagation.test.ts
+        timeout-minutes: 10
+      - name: "MSSP tenant hierarchy, phase 2b — saved searches propagate (real routes + the real ExQL executor: a grandparent's propagated saved search is listed read-only in a leaf and RUNS there over the leaf's own events with nothing written to the owner's row and no alert raised; the owner's cache never reaches a child; an edit in the parent changes what the child runs; a link with propagation off removes it below; hidden until the links make it visible; opt-out parent-controlled; the unrelated tenant never sees it)"
+        run: npx tsx tests/tenant-saved-search-propagation.test.ts
+        timeout-minutes: 10
+      - name: "MSSP tenant hierarchy, phase 2b — SOAR playbooks propagate (real routes + the real engine: an alert in a leaf fires the grandparent's propagated playbook IN the leaf — the execution recorded against the leaf, the leaf's alert tagged, the ticket raised in the leaf, a step naming a channel that exists in the parent alone FAILS in the leaf — the owner's counters add up the estate; the cooldown is per tenant; the pipeline path and a manual run from the child land in the child; an edit follows; a cut link stops it; hidden/read-only/403s/opt-out as for rules; the child never receives the parent's ids or channel)"
+        run: npx tsx tests/tenant-playbook-propagation.test.ts
+        timeout-minutes: 10
+      - name: "MSSP tenant hierarchy, phase 2b — custom parsers propagate (real routes + the real parser engine: a grandparent's propagated parser parses a leaf's and a sibling subtree's events from ONE compiled object (reference equality), never an unrelated tenant's, its match counter on the owner's row; the child's stats count it while hidden; an edit hot-reloads below; a cut link drops it at the next refresh; hidden/read-only/403s/opt-out as for rules; a platform-global parser is untouched; the child never receives the parent's ids)"
+        run: npx tsx tests/tenant-parser-propagation.test.ts
+        timeout-minutes: 10
+      - name: "MSSP tenant hierarchy, phase 3 — detection aggregation (real routes over HTTP: X-Tenant-Scope: aggregated from a parent's home reads exactly its own rows plus those of every descendant whose links aggregate at every hop — offenses, counts, alerts, cases, dashboard KPIs, risk light, SOC overview — never the OFF child, the sibling parent, the grandparent or an unrelated tenant; the grandparent sees a subtree only through links on at every hop; in-set detail routes answer and out-of-set ones 404; an action on an in-set row runs with the row's link access (manage: own role, triage: analyst only, admin-only refused) and lands in the row's tenant; the child is unchanged; a link change bites on the next request; the header is refused when switched, for an API key and for a home with nothing aggregating; superadmin all is unchanged; Log Search runs the existing sweep over the set, chunked past the limit, refused for a child's reach; no aggregated response names a tenant outside the set)"
+        run: npx tsx tests/tenant-detection-aggregation.test.ts
+        timeout-minutes: 10
       - name: "Offense delete detaches its case (ON DELETE SET NULL in all three places + boot repair of deployed DBs; never CASCADE)"
         run: npx tsx tests/offense-delete-detaches-case.test.ts
       - name: "Universal exact-title offense stitch (identical open incident absorbs recurrences across every automated creator; advisory-locked concurrency collapse; breaker gates creation, never stitching)"
@@ -3535,6 +3716,11 @@ jobs:
       # every tile but the total on a tenant with more agents than that.
       - name: Agent Hub's fleet tiles count every agent
         run: npx tsx tests/agent-hub-fleet-counts-every-agent.test.ts
+      # EXSIEM-109-012: the agent-installer trust probe connected to whatever
+      # address the request named — a content developer's baseUrl, or any
+      # signed-in user's forged X-Forwarded-Host — and reported what answered.
+      - name: 'The agent-installer trust probe connects only to this server (a content developer''s baseUrl and a viewer''s forged X-Forwarded-Host reach no local listener; PUBLIC_BASE_URL and this host''s own address on a served port are still probed)'
+        run: npx tsx tests/the-installer-trust-probe-connects-only-to-this-server.test.ts
       # /api/system-status averaged severity weights, so one critical offense
       # among twenty lows lit the top bar NOMINAL; the bell said "SIEM alerts".
       - name: The top-bar risk light is the worst active offense, and the bell and badge open the queue they count
@@ -3576,6 +3762,12 @@ jobs:
       # and the offense page never refetched.
       - name: The offense page refreshes itself, and its feed carries the offense's own history
         run: npx tsx tests/offense-page-feeds-and-refreshes.test.ts
+      # Beta report: "Notes and comments on the analyst pages should be combined."
+      # The offense page had an "Add Note" feed (every note twice), the case page a
+      # separate "Add Comment" box under a timeline that mixed comments into status
+      # changes, the alert dialog a comment under "History" and no way to write one.
+      - name: Notes and comments are one Comments thread on the offense, case and alert pages (real routes, rendered thread)
+        run: npx tsx tests/notes-and-comments-are-one-thread.test.ts
       # The case PATCH never touched the linked offense, and the offense page's `r` resolved blind.
       - name: Settling a case can settle its offense in the same request, and offense `r` asks which conclusion
         run: npx tsx tests/case-settles-its-offense.test.ts
@@ -3647,6 +3839,13 @@ jobs:
       # page could not be opened on a rule from an alert.
       - name: An alert names its rule and a rule links to its alerts
         run: npx tsx tests/alert-rule-round-trip.test.ts
+      # Beta report: "Adding a bucket locally is broken." Every local bucket was
+      # refused ("bucket name … required") because the dialog sends "" and the
+      # route's `?? name` never replaced it; its directory would have been /logs,
+      # which an installed service cannot write; and Test said "available"
+      # without touching the disk.
+      - name: A local storage bucket can be added from the dialog, gets a directory the service can write, and the tiering cycle archives into it
+        run: npx tsx tests/local-storage-bucket-can-be-added.test.ts
       # Deleting a rule nulled its alerts' correlation_rule_id (route and FK), so a
       # restored rule read 0 fired and its alerts no longer named it.
       - name: Deleting a rule keeps its alerts' link, and a restore reattaches them
@@ -3663,6 +3862,11 @@ jobs:
       # no messages, and enabled every pasted rule at once.
       - name: A Sigma import says what it dropped and why a rule failed, and imports disabled unless told otherwise
         run: npx tsx tests/sigma-import-warns-and-imports-disabled.test.ts
+      # The MCP endpoint through the real route stack: an API key as the bearer
+      # token initializes, lists and calls tools inside its own tenant; no key,
+      # a viewer's key and a foreign Origin are refused; GET answers 405.
+      - name: The MCP endpoint answers an API key, and only an API key that may (tenant, role, Origin, no stream)
+        run: npx tsx tests/mcp-endpoint-answers-an-api-key.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump
@@ -4093,8 +4297,12 @@ jobs:
           # proof that this version is one the repository claims to support.
       - name: The documented clean install must exit zero with no manual approval
         run: pnpm install --frozen-lockfile
-      - name: Production dependency audit (pnpm audit --prod, blocking at moderate)
-        run: pnpm audit --prod --audit-level moderate
+      # Same policy as security-gate's npm view (EXSIEM-109-004): pnpm's own
+      # audit, blocking at moderate unless security/advisory-exceptions.json
+      # holds an unexpired documented exception. Runs `pnpm audit --prod --json`
+      # with the matrix pnpm.
+      - name: Production advisory gate, pnpm view (pnpm audit --prod; blocks at moderate unless excepted)
+        run: node tools/production-advisory-gate.mjs --pnpm
       - name: No build script may be ignored by DEFAULT — every one is a declared decision
         run: |
           set -eu
@@ -4263,8 +4471,12 @@ jobs:
         run: npx tsx tests/nginx-proxy-hardening.test.ts
       - name: 'No root-written scratch file sits at a predictable path (EXSIEM-108-002: a planted /tmp/drizzle-push.log failed the install; a zero `grep -c` was "0\n0"; PM2 printed its usage banner into the uninstall log)'
         run: npx tsx tests/root-writes-no-predictable-temp-file.test.ts
+      - name: 'The root scratch directory never lives under a TMPDIR someone else can change (EXSIEM-109-014: an inherited TMPDIR owned by, or writable by, another account is ignored; every other root temp file is inside the 0700 directory)'
+        run: npx tsx tests/root-scratch-ignores-an-untrusted-tmpdir.test.ts
       - name: 'A fresh install does not open the Beats listener (EXSIEM-108-001: a new .env gets BEATS_ENABLED=false unless --enable-beats; an upgrade keeps its value; the block builder is executed)'
         run: npx tsx tests/a-fresh-install-does-not-open-beats.test.ts
+      - name: 'The Beats ufw rule follows the Beats setting (EXSIEM-109-015: a re-run that leaves Beats off closes the 5044 the installer recorded; an upgrade that keeps it on does not open it to the world; one decision feeds the .env and the firewall)'
+        run: npx tsx tests/the-beats-firewall-rule-follows-the-beats-setting.test.ts
       - name: 'install.sh declares every command it shells out to, in ONE list (sudo, openssl and fuser had no guard and were in neither prerequisite list; the online and offline lists had already drifted over msitools)'
         run: npx tsx tests/installer-declares-the-tools-it-shells-out-to.test.ts
       - name: 'A credential in a query string (HEC/webhook ?token=) reaches no access log — nginx logs the path only, the app redacts by key (MEDIUM #11 + sweep)'
@@ -4279,6 +4491,8 @@ jobs:
         run: npx tsx tests/nothing-is-downloaded-from-the-private-repository.test.ts
       - name: 'Uninstaller tears down PM2-managed installs BEFORE the process kill, and reports a surviving PM2 boot unit (older installs ran under pm2 startup + pm2 save, so a plain kill was resurrected on the next line and on every reboot)'
         run: npx tsx tests/uninstall-pm2-teardown.test.ts
+      - name: 'uninstall.sh removes what install.sh creates (EXSIEM-109-002: the final backup is written where the service account cannot steer it; --keep-data keeps the keys to its data; a database node''s client rules, pg_hba lines and tuning go; nginx''s site log goes; every path install.sh writes is classified)'
+        run: npx tsx tests/uninstall-removes-what-install-creates.test.ts
 
   # ── ClickHouse: shipped docker configs + schema must actually work ─────────
   # Guards the exact failure class found in the 2.2.0 hardening pass: the

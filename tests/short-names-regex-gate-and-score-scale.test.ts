@@ -133,14 +133,18 @@ async function main() {
   console.log("\n=== 5. ExQL compares level only to values the store holds ===");
   {
     // The family conditions moved out of the executor into their own module
-    // (server/exqlVirtualSources.ts, 2026-10-22); the engine is read too, for
-    // any level literal still written there.
-    const ex = read("server/exqlEngine.ts") + "\n" + read("server/exqlVirtualSources.ts");
-    const vs = read("server/exqlVirtualSources.ts");
-    const block = vs.slice(vs.indexOf('case "_virtual_threats":'), vs.indexOf('case "_virtual_anomalies":'));
-    ok(/eq\(securityLogs\.level, "error"\)/.test(block) && !/securityLogs\.level, "critical"/.test(block) && !/securityLogs\.level, "high"/.test(block),
-      "the \"threats\" virtual source reads level = error (critical/high are never stored)");
-    const literals = [...ex.matchAll(/securityLogs\.level, "([a-z]+)"/g)].map((m) => m[1]);
+    // (server/exqlVirtualSources.ts, 2026-10-22), and became a table read both
+    // as SQL and against historical rows (EXSIEM-109-008) — so the level terms
+    // are read from the table itself, not from a spelling of it. The engine is
+    // still scanned for any level literal written there.
+    const { VIRTUAL_SOURCE_FAMILIES } = await import("../server/exqlVirtualSources");
+    const levelTerms = Object.entries(VIRTUAL_SOURCE_FAMILIES)
+      .flatMap(([family, terms]) => terms.filter((t) => t.column === "level").map((t) => ({ family, value: t.value })));
+    const threatLevels = levelTerms.filter((t) => t.family === "_virtual_threats").map((t) => t.value);
+    ok(threatLevels.join() === "error",
+      `the "threats" virtual source reads level = error (critical/high are never stored)  [${threatLevels.join() || "no level term"}]`);
+    const ex = read("server/exqlEngine.ts");
+    const literals = [...levelTerms.map((t) => t.value), ...[...ex.matchAll(/securityLogs\.level, "([a-z]+)"/g)].map((m) => m[1])];
     const bad = literals.filter((l) => !["error", "warn", "info", "debug"].includes(l));
     ok(literals.length > 0 && bad.length === 0, `every level literal in the engine is one the store holds (${literals.length} checked${bad.length ? `; bad: ${bad.join(", ")}` : ""})`);
     const rbo = read("client/src/lib/ruleBuilderOptions.ts");

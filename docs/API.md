@@ -40,7 +40,7 @@ All endpoints are prefixed with the base URL of your ExSIEM instance (e.g. `http
 [Reports](#reports) · [Security & Access Control](#security--access-control) (IP rules, SSO configs, SCIM provisioning tokens, audit log) · [Webhooks & Notifications](#webhooks--notifications) · [Reference Sets & Network Inventory](#reference-sets--network-inventory)
 
 **Platform administration**
-[Data Export](#data-export) · [Storage, Retention & Backups](#storage-retention--backups) · [Cluster / HA](#cluster--ha) · [Multi-Tenant Management](#multi-tenant-management) · [Users, Roles & LDAP](#user-management-roles--ldap) · [GeoIP & Reputation](#geoip-enrichment--reputation) · [Executive Risk & ROI](#executive-risk--roi) · [License, Community & Support](#license-community--support) · [System & Observability](#system--observability) · [Mobile & Push](#mobile-api--push) · [WebSocket API](#websocket-api)
+[Data Export](#data-export) · [Storage, Retention & Backups](#storage-retention--backups) · [Cluster / HA](#cluster--ha) · [Multi-Tenant Management](#multi-tenant-management) (incl. the parent/child tenant hierarchy) · [Users, Roles & LDAP](#user-management-roles--ldap) · [GeoIP & Reputation](#geoip-enrichment--reputation) · [Executive Risk & ROI](#executive-risk--roi) · [License, Community & Support](#license-community--support) · [System & Observability](#system--observability) · [Mobile & Push](#mobile-api--push) · [WebSocket API](#websocket-api)
 
 ---
 
@@ -74,6 +74,8 @@ Every session/key acts as a user with one of five roles, lowest → highest priv
 ### Tenant isolation
 
 Every query, API response, and WebSocket message is scoped to the caller's tenant. `superadmin` may pass `?tenantId=<uuid>` on many list endpoints to scope to a specific tenant; all other roles are pinned to their own tenant and cross-tenant access attempts are rejected by the `enforceTenantIsolation` middleware.
+
+Two things let a non-superadmin session work in another tenant, both through the `X-Selected-Tenant: <tenantId>` header and nothing else (`?tenantId` and a body `tenantId` naming another tenant stay `403`): a **tenant below their home tenant** in the [tenant hierarchy](#tenant-hierarchy-parent-and-child-tenants) — with their own role when every link on the way down allows `manage`, at most `analyst` when any says `triage` — and a tenant their account holds a **grant** for (always at most `analyst`). Neither ever reaches a parent, a sibling or an unrelated tenant, and an API key never switches at all. A third mode, for reads only: `X-Tenant-Scope: aggregated` from a parent tenant's home reads its own rows plus those of every tenant below whose links aggregate at every hop — the [aggregated tenant view](#detection-aggregation-the-aggregated-tenant-view).
 
 ### Error responses
 
@@ -481,9 +483,16 @@ DELETE /api/exql/learned        — wipe the tenant's store
 ```
 POST /api/logs/ai-search
 ```
-Natural-language search across logs (analyst+, AI rate limit; queries are audit-logged). **Request:** `{ "query": "failed SSH logins from external IPs in the last hour" (≤2000 chars), "timeRange"?, "startDate"?, "endDate"?, "logLevel"?, "category"?, "source"?, "executionMode"?: "interpreted" | "deterministic" }`. A query that is already ExQL runs verbatim and is metered on the structured-search budget instead of the AI one; so is plain English when no model would answer it (none resolves for the tenant and the `log_search` task, or the user's grant excludes the task) — on a server with no AI a keyword search used to answer `429 Too many AI search requests` after ten in five minutes. A bare keyword matches anywhere in the event, payload values included (`docs/EXQL_REFERENCE.md` § Keyword search). `executionMode: "deterministic"` refuses the model outright (the Log Search page's **Search** tab); prose is then translated by the built-in translator (`server/nlHeuristicTranslator.ts`). **Response:** the rows, the executed `exqlQuery`, `queryOrigin` (`ai` | `learned-cache` | `heuristic`), `naturalLanguage`, and `aiFallbackReason` (`model-unavailable` | `model-rejected` | `deterministic-mode` | `null`) saying why a natural-language input did not run through a model, plus the zero-result consistency fields (`reliability`, `hotStoreFallback`, `fallbackReason`, `warnings`) documented in `docs/EXQL_REFERENCE.md` §14.
+Natural-language search across logs (analyst+, AI rate limit; queries are audit-logged). **Request:** `{ "query": "failed SSH logins from external IPs in the last hour" (≤2000 chars), "timeRange"?, "startDate"?, "endDate"?, "logLevel"?, "category"?, "source"?, "executionMode"?: "interpreted" | "deterministic" }`. A query that is already ExQL runs verbatim and is metered on the structured-search budget instead of the AI one; so is plain English when no model would answer it (none resolves for the tenant and the `log_search` task, or the user's grant excludes the task) — on a server with no AI a keyword search used to answer `429 Too many AI search requests` after ten in five minutes. A bare keyword matches anywhere in the event, payload values included (`docs/EXQL_REFERENCE.md` § Keyword search). `executionMode: "deterministic"` refuses the model outright (the Log Search page's **Search** tab); prose is then translated by the built-in translator (`server/nlHeuristicTranslator.ts`). **Response:** the rows, the executed `exqlQuery`, `queryOrigin` (`ai` | `learned-cache` | `heuristic`), `naturalLanguage`, and `aiFallbackReason` (`model-unavailable` | `model-rejected` | `deterministic-mode` | `null`) saying why a natural-language input did not run through a model, plus the zero-result consistency fields (`reliability`, `hotStoreFallback`, `fallbackReason`, `warnings`) documented in `docs/EXQL_REFERENCE.md` §14, and `completeness` — the multi-tier receipt (`partial`, `totalIsLowerBound`, `degraded`, `tiers`, `reason`; per tenant and rolled up on a sweep) that says when a tier failed or was not read and when the count is a floor (`docs/EXQL_REFERENCE.md`, "The completeness receipt").
 
 `POST /api/logs/search`, `POST /api/log-search`, and `POST /api/siem/logs/search` are `307` redirects to this endpoint.
+
+**Cross-tenant sweep.** `"tenantIds": ["…", …]` runs the same query over each named tenant (superadmin, or an analyst whose tenant grants cover every one; never an API key — `403` otherwise). How many one sweep may name scales with the deployment — 20 per data node, see `GET /api/logs/sweep-capacity` below; more is `400 { code: "SWEEP_TENANT_LIMIT", message, requested, limit, capacity }`, the message saying how the limit was computed and how to raise it. The tenants are searched a few at a time (`SWEEP_CONCURRENCY`) inside a time budget (`SWEEP_TIME_BUDGET_MS`, default 90 s); a tenant the budget did not reach is still answered for. **Response (sweep):** `sweep: true`, the merged `logs` (newest first, first 200), `totalCount` (searched tenants only), and `tenantCounts[]` — one per tenant, in the order asked — each `{ tenantId, tenantName, count, status, notSearchedReason, error, exqlQuery, queryOrigin, reliability, hotStoreFallback, fallbackReason, completeness }`, where `status` is `searched`, `error` (the leg threw; `error` says why) or `not-searched` (`notSearchedReason: "time budget reached"`; `count` is 0 and means **no result**, not zero matches). `notSearchedTenants[]` lists `{ tenantId, tenantName, reason }` for the latter — send exactly those ids as `tenantIds` to finish the sweep — and the rolled-up `completeness` is `partial` with them named in `notSearched` and in `reason`. `reliability` is `partial` when any leg errored or was not searched. `sweepRun` is `{ tenants, limit, concurrency, peakInFlight, timeBudgetMs, budgetReached }`. `warnings` (each prefixed with its tenant's name) is capped at 20 messages; no tenant is ever capped out of `tenantCounts`.
+
+```
+GET /api/logs/sweep-capacity
+```
+How many tenants one sweep may name on this deployment, and why (superadmin, or an analyst with tenant grants beyond their home tenant; not API keys). **Response:** `{ limit, perNode, units, parts: [{ kind: "server" | "data-node" | "clickhouse", label, units }], computedLimit, override, explanation, howToRaise, concurrency, timeBudgetMs, graceMs }` — e.g. `limit: 40, explanation: "20 per data node × 2: this server + 1 database node"`. A unit is this server, each registered node of type `database`/`data`/`clickhouse`/`search` that is online with a heartbeat in the last 90 s (not `ingest`), and ClickHouse — not a read replica, which relieves dashboards and reports but carries no search (searches read the primary); `override` is `SWEEP_MAX_TENANTS` when set. The node count is cached for 30 s. Settings: `docs/CONFIGURATION.md` § Cross-tenant sweep.
 
 ### Search suggestions
 
@@ -507,9 +516,14 @@ DELETE /api/saved-searches/:id          — delete
 POST   /api/saved-searches/:id/run      — execute now and materialize the result cache
 GET    /api/saved-searches/:id/cached   — read the last result without re-running (sub-10 ms)
 GET    /api/saved-searches/:id/history  — last 50 runs (in-memory; lost on restart)
+POST   /api/saved-searches/:id/opt-out  — a child tenant switches an inherited search off for itself (analyst+; only where the owner allows it)
+DELETE /api/saved-searches/:id/opt-out  — …and back on
+GET    /api/saved-searches/:id/opt-outs — the owner: which child tenants opted out, by name, when, by whom, why
 ```
 
-**Create request:** `{ "name" (required), "query" (required, ExQL), "description"?, "schedule"?, "isEnabled"?: true, "alertOnResults"?, "alertSeverity"?: "critical|high|medium|low", "alertMinResults"?: 1, "tags"? }`.
+**Create request:** `{ "name" (required), "query" (required, ExQL), "description"?, "schedule"?, "isEnabled"?: true, "alertOnResults"?, "alertSeverity"?: "critical|high|medium|low", "alertMinResults"?: 1, "tags"?, "appliesToChildren"?: false, "childMayDisable"?: false }`.
+
+**Child tenants (policy propagation, phase 2b).** `appliesToChildren` lists the search — this one row, never a copy — in every tenant below its owner whose [link](#tenant-hierarchy-parent-and-child-tenants) path has `policyPropagationEnabled` on, and lets it be RUN there: `POST /:id/run` in a child executes the owner's query over the **child's own events** and answers the usual run shape plus `inherited: true`, `inheritedFrom`, `alertCreated: false` — nothing is written to the owner's row (no run stats, no cache) and no alert is raised. The schedule, the alerting and the result cache stay with the owner's tenant: a scheduled, alerting search does not fire alerts in its children (what propagates is the definition). In a child, an inherited search is listed only when every link on the path has `parentVisibleToChild` on, read-only (`inherited: true`, `inheritedFrom` the owner's name, `readOnly`, `optedOut`, `schedule: null`, `alertOnResults: false`, zeroed run stats, under the child's own `tenantId` with `createdBy: null`); `PATCH` and `DELETE` answer `403 inherited_saved_search_read_only` (or `404` while hidden); `GET /:id/cached` answers `cached: false` with no rows (the owner's cache never reaches a child); `/history` stays with the owner (`404` in the child). An owner's rows carry `inheritedBy` and `optOutCount`; `childMayDisable` lets a child opt out (`403 child_may_not_disable` otherwise; `400 own_saved_search` on the tenant's own search).
 
 ### Federated Search
 
@@ -570,8 +584,8 @@ POST  /api/siem/alerts/:id/acknowledge    — acknowledge & self-assign (400 if 
 POST  /api/siem/alerts/:id/resolve        — resolve: { "resolution" (required), "rootCause"?, "isFalsePositive"? }
 POST  /api/siem/alerts/:id/escalate       — escalate: { "escalatedTo"?, "reason"? }
 POST  /api/siem/alerts/:id/feedback       — false-positive feedback loop
-GET   /api/siem/alerts/:id/notes          — analyst notes
-POST  /api/siem/alerts/:id/notes          — add note { "content" }
+GET   /api/siem/alerts/:id/notes          — the alert's comments (noteType "comment") and history (acknowledge / escalate / resolve rows), newest first
+POST  /api/siem/alerts/:id/notes          — add a comment { "content" } (stored with noteType "comment")
 GET   /api/siem/alerts/sla/metrics        — SLA compliance metrics
 GET   /api/siem/alerts/sla/breaches       — current SLA breaches
 ```
@@ -583,7 +597,7 @@ Status lifecycle: `new → acknowledged → investigating → escalated → reso
 ### Correlation Rules (`/api/siem/correlation-rules`, aliased at `/api/correlation-rules`)
 
 ```
-GET    /api/siem/correlation-rules                 — list (?limit=&offset=&search=; 60 s cache)
+GET    /api/siem/correlation-rules                 — list (?limit=&offset=&search=&origin=own|inherited; carries `scope`)
 GET    /api/siem/correlation-rules/:id             — one rule
 GET    /api/siem/correlation-rules/stats           — totals
 GET    /api/siem/correlation-rules/noisy           — highest-firing rules
@@ -595,9 +609,14 @@ POST   /api/siem/correlation-rules/:id/test        — evaluate against a sample
 POST   /api/siem/correlation-rules/:id/backtest    — replay over historical logs (analyst+)
 POST   /api/siem/correlation-rules/ai-generate     — draft a rule from natural language (content_developer+, AI rate limit)
 POST   /api/siem/correlation-rules/:id/suppress    — attach a suppression window (content_developer+)
+POST   /api/siem/correlation-rules/:id/opt-out     — a child tenant switches an inherited rule off for itself (content_developer+; only where the owner allows it)
+DELETE /api/siem/correlation-rules/:id/opt-out     — …and back on
+GET    /api/siem/correlation-rules/:id/opt-outs    — the owner: which child tenants opted out, by name, when, by whom, why
 ```
 
 **Create request:** `{ "name" (required), "description"?, "ruleType"?: "threshold|sequence|aggregation|pattern_match|baseline_deviation", "severity"?: "medium", "category"?, "conditions"?: [...], "timeWindow"?: 1–10080 (MINUTES — stored as `timeWindowMinutes`, the column the engine reads; `ruleLogic.timeWindow` is accepted too and means the same; omitted → 5), "threshold"?, "groupBy"?, "uniqueField"?, "mitreTechniqueIds"?, "ruleLogic"? }`. Conditions using `regex`/`not_regex` operators are rejected unless the pattern passes the ReDoS safety check (rules run on the ingest hot path).
+
+**Child tenants (policy propagation, tenant hierarchy phase 2).** Two more fields, both default `false`: `appliesToChildren` — the rule is evaluated, from this one row, for every event of every tenant below its owner whose [link](#tenant-hierarchy-parent-and-child-tenants) path has `policyPropagationEnabled` on at every link; the alert lands in the child's tenant with the rule's id and name; `childMayDisable` — a child may opt out of it. Nothing is copied: edit the rule and every child follows at the engine's next refresh. In a **child**, an inherited rule is listed only when every link on the path has `parentVisibleToChild` on; a listed row carries `inherited: true`, `inheritedFrom` (the owner's **name**), `readOnly: true`, `childMayDisable`, `optedOut`, and is presented under the child's own `tenantId` with `createdBy: null` — the owner's tenant id and author never appear in a child's response. `PATCH`, `DELETE`, the enable toggle and `/suppress` on an inherited rule answer `403 inherited_rule_read_only` naming the owner (or `404` while the rule is hidden). `GET /:id`, `/test` and `/backtest` work read-only on a visible inherited rule (over the child's own events/logs); `/versions`, `/sigma` and restore stay with the owner (`404` in the child). The list's `scope` says `{ descendants, inherited, inheritedVisible }`; `/stats` adds `own`, `inherited` (rules the workspace is subject to from above, counted in `total`/`active`/`mitreTechniques` whether or not listed) and `propagated`; an owner's rows carry `inheritedBy` (tenants reached) and `optOutCount`, and its `/:id/stats` and list efficacy aggregate the alerts the rule raised across those tenants (`childTenants`, `childAlerts`). **Opt-out:** `POST /:id/opt-out` (`{ "reason"? }`) is `403 child_may_not_disable` until the owner sets `childMayDisable`, `404` while the rule is hidden, `400 own_rule` on the tenant's own rule; it is honoured by the engine at its next refresh and only while the owner keeps allowing it; `DELETE` undoes it (`changed: false` when there was none). Alerts a child's events raised through an inherited rule carry `ruleName`, `ruleInherited: true` and `ruleOpenable` (false while the rule is hidden — the client shows the name without a link).
 
 `threshold`, `groupBy` and `uniqueField` may be given at the top level or inside `ruleLogic` — the engine compiles from `ruleLogic`, and the server folds the top-level values into it (synthesising a `ruleLogic` when none is sent). A top-level and nested `groupBy`/`uniqueField` that disagree are a `400 Conflicting grouping`; for `threshold` an explicitly sent nested value wins. On `PATCH`, grouping fields merge into the stored `ruleLogic` (patching one does not erase the other), and `null` clears a grouping field. Every read (`GET` list, `GET /:id`, and the create/patch responses) mirrors `threshold`, `groupBy` and `uniqueField` to the top level.
 
@@ -607,7 +626,7 @@ POST   /api/siem/correlation-rules/:id/suppress    — attach a suppression wind
 
 **Sigma import:** `POST /api/siem/sigma/import` (bulk-convert Sigma YAML to correlation rules, content_developer+), `POST /api/siem/sigma/preview` (convert without persisting), `GET /api/siem/sigma/rules`, `DELETE /api/siem/sigma/rules/:id`.
 
-**Suppression rules:** `GET|POST /api/siem/suppression-rules`, `GET|DELETE /api/siem/suppression-rules/:id`, `POST /api/siem/suppression-rules/suggest` (propose suppressions from recent noise).
+**Suppression rules:** `GET|POST /api/siem/suppression-rules`, `GET|PATCH|DELETE /api/siem/suppression-rules/:id`, `POST /api/siem/suppression-rules/suggest` (propose suppressions from recent noise). **Child tenants (policy propagation, phase 2b):** `appliesToChildren` and `childMayDisable` on a rule (create and PATCH), both default `false`. A propagated rule is in a child's EFFECTIVE suppression set — its own rules plus the enabled propagated rules of every tenant above it reached through links with `policyPropagationEnabled` on, minus its honoured opt-outs — and suppresses the child's alerts at once; the hit counter lands on the owner's row. The list answers `{ rules, scope: { descendants, inherited, inheritedVisible } }`; in a child, an inherited rule is listed only when every link on the path has `parentVisibleToChild` on, read-only (`inherited: true`, `inheritedFrom` the owner's name, `readOnly`, `optedOut`, `hitCount: null`, under the child's own `tenantId` with `createdBy: null`); `PATCH` and `DELETE` on it answer `403 inherited_suppression_rule_read_only` (or `404` while hidden; `DELETE` of an id the tenant does not own is a `404`, no longer a silent `204`). An owner's rows carry `inheritedBy` and `optOutCount`. Opt-out: `POST|DELETE /api/siem/suppression-rules/:id/opt-out` (content_developer+; `403 child_may_not_disable` until the owner allows it, `404` while hidden, `400 own_suppression_rule` on the tenant's own rule; `{ ruleId, optedOut, inheritedFrom, appliesFrom }`), `GET /api/siem/suppression-rules/:id/opt-outs` (the owner: which child tenants opted out, by name, when, by whom, why).
 
 ### Readiness & First Run
 
@@ -744,12 +763,12 @@ GET  /api/offenses/:offenseId/logs         — associated logs
 POST /api/offenses/:offenseId/ai-summary   — markdown risk assessment + recommended actions: { summary, generatedBy: "model"|"template", model, modelInvoked, cached }; the model is the incident_response assignment for the calling user, the template when none is usable
 ```
 
-**Notes** (analyst+ to write):
+**Comments** (analyst+ to write). An offense's comments are stored as *offense notes* — the paths below keep that name — and the offense page shows them as its Comments thread; notes and comments are the same thing.
 
 ```
-GET    /api/offenses/:offenseId/notes   — list (with resolved author names)
-POST   /api/offenses/:offenseId/notes   — add: { "content", "title"?, "noteType"?: "general|investigation|remediation|escalation|closure", "priority"?, "tags"?, "isPrivate"?, "aiAccessible"? }
-GET    /api/offense-notes/:id           — one note
+GET    /api/offenses/:offenseId/notes   — the offense's comments, newest first (with resolved author names)
+POST   /api/offenses/:offenseId/notes   — add a comment: { "content", "title"?, "noteType"?: "general|investigation|remediation|escalation|closure", "priority"?, "tags"?, "isPrivate"?, "aiAccessible"? }
+GET    /api/offense-notes/:id           — one comment
 PATCH  /api/offense-notes/:id           — edit (stamps editedBy)
 DELETE /api/offense-notes/:id           — delete
 ```
@@ -1037,7 +1056,7 @@ GET    /api/cases                       — list (filters below; X-Total-Count h
 POST   /api/cases                       — create (analyst+)
 GET    /api/cases/stats/summary         — counts by status/priority + live SLA-breach count
 GET    /api/cases/deleted               — recycle bin (admin; ?limit=200, max 500)
-GET    /api/cases/:id                   — case + timeline (activities) + evidence + ticketLinks
+GET    /api/cases/:id                   — case + timeline (activities) + comments + evidence + ticketLinks
 PATCH  /api/cases/:id                   — update fields/status/assignment/SLA (analyst+)
 DELETE /api/cases/:id                   — delete, snapshotted restorably (admin)
 POST   /api/cases/:id/restore           — restore a deleted case (admin)
@@ -1050,8 +1069,8 @@ POST   /api/cases/:id/restore           — restore a deleted case (admin)
 **Timeline & evidence:**
 
 ```
-GET    /api/cases/:id/activities              — timeline (newest first, max 500)
-POST   /api/cases/:id/activities              — add entry (analyst+): { "content" (required), "activityType"?: "comment" }
+GET    /api/cases/:id/activities              — timeline (newest first, max 500), comments included
+POST   /api/cases/:id/activities              — add a comment (analyst+): { "content" (required), "activityType"?: "comment" } — "note" is stored as "comment"
 GET    /api/cases/:id/evidence                — list evidence
 POST   /api/cases/:id/evidence                — attach (analyst+): { "title" (required), "evidenceType"?: "note", "description"?, "content"?, "source"? }
 DELETE /api/cases/:id/evidence/:evidenceId    — remove (admin)
@@ -1061,6 +1080,8 @@ POST   /api/cases/:id/ticket                  — { "provider": "jira" | "servic
 ```
 
 `evidenceType` values: `log_snippet`, `screenshot`, `file`, `ip_address`, `domain`, `hash`, `note`, `artifact`.
+
+**Comments:** a case's comments are its timeline rows of type `comment` — notes and comments are the same thing, so `POST /api/cases/:id/activities` with `"activityType": "note"` stores a `comment` (it used to store a `note`, which the case page then showed apart from the comments). `GET /api/cases/:id` answers them as `comments`: the newest 500, oldest first, read on their own so a comment never falls out of the thread behind the 200-row `activities` window. A `note` an API caller posted before this change — a person's words with no old/new value — is in `comments` too; the server's own `note` rows ("Case created: …", "Evidence removed: …", ticket sync) are not. `activities` and `GET /api/cases/:id/activities` are unchanged: the whole timeline, comments included.
 
 **Tickets:** `POST /api/cases/:id/ticket` answers `201 { "link": { provider, externalId, externalKey, url, lastStatus, lastCaseStatus, lastSyncedAt, lastSyncSource, lastError } }`, `409` when the case already has a ticket in that provider, `404` when no active integration of that provider exists, `502` when the provider refused. `GET /api/cases/:id` carries the same objects under `ticketLinks`. Status then flows both ways — see [Ticket status webhooks](#ticket-status-webhooks-jira--servicenow--case) and `docs/CONFIGURATION.md` → *Two-way ticketing*.
 
@@ -1083,9 +1104,14 @@ DELETE /api/soar/playbooks/:id/steps/:stepId  — delete step
 GET    /api/soar/templates                    — built-in playbook templates
 GET    /api/soar/playbooks/:id/export         — JSON export download (secrets redacted)
 POST   /api/soar/playbooks/import             — import { "playbook": {...}, "steps": [...] }
+POST   /api/soar/playbooks/:id/opt-out        — a child tenant switches an inherited playbook off for itself (content_developer+; only where the owner allows it)
+DELETE /api/soar/playbooks/:id/opt-out        — …and back on
+GET    /api/soar/playbooks/:id/opt-outs       — the owner: which child tenants opted out, by name, when, by whom, why
 ```
 
-**Create request:** `{ "name" (required), "description"?, "category"?: "investigation", "triggerType"?: "manual" | "alert_based" | "offense_based" | "scheduled" | "threshold", "triggerConditions"?, "isEnabled"?, "priority"?: 1–10, "requiresApproval"?, "tags"?, "steps"?: [ { "name", "actionType", "actionConfig", "onSuccess", "onFailure", "stepOrder" } ] }`.
+**Create request:** `{ "name" (required), "description"?, "category"?: "investigation", "triggerType"?: "manual" | "alert_based" | "offense_based" | "scheduled" | "threshold", "triggerConditions"?, "isEnabled"?, "priority"?: 1–10, "requiresApproval"?, "tags"?, "appliesToChildren"?: false, "childMayDisable"?: false, "steps"?: [ { "name", "actionType", "actionConfig", "onSuccess", "onFailure", "stepOrder" } ] }`.
+
+**Child tenants (policy propagation, phase 2b).** `appliesToChildren` (create and PATCH; default `false`) puts the playbook — this one row, never a copy — into the trigger sweep of every tenant below its owner whose [link](#tenant-hierarchy-parent-and-child-tenants) path has `policyPropagationEnabled` on: an alert or offense in child C matches C's own playbooks plus the inherited ones, and an inherited playbook **runs in C** — the execution row carries `tenantId: C` with the owner's `playbookId`, and every step resolves its connectors (firewall, EDR, ticketing, notification channels, cases, offenses, the audit trail) from C's own integrations, never the owner's; a step that needs a connector C does not have fails the way a missing connector fails today, logged against C. The owner's `executionCount` / `successCount` / `failureCount` add up every run across the estate (they key on the playbook id); `GET /api/soar/executions` stays tenant-scoped, so C lists its runs (with `playbookName`) and the owner lists its own. Cooldown, `maxConcurrentExecutions` and the per-entity dedup are applied per tenant the playbook runs in. A `tenantId: null` (platform) playbook is a different thing and is unchanged; a scheduled playbook still runs only in its owner's tenant. In a child, an inherited playbook is listed (`GET /api/soar/playbooks`, same page and count as its own) only when every link on the path has `parentVisibleToChild` on, read-only (`inherited: true`, `inheritedFrom` the owner's name, `readOnly`, `optedOut`, null counters, under the child's own `tenantId` with `createdBy`/`lastModifiedBy` null); `GET /:id`, `/:id/steps`, `/:id/test` and `/:id/export` work read-only; `PATCH`, `DELETE`, the step writes, `/revert` and `/ai-refine` answer `403 inherited_playbook_read_only` (or `404` while hidden); `/:id/versions` stays with the owner. `POST /:id/execute` from a child that may see the playbook and is subject to it runs it **in the child** (`202`); a hidden or opted-out inherited playbook answers `403 Forbidden`, as any playbook outside the workspace. `/stats` adds `inherited` (counted into `total` and `enabled`) and `propagated`; an owner's list rows carry `inheritedBy` and `optOutCount`; `childMayDisable` lets a child opt out (`403 child_may_not_disable` otherwise; `400 own_playbook` on the tenant's own playbook).
 
 Playbooks containing `run_script` steps can only be created or edited by **admins** (`403` otherwise). Step `actionConfig` secrets are encrypted at rest and masked on every read.
 
@@ -1125,7 +1151,7 @@ GET  /api/soar/actions           — history (?alertId=&offenseId=&limit=&offset
 GET  /api/soar/action-playbooks  — static catalog of one-click action types
 ```
 
-**Request:** `{ "actionType": "block_ip" | "create_ticket" | "isolate_host" | "quarantine_file" | "disable_user", "target" (required), "alertId"?, "offenseId"?, "hostHint"? }`. Returns `201` with `status: "success"` when the action actually took effect, or **`502`** with `status: "failed"` when no effector (firewall/EDR/agent) was reachable — the API fails closed rather than pretending containment happened.
+**Request:** `{ "actionType": "block_ip" | "create_ticket" | "isolate_host" | "quarantine_file" | "disable_user", "target" (required), "alertId"?, "offenseId"?, "caseId"?, "hostHint"? }`. Returns `201` with `status: "success"` when the action actually took effect, or **`502`** with `status: "failed"` when no effector (firewall/EDR/agent) was reachable — the API fails closed rather than pretending containment happened. Both carry `{ id, status, result, completedAt }`, with the reason in `result` (deliberately not in `message`: in production a 5xx whose `message` runs past 120 characters is replaced with a generic error). Only `block_ip`, `isolate_host` and `disable_user` are dispatched; `create_ticket` and `quarantine_file` always answer `502` (no effector is wired to this route — raise tickets with `POST /api/cases/:id/ticket`). With `caseId` (a case in your tenant) the outcome is also written to that case's timeline.
 
 ### Active response (`/api/response/*`)
 
@@ -1291,9 +1317,14 @@ PATCH  /api/custom-parsers/:id      — partial update
 DELETE /api/custom-parsers/:id      — delete
 POST   /api/custom-parsers/test     — dry-run a config against sample lines
 POST   /api/custom-parsers/ai-generate — AI-draft a parser config from sample lines
+POST   /api/custom-parsers/:id/opt-out  — a child tenant switches an inherited parser off for itself (content_developer+; only where the owner allows it)
+DELETE /api/custom-parsers/:id/opt-out  — …and back on
+GET    /api/custom-parsers/:id/opt-outs — the owner: which child tenants opted out, by name, when, by whom, why
 ```
 
-**Create request (key fields):** `{ "name", "detectRegex" (required), "detectContains"?, "fieldRules": [ { "field", "regex"?, "group"?, "value"?, "default"?, "map"?, "type"? } ], "priority"?: 1–999, "defaultSource"?, "defaultCategory"?, "defaultLevel"?, "timestampField"?, "timestampFormat"?, "overridesBuiltIn"? }`. All regexes are ReDoS-checked (`400` on rejection).
+**Create request (key fields):** `{ "name", "detectRegex" (required), "detectContains"?, "fieldRules": [ { "field", "regex"?, "group"?, "value"?, "default"?, "map"?, "type"? } ], "priority"?: 1–999, "defaultSource"?, "defaultCategory"?, "defaultLevel"?, "timestampField"?, "timestampFormat"?, "overridesBuiltIn"?, "appliesToChildren"?: false, "childMayDisable"?: false }`. All regexes are ReDoS-checked (`400` on rejection).
+
+**Child tenants (policy propagation, phase 2b).** `appliesToChildren` (create and PATCH; default `false`; dropped on a global parser, which already runs for every tenant) compiles the parser ONCE and places that same compiled object in the parser set of every tenant below its owner whose [link](#tenant-hierarchy-parent-and-child-tenants) path has `policyPropagationEnabled` on, so it parses the child's events from the next refresh (within a minute; a link change or an opt-out marks the set stale at once); its `matchCount` lands on the owner's row. `GET /api/custom-parsers/stats` for a tenant adds `inheritedParserCount` and counts it into `effectiveParserCount`, whether or not the links let the tenant list it. In a child, an inherited parser is listed only when every link on the path has `parentVisibleToChild` on, read-only (`inherited: true`, `inheritedFrom` the owner's name, `readOnly`, `optedOut`, `matchCount: null`, under the child's own `tenantId` with `createdBy: null`); `PATCH` and `DELETE` answer `403 inherited_parser_read_only` (or `404` while hidden). An owner's rows carry `inheritedBy` and `optOutCount`; `childMayDisable` lets a child opt out (`403 child_may_not_disable` otherwise; `400 own_parser` on the tenant's own parser).
 
 **Test request:** `{ "config": { ... }, "sampleLines": ["<raw line>", ...] }` — max 20 lines, each truncated to 2000 chars. **Response:** `{ "results": [ <NormalizedLog> | null ], "errors": [...] }`.
 
@@ -1855,6 +1886,57 @@ PATCH /api/tenants/:id    — update (":id" or "current" for the caller's own te
 **Create request:** `{ "name" (required), "contactEmail" (required), "alertThreshold"?: "critical|high|medium|low", "emailEnabled"?, "mfaRequired"?, "allowBackupCodes"?, "apiQuotaPerMinute"?: >= 0, "bindplaneAgentId"?, "fluentbitAgentId"? }`. Creating a tenant is **superadmin-only** (it fans out heavy per-tenant seeding — roles, detection rules, cloud rules) and seeds the built-in Administrator/Analyst/Viewer roles automatically. Unknown fields are ignored. `bindplaneAgentId`/`fluentbitAgentId` are unique (blank is stored as null); `apiQuotaPerMinute` must be a non-negative integer.
 
 All data is tenant-scoped; see [Conventions](#conventions). Per-tenant AI budgets live at `GET|POST /api/enterprise/budget/:tenantId`.
+
+### Tenant hierarchy (parent and child tenants)
+
+A tenant may sit under a parent tenant, at any depth (an MSSP over regional parents over customer tenants). Each child has one **link** to its parent, carrying four switches:
+
+| Switch | Default | What it does today |
+|---|---|---|
+| `parentAccess` | `manage` | **In effect.** What the parent's users are inside this child: `manage` — their own role; `triage` — at most `analyst`. The most restrictive link on the path from a user's home tenant down to the child wins. |
+| `policyPropagationEnabled` | `true` | **In effect for detection rules, alert suppression rules, saved searches, SOAR playbooks and custom parsers.** What a tenant above marks `appliesToChildren` is in force for this child when every link on the path down has it on — a rule is evaluated for its events, a suppression silences its alerts, a playbook is fired by its alerts and offenses and runs in it with its own connectors, a parser parses its events, a saved search is listed and runs there on demand; a link with it off cuts the whole subtree below that link. |
+| `detectionAggregationEnabled` | `true` | **In effect.** With it on at every link on the path down, the child's offenses, alerts, cases, dashboard counts and Log Search results appear in the parent's [aggregated view](#detection-aggregation-the-aggregated-tenant-view) (`X-Tenant-Scope: aggregated`). A link with it off cuts the whole subtree below that link out of that view. |
+| `parentVisibleToChild` | `false` | **In effect.** When every link on the path from the item's owner down has it on, the child may list what it inherits (of every kind) read-only, marked with the owner's name. Off, inherited content is in force but appears nowhere in the child's API. It never grants access to the parent's data. |
+
+```
+GET    /api/tenant-hierarchy                — the caller's estate, flat, in tree order, with counts (superadmin; admin)
+GET    /api/tenant-hierarchy/tree           — the same, nested                                   (superadmin; admin)
+GET    /api/tenant-hierarchy/switchable     — home tenant + every tenant below it, with paths      (any role)
+PUT    /api/tenant-hierarchy/:id/parent     — { "parentTenantId", ...switches? }                   (superadmin)
+DELETE /api/tenant-hierarchy/:id/parent     — make the tenant top-level again                     (superadmin)
+PATCH  /api/tenant-hierarchy/:id/link       — { any of the four switches }                         (superadmin, or an admin who manages that tenant)
+GET    /api/tenant-hierarchy/aggregation-scope — what the aggregated view reads for this user: home + every aggregating tenant, by name (any role)
+GET    /api/tenant-hierarchy/propagation    — this workspace's place in policy propagation: descendants reached, and per kind what it propagates, inherits and opted out of (any role)
+```
+
+**Who sees what.** A superadmin's view is every tenant. Anyone else's view is their home tenant and everything below it — never their tenant's parent, never their own link (it describes what the parent may do to them), never a sibling. Each node carries `id`, `name`, `parentTenantId` (null for a root of the view), `depth`, `path` (names), `childCount`, `descendantCount`, `link` (the four switches plus `updatedAt`/`updatedBy`, or null), `access` (`superadmin` | `home` | `manage` | `triage`) and `canEditLink`. `counts` gives `entities`, `parents`, `tenants` (no children), `links`, `propagationEnabled`/`Disabled`, `aggregationEnabled`/`Disabled` and `triageLinks`. The flat and tree reads are for superadmins and administrators (`403` otherwise); `switchable` is for every user, since a parent tenant's analysts work in its children too.
+
+**Who changes what.** Setting or clearing a parent is superadmin-only — moving a tenant between MSSPs is an estate decision. `PUT` refuses a tenant under itself (`400`) and a cycle (`409 hierarchy_cycle`, naming both tenants); switches it does not give start from the defaults on a new parent and are kept on the same one. A link's switches may be changed by a superadmin, or by an administrator whose home tenant is above that tenant **and who manages it** (every link on the way down is `manage`, this one included) — so nobody below a `triage` link can loosen it, and a tenant can never change its own link (`404`, as for a tenant outside the caller's estate). An unknown field is a `400`, never a silent `200`. Every change is durably audited as `tenant_hierarchy_changed` with the link's before and after, and takes effect on every cluster worker on the next request.
+
+**Policy propagation.** `GET /api/tenant-hierarchy/propagation` answers `{ tenantId, descendants, inheritedVisible, types: { rules, suppressions, savedSearches, playbooks, parsers: { propagated, inherited, optedOut } } }` for the request's workspace tenant — the pages that author propagatable content read it to offer the switches only where they can reach something. Each node of `GET /api/tenant-hierarchy` carries the same `types` under `propagation`, beside the rule counts phase 2 introduced. See [Suppression rules](#correlation-rules-apisiemcorrelation-rules-aliased-at-apicorrelation-rules), [Saved Searches](#saved-searches), [Playbooks](#playbooks) and [Custom Parsers](#custom-parsers) for what each kind does in a child; agent policies are not a tenant-level object (an agent's config is its group's template under its own overrides) and have no entry. **Inherited detection rules.** See [Correlation Rules](#correlation-rules-apisiemcorrelation-rules-aliased-at-apicorrelation-rules): `appliesToChildren` and `childMayDisable` on a rule, the read-only inherited rows a child lists, and the opt-out routes. A hierarchy change (a link's propagation switch, a tenant moved) reaches the engine's compiled rule set on every worker at its next refresh; a rule or opt-out change is picked up within the refresh interval (two minutes).
+
+**What else holds.** A tenant that is a parent cannot be deleted (`DELETE FROM tenants` is refused by the database with a message naming its children; nothing cascades). An API key is confined to its own tenant: it cannot call these routes, and `POST /api/api-keys` is refused inside a child reached through the hierarchy, as it is inside a granted tenant. There is no cap on depth or on the number of children; the cycle check is the safety.
+
+### Detection aggregation (the aggregated tenant view)
+
+A parent tenant's user reads, from their HOME tenant and without switching, their own rows plus the rows of every tenant below them whose link path has `detectionAggregationEnabled` on **at every hop** — a link with it off cuts the whole subtree below it. It is a third scope mode beside the single tenant and the superadmin's "all tenants", for **reads only**:
+
+```
+X-Tenant-Scope: aggregated        (a session header; sent alone, never with X-Selected-Tenant naming a child)
+```
+
+| What | In the aggregated view |
+|---|---|
+| `GET /api/offenses`, `GET /api/offenses/counts` | The set's offenses; `counts` adds `byTenant: [{ tenantId, tenantName, total, open }]`. |
+| `GET /api/siem/alerts`, `GET /api/siem/alerts/stats/summary` | The set's alerts and totals. Rule names resolve against the viewer's tenant first (openable), then the row's tenant (named, `ruleOpenable: false`). |
+| `GET /api/cases`, `GET /api/cases/stats/summary` | The set's cases and totals. |
+| `GET /api/dashboard/metrics`, `GET /api/dashboard-stats`, `GET /api/system-status`, `GET /api/soc-command-center/overview` | KPIs, the risk light and the SOC overview over the set (cached under a key of the set's own, never shared with the single-tenant entry). |
+| `POST /api/logs/ai-search` | With no `tenantIds`, a **sweep over the set** — the existing fan-out, with `sweep: true`, `tenantCounts` and the deployment's per-sweep limit; a set past the limit is searched in chunks (the rest come back `not-searched` with the reason) and `tenantIds` naming the remaining tenants completes it. An explicit `tenantIds` inside the set is allowed; one reaching outside it is `403`. |
+| Every list row | carries `tenantId` and `tenantName`. `?scopeTenant=<id>` narrows a list to one tenant of the set (`400 scope_tenant_outside_view` for any other id). |
+| A by-id route (`GET`/`PATCH`/`POST …/:id…`, `DELETE`) | A row of a tenant in the set is handled as a switch into that tenant: the request is bound to the row's tenant (the write, the audit row and the cache invalidation land there) with the role the links give — the caller's own under `manage`, at most `analyst` under `triage`; a route that demands more than that (an admin-only delete under a triage link) answers `403 aggregation_triage_only`. A row outside the set is `404`, as any other tenant's. A create (`POST /api/offenses`, …) still lands in the caller's home tenant. |
+| `GET /api/tenant-hierarchy/aggregation-scope` | `{ available, active, homeTenantId, homeTenantName, tenants: [{ tenantId, tenantName, depth, access }] }` — read it **without** the header. A tenant below a link with aggregation off is not listed, not even by name. |
+
+The header is refused with a stable `error` code, never silently narrowed to one tenant: `403 aggregation_not_for_api_keys` (an API key), `403 aggregation_requires_home_tenant` (the request is switched into another tenant), `403 aggregation_no_descendants` (nothing aggregates to this tenant), `503 aggregation_unavailable` (the hierarchy could not be read). A superadmin's "all tenants" view is unchanged by it; with a concrete tenant selected, a superadmin gets that tenant's set. The child is unaffected: its own views never include the parent, and a link change (a tenant moved, aggregation switched off) removes the subtree from the parent's view on the next request, on every cluster worker. Not in the aggregated view, deliberately: the live event streams (SSE and WebSocket stay single-tenant), web-push recipients, scheduled reports, and the log-rollup dashboards (`/api/dashboards/top`, `/distinct`).
 
 ---
 

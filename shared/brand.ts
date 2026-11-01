@@ -68,6 +68,29 @@ export function brandCopyright(year: number = BRAND_COPYRIGHT_UNTIL): string {
 export const BRAND_ATTRIBUTION = `${BRAND_PRODUCT} — a ${BRAND_VENDOR} product`;
 
 /**
+ * "Powered by ExSIEM" — the mark every signed-in page carries in its sidebar.
+ *
+ * A tenant can rebrand the shell (its own logo, name and colours in the sidebar
+ * header, plus custom CSS), and that rebrand used to remove every ExSIEM mark:
+ * the tenant logo REPLACED the only one, and custom CSS could hide anything
+ * else. Co-branding is the product decision — the tenant's identity in the
+ * header, this mark beside it, always. The mark is rendered unconditionally
+ * (client/src/components/PoweredByExsiem.tsx) and tenant CSS that hides or
+ * covers it is dropped at runtime (client/src/lib/attributionGuard.ts).
+ */
+export const BRAND_POWERED_BY = `Powered by ${BRAND_PRODUCT}`;
+
+/**
+ * The mark's DOM hooks, named once. The element carries the id (and the same
+ * value as its data-testid) and the data attribute; the guard finds it by the
+ * attribute. server/brandingCss.ts refuses to SAVE custom CSS that names any of
+ * them — a cheap first layer only, because CSS reaches an element by structure
+ * just as well as by name. The runtime guard is the enforcement.
+ */
+export const BRAND_ATTRIBUTION_ID = "exsiem-attribution";
+export const BRAND_ATTRIBUTION_ATTR = "data-exsiem-attribution";
+
+/**
  * The house tag. Sprinkled through the source headers and the release notes for
  * the fun of it.
  *
@@ -100,7 +123,8 @@ export const BRAND_LICENSE = "GPL-2.0-only";
  *   - `tools/fetch-agent-msi.sh` defaulted `EXSIEM_RELEASE_REPO` to the same
  *     stale slug, and what it downloads from there is a Windows installer.
  *   - The Support and License pages linked operators to issues and a wiki
- *     under an owner that no longer holds the project.
+ *     under an owner that no longer holds the project. (They now link to the
+ *     support site instead — see BRAND_SUPPORT_URL at the end of this file.)
  *   - `GETTING_STARTED.md` told you to clone from the new owner while `README.md`
  *     told you to curl from the old one. Two install guides, two answers.
  *
@@ -155,6 +179,16 @@ export const BRAND_RELEASE_REPO_URL = `https://github.com/${BRAND_RELEASE_REPO_S
  */
 export const BRAND_RELEASE_DOWNLOADS = true;
 
-/** Where an operator is sent to file something, and to read the wiki. */
+/**
+ * The repository's issue tracker — package metadata (package.json `bugs`) for
+ * people who can open the repository. NEVER a link in the product: during the
+ * beta the repository is private, so to a tester this, and the wiki beside it
+ * that used to be here, are a 404. The Support Access page's "Documentation &
+ * setup guide" link was exactly that. Help, documentation and "report an issue"
+ * links use BRAND_SUPPORT_URL; tests/help-links-reach-the-support-site.test.ts
+ * fails any user-facing link into the private repository.
+ */
 export const BRAND_REPO_ISSUES = `${BRAND_REPO_URL}/issues`;
-export const BRAND_REPO_WIKI = `${BRAND_REPO_URL}/wiki`;
+
+/** The ExSIEM support site, where in-product help, documentation and "report an issue" links go ("" = none: those links are not shown). */
+export const BRAND_SUPPORT_URL: string = "https://exsiem.com/support";

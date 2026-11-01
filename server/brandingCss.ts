@@ -9,6 +9,8 @@
  * admin is the author, so this is tenant-admin → tenant-user hardening, not a
  * privilege boundary.
  */
+import { BRAND_ATTRIBUTION_ATTR, BRAND_ATTRIBUTION_ID, BRAND_POWERED_BY } from "../shared/brand";
+
 export const CUSTOM_CSS_MAX_BYTES = 65536;
 
 const FORBIDDEN = [
@@ -42,6 +44,29 @@ function normalize(css: string): string {
     .replace(/\\(.)/g, "$1");                         // and single-char escapes
 }
 
+/**
+ * The "Powered by ExSIEM" mark every signed-in page carries (shared/brand.ts,
+ * client/src/components/PoweredByExsiem.tsx). CSS that NAMES it — its id, its
+ * data attribute, its data-testid, or an attribute selector reaching for its
+ * accessible name or tooltip — is refused at save time with a message that says
+ * so.
+ *
+ * This is the cheap FIRST layer, not the enforcement: CSS reaches an element by
+ * structure (`nav > div:last-child`) as easily as by name, and hides it in more
+ * ways than any list of selectors could name. The enforcement is in the browser
+ * (client/src/lib/attributionGuard.ts), which measures whether the mark is
+ * really visible with the tenant's CSS applied and removes the CSS when it is
+ * not. This layer exists so the obvious attempt gets a clear 400 instead of a
+ * save that silently does not apply.
+ */
+const NAMES_THE_MARK = [
+  new RegExp(BRAND_ATTRIBUTION_ID, "i"),
+  new RegExp(BRAND_ATTRIBUTION_ATTR, "i"),
+  /data-exsiem/i,
+  // [aria-label*="Powered"], [title^="ExSIEM"], [alt~="exsiem"] …
+  /\[\s*(?:aria-label|title|alt|aria-roledescription)\b[^\]]*(?:powered|exsiem|stump)/i,
+];
+
 /** Returns a problem string when the stylesheet must be refused, else null. */
 export function customCssProblem(css: unknown): string | null {
   if (css == null || css === "") return null;
@@ -49,5 +74,8 @@ export function customCssProblem(css: unknown): string | null {
   if (Buffer.byteLength(css, "utf8") > CUSTOM_CSS_MAX_BYTES) return `customCss exceeds ${CUSTOM_CSS_MAX_BYTES} bytes`;
   const n = normalize(css);
   for (const f of FORBIDDEN) if (f.re.test(n)) return `customCss: ${f.why}`;
+  if (NAMES_THE_MARK.some((re) => re.test(n))) {
+    return `customCss: it targets the "${BRAND_POWERED_BY}" mark, which always stays. Custom CSS that hides or covers it is not applied.`;
+  }
   return null;
 }

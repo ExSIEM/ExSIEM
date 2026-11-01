@@ -57,7 +57,7 @@ const MAX_TEST_LINE_LEN = 16_384;
 const testSchema = z.object({
   rule: ruleBodySchema,
   lines: z.array(z.string().max(MAX_TEST_LINE_LEN)).max(MAX_TEST_LINES).optional(),
-  events: z.array(z.record(z.unknown())).max(MAX_TEST_LINES).optional(),
+  events: z.array(z.record(z.string(), z.unknown())).max(MAX_TEST_LINES).optional(),
 });
 
 /** The editor speaks `severity` / `timeWindow` (minutes); a stored row speaks the column names. */
@@ -84,7 +84,7 @@ export function registerRuleEvaluationRoutes(router: Router): void {
     const tenantId = requestTenantId(req);
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     const parsed = ruleBodySchema.safeParse(req.body?.rule ?? req.body);
-    if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
+    if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.issues });
     const body = toRuleBody(parsed.data, tenantId);
     try {
       compileRuleBody(body);
@@ -108,7 +108,7 @@ export function registerRuleEvaluationRoutes(router: Router): void {
     const tenantId = requestTenantId(req);
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     const parsed = testSchema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
+    if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.issues });
     const body = toRuleBody(parsed.data.rule, tenantId);
     let compiled;
     try {

@@ -11,7 +11,7 @@ import { db } from "../db";
 import { requireAdmin } from "../rbac";
 import { apiLimiter, assertTenantAccess, enforceTenantIsolation } from "../security";
 import { storage } from "../storage";
-import { credentialMonitoringDomains, insertCredentialMonitoringDomainSchema } from "@shared/schema";
+import { credentialMonitoringDomains, insertCredentialMonitoringDomainSchema, partialForPatch } from "@shared/schema";
 import { randomBytes } from "crypto";
 import { eq } from "drizzle-orm";
 import { createChildLogger } from "../logger";
@@ -40,7 +40,7 @@ app.post("/api/credential-monitoring/domains", apiLimiter, isAuthenticated, requ
       createdBy: userId,
       verificationCode: randomBytes(8).toString('hex'),
     });
-    if (!_domainDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _domainDataParsed.error.errors });
+    if (!_domainDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _domainDataParsed.error.issues });
     const domainData = _domainDataParsed.data;
     const domain = await storage.createCredentialMonitoringDomain(domainData);
     res.status(201).json(domain);
@@ -74,7 +74,7 @@ app.patch("/api/credential-monitoring/domains/:id", apiLimiter, isAuthenticated,
     if (!domains.find((d: any) => d.id === req.params.id)) {
       return res.status(404).json({ message: "Domain not found" });
     }
-    const updateData = insertCredentialMonitoringDomainSchema.partial().omit({ tenantId: true, createdBy: true, verificationCode: true }).parse(req.body);
+    const updateData = partialForPatch(insertCredentialMonitoringDomainSchema).omit({ tenantId: true, createdBy: true, verificationCode: true }).parse(req.body);
     const domain = await storage.updateCredentialMonitoringDomain(req.params.id, updateData);
     res.json(domain);
   } catch (error: any) {

@@ -167,7 +167,20 @@ async function ensureFacadeColumns(): Promise<void> {
   }
 }
 
+// ── Test hook ───────────────────────────────────────────────────────────────
+// The executor's cold-tier failure paths (exqlEngine's gap-fill and cold-only
+// catches, EXSIEM-109-010) need a read that THROWS on demand — an outage of the
+// database or object store under the read — and a test cannot cause one without
+// taking the shared database down. Null restores the real read. Refused in
+// production, so a stray call can never stand in for the archive.
+let searchOverrideForTests: ((input: ColdSearchInput) => Promise<ColdSearchResult>) | null = null;
+export function __setColdTierSearchForTests(fn: ((input: ColdSearchInput) => Promise<ColdSearchResult>) | null): void {
+  if (fn && process.env.NODE_ENV === "production") throw new Error("__setColdTierSearchForTests is a test hook");
+  searchOverrideForTests = fn;
+}
+
 export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearchResult> {
+  if (searchOverrideForTests) return searchOverrideForTests(input);
   await ensureFacadeColumns();
   const startedAt = Date.now();
   // Clamp caller-supplied bounds so a large limit/maxFiles can't drive an

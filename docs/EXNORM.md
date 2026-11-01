@@ -372,6 +372,16 @@ followed did about it. Gates: `tests/exql-reads-a-field-the-same-way-everywhere.
 | Storage F7, F8 (Medium) | Field discovery was not ExNorm-aware — a residual `labels.<key>` whose key the model folds (`labels.action`, `labels.src`, `labels.duration`), or a flat key it folds, was registered as a new custom field — and labels crowded its cap: every path ranked by hits alone, so one device's residue could take all 500 slots. | **Fixed.** `planDiscoveries` reports a path that is only another spelling of a model field, with the field it means, and never registers it; structured paths come before residual labels, and labels take at most half the cap (`DISCOVERED_LABELS_CAP`). The discover endpoint says what it skipped. `tests/a-discovered-field-is-not-a-spelling-the-model-already-has.test.ts`. |
 | Query G1, G3; nits | Staging and queue moves are positional; `user` case, IP `contains`, timestamp and duration units, the natural-language translator's routing words. | **Open.** |
 
+## Release assessment, 2.1399.0: the document kept the address the column refused
+
+`preferStructuredIp` (EXSIEM-104-001) keeps a malformed structured address out of
+the typed column, but the stored document was still built from the record as
+received, and its leaf won the merge over the parser's:
+
+| ID | Finding | Disposition |
+|---|---|---|
+| EXSIEM-109-007 (High) | A Beats `source.ip` of `999.999.999.999`, a HEC `src_ip` of the same, an OTLP `client.address`/`server.address` that is not an address (a host name, which the semantic conventions allow), or a pushed record's garbage `src_ip`: the `source_ip`/`destination_ip` columns held the parser's valid address while `normalizedPayload.source.ip`/`destination.ip` held the sender's string, so a column predicate and a document predicate disagreed about one event. Reached through `receivedRowColumns` (Beats, HEC, OTLP, the agent, OCSF, the pollers) and through `gatedPushedRow` (the generic and batch routes). | Reproduced on 2.1400.0 through `processIngestedLogs` and the batch route. **Fixed.** `withSelectedAddresses` (`server/lib/pushIngestRow.ts`) makes the document's two address leaves the addresses the columns selected — set when there is one, a non-address leaf dropped when there is none; the raw value stays in `rawPayload`. The sender's fallback address is still a column-only value (D6). `tests/a-stored-document-holds-the-address-its-column-holds.test.ts`. |
+
 ## The API
 
 | Method | Path | Returns |

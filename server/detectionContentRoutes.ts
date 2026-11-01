@@ -66,7 +66,7 @@ export function registerDetectionContentRoutes(app: Express): void {
         });
       } catch (err: any) {
         if (err instanceof z.ZodError) {
-          return res.status(400).json({ message: "Validation error", errors: err.errors });
+          return res.status(400).json({ message: "Validation error", errors: err.issues });
         }
         log.error(`PUT /detection-content/catalog/:id failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.status(500).json({ message: "Failed to update the catalogue entry" });
@@ -96,7 +96,7 @@ export function registerDetectionContentRoutes(app: Express): void {
         res.status(201).json(toSafeSource(created));
       } catch (err: any) {
         if (err instanceof z.ZodError) {
-          return res.status(400).json({ message: "Validation error", errors: err.errors });
+          return res.status(400).json({ message: "Validation error", errors: err.issues });
         }
         if (err?.code === "URL_NOT_ALLOWED") return res.status(400).json({ message: err.message });
         log.error(`POST /detection-content/sources failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -114,7 +114,7 @@ export function registerDetectionContentRoutes(app: Express): void {
         res.json({ id: req.params.id, isEnabled });
       } catch (err: any) {
         if (err instanceof z.ZodError) {
-          return res.status(400).json({ message: "Validation error", errors: err.errors });
+          return res.status(400).json({ message: "Validation error", errors: err.issues });
         }
         log.error(`PATCH /detection-content/sources/:id failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.status(500).json({ message: "Failed to update source" });

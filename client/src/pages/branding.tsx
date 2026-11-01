@@ -9,6 +9,9 @@ import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import { Paintbrush, Save, Eye, Loader2 } from "lucide-react";
 import { RoleGuard } from "@/components/RoleGuard";
+import PoweredByExsiem from "@/components/PoweredByExsiem";
+import { useTheme } from "@/contexts/ThemeContext";
+import { BRAND_POWERED_BY } from "@shared/brand";
 
 interface BrandingConfig {
   companyName?: string | null;
@@ -23,6 +26,7 @@ interface BrandingConfig {
 export default function BrandingPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const { theme } = useTheme();
 
   const { data: branding, isLoading, isError: brandingError } = useQuery<BrandingConfig>({
     queryKey: ["/api/branding"],
@@ -104,9 +108,24 @@ export default function BrandingPage() {
             <div>
               <h1 className="text-xl font-bold text-foreground">Branding Settings</h1>
               <p className="text-sm text-gray-500 dark:text-gray-400">
-                Customize your tenant's appearance and white-label settings
+                Put your logo, name and colours on your tenant's console
               </p>
             </div>
+          </div>
+
+          {/* Co-branding, said up front: what a rebrand changes and what it does not. */}
+          <div
+            className="flex items-start gap-3 rounded-md border border-sky-500/30 bg-sky-500/5 px-4 py-3 text-sm text-foreground/90"
+            data-testid="branding-attribution-notice"
+          >
+            <PoweredByExsiem collapsed surface={theme} sample />
+            <p>
+              Your logo and name replace ours at the top of the sidebar, and your colours apply across the console.
+              The small <strong>"{BRAND_POWERED_BY}"</strong> mark at the foot of the sidebar always stays — for every
+              user, on every page. Custom CSS that hides, covers or restyles it is not applied: the console removes it
+              (your logo, name and colours stay) and tells administrators why. CSS that names the mark is refused
+              when you save.
+            </p>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -234,7 +253,8 @@ export default function BrandingPage() {
                       onChange={(e) => handleChange("customCss", e.target.value)}
                     />
                     <p className="text-xs text-gray-500 dark:text-gray-400">
-                      Injected into the page head as a &lt;style&gt; tag. Use with care.
+                      Applied to every page of your console while users are signed in. CSS that hides or covers
+                      the "{BRAND_POWERED_BY}" mark is not applied.
                     </p>
                   </CardContent>
                 </Card>
@@ -303,6 +323,16 @@ export default function BrandingPage() {
                           <span className="ml-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">v{__APP_VERSION__}</span>
                         </>
                       )}
+                    </div>
+                  </div>
+
+                  {/* The foot of the sidebar: the mark that stays. */}
+                  <div className="space-y-2">
+                    <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                      Sidebar Footer (always shown)
+                    </p>
+                    <div className="flex items-center justify-center h-12 rounded bg-sidebar border border-sidebar-border">
+                      <PoweredByExsiem collapsed={false} surface="dark" sample />
                     </div>
                   </div>
 

@@ -146,7 +146,13 @@ async function main() {
 
     console.log("\n=== 'partial' outranks 'unverified-zero' too, not just 'direct' (rank constants, source pin) ===");
     {
-      const page = readFileSync(new URL("../server/routes.ts", import.meta.url), "utf8");
+      // The roll-up moved to shared/sweep.ts (rollUpSweep) when the page began
+      // re-deriving it for a merged "search the remaining tenants" run; the
+      // route calls it, so the rank lives there now.
+      const page = readFileSync(new URL("../shared/sweep.ts", import.meta.url), "utf8");
+      const routes = readFileSync(new URL("../server/routes.ts", import.meta.url), "utf8");
+      ok(/const sweepRollup = rollUpSweep\(tenantCounts\);/.test(routes) && /reliability: sweepRollup\.reliability/.test(routes),
+        "the sweep route rolls its legs up with the shared rollUpSweep");
       const m = page.match(/const RELIABILITY_RANK: Record<string, number> = \{ partial: (\d+), "unverified-zero": (\d+), fallback: (\d+), direct: (\d+) \};/);
       ok(!!m, `the sweep's RELIABILITY_RANK constant is present with the expected four keys (partial/unverified-zero/fallback/direct)`);
       if (m) {

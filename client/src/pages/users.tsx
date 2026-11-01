@@ -14,7 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { insertUserSchema, type User } from "@shared/schema";
+import { insertUserSchema, partialForPatch, type User } from "@shared/schema";
 
 import { apiJson, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -54,7 +54,7 @@ const createUserSchema = insertUserSchema.extend({
   password: z.string().min(8, "Password must be at least 8 characters").optional(),
 });
 
-const updateUserSchema = createUserSchema.partial().extend({
+const updateUserSchema = partialForPatch(createUserSchema).extend({
   role: z.enum(["admin", "content_developer", "analyst", "viewer"]).optional()
 });
 

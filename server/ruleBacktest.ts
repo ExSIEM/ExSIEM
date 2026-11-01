@@ -22,6 +22,7 @@
  * been saved can be backtested the same way (backtestRuleBody).
  */
 import { db } from "./db";
+import { inheritedRuleFor } from "./inheritedContent";
 import { correlationRules } from "@shared/schema";
 import { and, eq, sql } from "drizzle-orm";
 import {
@@ -66,6 +67,10 @@ export function backtestDays(raw: unknown): number {
 }
 
 export async function backtestCorrelationRule(tenantId: string, ruleId: string, days: number): Promise<BacktestResult | null> {
+  // An inherited rule this tenant may see (phase 2) replays over THIS tenant's
+  // logs, as the engine evaluates it; the rule is read, never written.
+  const inherited = await inheritedRuleFor(tenantId, ruleId);
+  if (inherited) return backtestRuleBody(tenantId, { ...(inherited.rule.row as any), tenantId }, days);
   const [rule] = await db
     .select()
     .from(correlationRules)

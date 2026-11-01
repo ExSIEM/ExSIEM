@@ -1075,7 +1075,7 @@ export default function AiModelsPage() {
                     <FormItem>
                       <FormLabel>API Endpoint</FormLabel>
                       <FormControl>
-                        <Input placeholder="https://api.openai.com/v1/chat/completions" {...field} data-testid="input-edit-endpoint" />
+                        <Input placeholder="https://api.openai.com/v1/chat/completions" {...field} value={field.value ?? ""} data-testid="input-edit-endpoint" />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
@@ -1089,7 +1089,7 @@ export default function AiModelsPage() {
                     <FormItem>
                       <FormLabel>API Key</FormLabel>
                       <FormControl>
-                        <Input type="password" placeholder="sk-..." {...field} data-testid="input-edit-api-key" />
+                        <Input type="password" placeholder="sk-..." {...field} value={field.value ?? ""} data-testid="input-edit-api-key" />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
@@ -1153,7 +1153,7 @@ export default function AiModelsPage() {
                     <FormItem>
                       <FormLabel>Description</FormLabel>
                       <FormControl>
-                        <Textarea placeholder="Model description..." {...field} data-testid="input-edit-description" />
+                        <Textarea placeholder="Model description..." {...field} value={field.value ?? ""} data-testid="input-edit-description" />
                       </FormControl>
                       <FormMessage />
                     </FormItem>

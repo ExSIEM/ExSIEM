@@ -110,7 +110,10 @@ const defaultBucketForm: BucketFormData = {
   storageBackend: 'gcs',
   bucketName: '',
   bucketRegion: '',
-  basePath: '/logs',
+  // Blank, not '/logs': for a cloud bucket the server still defaults it to
+  // /logs, and for a local one blank means "a directory of its own under the
+  // cold-storage root" — /logs is a directory a default install cannot write.
+  basePath: '',
   customEndpoint: '',
   role: 'general',
   isPrimary: false,
@@ -294,13 +297,17 @@ export default function StorageSettingsPage() {
     mutationFn: async (data: BucketFormData) => {
       return apiJson<LogStorageBucket>("/api/storage/buckets", "POST", data);
     },
-    onSuccess: () => {
+    onSuccess: (bucket) => {
       queryClient.invalidateQueries({ queryKey: ["/api/storage/buckets"] });
       setBucketDialogOpen(false);
       setBucketForm(defaultBucketForm);
       toast({
         title: "Bucket Created",
-        description: "Storage bucket has been added successfully",
+        // A local bucket is saved only after the server has written to its
+        // directory, so say which directory that is.
+        description: bucket?.storageBackend === "local" && bucket.basePath
+          ? `Stored in ${bucket.basePath} on this server — ExSIEM checked it can write there.`
+          : "Storage bucket has been added successfully",
       });
     },
     onError: (error: any) => {
@@ -427,7 +434,11 @@ export default function StorageSettingsPage() {
 
   const handleSaveBucket = () => {
     if (editingBucket) {
-      updateBucketMutation.mutate({ id: editingBucket.id, data: bucketForm });
+      // A local bucket's directory left blank on edit keeps the one it has
+      // (blank means "make me one" only when the bucket is created).
+      const keepDir = bucketForm.storageBackend === "local" && !bucketForm.basePath.trim();
+      const { basePath: _dir, ...rest } = bucketForm;
+      updateBucketMutation.mutate({ id: editingBucket.id, data: keepDir ? rest : bucketForm });
     } else {
       createBucketMutation.mutate(bucketForm);
     }
@@ -626,7 +637,7 @@ export default function StorageSettingsPage() {
                     <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
                       <DialogHeader>
                         <DialogTitle className="text-foreground">{editingBucket ? 'Edit Storage Bucket' : 'Add Storage Bucket'}</DialogTitle>
-                        <DialogDescription>Configure a cloud storage bucket for log data</DialogDescription>
+                        <DialogDescription>Configure a cloud storage bucket, or a directory on this server, for log data</DialogDescription>
                       </DialogHeader>
                       
                       <div className="space-y-4 py-4">
@@ -697,6 +708,26 @@ export default function StorageSettingsPage() {
                             })}
                           </div>
                         </div>
+
+                        {bucketForm.storageBackend === 'local' && (
+                          <div className="space-y-2">
+                            <Label htmlFor="local-directory" className="text-foreground/80">Directory on this server</Label>
+                            <Input
+                              id="local-directory"
+                              value={bucketForm.basePath}
+                              onChange={(e) => setBucketForm(prev => ({ ...prev, basePath: e.target.value }))}
+                              placeholder={editingBucket ? 'Leave blank to keep the current directory' : 'Leave blank for a directory of its own'}
+                              className="font-mono text-sm"
+                              data-testid="input-local-directory"
+                            />
+                            <p className="text-xs text-muted-foreground" data-testid="text-local-directory-help">
+                              Left blank, ExSIEM creates one for this bucket under its cold-storage directory
+                              (<code>COLD_STORAGE_PATH</code>, <code>/var/lib/exsiem/cold</code> on a default install).
+                              Saving checks that the ExSIEM service can write there; an installed server can write only
+                              under <code>/var/lib/exsiem</code>, <code>/var/log/exsiem</code> and its install directory.
+                            </p>
+                          </div>
+                        )}
 
                         {bucketForm.storageBackend !== 'local' && (
                           <>
@@ -930,7 +961,7 @@ export default function StorageSettingsPage() {
                     <div className="text-center py-12">
                       <FolderOpen className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
                       <h3 className="text-lg font-medium text-foreground mb-2">No storage buckets configured</h3>
-                      <p className="text-muted-foreground mb-4">Add a cloud storage bucket to start archiving logs</p>
+                      <p className="text-muted-foreground mb-4">Add a cloud storage bucket or a local directory to start archiving logs</p>
                       <Button onClick={handleOpenAddDialog} className="bg-cyan-600 hover:bg-cyan-700">
                         <Plus className="h-4 w-4 mr-2" />
                         Add Your First Bucket
@@ -942,7 +973,7 @@ export default function StorageSettingsPage() {
                         <TableRow className="border-border">
                           <TableHead className="text-muted-foreground">Name</TableHead>
                           <TableHead className="text-muted-foreground">Provider</TableHead>
-                          <TableHead className="text-muted-foreground">Bucket/Container</TableHead>
+                          <TableHead className="text-muted-foreground">Bucket / Directory</TableHead>
                           <TableHead className="text-muted-foreground">Role</TableHead>
                           <TableHead className="text-muted-foreground">Status</TableHead>
                           <TableHead className="text-muted-foreground text-right">Actions</TableHead>
@@ -966,7 +997,7 @@ export default function StorageSettingsPage() {
                                 </div>
                               </TableCell>
                               <TableCell className="text-foreground/80 font-mono text-sm">
-                                {bucket.bucketName}
+                                {bucket.storageBackend === "local" ? bucket.basePath : bucket.bucketName}
                               </TableCell>
                               <TableCell>
                                 <Badge className={getRoleBadgeColor(bucket.role)}>

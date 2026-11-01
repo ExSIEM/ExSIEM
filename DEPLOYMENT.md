@@ -14,6 +14,11 @@ plain-HTTP quick-start stack on an untrusted network.
 | **VM / bare-metal** | `sudo bash install.sh --tls-self-signed` (or `--tls-cert <crt> --tls-key <key>`) | nginx + a generated or your own cert; plain HTTP only with `--allow-plaintext`, lab only | non-Docker hosts (see steps below) |
 | **Kubernetes** | `helm upgrade --install exsiem deploy/helm/exsiem …` | your Ingress controller | clusters — bring your own PostgreSQL, see [Kubernetes (Helm)](#kubernetes-helm) |
 
+`install.sh` keeps its scratch files in a private directory under `/tmp`, or under
+your `TMPDIR` only when only root can change it; a `TMPDIR` carried in by
+`sudo -E` or `su` from an account that owns or can write it is ignored with a
+warning ([why](docs/CONFIGURATION.md#the-installers-scratch-directory-and-tmpdir)).
+
 ### Production HTTPS in one command (Docker)
 
 The `deploy/docker-compose.tls.yml` overlay adds a [Caddy](https://caddyserver.com)
@@ -44,6 +49,11 @@ the macOS keychain, so this is what lets the server bake the root into every
 agent installer — Windows, macOS, Linux and the `.deb` — after checking its own
 chain verifies against it
 ([details](docs/CONFIGURATION.md#agents-and-the-servers-certificate)).
+**Set `PUBLIC_BASE_URL=https://<EXSIEM_DOMAIN>` in `deploy/.env` for that to
+happen:** the server reads a certificate only at `PUBLIC_BASE_URL` or at an address
+of its own, and in this overlay the app runs in its own container while Caddy
+answers on the host — without it the installers carry no certificate and the
+install dialog says so.
 
 TLS terminates at Caddy, which forwards `X-Forwarded-Proto`; `express-session` runs
 with `proxy: true`, so the session cookie is `Secure` behind it whatever the trusted
@@ -200,23 +210,49 @@ a production tenant shows only real ingested data.
 
 ### Updating ExSIEM itself
 
-`sudo exsiem-update` pulls `main`, reinstalls dependencies, rebuilds, migrates
-the database additively, rebuilds the Windows agent executable for the new agent
-version, and restarts — preserving `.env`, the database and your custom content,
-with a rollback point taken first (`sudo exsiem-rollback <timestamp>`).
+During the private beta the repository is private, so an update is two steps: get
+the new source, then hand it to `exsiem-update` from the install directory.
 
-**During the private beta** the repository is private and `exsiem-update` cannot
-pull it by itself: `git pull` in the clone you installed from, then
-`sudo exsiem-update --source /path/to/that/clone`. Nothing else it does needs
-the private repository — the Windows `.exe` is rebuilt from the public Node
-runtime, and the MSI comes from ExSIEM's public release repository
-([`Arkus626/EXSIEM-Agents`](https://github.com/Arkus626/EXSIEM-Agents), release
-files only, no token), reported as *not published yet* until CI has signed one.
+1. **Get the new release.** On the beta repository choose **Code → Download ZIP**
+   and copy the zip to the server — as GitHub made it, not re-packed
+   ([README → Install on Ubuntu](README.md#install-on-ubuntu) says why) — or
+   `git pull` in the clone you installed from.
+2. **Unpack it beside the old copy and run the helper against it:**
 
-The version it prints at the end is the version the server **actually served**,
-polled until the new process is up — not read once after a fixed sleep, which
-used to catch the old process still draining and report the version you had just
-upgraded away from.
+   ```bash
+   rm -rf ~/ExSIEM-fixed-main && unzip ~/ExSIEM-fixed-main.zip -d ~
+   cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main
+   ```
+
+`exsiem-update` takes a rollback point first, copies the new code over the install
+with `.env`, the database, uploads and your custom content left alone, reinstalls
+dependencies, rebuilds, migrates the database additively, rebuilds the Windows
+agent executable for the new agent version, restarts, waits for the new process
+to answer healthy, and regenerates itself from the source it just installed. The
+version it prints at the end is the one it installed, read from `VERSION` once
+the new process is up — the public health endpoint no longer discloses a version,
+so that is the honest claim.
+
+**Start it from the install directory.** The helper runs its npm steps as the
+service user in the current directory. A helper generated before October 2026
+never changed into the install tree, so started from `~/Downloads` it ran
+`npm ci`, `npm run build` and `npm run db:migrate` there, as an account that
+cannot read it (`EACCES … Downloads/package.json`), and the message that should
+then have named the rollback command died with `TS: unbound variable`; the Update
+button's path unit started it from `/`, with the same result. Current helpers
+change directory themselves, but a helper only replaces itself after a
+*successful* update — so the `cd` is what gets an older server through its first
+one, and it is harmless after.
+
+**Rolling back.** `sudo exsiem-rollback <timestamp>` (the timestamp is printed
+at the end of each run) restores `.env` and rebuilds. During the beta it cannot
+fetch the previous release's code from the private repository — and an install
+updated from a download has no git history to return to — so to go back to an
+earlier release, run the update again with that release's tree.
+
+`sudo exsiem-update` with no `--source` clones `main` from GitHub. That works
+once the repository is public, after the beta; until then it stops and says to
+download the release and pass `--source`.
 
 **It also replaces itself.** `exsiem-update` is generated by `install.sh` at
 install time, so until 2.1276.0 it was frozen at whatever version of `install.sh`
@@ -572,7 +608,10 @@ The installer opens syslog's 5514 itself. It opens Beats' 5044 only when run wit
 listener accepts events from any sender until `BEATS_SHARED_TOKEN`,
 `BEATS_TLS_CLIENT_CA` or `BEATS_REQUIRE_SOURCE_MATCH` is set. Turn it on with one of
 those (`BEATS_ENABLED=true`, then `ufw allow from <shipper-cidr> to any port 5044`);
-an upgrade keeps the value your `.env` already has.
+an upgrade keeps the value your `.env` already has, and does not open 5044 for it
+(it warns when no rule admits the port). A re-run that leaves Beats off closes the
+5044 an earlier `--enable-beats` opened — that rule only, never one you added
+([details](docs/CONFIGURATION.md#beats-lumberjack-receiver)).
 
 ## Step 8: Security Hardening
 

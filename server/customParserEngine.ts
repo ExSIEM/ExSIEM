@@ -43,6 +43,8 @@ import { db } from "./db";
 import { customParsers } from "@shared/schema";
 import { eq, and, desc, sql, asc } from "drizzle-orm";
 import { createChildLogger } from "./logger";
+import { PARSER_CONTENT, childTenantsOf, loadPropagationPlan, onOptOutChanged } from "./inheritedContent";
+import { onHierarchyInvalidated } from "./tenantHierarchy";
 
 const log = createChildLogger("custom-parser");
 
@@ -71,7 +73,14 @@ export interface CompiledParser {
   timestampField?: string;
   timestampFormat?: string;
   overridesBuiltIn?: string;
+  /** The OWNER's tenant; undefined for a platform-global (NULL-tenant) parser. */
   tenantId?: string;
+  // Policy propagation (tenant hierarchy, phase 2b): a tenant-owned parser with
+  // appliesToChildren is placed — this same compiled object, never a copy —
+  // in the bucket of every tenant below its owner that the links reach, minus
+  // the children that opted out where childMayDisable allows it.
+  appliesToChildren?: boolean;
+  childMayDisable?: boolean;
 }
 
 export interface NormalizedLog {
@@ -599,6 +608,8 @@ function compileParser(row: any): CompiledParser | null {
       timestampFormat: row.timestampFormat,
       overridesBuiltIn: row.overridesBuiltIn,
       tenantId: row.tenantId,
+      appliesToChildren: row.appliesToChildren === true,
+      childMayDisable: row.childMayDisable === true,
     };
   } catch (err: any) {
     log.error(`Failed to compile parser "${row.name}": ${err instanceof Error ? err.message : String(err)}`);
@@ -693,6 +704,25 @@ async function _refreshCustomParsersOnce(): Promise<number> {
       } else {
         globalBucket.push(p);
       }
+    }
+    // Policy propagation (phase 2b): a tenant-owned parser marked as applying to
+    // child tenants goes into the bucket of every tenant below its owner that
+    // the links reach (opt-outs honoured) — the SAME compiled object, so a
+    // 200-child estate holds one compiled regex set, not 200. Computed once per
+    // refresh from the hierarchy snapshot and the opt-out table; nothing on the
+    // per-line path consults the hierarchy. Fails closed: an unreadable plan
+    // propagates nothing this refresh.
+    const propagated = compiled.filter((p) => p.tenantId && p.appliesToChildren);
+    if (propagated.length > 0) {
+      const plan = await loadPropagationPlan(PARSER_CONTENT);
+      for (const p of propagated) {
+        for (const target of childTenantsOf({ id: p.id, tenantId: p.tenantId!, appliesToChildren: true, childMayDisable: p.childMayDisable }, plan) ?? []) {
+          const list = tenantBucket.get(target);
+          if (list) list.push(p); else tenantBucket.set(target, [p]);
+        }
+      }
+      // Each bucket stays priority-ordered (a tenant's own parser comes first on a tie: it was pushed first).
+      for (const list of tenantBucket.values()) list.sort((a, b) => a.priority - b.priority);
     }
     parsersGlobal = globalBucket;
     parsersByTenant = tenantBucket;
@@ -1213,19 +1243,43 @@ export function getTenantParserStats(tenantId: string): {
   tenantId: string;
   tenantParserCount: number;
   effectiveGlobalParserCount: number;
+  /** Parsers inherited from the tenants above through propagation-enabled links (phase 2b) — counted, never named here. */
+  inheritedParserCount: number;
   effectiveParserCount: number;
   lastRefresh: number;
 } {
-  const tenantParserCount = parsersByTenant.get(tenantId)?.length ?? 0;
+  const bucket = parsersByTenant.get(tenantId) ?? [];
+  const tenantParserCount = bucket.filter((p) => p.tenantId === tenantId).length;
+  const inheritedParserCount = bucket.length - tenantParserCount;
   const effectiveGlobalParserCount = parsersGlobal.length;
   return {
     tenantId,
     tenantParserCount,
     effectiveGlobalParserCount,
-    effectiveParserCount: tenantParserCount + effectiveGlobalParserCount,
+    inheritedParserCount,
+    effectiveParserCount: tenantParserCount + inheritedParserCount + effectiveGlobalParserCount,
     lastRefresh,
   };
 }
+
+/** The ids in a tenant's compiled bucket, inherited ones marked `*` — for the propagation gate. */
+export function _tenantBucketIdsForTests(tenantId: string): string[] {
+  return (parsersByTenant.get(tenantId) ?? []).map((p) => `${p.id}${p.tenantId === tenantId ? "" : "*"}`);
+}
+/** The compiled objects in a tenant's bucket — the gate proves an inherited parser is the OWNER's object, not a copy. */
+export function _tenantBucketForTests(tenantId: string): CompiledParser[] {
+  return parsersByTenant.get(tenantId) ?? [];
+}
+
+// A hierarchy change (a link's propagation switch, a tenant moved) or a
+// parser opt-out changes which buckets a propagated parser belongs in: mark
+// the cache stale so the next line (or the next refresh tick) rebuilds it.
+onHierarchyInvalidated(() => { lastRefresh = 0; });
+onOptOutChanged((contentType) => {
+  if (contentType !== PARSER_CONTENT) return;
+  lastRefresh = 0;
+  refreshCustomParsers().catch((e: any) => log.debug(`Background task failed: ${e?.message ?? String(e)}`));
+});
 
 // ── Periodic Refresh ─────────────────────────────────────────────────────────
 

@@ -1,4 +1,5 @@
 import { createChildLogger } from "./logger";
+import { executionTenantFor, triggerablePlaybooksFor } from "./inheritedPlaybooks";
 import { wsManager } from "./websocket";
 import { createHash } from "crypto";
 import { isPublicFetchUrlSafe, safeFetchJson } from "./lib/ssrfGuard";
@@ -31,6 +32,11 @@ function isAllowedSoarUrl(raw: string): Promise<boolean> {
  *   - collect_evidence: Gathers log evidence for a host/IP into context
  *   - tag_entity: Adds a tag label to an alert or offense
  *   - rate_limit: Records a rate-limit action for an IP (soft block)
+ *   - ai_triage: Asks the assigned AI model for a structured verdict on the
+ *     trigger (true/false positive/needs a human) to branch on — decides, never acts
+ *   - ai_investigate: Runs the AI investigator read-only and attaches its report
+ *   - ai_agent: Has the AI harness run an autonomous agent (goal, toolset, limits)
+ *     for this run; it acts only with granted capabilities, inside an approval-gated playbook
  *
  * Triggered by: manual, alert_based, offense_based, scheduled
  *
@@ -50,6 +56,9 @@ import { resolveCaseIdForSoarTrigger, recordPlaybookRunOnCase, createCaseFromSoa
 import { findOrCreateOffenseByTitle } from "./offenseTitleStitch";
 import { isActionAllowed, parseStoredPolicy, refusalReason, surfaceOf } from "./soarExecutionSurface";
 import { creditAnalystAction } from "./socGamificationRoutes";
+// The AI steps live in server/soarAiSteps.ts and are imported where they run:
+// that module reaches the investigator, which reaches back into this engine for
+// run_playbook, and a static import here would close that cycle.
 
 // ── Playbook-step action_config secret hygiene ───────────────────────────────
 // A step's action_config (jsonb) routinely carries live secrets — a ticketing/IdP
@@ -329,7 +338,7 @@ function resolvedTarget(v: any): string | undefined {
 // that would write into the shared context object (set_variable name, storeAs alias) is
 // checked against this set so a name like __proto__/constructor/prototype can never touch
 // the context object's prototype, and engine-managed keys can't be clobbered.
-const PROTECTED_CONTEXT_KEYS = new Set(["tenantId", "playbookName", "executionId", "triggerData", "triggerEntityId", "triggerEntityType", "caseId", "__proto__", "constructor", "prototype"]);
+const PROTECTED_CONTEXT_KEYS = new Set(["tenantId", "playbookName", "executionId", "triggerData", "triggerEntityId", "triggerEntityType", "caseId", "playbookRequiresApproval", "__proto__", "constructor", "prototype"]);
 
 // A `wait` step is an INTENTIONAL pause (e.g. "hold 15 min for the IR team to
 // take over"), not a hung action. It is capped so it can't hold an execution
@@ -1212,6 +1221,41 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         break;
       }
 
+      case "ai_triage": {
+        // The AI decides; this step never acts. It holds no capability to block,
+        // isolate or disable, and its verdict changes nothing by itself: the
+        // playbook branches on `triage.decision` and its own containment steps
+        // act, under the approval gate exactly as before. See server/soarAiSteps.ts.
+        const { runAiTriage } = await import("./soarAiSteps");
+        output = await runAiTriage(context, config);
+        context.triage = output;
+        // The author asked for the playbook to stop when the AI is not confident.
+        if (output.stopPlaybook) context._endPlaybook = true;
+        break;
+      }
+
+      case "ai_investigate": {
+        // The investigator with no capability grant: a response action its plan
+        // names is recorded as proposed in the output and not executed.
+        const { runAiInvestigate } = await import("./soarAiSteps");
+        output = await runAiInvestigate(context, config);
+        context.investigation = output;
+        break;
+      }
+
+      case "ai_agent": {
+        // The harness spawns an autonomous agent for this run — a goal, a toolset
+        // and limits, on the model assigned to the agent_run task. It may act only
+        // with capabilities this step grants, and a step may grant them only
+        // inside a playbook that requires approval, so a human approved the run
+        // that lets an agent block or isolate. See server/soarAiSteps.ts and
+        // server/aiAgentRuntime.ts.
+        const { runAiAgentStep } = await import("./soarAiSteps");
+        output = await runAiAgentStep(context, config, {}, signal);
+        context.agent = output;
+        break;
+      }
+
       case "wait": {
         // `seconds` is the alias the out-of-box pack authors (e.g. { seconds: 15 });
         // accept it so a step doesn't silently fall back to the 30s default.
@@ -1733,11 +1777,21 @@ export async function executePlaybook(
   triggerEntityType?: string,
   inputData?: any,
   existingExecutionId?: string,
+  /** The tenant to run IN (policy propagation, phase 2b): a child the playbook reaches. Defaults to the owner's. */
+  opts?: { tenantId?: string },
 ): Promise<any> {
   // Load playbook
-  const [playbook] = await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.id, playbookId));
-  if (!playbook) throw new Error("Playbook not found");
-  if (playbook.isEnabled === false) throw new Error("Playbook is disabled");
+  const [stored] = await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.id, playbookId));
+  if (!stored) throw new Error("Playbook not found");
+  if (stored.isEnabled === false) throw new Error("Playbook is disabled");
+  // The tenant this run belongs to. An inherited playbook (phase 2b) runs in
+  // the CHILD: from here on `playbook.tenantId` is the execution tenant —
+  // the execution row, the case, the trigger entity, every step's
+  // connectors and the audit all resolve there — while `playbook.id` stays
+  // the owner's row, whose counters add the run up. Refused when the tenant
+  // asked for is not one the playbook reaches (server/inheritedPlaybooks.ts).
+  const executionTenantId = await executionTenantFor(stored, existingExecutionId, opts?.tenantId);
+  const playbook = executionTenantId === stored.tenantId ? stored : { ...stored, tenantId: executionTenantId };
 
   // Load steps in order
   const steps = await db.select().from(soarPlaybookSteps)
@@ -1837,6 +1891,7 @@ export async function executePlaybook(
         const countRes = await tx.execute(sql`
           SELECT COUNT(*)::int AS running FROM soar_playbook_executions
           WHERE playbook_id = ${playbookId} AND status = 'running'
+            AND tenant_id IS NOT DISTINCT FROM ${playbook.tenantId}
             AND id <> ${existingExecutionId}
             AND started_at >= NOW() - INTERVAL '6 hours'
         `);
@@ -1874,9 +1929,12 @@ export async function executePlaybook(
         // hold a concurrency slot forever — cleanupOrphanedExecutions only runs
         // at leader startup and only clears rows ≥6h old, so an unbounded count
         // here wedged the playbook (default cap 1) until the next restart.
+        // Per tenant the playbook runs in (phase 2b): a child's runs of an
+        // inherited playbook never hold the owner's, or another child's, slot.
         const countRes = await tx.execute(sql`
           SELECT COUNT(*)::int AS running FROM soar_playbook_executions
           WHERE playbook_id = ${playbookId} AND status = 'running'
+            AND tenant_id IS NOT DISTINCT FROM ${playbook.tenantId}
             AND started_at >= NOW() - INTERVAL '6 hours'
         `);
         const runningCount = Number(countRes.rows?.[0]?.running ?? 0);
@@ -1989,6 +2047,10 @@ async function runPlaybookSteps(
     tenantId: playbook.tenantId,
     triggerData: { ...hydrated, ...(inputData || {}) },
     executionId: execution.id,
+    // Whether a human approves each run of this playbook. Read by the ai_agent
+    // step: a capability grant to an agent is honoured only here. Protected, so
+    // trigger data cannot claim an approval that never happened.
+    playbookRequiresApproval: !!(playbook as any).requiresApproval,
     // The case this run was resolved to at insert (a case trigger, or the
     // offense's/alert's case). create_case overwrites it when it opens one;
     // create_ticket links its external ticket to it. Protected from template
@@ -2050,15 +2112,15 @@ async function runPlaybookSteps(
     // configured after the fact. The step is refused and RECORDED — never
     // silently dropped, because an analyst reading the run needs to see that
     // something was withheld and why.
-    if (persistedPolicy && !isActionAllowed(step.actionType, persistedPolicy)) {
-      slog.warn(`Playbook "${playbook.name}" step "${step.name}" (${step.actionType}) blocked: ${refusalReason(step.actionType)}`);
+    if (persistedPolicy && !isActionAllowed(step.actionType, persistedPolicy, step.actionConfig)) {
+      slog.warn(`Playbook "${playbook.name}" step "${step.name}" (${step.actionType}) blocked: ${refusalReason(step.actionType, step.actionConfig)}`);
       executionLog.push({
         stepId: step.id, stepName: step.name, status: "skipped",
         output: {
           policyBlocked: true,
           actionType: step.actionType,
-          surface: surfaceOf(step.actionType),
-          reason: refusalReason(step.actionType),
+          surface: surfaceOf(step.actionType, step.actionConfig),
+          reason: refusalReason(step.actionType, step.actionConfig),
         },
         durationMs: 0,
       });
@@ -2114,6 +2176,18 @@ async function runPlaybookSteps(
       const waitSecs = Number.isFinite(rawSecs) && rawSecs > 0 ? rawSecs : MAX_WAIT_MS / 1000;
       const waitMs = Math.min(waitSecs * 1000, MAX_WAIT_MS);
       stepTimeoutMs = Math.max(stepTimeoutMs, waitMs + 5_000);
+    }
+    // An AI step is one or two model calls plus the evidence behind them, which
+    // the 30 s default cuts off mid-answer — and a timed-out step is terminal,
+    // never retried. Floor it at the step's own default unless the author set one.
+    if ((step.actionType === "ai_triage" || step.actionType === "ai_investigate") && !step.timeoutSeconds) {
+      const { AI_STEP_DEFAULT_TIMEOUT_MS } = await import("./soarAiSteps");
+      stepTimeoutMs = Math.max(stepTimeoutMs, AI_STEP_DEFAULT_TIMEOUT_MS[step.actionType as "ai_triage" | "ai_investigate"]);
+    }
+    // An agent runs up to its own time cap, then wraps up and writes its audit.
+    if (step.actionType === "ai_agent" && !step.timeoutSeconds) {
+      const { agentStepTimeoutMs } = await import("./soarAiSteps");
+      stepTimeoutMs = Math.max(stepTimeoutMs, agentStepTimeoutMs(step.actionConfig));
     }
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -2427,13 +2501,10 @@ export async function checkPlaybookTriggers(
 ): Promise<void> {
   try {
     const triggerType = entityType === "alert" ? "alert_based" : "offense_based";
-    const playbooks = await db.select().from(soarPlaybooks).where(
-      and(
-        eq(soarPlaybooks.tenantId, tenantId),
-        eq(soarPlaybooks.isEnabled, true),
-        eq(soarPlaybooks.triggerType, triggerType),
-      )
-    );
+    // This tenant's own enabled playbooks of the trigger type, plus the ones it
+    // inherits from above (phase 2b) — each re-stamped with THIS tenant as the
+    // tenant it runs in, the owner's id kept beside it.
+    const playbooks = await triggerablePlaybooksFor(tenantId, triggerType);
 
     // Nothing can fire — skip the sort, the field caching, and the case
     // resolution below (which would otherwise cost 1-2 point SELECTs on every
@@ -2569,9 +2640,12 @@ export async function checkPlaybookTriggers(
             // every partial-failure run invisible to the throttle, re-opening the
             // action-storm gap for the rest of the window; failed/cancelled are
             // included for the same reason.
+            // Per tenant the playbook runs in (phase 2b): one child's run of an
+            // inherited playbook does not hold the owner or another child in cooldown.
             const coolRes = await tx.execute(sql`
               SELECT MAX(created_at) AS last_exec FROM soar_playbook_executions
               WHERE playbook_id = ${playbook.id}
+                AND tenant_id IS NOT DISTINCT FROM ${tenantId}
                 AND status IN ('waiting_approval', 'approved', 'running', 'completed', 'completed_with_errors', 'failed', 'cancelled')
             `);
             const lastExec = coolRes.rows?.[0]?.last_exec;
@@ -2597,6 +2671,7 @@ export async function checkPlaybookTriggers(
             const runRes = await tx.execute(sql`
               SELECT COUNT(*)::int AS n FROM soar_playbook_executions
               WHERE playbook_id = ${playbook.id} AND status = 'running'
+                AND tenant_id IS NOT DISTINCT FROM ${tenantId}
                 AND started_at >= NOW() - INTERVAL '6 hours'
             `);
             const running = Number((runRes as any).rows?.[0]?.n ?? 0);
@@ -2746,11 +2821,14 @@ export async function playbookCooldownActive(
   playbookId: string,
   cooldownMinutes: number | null | undefined,
   executor: { execute: (q: any) => Promise<any> } = db,
+  /** Count only the runs in this tenant (phase 2b: an inherited playbook's throttle is per tenant it runs in). Omitted: every run. */
+  tenantId?: string | null,
 ): Promise<boolean> {
   if (!cooldownMinutes || cooldownMinutes <= 0) return false;
   const coolRes = await executor.execute(sql`
     SELECT MAX(created_at) AS last_exec FROM soar_playbook_executions
     WHERE playbook_id = ${playbookId}
+      ${tenantId !== undefined ? sql`AND tenant_id IS NOT DISTINCT FROM ${tenantId}` : sql``}
       AND status IN ('waiting_approval', 'approved', 'running', 'completed', 'completed_with_errors', 'failed', 'cancelled')
   `);
   const lastExec = (coolRes as any).rows?.[0]?.last_exec;

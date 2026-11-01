@@ -13,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogTrigger } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
+import { InheritedBadge, OptOutButton, PropagatedBadge, PropagationSwitches, usePropagationScope } from "@/components/tenants/PropagationControls";
 import { Link } from "wouter";
 import { logSearchHrefFor } from "@/lib/exqlWindow";
 import {
@@ -101,6 +102,17 @@ interface SavedSearch {
   lastRunAt?: string;
   lastRunResults?: number;
   lastRunMs?: number;
+  // Policy propagation (tenant hierarchy, phase 2b): an own search can be
+  // listed and run in the tenants below; an inherited one arrives read-only,
+  // marked with the owner's NAME, runnable here over this tenant's events.
+  appliesToChildren?: boolean;
+  childMayDisable?: boolean;
+  inherited?: boolean;
+  inheritedFrom?: string | null;
+  readOnly?: boolean;
+  optedOut?: boolean;
+  inheritedBy?: number;
+  optOutCount?: number;
 }
 
 const SCHEDULE_PRESETS = [
@@ -125,6 +137,8 @@ export default function SavedSearchesPage() {
     queryKey: ["/api/saved-searches"],
     refetchInterval: 30000,
   });
+  // The propagation switches are offered only where they can reach something.
+  const { hasDescendants } = usePropagationScope();
 
   const [formData, setFormData] = useState({
     name: "",
@@ -135,6 +149,8 @@ export default function SavedSearchesPage() {
     alertOnResults: false,
     alertSeverity: "medium" as "critical" | "high" | "medium" | "low",
     alertMinResults: 1,
+    appliesToChildren: false,
+    childMayDisable: false,
   });
 
   const resetForm = () => {
@@ -147,9 +163,22 @@ export default function SavedSearchesPage() {
       alertOnResults: false,
       alertSeverity: "medium",
       alertMinResults: 1,
+      appliesToChildren: false,
+      childMayDisable: false,
     });
     setEditingSearch(null);
   };
+
+  // A child's opt-out of an inherited search (where the owner allows it).
+  const optOutMutation = useMutation({
+    mutationFn: async ({ id, optOut }: { id: string; optOut: boolean }) =>
+      apiJson(`/api/saved-searches/${id}/opt-out`, optOut ? "POST" : "DELETE", optOut ? { reason: "opted out from the saved searches page" } : undefined),
+    onSuccess: (_d, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ["/api/saved-searches"] });
+      toast({ title: vars.optOut ? "Opted out" : "Opted back in" });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e?.message || "Could not change the opt-out.", variant: "destructive" }),
+  });
 
   const createMutation = useMutation({
     mutationFn: async (data: typeof formData) => apiJson("/api/saved-searches", "POST", data),
@@ -229,6 +258,8 @@ export default function SavedSearchesPage() {
       alertOnResults: search.alertOnResults,
       alertSeverity: search.alertSeverity,
       alertMinResults: search.alertMinResults,
+      appliesToChildren: search.appliesToChildren === true,
+      childMayDisable: search.childMayDisable === true,
     });
     setIsCreateOpen(true);
   };
@@ -346,6 +377,10 @@ export default function SavedSearchesPage() {
                       </div>
                     </>
                   )}
+                  {hasDescendants && (
+                    <PropagationSwitches kind="savedSearch" value={{ appliesToChildren: formData.appliesToChildren, childMayDisable: formData.childMayDisable }}
+                      onChange={(next) => setFormData({ ...formData, ...next })} />
+                  )}
                 </div>
                 <DialogFooter>
                   <Button variant="outline" onClick={() => setIsCreateOpen(false)}>Cancel</Button>
@@ -403,6 +438,8 @@ export default function SavedSearchesPage() {
                               <Clock className="h-3 w-3 mr-1" /> {search.schedule}
                             </Badge>
                           )}
+                          {search.inherited && <InheritedBadge id={search.id} from={search.inheritedFrom} optedOut={search.optedOut} kind="savedSearch" />}
+                          {!search.inherited && search.appliesToChildren && <PropagatedBadge id={search.id} reaches={search.inheritedBy} optOutCount={search.optOutCount} childMayDisable={search.childMayDisable} />}
                         </div>
                         {search.description && (
                           <CardDescription>{search.description}</CardDescription>
@@ -431,6 +468,16 @@ export default function SavedSearchesPage() {
                         >
                           {runningId === search.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
                         </Button>
+                        {search.inherited ? (
+                          // Read-only here: the parent edits it, once, for every tenant it reaches.
+                          <div className="flex items-center gap-2" data-testid={`row-readonly-${search.id}`}>
+                            <span className="text-xs text-muted-foreground">Read-only</span>
+                            {search.childMayDisable && (
+                              <OptOutButton id={search.id} optedOut={search.optedOut === true} pending={optOutMutation.isPending} onToggle={(optOut) => optOutMutation.mutate({ id: search.id, optOut })} />
+                            )}
+                          </div>
+                        ) : (
+                        <>
                         <Switch
                           checked={search.isEnabled}
                           onCheckedChange={(v) => toggleMutation.mutate({ id: search.id, isEnabled: v })}
@@ -453,6 +500,8 @@ export default function SavedSearchesPage() {
                             <Trash2 className="h-4 w-4 text-red-500" />
                           )}
                         </Button>
+                        </>
+                        )}
                       </div>
                     </div>
                   </CardHeader>

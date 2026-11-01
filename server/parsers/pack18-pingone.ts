@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { NormalizedLog, _ecsDetectionFields, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _isJsonDoc, _msgOrSummary, _parseJsonMemo, _str, extractHashIocs, extractHostname, extractTimestamp, mapSeverity, normalizeLevel, safeIp, safePort, safeProto, safeUser, worstLevel, vendorTime } from "./common";
+import { NormalizedLog, _ecsDetectionFields, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _isJsonDoc, _msgOrSummary, _parseJsonMemo, _str, extractHashIocs, extractHostname, extractTimestamp, mapSeverity, normalizeLevel, safeIp, safePort, safeProto, safeUser, worstLevel, vendorTime, targetPrincipal} from "./common";
 
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -291,6 +291,21 @@ export function parseAtlassian(obj: any): NormalizedLog | null {
                   .map((v: any) => `${v?.key}: ${v?.from ?? "?"}->${v?.to ?? "?"}`).join(" ") : ""]
            .filter(Boolean).join(" "),
       user: safeUser(attrs.actor?.email || attrs.actor?.name),
+      // WHO WAS ADDED TO THE GROUP. An Atlassian audit record carries a typed
+      // `context[]` array beside the actor, and an entry whose `type` is
+      // `user` is a person BY THE VENDOR'S OWN DECLARATION — which is what
+      // makes this readable where a bare `target` would not be, since the same
+      // array carries `type: "group"` entries (`jira-administrators`) and the
+      // `container[]` beside it is the group itself. The corpus holds a
+      // `user_added_to_group` whose actor is admin@example.com and whose
+      // context user is newuser@example.com; only the actor reached a column.
+      ...((): Record<string, never> | { fields: { targetUser: string } } => {
+        const ctx: any[] = Array.isArray(attrs.context) ? attrs.context : [];
+        const person = ctx.find((c) => /^user$/i.test(String(c?.type)));
+        const tgt = targetPrincipal(person?.attributes?.email ?? person?.attributes?.name);
+        return tgt && tgt.toLowerCase() !== String(attrs.actor?.email ?? "").toLowerCase()
+          ? { fields: { targetUser: tgt } } : {};
+      })(),
       sourceIp: safeIp(attrs.location?.ip),
       action: attrs.action,
       rawLine: JSON.stringify(obj).substring(0, 500),
@@ -901,6 +916,18 @@ export function parseCiscoWebexJson(obj: any): NormalizedLog | null {
               obj.data?.externalShare === true ? "externalShare=true" : "",
               obj.targetType ? `target=${obj.targetType}` : ""].filter(Boolean).join(" "),
     user: safeUser(obj.actorEmail),
+    // WHO WAS DEACTIVATED. A Webex admin audit event names the actor in
+    // `actorEmail` and its subject in `targetName`, with `targetType` saying
+    // what kind of thing the subject is. Only `USER` is read, because the same
+    // pair names rooms, devices and licences on other events, and a room name
+    // in a person column is the defect this guard exists to prevent.
+    //
+    // The message above interpolates `targetType`, not `targetName` — so a
+    // `user_deactivated` rendered as `target=USER` and the account that was
+    // deactivated, contractor@example.com in the corpus, appeared nowhere at
+    // all: not in a column, and not even in the prose.
+    ...(/^user$/i.test(String(obj.targetType ?? "")) && targetPrincipal(obj.targetName ?? obj.targetEmail)
+      ? { fields: { targetUser: targetPrincipal(obj.targetName ?? obj.targetEmail)! } } : {}),
     action: obj.eventType.toLowerCase(),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "cisco-webex",
@@ -2824,6 +2851,13 @@ export function parseMcAfeeMvisionCasbJson(line: string): NormalizedLog | null {
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username || obj.actor),
+      // THE PERSON THE FILE WAS SHARED WITH. The comment above says the
+      // recipient is the finding and puts it in the message — where nothing can
+      // filter, group or match a rule on it. On an `AnomalousShare` under an
+      // `External Sharing` policy, `target` is the external address by this
+      // product's own schema, and it is the entity an analyst pivots on.
+      // Guarded, because a type marker is not a shape: see targetPrincipal.
+      fields: { ...(targetPrincipal(obj.target) ? { targetUser: targetPrincipal(obj.target)! } : {}) },
       hostname: obj.hostname || obj.device,
       // `action` ("blocked" | "allowed") is built into the message above and
       // was set as no field — so on a CASB feed the one question that matters,

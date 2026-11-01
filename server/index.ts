@@ -7,6 +7,7 @@ import { startContainmentLeaseSweep, stopContainmentLeaseSweep } from "./contain
 import { REQUESTED_TZ, TZ_WAS_OVERRIDDEN } from "./bootTimezone";
 import express, { type Request, Response, NextFunction } from "express";
 import compression from "compression";
+import { guardBodyDecoders } from "./lib/bodyDecoderGuard";
 import { createChildLogger } from "./logger";
 // Egress proxy for every raw fetch() in the process — wrapped once, before any
 // module has a chance to call it. No proxy configured → fetch is untouched.
@@ -134,6 +135,8 @@ import { startFleetMonitor } from "./fleetMonitor";
 import { registerFleetRoutes } from "./fleetRoutes";
 import { registerExNormRoutes } from "./routes/exnorm";
 import { registerSearchSuggestionRoutes } from "./routes/searchSuggestions";
+import { registerTenantHierarchyRoutes } from "./routes/tenantHierarchy";
+import { primeTenantHierarchy } from "./tenantHierarchy";
 import { startCloudApiPoller, stopCloudApiPoller } from "./cloudApiPoller";
 import { registerUpdateRoutes, initUpdateChecker } from "./updateService";
 import { initWebPush } from "./webPushService";
@@ -692,6 +695,14 @@ async function startServer(): Promise<void> {
       return compression.filter(req, res);
     },
   })));
+  // Before EVERY body parser — the HEC capture below, the prefix and global
+  // parsers, and the route-level express.raw()/json() in routes.ts: a request
+  // that declares a Content-Encoding has each zlib decoder it is piped into
+  // given an error listener and detached when the response ends, which is the
+  // body-parser 1.20.9 fix for GHSA-27r3-jxmh-p828 applied from outside while
+  // 1.20.9 is inside the release-age window (server/lib/bodyDecoderGuard.ts).
+  // A request without a Content-Encoding passes straight through.
+  app.use(guardBodyDecoders);
   // Splunk HEC raw-body capture — MUST precede the global parsers below. A body
   // stream is consumable once: express.json() would eat a HEC `application/json`
   // event (leaving the handler a parsed object, not the raw text it must scan for
@@ -905,6 +916,11 @@ async function startServer(): Promise<void> {
   app.use(skipOnFastLane(getSession()));
   app.use(skipOnFastLane(passport.initialize()));
   app.use(skipOnFastLane(passport.session()));
+  // A request that selects a tenant gets this worker's tenant-hierarchy
+  // snapshot loaded BEFORE its route's guards run, so a role guard registered
+  // ahead of enforceTenantIsolation (rbac.ts effectiveRoleFor) answers from the
+  // current parent links instead of from "unknown". Warms only; never refuses.
+  app.use(skipOnFastLane(primeTenantHierarchy));
 
   // Register update routes early (before catch-all /api handlers in registerRoutes)
   registerUpdateRoutes(app);
@@ -977,6 +993,11 @@ async function startServer(): Promise<void> {
   registerExNormRoutes(app);
   // The host and user names Log Search suggests as you type (per tenant).
   registerSearchSuggestionRoutes(app);
+  // The tenant hierarchy: an MSSP parent tenant over its child tenants, the
+  // overview behind /tenants/overview and the switcher's descendant list
+  // (server/routes/tenantHierarchy.ts). Here rather than inside registerRoutes
+  // so the route layer's largest module does not grow for it.
+  registerTenantHierarchyRoutes(app);
 
   // ── API 404 guard — must be registered after all /api/* routes ──────────────
   // Prevents the SPA catch-all from returning index.html for undefined API paths.

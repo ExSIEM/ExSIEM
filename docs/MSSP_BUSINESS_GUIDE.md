@@ -12,9 +12,10 @@ This guide helps Managed Security Service Providers (MSSPs) leverage ExSIEM to b
 5. [Service Packages](#service-packages)
 6. [Pricing Strategy](#pricing-strategy)
 7. [Operational Efficiency](#operational-efficiency)
-8. [Scaling Your Business](#scaling-your-business)
-9. [Competitive Advantages](#competitive-advantages)
-10. [Implementation Roadmap](#implementation-roadmap)
+8. [Running a Multi-Level Estate](#running-a-multi-level-estate)
+9. [Scaling Your Business](#scaling-your-business)
+10. [Competitive Advantages](#competitive-advantages)
+11. [Implementation Roadmap](#implementation-roadmap)
 
 ## Business Model Overview
 
@@ -57,10 +58,16 @@ ExSIEM enables MSSPs to deliver enterprise-grade threat intelligence services at
 - Compliance reporting (SOX, HIPAA, PCI): $3,000-$8,000 per report
 - Incident response services: $250-$400/hour
 
-### 3. White-Label Opportunities
+### 3. Co-Branding Opportunities
 - License platform to other MSSPs: $10,000-$50,000/year
 - Revenue sharing on client referrals: 10-20% commission
 - Co-branded solutions for enterprise partners
+
+Branding is **co-branding, not a full white-label**. Each tenant can put its own
+logo, name and colours on its console (`/branding`) and add custom CSS, but a
+small **"Powered by ExSIEM"** mark always stays at the foot of the sidebar — for
+every user, on every page. Custom CSS that hides, covers or restyles it is not
+applied. Sell it as "your brand, powered by ExSIEM", not as an unbranded product.
 
 ## Market Positioning
 
@@ -202,6 +209,7 @@ ExSIEM enables MSSPs to deliver enterprise-grade threat intelligence services at
 
 **Monitoring and Management:**
 - Centralized multi-tenant dashboard
+- A parent tenant over customer tenants, so the SOC works in every customer without per-user grants ([Running a Multi-Level Estate](#running-a-multi-level-estate))
 - Automated threat correlation and analysis
 - Self-healing infrastructure components
 
@@ -221,6 +229,126 @@ ExSIEM enables MSSPs to deliver enterprise-grade threat intelligence services at
 - Sales representatives
 - Marketing specialists
 - Administrative support
+
+## Running a Multi-Level Estate
+
+ExSIEM models an MSSP estate the way the operators who run one think about it: a **parent tenant** over **child tenants**, at
+any depth. The top of the estate is usually your own SOC; below it you may have regional or reseller parents, and below those
+the customer tenants. There is no limit on how deep the estate goes or how many children a parent has.
+
+### What a parent can do today
+
+- **Work in every tenant below it without per-user grants.** A user whose home tenant is a parent picks any descendant from the
+  top-bar tenant switcher (each is listed with its path, e.g. *EMEA › Acme Ltd*). Nothing has to be granted user by user.
+- **Keep their own role there — or be held to triage.** Each child's link to its parent has a **parent access** setting:
+  - *manage* (the default) — the parent's users act with their own role: an administrator can change the child's settings,
+    manage its users and author its detection rules; an analyst stays an analyst.
+  - *triage* — the parent's users are at most **analysts** there: they can read, search and work alerts and cases, but not
+    administer the tenant or change its detection content.
+
+  The most restrictive link on the way down wins: if the link from your SOC to a reseller says *triage*, your SOC's users are
+  analysts in every customer under that reseller, whatever the customers' own links say.
+- **See the whole estate.** **Tenants → Tenant Overview** shows the estate as a graph (parents on the left, customer tenants on the
+  right, edges styled by each link's switches, a legend with counts) and as a table. Selecting a tenant shows its parent, its
+  children and its link. Large estates open folded to their top levels and can be searched.
+
+### What a child sees
+
+Nothing of its parent. A child tenant's users cannot switch into the parent or into sibling tenants, and nothing the hierarchy
+adds — the overview, the tenant switcher, its own audit log — shows them the parent's name, its id, or the settings of their own
+link (which describe what the parent may do to them). A child can never change its own link. When one of your SOC staff works
+inside a customer tenant, the customer's audit trail records that person by name, as it would anyone who acts there — that is
+accountability, and it is deliberate.
+
+### Who arranges the estate
+
+- **Placing a tenant under a parent, moving it, or making it top-level again** is a superadmin decision: moving a customer
+  between resellers is an estate decision, not a tenant one.
+- **A link's switches** can be changed by a superadmin, or by an administrator of a tenant above the child **who manages it**.
+  Setting a link to *triage* therefore hands it back to the superadmin: nobody held to triage can loosen it.
+- A parent that still has children cannot be deleted; move or detach the children first. Every change is recorded in the
+  security audit log with its before and after.
+
+### What propagates today: detection rules, suppression rules, saved searches, playbooks and parsers
+
+Write it once, in the parent, and every customer below runs it — without a copy to re-create or keep in step. Five kinds
+of content follow one model: a switch on the item (**Applies to child tenants**), in force for every customer below whose
+link has **policy propagation from parent** on, locked for the customer and hidden from it unless the link says
+otherwise, and an opt-out only where you allow it per item (**Children may disable it**). Detection rules in full first;
+the other four differ only in what "in force" means for them.
+
+- In the rule editor (SIEM → Correlation Rules), switch on **Applies to child tenants**. The engine then evaluates that one rule
+  for every event of every tenant below yours whose link has **policy propagation from parent** on (a link with it off cuts
+  everything below it — a reseller you do not propagate to keeps its own customers out of it too). The alert lands in the
+  customer's tenant, named after the rule, and your SOC works it there as usual. Edit the rule and every customer follows at
+  the engine's next refresh, within two minutes. The rule's stats in your tenant add up the hits across every customer it
+  reaches.
+- Inherited rules are **locked** for the customer — they cannot edit, delete, disable or snooze them — and **hidden** by default:
+  evaluated and counted in the customer's rule totals and MITRE coverage, named on its alerts, but listed nowhere. Switch on
+  **parent visible to child** on the link(s) down to a customer and its administrators see the inherited rules in their rule
+  list, read-only, marked *Inherited from &lt;your tenant's name&gt;*. The name is the only thing about you a customer's
+  console ever shows; never your tenant id, never your staff.
+- A customer may switch an inherited rule off for itself only when you allow it per rule (**Children may disable it**). Each
+  opt-out is recorded with who and why, you see it on the rule and in the Tenant Overview, and withdrawing the allowance puts
+  the rule back in force everywhere. The Tenant Overview shows, per tenant and per kind, how many items it propagates,
+  inherits and opted out of.
+- **Alert suppression rules** (SIEM → Suppression Rules): a suppression you mark as applying to child tenants silences the
+  matching alerts in every customer it reaches, at once — a customer's effective suppression set is its own rules plus the
+  inherited ones, minus the opt-outs you allow. The hit counter stays on your row and adds up the whole estate; a customer
+  that may see the rule sees it read-only, with no hit count.
+- **SOAR playbooks** (SOAR → Playbooks): a playbook you mark as applying to child tenants is matched by the customer's own
+  alerts and offenses and **runs in the customer's tenant** — the run is recorded there, and every step resolves its
+  connectors (firewall, EDR, ticketing, notification channels, cases) from the customer's own integrations, never yours. A
+  step that needs a connector the customer does not have fails the way a missing connector fails today, logged against the
+  customer; your playbook's run counters add it up across the estate. Cooldown, the concurrency cap and the per-entity dedup
+  are applied per tenant the playbook runs in, so one customer's run never holds another in cooldown. A customer that may see
+  the playbook may also run it by hand, in its own tenant; a scheduled playbook still runs only in yours. A platform playbook
+  (no tenant) is a different thing and is unchanged.
+- **Custom parsers** (Log Sources → Custom Parsers): a parser you mark as applying to child tenants parses the customer's
+  events, compiled once and referenced from each customer's parser set; its match counter stays on your row, and the
+  customer's parser stats count it ("inherited") even while the links keep it hidden. A platform-global parser is unchanged.
+- **Saved searches** (Saved Searches): a search you mark as applying to child tenants is listed in the customer's Saved
+  Searches and Log Search (where the link lets it see it) and runs there on demand, over the customer's own events, with
+  nothing written back. Its schedule, its alerting and its result cache stay with your tenant: a scheduled, alerting search
+  does not fire alerts in your customers — a per-customer schedule needs per-customer run state the table does not hold, so
+  what propagates is the search definition.
+- **Agent policies** are not a tenant-level object: an agent's configuration is its agent group's template under the
+  agent's own overrides, and groups belong to one tenant. There is nothing to propagate, and the Tenant Overview says so.
+
+### What aggregates today: the detection queue
+
+Work every customer's detections from one queue without switching tenant by tenant:
+
+- Your SOC staff, in your own tenant, click **This tenant + N aggregated** in the top bar (it appears only when at least one
+  tenant aggregates to yours). The offense queue, its counts, the SIEM alert list, the case queue, the dashboard numbers and
+  risk light, the SOC overview and Log Search then cover your tenant **plus every customer below it whose link has
+  *detection aggregation to parent* on at every hop** — a reseller whose link is off keeps its own customers out of your
+  queue too. Every row names its tenant; a tenant filter narrows any list to one customer; Log Search runs one query across
+  the set as a sweep (within the deployment's per-sweep limit, in chunks past it, with "search the remaining" to finish).
+- Acting on a customer's row — assign, close, resolve, comment, acknowledge — is allowed by that customer's link: your own
+  role under *manage*, view-and-triage under *triage* (an admin-only action there, such as deleting, is refused). The action
+  lands in the customer's tenant, where their own analysts see it as usual; creating something new while the aggregated view
+  is on still lands in your tenant.
+- The customer notices nothing: their console shows their own data only, never yours. Switching a link's aggregation off takes
+  that customer (and everything below it) out of your queue on the next request. The Tenant Overview shows, per customer,
+  whether it aggregates and how many open offenses you currently see from it.
+- Not in the aggregated view: the live event streams (the Live Logs and threat map follow one tenant), web-push alerting
+  recipients and scheduled reports — each is still per tenant.
+
+### What arrives next
+
+- Per-customer scheduling and alerting of an inherited saved search, and scheduled runs of an inherited playbook in the
+  customer's tenant: both need per-customer run state the tables do not hold today, so they stay with the owner for now.
+
+### Setting up an estate
+
+1. As a superadmin, create the tenants (**Tenants → Add Tenant**).
+2. Open **Tenants → Tenant Overview**, select a tenant, and choose its parent under *Parent tenant*. Repeat for each tenant.
+3. For any customer whose contract gives your SOC view-and-triage only, set its link's *parent access* to *triage*.
+4. Give your SOC staff accounts in the parent tenant. They see every customer below it in their tenant switcher.
+
+Use **tenant grants** (Users → Tenant Access) for the exceptions the tree does not express — a named analyst who needs view
+access to one tenant outside their part of the estate. A grant is always view and triage only.
 
 ## Scaling Your Business
 
@@ -289,7 +417,7 @@ ExSIEM enables MSSPs to deliver enterprise-grade threat intelligence services at
 - Built specifically for service providers
 - Multi-client management capabilities
 - Automated billing and reporting
-- White-label opportunities
+- Co-branding opportunities (tenant logo, name and colours; the "Powered by ExSIEM" mark stays)
 
 **Flexible Deployment:**
 - On-premises, cloud, or hybrid options
