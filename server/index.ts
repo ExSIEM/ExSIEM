@@ -87,6 +87,7 @@ import { startCustomParserRefresh, tryCustomParsers, isBuiltInOverridden } from 
 import { setCustomParserHook } from "./logParsers";
 import { startCausalityEngine } from "./causalityEngine";
 import { startThreatIntelHub } from "./threatIntelHub";
+import { startAgentQueryPackScheduler } from "./agentQueryPacks";
 import { startDetectionContentHub } from "./detectionContentHub";
 import { registerDetectionContentRoutes } from "./detectionContentRoutes";
 import { db, warmupPool, withStartupDdlLock } from "./db";
@@ -264,10 +265,12 @@ async function stopSingletonEngines(): Promise<void> {
   ]);
 
   const auditSeal = await mod("./auditSeal");
+  const queryPacks = await mod("./agentQueryPacks");
   const stops: Array<[string, () => void]> = [
     // A demoted ex-leader must stop sealing, or it and the new leader both read
     // the same watermark and mint two checkpoints over overlapping ranges.
     ["auditSealer",          () => auditSeal.stopAuditSealer?.()],
+    ["agentQueryPacks",      () => queryPacks.stopAgentQueryPackScheduler?.()],
     ["enrichmentWorker",     () => enrichment.stopEnrichmentWorker?.()],
     // system_metrics rows are INSERTed on a timer + on every PerformanceMonitor
     // alert with no per-run CAS, so a demoted ex-leader must stop persisting or it
@@ -1400,6 +1403,9 @@ async function startServer(): Promise<void> {
       // the purple-team scenario library through the live pipeline and alerts when
       // a previously-firing detection silently breaks. Leader-only singleton.
       _stagger(() => startDetectionValidation());
+
+      // Agent query packs: recurring live queries fanned out on their interval (leader-only; the answers are diffed into events wherever they land)
+      _stagger(() => startAgentQueryPackScheduler());
 
       // Start cloud API poller (pull-based ingestion for cloud_api type sources, 60s cycle)
       _stagger(() => startCloudApiPoller());

@@ -1,5 +1,7 @@
 import type { Express } from "express";
 import { customCssProblem } from "./brandingCss";
+import { fanOutAgentQuery, onAgentQueryCompleted } from "./agentQueryPacks";
+import { registerAgentQueryPackRoutes } from "./routes/agentQueryPackRoutes";
 import { fluentbitRecordsToLogs } from "./fluentbitIngest";
 import { localStoragePathProblem, localBucketDir, localDirectoryProblem, probeLocalDirectory, coldStorageRoot, localBucketsRoot } from "./lib/localStoragePath";
 import {
@@ -2474,6 +2476,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Splunk HEC-compatible receiver — token-authenticated inside the handler (no
   // session), so it is NOT gated by isAuthenticated, mirroring /api/logs/ingest.
   registerHecRoutes(app);
+  registerAgentQueryPackRoutes(app);                    // /api/agent-query-packs
   // Round-2 connector/administration surfaces. Each is session-authenticated and
   // tenant-scoped inside its own router (unlike HEC above, which is a machine
   // ingest endpoint authenticated by token).
@@ -5252,6 +5255,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const resultPayload: any = { rows: bounded.rows, truncated: bounded.truncated };
       if (bounded.note) resultPayload.note = bounded.note;
       const updated = await storage.updateAgentQueryStatus(queryId, "completed", resultPayload, bounded.rowCount);
+      void onAgentQueryCompleted(updated); // a query-pack answer is diffed into events; never blocks the agent
       await storage.updateAgentLastSeen(agent.id, req.ip);
       res.json({ message: "recorded", status: updated.status, rowCount: bounded.rowCount });
     } catch (error: any) {
@@ -5266,139 +5270,18 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // per-agent agentQueries that flow through the EXACT machine pull/result path
   // above — agents need zero changes. Admin-only, tenant-scoped, allowlisted.
   // Registered before /api/agents/:id so the literal path is never captured.
-  const MAX_BROADCAST_TARGETS = 1000;
 
   app.post("/api/agents/queries/broadcast", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
-      const tenantId = (req as any).tenantId;
-      if (!tenantId) return res.status(400).json({ message: "No tenant context" });
-
+      // The fan-out itself lives in server/agentQueryPacks.ts (fanOutAgentQuery):
+      // query packs run the same code on their interval.
       const { queryType, params, target, reason, ttlSecs } = req.body ?? {};
-
-      // Same allowlist + param validation as the single-agent live query.
-      const validated = validateQuery(queryType, params);
-      if (!validated.ok) {
-        return res.status(400).json({ message: `Validation failed: ${validated.error}` });
-      }
-      // A fleet-wide live query interrogates sensitive host state across up to
-      // MAX_BROADCAST_TARGETS endpoints at once — the highest-blast-radius read
-      // in the fleet. Require an audit `reason` (parity with action dispatch and
-      // the single-agent query) so the broadcast can't bypass the audit trail.
-      if (typeof reason !== "string" || reason.trim().length < 3) {
-        return res.status(400).json({ message: "A reason (min 3 chars) is required for audit." });
-      }
-      const auditReason = reason.trim().slice(0, 2000);
-
-      const mode = target?.mode;
-      if (mode !== "all" && mode !== "group" && mode !== "agents") {
-        return res.status(400).json({ message: "target.mode must be 'all', 'group', or 'agents'" });
-      }
-      const ttl = Number.isInteger(ttlSecs) ? Math.min(Math.max(ttlSecs, 30), 3600) : 300;
-
-      // Resolve the target agent set WITHIN the caller's tenant. Cross-tenant
-      // agents are never reachable — getAgents is tenant-scoped and explicit ids
-      // are re-checked below.
-      const tenantAgents = await storage.getAgents(tenantId);
-      const activeAgents = tenantAgents.filter((a: any) => a.status === "active");
-      let targets: any[] = [];
-      const targetSpec: any = { mode };
-
-      if (mode === "all") {
-        targets = activeAgents;
-      } else if (mode === "group") {
-        const groupId = typeof target.groupId === "string" ? target.groupId : "";
-        if (!groupId) return res.status(400).json({ message: "target.groupId is required for mode 'group'" });
-        const group = await storage.getAgentGroupById(groupId);
-        if (!group || (group as any).tenantId !== tenantId) {
-          return res.status(404).json({ message: "Group not found" });
-        }
-        targetSpec.groupId = groupId;
-        targets = activeAgents.filter((a: any) => a.groupId === groupId);
-      } else {
-        const agentIds: string[] = Array.isArray(target.agentIds) ? target.agentIds.filter((x: any) => typeof x === "string") : [];
-        if (agentIds.length === 0) return res.status(400).json({ message: "target.agentIds must be a non-empty array for mode 'agents'" });
-        targetSpec.agentIds = agentIds;
-        const byId = new Map(tenantAgents.map((a: any) => [a.id, a]));
-        for (const id of agentIds) {
-          const a = byId.get(id);
-          // Reject cross-tenant / unknown ids explicitly rather than silently
-          // dropping — an analyst targeting a wrong-tenant host should know.
-          if (!a) return res.status(404).json({ message: `Agent ${id} not found in this tenant` });
-          if ((a as any).status === "active") targets.push(a);
-        }
-        // De-dup in case the same id was listed twice.
-        const seen = new Set<string>();
-        targets = targets.filter((a: any) => (seen.has(a.id) ? false : (seen.add(a.id), true)));
-      }
-
-      if (targets.length === 0) {
-        return res.status(400).json({ message: "No active target agents matched the selection" });
-      }
-      if (targets.length > MAX_BROADCAST_TARGETS) {
-        return res.status(400).json({ message: `Fan-out too large: ${targets.length} targets exceeds the cap of ${MAX_BROADCAST_TARGETS}. Narrow the selection.` });
-      }
-
-      const userId = (req as any).user?.id;
-      const createdAt = new Date();
-
-      // Create the correlation batch first so every child can point back at it.
-      const batch = await storage.createAgentQueryBatch({
-        tenantId,
-        queryType: validated.queryType!,
-        params: validated.params!,
-        targetSpec,
-        requestedBy: userId,
-        totalTargets: targets.length,
-        status: "pending",
-      } as any);
-
-      // Fan out: one signed, TTL-bounded per-agent query each. Each is signed
-      // individually over ITS agentId, so a signature only validates for the
-      // agent it was minted for (per-agent tamper/replay detection unchanged).
-      // Build every row, then insert them in ONE bulk statement instead of one
-      // INSERT + one UPDATE per agent (~2N serial round-trips that scaled latency
-      // linearly with fleet size). The bulk insert is atomic, so a failure can no
-      // longer leave a PARTIAL fan-out — the old per-item loop threw out mid-way,
-      // 500ing the request while the batch row already claimed totalTargets=N and
-      // a prefix of agents had queries they would still poll and execute.
-      const queryRows = targets.map((agent: any) => ({
-        tenantId,
-        agentId: agent.id,
-        queryBatchId: batch.id,
-        queryType: validated.queryType!,
-        params: validated.params!,
-        status: "pending",
-        requestedBy: userId,
-        ttlSecs: ttl,
-        signature: computeQuerySignature({
-          agentId: agent.id,
-          queryType: validated.queryType!,
-          params: validated.params!,
-          createdAt,
-          ttlSecs: ttl,
-        }),
-        createdAt,
-      }));
-      await storage.createAgentQueries(queryRows as any);
-      // Bump configUpdatedAt for the whole target set in one UPDATE so each agent
-      // polls promptly. Best-effort: agents still poll on their interval regardless,
-      // so a bump failure must not 500 a fan-out whose queries are already created.
-      try {
-        await storage.bumpAgentsConfig(tenantId, targets.map((a: any) => a.id));
-      } catch (e: any) {
-        routeLog.warn(`broadcast configUpdatedAt bump failed (agents will still poll on interval): ${e?.message ?? String(e)}`);
-      }
-
-      await storage.recordAgentActivity({
-        agentId: targets[0].id,
-        activityType: "live_query_broadcast",
-        ipAddress: req.ip || undefined,
-        userAgent: req.headers["user-agent"] || undefined,
-        status: "success",
-        metadata: { queryType: validated.queryType, batchId: batch.id, totalTargets: targets.length, mode, requestedBy: userId, reason: auditReason },
-      } as any);
-
-      res.status(201).json({ batchId: batch.id, totalTargets: targets.length });
+      const r = await fanOutAgentQuery({
+        tenantId: (req as any).tenantId, queryType, params, target, reason, ttlSecs,
+        requestedBy: (req as any).user?.id ?? null, ip: req.ip || undefined, userAgent: req.headers["user-agent"] || undefined,
+      });
+      if (!r.ok) return res.status(r.status).json({ message: r.message });
+      res.status(201).json({ batchId: r.batchId, totalTargets: r.totalTargets });
     } catch (error: any) {
       routeLog.error(`POST /api/agents/queries/broadcast failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to broadcast query" });

@@ -232,6 +232,11 @@ jobs:
         run: npx tsx tests/threshold-check-errors-name-their-cause.test.ts
       - name: The prefilter reads literals inside groups (recursive extractor) — sound against the shipped library on real lines; the always-evaluate floor only shrinks
         run: npx tsx tests/prefilter-reads-literals-inside-groups.test.ts
+      - name: The server bundle cannot deadlock at init — routes.ts is never imported dynamically, stays hoisted in the esbuild output, and no initializer chain is cyclic
+        run: npx tsx tests/routes-is-never-imported-dynamically.test.ts
+        timeout-minutes: 10
+      - name: The log gate keeps the caller's category when a parser labels a line with a catch-all
+        run: npx tsx tests/gate-keeps-the-callers-category-over-a-parsers-general.test.ts
       - name: The threshold scheduler's waiter queue is bounded and fair (M-12)
         run: npx tsx tests/threshold-scheduler-bounds.test.ts
       # M-04: overload used to refuse a threshold check and forget it, so a
@@ -4040,6 +4045,9 @@ jobs:
         timeout-minutes: 10
       - name: A rule is live within seconds of landing in the table — the cache reloads on a fingerprint change, not only every 120 s
         run: npx tsx tests/rules-go-live-within-seconds.test.ts
+        timeout-minutes: 10
+      - name: Agent query packs — a scheduled live query is fanned out, baselined per agent, and only its differences become events
+        run: npx tsx tests/agent-query-packs-diff-into-events.test.ts
         timeout-minutes: 10
 
   # ── The container install path must actually build and migrate (F-001) ──────

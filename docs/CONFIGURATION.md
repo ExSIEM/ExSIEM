@@ -1755,6 +1755,25 @@ given to agents as `UPDATE_VERIFY_TOKEN`, is an optional extra HMAC check. An
 agent with no key pinned yet refuses unsigned delivery unless the operator has
 locally set `allowUnsignedUpgrade`.
 
+## Agent query packs
+
+A query pack is a recurring live query — "every 15 minutes, ask every agent in
+the Servers group for its listening ports" — fanned out by the server on its
+interval through the same signed per-agent query the broadcast creates, so the
+agent runtime is unchanged and `enableLiveQuery` must be on for the targets.
+The server keeps one snapshot per (pack, agent) of the last answer's row
+identities and turns the **difference** between answers — a new listening port,
+a new local user, a package that appeared, a service that stopped — into
+security events (category `agent_query_pack`) through the same gate every
+collector uses, so rules, searches and dashboards see them. An agent's first
+answer is its baseline and emits nothing. Managed at `/api/agent-query-packs`
+(see docs/API.md) and on the Agent Hub.
+
+| Variable | Default | Description |
+|---|---|---|
+| `AGENT_QUERY_PACK_TICK_MS` | `30000` | How often the scheduler (one node of a cluster) looks for packs whose interval has elapsed. Minimum 5000. |
+| `AGENT_QUERY_PACK_MAX_EVENTS` | `500` | Changes one answer may turn into events; beyond this the rest is counted and logged, not emitted. Minimum 10. |
+
 ## Realtime file integrity (agent)
 
 File integrity was a periodic walk: list every watched file, hash each one,

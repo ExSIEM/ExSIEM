@@ -453,10 +453,146 @@ function AgentHubPage() {
         </CardContent>
       </Card>
 
+      <QueryPacksCard />
+
       {/* No "Agent pages" gallery: the AGENT HUB sidebar section lists them, and
           repeating it here put every agent-page button on screen twice
           (tests/hub-buttons-appear-once.test.ts). */}
     </div>
+  );
+}
+
+// ── Query packs: scheduled live queries whose answers are diffed into events ──
+type QueryPack = {
+  id: string; name: string; description: string | null; enabled: boolean; queryType: string; params: Record<string, unknown>;
+  targetSpec: { mode: string }; intervalSecs: number; emitEvents: boolean; emitRemoved: boolean; severity: string;
+  lastRunAt: string | null; lastBatchId: string | null; lastError: string | null;
+};
+const PACK_QUERY_TYPES: Array<{ value: string; label: string; param?: "name" | "path" | "find" }> = [
+  { value: "listening_ports", label: "Listening ports" },
+  { value: "processes", label: "Running processes" },
+  { value: "connections", label: "Network connections" },
+  { value: "users", label: "Local users" },
+  { value: "kernel_modules", label: "Kernel modules (Linux)" },
+  { value: "installed_package", label: "Installed package", param: "name" },
+  { value: "service_status", label: "Service status", param: "name" },
+  { value: "file", label: "File (hash, size, mode)", param: "path" },
+  { value: "find_file", label: "Find files", param: "find" },
+];
+const PACK_INTERVALS: Array<[string, string]> = [["300", "every 5 min"], ["900", "every 15 min"], ["3600", "hourly"], ["21600", "every 6 h"], ["86400", "daily"]];
+const packInterval = (secs: number) => PACK_INTERVALS.find(([v]) => Number(v) === secs)?.[1] ?? `every ${secs} s`;
+
+function QueryPacksCard() {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const packs = useQuery<QueryPack[]>({ queryKey: ["/api/agent-query-packs"] });
+  const [form, setForm] = useState({ name: "", queryType: "listening_ports", paramName: "", path: "", dir: "", namePattern: "", intervalSecs: "900", severity: "medium", emitRemoved: true });
+  const invalidate = () => void queryClient.invalidateQueries({ queryKey: ["/api/agent-query-packs"] });
+  const fail = (title: string) => (e: unknown) => toast({ title, description: e instanceof Error ? e.message : String(e), variant: "destructive" });
+  const kind = PACK_QUERY_TYPES.find((t) => t.value === form.queryType);
+  const create = useMutation({
+    mutationFn: async () => {
+      const params: Record<string, unknown> = {};
+      if (kind?.param === "name") params.name = form.paramName.trim();
+      if (kind?.param === "path") params.path = form.path.trim();
+      if (kind?.param === "find") { params.dir = form.dir.trim(); params.namePattern = form.namePattern.trim(); }
+      return apiJson<QueryPack>("/api/agent-query-packs", "POST", {
+        name: form.name.trim(), queryType: form.queryType, params, targetSpec: { mode: "all" },
+        intervalSecs: parseInt(form.intervalSecs, 10), severity: form.severity, emitEvents: true, emitRemoved: form.emitRemoved,
+      });
+    },
+    onSuccess: (p) => { toast({ title: `Query pack "${p.name}" created`, description: `${packInterval(p.intervalSecs)}; the first answer from each agent is its baseline.` }); setForm((f) => ({ ...f, name: "", paramName: "", path: "", dir: "", namePattern: "" })); invalidate(); },
+    onError: fail("Could not create the query pack"),
+  });
+  const run = useMutation({
+    mutationFn: (id: string) => apiJson<{ batchId: string; totalTargets: number }>(`/api/agent-query-packs/${id}/run`, "POST"),
+    onSuccess: (r) => { toast({ title: `Fanned out to ${r.totalTargets} agent${r.totalTargets === 1 ? "" : "s"}` }); invalidate(); },
+    onError: fail("The pack did not run"),
+  });
+  const toggle = useMutation({ mutationFn: (p: QueryPack) => apiJson(`/api/agent-query-packs/${p.id}`, "PATCH", { enabled: !p.enabled }), onSuccess: invalidate, onError: fail("Could not update the pack") });
+  const remove = useMutation({ mutationFn: (id: string) => apiJson(`/api/agent-query-packs/${id}`, "DELETE"), onSuccess: invalidate, onError: fail("Could not delete the pack") });
+  const rows = packs.data ?? [];
+  return (
+    <Card data-testid="query-packs-card">
+      <CardContent className="p-4 space-y-4">
+        <div>
+          <div className="font-semibold text-foreground">Query packs</div>
+          <p className="text-xs text-muted-foreground">
+            A live query asked of every active agent on a schedule. Each agent's first answer is its baseline; afterwards only what appeared or
+            vanished becomes an event (category <code>agent_query_pack</code>), so a new listening port or an unknown process is searchable and
+            detectable like any other log.
+          </p>
+        </div>
+        {packs.isError ? (
+          <div className="text-sm text-red-600" data-testid="query-packs-error">Could not load the query packs{packs.error instanceof Error ? `: ${packs.error.message}` : ""}.</div>
+        ) : rows.length === 0 ? (
+          <div className="text-sm text-muted-foreground" data-testid="query-packs-empty">{packs.isLoading ? "Loading…" : "No query packs yet."}</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <Table data-testid="query-packs-table">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Pack</TableHead><TableHead>Query</TableHead><TableHead>Schedule</TableHead><TableHead>Severity</TableHead><TableHead>Last run</TableHead><TableHead className="text-right">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map((p) => (
+                  <TableRow key={p.id} data-testid={`query-pack-${p.id}`}>
+                    <TableCell className="font-medium">{p.name}{!p.enabled && <Badge variant="secondary" className="ml-2">paused</Badge>}</TableCell>
+                    <TableCell className="text-xs">{PACK_QUERY_TYPES.find((t) => t.value === p.queryType)?.label ?? p.queryType}{Object.keys(p.params ?? {}).length ? ` ${JSON.stringify(p.params)}` : ""}</TableCell>
+                    <TableCell className="text-xs">{packInterval(p.intervalSecs)}{p.emitRemoved ? "" : " · additions only"}</TableCell>
+                    <TableCell><Badge variant={p.severity === "critical" || p.severity === "high" ? "destructive" : "outline"}>{p.severity}</Badge></TableCell>
+                    <TableCell className="text-xs">{p.lastError ? <span className="text-red-600" title={p.lastError}>failed: {p.lastError.slice(0, 60)}</span> : p.lastRunAt ? formatDateTime(p.lastRunAt) : "never"}</TableCell>
+                    <TableCell className="text-right whitespace-nowrap">
+                      <Button variant="ghost" size="sm" onClick={() => run.mutate(p.id)} disabled={run.isPending} title="Fan out now" data-testid={`query-pack-run-${p.id}`}><RefreshCw className={cn("h-4 w-4", run.isPending && run.variables === p.id && "animate-spin")} /></Button>
+                      <Button variant="ghost" size="sm" onClick={() => toggle.mutate(p)} disabled={toggle.isPending} data-testid={`query-pack-toggle-${p.id}`}>{p.enabled ? "Pause" : "Resume"}</Button>
+                      <Button variant="ghost" size="sm" onClick={() => remove.mutate(p.id)} disabled={remove.isPending} data-testid={`query-pack-delete-${p.id}`}>Delete</Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+        <form className="grid gap-2 md:grid-cols-6 items-end" onSubmit={(e) => { e.preventDefault(); create.mutate(); }} data-testid="query-pack-form">
+          <div className="md:col-span-2">
+            <label className="text-xs text-muted-foreground">Name</label>
+            <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Listening ports, every 15 min" data-testid="query-pack-name" />
+          </div>
+          <div>
+            <label className="text-xs text-muted-foreground">Query</label>
+            <Select value={form.queryType} onValueChange={(v) => setForm({ ...form, queryType: v })}>
+              <SelectTrigger data-testid="query-pack-type"><SelectValue /></SelectTrigger>
+              <SelectContent>{PACK_QUERY_TYPES.map((t) => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          {kind?.param === "name" && <div><label className="text-xs text-muted-foreground">Package / service</label><Input value={form.paramName} onChange={(e) => setForm({ ...form, paramName: e.target.value })} placeholder="openssh-server" /></div>}
+          {kind?.param === "path" && <div><label className="text-xs text-muted-foreground">Path</label><Input value={form.path} onChange={(e) => setForm({ ...form, path: e.target.value })} placeholder="/etc/passwd" /></div>}
+          {kind?.param === "find" && <>
+            <div><label className="text-xs text-muted-foreground">Directory</label><Input value={form.dir} onChange={(e) => setForm({ ...form, dir: e.target.value })} placeholder="/tmp" /></div>
+            <div><label className="text-xs text-muted-foreground">Name pattern</label><Input value={form.namePattern} onChange={(e) => setForm({ ...form, namePattern: e.target.value })} placeholder="*.sh" /></div>
+          </>}
+          <div>
+            <label className="text-xs text-muted-foreground">Schedule</label>
+            <Select value={form.intervalSecs} onValueChange={(v) => setForm({ ...form, intervalSecs: v })}>
+              <SelectTrigger data-testid="query-pack-interval"><SelectValue /></SelectTrigger>
+              <SelectContent>{PACK_INTERVALS.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div>
+            <label className="text-xs text-muted-foreground">Event severity</label>
+            <Select value={form.severity} onValueChange={(v) => setForm({ ...form, severity: v })}>
+              <SelectTrigger data-testid="query-pack-severity"><SelectValue /></SelectTrigger>
+              <SelectContent>{["info", "medium", "high", "critical"].map((v) => <SelectItem key={v} value={v}>{v}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div className="flex gap-2">
+            <Button type="button" variant={form.emitRemoved ? "secondary" : "outline"} size="sm" onClick={() => setForm({ ...form, emitRemoved: !form.emitRemoved })} title="Also emit an event when a row vanishes" data-testid="query-pack-removed">{form.emitRemoved ? "Removals: on" : "Removals: off"}</Button>
+            <Button type="submit" size="sm" disabled={create.isPending || form.name.trim().length < 2} data-testid="query-pack-create">Create pack</Button>
+          </div>
+        </form>
+      </CardContent>
+    </Card>
   );
 }
 

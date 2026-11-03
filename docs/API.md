@@ -1609,6 +1609,17 @@ GET  /api/agents/queries/batches         — recent broadcast batches with rollu
 GET  /api/agents/queries/batches/:id     — batch detail + per-agent rows (row-budgeted to 5000 total)
 ```
 
+**Query packs (admin):** a recurring live query whose answers are diffed into security events (category `agent_query_pack`); the first answer from each agent is its baseline. Targets must have `enableLiveQuery` on.
+
+```
+GET    /api/agent-query-packs            — the tenant's packs
+POST   /api/agent-query-packs            — { "name", "queryType", "params", "targetSpec": {"mode":"all"} | {"mode":"group","groupId"} | {"mode":"agents","agentIds":[...]}, "intervalSecs" (60..604800, default 900), "emitEvents", "emitRemoved", "severity": "info|medium|high|critical", "description" }
+PATCH  /api/agent-query-packs/:id        — any of the above; "enabled": false pauses it (snapshots kept)
+DELETE /api/agent-query-packs/:id        — removes the pack and its snapshots
+POST   /api/agent-query-packs/:id/run    — fan it out now → { "batchId", "totalTargets" }
+GET    /api/agent-query-packs/:id/runs   — the batches this pack produced, newest first (?limit=)
+```
+
 Destructive actions are capped by a blast-radius breaker (`EXSIEM_ACTIVE_RESPONSE_MAX_PER_WINDOW` per window; reversals never capped) — `429` when tripped.
 
 `restart_host` takes `{ "delaySecs": 0-3600 }` (default 60) and nothing else —
