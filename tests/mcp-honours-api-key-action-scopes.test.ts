@@ -31,7 +31,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 
-process.env.DATABASE_URL ??= "postgresql://gate:gate@127.0.0.1:1/gate_import_only";
+process.env.DATABASE_URL ||= "postgresql://gate:gate@127.0.0.1:1/gate_import_only";
 process.env.SESSION_SECRET ??= "ac02-gate-session-secret-0123456789abcdef0123456789";
 process.env.EXSIEM_MCP = "on";
 process.env.EXSIEM_MCP_SIDE_EFFECTS = "on";

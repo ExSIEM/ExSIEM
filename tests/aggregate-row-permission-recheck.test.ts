@@ -35,7 +35,7 @@ process.env.SESSION_SECRET ??= "ac01-gate-session-secret-0123456789abcdef0123456
 process.env.FIELD_ENCRYPTION_KEY ??= "ac01-gate-field-key-fedcba9876543210-fedcba9876543210";
 process.env.EXSIEM_OFFLINE ??= "true";
 const LIVE = !!process.env.DATABASE_URL;
-process.env.DATABASE_URL ??= "postgresql://gate:gate@127.0.0.1:1/gate_import_only";
+process.env.DATABASE_URL ||= "postgresql://gate:gate@127.0.0.1:1/gate_import_only";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");

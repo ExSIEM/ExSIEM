@@ -19,7 +19,7 @@
  *
  * Run: npx tsx tests/report-download-enforces-data-scope.test.ts
  */
-process.env.DATABASE_URL ??= "postgresql://gate:gate@127.0.0.1:1/gate_import_only";
+process.env.DATABASE_URL ||= "postgresql://gate:gate@127.0.0.1:1/gate_import_only";
 import { sql } from "drizzle-orm";
 import { loadRouteCallback, recordingResponse } from "./_route-callback";
 

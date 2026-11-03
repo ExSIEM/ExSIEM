@@ -24,7 +24,7 @@ import type { AddressInfo } from "node:net";
 
 process.env.NODE_ENV = "production";
 process.env.ALLOWED_ORIGINS = "https://console.example.test";
-process.env.DATABASE_URL ??= "postgresql://gate:gate@127.0.0.1:1/gate_import_only";
+process.env.DATABASE_URL ||= "postgresql://gate:gate@127.0.0.1:1/gate_import_only";
 process.env.SESSION_SECRET ??= "ac06-gate-secret-0123456789abcdef0123456789abcdef";
 process.env.FIELD_ENCRYPTION_KEY ??= "ac06-gate-field-key-0123456789abcdef0123456789abcdef";
 
