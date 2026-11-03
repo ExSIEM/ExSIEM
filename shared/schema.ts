@@ -2854,6 +2854,56 @@ export const agentQueries = pgTable("agent_queries", {
   index("idx_agent_queries_batch").on(table.queryBatchId),
 ]);
 
+// ── Agent query packs ───────────────────────────────────────────────────────
+// A recurring live query (osquery-style "pack"): the server fans the query out
+// to the pack's targets on an interval through the same signed per-agent
+// agent_queries rows a manual broadcast creates, keeps one snapshot of each
+// agent's last answer (row identity keys), and turns the DIFFERENCE between
+// runs — a new listening port, a new local user, a package that appeared, a
+// service that stopped — into security events the correlation rules can match.
+// Nothing changes on the agent: it polls, answers, and never knows a pack from
+// an analyst's query. See server/agentQueryPacks.ts.
+export const agentQueryPacks = pgTable("agent_query_packs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  name: text("name").notNull(),
+  description: text("description"),
+  enabled: boolean("enabled").notNull().default(true),
+  queryType: text("query_type").notNull(), // one of AGENT_QUERY_TYPES
+  params: jsonb("params").default({}).notNull(),
+  targetSpec: jsonb("target_spec").default({}).notNull(), // { mode: "all" | "group" | "agents", groupId?, agentIds? }
+  intervalSecs: integer("interval_secs").notNull().default(900),
+  emitEvents: boolean("emit_events").notNull().default(true), // rows that appear or disappear become security events
+  emitRemoved: boolean("emit_removed").notNull().default(true),
+  severity: text("severity").notNull().default("info"), // level of the emitted events: info | medium | high | critical
+  lastRunAt: timestamp("last_run_at"),
+  lastBatchId: varchar("last_batch_id"),
+  lastError: text("last_error"),
+  createdBy: varchar("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("idx_agent_query_packs_tenant").on(table.tenantId),
+]);
+
+export const agentQueryPackSnapshots = pgTable("agent_query_pack_snapshots", {
+  packId: varchar("pack_id").references(() => agentQueryPacks.id, { onDelete: "cascade" }).notNull(),
+  agentId: varchar("agent_id").references(() => agents.id, { onDelete: "cascade" }).notNull(),
+  rowKeys: jsonb("row_keys").default([]).notNull(), // identity keys of the last answer's rows
+  rowCount: integer("row_count").notNull().default(0),
+  batchId: varchar("batch_id"),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  primaryKey({ columns: [table.packId, table.agentId] }),
+]);
+
+export const insertAgentQueryPackSchema = createInsertSchema(agentQueryPacks).omit({
+  id: true, createdAt: true, updatedAt: true, lastRunAt: true, lastBatchId: true, lastError: true,
+});
+export type AgentQueryPack = typeof agentQueryPacks.$inferSelect;
+export type InsertAgentQueryPack = z.infer<typeof insertAgentQueryPackSchema>;
+export type AgentQueryPackSnapshot = typeof agentQueryPackSnapshots.$inferSelect;
+
 export const insertAgentQuerySchema = createInsertSchema(agentQueries).omit({
   id: true,
   createdAt: true,
@@ -4535,7 +4585,7 @@ export const soarPlaybookSteps = pgTable("soar_playbook_steps", {
   stepOrder: integer("step_order").notNull(),
   name: text("name").notNull(),
   description: text("description"),
-  actionType: text("action_type").notNull(), // block_ip, isolate_host, send_notification, create_ticket, run_script, api_call, query_logs, enrichment, wait, condition, ai_triage, ai_investigate, ai_agent
+  actionType: text("action_type").notNull(), // block_ip, isolate_host, kill_process, agent_query, send_notification, create_ticket, run_script, api_call, query_logs, enrichment, wait, condition, ai_triage, ai_investigate, ai_agent
   actionConfig: jsonb("action_config").notNull(), // Action-specific configuration
   onSuccess: text("on_success").default("continue"), // continue, skip_next, goto_step, end
   onFailure: text("on_failure").default("stop"), // stop, continue, retry, goto_step

@@ -76,7 +76,8 @@ const ENGINES: Array<[string, string, RegExp, RegExp?]> = [
   ["threatIntelHub.ts", "startThreatIntelHub", /if \(cycleTimer\) return/],
   ["alertStitchingEngine.ts", "startAlertStitching", /if \(stitchTimer\) return/],
   ["stagingFlusher.ts", "startStagingFlusher", /if \(_timer\) return/],
-  ["ingestQueueDrain.ts", "startIngestQueueDrain", /if \(_timer\) return/],
+  // The drain guards on its loop timer AND its init-retry timer since 2026-11-01 (a failed table init retries).
+  ["ingestQueueDrain.ts", "startIngestQueueDrain", /if \(_timer \|\| _initTimer\) return/],
   ["zeroTrustEngine.ts", "startZeroTrustScheduler", /if \(scheduleTimer\) return/],
   ["leaderElection.ts", "startLeaderElection", /if \(_timer\) return/, /await tryAcquire/],
   ["nodeRegistry.ts", "startNodeHealthMonitor", /if \(_healthTimer\) return/, /await ensureClusterNodesTable/],

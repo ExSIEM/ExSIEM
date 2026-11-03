@@ -56,8 +56,8 @@ ok(pnpmOverrides["postcss>nanoid"] === "^3.3.18", "pnpm pins postcss's nanoid ^3
 ok(pnpmOverrides["form-data"] === "^4.0.6", "pnpm pins form-data ^4.0.6");
 ok(pnpmOverrides["proxy-addr"] === "^2.0.8",
   "pnpm pins proxy-addr ^2.0.8 (GHSA-jqcg-44mw-7w3h: an IPv4-mapped IPv6 peer spoofs its way inside a `trust proxy` subnet below 2.0.8; express 4.22 asks for ~2.0.7)");
-ok(pnpmOverrides["follow-redirects"] === "^1.16.1",
-  "pnpm pins follow-redirects ^1.16.1 (EXSIEM-109-004 / GHSA-q3jh-wrc6-jgq8 + GHSA-8r9p-f939-6h3c: credential headers survive a cross-origin redirect on 1.16.0; reached via axios)");
+ok(pnpmOverrides["follow-redirects"] === "^1.16.2",
+  "pnpm pins follow-redirects ^1.16.2 (EXSIEM-109-004 / GHSA-q3jh-wrc6-jgq8 + GHSA-8r9p-f939-6h3c on 1.16.0, then GHSA-mrwp-f3q8-3g9p on 1.16.0–1.16.1: credential headers survive a cross-origin redirect; reached via axios)");
 
 console.log("\n=== 3. the npm side carries the same pins ===");
 const npmOverrides: Record<string, any> = pkg.overrides ?? {};
@@ -65,7 +65,7 @@ ok(npmOverrides["d3-color"] === "^3.1.0", "npm pins d3-color ^3.1.0");
 ok(npmOverrides["@google-cloud/storage"]?.uuid === "^11.1.1",
   "npm pins @google-cloud/storage's uuid subtree to ^11.1.1");
 ok(npmOverrides["ip-address"] === "^10.7.4", "npm pins ip-address ^10.7.4");
-ok(npmOverrides["follow-redirects"] === "^1.16.1", "npm pins follow-redirects ^1.16.1");
+ok(npmOverrides["follow-redirects"] === "^1.16.2", "npm pins follow-redirects ^1.16.2");
 ok(npmOverrides["postcss"]?.nanoid === "^3.3.18", "npm pins postcss's nanoid ^3.3.18");
 ok(npmOverrides["form-data"] === "^4.0.6", "npm pins form-data ^4.0.6");
 ok(npmOverrides["proxy-addr"] === "^2.0.8", "npm pins proxy-addr ^2.0.8");

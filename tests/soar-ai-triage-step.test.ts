@@ -109,7 +109,7 @@ async function main() {
   // ── 1. the AI never acts ───────────────────────────────────────────────────
   section("1. the AI never acts");
   const readOnly = agentic.readOnlyActionNames();
-  const sideEffecting = ["block_ip", "isolate_host", "create_ticket", "run_playbook", "draft_response_playbook"];
+  const sideEffecting = ["block_ip", "isolate_host", "create_ticket", "run_playbook", "draft_response_playbook", "agent_live_query"];
   ok(readOnly.length >= 15 && sideEffecting.every((n) => !readOnly.includes(n)), `readOnlyActionNames() lists ${readOnly.length} actions and none of ${sideEffecting.join(", ")}`);
   for (const n of sideEffecting) {
     let threw = "";

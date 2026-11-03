@@ -5460,8 +5460,8 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/account_name: "user", admin_user: "user"/.test(rp),
     "realtimePipeline: username synonyms (account_name/admin_user/…) must alias to the user column");
   // F-008: evidence must be the exact in-memory survivors (no loose 500-row re-query).
-  ok(/const contributingLogIds: string\[\] \| undefined = skipCountGate \? undefined : survivorIds;/.test(rp),
-    "realtimePipeline: threshold evidence must be the exact matching survivors (F-008, no 500-row truncation)");
+  ok(/contributingLogIds: skipCountGate \? undefined : survivorIds/.test(rp) && /await createAlertFromRule\(rule, log, groupVal, contributingLogIds\);/.test(rp),
+    "realtimePipeline: threshold evidence must be the exact matching survivors (F-008, no 500-row truncation) — handed from the recount to the shared firing half");
   // Count window must be upper-bounded at the trigger event's own time (in the fetch).
   ok(/fetchThresholdCandidates\(tenantId, countWindowStart, evtEnd/.test(rp),
     "realtimePipeline: the candidate window must be [countWindowStart, evtEnd] (event-time cap, no backfill over-count)");
@@ -5961,15 +5961,22 @@ function goCaseWords(src: string, probe: string): string[] {
 // ── 403. Fleet live-query broadcast must bulk-insert queries (no per-item N+1 / partial fan-out) ─
 {
   const rt = readRouteSource();
-  // The broadcast handler used to INSERT one agent_queries row + UPDATE one agent
-  // per target in a serial loop (~2N round-trips); a failure mid-loop left a
-  // PARTIAL fan-out (batch claimed totalTargets=N but only a prefix had queries).
-  // It must build all rows then bulk-insert them (atomic) and bump config once.
-  ok(/await storage\.createAgentQueries\(queryRows as any\)/.test(rt) &&
-     !/for \(const agent of targets\) \{[\s\S]{0,400}await storage\.createAgentQuery\(/.test(rt),
-    "routes.ts broadcast: must bulk-insert queries via createAgentQueries, not one createAgentQuery per agent in a loop");
-  ok(/await storage\.bumpAgentsConfig\(tenantId, targets\.map/.test(rt),
-    "routes.ts broadcast: must bump config_updated_at for the whole target set in one bumpAgentsConfig call");
+  // The fan-out moved out of the route into server/agentQueryPacks.ts
+  // (fanOutAgentQuery) so query packs run the same code on their interval; the
+  // route delegates to it. The handler used to INSERT one agent_queries row +
+  // UPDATE one agent per target in a serial loop (~2N round-trips); a failure
+  // mid-loop left a PARTIAL fan-out (batch claimed totalTargets=N but only a
+  // prefix had queries). It must build all rows then bulk-insert them (atomic)
+  // and bump config once.
+  const fo = read("server/agentQueryPacks.ts");
+  ok(/await storage\.createAgentQueries\(queryRows as any\)/.test(fo) &&
+     !/for \(const agent of targets\) \{[\s\S]{0,400}await storage\.createAgentQuery\(/.test(fo),
+    "agentQueryPacks.ts fanOutAgentQuery: must bulk-insert queries via createAgentQueries, not one createAgentQuery per agent in a loop");
+  ok(/await storage\.bumpAgentsConfig\(tenantId, targets\.map/.test(fo),
+    "agentQueryPacks.ts fanOutAgentQuery: must bump config_updated_at for the whole target set in one bumpAgentsConfig call");
+  ok(/app\.post\("\/api\/agents\/queries\/broadcast"[\s\S]{0,900}await fanOutAgentQuery\(\{/.test(rt) &&
+     !/app\.post\("\/api\/agents\/queries\/broadcast"[\s\S]{0,3000}storage\.createAgentQuer/.test(rt),
+    "routes.ts broadcast: delegates to fanOutAgentQuery rather than carrying its own fan-out (query packs share it)");
   const st = read("server/storage.ts");
   ok(/async createAgentQueries\(queries: InsertAgentQuery\[\]\): Promise<AgentQuery\[\]>/.test(st) &&
      /db\.insert\(agentQueries\)\.values\(queries as any\)\.returning\(\)/.test(st),
@@ -6585,8 +6592,8 @@ function goCaseWords(src: string, probe: string): string[] {
   const rp = stripComments(read("server/realtimePipeline.ts"));
   ok(/createAlertFromRule\(rule, log, groupVal, contributingLogIds\)/.test(rp),
     "fireIfThresholdMet must pass the gathered contributing log ids to createAlertFromRule — F-001");
-  ok(/const contributingLogIds: string\[\] \| undefined = skipCountGate \? undefined : survivorIds;/.test(rp),
-    "fireIfThresholdMet threshold evidence must be the exact in-memory survivors (F-001/F-008; no loose 500-row re-query)");
+  ok(/contributingLogIds: skipCountGate \? undefined : survivorIds/.test(rp),
+    "fireIfThresholdMet threshold evidence must be the exact in-memory survivors (F-001/F-008; no loose 500-row re-query) — handed to fireThresholdGroup, the shared firing half");
   ok(/const evidenceLogIds = \[\.\.\.new Set/.test(rp),
     "createAlertFromRule must build the full evidence-log id set (not just the trigger log) — F-001");
   ok(/source_log_ids = \(\s*SELECT ARRAY\(SELECT DISTINCT/.test(rp),
@@ -7455,9 +7462,13 @@ function goCaseWords(src: string, probe: string): string[] {
     "routes single-agent live query must require an audit reason (min 3 chars)");
   const broadcast = rt.slice(rt.indexOf('app.post("/api/agents/queries/broadcast"'),
                              rt.indexOf('app.post("/api/agents/queries/broadcast"') + 6500);
+  // The broadcast route hands `reason` to fanOutAgentQuery (server/agentQueryPacks.ts),
+  // which enforces the same minimum for every caller — the route and the packs.
+  const fanOut = stripComments(read("server/agentQueryPacks.ts"));
   ok(/const \{ queryType, params, target, reason, ttlSecs \} = req\.body/.test(broadcast) &&
-     /typeof reason !== "string" \|\| reason\.trim\(\)\.length < 3/.test(broadcast),
-    "routes fleet-broadcast live query must require an audit reason (min 3 chars)");
+     /await fanOutAgentQuery\(\{[\s\S]{0,300}\breason\b/.test(broadcast) &&
+     /const reason = typeof opts\.reason === "string" \? opts\.reason\.trim\(\) : "";\s*if \(reason\.length < 3\) return \{ ok: false, status: 400/.test(fanOut),
+    "routes fleet-broadcast live query must require an audit reason (min 3 chars) — enforced in fanOutAgentQuery for the route and the packs alike");
 }
 
 // ── 501. Offense/case free-text is output-encoded at every HTML sink (stored-XSS) ─

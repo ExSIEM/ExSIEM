@@ -451,7 +451,9 @@ export function setupLocalAuth(app: Express) {
       // [] on a fresh install (the demo roles are only created by the full
       // integration seeder). user.tenantId === user.id for the bootstrap admin.
       seedDefaultRoles((user as any).tenantId || user.id).catch((e: any) => authLog.warn(`Role seeding skipped: ${e?.message ?? String(e)}`));
-      seedOutOfBoxRules().catch((e: any) => authLog.warn(`Rule seeding skipped: ${e?.message ?? String(e)}`));
+      seedOutOfBoxRules()
+        .then(() => import("./realtimePipeline").then((m) => m.refreshRulesIfChanged()).catch(() => undefined))
+        .catch((e: any) => authLog.warn(`Rule seeding skipped: ${e?.message ?? String(e)}`));
       seedOutOfBoxPlaybooks().catch((e: any) => authLog.warn(`Playbook seeding skipped: ${e?.message ?? String(e)}`));
       // Default retention policy + per-tenant storage config, so the Retention
       // and Storage pages show real governing rows on first login instead of

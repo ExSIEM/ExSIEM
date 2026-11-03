@@ -42,13 +42,14 @@ and the fixes are part of the commit that published this file. They are describe
 | 95-day investigation across all three tiers | **458–661 ms p50** (download + decrypt + merge) | `tools/bench-cross-tier.ts` |
 | Recent-window search | **15 ms p50** | `tools/bench-cross-tier.ts` |
 | Parser median | **141.5 µs per line** (~7,066 lines/s per core), p95 704 µs | `tools/bench-parsers.mjs` |
-| Correlation engine with the literal prefilter | **95,054 events/s**, 2.6× the full scan, prefilter proven sound on 20,000 events | `tools/bench-rules.ts` |
+| Correlation engine with the literal prefilter | always-evaluate floor **28 of 1,311 rules** (was 333), prefilter proven sound on 20,000 events and 3.87 M regex-vs-line checks; 89–120 k events/s on the attack-heavy bench corpus | `tools/bench-rules.ts` |
 | Detection latency, event in → alert queryable | **13.7 ms p50 · 21.6 ms p95 · 28.8 ms max**, 150/150 detected | `tools/bench-detect-latency.ts` |
 | Single-event false positives over a benign day | **0.00 %** over 100,300 clean events, 1,276 rules | `tools/bench-false-positives.ts` |
 | Threshold rules over a benign day | **0 of 215 fire** on 62,580 benign events (32 rules exercised; positive control fired) — after fixing the one that did | `tools/bench-threshold-false-positives.ts` |
 | Alerts per detected attack event | **1.39 mean**, 1,329 detected | `tools/bench-alert-multiplicity.ts` |
 | Four-node cluster: exactly-once drain, one leader, unclean failover | 100,000 / 100,000 persisted, 0 duplicates, never > 1 leader, survivor promoted **1.34 s** after `SIGKILL`; 3,574 events/s aggregate on one shared box — on a server sized for four nodes (see section 7 for the stock-server failures) | `tools/bench-cluster.ts` |
 | 50 analysts working the case queue, humanlike pace | 25 analysts open a case in **28 ms p50 / 81 ms p95**, 50 analysts in 201 / 481 ms; 0 errors; 50 simultaneous "Take next" → 50 distinct cases; counters exact | `tools/bench-case-analysts.ts` |
+| Threshold rules under a many-key burst (streaming engine) | **5,000 distinct keys × 5 events: every key fires, 0 lost, flush lag ≤ 252 ms**; the previous per-key recount lost 1,822 of the 5,000 (DETECTION LOST) on the same shape | `tools/bench-threshold-burst.ts` |
 | BLADE baseline builder | **69–72× faster** than the two-pass version at n ≥ 1,000 | `tests/blade-perf.bench.ts` |
 
 ## 1. Cross-tier end to end — ingest, tiering, three-tier queries, economics
@@ -215,19 +216,38 @@ is longest, and costs a few microseconds where a structural gate already short-c
 DATABASE_URL=… npx tsx tools/bench-rules.ts 20000
 ```
 
-| | |
-|---|---:|
-| Rules loaded (tenant `default`) | 1,276 |
-| Prefilter path | **95,054 events/s** — p50 0.010 ms, p95 0.016 ms, p99 0.039 ms |
-| Full scan (every rule, every event) | 35,965 events/s — p50 0.022 ms, p95 0.044 ms, p99 0.072 ms |
-| Speed-up | **2.6×** |
-| Rules evaluated per event | 26.0 of 1,276 (2.04 %) |
-| …of which always-evaluate (no sound literal to extract) | **327** |
-| Soundness | ✅ prefilter match set == full-scan match set on all 20,000 events |
+Measured 2026-11-03 after the prefilter learned to read literals inside groups
+(`server/lib/literalPrefilter.ts`, recursive `extractRegexRequiredSets`); the
+2026-11-01 column is the same bench on the same box the day before.
 
-The floor dominates: 327 rules carry no literal the prefilter can prove absent, so they run
-on every event whatever it says. Engine-side work (SIMD, porting the stage) cannot beat
-that; the win is content-side — give those rules an extractable literal.
+| | 2026-11-03 | 2026-11-01 |
+|---|---:|---:|
+| Rules loaded (tenant `default`) | 1,311 | 1,311 |
+| Rules with no sound literal — the always-evaluate **floor** | **28** | 333 |
+| Rules evaluated per event (candidates) | 41.7 (13.7 literal-matched + 28 floor) | 27.2 + the floor's tenant share |
+| Prefilter path, five runs | 89,504 – 119,601 events/s | 127,420 events/s (one run) |
+| Full scan (every rule, every event), five runs | 46,912 – 80,771 events/s | 75,298 events/s |
+| Soundness | ✅ prefilter match set == full-scan match set on all 20,000 events, every run | ✅ |
+
+**What moved and what did not.** The floor fell twelve-fold: 1,404 of the
+library's 1,452 regex conditions now yield a sound literal set, and
+`tests/prefilter-reads-literals-inside-groups.test.ts` checks every one of them
+against the benign corpus, the attack scenarios and each set member — 3,870,398
+regex-versus-line checks, none unsound — on every CI run, while ratcheting the
+floor against `tests/fixtures/prefilter-floor-baseline.json` so it only shrinks.
+Throughput on THIS bench did not move outside the box's run-to-run noise (the
+full-scan column alone spans 47k–81k across five back-to-back runs): the bench
+corpus is attack-heavy by design, so its lines carry the literals of the rules
+they are built to trigger and those rules are candidates either way. The gain is
+on routine traffic, where an event now meets the 28 floor rules plus its own few
+literal matches instead of 333. The benign-corpus bench (§6, 105,100 clean events)
+still reports 0.00 % false positives after the change; its wall time did not
+move either, because that bench is bound by writing its corpus to the database,
+not by rule evaluation.
+
+The 28 that remain are literal-less by construction — character-class patterns
+(DGA labels, card numbers), two-letter alternatives (`OR|AND`), a `$` or `{`
+that is too short on its own — and are the content-side work left.
 
 ## 5. Detection latency — event arrival to alert queryable
 
@@ -596,3 +616,47 @@ That run is the one that measured the 1,000/min tenant quota refusing 60–82 % 
 requests and changed the default (section 8). Its wait-event sampler also recorded that the
 gamification credit held a connection idle-in-transaction during ~30 % of saturation
 samples, and that posting a case activity read the whole timeline to return one row.
+
+## 10. Threshold rules under a many-key burst — the streaming engine against the recount
+
+```bash
+DATABASE_URL=… npx tsx tools/bench-threshold-burst.ts 5000 5      # 5,000 source IPs × 5 events
+DATABASE_URL=… npx tsx tools/bench-threshold-burst.ts 1000 50     # 1,000 source IPs × 50 events
+THRESHOLD_ENGINE=waiters DATABASE_URL=… npx tsx tools/bench-threshold-burst.ts 5000 5
+```
+
+One threshold rule — "5 matching events from one source IP in 5 minutes" — and
+`keys` distinct IPs that each send exactly that many events, written to
+`security_logs` and correlated as drained rows, unpaced. Every key must fire
+exactly once. Measured 2026-11-03 on the environment above (PostgreSQL on the
+same box, `max_connections` 300).
+
+| Shape | Engine | Every key fired | Keys lost | Alert latency p50 / p95 (alert row − key's last event) | Engine's own view |
+|---|---|---|---:|---|---|
+| 1,000 × 5 | streaming | yes | 0 | 3.1 s / 5.0 s | 6 flushes, max flush lag 240 ms |
+| 1,000 × 5 | recount (`THRESHOLD_ENGINE=waiters`) | yes, 5.6 s after the feed | 0 | 3.4 s / 5.4 s | 0 dropped, 0 deferred |
+| **5,000 × 5** | **streaming** | **yes** | **0** | 18.5 s / 33.8 s | 26 flushes, **max flush lag 252 ms** |
+| **5,000 × 5** | recount | **no — 3,178 of 5,000 in 300 s** | **1,822** | 33.5 s / 65.6 s | **1,821 DETECTION LOST**, 2,000 deferred |
+| 1,000 × 50 | streaming | yes | 0 | 3.1 s / 4.3 s | 52 flushes, max flush lag 249 ms |
+| 1,000 × 50 | recount | yes, 4.8 s after the feed | 0 | 5.3 s / 6.0 s | 0 dropped |
+
+**What changed.** The recount evaluated each (rule, group) key by re-reading
+the window from `security_logs` (up to 20,000 rows) and re-running the rule,
+twelve at a time, with 1,000 keys allowed to wait per tenant; past that a key
+was deferred and, when the deferral budget filled too, declared lost. At 5,000
+keys that budget is what the table shows. The streaming engine
+(`server/thresholdCounters.ts`) counts each match into an event-time bucket in
+PostgreSQL, flushes every pending key in one statement and reads every touched
+key's window in one more, so its work is proportional to distinct keys per
+flush and `security_logs` is never read; nothing waits and nothing is lost.
+
+**Read the latency column correctly.** The engine decided every crossing
+within one flush interval of the feed (the "max flush lag" column, ~250 ms).
+The seconds in the latency column are **alert creation**: each crossing becomes
+an alert row plus its offense, about 15 ms each, through a bounded queue of 8
+(`THRESHOLD_FIRE_CONCURRENCY`), so 5,000 simultaneous crossings take ~35 s to
+all have a row. That is throughput of the alert path, not of detection, and a
+5,000-alert burst from one rule is the case offense stitching exists for.
+
+**The recount is still there** behind `THRESHOLD_ENGINE=waiters` for one
+release; its scheduler, bounds and dirty-recount obligations are unchanged.

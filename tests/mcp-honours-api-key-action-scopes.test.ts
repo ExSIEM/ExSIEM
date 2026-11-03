@@ -148,6 +148,14 @@ async function main() {
   const { CAPABILITY_API_KEY_SCOPES } = await import("../server/lib/agentCapabilityScopes");
   ok(SIDE_EFFECT_CAPABILITIES.every((c) => Array.isArray(CAPABILITY_API_KEY_SCOPES[c]) && CAPABILITY_API_KEY_SCOPES[c].length > 0),
     "every side-effecting capability has an API-key scope requirement");
+  {
+    // agent_live_query (added after the audit) is the REST POST /api/agents/:id/queries:
+    // only manage:config is both an /api/agents scope and write-capable.
+    const { apiKeyScopesPermitCapability } = await import("../server/lib/agentCapabilityScopes");
+    ok(apiKeyScopesPermitCapability("agent_live_query", ["manage:config"]), "positive: manage:config key → agent_live_query permitted");
+    ok(!apiKeyScopesPermitCapability("agent_live_query", ["read:agents"]) && !apiKeyScopesPermitCapability("agent_live_query", ["use:ai", "respond:actions"]),
+      "read:agents alone, or use:ai + respond:actions → agent_live_query refused");
+  }
   const all = { grantedActions: [...SIDE_EFFECT_CAPABILITIES] };
   ok(resolveGrantedCapabilities(all, "admin", ["use:ai"]).granted.length === 0, "use:ai key + admin role → nothing granted");
   ok(resolveGrantedCapabilities(all, "admin", ["write:offenses"]).granted.join() === "create_ticket", "write:offenses → create_ticket only");

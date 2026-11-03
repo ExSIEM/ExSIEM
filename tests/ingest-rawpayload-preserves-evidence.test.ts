@@ -115,8 +115,8 @@ const ingestBody = routesSrc.slice(ingestIdx, ingestIdx + 6000);
 
 ok(ingestBody.includes('const rawBody = (req as any).rawBody;'), "reads req.rawBody");
 ok(
-  /const rawItems: any\[\] = Array\.isArray\(rawBody\) \? rawBody : rawBody !== undefined \? \[rawBody\] : \[\];/.test(ingestBody),
-  "normalizes req.rawBody into an array the same way `items` is derived from req.body (array body vs. single-object body)",
+  /const rawItems: any\[\] = rawBody !== undefined \? ingestItems\(rawBody\) : \[\];/.test(ingestBody) && /const items = ingestItems\(body\);/.test(ingestBody),
+  "normalizes req.rawBody into an array the same way `items` is derived from req.body (both through ingestItems: array, single record, or a logs/events/records envelope)",
 );
 ok(
   ingestBody.includes('const rawAvailable = rawItems.length === items.length;'),

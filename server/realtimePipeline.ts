@@ -43,6 +43,7 @@ import { correlationRules, alerts, offenses, iocEntries, aiInsights as aiInsight
 import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
 import { eq, and, desc, sql, inArray, or, isNotNull, ne } from "drizzle-orm";
 import { createChildLogger } from "./logger";
+import { recordThresholdHit, startThresholdCounters, streamingThresholdsEnabled, wireThresholdCounters, type ThresholdEngineHooks } from "./thresholdCounters";
 import { ClusterRateLimiter } from "./clusterRateLimiter";
 import { getSuppressionRules, shouldSuppress, recordSuppressionHit, recordRuleSuppressionHit, buildSuppressionAlert } from "./suppressionEngine";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
@@ -750,6 +751,49 @@ let rulesLastRefreshed = 0;
 let rulesRefreshInProgress = false;
 const RULES_REFRESH_INTERVAL = 120_000;
 
+// A rule is live within RULES_CHANGE_POLL_MS of landing in the table — on every
+// worker and node — without waiting out RULES_REFRESH_INTERVAL. Each poll is one
+// tiny aggregate (count + newest insert/update) compared with the fingerprint
+// the cache was loaded from; only a change pays for a full reload. Found on
+// 2026-11-03 by the ingest-conformance lane: a fresh install latched "ready" on
+// the 73 cloud/AI-pack rules, the 1,249-rule main library landed two seconds
+// later, and the brute-force rules it carried stayed invisible for the full
+// 120 s — longer than the lane, or an analyst trying a new rule, waits.
+const RULES_CHANGE_POLL_MS = 10_000;
+let rulesFingerprint = "";
+let rulesChangePollInProgress = false;
+
+/** Count + newest insert/update over the rules the cache loads. Cheap enough to run every 10 s. */
+async function readRulesFingerprint(): Promise<string> {
+  const r = await pool.query(
+    `SELECT count(*)::int AS n, coalesce(max(created_at), 'epoch')::text AS c, coalesce(max(updated_at), 'epoch')::text AS u
+       FROM correlation_rules WHERE is_enabled = true AND tenant_id IS NOT NULL AND tenant_id <> ''`,
+  );
+  const row = r.rows[0] ?? {};
+  return `${row.n ?? 0}|${row.c ?? ""}|${row.u ?? ""}`;
+}
+
+/**
+ * Reload the rule cache only if the table changed since it was loaded. Returns
+ * true when a reload ran. The seeders call it the moment their rows land, so
+ * the seeding worker is live immediately; the poll covers every other writer
+ * (UI, Sigma import, propagation, psql) and every other worker.
+ */
+export async function refreshRulesIfChanged(): Promise<boolean> {
+  if (rulesChangePollInProgress || rulesRefreshInProgress) return false;
+  rulesChangePollInProgress = true;
+  try {
+    const now = await readRulesFingerprint();
+    if (now === rulesFingerprint) return false;
+    await refreshCorrelationRules();
+    return true;
+  } finally {
+    rulesChangePollInProgress = false;
+  }
+}
+export function _compiledRuleIdsForTests(): string[] { return compiledRules.map((r) => r.id); }
+export function _compiledRuleForTests(id: string): CompiledRule | undefined { return compiledRules.find((r) => r.id === id); }
+
 // F-001: the correlation cache starts EMPTY and both evaluation paths early-return
 // when it's empty, so telemetry ingested before the built-in rules are seeded +
 // loaded is persisted but never correlated (a fresh-install detection blind
@@ -1373,6 +1417,7 @@ const SECURITY_LOG_COLUMN_MAP: Record<string, string> = {
 
 async function refreshCorrelationRules(): Promise<void> {
   try {
+    const fingerprintBefore = await readRulesFingerprint().catch(() => "");
     // Exclude BOTH NULL and empty-string tenants: a rule with tenant_id = ''
     // would otherwise be loaded and (because the `rule.tenantId && …` guards
     // short-circuit on a falsy value) evaluated against EVERY tenant's log
@@ -1588,6 +1633,7 @@ async function refreshCorrelationRules(): Promise<void> {
     rulesAlwaysEvaluate = nextAlways;
     rulesAlwaysEvaluateByTenant = nextAlwaysByTenant;
     rulesLastRefreshed = Date.now();
+    rulesFingerprint = fingerprintBefore;
     // F-001: mark the node ready for detection once at least one rule is loaded.
     // Latches true — a later transient empty load won't un-ready a live node.
     if (usableRules.length > 0 && readyLatchAllowed()) rulesReady = true;
@@ -2720,7 +2766,6 @@ async function fetchThresholdCandidates(tenantId: string, start: Date, end: Date
 // Exported for the detection end-to-end regression test (tests/detection-e2e.test.ts).
 export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promise<void> {
   const tenantId = log.tenantId || "";
-  const windowStart = new Date(Date.now() - rule.timeWindowMs);
   // The COUNT window is anchored to the triggering log's own EVENT time, not wall
   // clock. security_logs.timestamp is SOURCE event time, so a batch that arrives
   // late (ingestion lag / backpressure, spool replay, backfill) or a source that
@@ -2864,6 +2909,27 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
   }
   // Feed the accurate in-memory decision into the atomic fire gate below. Single-
   // event rules (skipCountGate) already confirmed THIS event matches → TRUE.
+  await fireThresholdGroup(rule, log, groupVal, evtAnchorMs, { thresholdMet, skipCountGate, usePerGroup, contributingLogIds: skipCountGate ? undefined : survivorIds });
+}
+
+/**
+ * The firing half of a threshold check — the cooldown gates, the rule's
+ * trigger stamp and the alert — shared by the window recount above and the
+ * streaming counters (server/thresholdCounters.ts), which arrive here having
+ * already established that the window count crossed the threshold.
+ */
+export async function fireThresholdGroup(
+  rule: CompiledRule, log: BatchLogEntry, groupVal: string, evtAnchorMs: number,
+  opts: { thresholdMet: boolean; skipCountGate: boolean; usePerGroup: boolean; contributingLogIds: string[] | undefined },
+): Promise<void> {
+  const tenantId = log.tenantId || "";
+  const windowStart = new Date(Date.now() - rule.timeWindowMs);
+  const simulated = isSimulatedTrigger(log);
+  const inherited = (rule.tenantId || "") !== tenantId;
+  const cooldownKeyOf = (groupValue: string) => inherited ? `${tenantId}\u0000${groupValue}` : groupValue;
+  const { thresholdMet, skipCountGate, contributingLogIds } = opts;
+  let usePerGroup = opts.usePerGroup;
+  if (usePerGroup && groupVal && !simulated && isGroupOnCooldown(rule.id, cooldownKeyOf(groupVal), rule.timeWindowMs, evtAnchorMs)) return;
   const countGate = skipCountGate ? sql`TRUE` : (thresholdMet ? sql`TRUE` : sql`FALSE`);
   // Rule-level cooldown (non-grouped rules) and the last_triggered stamp (both
   // branches): production triggers keep both; a drill is exempt from both, so a
@@ -2941,7 +3007,6 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
     // fell in the trigger's group), not a loose re-query. This is precise (no
     // unrelated rows) and complete (no silent 500-row truncation). Single-event rules
     // (skipCountGate) carry only their one trigger log.
-    const contributingLogIds: string[] | undefined = skipCountGate ? undefined : survivorIds;
     await createAlertFromRule(rule, log, groupVal, contributingLogIds);
   }
 }
@@ -4005,6 +4070,7 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
   // then fire all threshold checks in parallel so no rule waits for another.
   if (compiledRules.length > 0) {
     const ruleMatches: Array<{ rule: CompiledRule; log: BatchLogEntry }> = [];
+    let streamedHits = 0;
     let _ruleLoopN = 0;
     for (const log of batch) {
       // Hand the event loop back every few ms so HTTP requests are not queued
@@ -4036,10 +4102,15 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       for (const rule of candidates) {
         if (!ruleAppliesTo(rule, log.tenantId)) continue; // strict: empty-tenant rule ≠ all tenants; a propagated rule's children too
         if (rule.match ? rule.match(log, lcBatch) : evaluateRule(log, rule)) {
+          // Streaming engine: a threshold rule's match is one in-memory increment,
+          // flushed in bulk — never a per-key recount of security_logs. Every
+          // matching event counts (no per-batch collapse to the latest one).
+          if (streamingThresholdsEnabled() && (rule.threshold ?? 1) > 1) { recordThresholdHit(rule, log); streamedHits++; continue; }
           ruleMatches.push({ rule, log });
         }
       }
     }
+    if (streamedHits > 0) pipelineStats.correlationMatches += streamedHits;
     if (ruleMatches.length > 0) {
       pipelineStats.correlationMatches += ruleMatches.length;
       // Collapse matches to ONE threshold check per (rule, group) per batch.
@@ -5083,9 +5154,27 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
 // against every rule TWICE (duplicate alerts) and orphan the first timers.
 let _pipelineStarted = false;
 
+/** What the streaming threshold engine needs from this module (see server/thresholdCounters.ts). */
+export function thresholdEngineHooks(): ThresholdEngineHooks {
+  return {
+    fire: (rule, log, groupVal, contributingLogIds, evtAnchorMs) =>
+      fireThresholdGroup(rule, log, groupVal, evtAnchorMs, { thresholdMet: true, skipCountGate: false, usePerGroup: !!rule.groupByField, contributingLogIds }),
+    resolveGroupKey,
+    resolveEntryField,
+    isSimulated: isSimulatedTrigger,
+    maxWindowMs: () => compiledRules.reduce((m, r) => ((r.threshold ?? 1) > 1 && r.timeWindowMs > m ? r.timeWindowMs : m), 0),
+  };
+}
+// Wired at LOAD, not at start: every process that can correlate — a cluster
+// worker that never calls startRealtimePipeline(), the queue drain, a test —
+// must count threshold hits. The 2026-11-03 conformance lane found a brute-force
+// burst stored, matched and dropped because the wiring sat inside the start.
+wireThresholdCounters(thresholdEngineHooks());
+
 export function startRealtimePipeline(): void {
   if (_pipelineStarted) return;
   _pipelineStarted = true;
+  startThresholdCounters(thresholdEngineHooks());
   // Ensure the expression index that keeps grouped threshold checks off a
   // full-window scan (see ensureThresholdIndexes). Fire-and-forget: CONCURRENTLY
   // never blocks ingest, and detection works (just slower) until it lands.
@@ -5117,6 +5206,12 @@ export function startRealtimePipeline(): void {
     refreshCorrelationRules().catch(err => plog.warn(`Rule refresh failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
   }, RULES_REFRESH_INTERVAL);
   ruleRefreshTimer.unref();
+
+  // A changed rule table reloads the cache within RULES_CHANGE_POLL_MS.
+  const rulesChangeTimer = setInterval(() => {
+    refreshRulesIfChanged().catch(err => plog.debug(`Rule change poll failed: ${(err as any)?.message ?? String(err)}`));
+  }, RULES_CHANGE_POLL_MS);
+  rulesChangeTimer.unref();
 
   // Periodically clean up stale rule counters (every 60s)
   const cleanupTimer = setInterval(() => {

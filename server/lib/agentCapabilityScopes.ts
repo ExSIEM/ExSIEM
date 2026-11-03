@@ -14,7 +14,10 @@
  *     respond:actions or manage:soar;
  *   • drafting a playbook is authoring — manage:soar (respond:actions may
  *     trigger a playbook but never author one);
- *   • opening a ticket creates an offense — write:offenses.
+ *   • opening a ticket creates an offense — write:offenses;
+ *   • an agent live query is POST /api/agents/:id/queries, which a key reaches
+ *     only with an /api/agents read scope (read:agents | manage:config) AND a
+ *     write-capable scope — manage:config is the one scope that is both.
  * A use:ai / manage:ai key reaches the AI endpoints; it does not by itself carry
  * the authority to act. A capability missing from this table is refused to
  * every restricted key (fail closed).
@@ -25,6 +28,7 @@ export const CAPABILITY_API_KEY_SCOPES: Readonly<Record<string, readonly string[
   run_playbook: ["respond:actions", "manage:soar"],
   draft_response_playbook: ["manage:soar"],
   create_ticket: ["write:offenses"],
+  agent_live_query: ["manage:config"],
 };
 
 /**

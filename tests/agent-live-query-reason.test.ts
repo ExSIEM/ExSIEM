@@ -22,6 +22,8 @@ import { dirname } from "path";
 // The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
 // handlers this file pins can move to a split module without warning.
 import { readRouteSource } from "./_route-source";
+import { readFileSync } from "fs";
+import { join } from "path";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 let passed = 0, failed = 0;
@@ -51,11 +53,15 @@ const broadcast = routes.slice(
   routes.indexOf('app.post("/api/agents/queries/broadcast"') + 6500);
 ok(/const \{ queryType, params, target, reason, ttlSecs \} = req\.body/.test(broadcast),
   "broadcast handler destructures `reason` from the body");
-ok(/typeof reason !== "string" \|\| reason\.trim\(\)\.length < 3/.test(broadcast) &&
-   /A reason \(min 3 chars\) is required for audit\./.test(broadcast),
-  "broadcast handler rejects a missing/short reason (min 3 chars)");
-ok(/batchId: batch\.id, totalTargets: targets\.length, mode, requestedBy: userId, reason: auditReason/.test(routes),
-  "broadcast records the reason to the audit activity/batch metadata");
+// The fan-out itself lives in server/agentQueryPacks.ts (fanOutAgentQuery), shared
+// with the scheduled query packs: the route hands `reason` over, and the gate and
+// the audit record are enforced there for every caller.
+const fanOut = readFileSync(join(__dirname, "..", "server", "agentQueryPacks.ts"), "utf8");
+ok(/await fanOutAgentQuery\(\{[\s\S]{0,300}\breason\b/.test(broadcast) &&
+   /const reason = typeof opts\.reason === "string" \? opts\.reason\.trim\(\) : "";\s*if \(reason\.length < 3\) return \{ ok: false, status: 400, message: "A reason \(min 3 chars\) is required for audit\." \}/.test(fanOut),
+  "broadcast handler hands `reason` to fanOutAgentQuery, which rejects a missing/short reason (min 3 chars)");
+ok(/batchId: batch\.id, totalTargets: targets\.length, mode, requestedBy: userId, reason: auditReason/.test(fanOut),
+  "fanOutAgentQuery records the reason to the audit activity/batch metadata");
 
 console.log("\n=== logic: the reason gate's decision (pure mirror) ===");
 // 400 iff reason is not a string or trims to < 3 chars; else accepted.

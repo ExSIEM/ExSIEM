@@ -167,6 +167,8 @@ const PLAYBOOK_PAGE = 50;
 const actionTypes = [
   { value: "block_ip", label: "Block IP Address", icon: Shield },
   { value: "isolate_host", label: "Isolate Host", icon: Network },
+  { value: "kill_process", label: "Kill Process (host agent)", icon: CircleSlash },
+  { value: "agent_query", label: "Ask the Host (agent live query)", icon: Search },
   { value: "send_notification", label: "Send Notification", icon: Mail },
   { value: "create_ticket", label: "Create Ticket", icon: Bell },
   { value: "run_script", label: "Run Script", icon: Code },
@@ -779,6 +781,64 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                 </div>
               )}
 
+              {selectedStep.actionType === "kill_process" && (
+                <>
+                  <div className="space-y-2">
+                    <Label className="text-xs text-muted-foreground">Hostname / IP (blank = the trigger's host)</Label>
+                    <Input placeholder="e.g. {{triggerData.hostname}}" value={(selectedStep.actionConfig?.hostname as string) ?? ""}
+                      onChange={(e) => updateStep({ ...selectedStep, actionConfig: { ...selectedStep.actionConfig, hostname: e.target.value } })} className="text-sm" />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-2">
+                      <Label className="text-xs text-muted-foreground">Process name</Label>
+                      <Input placeholder="e.g. ncat or {{triggerData.processName}}" value={(selectedStep.actionConfig?.processName as string) ?? ""}
+                        onChange={(e) => updateStep({ ...selectedStep, actionConfig: { ...selectedStep.actionConfig, processName: e.target.value } })} className="text-sm" />
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs text-muted-foreground">PID (wins over the name)</Label>
+                      <Input placeholder="e.g. {{triggerData.pid}}" value={(selectedStep.actionConfig?.pid as string) ?? ""}
+                        onChange={(e) => updateStep({ ...selectedStep, actionConfig: { ...selectedStep.actionConfig, pid: e.target.value } })} className="text-sm" />
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">Queued for the host's live agent as a signed, time-limited action with this run as the audit reason. Protected targets are refused; without a covering agent the step fails unless allowManualFallback is set.</p>
+                </>
+              )}
+
+              {selectedStep.actionType === "agent_query" && (
+                <>
+                  <div className="space-y-2">
+                    <Label className="text-xs text-muted-foreground">Hostname / IP (blank = the trigger's host)</Label>
+                    <Input placeholder="e.g. {{triggerData.hostname}}" value={(selectedStep.actionConfig?.hostname as string) ?? ""}
+                      onChange={(e) => updateStep({ ...selectedStep, actionConfig: { ...selectedStep.actionConfig, hostname: e.target.value } })} className="text-sm" />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-2">
+                      <Label className="text-xs text-muted-foreground">Question</Label>
+                      <Select value={(selectedStep.actionConfig?.queryType as string) ?? "processes"}
+                        onValueChange={(v) => updateStep({ ...selectedStep, actionConfig: { ...selectedStep.actionConfig, queryType: v } })}>
+                        <SelectTrigger className="text-sm"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {[["processes", "Running processes"], ["connections", "Network connections"], ["listening_ports", "Listening ports"], ["users", "Local users"], ["kernel_modules", "Kernel modules"], ["installed_package", "Installed package {name}"], ["service_status", "Service status {name}"], ["file", "File {path}"], ["find_file", "Find files {dir, namePattern}"]].map(([v, l]) => (
+                            <SelectItem key={v} value={v}>{l}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs text-muted-foreground">Wait for the answer (seconds, 0 = don't)</Label>
+                      <Input type="number" min={0} max={300} value={(selectedStep.actionConfig?.waitSecs as number | string) ?? 30}
+                        onChange={(e) => updateStep({ ...selectedStep, actionConfig: { ...selectedStep.actionConfig, waitSecs: e.target.value === "" ? undefined : Number(e.target.value) } })} className="text-sm" />
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-xs text-muted-foreground">Parameters (JSON, for the questions that take one)</Label>
+                    <Input placeholder={'e.g. {"path": "/etc/passwd"}'} value={typeof selectedStep.actionConfig?.params === "string" ? selectedStep.actionConfig.params : selectedStep.actionConfig?.params ? JSON.stringify(selectedStep.actionConfig.params) : ""}
+                      onChange={(e) => { let v: unknown = e.target.value; try { v = e.target.value ? JSON.parse(e.target.value) : undefined; } catch { /* keep the text until it parses */ } updateStep({ ...selectedStep, actionConfig: { ...selectedStep.actionConfig, params: v } }); }} className="text-sm" />
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">The answer is in this step's output ({"{{step_N_output.rows}}"}) for a condition, an AI triage or a case note; without waiting it lands on the Fleet Query page.</p>
+                </>
+              )}
+
               {selectedStep.actionType === "ai_triage" && (
                 <>
                   <div className="space-y-2">
@@ -898,7 +958,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                   <div className="space-y-2">
                     <Label className="text-xs text-muted-foreground">Grant the agent the power to</Label>
                     <div className="grid grid-cols-1 gap-1 text-sm">
-                      {["create_ticket", "draft_response_playbook", "block_ip", "isolate_host", "run_playbook"].map((cap) => {
+                      {["create_ticket", "draft_response_playbook", "block_ip", "isolate_host", "agent_live_query", "run_playbook"].map((cap) => {
                         const current: string[] = Array.isArray(selectedStep.actionConfig?.grant) ? (selectedStep.actionConfig.grant as string[]) : [];
                         const on = current.includes(cap);
                         return (

@@ -82,11 +82,11 @@ export type PgConnectable = {
   connect: () => Promise<{ query: (q: string, p?: any[]) => Promise<any>; release: (err?: any) => void }>;
 };
 
-export async function runSerializedDdl(statements: readonly string[], pool: PgConnectable = copyPool): Promise<void> {
+export async function runSerializedDdl(statements: readonly string[], pool: PgConnectable = copyPool, lockKey: string = INGEST_QUEUE_DDL_LOCK): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [INGEST_QUEUE_DDL_LOCK]);
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [lockKey]);
     for (const statement of statements) await client.query(statement);
     await client.query("COMMIT");
   } catch (err) {

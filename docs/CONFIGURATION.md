@@ -397,7 +397,7 @@ Kafka offsets on the Go lane are committed **only after the rows up to them are 
 | `LOCAL_AI_ENDPOINTS` | *(unset)* | Comma-separated extra endpoints local AI discovery scans besides the well-known local ports. |
 | `AI_ALLOWED_LOCAL_HOSTS` | *(unset)* | Comma-separated hostnames trusted as local AI endpoints by exact match. Only loopback literals (`localhost`, `127.x`, `::1`) are trusted on their own; a private-network AI host must be listed here or its endpoint is refused as a rebinding risk. |
 | `EXSIEM_MCP` | `on` | Whether this server answers as a [Model Context Protocol](https://modelcontextprotocol.io) server at `POST /api/mcp` for external AI clients: an ExSIEM API key as the bearer token, analysts and above, a scoped key needing `use:ai`; the AI investigator's read-only actions as tools, plus `exsiem_agent_run` (an agent on the model this tenant assigned to `agent_run`) and `exsiem_rate_run`. `off` closes the endpoint. |
-| `EXSIEM_MCP_SIDE_EFFECTS` | `off` | Whether the MCP endpoint also offers the investigator's side-effecting actions (`block_ip`, `isolate_host`, `create_ticket`, `run_playbook`) to **admin** keys — narrowed, for a key with an explicit scope list, to the actions its scopes cover (`respond:actions`/`manage:soar` for containment and `run_playbook`, `manage:soar` for `draft_response_playbook`, `write:offenses` for `create_ticket`; `use:ai` alone acts on nothing). Off, every MCP tool only reads and `exsiem_agent_run` runs read-only agents. On, each such call is resolved against the role, verified through the Agent Identity Service and recorded with signed provenance — the path an `ai_agent` playbook step takes. |
+| `EXSIEM_MCP_SIDE_EFFECTS` | `off` | Whether the MCP endpoint also offers the investigator's side-effecting actions (`block_ip`, `isolate_host`, `agent_live_query`, `create_ticket`, `run_playbook`) to **admin** keys — narrowed, for a key with an explicit scope list, to the actions its scopes cover (`respond:actions`/`manage:soar` for containment and `run_playbook`, `manage:soar` for `draft_response_playbook`, `write:offenses` for `create_ticket`, `manage:config` for `agent_live_query`; `use:ai` alone acts on nothing). Off, every MCP tool only reads and `exsiem_agent_run` runs read-only agents. On, each such call is resolved against the role, verified through the Agent Identity Service and recorded with signed provenance — the path an `ai_agent` playbook step takes. |
 
 **AI models are also configurable via the UI** (Settings → AI Models). The UI config is stored in the database and takes precedence over environment variables for model-specific settings. The endpoint shapes the console presets write all work for the Test button and for inference alike: Anthropic `https://api.anthropic.com/v1/messages` (native SDK), Google `…/v1beta/models` (mapped to Gemini's OpenAI-compatible `…/v1beta/openai/`), Ollama `http://host:11434/api/chat`, `http://host:11434` or `http://host:11434/v1` (all mean the OpenAI-compatible `/v1`), an OpenAI-compatible `…/v1` or `…/v1/chat/completions`, and an Azure deployment URL with its `api-version` query. A gateway of your own is used as written.
 
@@ -489,7 +489,43 @@ fire must not sit in the UI reporting coverage it does not provide.
 |---|---|---|
 | `CORRELATION_REGEX_BUDGET_MS` | `25` | CPU budget for one pattern's adversarial battery. Because the limit is enforced by **measuring**, it is relative to the machine: a pattern that clears it on an idle host can exceed it on a loaded one, and the cost of compiling every rule at boot (each worker, alongside seeding) is exactly when that happens. If you see `Correlation rule … DISABLED: … refused by the regex safety gate` for rules that used to work, raising this to `50`–`75` restores them without a code change; the shape gate still refuses the exponential class independently. Shipped patterns are held to 16% of the default by `tests/correlation-regex-execution-budget.test.ts`, so on a current build no shipped rule should need this. Minimum 1. |
 
+## Streaming threshold engine
+
+A threshold rule ("5 failed logins from one IP in 5 minutes") is evaluated from
+**event-time bucket counters kept in PostgreSQL**, not by re-reading the window
+from `security_logs`. A matching event is one in-memory increment; every
+`THRESHOLD_FLUSH_MS` one flush writes all pending buckets with one upsert, reads
+the window sum for every key touched since the last flush with one query, and
+hands the keys that crossed their threshold to the same cooldown / trigger-stamp
+/ alert path the recount used. Cost per flush is proportional to the distinct
+keys touched, never to events, and a burst of thousands of distinct users or
+source IPs — the shape that filled the waiter scheduler on 2026-11-01 — is one
+flush. The counters live in the shared database, so a cluster's nodes count
+together, a count survives a restart, and the per-group cooldown
+(`threshold_fired`) is cluster-wide. Windows are measured in buckets of
+`THRESHOLD_BUCKET_MS`, so a count may include up to one bucket older than the
+exact window. A rule edited mid-window keeps the counts its old conditions
+produced until they age out. `GET /api/system/gate-stats` is unchanged; the
+engine's counters are in `getThresholdCounterStats()` (see
+`server/thresholdCounters.ts`).
+
+| Variable | Default | Description |
+|---|---|---|
+| `THRESHOLD_ENGINE` | `streaming` | `waiters` restores the per-key window recount and the scheduler below for one release. Anything else is the streaming engine. |
+| `THRESHOLD_BUCKET_MS` | `10000` | Width of one event-time bucket (ms, minimum 1000). Smaller buckets measure the window more exactly and keep more rows. |
+| `THRESHOLD_FLUSH_MS` | `200` | How long hits accumulate before a flush (ms, minimum 10). Adds up to this much to detection latency. |
+| `THRESHOLD_FLUSH_KEYS` | `2000` | Pending distinct keys that trigger a flush before the interval elapses. |
+| `THRESHOLD_PENDING_MAX` | `200000` | Pending keys held while the database is unreachable. Past this, hits are dropped, counted in `lostTotal` and logged as DETECTION LOST. |
+| `THRESHOLD_FIRE_CONCURRENCY` | `8` | Crossings that create their alert at once. Alert creation (~15 ms each) runs off the flush, so one flush never waits for it. |
+| `THRESHOLD_FIRE_QUEUE_MAX` | `50000` | Crossings that may wait to fire. Past this, a crossing is dropped, counted in `fireQueueDropped` and logged as DETECTION LOST. |
+| `THRESHOLD_RECENT_IDS_PER_BUCKET` | `32` | Event ids kept per bucket as alert evidence (`source_log_ids`). |
+| `THRESHOLD_CONTRIBUTING_IDS_MAX` | `200` | Event ids an alert carries at most, newest buckets first. |
+| `THRESHOLD_RETENTION_SWEEP_MS` | `60000` | How often buckets, distinct members and firing marks older than every loaded window are deleted. Any node runs it; it is index-backed and cheap. |
+
 ## Correlation threshold scheduler
+
+This scheduler is the recount path, used when `THRESHOLD_ENGINE=waiters`.
+
 
 Every correlation match schedules a threshold check — a bounded database
 recount of the rule's window for that rule/group key. At most 12 checks run at
@@ -1732,6 +1768,25 @@ Ed25519 signature against the server public key they pin as `serverSigningKey`
 given to agents as `UPDATE_VERIFY_TOKEN`, is an optional extra HMAC check. An
 agent with no key pinned yet refuses unsigned delivery unless the operator has
 locally set `allowUnsignedUpgrade`.
+
+## Agent query packs
+
+A query pack is a recurring live query — "every 15 minutes, ask every agent in
+the Servers group for its listening ports" — fanned out by the server on its
+interval through the same signed per-agent query the broadcast creates, so the
+agent runtime is unchanged and `enableLiveQuery` must be on for the targets.
+The server keeps one snapshot per (pack, agent) of the last answer's row
+identities and turns the **difference** between answers — a new listening port,
+a new local user, a package that appeared, a service that stopped — into
+security events (category `agent_query_pack`) through the same gate every
+collector uses, so rules, searches and dashboards see them. An agent's first
+answer is its baseline and emits nothing. Managed at `/api/agent-query-packs`
+(see docs/API.md) and on the Agent Hub.
+
+| Variable | Default | Description |
+|---|---|---|
+| `AGENT_QUERY_PACK_TICK_MS` | `30000` | How often the scheduler (one node of a cluster) looks for packs whose interval has elapsed. Minimum 5000. |
+| `AGENT_QUERY_PACK_MAX_EVENTS` | `500` | Changes one answer may turn into events; beyond this the rest is counted and logged, not emitted. Minimum 10. |
 
 ## Realtime file integrity (agent)
 

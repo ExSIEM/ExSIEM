@@ -2494,7 +2494,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
     }
 
     const [rule] = await db.update(correlationRules)
-      .set(updateFields)
+      .set({ ...updateFields, updatedAt: new Date() })
       .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
       .returning();
 

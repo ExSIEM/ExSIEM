@@ -44,7 +44,7 @@ import { startCloudTrailPollers, stopCloudTrailPollers } from "./cloudTrailPolle
 import { startAzureCollectors, stopAzureCollectors } from "./azureEventHub";
 import { batchLogWriter } from "./batchLogWriter";
 import { aiResourceManager } from "./aiResourceManager";
-import { startRealtimePipeline, ensureRulesLoaded, getNotificationsSuppressed, getPipelineStats, setRuleContentGate, refreshCorrelationRulesNow } from "./realtimePipeline";
+import { startRealtimePipeline, ensureRulesLoaded, refreshRulesIfChanged, getNotificationsSuppressed, getPipelineStats, setRuleContentGate, refreshCorrelationRulesNow } from "./realtimePipeline";
 import { seedOutOfBoxRules, shippedRuleContentSettled } from "./outOfBoxRules";
 import { seedDefaultGateRules } from "./defaultGateRules";
 import { seedOutOfBoxAgentDetectionRules } from "./outOfBoxAgentRules";
@@ -87,6 +87,7 @@ import { startCustomParserRefresh, tryCustomParsers, isBuiltInOverridden } from 
 import { setCustomParserHook } from "./logParsers";
 import { startCausalityEngine } from "./causalityEngine";
 import { startThreatIntelHub } from "./threatIntelHub";
+import { startAgentQueryPackScheduler } from "./agentQueryPacks";
 import { startDetectionContentHub } from "./detectionContentHub";
 import { registerDetectionContentRoutes } from "./detectionContentRoutes";
 import { db, warmupPool, withStartupDdlLock } from "./db";
@@ -264,10 +265,12 @@ async function stopSingletonEngines(): Promise<void> {
   ]);
 
   const auditSeal = await mod("./auditSeal");
+  const queryPacks = await mod("./agentQueryPacks");
   const stops: Array<[string, () => void]> = [
     // A demoted ex-leader must stop sealing, or it and the new leader both read
     // the same watermark and mint two checkpoints over overlapping ranges.
     ["auditSealer",          () => auditSeal.stopAuditSealer?.()],
+    ["agentQueryPacks",      () => queryPacks.stopAgentQueryPackScheduler?.()],
     ["enrichmentWorker",     () => enrichment.stopEnrichmentWorker?.()],
     // system_metrics rows are INSERTed on a timer + on every PerformanceMonitor
     // alert with no per-run CAS, so a demoted ex-leader must stop persisting or it
@@ -1238,8 +1241,14 @@ async function startServer(): Promise<void> {
       seedOutOfBoxRules().then(({ seeded, skipped }) => {
         if (seeded > 0) log(`Seeded ${seeded} out-of-box correlation rules`);
         if (skipped > 0) log(`Skipped ${skipped} rules (already exist)`);
-        // Load what was just inserted now, not at the next 120s interval (R04).
-        if (seeded > 0) return refreshCorrelationRulesNow();
+        // Load what was just inserted now, not at the next interval or the
+        // rule-change poll (R04): a forced full refresh, which also records the
+        // new fingerprint, so the seeding worker is live the moment its rows land
+        // and the other workers follow within the pipeline's rule-change poll.
+        // refreshRulesIfChanged() is skipped (returns false) while another
+        // refresh or poll is in flight — one that may have read the table
+        // before these rows landed — so fall back to the forced reload then.
+        if (seeded > 0) return refreshRulesIfChanged().then((ran) => (ran ? undefined : refreshCorrelationRulesNow()));
       }).catch((err: any) => startLog.error(`[Seed] Rule seeding error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
 
       seedOutOfBoxPlaybooks().then(({ seeded, skipped }) => {
@@ -1413,6 +1422,9 @@ async function startServer(): Promise<void> {
       // the purple-team scenario library through the live pipeline and alerts when
       // a previously-firing detection silently breaks. Leader-only singleton.
       _stagger(() => startDetectionValidation());
+
+      // Agent query packs: recurring live queries fanned out on their interval (leader-only; the answers are diffed into events wherever they land)
+      _stagger(() => startAgentQueryPackScheduler());
 
       // Start cloud API poller (pull-based ingestion for cloud_api type sources, 60s cycle)
       _stagger(() => startCloudApiPoller());
@@ -1929,6 +1941,17 @@ async function startServer(): Promise<void> {
         const { flushIocDetectionBumps } = await import("./realtimePipeline");
         await flushIocDetectionBumps();
       } catch (e: any) { log(`IOC counter flush failed: ${e?.message}`); }
+
+      // Threshold-rule matches are counted in memory for up to THRESHOLD_FLUSH_MS
+      // before the streaming engine writes them (server/thresholdCounters.ts). A
+      // clean stop writes the pending buckets, checks the touched keys and lets
+      // any crossing fire, so a planned restart never drops the last events of
+      // a window — the one case a threshold rule cannot afford to lose.
+      try {
+        const { flushThresholdCounters, stopThresholdCounters } = await import("./thresholdCounters");
+        await flushThresholdCounters();
+        stopThresholdCounters();
+      } catch (e: any) { log(`threshold counter flush failed: ${e?.message}`); }
 
       // The host and user names Log Search suggests are collected in memory
       // between 15-second writes (server/observedValues.ts), and the flushAll

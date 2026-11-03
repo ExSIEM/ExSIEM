@@ -341,7 +341,9 @@ const AI_ACTION_RE = /(investigate|\/analyze|\/ask\b|ai-analysis|\/summarize)/i;
 // 1000 endpoints and read back arbitrary paths — fleet-wide recon that scope never granted.
 // Isolating a host is exactly the "active response" boundary, so it is confined to
 // respond:actions; manage:config is accepted as the administrative superset.
-const AGENT_RESPOND_RE = /^\/api\/agents\/(?:[^/]+\/(?:actions|queries)|queries\/broadcast)(?:\/|$)/i;
+// /api/agent-query-packs (create/patch/delete/run) schedules the same fleet-wide
+// live query the broadcast fires once — confined to the same scopes.
+const AGENT_RESPOND_RE = /^\/api\/(?:agents\/(?:[^/]+\/(?:actions|queries)|queries\/broadcast)|agent-query-packs)(?:\/|$)/i;
 
 // Agent credential issuance. GET /api/agents/:id/installer is STATE-CHANGING: it
 // rotates the agent's API key and returns the PLAINTEXT in the response body. Being a
@@ -581,7 +583,9 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   // credential management. Same reasoning as AGENT_INSTALLER_RE above, and the
   // POST beside it mints the real thing.
   { prefixes: ["/api/agent-enrollment-tokens"], scopes: ["manage:config"] },
-  { prefixes: ["/api/agents", "/api/agent-groups", "/api/agent-detection-rules", "/api/agent-version", "/api/fleet"], scopes: ["read:agents", "manage:config"] },
+  // /api/agent-query-packs: the scheduled live-query packs (what is asked of the
+  // fleet, how often, where the answers go) — fleet configuration, read:agents.
+  { prefixes: ["/api/agents", "/api/agent-groups", "/api/agent-detection-rules", "/api/agent-version", "/api/fleet", "/api/agent-query-packs"], scopes: ["read:agents", "manage:config"] },
   // Executive security brief. Aggregates tenant alert/offense/log-volume/category
   // telemetry AND invokes a model. "/api/security" does not prefix-match it (the
   // boundary is `pre` or `pre + "/"`), which is exactly why it slipped through to

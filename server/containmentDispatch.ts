@@ -82,7 +82,7 @@ async function findLiveAgentForTarget(tenantId: string, target: string): Promise
 /** Enqueue a signed action for the covering agent to execute. */
 async function enqueueAgentAction(
   agent: any,
-  actionType: "block_ip" | "isolate_host" | "disable_user",
+  actionType: "block_ip" | "isolate_host" | "disable_user" | "kill_process",
   params: Record<string, any>,
   reason: string,
   requestedBy: string | null,
@@ -120,6 +120,38 @@ async function enqueueAgentAction(
  *   primary target is a username (disable_user) — lets the agent disable a
  *   LOCAL account on the machine the user is on.
  */
+/**
+ * The live agent covering `host` (hostname or IP; active, heartbeat within the
+ * live window), or null. The SOAR agent_query step locates its target with it.
+ */
+export async function findLiveAgentForHost(tenantId: string, host: string): Promise<{ id: string; name?: string; hostname?: string } | null> {
+  return findLiveAgentForTarget(tenantId, host);
+}
+
+/**
+ * A SOAR host step that is not a containment verb — kill_process — through the
+ * covering agent: the same signed, TTL-bound, audited channel as a manual
+ * action from the Agent Hub, located like isolate_host, and refused for the
+ * same protected targets (the SIEM host, critical assets, SOAR_PROTECTED_TARGETS).
+ */
+export async function dispatchHostAgentAction(
+  tenantId: string,
+  host: string,
+  actionType: "kill_process",
+  params: Record<string, any>,
+  opts: { reason: string; requestedBy?: string | null },
+): Promise<{ effected: boolean; agentId?: string; agentActionId?: string; detail: string }> {
+  const protectedReason = await protectedTargetReason(tenantId, "isolate_host", host);
+  if (protectedReason) {
+    log.warn(`${actionType} refused for protected target '${host}': ${protectedReason}`);
+    return { effected: false, detail: `refused: ${protectedReason}` };
+  }
+  const agent = await findLiveAgentForTarget(tenantId, host);
+  if (!agent) return { effected: false, detail: `no live agent covers ${host} (active, heartbeat within ${AGENT_LIVE_WINDOW_MS / 60_000} min)` };
+  const agentActionId = await enqueueAgentAction(agent, actionType, params, opts.reason, opts.requestedBy ?? null);
+  return { effected: true, agentId: agent.id, agentActionId, detail: `${actionType} queued for agent ${agent.name ?? agent.id} on ${host}` };
+}
+
 /** Comma-separated hostnames / IPs / usernames that automation must never act on. */
 function envProtectedTargets(): Set<string> {
   return new Set((process.env.SOAR_PROTECTED_TARGETS ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));

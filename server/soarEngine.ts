@@ -51,7 +51,7 @@ import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, 
 import { createTicketForCase } from "./ticketSync";
 import { encryptField, decryptField, isEncrypted } from "./security";
 import { storage, escapeLike } from "./storage";
-import { dispatchContainment, recordContainmentLease } from "./containmentDispatch";
+import { dispatchContainment, recordContainmentLease, dispatchHostAgentAction, findLiveAgentForHost } from "./containmentDispatch";
 import { resolveCaseIdForSoarTrigger, recordPlaybookRunOnCase, createCaseFromSoarAction } from "./caseRoutes";
 import { findOrCreateOffenseByTitle } from "./offenseTitleStitch";
 import { isActionAllowed, parseStoredPolicy, refusalReason, surfaceOf, type ExecutionPolicy } from "./soarExecutionSurface";
@@ -763,6 +763,67 @@ async function executeStep(
           via: iso.via,
           agentActionId: iso.agentActionId,
           message: iso.effected ? `Host ${host} isolated via ${iso.via}: ${iso.detail}` : `Host isolation for ${host} recorded for manual action: ${iso.detail}`,
+        };
+        break;
+      }
+
+      case "kill_process": {
+        // Kill a process on the triggering host through its covering agent — the
+        // same signed, TTL-bound, audited channel as a manual action from the
+        // Agent Hub. The host comes from the step or the trigger; the process
+        // from the step (pid or processName) or the trigger's process fields.
+        const kpHost = resolvedTarget(config.hostname) || resolvedTarget(config.ip) || context.triggerData?.hostname;
+        if (!kpHost || String(kpHost).startsWith("{{")) throw new Error("No host specified for kill_process");
+        const pidRaw = resolvedTarget(config.pid) ?? context.triggerData?.pid ?? context.triggerData?.processId;
+        const pname = resolvedTarget(config.processName) || context.triggerData?.processName || context.triggerData?.process || context.triggerData?.image;
+        const kpParams: Record<string, any> = {};
+        if (pidRaw !== undefined && pidRaw !== null && String(pidRaw).trim() !== "" && Number.isInteger(Number(pidRaw))) kpParams.pid = Number(pidRaw);
+        else if (pname) kpParams.processName = String(pname);
+        if (kpParams.pid === undefined && kpParams.processName === undefined) {
+          throw new Error("No pid or processName specified for kill_process (and the trigger carried no pid/processId/processName/process/image)");
+        }
+        const kpReason = config.reason || `SOAR playbook "${context.playbookName}" kill_process`;
+        const kp = await dispatchHostAgentAction(context.tenantId, String(kpHost), "kill_process", kpParams, { reason: kpReason, requestedBy: null });
+        if (!kp.effected && config.allowManualFallback !== true) {
+          throw new Error(`kill_process enforced nothing for ${kpHost}: ${kp.detail}. Deploy a covering agent, or set allowManualFallback:true to record it for manual action.`);
+        }
+        output = {
+          action: kp.effected ? "process_kill_queued" : "process_kill_requested",
+          host: kpHost, effected: kp.effected, agentId: kp.agentId, agentActionId: kp.agentActionId,
+          pid: kpParams.pid, processName: kpParams.processName,
+          message: kp.effected ? `kill_process queued on ${kpHost}: ${kp.detail}` : `kill_process for ${kpHost} recorded for manual action: ${kp.detail}`,
+        };
+        break;
+      }
+
+      case "agent_query": {
+        // Ask the triggering host a live question through its covering agent —
+        // processes, connections, listening ports, users, a file's hash … — and
+        // carry the answer into the run (step_N_output.rows) for a condition, an
+        // AI triage or a case note to use: evidence from the host itself, seconds
+        // after the alert, over the same signed channel as a manual live query.
+        const aqHost = resolvedTarget(config.hostname) || resolvedTarget(config.ip) || context.triggerData?.hostname;
+        if (!aqHost || String(aqHost).startsWith("{{")) throw new Error("No host specified for agent_query");
+        const aqAgent = await findLiveAgentForHost(context.tenantId, String(aqHost));
+        if (!aqAgent) throw new Error(`No live agent covers ${aqHost} for agent_query (active, heartbeat within 5 min)`);
+        const aqParams = config.params && typeof config.params === "object" ? config.params : {};
+        // Lazy on purpose: agentQueryPacks is wired by routes.ts, routes.ts imports
+        // this engine, and a static import here would close a cycle that makes
+        // esbuild wrap routes.ts in a lazy initializer — the boot deadlock
+        // tests/routes-is-never-imported-dynamically.test.ts pins.
+        const { askAgent } = await import("./agentQueryPacks");
+        const aq = await askAgent({
+          tenantId: context.tenantId, agentId: aqAgent.id, queryType: config.queryType, params: aqParams,
+          reason: config.reason || `SOAR playbook "${context.playbookName}" agent_query`, requestedBy: null, waitSecs: config.waitSecs,
+        });
+        if (!aq.ok) throw new Error(`agent_query not dispatched: ${aq.message}`);
+        output = {
+          action: aq.answered ? "agent_query_answered" : "agent_query_dispatched",
+          host: aqHost, agentId: aqAgent.id, batchId: aq.batchId, queryType: config.queryType,
+          status: aq.status, rowCount: aq.rowCount, rows: aq.rows,
+          message: aq.answered
+            ? `${aqHost} answered ${config.queryType}: ${aq.rowCount} rows (${aq.status})`
+            : `${config.queryType} dispatched to ${aqHost} (batch ${aq.batchId}); the answer lands on the Fleet Query page`,
         };
         break;
       }

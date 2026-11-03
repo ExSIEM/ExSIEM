@@ -245,6 +245,13 @@ jobs:
         run: npx tsx tests/generic-ingest-unwraps-the-logs-envelope.test.ts
       - name: A failed threshold check names the database's own error, not just the SQL
         run: npx tsx tests/threshold-check-errors-name-their-cause.test.ts
+      - name: The prefilter reads literals inside groups (recursive extractor) — sound against the shipped library on real lines; the always-evaluate floor only shrinks
+        run: npx tsx tests/prefilter-reads-literals-inside-groups.test.ts
+      - name: The server bundle cannot deadlock at init — routes.ts is never imported dynamically, stays hoisted in the esbuild output, and no initializer chain is cyclic
+        run: npx tsx tests/routes-is-never-imported-dynamically.test.ts
+        timeout-minutes: 10
+      - name: The log gate keeps the caller's category when a parser labels a line with a catch-all
+        run: npx tsx tests/gate-keeps-the-callers-category-over-a-parsers-general.test.ts
       - name: The threshold scheduler's waiter queue is bounded and fair (M-12)
         run: npx tsx tests/threshold-scheduler-bounds.test.ts
       # M-04: overload used to refuse a threshold check and forget it, so a
@@ -4148,6 +4155,24 @@ jobs:
       - name: Two nodes creating the ingest queue's tables at once never lose a drain worker (DDL under one advisory lock; a failed init retries)
         run: npx tsx tests/drain-table-init-is-serialized-and-retried.test.ts
         timeout-minutes: 10
+      - name: The streaming threshold engine — Nth event fires once with its evidence, distinct members, a 600-key burst with nothing lost, counts shared across processes, retention sweep
+        run: npx tsx tests/streaming-threshold-engine.test.ts
+        timeout-minutes: 15
+      - name: The threshold engine is wired wherever the pipeline loads — a process that correlates without starting the pipeline still counts and fires
+        run: npx tsx tests/threshold-engine-is-wired-wherever-the-pipeline-loads.test.ts
+        timeout-minutes: 10
+      - name: A rule is live within seconds of landing in the table — the cache reloads on a fingerprint change, not only every 120 s
+        run: npx tsx tests/rules-go-live-within-seconds.test.ts
+        timeout-minutes: 10
+      - name: Agent query packs — a scheduled live query is fanned out, baselined per agent, and only its differences become events
+        run: npx tsx tests/agent-query-packs-diff-into-events.test.ts
+        timeout-minutes: 10
+      - name: SOAR host steps — kill_process and agent_query reach the triggering host through its agent, signed and audited, protected targets refused
+        run: npx tsx tests/soar-host-steps-kill-process-and-agent-query.test.ts
+        timeout-minutes: 10
+      - name: The AI investigator can act on the host — isolate_host is a leased, real containment and agent_live_query reads the host, both under the grant, gateway and MCP controls
+        run: npx tsx tests/ai-investigator-acts-on-the-host.test.ts
+        timeout-minutes: 10
 
   # ── The container install path must actually build and migrate (F-001) ──────
   # THE OTHER JOB THAT WAS MISSING, and the one that would have caught F-001.
@@ -4873,3 +4898,53 @@ jobs:
         run: npx puppeteer browsers install chrome
       - name: Click-through every route (boots dist/index.js, drives headless Chromium)
         run: npx tsx tests/ui-clickthrough.e2e.ts
+
+  # ── Ingest conformance: every collector, hands on, against the built server ──
+  # On 2026-11-01 two of seven collectors behaved differently from the rest
+  # (Fluent Bit never stored a record; the generic route dropped an envelope as
+  # noise with a 200) and only a hand-fed marker found them. This lane boots
+  # dist/index.js on a fresh database, registers the first admin, then feeds
+  # every receiver one marked event and asserts it is searchable, fires a
+  # threshold detection over syslog, and enrols a real agent runtime that
+  # answers a live query (tests/ingest-conformance.test.ts).
+  ingest-conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Start the runner's preinstalled PostgreSQL and create a fresh DB
+        run: |
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y postgresql -qq
+          fi
+          sudo systemctl start postgresql || sudo pg_ctlcluster "$(ls /etc/postgresql | head -1)" main start
+          for i in $(seq 1 15); do sudo -u postgres pg_isready -q && break; sleep 2; done
+          sudo -u postgres psql -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE exsiem_ic LOGIN PASSWORD 'exsiem_ic_pw';" \
+            -c "GRANT pg_read_all_stats TO exsiem_ic;" \
+            -c "CREATE DATABASE exsiem_ic OWNER exsiem_ic;"
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -d exsiem_ic -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
+      - run: npm ci
+      - run: npm run build
+      - name: Boot the built server with the syslog and NetFlow listeners, register the first admin, run the conformance test
+        env:
+          DATABASE_URL: postgresql://exsiem_ic:exsiem_ic_pw@localhost:5432/exsiem_ic
+          SESSION_SECRET: ci-session-secret-for-ingest-conformance-lane-only
+          FIELD_ENCRYPTION_KEY: ci-field-encryption-key-for-ingest-conformance-lane-0000
+        run: |
+          npx drizzle-kit push --force
+          NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 SYSLOG_ENABLED=true SYSLOG_PORT=5514 NETFLOW_PORT=2055 PORT=5217 node dist/index.js > conformance-server.log 2>&1 &
+          SRV=$!
+          for i in $(seq 1 90); do curl -sf -o /dev/null http://127.0.0.1:5217/api/health && break; sleep 2; done
+          set +e
+          node tests/first-run-journey.mjs http://127.0.0.1:5217 conformance-server.log && \
+          npx tsx tests/ingest-conformance.test.ts http://127.0.0.1:5217 firstuser@local.test 'FirstUser1234!'
+          RC=$?
+          set -e
+          kill "$SRV" 2>/dev/null || true
+          if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -80 conformance-server.log; fi
+          exit "$RC"
