@@ -93,6 +93,7 @@ import { keywordDocument } from "./lib/keywordText";
 import { documentTierFilters, tierDocument, noteDocumentRefusals, whereOrResidual, residualLegs, whereOrVerdict, countUndecidedRow, countUnevaluatedRow, aggregateReceipt, noteColdTierFailure, coldOnlyFailurePlan, noteColdReadShortfall, WHERE_OR_RESIDUAL, type TierDocumentStats } from "./exqlTierResidual";
 export { documentTierFilters, tierDocument, noteDocumentRefusals, type TierDocumentStats } from "./exqlTierResidual";
 import { dbColName, fieldSqlExpr } from "./exqlFieldSql";
+import { documentPathNodeSql } from "./exqlDocumentPathSql";
 import { ungroupableKeyFindings, emptyBucketWarning } from "./exqlGroupKeyWarnings";
 import { hydratePayloadFields, payloadFieldRefs, readPayloadPath, isAggregatableJsonbPath, jsonbNumericExpr } from "./exqlPayloadFields";
 import { computedSortSampleWarning } from "./exqlComputedSort";
@@ -7789,15 +7790,31 @@ function buildCondition(table: any, filter: Filter): any {
     const rawPath = validField.slice(3).replace(/\./g, ",");
     // Defense-in-depth: safeField() already validated, but confirm only safe chars before sql.raw
     if (!/^[a-zA-Z0-9_,]+$/.test(rawPath)) return sql`1=0`;
-    const jsonExpr = sql.raw(`${docCol} #>> '{${rawPath}}'`);
-    // The same path as a jsonb NODE rather than as text, so an array can be
-    // matched by MEMBER. `#>>` renders an array as its JSON text — `["a","b"]` —
-    // and comparing against that is wrong in both directions: `= "a"` never
-    // matches a list containing exactly "a", while `contains ","` matches every
-    // list. 41 catalogued fields are arrays, so this was not an edge case; it is
-    // the same defect as V87-001 on the search side. A non-array node falls to
-    // the ELSE branch and behaves exactly as it always did.
-    const jsonNode = sql.raw(`${docCol} #> '{${rawPath}}'`);
+    // The path as a jsonb NODE, read the way readPayloadPath reads it in memory
+    // (Q12): `np.user.name` over `user: [{name:"a"},{name:"b"}]` is ["a","b"],
+    // where `#>` stopped at the array and every PostgreSQL row read NULL while
+    // ClickHouse and the cold archive matched. See exqlDocumentPathSql.ts.
+    // As a node rather than text so an array can be matched by MEMBER: `#>>`
+    // renders an array as its JSON text — `["a","b"]` — and comparing against
+    // that is wrong in both directions: `= "a"` never matches a list containing
+    // exactly "a", while `contains ","` matches every list. 41 catalogued fields
+    // are arrays, so this was not an edge case; it is the same defect as V87-001
+    // on the search side. A non-array node falls to the ELSE branch.
+    const jsonNode = sql.raw(documentPathNodeSql(docCol, rawPath.split(",")));
+    const jsonExpr = sql.raw(`(${documentPathNodeSql(docCol, rawPath.split(","))}) #>> '{}'`);
+    // Numeric comparisons by member too (Q12): documentFilterMatches compares
+    // each member of an array node, so `np.user.age > 30` holds when ANY user
+    // is over 30 — the whole-text comparison never could.
+    const numericMember = (op: ">" | "<" | ">=" | "<=", value: any) => sql`(CASE WHEN jsonb_typeof(${jsonNode}) = 'array'
+      THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jsonNode}) AS _m(v) WHERE ${numericCompare(sql.raw("_m.v"), op, value)})
+      ELSE ${numericCompare(jsonExpr, op, value)} END)`;
+    const betweenMember = (lo: any, hi: any) => sql`(CASE WHEN jsonb_typeof(${jsonNode}) = 'array'
+      THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jsonNode}) AS _m(v) WHERE ${numericCompare(sql.raw("_m.v"), ">=", lo)} AND ${numericCompare(sql.raw("_m.v"), "<=", hi)})
+      ELSE (${numericCompare(jsonExpr, ">=", lo)} AND ${numericCompare(jsonExpr, "<=", hi)}) END)`;
+    // `= null` on an array node: a member that is JSON null, as the in-memory read.
+    const nullMember = sql`(CASE WHEN jsonb_typeof(${jsonNode}) = 'array'
+      THEN EXISTS (SELECT 1 FROM jsonb_array_elements(${jsonNode}) AS _m(x) WHERE jsonb_typeof(_m.x) = 'null')
+      ELSE ${jsonExpr} IS NULL END)`;
     const anyMember = (pattern: string) => sql`(CASE WHEN jsonb_typeof(${jsonNode}) = 'array'
       THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jsonNode}) AS _m(v) WHERE _m.v ILIKE ${pattern})
       ELSE ${jsonExpr} ILIKE ${pattern} END)`;
@@ -7807,10 +7824,10 @@ function buildCondition(table: any, filter: Filter): any {
     const noMember = (pattern: string) => sql`(${jsonExpr} IS NULL OR NOT ${anyMember(pattern)})`;
     switch (filter.operator) {
       case "=":
-        if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NULL`;
+        if (filter.value === null || filter.value === "null") return nullMember;
         return anyMember(escapeLike(filter.value));
       case "!=":
-        if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NOT NULL`;
+        if (filter.value === null || filter.value === "null") return sql`NOT ${nullMember}`;
         return noMember(escapeLike(filter.value));
       case "contains":    return anyMember("%" + escapeLike(filter.value) + "%");
       case "not_contains":return noMember("%" + escapeLike(filter.value) + "%");
@@ -7818,10 +7835,10 @@ function buildCondition(table: any, filter: Filter): any {
       case "ends_with":   return anyMember("%" + escapeLike(filter.value));
       case "not_startswith": return noMember(escapeLike(filter.value) + "%");
       case "not_endswith":   return noMember("%" + escapeLike(filter.value));
-      case ">":           return numericCompare(jsonExpr, ">", filter.value);
-      case "<":           return numericCompare(jsonExpr, "<", filter.value);
-      case ">=":          return numericCompare(jsonExpr, ">=", filter.value);
-      case "<=":          return numericCompare(jsonExpr, "<=", filter.value);
+      case ">":           return numericMember(">", filter.value);
+      case "<":           return numericMember("<", filter.value);
+      case ">=":          return numericMember(">=", filter.value);
+      case "<=":          return numericMember("<=", filter.value);
       case "is_null":     return sql`${jsonExpr} IS NULL`;
       case "is_not_null": return sql`${jsonExpr} IS NOT NULL`;
       case "regex": {
@@ -7874,11 +7891,11 @@ function buildCondition(table: any, filter: Filter): any {
       }
       case "between": {
         const v2 = filter.value2 ?? filter.value;
-        return sql`(${numericCompare(jsonExpr, ">=", filter.value)} AND ${numericCompare(jsonExpr, "<=", v2)})`;
+        return betweenMember(filter.value, v2);
       }
       case "not_between": {
         const v2 = filter.value2 ?? filter.value;
-        return sql`(${jsonExpr} IS NULL OR ${numericCompare(jsonExpr, "<", filter.value)} OR ${numericCompare(jsonExpr, ">", v2)})`;
+        return sql`(${jsonExpr} IS NULL OR NOT COALESCE(${betweenMember(filter.value, v2)}, false))`;
       }
       // An operator this branch does not implement matches NOTHING. The old
       // default matched as equality, which is how a negation became a match.

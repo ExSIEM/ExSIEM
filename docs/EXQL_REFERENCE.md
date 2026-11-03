@@ -895,7 +895,10 @@ path) is evaluated on the ClickHouse and cold-Parquet rows against the normalize
 document those tiers now store (ClickHouse `normalized_payload`, the Parquet column
 of the same name), with the hot tier's semantics: an array node matches when any
 member does, a negation when no member does, and a missing path satisfies a
-negation only. The document is read only when the query has such a predicate or
+negation only. A path through an array of objects reads each object's member on
+every tier, PostgreSQL included: `np.user.name = bob` matches
+`user: [{name: "alice"}, {name: "bob"}]`, `np.user.age > 30` holds when any user is
+over 30, and a numeric segment indexes the array (`np.dns.answers.1.data`). The document is read only when the query has such a predicate or
 a pipe that references a document field (`| table process.name`), in which case the
 historical rows carry it as `normalizedPayload` like hot rows do. On such a query
 the display pipes (`| table`, `| fields`) run once, over the merged rows, and the
