@@ -271,7 +271,7 @@ SQL
 
 ```bash
 cd /opt/exsiem
-sudo -u exsiem npm ci                 # the full install: db:push needs drizzle-kit, a devDependency
+sudo -u exsiem npm ci                 # the full install: `npm run build` needs the devDependencies (drizzle-kit, which db:push runs, is a runtime dependency)
 sudo -u exsiem npm run db:push
 sudo -u exsiem npm run build          # the unit below runs dist/index.js
 ```

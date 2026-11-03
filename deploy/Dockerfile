@@ -38,9 +38,18 @@ RUN apk add --no-cache curl tini postgresql-client && rm -rf /var/cache/apk/*
 WORKDIR /app
 
 COPY package*.json ./
-# Install production deps + drizzle-kit (needed for schema migration on startup)
-RUN npm ci --only=production --ignore-scripts && \
-    npm install drizzle-kit --save-optional 2>/dev/null || true && \
+# Production dependencies, exactly as package-lock.json records them, and
+# nothing else (2.1402.0 audit):
+#   * RG-05 — a failing `npm ci` FAILS THE BUILD. It used to sit in
+#     `npm ci && npm install drizzle-kit … || true && npm cache clean`, where
+#     the `|| true` covered the whole AND-list before it: an image could build
+#     "successfully" on a half-installed tree and fail at startup instead.
+#   * RG-10 — no second, unversioned `npm install drizzle-kit`, which resolved
+#     against the live registry at build time and mutated the locked tree.
+#     tools/db-push.cjs (what entrypoint.sh runs) spawns drizzle-kit, so it is
+#     a locked RUNTIME dependency in package.json and arrives with this
+#     `npm ci --omit=dev` at the locked version, with its locked closure.
+RUN npm ci --omit=dev --ignore-scripts && \
     npm cache clean --force
 
 # The client bundle lives INSIDE dist/ (vite outDir is dist/public, which the
@@ -61,9 +70,8 @@ COPY --chown=exsiem:exsiem shared/ ./shared/
 COPY --chown=exsiem:exsiem agent/ ./agent/
 COPY --chown=exsiem:exsiem migrations/ ./migrations/
 COPY --chown=exsiem:exsiem scripts/ ./scripts/
-# deploy/entrypoint.sh prefers tools/db-push.cjs and only falls back to an
-# opportunistic `npm install drizzle-kit` whose failure is swallowed at image
-# build time. Ship the canonical migrator so startup never depends on that.
+# deploy/entrypoint.sh runs tools/db-push.cjs (the canonical migrator, which
+# drives the locked drizzle-kit installed above). Ship it.
 COPY --chown=exsiem:exsiem tools/ ./tools/
 COPY --chown=exsiem:exsiem deploy/entrypoint.sh ./entrypoint.sh
 RUN chmod +x ./entrypoint.sh
