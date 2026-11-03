@@ -22,6 +22,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { batchLogWriter, type BatchLogEntry, type LogPriority } from "./batchLogWriter";
 import { ECS_DOTTED_FIELD_FAMILIES, NON_SCALAR_CATALOG_FIELDS } from "./dataFieldCatalog";
 import { resolveExNormField } from "@shared/exnorm";
@@ -1043,7 +1044,7 @@ export function fireIocAlert(log: any, tenantId: string, hitValue: string, kind:
   // stitcher a mapping batch that grows with it. duplicate_count already carries
   // the true volume; this column is evidence an analyst reads, and the first
   // hits are the ones worth keeping.
-  db.execute(sql`
+  const iocWrite = db.execute(sql`
     INSERT INTO alerts (
       tenant_id, title, description,
       severity, status, category, threat_score,
@@ -1077,8 +1078,9 @@ export function fireIocAlert(log: any, tenantId: string, hitValue: string, kind:
       END,
       updated_at = NOW()
   `)
-    .then(() => { pipelineStats.alertsCreated++; })
-    .catch((err: any) => plog.debug(`IOC alert creation failed: ${err?.message ?? String(err)}`));
+    .then(() => { pipelineStats.alertsCreated++; });
+  oweDetection(iocWrite, `IOC alert ${kind} ${hitValue}`);
+  iocWrite.catch((err: any) => plog.debug(`IOC alert creation failed: ${err?.message ?? String(err)}`));
 
   // Bump the matched indicator's detection counter + last_seen so the IOC UI
   // reflects real hits. Key the UPDATE on the MATCHED IOC's stored value
@@ -3095,8 +3097,52 @@ function evaluateRule(log: BatchLogEntry, rule: CompiledRule): boolean {
  * but never correlated: no alerts, no offenses, no SOAR. The drain now hands the
  * rows it moved (snake_case, as Postgres returns them) here.
  */
+// ── Detection obligations (OPS-16) ───────────────────────────────────────────
+// The ingest-queue drain deletes a row's correlation_outbox debt once
+// correlateDrainedRows resolves. processFlushBatch resolves after it has only
+// SCHEDULED the threshold checks and IOC alert writes it owes — they run
+// detached, and a failure was logged and forgotten — so a crash or a database
+// error in that interval lost the detection while the debt read as paid.
+// Inside runWithDetectionObligations every such write registers its promise
+// here; the call resolves only when all of them have settled and throws if any
+// failed or was deferred, so the outbox keeps the rows owed for the sweeper.
+interface DetectionObligations { pending: Array<Promise<void>>; failures: string[]; closed: boolean }
+const _detectionObligations = new AsyncLocalStorage<DetectionObligations>();
+
+function oweDetection(p: Promise<unknown>, what: string): void {
+  const sink = _detectionObligations.getStore();
+  // A timer created inside the run (the deferred-check redrive) carries the
+  // context with it; once the run has settled, nothing is waiting any more.
+  if (!sink || sink.closed) return;
+  sink.pending.push(p.then(() => undefined, (err: any) => { sink.failures.push(`${what}: ${err?.message ?? String(err)}`); }));
+}
+function oweDetectionFailure(what: string): void {
+  const sink = _detectionObligations.getStore();
+  if (sink && !sink.closed) sink.failures.push(what);
+}
+
+/** Run `fn`, then wait for every detection write it scheduled; throw if any did not persist. */
+export async function runWithDetectionObligations(fn: () => Promise<void>): Promise<void> {
+  const sink: DetectionObligations = { pending: [], failures: [], closed: false };
+  try {
+    await _detectionObligations.run(sink, fn);
+    // A settled obligation can schedule another (a trailing re-check), so the
+    // list may grow while it is awaited.
+    for (let i = 0; i < sink.pending.length; i++) await sink.pending[i];
+  } finally {
+    sink.closed = true;
+  }
+  if (sink.failures.length > 0) {
+    throw new Error(`${sink.failures.length} detection write(s) did not persist: ${sink.failures.slice(0, 3).join("; ")}`);
+  }
+}
+
 export async function correlateDrainedRows(rows: Array<Record<string, unknown>>): Promise<void> {
   if (!rows.length) return;
+  await runWithDetectionObligations(() => correlateDrainedRowsInner(rows));
+}
+
+async function correlateDrainedRowsInner(rows: Array<Record<string, unknown>>): Promise<void> {
   const camel = (k: string) => k.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
   const entries: BatchLogEntry[] = rows.map((r) => {
     const e: Record<string, unknown> = {};
@@ -3709,6 +3755,11 @@ function _releaseCheckSlot(): void {
   }
 }
 
+// The settle promise of each in-flight key's check task (OPS-16), so a caller
+// whose check was coalesced into it can wait for the trailing re-check that
+// covers its log.
+const _inFlightCheckDone = new Map<string, Promise<void>>();
+
 function scheduleThresholdCheck(key: string, rule: CompiledRule, log: BatchLogEntry): void {
   if (_inFlightChecks.has(key)) {
     // Coalesce: keep the LATEST-timestamp anchor (same rationale as the
@@ -3716,6 +3767,9 @@ function scheduleThresholdCheck(key: string, rule: CompiledRule, log: BatchLogEn
     const prev = _inFlightChecks.get(key);
     const tsOf = (l: BatchLogEntry) => new Date((l as any).timestamp ?? 0).getTime() || 0;
     if (!prev || tsOf(log) > tsOf(prev.log)) _inFlightChecks.set(key, { rule, log });
+    const running = _inFlightCheckDone.get(key);
+    if (running) oweDetection(running, `threshold check ${key} (coalesced)`);
+    else oweDetectionFailure(`threshold check ${key} coalesced into a check that cannot be awaited`);
     return;
   }
   const tenantId = log.tenantId || "";
@@ -3736,37 +3790,51 @@ function scheduleThresholdCheck(key: string, rule: CompiledRule, log: BatchLogEn
       _deferOrLose(key, tenantId, rule, log, _waitingTotal >= THRESHOLD_WAITERS_MAX
         ? `THRESHOLD_WAITERS_MAX (${THRESHOLD_WAITERS_MAX}) waiting keys reached`
         : `THRESHOLD_WAITERS_PER_TENANT_MAX (${THRESHOLD_WAITERS_PER_TENANT_MAX}) waiting keys reached for this tenant`);
+      // Deferred is not done: a drained row stays owed (OPS-16).
+      oweDetectionFailure(`threshold check ${key} deferred (no slot)`);
       return;
     }
   }
   _inFlightChecks.set(key, null); // in flight (or waiting), nothing pending
   // Admitted, so any obligation standing for this key is about to be discharged.
   _forgetDeferred(tenantId, key);
-  void (async () => {
+  // Resolves when this key's check task (with its trailing re-checks) has run;
+  // REJECTS when any run failed or the waiter aged out, so an obligation-aware
+  // caller (the queue drain, OPS-16) keeps its rows owed. Callers outside
+  // runWithDetectionObligations see exactly the previous fire-and-forget.
+  const done = (async () => {
     const granted = await admission;
     if (!granted) {
+      _inFlightCheckDone.delete(key);
       if (epoch !== _schedulerEpoch) return; // the scheduler was reset under us
       // Aged out at the front of the queue. The releaser already forgot the key
       // and returned the slot; the OBLIGATION is recorded here, where the rule
       // and the anchoring log are still in scope.
       _deferOrLose(key, tenantId, rule, log,
         `the waiter for this key exceeded THRESHOLD_WAITER_MAX_AGE_MS (${THRESHOLD_WAITER_MAX_AGE_MS} ms)`);
-      return;
+      throw new Error("deferred: waiter aged out before a slot was free");
     }
+    let firstError: unknown = null;
     try {
       let current: { rule: CompiledRule; log: BatchLogEntry } | null = { rule, log };
       while (current) {
-        await _thresholdRunner(current.rule, current.log).catch((err: any) =>
-          plog.error(` Threshold check failed: ${(err as any)?.message ?? String(err)}${(err as any)?.cause?.message ? ` — cause: ${(err as any).cause.message}` : ""}`, { stack: (err as any)?.stack })
-        );
+        await _thresholdRunner(current.rule, current.log).catch((err: any) => {
+          if (firstError === null) firstError = err;
+          plog.error(` Threshold check failed: ${(err as any)?.message ?? String(err)}${(err as any)?.cause?.message ? ` — cause: ${(err as any).cause.message}` : ""}`, { stack: (err as any)?.stack });
+        });
         current = _inFlightChecks.get(key) ?? null; // trailing re-check if events coalesced
         if (current) _inFlightChecks.set(key, null);
       }
     } finally {
       _inFlightChecks.delete(key);
+      _inFlightCheckDone.delete(key);
       _releaseCheckSlot();
     }
+    if (firstError !== null) throw firstError;
   })();
+  _inFlightCheckDone.set(key, done);
+  done.catch(() => { /* logged above; awaited only by obligation-aware callers */ });
+  oweDetection(done, `threshold check ${key}`);
 }
 
 /**
@@ -3869,6 +3937,7 @@ export function _resetThresholdSchedulerForTests(): void {
   _waitingTotal = 0;
   _activeChecks = 0;
   _inFlightChecks.clear();
+  _inFlightCheckDone.clear();
   _waiterDroppedTotal = 0;
   _waiterDroppedByTenant.clear();
   _lastWaiterDropWarnAt = 0;
