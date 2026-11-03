@@ -363,6 +363,9 @@ parses + MITRE-matches each line, and batch-writes to ClickHouse. It reads:
 | `PROCESSOR_FLUSHERS` | `2` | Concurrent ClickHouse insert goroutines. Sustained write throughput ≈ flushers × batch size ÷ insert latency (inserts wait for the durable server-side flush), so the default clears ~200K EPS against a local ClickHouse; raise this (with `PROCESSOR_BATCH_SIZE`) for 500K+ EPS targets or a remote/high-latency ClickHouse. Malformed or `< 1` clamps to 1. |
 | `KAFKA_BROKERS` | `localhost:9092` | Comma-separated broker list. |
 | `KAFKA_GROUP_ID` | `exsiem-processor` | Consumer group for the raw-logs topic. |
+| `KAFKA_REQUIRED_ACKS` | `all` | Producer acknowledgement level for the Go lane's detections and punts. `all` waits for every in-sync replica, so a broker loss cannot lose an acknowledged message; `one` (leader only) trades that for latency. |
+| `KAFKA_REPLICATION_FACTOR` | `min(3, brokers)` | Replication factor for the topics the **ExSIEM server** creates (`exsiem.raw-logs` and the rest). Larger than the cluster is clamped and logged. Existing topics are not changed — one below this is reported at startup so its partitions can be reassigned. |
+| `KAFKA_MIN_INSYNC_REPLICAS` | replication factor − 1 (at least 1) | `min.insync.replicas` for those topics. With acks=all, a write is refused rather than kept on fewer copies. |
 | `CLICKHOUSE_URL` | `clickhouse://localhost:9000` | Native-protocol DSN. May embed `user:pass@` and `/db`, which win over the discrete vars below. |
 | `CLICKHOUSE_USER` / `CLICKHOUSE_PASSWORD` / `CLICKHOUSE_DB` | `default` / *(empty)* / `exsiem` | Auth for credential-free DSNs. |
 | `PUNT_TOPIC` | *(unset = off)* | When set, lines the firehose parsers can't claim are forwarded to this topic for the Node full-fidelity chain instead of being stored raw. |

@@ -28,7 +28,7 @@ const PUNT_GROUP = process.env.KAFKA_PUNT_GROUP ?? "exsiem-punt-consumer";
 export const puntStats = { consumed: 0, accepted: 0, dropped: 0, errors: 0 };
 
 type IngestFn = (
-  logs: Array<{ message: string; source: string; level: "error" | "warn" | "info" | "debug"; category: string; timestamp?: Date; rawPayload?: unknown }>,
+  logs: Array<{ id?: string; message: string; source: string; level: "error" | "warn" | "info" | "debug"; category: string; timestamp?: Date; rawPayload?: unknown }>,
   tenantId: string, batchId: string, ingestSource: string,
 ) => Promise<{ accepted: number; dropped: number }>;
 
@@ -67,6 +67,9 @@ export async function startPuntConsumer(ingest: IngestFn): Promise<void> {
       if (!tenantId || !line) { puntStats.dropped++; return true; } // malformed: not retryable
       const r = await ingest(
         [{
+          // The id the event already has on the other lanes (OPS-12): the
+          // re-ingested row collapses onto it instead of becoming a second event.
+          ...(typeof value?.id === "string" && value.id ? { id: value.id } : {}),
           message: line,
           source: value.ingestSource || "go-punt",
           level: "info",       // gateLog re-derives from the real parse

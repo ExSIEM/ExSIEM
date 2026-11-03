@@ -30,6 +30,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -55,6 +56,35 @@ type RawLogMessage struct {
 	ReceivedAt   string `json:"receivedAt"`
 	IngestSource string `json:"ingestSource"`
 	Priority     string `json:"priority"`
+	// ID is the event id Node stored the line under (OPS-12). The ClickHouse
+	// row is written under it, and a punt carries it back, so one event has
+	// one id on every lane instead of a fresh UUID per writer.
+	ID string `json:"id,omitempty"`
+}
+
+// rowIDFor returns the producer-assigned event id when it is a UUID, or a new one.
+func rowIDFor(raw RawLogMessage) string {
+	if raw.ID != "" {
+		if u, err := uuid.Parse(raw.ID); err == nil {
+			return u.String()
+		}
+	}
+	return uuid.New().String()
+}
+
+// requiredAcksFromEnv is the producer acknowledgement level (OPS-19).
+// Default "all": a detection or punt acknowledged only by the partition leader
+// is lost if that leader dies before replicating it. KAFKA_REQUIRED_ACKS=one
+// trades that for latency, deliberately.
+func requiredAcksFromEnv() kafka.RequiredAcks {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("KAFKA_REQUIRED_ACKS"))) {
+	case "one", "1", "leader":
+		return kafka.RequireOne
+	case "none", "0":
+		return kafka.RequireNone
+	default:
+		return kafka.RequireAll
+	}
 }
 
 type DetectionMessage struct {
@@ -160,7 +190,7 @@ func (p *processor) processMessage(msg kafka.Message, done func()) {
 	detections := mitre.Match(parsed.Message)
 
 	// Build ClickHouse row
-	id := uuid.New().String()
+	id := rowIDFor(raw)
 	row := writer.LogRow{
 		ID:           id,
 		TenantID:     raw.TenantID,
@@ -349,7 +379,7 @@ func main() {
 		Balancer:               &kafka.Hash{},
 		BatchSize:              1000,
 		BatchTimeout:           50 * time.Millisecond,
-		RequiredAcks:           kafka.RequireOne,
+		RequiredAcks:           requiredAcksFromEnv(),
 		Compression:            kafka.Lz4,
 		AllowAutoTopicCreation: true,
 		Transport:              &kafka.Transport{TLS: dialer.TLS, SASL: dialer.SASLMechanism},

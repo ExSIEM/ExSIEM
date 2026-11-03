@@ -1571,7 +1571,13 @@ export async function processIngestedLogs(
     // The writer may have clamped an implausible time on its copy; publish the
     // time that was actually stored.
     const storedAt = (entry as any).timestamp instanceof Date && !Number.isNaN((entry as any).timestamp.getTime()) ? (entry as any).timestamp : timestamp;
-    kafkaBatch.push({ tenantId, line: gate.message, receivedAt: storedAt.toISOString(), ingestSource });
+    // OPS-12: a line the Go lane PUNTED back here was published once already;
+    // republishing it raw sent it straight back to Go (which punts unclaimed
+    // lines again) — a feedback loop. And the id travels with the line, so the
+    // Go writer stores this event under the id Node stored it under.
+    if (ingestSource !== "kafka-punt") {
+      kafkaBatch.push({ tenantId, line: gate.message, receivedAt: storedAt.toISOString(), ingestSource, id: logId });
+    }
     aiClassifier.enqueueFireAndForget({
       id: logId, tenantId, message: gate.message, level: gate.level,
       source: log.source, category: cols.category, sourceIp: cols.sourceIp,
@@ -19549,6 +19555,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           line:         gate.message,
           receivedAt:   log.timestamp.toISOString(),
           ingestSource: "http-ingest",
+          id:           logId, // one event, one id on every lane (OPS-12)
         });
         // AI classification (heuristic fast-path + async Ollama)
         aiClassifier.enqueueFireAndForget({
