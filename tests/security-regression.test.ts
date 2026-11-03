@@ -1743,7 +1743,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // isActive check and the tenant re-derivation. A suspended/re-tenanted SSO user
   // could open a socket streaming the (stale) tenant feed until the ~5-min
   // revalidation sweep. Both connect branches must re-derive active-status + tenant.
-  ok(/else if \(userId\) \{[\s\S]{0,600}?storage\.getUser\(userId\)[\s\S]{0,400}?isActive === false/.test(ws),
+  // (AC-04 merged the native and SSO connect branches into one path that resolves
+  // every login type through sessionUserId and re-derives from the DB.)
+  ok(/let userId = sessionUserId\(sessionData\);[\s\S]{0,400}?storage\.getUser\(userId\)[\s\S]{0,400}?isActive === false/.test(ws),
     "websocket.ts: the OIDC/SSO connect path re-derives isActive + tenant from the DB, not the login-frozen session (matches the native branch)");
 }
 

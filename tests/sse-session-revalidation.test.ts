@@ -35,6 +35,9 @@
  */
 import { readFileSync } from "fs";
 import { join } from "path";
+// The assurance re-check reads the tenant session policy (lazily importing the db
+// module); an unreachable database answers the disabled default policy.
+process.env.DATABASE_URL ??= "postgresql://gate:gate@127.0.0.1:1/gate_import_only";
 import { withSseSessionCheck, sseUserStateInvalid, sseRoleInvalid } from "../server/liveLogBus";
 import { readRouteSource } from "./_route-source";
 
@@ -100,7 +103,9 @@ async function main() {
     "sseUserStateInvalid: NULL db tenant resolves to defaultTenantId (matches connect derivation)");
 
   // End-to-end through withSseSessionCheck with a live session but a re-tenanted DB user.
-  const liveSess = store({ session: { user: { id: U } } });
+  // A realistic native session (every native login stamps loginAt): since AC-04
+  // the revalidation also re-asks the lifetime / MFA / policy gate.
+  const liveSess = store({ session: { nativeUserId: U, loginAt: Date.now() } });
   ok(await decideAsync({
     sessionId: "s1", userId: U, tenantId: "tenant-A", defaultTenantId: "default",
     sessionStore: liveSess, getUser: async () => ({ id: U, isActive: true, tenantId: "tenant-B" }),
@@ -172,7 +177,7 @@ async function main() {
     // A live session, but a user who has been demoted out of the floor.
     const demoted = {
       sessionId: "s1", userId: U, tenantId: "tenant-A", defaultTenantId: "default", requiredRole: "superadmin",
-      sessionStore: store({ session: { user: { id: U } } }),
+      sessionStore: store({ session: { nativeUserId: U, loginAt: Date.now() } }),
       getUser: async () => ({ id: U, isActive: true, tenantId: "tenant-A", role: "admin" }),
     } as any;
     let ticks = 0, drops = 0;

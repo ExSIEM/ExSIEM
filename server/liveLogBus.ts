@@ -15,6 +15,7 @@ import { createChildLogger } from "./logger";
 // module is on the ingest hot path. Importing the ladder from rbac made two
 // DB-free gates throw "DATABASE_URL must be set" on CI.
 import { roleAtLeast, type Role } from "./lib/roleRank";
+import { evaluateStreamSessionAssurance } from "./sessionGate";
 
 const busLog = createChildLogger("live-log-bus");
 
@@ -96,6 +97,8 @@ export interface SseAuth {
    * Omitted, the database role is used as-is.
    */
   effectiveRoleOf?: (dbRole: string | null | undefined) => Role;
+  /** The connect-time client address (req.ip), for tenant IP-binding policy. */
+  ip?: string;
 }
 
 /** True when a live SSE stream must be dropped given the user's CURRENT db state vs
@@ -163,10 +166,23 @@ export function withSseSessionCheck(auth: SseAuth | undefined, onValid: () => vo
     // requiredRole is an equally good reason to run them.
     if (auth!.getUser && auth!.userId && (auth!.tenantId || auth!.requiredRole)) {
       auth!.getUser(auth!.userId)
-        .then((dbUser) => {
-          if (sseUserStateInvalid(auth!.tenantId, dbUser, auth!.defaultTenantId || "default")) onInvalid();
-          else if (sseRoleInvalid(auth, dbUser)) onInvalid();
-          else onValid();
+        .then(async (dbUser) => {
+          if (sseUserStateInvalid(auth!.tenantId, dbUser, auth!.defaultTenantId || "default")) { onInvalid(); return; }
+          if (sseRoleInvalid(auth, dbUser)) { onInvalid(); return; }
+          // The same assurance questions isAuthenticated asks (AC-04 sibling):
+          // native 12 h cap / SSO token validity, tenant MFA gate, tenant idle /
+          // IP-binding policy — re-asked on the CURRENT session, because an SSE
+          // stream is one request that outlives all of them. An evaluation
+          // error closes the stream (fail closed; EventSource reconnects
+          // through isAuthenticated).
+          let verdict;
+          try {
+            verdict = await evaluateStreamSessionAssurance({
+              session: sess, dbUser, tenantId: (dbUser as any)?.tenantId || auth!.defaultTenantId || "default",
+              ip: auth!.ip, path: "/api/stream",
+            });
+          } catch { onInvalid(); return; }
+          if (verdict) onInvalid(); else onValid();
         })
         .catch(() => { onValid(); });                     // db blip → keep open
       return;
@@ -203,6 +219,7 @@ export function platformSseAuth(
     sessionId: req?.sessionID,
     userId: sessionUserId(req?.session) ?? req?.user?.id,
     sessionStore: req?.sessionStore,
+    ip: req?.ip,
     tenantId: req?.user?.tenantId || defaultTenantId,
     defaultTenantId,
     getUser,

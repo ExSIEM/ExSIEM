@@ -2958,6 +2958,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       sessionId: req.sessionID,
       userId: sessionUserId(req.session as any),
       sessionStore: req.sessionStore,
+      ip: req.ip,
       // Same DB re-check as /api/logs/live: drop the threat-map feed for a suspended
       // or re-tenanted user rather than streaming the connect-time tenant's data on.
       tenantId,
@@ -8172,6 +8173,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       sessionId: req.sessionID,
       userId: sessionUserId(req.session as any),
       sessionStore: req.sessionStore,
+      ip: req.ip,
       // Re-derive active-status + tenant each heartbeat so a suspended / re-tenanted
       // user is dropped instead of streaming the OLD tenant's live log tail (a tenant
       // change does not revoke sessions). Mirrors the WS revalidateSession DB re-check.

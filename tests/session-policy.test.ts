@@ -53,10 +53,16 @@ ok(normalizeIp("203.0.113.5") === "203.0.113.5", "plain IPv4 unchanged");
 
 console.log("\nauth.ts enforces the policy:");
 const auth = readFileSync(join(ROOT, "server", "auth.ts"), "utf8");
-ok(/getSessionPolicy\(\(req as any\)\.user\.tenantId\)/.test(auth), "isAuthenticated loads the tenant's session policy");
-ok(/if \(policy\.ipBinding\)[\s\S]{0,400}?boundIp !== curIp[\s\S]{0,120}?req\.session\.destroy/.test(auth),
+// The per-request enforcement lives in server/sessionGate.ts (shared with the
+// /ws socket and SSE streams, AC-04) and is called from EVERY interactive branch
+// of isAuthenticated — native and both passport branches (AC-05).
+const gate = readFileSync(join(ROOT, "server", "sessionGate.ts"), "utf8");
+ok((auth.match(/await rejectBySessionPolicy\(req, res,/g) ?? []).length >= 3,
+  "isAuthenticated enforces the tenant's session policy on the native and both SSO branches");
+ok(/getSessionPolicy\(t\)/.test(gate), "sessionGate loads the tenant's session policy");
+ok(/if \(policy\.ipBinding\)[\s\S]{0,900}?boundIp !== curIp[\s\S]{0,200}?destroySession: true/.test(gate),
   "IP-binding mismatch destroys the session and 401s");
-ok(/if \(policy\.idleTimeoutMinutes > 0\)[\s\S]{0,300}?Date\.now\(\) - last > idleMs[\s\S]{0,120}?req\.session\.destroy/.test(auth),
+ok(/if \(policy\.idleTimeoutMinutes > 0\)[\s\S]{0,300}?now - last > idleMs[\s\S]{0,200}?destroySession: true/.test(gate),
   "idle-timeout expiry destroys the session and 401s");
 ok(/enforceMaxConcurrentSessions\(userId, policy\.maxConcurrentSessions\)/.test(auth),
   "max-concurrent cap is enforced at session creation");
@@ -67,7 +73,7 @@ ok(/enforceMaxConcurrentSessions\(userId, policy\.maxConcurrentSessions\)/.test(
 const sp = readFileSync(join(ROOT, "server", "sessionPolicy.ts"), "utf8");
 ok(/getSessionStore\(\)\.destroy\(sid/.test(sp),
   "enforceMaxConcurrentSessions destroys the revoked session in the store (cap is not a no-op)");
-ok(/req\.path\.startsWith\('\/api\/auth\/logout'\)/.test(auth), "logout is exempt (a user can always end their session)");
+ok(/req\.path \?\? ''\)\.startsWith\('\/api\/auth\/logout'\)/.test(auth), "logout is exempt (a user can always end their session)");
 
 console.log("\nAPI is admin-gated + validated (server/securityRoutes.ts):");
 const routes = readFileSync(join(ROOT, "server", "securityRoutes.ts"), "utf8");
