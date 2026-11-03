@@ -22,9 +22,14 @@
  *   * `--write` refreshes versions for names already listed and removes
  *     converged ones; it never adds a name.
  *
- * What it does not do: converge the existing 53 (a 53-entry lock change is a
- * dependency upgrade in its own right, needing both installs and the runtime
- * suites on each) or run the runtime suites against the pnpm tree.
+ * Round 2 converged all 53: package-lock.json was moved onto pnpm's versions
+ * (the graph CI typechecks and builds) under the release-age cutoff, except
+ * @dsnp/parquetjs, where pnpm had taken 1.8.9 — which declares Node
+ * >=24.18.0 against ExSIEM's >=22.9.0 — so both are pinned to 1.8.8 in
+ * package.json instead. The baseline is now empty: any divergence is new.
+ *
+ * What it does not do: run the runtime suites against both trees (that was
+ * done by hand for the convergence; see the commit).
  *
  * Run: npx tsx tests/npm-and-pnpm-resolve-the-same-direct-versions.test.ts [--write]
  */
