@@ -20,7 +20,7 @@
 import { readFileSync, writeFileSync, existsSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
-import { ensureRulesLoaded, _fullScanMatchIds, _compiledRulesSnapshot } from "../server/realtimePipeline";
+import { ensureRulesLoaded, _fullScanMatchIds, _compiledRulesSnapshot, ruleAppliesTo } from "../server/realtimePipeline";
 import { parseLogLine } from "../server/logParsers";
 import type { BatchLogEntry } from "../server/batchLogWriter";
 import { RULE_FIXTURES } from "./rule-fixtures";
@@ -30,11 +30,14 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const BASELINE_PATH = join(__dirname, "fixtures", "rule-fixture-baseline.json");
 const UPDATE = process.argv.includes("--update-baseline");
 
+/** Every fixture line is evaluated as an event of this tenant. */
+const FIXTURE_TENANT = "default";
+
 /** Parse a raw vendor line the way production ingest does, into a match input. */
 function toEvent(line: string): BatchLogEntry {
   const p: any = parseLogLine(line);
   return {
-    tenantId: "default",
+    tenantId: FIXTURE_TENANT,
     source: p?.source ?? "unknown",
     level: p?.level ?? "info",
     category: p?.category ?? "general",
@@ -52,7 +55,7 @@ function toEvent(line: string): BatchLogEntry {
   } as unknown as BatchLogEntry;
 }
 
-interface Failure { rule: string; kind: "unknown-rule" | "should-fire" | "should-not-fire"; detail: string }
+interface Failure { rule: string; kind: "unknown-rule" | "unseeded-for-tenant" | "should-fire" | "should-not-fire"; detail: string }
 
 async function main(): Promise<void> {
   if (!process.env.DATABASE_URL) {
@@ -68,8 +71,20 @@ async function main(): Promise<void> {
   // ids across tenants; a fixture "fires" if the named rule matched under ANY of
   // its ids, and a near-miss fails if it matched under ANY — the strict reading
   // in both directions.
+  //
+  // Only rules that APPLY to the fixture tenant count (the engine's own strict
+  // ruleAppliesTo). A name loaded only under another tenant can never match a
+  // "default" event, and counting it here reported every such fixture as "line
+  // did NOT match the rule" — which reads as a broken rule. Two triages of this
+  // file misread exactly that: the database had the library seeded for
+  // freshboot-tenant and 31 AI-security rows for "default", nothing else.
   const idsByName = new Map<string, Set<string>>();
+  const tenantsByName = new Map<string, Set<string>>();
   for (const r of _compiledRulesSnapshot()) {
+    let t = tenantsByName.get(r.name);
+    if (!t) { t = new Set(); tenantsByName.set(r.name, t); }
+    t.add(r.tenantId || "<none>");
+    if (!ruleAppliesTo(r, FIXTURE_TENANT)) continue;
     let s = idsByName.get(r.name);
     if (!s) { s = new Set(); idsByName.set(r.name, s); }
     s.add(r.id);
@@ -89,8 +104,12 @@ async function main(): Promise<void> {
     const ruleIds = idsByName.get(fx.rule)
       ?? (typeof successor === "string" ? idsByName.get(successor) : undefined);
     if (!ruleIds || ruleIds.size === 0) {
-      failures.push({ rule: fx.rule, kind: "unknown-rule",
-        detail: "no loaded rule has this exact name — renamed, unseeded, or a fixture typo" });
+      const elsewhere = tenantsByName.get(fx.rule)
+        ?? (typeof successor === "string" ? tenantsByName.get(successor) : undefined);
+      failures.push({ rule: fx.rule, kind: elsewhere ? "unseeded-for-tenant" : "unknown-rule",
+        detail: elsewhere
+          ? `loaded only for tenant(s) ${[...elsewhere].slice(0, 3).join(", ")} — not for "${FIXTURE_TENANT}", whose events the fixtures are. The database is not seeded for "${FIXTURE_TENANT}" (a booted server seeds every tenant row); this says nothing about the rule itself`
+          : "no loaded rule has this exact name — renamed, unseeded, or a fixture typo" });
       continue;
     }
     coveredRules.add(fx.rule);
