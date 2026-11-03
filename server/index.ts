@@ -44,7 +44,7 @@ import { startCloudTrailPollers, stopCloudTrailPollers } from "./cloudTrailPolle
 import { startAzureCollectors, stopAzureCollectors } from "./azureEventHub";
 import { batchLogWriter } from "./batchLogWriter";
 import { aiResourceManager } from "./aiResourceManager";
-import { startRealtimePipeline, ensureRulesLoaded, getNotificationsSuppressed, getPipelineStats } from "./realtimePipeline";
+import { startRealtimePipeline, ensureRulesLoaded, refreshRulesIfChanged, getNotificationsSuppressed, getPipelineStats } from "./realtimePipeline";
 import { seedOutOfBoxRules } from "./outOfBoxRules";
 import { seedDefaultGateRules } from "./defaultGateRules";
 import { seedOutOfBoxAgentDetectionRules } from "./outOfBoxAgentRules";
@@ -1224,6 +1224,9 @@ async function startServer(): Promise<void> {
       seedOutOfBoxRules().then(({ seeded, skipped }) => {
         if (seeded > 0) log(`Seeded ${seeded} out-of-box correlation rules`);
         if (skipped > 0) log(`Skipped ${skipped} rules (already exist)`);
+        // The seeding worker is live the moment its rows land; the others
+        // follow within the pipeline's rule-change poll.
+        if (seeded > 0) return refreshRulesIfChanged().then(() => undefined);
       }).catch((err: any) => startLog.error(`[Seed] Rule seeding error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
 
       seedOutOfBoxPlaybooks().then(({ seeded, skipped }) => {

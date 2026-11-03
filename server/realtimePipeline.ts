@@ -724,6 +724,49 @@ let rulesLastRefreshed = 0;
 let rulesRefreshInProgress = false;
 const RULES_REFRESH_INTERVAL = 120_000;
 
+// A rule is live within RULES_CHANGE_POLL_MS of landing in the table — on every
+// worker and node — without waiting out RULES_REFRESH_INTERVAL. Each poll is one
+// tiny aggregate (count + newest insert/update) compared with the fingerprint
+// the cache was loaded from; only a change pays for a full reload. Found on
+// 2026-11-03 by the ingest-conformance lane: a fresh install latched "ready" on
+// the 73 cloud/AI-pack rules, the 1,249-rule main library landed two seconds
+// later, and the brute-force rules it carried stayed invisible for the full
+// 120 s — longer than the lane, or an analyst trying a new rule, waits.
+const RULES_CHANGE_POLL_MS = 10_000;
+let rulesFingerprint = "";
+let rulesChangePollInProgress = false;
+
+/** Count + newest insert/update over the rules the cache loads. Cheap enough to run every 10 s. */
+async function readRulesFingerprint(): Promise<string> {
+  const r = await pool.query(
+    `SELECT count(*)::int AS n, coalesce(max(created_at), 'epoch')::text AS c, coalesce(max(updated_at), 'epoch')::text AS u
+       FROM correlation_rules WHERE is_enabled = true AND tenant_id IS NOT NULL AND tenant_id <> ''`,
+  );
+  const row = r.rows[0] ?? {};
+  return `${row.n ?? 0}|${row.c ?? ""}|${row.u ?? ""}`;
+}
+
+/**
+ * Reload the rule cache only if the table changed since it was loaded. Returns
+ * true when a reload ran. The seeders call it the moment their rows land, so
+ * the seeding worker is live immediately; the poll covers every other writer
+ * (UI, Sigma import, propagation, psql) and every other worker.
+ */
+export async function refreshRulesIfChanged(): Promise<boolean> {
+  if (rulesChangePollInProgress || rulesRefreshInProgress) return false;
+  rulesChangePollInProgress = true;
+  try {
+    const now = await readRulesFingerprint();
+    if (now === rulesFingerprint) return false;
+    await refreshCorrelationRules();
+    return true;
+  } finally {
+    rulesChangePollInProgress = false;
+  }
+}
+export function _compiledRuleIdsForTests(): string[] { return compiledRules.map((r) => r.id); }
+export function _compiledRuleForTests(id: string): CompiledRule | undefined { return compiledRules.find((r) => r.id === id); }
+
 // F-001: the correlation cache starts EMPTY and both evaluation paths early-return
 // when it's empty, so telemetry ingested before the built-in rules are seeded +
 // loaded is persisted but never correlated (a fresh-install detection blind
@@ -1305,6 +1348,7 @@ const SECURITY_LOG_COLUMN_MAP: Record<string, string> = {
 
 async function refreshCorrelationRules(): Promise<void> {
   try {
+    const fingerprintBefore = await readRulesFingerprint().catch(() => "");
     // Exclude BOTH NULL and empty-string tenants: a rule with tenant_id = ''
     // would otherwise be loaded and (because the `rule.tenantId && …` guards
     // short-circuit on a falsy value) evaluated against EVERY tenant's log
@@ -1520,6 +1564,7 @@ async function refreshCorrelationRules(): Promise<void> {
     rulesAlwaysEvaluate = nextAlways;
     rulesAlwaysEvaluateByTenant = nextAlwaysByTenant;
     rulesLastRefreshed = Date.now();
+    rulesFingerprint = fingerprintBefore;
     // F-001: mark the node ready for detection once at least one rule is loaded.
     // Latches true — a later transient empty load won't un-ready a live node.
     if (usableRules.length > 0) rulesReady = true;
@@ -4973,6 +5018,12 @@ export function startRealtimePipeline(): void {
     refreshCorrelationRules().catch(err => plog.warn(`Rule refresh failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
   }, RULES_REFRESH_INTERVAL);
   ruleRefreshTimer.unref();
+
+  // A changed rule table reloads the cache within RULES_CHANGE_POLL_MS.
+  const rulesChangeTimer = setInterval(() => {
+    refreshRulesIfChanged().catch(err => plog.debug(`Rule change poll failed: ${(err as any)?.message ?? String(err)}`));
+  }, RULES_CHANGE_POLL_MS);
+  rulesChangeTimer.unref();
 
   // Periodically clean up stale rule counters (every 60s)
   const cleanupTimer = setInterval(() => {
