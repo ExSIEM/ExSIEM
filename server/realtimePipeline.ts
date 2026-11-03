@@ -2223,6 +2223,11 @@ function resolveViaExNorm(np: any, field: string): string {
   return en && !en.column ? scalarKey(getByPath(np, en.name)) : "";
 }
 
+/** The normalized-document path that holds a column-backed field when its column is empty. */
+const COLUMN_DOCUMENT_PATH: Record<string, string> = {
+  sourceIp: "source.ip", destinationIp: "destination.ip", user: "user.name", level: "log.level",
+};
+
 export function resolveEntryField(entry: any, field: string): string {
   if (!entry || !field) return "";
   const mapped = normalizeGroupByField(field) ?? field;
@@ -2248,6 +2253,16 @@ export function resolveEntryField(entry: any, field: string): string {
   if (columnBacked) {
     const v = entry[mapped];
     if (v != null && v !== "") return String(v);
+    // DET-38: every spelling of a column-backed field is folded to its column
+    // name at compile time (`source.ip` → `sourceIp`), and the tiers below are
+    // keyed by the spelling — so a rule grouped by `source.ip` resolved "" on a
+    // row whose address lives only in the document, and failed closed. The
+    // column's own ECS path is the parser-chosen tier for it.
+    const docPath = ownGet(COLUMN_DOCUMENT_PATH, mapped);
+    if (docPath) {
+      const s = scalarKey(getByPath(entry.normalizedPayload, docPath));
+      if (s !== "") return s;
+    }
   }
   // THE OTHER REAL COLUMNS. SECURITY_LOG_COLUMN_MAP lists only the six fields a
   // groupBy may narrow in SQL; it is not the list of columns an event carries.
@@ -2780,7 +2795,13 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
     // so `col` comes back undefined and the clause is skipped) — but the safety of a
     // raw-SQL identifier should not rest on that coincidence.
     const col = ownGet(SECURITY_LOG_COLUMN_MAP, rule.groupByField);
-    if (col) groupByClause = sql`AND lower(${sql.raw(col)}) = ${groupVal}`;
+    // A true SUPERSET (DET-38): resolveGroupKey falls back from an EMPTY column
+    // to the normalized document (agent/OTLP/webhook rows carry source.ip or
+    // user.name only there), so a narrowing on the column alone dropped exactly
+    // those rows — the trigger's own included — and the group could never reach
+    // its threshold. Empty-column rows stay candidates; the in-memory
+    // resolveGroupKey filter below is still the authoritative grouping.
+    if (col) groupByClause = sql`AND (lower(${sql.raw(col)}) = ${groupVal} OR COALESCE(${sql.raw(col)}, '') = '')`;
   }
 
   // Cap the count window at the trigger event's own time (see the backfill note in
