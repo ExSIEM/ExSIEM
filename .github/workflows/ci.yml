@@ -230,6 +230,8 @@ jobs:
         run: npx tsx tests/generic-ingest-unwraps-the-logs-envelope.test.ts
       - name: A failed threshold check names the database's own error, not just the SQL
         run: npx tsx tests/threshold-check-errors-name-their-cause.test.ts
+      - name: The prefilter reads literals inside groups (recursive extractor) — sound against the shipped library on real lines; the always-evaluate floor only shrinks
+        run: npx tsx tests/prefilter-reads-literals-inside-groups.test.ts
       - name: The threshold scheduler's waiter queue is bounded and fair (M-12)
         run: npx tsx tests/threshold-scheduler-bounds.test.ts
       # M-04: overload used to refuse a threshold check and forget it, so a
@@ -4734,3 +4736,4 @@ jobs:
         run: npx puppeteer browsers install chrome
       - name: Click-through every route (boots dist/index.js, drives headless Chromium)
         run: npx tsx tests/ui-clickthrough.e2e.ts
+

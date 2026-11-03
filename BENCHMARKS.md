@@ -42,7 +42,7 @@ and the fixes are part of the commit that published this file. They are describe
 | 95-day investigation across all three tiers | **458–661 ms p50** (download + decrypt + merge) | `tools/bench-cross-tier.ts` |
 | Recent-window search | **15 ms p50** | `tools/bench-cross-tier.ts` |
 | Parser median | **141.5 µs per line** (~7,066 lines/s per core), p95 704 µs | `tools/bench-parsers.mjs` |
-| Correlation engine with the literal prefilter | **95,054 events/s**, 2.6× the full scan, prefilter proven sound on 20,000 events | `tools/bench-rules.ts` |
+| Correlation engine with the literal prefilter | always-evaluate floor **28 of 1,311 rules** (was 333), prefilter proven sound on 20,000 events and 3.87 M regex-vs-line checks; 89–120 k events/s on the attack-heavy bench corpus | `tools/bench-rules.ts` |
 | Detection latency, event in → alert queryable | **13.7 ms p50 · 21.6 ms p95 · 28.8 ms max**, 150/150 detected | `tools/bench-detect-latency.ts` |
 | Single-event false positives over a benign day | **0.00 %** over 100,300 clean events, 1,276 rules | `tools/bench-false-positives.ts` |
 | Threshold rules over a benign day | **0 of 215 fire** on 62,580 benign events (32 rules exercised; positive control fired) — after fixing the one that did | `tools/bench-threshold-false-positives.ts` |
@@ -216,19 +216,35 @@ is longest, and costs a few microseconds where a structural gate already short-c
 DATABASE_URL=… npx tsx tools/bench-rules.ts 20000
 ```
 
-| | |
-|---|---:|
-| Rules loaded (tenant `default`) | 1,276 |
-| Prefilter path | **95,054 events/s** — p50 0.010 ms, p95 0.016 ms, p99 0.039 ms |
-| Full scan (every rule, every event) | 35,965 events/s — p50 0.022 ms, p95 0.044 ms, p99 0.072 ms |
-| Speed-up | **2.6×** |
-| Rules evaluated per event | 26.0 of 1,276 (2.04 %) |
-| …of which always-evaluate (no sound literal to extract) | **327** |
-| Soundness | ✅ prefilter match set == full-scan match set on all 20,000 events |
+Measured 2026-11-03 after the prefilter learned to read literals inside groups
+(`server/lib/literalPrefilter.ts`, recursive `extractRegexRequiredSets`); the
+2026-11-01 column is the same bench on the same box the day before.
 
-The floor dominates: 327 rules carry no literal the prefilter can prove absent, so they run
-on every event whatever it says. Engine-side work (SIMD, porting the stage) cannot beat
-that; the win is content-side — give those rules an extractable literal.
+| | 2026-11-03 | 2026-11-01 |
+|---|---:|---:|
+| Rules loaded (tenant `default`) | 1,311 | 1,311 |
+| Rules with no sound literal — the always-evaluate **floor** | **28** | 333 |
+| Rules evaluated per event (candidates) | 41.7 (13.7 literal-matched + 28 floor) | 27.2 + the floor's tenant share |
+| Prefilter path, five runs | 89,504 – 119,601 events/s | 127,420 events/s (one run) |
+| Full scan (every rule, every event), five runs | 46,912 – 80,771 events/s | 75,298 events/s |
+| Soundness | ✅ prefilter match set == full-scan match set on all 20,000 events, every run | ✅ |
+
+**What moved and what did not.** The floor fell twelve-fold: 1,404 of the
+library's 1,452 regex conditions now yield a sound literal set, and
+`tests/prefilter-reads-literals-inside-groups.test.ts` checks every one of them
+against the benign corpus, the attack scenarios and each set member — 3,870,398
+regex-versus-line checks, none unsound — on every CI run, while ratcheting the
+floor against `tests/fixtures/prefilter-floor-baseline.json` so it only shrinks.
+Throughput on THIS bench did not move outside the box's run-to-run noise (the
+full-scan column alone spans 47k–81k across five back-to-back runs): the bench
+corpus is attack-heavy by design, so its lines carry the literals of the rules
+they are built to trigger and those rules are candidates either way. The gain is
+on routine traffic, where an event now meets the 28 floor rules plus its own few
+literal matches instead of 333 — see the benign-corpus figure in §6.
+
+The 28 that remain are literal-less by construction — character-class patterns
+(DGA labels, card numbers), two-letter alternatives (`OR|AND`), a `$` or `{`
+that is too short on its own — and are the content-side work left.
 
 ## 5. Detection latency — event arrival to alert queryable
 

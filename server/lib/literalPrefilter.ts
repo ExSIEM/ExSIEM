@@ -198,98 +198,165 @@ function splitTopLevel(src: string): string[] {
   return parts;
 }
 
-/** Longest literal run that a sub-pattern (no top-level alternation) is
- *  GUARANTEED to contain, or "" if none. Same conservative rules as the pattern
- *  scanner: literals only at depth 0, dropped when an optional quantifier
- *  applies, broken by any metacharacter/class/group. */
-function bestRun(src: string): string {
-  let best = "", cur = "";
-  let depth = 0;
-  const flush = () => { if (cur.length > best.length) best = cur; cur = ""; };
-  const flushOptionalLast = () => { if (cur.length) cur = cur.slice(0, -1); flush(); };
-  for (let i = 0; i < src.length; i++) {
-    const ch = src[i];
-    switch (ch) {
-      case "\\": {
-        const n = src[i + 1]; i++;
-        if (n === undefined) { flush(); break; }
-        if (depth === 0 && /[.*+?^${}()|[\]\/\\\-@:#=,;'" ]/.test(n)) cur += n.toLowerCase();
-        else flush();
-        break;
-      }
-      case "(": flush(); depth++; if (src[i + 1] === "?") { let j = i + 2; if (src[j] === "<" && src[j + 1] !== "=" && src[j + 1] !== "!") { while (j < src.length && src[j] !== ">") j++; } i = Math.max(i, j - 1); } break;
-      case ")": flush(); depth = Math.max(0, depth - 1); { const q = src[i + 1]; if (q === "?" || q === "*") i++; } break;
-      case "[": { flush(); let j = i + 1; if (src[j] === "^") j++; if (src[j] === "]") j++; while (j < src.length && src[j] !== "]") { if (src[j] === "\\") j++; j++; } i = j; const q = src[i + 1]; if (q === "?" || q === "*") i++; break; }
-      case "|": flush(); break;
-      case ".": flush(); { const q = src[i + 1]; if (q === "?" || q === "*" || q === "+") i++; } break;
-      case "?": case "*": flushOptionalLast(); break;
-      case "+": flush(); break;
-      case "{": { const close = src.indexOf("}", i); if (close === -1) { flush(); break; } const min = parseInt(src.slice(i + 1, close), 10); if (isNaN(min) || min === 0) flushOptionalLast(); else flush(); i = close; break; }
-      case "^": case "$": flush(); break;
-      default: if (depth === 0) cur += ch.toLowerCase(); break;
-    }
-  }
-  flush();
-  return best.trim();
-}
 
-/** Every required literal SET provable from a regex `pattern`. Each returned set
- *  is a group of alternatives of which at least one must be present. */
+/**
+ * Every required literal SET provable from a regex `pattern`. Each returned set
+ * is a group of alternatives of which at least one must be present.
+ *
+ * The walk is RECURSIVE. The first version read literals at the top level only,
+ * so a pattern written the way the shipped library writes them —
+ *   (?i)((?:^|Event\s?ID\D{0,4})(4719|4739|4713)\b|system audit policy was changed|auditpol…)
+ * one group around a top-level alternation — yielded nothing, and 333 of the
+ * 1,311 shipped rules ran against every event (tools/bench-rules.ts,
+ * 2026-11-01). Now an alternation at any depth is the union of one sound set
+ * per branch (null if any branch has none), a mandatory group contributes its
+ * own best set, and literal runs are read at every level. Optional atoms
+ * (`?`, `*`, `{0,n}`) contribute nothing; classes, `.`, `\d`-style escapes,
+ * anchors and backreferences break a run; a positive lookaround's body is
+ * required text, a negative one is ignored. Everything is lowercased, which is
+ * sound for case-sensitive patterns too (a superset of candidates).
+ */
 export function extractRegexRequiredSets(pattern: string): string[][] {
   const src = pattern.replace(/^\(\?[a-z]+\)/i, ""); // strip leading inline flags
-  const sets: string[][] = [];
-  const topAlts = splitTopLevel(src);
+  const best = requiredSetOf(src, 0);
+  return best ? [best] : [];
+}
 
-  if (topAlts.length > 1) {
-    // Whole pattern is an alternation: one of the branches must match, so the
-    // set of each branch's leading literal is required.
-    const s = topAlts.map((a) => bestRun(a));
-    if (s.every((x) => x.length >= MIN_LITERAL_LEN)) sets.push(s);
-    return sets;
+const MAX_REGEX_DEPTH = 16;
+const MAX_REPEAT_EXPAND = 16;
+
+function memberOk(m: string): boolean { return m.length >= MIN_LITERAL_LEN; }
+
+/** The most selective of several sound sets (every member long enough), or null. */
+function bestOf(sets: string[][]): string[] | null {
+  let best: string[] | null = null, bestScore = -Infinity;
+  for (const raw of sets) {
+    const set = Array.from(new Set(raw.map((m) => m.trim().toLowerCase()))).filter((m) => m.length > 0);
+    if (!set.length || !set.every(memberOk)) continue;
+    const score = Math.min(...set.map((m) => m.length)) - set.length;
+    if (score > bestScore) { best = set; bestScore = score; }
   }
+  return best;
+}
 
-  // Single branch: collect each maximal literal run AND each mandatory
-  // alternation group as its own required set.
-  let depth = 0;
-  for (let i = 0; i < src.length; i++) {
-    const ch = src[i];
-    if (ch === "\\") { i++; continue; }
-    if (ch === "[") { // skip char class
-      let j = i + 1; if (src[j] === "^") j++; if (src[j] === "]") j++;
-      while (j < src.length && src[j] !== "]") { if (src[j] === "\\") j++; j++; }
-      i = j; continue;
+/** Best sound set for a pattern fragment that may carry a top-level alternation. */
+function requiredSetOf(src: string, depth: number): string[] | null {
+  if (depth > MAX_REGEX_DEPTH) return null;
+  const branches = splitTopLevel(src);
+  if (branches.length > 1) {
+    const union = new Set<string>();
+    for (const b of branches) {
+      const s = requiredSetOf(b, depth + 1);
+      if (!s) return null; // a branch with no literal can match anything: no sound set here
+      for (const m of s) union.add(m);
     }
-    if (ch === "(") {
-      // Find matching close.
-      let j = i + 1, d = 1, cls = false;
-      for (; j < src.length && d > 0; j++) {
-        const cj = src[j];
-        if (cj === "\\") { j++; continue; }
-        if (cls) { if (cj === "]") cls = false; continue; }
-        if (cj === "[") cls = true;
-        else if (cj === "(") d++;
-        else if (cj === ")") d--;
-      }
-      const close = j - 1;
-      const after = src[close + 1];
-      const optional = after === "?" || after === "*";
-      const isLookaround = /^\(\?[=!]/.test(src.slice(i, i + 3)) || /^\(\?<[=!]/.test(src.slice(i, i + 4));
-      if (!optional && !isLookaround && depth === 0) {
-        // Strip a non-capturing / named prefix from the body.
-        let body = src.slice(i + 1, close).replace(/^\?:/, "").replace(/^\?<[^>]+>/, "");
-        const alts = splitTopLevel(body).map((a) => bestRun(a));
-        if (alts.length && alts.every((x) => x.length >= MIN_LITERAL_LEN)) sets.push(alts);
-      }
-      i = close;
+    return union.size ? Array.from(union) : null;
+  }
+  return bestOf(sequenceSets(src, depth));
+}
+
+/** `{m}`, `{m,}`, `{m,n}` (with an optional lazy `?`) starting at `i`, or null. */
+function repeatAt(src: string, i: number): { min: number; max: number; end: number } | null {
+  const m = /^\{(\d+)(?:(,)(\d*))?\}\??/.exec(src.slice(i));
+  if (!m) return null;
+  const min = parseInt(m[1], 10);
+  const max = m[2] === undefined ? min : (m[3] === "" ? Infinity : parseInt(m[3], 10));
+  return { min, max, end: i + m[0].length };
+}
+
+/** The quantifier that follows position `i` (after a group or class): its minimum and where it ends. */
+function quantifierAt(src: string, i: number): { min: number; end: number } {
+  const ch = src[i];
+  if (ch === "?" || ch === "*") return { min: 0, end: src[i + 1] === "?" ? i + 2 : i + 1 };
+  if (ch === "+") return { min: 1, end: src[i + 1] === "?" ? i + 2 : i + 1 };
+  const r = repeatAt(src, i);
+  if (r) return { min: r.min, end: r.end };
+  return { min: 1, end: i };
+}
+
+/** Index just past the `]` that closes the class opening at `i`. */
+function skipClass(src: string, i: number): number {
+  let j = i + 1;
+  if (src[j] === "^") j++;
+  if (src[j] === "]") j++;
+  while (j < src.length && src[j] !== "]") { if (src[j] === "\\") j++; j++; }
+  return j + 1;
+}
+
+/** Index of the `)` that closes the group opening at `i` (or src.length). */
+function matchingClose(src: string, i: number): number {
+  let j = i + 1, d = 1, cls = false;
+  for (; j < src.length && d > 0; j++) {
+    const cj = src[j];
+    if (cj === "\\") { j++; continue; }
+    if (cls) { if (cj === "]") cls = false; continue; }
+    if (cj === "[") cls = true;
+    else if (cj === "(") d++;
+    else if (cj === ")") d--;
+  }
+  return j - 1;
+}
+
+/**
+ * Every sound set provable from a sequence with no top-level `|`: each maximal
+ * literal run at this level, and the best set of every mandatory group.
+ */
+function sequenceSets(src: string, depth: number): string[][] {
+  const sets: string[][] = [];
+  let cur = "";
+  const flush = () => { const t = cur.trim(); if (t.length >= MIN_LITERAL_LEN) sets.push([t]); cur = ""; };
+  const dropLast = () => { cur = cur.slice(0, -1); flush(); };
+  // A literal char followed by a quantifier: `?`/`*`/`{0,n}` make it optional
+  // (drop it, keep what came before), `+`/`{1,n}` keep it once but break the
+  // run after it, `{m}` with m ≥ 2 repeats it.
+  const applyQuantifierToLast = (i: number): number => {
+    const ch = src[i];
+    if (ch === "?" || ch === "*") { dropLast(); return src[i + 1] === "?" ? i + 2 : i + 1; }
+    if (ch === "+") { flush(); return src[i + 1] === "?" ? i + 2 : i + 1; }
+    const r = repeatAt(src, i);
+    if (r) {
+      if (r.min === 0) dropLast();
+      else if (r.min <= MAX_REPEAT_EXPAND && cur.length) { const last = cur[cur.length - 1]; cur += last.repeat(r.min - 1); if (r.max !== r.min) flush(); }
+      else flush();
+      return r.end;
+    }
+    return i;
+  };
+  for (let i = 0; i < src.length; ) {
+    const ch = src[i];
+    if (ch === "\\") {
+      const n = src[i + 1];
+      if (n === undefined) { flush(); break; }
+      if (/[.*+?^${}()|[\]\/\\\-@:#=,;'" ]/.test(n)) { cur += n.toLowerCase(); i = applyQuantifierToLast(i + 2); }
+      else { flush(); i = applyQuantifierToLast(i + 2); if (i === i) { /* escape classes carry their own quantifier */ } }
       continue;
     }
-    // Top-level literal runs: reuse bestRun on the remaining depth-0 slice up to
-    // the next group/class is overkill — instead collect via a light run here.
+    if (ch === "[") { flush(); const after = skipClass(src, i); i = quantifierAt(src, after).end; continue; }
+    if (ch === "(") {
+      flush();
+      const close = matchingClose(src, i);
+      const q = quantifierAt(src, close + 1);
+      let body: string | null = src.slice(i + 1, close);
+      if (body.startsWith("?:")) body = body.slice(2);
+      else if (/^\?<[^=!]/.test(body)) body = body.replace(/^\?<[^>]+>/, "");
+      else if (body.startsWith("?=")) body = body.slice(2);
+      else if (body.startsWith("?<=")) body = body.slice(3);
+      else if (body.startsWith("?!") || body.startsWith("?<!")) body = null;
+      else if (body.startsWith("?")) body = null; // any other inline construct: contribute nothing
+      if (body !== null && q.min >= 1) { const s = requiredSetOf(body, depth + 1); if (s) sets.push(s); }
+      i = q.end > close + 1 ? q.end : close + 1;
+      continue;
+    }
+    if (ch === ".") { flush(); i = quantifierAt(src, i + 1).end; continue; }
+    if (ch === "?" || ch === "*" || ch === "+" || ch === "{") {
+      const next = applyQuantifierToLast(i);
+      if (next === i) { flush(); i++; } else i = next; // a bare `{` that is not a quantifier breaks the run
+      continue;
+    }
+    if (ch === "^" || ch === "$" || ch === ")" || ch === "|") { flush(); i++; continue; }
+    cur += ch.toLowerCase();
+    i++;
   }
-
-  // Also take the best plain run(s) outside groups via bestRun on the whole
-  // single branch (captures literals like "failed" in "failed.{0,30}(a|b)").
-  const run = bestRun(src);
-  if (run.length >= MIN_LITERAL_LEN) sets.push([run]);
+  flush();
   return sets;
 }
