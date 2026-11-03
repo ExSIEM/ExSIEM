@@ -241,6 +241,12 @@ try {
     ok(unpacked.includes(readFileSync(BOOT)), "debian: and the package carries it");
     const msi = readFileSync(join(ROOT, "packaging/msi/msi-configure.js"), "utf8");
     ok(/EXSIEM_PS_ARG: fs\.existsSync\(path\.join\(installDir, "exsiem-boot\.js"\)\)/.test(msi), "the MSI's task runs the bootstrap when the MSI ships it");
+    // ...and the MSI build actually ships it: an uncommented Copy-Item into
+    // staging/ (msi-configure.js only falls back to the runtime when it is absent).
+    const msiWf = readFileSync(join(ROOT, ".github/workflows/agent-msi.yml"), "utf8")
+      .split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+    ok(/Copy-Item\s+"agent\/exsiem-boot\.js"\s+"staging\/"/.test(msiWf), "the MSI build stages agent/exsiem-boot.js");
+    ok(/Test-Path\s+"agent\/exsiem-boot\.js"\)\)\s*\{\s*throw/.test(msiWf), "and fails the build when it is missing");
   }
 } finally {
   rmSync(T, { recursive: true, force: true });
