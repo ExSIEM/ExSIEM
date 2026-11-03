@@ -19,7 +19,7 @@ import { useTheme } from "@/contexts/ThemeContext";
 import { useClockPreference } from "@/hooks/useClockPreference";
 import { zoneLabel } from "@/lib/clock";
 import { Button } from "@/components/ui/button";
-import { defaultSidebarCollapsed, isPhoneWidth } from "@/lib/phoneShell";
+import { defaultSidebarCollapsed, isPhoneWidth, sidebarPresentation, PHONE_MAX_WIDTH_QUERY } from "@/lib/phoneShell";
 import PoweredByExsiem from "@/components/PoweredByExsiem";
 import { useTenantBranding } from "@/hooks/useTenantBranding";
 // Lazy: LiveEpsWidget pulls recharts + framer-motion (~560K of JS) that the
@@ -708,6 +708,22 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   });
   const [isRefreshing, setIsRefreshing] = useState(false);
   const queryClient = useQueryClient();
+  // R05: follow the viewport, not just the first render. Entering phone width
+  // collapses the sidebar (not persisted); leaving it restores the stored choice.
+  const [narrow, setNarrow] = useState<boolean>(() => isPhoneWidth());
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia(PHONE_MAX_WIDTH_QUERY);
+    const onChange = () => {
+      setNarrow(mq.matches);
+      let stored: string | null;
+      try { stored = localStorage.getItem("sidebar-collapsed"); } catch { stored = null; }
+      setCollapsed(mq.matches ? true : defaultSidebarCollapsed(stored, false));
+    };
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+  const presentation = sidebarPresentation(narrow, collapsed);
 
   const { data: branding } = useQuery<BrandingConfig>({
     queryKey: ["/api/branding"],
@@ -747,7 +763,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const toggle = () => {
     setCollapsed((prev) => {
       const next = !prev;
-      try { localStorage.setItem("sidebar-collapsed", String(next)); } catch {}
+      // Opening the phone-width overlay is not a desktop preference.
+      if (!narrow) { try { localStorage.setItem("sidebar-collapsed", String(next)); } catch {} }
       return next;
     });
   };
@@ -761,7 +778,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <ShellContext.Provider value={{ collapsed, toggle }}>
       <div className="flex h-screen w-full overflow-hidden bg-background">
-        <Sidebar collapsed={collapsed} criticalCount={criticalCount} branding={branding} />
+        {(presentation === "full" || presentation === "rail") && <Sidebar collapsed={collapsed} criticalCount={criticalCount} branding={branding} />}
+        {presentation === "overlay" && (
+          <div className="fixed inset-0 z-40 flex" data-testid="sidebar-overlay">
+            <Sidebar collapsed={false} criticalCount={criticalCount} branding={branding} />
+            <button type="button" aria-label="Close navigation" className="flex-1 bg-black/40" onClick={toggle} />
+          </div>
+        )}
         <div className="flex flex-col flex-1 min-w-0">
           <TopBar
             collapsed={collapsed}

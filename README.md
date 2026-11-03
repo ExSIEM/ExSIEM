@@ -52,7 +52,11 @@ normalized data model — `ip_src`, `src_ip`, `SourceAddress` and `sourceIp` all
 **reference sets** (allow/deny/watch lists) that correlation rules test with
 `in_referenceset` / `not_in_referenceset`, ExQL queries with the same operators
 (`sourceIp in_referenceset "Known scanners"`), and a **Reference Sets** page
-maintains — tune the list, not the rule ·
+maintains — tune the list, not the rule · one ExQL Boolean grammar
+(`NOT` > `AND` > `OR`, nested parentheses) for the search bar and `| where`, answered
+the same on every storage tier; a typed query's zero is an exact zero, and widening
+it to raw text evidence is an explicit **Broaden to raw evidence** choice
+([docs/EXQL_REFERENCE.md](docs/EXQL_REFERENCE.md#boolean-or--and--not)) ·
 statistical UEBA (self-baseline **and**
 peer-group cohort analysis) · agentic AI triage (bring your own model — local LLMs
 supported; when the model does not return a usable write-up the investigation

@@ -325,3 +325,90 @@ export async function zeroResultConsistencyCheck(opts: {
     return null;
   }
 }
+
+/**
+ * What a zero-result search shows (AI Log Search, server/routes.ts).
+ *
+ * B50-UI-002 / V72-AI-001: a zero over a tenant whose evidence store holds
+ * events matching the query's terms is probed, and — for a query the platform
+ * itself translated from prose — the matches are served as an explicitly
+ * marked fallback (rows) or attached evidence (aggregates).
+ *
+ * EXSIEM-110-R03: that broadening also ran for a TYPED ExQL query. The probe
+ * is an OR of the query's text terms over `message`, so
+ * `logs | where sourceIp = "198.51.100.99" and message:"M"` — zero events
+ * carry that typed source IP — came back with the four events that merely
+ * mention the address in their text, in place of the analyst's exact zero.
+ * A typed query's predicates are the question; the probe's terms are not. For
+ * typed ExQL the zero now stands (reliability "direct"), the probe's count is
+ * offered as `broadenAvailable`, and the evidence rows are served only when the
+ * request opts in with `broadenToRawEvidence: true` — then still marked
+ * "fallback", never as the query's own answer.
+ */
+export interface ZeroResultPolicy {
+  consistencyWarnings: string[];
+  fallbackServed: boolean;
+  fallbackReason: "indexing-lag" | "query-rewrite" | null;
+  aggregateFallbackEvidence: { total: number; rows: any[] } | null;
+  /** Typed-query zero with text-only evidence not shown: how many events a deliberate broadening would show. */
+  broadenAvailable: { total: number; terms: string[]; reason: "indexing-lag" | "query-rewrite" | null } | null;
+}
+
+export async function zeroResultPolicy(opts: {
+  result: { success: boolean; totalCount: number; rows: any[]; aggregation?: unknown; timechart?: unknown };
+  originalQuery: string;
+  exqlQuery: string;
+  tenantId: string | null;
+  /** The query was typed ExQL (not translated from prose). */
+  typed: boolean;
+  /** The analyst explicitly asked to broaden a typed zero to raw evidence. */
+  broaden: boolean;
+  effectiveFilters?: Parameters<typeof zeroResultConsistencyCheck>[0]["effectiveFilters"];
+}): Promise<ZeroResultPolicy> {
+  const out: ZeroResultPolicy = { consistencyWarnings: [], fallbackServed: false, fallbackReason: null, aggregateFallbackEvidence: null, broadenAvailable: null };
+  const { result } = opts;
+  if (!result.success || result.totalCount !== 0 || !opts.tenantId) return out;
+  const isAggregatePresentation = !!(result.aggregation || result.timechart);
+  const authoritative = opts.typed && !opts.broaden;
+  // servesFallback (non-aggregate only): this surface REPLACES the rows and the
+  // count below, so the warning must describe the ExQL's zero, not "the search"'s.
+  const probe = await zeroResultConsistencyCheck({
+    originalQuery: opts.originalQuery, exqlQuery: opts.exqlQuery, tenantId: opts.tenantId, translated: !opts.typed,
+    servesFallback: !isAggregatePresentation && !authoritative,
+    // FOCUSED-SEARCH-002: the analyst's explicit selections bound the probe too.
+    effectiveFilters: opts.effectiveFilters,
+  });
+  if (!probe) return out;
+  out.consistencyWarnings = probe.warnings;
+  if (probe.fallbackTotal > 0 && authoritative) {
+    // The typed zero stands; the text-only evidence is an offer, not an answer.
+    out.broadenAvailable = { total: probe.fallbackTotal, terms: probe.terms, reason: probe.fallbackReason };
+    out.consistencyWarnings = [
+      `No events matched the executed query — an exact zero for its predicates. ${probe.fallbackTotal} accepted event(s) mention ` +
+      `${probe.terms.map((t) => `"${t}"`).join(", ")} in their text without satisfying those predicates; they are not shown. ` +
+      `Choose "Broaden to raw evidence" to see them, labelled as fallback.`,
+      ...probe.warnings.filter((w) => !/relational evidence store match/.test(w)),
+    ];
+  } else if (probe.fallbackTotal > 0 && !isAggregatePresentation) {
+    out.fallbackServed = true;
+    out.fallbackReason = probe.fallbackReason;
+    result.rows = probe.fallbackRows;
+    result.totalCount = probe.fallbackTotal;
+  } else if (probe.fallbackTotal > 0 && isAggregatePresentation) {
+    // Aggregate zero with matching raw evidence: the executed query — not the
+    // estate — produced the zero. Keep the aggregate shape, attach the evidence.
+    out.fallbackReason = probe.fallbackReason;
+    out.aggregateFallbackEvidence = { total: probe.fallbackTotal, rows: probe.fallbackRows.slice(0, 50) };
+    out.consistencyWarnings = [
+      `The generated aggregate query matched 0 events, but ${probe.fallbackTotal} accepted event(s) in this tenant match the search terms — this is a query fault, not an absence of activity. The matching evidence is attached; rewrite the query (or use the suggested direct filter) for a verified aggregate.`,
+      ...probe.warnings,
+    ];
+  } else if (probe.warnings.length === 0) {
+    out.consistencyWarnings = [
+      probe.tenantEventsInWindow > 0
+        ? `No events matched. This is a true no-match: the tenant has ${probe.tenantEventsInWindow} searchable event(s) in this window (latest at ${probe.latestEventAt ?? "unknown"}).`
+        : `No events matched, and the tenant has no searchable events in this window at all${probe.latestEventAt ? ` (latest stored event: ${probe.latestEventAt})` : ""}.`,
+    ];
+  }
+  return out;
+}

@@ -116,8 +116,8 @@ import { normalizeRelayedSyslog } from './syslogWorker';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
 import { executeExQL, validateExQL, detectUnknownSqlSource, maskQuotedLiterals, queryHasExplicitTimeToken } from './exqlEngine';
 import { validateExplicitSearchBounds, incompleteCustomRange } from './routes/searchWindowContract';
-import { placeInBaseSegment } from "./exqlTimeWindow";
-import { zeroResultConsistencyCheck } from './searchConsistency';
+import { placeInBaseSegment, withoutTimeTokens } from "./exqlTimeWindow";
+import { zeroResultPolicy } from './searchConsistency';
 import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult, type ExqlGenDiagnostics, type ExqlFallbackReason } from './exqlGenerator';
 import { translateNaturalLanguageToExQL, extractTimeToken, rebaseTimeWindow } from "./nlHeuristicTranslator";
 import { ensureBladeAITable } from './bladeAI';
@@ -464,6 +464,8 @@ async function performAiLogSearch(query: string, filters: {
   // preserves the prior auto-detect behavior for every existing caller
   // (the Ask AI tab, the API, sweeps) that never set it.
   executionMode?: "deterministic" | "interpreted";
+  /** EXSIEM-110-R03: the analyst chose to broaden a typed zero to raw evidence. */
+  broadenToRawEvidence?: boolean;
 }) {
   const startTime = Date.now();
   // null = superadmin (no tenant filter); empty string falls back to null too
@@ -536,11 +538,11 @@ async function performAiLogSearch(query: string, filters: {
   // and the generated query doesn't already bound the same way, strip any
   // model-emitted relative/named time token and append the canonical bounds.
   const _hasExplicitDates = !!(filters.startDate || filters.endDate);
-  if (aiGenerated && _hasExplicitDates && !queryHasExplicitTimeToken(exqlQuery)) {
-    exqlQuery = exqlQuery
-      .replace(/\blast\s+\d+\s*\w+\b/gi, "")
-      .replace(/\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/gi, "")
-      .replace(/\s{2,}/g, " ").trim();
+  // Q22: "doesn't already bound" used to mean "has no time token at all", so a
+  // model's `last 24h` (a time token) beat the analyst's January dates. Every
+  // model-emitted bound now goes, whatever its form; the analyst's are applied.
+  if (aiGenerated && _hasExplicitDates) {
+    exqlQuery = withoutTimeTokens(exqlQuery);
     const _bounds: string[] = [];
     if (filters.startDate) _bounds.push(`after ${filters.startDate}`);
     if (filters.endDate) _bounds.push(`before ${filters.endDate}`);
@@ -621,73 +623,19 @@ async function performAiLogSearch(query: string, filters: {
     );
   }
 
-  // Step 2a: Ingest-to-search consistency contract (B50-UI-002). A zero-result
-  // answer over a tenant whose relational evidence store DOES contain matching
-  // accepted events is an analyst false negative — the search tier (ClickHouse
-  // primary, staging/queue drain) can lag the ingest acknowledgement. When the
-  // search tier says 0 for a plain row query, probe the tenant-scoped hot store
-  // for the query's high-value terms: matches are served as an explicitly
-  // MARKED fallback, pending-tier rows are reported as indexing lag, and a true
-  // zero is qualified with the tenant's window watermark.
-  let consistencyWarnings: string[] = [];
-  let fallbackServed = false;
-  // Why the fallback had to serve (B52-EXQL-001): a query the translator
-  // rewrote past its own evidence is not a lagging index, and telling the
-  // analyst it is sends them off to wait for nothing.
-  let fallbackReason: "indexing-lag" | "query-rewrite" | null = null;
-  // V72-AI-001: the consistency contract must be INDEPENDENT of presentation
-  // mode. This check used to skip aggregate/timechart results entirely, so an
-  // AI-generated `… | count by user,dst` that matched nothing sailed past the
-  // fallback and answered a live brute-force fixture with an unqualified
-  // "No results found" and low-risk analysis — while plain source-IP search
-  // found 27 events. Aggregates now run the same probe; they don't REPLACE
-  // their (shape-incompatible) result with fallback rows, but they surface
-  // the matching evidence, a loud warning, and a false-negative flag that
-  // suppresses the no-result/low-risk narrative below.
-  const isAggregatePresentation = !!(result.aggregation || result.timechart);
-  let aggregateFallbackEvidence: { total: number; rows: any[] } | null = null;
-  if (result.success && result.totalCount === 0 && tenantId) {
-    // servesFallback (non-aggregate only): this surface REPLACES the rows and
-    // the count below, so the warning must describe the ExQL's zero, not "the
-    // search"'s.
-    const probe = await zeroResultConsistencyCheck({
-      originalQuery: query, exqlQuery, tenantId, translated: !isExQL, servesFallback: !isAggregatePresentation,
-      // FOCUSED-SEARCH-002: the analyst's explicit selections are authoritative
-      // in the fallback too — the probe must never widen past them.
-      effectiveFilters: {
-        ...(_src && _src !== "all" && _src !== "any" ? { source: _src } : {}),
-        ...(_cat && _cat !== "all" && _cat !== "any" ? { category: _cat } : {}),
-        ...(filters.logLevel && filters.logLevel !== "all" ? { level: filters.logLevel } : {}),
-        ...(filters.startDate ? { start: new Date(filters.startDate) } : {}),
-        ...(filters.endDate ? { end: new Date(filters.endDate) } : {}),
-      },
-    });
-    if (probe) {
-      consistencyWarnings = probe.warnings;
-      if (probe.fallbackTotal > 0 && !isAggregatePresentation) {
-        fallbackServed = true;
-        fallbackReason = probe.fallbackReason;
-        result.rows = probe.fallbackRows;
-        result.totalCount = probe.fallbackTotal;
-      } else if (probe.fallbackTotal > 0 && isAggregatePresentation) {
-        // Aggregate zero with matching raw evidence: the executed query — not
-        // the estate — produced the zero. Keep the aggregate result shape,
-        // attach the evidence, and never let this read as a true no-match.
-        fallbackReason = probe.fallbackReason;
-        aggregateFallbackEvidence = { total: probe.fallbackTotal, rows: probe.fallbackRows.slice(0, 50) };
-        consistencyWarnings = [
-          `The generated aggregate query matched 0 events, but ${probe.fallbackTotal} accepted event(s) in this tenant match the search terms — this is a query fault, not an absence of activity. The matching evidence is attached; rewrite the query (or use the suggested direct filter) for a verified aggregate.`,
-          ...probe.warnings,
-        ];
-      } else if (probe.warnings.length === 0) {
-        consistencyWarnings = [
-          probe.tenantEventsInWindow > 0
-            ? `No events matched. This is a true no-match: the tenant has ${probe.tenantEventsInWindow} searchable event(s) in this window (latest at ${probe.latestEventAt ?? "unknown"}).`
-            : `No events matched, and the tenant has no searchable events in this window at all${probe.latestEventAt ? ` (latest stored event: ${probe.latestEventAt})` : ""}.`,
-        ];
-      }
-    }
-  }
+  // Step 2a: Ingest-to-search consistency contract (B50-UI-002, V72-AI-001,
+  // EXSIEM-110-R03) — server/searchConsistency.ts zeroResultPolicy: a typed
+  // query's zero stands and broadening to raw evidence is opt-in.
+  const { consistencyWarnings, fallbackServed, fallbackReason, aggregateFallbackEvidence, broadenAvailable } = await zeroResultPolicy({
+    result, originalQuery: query, exqlQuery, tenantId, typed: isExQL, broaden: filters.broadenToRawEvidence === true,
+    effectiveFilters: {
+      ...(_src && _src !== "all" && _src !== "any" ? { source: _src } : {}),
+      ...(_cat && _cat !== "all" && _cat !== "any" ? { category: _cat } : {}),
+      ...(filters.logLevel && filters.logLevel !== "all" ? { level: filters.logLevel } : {}),
+      ...(filters.startDate ? { start: new Date(filters.startDate) } : {}),
+      ...(filters.endDate ? { end: new Date(filters.endDate) } : {}),
+    },
+  });
 
   // Step 2b: Active learning — persist a successful AI translation so future
   // searches in this tenant get it as a few-shot example (and as an exact cache).
@@ -709,8 +657,12 @@ async function performAiLogSearch(query: string, filters: {
   // never disagree about who was in the results (server/searchFacets.ts).
   const facets = computeSearchFacets(result.rows.slice(0, 200), result.totalCount);
   let aiSummary: string;
-  let threatAnalysis: { riskLevel: string; suspiciousActivities: string[]; recommendations: string[] };
-  if (aggregateFallbackEvidence) {
+  let threatAnalysis: { riskLevel: string; suspiciousActivities: string[]; recommendations: string[]; highSeverityEvents?: number; elevatedEvents?: number };
+  if (result.totalCount === 0 && !fallbackServed && searchCompleteness(result.plan)?.partial) {
+    // Q21: an empty PARTIAL answer supports no risk conclusion, low or otherwise.
+    aiSummary = buildSearchSummary(query, result, facets);
+    threatAnalysis = { riskLevel: "unverified", suspiciousActivities: [], recommendations: ["Re-run once the unanswered tiers are available, or narrow the window to the tiers that answered."] };
+  } else if (aggregateFallbackEvidence) {
     aiSummary = `The generated aggregate query returned 0 direct results, but ${aggregateFallbackEvidence.total} matching event(s) exist in this tenant's evidence store — treat this as a query fault, NOT as an absence of activity. Review the attached evidence and refine the query.`;
     threatAnalysis = {
       riskLevel: "unverified",
@@ -755,6 +707,7 @@ async function performAiLogSearch(query: string, filters: {
     // control so the UI can show "0 direct results — but N matching events
     // exist" prominently, never as a verified aggregate.
     ...(aggregateFallbackEvidence ? { aggregateFallbackEvidence } : {}),
+    ...(broadenAvailable ? { broadenAvailable } : {}),
     // Machine-readable reliability of this answer: "direct" (the executed
     // query's own results), "fallback" (rows replaced by evidence-store
     // matches), or "unverified-zero" (aggregate zero contradicted by matching
@@ -772,7 +725,7 @@ async function performAiLogSearch(query: string, filters: {
 }
 
 
-function buildThreatAnalysis(result: any): { riskLevel: string; suspiciousActivities: string[]; recommendations: string[] } {
+function buildThreatAnalysis(result: any): { riskLevel: string; suspiciousActivities: string[]; recommendations: string[]; highSeverityEvents: number; elevatedEvents: number } {
   const rows = result.rows || [];
   // V75-EXQL-003: a display projection (`table` / `fields`) legitimately strips
   // level/severity/category/threatScore from the rows — but risk must never be
@@ -823,7 +776,8 @@ function buildThreatAnalysis(result: any): { riskLevel: string; suspiciousActivi
   if (categories.includes("authentication")) recommendations.push("Review account lockout policies");
   if (rows.length === 0) recommendations.push("Verify log sources are configured and sending data");
 
-  return { riskLevel, suspiciousActivities: activities, recommendations };
+  // R06: the counts behind the level, so the page's counter and this verdict are one rule over one population.
+  return { riskLevel, suspiciousActivities: activities, recommendations, highSeverityEvents: errors.length, elevatedEvents: warnings.length };
 }
 // Process Fluent Bit logs through AI pipeline
 async function performFluentbitLogProcessing(uploadedFile: UploadedFile, tenant: Tenant, logData: Buffer) {
@@ -10588,6 +10542,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           tenantId: t.id,
           userId: sweepUserId,
           executionMode,
+          broadenToRawEvidence: req.body?.broadenToRawEvidence === true,
         }), { concurrency: sweepCapacity.concurrency, timeBudgetMs: sweepCapacity.timeBudgetMs, graceMs: sweepCapacity.graceMs, startedAt: sweepStart });
         // The chunked-out tenants of an aggregated sweep are legs too — not searched, by name, with the reason.
         const overflowNames = overflow.length ? await tenantNamesFor(overflow) : new Map<string, string>();
@@ -10679,6 +10634,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         tenantId: effectiveSearchTenantId, // enforced tenant ID, or null when a verified superadmin asked for the aggregate view
         userId: (req as any).user?.id ?? (req as any).user?.claims?.sub, // per-user model ACL
         executionMode,
+        broadenToRawEvidence: req.body?.broadenToRawEvidence === true,
       });
 
       res.json(searchResult);

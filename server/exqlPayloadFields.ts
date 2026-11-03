@@ -59,6 +59,13 @@ export function readPayloadPath(payload: unknown, path: string): unknown {
   let cur: any = payload;
   for (const part of path.split(".")) {
     if (cur == null) return undefined;
+    if (Array.isArray(cur) && /^\d+$/.test(part)) {
+      // A numeric segment indexes the array, as PostgreSQL's `#>` does — the
+      // field table's pivot on `dns.answers.0.data` read property "0" of every
+      // answer and matched nothing on the historical tiers (Q12).
+      cur = cur[Number(part)];
+      continue;
+    }
     if (Array.isArray(cur)) {
       // A member-wise read of an array of objects, which is how the engine's own
       // JSONB predicates treat `np.<path>` over an array node.

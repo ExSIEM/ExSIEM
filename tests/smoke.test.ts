@@ -783,7 +783,9 @@ async function testExQL() {
 
   const orQ = parse("level:error OR level:critical last 1h");
   // OR same field → combined into one in filter or two separate filters
-  assert(orQ.filters.length >= 1, "OR keyword: at least one filter");
+  // One Boolean grammar (EXSIEM-110-R01/R02): an OR of field predicates is a where_or group.
+  const orGroupsOf = (q: any) => q.pipes.filter((p: any) => p.type === "where_or").flatMap((p: any) => p.args.orGroups);
+  assert(orQ.filters.length >= 1 || orGroupsOf(orQ).length === 2, "OR keyword: at least one filter");
 
   section("ExQL Parser — Timechart & Stats");
 
@@ -813,7 +815,8 @@ async function testExQL() {
 
   // Multiple user: entries → OR'd in filter
   const multiUser = parse("user:root OR user:admin last 1h");
-  assert(multiUser.filters.some((f: any) => f.field === "user"), "multi user: → user filter");
+  assert(multiUser.filters.some((f: any) => f.field === "user")
+    || multiUser.pipes.some((p: any) => p.type === "where_or" && p.args.orGroups.every((g: any[]) => g.length === 1 && g[0].field === "user")), "multi user: → user filter");
 
   // Multiple proto: entries
   const multiProto = parse("proto:tcp,udp last 1h");

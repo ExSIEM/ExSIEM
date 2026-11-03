@@ -73,7 +73,7 @@ console.log("\n=== 2. narrowing builds on the query that RAN, into the visible s
     "refineSearch builds the pivot on that ran query");
   ok(!/const next = `\$\{searchQueryRef\.current\.trim\(\)\} \| where \$\{fragment\}`/.test(ls),
     "…and no longer on the Ask AI textarea");
-  ok(/setExqlText\(next\);\s*setSearchMode\("search"\);\s*const fields: SearchRunFields = \{ \.\.\.searchFieldsRef\.current\(next\), executionMode: "deterministic" \};\s*searchMutation\.mutate\(fields\);\s*lastRunRef\.current = next;/.test(ls),
+  ok(/setExqlText\(next\);\s*setSearchMode\("search"\);\s*const ranFields = resultFieldsRef\.current;\s*const fields: SearchRunFields = ranFields \? \{ \.\.\.ranFields, query: next, broadenToRawEvidence: undefined, executionMode: "deterministic" \} : \{ \.\.\.searchFieldsRef\.current\(next\), executionMode: "deterministic" \};\s*searchMutation\.mutate\(fields\);\s*lastRunRef\.current = next;/.test(ls),
     "…writes it into the search bar, switches to Search mode and runs it deterministically");
   ok(/searchRunToQueueState\(fields, fromCaseIdRef\.current \?\? "", "search"\)/.test(ls),
     "…and the URL records the run as a Search-mode run of exactly that query");

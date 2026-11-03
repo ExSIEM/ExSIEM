@@ -19,14 +19,21 @@
  */
 
 import { z } from "zod";
+import { isIP } from "node:net";
 
-const IPISH = /^[0-9a-fA-F:.]{3,45}$/;
+/**
+ * A canonical IPv4/IPv6 address (Q-R02). The shape regex it replaces accepted
+ * "abc", "1.2.3.4.5" and "::::" — bound safely, but an exact match on a value
+ * no event can carry is a guaranteed, unexplained zero. Malformed now fails
+ * the intent, which falls back to the literal search and says so.
+ */
+const canonicalIp = z.string().max(45).refine((v) => isIP(v) !== 0, { message: "not an IPv4 or IPv6 address" });
 
 export const nlSearchIntentSchema = z.object({
   /** Exact source IP to match (equality). */
-  sourceIp: z.string().regex(IPISH).optional(),
+  sourceIp: canonicalIp.optional(),
   /** Exact destination IP to match (equality). */
-  destinationIp: z.string().regex(IPISH).optional(),
+  destinationIp: canonicalIp.optional(),
   /** Log source substring, e.g. "sshd", "firewall". */
   source: z.string().min(1).max(100).optional(),
   /** Log level. "warning"→warn and "critical"→error are normalized below. */

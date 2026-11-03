@@ -4769,11 +4769,15 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
       return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
     
-    const { query, storageBackend, maxResults } = validation.data;
+    const { query, storageBackend, maxResults, dateRange } = validation.data;
     const t0 = Date.now();
-
-    // Build search conditions from query text
-    const conditions: any[] = [eq(securityLogs.tenantId, tenantId)];
+    // Q23: this endpoint reads the hot store only. Another backend was accepted and echoed, never searched — refuse it;
+    // and the analyst's dates were accepted and dropped — apply them (over the model's window too).
+    if (storageBackend && storageBackend !== "local") return res.status(400).json({ error: `storageBackend "${storageBackend}" is not searched by this endpoint (hot store only); use POST /api/logs/ai-search for every tier` });
+    const win = { start: dateRange?.start ? new Date(dateRange.start) : undefined, end: dateRange?.end ? new Date(dateRange.end) : undefined };
+    if ([win.start, win.end].some((d) => d && isNaN(d.getTime()))) return res.status(400).json({ error: "dateRange start/end must be ISO dates" });
+    const conditions: any[] = [eq(securityLogs.tenantId, tenantId),
+      ...(win.start ? [sql`${securityLogs.timestamp} >= ${win.start.toISOString()}`] : []), ...(win.end ? [sql`${securityLogs.timestamp} <= ${win.end.toISOString()}`] : [])];
 
     // Structured tokens are the KNOWN names only (severity:high, source:firewall, ip:10.0.0.1): `(\w+):` matched a time ("10:15"), a URL or a MAC, forcing structured mode and silently dropping the token (2026-10-12).
     const tokens = query.match(/\b(?:severity|level|source|ip|src|category|cat|after|before):(\S+)/gi) || [];
@@ -4821,7 +4825,7 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
           // MARKED fallback. Building all facets into one flat `conditions`
           // array here is what let category="authentication" silently erase
           // known evidence stored under transport category "ingested".
-          aiOutcome = await executeNlIntentSearch(tenantId, it, maxResults || 100);
+          aiOutcome = await executeNlIntentSearch(tenantId, it, maxResults || 100, win);
           searchMode = "ai";
           freeText = ""; // conditions came from the validated intent, not the raw sentence
           const { interpretation, ...filters } = it;
@@ -4879,8 +4883,7 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
       }
     }
     
-    // Free text search across message, source, category
-    if (freeText.trim()) {
+    if (freeText.trim()) { // free text across message, source, category
       const searchTerm = "%" + escapeLike(freeText.trim()) + "%";
       conditions.push(
         sql`(${securityLogs.message} ILIKE ${searchTerm} OR ${securityLogs.source} ILIKE ${searchTerm} OR ${securityLogs.category} ILIKE ${searchTerm})`
@@ -4919,14 +4922,10 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
     const topSource = Object.entries(sourceCounts).sort((a, b) => b[1] - a[1])[0];
     
     res.json({
-      backend: storageBackend || "local",
+      backend: "local", tiersSearched: ["hot_warm"], totalIsLowerBound: !aiOutcome && totalCount >= LOG_COUNT_CAP,
       query,
-      // How this search actually ran (V71-AI-003): "structured" = the exact
-      // token grammar; "ai" = model-translated intent (see normalizedFilters);
-      // "literal" = single-term substring; "literal_fallback" = natural
-      // language attempted but the model was unavailable/unparseable, so a
-      // literal substring ran instead — the caller must not read an empty
-      // result in this mode as "AI found nothing".
+      // How this search ran (V71-AI-003): structured = token grammar; ai = model intent (normalizedFilters);
+      // literal = substring; literal_fallback = model unavailable, so an empty result is not "AI found nothing".
       mode: searchMode,
       modelInvoked,
       ...(normalizedFilters ? { normalizedFilters } : {}),

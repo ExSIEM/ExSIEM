@@ -345,6 +345,10 @@ export interface CHQueryOptions {
   // entity-pivot fast path — a query filtering on custom fields cannot use those
   // projections anyway.
   customFields?: Record<string, string>;
+  // SELECT custom_fields even with no pushed equality (Q02): a residual
+  // `np.labels.x contains y` / `!=` / `in` is decided in memory against the
+  // map, and a row that came back without it could not be decided at all.
+  withCustomFields?: boolean;
   // SELECT the normalized_payload column too; rows then carry
   // `normalized_payload` (JSON text, '' when the row has none). Asked for only
   // when the query has a document predicate or projects a document field: the
@@ -897,7 +901,7 @@ class ClickHouseService {
                  source, level, category, message,
                  source_ip, dest_ip, port, protocol, action, user, hostname,
                  application, parser_used, ai_threat_score, ai_category,
-                 ai_mitre_technique, ai_confidence, ai_action${cfPredicates > 0 ? ", custom_fields" : ""}${opts.withNormalized ? ", normalized_payload" : ""}${opts.withRaw ? ", raw_line" : ""}
+                 ai_mitre_technique, ai_confidence, ai_action${cfPredicates > 0 || opts.withCustomFields ? ", custom_fields" : ""}${opts.withNormalized ? ", normalized_payload" : ""}${opts.withRaw ? ", raw_line" : ""}
           FROM security_logs
           WHERE ${where}
           ORDER BY ${orderBy} ${orderDir}

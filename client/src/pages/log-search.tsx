@@ -127,6 +127,9 @@ interface SearchResult {
     riskLevel: string;
     suspiciousActivities: string[];
     recommendations: string[];
+    /** R06: the events the Risk Level was decided from (level error, severity critical or threat score ≥ 7). */
+    highSeverityEvents?: number;
+    elevatedEvents?: number;
   };
   executionTime: number;
   query: string;
@@ -179,6 +182,12 @@ interface SearchResult {
   /** The matching raw evidence behind an unverified-zero aggregate. */
   aggregateFallbackEvidence?: { total: number; rows: LogEntry[] };
   /**
+   * EXSIEM-110-R03: a typed query's zero stands. When events merely mention its
+   * terms as text, the server counts them here instead of showing them; the
+   * analyst may broaden deliberately (re-run with broadenToRawEvidence).
+   */
+  broadenAvailable?: { total: number; terms: string[]; reason: "indexing-lag" | "query-rewrite" | null } | null;
+  /**
    * The multi-tier receipt (EXSIEM-109-011, shared/searchCompleteness.ts): whether
    * the answer is partial (a tier failed or was not read, rows could not be
    * evaluated), whether totalCount is a floor, and which tiers did not answer.
@@ -217,6 +226,8 @@ interface SearchRunFields {
    * outright for this request, whatever the query text looks like.
    */
   executionMode: "deterministic" | "interpreted";
+  /** EXSIEM-110-R03: the analyst chose to see text-only evidence for a typed query's exact zero. */
+  broadenToRawEvidence?: boolean;
 }
 
 /**
@@ -992,6 +1003,7 @@ export default function LogSearchPage() {
       scopeAll?: boolean;
       tenantIds?: string[];
       executionMode?: "deterministic" | "interpreted";
+      broadenToRawEvidence?: boolean;
     }) => {
       return apiJson<SearchResult>("/api/logs/ai-search", "POST", searchData);
     },
@@ -1464,7 +1476,11 @@ export default function LogSearchPage() {
     // reinterpret a pivot the analyst clicked.
     setExqlText(next);
     setSearchMode("search");
-    const fields: SearchRunFields = { ...searchFieldsRef.current(next), executionMode: "deterministic" };
+    // Q-R04: the narrowed run keeps the EXECUTED run's window, filters and scope
+    // (resultFieldsRef) — not whatever the controls were changed to since, which
+    // silently re-scoped the narrowing. Only before any result: the builder.
+    const ranFields = resultFieldsRef.current;
+    const fields: SearchRunFields = ranFields ? { ...ranFields, query: next, broadenToRawEvidence: undefined, executionMode: "deterministic" } : { ...searchFieldsRef.current(next), executionMode: "deterministic" };
     searchMutation.mutate(fields);
     lastRunRef.current = next;
     // CC-05/M-101-05: the full receipt (filters + tenant scope), not just
@@ -1510,7 +1526,9 @@ export default function LogSearchPage() {
   const resultStats = useMemo(() => {
     const logs = searchResults?.logs ?? [];
     return {
-      highRisk: logs.filter(log => log.threatScore && log.threatScore > 70).length,
+      // R06: the SAME count the Risk Level was decided from (server buildThreatAnalysis),
+      // not a second rule (threat score > 70) that read HIGH beside a zero counter.
+      highRisk: searchResults?.threatAnalysis?.highSeverityEvents ?? logs.filter(log => log.level === "error" || (log as any).severity === "critical" || (log.threatScore != null && Number(log.threatScore) >= 7)).length,
       sources: new Set(logs.map(log => log.source)).size,
     };
   }, [searchResults]);
@@ -2330,6 +2348,23 @@ export default function LogSearchPage() {
                       These rows did not come from the query above them; saying so
                       once, prominently, is what stops "0 direct matches" and three
                       rendered rows reading as a contradiction. */}
+                  {/* EXSIEM-110-R03: an exact zero stays an exact zero. Broadening to
+                      text-only evidence is the analyst's choice, and its rows come
+                      back under the evidence-fallback banner below, never as the
+                      query's own answer. */}
+                  {!searchResults.hotStoreFallback && searchResults.broadenAvailable && searchResults.broadenAvailable.total > 0 && (
+                    <div className="px-4 py-3 flex flex-wrap items-center gap-2 text-sm" data-testid="broaden-offer">
+                      <span className="text-foreground/80">
+                        Exact zero for the executed query. {searchResults.broadenAvailable.total} event(s) mention{" "}
+                        {searchResults.broadenAvailable.terms.map((t) => `"${t}"`).join(", ")} only as text.
+                      </span>
+                      <Button size="sm" variant="outline" data-testid="button-broaden-raw-evidence"
+                        disabled={searchMutation.isPending || !resultFieldsRef.current}
+                        onClick={() => { const ran = resultFieldsRef.current; if (ran) searchMutation.mutate({ ...ran, broadenToRawEvidence: true }); }}>
+                        Broaden to raw evidence
+                      </Button>
+                    </div>
+                  )}
                   {searchResults.hotStoreFallback && (
                     <div className="px-4 py-3" data-testid="evidence-fallback-banner">
                       <div className="flex items-start gap-2">
@@ -2494,10 +2529,12 @@ export default function LogSearchPage() {
                     <div className="flex items-center gap-2">
                       <AlertTriangle className="h-4 w-4 text-orange-600" />
                       <div>
-                        <p className="text-2xl font-bold">
+                        <p className="text-2xl font-bold" data-testid="text-high-severity-count">
                           {resultStats.highRisk}
                         </p>
-                        <p className="text-sm text-muted-foreground">High Risk</p>
+                        <p className="text-sm text-muted-foreground" title="Events at level error, severity critical or threat score ≥ 7 — the rule the Risk Level above is decided by, over the same rows.">
+                          High-Severity Events
+                        </p>
                       </div>
                     </div>
                   </CardContent>

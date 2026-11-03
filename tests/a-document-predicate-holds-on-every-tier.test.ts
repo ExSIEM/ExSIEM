@@ -149,7 +149,7 @@ async function main(): Promise<void> {
   const noStats = filterTierRows(rows, [F("np.process.name", "=", "cmd.exe")]);
   ok(ids(noStats) === "a", "the stats argument is optional (existing callers)");
   const labelRows = [{ id: "l1", customFields: { k: "v" } }, { id: "l2" }];
-  ok(ids(filterTierRows(labelRows, [F("np.labels.k", "=", "v")])) === "l1,l2", "np.labels.* keeps its own rule (the custom_fields map; a row without the map passes) — tests/exql-custom-field-fanout pins it");
+  ok(ids(filterTierRows(labelRows, [F("np.labels.k", "=", "v")])) === "l1", "np.labels.* keeps its own rule (the custom_fields map, else the document's labels; a row with neither is refused — Q02) — tests/exql-custom-field-fanout pins it");
   ok(documentTierFilters([F("np.labels.k", "=", "v"), F("np.process.name", "=", "x"), F("user", "=", "u"), F("np.", "=", "z")]).map((f: any) => f.field).join() === "np.process.name", "documentTierFilters: np.<path> only — not labels, not columns, not a bare prefix");
 
   console.log("\n── the row's document, whatever shape the tier hands it back in ──");
@@ -178,7 +178,8 @@ async function main(): Promise<void> {
   ok((src.match(/\.\.\.\(tierNeedsDocument \? \{ normalizedPayload: tierDocument\(r\) \} : \{\}\),/g) ?? []).length === 3, "every tier's row shaping carries the document under the key the hot tier uses");
   // A bare keyword reads the document too (it matches payload values), so its
   // clause sits between the two (server/exqlKeywordSearch.ts, 2026-10-22).
-  ok(/const tierNeedsDocument = tierDocumentFilters\.length > 0 \|\| tierKeywordFilters\.length > 0\s*\|\| payloadFieldRefs\(parsed\.pipes, normalizeField\)\.some\(r => r\.column === "normalizedPayload"\);/.test(src), "the document is asked for on a document predicate OR a pipe that references a document field (the row then carries it)");
+  // …and on a custom-label residual, whose cold-tier value lives in the document's labels (Q02).
+  ok(/const tierNeedsDocument = tierDocumentFilters\.length > 0 \|\| tierKeywordFilters\.length > 0 \|\| tierNeedsLabels\s*\|\| payloadFieldRefs\(parsed\.pipes, normalizeField\)\.some\(r => r\.column === "normalizedPayload"\);/.test(src), "the document is asked for on a document predicate OR a pipe that references a document field (the row then carries it)");
   ok(read(".github/workflows/ci.yml").includes("tests/a-document-predicate-holds-on-every-tier.test.ts"), "wired into ci.yml");
 
   console.log("\n═══════════════════════════════════════════════════");

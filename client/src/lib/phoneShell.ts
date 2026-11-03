@@ -54,3 +54,15 @@ export function isPhoneWidth(): boolean {
   if (typeof window === "undefined") return false;
   try { return window.matchMedia(PHONE_MAX_WIDTH_QUERY).matches; } catch { return false; }
 }
+
+/**
+ * How the desktop sidebar sits beside the page (EXSIEM-110-R05). At phone
+ * width it never takes layout width: collapsed it is hidden (the top bar's
+ * toggle opens it), expanded it overlays the page. A desktop session resized
+ * to 390 px kept its 224-px sidebar beside the page and left the search input
+ * 100 px wide.
+ */
+export function sidebarPresentation(narrow: boolean, collapsed: boolean): "full" | "rail" | "hidden" | "overlay" {
+  if (!narrow) return collapsed ? "rail" : "full";
+  return collapsed ? "hidden" : "overlay";
+}

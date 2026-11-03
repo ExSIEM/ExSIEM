@@ -152,6 +152,11 @@ export function computeSearchFacets(
  */
 export function buildSearchSummary(query: string, result: any, facets?: SearchFacets): string {
   if (!result.success) return `Search failed: ${result.error}`;
+  // Q21: a zero from a PARTIAL answer (a tier failed, rows went unevaluated) is
+  // no matches in what was searched — never "no results" for the window.
+  if (result.totalCount === 0 && (result.plan?.incomplete || (result.plan?.degraded?.length ?? 0) > 0)) {
+    return `No matches in the part of the window that was searched for "${query}" — the answer is partial (${result.plan.reason}). Absence of results is not verified.`;
+  }
   if (result.totalCount === 0) return `No results found for "${query}". Try broadening your search or adjusting the time range.`;
 
   const count = result.totalCount;

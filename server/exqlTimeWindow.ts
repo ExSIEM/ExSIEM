@@ -333,3 +333,25 @@ export function parseTimeRange(query: string): ParsedTimeRange {
   const relative = spec && !(startFixed && endFixed) ? { spec, startFixed, endFixed } : undefined;
   return { start, end, cleaned, relative };
 }
+
+/**
+ * The query with every time bound the parser would read taken out — named and
+ * relative ranges, after/before/between/from-to dates, and the `since:` /
+ * `before:` shortcuts — so an analyst's explicit window can replace a model's
+ * (Q22). Read with parseTimeRange itself, so nothing it would honour survives.
+ */
+export function withoutTimeTokens(query: string): string {
+  let q = query;
+  for (let i = 0; i < 6; i++) {
+    let next: string;
+    try { next = parseTimeRange(q).cleaned; } catch { break; }
+    if (next === q) break;
+    q = next;
+  }
+  const masked = maskQuotedLiterals(q);
+  let out = "";
+  let last = 0;
+  for (const m of masked.matchAll(/\b(?:since|before):\S+/gi)) { out += q.slice(last, m.index) ; last = (m.index ?? 0) + m[0].length; }
+  out += q.slice(last);
+  return out.replace(/\s{2,}/g, " ").trim();
+}

@@ -631,7 +631,10 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   const parts: string[] = [];
   if (!hasContent) {
     const kw = keywordFromProse(trimmed);
-    if (kw) parts.push(kw);
+    // An OR of keywords beside other conditions is grouped: AND binds tighter
+    // than OR in ExQL (server/exqlBoolean.ts), so `a OR b level=error` would
+    // read `a OR (b AND level=error)`.
+    if (kw) parts.push(/\sOR\s/.test(kw) && base.length > 0 ? `(${kw})` : kw);
   }
   if (lead) parts.unshift(lead);
   parts.push(...base);

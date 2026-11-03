@@ -128,7 +128,7 @@ export function LogFieldTable({
   className?: string;
   columns?: 1 | 2;
 }) {
-  const { fields, omitted } = useMemo(() => collectLogFields(log), [log]);
+  const { fields, omitted, omittedDeep = 0, omittedArrayItems = 0 } = useMemo(() => collectLogFields(log), [log]);
   const [needle, setNeedle] = useState("");
 
   if (fields.length === 0) return null;
@@ -145,6 +145,8 @@ export function LogFieldTable({
           {fields.length} parsed field{fields.length === 1 ? "" : "s"}
           {/* Never imply the list is complete when the cap cut it. */}
           {omitted > 0 && ` (${omitted} more not shown)`}
+          {omittedDeep > 0 && ` (${omittedDeep} nested deeper than the table reads, not shown)`}
+          {omittedArrayItems > 0 && ` (${omittedArrayItems} more list item${omittedArrayItems === 1 ? "" : "s"} not shown)`}
           {n && ` — ${shown.length} match "${needle.trim()}"`}
         </span>
         {fields.length > FILTER_THRESHOLD && (

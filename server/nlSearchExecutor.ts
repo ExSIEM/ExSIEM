@@ -57,13 +57,17 @@ export async function executeNlIntentSearch(
   tenantId: string,
   it: NlSearchIntent,
   maxResults: number,
+  /** Q23: the analyst's explicit window — authoritative over the model's `lastHours`. */
+  window?: { start?: Date; end?: Date },
 ): Promise<NlSearchOutcome> {
   const grounded: any[] = [eq(securityLogs.tenantId, tenantId)];
+  if (window?.start) grounded.push(sql`${securityLogs.timestamp} >= ${window.start.toISOString()}`);
+  if (window?.end) grounded.push(sql`${securityLogs.timestamp} <= ${window.end.toISOString()}`);
   if (it.sourceIp) grounded.push(eq(securityLogs.sourceIp, it.sourceIp));
   if (it.destinationIp) grounded.push(eq(securityLogs.destinationIp, it.destinationIp));
   if (it.level) grounded.push(eq(securityLogs.level, it.level));
   if (it.user) grounded.push(ilike(securityLogs.user, `%${escapeLike(String(it.user))}%`));
-  if (it.lastHours) grounded.push(sql`${securityLogs.timestamp} >= NOW() - (${it.lastHours} * INTERVAL '1 hour')`);
+  if (it.lastHours && !window?.start && !window?.end) grounded.push(sql`${securityLogs.timestamp} >= NOW() - (${it.lastHours} * INTERVAL '1 hour')`);
   if (it.freeText) {
     const term = "%" + escapeLike(String(it.freeText)) + "%";
     grounded.push(sql`(${securityLogs.message} ILIKE ${term} OR ${securityLogs.source} ILIKE ${term} OR ${securityLogs.category} ILIKE ${term})`);
