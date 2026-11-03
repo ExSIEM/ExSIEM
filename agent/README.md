@@ -2274,6 +2274,15 @@ the `.deb` declares it as a dependency). The companion modules
 fetched/installed alongside `exsiem-agent.js` automatically. The installer contains the agent's API key — treat it as a
 secret.
 
+The Linux and macOS scripts run as root, so they adopt a Node already on `PATH`
+only when root alone controls it — the binary, every link on the way to it and
+every directory above them root-owned and not group/world-writable — and they
+decide that **before running it** (a `node` in a user-writable directory is
+never executed, not even for `node -v`). Otherwise they install a private copy,
+and only one they can verify against `SHASUMS256.txt`: a host with no SHA-256
+tool at all (`sha256sum`, `shasum` or `openssl`) gets a clear refusal instead of
+an unverified runtime.
+
 Every installer announces its steps as it runs — the machine check, the
 connection check (before anything is written), the Node runtime, each agent file
 as it downloads, what it writes, and whether the service actually started — and

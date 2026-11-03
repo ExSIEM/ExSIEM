@@ -428,6 +428,71 @@ finish_trust() {
 }
 
 /**
+ * Shell helpers for the privileged Unix installers: decide whether a Node
+ * binary may be RUN as root, without running it first (2.1402.0 audit
+ * AGT-13), and hash a file with whatever SHA-256 tool the host has (AGT-14).
+ *
+ * The old order was `node -v` (the PATH node, executed as root) and only then
+ * an ownership check — of the final file alone, never of the directories
+ * above it, so a root-owned binary in a user-writable directory (or reached
+ * through a link in one) passed. Now the PATH candidate is resolved link by
+ * link without executing anything; every hop's directory, up to /, and the
+ * final file must be root-owned and not group/world-writable; only then is it
+ * executed for its version.
+ */
+function shTrustHelpers(): string {
+  return `# Every hop of a symlink chain, the path itself first and the final file last.
+# Nothing is executed. Fails on a relative path, a loop, or a final non-file.
+resolve_chain() {
+  local f="$1" n=0 l
+  case "$f" in /*) ;; *) return 1 ;; esac
+  printf '%s\\n' "$f"
+  while [ -L "$f" ]; do
+    n=$((n + 1)); [ "$n" -le 40 ] || return 1
+    l=$(readlink "$f") || return 1
+    case "$l" in /*) f="$l" ;; *) f="$(dirname "$f")/$l" ;; esac
+    printf '%s\\n' "$f"
+  done
+  [ -f "$f" ]
+}
+# Owned by root and neither group- nor world-writable (no -L: a link's own
+# entry is judged by its directory, the file it names by itself).
+root_only() {
+  local f="$1" owner perm
+  owner=$(stat -c %U "$f" 2>/dev/null || stat -f %Su "$f" 2>/dev/null) || return 1
+  perm=$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f" 2>/dev/null) || return 1
+  [ "$owner" = "root" ] || return 1
+  [ $(( 8#$perm & 8#022 )) -eq 0 ] || return 1
+}
+# A directory and every directory above it, up to /, are root's alone.
+dir_chain_root_only() {
+  local d="$1"
+  while :; do
+    root_only "$d" || return 1
+    [ "$d" = "/" ] && return 0
+    d=$(dirname "$d")
+  done
+}
+# May this binary be run as root? Decided WITHOUT running it.
+node_is_trusted() {
+  local hops
+  hops=$(resolve_chain "$1") || return 1
+  printf '%s\\n' "$hops" | while IFS= read -r hop; do
+    dir_chain_root_only "$(dirname "$hop")" || exit 1
+  done || return 1
+  root_only "$(printf '%s\\n' "$hops" | tail -n 1)"
+}
+# SHA-256 of a file with whichever tool this host has; fails when it has none.
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}'
+  elif command -v openssl >/dev/null 2>&1; then openssl dgst -sha256 -r "$1" | awk '{print $1}'
+  else return 1; fi
+}
+have_sha256() { command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || command -v openssl >/dev/null 2>&1; }`;
+}
+
+/**
  * Download the agent's runtime from the server, explaining a refused
  * certificate instead of leaving curl's own message as the last line.
  */
@@ -741,30 +806,23 @@ step "Node.js runtime"
 # official prebuilt Node from nodejs.org into the agent dir and use that — the
 # operator no longer has to install Node by hand.
 NODE_BIN=""
-# True when the resolved binary is owned by root and not group/world-writable
-# (stat -L follows the symlink chain; GNU and BSD spellings both tried).
-node_is_root_owned() {
-  local f="$1" owner perm
-  owner=$(stat -L -c %U "$f" 2>/dev/null || stat -L -f %Su "$f" 2>/dev/null) || return 1
-  perm=$(stat -L -c %a "$f" 2>/dev/null || stat -L -f %Lp "$f" 2>/dev/null) || return 1
-  [ "$owner" = "root" ] || return 1
-  [ $(( 8#$perm & 8#022 )) -eq 0 ] || return 1
-  return 0
-}
+${shTrustHelpers()}
 ensure_node() {
-  if command -v node >/dev/null 2>&1; then
-    local major
-    major=$(node -v 2>/dev/null | sed 's/v//' | cut -d. -f1)
-    if [ "\${major:-0}" -ge 18 ]; then
-      # Only adopt a PATH node that root controls. This binary runs as root in
-      # the service; nvm/volta/Homebrew installs live in a user-writable
-      # directory, so adopting one let any code running as that user replace
-      # node and become root at the next service start. Otherwise fall through
-      # to the private, checksum-verified copy below.
-      if node_is_root_owned "$(command -v node)"; then NODE_BIN="$(command -v node)"; note "found $NODE_BIN $(node -v), root-owned — using it"; return; fi
-      note "found Node $(node -v) on PATH but it is not root-owned/read-only — installing a private copy for the service"
+  local cand major
+  cand=$(command -v node 2>/dev/null || true)
+  if [ -n "$cand" ]; then
+    # Only adopt a PATH node that root alone controls — the file, every link
+    # on the way to it, and every directory above them. This binary runs as
+    # root in the service; nvm/volta/Homebrew installs live in user-writable
+    # directories, so adopting one let any code running as that user replace
+    # node and become root. It is decided BEFORE the binary is run: the version
+    # check used to execute the PATH node as root first (AGT-13).
+    if node_is_trusted "$cand"; then
+      major=$("$cand" -v 2>/dev/null | sed 's/v//' | cut -d. -f1)
+      if [ "\${major:-0}" -ge 18 ]; then NODE_BIN="$cand"; note "found $NODE_BIN $("$cand" -v), root-owned — using it"; return; fi
+      note "found Node $("$cand" -v) at $cand but the agent needs 18+ — installing a private copy"
     else
-      note "found Node $(node -v) but the agent needs 18+ — installing a private copy"
+      note "found $cand on PATH, but it (or a link or directory on the way to it) is not root's alone — not running it; installing a private copy for the service"
     fi
   fi
   if [ -x "$INSTALL_DIR/node/bin/node" ]; then NODE_BIN="$INSTALL_DIR/node/bin/node"; note "using the private copy already at $NODE_BIN ($("$NODE_BIN" -v 2>/dev/null || echo '?'))"; return; fi
@@ -789,12 +847,18 @@ ensure_node() {
     if DL "$EXSIEM_URL/downloads/node/$1" "$2" 2>/dev/null; then return 0; fi
     PUB_DL "$base/$1" "$2"
   }
+  # A runtime that cannot be verified is not installed (AGT-14): it used to be
+  # unpacked and run as root, unverified, on a host without sha256sum. Checked
+  # before the 30–45 MB download, so the operator learns it at once.
+  if ! have_sha256; then
+    say "This machine has no SHA-256 tool (sha256sum, shasum or openssl), so a downloaded Node runtime cannot be verified."
+    say "Refusing to install an unverified Node runtime that would run as root. Install coreutils (sha256sum) or openssl, or a root-owned Node 18+, and re-run."
+    exit 1
+  fi
   with_progress "$tmp/$tarball" fetch_node "$tarball" "$tmp/$tarball" || { say "Failed to download Node ($tarball) from the ExSIEM server or nodejs.org"; exit 1; }
   note "received $(( $(wc -c < "$tmp/$tarball" 2>/dev/null | tr -d ' ' || echo 0) / 1048576 )) MB"
-  # Verify only when sha256sum exists — guard it so a missing tool doesn't abort
-  # the install under 'set -e'.
-  #
-  # Every branch below FAILS CLOSED. It used to fail open in two places, and this
+  # Every branch below FAILS CLOSED, and so does a host with no SHA-256 tool
+  # (checked before the download, above). It used to fail open in two places, and this
   # binary is unpacked and then run as root by the systemd unit, so "unverified"
   # is the same as "attacker-supplied" for anyone able to influence the download
   # (a plain-http install, a proxy, or the ExSIEM server's own node-dist path):
@@ -803,24 +867,20 @@ ensure_node() {
   #     the old test "-n want AND want != got" is FALSE when want is empty —
   #     so a tampered checksum file needed only to DELETE one line to disable the
   #     check, which is strictly easier than forging a matching hash.
-  if command -v sha256sum >/dev/null 2>&1; then
-    fetch_node "SHASUMS256.txt" "$tmp/SHASUMS256.txt" || {
-      say "Could not fetch SHASUMS256.txt from the ExSIEM server or nodejs.org."
-      say "Refusing to install an unverified Node runtime that would run as root."
-      exit 1; }
-    want=$(awk -v f="$tarball" '$2==f {print $1}' "$tmp/SHASUMS256.txt")
-    got=$(sha256sum "$tmp/$tarball" | awk '{print $1}')
-    if [ -z "$want" ]; then
-      say "SHASUMS256.txt carries no entry for $tarball — refusing to install an unverified Node."
-      exit 1
-    fi
-    if [ "$want" != "$got" ]; then
-      say "Node download checksum mismatch — aborting for safety."; exit 1
-    fi
-    note "checksum verified against SHASUMS256.txt"
-  else
-    note "sha256sum is not installed on this machine, so the download was NOT checksum-verified"
+  fetch_node "SHASUMS256.txt" "$tmp/SHASUMS256.txt" || {
+    say "Could not fetch SHASUMS256.txt from the ExSIEM server or nodejs.org."
+    say "Refusing to install an unverified Node runtime that would run as root."
+    exit 1; }
+  want=$(awk -v f="$tarball" '$2==f {print $1}' "$tmp/SHASUMS256.txt")
+  got=$(sha256_of "$tmp/$tarball") || got=""
+  if [ -z "$want" ]; then
+    say "SHASUMS256.txt carries no entry for $tarball — refusing to install an unverified Node."
+    exit 1
   fi
+  if [ -z "$got" ] || [ "$want" != "$got" ]; then
+    say "Node download checksum mismatch — aborting for safety."; exit 1
+  fi
+  note "checksum verified against SHASUMS256.txt"
   note "unpacking to $INSTALL_DIR/node"
   mkdir -p "$INSTALL_DIR/node"
   tar -xzf "$tmp/$tarball" -C "$INSTALL_DIR/node" --strip-components=1
@@ -954,30 +1014,23 @@ step "Node.js runtime"
 # Ensure a usable Node 18+. Prefer one already on PATH; otherwise download the
 # official prebuilt Node for macOS from nodejs.org into the agent dir.
 NODE_BIN=""
-# True when the resolved binary is owned by root and not group/world-writable
-# (stat -L follows the symlink chain; GNU and BSD spellings both tried).
-node_is_root_owned() {
-  local f="$1" owner perm
-  owner=$(stat -L -c %U "$f" 2>/dev/null || stat -L -f %Su "$f" 2>/dev/null) || return 1
-  perm=$(stat -L -c %a "$f" 2>/dev/null || stat -L -f %Lp "$f" 2>/dev/null) || return 1
-  [ "$owner" = "root" ] || return 1
-  [ $(( 8#$perm & 8#022 )) -eq 0 ] || return 1
-  return 0
-}
+${shTrustHelpers()}
 ensure_node() {
-  if command -v node >/dev/null 2>&1; then
-    local major
-    major=$(node -v 2>/dev/null | sed 's/v//' | cut -d. -f1)
-    if [ "\${major:-0}" -ge 18 ]; then
-      # Only adopt a PATH node that root controls. This binary runs as root in
-      # the service; nvm/volta/Homebrew installs live in a user-writable
-      # directory, so adopting one let any code running as that user replace
-      # node and become root at the next service start. Otherwise fall through
-      # to the private, checksum-verified copy below.
-      if node_is_root_owned "$(command -v node)"; then NODE_BIN="$(command -v node)"; note "found $NODE_BIN $(node -v), root-owned — using it"; return; fi
-      note "found Node $(node -v) on PATH but it is not root-owned/read-only — installing a private copy for the service"
+  local cand major
+  cand=$(command -v node 2>/dev/null || true)
+  if [ -n "$cand" ]; then
+    # Only adopt a PATH node that root alone controls — the file, every link
+    # on the way to it, and every directory above them. This binary runs as
+    # root in the service; nvm/volta/Homebrew installs live in user-writable
+    # directories, so adopting one let any code running as that user replace
+    # node and become root. It is decided BEFORE the binary is run: the version
+    # check used to execute the PATH node as root first (AGT-13).
+    if node_is_trusted "$cand"; then
+      major=$("$cand" -v 2>/dev/null | sed 's/v//' | cut -d. -f1)
+      if [ "\${major:-0}" -ge 18 ]; then NODE_BIN="$cand"; note "found $NODE_BIN $("$cand" -v), root-owned — using it"; return; fi
+      note "found Node $("$cand" -v) at $cand but the agent needs 18+ — installing a private copy"
     else
-      note "found Node $(node -v) but the agent needs 18+ — installing a private copy"
+      note "found $cand on PATH, but it (or a link or directory on the way to it) is not root's alone — not running it; installing a private copy for the service"
     fi
   fi
   if [ -x "$INSTALL_DIR/node/bin/node" ]; then NODE_BIN="$INSTALL_DIR/node/bin/node"; note "using the private copy already at $NODE_BIN ($("$NODE_BIN" -v 2>/dev/null || echo '?'))"; return; fi
@@ -999,6 +1052,14 @@ ensure_node() {
     if DL "$EXSIEM_URL/downloads/node/$1" "$2" 2>/dev/null; then return 0; fi
     PUB_DL "$base/$1" "$2"
   }
+  # A runtime that cannot be verified is not installed (AGT-14): it used to be
+  # unpacked and run as root, unverified, on a host without sha256sum. Checked
+  # before the 30–45 MB download, so the operator learns it at once.
+  if ! have_sha256; then
+    say "This machine has no SHA-256 tool (sha256sum, shasum or openssl), so a downloaded Node runtime cannot be verified."
+    say "Refusing to install an unverified Node runtime that would run as root. Install coreutils (sha256sum) or openssl, or a root-owned Node 18+, and re-run."
+    exit 1
+  fi
   with_progress "$tmp/$tarball" fetch_node "$tarball" "$tmp/$tarball" || { say "Failed to download Node ($tarball) from the ExSIEM server or nodejs.org"; exit 1; }
   note "received $(( $(wc -c < "$tmp/$tarball" 2>/dev/null | tr -d ' ' || echo 0) / 1048576 )) MB"
   # Fails closed on all three of: no checksum file, no entry for this tarball,
@@ -1009,12 +1070,12 @@ ensure_node() {
     say "Refusing to install an unverified Node runtime that would run as root."
     exit 1; }
   want=$(awk -v f="$tarball" '$2==f {print $1}' "$tmp/SHASUMS256.txt")
-  got=$(shasum -a 256 "$tmp/$tarball" | awk '{print $1}')
+  got=$(sha256_of "$tmp/$tarball") || got=""
   if [ -z "$want" ]; then
     say "SHASUMS256.txt carries no entry for $tarball — refusing to install an unverified Node."
     exit 1
   fi
-  if [ "$want" != "$got" ]; then
+  if [ -z "$got" ] || [ "$want" != "$got" ]; then
     say "Node download checksum mismatch — aborting for safety."; exit 1
   fi
   note "checksum verified against SHASUMS256.txt"
