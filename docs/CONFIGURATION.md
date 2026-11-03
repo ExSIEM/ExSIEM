@@ -14,6 +14,8 @@ All configuration is done via environment variables. The Docker stacks read them
 
 The Docker stacks need their service passwords in the `.env` beside the compose file as well: `POSTGRES_PASSWORD`, `CLICKHOUSE_PASSWORD` and `REDIS_PASSWORD` for the quick-start stack (`scripts/quickstart.sh` generates them), `DB_PASSWORD`, `CLICKHOUSE_PASSWORD` and `REDIS_PASSWORD` for `deploy/` (from `deploy/.env.production`). Compose refuses to start without them, and a template placeholder left in place is refused at boot.
 
+What Redis is for: the bundled AI service's response cache and the health probe. The ExSIEM server keeps neither its cache (`server/cacheService.ts`) nor the experimental enterprise event queue (`/api/enterprise/queue/*`) in Redis — both are in-process memory, lost on restart and not shared between nodes, and setting `REDIS_URL` does not change that. Durable ingest is the PostgreSQL queue (`INGEST_QUEUE_MODE=pg`), not Redis. The enterprise event queue is not started by the shipped server, so its enqueue endpoint answers `503` rather than accepting events nothing will process.
+
 ### `FIELD_ENCRYPTION_KEY`
 
 It anchors four things: encryption of stored federated-search API keys

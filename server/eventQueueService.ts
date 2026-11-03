@@ -2,8 +2,18 @@ import { createChildLogger } from "./logger";
 import { randomBytes } from "crypto";
 const queueLog = createChildLogger("queue");
 /**
- * Enterprise Event Queue Service
- * Handles 500K+ events per second with:
+ * Enterprise Event Queue Service — EXPERIMENTAL, in-process, memory-only (OPS-24).
+ *
+ * This is NOT the ingest queue. Production ingest uses the PostgreSQL-backed
+ * durable queue (server/ingestQueue.ts, INGEST_QUEUE_MODE). Everything here
+ * lives in this process's memory — queued events, in-flight batches and the
+ * dead-letter queue are lost on restart, and nothing is shared between nodes.
+ * Redis is not used by this queue. Nothing in the shipped server registers a
+ * processor or starts the lanes, so `enqueue` REFUSES (reason "inactive")
+ * until a caller has done both for the event's type: accepting an event that
+ * nothing will ever process is a silent loss reported as "queued".
+ *
+ * Features:
  * - Priority lanes (critical, high, medium, low)
  * - Back-pressure handling
  * - Batch processing
@@ -51,6 +61,12 @@ export class EventQueueService {
   // One processor per lane: the interval fired again while the previous
   // batch was still awaiting the DB, stacking concurrent processors.
   private laneBusy: Set<EventPriority> = new Set();
+  // Events taken out of a lane by an in-progress batch still own their lane
+  // slot (OPS-15): a failed batch re-queues its retries, and if ingress had
+  // refilled the freed slots meanwhile the lane overshot its cap. Capacity is
+  // checked against queued + in-flight.
+  private inFlight: Map<EventPriority, number> = new Map();
+  private processingActive = false;
   
   // Configuration
   private readonly config = {
@@ -140,14 +156,50 @@ export class EventQueueService {
     eventId?: string; 
     backPressure?: boolean;
     dropped?: boolean;
+    refused?: 'inactive' | 'full';
   } {
-    const priority = event.priority;
+    if (!this.isActiveFor(event.type)) {
+      return { success: false, refused: 'inactive' };
+    }
+    return this.admit({
+      ...event,
+      id: this.generateEventId(),
+      timestamp: Date.now(),
+      retryCount: 0,
+      maxRetries: event.maxRetries || 3
+    } as QueuedEvent, false);
+  }
+
+  /** Lanes are running and a processor is registered for this event type. */
+  isActiveFor(type: string): boolean {
+    return this.processingActive && this.processors.has(type);
+  }
+
+  /** Lane occupancy that counts against its cap: queued + in-flight. */
+  private laneLoad(priority: EventPriority): number {
+    return this.queues.get(priority)!.length + (this.inFlight.get(priority) ?? 0);
+  }
+
+  /**
+   * Admit an already-identified event to its lane, or refuse it. `retry` is set
+   * for a dead-letter retry: a full lane then REFUSES (the event stays where it
+   * was) instead of evicting another event, and the event keeps its identity.
+   */
+  private admit(queuedEvent: QueuedEvent, retry: boolean): {
+    success: boolean;
+    eventId?: string;
+    backPressure?: boolean;
+    dropped?: boolean;
+    refused?: 'inactive' | 'full';
+  } {
+    const priority = queuedEvent.priority;
     const queue = this.queues.get(priority)!;
     const maxSize = this.config.maxQueueSize[priority];
     
     // Check capacity
-    if (queue.length >= maxSize) {
-      if (priority === 'critical') {
+    if (this.laneLoad(priority) >= maxSize) {
+      if (retry) return { success: false, refused: 'full' };
+      if (priority === 'critical' && queue.length > 0) {
         // The critical lane must stay bounded like every other lane. The old
         // code dropped an unrelated LOW event and then FELL THROUGH to push onto
         // the still-full critical queue — so critical had no effective cap (a
@@ -159,24 +211,16 @@ export class EventQueueService {
         this.stats.totalFailed++;
       } else {
         this.stats.totalFailed++;
-        return { success: false, dropped: true };
+        return { success: false, dropped: true, refused: 'full' };
       }
     }
-    
-    const queuedEvent: QueuedEvent = {
-      ...event,
-      id: this.generateEventId(),
-      timestamp: Date.now(),
-      retryCount: 0,
-      maxRetries: event.maxRetries || 3
-    };
     
     queue.push(queuedEvent);
     this.stats.totalEnqueued++;
     this.recentEvents.push(Date.now());
     
     // Check back-pressure
-    const utilization = queue.length / maxSize;
+    const utilization = this.laneLoad(priority) / maxSize;
     const backPressure = utilization >= this.config.backPressureThreshold;
     
     if (backPressure && !this.stats.backPressureActive) {
@@ -193,10 +237,13 @@ export class EventQueueService {
   enqueueBatch(events: Array<Omit<QueuedEvent, 'id' | 'timestamp' | 'retryCount'>>): {
     success: number;
     failed: number;
+    /** Refused because no running processor handles that event type (OPS-24). */
+    inactive: number;
     backPressure: boolean;
   } {
     let success = 0;
     let failed = 0;
+    let inactive = 0;
     let backPressure = false;
     
     for (const event of events) {
@@ -206,10 +253,11 @@ export class EventQueueService {
         if (result.backPressure) backPressure = true;
       } else {
         failed++;
+        if (result.refused === 'inactive') inactive++;
       }
     }
     
-    return { success, failed, backPressure };
+    return { success, failed, inactive, backPressure };
   }
   
   /**
@@ -224,6 +272,7 @@ export class EventQueueService {
    */
   startProcessing(): void {
     const priorities: EventPriority[] = ['critical', 'high', 'medium', 'low'];
+    this.processingActive = true;
     
     for (const priority of priorities) {
       const interval = setInterval(() => {
@@ -246,6 +295,7 @@ export class EventQueueService {
       clearInterval(interval);
     }
     this.processingIntervals.clear();
+    this.processingActive = false;
     if (this.metricsInterval !== null) {
       clearInterval(this.metricsInterval);
       this.metricsInterval = null;
@@ -273,6 +323,8 @@ export class EventQueueService {
     
     const batchSize = this.config.batchSize[priority];
     const batch = queue.splice(0, batchSize);
+    // The batch keeps its lane slots until it settles (OPS-15).
+    this.inFlight.set(priority, (this.inFlight.get(priority) ?? 0) + batch.length);
     
     // Mark as processing
     for (const event of batch) {
@@ -329,7 +381,8 @@ export class EventQueueService {
         }
       }
 
-      // Handle failed events
+      // Handle failed events. Each retry re-enters the lane in the slot its
+      // batch reserved, so the lane cannot exceed its cap (OPS-15).
       for (const event of failedEvents) {
         if (event.retryCount < event.maxRetries) {
           event.retryCount++;
@@ -347,6 +400,7 @@ export class EventQueueService {
       for (const event of batch) {
         this.processingBatch.delete(event.id);
       }
+      this.inFlight.set(priority, Math.max(0, (this.inFlight.get(priority) ?? 0) - batch.length));
       
       // Track processing time
       const processingTime = Date.now() - startTime;
@@ -432,12 +486,25 @@ export class EventQueueService {
     deadLetterQueueSize: number;
     circuitBreakerOpen: boolean;
     processingCount: number;
+    inFlight: Record<EventPriority, number>;
+    active: boolean;
+    durability: 'memory-only';
+    registeredTypes: string[];
   } {
     return {
       ...this.stats,
       deadLetterQueueSize: this.deadLetterQueue.length,
       circuitBreakerOpen: this.circuitBreaker.isOpen,
-      processingCount: this.processingBatch.size
+      processingCount: this.processingBatch.size,
+      inFlight: {
+        critical: this.inFlight.get('critical') ?? 0,
+        high: this.inFlight.get('high') ?? 0,
+        medium: this.inFlight.get('medium') ?? 0,
+        low: this.inFlight.get('low') ?? 0,
+      },
+      active: this.processingActive,
+      durability: 'memory-only',
+      registeredTypes: [...this.processors.keys()],
     };
   }
   
@@ -455,33 +522,48 @@ export class EventQueueService {
   /**
    * Retry dead letter queue events. tenantId scopes which events may be acted on
    * (an admin can only retry their OWN tenant's events); null = superadmin/all.
+   *
+   * An event leaves the dead-letter queue ONLY once its lane has admitted it
+   * (OPS-05). It used to be spliced out first and handed to enqueue, whose
+   * refusal on a full lane was ignored — the event was gone from both places
+   * while `retried` counted it. It also keeps its id, so a caller retrying by
+   * id can follow it.
    */
-  retryDeadLetter(eventIds?: string[], tenantId?: string | null): number {
+  retryDeadLetter(eventIds?: string[], tenantId?: string | null): { retried: number; refused: number; notFound: number; refusedIds: string[] } {
     let retried = 0;
+    const refusedIds: string[] = [];
+    let notFound = 0;
     const owned = (e: QueuedEvent) => !tenantId || e.tenantId === tenantId;
+
+    const tryOne = (event: QueuedEvent): boolean => {
+      if (!this.isActiveFor(event.type)) { refusedIds.push(event.id); return false; }
+      const prevRetry = event.retryCount;
+      event.retryCount = 0;
+      const r = this.admit(event, true);
+      if (!r.success) { event.retryCount = prevRetry; refusedIds.push(event.id); return false; }
+      return true;
+    };
 
     if (eventIds) {
       for (const id of eventIds) {
         const index = this.deadLetterQueue.findIndex(e => e.id === id && owned(e));
-        if (index !== -1) {
-          const event = this.deadLetterQueue.splice(index, 1)[0];
-          event.retryCount = 0;
-          this.enqueue(event);
+        if (index === -1) { notFound++; continue; }
+        if (tryOne(this.deadLetterQueue[index])) {
+          this.deadLetterQueue.splice(index, 1);
           retried++;
         }
       }
     } else {
-      // Retry all (that the caller owns).
-      for (let i = this.deadLetterQueue.length - 1; i >= 0; i--) {
-        if (!owned(this.deadLetterQueue[i])) continue;
-        const event = this.deadLetterQueue.splice(i, 1)[0];
-        event.retryCount = 0;
-        this.enqueue(event);
-        retried++;
+      // Retry all (that the caller owns), oldest first; refused ones stay.
+      const keep: QueuedEvent[] = [];
+      for (const event of this.deadLetterQueue) {
+        if (owned(event) && tryOne(event)) { retried++; continue; }
+        keep.push(event);
       }
+      this.deadLetterQueue = keep;
     }
     
-    return retried;
+    return { retried, refused: refusedIds.length, notFound, refusedIds };
   }
   
   /**
