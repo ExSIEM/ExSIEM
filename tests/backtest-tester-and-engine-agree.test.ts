@@ -33,6 +33,13 @@
  *
  * #StumpIndustriesLLC;)
  */
+// The server's own first import (server/index.ts): the process speaks UTC.
+// security_logs.timestamp is timestamp WITHOUT time zone and node-postgres reads
+// it in the process zone, so a harness left on a local TZ reads every replayed
+// row shifted by the UTC offset — under America/New_York section 6 saw 1.79
+// covered days for 2 and its per-day check missed by ~26/day. That is the
+// harness, not the backtest: production never runs off UTC (bootTimezone.ts).
+import "../server/bootTimezone";
 import express from "express";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
