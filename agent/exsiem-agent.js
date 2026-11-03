@@ -4308,6 +4308,10 @@ async function scanInventory() {
         ...(config.enableDepScan ? {
           dependencyCount: depResult.dependencies.length,
           dependenciesTruncated: !!depResult.truncated,
+          // Ecosystems with a lockfile or Java archive the walk could not read:
+          // their part of the list is partial (exsiem-deps.js; AGT-01).
+          dependenciesIncomplete: depResult.incompleteEcosystems || [],
+          javaArchivesSkipped: depResult.stats && depResult.stats.archivesSkipped,
           depScanDurationMs: depResult.stats && depResult.stats.durationMs,
           // Java archives read, and those with no pom.properties — which are
           // reported as nothing rather than guessed at (exsiem-deps.js).
@@ -4335,7 +4339,10 @@ async function scanInventory() {
       // read a dependency it never reached as one that was removed.
       // removed: ecosystems whose every lockfile from the last finished walk is
       // gone from disk — the only way a removed app's findings close.
-      dependencyScan: config.enableDepScan ? { truncated: !!depResult.truncated, removed: removedApps } : undefined,
+      // incomplete: ecosystems the walk reached but could not read in full (an
+      // unreadable Java archive, a malformed lockfile) — the server resolves
+      // none of their findings from this list.
+      dependencyScan: config.enableDepScan ? { truncated: !!depResult.truncated, removed: removedApps, incomplete: depResult.incompleteEcosystems || [] } : undefined,
       // Cloud identity for the network-asset record (region/account/role NAME —
       // never credentials). Omitted on a non-cloud host / when the module is off.
       cloudMetadata: (config.enableCloudMetadata && cloudMeta.isActive()) ? cloudMeta.getContext() : undefined,

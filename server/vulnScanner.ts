@@ -1122,6 +1122,14 @@ export interface DependencyScanInput {
    * evidence at all (invariant 328).
    */
   removedEcosystems?: string[];
+  /**
+   * Ecosystems the agent's walk reached but could not read in full — a Java
+   * archive, pom.properties or lockfile it passed and could not parse
+   * (agent/exsiem-deps.js incompleteEcosystems; incompleteDependencyEcosystems()
+   * reads the claim). What the list holds for them is recorded; none of their
+   * existing findings is resolved off it, and none of them reads as removed.
+   */
+  incompleteEcosystems?: string[];
 }
 
 /**
@@ -1149,6 +1157,19 @@ export function removedDependencyEcosystems(dependencyScan: unknown): string[] {
     if (r && typeof r.ecosystem === "string" && APP_DEP_ECOSYSTEMS.has(r.ecosystem)
       && Array.isArray(r.lockfiles) && r.lockfiles.some((p: unknown) => typeof p === "string" && p.length > 0)) out.add(r.ecosystem);
   }
+  return [...out];
+}
+
+/**
+ * The ecosystems an inventory's dependencyScan reports read only in part
+ * (dependencyScan.incomplete), for DependencyScanInput.incompleteEcosystems.
+ * Only real dependency ecosystems; a malformed claim is no claim.
+ */
+export function incompleteDependencyEcosystems(dependencyScan: unknown): string[] {
+  const d = dependencyScan as any;
+  if (!d || typeof d !== "object" || !Array.isArray(d.incomplete)) return [];
+  const out = new Set<string>();
+  for (const e of d.incomplete.slice(0, 20)) if (typeof e === "string" && APP_DEP_ECOSYSTEMS.has(e)) out.add(e);
   return [...out];
 }
 
@@ -1200,6 +1221,11 @@ async function runDependencyScanUnlocked(
   // recorded, but their existing findings must not be resolved (a failed or
   // partial pull is not a clean bill of health).
   const incompleteEcos = new Set<string>();
+  // Ecosystems the agent itself could not read in full (an unreadable Java
+  // archive, a malformed lockfile): a partial list for them is not evidence
+  // that a finding's package is gone (AGT-01).
+  const agentIncomplete = new Set((input.incompleteEcosystems ?? []).filter((e) => APP_DEP_ECOSYSTEMS.has(e)));
+  for (const eco of agentIncomplete) incompleteEcos.add(eco);
   for (const [eco, pkgs] of byEcosystem) {
     const outcome = await scanPackagesDetailed(eco, pkgs, fetchFn);
     if (!outcome.complete) incompleteEcos.add(eco);
@@ -1275,7 +1301,7 @@ async function runDependencyScanUnlocked(
   const scannedEcos = new Set(byEcosystem.keys());
   // A removed app: the agent says, from a finished walk, that every lockfile of
   // this ecosystem is gone from disk. Never inferred from absence.
-  const removedEcos = new Set(input.walkComplete === true ? (input.removedEcosystems ?? []).filter((e) => !scannedEcos.has(e)) : []);
+  const removedEcos = new Set(input.walkComplete === true ? (input.removedEcosystems ?? []).filter((e) => !scannedEcos.has(e) && !agentIncomplete.has(e)) : []);
   let removedResolved = 0;
   for (const f of existing) {
     if (input.walkComplete === false) break;   // a cut-short walk confirms nothing gone
@@ -1300,7 +1326,7 @@ async function runDependencyScanUnlocked(
 
   // An ecosystem OSV could not answer was not assessed: "0 active" alone read
   // as a clean host when api.osv.dev was unreachable.
-  vulnLog.info(`Dependency scan for ${input.hostname}: ${matchedKeys.size} active finding(s) across ${byEcosystem.size} ecosystem(s)${incompleteEcos.size > 0 ? ` — OSV could not be read for ${[...incompleteEcos].join(", ")}, so those were not assessed and nothing in them was resolved` : ""}${input.walkComplete === false ? " — the walk was cut short, so nothing was resolved" : ""}${removedResolved > 0 ? ` — ${removedResolved} resolved because the agent reports every ${[...removedEcos].join("/")} lockfile and installed tree removed from disk` : ""}`);
+  vulnLog.info(`Dependency scan for ${input.hostname}: ${matchedKeys.size} active finding(s) across ${byEcosystem.size} ecosystem(s)${agentIncomplete.size > 0 ? ` — the agent could not read every ${[...agentIncomplete].join("/")} lockfile or archive, so nothing in ${agentIncomplete.size === 1 ? "it" : "them"} was resolved` : ""}${[...incompleteEcos].some((e) => !agentIncomplete.has(e)) ? ` — OSV could not be read for ${[...incompleteEcos].filter((e) => !agentIncomplete.has(e)).join(", ")}, so those were not assessed and nothing in them was resolved` : ""}${input.walkComplete === false ? " — the walk was cut short, so nothing was resolved" : ""}${removedResolved > 0 ? ` — ${removedResolved} resolved because the agent reports every ${[...removedEcos].join("/")} lockfile and installed tree removed from disk` : ""}`);
   return matchedKeys.size;
 }
 

@@ -998,7 +998,9 @@ the snap (`firefox`) or the application ID (`org.mozilla.firefox`). snapd is not
 installed, or Flatpak is not: nothing, and the list is whole. A mount
 directory, an installation, `/home` or a snap's `snap.yaml` that exists but
 cannot be read — or an AppStream file that is not a regular file of bounded
-size — makes the package list partial (`packagesComplete: false`, below), and
+size, or is not well-formed enough to read in one bounded pass (an unclosed
+tag, a character reference to no character, more than 4,096 components,
+64 levels or 50,000 tags) — makes the package list partial (`packagesComplete: false`, below), and
 with it no finding on the host is marked fixed from that inventory, the
 distribution packages' included. A home directory that is not mounted when the
 agent runs (an automounted or network home) is not seen at all.
@@ -1092,7 +1094,10 @@ CVE-2021-44228 (Log4Shell) and the fix in its own release line (2.15.0; a
   (nested ones included) and 1 GiB inflated; past either, the walk is cut
   short and flagged truncated like any other budget, so nothing is resolved
   from it. A zip64, spanned, encrypted, damaged or otherwise unreadable archive
-  (or entry) is skipped with a warning; it never stops the walk.
+  (or entry) is skipped with a warning; it never stops the walk — but Maven is
+  then reported *incomplete* (`dependencyScan.incomplete`), and the server
+  resolves none of the host's Maven findings from that walk: an archive it
+  could not read may hold the very coordinates a finding names.
 - **A jar without `pom.properties` is not identified, and nothing is reported
   for it.** Its file name gives an artifactId and a version but no groupId,
   and its manifest does not state one either: in Apache's own
@@ -1195,8 +1200,13 @@ Honest limits — read before enabling:
   reader's included), lockfiles parsed, total dependencies (cap 5000), and
   wall-clock time are all capped; a truncated result is flagged, and resolves
   nothing on the server. A 400-package virtualenv and a 1,500-package
-  `node_modules` fit well inside them. A malformed or oversized lockfile is
-  skipped with a warning — the collector never throws into the ingest path.
+  `node_modules` fit well inside them. A directory left unread below the depth
+  bound makes the walk truncated too. A malformed or oversized lockfile is
+  skipped with a warning and its ecosystem reported incomplete (nothing in it
+  resolved) — the collector never throws into the ingest path. Every file is
+  opened non-blocking without following a symlink and read only when it is a
+  regular file, so a FIFO named `METADATA` or `package-lock.json` cannot hold
+  the walk.
 - **A removed app's findings close on evidence, not on absence.** The agent
   keeps the lockfiles and installed trees (each `site-packages` and
   `node_modules` it read) of its last finished walk the server received in

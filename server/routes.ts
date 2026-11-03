@@ -150,7 +150,7 @@ import { registerInvestigatorRoutes } from "./investigatorRoutes";
 import { registerPurpleTeamRoutes } from "./purpleTeamRoutes";
 import { reparseSecurityLogs, reparseClickHouse } from "./reparseEngine";
 import { registerBreachLikelihoodRoutes } from "./breachLikelihoodEngine";
-import { runAssetScan, runDependencyScan, runWindowsUpdateScan, runSoftwareScan, dependencyWalkComplete, removedDependencyEcosystems } from "./vulnScanner";
+import { runAssetScan, runDependencyScan, runWindowsUpdateScan, runSoftwareScan, dependencyWalkComplete, removedDependencyEcosystems, incompleteDependencyEcosystems } from "./vulnScanner";
 import { buildVulnerabilityReport, renderVulnerabilityReportCsv, renderVulnerabilityReportJson, renderVulnerabilityReportPdf, vulnerabilityReportFilename, vulnerabilityReportRows, VULN_REPORT_CSV_COLUMNS } from "./vulnerabilityReport";
 import { handleForensicExportRequest } from "./forensicExporter";
 import { detectAndNormalize, autoNormalizeMany } from "./autoLogNormalizer";
@@ -7156,6 +7156,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         patches: patches && typeof patches === "object" ? patches : {},
         firewall: firewall && typeof firewall === "object" ? firewall : {},
         dependencies: depList, dependenciesComplete: dependencyWalkComplete(dependencyScan, dependencies, depList.length),
+        dependenciesIncompleteEcosystems: incompleteDependencyEcosystems(dependencyScan), // read only in part by the agent (AGT-01)
         ...(cloudMeta ? { cloud: cloudMeta } : {}),
         collectedAt: new Date().toISOString(),
       };
@@ -7210,6 +7211,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
           hostname: targetHostname,
           agentId: agent.id,
           dependencies: depList, walkComplete: metadata.dependenciesComplete, removedEcosystems: removedDependencyEcosystems(dependencyScan),
+          incompleteEcosystems: metadata.dependenciesIncompleteEcosystems,
         }, storage).catch((err: any) => {
           routeLog.error(`Dependency scan failed for ${targetHostname}: ${err?.message ?? String(err)}`, { stack: err?.stack });
         });
@@ -11763,6 +11765,7 @@ Be specific, actionable, and concise. Use security terminology.`;
             hostname,
             agentId,
             dependencies, walkComplete: typeof meta?.dependenciesComplete === "boolean" ? meta.dependenciesComplete : undefined,
+            incompleteEcosystems: Array.isArray(meta?.dependenciesIncompleteEcosystems) ? meta.dependenciesIncompleteEcosystems : undefined,
           }, storage)
         : 0;
 
