@@ -195,6 +195,9 @@ try {
     // Q05: an OR with a computed leg is decided after the computation, on every tier.
     [`logs {T} | where message:"${M}" | eval marker=1 | where marker=1 OR sourceIp="198.51.100.44"`, "alpha,beta,delta,gamma"],
     [`logs {T} | where message:"${M}" | eval marker=0 | where marker=1 OR sourceIp="198.51.100.44"`, "alpha"],
+    // Q07: `contains` is a substring on every tier ("passw" is inside "password").
+    [`logs {T} | where message:"${M}" AND message contains passw`, "alpha,beta,gamma"],
+    [`logs {T} | where message:"${M}" AND message not_contains passw`, "delta"],
     // Q11: a negative severity list normalizes to stored levels (high→error, medium→warn).
     [`logs {T} | where message:"${M}" AND NOT severity in (high, medium)`, "gamma"],
     [`logs {T} | where message:"${M}" AND severity not_in (high, medium)`, "gamma"],

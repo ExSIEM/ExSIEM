@@ -3206,25 +3206,6 @@ const BLADE_SOURCE_WHERE_FIELDS: Record<string, ReadonlySet<string>> = {
   agents: AGENTS_WHERE_FIELDS,
 };
 
-/**
- * Decide if a "contains" value is safe to route to the tsvector index.
- *
- * Safe: a single alphanumeric token (incl. underscore), length 2-64.
- * Unsafe (fall back to trigram ILIKE): hyphens, dots, spaces, special
- * chars, wildcards. Those would be split or mishandled by tsvector's
- * 'simple' tokeniser, leading to false negatives (e.g. user types
- * "CVE-2021-44228" but tsvector only sees three numeric tokens).
- *
- * Conservative on purpose — anything not clearly a single word stays
- * on the trigram path so users never get surprising "no results".
- */
-function isSingleTsvectorToken(v: string | null | undefined): boolean {
-  if (!v || typeof v !== "string") return false;
-  if (v.length < 2 || v.length > 64) return false;
-  return /^[A-Za-z0-9_]+$/.test(v);
-}
-
-
 // ── Query Result Cache ───────────────────────────────────────────────────────
 // Short-lived (10 s) result cache for identical queries from polling dashboards.
 // Key: `${tenantId}:${offset}:${query}` — isolated per tenant and page.
@@ -7935,27 +7916,16 @@ function buildCondition(table: any, filter: Filter): any {
       return isNum ? sql`${col}::numeric <= ${filter.value}::numeric` : sql`${col} <= ${filter.value}`;
     }
     case "contains": {
-      // Smart route: single-token alphanumeric keyword on the message
-      // column → tsvector GIN index (2-3x faster, 60% smaller index
-      // than the trigram path). Anything else (multi-word, hyphens,
-      // wildcards, hex strings, IPs, CVE-IDs) → trigram via ILIKE
-      // because tsvector tokenises on punctuation and would split them.
-      //
-      // The two indexes are complementary; PG can use either based on
-      // which operator we emit.
-      if (validField === "message" && isSingleTsvectorToken(filter.value)) {
-        const tok = filter.value.toLowerCase();
-        return sql`to_tsvector('simple', ${col}) @@ to_tsquery('simple', ${tok})`;
-      }
+      // Substring, on every column and every tier (Q07). A single alphanumeric
+      // term on `message` used to go to the tsvector index, which matches WHOLE
+      // tokens: `contains "passw"` missed "Failed password" in PostgreSQL while
+      // ClickHouse and the cold archive (substring) matched it. The trigram
+      // index (idx_security_logs_message_trgm) serves this ILIKE.
       return ilike(col, `%${escapeLike(filter.value)}%`);
     }
     case "not_contains": {
       // NULL-inclusive negation (see `!=`): a NULL field is not "containing" the
       // term, so it belongs in the exclusion result.
-      if (validField === "message" && isSingleTsvectorToken(filter.value)) {
-        const tok = filter.value.toLowerCase();
-        return sql`(${col} IS NULL OR NOT (to_tsvector('simple', ${col}) @@ to_tsquery('simple', ${tok})))`;
-      }
       return sql`(${col} IS NULL OR ${col} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"})`;
     }
     // ilike/like: user supplies the full pattern (may include % wildcards themselves)
@@ -8031,15 +8001,8 @@ function buildCondition(table: any, filter: Filter): any {
       }
       // The free-text `message` column stores full log lines, so an IN list of
       // keywords (e.g. "mimikatz OR powershell" → message IN mimikatz|powershell)
-      // must match as substrings — exact equality would never hit. Mirror the
-      // `contains` smart-routing: tsvector for single tokens, ILIKE otherwise.
-      if (validField === "message") {
-        return or(...terms.map(term =>
-          isSingleTsvectorToken(term)
-            ? sql`to_tsvector('simple', ${col}) @@ to_tsquery('simple', ${term.toLowerCase()})`
-            : ilike(col, `%${escapeLike(term)}%`)
-        ));
-      }
+      // must match as substrings — exact equality would never hit (Q07: substring, as `contains`).
+      if (validField === "message") return or(...terms.map(term => ilike(col, `%${escapeLike(term)}%`)));
       // String IN: use exact equality OR (safer than ILIKE for enum-like fields)
       return or(...terms.map(term => eq(col, term)));
     }
