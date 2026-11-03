@@ -4030,6 +4030,9 @@ jobs:
       - name: Two nodes creating the ingest queue's tables at once never lose a drain worker (DDL under one advisory lock; a failed init retries)
         run: npx tsx tests/drain-table-init-is-serialized-and-retried.test.ts
         timeout-minutes: 10
+      - name: The streaming threshold engine — Nth event fires once with its evidence, distinct members, a 600-key burst with nothing lost, counts shared across processes, retention sweep
+        run: npx tsx tests/streaming-threshold-engine.test.ts
+        timeout-minutes: 15
 
   # ── The container install path must actually build and migrate (F-001) ──────
   # THE OTHER JOB THAT WAS MISSING, and the one that would have caught F-001.

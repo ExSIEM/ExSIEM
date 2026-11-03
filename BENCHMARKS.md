@@ -49,6 +49,7 @@ and the fixes are part of the commit that published this file. They are describe
 | Alerts per detected attack event | **1.39 mean**, 1,329 detected | `tools/bench-alert-multiplicity.ts` |
 | Four-node cluster: exactly-once drain, one leader, unclean failover | 100,000 / 100,000 persisted, 0 duplicates, never > 1 leader, survivor promoted **1.34 s** after `SIGKILL`; 3,574 events/s aggregate on one shared box — on a server sized for four nodes (see section 7 for the stock-server failures) | `tools/bench-cluster.ts` |
 | 50 analysts working the case queue, humanlike pace | 25 analysts open a case in **28 ms p50 / 81 ms p95**, 50 analysts in 201 / 481 ms; 0 errors; 50 simultaneous "Take next" → 50 distinct cases; counters exact | `tools/bench-case-analysts.ts` |
+| Threshold rules under a many-key burst (streaming engine) | **5,000 distinct keys × 5 events: every key fires, 0 lost, flush lag ≤ 252 ms**; the previous per-key recount lost 1,822 of the 5,000 (DETECTION LOST) on the same shape | `tools/bench-threshold-burst.ts` |
 | BLADE baseline builder | **69–72× faster** than the two-pass version at n ≥ 1,000 | `tests/blade-perf.bench.ts` |
 
 ## 1. Cross-tier end to end — ingest, tiering, three-tier queries, economics
@@ -596,3 +597,47 @@ That run is the one that measured the 1,000/min tenant quota refusing 60–82 % 
 requests and changed the default (section 8). Its wait-event sampler also recorded that the
 gamification credit held a connection idle-in-transaction during ~30 % of saturation
 samples, and that posting a case activity read the whole timeline to return one row.
+
+## 10. Threshold rules under a many-key burst — the streaming engine against the recount
+
+```bash
+DATABASE_URL=… npx tsx tools/bench-threshold-burst.ts 5000 5      # 5,000 source IPs × 5 events
+DATABASE_URL=… npx tsx tools/bench-threshold-burst.ts 1000 50     # 1,000 source IPs × 50 events
+THRESHOLD_ENGINE=waiters DATABASE_URL=… npx tsx tools/bench-threshold-burst.ts 5000 5
+```
+
+One threshold rule — "5 matching events from one source IP in 5 minutes" — and
+`keys` distinct IPs that each send exactly that many events, written to
+`security_logs` and correlated as drained rows, unpaced. Every key must fire
+exactly once. Measured 2026-11-03 on the environment above (PostgreSQL on the
+same box, `max_connections` 300).
+
+| Shape | Engine | Every key fired | Keys lost | Alert latency p50 / p95 (alert row − key's last event) | Engine's own view |
+|---|---|---|---:|---|---|
+| 1,000 × 5 | streaming | yes | 0 | 3.1 s / 5.0 s | 6 flushes, max flush lag 240 ms |
+| 1,000 × 5 | recount (`THRESHOLD_ENGINE=waiters`) | yes, 5.6 s after the feed | 0 | 3.4 s / 5.4 s | 0 dropped, 0 deferred |
+| **5,000 × 5** | **streaming** | **yes** | **0** | 18.5 s / 33.8 s | 26 flushes, **max flush lag 252 ms** |
+| **5,000 × 5** | recount | **no — 3,178 of 5,000 in 300 s** | **1,822** | 33.5 s / 65.6 s | **1,821 DETECTION LOST**, 2,000 deferred |
+| 1,000 × 50 | streaming | yes | 0 | 3.1 s / 4.3 s | 52 flushes, max flush lag 249 ms |
+| 1,000 × 50 | recount | yes, 4.8 s after the feed | 0 | 5.3 s / 6.0 s | 0 dropped |
+
+**What changed.** The recount evaluated each (rule, group) key by re-reading
+the window from `security_logs` (up to 20,000 rows) and re-running the rule,
+twelve at a time, with 1,000 keys allowed to wait per tenant; past that a key
+was deferred and, when the deferral budget filled too, declared lost. At 5,000
+keys that budget is what the table shows. The streaming engine
+(`server/thresholdCounters.ts`) counts each match into an event-time bucket in
+PostgreSQL, flushes every pending key in one statement and reads every touched
+key's window in one more, so its work is proportional to distinct keys per
+flush and `security_logs` is never read; nothing waits and nothing is lost.
+
+**Read the latency column correctly.** The engine decided every crossing
+within one flush interval of the feed (the "max flush lag" column, ~250 ms).
+The seconds in the latency column are **alert creation**: each crossing becomes
+an alert row plus its offense, about 15 ms each, through a bounded queue of 8
+(`THRESHOLD_FIRE_CONCURRENCY`), so 5,000 simultaneous crossings take ~35 s to
+all have a row. That is throughput of the alert path, not of detection, and a
+5,000-alert burst from one rule is the case offense stitching exists for.
+
+**The recount is still there** behind `THRESHOLD_ENGINE=waiters` for one
+release; its scheduler, bounds and dirty-recount obligations are unchanged.

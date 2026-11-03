@@ -1914,6 +1914,17 @@ async function startServer(): Promise<void> {
         await flushIocDetectionBumps();
       } catch (e: any) { log(`IOC counter flush failed: ${e?.message}`); }
 
+      // Threshold-rule matches are counted in memory for up to THRESHOLD_FLUSH_MS
+      // before the streaming engine writes them (server/thresholdCounters.ts). A
+      // clean stop writes the pending buckets, checks the touched keys and lets
+      // any crossing fire, so a planned restart never drops the last events of
+      // a window — the one case a threshold rule cannot afford to lose.
+      try {
+        const { flushThresholdCounters, stopThresholdCounters } = await import("./thresholdCounters");
+        await flushThresholdCounters();
+        stopThresholdCounters();
+      } catch (e: any) { log(`threshold counter flush failed: ${e?.message}`); }
+
       // The host and user names Log Search suggests are collected in memory
       // between 15-second writes (server/observedValues.ts), and the flushAll
       // above has just noted the last of them. Written here, awaited, before the

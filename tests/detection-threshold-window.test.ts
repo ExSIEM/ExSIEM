@@ -107,7 +107,12 @@ console.log("\n=== T-F2: grouped rule on a log missing the group field is SKIPPE
 console.log("\n=== source invariants: the engine matches ===");
 {
   const src = read("server/realtimePipeline.ts");
-  const fn = src.slice(src.indexOf("export async function fireIfThresholdMet"), src.indexOf("export async function fireIfThresholdMet") + 9500);
+  // The check is two functions since the streaming engine landed: the window
+  // recount (fireIfThresholdMet) and the firing half it hands to
+  // (fireThresholdGroup, shared with server/thresholdCounters.ts); the pins
+  // below cover both, up to the next top-level function.
+  const fnStart = src.indexOf("export async function fireIfThresholdMet");
+  const fn = src.slice(fnStart, src.indexOf("\nfunction evaluateCondition", fnStart));
   // The anchor is hoisted into a single `evtAnchorMs` (shared by the count window
   // AND the per-group cooldown): pin all three steps — event-time source, NaN→now
   // fallback, and the count window derived from the anchor — so reverting any one

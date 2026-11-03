@@ -77,6 +77,12 @@ const BOOT_CREATED_TABLES = [
   // operator still has to look at, so a db:push must never propose it
   // for DROP.
   "ingest_queue_dead",
+  // Streaming threshold engine (server/thresholdCounters.ts): event-time bucket
+  // counters, distinct members and cluster-wide firing marks, created at pipeline
+  // start under the queue's serialized-DDL helper.
+  "threshold_buckets",
+  "threshold_members",
+  "threshold_fired",
   "investigation_reports",
   "maintenance_alerts",
   "maintenance_check_config",

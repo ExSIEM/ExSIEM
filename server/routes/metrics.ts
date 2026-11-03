@@ -24,6 +24,7 @@ import { getIngestQueueStats } from "../ingestQueue";
 import { getCorrelationBackpressure, getCandidateCapSuppressions } from "../realtimePipeline";
 import { getSweepCoverageGaps } from "../sweepCoverage";
 import { getIngestQueueDrainStats } from "../ingestQueueDrain";
+import { getThresholdCounterStats } from "../thresholdCounters";
 import { isReplicaConfigured, isReplicaHealthy } from "../db";
 import { getDurableAuditWriteFailures } from "../security";
 import { getForwardBufferDropped } from "../ingestForwarder";
@@ -144,6 +145,19 @@ export function renderPrometheus(): string {
   out += line("exsiem_ingest_spooled_total", "Total events durably spilled to disk (not dropped), node-wide.", "counter", nodeSpooled);
   out += line("exsiem_ingest_queue_enqueued_total", "Total rows enqueued to the durable queue.", "counter", q.enqueuedTotal);
   out += line("exsiem_ingest_queue_drained_total", "Total rows drained from the queue into storage.", "counter", d.drainedTotal);
+  // Streaming threshold engine (server/thresholdCounters.ts). `lost_total` and
+  // `fire_queue_dropped_total` are detection-completeness SLO counters: any
+  // movement is a DETECTION LOST and the alert to page on.
+  const th = getThresholdCounterStats();
+  out += line("exsiem_threshold_hits_total", "Threshold-rule matches counted by the streaming engine.", "counter", th.hits);
+  out += line("exsiem_threshold_flushes_total", "Counter flushes written to the database.", "counter", th.flushes);
+  out += line("exsiem_threshold_flush_errors_total", "Counter flushes the database refused (the work is retried, not lost).", "counter", th.flushErrors);
+  out += line("exsiem_threshold_fired_total", "Threshold crossings that fired an alert.", "counter", th.fired);
+  out += line("exsiem_threshold_lost_total", "Threshold matches dropped because the pending set was full with the database unreachable (DETECTION LOST).", "counter", th.lostTotal);
+  out += line("exsiem_threshold_fire_queue_dropped_total", "Threshold crossings dropped because the firing queue was full (DETECTION LOST).", "counter", th.fireQueueDropped);
+  out += line("exsiem_threshold_pending_keys", "Distinct (rule, tenant, group) keys waiting for the next flush.", "gauge", th.pendingKeys);
+  out += line("exsiem_threshold_fire_queue_depth", "Threshold crossings waiting to create their alert.", "gauge", th.fireQueueDepth);
+  out += line("exsiem_threshold_flush_lag_ms_max", "Longest a counted match waited for its flush, since start.", "gauge", th.maxLagMs);
   // A ClickHouse dual-write failure is INVISIBLE without this. The fallback is
   // correct — rawPayload stays in Postgres, nothing is lost — so every write
   // still succeeds and there is no alert, no error rate and no symptom, while

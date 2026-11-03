@@ -482,7 +482,43 @@ fire must not sit in the UI reporting coverage it does not provide.
 |---|---|---|
 | `CORRELATION_REGEX_BUDGET_MS` | `25` | CPU budget for one pattern's adversarial battery. Because the limit is enforced by **measuring**, it is relative to the machine: a pattern that clears it on an idle host can exceed it on a loaded one, and the cost of compiling every rule at boot (each worker, alongside seeding) is exactly when that happens. If you see `Correlation rule … DISABLED: … refused by the regex safety gate` for rules that used to work, raising this to `50`–`75` restores them without a code change; the shape gate still refuses the exponential class independently. Shipped patterns are held to 16% of the default by `tests/correlation-regex-execution-budget.test.ts`, so on a current build no shipped rule should need this. Minimum 1. |
 
+## Streaming threshold engine
+
+A threshold rule ("5 failed logins from one IP in 5 minutes") is evaluated from
+**event-time bucket counters kept in PostgreSQL**, not by re-reading the window
+from `security_logs`. A matching event is one in-memory increment; every
+`THRESHOLD_FLUSH_MS` one flush writes all pending buckets with one upsert, reads
+the window sum for every key touched since the last flush with one query, and
+hands the keys that crossed their threshold to the same cooldown / trigger-stamp
+/ alert path the recount used. Cost per flush is proportional to the distinct
+keys touched, never to events, and a burst of thousands of distinct users or
+source IPs — the shape that filled the waiter scheduler on 2026-11-01 — is one
+flush. The counters live in the shared database, so a cluster's nodes count
+together, a count survives a restart, and the per-group cooldown
+(`threshold_fired`) is cluster-wide. Windows are measured in buckets of
+`THRESHOLD_BUCKET_MS`, so a count may include up to one bucket older than the
+exact window. A rule edited mid-window keeps the counts its old conditions
+produced until they age out. `GET /api/system/gate-stats` is unchanged; the
+engine's counters are in `getThresholdCounterStats()` (see
+`server/thresholdCounters.ts`).
+
+| Variable | Default | Description |
+|---|---|---|
+| `THRESHOLD_ENGINE` | `streaming` | `waiters` restores the per-key window recount and the scheduler below for one release. Anything else is the streaming engine. |
+| `THRESHOLD_BUCKET_MS` | `10000` | Width of one event-time bucket (ms, minimum 1000). Smaller buckets measure the window more exactly and keep more rows. |
+| `THRESHOLD_FLUSH_MS` | `200` | How long hits accumulate before a flush (ms, minimum 10). Adds up to this much to detection latency. |
+| `THRESHOLD_FLUSH_KEYS` | `2000` | Pending distinct keys that trigger a flush before the interval elapses. |
+| `THRESHOLD_PENDING_MAX` | `200000` | Pending keys held while the database is unreachable. Past this, hits are dropped, counted in `lostTotal` and logged as DETECTION LOST. |
+| `THRESHOLD_FIRE_CONCURRENCY` | `8` | Crossings that create their alert at once. Alert creation (~15 ms each) runs off the flush, so one flush never waits for it. |
+| `THRESHOLD_FIRE_QUEUE_MAX` | `50000` | Crossings that may wait to fire. Past this, a crossing is dropped, counted in `fireQueueDropped` and logged as DETECTION LOST. |
+| `THRESHOLD_RECENT_IDS_PER_BUCKET` | `32` | Event ids kept per bucket as alert evidence (`source_log_ids`). |
+| `THRESHOLD_CONTRIBUTING_IDS_MAX` | `200` | Event ids an alert carries at most, newest buckets first. |
+| `THRESHOLD_RETENTION_SWEEP_MS` | `60000` | How often buckets, distinct members and firing marks older than every loaded window are deleted. Any node runs it; it is index-backed and cheap. |
+
 ## Correlation threshold scheduler
+
+This scheduler is the recount path, used when `THRESHOLD_ENGINE=waiters`.
+
 
 Every correlation match schedules a threshold check — a bounded database
 recount of the rule's window for that rule/group key. At most 12 checks run at
