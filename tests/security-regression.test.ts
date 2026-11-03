@@ -10987,7 +10987,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // "events were deleted or inserted" on an honest trail.
   ok(/WHERE sealed_seq = \$\{seq\}/.test(a) && /WHERE sealed_seq IS NULL/.test(a),
     "…and v3 seals and verifies by SET MEMBERSHIP (sealed_seq), so a transaction that outlives the seal is an unsealed row rather than a tamper alarm");
-  ok(/const VERIFIABLE_FORMATS = \[4, 3, 2\]/.test(a) && /for \(const v of VERIFIABLE_FORMATS\)/.test(a),
+  ok(/const VERIFIABLE_FORMATS = \[5, 4, 3, 2\]/.test(a) && /for \(const v of VERIFIABLE_FORMATS\)/.test(a),
     "…while a pre-upgrade v2 checkpoint still verifies under v2, so an upgrade raises no alarm on history it cannot re-derive");
   // The set commitment must not have bought quiet by retiring the back-dating
   // check. v3 tried to preserve it with the row's xmin, on the premise that xmin

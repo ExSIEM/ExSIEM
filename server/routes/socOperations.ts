@@ -1297,7 +1297,12 @@ router.post("/backups/secure/create", isAuthenticated, requireAdmin, enforceTena
     // IOC/offense-export routes all emit DATA_EXPORT); this, the MOST sensitive
     // snapshot path, was the one privileged egress with no queryable audit record (a
     // winston line is not the audit trail). Mirror backupRoutes.ts.
-    auditLog(SecurityEvents.DATA_EXPORT, { action: metadata.status === "completed" ? "secure_backup_created" : "secure_backup_failed", status: metadata.status, backupId: metadata.id, totalRecords: metadata.totalRecords, sizeBytes: metadata.sizeBytes, truncated: metadata.truncated === true, tenantId: (req as any).tenantId }, req);
+    // Record the OUTCOME (OPS-07): a failed attempt exported nothing.
+    if (metadata.status === "completed") {
+      auditLog(SecurityEvents.DATA_EXPORT, { action: "secure_backup_created", status: metadata.status, backupId: metadata.id, totalRecords: metadata.totalRecords, sizeBytes: metadata.sizeBytes, truncated: metadata.truncated === true, tenantId: (req as any).tenantId }, req);
+    } else {
+      auditLog(SecurityEvents.DATA_EXPORT, { action: "secure_backup_failed", status: metadata.status, backupId: metadata.id, error: metadata.error, failedTables: (metadata.failedTables ?? []).map((f) => f.table), tenantId: (req as any).tenantId }, req);
+    }
 
     // Never return the passphrase. A backup that did not complete is not a
     // 200 (OPS-07; same contract as POST /api/backups, B54-OPS-007).
