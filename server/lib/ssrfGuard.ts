@@ -4,6 +4,7 @@ import { request as httpsRequest, Agent as HttpsAgent } from "https";
 import { request as httpRequest } from "http";
 import { Readable } from "stream";
 import type { LookupFunction } from "net";
+import { isIP } from "net";
 import { egressProxyFor, egressConfigured, applyEgressProxy, tunnelAgentFor } from "./egressProxy";
 
 const dnsLookup = promisify(lookup);
@@ -270,25 +271,61 @@ const guardedLookup: LookupFunction = (hostname, options, callback) => {
  * target went unchecked. So when a proxy applies, the target is resolved and
  * checked through the same guard FIRST — every address it resolves to — and
  * only then is the request handed to the proxy. The policy is unchanged; it
- * is applied a moment earlier. What a proxy cannot give back is the
- * connect-time rebind protection (the proxy resolves the name again itself);
- * the pre-flight check is the honest best a tunnelled request allows.
+ * is applied a moment earlier.
+ *
+ * And the proxy is handed the CHECKED ADDRESS, not the name (OPS-26): the
+ * proxy used to resolve the name again itself, so a name that rebinds between
+ * the check and the proxy's lookup reached a private or metadata address. Now
+ * the CONNECT (https) or the absolute request-target (http) names the IP the
+ * guard approved; TLS still verifies the certificate against the hostname
+ * (SNI/servername), and plain HTTP carries the name in Host.
  */
-async function preflightGuard(hostname: string, guard: LookupFunction): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    (guard as any)(hostname, { all: true }, (err: any) => (err ? reject(err) : resolve()));
+async function preflightGuard(hostname: string, guard: LookupFunction): Promise<string> {
+  return await new Promise<string>((resolve, reject) => {
+    (guard as any)(hostname, { all: true }, (err: any, addresses: any) => {
+      if (err) return reject(err);
+      const list = Array.isArray(addresses) ? addresses : [{ address: addresses }];
+      const first = list.find((a: any) => a && typeof a.address === "string")?.address;
+      if (!first) return reject(new Error(`SSRF blocked: ${hostname} resolved to no address`));
+      resolve(first);
+    });
   });
 }
 
-/** Options for http(s).request to `url` through the egress proxy, guard already applied. */
-function proxiedOptions(url: URL, method: string, headers: Record<string, string>): Record<string, any> {
+/** Options for http(s).request to `url` through the egress proxy, pinned to the guard-approved `pinned` address. */
+function proxiedOptions(url: URL, method: string, headers: Record<string, string>, pinned: string): Record<string, any> {
+  const ipHost = pinned.includes(":") ? `[${pinned}]` : pinned;
   const options: Record<string, any> = {
-    method, headers,
-    hostname: url.hostname, port: url.port || (url.protocol === "https:" ? 443 : 80),
+    method,
+    // The name the request is FOR, kept in Host; the address it goes TO is pinned.
+    headers: { host: url.host, ...headers },
+    hostname: pinned, port: url.port || (url.protocol === "https:" ? 443 : 80),
     path: url.pathname + url.search,
+    // TLS identity is still the hostname, never the IP.
+    servername: url.hostname,
   };
-  applyEgressProxy(options, url.href);
+  const pinnedUrl = new URL(url.href);
+  pinnedUrl.hostname = ipHost;
+  // Proxy SELECTION (NO_PROXY etc.) was decided on the real name by the caller;
+  // the rewrite only changes what the proxy is asked to connect to.
+  applyEgressProxyPinned(options, url.href, pinnedUrl.href);
   return options;
+}
+
+function applyEgressProxyPinned(options: Record<string, any>, realHref: string, pinnedHref: string): void {
+  const proxy = egressProxyFor(realHref);
+  if (!proxy) return;
+  if (realHref.startsWith("https://")) {
+    options.agent = tunnelAgentFor(proxy);
+    return;
+  }
+  applyEgressProxy(options, pinnedHref);
+  // The proxy module sets Host from the URL it was given (the pinned one); the
+  // origin must still see the name it is being asked for.
+  if (options.headers) {
+    delete options.headers.host;
+    options.headers.Host = new URL(realHref).host;
+  }
 }
 
 /**
@@ -312,8 +349,11 @@ class GuardedEgressAgent extends HttpsAgent {
     const port = Number(options.port) || 443;
     const proxy = egressProxyFor(`https://${host}:${port}/`);
     if (!proxy) return (this.direct as any).createConnection(options, callback);
+    // CONNECT to the address the guard approved, not the name (OPS-26); the
+    // certificate is still checked against the name.
     preflightGuard(host, this.guard).then(
-      () => (tunnelAgentFor(proxy) as any).createConnection(options, callback),
+      (pinned) => (tunnelAgentFor(proxy) as any).createConnection(
+        { ...options, host: pinned, hostname: pinned, servername: options.servername || (isIP(host) ? undefined : host) }, callback),
       (err) => callback(err),
     );
     return undefined;
@@ -440,7 +480,7 @@ export async function safeFetchJson(
 
   // Egress proxy: guard the target first (see preflightGuard), then send via the proxy.
   const guard = allowPrivate ? guardedLookupMetadataOnly : guardedLookup;
-  const proxied = egressProxyFor(url) ? (await preflightGuard(url.hostname, guard), proxiedOptions(url, method, headers)) : null;
+  const proxied = egressProxyFor(url) ? proxiedOptions(url, method, headers, await preflightGuard(url.hostname, guard)) : null;
 
   // The guard IS the socket's resolver — the connected IP is the checked IP.
   // Under the flag this used to be `{}`: no resolver guard at all, so a
@@ -559,7 +599,7 @@ async function guardedFetchSend(
   doRequest: typeof httpsRequest, signal: AbortSignal | undefined, init: RequestInit,
 ): Promise<Response> {
   // Egress proxy: guard the target first (see preflightGuard), then send via the proxy.
-  const proxied = egressProxyFor(url) ? (await preflightGuard(url.hostname, lookup), proxiedOptions(url, method, headers)) : null;
+  const proxied = egressProxyFor(url) ? proxiedOptions(url, method, headers, await preflightGuard(url.hostname, lookup)) : null;
 
   return new Promise<Response>((resolve, reject) => {
     if (signal?.aborted) return reject(new DOMException("The operation was aborted", "AbortError"));
