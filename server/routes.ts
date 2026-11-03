@@ -17671,11 +17671,13 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Even with a per-script allowlist this is sensitive — restrict the
       // creation of run_script steps to admin/superadmin roles, not all
       // content devs.
-      if (Array.isArray(steps) && steps.some((s: any) => s?.actionType === 'run_script')) {
-        if (!["admin", "superadmin"].includes(userRole)) {
-          return res.status(403).json({ message: "Only admins can create playbooks with run_script steps" });
-        }
-      }
+      // kill_process and agent_query join it: their only manual routes are
+      // admin-only (ADMIN_ONLY_STEP_ACTIONS), so a playbook must not be the way
+      // round that.
+      { const adminOnly = (await import("./soarExecutionSurface")).adminOnlyStepAction(steps as any);
+        if (adminOnly && !["admin", "superadmin"].includes(userRole)) {
+          return res.status(403).json({ message: `Only admins can create playbooks with ${adminOnly} steps` });
+        } }
 
       const playbook = await storage.createSoarPlaybook({
         ...playbookData,
@@ -17753,6 +17755,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         const existingSteps = await storage.getSoarPlaybookSteps(req.params.id);
         if (existingSteps.some((s: any) => s.actionType === "run_script") && !roleAtLeast(effectiveRoleFor(req), "admin")) {
           return res.status(403).json({ message: "Only an admin may change approval, enablement or trigger settings on a playbook that runs scripts" });
+        }
+        // …and the same for the other ADMIN_ONLY_STEP_ACTIONS (kill_process, agent_query).
+        const adminOnly = (await import("./soarExecutionSurface")).adminOnlyStepAction(existingSteps as any);
+        if (adminOnly && !roleAtLeast(effectiveRoleFor(req), "admin")) {
+          return res.status(403).json({ message: `Only an admin may change approval, enablement or trigger settings on a playbook with ${adminOnly} steps` });
         }
       }
       const updateData: Record<string, any> = { lastModifiedBy: userId };
@@ -17834,8 +17841,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       // run_script executes host scripts — same admin gate as the create-playbook
       // route. Without this, a content_dev could add a run_script step via this
       // sub-route to sidestep the gate enforced only at playbook creation.
-      if (String(actionType) === 'run_script' && !["admin", "superadmin"].includes(req.user?.role)) {
-        return res.status(403).json({ message: "Only admins can create run_script steps" });
+      if ((await import("./soarExecutionSurface")).ADMIN_ONLY_STEP_ACTIONS.has(String(actionType)) && !["admin", "superadmin"].includes(req.user?.role)) {
+        return res.status(403).json({ message: `Only admins can create ${String(actionType)} steps` });
       }
       const step = await storage.createSoarPlaybookStep({
         playbookId: req.params.id,
@@ -17886,8 +17893,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       // config/args) is as sensitive as creating one — same admin gate, so the
       // PATCH sub-route can't be used to sidestep the creation gate.
       const effectiveActionType = actionType !== undefined ? String(actionType) : (existingStep as any).actionType;
-      if (effectiveActionType === 'run_script' && !["admin", "superadmin"].includes(req.user?.role)) {
-        return res.status(403).json({ message: "Only admins can modify run_script steps" });
+      // The same holds for every ADMIN_ONLY_STEP_ACTIONS member (kill_process, agent_query).
+      if ((await import("./soarExecutionSurface")).ADMIN_ONLY_STEP_ACTIONS.has(String(effectiveActionType)) && !["admin", "superadmin"].includes(req.user?.role)) {
+        return res.status(403).json({ message: `Only admins can modify ${effectiveActionType} steps` });
       }
       const allowed: any = {};
       if (name !== undefined)               allowed.name = String(name).slice(0, 200);
@@ -18232,6 +18240,12 @@ Be specific, actionable, and concise. Use security terminology.`;
           if (pendingSteps.some((s: any) => s.actionType === "run_script") && !roleAtLeast(effectiveRoleFor(req), "admin")) {
             return res.status(403).json({ message: "Only an admin may approve a playbook that runs scripts" });
           }
+          // kill_process / agent_query too: the run acts with the APPROVER's
+          // identity (context.actor), and their manual routes are admin-only.
+          { const adminOnly = (await import("./soarExecutionSurface")).adminOnlyStepAction(pendingSteps as any);
+            if (adminOnly && !roleAtLeast(effectiveRoleFor(req), "admin")) {
+              return res.status(403).json({ message: `Only an admin may approve a playbook with ${adminOnly} steps` });
+            } }
           // DET-02: an ai_agent step acts AS its approver, so approving one that
           // grants a capability is handing that capability over — the approver
           // must hold the role it needs (block_ip/isolate_host/run_playbook: admin).
@@ -18554,11 +18568,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       { const problem = playbookStepsBudgetProblem(stepsData); if (problem) return res.status(400).json({ message: `Invalid import: ${problem}` }); }
       // Same gate as POST /api/soar/playbooks: imports carrying run_script
       // steps require admin to execute host commands.
-      if (Array.isArray(stepsData) && stepsData.some((s: any) => s?.actionType === 'run_script')) {
-        if (!["admin", "superadmin"].includes(userRole)) {
-          return res.status(403).json({ message: "Only admins can import playbooks containing run_script steps" });
-        }
-      }
+      { const adminOnly = (await import("./soarExecutionSurface")).adminOnlyStepAction(stepsData as any);
+        if (adminOnly && !["admin", "superadmin"].includes(userRole)) {
+          return res.status(403).json({ message: `Only admins can import playbooks containing ${adminOnly} steps` });
+        } }
       const newPlaybook = await storage.createSoarPlaybook({
         ...pbData,
         tenantId,

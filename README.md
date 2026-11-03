@@ -9184,8 +9184,8 @@ Docker, Kubernetes (API server/audit), AWS ECS, GitLab, GitHub Actions, Jenkins,
 |--------|-------------|
 | `block_ip` | Add IP to firewall blocklist |
 | `isolate_host` | Request host network isolation |
-| `kill_process` | Kill a process on the triggering host through its agent (pid or name; signed, audited, protected targets refused) |
-| `agent_query` | Ask the triggering host a live question through its agent (processes, connections, ports, users, a file's hash…) and carry the answer into the run |
+| `kill_process` | Kill a process on the triggering host through its agent (pid or name; signed, audited, protected targets refused). Containment: refused by a no-containment playbook policy. Admin-only to author, arm or approve, like the manual action it mirrors; the queued action names the approver |
+| `agent_query` | Ask the triggering host a live question through its agent (processes, connections, ports, users, a file's hash…) and carry the answer into the run. Admin-only to author, arm or approve, like Fleet Query; the query names the approver, and a cancelled or timed-out run stops waiting for the answer |
 | `disable_user` | Disable user account |
 | `rate_limit` | Record rate-limit action for an IP |
 | `add_to_watchlist` | Add IOC to monitoring watchlist |

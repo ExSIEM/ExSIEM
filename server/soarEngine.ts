@@ -783,7 +783,11 @@ async function executeStep(
           throw new Error("No pid or processName specified for kill_process (and the trigger carried no pid/processId/processName/process/image)");
         }
         const kpReason = config.reason || `SOAR playbook "${context.playbookName}" kill_process`;
-        const kp = await dispatchHostAgentAction(context.tenantId, String(kpHost), "kill_process", kpParams, { reason: kpReason, requestedBy: null });
+        // Governed like isolate_host: a cancelled or timed-out run dispatches
+        // nothing, and the queued action names the human who approved (or
+        // triggered) the run rather than nobody.
+        assertNotAborted(signal, "kill_process");
+        const kp = await dispatchHostAgentAction(context.tenantId, String(kpHost), "kill_process", kpParams, { reason: kpReason, requestedBy: context.actor?.userId ?? null });
         if (!kp.effected && config.allowManualFallback !== true) {
           throw new Error(`kill_process enforced nothing for ${kpHost}: ${kp.detail}. Deploy a covering agent, or set allowManualFallback:true to record it for manual action.`);
         }
@@ -812,11 +816,17 @@ async function executeStep(
         // esbuild wrap routes.ts in a lazy initializer — the boot deadlock
         // tests/routes-is-never-imported-dynamically.test.ts pins.
         const { askAgent } = await import("./agentQueryPacks");
+        assertNotAborted(signal, "agent_query");
         const aq = await askAgent({
           tenantId: context.tenantId, agentId: aqAgent.id, queryType: config.queryType, params: aqParams,
-          reason: config.reason || `SOAR playbook "${context.playbookName}" agent_query`, requestedBy: null, waitSecs: config.waitSecs,
+          reason: config.reason || `SOAR playbook "${context.playbookName}" agent_query`,
+          requestedBy: context.actor?.userId ?? null, waitSecs: config.waitSecs,
+          // The wait (up to 300 s) outlives a step timeout or a cancel unless it
+          // listens: it stops polling the moment the run is aborted.
+          signal,
         });
         if (!aq.ok) throw new Error(`agent_query not dispatched: ${aq.message}`);
+        assertNotAborted(signal, "agent_query's answer");
         output = {
           action: aq.answered ? "agent_query_answered" : "agent_query_dispatched",
           host: aqHost, agentId: aqAgent.id, batchId: aq.batchId, queryType: config.queryType,
