@@ -38,6 +38,12 @@ import (
 	"github.com/cilium/ebpf/rlimit"
 )
 
+// The object is a build product (make bpf), never checked in. go:generate runs
+// the same rule, so `go generate ./... && go test ./...` works on a clean
+// checkout; without it the embed fails the build — on purpose, since a sidecar
+// built without its programs must not exist.
+//
+//go:generate make -s bpf
 //go:embed bpf/exsiem_ktel.bpf.o
 var bpfObject []byte
 
@@ -67,21 +73,30 @@ const (
 
 // KTEL NDJSON line — matches the contract exsiem-ktelemetry.js consumes.
 type ktelLine struct {
-	T          string `json:"t"`
-	Ts         int64  `json:"ts"`
-	Pid        int    `json:"pid,omitempty"`
-	Ppid       int    `json:"ppid,omitempty"`
-	Comm       string `json:"comm,omitempty"`
-	Exe        string `json:"exe,omitempty"`
-	Args       string `json:"args,omitempty"`
-	User       string `json:"user,omitempty"`
-	Process    string `json:"process,omitempty"`
-	Raddr      string `json:"raddr,omitempty"`
-	Rport      int    `json:"rport,omitempty"`
-	Proto      string `json:"proto,omitempty"`
-	Direction  string `json:"direction,omitempty"`
-	Target     int    `json:"target,omitempty"`     // ptrace/signal: target pid
-	Newuid     int    `json:"newuid,omitempty"`     // setuid: new uid
+	T         string `json:"t"`
+	Ts        int64  `json:"ts"`
+	Pid       int    `json:"pid,omitempty"`
+	Ppid      int    `json:"ppid,omitempty"`
+	Comm      string `json:"comm,omitempty"`
+	Exe       string `json:"exe,omitempty"`
+	Args      string `json:"args,omitempty"`
+	User      string `json:"user,omitempty"`
+	Process   string `json:"process,omitempty"`
+	Raddr     string `json:"raddr,omitempty"`
+	Rport     int    `json:"rport,omitempty"`
+	Proto     string `json:"proto,omitempty"`
+	Direction string `json:"direction,omitempty"`
+	Target    int    `json:"target,omitempty"` // ptrace/signal: target pid
+	// setuid: the uid REQUESTED (a pointer so setuid(0) — the case that matters —
+	// is emitted as 0 rather than dropped by omitempty), the caller's uid when it
+	// asked, and what is known of the outcome. The probe is sys_enter_setuid: it
+	// fires BEFORE the kernel decides, so a refused setuid (EPERM) and a granted
+	// one look the same here. The line says so — attempt:true, result
+	// "unobserved" — instead of reading as a completed change (2.1402.0 AGT-15).
+	Newuid     *int   `json:"newuid,omitempty"`
+	Olduid     *int   `json:"olduid,omitempty"`
+	Attempt    bool   `json:"attempt,omitempty"`
+	Result     string `json:"result,omitempty"`
 	Signal     int    `json:"signal,omitempty"`     // signal: signal number
 	TargetComm string `json:"targetcomm,omitempty"` // signal: target task comm
 	Source     string `json:"source,omitempty"`
@@ -227,9 +242,11 @@ func decode(ev ktelEvent) (ktelLine, bool) {
 			Exe: procExe(ev.Pid), Target: int(ev.Rport), User: resolveUser(ev.Uid),
 		}, true
 	case ktelSetuid:
+		newuid, olduid := int(int32(ev.Rport)), int(ev.Uid)
 		return ktelLine{
 			T: "setuid", Pid: int(ev.Pid), Comm: comm, Process: comm,
-			Newuid: int(ev.Rport), User: resolveUser(ev.Uid),
+			Newuid: &newuid, Olduid: &olduid, Attempt: true, Result: "unobserved",
+			User: resolveUser(ev.Uid),
 		}, true
 	case ktelSignal:
 		return ktelLine{

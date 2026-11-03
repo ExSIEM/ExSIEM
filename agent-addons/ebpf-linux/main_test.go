@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 // mkComm packs a comm string into the fixed 16-byte field.
 func mkComm(s string) [16]byte {
@@ -120,9 +124,19 @@ func TestDecodePtrace(t *testing.T) {
 
 func TestDecodeSetuid(t *testing.T) {
 	// process dropping/gaining uid 0 (new uid carried in Rport)
-	l, ok := decode(ktelEvent{Kind: ktelSetuid, Pid: 7, Rport: 0, Comm: mkComm("su")})
-	if !ok || l.T != "setuid" || l.Newuid != 0 || l.Process != "su" {
+	l, ok := decode(ktelEvent{Kind: ktelSetuid, Pid: 7, Uid: 1000, Rport: 0, Comm: mkComm("su")})
+	if !ok || l.T != "setuid" || l.Newuid == nil || *l.Newuid != 0 || l.Process != "su" {
 		t.Fatalf("setuid decode: %+v ok=%v", l, ok)
+	}
+	// AGT-15: sys_enter_setuid fires before the kernel decides — the line is an
+	// attempt with an unobserved result, carrying who asked (olduid) and for
+	// what (newuid), and setuid(0) is emitted as newuid 0, not dropped.
+	if !l.Attempt || l.Result != "unobserved" || l.Olduid == nil || *l.Olduid != 1000 {
+		t.Fatalf("setuid must be labelled an attempt with the caller's uid: %+v", l)
+	}
+	b, _ := json.Marshal(l)
+	if !strings.Contains(string(b), `"newuid":0`) || !strings.Contains(string(b), `"attempt":true`) || !strings.Contains(string(b), `"result":"unobserved"`) {
+		t.Fatalf("setuid wire line lost a field: %s", b)
 	}
 }
 

@@ -219,7 +219,11 @@ int ktel_ptrace(struct sys_enter_ptrace_ctx *ctx)
 }
 
 // ── sys_enter_setuid ────────────────────────────────────────────────────────
-// A process changing its uid (privilege change, T1548). Syscall tracepoint.
+// A process ASKING to change its uid (privilege change, T1548). Syscall ENTRY
+// tracepoint: it fires before the kernel decides, so it cannot tell a granted
+// setuid from a refused one (EPERM). `uid` is the caller's uid at the time,
+// `rport` the uid requested; userland labels the event an attempt with an
+// unobserved result (main.go decode, 2.1402.0 AGT-15).
 struct sys_enter_setuid_ctx {
     __u64 _unused;
     __s32 syscall_nr;

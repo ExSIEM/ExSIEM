@@ -417,10 +417,22 @@ function normalizeEvent(ev, options) {
     }
     case "setuid": {
       const newuid = toInt(ev.newuid != null ? ev.newuid : ev.uid);
+      const olduid = toInt(ev.olduid);
+      // A sensor that reports the syscall's ENTRY (the eBPF sidecar's
+      // sys_enter_setuid) saw a REQUEST, not a change: the kernel had not yet
+      // granted or refused it, so an EPERM'd setuid(0) read exactly like a
+      // successful one (2.1402.0 AGT-15). Say which it is. A sensor that does
+      // report the outcome sends result "success" / "failed" (and errno).
+      const result = ev.result === "success" || ev.result === "failed" ? ev.result : (ev.attempt ? "unobserved" : null);
+      const attempted = result !== "success";
+      const who = `${comm || "pid " + pid}${olduid != null ? ` (uid ${olduid})` : ""}`;
+      const target = `uid ${newuid != null ? newuid : "?"}`;
       event = {
         ...base,
-        message: `kernel setuid: ${comm || "pid " + pid} → uid ${newuid != null ? newuid : "?"}`,
-        metadata: { pid, ppid, comm, user, newuid, stream: "kernel", mitre },
+        message: result === "success" ? `kernel setuid: ${who} → ${target}`
+          : result === "failed" ? `kernel setuid refused: ${who} asked for ${target}${ev.errno != null ? ` (errno ${toInt(ev.errno)})` : ""}`
+          : `kernel setuid attempt: ${who} asked for ${target} — whether the kernel allowed it was not observed`,
+        metadata: { pid, ppid, comm, user, newuid, olduid, attempted, result: result || "unknown", stream: "kernel", mitre },
       };
       break;
     }
