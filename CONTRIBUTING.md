@@ -155,6 +155,16 @@ exception, never for bypassing the window. Fixed advisories stay listed: that is
 lets `tests/production-advisories-are-fixed-or-excepted.test.ts` catch a lockfile
 regenerated back onto a vulnerable version.
 
+**npm and pnpm are two resolved graphs, not one.** The specifiers match, but 53
+direct dependencies resolved to different versions under the two lockfiles when
+the 2.1402.0 audit counted them (RG-09: `pg` 8.20.0 under npm, 8.23.0 under
+pnpm). Most runtime tests run on the npm tree; the pnpm matrix typechecks and
+builds. `tests/npm-and-pnpm-resolve-the-same-direct-versions.test.ts` keeps the
+existing differences on a list that only shrinks
+(`tests/fixtures/npm-pnpm-direct-divergence-baseline.json`): a lock change that
+makes a new direct dependency diverge fails, and a converged one must be dropped
+with `--write`.
+
 ### Linting
 
 ESLint runs type-aware over `server/`, `shared/`, `client/src/`, `tests/` and
