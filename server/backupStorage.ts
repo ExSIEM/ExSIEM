@@ -1,5 +1,6 @@
 import { promises as fs, constants as fsConstants } from "fs";
 import path from "path";
+import { writeFileDurable } from "./lib/durableWrite";
 
 /**
  * On-disk protection for backup files.
@@ -155,10 +156,10 @@ export async function ensureBackupDir(dir: string): Promise<void> {
  */
 export async function writeBackupFile(storagePath: string, contents: string): Promise<string> {
   await ensureBackupDir(path.dirname(storagePath));
-  await fs.writeFile(storagePath, contents, { encoding: "utf8", mode: BACKUP_FILE_MODE });
-  // Only matters when the file already existed (mode is a creation-time
-  // argument); harmless otherwise.
-  await fs.chmod(storagePath, BACKUP_FILE_MODE);
+  // Durable before the backup is recorded 'completed' (OPS-21): exclusive tmp
+  // created with BACKUP_FILE_MODE (never world-readable mid-write), fsync,
+  // rename, directory fsync, read back.
+  await writeFileDurable(storagePath, contents, { mode: BACKUP_FILE_MODE, verify: "readback" });
   return storagePath;
 }
 

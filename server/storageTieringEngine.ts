@@ -27,6 +27,7 @@ const tlog = createChildLogger("tiering");
  */
 
 import { db, pool } from "./db";
+import { writeFileDurable } from "./lib/durableWrite";
 import {
   securityLogs, retentionPolicies, tenants,
   logStorageBuckets, logObjectReferences, logStorageConfigs,
@@ -466,7 +467,8 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
           // because encryption rewrites the bytes.
           const finalPath = coldLocalPath(objectKey);
           await fs.mkdir(path.dirname(finalPath), { recursive: true });
-          await fs.writeFile(finalPath, blob);
+          // Durable before the hot rows are deleted (OPS-21).
+          await writeLocalVerified(finalPath, blob);
         }
       } finally {
         await fs.unlink(tmpPath).catch(() => {});
@@ -552,7 +554,8 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
         encryptionKeyId = enc.keyId;
         const finalPath = coldLocalPath(objectKey);
         await fs.mkdir(path.dirname(finalPath), { recursive: true });
-        await fs.writeFile(finalPath, enc.blob);
+        // Durable before the hot rows are deleted (OPS-21).
+        await writeLocalVerified(finalPath, enc.blob);
         fileSizeBytes = enc.blob.length;
       } else {
         // Record the actual on-disk (gzip-compressed) size, not the uncompressed
@@ -1090,19 +1093,14 @@ async function writeToLocalColdStorage(tenantId: string, objectKey: string, data
  * said archived, a missing/short file, and no rows.
  */
 async function writeLocalVerified(fullPath: string, data: Buffer): Promise<void> {
-  const tmp = `${fullPath}.${process.pid}.${Date.now().toString(36)}.tmp`;
-  const fh = await fs.open(tmp, "wx", 0o600);
+  // Exclusive tmp → fsync → rename → fsync(dir) → read back (OPS-21): the
+  // rename was not itself durable without the directory fsync, and the two
+  // local fallbacks above used a bare writeFile.
   try {
-    await fh.writeFile(data);
-    await fh.sync();
-  } finally {
-    await fh.close();
-  }
-  await fs.rename(tmp, fullPath);
-  const st = await fs.stat(fullPath);
-  if (st.size !== data.length) {
+    await writeFileDurable(fullPath, data, { mode: 0o600, verify: "readback" });
+  } catch (err) {
     await fs.unlink(fullPath).catch(() => {});
-    throw new Error(`cold object ${fullPath} verified short: ${st.size} of ${data.length} bytes`);
+    throw err;
   }
 }
 
