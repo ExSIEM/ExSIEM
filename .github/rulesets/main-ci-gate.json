@@ -34,6 +34,7 @@
           { "context": "http-integration" },
           { "context": "backup-restore" },
           { "context": "go-processor" },
+          { "context": "native-agent-gates" },
           { "context": "shell-scripts" },
           { "context": "clickhouse-schema" },
           { "context": "supply-chain-age" },

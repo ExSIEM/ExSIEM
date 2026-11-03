@@ -2143,6 +2143,73 @@ jobs:
         run: bash tests/update-rollback-root-state.test.sh
       - name: exsiem-update script-integrity guard (root refuses to execute/source validate-install.sh or install.sh if either changed after the chown to the service account)
         run: bash tests/update-helper-script-integrity-guard.test.sh
+      # ── 2.1402.0 audit (assessment 110): database-free gates ─────────────────
+      # The database halves of the query/detection/access/ops gates run in
+      # http-integration, against a real schema.
+      - name: "Install lifecycle: remote DB credentials, enrollment/TLS flags, PKI and key preservation, offline contract, root-owned helpers (INS-01..INS-20)"
+        run: bash tests/installer-lifecycle-safety.test.sh
+      - name: "Update/rollback: fail closed on migration failure, immutable previous release, health-checked restart, shared lock (INS-04, INS-10..INS-17)"
+        run: bash tests/update-rollback-lifecycle.test.sh
+      - name: "Uninstall: structured verification (no eval/exit), path and ownership safety, keep-data needs a verified key backup, Docker label parsing (R09, INS-21..INS-32)"
+        run: bash tests/uninstall-teardown-safety.test.sh
+      - name: "Every channel enforces the same session assurance: /ws upgrade + re-check + SSE apply MFA, lifetime, SSO expiry, idle and IP binding (AC-04, AC-05)"
+        run: npx tsx tests/session-assurance-every-channel.test.ts
+      - name: "MCP tools and agent grants honour API-key action scopes (AC-02)"
+        run: npx tsx tests/mcp-honours-api-key-action-scopes.test.ts
+      - name: "Report downloads enforce the data scope before every format and cache (AC-03)"
+        run: npx tsx tests/report-download-enforces-data-scope.test.ts
+      - name: "Vary keeps Origin/Accept-Encoding and adds the tenant headers; CORS allows X-Tenant-Scope (AC-06, AC-07)"
+        run: npx tsx tests/tenant-scope-vary-and-cors.test.ts
+      - name: "Ingest acknowledges only what retention keeps; backpressure and credential outages are 503 + Retry-After (ING-01..03, ING-15, ING-18, ING-19)"
+        run: npx tsx tests/ingest-ack-follows-retention.test.ts
+      - name: "Every ingest transport stores one identical row for one event (ING-04..08, ING-14)"
+        run: npx tsx tests/ingest-transport-parity.test.ts
+      - name: "Ingest decoders are bounded and complete: HEC framing, quoted stream split, record and element caps, chunked pipeline, NUL sanitizing (ING-09..13, ING-16)"
+        run: npx tsx tests/ingest-decoders-are-bounded-and-complete.test.ts
+      - name: "Syslog runs tenant custom parsers on both gating paths (ING-17)"
+        run: npx tsx tests/syslog-honours-tenant-custom-parsers.test.ts
+      - name: "The redundant community_shares tenant index is dropped by a canonical migration (R08)"
+        run: npx tsx tests/exsiem-110-r08-community-shares-prefix-index.test.ts
+      - name: "Search receipts and analyst surfaces: authoritative zero vs opt-in broadening, mobile query width, risk counter (R03, R05, R06, Q12, Q13, Q20..Q23)"
+        run: npx tsx tests/search-receipts-and-analyst-surfaces.test.ts
+      - name: "The threshold recount counts what the trigger matched; reference sets resolve one way (DET-07..10, DET-39)"
+        run: npx tsx tests/the-recount-counts-what-the-trigger-matched.test.ts
+      - name: "Every reported rule stays quiet on its near-miss and still fires on its positives (DET-11..37)"
+        run: npx tsx tests/rule-precision-near-misses-stay-quiet.test.ts
+      - name: "Password Policy Discovery and Water Treatment Facility Attack keep their headroom under the regex interpreter (R07)"
+        run: npx tsx tests/r07-two-shipped-patterns-keep-their-headroom-on-a-slow-host.test.ts
+      - name: "Agent dependency walk reports what it could not read; no FIFO hang (AGT-01, AGT-04, AGT-05)"
+        run: npx tsx tests/agents-dependency-walk-says-what-it-could-not-read.test.ts
+      - name: "Flatpak AppStream is read in one bounded pass (AGT-02, AGT-03)"
+        run: npx tsx tests/agents-flatpak-appstream-is-read-in-one-bounded-pass.test.ts
+      - name: "A failed agent upgrade rolls back even when the runtime cannot load; the MSI ships the bootstrap (AGT-06, AGT-07)"
+        run: npx tsx tests/agents-a-failed-upgrade-is-rolled-back-even-when-it-cannot-load.test.ts
+      - name: "An https:// proxy is spoken to over TLS (AGT-12)"
+        run: npx tsx tests/agents-an-https-proxy-is-spoken-to-over-tls.test.ts
+      - name: "Unix agent installers trust node before running it and require a SHA-256 tool (AGT-13, AGT-14)"
+        run: npx tsx tests/agents-unix-installer-trusts-node-before-running-it.test.ts
+      - name: "Audit checkpoint v5 canonical form is injective (OPS-06)"
+        run: npx tsx tests/ops-audit-canonical-injective.test.ts
+      - name: "Cold reads count undecryptable, damaged and malformed inputs as failures (OPS-03, OPS-04)"
+        run: npx tsx tests/ops-cold-read-completeness.test.ts
+      - name: "Drain correlation awaits the obligations it scheduled (OPS-16)"
+        run: npx tsx tests/ops-correlation-obligations-awaited.test.ts
+      - name: "Cold and backup writes are durable: exclusive temp, fsync, rename, read-back (OPS-21)"
+        run: npx tsx tests/ops-durable-archive-writes.test.ts
+      - name: "Event queue admission: dead letters keep ids and respect lanes; inactive memory queue refuses (OPS-05, OPS-15, OPS-24)"
+        run: npx tsx tests/ops-event-queue-admission.test.ts
+      - name: "Kafka lanes keep Node's event id; replication follows broker count (OPS-12, OPS-19)"
+        run: npx tsx tests/ops-kafka-lanes-identity-and-replication.test.ts
+      - name: "ClickHouse raw TTL skips tenants under legal hold (OPS-22)"
+        run: npx tsx tests/ops-legal-hold-raw-ttl.test.ts
+      - name: "NVD: a product cut off by the page ceiling never replaces a complete copy (OPS-17)"
+        run: npx tsx tests/ops-nvd-partial-product.test.ts
+      - name: "OSV mirror keeps advisories it cannot read, refuses oversize ranges, serializes flushes (OPS-10, OPS-11, OPS-14)"
+        run: npx tsx tests/ops-osv-mirror-completeness.test.ts
+      - name: "Proxied egress connects to the address the SSRF guard checked (OPS-26)"
+        run: npx tsx tests/ops-proxy-egress-pins-checked-address.test.ts
+      - name: "Every Assessment 110 gate is wired into CI, and native-agent-gates is a required check"
+        run: npx tsx tests/assessment-110-gates-are-wired.test.ts
       # An operator in ~/Downloads ran `sudo exsiem-update --source ./ExSIEM-fixed-main`
       # and every npm step ran THERE, as the service account, which cannot read it
       # (EACCES on ~/Downloads/package.json); the die that should have named the
@@ -3888,6 +3955,42 @@ jobs:
       # a viewer's key and a foreign Origin are refused; GET answers 405.
       - name: The MCP endpoint answers an API key, and only an API key that may (tenant, role, Origin, no stream)
         run: npx tsx tests/mcp-endpoint-answers-an-api-key.test.ts
+      # ── 2.1402.0 audit (assessment 110): gates with a live-database half ─────
+      # drizzle-kit push builds the tables; the canonical SQL migrations (incl.
+      # 0044 index drop and 0045 hierarchy NOTIFY trigger) are applied by the
+      # release's own db-push tool, exactly as an install does. Each of these
+      # prints "NOT VERIFIED" and is a partial run without DATABASE_URL.
+      - name: Apply the canonical SQL migrations (as install/update does)
+        run: node tools/db-push.cjs
+      - name: "Aggregated view re-checks fine-grained permissions in the bound row's tenant (AC-01)"
+        run: npx tsx tests/aggregate-row-permission-recheck.test.ts
+      - name: "One Boolean grammar for search bar and | where on hot, cold and ClickHouse; exact event-id sets (R01, R02, R03, Q04..Q07, Q09, Q11, Q24)"
+        run: npx tsx tests/exql-boolean-one-grammar-every-tier.test.ts
+      - name: "Historical residual, custom-label and raw operators hold on every tier (Q01..Q03, Q08, Q10, Q25)"
+        run: npx tsx tests/exql-historical-residuals-hold.test.ts
+      - name: "Cross-tier ordering, paging, counts and completeness are exact (Q14..Q19, Q-R01)"
+        run: npx tsx tests/exql-tier-order-and-paging.test.ts
+      - name: "A grouped threshold counts document-only rows (DET-38)"
+        run: npx tsx tests/a-grouped-threshold-counts-document-only-rows.test.ts
+      - name: "SOAR acts as its approver, never as a synthetic admin, and stops when cancelled (DET-01..06)"
+        run: npx tsx tests/soar-acts-as-its-approver-and-stops-when-cancelled.test.ts
+      - name: "The shipped six-event 4625 burst raises the brute-force alert and an offense (R04)"
+        run: npx tsx tests/exsiem-110-r04-shipped-4625-burst-raises-brute-force.test.ts
+      - name: "Tenant hierarchy changes invalidate every worker's cache via NOTIFY (OPS-13)"
+        run: npx tsx tests/ops-hierarchy-cross-node-invalidation.test.ts
+      - name: "The ingest queue reconciles its schema with security_logs (OPS-25)"
+        run: npx tsx tests/ops-ingest-queue-schema-reconcile.test.ts
+      - name: "Backups fail whole on any table, restores count what the DB did and never cross tenants (OPS-07..09, OPS-20)"
+        run: npx tsx tests/ops-backup-restore-integrity.test.ts
+      - name: "Migration index integrity: CONCURRENTLY parsing, invalid-index debt blocks the push (OPS-01, OPS-02)"
+        run: npx tsx tests/ops-migration-index-integrity.test.ts
+      - name: "Live legs: NUL sanitizing reaches PostgreSQL; the dropped index leaves identical plans (ING-16, R08)"
+        env:
+          EXSIEM_ING_LIVE_DATABASE_URL: ${{ env.DATABASE_URL }}
+          EXSIEM_R08_EXPLAIN_DATABASE_URL: ${{ env.DATABASE_URL }}
+        run: |
+          npx tsx tests/ingest-decoders-are-bounded-and-complete.test.ts
+          npx tsx tests/exsiem-110-r08-community-shares-prefix-index.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump
@@ -4418,6 +4521,30 @@ jobs:
       - run: go build ./...
       - name: Tests (parser routing + bench compile; CH integration skips without DSN)
         run: go test ./...
+
+  # ── 2.1402.0 audit (assessment 110): native agent gates needing Go + clang ──
+  # These drive `go test` / `go generate` / cross-builds themselves; on a host
+  # without Go or clang they print a skip, so they run here where both exist.
+  native-agent-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go-processor/go.mod
+          cache-dependency-path: go-processor/go.sum
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: clang + libbpf headers for the eBPF object
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang libbpf-dev
+      - run: npm ci
+      - name: "Go processor commits only durable offsets; spool is writable; parser reader uses TLS/SASL; DSN redacted (AGT-08..11, AGT-17)"
+        run: npx tsx tests/agents-go-processor-commits-only-durable-offsets.test.ts
+      - name: "eBPF sidecar builds its object from source and reports setuid as an attempt (AGT-15)"
+        run: npx tsx tests/agents-ebpf-sidecar-builds-its-object-and-reports-setuid-as-an-attempt.test.ts
 
   # ── Go↔Node parser parity: the firehose-lane fidelity contract ──────────────
   # The Go fast lane must never MIS-CLAIM an identity field (src/dst IP, port,
