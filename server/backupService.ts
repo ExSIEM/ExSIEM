@@ -97,6 +97,9 @@ export interface BackupMetadata {
   // status 'completed' for backward compatibility, but is distinguishable.
   truncated?: boolean;
   truncatedTables?: BackupTruncation[];
+  // Tables whose export FAILED (OPS-07). Any entry makes the backup 'failed':
+  // no file is written, because a file missing a table is not a recovery point.
+  failedTables?: Array<{ table: string; error: string }>;
 }
 
 // Backup metadata is persisted in a shared Postgres table (backup_records), NOT
@@ -316,6 +319,7 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
     // see the backup is incomplete instead of trusting a green "completed".
     const BACKUP_ROW_CAP = 100_000;
     const truncatedTables: BackupTruncation[] = [];
+    const failedTables: Array<{ table: string; error: string }> = [];
     const tablesToExport = [
       { name: 'users', table: users },
       { name: 'offenses', table: offenses },
@@ -375,9 +379,19 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
         await touchBackupLease(backupId);
       } catch (err) {
         backupLog.error(`Error exporting table ${name}: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
-        tableExports[name] = [];
-        metadata.tables.push(`${name} (error)`);
+        failedTables.push({ table: name, error: (err as any)?.message ?? String(err) });
       }
+    }
+
+    // FAIL CLOSED (OPS-07). A table that could not be exported used to become
+    // `[]` plus an "(error)" suffix in the name list, and the backup was then
+    // recorded 'completed' and non-truncated — a recovery point that silently
+    // lacks a whole table. Nothing is written; the failure names every table.
+    if (failedTables.length > 0) {
+      metadata.failedTables = failedTables;
+      throw new Error(
+        `export failed for ${failedTables.length} table(s): ${failedTables.map(f => `${f.table} (${f.error})`).join('; ')} — no backup file was written; this is not a recovery point`,
+      );
     }
     
     const backupData = {
@@ -392,6 +406,15 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
         // `truncation` carries the per-table detail (rows kept/dropped, reason).
         truncatedTables: truncatedTables.map(t => t.table),
         truncation: truncatedTables,
+        // OPS-20: a tenant application export of the tables above, with
+        // authentication secrets redacted — not a whole-deployment recovery
+        // point and not restorable as one. See DEPLOYMENT.md, Backup Strategy.
+        recoveryScope: {
+          kind: 'tenant-application-export',
+          wholeDeploymentRecovery: false,
+          includes: tablesToExport.map(t => t.name),
+          note: 'Authentication secrets are redacted; audit checkpoints, tenant hierarchy, configuration not listed, raw/cold logs and key material are not included. Whole-deployment recovery: DEPLOYMENT.md, Backup Strategy.',
+        },
       },
       data: tableExports,
     };

@@ -707,6 +707,18 @@ Add:
 
 ## Step 10: Backup Strategy
 
+The **Backup & Recovery** dashboard's backups are tenant-scoped *application
+exports* of a fixed table list (users, roles, API keys, connectors, offenses,
+alerts, rules, IOCs, playbooks, compliance reports, login and audit events, IP
+rules). They are not a disaster-recovery image: they do not contain the audit
+checkpoints that seal the audit trail (or the key that signs them), the tenant
+hierarchy, configuration outside that list, raw or cold logs, or any key
+material, and a backup missing a table fails rather than completing. Each
+archive and create response carries a `recoveryScope` manifest saying so.
+Recovering the deployment needs everything below: the PostgreSQL dump, the
+`.env` (it holds `FIELD_ENCRYPTION_KEY`), `/etc/exsiem/cold-master.key` if
+present, the cold storage directory or bucket, and ClickHouse.
+
 ### Database Backup Script
 ```bash
 sudo nano /opt/exsiem/backup.sh

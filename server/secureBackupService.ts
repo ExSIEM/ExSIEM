@@ -82,6 +82,39 @@ const SENSITIVE_FIELDS: Record<string, string[]> = {
   integrationConnectors: ["config", "credentialSecretId"],
 };
 
+/**
+ * What an in-app (secure or plain) backup is — and is not (OPS-20).
+ *
+ * It is a TENANT-SCOPED APPLICATION EXPORT of the tables listed in `includes`.
+ * It is not a disaster-recovery image of the deployment: restoring it does not
+ * bring back the state listed in `excludes`, and in particular it cannot
+ * re-establish the audit trail's signed history — security_audit_events rows
+ * come back without the audit_checkpoints that sealed them (and those are signed
+ * with FIELD_ENCRYPTION_KEY, which no backup contains). Whole-deployment
+ * recovery is a PostgreSQL dump plus the key files, the cold tier and
+ * ClickHouse — see DEPLOYMENT.md, "Backup Strategy".
+ *
+ * Carried in every new archive's metadata and in the create response, so no
+ * caller has to infer the scope from a table list.
+ */
+export const BACKUP_RECOVERY_SCOPE = {
+  kind: "tenant-application-export" as const,
+  wholeDeploymentRecovery: false as const,
+  includes: [
+    "users", "tenants (own row)", "roles", "apiKeys", "integrationConnectors",
+    "offenses", "alerts", "correlationRules", "iocEntries", "soarPlaybooks",
+    "complianceReports", "loginEvents", "securityAuditEvents", "ipAccessRules",
+  ],
+  excludes: [
+    "audit_checkpoints and the signing key — restored audit events are not re-sealed under their original signed history",
+    "tenant hierarchy (tenant_parent_links) and content opt-outs",
+    "saved searches, custom parsers, suppression rules, retention policies and other tenant configuration not listed in includes",
+    "raw/security log rows (PostgreSQL, ClickHouse) and the cold tier: log_object_references, cold objects and the cold master key",
+    "FIELD_ENCRYPTION_KEY, SESSION_SECRET and other .env secrets",
+  ],
+  wholeDeploymentRecoveryProcedure: "DEPLOYMENT.md — Backup Strategy (pg_dump + .env + key files + cold storage + ClickHouse)",
+};
+
 export interface SecureBackupMetadata {
   id: string;
   timestamp: string;
@@ -102,6 +135,8 @@ export interface SecureBackupMetadata {
   // true when any table hit the per-table row cap, with per-table detail.
   truncated?: boolean;
   truncatedTables?: BackupTruncation[];
+  // Tables whose export FAILED (OPS-07) — any entry fails the backup closed.
+  failedTables?: Array<{ table: string; error: string }>;
 }
 
 // Secure-backup metadata is persisted in the SHARED backup_records table (kind =
@@ -452,6 +487,7 @@ export async function createSecureBackup(
     // the backup is partial instead of trusting a green "completed".
     const BACKUP_ROW_CAP = 100_000;
     const truncatedTables: BackupTruncation[] = [];
+    const failedTables: Array<{ table: string; error: string }> = [];
 
     // All tables are scoped to the requesting tenant — never dump cross-tenant data
     const globalTables = new Set<string>();
@@ -534,8 +570,18 @@ export async function createSecureBackup(
         metadata.totalRecords += processed.length;
       } catch (err: any) {
         secureLog.error(`Failed to export ${name}: ${err instanceof Error ? err.message : String(err)}`, { stack: err instanceof Error ? err.stack : undefined });
-        metadata.tables.push(`${name} (error: ${err instanceof Error ? err.message : String(err)})`);
+        failedTables.push({ table: name, error: err instanceof Error ? err.message : String(err) });
       }
+    }
+
+    // FAIL CLOSED (OPS-07) — see backupService.ts. A secure backup missing a
+    // table must not be sealed, recorded 'completed', and later restored as if
+    // it were the tenant's whole state.
+    if (failedTables.length > 0) {
+      metadata.failedTables = failedTables;
+      throw new Error(
+        `export failed for ${failedTables.length} table(s): ${failedTables.map(f => `${f.table} (${f.error})`).join("; ")} — no backup file was written; this is not a recovery point`,
+      );
     }
 
     const backupData = {
@@ -544,6 +590,11 @@ export async function createSecureBackup(
         timestamp,
         formatVersion: BACKUP_FORMAT_VERSION,
         platform: "ExSIEM",
+        // The tenant this archive was taken from. Restore refuses an archive
+        // whose tenant is not the restoring tenant (OPS-09).
+        tenantId,
+        // What this archive can and cannot recover (OPS-20).
+        recoveryScope: BACKUP_RECOVERY_SCOPE,
         tables: metadata.tables,
         totalRecords: metadata.totalRecords,
         sensitiveRecords: metadata.sensitiveRecords,
@@ -779,10 +830,19 @@ const RESTORE_TABLE_MAP: Record<string, any> = {
 export interface RestoreResult {
   ok: boolean;
   mode: "merge" | "replace";
+  /** inserted + updated, per table — rows this restore actually wrote. */
   restored: Record<string, number>;
+  /** Rows NOT written for any reason (existing + conflicted + foreign + failed), per table. */
   skipped: Record<string, number>;
   errors: string[];
   totalRestored: number;
+  /**
+   * Per-table outcome (OPS-08). `existing`: merge left a row of this tenant
+   * untouched (expected). `conflicted`: the id belongs to ANOTHER tenant's row,
+   * which was not touched (OPS-09). `foreign`: the archived row itself named a
+   * different tenant and was refused. `failed`: the insert errored.
+   */
+  outcome: Record<string, { inserted: number; updated: number; existing: number; conflicted: number; foreign: number; failed: number }>;
 }
 
 /**
@@ -797,8 +857,14 @@ export interface RestoreResult {
  *     tenant record itself.
  *   - mode "merge" (default): INSERT … ON CONFLICT (id) DO NOTHING — existing
  *     rows are left untouched, only missing rows are re-created. Non-destructive.
- *   - mode "replace": ON CONFLICT (id) DO UPDATE — overwrites existing rows with
- *     the backup's version. Destructive; the caller must opt in explicitly.
+ *   - mode "replace": ON CONFLICT (id) DO UPDATE … WHERE the existing row is
+ *     this tenant's — overwrites this tenant's rows with the backup's version,
+ *     and never another tenant's (OPS-09). Destructive; explicit opt-in.
+ *   - An archive from another tenant, or a row in it naming another tenant, is
+ *     refused rather than re-stamped (OPS-09).
+ *   - Counts come from RETURNING, per table: inserted / updated / existing /
+ *     conflicted / foreign / failed (OPS-08). `ok` means every archived row is
+ *     present for this tenant afterwards.
  *
  * Rows are inserted in FK-safe order (tenancy/roles/users before the data that
  * references them). Per-table failures are collected, not fatal, so one bad
@@ -811,11 +877,18 @@ export async function restoreSecureBackup(
   opts: { mode?: "merge" | "replace" } = {},
 ): Promise<RestoreResult> {
   const mode = opts.mode === "replace" ? "replace" : "merge";
-  const result: RestoreResult = { ok: false, mode, restored: {}, skipped: {}, errors: [], totalRestored: 0 };
+  const result: RestoreResult = { ok: false, mode, restored: {}, skipped: {}, errors: [], totalRestored: 0, outcome: {} };
 
   const decrypted = await decryptBackup(backupPath, passphrase);
   if (!decrypted) {
     result.errors.push("decryption failed (wrong passphrase or corrupt file)");
+    return result;
+  }
+  // OPS-09: an archive taken from another tenant is refused outright. Restore
+  // is not a clone tool — that would need an explicit id/FK remap.
+  const archiveTenant = (decrypted.metadata as any)?.tenantId;
+  if (archiveTenant && archiveTenant !== tenantId) {
+    result.errors.push(`tenant mismatch: this archive belongs to tenant ${archiveTenant}, not ${tenantId} — nothing was restored`);
     return result;
   }
 
@@ -857,32 +930,70 @@ export async function restoreSecureBackup(
       return row;
     });
 
-    let restored = 0;
+    const o = { inserted: 0, updated: 0, existing: 0, conflicted: 0, foreign: 0, failed: 0 };
+    const idCol = (table as any).id;
+    const tenantCol = (table as any).tenantId;
+    const noteError = (msg: string) => {
+      // Collect the first couple of per-row errors per table for diagnosis;
+      // don't spam the array with thousands of identical FK failures.
+      if ((result.errors.filter(x => x.startsWith(name)).length) < 2) result.errors.push(`${name}: ${msg}`);
+    };
     // Insert one row at a time so a single malformed row can't fail the batch;
     // volume here is bounded by the 100k per-table backup cap.
-    for (const row of scoped) {
+    for (let i = 0; i < scoped.length; i++) {
+      const row = scoped[i];
+      // OPS-09: a row the archive itself attributes to another tenant is
+      // refused, not re-stamped into this one.
+      const original = (rows[i] as any)?.tenantId;
+      if (hasTenantCol && original != null && original !== tenantId) {
+        o.foreign++;
+        noteError(`row ${(rows[i] as any)?.id ?? "?"} belongs to tenant ${original}, refused`);
+        continue;
+      }
       try {
+        // RETURNING tells us what really happened (OPS-08): ON CONFLICT DO
+        // NOTHING returns no row, and `xmax = 0` separates an insert from an
+        // update. The old loop counted every statement that did not throw.
         const stmt = db.insert(table).values(row);
-        if (mode === "replace" && (table as any).id !== undefined) {
-          await stmt.onConflictDoUpdate({ target: (table as any).id, set: row });
+        let ret: any[];
+        if (mode === "replace" && idCol !== undefined) {
+          // OPS-09: the conflict update is predicated on ownership — an id that
+          // already belongs to ANOTHER tenant's row is never overwritten.
+          ret = await stmt.onConflictDoUpdate({
+            target: idCol,
+            set: row,
+            ...(hasTenantCol ? { setWhere: eq(tenantCol, tenantId) } : {}),
+          }).returning({ id: idCol, inserted: sql<boolean>`(xmax = 0)` });
+          if (ret.length === 0) { o.conflicted++; noteError(`id ${(row as any).id} is owned by another tenant — left untouched`); }
+          else if (ret[0].inserted === true || ret[0].inserted === "t") o.inserted++;
+          else o.updated++;
         } else {
-          await stmt.onConflictDoNothing();
+          ret = await stmt.onConflictDoNothing().returning(idCol !== undefined ? { id: idCol } : undefined as any);
+          if (ret.length > 0) o.inserted++;
+          else if (idCol !== undefined && hasTenantCol) {
+            const owner = await db.select({ t: tenantCol }).from(table).where(eq(idCol, (row as any).id)).limit(1);
+            if (owner.length > 0 && owner[0].t !== tenantId) { o.conflicted++; noteError(`id ${(row as any).id} is owned by another tenant — left untouched`); }
+            else o.existing++;
+          } else o.existing++;
         }
-        restored++;
       } catch (e: any) {
-        // Collect the first couple of per-row errors per table for diagnosis;
-        // don't spam the array with thousands of identical FK failures.
-        if ((result.errors.filter(x => x.startsWith(name)).length) < 2) {
-          result.errors.push(`${name}: ${e?.message ?? String(e)}`);
-        }
+        o.failed++;
+        noteError(e?.message ?? String(e));
       }
     }
-    result.restored[name] = restored;
-    if (restored < scoped.length) result.skipped[name] = scoped.length - restored;
-    result.totalRestored += restored;
+    const written = o.inserted + o.updated;
+    result.outcome[name] = o;
+    result.restored[name] = written;
+    if (written < scoped.length) result.skipped[name] = scoped.length - written;
+    result.totalRestored += written;
   }
 
-  result.ok = result.totalRestored > 0 || Object.keys(decrypted.tables).length === 0;
+  // Completeness policy: a restore is ok when every archived row is now present
+  // for this tenant — written, or (merge) already there. A refused foreign row,
+  // a conflicting foreign id or an insert error makes it NOT ok, whatever the
+  // number of rows written.
+  const outcomes = Object.values(result.outcome);
+  result.ok = outcomes.every((o) => o.failed === 0 && o.conflicted === 0 && o.foreign === 0);
   return result;
 }
 

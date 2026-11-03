@@ -1297,11 +1297,14 @@ router.post("/backups/secure/create", isAuthenticated, requireAdmin, enforceTena
     // IOC/offense-export routes all emit DATA_EXPORT); this, the MOST sensitive
     // snapshot path, was the one privileged egress with no queryable audit record (a
     // winston line is not the audit trail). Mirror backupRoutes.ts.
-    auditLog(SecurityEvents.DATA_EXPORT, { action: "secure_backup_created", backupId: metadata.id, totalRecords: metadata.totalRecords, sizeBytes: metadata.sizeBytes, truncated: metadata.truncated === true, tenantId: (req as any).tenantId }, req);
+    auditLog(SecurityEvents.DATA_EXPORT, { action: metadata.status === "completed" ? "secure_backup_created" : "secure_backup_failed", status: metadata.status, backupId: metadata.id, totalRecords: metadata.totalRecords, sizeBytes: metadata.sizeBytes, truncated: metadata.truncated === true, tenantId: (req as any).tenantId }, req);
 
-    // Never return the passphrase
-    res.json({
+    // Never return the passphrase. A backup that did not complete is not a
+    // 200 (OPS-07; same contract as POST /api/backups, B54-OPS-007).
+    const { backupOutcomeHttpStatus } = await import("../backupStorage");
+    res.status(backupOutcomeHttpStatus(metadata)).json({
       success: metadata.status === "completed",
+      ...(metadata.status !== "completed" ? { error: metadata.error || "Backup failed", message: metadata.error || "Backup failed", failedTables: metadata.failedTables ?? [] } : {}),
       backupId: metadata.id,
       timestamp: metadata.timestamp,
       totalRecords: metadata.totalRecords,
@@ -1313,6 +1316,8 @@ router.post("/backups/secure/create", isAuthenticated, requireAdmin, enforceTena
       truncated: metadata.truncated === true,
       truncatedTables: metadata.truncatedTables ?? [],
       warning: "Store your passphrase securely. It cannot be recovered and is required to restore this backup.",
+      // OPS-20: a tenant application export, not a whole-deployment recovery point.
+      recoveryScope: (await import("../secureBackupService")).BACKUP_RECOVERY_SCOPE,
     });
   } catch (error: any) {
     log.error(`Secure backup failed: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
@@ -1414,8 +1419,10 @@ router.post("/backups/secure/:id/restore", isAuthenticated, requireSuperAdmin, e
     }
     // Restoring rewrites live tenant data (users, roles, offenses, audit trail).
     // This is one of the most sensitive privileged operations — record it.
-    auditLog(SecurityEvents.DATA_EXPORT, { action: "secure_backup_restored", backupId: req.params.id, mode: result.mode, totalRestored: result.totalRestored, tenantId }, req);
-    res.json(result);
+    auditLog(SecurityEvents.DATA_EXPORT, { action: result.ok ? "secure_backup_restored" : "secure_backup_restore_incomplete", backupId: req.params.id, mode: result.mode, totalRestored: result.totalRestored, ok: result.ok, tenantId }, req);
+    // An incomplete restore (a refused foreign row, a foreign-owned id, an
+    // insert error) is not a 200 (OPS-08/OPS-09); the per-table outcome says why.
+    res.status(result.ok ? 200 : 422).json(result);
   } catch (error: any) {
     log.error(`Secure backup restore failed: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     res.status(500).json({ error: "Restore failed" });
