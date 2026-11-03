@@ -509,7 +509,10 @@ function registerTaskPlan(installDir) {
     script: PS_REGISTER_TASK,
     data: {
       EXSIEM_PS_EXE: path.join(installDir, "node", "node.exe"),
-      EXSIEM_PS_ARG: path.join(installDir, "exsiem-agent.js"),
+      // The stable bootstrap (exsiem-boot.js, AGT-07) when the MSI ships it: it
+      // rolls back an upgraded runtime that cannot even load. An MSI built
+      // before it was staged runs the runtime directly, as before.
+      EXSIEM_PS_ARG: fs.existsSync(path.join(installDir, "exsiem-boot.js")) ? path.join(installDir, "exsiem-boot.js") : path.join(installDir, "exsiem-agent.js"),
       EXSIEM_PS_DIR: String(installDir),
       EXSIEM_PS_TASK: TASK_NAME,
     },

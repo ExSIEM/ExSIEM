@@ -46,6 +46,19 @@ export const AGENT_VERSION = "1.29.7";
 // graph from agent/exsiem-agent.js and fails if it is not exactly this set, so
 // adding a collector without shipping it can no longer reach a release.
 export const RUNTIME_JS = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-schedule.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js", "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js", "exsiem-identity.js", "exsiem-winlog.js", "exsiem-oslog.js", "exsiem-budget.js", "exsiem-fimwatch.js", "exsiem-usbmon.js", "exsiem-decoy.js", "exsiem-fwmon.js", "exsiem-kmod.js", "exsiem-dnsmon.js", "exsiem-cryptomine.js", "exsiem-ktelemetry.js", "exsiem-ktelfetch.js", "exsiem-aiclient.js", "exsiem-multiline.js", "exsiem-otlp.js", "exsiem-proxy.js", "exsiem-watchdog.js", "exsiem-files.js", "exsiem-persist-remove.js", "exsiem-agent-collect.js", "exsiem-keypin.js", "exsiem-winsys.js"];
+
+/**
+ * The stable bootstrap the service manager runs (agent/exsiem-boot.js). It
+ * counts a boot under an armed upgrade marker BEFORE the runtime loads and
+ * restores the backup when the upgraded runtime cannot even load — the case the
+ * runtime's own guard (exsiem-selfupdate.js onStartup) never reaches (2.1402.0
+ * audit AGT-07). Installed beside RUNTIME_JS by every installer, but NOT in
+ * RUNTIME_JS: the signed self-upgrade manifest is built from RUNTIME_JS, and an
+ * upgrade must never be able to replace the code that rolls it back.
+ */
+export const BOOTSTRAP_JS = "exsiem-boot.js";
+/** Every .js file an installer puts in the install dir: the bootstrap and the runtime. */
+export const INSTALLED_JS: readonly string[] = [BOOTSTRAP_JS, ...RUNTIME_JS];
 // Three Windows variants, in the order the Agents page offers them:
 //
 //   "windows-exe"  ExSIEMAgent.exe — the default. One self-contained file this
@@ -421,8 +434,8 @@ finish_trust() {
 function shDownloadRuntime(): string {
   // Each file is named as it is fetched: this is the stretch that used to be
   // silent, and the one an operator most wants to see moving.
-  return `RUNTIME_N=${RUNTIME_JS.length}; RUNTIME_I=0
-for f in ${RUNTIME_JS.join(" ")}; do
+  return `RUNTIME_N=${INSTALLED_JS.length}; RUNTIME_I=0
+for f in ${INSTALLED_JS.join(" ")}; do
   RUNTIME_I=$((RUNTIME_I + 1))
   note "[$RUNTIME_I/$RUNTIME_N] $f"
   rc=0; DL "$EXSIEM_URL/downloads/agent/$f" "$INSTALL_DIR/$f" || rc=$?
@@ -438,7 +451,7 @@ done
 note "[policy] ${RUNTIME_POLICY}"
 DL "$EXSIEM_URL/downloads/agent/${RUNTIME_POLICY}" "$INSTALL_DIR/${RUNTIME_POLICY}" \\
   || note "  (not on this server — configuration assessment runs without a baseline policy)"
-note "all ${RUNTIME_JS.length} files in $INSTALL_DIR"`;
+note "all ${INSTALLED_JS.length} files in $INSTALL_DIR"`;
 }
 
 /** Thrown by generateInstaller("windows") when no MSI can be produced. Carries
@@ -817,7 +830,7 @@ ensure_node() {
 }
 ensure_node
 
-step "Downloading the agent (${RUNTIME_JS.length} files from $EXSIEM_URL)"
+step "Downloading the agent (${INSTALLED_JS.length} files from $EXSIEM_URL)"
 finish_trust
 ${shDownloadRuntime()}
 
@@ -841,14 +854,14 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=$INSTALL_DIR
-ExecStart=$NODE_BIN $INSTALL_DIR/exsiem-agent.js
+ExecStart=$NODE_BIN $INSTALL_DIR/exsiem-boot.js
 Restart=always
 RestartSec=10
 
 [Install]
 WantedBy=multi-user.target
 EOF
-note "wrote /etc/systemd/system/exsiem-agent.service (runs $NODE_BIN $INSTALL_DIR/exsiem-agent.js as root; restarts on failure)"
+note "wrote /etc/systemd/system/exsiem-agent.service (runs $NODE_BIN $INSTALL_DIR/exsiem-boot.js — the bootstrap that loads exsiem-agent.js — as root; restarts on failure)"
 
 step "Starting the agent"
 if [ "$HAS_SYSTEMD" = 1 ]; then
@@ -881,7 +894,7 @@ if [ "$HAS_SYSTEMD" = 1 ]; then
   fi
 else
   say "systemd is not managing this system, so the agent was NOT started."
-  note "start it with your init system, or run:  $NODE_BIN $INSTALL_DIR/exsiem-agent.js"
+  note "start it with your init system, or run:  $NODE_BIN $INSTALL_DIR/exsiem-boot.js"
   say ""
   say "ExSIEM agent ${AGENT_VERSION} files installed ($(( SECONDS - INSTALL_T0 ))s); the service was not started (no systemd)."
 fi
@@ -1014,7 +1027,7 @@ ensure_node() {
 }
 ensure_node
 
-step "Downloading the agent (${RUNTIME_JS.length} files from $EXSIEM_URL)"
+step "Downloading the agent (${INSTALLED_JS.length} files from $EXSIEM_URL)"
 finish_trust
 ${shDownloadRuntime()}
 
@@ -1037,7 +1050,7 @@ cat > "$PLIST" <<EOF
 <dict>
   <key>Label</key><string>com.exsiem.agent</string>
   <key>ProgramArguments</key>
-  <array><string>$NODE_BIN</string><string>$INSTALL_DIR/exsiem-agent.js</string></array>
+  <array><string>$NODE_BIN</string><string>$INSTALL_DIR/exsiem-boot.js</string></array>
   <key>WorkingDirectory</key><string>$INSTALL_DIR</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -1412,14 +1425,14 @@ Step "Node.js runtime"
 $nodePath = Ensure-Node
 Note ("using " + $nodePath)
 
-Step "Downloading the agent (${RUNTIME_JS.length} files from $ExsiemUrl)"
+Step "Downloading the agent (${INSTALLED_JS.length} files from $ExsiemUrl)"
 New-Item -ItemType Directory -Force -Path "$InstallDir\\sca-policies" | Out-Null
 # -UseBasicParsing: required on Server Core / freshly-imaged hosts where the IE
 # engine Invoke-WebRequest otherwise depends on has never been initialized (it
 # is the default and harmless on Windows 10/11 and Server 2019+).
 # Each file is named as it is fetched: this is the stretch that used to be
 # silent, and the one an operator most wants to see moving.
-$ExsiemFiles = @(${RUNTIME_JS.map((f) => JSON.stringify(f)).join(", ")})
+$ExsiemFiles = @(${INSTALLED_JS.map((f) => JSON.stringify(f)).join(", ")})
 $ExsiemI = 0
 foreach ($f in @($ExsiemFiles)) {
   $ExsiemI++
@@ -1460,7 +1473,7 @@ $config = $cfg | ConvertTo-Json
 [System.IO.File]::WriteAllText("$InstallDir\\agent-config.json", $config, (New-Object System.Text.UTF8Encoding $false))
 Note "wrote $InstallDir\\agent-config.json (${cred.kind}; TLS verification $ExsiemTlsVerify) - readable by SYSTEM and Administrators only"
 
-$action = New-ScheduledTaskAction -Execute $nodePath -Argument "$InstallDir\\exsiem-agent.js" -WorkingDirectory $InstallDir
+$action = New-ScheduledTaskAction -Execute $nodePath -Argument "$InstallDir\\exsiem-boot.js" -WorkingDirectory $InstallDir
 $trigger = New-ScheduledTaskTrigger -AtStartup
 $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
 # Robustness for a long-lived agent across every Windows edition:
@@ -1501,7 +1514,7 @@ if ($ExsiemState -eq "Running") {
   Say ""
   Say ("INSTALLED, but the scheduled task is not running (state: " + $ExsiemState + ", after " + $ExsiemTook + "s).")
   Note "diagnose:  Get-ScheduledTaskInfo 'ExSIEM Agent' (LastTaskResult), then run the agent by hand to see its output:"
-  Note ("           & '" + $nodePath + "' '" + $InstallDir + "\\exsiem-agent.js'")
+  Note ("           & '" + $nodePath + "' '" + $InstallDir + "\\exsiem-boot.js'")
   Write-InstallLog
   exit 1
 }
@@ -1545,7 +1558,7 @@ export function windowsPowerShellText(script: string): Buffer {
 function buildDockerCompose(opts: InstallerOpts): GeneratedInstaller {
   const url = sanitizeBaseUrl(opts.baseUrl);
   const cred = resolveInstallerCredential(opts);
-  const dl = RUNTIME_JS.map((f) => `wget -qO /app/${f} ${url}/downloads/agent/${f}`).join(" && ");
+  const dl = INSTALLED_JS.map((f) => `wget -qO /app/${f} ${url}/downloads/agent/${f}`).join(" && ");
   const body = `# ExSIEM endpoint agent (Docker) for "${safeText(opts.agentName)}"
 # Save as docker-compose.yml and run:  docker compose up -d
 services:
@@ -1564,7 +1577,7 @@ services:
     command:
       - sh
       - -c
-      - "mkdir -p /app/sca-policies && ${dl} && (wget -qO /app/${RUNTIME_POLICY} ${url}/downloads/agent/${RUNTIME_POLICY} || true) && node exsiem-agent.js"
+      - "mkdir -p /app/sca-policies && ${dl} && (wget -qO /app/${RUNTIME_POLICY} ${url}/downloads/agent/${RUNTIME_POLICY} || true) && node exsiem-boot.js"
 `;
   return { filename: "docker-compose.yml", contentType: "application/x-yaml; charset=utf-8", body: Buffer.from(body, "utf8") };
 }
@@ -1677,7 +1690,7 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=/opt/exsiem-agent
-ExecStart=/usr/bin/node /opt/exsiem-agent/exsiem-agent.js
+ExecStart=/usr/bin/node /opt/exsiem-agent/exsiem-boot.js
 Restart=always
 RestartSec=10
 
@@ -1708,7 +1721,7 @@ echo "ExSIEM agent: wrote /etc/systemd/system/exsiem-agent.service"
 SD_MARKER="\${EXSIEM_SYSTEMD_MARKER_DIR:-/run/systemd/system}"
 if ! command -v systemctl >/dev/null 2>&1 || [ ! -d "$SD_MARKER" ]; then
   echo "ExSIEM agent: files installed. systemd is not managing this system, so the agent was NOT started."
-  echo "ExSIEM agent: start it with your init system, or run: /usr/bin/node /opt/exsiem-agent/exsiem-agent.js"
+  echo "ExSIEM agent: start it with your init system, or run: /usr/bin/node /opt/exsiem-agent/exsiem-boot.js"
   exit 0
 fi
 

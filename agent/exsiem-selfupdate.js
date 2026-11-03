@@ -51,6 +51,8 @@ const nodeFs = require("fs");
 const path = require("path");
 
 const MAX_START_ATTEMPTS = 3; // boots of the new version before we roll back
+// The stable bootstrap (exsiem-boot.js): never part of an upgrade (AGT-07).
+const BOOTSTRAP_NAME = "exsiem-boot.js";
 
 // ── Semver comparison (tiny, dependency-free) ─────────────────────────────────
 // Handles "1.8.0", "1.10.0", and prerelease-ish "1.8.0-rc1". A release outranks
@@ -392,6 +394,47 @@ function createSelfUpdate(opts = {}) {
     }
   }
 
+  /**
+   * Undo a swap that failed part-way: every file already moved in goes back
+   * from the backup (a file the upgrade added, with no backup, is removed), the
+   * marker is cleared and the agent keeps running the version it was. If the
+   * restore itself fails, the marker stays armed — so the next start (the
+   * bootstrap, exsiem-boot.js, then onStartup) retries it — and a restart is
+   * requested so that retry happens now rather than whenever the host reboots.
+   */
+  function restoreAfterFailedSwap(swapped, staged, toVersion, swapErr) {
+    const failures = [];
+    displaced.length = 0;
+    for (const name of swapped) {
+      const bak = path.join(backupDir, name);
+      const dst = path.join(installDir, name);
+      try {
+        if (fs.existsSync(bak)) moveInto(bak, dst);
+        else fs.rmSync(dst, { force: true });
+      } catch (e) { failures.push(`${name}: ${e && e.message}`); }
+    }
+    cleanupDir(stagingDir);
+    for (const aside of displaced) { try { if (fs.existsSync(aside)) fs.rmSync(aside, { force: true }); } catch {} }
+    displaced.length = 0;
+    if (failures.length === 0) {
+      removeMarker();
+      cleanupDir(backupDir);
+      emitEvent(
+        `Agent upgrade to ${toVersion} FAILED while swapping files (${swapErr.message}); the ${swapped.length} file(s) already swapped were restored and ${currentVersion} keeps running unchanged.`,
+        "error",
+        { event: "swap-failed-restored", fromVersion: currentVersion, toVersion, swapped, staged, error: swapErr.message },
+      );
+      return { status: "error", error: swapErr.message, restored: true, swapped };
+    }
+    emitEvent(
+      `Agent upgrade to ${toVersion} FAILED while swapping files (${swapErr.message}) and restoring ${failures.length} of them failed too (${failures.join("; ")}). The install is mixed; the upgrade marker stays armed and the agent restarts so the bootstrap retries the restore.`,
+      "error",
+      { event: "rollback-failed", fromVersion: currentVersion, toVersion, swapped, staged, error: swapErr.message, restoreFailures: failures },
+    );
+    try { restart(); } catch {}
+    return { status: "error", error: swapErr.message, restored: false, restoreFailures: failures };
+  }
+
   // ── Main check: fetch manifest, verify, stage, swap, restart ────────────────
   async function check(runtimeOpts = {}) {
     const dryRun = !!runtimeOpts.dryRun;
@@ -516,7 +559,10 @@ function createSelfUpdate(opts = {}) {
       prepDir(stagingDir, true);
       const staged = [];
       for (const f of manifest.files) {
-        if (!f || !isSafeName(f.name) || typeof f.sha256 !== "string") {
+        // exsiem-boot.js is the stable bootstrap that rolls back a runtime which
+        // cannot even load (AGT-07): an upgrade that could replace it could
+        // replace the rollback with it. It changes only by reinstalling.
+        if (!f || !isSafeName(f.name) || typeof f.sha256 !== "string" || f.name === BOOTSTRAP_NAME) {
           emitEvent(
             `Agent upgrade ABORTED: invalid manifest entry (${f && f.name})`,
             "error",
@@ -561,8 +607,19 @@ function createSelfUpdate(opts = {}) {
         attempts: 0,
       });
       displaced.length = 0;
-      for (const name of staged) {
-        moveInto(path.join(stagingDir, name), path.join(installDir, name));
+      const swapped = [];
+      try {
+        for (const name of staged) {
+          moveInto(path.join(stagingDir, name), path.join(installDir, name));
+          swapped.push(name);
+        }
+      } catch (swapErr) {
+        // AGT-06: a swap that fails part-way (EACCES/EBUSY/ENOSPC on the second
+        // file) left the first files new and the rest old — a mixed install,
+        // running, with the marker armed and no restart. Put back every file
+        // already swapped NOW, from the backup taken above, and only then
+        // report; the startup guard is the second line, not the first.
+        return restoreAfterFailedSwap(swapped, staged, manifest.version, swapErr);
       }
       cleanupDir(stagingDir);
       // Re-write the marker now that the swap is done, so the paths displaced
@@ -700,4 +757,5 @@ module.exports = {
   isSafeName,
   parseVersion,
   MAX_START_ATTEMPTS,
+  BOOTSTRAP_NAME,
 };

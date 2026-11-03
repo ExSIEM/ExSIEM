@@ -318,7 +318,7 @@ import { computeIpBaseline, detectNetworkAnomalies, getTopActiveIps, getIpActivi
 import { soarActions, soarPlaybookSteps as soarPlaybookStepsTable } from '@shared/schema';
 import { resolve as pathResolve, dirname as pathDirname, sep as pathSep } from 'path';
 import { existsSync, readFileSync, statSync, openSync, readSync, closeSync, createWriteStream, mkdirSync, renameSync, rmSync } from 'fs';
-import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, RUNTIME_JS, RUNTIME_POLICIES, NODE_DIST_VERSION, MsiUnavailableError, type InstallerOs, type RuntimeFile } from './agentInstaller';
+import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, INSTALLED_JS, RUNTIME_POLICIES, NODE_DIST_VERSION, MsiUnavailableError, type InstallerOs, type RuntimeFile } from './agentInstaller';
 import { findGenericMsi, windowsMsiCapability, genericMsiFilename, MSI_CONTENT_TYPE, MSI_DOWNLOAD_FILENAME } from './agentMsi';
 import { fileURLToPath } from 'url';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll, EXTRA_CONFIG_SECRET_KEY_RE } from './edrCollectors';
@@ -2204,7 +2204,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // installer downloads exactly these files, and the agent requires them, so a
       // missing entry would 404 at install time and crash the agent on require.
       const AGENT_DOWNLOADABLES = new Set<string>([
-        ...RUNTIME_JS,
+        // INSTALLED_JS = the stable bootstrap (exsiem-boot.js, AGT-07) + RUNTIME_JS.
+        ...INSTALLED_JS,
         // From the authoritative per-OS policy list, for the same reason as
         // RUNTIME_JS: the Windows installer fetches the Windows baseline, and a
         // hand-copied literal here would 404 it while the Linux one kept working.
@@ -7020,7 +7021,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         // Embed the FULL authoritative runtime manifest (agentInstaller.RUNTIME_JS)
         // + the SCA policy so the .deb ships every module the agent requires; a
         // stale subset would omit modules and crash the agent on require.
-        const names = [...RUNTIME_JS, ...RUNTIME_POLICIES];
+        const names = [...INSTALLED_JS, ...RUNTIME_POLICIES]; // the bootstrap the unit runs (AGT-07) + the runtime
         for (const name of names) {
           const p = pathResolve(agentDir, name);
           if (existsSync(p)) runtimeFiles.push({ name, content: readFileSync(p) });
@@ -14195,7 +14196,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           pathResolve(_serverDir, "..", "..", "agent"),
         ].find((p) => existsSync(p));
         if (!agentDir) return res.status(500).json({ message: "Agent runtime files not found on server" });
-        for (const name of [...RUNTIME_JS, ...RUNTIME_POLICIES]) {
+        for (const name of [...INSTALLED_JS, ...RUNTIME_POLICIES]) { // the bootstrap the unit runs (AGT-07) + the runtime
           const p = pathResolve(agentDir, name);
           if (existsSync(p)) runtimeFiles.push({ name, content: readFileSync(p) });
         }

@@ -797,9 +797,30 @@ new process calls a startup hook that counts the boot attempt; once it's healthy
 the `.bak` backup. If the new version keeps failing to reach a healthy state
 (attempts exceed a small threshold), or the running version isn't the upgrade
 target at all, the startup hook **rolls back** from `.bak` and restarts. It never
-throws — a failed upgrade can't take down the agent. (Honest limit: a crash that
-happens *before* the startup hook runs on every boot isn't self-healed by the
-agent alone; it relies on the service manager + the marker check.)
+throws — a failed upgrade can't take down the agent.
+
+**A swap that fails part-way is undone at once.** If moving the verified files
+into place fails after the first file (a permission, a full disk, a locked
+file), every file already swapped is put back from the backup before the error
+is reported, the marker is cleared, and the agent keeps running the version it
+was (`swap-failed-restored` event). If that restore fails too, the marker stays
+armed, a `rollback-failed` event names the files, and the agent restarts so the
+bootstrap retries it.
+
+**The bootstrap: a runtime that cannot even load is rolled back too.**
+Installers (the Linux script, the `.deb`, the macOS command and `.pkg`, the
+Windows PowerShell script, Docker) run `exsiem-boot.js`, a small loader that is
+never replaced by an upgrade — it is not in the signed manifest, and the
+updater refuses a manifest that names it. Before it loads `exsiem-agent.js` it
+counts the boot under an armed marker; if loading throws (a syntax error, a
+module that throws while loading, a file the manifest did not ship) it restores
+the backup and loads the restored runtime in the same process; and after three
+unconfirmed boots it restores before loading at all. Without it, the startup
+hook above lives inside the runtime it guards and is never reached by a runtime
+that cannot load. Honest limits: an agent installed before this release runs
+`exsiem-agent.js` directly until it is reinstalled; the MSI's scheduled task
+runs the bootstrap once the MSI build stages it; the single-executable
+`ExSIEMAgent.exe` has no separate loader, so it relies on the startup hook.
 
 **Rollback of a running executable.** On Windows the rollback restores
 `ExSIEMAgent.exe` the same way the upgrade installed it: Windows will not let a
@@ -2307,6 +2328,8 @@ sudo pm2 logs exsiem-agent
 sudo mkdir -p /opt/exsiem-agent
 cd /opt/exsiem-agent
 sudo wget -O exsiem-agent.js https://your-exsiem-server/downloads/agent/exsiem-agent.js
+# The stable bootstrap the unit below runs (rolls back an upgrade that cannot load)
+sudo wget -O exsiem-boot.js https://your-exsiem-server/downloads/agent/exsiem-boot.js
 
 # Create config
 sudo tee /opt/exsiem-agent/agent-config.json > /dev/null <<'EOF'
@@ -2326,7 +2349,10 @@ After=network.target
 Type=simple
 User=root
 WorkingDirectory=/opt/exsiem-agent
-ExecStart=/usr/bin/node /opt/exsiem-agent/exsiem-agent.js
+# exsiem-boot.js (downloaded beside exsiem-agent.js) loads the runtime and rolls
+# back an upgrade whose runtime cannot load; running exsiem-agent.js directly
+# also works, without that protection.
+ExecStart=/usr/bin/node /opt/exsiem-agent/exsiem-boot.js
 Restart=always
 RestartSec=10
 StandardOutput=journal

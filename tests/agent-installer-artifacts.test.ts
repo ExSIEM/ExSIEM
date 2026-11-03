@@ -36,7 +36,7 @@ import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from "fs
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
-import { generateInstaller, installerFilename, MsiUnavailableError, RUNTIME_JS, RUNTIME_POLICY, RUNTIME_POLICY_WINDOWS, RUNTIME_POLICIES, runtimePolicyFor, type InstallerOs } from "../server/agentInstaller";
+import { generateInstaller, installerFilename, MsiUnavailableError, RUNTIME_JS, INSTALLED_JS, RUNTIME_POLICY, RUNTIME_POLICY_WINDOWS, RUNTIME_POLICIES, runtimePolicyFor, type InstallerOs } from "../server/agentInstaller";
 // The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
 // handlers this file pins can move to a split module without warning.
 import { readRouteSource } from "./_route-source";
@@ -54,7 +54,7 @@ const AGENT_SRC = join(here, "..", "agent");
 // .deb would be missing the policies because the fixture never supplied them,
 // not because the product omits them. The pin further down keeps the two lists
 // in step.
-const runtimeFiles = [...RUNTIME_JS, ...RUNTIME_POLICIES].map((name) => {
+const runtimeFiles = [...INSTALLED_JS, ...RUNTIME_POLICIES].map((name) => {
   const p = join(AGENT_SRC, name);
   if (!existsSync(p)) throw new Error(`manifest lists ${name} but agent/${name} is missing`);
   return { name, content: readFileSync(p) };
@@ -240,8 +240,8 @@ if (deb) {
 // are only meaningful if routes.ts supplies the same list this fixture does.
 {
   const routesSrc = readRouteSource();
-  ok(/const names = \[\.\.\.RUNTIME_JS, \.\.\.RUNTIME_POLICIES\]/.test(routesSrc),
-    "routes.ts builds the .deb payload from RUNTIME_JS + RUNTIME_POLICIES — the same list this test embeds, so the package assertions reflect the product rather than the fixture");
+  ok(/const names = \[\.\.\.INSTALLED_JS, \.\.\.RUNTIME_POLICIES\]/.test(routesSrc),
+    "routes.ts builds the .deb payload from INSTALLED_JS (the bootstrap + RUNTIME_JS) + RUNTIME_POLICIES — the same list this test embeds, so the package assertions reflect the product rather than the fixture");
 }
 
 // ── Docker compose: it must reference an image/build that carries the agent ──
