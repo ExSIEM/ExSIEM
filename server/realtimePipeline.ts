@@ -42,7 +42,7 @@ import { correlationRules, alerts, offenses, iocEntries, aiInsights as aiInsight
 import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
 import { eq, and, desc, sql, inArray, or, isNotNull, ne } from "drizzle-orm";
 import { createChildLogger } from "./logger";
-import { recordThresholdHit, startThresholdCounters, streamingThresholdsEnabled, type ThresholdEngineHooks } from "./thresholdCounters";
+import { recordThresholdHit, startThresholdCounters, streamingThresholdsEnabled, wireThresholdCounters, type ThresholdEngineHooks } from "./thresholdCounters";
 import { ClusterRateLimiter } from "./clusterRateLimiter";
 import { getSuppressionRules, shouldSuppress, recordSuppressionHit, recordRuleSuppressionHit, buildSuppressionAlert } from "./suppressionEngine";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
@@ -4932,6 +4932,11 @@ export function thresholdEngineHooks(): ThresholdEngineHooks {
     maxWindowMs: () => compiledRules.reduce((m, r) => ((r.threshold ?? 1) > 1 && r.timeWindowMs > m ? r.timeWindowMs : m), 0),
   };
 }
+// Wired at LOAD, not at start: every process that can correlate — a cluster
+// worker that never calls startRealtimePipeline(), the queue drain, a test —
+// must count threshold hits. The 2026-11-03 conformance lane found a brute-force
+// burst stored, matched and dropped because the wiring sat inside the start.
+wireThresholdCounters(thresholdEngineHooks());
 
 export function startRealtimePipeline(): void {
   if (_pipelineStarted) return;

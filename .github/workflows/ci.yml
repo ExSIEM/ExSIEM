@@ -4035,6 +4035,9 @@ jobs:
       - name: The streaming threshold engine — Nth event fires once with its evidence, distinct members, a 600-key burst with nothing lost, counts shared across processes, retention sweep
         run: npx tsx tests/streaming-threshold-engine.test.ts
         timeout-minutes: 15
+      - name: The threshold engine is wired wherever the pipeline loads — a process that correlates without starting the pipeline still counts and fires
+        run: npx tsx tests/threshold-engine-is-wired-wherever-the-pipeline-loads.test.ts
+        timeout-minutes: 10
 
   # ── The container install path must actually build and migrate (F-001) ──────
   # THE OTHER JOB THAT WAS MISSING, and the one that would have caught F-001.

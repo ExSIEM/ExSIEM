@@ -141,7 +141,7 @@ let _fireDrainWaiters: Array<() => void> = [];
 
 const stats = {
   hits: 0, flushes: 0, flushErrors: 0, lastError: "" as string, upsertedBuckets: 0, upsertedMembers: 0,
-  checks: 0, crossed: 0, fired: 0, fireErrors: 0, fireQueueDropped: 0, lostTotal: 0, lastFlushMs: 0, maxLagMs: 0, sweeps: 0, sweptRows: 0,
+  checks: 0, crossed: 0, fired: 0, fireErrors: 0, fireQueueDropped: 0, lostTotal: 0, unwiredHits: 0, lastFlushMs: 0, maxLagMs: 0, sweeps: 0, sweptRows: 0,
 };
 
 export interface FlushReport { buckets: number; members: number; checked: number; crossed: number; lagMs: number }
@@ -163,8 +163,21 @@ export async function ensureThresholdCounterTables(): Promise<void> {
   await _tablesEnsuring;
 }
 
-export function startThresholdCounters(hooks: ThresholdEngineHooks): void {
+/**
+ * Hand the engine the pipeline's hooks. No database access, so the pipeline
+ * module calls this at load: whichever process correlates events — a cluster
+ * worker, the drain, a test that never starts the pipeline — counts hits.
+ * On 2026-11-03 this lived only in startRealtimePipeline(), and a production
+ * process that correlated a brute-force burst without that start dropped every
+ * hit at `if (!hooks)` with nothing logged.
+ */
+export function wireThresholdCounters(hooks: ThresholdEngineHooks): void {
   _hooks = hooks;
+}
+
+/** Wire, create the tables, start the retention sweep — the production start. */
+export function startThresholdCounters(hooks: ThresholdEngineHooks): void {
+  wireThresholdCounters(hooks);
   if (!streamingThresholdsEnabled()) return;
   ensureThresholdCounterTables().catch((err: any) => {
     tlog.error(`[ThresholdCounters] table init failed, retrying at the first flush: ${err?.message ?? err}`);
@@ -199,7 +212,15 @@ function foldKey(k: string): string {
  */
 export function recordThresholdHit(rule: ThresholdRuleLike, log: BatchLogEntry): void {
   const hooks = _hooks;
-  if (!hooks) return;
+  if (!hooks) {
+    // Cannot happen once server/realtimePipeline.ts has loaded (it wires at
+    // load); if it ever does, it is a DETECTION LOST and must be loud.
+    stats.unwiredHits++;
+    if (stats.unwiredHits === 1 || stats.unwiredHits % 10_000 === 0) {
+      tlog.error(`[ThresholdCounters] DETECTION LOST — a threshold match arrived before the engine was wired (${stats.unwiredHits} so far); server/realtimePipeline.ts must wire it at load`);
+    }
+    return;
+  }
   const tenantId = log.tenantId || "";
   if (!tenantId) return;
   let groupKey = "";
@@ -475,6 +496,7 @@ export async function sweepThresholdCounters(force = false): Promise<number> {
 export function getThresholdCounterStats() {
   return {
     engine: THRESHOLD_ENGINE,
+    wired: _hooks !== null,
     tablesReady: _tablesReady,
     pendingKeys: _pending.size,
     pendingHits: _pendingHits,

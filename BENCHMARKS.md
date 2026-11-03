@@ -240,7 +240,10 @@ full-scan column alone spans 47k–81k across five back-to-back runs): the bench
 corpus is attack-heavy by design, so its lines carry the literals of the rules
 they are built to trigger and those rules are candidates either way. The gain is
 on routine traffic, where an event now meets the 28 floor rules plus its own few
-literal matches instead of 333 — see the benign-corpus figure in §6.
+literal matches instead of 333. The benign-corpus bench (§6, 105,100 clean events)
+still reports 0.00 % false positives after the change; its wall time did not
+move either, because that bench is bound by writing its corpus to the database,
+not by rule evaluation.
 
 The 28 that remain are literal-less by construction — character-class patterns
 (DGA labels, card numbers), two-letter alternatives (`OR|AND`), a `$` or `{`
