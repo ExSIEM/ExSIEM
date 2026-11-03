@@ -15,9 +15,12 @@ RUN useradd -m -u 1001 exsiem
 
 WORKDIR /app
 
-# Install Python dependencies
-COPY deploy/ai-service/requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+# Install Python dependencies from the hash-locked, transitive lock (2.1402.0
+# audit, RG-11). requirements.txt names the direct pins; requirements.lock,
+# generated from it, names every artifact by digest, and --require-hashes makes
+# pip refuse anything else.
+COPY deploy/ai-service/requirements.txt deploy/ai-service/requirements.lock ./
+RUN pip install --no-cache-dir --require-hashes --no-deps -r requirements.lock
 
 # Copy AI service code
 COPY deploy/ai-service/ ./

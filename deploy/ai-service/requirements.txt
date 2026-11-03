@@ -1,27 +1,17 @@
-# SecureWatch AI Service Dependencies
+# ExSIEM — AI service direct dependencies.
 #
-# Exact-version pinned, but NOT hash-locked. (EX63-011)
+# Exact-version pins of the DIRECT dependencies. What the image installs is
+# requirements.lock, generated from this file (the command is at its top):
+# every direct and transitive artifact pinned by SHA-256 and installed with
+# `pip install --require-hashes --no-deps` (EX63-011; 2.1402.0 audit, RG-11).
+# A version names a mutable pointer; a digest names the artifact. Change a pin
+# here, then regenerate the lock — tests/container-build-inputs-are-content-locked.test.ts
+# fails when the two disagree.
 #
-# `fastapi==0.104.1` names a version; it does not name the artifact. PyPI
-# yanks-and-replaces are rare but a version is a mutable pointer in a way a
-# digest is not, so a compromised release path can change a build input without
-# any change here. Install with a hash-locked file in production:
-#
-#   pip install pip-tools
-#   pip-compile --generate-hashes --output-file requirements.lock requirements.txt
-#   pip install --require-hashes -r requirements.lock
-#
-# The lock is generated rather than committed because it is platform- and
-# Python-version-specific, and this service is optional and not built by the
-# default image pipeline. `--require-hashes` makes pip refuse anything whose
-# digest does not match, which is the property version pins do not give.
-#
-# The same reasoning applies to the container images in deploy/*.yml (tag-pinned,
-# not digest-pinned) and the GitHub Actions in .github/workflows (major-tag
-# pinned, not SHA-pinned). Both are recorded in docs/DEPLOYMENT.md rather than
-# changed here: digest-pinning base images means an explicit, tested update
-# cadence, and adopting one without the tooling to move it is how a deployment
-# ends up frozen on an unpatched base.
+# Base images: the Dockerfiles' FROM lines are tag references, not digests —
+# see that test for the current list and why it is a shrinking ratchet rather
+# than a change made blind. The GitHub Actions in .github/workflows are pinned
+# to commit SHAs (tests/workflow-actions-sha-pinned.test.ts).
 
 # Web framework
 fastapi==0.104.1

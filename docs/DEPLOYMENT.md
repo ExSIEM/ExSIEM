@@ -493,21 +493,26 @@ docker stop exsiem && docker rm exsiem
 
 ## Build provenance and supply-chain pinning
 
-Build inputs are **version-pinned but not digest-pinned**, and that distinction
-matters for reproducibility:
+What is content-locked and what is not (2.1402.0 audit, RG-11):
 
 | Input | Today | Hardened |
 |---|---|---|
-| Container images (`postgres:16-alpine`, `redis:7-alpine`, `nginx:alpine`, `caddy:2-alpine`, `clickhouse/clickhouse-server:24.3-alpine`) | channel/version tags | `image: postgres:16-alpine@sha256:…` |
-| GitHub Actions (`actions/checkout@v4`, `actions/setup-node@v4`, …) | mutable major tags | `actions/checkout@<commit-sha>` |
-| `deploy/ai-service/requirements.txt` | exact `==` versions | `pip-compile --generate-hashes` + `pip install --require-hashes` |
+| Node dependencies | `package-lock.json` / `pnpm-lock.yaml` (integrity hashes); images install with `npm ci` only | — |
+| `deploy/ai-service/` Python | `requirements.lock`, every direct and transitive artifact by SHA-256, installed with `pip install --require-hashes --no-deps` | — |
+| `Dockerfile.art-runner` Python | `art-runner/requirements.lock`, the same way | — |
+| GitHub Actions | pinned to commit SHAs (`tests/workflow-actions-sha-pinned.test.ts`) | — |
+| Dockerfile base images (`node:22-alpine`, `python:3.11-slim`, `ubuntu:22.04`, `golang:1.22-alpine`, `alpine:3.20`) | tags | `FROM node:22-alpine@sha256:…` |
+| Compose images (`postgres:16-alpine`, `redis:7-alpine`, `nginx:alpine`, `caddy:2-alpine`, `clickhouse/clickhouse-server:24.3-alpine`) | channel/version tags | `image: postgres:16-alpine@sha256:…` |
 
 A tag is a mutable pointer. `redis:7-alpine` today and `redis:7-alpine` next
 month can be different images with no change in this repository — which is
 convenient for patching and fatal for reproducing a build, or for noticing that
 an upstream release path was compromised.
+`tests/container-build-inputs-are-content-locked.test.ts` holds the locked rows
+and lists the Dockerfile base images still on tags as a ratchet: a new
+tag-only `FROM` fails, and pinning one requires removing it from that list.
 
-These are **not** pinned by default on purpose. Digest-pinning a base image
+The image digests are **not** pinned yet, on purpose. Digest-pinning a base image
 means committing to an explicit update cadence: without tooling to move the
 digests, a deployment freezes on an unpatched base, which trades a
 supply-chain risk for a vulnerability-management one. Adopt them together:
@@ -515,16 +520,15 @@ supply-chain risk for a vulnerability-management one. Adopt them together:
 ```bash
 # Resolve the digest you are actually running, then pin it
 docker image inspect postgres:16-alpine --format '{{index .RepoDigests 0}}'
-
-# Hash-lock the AI service's Python dependencies (see the header of
-# deploy/ai-service/requirements.txt)
-pip-compile --generate-hashes --output-file requirements.lock requirements.txt
-pip install --require-hashes -r requirements.lock
 ```
 
 and run something that raises a PR when a digest moves (Renovate and Dependabot
 both understand digest pins and Action SHAs), so the pin is a decision you
 review rather than a version you are stuck on.
+
+The Python locks are regenerated with the `uv pip compile` command at the top
+of each `requirements.lock`, under the same seven-day release-age window as the
+Node lockfiles (`--exclude-newer`).
 
 No malicious dependency or current CVE has been demonstrated in these inputs;
 this is provenance hardening, not an incident response.
