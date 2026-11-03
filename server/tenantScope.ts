@@ -236,10 +236,25 @@ export async function tenantNameField(req: any, tenantId: string | null | undefi
 // ── Acting on one row of the set ─────────────────────────────────────────────
 
 export type BindOutcome =
-  | "home"      // the row is the request's own tenant's: nothing to change
-  | "bound"     // the row's tenant is in the set: the request now runs as a switch into it
-  | "outside"   // not in the set: to this caller the row does not exist
-  | "refused";  // in the set, but the route demands more than a 'triage' link allows
+  | "home"         // the row is the request's own tenant's: nothing to change
+  | "bound"        // the row's tenant is in the set: the request now runs as a switch into it
+  | "outside"      // not in the set: to this caller the row does not exist
+  | "refused"      // in the set, but the route demands more than the link / the row tenant's role policy allows
+  | "unavailable"; // in the set, but the row tenant's permission state could not be read (fail closed)
+
+/**
+ * The role the caller holds in `tenantId` through the aggregation links: their
+ * own under 'manage', at most analyst under 'triage' — the phase-1 clamp.
+ * Shared by the binding below and by rbac.ts, which pre-evaluates fine-grained
+ * permissions per tenant of the set (AC-01).
+ */
+export function roleUnderAggregationLink(req: any, tenantId: string): string {
+  const scope = tenantScopeOf(req) ?? (req?.tenantScopeBound as TenantSetScope | undefined) ?? null;
+  const access: ParentAccess = scope?.access?.[tenantId] === "manage" ? "manage" : "triage";
+  let role: string = req?.user?.role ?? "viewer";
+  if (!req?.isSuperAdmin && access !== "manage" && (role === "admin" || role === "content_developer")) role = "analyst";
+  return role;
+}
 
 /**
  * Bind a request in the aggregated view to the tenant of the row it addresses.
@@ -258,11 +273,25 @@ export function bindRequestToRowTenant(req: any, rowTenantId: string | null | un
   if (!scope.tenantIds.includes(rowTenantId)) return "outside";
   const access: ParentAccess = scope.access[rowTenantId] === "manage" ? "manage" : "triage";
   const user = req.user ?? {};
-  let role: string = user.role ?? "viewer";
-  if (!req.isSuperAdmin && access !== "manage" && (role === "admin" || role === "content_developer")) role = "analyst";
+  const role = roleUnderAggregationLink(req, rowTenantId);
   if (!req.isSuperAdmin) {
     for (const allowed of (req.routeRoles ?? []) as string[][]) {
-      if (!allowed.includes(role)) return "refused";
+      if (!allowed.includes(role)) { req.aggregationRefusal = "role"; return "refused"; }
+    }
+    // Fine-grained permission guards (rbac.ts requirePermission) admitted the
+    // request with the HOME tenant's role policy. Re-check them in the ROW's
+    // tenant, with the role the link gives there, before anything is bound or
+    // written (AC-01): a home admin under a 'triage' link is an analyst there,
+    // and even under 'manage' the row tenant's own same-name role may grant
+    // less. The decisions were pre-computed asynchronously by requirePermission
+    // for every tenant of the set; a missing decision fails closed.
+    const required = (req.routePermissions ?? []) as string[][];
+    if (required.some((r) => Array.isArray(r) && r.length > 0)) {
+      const decided = (req.aggregatePermissionDecisions ?? {}) as Record<string, { role: string; decision: string } | undefined>;
+      const d = decided[rowTenantId];
+      if (!d || d.role !== role) { req.aggregationRefusal = "permission"; return "refused"; }
+      if (d.decision === "unavailable") return "unavailable";
+      if (d.decision !== "granted") { req.aggregationRefusal = "permission"; return "refused"; }
     }
   }
   user.role = role;
@@ -286,6 +315,20 @@ export function bindRequestToRowTenant(req: any, rowTenantId: string | null | un
 export function assertRowInScope(req: any, res: any, rowTenantId: string | null | undefined, label = "Resource"): boolean {
   const outcome = bindRequestToRowTenant(req, rowTenantId);
   if (outcome === "home" || outcome === "bound") return true;
+  if (outcome === "unavailable") {
+    res.status(503).json({
+      error: "permission_state_unavailable",
+      message: "Authorization state for this tenant is temporarily unavailable. This request was denied because permission could not be established there, not because it was refused.",
+    });
+    return false;
+  }
+  if (outcome === "refused" && req.aggregationRefusal === "permission") {
+    res.status(403).json({
+      error: "aggregation_permission_denied",
+      message: `Your role in the tenant that owns this ${label.toLowerCase()} does not grant this action.`,
+    });
+    return false;
+  }
   if (outcome === "refused") {
     res.status(403).json({
       error: "aggregation_triage_only",

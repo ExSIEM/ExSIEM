@@ -25,6 +25,7 @@ import type { Request, Response, NextFunction } from "express";
 export { type Role, ROLE_ORDER, roleAtLeast } from "./lib/roleRank";
 import { roleAtLeast, ROLE_ORDER, type Role } from "./lib/roleRank";
 import { peekHierarchyAccess } from "./tenantHierarchy";
+import { tenantScopeOf, roleUnderAggregationLink, type TenantSetScope } from "./tenantScope";
 
 /**
  * The role an API key authenticates with: the LOWER of its owner's current role
@@ -376,6 +377,29 @@ export async function userHasPermission(
 }
 
 /**
+ * For a request in the aggregated tenant view: the decision for EVERY permission
+ * the route's guards recorded, per tenant of the set (home excluded — the guard
+ * itself decided that one), under the role the aggregation link gives there and
+ * that tenant's own role policy. Read by bindRequestToRowTenant (tenantScope.ts).
+ * "unavailable" is kept distinct so the binding answers 503, not 403.
+ */
+export async function primeAggregatePermissionDecisions(req: Request, scope: TenantSetScope): Promise<void> {
+  const perms = ([] as string[]).concat(...(((req as any).routePermissions ?? []) as string[][]));
+  const out: Record<string, { role: string; decision: PermissionDecision }> = {};
+  for (const tenantId of scope.tenantIds) {
+    if (tenantId === scope.home) continue;
+    const role = roleUnderAggregationLink(req, tenantId);
+    let decision: PermissionDecision = "granted";
+    for (const perm of perms) {
+      const d = await userPermissionDecision({ role, tenantId }, perm);
+      if (d !== "granted") { decision = d; break; }
+    }
+    out[tenantId] = { role, decision };
+  }
+  (req as any).aggregatePermissionDecisions = out;
+}
+
+/**
  * Express middleware factory: admit the request only if the caller's role grants
  * EVERY listed permission ("resource:action"). superadmin bypasses. Use for
  * routes where the coarse hierarchy is too blunt.
@@ -384,6 +408,11 @@ export async function userHasPermission(
  */
 export function requirePermission(...required: string[]) {
   return async (req: Request, res: Response, next: NextFunction) => {
+    // Recorded like requireRole's routeRoles (AC-01): a request in the
+    // aggregated tenant view is admitted here with the HOME tenant's policy and
+    // only learns which tenant's row it acts on inside the handler.
+    // bindRequestToRowTenant re-checks these permissions in that row's tenant.
+    ((req as any).routePermissions ??= [] as string[][]).push(required);
     // The EFFECTIVE role against the SELECTED tenant, not the stored home
     // role/tenant: a home admin with a view-only grant on tenant B sending
     // X-Selected-Tenant: B was authorised as admin-of-A and then wrote into B
@@ -414,6 +443,12 @@ export function requirePermission(...required: string[]) {
           });
         }
       }
+      // Aggregated view: decide the same permissions for every other tenant of
+      // the set NOW (async), with the role the links give there and that
+      // tenant's own role policy, so the synchronous row binding can refuse
+      // before any side effect (AC-01).
+      const scope = tenantScopeOf(req);
+      if (scope && user?.role !== "superadmin") await primeAggregatePermissionDecisions(req, scope);
       return next();
     } catch (err: any) {
       // On an unexpected error, fail CLOSED — deny rather than admit. This used
