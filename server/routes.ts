@@ -21226,6 +21226,19 @@ ${briefCtx}
         return res.status(403).json({ message: 'Tenant context required' });
       }
       const tenantId: string = rawTenantId;
+      // The briefing is offense / alert figures for the period: hold an API key
+      // to the same granular data scope the report downloads take, BEFORE the
+      // one-hour cache can answer (AC-03 sibling). The write floor only asked
+      // for manage:reports.
+      const execKey = (req as any).apiKey;
+      const execNeeded = reportExportRequiredScopes({ type: "executive", format: "pdf", complianceFramework: false });
+      if (execKey && execNeeded && !execNeeded.some((s) => keyHasScope(execKey.scopes, s))) {
+        return res.status(403).json({
+          error: "insufficient_scope",
+          message: `The executive briefing requires one of these scopes: ${execNeeded.join(", ")}.`,
+          requiredScopes: execNeeded,
+        });
+      }
       const { periodDays = 7 } = req.body as { periodDays?: 7 | 30 };
 
       if (periodDays !== 7 && periodDays !== 30) {

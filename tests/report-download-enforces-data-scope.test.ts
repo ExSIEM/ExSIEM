@@ -9,7 +9,8 @@
  * denied /api/vulnerabilities) got 403 for the CSV and 200 + the vulnerability
  * findings for the PDF. The executive-briefing PDF, its one-hour cache and the
  * compliance-framework PDF sat in front of the check too, and the legacy
- * /api/reports/download/:filename PDF had no data-scope check at all.
+ * /api/reports/download/:filename PDF and POST /api/reports/executive (both the
+ * executive briefing) had no data-scope check at all.
  *
  * This runs the EXACT route callbacks from the route corpus (tests/_route-callback.ts)
  * with the real keyHasScope and reportExportRequiredScopes; only the data
@@ -140,6 +141,36 @@ async function main() {
   ok(l.status === 200 && l.reads.includes("executive-briefing"), "read:offenses key → legacy executive PDF rendered");
   l = await leg("report.csv", ANALYTICS);
   ok(l.status === 200, "legacy CSV (report metadata list) stays open to read:analytics");
+
+  console.log("\n=== sibling: POST /api/reports/executive (the briefing, cached an hour) ===");
+  const cache = new Map<string, Buffer>();
+  const exec = loadRouteCallback<(req: any, res: any) => Promise<void>>("post", "/api/reports/executive", {
+    ...bindings,
+    getEffectiveTenantId: (req: any) => req.tenantId,
+    db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ name: "Gate Tenant" }] }) }) }) },
+    tenantsTable: { id: "id", name: "name" },
+    eq: () => true,
+    CacheService: { getInstance: () => ({ get: (_n: string, k: string) => cache.get(k) ?? null, set: (_n: string, k: string, v: Buffer) => { cache.set(k, v); } }) },
+    reportHistory: [] as any[],
+    randomUUID: () => "uuid",
+    ReportDataUnavailable: class extends Error {},
+  });
+  async function ex(scopes: string[] | null) {
+    reads.length = 0;
+    const res = recordingResponse();
+    const req: any = { tenantId: "t1", body: { periodDays: 7 }, user: { id: "u1", claims: { sub: "u1" } }, headers: {} };
+    if (scopes) req.apiKey = { id: "k1", scopes };
+    await exec(req, res);
+    return { status: res.statusCode, reads: [...reads], pdf: Buffer.isBuffer(res.body) };
+  }
+  let e = await ex(["manage:reports"]);
+  ok(e.status === 403 && e.reads.length === 0 && !e.pdf, "manage:reports-only key → executive briefing refused before rendering");
+  e = await ex(["manage:reports", "read:offenses"]);
+  ok(e.status === 200 && e.pdf && e.reads.includes("executive-briefing"), "positive: manage:reports + read:offenses → briefing rendered (and cached)");
+  e = await ex(["manage:reports"]);
+  ok(e.status === 403 && !e.pdf, "the cached briefing is not served to the key without the data scope");
+  e = await ex(null);
+  ok(e.status === 200 && e.pdf, "positive: session request → briefing (role-governed)");
 
   console.log(`\n  report download data scope: ${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);
