@@ -33,7 +33,7 @@
 
 import { copyPool } from "./db";
 import { createChildLogger } from "./logger";
-import { ingestQueueEnabled, ensureIngestQueueTable, runSerializedDdl, type PgConnectable } from "./ingestQueue";
+import { ingestQueueEnabled, ensureIngestQueueTable, runSerializedDdl, INGEST_QUEUE_DDL_LOCK as INGEST_QUEUE_DDL_LOCK_NAME, type PgConnectable } from "./ingestQueue";
 import { correlateDrainedRows } from "./realtimePipeline";
 
 const dlog = createChildLogger("ingest-queue-drain");
@@ -131,6 +131,12 @@ const DEAD_TABLE_DDL = `
     dead_reason TEXT,
     dead_at TIMESTAMP DEFAULT now()
   )`;
+export const DEAD_MOVE_SQL = `
+  WITH claimed AS (DELETE FROM ingest_queue WHERE ctid = $1 RETURNING *)
+  INSERT INTO ingest_queue_dead
+  SELECT (jsonb_populate_record(NULL::ingest_queue_dead,
+            to_jsonb(claimed) || jsonb_build_object('dead_reason', $2::text, 'dead_at', now()))).*
+  FROM claimed`;
 const POISON_PASS_MAX = parseInt(process.env.INGEST_QUEUE_POISON_PASS_MAX ?? "200", 10);
 let _deadTotal = 0;
 export function getIngestQueueDeadTotal(): number { return _deadTotal; }
@@ -434,9 +440,10 @@ async function quarantinePoisonRows(client: PgQueryable, laneId: number): Promis
       } catch (rowErr: any) {
         await client.query("ROLLBACK TO SAVEPOINT one");
         const reason = String(rowErr?.message ?? rowErr).slice(0, 500);
-        await client.query(
-          `WITH claimed AS (DELETE FROM ingest_queue WHERE ctid = $1 RETURNING *)
-           INSERT INTO ingest_queue_dead SELECT claimed.*, $2, now() FROM claimed`, [ctid, reason]);
+        // By column NAME (OPS-25): ingest_queue_dead was created LIKE the queue
+        // plus two trailing columns, so once the queue gains a column the
+        // positional `claimed.*, $2, now()` no longer lines up.
+        await client.query(DEAD_MOVE_SQL, [ctid, reason]);
         dead++;
       }
       await client.query("COMMIT");
@@ -526,6 +533,94 @@ async function drainCycle(): Promise<number> {
 export async function initIngestQueueTables(pool: PgConnectable = copyPool): Promise<void> {
   await ensureIngestQueueTable(pool);
   await runSerializedDdl([DEAD_TABLE_DDL, ...OUTBOX_DDL], pool);
+  await reconcileIngestQueueSchema(pool);
+}
+
+/** Thrown when the queue cannot be made column-compatible with security_logs without losing queued rows. */
+export class IngestQueueSchemaError extends Error {
+  constructor(message: string) { super(message); this.name = "IngestQueueSchemaError"; }
+}
+
+const COLUMNS_SQL = `
+  SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type,
+         pg_get_expr(d.adbin, d.adrelid) AS default_expr
+    FROM pg_attribute a
+    LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+   WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped
+   ORDER BY a.attnum`;
+
+const qid = (name: string) => `"${name.replace(/"/g, '""')}"`;
+
+/**
+ * Keep the durable queue column-compatible with security_logs (OPS-25).
+ *
+ * ingest_queue is created `LIKE security_logs` ONCE, and the drain moves rows
+ * with `INSERT INTO security_logs SELECT * FROM claimed` — positional. A
+ * security_logs column added later was never added to the queue, and a column
+ * dropped, retyped or reordered there misaligns every moved row (or fails every
+ * batch into the dead table). Readiness used to be "the table exists".
+ *
+ * Under the queue's DDL lock, in one transaction:
+ *   - columns security_logs gained at its END are appended to ingest_queue
+ *     (and to ingest_queue_dead), with the same type and default — the
+ *     positional insert stays aligned;
+ *   - any other difference (a dropped, retyped or reordered column): an EMPTY
+ *     queue is recreated `LIKE security_logs`; a queue holding rows is left
+ *     untouched and the drain refuses to start (IngestQueueSchemaError), so no
+ *     row is written into the wrong column. The rows stay durable in the queue.
+ */
+export async function reconcileIngestQueueSchema(pool: PgConnectable = copyPool): Promise<{ added: string[]; recreated: boolean }> {
+  const client = await pool.connect();
+  const added: string[] = [];
+  let recreated = false;
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [INGEST_QUEUE_DDL_LOCK_NAME]);
+    const cols = async (t: string) => (await client.query(COLUMNS_SQL, [t])).rows as Array<{ name: string; type: string; default_expr: string | null }>;
+    const logs = await cols("public.security_logs");
+    let queue = await cols("public.ingest_queue");
+    if (logs.length === 0 || queue.length === 0) throw new IngestQueueSchemaError("security_logs or ingest_queue is missing — cannot check queue compatibility");
+    const prefixMatches = (a: typeof logs, b: typeof logs, n: number) =>
+      a.slice(0, n).every((c, i) => b[i] && b[i].name === c.name && b[i].type === c.type);
+    if (queue.length < logs.length && prefixMatches(queue, logs, queue.length)) {
+      for (const c of logs.slice(queue.length)) {
+        const def = c.default_expr ? ` DEFAULT ${c.default_expr}` : "";
+        await client.query(`ALTER TABLE ingest_queue ADD COLUMN IF NOT EXISTS ${qid(c.name)} ${c.type}${def}`);
+        await client.query(`ALTER TABLE ingest_queue_dead ADD COLUMN IF NOT EXISTS ${qid(c.name)} ${c.type}${def}`);
+        added.push(c.name);
+      }
+      queue = await cols("public.ingest_queue");
+    }
+    const compatible = queue.length === logs.length && prefixMatches(logs, queue, logs.length);
+    if (!compatible) {
+      const pending = Number((await client.query("SELECT count(*)::bigint AS n FROM (SELECT 1 FROM ingest_queue LIMIT 1) q")).rows[0]?.n ?? 0);
+      const diff = `ingest_queue (${queue.map((c) => `${c.name} ${c.type}`).join(", ")}) vs security_logs (${logs.map((c) => `${c.name} ${c.type}`).join(", ")})`;
+      if (pending > 0) {
+        throw new IngestQueueSchemaError(
+          `ingest_queue is not column-compatible with security_logs and still holds rows, so it is NOT drained ` +
+          `(moving them positionally would write values into the wrong columns). The rows are durable where they are. ` +
+          `Restore the security_logs shape the rows were queued under, or move them by column name, then restart. ${diff}`);
+      }
+      await client.query("DROP TABLE ingest_queue");
+      await client.query("CREATE TABLE ingest_queue (LIKE security_logs INCLUDING DEFAULTS)");
+      await client.query("CREATE UNIQUE INDEX IF NOT EXISTS ingest_queue_id_uidx ON ingest_queue (id)");
+      // The dead table moves rows by name now; give it any column it lacks.
+      for (const c of logs) {
+        const def = c.default_expr ? ` DEFAULT ${c.default_expr}` : "";
+        await client.query(`ALTER TABLE ingest_queue_dead ADD COLUMN IF NOT EXISTS ${qid(c.name)} ${c.type}${def}`);
+      }
+      recreated = true;
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+  if (added.length > 0) dlog.warn(`[IngestQueueDrain] ingest_queue gained security_logs column(s) added since it was created: ${added.join(", ")}`);
+  if (recreated) dlog.warn("[IngestQueueDrain] ingest_queue was empty and no longer matched security_logs — recreated LIKE security_logs");
+  return { added, recreated };
 }
 
 // A node whose table init failed used to log one line and never drain — for

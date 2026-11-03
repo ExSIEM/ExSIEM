@@ -99,6 +99,9 @@ function fakePool(failFirstTransactions: number) {
             err.code = "23505";
             throw err;
           }
+          // The queue/security_logs compatibility check (OPS-25) reads the
+          // catalog; answer with two identical column lists.
+          if (/FROM pg_attribute/.test(q)) return { rows: [{ name: "id", type: "character varying", default_expr: null }] };
           return { rows: [] };
         },
         release: () => undefined,
