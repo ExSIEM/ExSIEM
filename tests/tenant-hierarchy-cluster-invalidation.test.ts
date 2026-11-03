@@ -120,7 +120,11 @@ if (!cluster.isPrimary) {
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
     const until = async (p: () => boolean, ms = 20000) => { const t0 = Date.now(); while (!p() && Date.now() - t0 < ms) await wait(25); return p(); };
     const byRole: Record<string, any> = {};
-    const fork = (role: string) => { byRole[role] = cluster.fork({ ROLE: role, THC_MARK: mark, NODE_OPTIONS: process.env.NODE_OPTIONS ?? "" }); };
+    // This gate isolates the INTRA-node IPC relay, so the cross-node LISTEN
+    // path (OPS-13, which would also see the out-of-band write below) is off
+    // in these workers; tests/ops-hierarchy-cross-node-invalidation.test.ts
+    // covers that path.
+    const fork = (role: string) => { byRole[role] = cluster.fork({ ROLE: role, THC_MARK: mark, NODE_OPTIONS: process.env.NODE_OPTIONS ?? "", TENANT_HIERARCHY_CROSS_NODE: "off" }); };
     const ask = async (type: "ASK" | "PEEK") => {
       for (const k of Object.keys(answers)) delete answers[k];
       for (const id in cluster.workers) { try { cluster.workers[id]?.send({ type }); } catch { /* dying */ } }

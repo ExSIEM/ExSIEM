@@ -99,10 +99,103 @@ let generation = 0;
 let inflight: { gen: number; promise: Promise<HierarchySnapshot> } | null = null;
 let unavailableSince: number | null = null;
 
+// ── Cross-node invalidation (OPS-13) ─────────────────────────────────────────
+// The IPC relay below reaches the workers of ONE node. Another node kept
+// serving a revoked parent's access from its snapshot for up to the TTL. Every
+// worker therefore LISTENs on a Postgres channel that a statement trigger on
+// tenant_parent_links notifies on commit (migrations/0045), and the write path
+// notifies too. A worker that is not (or no longer) listening cannot know
+// whether another node changed the hierarchy, so it does not serve decisions
+// from its snapshot at all: peekHierarchy answers null (callers fail closed)
+// and getHierarchy reads the table every time until the listener is back.
+// TENANT_HIERARCHY_CROSS_NODE=off restores TTL-only caching for a deployment
+// that is genuinely one node.
+export const HIERARCHY_NOTIFY_CHANNEL = "exsiem_tenant_hierarchy";
+const crossNodeRequired = (): boolean => (process.env.TENANT_HIERARCHY_CROSS_NODE ?? "on").toLowerCase() !== "off";
+let listenerHealthy = false;
+let listenerClient: { query: (q: string) => Promise<any>; end: () => Promise<void> } | null = null;
+let listenerStarting = false;
+let listenerRetry: NodeJS.Timeout | null = null;
+let listenerBackoffMs = 1_000;
+let listenerStopped = false;
+
+/** Whether this worker can currently hear other nodes' hierarchy changes. */
+export function hierarchyListenerHealthy(): boolean { return listenerHealthy; }
+
+function listenerLost(reason: string): void {
+  if (listenerStopped) return;
+  const c = listenerClient;
+  listenerClient = null;
+  if (c) c.end().catch(() => { /* already gone */ });
+  if (listenerHealthy) log.warn(`tenant hierarchy change listener lost (${reason}) — re-reading the hierarchy per decision until it reconnects`);
+  listenerHealthy = false;
+  dropLocalHierarchyCache();
+  if (!listenerRetry) {
+    listenerRetry = setTimeout(() => { listenerRetry = null; void ensureHierarchyListener(); }, listenerBackoffMs);
+    listenerRetry.unref?.();
+    listenerBackoffMs = Math.min(listenerBackoffMs * 2, 30_000);
+  }
+}
+
+/** Start (or restart) this worker's LISTEN connection. Never throws. */
+export async function ensureHierarchyListener(): Promise<void> {
+  if (!crossNodeRequired() || listenerClient || listenerStarting || listenerStopped) return;
+  listenerStarting = true;
+  let client: any = null;
+  try {
+    // A dedicated connection, not a pool client: it is held for the life of
+    // the process, and a pool would wait for it on shutdown.
+    const url = process.env.DATABASE_URL;
+    if (!url) throw new Error("DATABASE_URL is not set");
+    const { Client } = await import("pg");
+    const c: any = new Client({ connectionString: url, application_name: "exsiem-hierarchy-listen" });
+    client = c;
+    // Handlers before connect, so a connection error is never unhandled. Only
+    // the CURRENT connection's loss matters; a replaced one ending late must
+    // not tear down its successor.
+    c.on("error", (e: any) => { if (listenerClient === c) listenerLost(e?.message ?? String(e)); });
+    c.on("end", () => { if (listenerClient === c) listenerLost("connection ended"); });
+    c.on("notification", (m: any) => { if (m?.channel === HIERARCHY_NOTIFY_CHANNEL) dropLocalHierarchyCache(); });
+    await c.connect();
+    await c.query(`LISTEN ${HIERARCHY_NOTIFY_CHANNEL}`);
+    // A listening connection must not keep a process alive on its own.
+    try { c.connection?.stream?.unref?.(); } catch { /* best effort */ }
+    if (listenerStopped) { await c.end().catch(() => {}); return; }
+    listenerClient = c;
+    listenerHealthy = true;
+    listenerBackoffMs = 1_000;
+    // Reconcile: anything another node changed while this worker was not
+    // listening is unknown, so the snapshot is dropped and read again.
+    dropLocalHierarchyCache();
+  } catch (err: any) {
+    if (client) client.end().catch(() => {});
+    listenerLost(`could not listen: ${err?.message ?? String(err)}`);
+  } finally {
+    listenerStarting = false;
+  }
+}
+
+/** Close the listening connection (shutdown, tests). Decisions then re-read per call. */
+export async function stopHierarchyListener(): Promise<void> {
+  listenerStopped = true;
+  if (listenerRetry) { clearTimeout(listenerRetry); listenerRetry = null; }
+  const c = listenerClient;
+  listenerClient = null;
+  listenerHealthy = false;
+  if (c) await c.end().catch(() => {});
+}
+
+/** Test seam: force the listener state (no connection is opened or closed). */
+export function _setHierarchyListenerHealthyForTests(healthy: boolean): void { listenerHealthy = healthy; }
+
 /** The snapshot, if this worker holds a fresh one. Never waits, never reads. */
 export function peekHierarchy(): HierarchySnapshot | null {
   const s = current;
-  return s && Date.now() - s.loadedAt < HIERARCHY_CACHE_TTL_MS ? s : null;
+  const fresh = s && Date.now() - s.loadedAt < HIERARCHY_CACHE_TTL_MS ? s : null;
+  if (!fresh) return null;
+  // Deaf to other nodes → the snapshot may hold a revoked grant (OPS-13).
+  if (crossNodeRequired() && !listenerHealthy) return null;
+  return fresh;
 }
 
 function startRead(gen: number): Promise<HierarchySnapshot> {
@@ -119,6 +212,7 @@ function startRead(gen: number): Promise<HierarchySnapshot> {
  * the table cannot be read — callers turn that into "no hierarchy access".
  */
 export async function getHierarchy(): Promise<HierarchySnapshot> {
+  if (crossNodeRequired() && !listenerHealthy && !listenerClient && !listenerRetry) void ensureHierarchyListener();
   for (let attempt = 0; attempt < 3; attempt++) {
     const fresh = peekHierarchy();
     if (fresh) return fresh;
@@ -144,6 +238,12 @@ export function invalidateHierarchyCache(): void {
   dropLocalHierarchyCache();
   // A no-op outside cluster mode, where the local drop is already the whole story.
   try { process.send?.({ type: "TENANT_HIERARCHY_INVALIDATE" }); } catch { /* not in cluster */ }
+  // Other NODES (OPS-13). The trigger in migrations/0045 already notifies on
+  // commit; this covers a database where it has not been applied yet.
+  if (crossNodeRequired()) {
+    db.execute(sql`SELECT pg_notify(${HIERARCHY_NOTIFY_CHANNEL}, 'app')`)
+      .catch((err: any) => log.warn(`could not notify other nodes of a hierarchy change: ${err?.message ?? String(err)} — they converge within ${HIERARCHY_CACHE_TTL_MS / 1000}s`));
+  }
 }
 
 /** The local half, shared by the origin worker and the workers the primary fans out to. */
