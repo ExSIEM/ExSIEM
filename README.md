@@ -6505,7 +6505,7 @@ sudo bash install.sh [OPTIONS]
 | `--offline` | `false` | Disable phone-home / registration ping (air-gapped installs) |
 | `--dir <path>` | `/opt/exsiem` | Installation directory |
 | `--port <n>` | `5000` | App port (Nginx proxies to this) |
-| `--service-user <u>` | `exsiem` | System service account name |
+| `--service-user <u>` | `exsiem` | System service account name — a dedicated account: `root`, shared system accounts, human (UID ≥ 1000) accounts and an existing account whose home is not the install directory are refused |
 | `--db-name <name>` | `exsiem_db` | PostgreSQL database name |
 | `--db-user <user>` | `exsiem_user` | PostgreSQL user name |
 | `--db-host <host>` | `localhost` | Remote database host (for `ingest` connecting to `database` node) |
@@ -6812,7 +6812,8 @@ sudo bash uninstall.sh [OPTIONS]
 | `--force` / `-f` | Skip interactive confirmation prompts |
 | `--remove-deps` | Also remove Node.js, PM2, PostgreSQL, and Nginx packages from the system |
 | `--remove-backups` | Also delete any ExSIEM backups found on disk — except, with `--keep-data`, the final backup this run made (see below) |
-| `--dir <path>` | Override install directory if it differs from `/opt/exsiem` |
+| `--dir <path>` | Override install directory if it differs from `/opt/exsiem` (absolute, no `..`) |
+| `--service-user`, `--db-name`, `--db-user` | Override what `.env` detection found; each needs a value |
 
 ```bash
 # Interactive uninstall (recommended — prompts before each step)
@@ -6831,7 +6832,9 @@ sudo bash uninstall.sh --force --remove-deps
 sudo bash uninstall.sh --dir /srv/exsiem --force
 ```
 
-Before removing anything the uninstaller writes a **final backup** — a database dump, `.env` with its keys, `/etc/exsiem/cold-master.key` if there is one, and the nginx and systemd configuration — to a root-only directory under an unpredictable name, `/opt/exsiem-backup/final-backup-<time>.<random>` (or under `/var/backups/exsiem` when that is not usable), and the summary prints where. It is skipped only by `--remove-backups` without `--keep-data`. It used to go to `/opt/exsiem-backups`, which belongs to the service account — still running when the backup is taken — so that account could plant a symlink there for root to write the dump and `.env` through. With `--keep-data` it survives `--remove-backups`: `/opt/exsiem` and `/etc/exsiem` are deleted in every mode, so its `.env` is the only copy of the keys (`FIELD_ENCRYPTION_KEY`, the cold-tier key) that read the database and cold tier you kept. It is compatible with both current and older ExSIEM versions — including installs that ran under PM2: the app is deleted from PM2, its saved process dump overwritten and its boot unit removed *before* the process kill, so nothing resurrects on the next line or the next reboot, and a surviving PM2 unit is reported in the final verification.
+Before removing anything the uninstaller writes a **final backup** — a database dump, `.env` with its keys, `/etc/exsiem/cold-master.key` if there is one, and the nginx and systemd configuration — to a root-only directory under an unpredictable name, `/opt/exsiem-backup/final-backup-<time>.<random>` (or under `/var/backups/exsiem` when that is not usable), and the summary prints where. It is skipped only by `--remove-backups` without `--keep-data`. It used to go to `/opt/exsiem-backups`, which belongs to the service account — still running when the backup is taken — so that account could plant a symlink there for root to write the dump and `.env` through. With `--keep-data` it survives `--remove-backups`: `/opt/exsiem` and `/etc/exsiem` are deleted in every mode, so its `.env` is the only copy of the keys (`FIELD_ENCRYPTION_KEY`, the cold-tier key) that read the database and cold tier you kept. It is compatible with both current and older ExSIEM versions — including installs that ran under PM2: only the PM2 apps whose working directory or script is inside the install directory are deleted, and the dump is re-saved without them *before* the process kill, so nothing of ExSIEM's resurrects while root's other PM2 apps, its daemon and its boot unit are left alone; a surviving ExSIEM PM2 app is reported in the final verification. The database it dumps is the one `DATABASE_URL` names (host and port included), and every key file `.env` references is copied too. **With `--keep-data` the backup is mandatory:** if `.env` or a referenced key file cannot be copied and verified, the uninstall stops before removing anything.
+
+What it will and will not touch: `--dir` must be an absolute path with no `.`/`..` segments and not a system directory, and the directory is deleted only when it is an ExSIEM installation (its `package.json`, or the installer's `.env`). The service account is killed, crontab-cleared and deleted only when it is the dedicated account the installer made (a system UID whose home is the install directory) — never `root` or a shared account. `--remove-deps` removes only the `/opt/node22` and `/usr/local/bin/node|npm|npx` links the installer recorded creating. UFW rules the installer recorded are removed even while UFW is inactive (without enabling it). **Exit status:** `0` everything removed and verified, `1` refused before removing anything, `2` finished but something is still present or a step was refused — the summary then says *INCOMPLETE* and lists it.
 
 ---
 

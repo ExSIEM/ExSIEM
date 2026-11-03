@@ -1486,6 +1486,31 @@ update_system() {
 }
 
 # ── Node.js 22 ─────────────────────────────────────────────────────────────────
+# What install_nodejs creates for ExSIEM, recorded so uninstall.sh --remove-deps
+# removes exactly that and nothing else (INS-30): one line per artifact,
+#   dir  /opt/node22
+#   link /usr/local/bin/node /opt/node22/bin/node
+# uninstall.sh removes a link only while it still points at the recorded target.
+NODE_ARTIFACTS_MARKER="${EXSIEM_NODE_ARTIFACTS_MARKER:-/etc/exsiem/installer-node-artifacts}"
+_record_node_artifact() {
+    local dir; dir=$(dirname "$NODE_ARTIFACTS_MARKER")
+    [[ -d "$dir" ]] || install -d -o root -g root -m 0755 "$dir" 2>/dev/null || return 0
+    { [[ -f "$NODE_ARTIFACTS_MARKER" ]] && grep -vxF -- "$1" "$NODE_ARTIFACTS_MARKER"; printf '%s\n' "$1"; } \
+        > "${NODE_ARTIFACTS_MARKER}.tmp" 2>/dev/null && mv -f "${NODE_ARTIFACTS_MARKER}.tmp" "$NODE_ARTIFACTS_MARKER"
+    chmod 0644 "$NODE_ARTIFACTS_MARKER" 2>/dev/null || true
+}
+_link_node_bin() {  # $1 = target, $2 = link path
+    local target="$1" link="$2"
+    if [[ -L "$link" && "$link" -ef "$target" ]]; then
+        return 0                                   # already resolves to it: ours, or the operator's own identical link
+    fi
+    if [[ -e "$link" || -L "$link" ]]; then
+        print_warning "Replacing the existing $link with a link to $target"
+    fi
+    ln -sfn -- "$target" "$link" 2>/dev/null || return 0
+    _record_node_artifact "link $link $target"
+}
+
 install_nodejs() {
     print_step "Node.js 22 LTS"
 
@@ -1513,9 +1538,9 @@ install_nodejs() {
                 # If node is in a non-standard path (e.g. /opt/node22/bin), symlink into
                 # /usr/local/bin so sudo's secure_path can find node/npm/npx
                 if [[ "$node_dir" != /usr/bin && "$node_dir" != /usr/local/bin && "$node_dir" != /snap/bin ]]; then
-                    ln -sf "$node_dir/node" /usr/local/bin/node 2>/dev/null || true
-                    ln -sf "$node_dir/npm"  /usr/local/bin/npm  2>/dev/null || true
-                    ln -sf "$node_dir/npx"  /usr/local/bin/npx  2>/dev/null || true
+                    _link_node_bin "$node_dir/node" /usr/local/bin/node
+                    _link_node_bin "$node_dir/npm"  /usr/local/bin/npm
+                    _link_node_bin "$node_dir/npx"  /usr/local/bin/npx
                 fi
                 # Install pm2 via the found npm (skip if already installed)
                 local node_dir_local
@@ -1587,15 +1612,20 @@ install_nodejs() {
                 print_error "Node.js tarball checksum mismatch (possible MITM) — aborting binary install"
                 rm -f "$node_tar"
             else
+                local _node22_was_there=false
+                [[ -e /opt/node22 ]] && _node22_was_there=true
                 tar -xJf "$node_tar" -C /opt/ 2>/dev/null && \
                 mv /opt/node-v22.12.0-linux-x64 /opt/node22 2>/dev/null || true
                 rm -f "$node_tar"
                 if [[ -x /opt/node22/bin/node ]]; then
+                    # Recorded only when THIS run created it: uninstall.sh
+                    # removes nothing under /opt it has no record of (INS-30).
+                    [[ "$_node22_was_there" == false ]] && _record_node_artifact "dir /opt/node22"
                     export PATH="/opt/node22/bin:$PATH"
                     # Symlink into /usr/local/bin so sudo's secure_path can find node/npm/npx
-                    ln -sf /opt/node22/bin/node /usr/local/bin/node 2>/dev/null || true
-                    ln -sf /opt/node22/bin/npm  /usr/local/bin/npm  2>/dev/null || true
-                    ln -sf /opt/node22/bin/npx  /usr/local/bin/npx  2>/dev/null || true
+                    _link_node_bin /opt/node22/bin/node /usr/local/bin/node
+                    _link_node_bin /opt/node22/bin/npm  /usr/local/bin/npm
+                    _link_node_bin /opt/node22/bin/npx  /usr/local/bin/npx
                     installed=true
                 fi
             fi
@@ -2219,18 +2249,56 @@ install_nginx() {
 }
 
 # ── Service user ───────────────────────────────────────────────────────────────
+# The account every ExSIEM unit runs as, that owns $INSTALL_DIR, and that
+# uninstall.sh later kills (pkill -u), wipes the crontab of and deletes. It must
+# therefore be a DEDICATED account (INS-24): `--service-user root` used to pass
+# the name check and run the whole stack as root, and any existing shared or
+# human account was silently reused. Refused now: UID 0, the well-known system
+# and service accounts, human-range UIDs, and an existing account whose home is
+# not this installation's directory (the provenance useradd --home-dir gives the
+# account it creates, and that uninstall.sh checks before tearing it down).
+_is_protected_account_name() {
+    case "$1" in
+        root|daemon|bin|sys|sync|games|man|lp|mail|news|uucp|proxy|www-data|backup|list|irc|gnats|nobody|\
+        postgres|nginx|ubuntu|admin|syslog|messagebus|sshd|_apt|docker|systemd-*|polkitd|lxd|pollinate|tss|uuidd|landscape|fwupd-refresh|usbmux|tcpdump|dnsmasq)
+            return 0 ;;
+    esac
+    return 1
+}
+_uid_min() {
+    local m=""
+    [[ -r /etc/login.defs ]] && m=$(awk '$1=="UID_MIN"{print $2}' /etc/login.defs 2>/dev/null)
+    [[ "$m" =~ ^[0-9]+$ ]] && printf '%s' "$m" || printf '1000'
+}
+# 0 = acceptable as the ExSIEM service account (absent, or a dedicated system
+# account whose home is $INSTALL_DIR). Prints the reason on refusal.
+service_account_acceptable() {
+    local u="$1" ent uid home
+    [[ "$u" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "use lowercase letters, digits, _ or - (start with a letter or _)"; return 1; }
+    _is_protected_account_name "$u" && { echo "'$u' is a system or shared account; ExSIEM needs a dedicated one"; return 1; }
+    ent=$(getent passwd "$u" 2>/dev/null) || return 0      # absent: it will be created
+    uid=$(cut -d: -f3 <<< "$ent"); home=$(cut -d: -f6 <<< "$ent")
+    [[ "$uid" =~ ^[0-9]+$ ]] || { echo "cannot read the UID of '$u'"; return 1; }
+    (( uid == 0 )) && { echo "'$u' has UID 0 (root)"; return 1; }
+    (( uid >= $(_uid_min) )) && { echo "'$u' is a regular (human-range UID $uid) account, not a system account"; return 1; }
+    [[ "${home%/}" == "${INSTALL_DIR%/}" ]] || { echo "the existing account '$u' has home '$home', not $INSTALL_DIR — it was not created for this installation"; return 1; }
+    return 0
+}
+
 create_system_user() {
     print_step "Service user"
-    # Validate name: lowercase letters, digits, underscore, hyphen; must start with letter or _
-    [[ "$SERVICE_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || \
-        { print_error "Invalid SERVICE_USER '${SERVICE_USER}': use lowercase letters, digits, _ or -"; exit 1; }
+    local why
+    if ! why=$(service_account_acceptable "$SERVICE_USER"); then
+        print_error "Refusing service user '${SERVICE_USER}': ${why}. Choose a dedicated account name with --service-user (it is created for you)."
+        exit 1
+    fi
     if ! id "$SERVICE_USER" &>/dev/null; then
         # --no-log-init avoids lastlog/wtmp init failures common in containers/VMs
         useradd --system --no-log-init --shell /bin/bash \
                 --home-dir "$INSTALL_DIR" --create-home "$SERVICE_USER"
         print_success "User '$SERVICE_USER' created"
     else
-        print_success "User '$SERVICE_USER' already exists"
+        print_success "User '$SERVICE_USER' already exists (dedicated to $INSTALL_DIR)"
     fi
     # Always ensure the install directory exists with correct ownership.
     # useradd skips home creation if the directory already exists (reinstall case),
@@ -5976,6 +6044,15 @@ main() {
     # Deployment mode must be selected before installing packages so that
     # database-only nodes can skip Node.js entirely.
     select_deployment_mode
+
+    # The service account is checked while the host is untouched (INS-24).
+    if [[ "$DEPLOY_MODE" != "database" ]]; then
+        local _why
+        if ! _why=$(service_account_acceptable "$SERVICE_USER"); then
+            print_error "Refusing service user '${SERVICE_USER}': ${_why}. Choose a dedicated account name with --service-user (it is created for you)."
+            exit 1
+        fi
+    fi
 
     # How the web front door is reached (H-03): decided — or refused — here,
     # while the host is still untouched, so a missing flag costs nothing.

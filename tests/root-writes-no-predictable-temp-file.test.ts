@@ -233,7 +233,9 @@ console.log("\n── 3b. EVERY shipped script, not just the two installers ─�
 console.log("\n── 4. best-effort teardown is silent on both streams ──");
 {
   const pm2Lines = uninstall.split("\n").filter((l) => /\bpm2 \w/.test(l) && l.includes("|| true"));
-  ok(pm2Lines.length >= 5, `${pm2Lines.length} best-effort pm2 teardown calls found`);
+  // delete <id>, save --force, unstartup, kill. `pm2 delete all` is gone on purpose: it
+  // took root's unrelated PM2 apps down with ExSIEM (INS-23).
+  ok(pm2Lines.length >= 4, `${pm2Lines.length} best-effort pm2 teardown calls found`);
   const stderrOnly = pm2Lines.filter((l) => /2>\/dev\/null/.test(l) && !/>\/dev\/null 2>&1|&>\/dev\/null/.test(l));
   ok(stderrOnly.length === 0,
     `each silences stdout too — PM2 prints its usage banner there (${stderrOnly.length} stderr-only)`);
