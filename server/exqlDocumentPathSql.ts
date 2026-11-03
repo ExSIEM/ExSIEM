@@ -25,6 +25,8 @@
  * such prefix and nothing else. Only when one is, the stepwise reader runs.
  */
 
+import { sql, type SQL } from "drizzle-orm";
+
 /** Path segments PostgreSQL may see inside sql.raw — the caller validated [A-Za-z0-9_]. */
 const SAFE_SEGMENT = /^[A-Za-z0-9_]+$/;
 const NUMERIC = /^\d+$/;
@@ -65,4 +67,50 @@ export function documentPathNodeSql(docCol: "normalized_payload" | "raw_payload"
   let walk = docCol as string;
   for (const s of segments) walk = step(walk, s);
   return `(CASE WHEN ${forks.join(" OR ")} THEN ${walk} ELSE ${plain} END)`;
+}
+
+// Numeric comparison against a text/JSONB expression whose value may be
+// non-numeric. A bare `expr::numeric` throws a Postgres cast error the instant
+// any matched row holds non-numeric text (common in heterogeneous JSONB
+// payloads), aborting the whole query → the hunt silently returns nothing. This
+// guards the cast: rows whose value isn't a plain number yield NULL (unmatched),
+// and a non-numeric literal makes the comparison impossible → match nothing.
+export function numericCompare(expr: any, op: ">" | "<" | ">=" | "<=", value: any): SQL {
+  const num = Number(value);
+  if (value === "" || value === null || value === undefined || !Number.isFinite(num)) return sql`1=0`;
+  const guarded = sql`(CASE WHEN (${expr}) ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (${expr})::numeric END)`;
+  switch (op) {
+    case ">":  return sql`${guarded} > ${num}`;
+    case "<":  return sql`${guarded} < ${num}`;
+    case ">=": return sql`${guarded} >= ${num}`;
+    case "<=": return sql`${guarded} <= ${num}`;
+  }
+  return sql`1=0`;
+}
+
+/**
+ * The pieces buildCondition's `np.`/`rp.` branch compiles a predicate from.
+ *
+ * `jsonNode` — the node (documentPathNodeSql); `jsonExpr` — its text, as `#>>`
+ * renders it (a scalar unquoted, an array/object as JSON text, JSON null as
+ * NULL). The member-wise forms match documentFilterMatches, which compares
+ * each member of an array node: `np.user.age > 30` holds when ANY user is over
+ * 30 (the whole-text comparison never could), `between` likewise, and `= null`
+ * holds for an array with a JSON-null member.
+ */
+export function documentPathPredicates(docCol: "normalized_payload" | "raw_payload", segments: string[]) {
+  const node = documentPathNodeSql(docCol, segments);
+  const jsonNode = sql.raw(node);
+  const jsonExpr = sql.raw(`(${node}) #>> '{}'`);
+  const member = sql.raw("_m.v");
+  const numericMember = (op: ">" | "<" | ">=" | "<=", value: any) => sql`(CASE WHEN jsonb_typeof(${jsonNode}) = 'array'
+    THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jsonNode}) AS _m(v) WHERE ${numericCompare(member, op, value)})
+    ELSE ${numericCompare(jsonExpr, op, value)} END)`;
+  const betweenMember = (lo: any, hi: any) => sql`(CASE WHEN jsonb_typeof(${jsonNode}) = 'array'
+    THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jsonNode}) AS _m(v) WHERE ${numericCompare(member, ">=", lo)} AND ${numericCompare(member, "<=", hi)})
+    ELSE (${numericCompare(jsonExpr, ">=", lo)} AND ${numericCompare(jsonExpr, "<=", hi)}) END)`;
+  const nullMember = sql`(CASE WHEN jsonb_typeof(${jsonNode}) = 'array'
+    THEN EXISTS (SELECT 1 FROM jsonb_array_elements(${jsonNode}) AS _m(x) WHERE jsonb_typeof(_m.x) = 'null')
+    ELSE ${jsonExpr} IS NULL END)`;
+  return { jsonNode, jsonExpr, numericMember, betweenMember, nullMember };
 }

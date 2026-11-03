@@ -93,7 +93,7 @@ import { keywordDocument } from "./lib/keywordText";
 import { documentTierFilters, tierDocument, noteDocumentRefusals, whereOrResidual, residualLegs, whereOrVerdict, countUndecidedRow, countUnevaluatedRow, aggregateReceipt, noteColdTierFailure, coldOnlyFailurePlan, noteColdReadShortfall, WHERE_OR_RESIDUAL, type TierDocumentStats } from "./exqlTierResidual";
 export { documentTierFilters, tierDocument, noteDocumentRefusals, type TierDocumentStats } from "./exqlTierResidual";
 import { dbColName, fieldSqlExpr } from "./exqlFieldSql";
-import { documentPathNodeSql } from "./exqlDocumentPathSql";
+import { documentPathPredicates } from "./exqlDocumentPathSql";
 import { ungroupableKeyFindings, emptyBucketWarning } from "./exqlGroupKeyWarnings";
 import { hydratePayloadFields, payloadFieldRefs, readPayloadPath, isAggregatableJsonbPath, jsonbNumericExpr } from "./exqlPayloadFields";
 import { computedSortSampleWarning } from "./exqlComputedSort";
@@ -7731,30 +7731,11 @@ function applyWhereOrWith(pipes: Pipe[], compile: (f: Filter) => any, conditions
   }
 }
 
-// Numeric comparison against a text/JSONB expression whose value may be
-// non-numeric. A bare `expr::numeric` throws a Postgres cast error the instant
-// any matched row holds non-numeric text (common in heterogeneous JSONB
-// payloads), aborting the whole query → the hunt silently returns nothing. This
-// guards the cast: rows whose value isn't a plain number yield NULL (unmatched),
-// and a non-numeric literal makes the comparison impossible → match nothing.
 /** `in` / `not_in` list terms: brackets stripped, split on `|` or `,`, quotes removed. The column path's rule. */
 function inListTerms(value: string): string[] {
   const raw = String(value ?? "").replace(/^[\[(]|[\])]$/g, "").trim();
   const sep = raw.includes("|") ? "|" : ",";
   return raw.split(sep).map((t) => t.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
-}
-
-function numericCompare(expr: any, op: ">" | "<" | ">=" | "<=", value: any): any {
-  const num = Number(value);
-  if (value === "" || value === null || value === undefined || !Number.isFinite(num)) return sql`1=0`;
-  const guarded = sql`(CASE WHEN (${expr}) ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (${expr})::numeric END)`;
-  switch (op) {
-    case ">":  return sql`${guarded} > ${num}`;
-    case "<":  return sql`${guarded} < ${num}`;
-    case ">=": return sql`${guarded} >= ${num}`;
-    case "<=": return sql`${guarded} <= ${num}`;
-  }
-  return sql`1=0`;
 }
 
 /** The SQL one filter compiles to — exported for tests/exql-reads-a-field-the-same-way-everywhere.test.ts. */
@@ -7790,31 +7771,10 @@ function buildCondition(table: any, filter: Filter): any {
     const rawPath = validField.slice(3).replace(/\./g, ",");
     // Defense-in-depth: safeField() already validated, but confirm only safe chars before sql.raw
     if (!/^[a-zA-Z0-9_,]+$/.test(rawPath)) return sql`1=0`;
-    // The path as a jsonb NODE, read the way readPayloadPath reads it in memory
-    // (Q12): `np.user.name` over `user: [{name:"a"},{name:"b"}]` is ["a","b"],
-    // where `#>` stopped at the array and every PostgreSQL row read NULL while
-    // ClickHouse and the cold archive matched. See exqlDocumentPathSql.ts.
-    // As a node rather than text so an array can be matched by MEMBER: `#>>`
-    // renders an array as its JSON text — `["a","b"]` — and comparing against
-    // that is wrong in both directions: `= "a"` never matches a list containing
-    // exactly "a", while `contains ","` matches every list. 41 catalogued fields
-    // are arrays, so this was not an edge case; it is the same defect as V87-001
-    // on the search side. A non-array node falls to the ELSE branch.
-    const jsonNode = sql.raw(documentPathNodeSql(docCol, rawPath.split(",")));
-    const jsonExpr = sql.raw(`(${documentPathNodeSql(docCol, rawPath.split(","))}) #>> '{}'`);
-    // Numeric comparisons by member too (Q12): documentFilterMatches compares
-    // each member of an array node, so `np.user.age > 30` holds when ANY user
-    // is over 30 — the whole-text comparison never could.
-    const numericMember = (op: ">" | "<" | ">=" | "<=", value: any) => sql`(CASE WHEN jsonb_typeof(${jsonNode}) = 'array'
-      THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jsonNode}) AS _m(v) WHERE ${numericCompare(sql.raw("_m.v"), op, value)})
-      ELSE ${numericCompare(jsonExpr, op, value)} END)`;
-    const betweenMember = (lo: any, hi: any) => sql`(CASE WHEN jsonb_typeof(${jsonNode}) = 'array'
-      THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jsonNode}) AS _m(v) WHERE ${numericCompare(sql.raw("_m.v"), ">=", lo)} AND ${numericCompare(sql.raw("_m.v"), "<=", hi)})
-      ELSE (${numericCompare(jsonExpr, ">=", lo)} AND ${numericCompare(jsonExpr, "<=", hi)}) END)`;
-    // `= null` on an array node: a member that is JSON null, as the in-memory read.
-    const nullMember = sql`(CASE WHEN jsonb_typeof(${jsonNode}) = 'array'
-      THEN EXISTS (SELECT 1 FROM jsonb_array_elements(${jsonNode}) AS _m(x) WHERE jsonb_typeof(_m.x) = 'null')
-      ELSE ${jsonExpr} IS NULL END)`;
+    // The path as a jsonb NODE read as readPayloadPath reads it (Q12: through
+    // an array of objects, member-wise), so an array is matched by MEMBER — see
+    // exqlDocumentPathSql.ts. A non-array node falls to the ELSE branches.
+    const { jsonNode, jsonExpr, numericMember, betweenMember, nullMember } = documentPathPredicates(docCol, rawPath.split(","));
     const anyMember = (pattern: string) => sql`(CASE WHEN jsonb_typeof(${jsonNode}) = 'array'
       THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jsonNode}) AS _m(v) WHERE _m.v ILIKE ${pattern})
       ELSE ${jsonExpr} ILIKE ${pattern} END)`;
