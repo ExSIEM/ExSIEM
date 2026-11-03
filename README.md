@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1402.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,322 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1403.0** | Free & Open Source | Enterprise-Grade Security | **3,888 Log Parsers · 1,322 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -370,7 +370,9 @@ figures transfer to your hardware, which to measure first) ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1402.0)** — **a critical rule fired on every CI deploy, and nobody had ever seen it.**
+> **Latest (2.1403.0)** — **External Assessment 110 remediated: 186 findings across eight domains, every fix behind a gate shown to fail without it.** Exact search is exact again: the search bar and `| where` share one Boolean grammar on hot, cold and ClickHouse tiers, and a typed zero stays zero unless the analyst asks to broaden. WebSocket and SSE now enforce the same MFA, lifetime, SSO-expiry, idle and IP-binding checks as HTTP; MCP tools honour API-key scopes; aggregated rows re-check permissions in their own tenant. Automated response acts as its real approver and stops when cancelled. The shipped 4625 burst raises its brute-force alert and offense on a fresh install (two root causes: readiness latched before the library loaded, and JSON events stored category `ingested`). Ingest acknowledges only what it retained. The uninstaller no longer aborts when Docker is present; updates fail closed on a failed migration and roll back to an archived release. Release assets are built from the tagged commit and the MSI receives its signing secrets. Partial items (Q12, Q-R01, DET-26, AGT-07, AGT-15, OPS-19, OPS-20, RG-09, RG-11, R08 `cases`) are listed in the changelog with what remains.
+
+> **2.1402.0** — **a critical rule fired on every CI deploy, and nobody had ever seen it.**
 >
 > Thirty-three rules sat unproven under Credential Access — 31 of them high, the
 > densest concentration of untested high-severity rules left in the library. Probed

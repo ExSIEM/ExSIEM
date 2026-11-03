@@ -3,6 +3,102 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1403.0] - 2026-11-03
+
+### External Assessment 110 (2.1402.0) — remediation
+
+Assessment 110 retained 177 source-reviewed findings plus nine runtime findings (186 in its
+register): 75 High, 94 Medium, 17 Low. Every finding was reproduced against the assessed
+source before it was changed. Every fix has a gate under `tests/`, and every gate was run
+with its defect reintroduced and seen to fail. All 51 gates are wired into CI;
+`tests/assessment-110-gates-are-wired.test.ts` fails if one is dropped. The Go/eBPF gates run
+in a new `native-agent-gates` job, now a required check in `.github/rulesets/main-ci-gate.json`
+(the ruleset must be re-applied on GitHub to take effect).
+
+**Search (34).** One Boolean grammar (`server/exqlBoolean.ts`) for the search bar and
+`| where`: NOT, then AND, then OR, with nesting. The assessor's controlled matrix now returns
+exact event sets on PostgreSQL, cold Parquet and the ClickHouse path (R01, R02). A typed
+predicate's zero stays an authoritative zero; "Broaden to raw evidence" is an explicit,
+labelled opt-in (R03). Historical residual, custom-label and raw operators, null comparisons,
+cross-tier ordering, paging, counts and receipts fixed (Q01–Q25). Mobile query width (R05) and
+the risk counter (R06) fixed. Behaviour changes: `message:fail foo OR bar` is refused (write
+`message:fail (foo OR bar)`); a bare keyword or family word cannot be one side of an OR;
+`=`, `!=` and `in` are case-sensitive on every tier; `contains` on `message` is a substring
+match; `SELECT … OFFSET m>0` is refused (use the request offset).
+Partial: Q12 (PostgreSQL cannot read through arrays of objects such as `np.user.name`),
+Q-R01 (one of its two order checks is not red-on-revert), Q15 (an early stop across
+overlapping cold files can still miss rows).
+
+**Access control (7).** `/ws` upgrade, post-upgrade auth, the periodic re-check and every SSE
+stream apply the HTTP session gate (MFA, 12 h lifetime, SSO expiry, idle, IP binding) and close
+at the session deadline (AC-04, AC-05). MCP tools and agent grants honour API-key action
+scopes (AC-02). Aggregated rows re-check fine-grained permissions in the row's tenant (AC-01).
+Report downloads check data scope before every format and cache (AC-03). `Vary` and CORS
+carry `X-Tenant-Scope` (AC-06, AC-07). Same flaw fixed in `/api/ai-agent/runs`,
+`/api/ai-analyst/investigate`, `GET /api/reports/download/:filename` and
+`POST /api/reports/executive`.
+
+**Detection and SOAR (41).** Automated response runs as the recorded approver with their
+current role, read-only when none is recorded; cancellation stops pending side effects;
+trigger entity ids win over caller input; Jira/ServiceNow tickets are external actions
+(DET-01–06). Threshold recounts use the trigger's own matcher (DET-07–10, DET-38, DET-39).
+Thirty-plus rules tightened against the assessor's near-misses with positives kept
+(DET-11–37); efficacy unchanged at 1642/1651. R04: the shipped 4625 burst raised nothing
+because readiness latched on ~42 agent/cloud rules before the 1,249-rule library seeded, and
+JSON records without a category stored `ingested`; both fixed, and
+`tools/e2e-ingest-to-detection.mjs` now asserts every stage (12/12 on a fresh database).
+R07: Password Policy Discovery and Water Treatment Facility Attack rewritten as bounded
+patterns. Partial: DET-26 — one call returning many secrets still counts as one event; a
+per-secret rule is a separate change.
+
+**Installation and lifecycle (33).** Uninstall verification is structured functions, not
+`eval` (R09); the uninstaller exits 0 (removed and verified), 1 (refused before removing) or
+2 (finished with leftovers). Remote-database manager/ingest installs take credentials from a
+file, `EXSIEM_DB_PASSWORD`, the previous `.env` or a prompt and install no local PostgreSQL.
+New flags: `--enrollment-token`, `--cluster-tls`, `--cluster-ca`, `--cluster-cert`,
+`--cluster-client-key`, `--db-port`, `--ingest-node-ips`, `--allowed-db-clients`. `--offline`
+means no network at all (`EXSIEM_NETWORK_OFFLINE`). Updates stop before restart on a failed
+migration, archive the release they replace, and rollback restores that archive or refuses.
+The installer refuses root, shared system and human accounts as the service user.
+
+**Ingestion (20).** Dedup windows open only on a store decision and are released when the
+writer refuses; agents, Fluent Bit and HEC get 503 + Retry-After for anything not retained.
+Six transports store one identical row per event; one address grammar; bounded decoders;
+tenant custom parsers run on syslog. Row ids derive from the event so re-sends collapse.
+R08: the unused `community_shares` tenant index is dropped by `migrations/0044`; the `cases`
+index is kept (the planner uses it).
+
+**Endpoint agents (16).** Dependency walks report what they could not read; Flatpak AppStream
+is parsed in one bounded pass; a part-way upgrade swap is undone at once; the new
+`agent/exsiem-boot.js` rolls back a runtime that cannot load (source-built installers and the
+MSI build stage it); the Go processor commits only durable offsets; https proxies are spoken
+to over TLS; Unix installers verify `node` before running it; the eBPF object builds from
+source. Partial: AGT-07 — already-installed agents and the single-file `ExSIEMAgent.exe` get
+the bootstrap only on reinstall/rebuild. AGT-15 — setuid is reported as an attempt; matching
+the syscall exit is not built.
+
+**Operations (24).** Migration CONCURRENTLY parsing and invalid-index debt; cold reads count
+undecryptable, damaged and malformed inputs; event-queue admission keeps ids and lanes;
+audit checkpoint v5 is injective; backups fail whole and restores never cross tenants;
+OSV/NVD never replace complete data with partial; hierarchy changes invalidate every worker
+via `migrations/0045` NOTIFY (`TENANT_HIERARCHY_CROSS_NODE`); durable archive writes; legal
+hold suspends the ClickHouse raw TTL; proxied egress connects to the address the SSRF guard
+checked. Partial: OPS-19 (existing Kafka topics are reported, not reassigned), OPS-20
+(archives carry a `recoveryScope` manifest; whole-deployment recovery is not implemented).
+
+**Release governance (11).** The MSI release receives its signing secrets by name; MSI and
+add-on builds are bound to the tagged commit and uploads refuse a mismatch; release ZIP checks
+compare SHA-256 contents; the Docker dependency layer fails when `npm ci` fails; missing
+release assets are repaired, not skipped; `drizzle-kit` is a runtime dependency. The AI
+service no longer names itself "SecureWatch". Partial: RG-09 (53 npm/pnpm version
+differences recorded as a shrinking list), RG-11 (Python inputs hash-locked; base-image
+digests not pinned).
+
+**Not exercised here:** real Windows/macOS hosts, kernel eBPF attach, Docker image builds,
+systemd/nginx/PM2 lifecycles, Kafka and ClickHouse servers, multi-host HA, GitHub Actions
+runs and Authenticode signing. Those fixes are gated from source, unit and stubbed-command
+tests.
+
 ## [2.1402.0] - 2026-11-01
 
 ### Detection — the Credential Access cluster
