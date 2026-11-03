@@ -25,10 +25,13 @@
  * here as "never fires" rather than passing vacuously.
  *
  * DET-26 (one BatchGetSecretValue call returning 87 secrets never reaches the
- * bulk rule's ten-EVENT threshold) is recorded as PARTIAL: the engine counts
- * events, not identifiers in one event, and a new rule would move the shipped
- * rule count the release tool owns. What is pinned here is that the single
- * batch call is not silent — `AWS Secrets Manager Secret Accessed` fires on it.
+ * bulk rule's ten-EVENT threshold) does NOT reproduce against what AWS logs:
+ * CloudTrail writes a GetSecretValue record for EACH secret a batch call
+ * requests (1–20 per call; no call returns 87), so the event count is a secret
+ * count. tests/det-26-batch-secret-retrieval-counts-each-secret.test.ts pins
+ * that through the streaming threshold engine. What is pinned here is only
+ * that the batch record itself is not silent — `AWS Secrets Manager Secret
+ * Accessed` fires on it.
  *
  * Run: npx tsx tests/rule-precision-near-misses-stay-quiet.test.ts
  */
@@ -418,7 +421,7 @@ for (const c of DET_RULE_CASES) {
   console.log(`  ${c.finding.padEnd(7)} ${c.rule}: ${c.fire.length} fire / ${c.nearMiss.length} near-miss`);
 }
 
-console.log("\n=== DET-26 (PARTIAL) the single 87-secret batch call is not silent ===");
+console.log("\n=== DET-26 the batch record itself is not silent (per-secret counting: det-26-batch-secret-retrieval-counts-each-secret) ===");
 {
   const batch = JSON.stringify({ eventSource: "secretsmanager.amazonaws.com", eventName: "BatchGetSecretValue", userIdentity: { type: "AssumedRole", arn: "arn:aws:sts::123456789012:assumed-role/ci-runner/gha" }, responseElements: { secretValuesRetrieved: 87 } });
   const single = compiled("AWS Secrets Manager Secret Accessed");
