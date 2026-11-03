@@ -2217,6 +2217,19 @@ jobs:
         run: npx tsx tests/ops-proxy-egress-pins-checked-address.test.ts
       - name: "Every Assessment 110 gate is wired into CI, and native-agent-gates is a required check"
         run: npx tsx tests/assessment-110-gates-are-wired.test.ts
+      # ── 2.1404.0 (Assessment 110 round 2): database-free gates ─────────────
+      - name: "Installed systemd agents adopt the rollback bootstrap after a confirmed upgrade; the single-file exe boots through it (AGT-07)"
+        run: npx tsx tests/agents-installed-agents-adopt-the-bootstrap.test.ts
+      - name: "Operator tool raises replication of existing Kafka topics: plan by default, never removes a replica, min.insync only after the copy (OPS-19)"
+        run: npx tsx tests/ops-kafka-raise-existing-replication.test.ts
+      - name: "The shipped UI-flow harness drives the current suppression dialog"
+        run: npx tsx tests/ui-flow-harness-matches-the-suppression-dialog.test.ts
+      # CI runs in UTC, which hides the host-timezone class of parser defect;
+      # one run in a UTC-5 zone catches a zone-less timestamp read as local.
+      - name: "Parser universe under a non-UTC host timezone"
+        env:
+          TZ: America/New_York
+        run: npx tsx tests/parser-universe.test.ts
       # An operator in ~/Downloads ran `sudo exsiem-update --source ./ExSIEM-fixed-main`
       # and every npm step ran THERE, as the service account, which cannot read it
       # (EACCES on ~/Downloads/package.json); the die that should have named the
@@ -3998,6 +4011,18 @@ jobs:
         run: |
           npx tsx tests/ingest-decoders-are-bounded-and-complete.test.ts
           npx tsx tests/exsiem-110-r08-community-shares-prefix-index.test.ts
+      # ── 2.1404.0 (Assessment 110 round 2): gates with a live-database half ─
+      - name: "A batch secret read counts each secret toward the bulk rule (DET-26 does not reproduce as reported)"
+        run: npx tsx tests/det-26-batch-secret-retrieval-counts-each-secret.test.ts
+      - name: "PostgreSQL reads a path through an array of objects exactly like the in-memory evaluator (Q12)"
+        run: npx tsx tests/exql-document-array-path-parity.test.ts
+      - name: "One id tie-break on every tier; an ordered cold read stops only when no unread file can rank (Q-R01, Q15)"
+        run: npx tsx tests/exql-tie-order-and-cold-early-stop.test.ts
+      - name: "SOAR kill_process is containment and agent_query a governed read: approver, cancellation, admin-only authoring"
+        run: npx tsx tests/soar-host-steps-are-governed.test.ts
+      # Destructive: empties audit_checkpoints and security_audit_events. Last in the job.
+      - name: "Backups carry checkpoint signatures, exact audit timestamps, hierarchy and key references; restore re-seals honestly (OPS-20)"
+        run: npx tsx tests/ops-backup-recovery-references.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump
@@ -4570,6 +4595,8 @@ jobs:
         run: npx tsx tests/agents-go-processor-commits-only-durable-offsets.test.ts
       - name: "eBPF sidecar builds its object from source and reports setuid as an attempt (AGT-15)"
         run: npx tsx tests/agents-ebpf-sidecar-builds-its-object-and-reports-setuid-as-an-attempt.test.ts
+      - name: "eBPF setuid/setreuid/setresuid report the kernel's verdict from sys_exit (AGT-15)"
+        run: npx tsx tests/agents-ebpf-setuid-reports-the-kernel-verdict.test.ts
 
   # ── Go↔Node parser parity: the firehose-lane fidelity contract ──────────────
   # The Go fast lane must never MIS-CLAIM an identity field (src/dst IP, port,
@@ -4649,6 +4676,8 @@ jobs:
         run: npx tsx tests/root-writes-no-predictable-temp-file.test.ts
       - name: 'The root scratch directory never lives under a TMPDIR someone else can change (EXSIEM-109-014: an inherited TMPDIR owned by, or writable by, another account is ignored; every other root temp file is inside the 0700 directory)'
         run: npx tsx tests/root-scratch-ignores-an-untrusted-tmpdir.test.ts
+      - name: "The ShellCheck info/style backlog only shrinks (pinned ShellCheck installed above)"
+        run: npx tsx tests/shellcheck-backlog-only-shrinks.test.ts
       - name: 'A fresh install does not open the Beats listener (EXSIEM-108-001: a new .env gets BEATS_ENABLED=false unless --enable-beats; an upgrade keeps its value; the block builder is executed)'
         run: npx tsx tests/a-fresh-install-does-not-open-beats.test.ts
       - name: 'The Beats ufw rule follows the Beats setting (EXSIEM-109-015: a re-run that leaves Beats off closes the 5044 the installer recorded; an upgrade that keeps it on does not open it to the world; one decision feeds the .env and the firewall)'

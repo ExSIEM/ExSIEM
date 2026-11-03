@@ -78,6 +78,17 @@ const GATES = [
   "npm-and-pnpm-resolve-the-same-direct-versions.test.ts",
   "release-age-claims-match-what-is-enforced.test.ts",
   "release-assets-are-built-from-the-released-commit.test.ts",
+  // round 2 (2.1404.0)
+  "agents-ebpf-setuid-reports-the-kernel-verdict.test.ts",
+  "agents-installed-agents-adopt-the-bootstrap.test.ts",
+  "det-26-batch-secret-retrieval-counts-each-secret.test.ts",
+  "exql-document-array-path-parity.test.ts",
+  "exql-tie-order-and-cold-early-stop.test.ts",
+  "ops-backup-recovery-references.test.ts",
+  "ops-kafka-raise-existing-replication.test.ts",
+  "shellcheck-backlog-only-shrinks.test.ts",
+  "soar-host-steps-are-governed.test.ts",
+  "ui-flow-harness-matches-the-suppression-dialog.test.ts",
   // this file
   "assessment-110-gates-are-wired.test.ts",
 ];
