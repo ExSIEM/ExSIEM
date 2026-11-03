@@ -159,7 +159,10 @@ async function main(): Promise<void> {
   }
 
   console.log("\n── 4. the pipeline and the punt consumer ──");
-  ok(/const cols = receivedRowColumns\(log, gate\);/.test(rt) && !/sourceIp: gate\.parsedFields\.sourceIp \?\? log\.sourceIp/.test(rt),
+  // processIngestedLogs lives in server/routes/ingestPipeline.ts since 2.1403.0 (module-size ratchet);
+  // the no-parser-first-merge half still covers routes.ts as well.
+  const pipe = read("server/routes/ingestPipeline.ts");
+  ok(/const cols = receivedRowColumns\(log, gate\);/.test(pipe) && !/sourceIp: gate\.parsedFields\.sourceIp \?\? log\.sourceIp/.test(pipe + rt),
     "processIngestedLogs builds its columns with receivedRowColumns and keeps no parser-first merge of its own");
   const punt = stripComments(read("server/puntConsumer.ts"));
   ok(/timestamp: receivedAt\(value\.receivedAt\)/.test(punt) && /Number\.isNaN\(d\.getTime\(\)\)/.test(punt),

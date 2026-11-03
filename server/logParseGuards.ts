@@ -80,3 +80,14 @@ export function _hasLongUnbrokenRun(s: string): boolean {
   }
   return false;
 }
+
+/** The fast raw-exit predicate (see parseLogLineInternal): plain text no parser
+ *  can claim. Shared with customParseForTenant so both skip the same lines. */
+export function _isPlainUnstructured(trimmed: string): boolean {
+  return trimmed.length < 200
+      && !/[=:[\]{}<\t]/.test(trimmed)
+      && !/^\d{4}-\d{2}-\d{2}/.test(trimmed)
+      && !/^\w{3}\s+\d{1,2}\s/.test(trimmed)
+      && !/\b(?:eni-|i-[0-9a-f]{8}|vpc-|subnet-|arn:aws)/.test(trimmed)
+      && (trimmed.match(/\s+/g) ?? []).length < 8;
+}

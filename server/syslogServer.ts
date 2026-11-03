@@ -34,7 +34,7 @@ import net from "net";
 import { StringDecoder } from "string_decoder";
 import { batchLogWriter } from "./batchLogWriter";
 import { gateLog, gateLogSync, getTenantRulesCached } from "./logGate";
-import { customParseForTenant } from "./logParsers";
+import { customParseForTenant } from "./parsers/customParseForTenant";
 import { storage } from "./storage";
 import { lookupSourceConfig, startSourceConfigCache, getSourceConfigCacheStats } from "./sourceConfigCache";
 import { autoDiscoverSyslogSource, noteSyslogProtocol } from "./sourceAutoDiscovery";

@@ -19,7 +19,7 @@
 import { foldLogCategory } from "@shared/logCategory";
 // The ingest length guards, moved out whole to keep this module under the
 // size ratchet. See server/logParseGuards.ts.
-import { _MAX_PARSE_BYTES, _hasLongUnbrokenRun } from "./logParseGuards";
+import { _MAX_PARSE_BYTES, _hasLongUnbrokenRun, _isPlainUnstructured } from "./logParseGuards";
 import {
   NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _IOC_MAX, inferLevelFromText, _msgOrSummary, _parseRfc3164Utc, extractIPs, extractTimestamp, vendorTime, _OPENVPN_CLIENT_PREFIX,
   _deriveOutcome, _mergeRawCveIocs, normalizeAction, normalizeOutcomeFields, parseSeverityFromPRI, safeIp, safePort,
@@ -679,6 +679,8 @@ export function setCustomParserHook(
   _customParserHook = hook;
   _builtInOverrideCheck = overrideCheck;
 }
+/** The hook customParseForTenant (parsers/customParseForTenant.ts, ING-17) asks. */
+export const getCustomParserHook = () => _customParserHook;
 
 // Bound the per-line CPU cost — parser regexes scan the full input so each
 // parse is roughly linear in line length. Benchmark numbers from
@@ -693,34 +695,6 @@ export function setCustomParserHook(
 // payload we see in the wild. Truncated lines keep the suffix marker so
 // operators can spot them in stored payloads.
 
-
-/** The fast raw-exit predicate (see parseLogLineInternal): plain text no parser can claim. */
-function _isPlainUnstructured(trimmed: string): boolean {
-  return trimmed.length < 200
-      && !/[=:[\]{}<\t]/.test(trimmed)
-      && !/^\d{4}-\d{2}-\d{2}/.test(trimmed)
-      && !/^\w{3}\s+\d{1,2}\s/.test(trimmed)
-      && !/\b(?:eni-|i-[0-9a-f]{8}|vpc-|subnet-|arn:aws)/.test(trimmed)
-      && (trimmed.match(/\s+/g) ?? []).length < 8;
-}
-
-/**
- * Only the custom-parser step of parseLogLine, for one tenant — exactly the
- * line parseLogLine would hand the hook (same truncation, trim and the same two
- * early exits that skip the whole chain), or null when no custom parser claims
- * it. For a path whose full parse ran WITHOUT tenant context: the syslog
- * listener parses on worker threads, where no custom-parser hook exists, so a
- * tenant's custom parser — which owns its format on HTTP — never ran for the
- * same line over syslog (audit 110 ING-17). The listener asks this on the main
- * thread after the workers return.
- */
-export function customParseForTenant(line: string, tenantId?: string): NormalizedLog | null {
-  if (!_customParserHook) return null;
-  const capped = line.length > _MAX_PARSE_BYTES ? line.slice(0, _MAX_PARSE_BYTES) + "…[truncated]" : line;
-  const trimmed = capped.trim();
-  if (!trimmed || _hasLongUnbrokenRun(trimmed) || _isPlainUnstructured(trimmed)) return null;
-  try { return _customParserHook(trimmed, tenantId); } catch { return null; }
-}
 
 function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: string): NormalizedLog {
   // @ts-ignore TS2563: file intentionally contains 4000+ parsers; module size exceeds TS control-flow limit

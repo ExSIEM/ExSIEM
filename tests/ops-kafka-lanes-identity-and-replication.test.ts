@@ -40,8 +40,9 @@ console.log("\n── OPS-12: a punted line is re-ingested under its own id and 
   ok(calls[0]?.src === "kafka-punt", "…and is ingested as kafka-punt");
 
   const routes = read("server/routes.ts");
-  const fnAt = routes.indexOf("export async function processIngestedLogs");
-  const body = routes.slice(fnAt, routes.indexOf("export async function registerRoutes"));
+  // processIngestedLogs moved whole to server/routes/ingestPipeline.ts (2.1403.0 module-size ratchet).
+  const pipeline = read("server/routes/ingestPipeline.ts");
+  const body = pipeline.slice(pipeline.indexOf("export async function processIngestedLogs"));
   ok(/if \(ingestSource !== "kafka-punt"\) \{\s*kafkaBatch\.push\(\{[^}]*id: logId \}\);/.test(body),
     "processIngestedLogs never republishes a punt-origin line, and publishes the rest with their id");
   ok(/ingestSource: "http-ingest",\s*id:\s*logId/.test(routes), "the generic ingest route publishes the id too");

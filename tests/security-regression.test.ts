@@ -7744,7 +7744,7 @@ function goCaseWords(src: string, probe: string): string[] {
   const sharedMergeKeepsGateTree = /normalizedPayload: mergeNormalizedPayload\(gate\.normalizedPayload, row\.normalizedPayload\)/.test(merge)
     && /normalizedPayload: mergeNormalizedPayload\(gate\.normalizedPayload, mergeNormalizedPayload\(columnsDocument\(log\), log\.normalizedPayload\)\)/.test(merge);
   const genericViaShared = /const gated = gatedPushedRow\(log, gate\);/.test(read("server/routes.ts"));
-  const pipelineViaShared = /const cols = receivedRowColumns\(log, gate\);/.test(read("server/routes.ts"));
+  const pipelineViaShared = /const cols = receivedRowColumns\(log, gate\);/.test(read("server/routes/ingestPipeline.ts"));
   const batchViaShared = /const gated = gatedPushedRow\(row, gate\);/.test(read("server/routes/socOperations.ts"));
   ok(sharedMergeKeepsGateTree && genericViaShared && pipelineViaShared && batchViaShared,
     "routes: processIngestedLogs, /api/logs/ingest and /api/logs/ingest/batch must attach gate.normalizedPayload to the entry");
