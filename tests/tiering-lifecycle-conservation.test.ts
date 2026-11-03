@@ -31,6 +31,12 @@ if (!process.env.COLD_STORAGE_PATH && !process.env.COLD_EXPORT_DIR) {
   process.env.COLD_STORAGE_PATH = "/tmp/exsiem-tiering-conservation-cold";
 }
 
+// FIRST of the imports, as in server/index.ts: the process is pinned to UTC
+// before any module reads a clock. This gate drives the engine directly; on a
+// host with a local TZ, seedLog's JS-Date timestamps were serialized in that
+// zone while the engine's cutoffs run on the UTC database clock, so the
+// "30 minutes old" rows read as 4.5 hours old and moved hot→warm.
+import "../server/bootTimezone";
 import { db } from "../server/db";
 import { sql } from "drizzle-orm";
 import { runTieringCycle, getStorageTierStats } from "../server/storageTieringEngine";
