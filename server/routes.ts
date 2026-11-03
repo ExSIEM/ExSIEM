@@ -327,6 +327,7 @@ import { publicGeoUrl } from './geoProviderPolicy';
 import { syslogDropStats, getSyslogFairnessStats } from './syslogServer';
 import { getStagingStats } from './stagingFlusher';
 import { generateReport, ReportDataUnavailable, clampPromptField } from './reportGenerator';
+import { reportExportRequiredScopes } from './reportExportScope';
 import { foldLogCategory } from "@shared/logCategory";
 import { autoGenerateArtifactsFromOffense } from "./offenseArtifacts";
 import { generateLogAnalytics } from "./logAnalytics";
@@ -9935,6 +9936,28 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!report) return res.status(404).json({ message: "Report not found" });
       const complianceFw = /^compliance$/i.test(String((report as any).type ?? "").trim()) ? normalizeComplianceFramework(req.query?.framework) : null;
 
+      // API-key scope enforcement for the DATA this download materialises, for
+      // EVERY format and BEFORE any render or cached artifact (AC-03). The
+      // /api/reports read floor only requires read:analytics, but a download
+      // renders offenses / alerts / logs / IOCs / vulnerability findings /
+      // compliance evidence — each with its own granular read scope that the
+      // direct routes enforce. The PDF branch used to return before this check,
+      // so a read:analytics key denied /api/vulnerabilities could take the same
+      // findings as a PDF. Session-cookie requests have no req.apiKey and are
+      // governed by role; keyHasScope passes unrestricted/admin keys.
+      const reqApiKey = (req as any).apiKey;
+      if (reqApiKey) {
+        const reportType = String((report as any).type ?? "").toLowerCase();
+        const neededAny = reportExportRequiredScopes({ type: reportType, format: ext, complianceFramework: !!complianceFw });
+        if (neededAny && !neededAny.some((s) => keyHasScope(reqApiKey.scopes, s))) {
+          return res.status(403).json({
+            error: "insufficient_scope",
+            message: `Exporting a '${reportType}' report as ${ext} returns data that requires one of these scopes: ${neededAny.join(", ")}.`,
+            requiredScopes: neededAny,
+          });
+        }
+      }
+
       if (ext === "pdf") {
         // pdfkit IS bundled (reportGenerator.generateReport → Buffer); the old
         // 501 was stale. Render a real executive PDF for the report's period.
@@ -10019,34 +10042,8 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const type = String((report as any).type ?? "").toLowerCase();
 
-      // API-key scope enforcement for the DATA this export actually materializes.
-      // The /api/reports read-floor only requires read:analytics, but a report
-      // download dumps raw rows from a specific data namespace (offenses / alerts /
-      // security logs / IOCs) — each of which has its own granular read scope that
-      // the direct routes enforce (read:offenses, read:alerts, read:logs, read:ioc).
-      // Without this a key scoped ONLY read:analytics could pull the full offenses /
-      // alert / log / IOC tables via a report id, exfiltrating exactly the data its
-      // scope was denied on /api/offenses, /api/logs, … (a confused-deputy / broken
-      // function-level authorization bypass). Require the matching granular read
-      // scope here too. Session-cookie requests have no req.apiKey and are governed
-      // by role — unaffected. keyHasScope returns true for unrestricted/admin keys.
-      const reqApiKey = (req as any).apiKey;
-      if (reqApiKey) {
-        let neededAny: string[] | null = null;
-        if (/incident|summary|offense|executive|weekly|monthly|threat|compliance/.test(type)) neededAny = ["read:offenses"];
-        else if (/alert/.test(type)) neededAny = ["read:alerts"];
-        else if (/log/.test(type)) neededAny = ["read:logs", "manage:search"];
-        else if (/ioc/.test(type)) neededAny = ["read:ioc", "write:ioc", "manage:threat-intel"];
-        else if (/vulnerab/.test(type)) neededAny = ["read:vulnerabilities", "read:assets"];
-        if (neededAny && !neededAny.some((s) => keyHasScope(reqApiKey.scopes, s))) {
-          return res.status(403).json({
-            error: "insufficient_scope",
-            message: `Exporting a '${type}' report returns data that requires one of these scopes: ${neededAny.join(", ")}.`,
-            requiredScopes: neededAny,
-          });
-        }
-      }
-
+      // (Granular API-key data scopes were enforced above, before the format
+      // branches — reportExportRequiredScopes.)
       if (complianceFw) return sendComplianceReport(res, ext === "json" ? "json" : "csv", await buildComplianceReport(tenantId, complianceFw));
       let rows: any[] = [];
       let columns: string[] = [];
@@ -10252,6 +10249,19 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
 
       if (format === "pdf") {
+        // The PDF is the executive briefing (offense / alert figures), not the
+        // report-metadata list the CSV/JSON branches return: hold an API key to
+        // the same granular scope the /api/reports/:id/download PDF takes
+        // (AC-03 sibling — this branch had no data-scope check at all).
+        const legacyKey = (req as any).apiKey;
+        const legacyNeeded = reportExportRequiredScopes({ type: "executive", format: "pdf", complianceFramework: false });
+        if (legacyKey && legacyNeeded && !legacyNeeded.some((s) => keyHasScope(legacyKey.scopes, s))) {
+          return res.status(403).json({
+            error: "insufficient_scope",
+            message: `The executive briefing PDF requires one of these scopes: ${legacyNeeded.join(", ")}.`,
+            requiredScopes: legacyNeeded,
+          });
+        }
         // pdfkit is bundled (reportGenerator.generateReport). Render a real
         // executive PDF for the tenant instead of the old 501.
         const tenant = await storage.getTenantById(tenantId);
