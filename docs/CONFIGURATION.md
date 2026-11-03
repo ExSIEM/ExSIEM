@@ -2749,7 +2749,12 @@ certificate**: the repository secrets `MSI_SIGNING_PFX_BASE64` (the certificate
 and key as a base64-encoded PKCS#12) and `MSI_SIGNING_PFX_PASSWORD`, plus the
 repository variable `MSI_SIGNING_SUBJECT` — the exact signer subject the build
 must find on the result, or it fails (`.github/workflows/agent-msi.yml` explains
-each, and why no throwaway certificate is generated).
+each, and why no throwaway certificate is generated). They must be **repository
+(or organisation) secrets**: `release.yml` forwards exactly those two to the MSI
+workflow it calls (a called workflow sees no secret it is not passed), and the
+build job names no deployment environment, so secrets scoped to the `release`
+environment are not visible to it. Before 2.1402.0 nothing forwarded them, so an
+automatic release could never sign and published no MSI (audit RG-01).
 
 Since 2.1339.0 (audit M-07) those three are **required to publish an MSI at
 all**. A push or pull-request build with no certificate is still built, verified
@@ -2808,6 +2813,22 @@ the release later is not published until it is named there; release notes are
 not copied, since a CHANGELOG entry can describe a fix in detail before servers
 have it), writes `latest.json`, and marks the release *latest* only when it is the
 highest version there.
+
+`latest.json` is written only when the release carries the **complete signed
+add-on bundle** — every `exsiem-ktel-*` sidecar listed in and matching
+`SHA256SUMS`, both cosign signature pairs, no empty file. Otherwise the publish
+job fails and nothing reaches the public repository. The signed MSI is the one
+optional file (it exists only once MSI signing is configured); its absence is
+stated in the run summary.
+
+**A release missing assets.** The release is cut first and its assets are
+attached afterwards, so a failed signing or upload step can leave a published
+release without them. Later automatic runs do not rebuild (that would retry on
+every push) but warn, naming what is missing. To repair it, run **Actions →
+Release → Run workflow** from `main`: it rebuilds the assets from the commit the
+existing tag already points at (never re-tagging), re-proves that commit's
+provenance, attaches them, and re-runs this publish. Every asset is built from
+exactly that commit and refused at upload if it was not (audit RG-02).
 
 **Setup — once, by the repository owner.** The workflow writes to the public
 repository with its own token, never with the private repository's:

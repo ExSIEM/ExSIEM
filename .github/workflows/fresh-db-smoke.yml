@@ -22,9 +22,13 @@ on:
 permissions:
   contents: read
 
+# A commit on main gets a verdict (2.1402.0 audit, RG-08): release.yml now
+# requires a successful run of this workflow for the exact commit it tags, so
+# a main run may be neither cancelled mid-flight nor evicted while queued by
+# the next push. Same shape as ci.yml: one group per main commit.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'shared' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   fresh-db-smoke:

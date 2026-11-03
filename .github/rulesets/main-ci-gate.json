@@ -38,7 +38,11 @@
           { "context": "clickhouse-schema" },
           { "context": "supply-chain-age" },
           { "context": "platform-windows" },
-          { "context": "platform-macos" }
+          { "context": "platform-macos" },
+          { "context": "gitleaks" },
+          { "context": "semgrep" },
+          { "context": "fresh-db-smoke (PostgreSQL 16)" },
+          { "context": "fresh-db-smoke (PostgreSQL 18)" }
         ]
       }
     }

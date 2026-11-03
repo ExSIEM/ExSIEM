@@ -66,8 +66,15 @@ function workflowForContext(context: string): string | null {
       // GitHub reports a job by its `name:` when it has one, else by its key.
       // A matrix job's name carries the matrix expression, so compare on the
       // literal prefix before any `${{`.
-      const reported = String(job?.name ?? key).split("${{")[0].trim();
+      const template = String(job?.name ?? key);
+      const reported = template.split("${{")[0].trim();
       if (reported === context || key === context) return f;
+      // A matrix job reports one context PER matrix value — fresh-db-smoke.yml
+      // reports "fresh-db-smoke (PostgreSQL 16)" and "(PostgreSQL 18)" — so
+      // expand `${{ matrix.<k> }}` over a one-dimensional matrix exactly.
+      const m = /\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}/.exec(template);
+      const values = m ? (job as any)?.strategy?.matrix?.[m[1]] : null;
+      if (m && Array.isArray(values) && values.some((v: unknown) => template.replace(m[0], String(v)) === context)) return f;
     }
   }
   return null;
@@ -104,7 +111,11 @@ console.log("\n══ the platform lanes are among them ══");
 console.log("\n══ …and release.yml proves each of them for the exact candidate commit ══");
 {
   const steps: Step[] = relDoc?.jobs?.release?.steps ?? [];
-  const proofText = steps.map((s) => `${s.name ?? ""}\n${s.run ?? ""}`).join("\n");
+  // Shell COMMENT lines are dropped: a proof that names a workflow only in its
+  // explanation is not a proof (2.1402.0 RG-08 — emptying the new scan/fresh-DB
+  // loop left this gate green because the comment above it still said the names).
+  const code = (run: string) => run.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+  const proofText = steps.map((s) => `${s.name ?? ""}\n${code(s.run ?? "")}`).join("\n");
   for (const wf of gatingWorkflows) {
     ok(proofText.includes(`actions/workflows/${wf}/runs`) || new RegExp(`\\b${wf.replace(".", "\\.")}\\b`).test(proofText),
       `release.yml asks the Actions API about ${wf} for the candidate commit`);

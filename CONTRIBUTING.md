@@ -858,7 +858,9 @@ later is covered without anyone remembering to add it to a list.
 ## Branch protection
 
 `.github/rulesets/main-ci-gate.json` is an importable ruleset. It requires
-every CI job listed in it to pass and the branch to be up to date before
+every CI job listed in it to pass — since 2.1402.0 (audit RG-08) that includes
+the secret/SAST scan (`gitleaks`, `semgrep`) and both fresh-database lanes, which
+`release.yml` and every asset write now also prove for the exact commit — and the branch to be up to date before
 changes land on the default branch, refuses deletion and non-fast-forward
 pushes, and — since 2.1339.0 — requires a pull request with one approval and a
 review from the Code Owner. A repo admin applies it once via **Settings → Rules
@@ -918,7 +920,9 @@ from a ref the rule excludes.
 `.github/workflows/agent-msi.yml` refuses to attach an unsigned package to a
 release (audit M-07). Set the repository secrets `MSI_SIGNING_PFX_BASE64` and
 `MSI_SIGNING_PFX_PASSWORD` and the repository variable `MSI_SIGNING_SUBJECT`
-(the exact signer subject, as Windows prints it). Until then, releases publish
+(the exact signer subject, as Windows prints it). Repository or organisation
+secrets — not `release`-environment secrets: `release.yml` forwards these two to
+the MSI workflow by name, and its build job names no environment. Until then, releases publish
 **with no MSI asset** — which is the intended failure, not a regression: the
 package installs a SYSTEM-level scheduled task, and a checksum from the same
 release authenticates nobody. Then set `EXSIEM_MSI_EXPECTED_SIGNER` on each

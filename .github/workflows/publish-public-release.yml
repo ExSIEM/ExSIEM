@@ -35,6 +35,16 @@ name: Publish to the public release repository
 # Without the secret it publishes nothing, says so in the run summary, and
 # succeeds: a release is not failed for want of a token the owner has not
 # created yet. Setup: docs/CONFIGURATION.md → "The public release repository".
+#
+# MANDATORY BEFORE latest.json (2.1402.0 audit, RG-07). latest.json is what
+# every server's Update Center reads, so it is written only when the release
+# carries the COMPLETE signed add-on bundle (every sidecar listed in, and
+# matching, SHA256SUMS, plus both cosign signature pairs) and no empty file.
+# Anything less fails this job and publishes nothing — never a manifest with
+# an empty or partial file list. The Windows MSI is the one optional file: it
+# exists only when the owner has configured Authenticode signing, and its
+# absence is stated in the run summary rather than hidden. A release missing
+# assets is repaired by dispatching Release from main (see release.yml).
 
 on:
   workflow_call:
@@ -158,7 +168,10 @@ jobs:
           #     platform-gates.yml is in this list because the Windows agent and
           #     installer behaviour it proves cannot be established on Linux
           #     (audit M-11) — and this job is publishing exactly that package.
-          for wf in ci.yml platform-gates.yml; do
+          #     security-scan.yml and fresh-db-smoke.yml are release gates too
+          #     since the 2.1402.0 audit (RG-08), required by the ruleset and
+          #     proved by release.yml; the write boundary asks the same set.
+          for wf in ci.yml platform-gates.yml security-scan.yml fresh-db-smoke.yml; do
             count="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?head_sha=$TAG_SHA&status=success&event=push&per_page=1" --jq '.total_count')"
             echo "Successful push-triggered $wf runs for $TAG_SHA: ${count:-0}"
             if [ "${count:-0}" -lt 1 ]; then
@@ -223,6 +236,27 @@ jobs:
             got="$(sha256sum "$msi" | awk '{print $1}')"
             [ "$want" = "$got" ] || { echo "::error::$(basename "$msi") does not match its .sha256 sidecar — refusing to publish it"; exit 1; }
           done
+          # RG-07: the mandatory set, checked BEFORE latest.json exists.
+          for f in out/*; do
+            [ -s "$f" ] || { echo "::error::$(basename "$f") is empty on $RELEASE_TAG — refusing to publish a partial release"; exit 1; }
+          done
+          for f in SHA256SUMS SHA256SUMS.sig SHA256SUMS.pem addons-manifest.json addons-manifest.json.sig addons-manifest.json.pem; do
+            [ -f "out/$f" ] || { echo "::error::$f is not on $RELEASE_TAG — the signed add-on bundle is mandatory before latest.json is published. Repair the release by dispatching Release from main."; exit 1; }
+          done
+          sidecars=(out/exsiem-ktel-*)
+          [ "${#sidecars[@]}" -ge 1 ] || { echo "::error::no exsiem-ktel-* sidecar is on $RELEASE_TAG — refusing to publish a release without its add-ons"; exit 1; }
+          for f in "${sidecars[@]}"; do
+            want="$(awk -v n="$(basename "$f")" '$2 == n || $2 == "*"n {print tolower($1)}' out/SHA256SUMS)"
+            got="$(sha256sum "$f" | awk '{print $1}')"
+            if [ -z "$want" ] || [ "$want" != "$got" ]; then
+              echo "::error::$(basename "$f") is not listed in, or does not match, SHA256SUMS — refusing to publish it"; exit 1
+            fi
+          done
+          msis=(out/ExSIEMAgent-*.msi)
+          if [ "${#msis[@]}" -eq 0 ]; then
+            echo "::warning::$RELEASE_TAG carries no signed Windows MSI (Authenticode signing is not configured, or the MSI job failed) — publishing the add-ons without it."
+            echo "**No Windows MSI** on $RELEASE_TAG: the public release carries the add-ons only." >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "Files to publish:"; ls -la out
 
       - name: Write latest.json and the public release notes
@@ -256,7 +290,9 @@ jobs:
           fs.writeFileSync("latest.json", JSON.stringify(manifest, null, 2) + "\n");
           const lines = [notes, "", "Files on this release (sha256):", ""];
           for (const f of files) lines.push(`- \`${f.name}\` — \`${f.sha256}\``);
-          if (!files.length) lines.push("- (none yet — the Windows MSI appears here once CI signs it)");
+          // Unreachable after the mandatory-set check above; kept as a hard stop
+          // so a manifest with an empty file list can never be written (RG-07).
+          if (!files.length) throw new Error("no release files to publish — refusing to write latest.json");
           fs.writeFileSync("PUBLIC_NOTES.md", lines.join("\n") + "\n");
           NODE
           echo "--- latest.json ---"; cat latest.json
