@@ -48,8 +48,9 @@ import {
   users, tenants, offenses, alerts, correlationRules,
   iocEntries, soarPlaybooks, complianceReports, loginEvents, securityAuditEvents,
   apiKeys, ipAccessRules, integrationConnectors, roles,
+  tenantContentOptOuts, tenantParentLinks, auditCheckpoints,
 } from '@shared/schema';
-import { eq, sql, getTableColumns } from 'drizzle-orm';
+import { and, eq, or, inArray, sql, getTableColumns } from 'drizzle-orm';
 import { ensureBackupTable, type BackupTruncation } from './backupService';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -85,14 +86,31 @@ const SENSITIVE_FIELDS: Record<string, string[]> = {
 /**
  * What an in-app (secure or plain) backup is — and is not (OPS-20).
  *
- * It is a TENANT-SCOPED APPLICATION EXPORT of the tables listed in `includes`.
- * It is not a disaster-recovery image of the deployment: restoring it does not
- * bring back the state listed in `excludes`, and in particular it cannot
- * re-establish the audit trail's signed history — security_audit_events rows
- * come back without the audit_checkpoints that sealed them (and those are signed
- * with FIELD_ENCRYPTION_KEY, which no backup contains). Whole-deployment
- * recovery is a PostgreSQL dump plus the key files, the cold tier and
- * ClickHouse — see DEPLOYMENT.md, "Backup Strategy".
+ * It is a TENANT-SCOPED APPLICATION EXPORT of the tables listed in `includes`,
+ * plus the `references` below: state the archive CARRIES so a restore can say
+ * what it did and did not bring back, without writing it. It is not a
+ * disaster-recovery image of the deployment: restoring it does not bring back
+ * the state listed in `excludes`. Whole-deployment recovery is a PostgreSQL
+ * dump plus the key files, the cold tier and ClickHouse — see DEPLOYMENT.md,
+ * "Backup Strategy".
+ *
+ * Why the references are not restored:
+ *   - audit_checkpoints is ONE chain for the whole deployment, signed with a key
+ *     no backup holds. A tenant archive cannot rebuild it, and inserting
+ *     checkpoints from one would let an archive rewrite every tenant's chain.
+ *     What it can do — and does — is carry the signature of each checkpoint
+ *     that sealed its audit events, so restore keeps an event's seal mark only
+ *     where the live checkpoint at that seq is the SAME signed checkpoint (the
+ *     original history then verifies again) and clears it otherwise, so the
+ *     event is re-sealed instead of being counted into a different chain's
+ *     checkpoint — which verification reported as tampering.
+ *   - tenant_parent_links decides who can see whom; changing it is
+ *     superadmin-only, cycle-checked and broadcast to every node
+ *     (tenantHierarchy.ts). Restore compares and reports; a superadmin
+ *     re-applies through the hierarchy API.
+ *   - keys are never in an archive. Their FINGERPRINTS are, so restore can say
+ *     whether this deployment holds the same FIELD_ENCRYPTION_KEY, audit signing
+ *     key and cold-tier keyring the archive's data was written under.
  *
  * Carried in every new archive's metadata and in the create response, so no
  * caller has to infer the scope from a table list.
@@ -104,16 +122,105 @@ export const BACKUP_RECOVERY_SCOPE = {
     "users", "tenants (own row)", "roles", "apiKeys", "integrationConnectors",
     "offenses", "alerts", "correlationRules", "iocEntries", "soarPlaybooks",
     "complianceReports", "loginEvents", "securityAuditEvents", "ipAccessRules",
+    "tenantContentOptOuts",
+  ],
+  references: [
+    "audit checkpoints that sealed the archived audit events (seq, signature, chain root) — compared on restore; an event keeps its seal mark only where the live checkpoint is the same signed checkpoint",
+    "tenant hierarchy: this tenant's parent link and its children's links — compared on restore, never written (a superadmin re-applies them through the hierarchy API)",
+    "key references: fingerprints (never the keys) of FIELD_ENCRYPTION_KEY, the audit signing key and the cold-tier keyring ids — compared on restore",
   ],
   excludes: [
-    "audit_checkpoints and the signing key — restored audit events are not re-sealed under their original signed history",
-    "tenant hierarchy (tenant_parent_links) and content opt-outs",
+    "the audit_checkpoints table and its signing key — a deployment that has lost its checkpoints cannot re-verify restored audit events under their original signed history; they are re-sealed under the live chain",
     "saved searches, custom parsers, suppression rules, retention policies and other tenant configuration not listed in includes",
     "raw/security log rows (PostgreSQL, ClickHouse) and the cold tier: log_object_references, cold objects and the cold master key",
-    "FIELD_ENCRYPTION_KEY, SESSION_SECRET and other .env secrets",
+    "FIELD_ENCRYPTION_KEY, SESSION_SECRET and other .env secrets (only their fingerprints, see references)",
   ],
   wholeDeploymentRecoveryProcedure: "DEPLOYMENT.md — Backup Strategy (pg_dump + .env + key files + cold storage + ClickHouse)",
 };
+
+/**
+ * A key's fingerprint for the archive (OPS-20): domain-separated SHA-256,
+ * truncated. Identifies "the same key" across backup and restore without the
+ * archive carrying anything that decrypts or signs.
+ */
+export function backupKeyReference(label: string, value: string | null | undefined): string | null {
+  if (!value) return null;
+  return "sha256:" + createHash("sha256").update(`exsiem-backup-key-ref\0${label}\0${value}`).digest("hex").slice(0, 16);
+}
+
+export interface BackupKeyReferences {
+  fieldEncryptionKey: string | null;
+  /** auditSeal.ts signs with FIELD_ENCRYPTION_KEY, falling back to SESSION_SECRET. */
+  auditSigningKey: { source: "FIELD_ENCRYPTION_KEY" | "SESSION_SECRET" | null; ref: string | null };
+  /** Cold-tier KEK ids are already non-secret fingerprints (coldTierEncryption.ts). */
+  coldKeyring: { primaryId: string; keyIds: string[] } | null;
+}
+
+/** The current deployment's key references, read at call time. */
+export async function currentKeyReferences(env: NodeJS.ProcessEnv = process.env): Promise<BackupKeyReferences> {
+  const fek = env.FIELD_ENCRYPTION_KEY && env.FIELD_ENCRYPTION_KEY.length > 0 ? env.FIELD_ENCRYPTION_KEY : null;
+  const ss = env.SESSION_SECRET && env.SESSION_SECRET.length > 0 ? env.SESSION_SECRET : null;
+  const signSource = fek ? "FIELD_ENCRYPTION_KEY" as const : ss ? "SESSION_SECRET" as const : null;
+  let coldKeyring: BackupKeyReferences["coldKeyring"] = null;
+  try {
+    const { getColdKeyring } = await import("./coldTierEncryption");
+    const ring = getColdKeyring();
+    if (ring) coldKeyring = { primaryId: ring.primaryId, keyIds: [...ring.keys.keys()].sort() };
+  } catch { /* no cold tier configured — reported as null */ }
+  return {
+    fieldEncryptionKey: backupKeyReference("field-encryption", fek),
+    auditSigningKey: { source: signSource, ref: backupKeyReference("audit-signing", fek ?? ss) },
+    coldKeyring,
+  };
+}
+
+/** What an archive carries besides table rows (OPS-20). Inside the sealed, MAC'd metadata. */
+export interface BackupRecoveryReferences {
+  auditCheckpoints: Array<{ seq: number; signature: string; chainRoot: string; prevHash: string; formatVersion: number; createdAt: string | null }>;
+  tenantHierarchy: {
+    parent: { parentTenantId: string; parentAccess: string; policyPropagationEnabled: boolean; detectionAggregationEnabled: boolean; parentVisibleToChild: boolean } | null;
+    children: Array<{ tenantId: string; parentAccess: string; policyPropagationEnabled: boolean; detectionAggregationEnabled: boolean; parentVisibleToChild: boolean }>;
+  };
+  keyReferences: BackupKeyReferences;
+}
+
+function linkSettings(l: any) {
+  return {
+    parentAccess: String(l.parentAccess),
+    policyPropagationEnabled: !!l.policyPropagationEnabled,
+    detectionAggregationEnabled: !!l.detectionAggregationEnabled,
+    parentVisibleToChild: !!l.parentVisibleToChild,
+  };
+}
+
+/** The tenant's place in the hierarchy as stored now. */
+async function readTenantHierarchy(tenantId: string): Promise<BackupRecoveryReferences["tenantHierarchy"]> {
+  const links = await db.select().from(tenantParentLinks)
+    .where(or(eq(tenantParentLinks.tenantId, tenantId), eq(tenantParentLinks.parentTenantId, tenantId)));
+  const own = links.find((l: any) => l.tenantId === tenantId);
+  return {
+    parent: own ? { parentTenantId: String(own.parentTenantId), ...linkSettings(own) } : null,
+    children: links.filter((l: any) => l.parentTenantId === tenantId && l.tenantId !== tenantId)
+      .map((l: any) => ({ tenantId: String(l.tenantId), ...linkSettings(l) }))
+      .sort((a: { tenantId: string }, b: { tenantId: string }) => a.tenantId.localeCompare(b.tenantId)),
+  };
+}
+
+/** Side field carrying an audit event's exact created_at through the archive. */
+const EXACT_CREATED_AT = "createdAtExact";
+const EXACT_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}$/;
+
+/** Live checkpoints for the given seqs: seq → signature. */
+async function liveCheckpointSignatures(seqs: number[]): Promise<Map<number, string>> {
+  const out = new Map<number, string>();
+  for (let i = 0; i < seqs.length; i += 5000) {
+    const chunk = seqs.slice(i, i + 5000);
+    const rows = await db.select({ seq: auditCheckpoints.seq, signature: auditCheckpoints.signature })
+      .from(auditCheckpoints).where(inArray(auditCheckpoints.seq, chunk));
+    for (const r of rows) out.set(Number(r.seq), String(r.signature));
+  }
+  return out;
+}
 
 export interface SecureBackupMetadata {
   id: string;
@@ -509,6 +616,8 @@ export async function createSecureBackup(
       { name: "loginEvents", table: loginEvents },
       { name: "securityAuditEvents", table: securityAuditEvents },
       { name: "ipAccessRules", table: ipAccessRules },
+      // Hierarchy (OPS-20): this tenant's own opt-outs of inherited content.
+      { name: "tenantContentOptOuts", table: tenantContentOptOuts },
     ];
 
     for (const { name, table } of tablesToExport) {
@@ -555,7 +664,29 @@ export async function createSecureBackup(
         }
         const processed: any[] = [];
 
+        // OPS-20 — audit events keep their created_at to the MICROSECOND. The
+        // checkpoint signs a rendering of created_at with microseconds (auditSeal
+        // TS_FMT); a JS Date holds milliseconds, so a row restored from the Date
+        // alone hashed differently and could never verify under the checkpoint
+        // that sealed it. The exact text rides beside the row and restore writes it.
+        let exactCreatedAt: Map<string, string> | null = null;
+        if (name === "securityAuditEvents" && records.length > 0) {
+          exactCreatedAt = new Map();
+          const ids = records.map((r: any) => String(r.id));
+          for (let i = 0; i < ids.length; i += 5000) {
+            const rows = await db.select({
+              id: securityAuditEvents.id,
+              t: sql<string>`to_char(${securityAuditEvents.createdAt}, 'YYYY-MM-DD"T"HH24:MI:SS.US')`,
+            }).from(securityAuditEvents)
+              .where(and(eq(securityAuditEvents.tenantId, tenantId), inArray(securityAuditEvents.id, ids.slice(i, i + 5000))));
+            for (const r of rows as any[]) if (r.t) exactCreatedAt.set(String(r.id), String(r.t));
+          }
+        }
+
         for (const record of records) {
+          if (exactCreatedAt?.has(String((record as any).id))) {
+            (record as any)[EXACT_CREATED_AT] = exactCreatedAt.get(String((record as any).id));
+          }
           if (SENSITIVE_FIELDS[name]) {
             const { record: encRecord, encryptedCount } = encryptSensitiveFields(name, record, key) as any;
             processed.push(encRecord);
@@ -572,6 +703,38 @@ export async function createSecureBackup(
         secureLog.error(`Failed to export ${name}: ${err instanceof Error ? err.message : String(err)}`, { stack: err instanceof Error ? err.stack : undefined });
         failedTables.push({ table: name, error: err instanceof Error ? err.message : String(err) });
       }
+    }
+
+    // What the archive carries besides rows (OPS-20) — see BACKUP_RECOVERY_SCOPE.
+    // Fails closed like a table: an archive that says it carries the anchors of
+    // its audit events must actually carry them.
+    let recovery: BackupRecoveryReferences | null = null;
+    try {
+      const seqs = [...new Set(
+        (tableExports.securityAuditEvents ?? [])
+          .map((r: any) => r.sealedSeq)
+          .filter((v: any) => v !== null && v !== undefined)
+          .map((v: any) => Number(v)),
+      )].sort((a, b) => a - b);
+      const checkpoints: BackupRecoveryReferences["auditCheckpoints"] = [];
+      for (let i = 0; i < seqs.length; i += 5000) {
+        const rows = await db.select().from(auditCheckpoints).where(inArray(auditCheckpoints.seq, seqs.slice(i, i + 5000)));
+        for (const c of rows as any[]) {
+          checkpoints.push({
+            seq: Number(c.seq), signature: String(c.signature), chainRoot: String(c.chainRoot),
+            prevHash: String(c.prevHash), formatVersion: Number(c.formatVersion),
+            createdAt: c.createdAt instanceof Date ? c.createdAt.toISOString() : (c.createdAt ?? null),
+          });
+        }
+      }
+      checkpoints.sort((a, b) => a.seq - b.seq);
+      recovery = {
+        auditCheckpoints: checkpoints,
+        tenantHierarchy: await readTenantHierarchy(tenantId),
+        keyReferences: await currentKeyReferences(),
+      };
+    } catch (err: any) {
+      failedTables.push({ table: "recoveryReferences", error: err instanceof Error ? err.message : String(err) });
     }
 
     // FAIL CLOSED (OPS-07) — see backupService.ts. A secure backup missing a
@@ -595,6 +758,9 @@ export async function createSecureBackup(
         tenantId,
         // What this archive can and cannot recover (OPS-20).
         recoveryScope: BACKUP_RECOVERY_SCOPE,
+        // The references that scope names: checkpoint signatures, hierarchy,
+        // key fingerprints. Never keys, never other tenants' rows.
+        recovery,
         tables: metadata.tables,
         totalRecords: metadata.totalRecords,
         sensitiveRecords: metadata.sensitiveRecords,
@@ -825,7 +991,43 @@ const RESTORE_TABLE_MAP: Record<string, any> = {
   users, tenants, roles, apiKeys, integrationConnectors,
   offenses, alerts, correlationRules, iocEntries, soarPlaybooks,
   complianceReports, loginEvents, securityAuditEvents, ipAccessRules,
+  tenantContentOptOuts,
 };
+
+/**
+ * What a restore found about the state the archive references but does not
+ * write (OPS-20). Reported in full; none of it makes a restore "not ok" — a
+ * different key or hierarchy is a fact about the target deployment, not a
+ * failed write — but each is named in `warnings`.
+ */
+export interface RestoreRecoveryReport {
+  /** False for archives taken before the references existed. */
+  archiveCarriesReferences: boolean;
+  auditAnchors: {
+    /** Checkpoints the archive says sealed its audit events. */
+    archived: number;
+    /** …of which the live deployment holds the same signed checkpoint. */
+    present: number;
+    /** …of which no live checkpoint has that seq. */
+    missing: number;
+    /** …of which the live checkpoint at that seq is a different one. */
+    different: number;
+    /** Restored audit events whose seal mark was kept: they verify under their original checkpoint. */
+    marksKept: number;
+    /** Restored audit events whose seal mark was cleared: the live sealer re-seals them under its chain. */
+    marksCleared: number;
+  };
+  hierarchy: {
+    archived: BackupRecoveryReferences["tenantHierarchy"] | null;
+    current: BackupRecoveryReferences["tenantHierarchy"];
+    parentMatches: boolean | null;
+    childrenMissing: string[];
+    /** Restore never writes the hierarchy. */
+    written: false;
+  };
+  keyReferences: Array<{ key: string; archived: unknown; current: unknown; matches: boolean | null }>;
+  warnings: string[];
+}
 
 export interface RestoreResult {
   ok: boolean;
@@ -843,6 +1045,8 @@ export interface RestoreResult {
    * different tenant and was refused. `failed`: the insert errored.
    */
   outcome: Record<string, { inserted: number; updated: number; existing: number; conflicted: number; foreign: number; failed: number }>;
+  /** References the archive carries and restore compared, never wrote (OPS-20). */
+  recovery?: RestoreRecoveryReport;
 }
 
 /**
@@ -897,7 +1101,42 @@ export async function restoreSecureBackup(
     "roles", "users", "apiKeys", "integrationConnectors",
     "correlationRules", "iocEntries", "soarPlaybooks", "ipAccessRules",
     "offenses", "alerts", "complianceReports", "loginEvents", "securityAuditEvents",
+    "tenantContentOptOuts",
   ];
+
+  // OPS-20 — audit seal marks. A restored event carrying sealed_seq = N joins
+  // the row SET checkpoint N committed to. That is right only when the live
+  // checkpoint N is the one that originally sealed it: the original signed
+  // history then verifies again. Against a different checkpoint N (a new
+  // chain after the table was rebuilt) the event was counted into a set it was
+  // never part of and verification reported tampering on an honest trail; a
+  // missing N below the chain head reads as a removed checkpoint. So the mark
+  // is kept only where the archive's checkpoint signature equals the live one,
+  // and cleared otherwise — the live sealer then seals the event as new.
+  const refs: BackupRecoveryReferences | null = (decrypted.metadata as any)?.recovery ?? null;
+  const report: RestoreRecoveryReport = {
+    archiveCarriesReferences: !!refs,
+    auditAnchors: { archived: 0, present: 0, missing: 0, different: 0, marksKept: 0, marksCleared: 0 },
+    hierarchy: { archived: refs?.tenantHierarchy ?? null, current: { parent: null, children: [] }, parentMatches: null, childrenMissing: [], written: false },
+    keyReferences: [],
+    warnings: [],
+  };
+  const archivedSig = new Map<number, string>((refs?.auditCheckpoints ?? []).map((c) => [Number(c.seq), String(c.signature)]));
+  const anchored = new Set<number>();
+  try {
+    const live = await liveCheckpointSignatures([...archivedSig.keys()]);
+    for (const [seq, sig] of archivedSig) {
+      const l = live.get(seq);
+      if (l === undefined) report.auditAnchors.missing++;
+      else if (l === sig) { report.auditAnchors.present++; anchored.add(seq); }
+      else report.auditAnchors.different++;
+    }
+  } catch (e: any) {
+    // Unknown anchors are treated as absent: clearing a mark costs a re-seal,
+    // keeping a wrong one costs a false tamper alarm.
+    report.warnings.push(`could not read the live audit checkpoints (${e?.message ?? String(e)}) — every restored audit event is re-sealed`);
+  }
+  report.auditAnchors.archived = archivedSig.size;
 
   for (const name of order) {
     const rows = decrypted.tables[name];
@@ -918,8 +1157,22 @@ export async function restoreSecureBackup(
     const dateCols = Object.entries(getTableColumns(table))
       .filter(([, col]) => (col as any).dataType === "date")
       .map(([key]) => key);
+    // Per row: was its seal mark kept or cleared (counted once the row is written).
+    const mark: Array<"kept" | "cleared" | null> = [];
     const scoped = rows.map((r: any) => {
       const row = hasTenantCol ? { ...r, tenantId } : { ...r };
+      // The exact (microsecond) created_at of an audit event — see the export.
+      const exact = (row as any)[EXACT_CREATED_AT];
+      delete (row as any)[EXACT_CREATED_AT];
+      if (name === "securityAuditEvents" && typeof exact === "string" && EXACT_TS_RE.test(exact)) {
+        (row as any).createdAt = sql`${exact}::timestamp`;
+      }
+      let m: "kept" | "cleared" | null = null;
+      if (name === "securityAuditEvents" && row.sealedSeq !== null && row.sealedSeq !== undefined) {
+        if (anchored.has(Number(row.sealedSeq))) m = "kept";
+        else { row.sealedSeq = null; m = "cleared"; }
+      }
+      mark.push(m);
       for (const dc of dateCols) {
         const v = (row as any)[dc];
         if (typeof v === "string" || typeof v === "number") {
@@ -937,6 +1190,10 @@ export async function restoreSecureBackup(
       // Collect the first couple of per-row errors per table for diagnosis;
       // don't spam the array with thousands of identical FK failures.
       if ((result.errors.filter(x => x.startsWith(name)).length) < 2) result.errors.push(`${name}: ${msg}`);
+    };
+    const countMark = (i: number) => {
+      if (mark[i] === "kept") report.auditAnchors.marksKept++;
+      else if (mark[i] === "cleared") report.auditAnchors.marksCleared++;
     };
     // Insert one row at a time so a single malformed row can't fail the batch;
     // volume here is bounded by the 100k per-table backup cap.
@@ -965,11 +1222,11 @@ export async function restoreSecureBackup(
             ...(hasTenantCol ? { setWhere: eq(tenantCol, tenantId) } : {}),
           }).returning({ id: idCol, inserted: sql<boolean>`(xmax = 0)` });
           if (ret.length === 0) { o.conflicted++; noteError(`id ${(row as any).id} is owned by another tenant — left untouched`); }
-          else if (ret[0].inserted === true || ret[0].inserted === "t") o.inserted++;
-          else o.updated++;
+          else if (ret[0].inserted === true || ret[0].inserted === "t") { o.inserted++; countMark(i); }
+          else { o.updated++; countMark(i); }
         } else {
           ret = await stmt.onConflictDoNothing().returning(idCol !== undefined ? { id: idCol } : undefined as any);
-          if (ret.length > 0) o.inserted++;
+          if (ret.length > 0) { o.inserted++; countMark(i); }
           else if (idCol !== undefined && hasTenantCol) {
             const owner = await db.select({ t: tenantCol }).from(table).where(eq(idCol, (row as any).id)).limit(1);
             if (owner.length > 0 && owner[0].t !== tenantId) { o.conflicted++; noteError(`id ${(row as any).id} is owned by another tenant — left untouched`); }
@@ -994,6 +1251,45 @@ export async function restoreSecureBackup(
   // number of rows written.
   const outcomes = Object.values(result.outcome);
   result.ok = outcomes.every((o) => o.failed === 0 && o.conflicted === 0 && o.foreign === 0);
+
+  // OPS-20 — compare what the archive references with the live deployment.
+  const a = report.auditAnchors;
+  if (!refs) {
+    report.warnings.push("this archive predates recovery references: no checkpoint signatures, hierarchy or key fingerprints to compare; restored audit events are re-sealed under the live chain");
+  } else if (a.missing + a.different > 0) {
+    report.warnings.push(`${a.missing + a.different} of ${a.archived} audit checkpoint(s) that sealed the archived events are not in this deployment (${a.missing} missing, ${a.different} replaced) — ${a.marksCleared} restored audit event(s) are re-sealed under the live chain and do not verify under their original signed history`);
+  }
+  try {
+    report.hierarchy.current = await readTenantHierarchy(tenantId);
+    const arch = refs?.tenantHierarchy;
+    if (arch) {
+      const cur = report.hierarchy.current;
+      report.hierarchy.parentMatches = JSON.stringify(arch.parent) === JSON.stringify(cur.parent);
+      const curChildren = new Set(cur.children.map((c) => c.tenantId));
+      report.hierarchy.childrenMissing = arch.children.map((c) => c.tenantId).filter((id) => !curChildren.has(id));
+      if (!report.hierarchy.parentMatches) {
+        report.warnings.push(`tenant hierarchy differs from the archive (archived parent: ${arch.parent?.parentTenantId ?? "none"}, current: ${cur.parent?.parentTenantId ?? "none"}) — restore does not change it; a superadmin re-applies it with PUT /api/tenant-hierarchy/${tenantId}/parent`);
+      }
+      if (report.hierarchy.childrenMissing.length) {
+        report.warnings.push(`child tenant link(s) in the archive are not in this deployment: ${report.hierarchy.childrenMissing.join(", ")} — restore does not change them`);
+      }
+    }
+  } catch (e: any) {
+    report.warnings.push(`could not read the current tenant hierarchy (${e?.message ?? String(e)})`);
+  }
+  if (refs?.keyReferences) {
+    const cur = await currentKeyReferences();
+    const ar = refs.keyReferences;
+    const cmp = (key: string, x: unknown, y: unknown, why: string) => {
+      const matches = x == null && y == null ? null : JSON.stringify(x) === JSON.stringify(y);
+      report.keyReferences.push({ key, archived: x ?? null, current: y ?? null, matches });
+      if (matches === false) report.warnings.push(`${key} differs from the one the archive was taken under — ${why}`);
+    };
+    cmp("FIELD_ENCRYPTION_KEY", ar.fieldEncryptionKey, cur.fieldEncryptionKey, "values this deployment field-encrypted under the old key (connector secrets, SSO and agent material) will not decrypt");
+    cmp("auditSigningKey", ar.auditSigningKey?.ref, cur.auditSigningKey.ref, "checkpoints signed under the old key do not verify here");
+    cmp("coldKeyring", ar.coldKeyring?.keyIds ?? null, cur.coldKeyring?.keyIds ?? null, "cold objects wrapped by a key id this deployment lacks cannot be read");
+  }
+  result.recovery = report;
   return result;
 }
 

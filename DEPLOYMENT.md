@@ -715,6 +715,19 @@ checkpoints that seal the audit trail (or the key that signs them), the tenant
 hierarchy, configuration outside that list, raw or cold logs, or any key
 material, and a backup missing a table fails rather than completing. Each
 archive and create response carries a `recoveryScope` manifest saying so.
+
+What a secure archive does carry towards recovery, and what restore does with
+it: the tenant's content opt-outs are restored with its rows. The signatures of
+the audit checkpoints that sealed its audit events are carried, and an event
+keeps its seal mark only where this deployment still holds that same signed
+checkpoint (the original history then verifies again); otherwise the mark is
+cleared and the live sealer re-seals the event, and the restore response's
+`recovery.warnings` says how many. The tenant's parent and child links are
+carried and compared but never written — moving a tenant is superadmin-only, so
+a superadmin re-applies them with `PUT /api/tenant-hierarchy/:id/parent`.
+Fingerprints (never the keys) of `FIELD_ENCRYPTION_KEY`, the audit signing key
+and the cold keyring ids are compared, and a mismatch is named in the
+response.
 Recovering the deployment needs everything below: the PostgreSQL dump, the
 `.env` (it holds `FIELD_ENCRYPTION_KEY`), `/etc/exsiem/cold-master.key` if
 present, the cold storage directory or bucket, and ClickHouse.
