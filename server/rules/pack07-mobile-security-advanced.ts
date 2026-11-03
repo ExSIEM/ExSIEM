@@ -17,7 +17,10 @@ export const RULES_PACK07: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. Play Integrity and SafetyNet state the verdict as a flag; the rule wanted the words root detection bypass.
-      { field: "message", operator: "regex", value: "(?i)(Magisk[^\\n]{0,40}(?:root|hide|denylist)|RootBeer[^\\n]{0,30}bypass|android[^\\n]{0,30}root[^\\n]{0,30}bypass|ctsProfileMatch[\\s:=\\\"]{1,4}false|basicIntegrity[\\s:=\\\"]{1,4}false|SafetyNet[^\\n]{0,40}(?:fail|false)|Play[\\s_]?Integrity[^\\n]{0,40}(?:fail|MEETS_NONE))" },
+      // DET-33: a FAILED integrity attestation is the control doing its job on an old or rooted device, not a
+      // bypass of it. Attestation results now count only beside evidence of manipulation (spoofing,
+      // hooking frameworks, root hiding).
+      { field: "message", operator: "regex", value: "(?i)(Magisk[^\\n]{0,40}(?:root|hide|denylist)|RootBeer[^\\n]{0,30}bypass|android[^\\n]{0,30}root[^\\n]{0,30}bypass|(?:SafetyNet|Play[\\s_]?Integrity|basicIntegrity|ctsProfileMatch)[^\\n]{0,120}(?:spoof|bypass|hook|Frida|Xposed|LSPosed|Shamiko|tamper)|(?:spoof|bypass|hook|Frida|Xposed|LSPosed|Shamiko)[^\\n]{0,120}(?:SafetyNet|Play[\\s_]?Integrity|basicIntegrity|ctsProfileMatch))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -105,7 +108,11 @@ export const RULES_PACK07: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. auditd states the watched path and the key the administrator named, exactly as the nginx rule now does.
-      { field: "message", operator: "regex", value: "(?i)(syslog[^\\n]{0,30}destination[^\\n]{0,20}chang|rsyslog[^\\n]{0,30}config[^\\n]{0,20}modif|syslog-ng[^\\n]{0,30}forward[^\\n]{0,20}chang|SIEM[^\\n]{0,20}agent[^\\n]{0,20}config[^\\n]{0,20}modif|(?:name|path)[\\s:=]{1,4}[^\\n]{0,3}/etc/(?:rsyslog|syslog-ng|nxlog)|log_forwarding_change|CONFIG_CHANGE[^\\n]{0,60}/etc/(?:rsyslog|syslog-ng))" },
+      // DET-29: an auditd PATH record naming /etc/rsyslog* is any access, `cat` included. It now needs a
+      // write: CREATE/DELETE nametype, an editor or writer as comm, or the change watch key.
+      // DET-29: an auditd PATH record naming /etc/rsyslog* is any access, `cat` included. It now needs a
+      // write: CREATE/DELETE nametype, an editor or writer as comm, or the change watch key.
+      { field: "message", operator: "regex", value: "(?i)(syslog[^\\n]{0,30}destination[^\\n]{0,20}chang|rsyslog[^\\n]{0,30}config[^\\n]{0,20}modif|syslog-ng[^\\n]{0,30}forward[^\\n]{0,20}chang|SIEM[^\\n]{0,20}agent[^\\n]{0,20}config[^\\n]{0,20}modif|(?:name|path)[\\s:=]{1,4}[^\\n]{0,3}/etc/(?:rsyslog|syslog-ng|nxlog)[^\\n]{0,200}(?:nametype=(?:CREATE|DELETE)|comm=\\\"?(?:vim?|nano|sed|tee|cp|mv)\\b)|(?:\\bvim?|\\bnano|sed\\s{1,4}-i|\\btee)[^\\n]{0,40}/etc/(?:rsyslog|syslog-ng|nxlog)|log_forwarding_change|CONFIG_CHANGE[^\\n]{0,60}/etc/(?:rsyslog|syslog-ng))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -916,7 +923,11 @@ export const RULES_PACK07: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. Trivy states `class: secret`, the rule id and the layer digest the secret was found in. It does not write `container image secret detect`.
-      { field: "message", operator: "regex", value: "(?i)(class[\\s:=\\\"]{1,4}[\\\"']?secret[^\\n]{0,120}layer[\\s_]sha256|secret[^\\n]{0,40}found[^\\n]{0,40}(?:container[\\s_])?image[\\s_]layer|trivy[^\\n]{0,120}(?:private[\\s_]key|AsymmetricPrivateKey|aws-access-key)|layer[\\s_]sha256[^\\n]{0,80}(?:id_rsa|\\.pem|credentials)|image[^\\n]{0,40}scan[^\\n]{0,60}secret[^\\n]{0,30}(?:found|detect)|grype[^\\n]{0,60}secret[^\\n]{0,30}match)" },
+      // DET-31: Trivy names its secret RULES (aws-access-key, private-key) in passing checks too. The rule
+      // name now needs a positive result beside it: found, detected, FAIL, or the layer it was found in.
+      // DET-31: Trivy names its secret RULES (aws-access-key, private-key) in passing checks too. The rule
+      // name now needs a positive result after it: found, detected, FAIL, or the layer it was found in.
+      { field: "message", operator: "regex", value: "(?i)(class[\\s:=\\\"]{1,4}[\\\"']?secret[^\\n]{0,120}layer[\\s_]sha256|secret[^\\n]{0,40}found[^\\n]{0,40}(?:container[\\s_])?image[\\s_]layer|trivy[^\\n]{0,200}(?:private[\\s_]key|AsymmetricPrivateKey|aws-access-key)[^\\n]{0,200}(?:found|detect|\\bFAIL|layer[\\s_]sha256)|layer[\\s_]sha256[^\\n]{0,80}(?:id_rsa|\\.pem|credentials)|image[^\\n]{0,40}scan[^\\n]{0,60}secret[^\\n]{0,30}(?:found|detect)|grype[^\\n]{0,60}secret[^\\n]{0,30}match)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1035,7 +1046,11 @@ export const RULES_PACK07: SeedRule[] = [
       // one needs an expected-repository reference set the product does not hold. What is
       // serviceable without one is the `:pull_request` context holding a deploy role: that
       // is a fork's workflow, and a fork's workflow has no business assuming it.
-      { field: "message", operator: "regex", value: "(?i)(AssumeRoleWithWebIdentity[^\\n]{0,220}:pull_request\\b|token\\.actions\\.githubusercontent\\.com[^\\n]{0,160}:pull_request\\b|sub[\\s:=\\\"]{1,4}[^\\n]{0,10}repo:[^\\n]{0,80}:pull_request\\b|workload[\\s_]identity[^\\n]{0,40}(?:federation|pool)[^\\n]{0,40}(?:abuse|unexpected|unauthori[sz])|SPIFFE[^\\n]{0,30}SVID[^\\n]{0,30}(?:abuse|misuse))" },
+      // DET-23: a pull_request job assuming a READ-ONLY test role through OIDC is the designed path. The
+      // pull_request subject now alerts with a production/deploy/admin/release/write role, or a fork.
+      // DET-23: a pull_request job assuming a READ-ONLY test role through OIDC is the designed path. The
+      // pull_request subject now alerts with a production/deploy/admin/release/write role, or a fork.
+      { field: "message", operator: "regex", value: "(?i)(AssumeRoleWithWebIdentity[^\\n]{0,300}role/[\\w+=,.@/-]{0,64}(?:prod|deploy|admin|release|write)[^\\n]{0,300}:pull_request\\b|:pull_request\\b[^\\n]{0,300}role(?:Arn)?\\W{1,4}[^\\s\\\"]{0,80}(?:prod|deploy|admin|release|write)|repo:[^\\n]{0,80}:pull_request\\b[^\\n]{0,200}\\bfork\\b|workload[\\s_]identity[^\\n]{0,40}(?:federation|pool)[^\\n]{0,40}(?:abuse|unexpected|unauthori[sz])|SPIFFE[^\\n]{0,30}SVID[^\\n]{0,30}(?:abuse|misuse))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1292,7 +1307,9 @@ export const RULES_PACK07: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. The obfuscation IS the concatenation operator between quoted fragments; the rule wanted the word obfuscated.
-      { field: "message", operator: "regex", value: "(?i)('[^'\\n]{1,24}'[\\s]{0,3}\\+[\\s]{0,3}'[^'\\n]{1,24}'[\\s]{0,3}\\+|\\[char\\][\\s]{0,2}\\d{2,3}[^\\n]{0,20}\\+|-join[^\\n]{0,40}\\[char\\]|powershell[^\\n]{0,60}concat[^\\n]{0,30}obfusc|invoke[^\\n]{0,20}expression[^\\n]{0,30}concat)" },
+      // DET-30: joining three string literals is ordinary PowerShell. The concatenation branch now needs the
+      // assembled text to reach an execution sink (IEX, & (...), Get-Command, Invoke-Command, base64 decode).
+      { field: "message", operator: "regex", value: "(?i)('[^'\\n]{1,24}'[\\s]{0,3}\\+[\\s]{0,3}'[^'\\n]{1,24}'[\\s]{0,3}\\+[^\\n]{0,240}(?:\\bIEX\\b|Invoke-Expression|&\\s{0,2}\\(|\\.\\s{0,2}\\(|Get-Command|Invoke-Command|FromBase64String|-EncodedCommand)|(?:\\bIEX\\b|Invoke-Expression|&\\s{0,2}\\()[^\\n]{0,120}'[^'\\n]{1,24}'[\\s]{0,3}\\+[\\s]{0,3}'[^'\\n]{1,24}'|\\[char\\][\\s]{0,2}\\d{2,3}[^\\n]{0,20}\\+|-join[^\\n]{0,40}\\[char\\]|powershell[^\\n]{0,60}concat[^\\n]{0,30}obfusc|invoke[^\\n]{0,20}expression[^\\n]{0,30}concat)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

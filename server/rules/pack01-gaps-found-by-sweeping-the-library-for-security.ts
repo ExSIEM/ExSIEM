@@ -1889,7 +1889,7 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "Unusually large database queries potentially indicating data exfiltration",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SELECT.*FROM|rows.returned|query.result).{0,200}(\\d{5,}\\s*rows|large.result)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bSELECT\\b[^\\n]{0,200}\\bFROM\\b|rows.returned|query.result).{0,200}(\\d{5,}\\s*rows|large.result)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 30,

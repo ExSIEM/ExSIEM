@@ -200,7 +200,9 @@ export const RULES_PACK08: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. Cisco writes the negated command — `no logging host 10.0.0.5` — and nothing else.
-      { field: "message", operator: "regex", value: "(?i)(network[^\\n]{0,20}device[^\\n]{0,20}syslog[^\\n]{0,20}stop|router[^\\n]{0,20}syslog[^\\n]{0,20}disabl|switch[^\\n]{0,20}logging[^\\n]{0,20}stop|\\bno[\\s_]logging[\\s_](?:host|trap|buffered|console)|\\bno[\\s_]logging\\b[^\\n]{0,20}\\d{1,3}\\.\\d{1,3})" },
+      // DET-28: `no logging console` / `no logging buffered` change only the device's LOCAL sinks; the
+      // remote syslog keeps flowing. Only host / trap / on (all logging) stop forwarding.
+      { field: "message", operator: "regex", value: "(?i)(network[^\\n]{0,20}device[^\\n]{0,20}syslog[^\\n]{0,20}stop|router[^\\n]{0,20}syslog[^\\n]{0,20}disabl|switch[^\\n]{0,20}logging[^\\n]{0,20}stop|\\bno[\\s_]logging[\\s_](?:host|trap|on)\\b|\\bno[\\s_]logging\\b[^\\n]{0,20}\\d{1,3}\\.\\d{1,3})" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -851,7 +853,10 @@ export const RULES_PACK08: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. Sysmon's own event 16 says 'Sysmon config state changed' — the rule required the word modify.
-      { field: "message", operator: "regex", value: "(?i)(sysmon[^\\n]{0,30}config[^\\n]{0,40}(?:modif|chang|updat|replac)|sysmon[^\\n]{0,20}-c\\b|sysmon[^\\n]{0,20}-u\\b|Sysmon[^\\n]{0,40}configuration[^\\n]{0,30}chang|sysmon[^\\n]{0,20}uninstall|Sysmon[^\\n]{0,20}config[^\\n]{0,20}state[^\\n]{0,20}chang)" },
+      // DET-27: Sysmon event 16 fires on EVERY configuration change, including the approved deployment of a
+      // stronger one. The rule now needs a weakening: uninstall, reset (-c --), a config loaded from a
+      // user-writable path or an empty one, or the driver/service stopped.
+      { field: "message", operator: "regex", value: "(?i)(sysmon[^\\n]{0,20}-u\\b|sysmon[^\\n]{0,20}uninstall|sysmon[^\\n]{0,20}-c\\s{1,4}--|sysmon[^\\n]{0,20}-c\\b[^\\n]{0,80}(?:\\\\Users\\\\Public\\\\|\\\\AppData\\\\|\\\\Temp\\\\|\\\\Downloads\\\\|/tmp/)|Sysmon[^\\n]{0,60}config[^\\n]{0,160}(?:\\\\Users\\\\Public\\\\|\\\\AppData\\\\|\\\\Temp\\\\|\\\\Downloads\\\\|/tmp/|empty|unauthori[sz]|reverted[\\s_]to[\\s_]default)|Sysmon[^\\n]{0,40}(?:driver|service)[^\\n]{0,30}(?:stop|unload))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1353,7 +1358,11 @@ export const RULES_PACK08: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. The broker states that the application segment was not matched and the user connected over a legacy protocol anyway.
-      { field: "message", operator: "regex", value: "(?i)(ZTNA[^\\n]{0,30}bypass[^\\n]{0,30}legacy|zero[^\\n]{0,10}trust[^\\n]{0,20}bypass[^\\n]{0,20}legacy|ZTNA[^\\n]{0,20}policy[^\\n]{0,20}legacy|zero-trust[^\\n]{0,20}evade|ZTNA[^\\n]{0,20}policy[^\\n]{0,20}circumvent|bypassed[^\\n]{0,30}ZTNA[^\\n]{0,40}polic|application[\\s_]segment[^\\n]{0,20}not[\\s_]matched)" },
+      // DET-36: an unmatched application segment that the policy DENIED is ZTNA working. The unmatched
+      // segment now counts only when the connection was allowed, connected or bypassed anyway.
+      // DET-36: an unmatched application segment that the policy DENIED is ZTNA working. The unmatched
+      // segment now counts only when the connection was allowed, connected or bypassed anyway.
+      { field: "message", operator: "regex", value: "(?i)(ZTNA[^\\n]{0,30}bypass[^\\n]{0,30}legacy|zero[^\\n]{0,10}trust[^\\n]{0,20}bypass[^\\n]{0,20}legacy|ZTNA[^\\n]{0,20}policy[^\\n]{0,20}legacy|zero-trust[^\\n]{0,20}evade|ZTNA[^\\n]{0,20}policy[^\\n]{0,20}circumvent|bypassed[^\\n]{0,30}ZTNA[^\\n]{0,40}polic|application[\\s_]segment[^\\n]{0,20}not[\\s_]matched[^\\n]{0,80}\\b(?:allowed|permitted|connected|forwarded|bypass)|\\b(?:allowed|permitted|connected|bypass)[^\\n]{0,120}application[\\s_]segment[^\\n]{0,20}not[\\s_]matched)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1902,7 +1911,9 @@ export const RULES_PACK08: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. UiPath writes `asset credential \"SAP_PROD_SVC\" retrieved by process ... outside its scheduled window`. The retrieval and the window are the finding; the rule wanted `credential steal`.
-      { field: "message", operator: "regex", value: "(?i)((?:UiPath|Automation[\\s_]Anywhere|Blue[\\s_]Prism|Power[\\s_]Automate)[^\\n]{0,160}credential[^\\n]{0,60}(?:retriev|access|read|unauth)|asset[\\s_]credential[^\\n]{0,80}retriev|\\bRobot\\b[^\\n]{0,60}credential[^\\n]{0,60}(?:retriev|outside)|credential[^\\n]{0,60}outside[^\\n]{0,30}(?:its[\\s_])?schedul|RPA[^\\n]{0,40}credential[^\\n]{0,30}(?:store|vault)[^\\n]{0,30}access)" },
+      // DET-16: a scheduled robot reading its own asset credential is how RPA works. Retrieval alone no
+      // longer reads as theft; it needs the anomaly: unauthorised, outside the schedule, unusual, bulk, denied.
+      { field: "message", operator: "regex", value: "(?i)((?:UiPath|Automation[\\s_]Anywhere|Blue[\\s_]Prism|Power[\\s_]Automate|\\bRobot\\b|\\bRPA\\b)[^\\n]{0,200}credential[^\\n]{0,120}(?:unauthori[sz]|outside[^\\n]{0,20}schedul|unusual|unexpected|anomal|bulk|denied)|credential[^\\n]{0,60}outside[^\\n]{0,30}(?:its[\\s_])?schedul|RPA[^\\n]{0,40}credential[^\\n]{0,30}(?:store|vault)[^\\n]{0,30}access[^\\n]{0,60}(?:unauthori[sz]|unusual|unexpected|denied))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

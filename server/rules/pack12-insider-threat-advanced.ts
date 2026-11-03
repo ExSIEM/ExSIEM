@@ -1671,7 +1671,9 @@ export const RULES_PACK12: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. Windows states the tombstone DN — `CN=svc_backup\0ADEL:...,CN=Deleted Objects` — and the isDeleted attribute being cleared. Nothing writes `AD recycle bin recover account`.
-      { field: "message", operator: "regex", value: "(?i)(Restore-ADObject|CN=Deleted[\\s_]Objects[^\\n]{0,120}isDeleted|isDeleted[^\\n]{0,80}(?:Value[\\s_]Deleted|deleted[\\s_]value)|\\bDEL:[0-9a-f]{8}[^\\n]{0,120}Deleted[\\s_]Objects|msDS-DeletedObjectLifetime|AD[^\\n]{0,20}Recycle[^\\n]{0,20}Bin[^\\n]{0,40}restor)" },
+      // DET-22: listing CN=Deleted Objects (isDeleted=TRUE) is a read. Recovery is the isDeleted value being
+      // cleared (5136 Value Deleted) or Restore-ADObject; the bare DN/DEL: enumeration branches were removed.
+      { field: "message", operator: "regex", value: "(?i)(Restore-ADObject|isDeleted[^\\n]{0,80}(?:Value[\\s_]Deleted|deleted[\\s_]value)|msDS-DeletedObjectLifetime|AD[^\\n]{0,20}Recycle[^\\n]{0,20}Bin[^\\n]{0,40}restor|(?:5136|object[\\s_]was[\\s_]modified|restor)[^\\n]{0,240}CN=Deleted[\\s_]Objects[^\\n]{0,120}isDeleted)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

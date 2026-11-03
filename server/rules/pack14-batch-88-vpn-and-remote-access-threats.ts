@@ -139,7 +139,13 @@ export const RULES_PACK14: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. The WIPS writes `EAPOL 4-way handshake captured ... monitor mode detected`, and the PMKID variant writes PMKID retrieval. This rule owns BOTH now; `WPA3/WPA2 PMKID Attack Attempt` is withdrawn into it.
-      { field: "message", operator: "regex", value: "(?i)(EAPOL[^\\n]{0,40}handshake[^\\n]{0,30}captur|4[\\s-]?way[^\\n]{0,20}handshake[^\\n]{0,30}(?:captur|sniff)|handshake[^\\n]{0,30}captur[^\\n]{0,40}monitor[\\s_]mode|\\bPMKID\\b[^\\n]{0,60}(?:retriev|captur|request|attack)|hcxdumptool|hcxpcaptool|airodump|\\bwpa\\b[^\\n]{0,30}crack[^\\n]{0,20}detect|hashcat[^\\n]{0,30}\\b2250[02]\\b)" },
+      // DET-34: an EAPOL capture by an authorised diagnostic trace is a capture, not an attack. The
+      // handshake branches now need the attacker context: unassociated/rogue/unknown station, monitor mode,
+      // deauthentication, or an unauthorised sensor.
+      // DET-34: an EAPOL capture by an authorised diagnostic trace is a capture, not an attack. The
+      // handshake branches now need the attacker context: unassociated/rogue/unknown station, monitor mode,
+      // deauthentication, or an unauthorised sensor.
+      { field: "message", operator: "regex", value: "(?i)((?:EAPOL[^\\n]{0,40}|4[\\s-]?way[^\\n]{0,20})handshake[^\\n]{0,30}(?:captur|sniff)[^\\n]{0,200}(?:unassociated|unauthori[sz]|rogue|monitor[\\s_]mode|deauth|unknown[\\s_](?:station|client|sensor))|deauth[^\\n]{0,120}(?:EAPOL|handshake)|\\bPMKID\\b[^\\n]{0,60}(?:retriev|captur|request|attack)|hcxdumptool|hcxpcaptool|airodump|\\bwpa\\b[^\\n]{0,30}crack[^\\n]{0,20}detect|hashcat[^\\n]{0,30}\\b2250[02]\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -263,8 +269,13 @@ export const RULES_PACK14: SeedRule[] = [
       // decimal point. Four words came across from the retired rule: anomaly
       // and tamper as outcomes, level as a dosing target, and control alongside
       // SCADA and HMI, because "treatment plant control" is how an operator
-      // writes it.
-      { field: "message", operator: "regex", value: "(?i)((chlorine|fluoride|caustic|\\bNaOH\\b|hypochlorite|dosing)[^\\n]{0,50}(setpoint|dose|rate|level)[^\\n]{0,60}(unauthori[sz]|outside|exceed|out[\\s_-]?of[\\s_-]?range|unexpected|abnormal|tamper|(?<![.\\d])[1-9]\\d{1,2}(\\.\\d)?\\s?(ppm|mg/L))|(unauthori[sz]ed|out[\\s_-]?of[\\s_-]?range)[^\\n]{0,40}(chlorine|dosing)|(water|treatment|WTP)[^\\n]{0,40}(SCADA|HMI|PLC|control)[^\\n]{0,40}(unauthori[sz]|remote[\\s_-]?session|anomal|tamper|attack)|(TeamViewer|AnyDesk|VNC|RDP)[^\\n]{0,40}(HMI|SCADA|operator))" },
+      // writes it. The gaps were then narrowed (24/40/32 instead of 50/60/40;
+      // EXSIEM-110-R07): the 16% headroom gate measured this pattern at 17% of
+      // its literal budget on a slower host, and every scan window is paid once
+      // per candidate start position. A chemical and its setpoint/dose/rate sit
+      // within a few words of each other in every real line above, and they
+      // all still match (tests/r07-two-shipped-patterns-keep-their-headroom-on-a-slow-host.test.ts).
+      { field: "message", operator: "regex", value: "(?i)((chlorine|fluoride|caustic|\\bNaOH\\b|hypochlorite|dosing)[^\\n]{0,24}(setpoint|dose|rate|level)[^\\n]{0,40}(unauthori[sz]|outside|exceed|out[\\s_-]?of[\\s_-]?range|unexpected|abnormal|tamper|(?<![.\\d])[1-9]\\d{1,2}(\\.\\d)?\\s?(ppm|mg/L))|(unauthori[sz]ed|out[\\s_-]?of[\\s_-]?range)[^\\n]{0,32}(chlorine|dosing)|(water|treatment|WTP)[^\\n]{0,32}(SCADA|HMI|PLC|control)[^\\n]{0,32}(unauthori[sz]|remote[\\s_-]?session|anomal|tamper|attack)|(TeamViewer|AnyDesk|VNC|RDP)[^\\n]{0,32}(HMI|SCADA|operator))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
