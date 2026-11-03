@@ -1504,7 +1504,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 95. Correlation-rule regex eval must cap input length (ReDoS on ingest) ─────
 {
   const rp = stripComments(read("server/realtimePipeline.ts"));
-  ok(/regexTest\(cond\.regex, fieldValue\.length > 4096 \? fieldValue\.slice\(0, 4096\)/.test(rp),
+  ok(/regexTest\(cond\.regex, (?:fieldValue|subject)\.length > 4096 \? (?:fieldValue|subject)\.slice\(0, 4096\)/.test(rp),
     "realtimePipeline.ts: rule regex eval must cap the field value to 4 KB (backstop for patterns the prefilter can't analyse)");
   // The cap ALONE is not sufficient — unanchored degree-2 shapes are O(n³), so even a
   // 4 KB input costs ~11 s. Both eval paths must go through the required-literal
@@ -5624,10 +5624,11 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/referenceSetCache\.get\(tenantId\)\?\.get\(setNameLower\)/.test(rp) &&
      /members\.size > REFSET_COUNT_INLINE_CAP\) return sql``/.test(rp),
     "realtimePipeline reference-set count must resolve members from the per-tenant cache with a size-capped count-all fallback (never-miss)");
-  // The threshold count is now computed by the in-memory evaluator, which resolves
-  // reference-set membership against the LOG's tenant (not an SQL-inlined set count).
-  ok(/referenceSetHas\(String\(\(log as any\)\.tenantId \?\? ""\)/.test(rp),
-    "realtimePipeline: reference-set membership is resolved in-memory against the log's tenant (evaluateCondition)");
+  // The threshold count is computed in memory (not an SQL-inlined set count), and
+  // since DET-08 by the SAME reference-set policy as the trigger: exclusions read
+  // the rule owner's set, memberships widen to the executing tenant's.
+  ok(/referenceSetMember\(ownerTenant, \(log as any\)\.tenantId,/.test(rp),
+    "realtimePipeline: reference-set membership is resolved in-memory by the owner/executing-tenant policy shared with compileRule (evaluateCondition, DET-08)");
 }
 
 // ── 379. Warm→cold cutover must be atomic (ref insert + source delete in one tx) ─
@@ -6472,8 +6473,8 @@ function goCaseWords(src: string, probe: string): string[] {
   // Reads the set that was actually COMPILED, not the raw query result. V89-003
   // drops rules whose regex the safety gate refused, so a refresh returning only
   // unusable rules must not latch the node ready on rules it is not running.
-  ok(/if \(usableRules\.length > 0\) rulesReady = true;/.test(rp),
-    "realtimePipeline.ts must latch rulesReady once ≥1 USABLE rule is loaded — F-001");
+  ok(/if \(usableRules\.length > 0(?: && readyLatchAllowed\(\))?\) rulesReady = true;/.test(rp),
+    "realtimePipeline.ts must latch rulesReady once ≥1 USABLE rule is loaded (and, at boot, the shipped library is settled — R04) — F-001");
   ok(/compiledRules = usableRules;/.test(rp),
     "…and the compiled set the latch refers to is the one the engine evaluates — F-001 / V89-003");
   const idx = stripComments(read("server/index.ts"));
