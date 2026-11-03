@@ -27,6 +27,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { eq, sql } from "drizzle-orm";
@@ -162,7 +163,13 @@ console.log("\n── 4. hits from another process count toward the same key ─
 {
   const ip = "203.0.113.9";
   const here = dirname(fileURLToPath(import.meta.url));
-  const out = execFileSync(process.execPath, [join(here, "..", "node_modules", ".bin", "tsx"), join(here, "fixtures", "streaming-threshold-child.ts"), ruleA.id, TENANT, ip, "3", "5", String(WINDOW_MS)],
+  // tsx's real entry file, resolved through the package — NOT node_modules/.bin/tsx.
+  // Under pnpm that .bin entry is a POSIX shell shim, and `node <shim>` dies on its
+  // first line of shell ("SyntaxError: missing ) after argument list"), so this
+  // section crashed before the child ever touched the database. Same fix as
+  // tests/egress-proxy.test.ts; the package entry is the same file on npm and pnpm.
+  const tsxCli = createRequire(import.meta.url).resolve("tsx/cli");
+  const out = execFileSync(process.execPath, [tsxCli, join(here, "fixtures", "streaming-threshold-child.ts"), ruleA.id, TENANT, ip, "3", "5", String(WINDOW_MS)],
     { env: process.env, encoding: "utf8", timeout: 120_000 }).trim().split("\n").pop() ?? "{}";
   const child = JSON.parse(out);
   ok(child.buckets === 1 && child.fired === 0 && child.lost === 0, `the other process wrote 3 hits for ${ip} and, at 3 of 5, fired nothing (${out})`);
