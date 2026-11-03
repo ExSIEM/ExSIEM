@@ -6,7 +6,7 @@
 // buffer, which the Go userland (main.go) drains and re-emits as the KTEL
 // NDJSON contract that the agent's exsiem-ktelemetry.js consumer already reads.
 //
-// DESIGN: attaches to up to five STABLE kernel tracepoints —
+// DESIGN: attaches to STABLE kernel tracepoints —
 //   * sched/sched_process_exec   (fires on every successful execve, the #1 EDR
 //     primitive; gives the new filename + pid)
 //   * sock/inet_sock_set_state   (fires on TCP state changes; we keep the
@@ -15,8 +15,9 @@
 //   * sched/sched_process_exit   (process death; completes exec→exit lineage)
 //   * syscalls/sys_enter_ptrace  (one process attaching to another = the Linux
 //     credential-theft primitive, T1003)
-//   * syscalls/sys_enter_setuid  (a process changing its uid = privilege
-//     change, T1548)
+//   * syscalls/sys_{enter,exit}_{setuid,setreuid,setresuid} (a process
+//     changing its uid = privilege change, T1548; entry remembers the request,
+//     exit reports the kernel's verdict)
 //   * signal/signal_generate     (one process sending a terminate/stop signal
 //     to another = killing a security tool T1562.001 / stopping a service T1489)
 // The sched/sock/signal probes are regular tracepoints (present everywhere
@@ -42,15 +43,17 @@ char LICENSE[] SEC("license") = "GPL";
 #define KTEL_PTRACE 4
 #define KTEL_SETUID 5
 #define KTEL_SIGNAL 6
+#define KTEL_SETUID_RESULT 7
 
 struct ktel_event {
-    __u32 kind;      // KTEL_EXEC | KTEL_CONNECT | KTEL_EXIT | KTEL_PTRACE | KTEL_SETUID | KTEL_SIGNAL
+    __u32 kind;      // KTEL_EXEC | KTEL_CONNECT | KTEL_EXIT | KTEL_PTRACE | KTEL_SETUID | KTEL_SIGNAL | KTEL_SETUID_RESULT
     __u32 pid;       // tgid (sender/current task pid)
     __u32 uid;
     __u32 rport;     // connect: remote port; ptrace/signal: target pid; setuid: new uid; else 0
-    __u32 family;    // connect: 4|6; signal: signal number; else 0
+    __u32 family;    // connect: 4|6; signal: signal number; setuid result: (s32) syscall return; else 0
     __u8  comm[16];  // current (sender) task comm
-    __u8  arg[ARGSZ];// exec: filename; connect: raw remote-address bytes; signal: target comm; else empty
+    __u8  arg[ARGSZ];// exec: filename; connect: raw remote-address bytes; signal: target comm;
+                     // setuid result: u32 sc, ruid, euid, suid, uid-after; else empty
 };
 
 struct {
@@ -218,12 +221,139 @@ int ktel_ptrace(struct sys_enter_ptrace_ctx *ctx)
     return 0;
 }
 
-// ── sys_enter_setuid ────────────────────────────────────────────────────────
-// A process ASKING to change its uid (privilege change, T1548). Syscall ENTRY
-// tracepoint: it fires before the kernel decides, so it cannot tell a granted
-// setuid from a refused one (EPERM). `uid` is the caller's uid at the time,
-// `rport` the uid requested; userland labels the event an attempt with an
-// unobserved result (main.go decode, 2.1402.0 AGT-15).
+// ── setuid / setreuid / setresuid: entry + exit ─────────────────────────────
+// A process changing its uid (privilege change, T1548). The syscall ENTRY
+// tracepoint fires before the kernel decides, so on its own it cannot tell a
+// granted setuid(0) from a refused one (EPERM) — 2.1402.0 AGT-15. So the entry
+// probes only REMEMBER the request, keyed by the calling thread (the full
+// pid_tgid: a syscall's enter and exit always run on the same thread), and the
+// matching sys_exit_* probe emits one KTEL_SETUID_RESULT carrying the kernel's
+// return value and the caller's real uid after the call.
+//
+// If the exit tracepoints cannot be attached, userland falls back to the
+// attempt-only ktel_setuid program below, whose events say "result not
+// observed" — never a guessed outcome.
+//
+// A thread that never reaches the exit tracepoint (killed mid-syscall) leaves
+// its entry behind; the map is an LRU so such leftovers age out instead of
+// filling it, and a later call on the same tid overwrites its slot.
+
+#define KTEL_SC_SETUID    1
+#define KTEL_SC_SETRESUID 2
+#define KTEL_SC_SETREUID  3
+
+struct setuid_req {
+    __u32 sc;       // KTEL_SC_*
+    __u32 olduid;   // caller's real uid at entry
+    __u32 ruid;     // requested (setuid: the uid; setre*/setres*: (u32)-1 = unchanged)
+    __u32 euid;
+    __u32 suid;
+};
+
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 16384);
+    __type(key, __u64);               // pid_tgid of the calling thread
+    __type(value, struct setuid_req);
+} setuid_pending SEC(".maps");
+
+// events/syscalls/sys_enter_{setuid,setreuid,setresuid}/format: each argument
+// occupies an 8-byte slot from offset 16.
+struct sys_enter_uid3_ctx {
+    __u64 _unused;
+    __s32 syscall_nr;
+    __s32 _pad;
+    __s64 a0;        // @16  setuid: uid   | setreuid/setresuid: ruid
+    __s64 a1;        // @24                  setreuid/setresuid: euid
+    __s64 a2;        // @32                  setresuid: suid
+};
+
+// events/syscalls/sys_exit_*/format: long ret @16.
+struct sys_exit_ctx {
+    __u64 _unused;
+    __s32 syscall_nr;
+    __s32 _pad;
+    __s64 ret;       // @16
+};
+
+static __always_inline int remember_setuid(__u32 sc, __u32 ruid, __u32 euid, __u32 suid)
+{
+    __u64 tid = bpf_get_current_pid_tgid();
+    struct setuid_req r = {};
+    r.sc = sc;
+    r.olduid = bpf_get_current_uid_gid() & 0xffffffff;
+    r.ruid = ruid;
+    r.euid = euid;
+    r.suid = suid;
+    bpf_map_update_elem(&setuid_pending, &tid, &r, BPF_ANY);
+    return 0;
+}
+
+SEC("tracepoint/syscalls/sys_enter_setuid")
+int ktel_setuid_enter(struct sys_enter_uid3_ctx *ctx)
+{
+    __u32 u = (__u32)ctx->a0;
+    return remember_setuid(KTEL_SC_SETUID, u, u, u);
+}
+
+SEC("tracepoint/syscalls/sys_enter_setreuid")
+int ktel_setreuid_enter(struct sys_enter_uid3_ctx *ctx)
+{
+    return remember_setuid(KTEL_SC_SETREUID, (__u32)ctx->a0, (__u32)ctx->a1, (__u32)-1);
+}
+
+SEC("tracepoint/syscalls/sys_enter_setresuid")
+int ktel_setresuid_enter(struct sys_enter_uid3_ctx *ctx)
+{
+    return remember_setuid(KTEL_SC_SETRESUID, (__u32)ctx->a0, (__u32)ctx->a1, (__u32)ctx->a2);
+}
+
+// The one exit handler, shared by all three exit tracepoints: an exit with no
+// remembered entry (the probes were attached mid-call, or the entry aged out)
+// emits nothing rather than an event with an invented request.
+static __always_inline int report_setuid(struct sys_exit_ctx *ctx)
+{
+    __u64 tid = bpf_get_current_pid_tgid();
+    struct setuid_req *r = bpf_map_lookup_elem(&setuid_pending, &tid);
+    if (!r)
+        return 0;
+    struct setuid_req req = *r;
+    bpf_map_delete_elem(&setuid_pending, &tid);
+
+    struct ktel_event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+    if (!e)
+        return 0;
+    e->kind = KTEL_SETUID_RESULT;
+    e->pid = tid >> 32;
+    e->uid = req.olduid;                         // who asked
+    e->rport = req.sc == KTEL_SC_SETUID ? req.ruid : req.euid; // the uid asked for
+    e->family = (__u32)(__s32)ctx->ret;          // 0 = granted, -errno = refused
+    bpf_get_current_comm(&e->comm, sizeof(e->comm));
+    __builtin_memset(&e->arg, 0, sizeof(e->arg));
+    __u32 after = bpf_get_current_uid_gid() & 0xffffffff;
+    __builtin_memcpy(&e->arg[0], &req.sc, 4);
+    __builtin_memcpy(&e->arg[4], &req.ruid, 4);
+    __builtin_memcpy(&e->arg[8], &req.euid, 4);
+    __builtin_memcpy(&e->arg[12], &req.suid, 4);
+    __builtin_memcpy(&e->arg[16], &after, 4);    // real uid once the kernel returned
+    bpf_ringbuf_submit(e, 0);
+    return 0;
+}
+
+SEC("tracepoint/syscalls/sys_exit_setuid")
+int ktel_setuid_exit(struct sys_exit_ctx *ctx) { return report_setuid(ctx); }
+
+SEC("tracepoint/syscalls/sys_exit_setreuid")
+int ktel_setreuid_exit(struct sys_exit_ctx *ctx) { return report_setuid(ctx); }
+
+SEC("tracepoint/syscalls/sys_exit_setresuid")
+int ktel_setresuid_exit(struct sys_exit_ctx *ctx) { return report_setuid(ctx); }
+
+// ── sys_enter_setuid, attempt only (fallback) ──────────────────────────────
+// Attached ONLY when the sys_exit_* tracepoints are unavailable. It fires
+// before the kernel decides, so `uid` is the caller's uid at the time, `rport`
+// the uid requested, and userland labels the event an attempt with an
+// unobserved result.
 struct sys_enter_setuid_ctx {
     __u64 _unused;
     __s32 syscall_nr;

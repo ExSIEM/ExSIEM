@@ -41,6 +41,25 @@ func TestEmbeddedBPFObjectCarriesEveryAttachedProgram(t *testing.T) {
 			t.Errorf("%s is %v, want a tracepoint program", m[1], p.Type)
 		}
 	}
+	// AGT-15: the setuid family is attached as enter/exit PAIRS (attachPair),
+	// each half a tracepoint program in the syscalls section it is named for,
+	// sharing the per-thread pending map; the entry-only ktel_setuid stays as
+	// the fallback for hosts without the exit tracepoints.
+	for _, sc := range []string{"setuid", "setreuid", "setresuid"} {
+		for _, half := range []string{"enter", "exit"} {
+			name := "ktel_" + sc + "_" + half
+			p := spec.Programs[name]
+			if p == nil || p.Type != ebpf.TracePoint || p.SectionName != "tracepoint/syscalls/sys_"+half+"_"+sc {
+				t.Errorf("%s: want a tracepoint program in tracepoint/syscalls/sys_%s_%s, got %+v", name, half, sc, p)
+			}
+		}
+		if !regexp.MustCompile(`"setuid", "setreuid", "setresuid"`).Match(src) {
+			t.Errorf("main.go no longer attaches the setuid enter/exit pairs")
+		}
+	}
+	if m := spec.Maps["setuid_pending"]; m == nil || m.Type != ebpf.LRUHash || m.KeySize != 8 {
+		t.Fatalf("the object carries no per-thread (u64-keyed LRU) setuid_pending map: %+v", spec.Maps["setuid_pending"])
+	}
 	if m := spec.Maps["events"]; m == nil || m.Type != ebpf.RingBuf {
 		t.Fatalf("the object carries no ring buffer named events: %+v", spec.Maps["events"])
 	}

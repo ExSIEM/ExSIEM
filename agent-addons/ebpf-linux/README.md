@@ -22,7 +22,7 @@ six stable kernel tracepoints and streams events over a BPF ring buffer:
 | `sched:sched_process_exit` | process death (completes exec→exit lineage) | `exit` | — |
 | `signal:signal_generate` | one process sending a terminate/stop signal to another (kill a security tool / stop a service) | `kill` | T1562.001 / T1489 |
 | `syscalls:sys_enter_ptrace` | a process attaching to/reading another (Linux cred-theft primitive) | `ptrace` | T1003 |
-| `syscalls:sys_enter_setuid` | a process **asking** to change its uid (privilege change). The probe fires at syscall entry, before the kernel decides, so the line carries `attempt: true`, `result: "unobserved"`, the caller's `olduid` and the requested `newuid` — a refused `setuid(0)` is not reported as a granted one | `setuid` | T1548 |
+| `syscalls:sys_enter_*` + `sys_exit_*` for `setuid`, `setreuid`, `setresuid` | a process changing its uid (privilege change). The entry probe remembers the request per thread; the matching exit probe reports the kernel's verdict: `result: "success"` or `"failed"` with `errno`/`errnoname` (EPERM for a refused `setuid(0)`), plus `syscall`, the caller's `olduid`, the requested `newuid` (and `reqruid`/`reqeuid`/`reqsuid` for setre*/setres*, -1 = unchanged) and `uidafter`. Each enter/exit pair attaches both-or-neither; only if no pair attaches does the entry-only fallback run, whose lines say `attempt: true`, `result: "unobserved"` | `setuid` | T1548 |
 
 The first four are **regular tracepoints** (present on every Linux ≥ 5.8). The
 last two are **syscall tracepoints**; on hosts that don't expose the `syscalls`

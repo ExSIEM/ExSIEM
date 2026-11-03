@@ -69,7 +69,17 @@ const (
 	ktelPtrace  = 4
 	ktelSetuid  = 5
 	ktelSignal  = 6
+	// ktelSetuidResult is one setuid/setreuid/setresuid the kernel has
+	// answered: the entry probe remembered the request per thread and the exit
+	// probe reports it with the syscall's return value (AGT-15).
+	ktelSetuidResult = 7
 )
+
+// The syscall a ktelSetuidResult reports (arg[0:4], KTEL_SC_* in the C).
+var setuidSyscalls = map[uint32]string{1: "setuid", 2: "setresuid", 3: "setreuid"}
+
+// errnoNames covers what setuid-family calls return (EPERM, EAGAIN, EINVAL).
+var errnoNames = map[int]string{1: "EPERM", 11: "EAGAIN", 22: "EINVAL"}
 
 // KTEL NDJSON line — matches the contract exsiem-ktelemetry.js consumes.
 type ktelLine struct {
@@ -89,14 +99,22 @@ type ktelLine struct {
 	Target    int    `json:"target,omitempty"` // ptrace/signal: target pid
 	// setuid: the uid REQUESTED (a pointer so setuid(0) — the case that matters —
 	// is emitted as 0 rather than dropped by omitempty), the caller's uid when it
-	// asked, and what is known of the outcome. The probe is sys_enter_setuid: it
-	// fires BEFORE the kernel decides, so a refused setuid (EPERM) and a granted
-	// one look the same here. The line says so — attempt:true, result
-	// "unobserved" — instead of reading as a completed change (2.1402.0 AGT-15).
+	// asked, and the outcome. With the sys_exit_* probes attached the outcome is
+	// the kernel's own return value: result "success" or "failed" with errno
+	// (and the real uid after the call). Only on a host where the exit
+	// tracepoints cannot attach does the entry-only fallback emit attempt:true,
+	// result "unobserved" — never a guessed outcome (2.1402.0 AGT-15).
 	Newuid     *int   `json:"newuid,omitempty"`
 	Olduid     *int   `json:"olduid,omitempty"`
 	Attempt    bool   `json:"attempt,omitempty"`
 	Result     string `json:"result,omitempty"`
+	Errno      *int   `json:"errno,omitempty"`
+	ErrnoName  string `json:"errnoname,omitempty"`
+	Syscall    string `json:"syscall,omitempty"`
+	Reqruid    *int   `json:"reqruid,omitempty"` // setreuid/setresuid: -1 = leave unchanged
+	Reqeuid    *int   `json:"reqeuid,omitempty"`
+	Reqsuid    *int   `json:"reqsuid,omitempty"`
+	Uidafter   *int   `json:"uidafter,omitempty"`   // caller's real uid once the kernel returned
 	Signal     int    `json:"signal,omitempty"`     // signal: signal number
 	TargetComm string `json:"targetcomm,omitempty"` // signal: target task comm
 	Source     string `json:"source,omitempty"`
@@ -248,6 +266,42 @@ func decode(ev ktelEvent) (ktelLine, bool) {
 			Newuid: &newuid, Olduid: &olduid, Attempt: true, Result: "unobserved",
 			User: resolveUser(ev.Uid),
 		}, true
+	case ktelSetuidResult:
+		sc, known := setuidSyscalls[binary.LittleEndian.Uint32(ev.Arg[0:4])]
+		if !known {
+			return ktelLine{}, false
+		}
+		u32 := func(off int) *int { v := int(int32(binary.LittleEndian.Uint32(ev.Arg[off : off+4]))); return &v }
+		newuid, olduid := int(int32(ev.Rport)), int(ev.Uid)
+		ret := int(int32(ev.Family))
+		l := ktelLine{
+			T: "setuid", Pid: int(ev.Pid), Comm: comm, Process: comm, Syscall: sc,
+			Newuid: &newuid, Olduid: &olduid, Uidafter: u32(16),
+			User: resolveUser(ev.Uid),
+		}
+		if sc != "setuid" {
+			l.Reqruid, l.Reqeuid = u32(4), u32(8)
+			if sc == "setresuid" {
+				l.Reqsuid = u32(12)
+			}
+			// newuid is the effective uid asked for; when that is left
+			// unchanged (-1), the first uid the call does ask for.
+			for _, p := range []*int{l.Reqeuid, l.Reqruid, l.Reqsuid} {
+				if newuid != -1 {
+					break
+				}
+				if p != nil {
+					newuid = *p
+				}
+			}
+		}
+		if ret == 0 {
+			l.Result = "success"
+		} else {
+			e := -ret
+			l.Result, l.Errno, l.ErrnoName = "failed", &e, errnoNames[e]
+		}
+		return l, true
 	case ktelSignal:
 		return ktelLine{
 			T: "kill", Pid: int(ev.Pid), Comm: comm, Process: comm,
@@ -329,12 +383,45 @@ func run() error {
 		links = append(links, l)
 		attached = append(attached, group+":"+tp)
 	}
+	// attachPair attaches a syscalls enter/exit pair, or neither (returns 1/0).
+	attachPair := func(enterProg, enterTp, exitProg, exitTp string) int {
+		pe, px := coll.Programs[enterProg], coll.Programs[exitProg]
+		if pe == nil || px == nil {
+			skipped = append(skipped, "syscalls:"+enterTp+"+"+exitTp+"(no prog)")
+			return 0
+		}
+		lx, err := link.Tracepoint("syscalls", exitTp, px, nil)
+		if err != nil {
+			skipped = append(skipped, fmt.Sprintf("syscalls:%s(%v)", exitTp, err))
+			return 0
+		}
+		le, err := link.Tracepoint("syscalls", enterTp, pe, nil)
+		if err != nil {
+			lx.Close()
+			skipped = append(skipped, fmt.Sprintf("syscalls:%s(%v)", enterTp, err))
+			return 0
+		}
+		links = append(links, lx, le)
+		attached = append(attached, "syscalls:"+enterTp+"+"+exitTp)
+		return 1
+	}
 	attach("ktel_exec", "sched", "sched_process_exec")    // T1059 exec
 	attach("ktel_connect", "sock", "inet_sock_set_state") // T1071 connect
 	attach("ktel_exit", "sched", "sched_process_exit")    // lineage exit
 	attach("ktel_ptrace", "syscalls", "sys_enter_ptrace") // T1003 credential access
-	attach("ktel_setuid", "syscalls", "sys_enter_setuid") // T1548 priv change
-	attach("ktel_signal", "signal", "signal_generate")    // T1562.001/T1489 kill
+	// T1548 privilege change. Entry probes remember each request per thread;
+	// the exit probes report the kernel's verdict. Both halves or neither: an
+	// entry without its exit would only fill the pending map, and an exit
+	// without its entry has nothing to report. If no pair attaches, fall back
+	// to the entry-only program, whose lines say the result was not observed.
+	pairs := 0
+	for _, sc := range []string{"setuid", "setreuid", "setresuid"} {
+		pairs += attachPair("ktel_"+sc+"_enter", "sys_enter_"+sc, "ktel_"+sc+"_exit", "sys_exit_"+sc)
+	}
+	if pairs == 0 {
+		attach("ktel_setuid", "syscalls", "sys_enter_setuid") // attempt-only fallback
+	}
+	attach("ktel_signal", "signal", "signal_generate") // T1562.001/T1489 kill
 	if len(attached) == 0 {
 		return fmt.Errorf("no tracepoints could be attached; last errors: %v", skipped)
 	}
