@@ -218,7 +218,8 @@ class KafkaService {
       kLog.info("Created Kafka topics", { topics: toCreate.map(t => t.topic), replicationFactor: repl.replicationFactor, minInsyncReplicas: repl.minInsyncReplicas });
     }
     // Existing topics are not altered (a partition reassignment is an operator
-    // decision), but one below the target is said out loud.
+    // decision), but one below the target is said out loud, with the explicit
+    // operator path that raises it (tools/kafka-raise-replication.ts, OPS-19).
     const already = Object.values(TOPICS).filter((t) => existing.has(t));
     if (already.length > 0) {
       try {
@@ -226,7 +227,7 @@ class KafkaService {
         for (const t of meta.topics) {
           const rf = Math.min(...t.partitions.map((p: any) => (p.replicas ?? []).length || 1));
           if (rf < repl.replicationFactor) {
-            kLog.warn(`Kafka topic ${t.name} has replication factor ${rf}, below the target ${repl.replicationFactor} — reassign its partitions to make it survive a broker loss`);
+            kLog.warn(`Kafka topic ${t.name} has replication factor ${rf}, below the target ${repl.replicationFactor} — it does not survive a broker loss until its partitions are reassigned; plan that with \`npx tsx tools/kafka-raise-replication.ts\` and start it with --apply (never automatic)`);
           }
         }
       } catch (err: any) {
