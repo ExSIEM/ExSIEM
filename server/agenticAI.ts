@@ -49,6 +49,8 @@ import {
 // ONE authorization entry point: it decides revocation AND capability together,
 // so a caller cannot consult one and forget the other.
 import { authorizeAgentAction } from "./aiAgentRevocation";
+import { dispatchContainment, recordContainmentLease, findLiveAgentForHost } from "./containmentDispatch";
+import { askAgent } from "./agentQueryPacks";
 import { findOrCreateOffenseByTitle } from "./offenseTitleStitch";
 
 /**
@@ -420,13 +422,80 @@ reg({
   },
 });
 
+// Who acted, for the audit reason on everything the two host tools touch.
+function investigatorActor(ctx: InvestigationContext): string {
+  return ctx.agentRun ? `AI investigator run ${ctx.agentRun.runId}` : "AI investigator";
+}
+
 reg({
-  name: "isolate_host", description: "Request host isolation",
-  parameters: "hostname: string, reason: string", sideEffect: true,
+  name: "isolate_host",
+  description: "Isolate a host from the network through its endpoint agent or an EDR connector — a real containment, held on a lease that lifts itself unless a human extends it",
+  parameters: "hostname: string, reason: string, minutes?: number (how long the isolation holds before it lifts itself; default 60, min 5, max 1440)",
+  sideEffect: true,
   execute: async (params, ctx) => {
     const t0 = Date.now();
-    await db.insert(alerts).values({ tenantId: ctx.tenantId, title: `Host Isolation: ${params.hostname}`, description: `AI: ${params.reason}`, severity: "critical", status: "new", category: "intrusion" } as any);
-    return { actionName: "isolate_host", success: true, duration: Date.now() - t0, summary: `Isolation requested for ${params.hostname}`, data: { hostname: params.hostname } };
+    const hostname = String(params.hostname ?? "").trim();
+    const reason = String(params.reason ?? "").trim();
+    const fail = (summary: string) => ({ actionName: "isolate_host", success: false, duration: Date.now() - t0, summary, data: { hostname, effected: false } });
+    if (!hostname) return fail("No hostname given");
+    if (reason.length < 3) return fail("A reason (min 3 chars) is required for audit");
+    const minutes = Math.min(Math.max(Math.round(Number(params.minutes)) || 60, 5), 1440);
+    const fullReason = `${investigatorActor(ctx)}: ${reason}`.slice(0, 2000);
+    // The same effector as the SOAR isolate_host step: the covering agent first,
+    // then an EDR connector; protected targets (the SIEM host, critical assets,
+    // SOAR_PROTECTED_TARGETS) are refused there. Until 2026-11-03 this action
+    // only wrote an alert titled "Host Isolation" and isolated nothing.
+    const iso = await dispatchContainment(ctx.tenantId, "isolate_host", hostname, { reason: fullReason, requestedBy: ctx.userId ?? null });
+    const expiresAt = new Date(Date.now() + minutes * 60_000);
+    if (iso.effected) {
+      await recordContainmentLease({ tenantId: ctx.tenantId, verb: "isolate_host", target: hostname, via: iso.via, connectorId: iso.connectorId ?? null, reason: fullReason, expiresAt });
+    }
+    await db.insert(alerts).values({
+      tenantId: ctx.tenantId,
+      title: iso.effected ? `Host Isolation: ${hostname}` : `Host Isolation NOT enforced: ${hostname}`,
+      description: iso.effected
+        ? `${fullReason} — isolated via ${iso.via} (${iso.detail}); lifts itself at ${expiresAt.toISOString()} unless a human extends it`
+        : `${fullReason} — NOT enforced: ${iso.detail}. Needs a human.`,
+      severity: "critical", status: "new", category: "intrusion",
+    } as any);
+    return {
+      actionName: "isolate_host", success: iso.effected, duration: Date.now() - t0,
+      summary: iso.effected
+        ? `Host ${hostname} isolated via ${iso.via}; the isolation lifts itself in ${minutes} min unless a human extends it`
+        : `Isolation of ${hostname} NOT enforced: ${iso.detail} (recorded as a critical alert for a human)`,
+      data: { hostname, effected: iso.effected, via: iso.via, detail: iso.detail, agentActionId: iso.agentActionId ?? null, leaseMinutes: iso.effected ? minutes : null, expiresAt: iso.effected ? expiresAt.toISOString() : null },
+    };
+  },
+});
+
+reg({
+  name: "agent_live_query",
+  description: "Ask a host a live question through its endpoint agent — running processes, network connections, listening ports, local users, kernel modules, an installed package, a service's status, a file's hash — and read the answer",
+  parameters: "hostname: string, queryType: string (processes | connections | listening_ports | users | kernel_modules | installed_package | service_status | file | find_file), params?: object (parameters of the question: name for installed_package and service_status, path for file, dir and namePattern for find_file), waitSecs?: number (how long to wait for the answer; default 30, max 120), reason: string",
+  sideEffect: true,
+  execute: async (params, ctx) => {
+    const t0 = Date.now();
+    const hostname = String(params.hostname ?? "").trim();
+    const reason = String(params.reason ?? "").trim();
+    const queryType = String(params.queryType ?? "").trim();
+    const fail = (summary: string) => ({ actionName: "agent_live_query", success: false, duration: Date.now() - t0, summary, data: { hostname, queryType } });
+    if (!hostname) return fail("No hostname given");
+    if (reason.length < 3) return fail("A reason (min 3 chars) is required for audit");
+    const agent = await findLiveAgentForHost(ctx.tenantId, hostname);
+    if (!agent) return fail(`No live agent covers ${hostname} (active, heartbeat within 5 min)`);
+    const r = await askAgent({
+      tenantId: ctx.tenantId, agentId: agent.id, queryType, params: params.params && typeof params.params === "object" ? params.params : {},
+      reason: `${investigatorActor(ctx)}: ${reason}`.slice(0, 2000), requestedBy: ctx.userId ?? null,
+      waitSecs: Math.min(Math.max(Number(params.waitSecs) || 30, 0), 120),
+    });
+    if (!r.ok) return fail(`Live query refused: ${r.message}`);
+    return {
+      actionName: "agent_live_query", success: true, duration: Date.now() - t0,
+      summary: r.answered
+        ? `${hostname} answered ${queryType}: ${r.rowCount} rows (${r.status})`
+        : `${queryType} dispatched to ${hostname} (batch ${r.batchId}); the answer had not arrived within the wait — it lands on the Fleet Query page`,
+      data: { hostname, agentId: agent.id, batchId: r.batchId, queryType, answered: r.answered, status: r.status, rowCount: r.rowCount, rows: r.rows },
+    };
   },
 });
 

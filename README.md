@@ -9256,11 +9256,16 @@ provider-specific tool-calling API and runs on a small local model.
 The tools are the AI investigator's actions. `"tools": "read_only"` (the
 default) offers every action that cannot change the world; `"all"` adds the
 side-effecting ones the step **grants**; a list is an allowlist. A grant
-(`block_ip`, `isolate_host`, `create_ticket`, `run_playbook`,
+(`block_ip`, `isolate_host`, `agent_live_query`, `create_ticket`, `run_playbook`,
 `draft_response_playbook`) is honoured only inside a playbook that **requires
 approval**, so a human approved the run that lets an agent act; in any other
 playbook the grants are refused, recorded in the output, and the agent runs
-read-only. Each run is an agent instance in the
+read-only. A granted `isolate_host` is a real containment — the host's agent or
+an EDR connector, protected targets refused — held on a lease (60 minutes by
+default, 24 hours at most) that lifts itself unless a human extends it, and
+`agent_live_query` asks the host a question through its agent (processes,
+connections, listening ports, a file's hash …) and reads the answer into the
+run. Each run is an agent instance in the
 [Agent Identity Service](docs/AGENT_IDENTITY_SERVICE.md): an Ed25519 key pair
 generated at spawn, every side-effecting call signed, attested and verified
 against the policy in force and the principal's recent behaviour, every allow and

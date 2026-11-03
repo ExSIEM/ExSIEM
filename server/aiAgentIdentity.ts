@@ -70,6 +70,7 @@ export const SIDE_EFFECT_CAPABILITIES = [
   "create_ticket",
   "run_playbook",
   "draft_response_playbook",
+  "agent_live_query",
 ] as const;
 export type SideEffectCapability = (typeof SIDE_EFFECT_CAPABILITIES)[number];
 
@@ -88,6 +89,10 @@ const CAPABILITY_MIN_ROLE: Record<SideEffectCapability, "analyst" | "admin"> = {
   // saved disabled, ai-generated tagged, containment steps forced to require
   // approval, and a human must enable it. Same blast radius as create_ticket.
   draft_response_playbook: "analyst",
+  // Asking a host a live question reads privileged state off an endpoint
+  // (process list, connections, files) through the same channel the Fleet Query
+  // page uses — admin there, admin here.
+  agent_live_query: "admin",
 };
 
 const ROLE_RANK: Record<string, number> = {

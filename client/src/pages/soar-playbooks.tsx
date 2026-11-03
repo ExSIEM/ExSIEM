@@ -958,7 +958,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                   <div className="space-y-2">
                     <Label className="text-xs text-muted-foreground">Grant the agent the power to</Label>
                     <div className="grid grid-cols-1 gap-1 text-sm">
-                      {["create_ticket", "draft_response_playbook", "block_ip", "isolate_host", "run_playbook"].map((cap) => {
+                      {["create_ticket", "draft_response_playbook", "block_ip", "isolate_host", "agent_live_query", "run_playbook"].map((cap) => {
                         const current: string[] = Array.isArray(selectedStep.actionConfig?.grant) ? (selectedStep.actionConfig.grant as string[]) : [];
                         const on = current.includes(cap);
                         return (

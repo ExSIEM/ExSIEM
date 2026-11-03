@@ -45,7 +45,7 @@ function isAllowedSoarUrl(raw: string): Promise<boolean> {
  */
 
 import { db } from "./db";
-import { soarPlaybooks, soarPlaybookSteps, soarPlaybookExecutions, alerts, offenses, agentQueries } from "@shared/schema";
+import { soarPlaybooks, soarPlaybookSteps, soarPlaybookExecutions, alerts, offenses } from "@shared/schema";
 import { eq, and, ne, desc, sql, asc, inArray } from "drizzle-orm";
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendNotificationToAllIntegrations, isSensitiveHeaderName } from "./integrationService";
 import { createTicketForCase } from "./ticketSync";
@@ -776,31 +776,22 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         const aqAgent = await findLiveAgentForHost(context.tenantId, String(aqHost));
         if (!aqAgent) throw new Error(`No live agent covers ${aqHost} for agent_query (active, heartbeat within 5 min)`);
         const aqParams = config.params && typeof config.params === "object" ? config.params : {};
-        // Lazy on purpose: agentQueryPacks imports routes.ts, routes.ts imports this
-        // engine, and a static import here closes a cycle that makes esbuild wrap
-        // routes.ts in a lazy initializer — the boot deadlock
+        // Lazy on purpose: agentQueryPacks is wired by routes.ts, routes.ts imports
+        // this engine, and a static import here would close a cycle that makes
+        // esbuild wrap routes.ts in a lazy initializer — the boot deadlock
         // tests/routes-is-never-imported-dynamically.test.ts pins.
-        const { fanOutAgentQuery } = await import("./agentQueryPacks");
-        const aq = await fanOutAgentQuery({
-          tenantId: context.tenantId, queryType: config.queryType, params: aqParams, target: { mode: "agents", agentIds: [aqAgent.id] },
-          reason: config.reason || `SOAR playbook "${context.playbookName}" agent_query`, requestedBy: null,
+        const { askAgent } = await import("./agentQueryPacks");
+        const aq = await askAgent({
+          tenantId: context.tenantId, agentId: aqAgent.id, queryType: config.queryType, params: aqParams,
+          reason: config.reason || `SOAR playbook "${context.playbookName}" agent_query`, requestedBy: null, waitSecs: config.waitSecs,
         });
         if (!aq.ok) throw new Error(`agent_query not dispatched: ${aq.message}`);
-        const waitSecs = Math.min(Math.max(Number(config.waitSecs) || 0, 0), 300);
-        let answer: any = null;
-        const aqDeadline = Date.now() + waitSecs * 1000;
-        while (waitSecs > 0 && Date.now() < aqDeadline) {
-          const [q] = await db.select().from(agentQueries).where(and(eq(agentQueries.queryBatchId, aq.batchId), eq(agentQueries.agentId, aqAgent.id))).limit(1);
-          if (q && (q.status === "completed" || q.status === "failed" || q.status === "expired")) { answer = q; break; }
-          await new Promise((r) => setTimeout(r, 2000));
-        }
-        const aqRows = Array.isArray(answer?.result?.rows) ? answer.result.rows.slice(0, 200) : [];
         output = {
-          action: answer ? "agent_query_answered" : "agent_query_dispatched",
+          action: aq.answered ? "agent_query_answered" : "agent_query_dispatched",
           host: aqHost, agentId: aqAgent.id, batchId: aq.batchId, queryType: config.queryType,
-          status: answer?.status ?? "pending", rowCount: answer?.rowCount ?? aqRows.length, rows: aqRows,
-          message: answer
-            ? `${aqHost} answered ${config.queryType}: ${answer.rowCount ?? aqRows.length} rows (${answer.status})`
+          status: aq.status, rowCount: aq.rowCount, rows: aq.rows,
+          message: aq.answered
+            ? `${aqHost} answered ${config.queryType}: ${aq.rowCount} rows (${aq.status})`
             : `${config.queryType} dispatched to ${aqHost} (batch ${aq.batchId}); the answer lands on the Fleet Query page`,
         };
         break;

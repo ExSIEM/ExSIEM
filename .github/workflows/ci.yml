@@ -4052,6 +4052,9 @@ jobs:
       - name: SOAR host steps — kill_process and agent_query reach the triggering host through its agent, signed and audited, protected targets refused
         run: npx tsx tests/soar-host-steps-kill-process-and-agent-query.test.ts
         timeout-minutes: 10
+      - name: The AI investigator can act on the host — isolate_host is a leased, real containment and agent_live_query reads the host, both under the grant, gateway and MCP controls
+        run: npx tsx tests/ai-investigator-acts-on-the-host.test.ts
+        timeout-minutes: 10
 
   # ── The container install path must actually build and migrate (F-001) ──────
   # THE OTHER JOB THAT WAS MISSING, and the one that would have caught F-001.

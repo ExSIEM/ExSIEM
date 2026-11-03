@@ -30,7 +30,7 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "./db";
 import { storage } from "./storage";
-import { AGENT_QUERY_TYPES, agentQueryPacks, agentQueryPackSnapshots, type AgentQuery, type AgentQueryPack } from "@shared/schema";
+import { AGENT_QUERY_TYPES, agentQueries, agentQueryPacks, agentQueryPackSnapshots, type AgentQuery, type AgentQueryPack } from "@shared/schema";
 import { computeQuerySignature, validateQuery } from "./liveQuery";
 import { isClusterLeader } from "./leaderElection";
 import { createChildLogger } from "./logger";
@@ -144,6 +144,32 @@ export async function fanOutAgentQuery(opts: {
   } as any);
   stats.batches++;
   return { ok: true, batchId: batch.id, totalTargets: targets.length };
+}
+
+/**
+ * Ask ONE agent a live question and, optionally, wait for its answer. The SOAR
+ * agent_query step and the AI investigator's agent_live_query tool share it:
+ * the same signed dispatch as the Fleet Query page (fanOutAgentQuery, so the
+ * reason is audited), then a bounded poll of the answer (at most 300 s).
+ */
+export async function askAgent(opts: {
+  tenantId: string; agentId: string; queryType: unknown; params?: unknown; reason: string; requestedBy?: string | null; waitSecs?: unknown;
+}): Promise<{ ok: false; status: number; message: string } | { ok: true; batchId: string; answered: boolean; status: string; rowCount: number; rows: Record<string, unknown>[] }> {
+  const r = await fanOutAgentQuery({
+    tenantId: opts.tenantId, queryType: opts.queryType, params: opts.params ?? {}, target: { mode: "agents", agentIds: [opts.agentId] },
+    reason: opts.reason, requestedBy: opts.requestedBy ?? null,
+  });
+  if (!r.ok) return r;
+  const waitSecs = Math.min(Math.max(Number(opts.waitSecs) || 0, 0), 300);
+  const deadline = Date.now() + waitSecs * 1000;
+  let answer: AgentQuery | null = null;
+  while (waitSecs > 0 && Date.now() < deadline) {
+    const [q] = await db.select().from(agentQueries).where(and(eq(agentQueries.queryBatchId, r.batchId), eq(agentQueries.agentId, opts.agentId))).limit(1);
+    if (q && (q.status === "completed" || q.status === "failed" || q.status === "expired")) { answer = q; break; }
+    await new Promise((res) => setTimeout(res, 2000));
+  }
+  const rows = Array.isArray((answer?.result as any)?.rows) ? ((answer!.result as any).rows as Record<string, unknown>[]).slice(0, 200) : [];
+  return { ok: true, batchId: r.batchId, answered: !!answer, status: answer?.status ?? "pending", rowCount: answer?.rowCount ?? rows.length, rows };
 }
 
 // ── Packs ────────────────────────────────────────────────────────────────────
