@@ -296,6 +296,12 @@ To receive on the standard syslog port 514 on Ubuntu, either:
 
 Eager flush triggers when any lane reaches **50% of max size**.
 
+**Parse/score chunking before the writer:**
+
+| Variable | Default | Description |
+|---|---|---|
+| `INGEST_PARSE_CHUNK` | `50` | Events parsed and scored per burst before the worker yields to its event loop (`setImmediate`). Applies to `/api/logs/ingest` **and** the shared ingest pipeline every other receiver uses (agents, HEC, OTLP, Beats, Fluent Bit, OCSF import, file watch). Without the yield a large batch ran entirely in the microtask queue and health checks, sessions and dashboards on that worker stalled until it finished. Larger values trade that responsiveness for slightly less scheduling overhead; a malformed value or `0` falls back to `50`, a negative one clamps to `1`. |
+
 **Scaling the batch writer for 500K+ EPS:**
 - Ensure `DB_POOL_MAX` is at least 20 (4 flush threads × 5 concurrent batches)
 - On multi-socket systems, run multiple ExSIEM instances behind a load balancer, each with its own connection pool
