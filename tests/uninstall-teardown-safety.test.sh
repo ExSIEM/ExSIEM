@@ -252,6 +252,14 @@ out=$(run_u 'INSTALL_DIR="'"$dbn"'"; DB_NAME=explicit_db; DB_NAME_EXPLICIT=true;
 check "an explicit --db-name still wins (got $out)" test "$out" = "explicit_db/siem_owner"
 check "a database node's tree carries ownership evidence" run_u "is_exsiem_install_dir '$dbn'"
 
+echo "── paired with install.sh --db-host: a remote database is not dropped here ──"
+: > "$WORK/sudo.log"
+stub sudo 'echo "sudo $*" >> "'"$WORK"'/sudo.log"; exit 0'
+out=$(run_u 'DETECTED_DATABASE_URL="postgresql://u:p@db.remote:5432/exsiem_db"; DB_NAME=exsiem_db; DB_USER=u; KEEP_DATA=false; remove_database' 2>&1)
+check "remove_database touches no local database when DATABASE_URL is remote" \
+    bash -c '! grep -q "dropdb\|psql" "$1" && grep -q "not on this host" <<< "$2"' _ "$WORK/sudo.log" "$out"
+rm -f "$BIN/sudo"
+
 echo ""
 echo "═══════════════════════════════════════════════════"
 echo "  Uninstall teardown safety: $PASS passed, $FAIL failed"

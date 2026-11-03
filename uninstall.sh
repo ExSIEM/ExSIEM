@@ -1419,6 +1419,14 @@ _is_protected_role() {
     case "${1,,}" in ""|postgres|root) return 0 ;; *) return 1 ;; esac
 }
 
+# Does the installed .env point at a database on another host?
+db_is_remote() {
+    [[ -n "$DETECTED_DATABASE_URL" ]] || return 1
+    _parse_pg_url "$DETECTED_DATABASE_URL"
+    case "${PGURL_HOST:-localhost}" in localhost|127.0.0.1|::1|/*) return 1 ;; esac
+    return 0
+}
+
 # Remove database
 remove_database() {
     if [[ "$KEEP_DATA" == true ]]; then
@@ -1428,7 +1436,17 @@ remove_database() {
     fi
     
     print_step "Removing database..."
-    
+
+    # A manager or ingest node installed against a REMOTE database (install.sh
+    # --db-host) owns no database here: dropping a local namesake would destroy
+    # something that is not this installation's. The remote one is the database
+    # node's to remove (uninstall.sh on that host).
+    if db_is_remote; then
+        print_info "The database is on ${PGURL_HOST}:${PGURL_PORT:-5432} (DATABASE_URL), not on this host — nothing dropped here. Remove it with uninstall.sh on the database node."
+        log_message "SUCCESS" "Database removal skipped (remote database)"
+        return 0
+    fi
+
     if command -v psql &>/dev/null; then
         # Drop database (fixed-string match; never a protected/empty name)
         if _is_protected_db_name "$DB_NAME"; then
@@ -2104,7 +2122,7 @@ verify_removal() {
 
     # Database (only if we were supposed to remove it, and it wasn't a
     # protected name we deliberately refused to drop)
-    if [[ "$KEEP_DATA" == false ]] && command -v psql &>/dev/null && ! _is_protected_db_name "$DB_NAME"; then
+    if [[ "$KEEP_DATA" == false ]] && command -v psql &>/dev/null && ! _is_protected_db_name "$DB_NAME" && ! db_is_remote; then
         check_removed "PostgreSQL database ($DB_NAME)" _still_database "$DB_NAME"
     fi
 
