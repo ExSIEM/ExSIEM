@@ -6326,7 +6326,9 @@ function goCaseWords(src: string, probe: string): string[] {
 {
   const rt = stripComments(readRouteSource());
   // IngestableLog carries an optional caller-assigned id, and processIngestedLogs honors it.
-  ok(/const logId = log\.id \?\? randomUUID\(\);/.test(rt),
+  // Audit 110 ING-18: without a caller id the row id is the event's own
+  // (stableEventIds), not a fresh randomUUID per attempt — the caller id wins either way.
+  ok(/const logId = log\.id \?\? stableIds\[idx\];/.test(rt),
     "routes.ts: processIngestedLogs must honor a caller-assigned log id (log.id ?? randomUUID) — F-002");
   ok(/detectionEntries\.push\(\{[\s\S]*?logId: preLogId/.test(rt),
     "routes.ts: agent detection entries must carry the pre-minted persisted log id — F-002");
@@ -7699,7 +7701,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // selects the tenant's concrete parser bucket from it, and passing undefined
   // silently bypassed every tenant-scoped custom parser on live ingest
   // (B47-P1-01 — see tests/live-gate-tenant-custom-parser.test.ts).
-  ok(/parsed = parseLogLine\(text, tenantId, `\$\{tenantId \?\? ""\}/.test(lg),
+  ok(/parsed = (?:opts\?\.preParsed \?\? )?parseLogLine\(text, tenantId, `\$\{tenantId \?\? ""\}/.test(lg),
     "logGate: gateLog must pass tenantId AND the tenant+source key to parseLogLine");
   ok(/parserAffinity: getParserAffinityStats\(\)/.test(lg),
     "logGate: getGateStats must expose the parser-affinity counters");
@@ -11564,7 +11566,10 @@ function goCaseWords(src: string, probe: string): string[] {
     `…and every identity field flows through them (${ipSites} IP sites, ${userSites} user sites)`);
   // A colon-bearing value is returned only as 8 full groups or a `::`-compressed
   // form; a 6-group MAC is neither and falls through to `return undefined`.
-  ok(/if \(bare\.includes\(":"\)\) \{\s*if \(\/\^\(\[0-9a-fA-F\]\{1,4\}:\)\{7\}\[0-9a-fA-F\]\{1,4\}\$\/\.test\(bare\)\) return s;\s*if \(bare\.includes\("::"\) && \/\^\[0-9a-fA-F:\]\+\$\/\.test\(bare\)[\s\S]{0,400}?\}\s*return undefined;\s*\}/.test(lp),
+  // Audit 110 ING-07: safeIp now delegates to the standard grammar
+  // (lib/ipAddress addressOrCidr → net.isIP), which refuses a MAC outright;
+  // tests/ingest-transport-parity.test.ts executes it on one.
+  ok(/return addressOrCidr\(s\);/.test(lp) && /isIP\(s\) !== 0/.test(readFileSync(join(ROOT, "server/lib/ipAddress.ts"), "utf8")),
     "…with MACs explicitly rejected (Zeek dhcp.log put one in destinationIp)");
 
   // Zeek TSV logs do not share one column layout; a positional read of dhcp /

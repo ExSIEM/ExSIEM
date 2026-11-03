@@ -66,7 +66,10 @@ async function main() {
     ok(env.message === "PAN-OS THREAT: something" && env.source === "pan:threat",
       "a HEC envelope keeps its Splunk semantics (event → message, sourcetype → source)");
     ok(env.timestamp.getTime() === 1735689600 * 1000, "HEC epoch-seconds time is honoured");
-    ok(env.sourceIp === "10.0.0.9", "an IP-shaped HEC host becomes sourceIp");
+    // Audit 110 ING-06: the envelope `host` is the EMITTER, not the event's
+    // network peer — it is host identity in the document, never sourceIp.
+    ok(env.sourceIp === undefined && (env.normalizedPayload as any)?.host?.ip?.[0] === "10.0.0.9",
+      "an IP-shaped HEC host is the emitter's host.ip, not the event's sourceIp");
 
     // The case the old receiver answered 400 "Invalid data format" for: a
     // Panorama HTTP server profile's JSON payload has no `event` wrapper.

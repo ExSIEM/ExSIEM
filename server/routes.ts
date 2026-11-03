@@ -1,6 +1,6 @@
 import type { Express } from "express";
 import { customCssProblem } from "./brandingCss";
-import { fluentbitRecordsToLogs } from "./fluentbitIngest";
+import { fluentbitRecordsToLogs, FluentbitRecordBudgetError } from "./fluentbitIngest";
 import { localStoragePathProblem, localBucketDir, localDirectoryProblem, probeLocalDirectory, coldStorageRoot, localBucketsRoot } from "./lib/localStoragePath";
 import {
   resolveInstallerBaseUrl,
@@ -162,7 +162,9 @@ import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
 import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis } from './aiService';
 import { isOverBudget as aiIsOverBudget, recordUsage as aiRecordUsage, estimateTokens as aiEstimateTokens, getBudgetStatus as aiGetBudgetStatus } from './aiTokenBudget';
-import { gateLog, getGateStats, invalidateTenantRuleCache } from './logGate';
+import { gateLog, getGateStats, invalidateTenantRuleCache, releaseDedupReservation, type DedupReservation } from './logGate';
+import { stableEventIds, stableIdMinter } from './lib/ingestEventId';
+import { normalizeLevel } from './parsers/common';
 import { getParserHealthStats } from './parserHealth';
 import { getSourceRateStats } from './sourceRateLimiter';
 import { discoverFromLogs } from './assetDiscovery';
@@ -218,7 +220,7 @@ import { cachedIngestLookup } from './ingestAuthCache';
 import { toOcsf, fromOcsf, isOcsfEvent, OCSF_VERSION } from './ocsf';
 import { otlpLogsToEntries, countOtlpLogRecords, otlpMetricsToEntries, countOtlpMetricDataPoints, otlpTracesToEntries, countOtlpSpans, detectCollectorDistro, attrsToObject } from './otlpIngest';
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from './otlpProtobuf';
-import { sendOtlpAck } from './lib/ingestAckContract';
+import { sendOtlpAck, INGEST_BUSY_RETRY_AFTER_SECONDS } from './lib/ingestAckContract';
 import { startOtlpGrpcServer } from './otlpGrpc';
 import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig, ensureTenantSamlStrategy } from './samlAuth';
 import { refuseIfMfaPolicyUnavailable } from './sessionAssurance';
@@ -1393,6 +1395,9 @@ async function resolveIngestTenant(req: any): Promise<string | null> {
   return r && "tenantId" in r ? r.tenantId : null;
 }
 
+/** Events per microtask burst in processIngestedLogs before a setImmediate yield (ING-13). */
+const INGEST_PIPELINE_CHUNK = Math.max(1, parseInt(process.env.INGEST_PARSE_CHUNK ?? "50", 10) || 50);
+
 export interface IngestableLog {
   timestamp: Date; source: string; level: "error" | "warn" | "info" | "debug";
   category: string; message: string; rawPayload: any;
@@ -1480,7 +1485,18 @@ export async function processIngestedLogs(
   let accepted = 0, dropped = 0, policyDropped = 0, backpressureDropped = 0;
   const kafkaBatch: import('./kafkaClient').RawLogMessage[] = [];
   const queueRows: any[] = [];
-  await Promise.all(logs.map(async (log) => {
+  // Dedup windows the gate opened for rows queued for the durable insert: if
+  // that insert throws, nothing in this call was retained, so every one is
+  // closed again before the error propagates (audit 110 ING-01).
+  const queueReservations: DedupReservation[] = [];
+  // Dedup windows of rows the gate has passed but the writer has not yet
+  // accepted — closed if anything throws before it does.
+  const inFlight = new Set<DedupReservation>();
+  // A retried event keeps its id (audit 110 ING-18): derived from the event,
+  // so a whole-batch re-send lands on the rows the first attempt stored and the
+  // writer's ON CONFLICT (id) collapses it. lib/ingestEventId.ts states the scope.
+  const stableIds = stableEventIds(logs, { tenantId, ingestSource, sourceAgentId });
+  const processOne = async (log: IngestableLog, idx: number) => {
     // A file_watch line comes from a file the operator picked by hand; the gate's
     // security-score heuristic is for firehose sources deciding what to keep. See
     // GateOptions.curated — noise patterns, tenant rules, dedup and the hard EPS
@@ -1488,6 +1504,7 @@ export async function processIngestedLogs(
     const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId,
       ingestSource === "file_watch" ? { curated: true } : undefined);
     if (gate.action === 'drop') { dropped++; policyDropped++; return; }
+    if (gate.dedupReservation) inFlight.add(gate.dedupReservation);
     accepted++;
     // F-003: for an agent-relayed syslog line, prefer the canonical syslog parse
     // (computed from the PRI-intact raw line, matching the direct listener) over
@@ -1505,11 +1522,15 @@ export async function processIngestedLogs(
       originalMessage: (gate.message && log.message && gate.message !== log.message) ? log.message : undefined };
     // One stable UUID per log, shared by the row we insert (PG + ClickHouse) AND
     // the AI classifier, so the classifier's ClickHouse enrichment update targets
-    // this exact row. The old synthetic `batchId + "-" + accepted` id was never a
-    // UUID and never matched a stored row, so enrichment was a silent no-op.
-    // Honor a caller-assigned id (F-002): the agent-detection path pre-mints the
-    // UUID so its promoted alert/offense can reference this exact stored row.
-    const logId = log.id ?? randomUUID();
+    // this exact row. Honor a caller-assigned id (F-002): the agent-detection
+    // path pre-mints the id so its promoted alert/offense can reference this
+    // exact stored row. Otherwise the id is the event's own (ING-18, above).
+    const logId = log.id ?? stableIds[idx];
+    // A converter can hand over a finite-but-unrepresentable time (OTLP
+    // timeUnixNano 1e100 → Invalid Date). The writer repairs ITS copy, but the
+    // Kafka publish below read the original and threw RangeError after the row
+    // was already enqueued — an error answered for a retained event (ING-19).
+    const timestamp = log.timestamp instanceof Date && !Number.isNaN(log.timestamp.getTime()) ? log.timestamp : new Date();
     // Ingest D4 (docs/EXNORM.md): the record's own typed fields win their
     // columns, the parser fills what the record left empty, the two documents
     // merge leaf by leaf, the sender's address is a fallback, and an
@@ -1521,7 +1542,7 @@ export async function processIngestedLogs(
     const cols = receivedRowColumns(log, gate);
     const entry = {
       id: logId,
-      tenantId, source: log.source, timestamp: log.timestamp,
+      tenantId, source: log.source, timestamp,
       ...cols,
       sourceAgentType: ingestSource,
       // Preserve the enrolled agent UUID end to end (per-log override wins, else
@@ -1533,24 +1554,55 @@ export async function processIngestedLogs(
     };
     if (useQueue) {
       queueRows.push(entry);
+      if (gate.dedupReservation) { inFlight.delete(gate.dedupReservation); queueReservations.push(gate.dedupReservation); }
     } else if (!batchLogWriter.enqueue(entry as any)) {
       // Ingest lane saturated and the durable spool is off — the event was NOT
       // held. Count it as dropped (not accepted) so the caller (OTLP/HTTP) can
       // signal backpressure and the source retries instead of being told the
-      // batch fully succeeded. The write path is idempotent by id (ON CONFLICT),
-      // so a retry re-delivers without duplicating.
+      // batch fully succeeded. The retry is idempotent by id (ING-18), and the
+      // dedup window this event opened is closed, so the retry is not dropped
+      // as a "duplicate" of an event that was never stored (ING-01).
+      if (gate.dedupReservation) { inFlight.delete(gate.dedupReservation); releaseDedupReservation(gate.dedupReservation); }
       accepted--; dropped++; backpressureDropped++;
       return;
+    } else if (gate.dedupReservation) {
+      inFlight.delete(gate.dedupReservation);
     }
-    kafkaBatch.push({ tenantId, line: gate.message, receivedAt: log.timestamp.toISOString(), ingestSource });
+    // The writer may have clamped an implausible time on its copy; publish the
+    // time that was actually stored.
+    const storedAt = (entry as any).timestamp instanceof Date && !Number.isNaN((entry as any).timestamp.getTime()) ? (entry as any).timestamp : timestamp;
+    kafkaBatch.push({ tenantId, line: gate.message, receivedAt: storedAt.toISOString(), ingestSource });
     aiClassifier.enqueueFireAndForget({
       id: logId, tenantId, message: gate.message, level: gate.level,
       source: log.source, category: cols.category, sourceIp: cols.sourceIp,
     });
-  }));
-  // Durable enqueue is awaited: if Postgres is down it THROWS, so the caller
-  // backpressures its source (HTTP 503 / syslog pause) rather than dropping.
-  if (useQueue && queueRows.length > 0) await enqueueToIngestQueue(queueRows);
+  };
+  try {
+    // Bounded chunks with a macrotask yield between them (audit 110 ING-13).
+    // One Promise.all over the whole batch ran every event's synchronous
+    // parse + score back-to-back in the microtask queue: on the cached-rule,
+    // known-parser hot path a 10 000-event OTLP/HEC/agent batch finished before
+    // a single timer, socket accept or health probe was serviced. The generic
+    // route already chunked; this is the pipeline every other receiver shares.
+    for (let i = 0; i < logs.length; i += INGEST_PIPELINE_CHUNK) {
+      const end = Math.min(logs.length, i + INGEST_PIPELINE_CHUNK);
+      const chunk: Promise<void>[] = [];
+      for (let j = i; j < end; j++) chunk.push(processOne(logs[j], j));
+      await Promise.all(chunk);
+      if (end < logs.length) await new Promise<void>((r) => setImmediate(r));
+    }
+    // Durable enqueue is awaited: if Postgres is down it THROWS, so the caller
+    // backpressures its source (HTTP 503 / syslog pause) rather than dropping.
+    if (useQueue && queueRows.length > 0) await enqueueToIngestQueue(queueRows);
+  } catch (err) {
+    // Nothing queued for the durable insert was retained, and no row still in
+    // flight was accepted: close their dedup windows so the sender's retry is
+    // stored rather than suppressed (ING-01). Rows the writer already accepted
+    // keep theirs.
+    for (const r of queueReservations) releaseDedupReservation(r);
+    for (const r of inFlight) releaseDedupReservation(r);
+    throw err;
+  }
   if (kafkaBatch.length > 0) kafka.publishRawLogBatch(kafkaBatch).catch((e) => reportKafkaPublishDrop(e, kafkaBatch.length));
   return { accepted, dropped, policyDropped, backpressureDropped, total: logs.length };
 }
@@ -6468,12 +6520,13 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // keeping a copy. A copy that drifts would tell an author a rule is missing for
   // a category whose events never reach the correlation engine at all.
 
+  // The ONE level vocabulary every ingest path shares (audit 110 ING-14). This
+  // was a private table that knew no `err`, `crit` or `panic` (all stored as
+  // info) and graded `high` as error and `low` as debug where every parser,
+  // Beats, HEC and OTLP say warn and info — so one agent event was filed at a
+  // different level than the same word arriving over any other transport.
   function normalizeAgentLogLevel(v: any): "error" | "warn" | "info" | "debug" {
-    const s = String(v ?? "").toLowerCase();
-    if (["emergency", "alert", "critical", "fatal", "severe", "high", "error"].includes(s)) return "error";
-    if (["warn", "warning", "notice", "medium"].includes(s)) return "warn";
-    if (["debug", "trace", "verbose", "low"].includes(s)) return "debug";
-    return "info";
+    return normalizeLevel(v);
   }
 
   // Modern secure log ingestion endpoint using API key authentication.
@@ -6514,7 +6567,11 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         logsProcessed: entries.length,
       });
 
-      let accepted = 0, dropped = 0;
+      // policyDropped: judged and discarded (empty message, gate noise filter) —
+      // re-sending does not help. backpressureDropped: NOT retained (writer
+      // lane saturated, durable spool off) — the agent must keep the batch and
+      // re-send it (audit 110 ING-02).
+      let accepted = 0, dropped = 0, policyDropped = 0, backpressureDropped = 0;
       const gatedEntries: IngestableLog[] = [];
       // Wave 12: agent detection events (persistence/identity/credential-access/
       // container/network/process/malware) that qualify are ALSO promoted to
@@ -6522,6 +6579,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // additive — these categories are non-telemetry, so they still route to
       // gatedEntries/processIngestedLogs exactly as before.
       const detectionEntries: Array<{ category: string; level: string; source: string; message: string; timestamp: Date; metadata: any; logId: string }> = [];
+      // Row ids derived from the events (ING-18): the agent re-sends a refused
+      // batch, possibly regrouped by its disk spool, and each event must land
+      // on the row its earlier attempt stored rather than a fresh UUID.
+      const mintAgentId = stableIdMinter({ tenantId: agent.tenantId, ingestSource: "agent", sourceAgentId: agent.id });
 
       for (const entry of entries) {
         // Agent-supplied fields are untrusted. Coerce message to a string (a
@@ -6533,7 +6594,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         let message = typeof rawMessage === "string"
           ? rawMessage
           : (() => { try { return typeof rawMessage === "object" ? JSON.stringify(rawMessage) : String(rawMessage); } catch { return String(rawMessage); } })();
-        if (!message) { dropped++; continue; }
+        if (!message) { dropped++; policyDropped++; continue; }
         let category = entry?.category || "general";
         const level = normalizeAgentLogLevel(entry?.level);
         let source = entry?.source || agent.name || "agent";
@@ -6574,6 +6635,9 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         }
 
         if (AGENT_TELEMETRY_CATEGORIES.has(foldLogCategory(category))) {
+          // The event's own id, so the agent's re-send of a refused batch does
+          // not store a second copy of the rows that did land (ING-18).
+          const telemetryId = mintAgentId({ timestamp, source, message, rawPayload: { telemetry: entry?.metadata ?? null } });
           // enqueue() returns false when the lane is saturated AND the durable
           // spool is off (default) — the event is dropped and stats.totalDropped++
           // is bumped. Honor the return (as the HTTP/gated/OTLP paths do): counting
@@ -6588,16 +6652,19 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
             sourceAgentType: "agent",
             sourceAgentId: agent.id,
             rawPayload: entry?.metadata || {},
+            id: telemetryId,
           } as any)) {
             accepted++;
           } else {
-            dropped++;
+            dropped++; backpressureDropped++;
           }
         } else {
           // Pre-mint the persisted-row UUID so a detection promoted to an
           // alert/offense can reference this exact security_logs row (F-002).
           // Detection categories are non-telemetry, so they always land here.
-          const preLogId = randomUUID();
+          // Derived from the event, not random, so a re-sent batch maps to the
+          // rows its first attempt stored (ING-18).
+          const preLogId = mintAgentId({ timestamp, source, message, rawPayload: { metadata: entry?.metadata ?? null } });
           const metadata = entry?.metadata && typeof entry.metadata === "object" ? entry.metadata : {};
           const destinationIp = entry?.destinationIp ?? entry?.destination_ip ?? metadata?.destinationIp ?? metadata?.destination_ip ?? metadata?.network?.destinationIp ?? metadata?.network?.destination_ip;
           const user = entry?.user ?? entry?.username ?? entry?.user_name ?? metadata?.user?.name;
@@ -6654,6 +6721,29 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         const result = await processIngestedLogs(gatedEntries, agent.tenantId, randomUUID(), "agent", agent.id);
         accepted += result.accepted;
         dropped += result.dropped;
+        policyDropped += result.policyDropped;
+        backpressureDropped += result.backpressureDropped;
+      }
+
+      // An agent treats any 2xx as "delivered": it acknowledges the spool
+      // segment and drops the live batch (agent/exsiem-agent.js drainSpool /
+      // flushQueue). So a batch with ANY event the writer did not retain is
+      // refused as a whole with the retryable 503 + Retry-After every other
+      // receiver uses (lib/ingestAckContract.ts) — the agent keeps it on disk
+      // and re-sends; the events that did land are not stored twice because
+      // their ids are the events' own (ING-18). It answered 201 "Logs
+      // processed successfully" here, with the loss only in a counter the
+      // agent never read (audit 110 ING-02).
+      if (backpressureDropped > 0) {
+        res.set("Retry-After", String(INGEST_BUSY_RETRY_AFTER_SECONDS));
+        routeLog.warn(`Agent ${agent.name} batch refused: ${backpressureDropped} of ${entries.length} event(s) not retained — answering 503`);
+        return res.status(503).json({
+          message: `Server is busy: ${backpressureDropped} of ${entries.length} event(s) were not retained (ingest writer saturated, durable spool off or full). Re-send this batch.`,
+          agent: agent.name,
+          accepted, dropped, policyDropped, backpressureDropped,
+          total: entries.length,
+          retryAdvised: true,
+        });
       }
 
       // Fire-and-forget alert promotion so it never blocks the 201 response,
@@ -6669,6 +6759,8 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         agent: agent.name,
         accepted,
         dropped,
+        policyDropped,
+        backpressureDropped,
         total: entries.length,
       });
 
@@ -7192,32 +7284,68 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         if (!auth.ok) return res.status(auth.status).json({ message: auth.message });
       }
 
-      // Create a temporary file entry for processing
-      const fileData = {
-        filename: `fluentbit-logs-${Date.now()}.json`,
-        fileType: "application/json",
-        fileSize: Buffer.byteLength(logData),
-        tenantId: tenant.id,
-        fluentbitAgentId: agentId,
-        userId: null,
-        status: "pending"
-      };
-
-      const uploadedFile = await storage.createUploadedFile(fileData);
-
       // Every record is a security event first — gate → writer, the path Beats
       // and the generic route take (until 2026-11-01 this route only fed the
       // uploaded-file analysis, so nothing a forwarder sent was searchable).
-      const logs = fluentbitRecordsToLogs(logData, req.ip);
+      // Decoded before anything else, against the 10 000-record cap every
+      // sibling receiver applies (audit 110 ING-11).
+      let logs: IngestableLog[];
+      try { logs = fluentbitRecordsToLogs(logData, req.ip); }
+      catch (e: any) {
+        if (e instanceof FluentbitRecordBudgetError) return res.status(413).json({ message: e.message });
+        throw e;
+      }
       const ingest = await processIngestedLogs(logs, tenant.id, randomUUID(), "fluentbit");
-      await performFluentbitLogProcessing(uploadedFile, tenant, logData);
+
+      // Fluent Bit's http output retries a non-2xx and treats a 2xx as
+      // delivered. A batch with ANY record the writer did not retain is
+      // therefore refused whole — 503 + Retry-After, the retryable answer of
+      // lib/ingestAckContract.ts — instead of 201 with the loss in a JSON
+      // field the shipper never reads (audit 110 ING-03). Records that did land
+      // are not stored twice on the retry: their ids are their own (ING-18).
+      // Nothing is filed for upload analysis on a refused attempt, so the
+      // retry does not analyse the same body twice.
+      if (ingest.backpressureDropped > 0) {
+        res.set("Retry-After", String(INGEST_BUSY_RETRY_AFTER_SECONDS));
+        routeLog.warn(`Fluent Bit batch refused for tenant ${tenant.id}: ${ingest.backpressureDropped} of ${logs.length} record(s) not retained — answering 503`);
+        return res.status(503).json({
+          message: `Server is busy: ${ingest.backpressureDropped} of ${logs.length} record(s) were not retained (ingest writer saturated, durable spool off or full). Re-send this batch.`,
+          recordsReceived: logs.length,
+          accepted: ingest.accepted, policyDropped: ingest.policyDropped, backpressureDropped: ingest.backpressureDropped,
+          retryAdvised: true,
+        });
+      }
+
+      // The upload analysis is a separate, best-effort product of the same
+      // body. Its failure is reported as such — the security events above are
+      // already retained, and answering 500 for them would make the shipper
+      // re-send events that are stored.
+      let fileId: string | undefined;
+      let analysis: "completed" | "failed" = "completed";
+      try {
+        const uploadedFile = await storage.createUploadedFile({
+          filename: `fluentbit-logs-${Date.now()}.json`,
+          fileType: "application/json",
+          fileSize: Buffer.byteLength(logData),
+          tenantId: tenant.id,
+          fluentbitAgentId: agentId,
+          userId: null,
+          status: "pending",
+        } as any);
+        fileId = uploadedFile.id;
+        await performFluentbitLogProcessing(uploadedFile, tenant, logData);
+      } catch (err: any) {
+        analysis = "failed";
+        routeLog.warn(`Fluent Bit upload analysis failed for tenant ${tenant.id} (records retained): ${err?.message ?? String(err)}`);
+      }
 
       res.status(201).json({
         message: "Fluent Bit logs processed successfully",
-        fileId: uploadedFile.id,
+        fileId,
         tenant: tenant.name,
         recordsReceived: logs.length,
         accepted: ingest.accepted, policyDropped: ingest.policyDropped, backpressureDropped: ingest.backpressureDropped,
+        analysis,
       });
     } catch (error: any) {
       routeLog.error(`Fluent Bit log processing error: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -19222,9 +19350,28 @@ Be specific, actionable, and concise. Use security terminology.`;
         return isNaN(d.getTime()) ? new Date() : d;
       };
 
-      if (contentType.includes("application/json") || contentType.includes("application/x-ndjson") || contentType.includes("application/nd-json")) {
+      let malformedLines = 0; // NDJSON lines that were not JSON (ING-04)
+      const isNdjson = /application\/(?:x-ndjson|nd-json|ndjson)/i.test(contentType);
+      if (contentType.includes("application/json") || isNdjson) {
         const body = req.body;
-        const items = ingestItems(body);
+        // NDJSON arrives as text (index.ts express.text). As one string it was
+        // ONE record (rawPayload char-indexed), and application/ndjson lost its
+        // fields in the text branch (audit 110 ING-04). One record per line; a
+        // non-JSON line is kept as raw text and counted in malformedLines.
+        let ndjsonItems: unknown[] | undefined;
+        if (isNdjson && typeof body === "string") {
+          const lines = body.split(/\r?\n/).filter((l: string) => l.trim());
+          if (lines.length > 10_000) {
+            return res.status(413).json({
+              message: `Too many log entries (${lines.length}); cap is 10000 per request. Split into smaller batches.`,
+            });
+          }
+          ndjsonItems = lines.map((line: string) => {
+            try { return JSON.parse(line); }
+            catch { malformedLines++; return { message: line, ndjsonMalformed: true }; }
+          });
+        }
+        const items = ndjsonItems ?? ingestItems(body);
         // Bound per-request work — reachable with only an API key (no session),
         // so a 10 MB array of tiny objects shouldn't enqueue ~1M entries at once.
         const MAX_LOGS_PER_REQUEST = 10_000;
@@ -19248,7 +19395,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         // changes the element count), so a length match is sufficient to zip
         // them by index.
         const rawBody = (req as any).rawBody;
-        const rawItems: any[] = rawBody !== undefined ? ingestItems(rawBody) : [];
+        const rawItems: any[] = !ndjsonItems && rawBody !== undefined ? ingestItems(rawBody) : [];
         const rawAvailable = rawItems.length === items.length;
         // One row contract for every JSON ingress — the same server/lib/pushIngestRow.ts
         // the push and webhook routes use (XNF-001): the ExNorm normalizer reads the
@@ -19345,13 +19492,20 @@ Be specific, actionable, and concise. Use security terminology.`;
       // restarting it. Process in bounded chunks and setImmediate-yield between
       // them so the worker keeps serving other work.
       const INGEST_CHUNK = Math.max(1, parseInt(process.env.INGEST_PARSE_CHUNK ?? "50", 10) || 50);
-      const processOne = async (log: (typeof logs)[number]) => {
+      // Row ids derived from the events (ING-18): a sender told to retry
+      // (retryAdvised) re-sends the whole request, and the rows its first
+      // attempt stored must absorb the re-send instead of gaining copies.
+      const genericIds = stableEventIds(logs, { tenantId: tenantId as string, ingestSource: "direct_api" });
+      const queueReservations: DedupReservation[] = [];
+      const inFlight = new Set<DedupReservation>();
+      const processOne = async (log: (typeof logs)[number], idx: number) => {
         const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId as string);
         if (gate.action === 'drop') { gateDropped++; policyDropped++; return; }
+        if (gate.dedupReservation) inFlight.add(gate.dedupReservation);
         gateAccepted++;
         const rp = { ...(log.rawPayload as any), parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && log.message && gate.message !== log.message) ? log.message : undefined };
         // Stable UUID shared by the stored row and its AI-enrichment target.
-        const logId = randomUUID();
+        const logId = genericIds[idx];
         // EXSIEM-104-001 / XN103-001: the structured record's own typed fields
         // (log.*, set by pushedLogRow from the ExNorm normalizer) win over the
         // gate's text re-parse of the message, and the two documents merge leaf
@@ -19374,11 +19528,16 @@ Be specific, actionable, and concise. Use security terminology.`;
         };
         if (useQueue) {
           queueRows.push(entry);
+          if (gate.dedupReservation) { inFlight.delete(gate.dedupReservation); queueReservations.push(gate.dedupReservation); }
         } else if (!batchLogWriter.enqueue(entry as any)) {
           // Lane saturated + spool off → event NOT held. Report as rejected so
-          // the client retries (idempotent by id). See processIngestedLogs.
+          // the client retries (idempotent by id, ING-18), and close the dedup
+          // window the gate opened so the retry is not a "duplicate" (ING-01).
+          if (gate.dedupReservation) { inFlight.delete(gate.dedupReservation); releaseDedupReservation(gate.dedupReservation); }
           gateAccepted--; gateDropped++; backpressureDropped++;
           return;
+        } else if (gate.dedupReservation) {
+          inFlight.delete(gate.dedupReservation);
         }
         // Publish to Kafka for Go processor → ClickHouse high-throughput path
         kafkaBatch.push({
@@ -19398,14 +19557,21 @@ Be specific, actionable, and concise. Use security terminology.`;
           sourceIp: gated.sourceIp,
         });
       };
-      for (let _ci = 0; _ci < logs.length; _ci += INGEST_CHUNK) {
-        await Promise.all(logs.slice(_ci, _ci + INGEST_CHUNK).map(processOne));
-        // Yield to the macrotask queue between chunks so accepted TCP connections,
-        // health probes and timers are serviced mid-batch instead of after it.
-        if (_ci + INGEST_CHUNK < logs.length) await new Promise<void>((r) => setImmediate(r));
+      try {
+        for (let _ci = 0; _ci < logs.length; _ci += INGEST_CHUNK) {
+          await Promise.all(logs.slice(_ci, _ci + INGEST_CHUNK).map((l, k) => processOne(l, _ci + k)));
+          // Yield to the macrotask queue between chunks so accepted TCP connections,
+          // health probes and timers are serviced mid-batch instead of after it.
+          if (_ci + INGEST_CHUNK < logs.length) await new Promise<void>((r) => setImmediate(r));
+        }
+        // Durable enqueue is awaited so a DB outage backpressures (throws) instead of dropping.
+        if (useQueue && queueRows.length > 0) await enqueueToIngestQueue(queueRows);
+      } catch (err) {
+        // Nothing queued was retained: close those dedup windows (ING-01).
+        for (const r of queueReservations) releaseDedupReservation(r);
+        for (const r of inFlight) releaseDedupReservation(r);
+        throw err;
       }
-      // Durable enqueue is awaited so a DB outage backpressures (throws) instead of dropping.
-      if (useQueue && queueRows.length > 0) await enqueueToIngestQueue(queueRows);
       // Publish batch to Kafka (fire-and-forget; falls back to no-op when broker unavailable)
       if (kafkaBatch.length > 0) {
         kafka.publishRawLogBatch(kafkaBatch).catch((e) => reportKafkaPublishDrop(e, kafkaBatch.length));
@@ -19421,6 +19587,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         accepted: gateAccepted, rejected: gateDropped, batchId, total: logs.length,
         policyDropped, backpressureDropped,
         retryAdvised: backpressureDropped > 0,
+        ...(malformedLines > 0 ? { malformedLines } : {}),
       });
     } catch (error: any) {
       routeLog.error(`[Ingest] HTTP log ingestion error: ${error?.message ?? String(error)}`, { stack: error?.stack });

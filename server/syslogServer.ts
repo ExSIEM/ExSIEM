@@ -34,6 +34,7 @@ import net from "net";
 import { StringDecoder } from "string_decoder";
 import { batchLogWriter } from "./batchLogWriter";
 import { gateLog, gateLogSync, getTenantRulesCached } from "./logGate";
+import { customParseForTenant } from "./logParsers";
 import { storage } from "./storage";
 import { lookupSourceConfig, startSourceConfigCache, getSourceConfigCacheStats } from "./sourceConfigCache";
 import { autoDiscoverSyslogSource, noteSyslogProtocol } from "./sourceAutoDiscovery";
@@ -651,6 +652,137 @@ async function runWorkers(rawLines: string[], sourceIp: string, forceFastLane = 
   return ([] as WorkerEntry[]).concat(...results);
 }
 
+/**
+ * Gate one batch of worker-parsed syslog entries for `tenantId` and return the
+ * rows to write — the sync fast gate when the tenant's rules are cached, the
+ * async gate otherwise, and tenant-scoped custom parsers either way (ING-17).
+ * Exported for the gate test; processBatch is its only production caller.
+ */
+export async function gateSyslogEntries(entries: WorkerEntry[], tenantId: string): Promise<any[]> {
+  // Tenant-scoped custom parsers (audit 110 ING-17). The workers parse with no
+  // tenant and no custom-parser hook (it is installed on the main thread
+  // only), so a line a tenant's custom parser owns over HTTP was stored over
+  // syslog as whatever built-in parser matched — kv-generic, typically — with
+  // the custom parser's fields, category and ownership gone. The batch's tenant
+  // is known here, so ask the custom step for each non-noise line on this
+  // thread; a claimed line is gated with that parse (gateLog preParsed — the
+  // tenant's parsers run once), exactly as the HTTP paths gate it. When no
+  // custom parser exists the step is a hook call that walks two empty lists.
+  const customClaims = new Map<number, NonNullable<ReturnType<typeof customParseForTenant>>>();
+  for (let i = 0; i < entries.length; i++) {
+    if (entries[i].isNoise) continue;
+    const p = customParseForTenant(entries[i].raw, tenantId);
+    if (p) customClaims.set(i, p);
+  }
+  const claimedRow = (e: WorkerEntry, gate: Awaited<ReturnType<typeof gateLog>>) => ({
+    tenantId,
+    source:          e.hostname,
+    level:           gate.level,
+    category:        gate.category,
+    message:         gate.message,
+    timestamp:       new Date(e.timestamp),
+    sourceIp:        gate.parsedFields.sourceIp ?? e.sourceIp,
+    destinationIp:   gate.parsedFields.destinationIp,
+    port:            gate.parsedFields.port,
+    protocol:        gate.parsedFields.protocol ?? "syslog",
+    user:            gate.parsedFields.user,
+    action:          gate.parsedFields.action,
+    iocs:            gate.parsedFields.iocs,
+    sourceAgentType: "syslog",
+    _liveScore:      e.score,
+    rawPayload: { raw: e.raw, facility: e.facility, severity: e.severity, appName: e.appName,
+                  hostname: gate.parsedFields.hostname, parserUsed: gate.parserUsed, gateReason: gate.reason },
+    // The tenant-context parse's document, not the worker's (which came from
+    // the built-in parser the custom one displaces).
+    normalizedPayload: gate.normalizedPayload ?? e.normalizedPayload,
+  } as any);
+
+  // Try sync fast gate (no awaits — pure in-process)
+  const cachedRules = getTenantRulesCached(tenantId);
+  if (cachedRules !== null) {
+    const batch: any[] = [];
+    const claimed: Array<{ e: WorkerEntry; p: NonNullable<ReturnType<typeof customParseForTenant>> }> = [];
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      const claim = customClaims.get(i);
+      if (claim) { claimed.push({ e, p: claim }); continue; }
+      _dbgGateIn++;
+      const gate = gateLogSync(
+        { raw: e.raw, source: e.hostname, isNoise: e.isNoise, parsedOk: e.parsedOk,
+          parsedMessage: e.parsedMessage, parsedFields: e.parsedFields, parserUsed: e.parserUsed,
+          effectiveLevel: e.effectiveLevel, effectiveCategory: e.effectiveCategory, score: e.score },
+        tenantId, cachedRules,
+      );
+      if (gate.action === 'drop') { _dbgGateDrop++; continue; }
+      batch.push({
+        tenantId,
+        source:          e.hostname,
+        level:           gate.level,
+        category:        gate.category,
+        message:         gate.message,
+        timestamp:       new Date(e.timestamp),
+        sourceIp:        gate.parsedFields.sourceIp ?? e.sourceIp,
+        destinationIp:   gate.parsedFields.destinationIp,
+        port:            gate.parsedFields.port,
+        protocol:        gate.parsedFields.protocol ?? "syslog",
+        user:            gate.parsedFields.user,
+        action:          gate.parsedFields.action,
+        iocs:            gate.parsedFields.iocs,
+        sourceAgentType: "syslog",
+        // Never persisted (see BatchLogEntry._liveScore) — carried so the live
+        // tail can filter on the same security score the gate just used.
+        _liveScore:      e.score,
+        rawPayload: { raw: e.raw, facility: e.facility, severity: e.severity, appName: e.appName,
+                      hostname: gate.parsedFields.hostname, parserUsed: gate.parserUsed, gateReason: gate.reason },
+        normalizedPayload: e.normalizedPayload,
+      });
+    }
+    if (claimed.length > 0) {
+      _dbgGateIn += claimed.length;
+      const gatedClaims = await Promise.all(claimed.map(({ e, p }) =>
+        gateLog(e.raw, e.hostname, e.level as any, e.category, tenantId, { preParsed: p }).then((gate) => ({ e, gate }))));
+      for (const { e, gate } of gatedClaims) {
+        if (gate.action === 'drop') { _dbgGateDrop++; continue; }
+        batch.push(claimedRow(e, gate));
+      }
+    }
+    return batch;
+  }
+
+  // Cold path: tenant rules not cached yet — fall back to async gateLog per entry.
+  // Pass tenantId so gateLog populates the rule cache; next batch uses sync fast path.
+  const gatePromises = entries.map((e, i) => {
+    const claim = customClaims.get(i);
+    return gateLog(e.raw, e.hostname, e.level as any, e.category, tenantId, claim ? { preParsed: claim } : undefined)
+      .then(gate => ({ e, gate, claimed: !!claim }));
+  });
+  const gated = await Promise.all(gatePromises);
+  const batch = gated
+    .filter(({ gate }) => gate.action !== 'drop')
+    .map(({ e, gate, claimed }) => claimed ? claimedRow(e, gate) : ({
+      tenantId,
+      source:          e.hostname,
+      level:           gate.level,
+      category:        gate.category,
+      message:         gate.message,
+      timestamp:       new Date(e.timestamp),
+      sourceIp:        gate.parsedFields.sourceIp ?? e.sourceIp,
+      destinationIp:   gate.parsedFields.destinationIp,
+      port:            gate.parsedFields.port,
+      protocol:        gate.parsedFields.protocol ?? "syslog",
+      user:            gate.parsedFields.user,
+      action:          gate.parsedFields.action,
+      iocs:            gate.parsedFields.iocs,
+      sourceAgentType: "syslog",
+      _liveScore:      e.score,
+      rawPayload: { raw: e.raw, facility: e.facility, severity: e.severity, appName: e.appName,
+                    hostname: gate.parsedFields.hostname, parserUsed: gate.parserUsed, gateReason: gate.reason },
+      normalizedPayload: e.normalizedPayload ?? gate.normalizedPayload,
+    } as any));
+
+  return batch;
+}
+
 async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<void> {
   let rawLines = rawLinesIn;
   // Two-tier weighted backpressure (see the fairness block above). Track this
@@ -819,81 +951,9 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
     return;
   }
 
-  // Try sync fast gate (no awaits — pure in-process)
-  const cachedRules = getTenantRulesCached(tenantId);
-  if (cachedRules !== null) {
-    const batch: any[] = [];
-    for (const e of entries) {
-      _dbgGateIn++;
-      const gate = gateLogSync(
-        { raw: e.raw, source: e.hostname, isNoise: e.isNoise, parsedOk: e.parsedOk,
-          parsedMessage: e.parsedMessage, parsedFields: e.parsedFields, parserUsed: e.parserUsed,
-          effectiveLevel: e.effectiveLevel, effectiveCategory: e.effectiveCategory, score: e.score },
-        tenantId, cachedRules,
-      );
-      if (gate.action === 'drop') { _dbgGateDrop++; continue; }
-      batch.push({
-        tenantId,
-        source:          e.hostname,
-        level:           gate.level,
-        category:        gate.category,
-        message:         gate.message,
-        timestamp:       new Date(e.timestamp),
-        sourceIp:        gate.parsedFields.sourceIp ?? e.sourceIp,
-        destinationIp:   gate.parsedFields.destinationIp,
-        port:            gate.parsedFields.port,
-        protocol:        gate.parsedFields.protocol ?? "syslog",
-        user:            gate.parsedFields.user,
-        action:          gate.parsedFields.action,
-        iocs:            gate.parsedFields.iocs,
-        sourceAgentType: "syslog",
-        // Never persisted (see BatchLogEntry._liveScore) — carried so the live
-        // tail can filter on the same security score the gate just used.
-        _liveScore:      e.score,
-        rawPayload: { raw: e.raw, facility: e.facility, severity: e.severity, appName: e.appName,
-                      hostname: gate.parsedFields.hostname, parserUsed: gate.parserUsed, gateReason: gate.reason },
-        normalizedPayload: e.normalizedPayload,
-      });
-    }
-    if (batch.length > 0) {
-      _dbgEnqueued += batch.length;
-      const { dropped } = batchLogWriter.enqueueMany(batch);
-      syslogDropStats.batchWriterDropped += dropped;
-    }
-    return;
-  }
-
-  // Cold path: tenant rules not cached yet — fall back to async gateLog per entry.
-  // Pass tenantId so gateLog populates the rule cache; next batch uses sync fast path.
-  const gatePromises = entries.map(e =>
-    gateLog(e.raw, e.hostname, e.level as any, e.category, tenantId)
-      .then(gate => ({ e, gate })),
-  );
-  const gated = await Promise.all(gatePromises);
-  const batch = gated
-    .filter(({ gate }) => gate.action !== 'drop')
-    .map(({ e, gate }) => ({
-      tenantId,
-      source:          e.hostname,
-      level:           gate.level,
-      category:        gate.category,
-      message:         gate.message,
-      timestamp:       new Date(e.timestamp),
-      sourceIp:        gate.parsedFields.sourceIp ?? e.sourceIp,
-      destinationIp:   gate.parsedFields.destinationIp,
-      port:            gate.parsedFields.port,
-      protocol:        gate.parsedFields.protocol ?? "syslog",
-      user:            gate.parsedFields.user,
-      action:          gate.parsedFields.action,
-      iocs:            gate.parsedFields.iocs,
-      sourceAgentType: "syslog",
-      _liveScore:      e.score,
-      rawPayload: { raw: e.raw, facility: e.facility, severity: e.severity, appName: e.appName,
-                    hostname: gate.parsedFields.hostname, parserUsed: gate.parserUsed, gateReason: gate.reason },
-      normalizedPayload: e.normalizedPayload ?? gate.normalizedPayload,
-    } as any));
-
+  const batch = await gateSyslogEntries(entries, tenantId);
   if (batch.length > 0) {
+    _dbgEnqueued += batch.length;
     const { dropped } = batchLogWriter.enqueueMany(batch);
     syslogDropStats.batchWriterDropped += dropped;
   }

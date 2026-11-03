@@ -81,9 +81,13 @@ export interface HecAckOutcome {
  *
  * A batch with ANY backpressure loss is refused whole: HEC's envelope has no
  * per-event accounting, so there is no way to tell a sender "keep events 1-40,
- * re-send 41-50". Re-sending the whole batch is safe — the write path is
- * idempotent by event id (ON CONFLICT), so the events that DID land are not
- * duplicated by the retry.
+ * re-send 41-50". Re-sending the whole batch is safe within the scope
+ * lib/ingestEventId.ts documents: each event's row id is derived from the
+ * event (tenant, surface, source, the sender's time, message, record), so the
+ * writer's ON CONFLICT (id) collapses a re-sent event onto the row its first
+ * attempt stored. (Until audit 110 ING-18 this comment claimed it while the
+ * pipeline minted a random UUID per attempt.) An event that carries no time of
+ * its own is stamped on arrival, and its re-send is a new row.
  */
 export function hecAckOutcome(result: IngestAckInput): HecAckOutcome {
   const base = {

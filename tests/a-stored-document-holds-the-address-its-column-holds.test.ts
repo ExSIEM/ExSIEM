@@ -82,7 +82,9 @@ async function main(): Promise<void> {
   }
   {
     const log = hec.eventToLog({ event: LINE(), fields: { src_ip: "999.999.999.999" }, sourcetype: "linux:iptables" }, "198.51.100.3") as any;
-    ok(log?.sourceIp === "999.999.999.999", "precondition — HEC's IPv4-shaped check admits 999.999.999.999");
+    // Audit 110 ING-05/07: HEC now reads addresses by the standard grammar, so the
+    // malformed value no longer reaches the pipeline from the converter at all.
+    ok(log?.sourceIp === undefined, "HEC's converter refuses 999.999.999.999 (standard address grammar)");
     parity(await ingest(log, "hec"), P_SRC, P_DST, "HEC");
   }
   {
@@ -133,7 +135,9 @@ async function main(): Promise<void> {
     // POST /api/logs/ingest: pushedLogRow over normalizeLog, the gate on the message, gatedPushedRow.
     const obj = { message: LINE(), source_ip: "not-an-ip", dest_ip: "999.1.1.1" };
     const norm = normalizeLog(obj);
-    ok((norm.normalizedPayload as any)?.source?.ip === "not-an-ip", "precondition — the normalizer's document carries the malformed source_ip");
+    // Audit 110 ING-08: the normalizer refuses a malformed address itself now.
+    ok((norm.normalizedPayload as any)?.source?.ip === undefined && norm.sourceIp === undefined,
+      "the normalizer refuses the malformed source_ip in both its column and its document");
     const row = push.pushedLogRow(obj, norm, { now: new Date(), sourceName: "api" });
     const gate = await gateLog(row.message, row.source, row.level, row.category, "ip109-tenant");
     parity(push.gatedPushedRow(row, gate as any), P_SRC, P_DST, "generic route");

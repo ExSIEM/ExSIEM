@@ -785,10 +785,19 @@ async function startServer(): Promise<void> {
     // limit the global parser has already applied.
     [["/api/integrations/tickets/webhook"], "256kb"],
     // Everything else that legitimately batches.
-    [["/api/logs", "/api/siem/logs", "/api/agents", "/api/fluentbit",
+    [["/api/logs", "/api/siem/logs", "/api/agents",
       "/api/ingest", "/services/collector", "/api/hec",
       "/api/soar", "/api/ioc/enrich"], "10mb"],
   ];
+  // Fluent Bit's http output sends `json_stream` — records back to back,
+  // `{…}{…}` — under Content-Type application/json. That is not one JSON
+  // document, so the JSON parser above answered 400 before the route's own
+  // decoder (which understands all three out_http formats) ever saw the bytes
+  // (audit 110 ING-10). The route reads the raw body, so it gets the raw body:
+  // every content type as a Buffer, at the 10 MB the route declares. The NUL
+  // and key sanitisers below skip a Buffer by design; the decoder's records go
+  // through the writer's sanitation like every other receiver's.
+  app.use("/api/fluentbit", express.raw({ type: () => true, limit: "10mb" }));
   for (const [prefixes, limit] of BODY_LIMIT_PREFIXES) {
     app.use(prefixes, express.json({ limit }));
     app.use(prefixes, express.urlencoded({ extended: false, limit }));

@@ -101,8 +101,10 @@ async function main(): Promise<void> {
     // normalizer picks from. The old regex matched nothing and these three
     // assertions were red for nine days behind an earlier failure in the same
     // CI job; the property they pin is unchanged.
-    ok(/const sourceIp = str\(pick\(raw, I\["source\.ip"\]\)\)/.test(norm)
-       && /const destinationIp = str\(pick\(raw, I\["destination\.ip"\]\)\)/.test(norm),
+    // Audit 110 ING-08: read through pickEndpointIp, which takes the first
+    // spelling holding a VALID address from the same ExNorm list.
+    ok(/const sourceIp = pickEndpointIp\(raw, I\["source\.ip"\]\)/.test(norm)
+       && /const destinationIp = pickEndpointIp\(raw, I\["destination\.ip"\]\)/.test(norm),
       "the normalizer reads both address lists from the ExNorm ingest table");
     const srcList = EXNORM_INGEST["source.ip"] ?? [];
     const dstList = EXNORM_INGEST["destination.ip"] ?? [];
@@ -123,7 +125,7 @@ async function main(): Promise<void> {
     // two call sites are pinned to still go through it.
     const row = read("server/lib/pushIngestRow.ts");
     const siem = read("server/routes/productionSiem.ts");
-    const fallback = row.match(/destinationIp:\s*norm\.destinationIp \?\?/g) ?? [];
+    const fallback = row.match(/destinationIp:\s*(?:endpointIp\()?norm\.destinationIp\)? \?\?/g) ?? [];
     const callers = siem.match(/pushedLogRow\(/g) ?? [];
     ok(fallback.length >= 1 && callers.length >= 2,
       `both structured webhook mappers fall back to the raw destination aliases (${fallback.length} fallback in the shared row, ${callers.length} mappers calling it)`);
@@ -142,7 +144,8 @@ async function main(): Promise<void> {
       ok(iface.includes(f), `IngestableLog carries ${f.split("?")[0]} from a structured transport`);
     }
 
-    const agentPush = routes.slice(routes.indexOf("const preLogId = randomUUID();"), routes.indexOf("const preLogId = randomUUID();") + 3000);
+    // The pre-minted id is the event's own since audit 110 ING-18 (mintAgentId).
+    const agentPush = routes.slice(routes.indexOf("const preLogId = mintAgentId("), routes.indexOf("const preLogId = mintAgentId(") + 3000);
     for (const f of ["destinationIp", "user", "action", "protocol", "port", "normalizedPayload"]) {
       ok(new RegExp(`\\b${f}\\b`).test(agentPush), `the agent mapper maps ${f}`);
     }

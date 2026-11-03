@@ -6,6 +6,7 @@
 
 import { parseLogLine, _parseRfc3164Utc } from './logParsers.ts';
 import { normalizeParsedLine } from './logNormalizer.ts';
+import { endpointIp } from './lib/ipAddress.ts';
 
 // ── Syslog parsers ────────────────────────────────────────────────────────────
 
@@ -438,8 +439,10 @@ export default function({ lines, sourceIp, fastLane, srcTzOffsetMin }: { lines: 
         parsedOk = true;
         parsedMessage = p.message || syslog.raw;
         parsedFields = {
-          sourceIp:      p.sourceIp,
-          destinationIp: p.destinationIp,
+          // Endpoint columns hold endpoint addresses (audit 110 ING-07), the
+          // same rule gateLog applies to every other transport's parse.
+          sourceIp:      endpointIp(p.sourceIp),
+          destinationIp: endpointIp(p.destinationIp),
           user:          p.user,
           action:        p.action,
           application:   p.application,

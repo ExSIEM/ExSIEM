@@ -20,6 +20,9 @@
  */
 
 import { extractTimestamp, normalizeLevel } from "./parsers/common";
+import { scanConcatenatedJson } from "./lib/jsonStream";
+import { endpointIp } from "./lib/ipAddress";
+import { structuredRecordFields } from "./lib/structuredRecord";
 
 /** Structural twin of routes.ts' IngestableLog (kept import-free on purpose). */
 export interface HttpIngestLog {
@@ -33,6 +36,13 @@ export interface HttpIngestLog {
   sourceIp?: string;
   /** The HTTP poster's address: a fallback the pipeline applies last (Ingest D4). */
   posterIp?: string;
+  /** The event's own structured fields (audit 110 ING-05), as the shared normalizer reads them. */
+  destinationIp?: string;
+  user?: string;
+  port?: number;
+  protocol?: string;
+  action?: string;
+  normalizedPayload?: Record<string, unknown>;
 }
 
 // ── Body classification ──────────────────────────────────────────────────────
@@ -45,14 +55,44 @@ export interface HttpIngestLog {
  * non-empty line, format detected downstream. A JSON-looking body that yields
  * NO parseable values falls back to the line lane so a malformed batch is
  * ingested as text instead of dropped.
+ *
+ * The JSON lane is taken only when the WHOLE body is well-framed JSON (audit
+ * 110 ING-09). It used to be taken whenever ANY object parsed, so a valid event
+ * followed by an incomplete `{"event":` or a malformed `{bad}` was answered as
+ * a one-event success with the rest silently discarded. A body that is not
+ * entirely valid framing now takes the line lane like any other malformed
+ * batch: every line is retained as text and the parser universe reads it —
+ * nothing the sender sent disappears.
  */
 export function classifyBody(raw: string): { kind: "json"; events: any[] } | { kind: "lines"; lines: string[] } {
   const s = raw.trim();
   if (s.startsWith("{") || s.startsWith("[")) {
-    const events = parseHecEventBody(s);
-    if (events.length > 0) return { kind: "json", events };
+    const framed = parseHecEventBodyStrict(s);
+    if (framed && framed.length > 0) return { kind: "json", events: framed };
   }
   return { kind: "lines", lines: s.split(/\r?\n/).filter((l) => l.trim()) };
+}
+
+/** The per-request event cap the receiver enforces; the scanner stops one past it. */
+const HEC_SCAN_LIMIT = 10_001;
+
+/**
+ * The events of a HEC body when the body is entirely valid framing — one JSON
+ * value, an array, or whitespace-separated concatenated objects — else null.
+ * Past HEC_SCAN_LIMIT values the scan stops and returns what it has so the
+ * receiver's own 413 answers it.
+ */
+export function parseHecEventBodyStrict(raw: string): any[] | null {
+  const s = raw.trim();
+  if (!s) return [];
+  try {
+    const one = JSON.parse(s);
+    return Array.isArray(one) ? one : [one];
+  } catch { /* concatenated objects — scan below */ }
+  const r = scanConcatenatedJson(s, HEC_SCAN_LIMIT);
+  if (r.ok) return r.values as any[];
+  if (r.reason === "too-many") return new Array(HEC_SCAN_LIMIT).fill(null);
+  return null;
 }
 
 /**
@@ -62,6 +102,7 @@ export function classifyBody(raw: string): { kind: "json"; events: any[] } | { k
  * separated) in one request — NOT a JSON array — so JSON.parse on the whole
  * body fails for the common multi-event case. Scan for top-level JSON values.
  */
+/** @deprecated lenient scan kept for callers that want best-effort extraction; the receiver uses parseHecEventBodyStrict. */
 export function parseHecEventBody(raw: string): any[] {
   const s = raw.trim();
   if (!s) return [];
@@ -142,10 +183,10 @@ export function jsonEventTime(obj: any): Date {
 
 // ── Event materialization ────────────────────────────────────────────────────
 
-const _IP_RE = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
-
+// IPv4 and IPv6 alike, by the standard grammar (lib/ipAddress). The IPv4-only
+// regex here dropped every IPv6 event address (audit 110 ING-05).
 function _firstIpish(...vals: any[]): string | undefined {
-  for (const v of vals) if (typeof v === "string" && _IP_RE.test(v)) return v;
+  for (const v of vals) { const ip = endpointIp(v); if (ip) return ip; }
   return undefined;
 }
 
@@ -179,6 +220,7 @@ export function eventToLog(ev: any, reqIp: string | undefined): HttpIngestLog | 
     // serialized message downstream.
     let message: string;
     try { message = JSON.stringify(ev); } catch { return null; }
+    const sf = structuredRecordFields(ev);
     return {
       timestamp: jsonEventTime(ev),
       source: String(ev.sourcetype ?? ev.source ?? ev.host ?? "http-json"),
@@ -186,7 +228,9 @@ export function eventToLog(ev: any, reqIp: string | undefined): HttpIngestLog | 
       category: String(ev.sourcetype ?? "http"),
       message,
       rawPayload: ev,
-      sourceIp: _firstIpish(ev.src_ip, ev.sourceIp, ev.client_ip, ev.src),
+      sourceIp: _firstIpish(ev.src_ip, ev.sourceIp, ev.client_ip, ev.src) ?? sf.sourceIp,
+      destinationIp: sf.destinationIp, user: sf.user, port: sf.port, protocol: sf.protocol, action: sf.action,
+      normalizedPayload: sf.normalizedPayload,
       posterIp: reqIp,
     };
   }
@@ -197,8 +241,23 @@ export function eventToLog(ev: any, reqIp: string | undefined): HttpIngestLog | 
   else if (e != null) { try { message = JSON.stringify(e); } catch { message = String(e); } }
   else return null; // {"event": null} — explicitly empty
 
-  const fields = (ev.fields && typeof ev.fields === "object") ? ev.fields : {};
-  const eObj = (e && typeof e === "object") ? e : {};
+  const fields = (ev.fields && typeof ev.fields === "object" && !Array.isArray(ev.fields)) ? ev.fields : {};
+  const eObj = (e && typeof e === "object" && !Array.isArray(e)) ? e : {};
+  // The event's structured fields — the `event` object and the indexed
+  // `fields` map, `fields` winning where both name a key — read by the shared
+  // normalizer (audit 110 ING-05): destination, ports, protocol, user and
+  // process used to be left to the text parse, and IPv6 addresses were refused.
+  const sf = structuredRecordFields({ ...(eObj as Record<string, unknown>), ...(fields as Record<string, unknown>) });
+  // The envelope `host` names the EMITTER (Splunk's host field: the machine
+  // that produced the event). It is host identity, never the event's network
+  // source (audit 110 ING-06): a forwarder's host address used to be taken as
+  // the authoritative source and overrode the peer the event itself records.
+  const hostDoc = typeof ev.host === "string" && ev.host.trim()
+    ? (endpointIp(ev.host) ? { host: { ip: [endpointIp(ev.host)] } } : { host: { name: ev.host.trim() } })
+    : {};
+  const normalizedPayload = sf.normalizedPayload || Object.keys(hostDoc).length
+    ? { ...hostDoc, ...(sf.normalizedPayload ?? {}) }
+    : undefined;
   return {
     timestamp: hecTime(ev.time),
     source: String(ev.sourcetype ?? ev.source ?? ev.host ?? "splunk-hec"),
@@ -206,7 +265,9 @@ export function eventToLog(ev: any, reqIp: string | undefined): HttpIngestLog | 
     category: String(ev.sourcetype ?? "hec"),
     message,
     rawPayload: ev,
-    sourceIp: _firstIpish((eObj as any).src_ip, fields.src_ip, ev.host),
+    sourceIp: _firstIpish((eObj as any).src_ip, fields.src_ip) ?? sf.sourceIp,
+    destinationIp: sf.destinationIp, user: sf.user, port: sf.port, protocol: sf.protocol, action: sf.action,
+    normalizedPayload,
     posterIp: reqIp,
   };
 }

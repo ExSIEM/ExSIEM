@@ -14,6 +14,7 @@
  */
 
 import { createHash } from 'crypto';
+import { endpointIp } from './lib/ipAddress';
 import { parseLogLine, getParserAffinityStats } from './logParsers';
 import { normalizeParsedLine } from './logNormalizer';
 import { recordParse } from './parserHealth';
@@ -61,7 +62,20 @@ export interface GateResult {
   // parse — callers attach it to the stored entry so schema-based detection
   // grouping/search works on EVERY ingest path, not just /api/siem pushes.
   normalizedPayload?: Record<string, unknown>;
+  /**
+   * The dedup window this verdict OPENED (audit 110 ING-01). Set only on a
+   * `store` verdict for a dedup-eligible line. The window is a claim that "an
+   * identical event is already retained"; the caller has not retained anything
+   * yet when the gate answers, so a caller whose persistence then refuses or
+   * fails the row MUST hand this back to releaseDedupReservation() — otherwise
+   * the sender's retry of the refused event is dropped as a duplicate of an
+   * event that was never stored.
+   */
+  dedupReservation?: DedupReservation;
 }
+
+/** An opened dedup window: the key and the instant it was opened. */
+export interface DedupReservation { key: string; at: number }
 
 // ── Layer 1: Built-in noise patterns ─────────────────────────────────────────
 
@@ -332,7 +346,8 @@ export function gateLogSync(
     // event within the TTL window). The main gateLog() path already does this;
     // this precomputed worker fast-path was dropping the arg, reintroducing the
     // cross-tenant data-loss / detection-evasion the key design guards against.
-    if (checkDedup(entry.parsedMessage, entry.score, tenantId, entry.source)) {
+    const dupKey = dedupKeyFor(entry.parsedMessage, entry.score, tenantId, entry.source);
+    if (dupKey !== undefined && isWithinDedupWindow(dupKey)) {
       gateStats.droppedDuplicate++;
       return { action: 'drop', reason: 'duplicate', level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, parserUsed: entry.parserUsed, isDuplicate: true };
     }
@@ -350,7 +365,10 @@ export function gateLogSync(
     }
 
     gateStats.stored++;
-    return { action: 'store', reason: `parsed:score=${entry.score}`, level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, parserUsed: entry.parserUsed, isDuplicate: false };
+    // The window opens only now, on the store verdict — a rate drop above no
+    // longer leaves a window behind for an event nobody kept (ING-01).
+    const dedupReservation = dupKey !== undefined ? openDedupWindow(dupKey) : undefined;
+    return { action: 'store', reason: `parsed:score=${entry.score}`, level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, parserUsed: entry.parserUsed, isDuplicate: false, dedupReservation };
   }
 
   // Unknown format — store optimistically (AI would normally classify but can't block sync path)
@@ -375,22 +393,40 @@ setInterval(() => {
 
 const dedupLru = new Map<string, number>();
 
-function checkDedup(message: string, score: number, tenantId?: string, source?: string): boolean {
-  if (score >= DEDUP_HIGH_SCORE) return false;
-  // Key MUST include the tenant: the LRU is process-global, so a tenant-agnostic
-  // key lets one tenant's identical log text suppress another tenant's genuine
-  // event within the TTL window (cross-tenant detection-evasion / data loss).
-  //
-  // The SOURCE belongs in the key for exactly the same reason, one level down:
-  // without it, a byte-identical line emitted by many HOSTS collapses to a single
-  // stored event for the whole TTL. That is precisely the shape of the events that
-  // matter most — worm/mass-deployment/credential-spray activity producing the same
-  // line fleet-wide — and it silently starves any "N distinct hosts" threshold rule,
-  // because the duplicates are dropped before they are ever written.
-  const key = createHash('sha256')
+/**
+ * The dedup key for a line, or `undefined` when the line is never deduplicated
+ * (high-severity lines are always kept).
+ *
+ * Key MUST include the tenant: the LRU is process-global, so a tenant-agnostic
+ * key lets one tenant's identical log text suppress another tenant's genuine
+ * event within the TTL window (cross-tenant detection-evasion / data loss).
+ *
+ * The SOURCE belongs in the key for exactly the same reason, one level down:
+ * without it, a byte-identical line emitted by many HOSTS collapses to a single
+ * stored event for the whole TTL. That is precisely the shape of the events that
+ * matter most — worm/mass-deployment/credential-spray activity producing the same
+ * line fleet-wide — and it silently starves any "N distinct hosts" threshold rule,
+ * because the duplicates are dropped before they are ever written.
+ */
+function dedupKeyFor(message: string, score: number, tenantId?: string, source?: string): string | undefined {
+  if (score >= DEDUP_HIGH_SCORE) return undefined;
+  return createHash('sha256')
     .update((tenantId || '') + '\0' + (source || '') + '\0' + message.substring(0, 500))
     .digest('base64').substring(0, 22);
-  const now  = Date.now();
+}
+
+function isWithinDedupWindow(key: string, now = Date.now()): boolean {
+  const last = dedupLru.get(key);
+  return last !== undefined && now - last < DEDUP_TTL_MS;
+}
+
+/**
+ * Open (or re-open) the window for `key`. Called only on a STORE verdict, with
+ * no await between the window check and this call, so two identical lines in
+ * one batch still collapse to one.
+ */
+function openDedupWindow(key: string): DedupReservation {
+  const now = Date.now();
   if (dedupLru.size >= DEDUP_MAX) {
     const cutoff = now - DEDUP_TTL_MS;
     for (const [k, ts] of dedupLru) { if (ts < cutoff) dedupLru.delete(k); if (dedupLru.size < DEDUP_MAX * 0.8) break; }
@@ -400,11 +436,25 @@ function checkDedup(message: string, score: number, tenantId?: string, source?: 
       for (const k of dedupLru.keys()) { dedupLru.delete(k); if (dedupLru.size <= evictTo) break; }
     }
   }
-  const last = dedupLru.get(key);
-  if (last !== undefined && now - last < DEDUP_TTL_MS) return true;
+  // Delete-then-set keeps Map insertion order = recency for the eviction walk.
+  dedupLru.delete(key);
   dedupLru.set(key, now);
-  return false;
+  return { key, at: now };
 }
+
+/**
+ * Undo a window the gate opened for an event the caller did NOT retain — the
+ * writer refused it, the durable queue insert threw, the forward failed
+ * (audit 110 ING-01). Only the exact window this verdict opened is closed: if
+ * a later identical event has since re-opened it (and was retained), it stays.
+ */
+export function releaseDedupReservation(r: DedupReservation | undefined): void {
+  if (!r) return;
+  if (dedupLru.get(r.key) === r.at) dedupLru.delete(r.key);
+}
+
+/** Test seam: forget every dedup window. */
+export function _resetDedupForTest(): void { dedupLru.clear(); }
 
 // ── Layer 5: AI batch classifier + auto-promote ───────────────────────────────
 
@@ -881,6 +931,13 @@ registerGateStats(getGateStats);
  */
 export interface GateOptions {
   curated?: boolean;
+  /**
+   * A parse the caller already ran with this tenant's context — the syslog
+   * path's tenant-scoped custom-parser pass (audit 110 ING-17), which must not
+   * run the tenant's parsers twice (match counters, CPU budget). Used instead
+   * of calling parseLogLine again; everything after the parse is unchanged.
+   */
+  preParsed?: ReturnType<typeof parseLogLine>;
 }
 
 export async function gateLog(
@@ -942,7 +999,7 @@ export async function gateLog(
     // sourceKey = tenant + source (same key shape as checkSourceRate): per-source
     // parser-affinity hint — remembers which parser claims this source's lines so
     // steady-format sources skip re-detection. Performance only; results unchanged.
-    parsed = parseLogLine(text, tenantId, `${tenantId ?? ""}\u0000${source}`);
+    parsed = opts?.preParsed ?? parseLogLine(text, tenantId, `${tenantId ?? ""}\u0000${source}`);
   } catch {
     parsed = null;
   }
@@ -979,7 +1036,11 @@ export async function gateLog(
     // (processIngestedLogs, /api/logs/ingest, syslog cold/warm) copy it into
     // security_logs.iocs so detection rules and threat-intel enrichment can pivot
     // on them. Omitting it here left iocs NULL on every non-FAST_LANE ingest.
-    const parsedFields = { sourceIp: parsed.sourceIp, destinationIp: parsed.destinationIp, user: parsed.user, action: parsed.action, application: parsed.application, hostname: parsed.hostname, protocol: parsed.protocol, port: parsed.port, iocs: parsed.iocs };
+    // Endpoint columns hold endpoint addresses (audit 110 ING-07): the parser's
+    // address is validated by the standard grammar here, once, for every
+    // transport that gates — so a CIDR or a malformed address a parser let
+    // through never reaches source_ip / destination_ip as a fallback.
+    const parsedFields = { sourceIp: endpointIp(parsed.sourceIp), destinationIp: endpointIp(parsed.destinationIp), user: parsed.user, action: parsed.action, application: parsed.application, hostname: parsed.hostname, protocol: parsed.protocol, port: parsed.port, iocs: parsed.iocs };
 
     // Operator-curated input (see GateOptions) is exempt from the score
     // heuristic; the operator chose the file, so every line in it is wanted
@@ -995,7 +1056,10 @@ export async function gateLog(
     }
 
     // ── Deduplication ────────────────────────────────────────────────────
-    if (checkDedup(parsed.message, score, tenantId, source)) {
+    // Checked here; the window is OPENED only on the store verdict below and
+    // handed to the caller, who releases it if persistence refuses (ING-01).
+    const dupKey = dedupKeyFor(parsed.message, score, tenantId, source);
+    if (dupKey !== undefined && isWithinDedupWindow(dupKey)) {
       gateStats.droppedDuplicate++;
       return {
         action: 'drop', reason: 'duplicate',
@@ -1020,10 +1084,11 @@ export async function gateLog(
     }
 
     gateStats.stored++;
+    const dedupReservation = dupKey !== undefined ? openDedupWindow(dupKey) : undefined;
     return {
       action: 'store', reason: curated && score < MIN_SCORE ? `curated:score=${score}` : `parsed:score=${score}`,
       level: effectiveLevel, category: effectiveCategory, message: parsed.message,
-      parsedFields, parserUsed: parsed.parserUsed, isDuplicate: false,
+      parsedFields, parserUsed: parsed.parserUsed, isDuplicate: false, dedupReservation,
       // Built only for stored rows (drops never pay for it). Reuses the parser's
       // flat fields + detection-fields sweep — no raw-text re-scan.
       normalizedPayload: normalizeParsedLine(parsed as any, undefined, text) as Record<string, unknown> | undefined,

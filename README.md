@@ -9721,9 +9721,9 @@ tenant regardless of query parameters.
 |--------|------|-------------|
 | `POST` | `/api/siem/logs/ingest` | Ingest a single structured log event |
 | `POST` | `/api/siem/logs/ingest/batch` | Ingest batch `{"logs":[...]}` (up to 10 MB) |
-| `POST` | `/api/fluentbit/logs/:agentId` | Receive FluentBit JSON log stream |
+| `POST` | `/api/fluentbit/logs/:agentId` | Receive Fluent Bit records (json / json_lines / json_stream, max 10,000 per request); `503` + `Retry-After` if any record was not retained, so the shipper retries |
 | `POST` | `/api/bindplane/logs/:agentId` | Receive BindPlane log file upload |
-| `POST` | `/api/agents/logs` | Generic agent log push |
+| `POST` | `/api/agents/logs` | Generic agent log push; `503` + `Retry-After` if any event was not retained, so the agent keeps and re-sends the batch (re-sends never duplicate stored rows — see [docs/API.md](docs/API.md#http-bulk-ingestion-fluent-bit-filebeat-vector-custom-scripts)) |
 | `GET` | `/api/siem/logs` | List logs (params: `level`, `source`, `startDate`, `endDate`, `limit`, `offset`) |
 | `GET` | `/api/security-logs` | Search security logs with filtering |
 | `GET` | `/api/logs/management` | Log source management overview |
