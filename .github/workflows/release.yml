@@ -392,10 +392,19 @@ jobs:
           fi
           echo "--- notes preview ---"; head -20 RELEASE_NOTES.md
 
-      - name: Every locked dependency predates the declared release-age window
+      - name: Every npm- and pnpm-locked dependency predates the declared release-age window
         if: steps.gate.outputs.skip == 'false'
         run: |
           set -eu
+          # SCOPE, stated rather than implied (2.1402.0 audit): this tool reads
+          # the two NODE lockfiles, package-lock.json and pnpm-lock.yaml — every
+          # entry in both. It does not read the Go modules (go-processor/go.sum,
+          # agent-addons/*/go.sum), which no release-age check covers, or the
+          # Python locks (deploy/ai-service/requirements.lock,
+          # art-runner/requirements.lock), which are generated under the window
+          # with --exclude-newer but not re-audited here.
+          # tests/release-age-claims-match-what-is-enforced.test.ts keeps this
+          # list in step with the lockfiles in the tree.
           # 2.1339.0 audit, M-06. pnpm-workspace.yaml declares a seven-day
           # minimumReleaseAge; tools/supply-chain-age-audit.mjs is the only thing
           # that can hold package-lock.json to it (npm has no such setting), and
