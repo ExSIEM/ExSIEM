@@ -10977,7 +10977,7 @@ function goCaseWords(src: string, probe: string): string[] {
     "…and only settled rows are sealed, so an honest concurrent write cannot fall into a closed range and cry wolf");
   ok(/LOCALTIMESTAMP/.test(a) && !/created_at <= NOW\(\)/.test(a),
     "…compared on the same clock basis as the column, so the settle lag cannot silently become a timezone offset");
-  ok(/EXSIEM-AUDIT-CHECKPOINT-v\$\{version\}/.test(a) && /const CHECKPOINT_FORMAT = 4/.test(a),
+  ok(/EXSIEM-AUDIT-CHECKPOINT-v\$\{version\}/.test(a) && /const CHECKPOINT_FORMAT = 5/.test(a),
     "…with the payload version in the signed bytes, so a signature can never be replayed across formats");
   // v3: a checkpoint commits to the SET of rows it sealed, not to the interval
   // they span. `created_at` is NOW(), which is TRANSACTION-START time, so a
