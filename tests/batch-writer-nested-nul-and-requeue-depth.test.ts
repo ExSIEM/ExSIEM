@@ -64,6 +64,12 @@ delete process.env.SYSLOG_FAST_LANE;
 // regression. Pin the writer to PG-only so the test proves what it claims
 // regardless of an ambient CLICKHOUSE_URL in the environment.
 delete process.env.CLICKHOUSE_URL;
+// Pin the process to UTC before the server modules load, as server/index.ts
+// does (server/bootTimezone.ts). The writer stores timestamps on the UTC
+// clock; on a host with a local TZ the pg driver read the `timestamp` column
+// back in that zone and the Date-survives check below saw a 4 h shift that
+// production — always pinned — never has.
+await import("../server/bootTimezone");
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
