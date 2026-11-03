@@ -13,16 +13,24 @@
  * await-cycle: each initializer awaited the other's pending promise, nothing
  * else kept the event loop alive, and the process exited.
  *
+ * The rule that follows: a module that is imported dynamically ANYWHERE must not
+ * sit in a static cycle with routes.ts either — esbuild wraps the whole cycle.
+ * server/agentQueryPacks.ts (dynamically imported by the engine stop list and
+ * the SOAR agent_query step) therefore takes processIngestedLogs by injection
+ * from routes.ts instead of importing it. Pins 2 and 3 catch every shape of this.
+ *
  * Three pins:
  *   1. no server module imports routes.ts dynamically (receivers import
- *      processIngestedLogs statically; a static cycle is harmless);
+ *      processIngestedLogs statically; a static cycle among hoisted modules is
+ *      harmless);
  *   2. the bundle esbuild produces from server/index.ts keeps routes.ts
  *      unwrapped (hoisted), as at HEAD;
  *   3. the bundle's initializer graph — the leading `await init_x()` lines of
  *      every wrapped module — has no cycle, so no boot can deadlock this way.
  *
  * Shown to fail: put `const { processIngestedLogs } = await import("./routes")`
- * back in server/agentQueryPacks.ts — all three pins go red.
+ * in server/agentQueryPacks.ts — all three pins go red; a static
+ * `import { processIngestedLogs } from "./routes"` there — pins 2 and 3 go red.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";

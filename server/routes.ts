@@ -1,6 +1,6 @@
 import type { Express } from "express";
 import { customCssProblem } from "./brandingCss";
-import { fanOutAgentQuery, onAgentQueryCompleted } from "./agentQueryPacks";
+import { fanOutAgentQuery, onAgentQueryCompleted, setAgentQueryPackIngest } from "./agentQueryPacks";
 import { registerAgentQueryPackRoutes } from "./routes/agentQueryPackRoutes";
 import { fluentbitRecordsToLogs } from "./fluentbitIngest";
 import { localStoragePathProblem, localBucketDir, localDirectoryProblem, probeLocalDirectory, coldStorageRoot, localBucketsRoot } from "./lib/localStoragePath";
@@ -1484,6 +1484,10 @@ export interface IngestableLog {
 /** Run normalized logs through the standard pipeline (ingest-node forward →
  *  gate → batch writer → Kafka → AI classifier). Shared so every ingestion
  *  surface behaves identically. */
+// Query packs write their diffs through processIngestedLogs; the function is
+// handed over here rather than imported there (see server/agentQueryPacks.ts).
+setAgentQueryPackIngest((logs, tenantId, batchId, ingestSource, sourceAgentId) => processIngestedLogs(logs, tenantId, batchId, ingestSource, sourceAgentId));
+
 export async function processIngestedLogs(
   logs: IngestableLog[], tenantId: string, batchId: string, ingestSource: string,
   sourceAgentId?: string,

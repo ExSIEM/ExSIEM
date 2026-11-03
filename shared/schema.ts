@@ -4585,7 +4585,7 @@ export const soarPlaybookSteps = pgTable("soar_playbook_steps", {
   stepOrder: integer("step_order").notNull(),
   name: text("name").notNull(),
   description: text("description"),
-  actionType: text("action_type").notNull(), // block_ip, isolate_host, send_notification, create_ticket, run_script, api_call, query_logs, enrichment, wait, condition, ai_triage, ai_investigate, ai_agent
+  actionType: text("action_type").notNull(), // block_ip, isolate_host, kill_process, agent_query, send_notification, create_ticket, run_script, api_call, query_logs, enrichment, wait, condition, ai_triage, ai_investigate, ai_agent
   actionConfig: jsonb("action_config").notNull(), // Action-specific configuration
   onSuccess: text("on_success").default("continue"), // continue, skip_next, goto_step, end
   onFailure: text("on_failure").default("stop"), // stop, continue, retry, goto_step

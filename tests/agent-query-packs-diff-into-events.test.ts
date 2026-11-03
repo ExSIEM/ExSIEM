@@ -48,6 +48,8 @@ const { db, pool } = await import("../server/db");
 const { tenants, agents, agentQueries, agentQueryBatches, agentQueryPacks, agentQueryPackSnapshots } = await import("../shared/schema");
 const packs = await import("../server/agentQueryPacks");
 const { batchLogWriter } = await import("../server/batchLogWriter");
+const routes = await import("../server/routes");
+packs.setAgentQueryPackIngest((logs, tenantId, batchId, ingestSource, sourceAgentId) => routes.processIngestedLogs(logs, tenantId, batchId, ingestSource, sourceAgentId)); // as routes.ts does at load
 
 const TENANT = "query-pack-test";
 const RUN = randomUUID().slice(0, 8);

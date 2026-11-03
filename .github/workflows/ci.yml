@@ -4049,6 +4049,9 @@ jobs:
       - name: Agent query packs — a scheduled live query is fanned out, baselined per agent, and only its differences become events
         run: npx tsx tests/agent-query-packs-diff-into-events.test.ts
         timeout-minutes: 10
+      - name: SOAR host steps — kill_process and agent_query reach the triggering host through its agent, signed and audited, protected targets refused
+        run: npx tsx tests/soar-host-steps-kill-process-and-agent-query.test.ts
+        timeout-minutes: 10
 
   # ── The container install path must actually build and migrate (F-001) ──────
   # THE OTHER JOB THAT WAS MISSING, and the one that would have caught F-001.

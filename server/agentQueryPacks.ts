@@ -34,13 +34,20 @@ import { AGENT_QUERY_TYPES, agentQueryPacks, agentQueryPackSnapshots, type Agent
 import { computeQuerySignature, validateQuery } from "./liveQuery";
 import { isClusterLeader } from "./leaderElection";
 import { createChildLogger } from "./logger";
-// Static, like every receiver (hecReceiver, beatsReceiver, fileTailer, …): a
-// dynamic import("./routes") makes esbuild wrap routes.ts — and everything it
-// imports — in lazy async initializers, under which the pre-existing
-// mitreCoverageRoutes ↔ detectionCoverage ↔ mitreTechniqueIds cycle deadlocks
-// at boot (exit 13, "unsettled top-level await", before the first log line).
-// tests/routes-is-never-imported-dynamically.test.ts pins this.
-import { processIngestedLogs } from "./routes";
+
+// No import of routes.ts here, static or dynamic. This module is imported
+// dynamically (index.ts's engine stop list, the SOAR agent_query step), and a
+// dynamically imported module that sits in a static cycle with routes.ts makes
+// esbuild wrap routes.ts — and everything under it — in lazy async
+// initializers, under which the pre-existing mitreCoverageRoutes ↔
+// detectionCoverage ↔ mitreTechniqueIds cycle deadlocks at boot (exit 13,
+// "unsettled top-level await", before the first log line). routes.ts hands
+// processIngestedLogs over at load instead (setAgentQueryPackIngest).
+// tests/routes-is-never-imported-dynamically.test.ts pins the bundle shape.
+type PackIngestFn = (logs: any[], tenantId: string, batchId: string, ingestSource: string, sourceAgentId?: string) => Promise<{ accepted: number }>;
+let _ingest: PackIngestFn | null = null;
+/** routes.ts calls this at load with processIngestedLogs; nothing else should. */
+export function setAgentQueryPackIngest(fn: PackIngestFn): void { _ingest = fn; }
 
 const qlog = createChildLogger("agent-query-packs");
 
@@ -57,7 +64,7 @@ export type FanOutResult =
   | { ok: true; batchId: string; totalTargets: number }
   | { ok: false; status: number; message: string };
 
-const stats = { packsRun: 0, batches: 0, baselined: 0, answersDiffed: 0, changesSeen: 0, eventsEmitted: 0, errors: 0, lastError: "" };
+const stats = { packsRun: 0, batches: 0, baselined: 0, answersDiffed: 0, changesSeen: 0, eventsEmitted: 0, errors: 0, ingestUnwired: 0, lastError: "" };
 export function getAgentQueryPackStats() { return { ...stats, tickMs: PACK_SCHEDULER_TICK_MS }; }
 
 /**
@@ -286,7 +293,13 @@ export async function onAgentQueryCompleted(query: AgentQuery): Promise<void> {
       sourceAgentType: agent?.type ?? "endpoint",
       sourceAgentId: query.agentId,
     }));
-    const r = await processIngestedLogs(entries as any, pack.tenantId, query.queryBatchId, "agent_query_pack", query.agentId);
+    if (!_ingest) {
+      // Never silent: a pack whose changes have nowhere to go is a detection lost.
+      stats.errors++; stats.ingestUnwired++; stats.lastError = "ingest not wired (routes.ts has not called setAgentQueryPackIngest)";
+      qlog.error(`pack "${pack.name}": ${changes.length} change(s) on ${host} DROPPED — ${stats.lastError}`);
+      return;
+    }
+    const r = await _ingest(entries as any, pack.tenantId, query.queryBatchId, "agent_query_pack", query.agentId);
     stats.eventsEmitted += r.accepted;
     if (changes.length > PACK_MAX_EVENTS_PER_ANSWER) {
       qlog.warn(`pack "${pack.name}": ${changes.length} changes on ${host}, ${PACK_MAX_EVENTS_PER_ANSWER} emitted (AGENT_QUERY_PACK_MAX_EVENTS)`);
