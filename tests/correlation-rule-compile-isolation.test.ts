@@ -26,7 +26,7 @@ const src = readFileSync(resolve(process.cwd(), "server/realtimePipeline.ts"), "
 console.log("\n── why coercion is not the fix ──");
 {
   // The real matcher is `rule.conditions.every(cond => ...)`.
-  ok(/rule\.conditions\.every\(cond => evaluateCondition\(log, cond\)\)/.test(src),
+  ok(/rule\.conditions\.every\(cond => evaluateCondition\(log, cond(, rule\.tenantId)?\)\)/.test(src),
     "the matcher is conditions.every(...), so a rule with no conditions matches everything");
   ok(([] as any[]).every(() => false) === true,
     "…confirmed at runtime: [].every(...) is true, so an empty-conditions rule would fire on every log line");

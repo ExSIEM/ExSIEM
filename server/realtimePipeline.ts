@@ -190,6 +190,32 @@ export function referenceSetHas(tenantId: string, setNameLower: string, valueLow
 }
 
 /** Pure: fold the flat (tenant, name, value) rows into the cache structure. Exported for tests. */
+/**
+ * Reference-set membership for a rule evaluated against an event (DET-08).
+ *
+ * A propagated rule is OWNED by one tenant and evaluated against another's
+ * events. The trigger read the owner's set and the threshold recount read the
+ * event tenant's, so one event could match at trigger time and count zero in
+ * the window (or the reverse). One definition, both paths:
+ *
+ *   - the exclusion (not_in_referenceset) is the OWNER's policy: only the
+ *     owner's set can suppress its rule, so a child cannot exempt itself from
+ *     an inherited detection by editing a list it controls;
+ *   - membership (in_referenceset) is satisfied by the owner's set OR the
+ *     executing tenant's own set of the same name — widening a positive can
+ *     only add detections.
+ */
+export function referenceSetMember(
+  ruleTenantId: string | null | undefined, eventTenantId: string | null | undefined,
+  setNameLower: string, valueLower: string, polarity: "positive" | "negative",
+): boolean {
+  const owner = String(ruleTenantId ?? "");
+  if (referenceSetHas(owner, setNameLower, valueLower)) return true;
+  if (polarity === "negative") return false;
+  const evt = String(eventTenantId ?? "");
+  return evt !== "" && evt !== owner && referenceSetHas(evt, setNameLower, valueLower);
+}
+
 export function buildReferenceSetCache(
   rows: Array<{ tenantId: string | null; name: string; value: string }>,
 ): Map<string, Map<string, Set<string>>> {
@@ -607,13 +633,13 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         // the per-tenant cache so member edits take effect without a recompile.
         const setName = value.toLowerCase().trim();
         const tenant = r.tenantId;
-        checks.push((log, lc) => referenceSetHas(tenant, setName, lcValWide(log, lc)));
+        checks.push((log, lc) => referenceSetMember(tenant, (log as any).tenantId, setName, lcValWide(log, lc), "positive"));
         break;
       }
       case "not_in_referenceset": {
         const setName = value.toLowerCase().trim();
         const tenant = r.tenantId;
-        checks.push((log, lc) => !referenceSetHas(tenant, setName, lcVal(log, lc)));
+        checks.push((log, lc) => !referenceSetMember(tenant, (log as any).tenantId, setName, lcVal(log, lc), "negative"));
         break;
       }
       case "exists":
@@ -2354,7 +2380,10 @@ const MAX_ARRAY_MEMBERS_SCANNED = 256;
 function memberStrings(v: unknown): string[] {
   if (!Array.isArray(v)) return [];
   const out: string[] = [];
-  for (let i = 0; i < v.length && out.length < MAX_ARRAY_MEMBERS_SCANNED; i++) {
+  // Bounded by members INSPECTED, not members kept (DET-39): objects and empty
+  // strings advance i without adding to out, so the old bound let an
+  // arbitrarily long non-scalar prefix be walked synchronously on the hot path.
+  for (let i = 0; i < v.length && i < MAX_ARRAY_MEMBERS_SCANNED; i++) {
     const s = scalarKey(v[i]);
     if (s !== "") out.push(s);
   }
@@ -2402,8 +2431,10 @@ function matchNonScalarCondition(
     case "starts_with":    return lower.some((m) => m.startsWith(cLower));
     case "ends_with":      return lower.some((m) => m.endsWith(cLower));
     case "regex":          return regex ? lower.some((m) => regexTest(regex, m.length > 4096 ? m.slice(0, 4096) : m)) : false;
-    case "in":             { const set = new Set(cLower.split(",").map((x) => x.trim())); return lower.some((m) => set.has(m)); }
-    case "in_referenceset": { const n = cLower.trim(); return lower.some((m) => referenceSetHas(tenantId, n, m)); }
+    // parseAnyList, as the scalar path uses (DET-09): a JSON-array value list
+    // was comma-split into `["a"` / `"b"]` and never matched a member.
+    case "in":             { const set = new Set(parseAnyList(value)); return lower.some((m) => set.has(m)); }
+    case "in_referenceset": { const n = cLower.trim(); return lower.some((m) => referenceSetMember(tenantId, entry?.tenantId, n, m, "positive")); }
     case "gt":  { const b = Number(value); return !isNaN(b) && members.some((m) => { const a = Number(m); return !isNaN(a) && a > b; }); }
     case "lt":  { const b = Number(value); return !isNaN(b) && members.some((m) => { const a = Number(m); return !isNaN(a) && a < b; }); }
     case "gte": { const b = Number(value); return !isNaN(b) && members.some((m) => { const a = Number(m); return !isNaN(a) && a >= b; }); }
@@ -2892,7 +2923,7 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
   }
 }
 
-function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][0]): boolean {
+function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][0], ruleTenantId?: string | null): boolean {
   // Resolve the field value. Do NOT fall back to log.message: the authoritative
   // compiled matcher (compileRule.lcVal) resolves an absent field to "", and this
   // interpreted path — used for the threshold-window recount (fireIfThresholdMet)
@@ -2929,12 +2960,18 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
   // a threshold rule matches once and then counts zero survivors forever. Same
   // helper, same additive placement: the scalar switch below decides first, and
   // the member/existence path is consulted only when it said no.
+  const ownerTenant = ruleTenantId ?? String((log as any).tenantId ?? "");
   const nsField = nonScalarCatalogName(cond.field);
-  if (nsField && matchNonScalarCondition(log, nsField, cond.operator, cond.value, cond.regex, String((log as any).tenantId ?? ""))) {
+  if (nsField && matchNonScalarCondition(log, nsField, cond.operator, cond.value, cond.regex, ownerTenant)) {
     return true;
   }
+  // Positive substring/regex on `message` read message + the preserved raw
+  // line, exactly as compileRule's SEARCHABLE_KEY surface (DET-07).
+  const isMsg = (cond.field || "message") === "message";
+  const searchLower = isMsg ? (buildLowerCache(log)[SEARCHABLE_KEY] ?? posLower) : posLower;
   switch (cond.operator) {
-    case "contains":      return posLower.includes(condLower);
+    // An empty needle matches everything; compileRule fails it closed (DET-10).
+    case "contains":      return condLower !== "" && searchLower.includes(condLower);
     case "not_contains":  return !lower.includes(condLower);
     case "equals":        return posValue === cond.value;
     case "not_equals":    return fieldValue !== cond.value;
@@ -2950,12 +2987,21 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
     // which proves the non-match in O(n) and skips the regex — the blowup only ever occurs
     // while the engine exhaustively proves a NON-match. Same results, 10⁴× faster; the
     // regex shape is still left untouched.
-    case "regex":         return cond.regex ? regexTest(cond.regex, posValue.length > 4096 ? posValue.slice(0, 4096) : posValue) : false;
+    case "regex": {
+      if (!cond.regex) return false;
+      const subject = isMsg ? searchLower : posValue;
+      return regexTest(cond.regex, subject.length > 4096 ? subject.slice(0, 4096) : subject);
+    }
     // An absent compiled regex means the safety gate refused the pattern. It is
     // NOT "the value did not match", so it must not be inverted into a match —
     // that turned a rejected exclusion into a hit on every event (V89-003). Both
     // polarities answer false, and the compiled matcher above does the same.
-    case "not_regex":     return cond.regex ? !regexTest(cond.regex, fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue) : false;
+    // Same surface as the positive (and as compileRule's not_regex).
+    case "not_regex": {
+      if (!cond.regex) return false;
+      const subject = isMsg ? searchLower : fieldValue;
+      return !regexTest(cond.regex, subject.length > 4096 ? subject.slice(0, 4096) : subject);
+    }
     // Numeric ops read the resolved raw directly (matching compileRule's
     // `Number(rawVal(log))`), NOT the stringified value — an absent field must
     // be NaN (→ no match), not Number("")===0.
@@ -2967,8 +3013,8 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
     case "not_in":        return !parseAnyList(cond.value).includes(lower);
     case "contains_any":        return parseAnyList(cond.value).some(n => posLower.includes(n));
     case "not_contains_any":    return !parseAnyList(cond.value).some(n => lower.includes(n));
-    case "in_referenceset":     return referenceSetHas(String((log as any).tenantId ?? ""), cond.value.toLowerCase().trim(), posLower);
-    case "not_in_referenceset": return !referenceSetHas(String((log as any).tenantId ?? ""), cond.value.toLowerCase().trim(), lower);
+    case "in_referenceset":     return referenceSetMember(ownerTenant, (log as any).tenantId, cond.value.toLowerCase().trim(), posLower, "positive");
+    case "not_in_referenceset": return !referenceSetMember(ownerTenant, (log as any).tenantId, cond.value.toLowerCase().trim(), lower, "negative");
     case "exists":        return resolvedRaw !== undefined && resolvedRaw !== null && resolvedRaw !== "";
     case "not_exists":    return negValue === "";
     // Unknown operator (author typo / not-yet-wired op) MUST fail closed here to
@@ -2982,6 +3028,11 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
     // matches every log). Fail closed: an unknown op never matches on either path.
     default:              return false;
   }
+}
+
+/** Test hook: one interpreted condition (the matcher for a never-compiled rule). */
+export function _evaluateConditionForTests(log: BatchLogEntry, cond: CompiledRule["conditions"][0], ruleTenantId?: string | null): boolean {
+  return evaluateCondition(log, cond, ruleTenantId);
 }
 
 /** Test hook: the interpreted matcher (threshold-window recount path), so gates
@@ -3000,7 +3051,13 @@ function evaluateRule(log: BatchLogEntry, rule: CompiledRule): boolean {
   // threshold recount hydrates the CHILD's rows, so this must agree with the
   // streaming check or an inherited threshold rule could never count to N.
   if (!ruleAppliesTo(rule, log.tenantId)) return false;
-  return rule.conditions.every(cond => evaluateCondition(log, cond));
+  // DET-07/08/10: the recount used to be a second implementation of the
+  // matcher and drifted from it — message+raw search surface, empty contains,
+  // reference-set tenant. A compiled rule now recounts with the SAME closure
+  // that fired the trigger, over the hydrated row; the interpreted path below
+  // remains only for a rule that was never compiled, and agrees with it.
+  if (rule.match) return rule.match(log, buildLowerCache(log));
+  return rule.conditions.every(cond => evaluateCondition(log, cond, rule.tenantId));
 }
 
 // Alert numbers are assigned by the alerts.alert_number SERIAL sequence in the
