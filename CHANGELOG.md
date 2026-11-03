@@ -3,6 +3,84 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1404.0] - 2026-11-03
+
+### Assessment 110 — round two
+
+Every item below was reproduced first, and every fix has a gate that was run with the defect
+reintroduced and seen to fail. Ten new gates are wired into CI and added to
+`tests/assessment-110-gates-are-wired.test.ts`.
+
+**Search.**
+- Q12: PostgreSQL reads a document path through an array of objects (`np.user.name` over
+  `user: [{name}, …]`) with exact parity to the in-memory evaluator, including numeric,
+  `between`/`not_between` and `= null` per member (`server/exqlDocumentPathSql.ts`; 200
+  path × operator cells compared). `not_between` now matches a non-numeric value on
+  PostgreSQL, as it already did in memory. Payload field reads ignore inherited properties.
+- Q-R01: one id tie-break on every tier. A timestamp tie split across tiers now merges in the
+  order PostgreSQL alone gives; ClickHouse no longer breaks ties in the sort direction; the
+  cold readers keep the right tied row on `tail`.
+- Q15: an ordered cold read stops early only when no unread file's recorded time range can
+  hold a row that would rank; files with no recorded range are always read. `searchColdTier`
+  no longer reads only the first N lines of an NDJSON file.
+
+**Detection and SOAR.**
+- `kill_process` had no execution surface and fell to "external integration", so a policy
+  that forbade containment but allowed external calls still killed processes. It is now
+  containment; `agent_query` is a local read. Both record the approver, check cancellation
+  right before dispatch (the up-to-300 s query wait stops on cancel), and authoring,
+  importing, arming or approving a playbook with either step needs an admin.
+- DET-26 does not reproduce as reported. AWS documents that `BatchGetSecretValue` writes a
+  `GetSecretValue` CloudTrail entry per secret (1–20 per call); the assessor's
+  `secretValuesRetrieved: 87` field is not one any provider logs. The shipped bulk rule
+  already counts each secret; `tests/det-26-batch-secret-retrieval-counts-each-secret.test.ts`
+  proves it. No rule added.
+
+**Ingestion and operations.**
+- OPS-19: `tools/kafka-raise-replication.ts` plans by default and reassigns only with
+  `--apply`; it never removes a replica, keeps the leader first, raises
+  `min.insync.replicas` only on a later run after the copy completes, carries a topic's other
+  config forward, and refuses during a running reassignment.
+- OPS-20: two restore defects fixed — a restored audit event kept its old seal number and
+  failed verification after the chain was rebuilt, and audit `created_at` lost its
+  microseconds. Archives now carry the sealing checkpoints' signatures, content opt-outs, the
+  tenant's hierarchy links and key fingerprints (never keys); restore reports them in a
+  `recovery` section and never writes hierarchy. Whole-deployment recovery remains out of
+  scope, and `recoveryScope` says so.
+- NDJSON lines now get the same prototype-key cleaning and NUL marking as JSON bodies
+  (`server/lib/ndjsonIngest.ts`).
+- `INGEST_PARSE_CHUNK` documented in `docs/CONFIGURATION.md`.
+
+**Endpoint agents and release.**
+- AGT-15: `setuid`/`setreuid`/`setresuid` record the request on entry and the kernel's verdict
+  on exit (`result`, `errno`, `uidafter`); verified on a live 6.18 kernel.
+- AGT-07, still partial: installed Linux systemd agents adopt `exsiem-boot.js` after a
+  confirmed upgrade (sha256 pinned in the signed runtime, unit restored if systemd does not
+  accept the change); `ExSIEMAgent.exe --run` boots through the guard. macOS launchd,
+  Windows scheduled-task/MSI and Docker installs from before 2.1403.0 still need a reinstall
+  (`agent/README.md`).
+- RG-09: npm and pnpm now resolve identical direct versions (53 → 0). `@dsnp/parquetjs` is
+  pinned at 1.8.8 in both, because 1.8.9 requires Node >= 24.18.
+- The installer's `exsiem-update.service` heredoc ran `echo` from a backticked comment; fixed.
+  The remaining ShellCheck info/style notes are held by a shrinking baseline.
+- The shipped UI-flow harness drives the current suppression dialog (13/13 against a built
+  server).
+- Still deferred: deepmerge GHSA-gcqx-w48m-w2h4 (Low; no patched release exists, and the only
+  caller path is unused) and RG-11 base-image digests (registries unreachable here).
+
+**Long-failing tests.** Of ten tests that failed before this work, six failed only because
+the host ran in America/New_York while the server pins UTC at boot; each now loads the same
+pin (`exql-cross-source-join-and-field-ordering`, `exql-shortcut-negation-coverage`,
+`tiering-lifecycle-conservation`, `batch-writer-nested-nul-and-requeue-depth`,
+`backtest-tester-and-engine-agree`; `parser-universe` now reads zone-less times as UTC and
+fails on a non-UTC host if the product stops doing so — CI also runs it under
+`TZ=America/New_York`). `streaming-threshold-engine` launched tsx's shell shim with Node.
+`rule-fixtures` needs the `default` tenant seeded and now says so. `v74-soar-execution-policy` was the `kill_process` defect above. `ingest-rawpayload-preserves-evidence` pinned code the NDJSON change had rewritten, and exposed the NDJSON cleaning gap above. `bootTimezone` is again the
+first import in `server/index.ts`, and its gate checks the first import, not "before express".
+
+**Not exercised here:** real systemd/launchd/Windows hosts, a Kafka cluster, ClickHouse,
+remote object storage and GitHub Actions.
+
 ## [2.1403.0] - 2026-11-03
 
 ### External Assessment 110 (2.1402.0) — remediation
