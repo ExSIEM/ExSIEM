@@ -173,6 +173,21 @@ jobs:
         run: npx tsx tests/release-msi-signing-required.test.ts
       - name: The Windows and macOS platform gates are release prerequisites (M-11)
         run: npx tsx tests/release-gates-are-prerequisites.test.ts
+      # ── 2.1402.0 audit (assessment 110): release governance ────────────────
+      - name: Release assets are built from the tagged commit, and the MSI workflow is handed its signing secrets (RG-01, RG-02)
+        run: npx tsx tests/release-assets-are-built-from-the-released-commit.test.ts
+      - name: A release missing assets is repaired, latest.json waits for the mandatory set, every gate is re-proved at each write (RG-07, RG-08)
+        run: npx tsx tests/a-release-missing-assets-is-repaired-not-skipped.test.ts
+      - name: Every container dependency layer fails when its install fails, and installs only the locked graph (RG-05, RG-10)
+        run: npx tsx tests/docker-dependency-layer-fails-closed.test.ts
+      - name: Container Python inputs are hash-locked; tag-only base images are a shrinking list (RG-11)
+        run: npx tsx tests/container-build-inputs-are-content-locked.test.ts
+      - name: npm and pnpm direct-dependency divergence only shrinks (RG-09)
+        run: npx tsx tests/npm-and-pnpm-resolve-the-same-direct-versions.test.ts
+      - name: The product names itself ExSIEM, never a retired name (RG-06)
+        run: npx tsx tests/no-retired-product-name.test.ts
+      - name: The release's dependency-age claim names exactly what is audited
+        run: npx tsx tests/release-age-claims-match-what-is-enforced.test.ts
       - name: Every environment variable the server reads has a reference entry, or is on the shrinking baseline of ones that do not
         run: npx tsx tests/env-reference-ratchet.test.ts
       - name: The MSI fetch refuses an unexpected signer once one is expected (M-14)
