@@ -127,6 +127,8 @@ console.log("\n── 1. what the expressions parse to (no database) ──");
   ok(s.ors.join() === "user = alpha | port = 22" && s.filters.length === 0, `the \`logs\` routing word does not poison the first alternative  [${JSON.stringify(s)}]`);
   s = shape("logs needle OR other");
   ok(s.filters.join() === "message in needle|other (anywhere)", `Q06: \`logs needle OR other\` searches needle|other, not "logs needle"  [${s.filters}]`);
+  s = shape("logs (needle OR other) third");
+  ok(sorted(s.filters) === sorted(["message contains third (anywhere)", "message in needle|other (anywhere)"]), `Q06: a grouped keyword OR keeps its own words  [${s.filters}]`);
 }
 
 if (!LIVE) {

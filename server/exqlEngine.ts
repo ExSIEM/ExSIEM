@@ -90,7 +90,7 @@ import { SECURITY_LOG_DB_FIELDS, LOG_GROUPABLE_FIELDS } from "./exqlLogColumns";
 import { virtualSourceCondition } from "./exqlVirtualSources";
 import { planKeywordSearch, keywordResidueTerms, keywordFilterCondition, familyKeywordCondition, isAnywhereKeyword, keywordFilterMatches, virtualFiltersMatch, type KeywordWordRole } from "./exqlKeywordSearch";
 import { keywordDocument } from "./lib/keywordText";
-import { documentTierFilters, tierDocument, noteDocumentRefusals, whereOrResidual, residualLegs, whereOrVerdict, countUndecidedRow, countUnevaluatedRow, noteColdTierFailure, coldOnlyFailurePlan, noteColdReadShortfall, WHERE_OR_RESIDUAL, type TierDocumentStats } from "./exqlTierResidual";
+import { documentTierFilters, tierDocument, noteDocumentRefusals, whereOrResidual, residualLegs, whereOrVerdict, countUndecidedRow, countUnevaluatedRow, aggregateReceipt, noteColdTierFailure, coldOnlyFailurePlan, noteColdReadShortfall, WHERE_OR_RESIDUAL, type TierDocumentStats } from "./exqlTierResidual";
 export { documentTierFilters, tierDocument, noteDocumentRefusals, type TierDocumentStats } from "./exqlTierResidual";
 import { dbColName, fieldSqlExpr } from "./exqlFieldSql";
 import { ungroupableKeyFindings, emptyBucketWarning } from "./exqlGroupKeyWarnings";
@@ -99,7 +99,7 @@ import { computedSortSampleWarning } from "./exqlComputedSort";
 import { groupTopRare, countOrSum } from "./exqlComputedGrouping";
 import { parseTimeRange, resolveTimeRange, buildTimeRange, EXQL_PIPE_FIRST_RX, type ExqlTimeRange } from "./exqlTimeWindow";
 import { whereLeaves, leafFieldToken, EXQL_WHERE_FIELD_RX } from "./exqlWhereLeaves";
-import { parseBooleanExpression, hasBooleanStructure, booleanAtoms, booleanToDnf, factorCommon, parseOperatorLeaf, parseLiteralColonLeaf } from "./exqlBoolean";
+import { parseBooleanExpression, hasBooleanStructure, hasGrouping, booleanAtoms, booleanToDnf, factorCommon, parseOperatorLeaf, parseLiteralColonLeaf } from "./exqlBoolean";
 import { unquoteLiteral, closest, splitPipesSafe, isEscapedAt } from "./exqlTextHelpers";
 import { patternSites, refusedPatternWarnings } from "./exqlPatternRefusals";
 import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
@@ -329,6 +329,8 @@ interface Filter {
    * sources read the filter as the `message` filter it still is.
    */
   anywhere?: boolean;
+  /** One of the `ip:X` shortcut's pair: X as source OR destination (never an explicit AND of the two). */
+  ipEither?: boolean;
   /** An unquoted right-hand side that may name a computed field (`where a > avg_a`); a quoted one never does (Q08). */
   fieldRef?: boolean;
   /** Keyword terms (lower-cased) that are also a log-family word → their `_virtual_*` field. */
@@ -962,7 +964,7 @@ function readBooleanAtom(text: string, ctx: "base" | "where"): Filter[] | { anyO
   // Behind `logs`, so a shortcut named like a source (`email:`, `error:`) is the shortcut, not a route.
   try { p = _parseExQLRaw(`logs ${text}`); } catch { p = null; } finally { _keywordRoleDepth--; }
   const fs = p && p.source === "logs" && p.pipes.length === 0 && !p.parseErrors ? p.filters : [];
-  if (fs.length === 2 && fs[0].field === "sourceIp" && fs[1].field === "destinationIp" && fs[0].operator === "=" && fs[1].operator === "=" && fs[0].value === fs[1].value) {
+  if (fs.length === 2 && fs[0].ipEither && fs[1].ipEither && fs[0].operator === "=" && fs[1].operator === "=") {
     return { anyOf: [[fs[0]], [fs[1]]] };
   }
   if (fs.length > 0 && (ctx === "base" || fs.every(_isPlainLeg))) return fs;
@@ -1027,7 +1029,16 @@ function booleanBase(seg: string): { prefix: string; result: ReturnType<typeof b
     // Keywords only: the keyword search reads it — without the `logs` routing
     // word, which it took for the first search term (Q06: `logs needle OR
     // other` searched for "logs needle" or "other").
-    if (!fieldish) return routed ? { prefix: body, result: null } : null;
+    if (!fieldish) {
+      // Grouped keywords (`(needle OR other) third`) are read by the grammar too
+      // (Q06: the old pass made it "needle" or "other third"); a flat keyword
+      // expression, or one the grammar refuses, stays with the keyword search.
+      if (hasGrouping(body)) {
+        const r = booleanFilterExpression(body, "base");
+        if (!("error" in r)) return { prefix, result: r };
+      }
+      return routed ? { prefix: body, result: null } : null;
+    }
   }
   return { prefix, result: booleanFilterExpression(body, "base") };
 }
@@ -1619,8 +1630,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       // correctly stops being OR-joined instead of becoming "src!=X OR dst!=X",
       // which every row satisfies.
       pushWithPolarity(ipNegated, "ip",
-        { field: "sourceIp", operator: "=", value: ipShortcut[1] },
-        { field: "destinationIp", operator: "=", value: ipShortcut[1] });
+        { field: "sourceIp", operator: "=", value: ipShortcut[1], ipEither: true },
+        { field: "destinationIp", operator: "=", value: ipShortcut[1], ipEither: true });
     }
   }
 
@@ -3418,7 +3429,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
 
         // Only the POSITIVE pair is OR-joined. `NOT ip:X` emits src!=X AND dst!=X
         // (De Morgan); OR-joining those would match every row (V89-001).
-        if (ipFilters.length >= 2 && ipFilters[0].value === ipFilters[1].value
+        // Only the `ip:X` pair (ipEither) — an explicit `sourceIp=X destinationIp=X` is an AND.
+        if (ipFilters.length >= 2 && ipFilters[0].value === ipFilters[1].value && ipFilters[0].ipEither && ipFilters[1].ipEither
             && ipFilters[0].operator === "=" && ipFilters[1].operator === "=") {
           conditions.push(or(
             eq(securityLogs.sourceIp, ipFilters[0].value),
@@ -3637,9 +3649,9 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // Long-range `count` is mergeable — fan out to ClickHouse and complete
             // the number when possible; otherwise the honest partial label stands.
             if (aggCoverageWarning && tenantId && aggSince != null && clickhouse.isEnabled) {
-              return await fanoutCountAggregation(aggResult, { parsed, tenantId, aggPipe: normAggPipe, sinceMs: aggSince.getTime(), warmRetentionDays: aggWarmDays, coverageWarning: aggCoverageWarning, execOpts });
+              return aggregateReceipt(await fanoutCountAggregation(aggResult, { parsed, tenantId, aggPipe: normAggPipe, sinceMs: aggSince.getTime(), warmRetentionDays: aggWarmDays, coverageWarning: aggCoverageWarning, execOpts }), aggCoverageWarning);
             }
-            return aggResult;
+            return aggregateReceipt(aggResult, aggCoverageWarning); // Q19: the receipt, not only a warning
           }
           // Has non-DB by fields (computed): fetch all matching rows with a cap, then in-memory agg
           // (falls through to regular row fetch path below, where applyPostProcessing handles in-memory stats)
@@ -3652,7 +3664,15 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
 
         // Timechart pipe (skip DB path when makeresults generates synthetic data)
         const tcPipe = parsed.pipes.find(p => p.type === "timechart");
-        if (tcPipe && !makeresultsPipeAheadAgg) return await executeTimechart(query, securityLogs, where, tcPipe, t0, parsed.pipes);
+        if (tcPipe && !makeresultsPipeAheadAgg) {
+          // Q19: a timechart reads PostgreSQL only; past the warm boundary its
+          // older buckets are hot-only, and the result now says so (warning + plan).
+          const tc = await executeTimechart(query, securityLogs, where, tcPipe, t0, parsed.pipes);
+          let tcDays = CH_FANOUT_DAYS;
+          if (tenantId) { try { tcDays = Math.min(CH_FANOUT_DAYS, await (await import("./storageTieringEngine")).getWarmRetentionDays(tenantId)); } catch { /* keep CH_FANOUT_DAYS */ } }
+          const tcCov = longRangeCoverageWarning(parsed.timeRange?.start?.getTime(), Date.now(), tcDays);
+          return tcCov && tc.success ? aggregateReceipt({ ...tc, warnings: [...(tc.warnings ?? []), tcCov] }, tcCov) : tc;
+        }
 
         // Sort — computed before queries so count+data can run in parallel
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
@@ -3698,6 +3718,13 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             } else {
               const an = Number(av), bn = Number(bv);
               diff = (!Number.isNaN(an) && !Number.isNaN(bn)) ? an - bn : String(av).localeCompare(String(bv));
+            }
+            if (diff === 0 && col !== "id") {
+              // Q-R01: equal keys fall back to id, descending, as PostgreSQL's
+              // `ORDER BY …, id DESC` and ClickHouse's `…, id` break ties, so a
+              // merged page is the same page on every run.
+              const ai = String(a.id ?? ""), bi = String(b.id ?? "");
+              return ai < bi ? 1 : ai > bi ? -1 : 0;
             }
             return tierSortAsc ? diff : -diff;
           });
@@ -4111,6 +4138,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           const tierPageNeed = Math.min(requestedLimit + pageOffset, TIER_PAGE_CAP);
           const willConsultCold = rowsAreRawLogRows && isLongRange && tenantId != null;
           let tierGlobalPageActive = false;
+          let tierPageRefetchFailed: string | null = null;
           if (pageOffset > 0 && (useFanout || willConsultCold)) {
             // The PG rows in hand are the [offset, offset+limit) window. Re-fetch
             // [0, offset+limit) (bounded) so historical-tier rows can be positioned
@@ -4126,7 +4154,10 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               rows = pr;
               tierGlobalPageActive = true;
             } catch (pageErr) {
-              log.warn(`cross-tier page window re-fetch failed (falling back to page-local merge): ${String(pageErr)}`);
+              // Q17: the page-local merge is known to repeat/omit rows across
+              // pages; it is no longer served as if it were the global page.
+              tierPageRefetchFailed = String((pageErr as any)?.message ?? pageErr).slice(0, 300);
+              log.warn(`cross-tier page window re-fetch failed (page-local merge, marked incomplete): ${tierPageRefetchFailed}`);
             }
           }
           // Tier fetch/merge budget: the full page window when global paging is
@@ -4201,8 +4232,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           // fetch ONLY source-side matches and permanently miss dest-side matches
           // (source≠X, dest=X). Detect the pair and suppress the source_ip push-down
           // for it — filterTierRows re-applies the OR in memory over the broader set.
-          const _srcIpEq = parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=");
-          const _dstIpEq = parsed.filters.find(f => f.field === "destinationIp" && f.operator === "=");
+          const _srcIpEq = parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=" && f.ipEither);
+          const _dstIpEq = parsed.filters.find(f => f.field === "destinationIp" && f.operator === "=" && f.ipEither);
           const _ipEitherPair = !!_srcIpEq && !!_dstIpEq && _srcIpEq.value === _dstIpEq.value;
           // How many rows to ask the cold tier for. `requestedLimit - rows.length` is a
           // fill-the-page test: it assumes the already-merged rows win, so a full page
@@ -4214,6 +4245,15 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           // genuinely older cold rows were never consulted. In old-end mode always
           // consult cold for the full N (cold rows can displace every merged row).
           const coldOnlyWanted = tierFetchOldestFirst ? requestedLimit : Math.max(0, tierMergeNeed - rows.length);
+          // The ClickHouse column for the display sort, when it has one (Q14).
+          const chSortCol = sortField === "timestamp" ? null : ({ threatScore: "ai_threat_score", level: "level", source: "source", sourceIp: "source_ip" } as const)[sortField as "level"] ?? null;
+          // A tier read newest-first and THEN sorted by another field is not a top-N
+          // over the window when the read stopped at its cap: say so (Q14).
+          const noteSortPool = (tier: string, got: number, cap: number) => {
+            if (!sortPipe || sortField === "timestamp" || got < cap || !queryPlan) return;
+            queryPlan.incomplete = true;
+            queryPlan.reason += `; the ${tier} read stopped at ${cap} rows in time order and \`sort ${sortField}\` ranked only those — rows outside them may rank higher, so this is not the window's true top ${requestedLimit}`;
+          };
           if (useFanout) {
             // Extract simple filter values that ClickHouse understands
             const _levelPipe = parsed.pipes.find(p => p.type === "where" && (p.args as any).field === "level" && (p.args as any).operator === "=");
@@ -4304,16 +4344,21 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 // Full page window under global offset paging (F-004); the CH
                 // fetch cap still applies — a deeper page than the cap can serve
                 // is reported in the plan below rather than silently wrong.
-                limit: Math.min(tierMergeNeed, 5000),
+                // Q16: the same depth the global page window serves (it was 5000
+                // under a 10000 page cap, so pages past row 5000 came back empty).
+                limit: Math.min(tierMergeNeed, TIER_PAGE_CAP),
                 offset: 0,
-                orderBy: "timestamp",
+                // Q14: a sort on a column ClickHouse holds is pushed, so `sort
+                // threatScore desc | head 1` reads CH's top row by score, not its
+                // newest row re-sorted.
+                orderBy: chSortCol ?? "timestamp",
                 // Fetch oldest-first when the effective sort is `timestamp asc`, so
                 // the genuinely-oldest cold rows are retrieved (not the newest N that
                 // a fixed DESC would return and the asc re-sort could never recover).
                 // A `tail N` selects from the OPPOSITE end of the display order, so it
                 // flips this: without the flip CH hands back its N newest rows and the
                 // merge below can only choose the newest — `tail` returning `head`.
-                orderDir: (tierFetchOldestFirst && sortField === "timestamp") ? "ASC" : "DESC",
+                orderDir: (tierFetchOldestFirst && (sortField === "timestamp" || chSortCol)) ? "ASC" : "DESC",
                 // Only pay for CH's exact count when we will actually USE it.
                 // With residual filters present the total below is recomputed as
                 // pgTotal + chFiltered.length and chTotal is discarded — but the
@@ -4430,7 +4475,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // unfiltered window far more grossly. Reporting it WITHOUT saying so
             // is not: "1,247 results" for a query with half a million matches is
             // the kind of number an analyst closes an investigation on.
-            const _chFetchCap = Math.min(tierMergeNeed, 5000);
+            const _chFetchCap = Math.min(tierMergeNeed, TIER_PAGE_CAP);
             // Two ways the total is a floor: the residual page filled (the rows
             // are then incomplete too), or the no-residual count was BOUNDED
             // (the rows are the full page; only the number is a floor).
@@ -4458,6 +4503,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               // page floor, not of a bounded count (its page is whole).
               ...(_totalIsFloor ? { totalCountIsLowerBound: true, ...(_pageFloor ? { incomplete: true } : {}) } : {}),
             };
+            if (!chError && !chSortCol) noteSortPool("ClickHouse", chRows.length, _chFetchCap);
             if (_pageFloor) {
               queryPlan.reason += `; the ClickHouse read filled its ${_chFetchCap}-row page, and ${tierResidualFilters.length > 0 ? "filters ClickHouse cannot evaluate were re-applied in memory" : "no exact count was requested"} — totalCount is a LOWER BOUND, not the number of matches`;
             } else if (_boundedFloor) {
@@ -4479,6 +4525,12 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // from the old end just like `tail`, so the fill-the-page shortcut must not
             // skip the beyond-CH-TTL gap window for it.
             const coldGapWanted = tierFetchOldestFirst ? requestedLimit : Math.max(0, tierMergeNeed - rows.length);
+            // Q18: a page ClickHouse already filled never reads the window past
+            // CH's TTL, so its rows are not counted either — the total is a floor.
+            if (tenantId && since != null && since < chHorizon && coldGapWanted <= 0 && !chError && queryPlan) {
+              queryPlan.totalCountIsLowerBound = true;
+              queryPlan.reason += `; the page was filled before the window past ClickHouse's ${CH_RAW_TTL_DAYS}-day TTL (cold archive) was read, so its events are not counted — totalCount is a LOWER BOUND`;
+            }
             if (tenantId && since != null && since < chHorizon && coldGapWanted > 0) {
               try {
                 const { searchColdTier } = await import("./coldTierQuery");
@@ -4568,6 +4620,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 // Same causes, same phrasing as the CH-off cold-only path below.
                 queryPlan.reason += buildColdWarnings(gapCold);
                 noteColdReadShortfall(queryPlan, gapCold, gapFiltered.length < gapNorm.length);
+                noteSortPool("cold archive", gapCold.rows.length, coldGapWanted);
               } catch (gapErr) {
                 // Logged AND recorded: a gap-fill that threw left the plan reading
                 // complete (EXSIEM-109-010). Same contract as a failed ClickHouse leg.
@@ -4701,6 +4754,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               };
               noteDocumentRefusals(queryPlan, tierDocumentStats, tierDocumentFilters);
               noteColdReadShortfall(queryPlan, cold, coldFiltered.length < normalized.length);
+              noteSortPool("cold archive", cold.rows.length, coldOnlyWanted);
             } catch (err: any) {
               // The plan was left unset here, so the fallback below said the range
               // needed no fan-out at all (EXSIEM-109-010). Name the failed tier.
@@ -4722,8 +4776,13 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               queryPlan.reason += `; global page window [${pageOffset}, ${pageOffset + requestedLimit}) merged across tiers before slicing`;
               if (requestedLimit + pageOffset > TIER_PAGE_CAP) {
                 queryPlan.reason += `; WARNING: page depth exceeds the ${TIER_PAGE_CAP}-row cross-tier paging cap — rows beyond it are not reachable by offset; narrow the time range instead`;
+                queryPlan.incomplete = true; // Q16: the page is short, not complete
               }
             }
+          } else if (tierPageRefetchFailed && queryPlan) {
+            queryPlan.incomplete = true;
+            queryPlan.degraded = [...(queryPlan.degraded ?? []), { tier: "hot_warm", error: `cross-tier page window re-fetch failed: ${tierPageRefetchFailed}` }];
+            queryPlan.reason += `; the cross-tier page window could not be assembled (re-fetch failed), so this page was merged page-locally and may repeat or skip rows of other pages`;
           } else if (offset > 0 && tailOnlyPlain && (useFanout || willConsultCold) && queryPlan) {
             // tail-mode offset paging stays PG-local (the UI pages head-mode);
             // say so instead of implying tier-global correctness.
@@ -7505,8 +7564,9 @@ export function filterTierRows(rows: any[], filters: Filter[], documentStats?: T
   // "X as source OR destination" — the hot/warm SQL path OR-joins it. Applied as a
   // residual AND it would drop every historical row where X is only one side (a
   // silent false-negative), so detect the pair and OR it in memory instead.
-  const srcIdx = safe.findIndex(f => f.field === "sourceIp" && f.operator === "=");
-  const dstIdx = safe.findIndex(f => f.field === "destinationIp" && f.operator === "=");
+  // Only the `ip:X` shortcut's pair (ipEither): `where sourceIp=X AND destinationIp=X` is an AND.
+  const srcIdx = safe.findIndex(f => f.field === "sourceIp" && f.operator === "=" && f.ipEither);
+  const dstIdx = safe.findIndex(f => f.field === "destinationIp" && f.operator === "=" && f.ipEither);
   let ipEither: string | null = null;
   let andFilters = safe;
   if (srcIdx !== -1 && dstIdx !== -1 && safe[srcIdx].value === safe[dstIdx].value) {

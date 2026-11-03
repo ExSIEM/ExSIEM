@@ -50,7 +50,8 @@ ok(/totalCountIsLowerBound\?: boolean;/.test(engine),
 // floor). Pinning the page condition under its own name keeps both flagged.
 ok(/_pageFloor = _residualTotal && chRows\.length >= _chFetchCap/.test(engineCode) && /_totalIsFloor = _pageFloor \|\| _boundedFloor/.test(engineCode),
   "the floor is detected from the CH page coming back FULL: under the cap the page held the whole window and the sum is exact, so the label must NOT fire then");
-ok(/_chFetchCap = Math\.min\(tierMergeNeed, 5000\)/.test(engineCode),
+// Q16 (Assessment 110): the fetch and its cap are the page window cap now.
+ok(/_chFetchCap = Math\.min\(tierMergeNeed, TIER_PAGE_CAP\)/.test(engineCode),
   "…and the cap it compares against is the same expression the fetch actually used — a hard-coded 5000 would miss every query whose page need was smaller");
 // `incomplete` means the ROWS are not exhaustive — true of a page floor, not of
 // a bounded count whose page is whole; the total flag is set for both.

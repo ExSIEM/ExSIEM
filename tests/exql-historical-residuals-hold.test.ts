@@ -96,6 +96,12 @@ console.log("\n── 1. historical rows in memory (no database) ──");
   ok(r.ids === "allow,deny,lower", `Q08: != on a column is exact, as PostgreSQL and ClickHouse compare it  [${r.ids}]`);
   r = run("user = alice");
   ok(r.ids === "lower", `Q08: = on a column is exact  [${r.ids}]`);
+  // Explicit equal-IP AND is an AND on history; only the `ip:X` shortcut pair means "either side".
+  const ipRows = [{ id: "src-only", sourceIp: "198.51.100.1", destinationIp: "198.51.100.2" }, { id: "both", sourceIp: "198.51.100.1", destinationIp: "198.51.100.1" }];
+  const andIds = sorted(filterTierRows(ipRows, whereOf("sourceIp=198.51.100.1 AND destinationIp=198.51.100.1")).map((x: any) => x.id));
+  ok(andIds === "both", `where sourceIp=X AND destinationIp=X is an AND on history (was OR)  [${andIds}]`);
+  const eitherIds = sorted(filterTierRows(ipRows, (parseExQLCached("logs ip:198.51.100.1 last 95d") as any).filters).map((x: any) => x.id));
+  ok(eitherIds === "both,src-only", `…while ip:X still means either side  [${eitherIds}]`);
   const plan: any = { tiers: ["hot_warm", "cold_parquet"], reason: "long range", perTier: [] };
   noteDocumentRefusals(plan, { refusedNoDocument: 0, refusedAndUnevaluated: 3, andUnevaluatedFields: new Set(["rp.verdict"]) }, []);
   ok(plan.incomplete === true && /3 historical rows could not be evaluated against rp\.verdict/.test(plan.reason), `the plan names the refused rows and the field  [${plan.reason}]`);

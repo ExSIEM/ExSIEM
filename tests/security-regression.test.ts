@@ -6887,7 +6887,12 @@ function goCaseWords(src: string, probe: string): string[] {
   // parseWhereClause and became one filter (value "A OR B") matching nothing — the
   // A/B alternatives were silently dropped (under-inclusive detection gap). Each OR
   // part must be re-split on OR so every alternative becomes its own group.
-  ok(/for \(const sub of parenAwareSplit\(inner, "OR"\)\) \{\s*\n\s*const subInner = sub\.trim\(\)\.replace\(\/\^\\\(\|\\\)\$\/g, ""\)\.trim\(\);/.test(ex),
+  // Since Assessment 110 (EXSIEM-110-R01/R02) the where body is parsed by one
+  // recursive Boolean grammar (server/exqlBoolean.ts): a parenthesized group is
+  // a full OR expression at any depth, so no alternative can be dropped.
+  const bx = stripComments(read("server/exqlBoolean.ts"));
+  ok(/booleanFilterExpression\(seg\.replace\(\/\^where\\s\+\/i, ""\), "where"\)/.test(ex)
+     && /if \(t\.t === "\("\) \{[\s\S]{0,120}?const inner = orExpr\(\);/.test(bx),
     "exqlEngine where top-OR branch: each OR part must be re-split on OR (parenthesized inner OR group not dropped)");
 }
 
@@ -7181,9 +7186,12 @@ function goCaseWords(src: string, probe: string): string[] {
   // into a match-all `!=` (value "A AND B") — INCLUDING the rows the analyst meant to exclude
   // (detection-evasion). The where handler must distribute the NOT: NOT(A AND B)=(NOT A)OR(NOT B),
   // NOT(A OR B)=(NOT A)AND(NOT B).
-  ok(/const ng = body\.trim\(\)\.match\(\/\^NOT\\s\*\\\(\(\.\+\)\\\)\$\/i\);/.test(ex) &&
-     /const joiner = orP\.length > 1 \? " AND " : " OR ";/.test(ex) &&
-     /body = leaves\.map\(l => `NOT \$\{l\}`\)\.join\(joiner\)/.test(ex),
+  // Now De Morgan over any depth in server/exqlBoolean.ts booleanToDnf: NOT flips
+  // the connective of the group under it and each leaf's operator.
+  const bx2 = stripComments(read("server/exqlBoolean.ts"));
+  ok(/if \(n\.kind === "not"\) return go\(n\.kid, !neg\);/.test(bx2) &&
+     /const conj = \(n\.kind === "and"\) !== neg;/.test(bx2) &&
+     /const g = negate\(f\);/.test(bx2),
     "exqlEngine where: NOT (compound) must De Morgan-distribute the negation over the group");
 }
 
@@ -8919,7 +8927,7 @@ function goCaseWords(src: string, probe: string): string[] {
     "exqlEngine.ts: must define sortMergedTierRows to re-order the PG+tier merge");
   ok((eq.match(/sortMergedTierRows\(rows\.concat\(/g) || []).length >= 3,
     "exqlEngine.ts: all three tier merge sites (CH, gap-fill, cold) must re-sort before slicing");
-  ok(/orderDir: \(tierFetchOldestFirst && sortField === "timestamp"\) \? "ASC" : "DESC"/.test(eq),
+  ok(/orderDir: \(tierFetchOldestFirst && \(sortField === "timestamp" \|\| chSortCol\)\) \? "ASC" : "DESC"/.test(eq),
     "exqlEngine.ts: CH fan-out must fetch oldest-first for a timestamp-ascending sort (via tierFetchOldestFirst)");
   ok(/const tierFetchOldestFirst = tierReadsOldestFirst\(tailOnlyPlain, tierSortAsc\)/.test(eq),
     "exqlEngine.ts: tierFetchOldestFirst = tierReadsOldestFirst(tailOnlyPlain, tierSortAsc) — reads oldest-first for a plain timestamp-asc sort, correctly refined for tail queries");

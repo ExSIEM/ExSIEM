@@ -224,6 +224,11 @@ export function hasBooleanStructure(s: string): boolean {
   return tokenize(s).some((t) => t.t !== "atom" && t.t !== "not");
 }
 
+/** True when the text groups with a parenthesis outside quotes. */
+export function hasGrouping(s: string): boolean {
+  return tokenize(s).some((t) => t.t === "(");
+}
+
 /** The atoms of an expression, in order (for callers that classify them). */
 export function booleanAtoms(node: BoolNode): string[] {
   if (node.kind === "atom") return [node.text];

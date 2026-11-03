@@ -336,7 +336,7 @@ export interface CHQueryOptions {
   destIp?: string;
   limit?: number;
   offset?: number;
-  orderBy?: "timestamp" | "ai_threat_score";
+  orderBy?: "timestamp" | "ai_threat_score" | "level" | "source" | "source_ip";
   orderDir?: "ASC" | "DESC";
   // Equality predicates over the custom_fields Map column, ANDed. When present,
   // the custom_fields column is also SELECTed (rows carry `custom_fields`).
@@ -904,7 +904,7 @@ class ClickHouseService {
                  ai_mitre_technique, ai_confidence, ai_action${cfPredicates > 0 || opts.withCustomFields ? ", custom_fields" : ""}${opts.withNormalized ? ", normalized_payload" : ""}${opts.withRaw ? ", raw_line" : ""}
           FROM security_logs
           WHERE ${where}
-          ORDER BY ${orderBy} ${orderDir}
+          ORDER BY ${orderBy} ${orderDir}, id ${orderDir}
           LIMIT {limit:UInt32} OFFSET {offset:UInt32}
         `,
         query_params: { ...params, limit, offset },

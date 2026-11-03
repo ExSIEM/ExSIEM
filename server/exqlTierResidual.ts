@@ -242,3 +242,28 @@ export function noteColdReadShortfall(plan: QueryPlan | undefined, cold: ColdRea
   if (residualDropped) plan.incomplete = true;
   plan.reason += `; the cold read filled its row limit${residualDropped ? " and filters it cannot evaluate then dropped rows of it in memory — matching rows past the limit are missing" : ""} — totalCount is a LOWER BOUND, not the number of matches`;
 }
+
+// ── Aggregates and timecharts carry the same receipt (Q19) ──────────────────
+
+/**
+ * An aggregate or timechart answered by PostgreSQL alone over a range that
+ * reaches past the warm boundary, or whose count is a floor, used to return
+ * only a text warning and NO plan — so the structured receipt
+ * (shared/searchCompleteness.ts) read "nothing to report" beside a total that
+ * undercounts. The plan is now built from the same facts the warning states.
+ */
+export function aggregateReceipt<R extends { plan?: QueryPlan; countIsLowerBound?: boolean; warnings?: string[] }>(res: R, coverageWarning: string | null): R {
+  if (res.plan) return res;
+  const coverage = coverageWarning && (res.warnings ?? []).includes(coverageWarning) ? coverageWarning : null;
+  if (!coverage && !res.countIsLowerBound) return res;
+  return {
+    ...res,
+    plan: {
+      tiers: ["hot_warm"],
+      reason: coverage ?? "the aggregate count is a lower bound (its read budget or match cap was reached)",
+      perTier: [],
+      ...(coverage ? { incomplete: true } : {}),
+      ...(res.countIsLowerBound ? { totalCountIsLowerBound: true } : {}),
+    } as QueryPlan,
+  };
+}

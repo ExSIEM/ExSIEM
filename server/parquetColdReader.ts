@@ -57,6 +57,27 @@ export interface ColdQuery {
   }>;
   /** Hard cap on rows returned. Defaults to 10_000. */
   limit?: number;
+  /**
+   * Which END of the time range the limit keeps (Q15). Files are written
+   * ordered by (source, source_ip, timestamp), so "the first N matching rows"
+   * of a file are the first N SOURCES, not the newest N — `head 1` returned
+   * the alphabetically-first source's row. With an order, the whole file is
+   * read and the N newest (or oldest) are kept, bounded in memory.
+   */
+  order?: "newest" | "oldest";
+}
+
+/** Keep the `limit` rows at the requested end of the time range (Q15). */
+export function keepTimeExtremes<T extends { timestamp?: any; id?: any }>(rows: T[], limit: number, order: "newest" | "oldest"): T[] {
+  const t = (r: T) => (r.timestamp instanceof Date ? r.timestamp.getTime() : new Date(r.timestamp ?? 0).getTime());
+  rows.sort((a, b) => {
+    const d = order === "newest" ? t(b) - t(a) : t(a) - t(b);
+    if (d !== 0) return d;
+    const ai = String(a.id ?? ""), bi = String(b.id ?? "");
+    return ai < bi ? 1 : ai > bi ? -1 : 0;
+  });
+  if (rows.length > limit) rows.length = limit;
+  return rows;
 }
 
 export interface ColdRow {
@@ -233,12 +254,13 @@ export async function readParquetFile(
       }
 
       out.push(row);
-      if (out.length >= limit) break;
+      if (!q.order) { if (out.length >= limit) break; }
+      else if (out.length >= limit * 2 + 1000) keepTimeExtremes(out, limit, q.order);
     }
   } finally {
     await reader.close().catch(() => {});
   }
-  return out;
+  return q.order ? keepTimeExtremes(out, limit, q.order) : out;
 }
 
 /**
@@ -325,7 +347,7 @@ export async function searchParquetFiles(
     () => worker(),
   );
   await Promise.all(workers);
-  return assembleInFileOrder(perFile, limit);
+  return q.order ? keepTimeExtremes(perFile.flatMap((r) => r ?? []), limit, q.order) : assembleInFileOrder(perFile, limit);
 }
 
 /**
@@ -428,7 +450,7 @@ async function searchViaWorkerPool(
   await Promise.all(
     Array.from({ length: Math.min(concurrency, filePaths.length) }, () => poolWorker()),
   );
-  return assembleInFileOrder(perFile, limit);
+  return q.order ? keepTimeExtremes(perFile.flatMap((r) => r ?? []), limit, q.order) : assembleInFileOrder(perFile, limit);
 }
 
 /**

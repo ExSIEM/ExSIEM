@@ -843,6 +843,26 @@ warning that contradicted its own (correct) result.
 
 ## 11. Row limits and pagination
 
+Across the historical tiers (ClickHouse, cold archive) the answer says when it
+is not exhaustive — the plan and the page's receipt are marked partial or
+"at least N" rather than reading complete:
+
+- **Sorting.** A `sort` on a column ClickHouse stores (`threatScore`, `level`,
+  `source`, `sourceIp`) is pushed to ClickHouse, so `sort threatScore desc |
+  head 10` is the window's real top 10. A sort ClickHouse cannot take, over a
+  read that stopped at its cap, is marked incomplete. The cold archive keeps
+  each file's newest (or oldest) rows, not its first rows in storage order.
+  Equal sort keys are broken by `id`, descending, on every tier.
+- **Paging.** Offset pages are assembled across tiers up to 10,000 rows deep;
+  a deeper page, or one whose cross-tier assembly failed, is marked incomplete.
+- **Counts.** A page filled before the window past ClickHouse's TTL was read
+  makes the total a floor. A hot-only aggregate or `timechart` over a range
+  past the warm boundary carries a partial receipt, not only a warning.
+- **SQL-style `OFFSET`.** `SELECT … LIMIT n OFFSET m` (m > 0) is refused: the
+  query text cannot skip rows; page with the request's `offset`.
+- **`contains`** is a case-insensitive substring on every tier (`contains
+  passw` matches "Failed password").
+
 The default row limit for any query with no `head`/`tail`/`limit` pipe is
 **1,000** (`_parseExQLRaw`, `server/exqlEngine.ts:3160`). A `head N`/`tail
 N`/`limit N` pipe overrides that default.

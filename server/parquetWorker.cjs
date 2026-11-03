@@ -144,12 +144,27 @@ async function readOne(filePath, q) {
       }
       if (typeof row.iocs === "string") row.iocs = row.iocs ? row.iocs.split(",") : [];
       out.push(row);
-      if (out.length >= limit) break;
+      // Q15: with an order the whole file is read and the time extremes kept
+      // (parquetColdReader.keepTimeExtremes); without one, the first N matches.
+      if (!q.order) { if (out.length >= limit) break; }
+      else if (out.length >= limit * 2 + 1000) keepTimeExtremes(out, limit, q.order);
     }
   } finally {
     try { await reader.close(); } catch {}
   }
-  return { rows: out };
+  return { rows: q.order ? keepTimeExtremes(out, limit, q.order) : out };
+}
+
+function keepTimeExtremes(rows, limit, order) {
+  const t = (r) => (r.timestamp instanceof Date ? r.timestamp.getTime() : new Date(r.timestamp ?? 0).getTime());
+  rows.sort((a, b) => {
+    const d = order === "newest" ? t(b) - t(a) : t(a) - t(b);
+    if (d !== 0) return d;
+    const ai = String(a.id ?? ""), bi = String(b.id ?? "");
+    return ai < bi ? 1 : ai > bi ? -1 : 0;
+  });
+  if (rows.length > limit) rows.length = limit;
+  return rows;
 }
 
 (async () => {

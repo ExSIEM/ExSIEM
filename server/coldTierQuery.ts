@@ -501,6 +501,7 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
           ? [...FAST_COLUMNS, ...(input.withNormalized ? ["normalized_payload"] : []), ...(input.withRaw ? ["raw_payload"] : [])]
           : undefined),
         limit: limit - rows.length,
+        order: input.order, // Q15: the newest/oldest N of each file, not its first N in (source, ip, time) order
       }, { concurrency: 4, failures: pqFail });
       // Attribute each failed file to the tier it actually lives in, like the
       // ndjson branch below — a run mixes local files and remote objects staged
