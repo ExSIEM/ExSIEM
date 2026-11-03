@@ -903,11 +903,16 @@ export const setupSecurity = (app: Express) => {
     // client had those headers stripped by the browser — the tenant switcher would
     // silently act on the wrong tenant and key auth would fail. Harmless in the
     // default same-origin deployment, load-bearing in a split-origin one.
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Selected-Tenant', 'x-api-key'],
+    // X-Tenant-Scope is the aggregated parent+descendant view selector
+    // (server/tenantScope.ts); without it a split-origin SPA's preflight fails
+    // the moment the operator turns aggregation on (AC-07).
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Selected-Tenant', 'X-Tenant-Scope', 'x-api-key'],
     // X-Total-Count is unreadable from JS unless explicitly exposed, so every
     // server-side paginated table (cases, offenses, audit + login events,
     // vulnerabilities) would render "0 results" / no pager cross-origin.
-    exposedHeaders: ['X-Total-Count'],
+    // X-Tenant-Scope on a response confirms the server actually honoured the
+    // aggregated view (it is refused, not silently narrowed, otherwise).
+    exposedHeaders: ['X-Total-Count', 'X-Tenant-Scope'],
   }));
 
   // Block dangerous HTTP methods (TRACE enables XST attacks, TRACK is non-standard)
