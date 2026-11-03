@@ -1663,6 +1663,11 @@ Two details worth knowing:
   server, not with the proxy. Server verification, a pinned CA, a pinned
   fingerprint and client certificates all behave exactly as on a direct
   connection — the proxy is a pipe, not a party.
+- **An `https://` proxy is spoken to over TLS** — for an `http://` server too,
+  on port 443 unless the URL names another — so the request and the proxy's
+  credentials never cross the network in cleartext. Only `http://` and
+  `https://` proxy URLs are accepted; anything else (`socks5://…`) is refused
+  before any credential is attached.
 - **The setting is written into `agent-config.json` when the agent is
   installed.** A systemd unit or a Windows scheduled task starts with almost no
   environment, so an agent that only read `HTTPS_PROXY` at run time would work
