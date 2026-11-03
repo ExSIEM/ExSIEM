@@ -141,14 +141,34 @@ export function cveIdsOf(raw: Record<string, unknown>): string[] {
   return [...out];
 }
 
-function trimRanges(raw: unknown, keepSemver: boolean): MirrorRange[] {
+/**
+ * Why an advisory could not be stored faithfully (OPS-10 / OPS-11). Set by
+ * trimAdvisoryChecked; classifyAdvisory turns it into a `malformed` verdict,
+ * which is never a delete — the mirror keeps the last version it could read.
+ */
+interface TrimProblems {
+  /** affected[] entries that are not objects or lack package.ecosystem / package.name. */
+  malformedEntries: number;
+  /** In-scope entries that listed ranges/versions of which none could be read. */
+  unreadableApplicability: number;
+  /** A range or version list longer than the mirror stores: truncating it would change what the advisory applies to. */
+  overLimit: string | null;
+}
+
+function trimRanges(raw: unknown, keepSemver: boolean, problems?: TrimProblems): MirrorRange[] {
   const out: MirrorRange[] = [];
   for (const r of Array.isArray(raw) ? raw : []) {
     const range = asObject(r);
     const type = String(range?.type ?? "").toUpperCase();
     if (!range || !(type === "ECOSYSTEM" || (keepSemver && type === "SEMVER")) || !Array.isArray(range.events)) continue;
+    // OPS-11: dropping event 2,001 onward silently changed which versions the
+    // advisory applies to (a later `fixed` bound vanished). Refuse instead.
+    if (range.events.length > MAX_EVENTS_PER_RANGE) {
+      if (problems && !problems.overLimit) problems.overLimit = `a range has ${range.events.length} events (limit ${MAX_EVENTS_PER_RANGE})`;
+      continue;
+    }
     const events: MirrorRangeEvent[] = [];
-    for (const e of range.events.slice(0, MAX_EVENTS_PER_RANGE)) {
+    for (const e of range.events) {
       const ev = asObject(e);
       if (!ev) continue;
       const kept: MirrorRangeEvent = {};
@@ -205,6 +225,14 @@ export function classifyAdvisory(rawIn: unknown, prefixes: readonly string[], ar
   // we cannot read.
   if (!Array.isArray(raw.affected)) return { kind: "malformed", reason: "no affected[] array" };
   if (raw.affected.length === 0) return { kind: "malformed", reason: "empty affected[]" };
+  // OPS-10 / OPS-11: "out of scope" is a DELETE, so it must be earned — every
+  // entry readable and either outside the mirrored ecosystems or carrying no
+  // version information. `affected: [{}]` used to qualify.
+  const problems: TrimProblems = { malformedEntries: 0, unreadableApplicability: 0, overLimit: null };
+  trimAdvisoryChecked(rawIn, prefixes, archive, problems);
+  if (problems.overLimit) return { kind: "malformed", reason: `over the mirror's limits: ${problems.overLimit}` };
+  if (problems.malformedEntries > 0) return { kind: "malformed", reason: `${problems.malformedEntries} unreadable affected[] entr${problems.malformedEntries === 1 ? "y" : "ies"} (no package ecosystem/name)` };
+  if (problems.unreadableApplicability > 0) return { kind: "malformed", reason: `${problems.unreadableApplicability} in-scope affected[] entr${problems.unreadableApplicability === 1 ? "y has" : "ies have"} ranges/versions none of which could be read` };
   return { kind: "out-of-scope" };
 }
 
@@ -218,6 +246,13 @@ export function classifyAdvisory(rawIn: unknown, prefixes: readonly string[], ar
  * treating those alike is EXSIEM-106-003.
  */
 export function trimAdvisory(rawIn: unknown, prefixes: readonly string[], archive: string): TrimmedAdvisory | null {
+  const problems: TrimProblems = { malformedEntries: 0, unreadableApplicability: 0, overLimit: null };
+  const out = trimAdvisoryChecked(rawIn, prefixes, archive, problems);
+  // An over-limit record is not stored truncated (OPS-11).
+  return problems.overLimit ? null : out;
+}
+
+function trimAdvisoryChecked(rawIn: unknown, prefixes: readonly string[], archive: string, problems: TrimProblems): TrimmedAdvisory | null {
   const raw = asObject(rawIn);
   if (!raw) return null;
   const id = shortString(raw.id, MAX_ID);
@@ -230,16 +265,43 @@ export function trimAdvisory(rawIn: unknown, prefixes: readonly string[], archiv
     const pkg = asObject(entry?.package);
     const ecosystem = shortString(pkg?.ecosystem, MAX_FIELD);
     const rawName = shortString(pkg?.name, MAX_FIELD);
-    if (!entry || !ecosystem || !rawName || !matchesAnyPrefix(ecosystem, prefixes)) continue;
+    if (!entry || !ecosystem || !rawName) {
+      // OSV allows an entry with no package when it only lists GIT commit
+      // ranges; that names no package anywhere, which is out of scope, not
+      // damage. Anything else without a readable package is unreadable.
+      const gitOnly = !!entry && entry.package === undefined && Array.isArray(entry.ranges) && entry.ranges.length > 0
+        && entry.ranges.every((r) => String(asObject(r)?.type ?? "").toUpperCase() === "GIT");
+      if (!gitOnly) problems.malformedEntries++;
+      continue;
+    }
+    if (!matchesAnyPrefix(ecosystem, prefixes)) continue;
     const app = appSchemeForEcosystem(ecosystem) !== null;
     const packageName = app ? canonicalPackageName(ecosystem, rawName) : rawName;
-    const ranges = trimRanges(entry.ranges, app);
+    const ranges = trimRanges(entry.ranges, app, problems);
     let versions: string[] | null = null;
     if ((ranges.length === 0 || app) && Array.isArray(entry.versions)) {
-      versions = entry.versions.filter((v): v is string => typeof v === "string" && v.length > 0 && v.length <= MAX_FIELD).slice(0, MAX_VERSIONS_PER_ENTRY);
+      versions = entry.versions.filter((v): v is string => typeof v === "string" && v.length > 0 && v.length <= MAX_FIELD);
+      // OPS-11: keeping the first 20,000 silently dropped the rest from the
+      // advisory's applicability. Refuse the record instead.
+      if (versions.length > MAX_VERSIONS_PER_ENTRY) {
+        if (!problems.overLimit) problems.overLimit = `${packageName} lists ${versions.length} versions (limit ${MAX_VERSIONS_PER_ENTRY})`;
+        versions = null;
+        continue;
+      }
       if (versions.length === 0) versions = null;
     }
-    if (ranges.length === 0 && versions === null) continue;
+    if (ranges.length === 0 && versions === null) {
+      // Listed applicability that we could not read is not "no information".
+      // Only ranges of a type the mirror reads count: a GIT-only entry has
+      // nothing for the mirror and is legitimately skipped.
+      const listedRanges = Array.isArray(entry.ranges) && entry.ranges.some((r) => {
+        const t = String(asObject(r)?.type ?? "").toUpperCase();
+        return t === "ECOSYSTEM" || (app && t === "SEMVER");
+      });
+      const listedVersions = Array.isArray(entry.versions) && entry.versions.length > 0;
+      if (listedRanges || listedVersions) problems.unreadableApplicability++;
+      continue;
+    }
     affected.push({ ecosystem, packageName, ranges, versions });
   }
   if (affected.length === 0) return null;

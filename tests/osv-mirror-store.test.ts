@@ -116,9 +116,15 @@ async function main(): Promise<void> {
         { package: { ecosystem: "Debian:12", name: "many-versions" }, versions: Array.from({ length: 30_000 }, (_, i) => `1.${i}`) },
       ],
     }, ["Debian:12"], "Debian");
-    ok(long?.affected[0].ranges[0].events.length === 2000, "a range's events are capped at 2,000");
-    ok(long?.affected[1].versions?.length === 20_000, "an explicit version list is capped at 20,000");
-    ok((long?.details?.length ?? 0) === 500 && (long?.summary?.length ?? 0) === 500, "prose is capped at 500 characters");
+    // OPS-11: truncating a range or a version list changes what the advisory
+    // applies to, so an over-limit record is not stored at all (and is never a
+    // delete — classifyAdvisory calls it malformed, which keeps the prior copy).
+    ok(long === null, "a record over the event/version limits is refused, not stored truncated");
+    const prose = trimAdvisory({
+      id: "TEST-PROSE", modified: "2026-10-01T00:00:00Z", details: "d".repeat(5000), summary: "s".repeat(5000),
+      affected: [{ package: { ecosystem: "Debian:12", name: "p" }, versions: ["1.0"] }],
+    }, ["Debian:12"], "Debian");
+    ok((prose?.details?.length ?? 0) === 500 && (prose?.summary?.length ?? 0) === 500, "prose is capped at 500 characters");
 
     ok(trimAdvisory(null, ["Debian"], "Debian") === null && trimAdvisory([], ["Debian"], "Debian") === null && trimAdvisory("x", ["Debian"], "Debian") === null, "non-objects are null");
     ok(trimAdvisory({ affected: [] }, ["Debian"], "Debian") === null && trimAdvisory({ id: 5, affected: [] }, ["Debian"], "Debian") === null, "a record with no usable id is null");

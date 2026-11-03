@@ -205,9 +205,18 @@ function tooIncomplete(skipped: number, records: number): boolean {
   return skipped >= SKIP_FAIL_FLOOR && seen > 0 && skipped / seen > SKIP_FAIL_FRACTION;
 }
 
-class Ingestor {
+export class Ingestor {
   private upserts: TrimmedAdvisory[] = [];
   private deletes: string[] = [];
+  /**
+   * Flushes run one at a time, in order, each on buffers it took for itself
+   * (OPS-14). The delta path runs eight workers into one Ingestor: a flush used
+   * to await applyAdvisoryBatch and THEN clear the shared buffers, discarding
+   * whatever another worker had added meanwhile — and the watermark still moved
+   * past those records.
+   */
+  private flushChain: Promise<void> = Promise.resolve();
+  private flushError: Error | null = null;
   records = 0;
   stored = 0;
   removed = 0;
@@ -270,17 +279,36 @@ class Ingestor {
   }
 
   async flush(): Promise<void> {
-    if (this.upserts.length === 0 && this.deletes.length === 0) return;
-    const r = await applyAdvisoryBatch(this.archive, this.upserts, this.deletes);
-    this.stored += r.advisories;
-    this.removed += r.deleted;
+    if (this.flushError) throw this.flushError;
+    if (this.upserts.length === 0 && this.deletes.length === 0) return this.flushChain;
+    // Take the buffers BEFORE any await, so records added while this batch is
+    // in flight land in fresh buffers and are flushed by a later call.
+    const ups = this.upserts;
+    const dels = this.deletes;
     this.upserts = [];
     this.deletes = [];
-    if (progress) progress.records = this.records;
+    const run = this.flushChain.then(async () => {
+      if (this.flushError) throw this.flushError;
+      try {
+        const r = await applyAdvisoryBatch(this.archive, ups, dels);
+        this.stored += r.advisories;
+        this.removed += r.deleted;
+        if (progress) progress.records = this.records;
+      } catch (err: unknown) {
+        // Fail the archive: done() rethrows, so no watermark moves past a batch
+        // that was not applied.
+        this.flushError = err instanceof Error ? err : new Error(String(err));
+        throw this.flushError;
+      }
+    });
+    this.flushChain = run.catch(() => {});
+    return run;
   }
 
   async done(): Promise<IngestOutcome> {
     await this.flush();
+    await this.flushChain;
+    if (this.flushError) throw this.flushError;
     if (this.skipped > 0) {
       log.warn(`osv mirror: ${this.archive}: ${this.skipped} of ${this.skipped + this.records} records could not be read`,
         { examples: this.skipReasons });
