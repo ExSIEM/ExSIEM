@@ -44,6 +44,7 @@ import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { agentSecretHmac, canonicalizeParams } from "./activeResponse";
+import { CAPABILITY_API_KEY_SCOPES, apiKeyScopesPermitCapability } from "./lib/agentCapabilityScopes";
 
 /** Agent type identity — the "what is this thing" layer. Stable per deployment. */
 export const AI_AGENT_TYPE = "exsiem-investigator";
@@ -89,6 +90,10 @@ const CAPABILITY_MIN_ROLE: Record<SideEffectCapability, "analyst" | "admin"> = {
   // approval, and a human must enable it. Same blast radius as create_ticket.
   draft_response_playbook: "analyst",
 };
+
+// The API-key action scope each capability needs (AC-02) lives in a
+// dependency-free module so the MCP protocol layer can apply it at offer time.
+export { CAPABILITY_API_KEY_SCOPES, apiKeyScopesPermitCapability } from "./lib/agentCapabilityScopes";
 
 const ROLE_RANK: Record<string, number> = {
   viewer: 0, readonly: 0, user: 1, analyst: 2, admin: 3, superadmin: 4,
@@ -136,7 +141,7 @@ export interface GrantResolution {
  * that flag was the ambient authority being removed. It is accepted only as an
  * intent signal alongside an explicit list; on its own it grants nothing.
  */
-export function resolveGrantedCapabilities(body: any, role: string | null | undefined): GrantResolution {
+export function resolveGrantedCapabilities(body: any, role: string | null | undefined, apiKeyScopes?: readonly string[] | null): GrantResolution {
   const granted: SideEffectCapability[] = [];
   const refused: Array<{ capability: string; reason: string }> = [];
 
@@ -157,6 +162,10 @@ export function resolveGrantedCapabilities(body: any, role: string | null | unde
     const min = CAPABILITY_MIN_ROLE[cap];
     if (!roleAtLeast(role, min)) {
       refused.push({ capability: cap, reason: `requires role ${min}` });
+      continue;
+    }
+    if (!apiKeyScopesPermitCapability(cap, apiKeyScopes)) {
+      refused.push({ capability: cap, reason: `API key scope does not cover it — needs one of ${CAPABILITY_API_KEY_SCOPES[cap].join(", ")}` });
       continue;
     }
     granted.push(cap);

@@ -56,7 +56,11 @@ function serverVersion(): string {
 function principalOf(req: any): McpPrincipal {
   const userId: string | null = req.user?.claims?.sub || req.user?.id || null;
   const who = req.authMethod === "api_key" ? `API key ${req.apiKey?.keyPrefix ?? "?"}` : `user ${userId ?? "unknown"}`;
-  return { tenantId: req.tenantId, userId, role: req.user?.role ?? null, label: `MCP client (${who})` };
+  // The key's explicit scopes travel with the principal (AC-02): the tool list,
+  // tools/call and the governed grant are all bounded by them. A session caller
+  // carries null (role governs); an unrestricted key carries [].
+  const apiKeyScopes: string[] | null = req.apiKey ? (Array.isArray(req.apiKey.scopes) ? req.apiKey.scopes.map(String) : []) : null;
+  return { tenantId: req.tenantId, userId, role: req.user?.role ?? null, label: `MCP client (${who})`, apiKeyScopes };
 }
 
 /** Hosts a browser-borne Origin may name: how this request reached us, and the public address. */
@@ -70,7 +74,7 @@ function allowedOriginHosts(req: Request): string[] {
 }
 
 function realDeps(): McpDeps {
-  const agentPrincipal = (p: McpPrincipal) => ({ tenantId: p.tenantId, userId: p.userId, role: p.role, source: "api" as const, sourceLabel: p.label });
+  const agentPrincipal = (p: McpPrincipal) => ({ tenantId: p.tenantId, userId: p.userId, role: p.role, source: "api" as const, sourceLabel: p.label, apiKeyScopes: p.apiKeyScopes ?? null });
   return {
     catalog: actionCatalogWithEffects,
     runReadOnly: (name, params, p) => runReadOnlyAction(name, params, { tenantId: p.tenantId, userId: p.userId ?? undefined, allowResponseActions: false }),

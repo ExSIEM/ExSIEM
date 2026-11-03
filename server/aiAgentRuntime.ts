@@ -126,6 +126,12 @@ export interface AgentPrincipalSpec {
   source: "playbook" | "api";
   /** For the audit trail: the playbook and execution, or the API caller. */
   sourceLabel?: string | null;
+  /**
+   * The authenticating API key's explicit scope list, when the caller is an API
+   * key (AC-02). Side-effecting capabilities are granted only within it;
+   * null/undefined = not a key caller (session, playbook) — the role governs.
+   */
+  apiKeyScopes?: readonly string[] | null;
 }
 
 export interface AgentFinish {
@@ -369,7 +375,7 @@ export async function runAgentTask(
 
   // Capabilities: explicit, per action, bounded by the principal's role, and
   // they die with the run.
-  const { granted, refused: refusedGrants } = resolveGrantedCapabilities({ grantedActions: spec.grantedActions ?? [] }, principal.role);
+  const { granted, refused: refusedGrants } = resolveGrantedCapabilities({ grantedActions: spec.grantedActions ?? [] }, principal.role, principal.apiKeyScopes);
   const agentRun: AgentRunIdentity = newAgentRun({ userId: principal.userId, role: principal.role, tenantId }, granted);
 
   const catalog = deps.catalog();
@@ -590,7 +596,7 @@ export async function runGovernedAction(
   if (!def) throw new Error(`unknown catalogue action: ${tool}`);
   const tenantId = principal.tenantId;
   const p = params as Record<string, any>;
-  const { granted, refused } = resolveGrantedCapabilities({ grantedActions: def.sideEffect ? [tool] : [] }, principal.role);
+  const { granted, refused } = resolveGrantedCapabilities({ grantedActions: def.sideEffect ? [tool] : [] }, principal.role, principal.apiKeyScopes);
   const agentRun: AgentRunIdentity = newAgentRun({ userId: principal.userId, role: principal.role, tenantId }, granted);
   const ctx: InvestigationContext = { tenantId, userId: principal.userId ?? undefined, allowResponseActions: false, agentRun };
   if (!def.sideEffect) return { allowed: true, result: await deps.runReadOnly(tool, p, ctx), runId: agentRun.runId };

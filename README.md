@@ -9313,8 +9313,12 @@ the feedback loop below. Viewers are refused, and a scoped key needs `use:ai`.
 
 By default no MCP tool changes the estate. `EXSIEM_MCP_SIDE_EFFECTS=on` offers
 the side-effecting actions (`block_ip`, `isolate_host`, `create_ticket`,
-`run_playbook`) to **admin** keys only, each marked destructive, and each call
-then goes the way an agent's would: the capability resolved against the role, a
+`run_playbook`) to **admin** keys only, each marked destructive — and a key with
+an explicit scope list is offered only the actions its scopes cover, exactly as
+the REST routes would allow it: `respond:actions` or `manage:soar` for
+containment and running a playbook, `manage:soar` for drafting one,
+`write:offenses` for a ticket (`use:ai` alone reaches the endpoint but acts on
+nothing). Each call then goes the way an agent's would: the capability resolved against the role, a
 run identity minted for that one action, the gateway asked with a signed request,
 the decision recorded with signed provenance. `EXSIEM_MCP=off` closes the
 endpoint. Every result reaches the client as data, under server instructions that

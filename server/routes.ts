@@ -20191,7 +20191,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       // used to authorise all four at once — it no longer grants anything on its
       // own, and a caller that sends it is told so in `refusedActions` rather
       // than silently losing the capability.
-      const { granted, refused } = resolveGrantedCapabilities(req.body, req.user?.role);
+      // An API-key caller's explicit scopes bound the grant too (AC-02 sibling):
+      // this route is reachable with use:ai, which is not containment authority.
+      const { granted, refused } = resolveGrantedCapabilities(req.body, req.user?.role, req.apiKey ? (req.apiKey.scopes ?? []) : null);
       const agentRun = newAgentRun(
         { userId: userId ?? null, role: req.user?.role ?? null, tenantId },
         granted,
