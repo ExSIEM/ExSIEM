@@ -57,6 +57,11 @@ const firstIm = INDEX.indexOf("import express");
 ok(bootAt !== -1, "server/index.ts imports bootTimezone");
 ok(bootAt !== -1 && firstIm !== -1 && bootAt < firstIm,
    "it is the FIRST import, before any clock-reading module");
+// "Before express" was not enough: ./containmentDispatch (and everything it
+// imports) was evaluated ahead of it. The first import statement of the file
+// must be bootTimezone itself.
+const firstImport = INDEX.match(/^import\s[^;]*?from\s+["']([^"']+)["'];?/m)?.[1];
+ok(firstImport === "./bootTimezone", `bootTimezone is the file's very first import (first is ${firstImport})`);
 
 // An operator-set TZ must not win: a local TZ here does not change presentation,
 // it corrupts range queries.

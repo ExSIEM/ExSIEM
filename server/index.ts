@@ -3,8 +3,8 @@
 // JS Date parameters and bulk-ingest timestamps disagree by the UTC offset in
 // the same column, which silently empties every ExQL query that carries an
 // upper time bound.
-import { startContainmentLeaseSweep, stopContainmentLeaseSweep } from "./containmentDispatch";
 import { REQUESTED_TZ, TZ_WAS_OVERRIDDEN } from "./bootTimezone";
+import { startContainmentLeaseSweep, stopContainmentLeaseSweep } from "./containmentDispatch";
 import express, { type Request, Response, NextFunction } from "express";
 import compression from "compression";
 import { guardBodyDecoders } from "./lib/bodyDecoderGuard";
