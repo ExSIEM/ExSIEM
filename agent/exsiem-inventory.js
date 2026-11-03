@@ -947,7 +947,7 @@ function readFlatpakVersion(deployDir, appId) {
       return { version: null, complete: false };
     }
     let version;
-    try { version = appstreamVersion(xml, appId); } catch (e) {
+    try { version = appstreamVersion(xml, appId); } catch {
       // A document that cannot be read (AppStreamError) is a version not known — said, never guessed.
       return { version: null, complete: false };
     }
