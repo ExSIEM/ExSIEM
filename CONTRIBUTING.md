@@ -639,7 +639,11 @@ was not, and the assessor found out one failed command at a time (`db:migrate`,
    `--commit <tag>` for a zip that has lost it); a file the release's CI, package
    scripts or Dockerfiles need that is not there; a shell script converted to CRLF
    line endings (a Windows checkout with `core.autocrlf`, which bash then refuses);
-   and names Windows cannot extract. `tests/a-cut-off-release-zip-is-caught-before-it-is-sent.test.ts`
+   names Windows cannot extract; any member whose contents do not inflate to their
+   declared size and CRC-32 (every file, not only the ones it otherwise reads —
+   compared with the commit by SHA-256 of the contents, not the zip's own CRC);
+   and a path that appears twice or is both a file and a directory.
+   `tests/a-cut-off-release-zip-is-caught-before-it-is-sent.test.ts`
    holds it to the 2.1399.0 shape.
 
 ## MSSP Business Considerations

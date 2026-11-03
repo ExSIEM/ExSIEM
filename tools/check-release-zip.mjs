@@ -33,6 +33,16 @@
  *      reserved device names (con, aux, nul, …), no two names differing only by
  *      case. A long path is a warning: extracted under a deep folder it can
  *      pass Windows' 260-character limit.
+ *   6. Every member's payload, not just the ones the checks above happen to
+ *      read, inflates to its declared size and matches its CRC-32 (2.1402.0
+ *      audit, RG-03: a corrupted shared/schema.ts passed, because only
+ *      manifests, workflows and shell scripts were ever decompressed). Against
+ *      a commit, contents are compared by SHA-256 of the inflated bytes — the
+ *      archive's CRC-32 is metadata the archive itself supplies, and a CRC is
+ *      trivially forged.
+ *   7. No path appears twice and no path is both a file and a directory
+ *      (RG-04: a second, different shared/schema.ts silently replaced the
+ *      first in the checker's map while extractors disagree on which wins).
  *
  * Exit 0 when the zip is a whole release, 1 when it is not, 2 on usage error.
  */
@@ -41,6 +51,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { inflateRawSync, crc32 } from "node:zlib";
+import { createHash } from "node:crypto";
 import { RELEASE_SENTINELS, missingReferences } from "./lib/release-tree.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -98,16 +109,31 @@ export function readZip(buf) {
   return { entries, comment };
 }
 
-/** One entry's bytes (stored or deflated), CRC-checked. */
+/**
+ * Resource limits for reading payloads. A release is a source tree: its largest
+ * files are a few MB. These bound what a hostile or damaged archive can make
+ * this check allocate — a declared size above the limit is refused before
+ * anything is inflated, and inflation itself stops at the declared size.
+ */
+export const MAX_ENTRY_BYTES = 256 * 1024 * 1024;
+export const MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
+
+/** One entry's bytes (stored or deflated), size- and CRC-checked. */
 export function entryData(buf, e) {
+  if (e.usize > MAX_ENTRY_BYTES) throw new Error(`${e.name}: declares ${e.usize} bytes, over this check's ${MAX_ENTRY_BYTES}-byte limit for one file`);
   const raw = buf.subarray(e.dataStart, e.dataStart + e.csize);
   let data;
-  try { data = e.method === 0 ? raw : e.method === 8 ? inflateRawSync(raw) : null; }
+  // maxOutputLength: inflation stops one byte past the declared size, so a
+  // member that expands beyond what it declares (a zip bomb) cannot.
+  try { data = e.method === 0 ? raw : e.method === 8 ? inflateRawSync(raw, { maxOutputLength: e.usize + 1 }) : null; }
   catch (err) { throw new Error(`${e.name}: cannot be decompressed (${err.message}) — the zip is damaged`); }
   if (!data) throw new Error(`${e.name}: compression method ${e.method} is not one this check reads`);
+  if (data.length !== e.usize) throw new Error(`${e.name}: holds ${data.length} bytes but declares ${e.usize} — the zip is damaged`);
   if (crc32(data) >>> 0 !== e.crc) throw new Error(`${e.name}: its contents do not match their CRC-32 — the zip is damaged`);
   return data;
 }
+
+const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
 /** The single top folder every entry sits in (GitHub's "ExSIEM-fixed-main/"), or "". */
 function commonPrefix(names) {
@@ -130,7 +156,7 @@ export function windowsNameProblem(path) {
   return null;
 }
 
-/** The files `git archive` would put in a zip of `commit` (path → CRC-32), or a reason it cannot say. */
+/** The files `git archive` would put in a zip of `commit` (path → SHA-256 of the contents), or a reason it cannot say. */
 const archiveCache = new Map();
 function gitArchiveFiles(repoDir, commit) {
   try {
@@ -139,7 +165,7 @@ function gitArchiveFiles(repoDir, commit) {
     if (!archiveCache.has(key)) {
       const zip = execFileSync("git", ["archive", "--format=zip", sha], { cwd: repoDir, maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "ignore"] });
       const files = new Map();
-      for (const e of readZip(zip).entries) if (!e.name.endsWith("/")) files.set(e.name, e.crc);
+      for (const e of readZip(zip).entries) if (!e.name.endsWith("/")) files.set(e.name, sha256(entryData(zip, e)));
       archiveCache.set(key, files);
     }
     return { sha, files: archiveCache.get(key) };
@@ -160,14 +186,30 @@ export function checkReleaseZip(buf, { commit, useGit = true, repoDir = REPO } =
   const prefix = commonPrefix(zip.entries.map((e) => e.name));
   const byPath = new Map();
   const dirs = new Set([""]);
+  const dupes = new Set();
   for (const e of zip.entries) {
     const rel = e.name.slice(prefix.length);
     if (rel === "" ) continue;
     if (rel.endsWith("/")) { dirs.add(rel.slice(0, -1)); continue; }
+    // 7. A path twice is refused BEFORE it can replace the first in the map:
+    //    which copy an extractor keeps (first, last, or a prompt) varies by tool.
+    if (byPath.has(rel)) { dupes.add(rel); continue; }
     byPath.set(rel, e);
     for (let d = rel; d.includes("/");) { d = d.slice(0, d.lastIndexOf("/")); dirs.add(d); }
   }
   info.push(`${byPath.size} files${prefix ? ` under ${prefix}` : ""}`);
+  for (const rel of [...dupes].sort()) failures.push(`${rel} appears more than once in the zip — extractors disagree on which copy wins`);
+  for (const rel of byPath.keys()) if (dirs.has(rel)) failures.push(`${rel} is both a file and a directory in the zip — it cannot extract`);
+
+  // 6. Every payload: inflated, size- and CRC-checked, and digested for the
+  //    commit comparison. Nothing below reads a member this has not verified.
+  const digests = new Map();
+  let total = 0;
+  for (const [rel, e] of byPath) {
+    total += e.usize;
+    if (total > MAX_TOTAL_BYTES) { failures.push(`the zip declares more than ${MAX_TOTAL_BYTES} bytes of contents — over this check's limit`); break; }
+    try { digests.set(rel, sha256(entryData(buf, e))); } catch (err) { failures.push(String(err.message)); }
+  }
 
   // 5. Names Windows cannot extract, and names that collide when case is ignored.
   const seen = new Map();
@@ -180,7 +222,8 @@ export function checkReleaseZip(buf, { commit, useGit = true, repoDir = REPO } =
     if (prefix.length + rel.length > 150) warnings.push(`${prefix}${rel} is ${prefix.length + rel.length} characters — extracted under a deep folder it can pass Windows' 260-character path limit`);
   }
 
-  const read = (p) => { const e = byPath.get(p); if (!e) return null; try { return entryData(buf, e).toString("utf8"); } catch (err) { failures.push(String(err.message)); return null; } };
+  // Damage was already reported once by the payload pass above.
+  const read = (p) => { const e = byPath.get(p); if (!e || !digests.has(p)) return null; try { return entryData(buf, e).toString("utf8"); } catch { return null; } };
   const exists = (p) => byPath.has(p.replace(/\/$/, "")) || dirs.has(p.replace(/\/$/, ""));
   const listDir = (d) => {
     const base = d === "" || d === "." ? "" : `${d.replace(/\/$/, "")}/`;
@@ -198,7 +241,9 @@ export function checkReleaseZip(buf, { commit, useGit = true, repoDir = REPO } =
     else {
       const missing = [...git.files.keys()].filter((p) => !byPath.has(p)).sort();
       const extra = [...byPath.keys()].filter((p) => !git.files.has(p)).sort();
-      const changed = [...git.files].filter(([p, c]) => byPath.has(p) && byPath.get(p).crc !== c).map(([p]) => p).sort();
+      // SHA-256 of the verified contents on both sides, never the zip's own CRC
+      // field: a member can carry the commit's CRC-32 over different bytes.
+      const changed = [...git.files].filter(([p, d]) => byPath.has(p) && digests.has(p) && digests.get(p) !== d).map(([p]) => p).sort();
       const list = (xs) => xs.slice(0, 15).join(", ") + (xs.length > 15 ? `, … ${xs.length - 15} more` : "");
       info.push(`compared with commit ${git.sha.slice(0, 12)} (${git.files.size} files)`);
       if (missing.length) failures.push(`${missing.length} of the commit's ${git.files.size} files are not in the zip — first missing in order: ${list(missing)}`);
