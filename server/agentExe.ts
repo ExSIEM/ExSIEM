@@ -37,7 +37,7 @@ import { createHash } from "crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, copyFileSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join, resolve } from "path";
-import { NODE_DIST_VERSION, AGENT_VERSION, RUNTIME_JS, installerSigningKey } from "./agentInstaller";
+import { NODE_DIST_VERSION, AGENT_VERSION, RUNTIME_JS, BOOTSTRAP_JS, installerSigningKey } from "./agentInstaller";
 import type { ServerTrust } from "./lib/serverTrustAnchor";
 
 // The server bundle is ESM, so `require.resolve` is not in scope. This resolves
@@ -342,8 +342,9 @@ export function agentSourceFingerprint(): string {
   const h = createHash("sha256");
   h.update(AGENT_VERSION).update("\0").update(NODE_DIST_VERSION).update("\0");
   // Sorted, and the SEA entry point explicitly: the bundle is exactly this
-  // entry plus what it reaches, and RUNTIME_JS is that reachable set.
-  for (const name of ["exsiem-agent-sea.js", ...[...RUNTIME_JS].sort()]) {
+  // entry plus what it reaches — RUNTIME_JS, and the bootstrap's guard that
+  // run() compiles in (AGT-07).
+  for (const name of ["exsiem-agent-sea.js", BOOTSTRAP_JS, ...[...RUNTIME_JS].sort()]) {
     const f = join(dir, name);
     if (!existsSync(f)) continue;
     h.update(name).update("\0").update(readFileSync(f)).update("\0");

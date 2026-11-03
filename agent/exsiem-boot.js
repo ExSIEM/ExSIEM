@@ -26,7 +26,9 @@
  *
  * This file is NEVER replaced by a self-upgrade: it is not in the signed
  * manifest (server/agentInstaller.ts RUNTIME_JS) and exsiem-selfupdate.js
- * refuses a manifest that names it. It changes only by reinstalling. It uses
+ * refuses a manifest that names it. It changes only by reinstalling (an
+ * install that predates it gets it once, verified against a pin in the signed
+ * runtime — exsiem-selfupdate.js adoptBootstrap — and never replaced). It uses
  * nothing but fs and path, and reads the same marker and backup the updater
  * writes (relative to the working directory, as exsiem-agent.js does).
  *
@@ -45,9 +47,19 @@ const RUNTIME_ENTRY = "exsiem-agent.js";
 const MAX_BOOT_ATTEMPTS = 3;
 
 /**
- * The guard. opts: { installDir, workDir, fs?, log?, loadRuntime?(), clearRuntimeCache?() }.
+ * The guard. opts: { installDir, workDir, fs?, log?, loadRuntime?(), clearRuntimeCache?(),
+ * displaceRunning?, reloadInProcess? }.
  * Returns what happened ({ status, ... }); throws only what loading the
  * runtime threw when no upgrade was in flight (or the restored runtime threw too).
+ *
+ * The single-file ExSIEMAgent.exe (exsiem-agent-sea.js run()) uses the same
+ * guard with two differences, because there the "runtime" is the executable
+ * that is running: displaceRunning renames the running image aside before the
+ * backup is moved into its name (Windows refuses to overwrite a running image
+ * but allows renaming it; the runtime's stale-image sweep deletes the aside
+ * copy later), and reloadInProcess:false returns "rolled-back-restart" instead
+ * of loading the restored runtime here — the restored code is a different
+ * executable, so the caller exits for the scheduled task to start it.
  */
 function bootGuard(opts = {}) {
   const fs = opts.fs || nodeFs;
@@ -56,6 +68,8 @@ function bootGuard(opts = {}) {
   const markerPath = path.join(workDir, "agent-upgrade.marker");
   const backupDir = path.join(workDir, "agent-upgrade-backup");
   const log = typeof opts.log === "function" ? opts.log : (m) => console.error(`[exsiem-boot] ${m}`);
+  const displaceRunning = opts.displaceRunning === true;
+  const reloadInProcess = opts.reloadInProcess !== false;
   const loadRuntime = typeof opts.loadRuntime === "function" ? opts.loadRuntime : () => require(path.join(installDir, RUNTIME_ENTRY));
   const clearRuntimeCache = typeof opts.clearRuntimeCache === "function" ? opts.clearRuntimeCache : () => {
     const prefix = path.resolve(installDir) + path.sep;
@@ -86,7 +100,18 @@ function bootGuard(opts = {}) {
       const dst = path.join(installDir, name);
       if (!fs.existsSync(bak)) continue; // a file the upgrade added: the old runtime never requires it
       try {
-        try { fs.renameSync(bak, dst); } catch { fs.writeFileSync(dst, fs.readFileSync(bak)); }
+        try { fs.renameSync(bak, dst); } catch (renameErr) {
+          if (displaceRunning && fs.existsSync(dst)) {
+            const aside = `${dst}.old-${Date.now()}`;
+            fs.renameSync(dst, aside);
+            try { fs.renameSync(bak, dst); } catch (e2) {
+              try { fs.renameSync(aside, dst); } catch { /* leave it aside; the marker stays armed */ }
+              throw e2;
+            }
+          } else {
+            fs.writeFileSync(dst, fs.readFileSync(bak));
+          }
+        }
       } catch (e) { failures.push(`${name}: ${e && e.message}`); }
     }
     if (failures.length) {
@@ -104,7 +129,9 @@ function bootGuard(opts = {}) {
     marker.bootAttempts = (Number(marker.bootAttempts) || 0) + 1;
     try { writeMarker(marker); } catch (e) { log(`could not record this boot under the upgrade marker (${e && e.message})`); }
     if (marker.bootAttempts > MAX_BOOT_ATTEMPTS) {
+      const failedVersion = marker.toVersion, restoredVersion = marker.fromVersion;
       const restored = restore(marker, `${marker.bootAttempts - 1} boots of ${marker.toVersion} without it confirming healthy`);
+      if (restored && !reloadInProcess) return { status: "rolled-back-restart", failedVersion, restoredVersion };
       if (restored) marker = null;
     }
   }
@@ -116,6 +143,7 @@ function bootGuard(opts = {}) {
     const armed = readMarker();
     if (!armed) throw err;
     if (!restore(armed, `the runtime failed to load: ${err && err.message ? err.message : String(err)}`)) throw err;
+    if (!reloadInProcess) return { status: "rolled-back-restart", failedVersion: armed.toVersion, restoredVersion: armed.fromVersion, error: err && err.message };
     clearRuntimeCache();
     loadRuntime(); // the restored runtime; if this throws too, it is not an upgrade's doing
     return { status: "rolled-back", failedVersion: armed.toVersion, restoredVersion: armed.fromVersion, error: err && err.message };

@@ -41,7 +41,7 @@ const { createPreDetect } = require("./exsiem-predetect");
 const { createNetMon } = require("./exsiem-netmon");
 const { createContainerMonitor } = require("./exsiem-container");
 const { createLiveQuery, verifyQueryEd25519 } = require("./exsiem-livequery");
-const { createSelfUpdate, isSupervised, isEd25519PublicKey, signingKeyIdOf, describeEd25519Failure } = require("./exsiem-selfupdate");
+const { createSelfUpdate, adoptBootstrap, isSupervised, isEd25519PublicKey, signingKeyIdOf, describeEd25519Failure } = require("./exsiem-selfupdate");
 const { evaluateOfferedKey } = require("./exsiem-keypin");
 const { createWinSys } = require("./exsiem-winsys");
 const { applyProxy, describeProxy } = require("./exsiem-proxy");
@@ -5887,6 +5887,29 @@ async function main() {
   // upgrade made never trips the tamper alarm.
   if (confirmUpgradeResult && confirmUpgradeResult.status === "confirmed") {
     try { if (config.enableSelfProtection) selfProtect.rebaseline("upgrade-confirmed"); } catch {}
+  }
+  // AGT-07: a systemd install that predates the stable bootstrap still runs
+  // this file directly, so nothing outside the runtime guards its next
+  // upgrade. With no upgrade in flight, adopt the bootstrap once — verified
+  // download, one ExecStart line, systemd asked before and after, reverted
+  // unless it took (exsiem-selfupdate.js adoptBootstrap). A no-op on every
+  // other install, and on one already started through exsiem-boot.js.
+  if (!(selfUpdate.hasPendingUpgrade && selfUpdate.hasPendingUpgrade())) {
+    let cgroup = "";
+    try { cgroup = fs.readFileSync("/proc/self/cgroup", "utf8"); } catch {}
+    adoptBootstrap({
+      platform: PLATFORM,
+      isSea: IS_SEA,
+      mainFile: require.main && require.main.filename,
+      env: process.env,
+      cgroup,
+      installDir: INSTALL_DIR,
+      exec: (cmd, args) => require("child_process").spawnSync(cmd, args, { encoding: "utf8", timeout: 20000 }),
+      download: (name, dest) => downloadToFile(`${config.url}/downloads/agent/${name}`, dest),
+      pendingUpgrade: () => !!(selfUpdate.hasPendingUpgrade && selfUpdate.hasPendingUpgrade()),
+      log: (m) => console.log("[upgrade] " + m),
+      emit: (message, level, metadata) => enqueue({ message, level, source: "agent-upgrade", category: "agent-health", metadata }),
+    }).catch(() => {});
   }
 
   // Compile any locally-configured threat rules, then pull + merge the

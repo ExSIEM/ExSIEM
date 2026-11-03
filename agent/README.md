@@ -817,10 +817,29 @@ module that throws while loading, a file the manifest did not ship) it restores
 the backup and loads the restored runtime in the same process; and after three
 unconfirmed boots it restores before loading at all. Without it, the startup
 hook above lives inside the runtime it guards and is never reached by a runtime
-that cannot load. Honest limits: an agent installed before this release runs
-`exsiem-agent.js` directly until it is reinstalled; the MSI's scheduled task
-runs the bootstrap once the MSI build stages it; the single-executable
-`ExSIEMAgent.exe` has no separate loader, so it relies on the startup hook.
+that cannot load.
+
+**Agents installed before the bootstrap existed.** An upgrade never ships
+`exsiem-boot.js` (it would then be replaceable by the thing it guards), so an
+agent installed before 2.1403.0 keeps a service that starts `exsiem-agent.js`
+directly. Where it can be done safely the upgraded agent adopts the bootstrap
+itself, once, after the upgrade has confirmed healthy and with no other upgrade
+in flight:
+
+| Install | What happens |
+|---|---|
+| Linux, systemd (`install-linux.sh`, `.deb`) | Adopted. Only if systemd itself reports `ExecStart=<node> <dir>/exsiem-agent.js` for `exsiem-agent.service`, from `/etc/systemd/system/exsiem-agent.service`, with exactly one `ExecStart=` line and paths that need no quoting. `exsiem-boot.js` is downloaded from the server and kept only if its sha256 equals the pin in the (signed) runtime, and only after the unit's own `node` has loaded it. Then that one line is rewritten — a comment above it records the old command — `systemctl daemon-reload` runs, and systemd is asked again; unless it now reports the bootstrap, the original unit is written back. Nothing is restarted: the bootstrap takes over at the next restart. Events: `bootstrap-adopted`, `bootstrap-adoption-reverted`; a refusal is logged with its reason and changes nothing. |
+| macOS (launchd), Windows PowerShell or MSI install (scheduled task), Docker | **Not adopted** (a current installer, and an MSI built with the bootstrap staged, already run it). Rewriting a launchd plist or a SYSTEM scheduled task from inside the agent could not be exercised here, and a container's command belongs to its compose file. These keep running `exsiem-agent.js` directly — protected by the startup hook only — until reinstalled with a current installer. |
+
+**`ExSIEMAgent.exe`.** The single executable has the bootstrap's guard
+compiled in: `--run` loads the agent through the same `bootGuard`, so under an
+armed upgrade marker the boot is counted before the agent loads, and an agent
+that throws while loading (or a fourth unconfirmed boot) restores the backed-up
+executable — renaming the running image aside, as Windows requires — and exits
+75 for the scheduled task to start the restored one. The limit is inherent to
+one file: the guard lives inside the image it guards, so an executable that
+cannot reach its own entry point at all (a corrupt blob, a Node runtime that
+does not start) is covered only by the task's restart, not by a rollback.
 
 **Rollback of a running executable.** On Windows the rollback restores
 `ExSIEMAgent.exe` the same way the upgrade installed it: Windows will not let a

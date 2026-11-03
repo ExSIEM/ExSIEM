@@ -53,6 +53,18 @@ const path = require("path");
 const MAX_START_ATTEMPTS = 3; // boots of the new version before we roll back
 // The stable bootstrap (exsiem-boot.js): never part of an upgrade (AGT-07).
 const BOOTSTRAP_NAME = "exsiem-boot.js";
+// sha256 of the agent/exsiem-boot.js this runtime was released with. This file
+// is in the signed manifest, so the pin is as trustworthy as the upgrade that
+// delivered it; adoptBootstrap() installs a downloaded bootstrap only when it
+// matches. tests/agents-installed-agents-adopt-the-bootstrap.test.ts recomputes
+// it from the source, so an edit to exsiem-boot.js that forgets the pin fails CI.
+const BOOTSTRAP_SHA256 = "4bd3e4e02e0d27f7cec6c0e0c40b6446e14e136f46d7553b16832e0581fb29c7";
+// A bootstrap already on disk from an earlier release is good enough to point
+// the unit at (2.1403.0 shipped this one); it is never overwritten.
+const KNOWN_BOOTSTRAP_SHA256 = [
+  BOOTSTRAP_SHA256,
+  "f13d7080c71370a60fca2032d5d7f426bd45e1c86f34fe1fa5017f972e64c466",
+];
 
 // ── Semver comparison (tiny, dependency-free) ─────────────────────────────────
 // Handles "1.8.0", "1.10.0", and prerelease-ish "1.8.0-rc1". A release outranks
@@ -740,8 +752,188 @@ function createSelfUpdate(opts = {}) {
   return { check, onStartup, confirmUpgrade, currentVersion, hasPendingUpgrade };
 }
 
+// ── Delivering the bootstrap to agents installed before it existed (AGT-07) ──
+//
+// An agent installed before 2.1403.0 has a systemd unit that runs
+// exsiem-agent.js directly, so the bootstrap's guard never runs for it, and a
+// self-upgrade cannot fix that by itself: the bootstrap is deliberately not in
+// the manifest (an upgrade must never be able to replace the thing that rolls
+// upgrades back). What the upgraded runtime CAN do, once it has confirmed
+// healthy, is adopt it ONCE, conservatively:
+//
+//   1. Only on Linux, only as a script install (not the single executable),
+//      only when started by systemd (INVOCATION_ID) as exsiem-agent.service
+//      (from /proc/self/cgroup), and only when the process entry is
+//      exsiem-agent.js. An agent already started through the bootstrap is done.
+//   2. The unit must be exactly what an installer wrote: systemd's own view
+//      (systemctl show) of ExecStart is [<node>, <installDir>/exsiem-agent.js],
+//      the fragment is /etc/systemd/system/exsiem-agent.service, and it holds
+//      exactly one ExecStart= line with that value. Anything else — extra
+//      arguments, another unit file, a path that would need quoting — is left
+//      alone and reported, never "fixed".
+//   3. exsiem-boot.js is downloaded from the server and installed only if its
+//      sha256 equals BOOTSTRAP_SHA256 (pinned in this signed file), and only
+//      after the unit's own node has loaded it and found bootGuard. A bootstrap
+//      already present is never overwritten; an unrecognised one stops here.
+//   4. The one ExecStart= line is rewritten (atomically, the rest of the unit
+//      byte-for-byte), systemd reloads, and systemd is asked again: unless it
+//      now reports [<node>, <installDir>/exsiem-boot.js], the original unit is
+//      written back and reloaded. Nothing is restarted: the bootstrap takes
+//      over at the next restart (the next upgrade's, or a reboot).
+//
+// Not covered, and said so in agent/README.md: launchd (macOS), the Windows
+// scheduled task of a PowerShell/MSI install, and Docker — those keep running
+// exsiem-agent.js until reinstalled.
+const UNIT_NAME = "exsiem-agent.service";
+const RUNTIME_ENTRY = "exsiem-agent.js";
+// What systemd accepts unquoted in ExecStart= and what we are willing to write.
+const PLAIN_PATH = /^\/[A-Za-z0-9_./+-]+$/;
+
+/** argv of systemd's `ExecStart={ path=… ; argv[]=a b c ; … }`, or null. */
+function parseSystemdExecStart(value) {
+  const m = /argv\[\]=([^;]*?)\s*;/.exec(String(value || ""));
+  if (!m) return null;
+  const argv = m[1].trim().split(/\s+/).filter(Boolean);
+  return argv.length ? argv : null;
+}
+
+/** "Key=Value" lines of `systemctl show` → object. */
+function parseSystemctlShow(text) {
+  const out = {};
+  for (const line of String(text || "").split("\n")) {
+    const i = line.indexOf("=");
+    if (i > 0) out[line.slice(0, i)] = line.slice(i + 1);
+  }
+  return out;
+}
+
+/**
+ * Adopt the bootstrap on an existing systemd install. Never throws; returns
+ * { status, ... } where status is one of: not-applicable, already-bootstrapped,
+ * refused (nothing changed; reason says why), adopted, failed-reverted.
+ *
+ * deps: { platform, isSea, mainFile, env, cgroup (text of /proc/self/cgroup),
+ *   installDir, unitDir?, fs?, exec(cmd, args) → { status, stdout, stderr },
+ *   download(name, destPath) → Promise, pendingUpgrade?() → bool, log?,
+ *   emit?(message, level, metadata) }
+ */
+async function adoptBootstrap(deps) {
+  const d = deps || {};
+  const fs = d.fs || nodeFs;
+  const log = typeof d.log === "function" ? d.log : () => {};
+  const emit = typeof d.emit === "function" ? d.emit : () => {};
+  const na = (reason) => ({ status: "not-applicable", reason });
+  const refused = (reason) => {
+    log(`bootstrap not adopted: ${reason}`);
+    return { status: "refused", reason };
+  };
+  try {
+    if (d.platform !== "linux") return na("not Linux");
+    if (d.isSea) return na("single executable");
+    const entry = path.basename(String(d.mainFile || ""));
+    if (entry === BOOTSTRAP_NAME) return { status: "already-bootstrapped" };
+    if (entry !== RUNTIME_ENTRY) return na(`started as ${entry || "?"}`);
+    const env = d.env || {};
+    if (!env.INVOCATION_ID) return na("not started by systemd");
+    if (!new RegExp(`/${UNIT_NAME.replace(".", "\\.")}$`, "m").test(String(d.cgroup || ""))) return na(`not running as ${UNIT_NAME}`);
+    if (typeof d.pendingUpgrade === "function" && d.pendingUpgrade()) return na("an upgrade is still unconfirmed");
+
+    const installDir = path.resolve(String(d.installDir || ""));
+    const runtimePath = path.join(installDir, RUNTIME_ENTRY);
+    const bootPath = path.join(installDir, BOOTSTRAP_NAME);
+    const unitPath = path.join(d.unitDir || "/etc/systemd/system", UNIT_NAME);
+    if (!PLAIN_PATH.test(runtimePath)) return refused(`install path ${JSON.stringify(installDir)} would need quoting in ExecStart=`);
+
+    const show = () => {
+      const r = d.exec("systemctl", ["show", UNIT_NAME, "-p", "FragmentPath", "-p", "ExecStart", "-p", "DropInPaths"]);
+      return r && r.status === 0 ? parseSystemctlShow(r.stdout) : null;
+    };
+    const before = show();
+    if (!before) return refused("systemctl show failed");
+    const argv = parseSystemdExecStart(before.ExecStart);
+    if (!argv || argv.length !== 2 || argv[1] !== runtimePath || !PLAIN_PATH.test(argv[0])) {
+      return refused(`ExecStart is not [<node>, ${runtimePath}] (systemd reports ${JSON.stringify(argv)})`);
+    }
+    if (before.FragmentPath !== unitPath) return refused(`unit file is ${JSON.stringify(before.FragmentPath)}, not ${unitPath}`);
+    // Drop-ins are not refused outright (some distributions add vendor ones to
+    // every service); one that overrides ExecStart= makes systemd's answer
+    // after the edit differ, and the edit is then reverted.
+    const node = argv[0];
+    const original = fs.readFileSync(unitPath, "utf8");
+    const lines = original.split("\n");
+    const execIdx = lines.map((l, i) => (/^\s*ExecStart\s*=/.test(l) ? i : -1)).filter((i) => i >= 0);
+    if (execIdx.length !== 1 || lines[execIdx[0]].replace(/^\s*ExecStart\s*=\s*/, "").trim() !== `${node} ${runtimePath}`) {
+      return refused(`${unitPath} does not hold exactly one ExecStart=${node} ${runtimePath}`);
+    }
+
+    // The bootstrap file: present and known, or downloaded and verified.
+    const sha = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
+    let staged = null;
+    if (fs.existsSync(bootPath)) {
+      const have = sha(bootPath);
+      if (!KNOWN_BOOTSTRAP_SHA256.includes(have)) return refused(`${bootPath} is present but is not a bootstrap this runtime recognises (sha256 ${have}); reinstall the agent`);
+    } else {
+      staged = `${bootPath}.adopt-${process.pid}`;
+      try { fs.rmSync(staged, { force: true }); } catch {}
+      try { await d.download(BOOTSTRAP_NAME, staged); }
+      catch (e) { try { fs.rmSync(staged, { force: true }); } catch {} return refused(`download of ${BOOTSTRAP_NAME} failed: ${e && e.message}`); }
+      const got = fs.existsSync(staged) ? sha(staged) : "missing";
+      if (got !== BOOTSTRAP_SHA256) {
+        try { fs.rmSync(staged, { force: true }); } catch {}
+        return refused(`downloaded ${BOOTSTRAP_NAME} sha256 ${got} != pinned ${BOOTSTRAP_SHA256}`);
+      }
+    }
+    // The unit's own node must load it (requiring it does not start the agent).
+    const probe = d.exec(node, ["-e",
+      "const b=require(process.argv[1]);if(typeof b.bootGuard!=='function'||b.RUNTIME_ENTRY!=='exsiem-agent.js')process.exit(3)",
+      staged || bootPath]);
+    if (!probe || probe.status !== 0) {
+      if (staged) { try { fs.rmSync(staged, { force: true }); } catch {} }
+      return refused(`${node} could not load ${BOOTSTRAP_NAME} (exit ${probe && probe.status})`);
+    }
+    if (staged) {
+      try { fs.chmodSync(staged, 0o644); } catch {}
+      fs.renameSync(staged, bootPath);
+    }
+
+    // Rewrite the one line, reload, and ask systemd what it now runs.
+    const writeUnit = (text) => {
+      const tmp = path.join(path.dirname(unitPath), `.${UNIT_NAME}.adopt-${process.pid}`);
+      const fd = fs.openSync(tmp, "w", 0o644);
+      try { fs.writeSync(fd, text); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      fs.renameSync(tmp, unitPath);
+    };
+    const next = lines.slice();
+    next[execIdx[0]] = `ExecStart=${node} ${bootPath}`;
+    next.splice(execIdx[0], 0, `# ${BOOTSTRAP_NAME} adopted by the agent (AGT-07); was: ExecStart=${node} ${runtimePath}`);
+    writeUnit(next.join("\n"));
+    const reload = d.exec("systemctl", ["daemon-reload"]);
+    const after = reload && reload.status === 0 ? show() : null;
+    const afterArgv = after ? parseSystemdExecStart(after.ExecStart) : null;
+    if (!afterArgv || afterArgv.length !== 2 || afterArgv[0] !== node || afterArgv[1] !== bootPath) {
+      try { writeUnit(original); } catch (e) { log(`could not write ${unitPath} back: ${e && e.message}`); }
+      d.exec("systemctl", ["daemon-reload"]);
+      const reason = reload && reload.status === 0 ? `systemd reports ExecStart ${JSON.stringify(afterArgv)} after the edit` : "systemctl daemon-reload failed";
+      log(`bootstrap adoption reverted: ${reason}`);
+      emit(`Agent bootstrap adoption reverted: ${reason}`, "warn", { event: "bootstrap-adoption-reverted", reason });
+      return { status: "failed-reverted", reason };
+    }
+    log(`${UNIT_NAME} now runs ${bootPath}; it takes over at the next restart`);
+    emit(`Agent service now starts through the stable bootstrap (${bootPath}) from the next restart`, "info",
+      { event: "bootstrap-adopted", unit: unitPath, from: runtimePath, to: bootPath, downloaded: !!staged });
+    return { status: "adopted", unit: unitPath, from: runtimePath, to: bootPath, downloaded: !!staged };
+  } catch (e) {
+    log(`bootstrap adoption error: ${e && e.message}`);
+    return { status: "refused", reason: `error: ${e && e.message}` };
+  }
+}
+
 module.exports = {
   createSelfUpdate,
+  adoptBootstrap,
+  parseSystemdExecStart,
+  BOOTSTRAP_SHA256,
+  KNOWN_BOOTSTRAP_SHA256,
   isSupervised,
   compareVersions,
   isNewerVersion,
