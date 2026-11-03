@@ -397,7 +397,17 @@ export async function runAgentTask(
 
   const ctx: InvestigationContext = {
     tenantId, userId: principal.userId ?? undefined, offenseId: spec.offenseId ?? undefined,
-    allowResponseActions: false, agentRun,
+    allowResponseActions: false, agentRun, signal,
+  };
+  // DET-04: cancellation and the time cap were checked only at the top of the
+  // loop, so an abort or deadline that landed DURING the model call (or the
+  // gateway/provenance awaits) still let the tool the model named run. This is
+  // re-checked after every await on the way to an effect, and immediately
+  // before it.
+  const haltReason = (): string | null => {
+    if (signal?.aborted) return "the run was cancelled";
+    if ((deps.now() - t0) / 1000 >= limits.maxSeconds) return `the time limit (${limits.maxSeconds} s)`;
+    return null;
   };
   const chatOpts = { tenantId, userId: principal.userId ?? undefined, taskType: taskType as any, temperature: 0.1, maxTokens: 1200, selfHeal: true, maxAttempts: 2 };
   const system = buildAgentSystemPrompt(offered, limits, instructions);
@@ -462,6 +472,18 @@ export async function runAgentTask(
         );
       } catch (e: any) { log.warn(`provenance record failed for ${tool}: ${e?.message ?? String(e)}`); }
       if (!decision.allowed) return done("refused", `refused: ${decision.reason}`, { refused: true, action: tool, reason: decision.reason });
+      // The last check before the effect: verification and provenance were
+      // awaits, and a cancel or deadline may have landed during either.
+      const halted = haltReason();
+      if (halted) {
+        try {
+          await deps.recordProvenance(
+            buildActionProvenance(agentRun, tool, params as Record<string, any>, "refused", `not dispatched: ${halted}`),
+            { source: principal.source === "playbook" ? "soar-ai-agent" : "ai-agent-api" },
+          );
+        } catch (e: any) { log.warn(`provenance record failed for ${tool}: ${e?.message ?? String(e)}`); }
+        return done("refused", `not dispatched: ${halted}`, { refused: true, action: tool, reason: `not dispatched: ${halted}` });
+      }
       try {
         const r = await deps.runSideEffect(tool, params as Record<string, any>, ctx);
         return done(r.success ? "ran" : "failed", r.summary, { success: r.success, summary: r.summary, data: r.data });
@@ -511,6 +533,15 @@ export async function runAgentTask(
       if (!reply) {
         status = "no_model";
         stoppedBecause = `no model answered — none is assigned to the "${taskType}" task, the tenant is over its token budget, or AI is denied for this user`;
+        break;
+      }
+
+      // The model call is the longest await in the loop; a cancel or the time
+      // cap that landed during it ends the run here, before any tool it named.
+      const haltedAfterModel = haltReason();
+      if (haltedAfterModel) {
+        status = signal?.aborted ? "stopped" : "limit_reached";
+        stoppedBecause = haltedAfterModel;
         break;
       }
 

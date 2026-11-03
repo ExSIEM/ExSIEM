@@ -45,7 +45,7 @@ function isAllowedSoarUrl(raw: string): Promise<boolean> {
  */
 
 import { db } from "./db";
-import { soarPlaybooks, soarPlaybookSteps, soarPlaybookExecutions, alerts, offenses } from "@shared/schema";
+import { soarPlaybooks, soarPlaybookSteps, soarPlaybookExecutions, alerts, offenses, users } from "@shared/schema";
 import { eq, and, ne, desc, sql, asc, inArray } from "drizzle-orm";
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendNotificationToAllIntegrations, isSensitiveHeaderName } from "./integrationService";
 import { createTicketForCase } from "./ticketSync";
@@ -54,7 +54,7 @@ import { storage, escapeLike } from "./storage";
 import { dispatchContainment, recordContainmentLease } from "./containmentDispatch";
 import { resolveCaseIdForSoarTrigger, recordPlaybookRunOnCase, createCaseFromSoarAction } from "./caseRoutes";
 import { findOrCreateOffenseByTitle } from "./offenseTitleStitch";
-import { isActionAllowed, parseStoredPolicy, refusalReason, surfaceOf } from "./soarExecutionSurface";
+import { isActionAllowed, parseStoredPolicy, refusalReason, surfaceOf, type ExecutionPolicy } from "./soarExecutionSurface";
 import { creditAnalystAction } from "./socGamificationRoutes";
 // The AI steps live in server/soarAiSteps.ts and are imported where they run:
 // that module reaches the investigator, which reaches back into this engine for
@@ -338,13 +338,15 @@ function resolvedTarget(v: any): string | undefined {
 // that would write into the shared context object (set_variable name, storeAs alias) is
 // checked against this set so a name like __proto__/constructor/prototype can never touch
 // the context object's prototype, and engine-managed keys can't be clobbered.
-const PROTECTED_CONTEXT_KEYS = new Set(["tenantId", "playbookName", "executionId", "triggerData", "triggerEntityId", "triggerEntityType", "caseId", "playbookRequiresApproval", "__proto__", "constructor", "prototype"]);
+const PROTECTED_CONTEXT_KEYS = new Set(["tenantId", "playbookName", "executionId", "triggerData", "triggerEntityId", "triggerEntityType", "caseId", "playbookRequiresApproval", "approval", "actor", "__proto__", "constructor", "prototype"]);
 
 // A `wait` step is an INTENTIONAL pause (e.g. "hold 15 min for the IR team to
 // take over"), not a hung action. It is capped so it can't hold an execution
 // slot / advisory lock indefinitely, but a truncation must be surfaced loudly
 // (never silent) and the wait must not be cut short by the generic step-timeout.
 const MAX_WAIT_MS = 300_000; // 5 minutes
+// How often a running step re-reads its execution row for an operator cancel.
+const SOAR_CANCEL_POLL_MS = 2_000;
 
 // ── Auto-response circuit breaker (default OFF = strict no-op) ────────────────
 // A tenant-wide backstop against an alert storm — a misconfigured detection rule
@@ -582,7 +584,21 @@ export function normalizeActionConfig(
 
 // ── Step Executors ───────────────────────────────────────────────────────────
 
-async function executeStep(step: any, context: Record<string, any>, signal?: AbortSignal): Promise<StepResult> {
+/**
+ * Thrown in place of a side effect when the step was cancelled or timed out
+ * before it dispatched (DET-04): the abort is checked immediately before each
+ * effector, not only between steps.
+ */
+function assertNotAborted(signal: AbortSignal | undefined, what: string): void {
+  if (signal?.aborted) throw new Error(`cancelled before ${what} was dispatched`);
+}
+
+async function executeStep(
+  step: any,
+  context: Record<string, any>,
+  signal?: AbortSignal,
+  opts: { policy?: ExecutionPolicy | null } = {},
+): Promise<StepResult> {
   const t0 = Date.now();
   // Decrypt the step's at-rest secrets BEFORE interpolation so every action
   // handler receives plaintext credentials (apiToken/webhookUrl/auth headers).
@@ -603,6 +619,19 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
 
   try {
     let output: any;
+
+    // DET-01/DET-06: the execution policy was checked on the AUTHORED config
+    // only, while the step ran the RESOLVED one — so a {{triggerData.x}} in a
+    // grant or a ticketSystem passed as "local" and resolved into containment
+    // or an external delivery. The boundary is enforced on what actually runs.
+    if (opts.policy && !isActionAllowed(step.actionType, opts.policy, config)) {
+      return {
+        stepId: step.id, stepName: step.name, status: "skipped",
+        output: { policyBlocked: true, actionType: step.actionType, surface: surfaceOf(step.actionType, config), reason: `${refusalReason(step.actionType, config)} (as resolved at execution)` },
+        durationMs: Date.now() - t0,
+      };
+    }
+    assertNotAborted(signal, `step "${step.name}"`);
 
     switch (step.actionType) {
       case "block_ip": {
@@ -643,7 +672,8 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         const reason = config.reason || `SOAR playbook "${context.playbookName}" block_ip`;
         const results = [] as Array<{ ip: string; effected: boolean; via: string; detail: string }>;
         for (const oneIp of ips) {
-          const oc = await dispatchContainment(context.tenantId, "block_ip", oneIp, { reason, requestedBy: null });
+          assertNotAborted(signal, "block_ip");
+          const oc = await dispatchContainment(context.tenantId, "block_ip", oneIp, { reason, requestedBy: context.actor?.userId ?? null });
           results.push({ ip: oneIp, effected: oc.effected, via: oc.via, detail: oc.detail });
           // The authored `duration` is now enforced: an effected block records a
           // lease and the leader-gated sweep lifts it. Absent/"permanent" holds.
@@ -703,7 +733,8 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         // Real isolation: covering agent (iptables/netsh) first, then EDR
         // connector (CrowdStrike contain / Defender isolate / S1 disconnect).
         const isoReason = config.reason || `SOAR playbook "${context.playbookName}" isolate_host`;
-        const iso = await dispatchContainment(context.tenantId, "isolate_host", host, { reason: isoReason, requestedBy: null });
+        assertNotAborted(signal, "isolate_host");
+        const iso = await dispatchContainment(context.tenantId, "isolate_host", host, { reason: isoReason, requestedBy: context.actor?.userId ?? null });
         if (iso.effected) {
           const isoMs = parseAuthoredDuration(config.duration);
           if (isoMs) await recordContainmentLease({
@@ -884,6 +915,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
           // (email/slack/soc_email/pagerduty) and supply NO url, so without this branch
           // every seeded "notify SOC / page on-call" step fell to the no-url case below
           // and threw — the notification intent of the whole shipped library was dead.
+          assertNotAborted(signal, "the notification");
           const results = await sendNotificationToAllIntegrations(context.tenantId, payload);
           if (Array.isArray(results) && results.length > 0) {
             const delivered = results.filter((r: any) => r?.success).length;
@@ -1025,7 +1057,8 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
             if (!linkCaseId) {
               output.externalTicket = { skipped: true, reason: "this run has no case to link the ticket to" };
             } else {
-              const created = await createTicketForCase({ tenantId: context.tenantId, caseId: linkCaseId, provider: ticketSystem, actorUserId: null, reuseExisting: true });
+              assertNotAborted(signal, "the external ticket");
+              const created = await createTicketForCase({ tenantId: context.tenantId, caseId: linkCaseId, provider: ticketSystem, actorUserId: context.actor?.userId ?? null, reuseExisting: true });
               if (created.ok) {
                 output.externalTicket = { provider: ticketSystem, key: created.link.externalKey, url: created.link.url, caseId: linkCaseId, reusedExisting: created.reused };
               } else if (created.status === 404) {
@@ -1251,7 +1284,9 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         // that lets an agent block or isolate. See server/soarAiSteps.ts and
         // server/aiAgentRuntime.ts.
         const { runAiAgentStep } = await import("./soarAiSteps");
-        output = await runAiAgentStep(context, config, {}, signal);
+        // The authored config rides along: grants and the toolset are decided
+        // on what the author wrote and the approver signed off (DET-01).
+        output = await runAiAgentStep(context, config, { authoredConfig }, signal);
         context.agent = output;
         break;
       }
@@ -1427,6 +1462,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
           throw new Error("run_script arguments may not start with '-' (argument-injection guard)");
         }
         try {
+          assertNotAborted(signal, `script "${scriptName}"`);
           const { stdout, stderr } = await execFileAsync(`${scriptsDir}/${scriptName}.sh`, ["--", ...args], {
             timeout: Math.min((config.timeoutSeconds || 30) * 1000, 300_000),
             maxBuffer: 1024 * 1024,
@@ -1505,7 +1541,8 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
           // (config.hostname/triggerData.hostname locates the machine).
           const duReason = config.reason || `SOAR playbook "${context.playbookName}" disable_user`;
           const hostHint = (config.hostname && !String(config.hostname).startsWith("{{")) ? config.hostname : context.triggerData?.hostname;
-          const du = await dispatchContainment(context.tenantId, "disable_user", username, { reason: duReason, requestedBy: null, hostHint });
+          assertNotAborted(signal, "disable_user");
+          const du = await dispatchContainment(context.tenantId, "disable_user", username, { reason: duReason, requestedBy: context.actor?.userId ?? null, hostHint });
           if (context.tenantId) {
             await db.insert(alerts).values({
               tenantId: context.tenantId,
@@ -2042,10 +2079,43 @@ async function runPlaybookSteps(
   } catch (hydrateErr: any) {
     slog.warn(`triggerData hydration failed for ${triggerEntityType}/${triggerEntityId}: ${hydrateErr?.message ?? String(hydrateErr)}`);
   }
+  // DET-03: the caller's inputData won "per key" — including the keys that
+  // NAME the entity. An offenseId in inputData overrode the tenant-verified
+  // trigger entity, and the AI triage step wrote its note onto whatever offense
+  // that id named, in any tenant. Descriptive fields stay overridable; the
+  // identity of the entity this run acts on is the one resolved in this tenant.
+  const identityKeys: Record<string, any> = {};
+  for (const k of ["id", "offenseId", "alertId"]) if (hydrated[k] !== undefined) identityKeys[k] = hydrated[k];
+  // DET-02: who this run acts as. An approved run acts for its APPROVER — read
+  // back from the execution row the approval route wrote, with the approver's
+  // CURRENT role in this tenant (a demoted or deactivated approver carries no
+  // authority into the run). Never derived from trigger data, never synthesised.
+  let approval: { approvedBy: string; role: string | null; approvedAt: string | null } | null = null;
+  const approvedBy = (execution as any).approvedBy as string | null | undefined;
+  if (approvedBy) {
+    try {
+      const [u] = await db.select({ id: users.id, role: users.role, tenantId: users.tenantId, isActive: users.isActive })
+        .from(users).where(eq(users.id, approvedBy)).limit(1);
+      const inTenant = !!u && (u.tenantId === playbook.tenantId || String(u.role ?? "").toLowerCase() === "superadmin");
+      approval = {
+        approvedBy,
+        role: u && u.isActive !== false && inTenant ? (u.role ?? null) : null,
+        approvedAt: (execution as any).approvedAt ? new Date((execution as any).approvedAt).toISOString() : null,
+      };
+    } catch (e: any) {
+      slog.warn(`could not resolve approver ${approvedBy} for execution ${execution.id}: ${e?.message ?? String(e)} — the run carries no approver authority`);
+      approval = { approvedBy, role: null, approvedAt: null };
+    }
+  }
   const context: Record<string, any> = {
     playbookName: playbook.name,
     tenantId: playbook.tenantId,
-    triggerData: { ...hydrated, ...(inputData || {}) },
+    triggerData: { ...hydrated, ...(inputData || {}), ...identityKeys },
+    // The approval this run carries (null = not approved by a person) and the
+    // principal its effects are attributed to: the approver, else the user who
+    // started it, else nobody (an automated trigger). Both protected.
+    approval,
+    actor: { userId: approval?.approvedBy ?? (execution as any).triggeredBy ?? null },
     executionId: execution.id,
     // Whether a human approves each run of this playbook. Read by the ai_agent
     // step: a capability grant to an agent is honoured only here. Protected, so
@@ -2190,6 +2260,7 @@ async function runPlaybookSteps(
       stepTimeoutMs = Math.max(stepTimeoutMs, agentStepTimeoutMs(step.actionConfig));
     }
 
+    let stepCancelledByOperator = false;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       // Per-attempt abort controller: when the step timeout fires, abort the
       // in-flight action (its fetch actions honor the signal) so a slow-but-
@@ -2209,7 +2280,19 @@ async function runPlaybookSteps(
           reject(new Error(`Step "${step.name}" timed out after ${stepTimeoutMs / 1000}s`));
         }, stepTimeoutMs);
       });
-      const stepPromise = executeStep(step, context, ac.signal);
+      // DET-04: an analyst's cancel used to be read only BETWEEN steps, so a
+      // long step (an agent run, a wait, a slow effector) kept going — and
+      // could still act — after the operator asked it to stop. Watch the row
+      // while the step runs and abort the step's signal the moment it is
+      // cancelled; every effector checks that signal right before dispatch.
+      let cancelledMidStep = false;
+      const cancelWatch = setInterval(() => {
+        db.select({ status: soarPlaybookExecutions.status }).from(soarPlaybookExecutions)
+          .where(eq(soarPlaybookExecutions.id, execution.id))
+          .then(([row]: any[]) => { if (row?.status === "cancelled" && !ac.signal.aborted) { cancelledMidStep = true; ac.abort(); } })
+          .catch(() => { /* next tick retries */ });
+      }, SOAR_CANCEL_POLL_MS);
+      const stepPromise = executeStep(step, context, ac.signal, { policy: persistedPolicy });
       try {
         result = await Promise.race([stepPromise, timeoutPromise]).catch((err: any) => ({
           stepId: step.id, stepName: step.name, status: "failed" as const,
@@ -2217,8 +2300,14 @@ async function runPlaybookSteps(
         }));
       } finally {
         clearTimeout(timeoutHandle!);
+        clearInterval(cancelWatch);
       }
-      if (result.status === "success") break;
+      if (cancelledMidStep) {
+        result = { ...result, status: "failed" as const, output: { ...(result.output ?? {}), cancelled: true } };
+        stepCancelledByOperator = true;
+        break;
+      }
+      if (result.status === "success" || result.status === "skipped") break;
 
       // A step-level TIMEOUT is terminal — do NOT retry. The action's true outcome
       // is unknown (a non-abortable side effect may already have landed, or an
@@ -2236,6 +2325,14 @@ async function runPlaybookSteps(
     }
 
     executionLog.push(result!);
+    if (stepCancelledByOperator) {
+      slog.info(`Playbook "${playbook.name}" execution ${execution.id} cancelled during step "${step.name}"; halting`);
+      finalStatus = "cancelled";
+      break;
+    }
+    // Refused by the execution policy as RESOLVED (executeStep): recorded and
+    // skipped exactly like a step refused on its authored config above.
+    if (result!.status === "skipped") continue;
 
     if (result!.status === "success") {
       stepsCompleted++;

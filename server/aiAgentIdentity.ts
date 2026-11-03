@@ -91,6 +91,11 @@ const CAPABILITY_MIN_ROLE: Record<SideEffectCapability, "analyst" | "admin"> = {
   draft_response_playbook: "analyst",
 };
 
+/** The minimum role a capability needs, or null for a name that is not grantable. */
+export function capabilityMinRole(name: string): "analyst" | "admin" | null {
+  return (SIDE_EFFECT_CAPABILITIES as readonly string[]).includes(name) ? CAPABILITY_MIN_ROLE[name as SideEffectCapability] : null;
+}
+
 // The API-key action scope each capability needs (AC-02) lives in a
 // dependency-free module so the MCP protocol layer can apply it at offer time.
 export { CAPABILITY_API_KEY_SCOPES, apiKeyScopesPermitCapability } from "./lib/agentCapabilityScopes";

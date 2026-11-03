@@ -18477,6 +18477,22 @@ Be specific, actionable, and concise. Use security terminology.`;
           if (pendingSteps.some((s: any) => s.actionType === "run_script") && !roleAtLeast(effectiveRoleFor(req), "admin")) {
             return res.status(403).json({ message: "Only an admin may approve a playbook that runs scripts" });
           }
+          // DET-02: an ai_agent step acts AS its approver, so approving one that
+          // grants a capability is handing that capability over — the approver
+          // must hold the role it needs (block_ip/isolate_host/run_playbook: admin).
+          {
+            const { agentGrantsOf } = await import("./soarExecutionSurface");
+            const { capabilityMinRole } = await import("./aiAgentIdentity");
+            const needed = pendingSteps
+              .filter((s: any) => s.actionType === "ai_agent")
+              .flatMap((s: any) => agentGrantsOf(s.actionConfig))
+              .map((g: string) => capabilityMinRole(g))
+              .filter((r: string | null): r is "analyst" | "admin" => r !== null);
+            const need = needed.includes("admin") ? "admin" : needed.length ? "analyst" : null;
+            if (need && !roleAtLeast(effectiveRoleFor(req), need)) {
+              return res.status(403).json({ message: `Only a user with role ${need} may approve a playbook whose AI agent step is granted capabilities that need it` });
+            }
+          }
         }
         updateData.approvedBy = userId;
         updateData.approvedAt = new Date();

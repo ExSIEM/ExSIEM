@@ -101,9 +101,38 @@ export function agentGrantsOf(config: Record<string, any> | null | undefined): s
  * unavailable under a restrictive policy rather than silently permitted by it.
  */
 export function surfaceOf(actionType: string, config?: Record<string, any> | null): ExecutionSurface {
-  // An agent's reach is what it was GRANTED, not a fixed class.
-  if (actionType === "ai_agent") return agentGrantsOf(config).some((g) => AGENT_CONTAINMENT_GRANTS.has(g)) ? "containment" : "local";
+  // An agent's reach is what it was GRANTED, not a fixed class. A grant that is
+  // a {{template}} is decided by trigger data at run time, so it is classified
+  // as the widest thing it could become (DET-01) — and the step refuses it.
+  if (actionType === "ai_agent") {
+    if (agentGrantIsTemplated(config)) return "containment";
+    return agentGrantsOf(config).some((g) => AGENT_CONTAINMENT_GRANTS.has(g)) ? "containment" : "local";
+  }
+  // create_ticket opens an ExSIEM offense — and, with ticketSystem jira or
+  // servicenow, a ticket in that third-party system (DET-06). A templated
+  // ticketSystem could resolve to either, so it is external too.
+  if (actionType === "create_ticket") {
+    const ts = config?.ticketSystem;
+    if (ts != null && String(ts).trim() !== "") {
+      const v = String(ts).trim().toLowerCase();
+      if (v.includes("{{") || EXTERNAL_TICKET_SYSTEMS.has(v)) return "external_integration";
+    }
+    return "local";
+  }
   return ACTION_SURFACE[actionType] ?? "external_integration";
+}
+
+/** The ticket systems create_ticket reaches over the network (server/ticketSync.ts). */
+export const EXTERNAL_TICKET_SYSTEMS: ReadonlySet<string> = new Set(["jira", "servicenow"]);
+
+/** True when any grant field of an ai_agent config holds a {{template}} rather than a literal. */
+export function agentGrantIsTemplated(config: Record<string, any> | null | undefined): boolean {
+  for (const key of ["grant", "grantedActions", "capabilities"]) {
+    const v = config?.[key];
+    const vals: unknown[] = Array.isArray(v) ? v : v == null ? [] : [v];
+    if (vals.some((x) => typeof x === "string" ? x.includes("{{") : (x != null && typeof x === "object"))) return true;
+  }
+  return false;
 }
 
 export interface ExecutionPolicy {
