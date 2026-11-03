@@ -86,6 +86,9 @@ readonly EXSIEM_BASE_TOOLS=(
     "sudo:sudo"          # drops privilege to SERVICE_USER and to postgres
     "openssl:openssl"    # self-signed TLS material and issue-node-cert.sh
     "fuser:psmisc"       # waits for the apt lock instead of racing it
+    "cron:cron"          # runs the nightly backup (/etc/cron.d/exsiem-backup) and the
+                         # hourly log-rotation driver; a minimal image may lack it (INS-20)
+    "logrotate:logrotate" # what that hourly driver and /etc/logrotate.d/exsiem call
     "msibuild:msitools"  # bakes each agent's URL and key into the Windows MSI so
                          # the Agents page hands Windows users a ready installer
                          # (server/agentMsi.ts); without it the page falls back
@@ -2553,7 +2556,15 @@ version_cmp() {  # $1, $2  → is $1 newer/older/same relative to $2
 # (.ingest-spool: acked events not yet flushed), file-tailer offsets
 # (.exsiem-state: losing them re-ingests every tailed file from byte 0), the
 # ingest-node identity (.cluster-node) and the synced GeoIP database.
-SYNC_EXCLUDES=('.git' 'logs' '.env' 'node_modules' '.ingest-spool' '.exsiem-state' '.cluster-node' 'data/geoip' 'uploads' 'backups')
+#
+# Identity and credential material lives here too and must survive in the same
+# way (INS-04): the cluster PKI (cluster-tls/ — the CA key every ingest node's
+# certificate chains to; deleting it made a manager reinstall mint a NEW CA and
+# orphan every node), the .pgpass the service account authenticates with, the
+# .env.bak.* copies create_env_config keeps, and npm's cache (.npm), which is
+# what lets a rollback reinstall the previous dependencies without a network.
+# exsiem-update and exsiem-rollback are generated with this same list.
+SYNC_EXCLUDES=('.git' 'logs' '.env' 'node_modules' '.ingest-spool' '.exsiem-state' '.cluster-node' 'data/geoip' 'uploads' 'backups' 'cluster-tls' '.pgpass' '.env.bak.*' '.npm')
 
 sync_source_tree() {  # $1 = source dir, $2 = destination dir
     local src="${1%/}" dest="${2%/}"
@@ -2562,7 +2573,11 @@ sync_source_tree() {  # $1 = source dir, $2 = destination dir
     if command -v rsync &>/dev/null; then
         local rsync_excludes=()
         local e; for e in "${SYNC_EXCLUDES[@]}"; do rsync_excludes+=(--exclude="$e"); done
-        rsync -a --delete "${rsync_excludes[@]}" "$src/" "$dest/"
+        # --checksum: rsync's default quick check skips a file whose size and
+        # mtime match, so a changed file of the same length written in the same
+        # second as the installed one was silently NOT copied (INS-17). The
+        # release is authoritative; compare contents.
+        rsync -a --checksum --delete "${rsync_excludes[@]}" "$src/" "$dest/"
         return
     fi
 
@@ -3704,40 +3719,13 @@ init_database() {
         print_warning "Could not enable pg_trgm — substring search will fall back to seq-scan. Run \`CREATE EXTENSION pg_trgm\` manually as a superuser. Log: $EXSIEM_TMPDIR/pgtrgm.log"
     fi
 
-    # Apply supplemental SQL migration files (indexes, new tables not in Drizzle schema).
-    # Skip files matching 0000_*.sql — those are drizzle-kit's initial baseline
-    # dump (raw CREATE TABLE without IF NOT EXISTS). drizzle-kit push above
-    # already created the schema from the current TS definitions, so re-applying
-    # the baseline produces "relation already exists" errors with no benefit.
-    # The 0001+ files use CREATE/ALTER ... IF NOT EXISTS and layer on top safely.
-    local mig_dirs=("$INSTALL_DIR/migrations" "$INSTALL_DIR/server/migrations")
-    local _mig_failed=0
-    local _mig_log="$EXSIEM_TMPDIR/sql-migrations.log"
-    : > "$_mig_log"
-    for mig_dir in "${mig_dirs[@]}"; do
-        [[ -d "$mig_dir" ]] || continue
-        for sql_file in "$mig_dir"/*.sql; do
-            [[ -f "$sql_file" ]] || continue
-            local _bn
-            _bn=$(basename "$sql_file")
-            if [[ "$_bn" =~ ^0000_ ]]; then
-                echo "skipped (drizzle baseline): $_bn" >> "$_mig_log"
-                continue
-            fi
-            if ! psql "$db_url" -v ON_ERROR_STOP=1 -f "$sql_file" >>"$_mig_log" 2>&1; then
-                print_warning "Migration $_bn failed — see $_mig_log"
-                _mig_failed=$((_mig_failed + 1))
-            fi
-        done
-    done
-    if [[ $_mig_failed -eq 0 ]]; then
-        print_success "SQL migrations applied"
-    else
-        # Fail the fresh install outright (audit F-002): a node that reports a
-        # successful install while missing schema DDL is schema drift by design.
-        # The files are idempotent — fix the cause and re-run the installer.
-        die "${_mig_failed} migration file(s) failed — see $_mig_log. Install aborted (re-run after fixing)."
-    fi
+    # Supplemental SQL (migrations/*.sql, server/migrations/*.sql) is NOT replayed
+    # here (INS-15). tools/db-push.cjs above already ran apply-sql-migrations.cjs,
+    # which applies each file once, in order, under the schema_migrations ledger
+    # and its chain lock, and fails the command when one fails. The loop that used
+    # to follow re-ran every non-baseline file outside that ledger on every install
+    # — re-executing one-time data migrations such as 0034, which granted a fresh
+    # 30-day identifier-only window to every tenant without a secret at each re-run.
 }
 
 # ── Mock AI service (pilot / air-gapped envs) ──────────────────────────────────
@@ -3886,7 +3874,7 @@ EnvironmentFile=${INSTALL_DIR}/.env
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=${INSTALL_DIR} /var/log/exsiem /var/lib/exsiem /tmp
+ReadWritePaths=${INSTALL_DIR} ${INSTALL_DIR%/}-backups /var/log/exsiem /var/lib/exsiem /tmp
 LimitNOFILE=1048576
 LimitNPROC=65536
 
@@ -3921,7 +3909,10 @@ Description=ExSIEM self-update (root helper, triggered by exsiem-update.path)
 [Service]
 Type=oneshot
 ExecStartPre=/bin/rm -f /var/lib/exsiem/update.request
-ExecStart=/bin/bash -c '/usr/local/bin/exsiem-update; echo "[UPDATE] EXIT \$?"'
+# The helper's own status is the unit's status (INS-14): the wrapper used to
+# end in `echo`, so a failed update was a successful unit.
+# ($$ is systemd's escape for a literal $.)
+ExecStart=/bin/bash -c '/usr/local/bin/exsiem-update; rc=\$\$?; echo "[UPDATE] EXIT \$\$rc"; exit \$\$rc'
 StandardOutput=append:/var/log/exsiem-installer/update.log
 StandardError=append:/var/log/exsiem-installer/update.log
 EOF
@@ -4573,12 +4564,21 @@ DB_USER="${DB_USER}"
 INSTALL_DIR="${INSTALL_DIR}"
 SVC_USER="${SERVICE_USER}"
 mkdir -p "\$DIR/\$NAME"
-# pg_dump runs as the service user so it can use its ~/.pgpass (mode 600, correct owner).
-# Root cannot use a .pgpass owned by another user — libpq rejects it.
-sudo -u "\$SVC_USER" PGPASSFILE="\$INSTALL_DIR/.pgpass" \
-    pg_dump -U "\$DB_USER" -h localhost "\$DB_NAME" \
-    > "\$DIR/\$NAME/database.sql" 2>/dev/null || \
-    sudo -u postgres pg_dump "\$DB_NAME" > "\$DIR/\$NAME/database.sql"
+# The database the install USES: host, port, user and password from the
+# DATABASE_URL in .env (INS-19) — not localhost:5432, which on a non-default
+# port or a remote database dumped nothing, or a local namesake. The password
+# reaches pg_dump through its environment, never argv. A dump that does not end
+# with pg_dump's completion marker is a failed backup, and says so.
+URL=\$(grep -E '^DATABASE_URL=' "\$INSTALL_DIR/.env" | tail -1 | cut -d= -f2-)
+U="\${URL#postgresql://}"; U="\${U#postgres://}"
+AUTH="\${U%@*}"; REST="\${U##*@}"; HP="\${REST%%/*}"; DBN="\${REST#*/}"; DBN="\${DBN%%\\?*}"
+PUSER="\${AUTH%%:*}"; PPASS="\${AUTH#*:}"; P="\${PPASS//\\\\/\\\\\\\\}"; PPASS=\$(printf '%b' "\${P//%/\\\\x}")
+if [[ "\$HP" == *:* ]]; then PHOST="\${HP%:*}"; PPORT="\${HP##*:}"; else PHOST="\$HP"; PPORT=5432; fi
+PGHOST="\${PHOST:-localhost}" PGPORT="\${PPORT:-5432}" PGUSER="\${PUSER:-\$DB_USER}" PGPASSWORD="\$PPASS" \
+    PGDATABASE="\${DBN:-\$DB_NAME}" pg_dump --no-password > "\$DIR/\$NAME/database.sql" 2>/dev/null \
+  || { case "\${PHOST:-localhost}" in localhost|127.0.0.1|::1) sudo -u postgres pg_dump -p "\${PPORT:-5432}" "\$DB_NAME" > "\$DIR/\$NAME/database.sql" ;; *) false ;; esac; }
+tail -n 5 "\$DIR/\$NAME/database.sql" | grep -q 'PostgreSQL database dump complete' \
+  || { echo "Backup FAILED: the database dump is incomplete" >&2; exit 1; }
 cp "\$INSTALL_DIR/.env" "\$DIR/\$NAME/" 2>/dev/null || true
 [[ -d "\$INSTALL_DIR/uploads" ]] && cp -r "\$INSTALL_DIR/uploads" "\$DIR/\$NAME/"
 cd "\$DIR" && tar -czf "\${NAME}.tar.gz" "\$NAME" && rm -rf "\$NAME"
@@ -4588,6 +4588,13 @@ EOF
 
     chmod +x "$_backup_dir/backup.sh"
     echo "0 2 * * * root $_backup_dir/backup.sh" > /etc/cron.d/exsiem-backup
+    # A cron.d entry is only a schedule: the daemon that runs it must exist and
+    # be enabled (INS-20 — cron is a base tool now; a minimal image may still
+    # have it installed but disabled).
+    if _has_systemd; then
+        systemctl enable --now cron >/dev/null 2>&1 \
+            || print_warning "Could not enable the cron service — the nightly backup and hourly log rotation will not run until it is: systemctl enable --now cron"
+    fi
 }
 
 # ── exsiem-update helper ───────────────────────────────────────────────────────
@@ -4621,6 +4628,9 @@ APP_PORT="${APP_PORT}"
 # UPDATEEOF heredoc, so the repository has to be baked in at install time. It
 # was a second literal copy of the URL at the top of this file.
 GITHUB_REPO="${GITHUB_REPO}"
+# The runtime state and identity material a sync must never touch — install.sh's
+# SYNC_EXCLUDES, baked in so the two lists cannot drift (INS-04).
+SYNC_EXCLUDES_BAKED=(${SYNC_EXCLUDES[*]@Q})
 EOF
     cat >> "$_upd" <<'UPDATEEOF'
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
@@ -4629,7 +4639,38 @@ RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; NC='\
 
 log()  { echo -e "${GREEN}[UPDATE]${NC} $*"; }
 warn() { echo -e "${YELLOW}[WARN]${NC}  $*"; }
-die()  { echo -e "${RED}[FAIL]${NC}  $*" >&2; exit 1; }
+die()  { echo -e "${RED}[FAIL]${NC}  $*" >&2; [[ -n "${_RECEIPT:-}" && -d "$(dirname "$_RECEIPT")" ]] && printf 'FAILED %s\n%s\n' "$(date -Is)" "$*" > "$_RECEIPT"; exit 1; }
+
+# One value from the installed .env (last occurrence, quotes stripped).
+_env_get() {
+    local v
+    v=$(grep -E "^$1=" "$INSTALL_DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2-)
+    v="${v%\"}"; v="${v#\"}"; printf '%s' "$v"
+}
+
+# STRICT OFFLINE (INS-08). install.sh --offline records EXSIEM_NETWORK_OFFLINE=true
+# in .env; `exsiem-update --offline` asks for it per run. Either way this helper
+# then makes no network call at all: no git clone (a --source tree is required),
+# npm resolves only from its local cache, and the agent .exe build, apt and the
+# MSI download are skipped. EXSIEM_OFFLINE is NOT this switch — it only stops
+# the product's phone-home.
+_STRICT_OFFLINE=false
+[[ "$(_env_get EXSIEM_NETWORK_OFFLINE)" == "true" ]] && _STRICT_OFFLINE=true
+
+# The app's own port speaks HTTPS when cluster TLS gave it a serving certificate
+# (server/routes.ts), so every probe asks the scheme the server actually uses,
+# and verifies it against the cluster CA (INS-03).
+_health_url() {
+    if [[ -n "$(_env_get EXSIEM_CLUSTER_TLS_CERT)" ]]; then
+        printf 'https://127.0.0.1:%s/api/health' "$APP_PORT"
+    else
+        printf 'http://127.0.0.1:%s/api/health' "$APP_PORT"
+    fi
+}
+_curl_tls() {
+    local ca; ca="$(_env_get EXSIEM_CLUSTER_CA)"
+    if [[ -n "$(_env_get EXSIEM_CLUSTER_TLS_CERT)" && -n "$ca" && -f "$ca" ]]; then printf -- '--cacert\n%s\n' "$ca"; fi
+}
 
 # ── Where the time goes ───────────────────────────────────────────────────────
 # An upgrade on a populated install runs for minutes and this script reported no
@@ -4756,9 +4797,13 @@ SRC_DIR=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --source|-s) SRC_DIR="${2:-}"; shift 2 ;;
+    --offline)   _STRICT_OFFLINE=true; shift ;;
     *) if [[ -d "$1" && -f "$1/package.json" ]]; then SRC_DIR="$1"; fi; shift ;;
   esac
 done
+if [[ "$_STRICT_OFFLINE" == true && -z "$SRC_DIR" ]]; then
+    die "Strict offline (EXSIEM_NETWORK_OFFLINE=true or --offline): no network fetch is allowed. Copy the new release to this host and run:  sudo exsiem-update --source /path/to/ExSIEM-fixed-main"
+fi
 
 # ── Work from the install tree, whatever directory the operator is standing in ─
 # Every npm step below — `npm ci`, `npm run build`, `npm run db:migrate` — runs
@@ -4798,6 +4843,28 @@ if [[ -L "$INSTALL_DIR/.env" ]]; then die "$INSTALL_DIR/.env is a symlink — re
 cp -P "$INSTALL_DIR/.env"        "$BACKUP_DIR/.env"           2>/dev/null || true
 cp "$INSTALL_DIR/VERSION"        "$BACKUP_DIR/VERSION"        2>/dev/null || true
 cp -r "$INSTALL_DIR/scripts"     "$BACKUP_DIR/scripts"        2>/dev/null || true
+_RECEIPT="$BACKUP_DIR/UPDATE-STATUS"
+printf 'STARTED %s\n' "$(date -Is)" > "$_RECEIPT"
+
+# THE RELEASE WE ARE LEAVING, AS IT IS ON DISK (INS-12). The rollback point used
+# to be a commit id — recorded only for a .git checkout — and the rollback
+# re-cloned it from GitHub. A zip or air-gapped install had no code rollback at
+# all, and when the clone failed the "rollback" rebuilt the NEW tree. The whole
+# deployable tree (source, dist, VERSION, scripts — everything but runtime state
+# and node_modules) is archived here, verified by checksum, before anything is
+# changed; exsiem-rollback restores from it with no network.
+_upd_excludes=("${SYNC_EXCLUDES_BAKED[@]}")
+_rel_tex=(); for _e in "${_upd_excludes[@]}"; do _rel_tex+=(--exclude="./$_e"); done
+log "Archiving the current release for rollback..."
+_rel_rc=0
+tar -C "$INSTALL_DIR" "${_rel_tex[@]}" --warning=no-file-changed -czf "$BACKUP_DIR/release.tar.gz" . || _rel_rc=$?
+# tar exits 1 when a file changed while it was read — a live log, not a defect.
+if (( _rel_rc > 1 )) || [[ ! -s "$BACKUP_DIR/release.tar.gz" ]]; then
+    rm -f "$BACKUP_DIR/release.tar.gz"
+    die "Could not archive the running release (tar exit $_rel_rc) — refusing to update without a way back."
+fi
+sha256sum "$BACKUP_DIR/release.tar.gz" | cut -d' ' -f1 > "$BACKUP_DIR/release.sha256"
+unset _rel_tex _rel_rc
 
 # Save the current commit for rollback, WITHOUT running git in this tree.
 #
@@ -4843,11 +4910,25 @@ _head_commit > "$BACKUP_DIR/git-commit.txt" 2>/dev/null || true
 # DB dump (schema only — data stays in PostgreSQL, no wipe risk)
 # Strip scheme://user:pass@host:port/ then drop any ?params — handles passwords
 # that contain '/', which breaks the simpler s/.*\/// regex.
-DB_NAME=$(grep "^DATABASE_URL=" "$INSTALL_DIR/.env" 2>/dev/null \
-    | sed 's|.*@[^/]*/||' | cut -d'?' -f1 | head -1)
-if [[ -n "$DB_NAME" ]]; then
-    log "Backing up DB schema to $BACKUP_DIR/schema.sql..."
-    sudo -u postgres pg_dump --schema-only "$DB_NAME" > "$BACKUP_DIR/schema.sql" 2>/dev/null || \
+# The database the install USES — host, port, user, password from DATABASE_URL
+# (INS-19: the local postgres superuser's default cluster is not necessarily it,
+# and on a manager or ingest node it is another host). The password goes to
+# pg_dump through its environment, never argv.
+_DBURL="$(_env_get DATABASE_URL)"
+_pgurl() {  # sets U_USER U_PASS U_HOST U_PORT U_DB from a postgres URL
+    local u="${1#postgresql://}" auth rest hp
+    u="${u#postgres://}"; U_USER=""; U_PASS=""; U_HOST=""; U_PORT=""; U_DB=""
+    if [[ "$u" == *@* ]]; then auth="${u%@*}"; rest="${u##*@}"; else auth=""; rest="$u"; fi
+    if [[ "$auth" == *:* ]]; then U_USER="${auth%%:*}"; U_PASS="${auth#*:}"; else U_USER="$auth"; fi
+    hp="${rest%%/*}"; [[ "$rest" == */* ]] && U_DB="${rest#*/}"; U_DB="${U_DB%%\?*}"
+    if [[ "$hp" == *:* ]]; then U_HOST="${hp%:*}"; U_PORT="${hp##*:}"; else U_HOST="$hp"; fi
+    local d; d="${U_PASS//\\/\\\\}"; U_PASS="$(printf '%b' "${d//%/\\x}")"
+}
+if [[ -n "$_DBURL" ]]; then
+    _pgurl "$_DBURL"
+    log "Backing up DB schema (${U_HOST:-localhost}:${U_PORT:-5432}/${U_DB}) to $BACKUP_DIR/schema.sql..."
+    PGHOST="${U_HOST:-localhost}" PGPORT="${U_PORT:-5432}" PGUSER="$U_USER" PGPASSWORD="$U_PASS" \
+        PGDATABASE="$U_DB" PGCONNECT_TIMEOUT=15 pg_dump --no-password --schema-only > "$BACKUP_DIR/schema.sql" 2>/dev/null || \
         warn "DB schema backup skipped (non-critical)"
 fi
 
@@ -4908,10 +4989,12 @@ fi
 # update on a minimal host doesn't silently no-op (same guard as install.sh's
 # sync_source_tree).
 # Same runtime-state list as SYNC_EXCLUDES in install.sh's sync_source_tree.
-_upd_excludes=('.git' '.env' 'logs' 'node_modules' 'uploads' 'backups' '.ingest-spool' '.exsiem-state' '.cluster-node' 'data/geoip')
+# (_upd_excludes was set from SYNC_EXCLUDES_BAKED in Step 1.) --checksum, not
+# rsync's size+mtime quick check: a changed file of the same length and second
+# was skipped, and the update reported success over the old file (INS-17).
 if command -v rsync >/dev/null 2>&1; then
     _rex=(); for _e in "${_upd_excludes[@]}"; do _rex+=(--exclude="$_e"); done
-    rsync -a --delete "${_rex[@]}" "$SRC_DIR/" "$INSTALL_DIR/" \
+    rsync -a --checksum --delete "${_rex[@]}" "$SRC_DIR/" "$INSTALL_DIR/" \
         || die "Failed to copy source from $SRC_DIR"
 else
     warn "rsync not found; using tar fallback to update source tree"
@@ -4927,6 +5010,24 @@ else
           done
 fi
 
+# ROOT RUNS ONLY ROOT-OWNED COPIES (INS-10). Later this script executes
+# tools/validate-install.sh and sources install.sh as root. Those paths sit in
+# $INSTALL_DIR, which the service account can write — and a hash checked just
+# before executing a path the account can still rewrite is a race, not a guard.
+# The two files are copied NOW, from the trusted source tree itself (never from
+# $INSTALL_DIR), into the root-only snapshot directory, and root later runs those
+# copies and nothing else.
+_TRUSTED_DIR="$BACKUP_DIR/trusted"
+# Created by root inside the root-only snapshot directory, so root-owned.
+install -d -m 0700 "$_TRUSTED_DIR"
+for _tf in tools/validate-install.sh install.sh; do
+    if [[ -f "$SRC_DIR/$_tf" && ! -L "$SRC_DIR/$_tf" ]]; then
+        install -m 0500 "$SRC_DIR/$_tf" "$_TRUSTED_DIR/${_tf##*/}" \
+            || warn "Could not stage a root-owned copy of $_tf — it will not be run as root"
+    fi
+done
+unset _tf
+
 # The staging clone is root-owned and transient: it has served its purpose once
 # the tree is in place, and leaving it would hand the next compromise a root-owned
 # copy to tamper with between runs.
@@ -4937,25 +5038,10 @@ fi
 # Restore .env (never let either path overwrite it) and fix ownership
 _safe_restore "$BACKUP_DIR/.env" "$INSTALL_DIR/.env"
 
-# Snapshot the checksum of every script root will later execute/source AS
-# ROOT — tools/validate-install.sh ("Running install validator" below) and
-# install.sh itself ("Adopt the NEW update helpers" below) — before the next
-# line hands the whole tree back to the service account for npm/build. The
-# content here just came from the trusted sync (git fetch+merge, or the
-# operator-provided --source tree) and is the thing to trust; past this point
-# the service account — or a malicious npm postinstall hook run AS that
-# account by "npm ci"/"npm run build" just below — has full write access to
-# every file in $INSTALL_DIR, these two included. Without this snapshot,
-# root would later run/source whatever is sitting at those paths with no way
-# to tell "the trusted sync" from "modified after the chown" apart — a
-# service-user → root privilege escalation. Only these two paths are
-# checked: they are the only ones root subsequently executes or sources; a
-# post-chown change anywhere else in the tree still flows into the npm
-# build/app code as before, which is unprivileged.
-_root_script_sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
-_PRECHOWN_SHA_VALIDATE_INSTALL="$(_root_script_sha "$INSTALL_DIR/tools/validate-install.sh")"
-_PRECHOWN_SHA_INSTALL_SH="$(_root_script_sha "$INSTALL_DIR/install.sh")"
-
+# Everything root later executes or sources was copied above, root-owned, out
+# of the trusted source (INS-10); past the chown below the service account — or
+# an npm postinstall hook running as it — may change anything in the tree, and
+# root no longer reads any of it as code.
 chown -R "$SVC_USER":"$SVC_USER" "$INSTALL_DIR" 2>/dev/null || true
 log ".env configuration preserved"
 
@@ -5043,12 +5129,17 @@ log "Installing dependencies (log: $_npm_log)..."
 # treat the whole install as failed and stop — leaving vite uninstalled, the
 # build dead, and the rollback dead at the same step. A server update must not
 # hinge on that.
+_npm_net=(--prefer-offline); [[ "$_STRICT_OFFLINE" == true ]] && _npm_net=(--offline)
 if ! sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
-        PUPPETEER_SKIP_DOWNLOAD=1 npm ci --prefer-offline >>"$_npm_log" 2>&1; then
-    warn "npm ci failed — retrying with npm install (see $_npm_log)"
-    sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
-        PUPPETEER_SKIP_DOWNLOAD=1 npm install >>"$_npm_log" 2>&1 || \
-        warn "npm install also failed — see $_npm_log"
+        PUPPETEER_SKIP_DOWNLOAD=1 npm ci "${_npm_net[@]}" >>"$_npm_log" 2>&1; then
+    if [[ "$_STRICT_OFFLINE" == true ]]; then
+        warn "npm ci --offline failed: a dependency is not in the local npm cache (see $_npm_log). Strict offline: no registry fallback."
+    else
+        warn "npm ci failed — retrying with npm install (see $_npm_log)"
+        sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
+            PUPPETEER_SKIP_DOWNLOAD=1 npm install >>"$_npm_log" 2>&1 || \
+            warn "npm install also failed — see $_npm_log"
+    fi
 fi
 
 # Validate: vite and esbuild must be present for the build to succeed
@@ -5101,7 +5192,9 @@ sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build || die "Build failed. The 
 # every Windows endpoint asks for an upgrade and is correctly told there are no
 # files, which reads as "remote update does not work".
 # Best-effort: never fails an update.
-if [[ -f "$INSTALL_DIR/tools/prepare-agent-exe.mjs" ]]; then
+if [[ "$_STRICT_OFFLINE" == true ]]; then
+    log "Strict offline: not building the Windows agent executable here (it downloads the Node.js runtime)."
+elif [[ -f "$INSTALL_DIR/tools/prepare-agent-exe.mjs" ]]; then
     log "Building the Windows agent executable for this version..."
     if ( set -o pipefail; sudo -u "$SVC_USER" HOME="$INSTALL_DIR" bash -c "cd '$INSTALL_DIR' && npm run --silent agent:exe" 2>&1 | sed 's/^/    /' ); then
         log "Windows agent executable ready"
@@ -5117,7 +5210,9 @@ fi
 # the Agents page still hands out the PowerShell script, which reads as "the MSI
 # does not work" rather than "one 200 KB package is missing".
 # Best-effort: an update must never fail over it.
-if ! command -v msibuild >/dev/null 2>&1; then
+if [[ "$_STRICT_OFFLINE" == true ]]; then
+    command -v msibuild >/dev/null 2>&1 || log "Strict offline: msitools is not installed and apt is not used offline."
+elif ! command -v msibuild >/dev/null 2>&1; then
     log "Installing msitools (lets the Agents page bake per-agent Windows MSIs)..."
     if DEBIAN_FRONTEND=noninteractive apt-get install -y -qq msitools >/dev/null 2>&1 \
        || { apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq msitools >/dev/null 2>&1; }; then
@@ -5135,6 +5230,7 @@ fi
 # published there yet) are skips, not failures.
 if [[ -x "$INSTALL_DIR/tools/fetch-agent-msi.sh" || -f "$INSTALL_DIR/tools/fetch-agent-msi.sh" ]]; then
     _release_dl="${EXSIEM_RELEASE_DOWNLOADS:-$(sed -n 's/^EXSIEM_RELEASE_DOWNLOADS=//p' "$INSTALL_DIR/.env" 2>/dev/null | tail -1)}"
+    [[ "$_STRICT_OFFLINE" == true ]] && _release_dl=off
     _msi_rc=0
     ( set -o pipefail; sudo -u "$SVC_USER" HOME="$INSTALL_DIR" EXSIEM_RELEASE_DOWNLOADS="$_release_dl" \
         bash "$INSTALL_DIR/tools/fetch-agent-msi.sh" 2>&1 | sed 's/^/    /' ) || _msi_rc=$?
@@ -5153,10 +5249,16 @@ log "Running database migrations (additive only — no data loss)..."
 # schema_migrations ledger (audit F-002: the raw drizzle-kit push used before
 # skipped every migrations/*.sql file, so updated nodes drifted from fresh
 # installs). Output is NOT silenced any more — a failed migration must be seen.
+# A FAILED MIGRATION STOPS THE UPDATE HERE (INS-13). It used to warn and restart
+# anyway — new code on a schema it requires and does not have. The service has
+# not been restarted yet, so the release that was running keeps running; the
+# receipt in the snapshot says where this stopped.
 if ! sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run db:migrate; then
-    warn "DATABASE MIGRATION FAILED — the service will still restart on the OLD schema."
-    warn "New-version code may malfunction until this is fixed. Re-run manually:"
-    warn "  cd $INSTALL_DIR && sudo -u $SVC_USER npm run db:migrate"
+    warn "DATABASE MIGRATION FAILED — the service was NOT restarted; the previous release is still the one running."
+    warn "Its source and build on disk are already the new version, so do not restart it by hand. Either:"
+    warn "  fix the cause, run:   cd $INSTALL_DIR && sudo -u $SVC_USER npm run db:migrate   — then restart the $SERVICE service"
+    warn "  or go back:           sudo exsiem-rollback $TIMESTAMP"
+    die "Update stopped at the database migration (receipt: $_RECEIPT)."
 fi
 
 # ── Step 6: Restart service ───────────────────────────────────────────────────
@@ -5225,7 +5327,8 @@ _new_pid=""
 _pid_confirmed=false
 _health_deadline=$(( $(date +%s) + 120 ))
 while :; do
-    HEALTH=$(curl -sf --max-time 5 "http://127.0.0.1:${APP_PORT}/api/health" 2>/dev/null || echo '{"status":"unknown"}')
+    mapfile -t _tls_args < <(_curl_tls)
+    HEALTH=$(curl -sf --max-time 5 "${_tls_args[@]}" "$(_health_url)" 2>/dev/null || echo '{"status":"unknown"}')
     STATUS=$(echo "$HEALTH" | python3 -c "import sys,json; print(json.load(sys.stdin).get('status','?'))" 2>/dev/null || echo "unknown")
     if [[ "$_HAS_SYSTEMD" == true ]]; then
         _new_pid="$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || true)"
@@ -5240,13 +5343,20 @@ while :; do
     [[ $(date +%s) -ge $_health_deadline ]] && break
     sleep 3
 done
+# SUCCESS MEANS THE NEW PROCESS IS UP AND HEALTHY (INS-14). A healthy answer from
+# the process that was running BEFORE the update is not a successful update.
+_update_ok=false
+if [[ "$STATUS" == "healthy" ]] && { [[ "$_HAS_SYSTEMD" != true ]] || [[ "$_pid_confirmed" == true ]]; }; then
+    _update_ok=true
+fi
 if [[ "$STATUS" == "healthy" && "$_HAS_SYSTEMD" == true && "$_pid_confirmed" != true ]]; then
     warn "The service is healthy, but it is still the process that was running before the update"
-    warn "(MainPID ${_OLD_MAIN_PID:-unknown} did not change). The new code may not be live yet."
+    warn "(MainPID ${_OLD_MAIN_PID:-unknown} did not change). The new code is NOT confirmed live."
     warn "Check: systemctl status $SERVICE"
 fi
 
-if [[ "$STATUS" == "healthy" ]]; then
+if [[ "$_update_ok" == true ]]; then
+    printf 'SUCCEEDED %s\n' "$(date -Is)" > "$_RECEIPT"
     echo ""
     echo -e "${GREEN}${BOLD}╔══════════════════════════════════════════════════╗${NC}"
     echo -e "${GREEN}${BOLD}║   ExSIEM updated successfully!                   ║${NC}"
@@ -5268,29 +5378,21 @@ if [[ "$STATUS" == "healthy" ]]; then
     # added a column / extension / dir and the operator didn't rerun
     # install.sh (just exsiem-update). --fix handles the safe gaps; any
     # remaining failures are surfaced for follow-up.
-    if [[ -x "$INSTALL_DIR/tools/validate-install.sh" ]]; then
-        # Refuse to run a file the service account (or something running as
-        # it — an npm postinstall hook, a compromised session) modified
-        # since the pre-chown snapshot above. This is the actual guard: a
-        # changed hash here means root is about to execute code that was NOT
-        # part of the trusted sync.
-        if [[ "$(_root_script_sha "$INSTALL_DIR/tools/validate-install.sh")" != "$_PRECHOWN_SHA_VALIDATE_INSTALL" ]]; then
-            warn "tools/validate-install.sh changed after the update's trusted sync landed it, before this validator ran — refusing to execute it as root."
-            warn "  Inspect: diff <(sudo cat $INSTALL_DIR/tools/validate-install.sh) <(git -C $INSTALL_DIR show HEAD:tools/validate-install.sh)"
-            warn "  Only re-run it yourself once you have confirmed that change: sudo bash $INSTALL_DIR/tools/validate-install.sh --fix"
+    if [[ -f "$_TRUSTED_DIR/validate-install.sh" ]]; then
+        # The root-owned copy staged from the trusted source before the chown
+        # (INS-10) — never the service-writable $INSTALL_DIR/tools path.
+        log "Running install validator..."
+        VLOG="$BACKUP_DIR/validate.log"
+        _vurl="$(_health_url)"; _vurl="${_vurl%/api/health}"
+        if EXSIEM_URL="$_vurl" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
+           bash "$_TRUSTED_DIR/validate-install.sh" --fix > "$VLOG" 2>&1; then
+            PASSED=$(grep -c "✓" "$VLOG" 2>/dev/null || true)
+            [[ "$PASSED" =~ ^[0-9]+$ ]] || PASSED=0
+            log "Validator: $PASSED checks passed"
         else
-            log "Running install validator..."
-            VLOG="$BACKUP_DIR/validate.log"
-            if EXSIEM_URL="http://127.0.0.1:${APP_PORT}" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
-               bash "$INSTALL_DIR/tools/validate-install.sh" --fix > "$VLOG" 2>&1; then
-                PASSED=$(grep -c "✓" "$VLOG" 2>/dev/null || true)
-                [[ "$PASSED" =~ ^[0-9]+$ ]] || PASSED=0
-                log "Validator: $PASSED checks passed"
-            else
-                FAILED=$(grep -c "❌" "$VLOG" 2>/dev/null || true)
-                [[ "$FAILED" =~ ^[0-9]+$ ]] || FAILED=0
-                warn "Validator: $FAILED check(s) failed — see $VLOG"
-            fi
+            FAILED=$(grep -c "❌" "$VLOG" 2>/dev/null || true)
+            [[ "$FAILED" =~ ^[0-9]+$ ]] || FAILED=0
+            warn "Validator: $FAILED check(s) failed — see $VLOG"
         fi
     fi
     # ── Adopt the NEW update helpers ───────────────────────────────────────
@@ -5311,17 +5413,11 @@ if [[ "$STATUS" == "healthy" ]]; then
     #
     # Best-effort, and last: a failure here must never fail an update that has
     # already succeeded. The next run simply uses the old helper again.
-    if [[ -f "$INSTALL_DIR/install.sh" ]]; then
-        # Same guard as the validator above: refuse to SOURCE install.sh as
-        # root if it changed since the pre-chown snapshot — sourcing runs
-        # every top-level statement in the file, a strictly larger blast
-        # radius than executing validate-install.sh.
-        if [[ "$(_root_script_sha "$INSTALL_DIR/install.sh")" != "$_PRECHOWN_SHA_INSTALL_SH" ]]; then
-            warn "install.sh changed after the update's trusted sync landed it — refusing to source it as root to regenerate the update helpers."
-            warn "  This update still applied; re-run install.sh yourself once you have confirmed that change, to pick up its new update-helper logic."
-        elif EXSIEM_INSTALL_DIR="$INSTALL_DIR" EXSIEM_PORT="$APP_PORT" \
+    if [[ -f "$_TRUSTED_DIR/install.sh" ]]; then
+        # Sourced from the root-owned copy of the trusted source (INS-10).
+        if EXSIEM_INSTALL_DIR="$INSTALL_DIR" EXSIEM_PORT="$APP_PORT" \
            EXSIEM_SERVICE_USER="$SVC_USER" EXSIEM_UPDATE_STATE_DIR="$BACKUP_ROOT" \
-           bash -c 'set -euo pipefail; source "$1/install.sh"; create_update_script' _ "$INSTALL_DIR" >/dev/null 2>&1; then
+           bash -c 'set -euo pipefail; source "$1"; create_update_script' _ "$_TRUSTED_DIR/install.sh" >/dev/null 2>&1; then
             log "Update helpers refreshed from the new source"
         else
             warn "Could not refresh exsiem-update/exsiem-rollback from the new source — this update applied, but new UPDATE steps will not run until you re-run install.sh"
@@ -5331,8 +5427,12 @@ if [[ "$STATUS" == "healthy" ]]; then
     # Clean old backups (keep last 5)
     ls -dt "${BACKUP_ROOT}"/pre-update-* 2>/dev/null | tail -n +6 | xargs rm -rf 2>/dev/null || true
 else
+    printf 'FAILED %s\nhealth=%s new_process_confirmed=%s\n' "$(date -Is)" "$STATUS" "$_pid_confirmed" > "$_RECEIPT"
     warn "Health check returned: $STATUS — check logs: journalctl -u exsiem -n 50"
     warn "To roll back: sudo exsiem-rollback $TIMESTAMP"
+    # Non-zero, so the Update button's unit, automation and the operator's
+    # shell all see a failed update as failed (INS-14).
+    exit 1
 fi
 UPDATEEOF
 
@@ -5350,6 +5450,7 @@ SERVICE="exsiem"
 APP_PORT="${APP_PORT}"
 # Baked in for the same reason — ROLLBACKEOF below is single-quoted.
 GITHUB_REPO="${GITHUB_REPO}"
+SYNC_EXCLUDES_BAKED=(${SYNC_EXCLUDES[*]@Q})
 EOF
     cat >> "$_rb" <<'ROLLBACKEOF'
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; NC='\033[0m'
@@ -5404,6 +5505,21 @@ _safe_restore() {
 
 _assert_root_only_dir "$BACKUP_ROOT"
 
+# THE SAME LOCK exsiem-update holds (INS-16): a rollback rewrites the same tree,
+# reinstalls the same node_modules and restarts the same service, so it must
+# never overlap an update — or another rollback.
+exec 9>"$BACKUP_ROOT/.update.lock" || die "Cannot open the lifecycle lock at $BACKUP_ROOT/.update.lock"
+flock -n 9 || die "An exsiem-update or exsiem-rollback is already running — wait for it to finish."
+
+_env_get() {
+    local v
+    v=$(grep -E "^$1=" "$INSTALL_DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2-)
+    v="${v%\"}"; v="${v#\"}"; printf '%s' "$v"
+}
+_STRICT_OFFLINE=false
+[[ "$(_env_get EXSIEM_NETWORK_OFFLINE)" == "true" ]] && _STRICT_OFFLINE=true
+if [[ "${1:-}" == "--offline" ]]; then _STRICT_OFFLINE=true; shift; fi
+
 TIMESTAMP="${1:-$(cat "$BACKUP_ROOT/last-update-timestamp" 2>/dev/null)}"
 [[ -z "$TIMESTAMP" ]] && { echo "Usage: sudo exsiem-rollback <timestamp>"; ls "$BACKUP_ROOT/" 2>/dev/null; exit 1; }
 
@@ -5451,45 +5567,61 @@ _stop_service
 
 cd "$INSTALL_DIR"
 
-# Restore the code at the pre-update commit.
+# Restore the code of the release we left (INS-12).
 #
-# EXSIEM-106-001. This used to be `git checkout "$COMMIT"` run as ROOT inside
-# $INSTALL_DIR — the service account's own directory — so a planted
-# .git/hooks/post-checkout executed as root on the one command an operator reaches
-# for when everything else has already gone wrong. Root clones the commit into a
-# directory it owns, with hooks off, and copies the tree in; the service user's
-# .git is never handed to a git command.
-COMMIT=$(cat "$BACKUP_DIR/git-commit.txt" 2>/dev/null | tr -dc '0-9a-f')
-if [[ -n "$COMMIT" ]]; then
-    _rb_stage_root="$BACKUP_ROOT/rollback-staging"
-    rm -rf "$_rb_stage_root" 2>/dev/null
-    if mkdir -p "$_rb_stage_root" 2>/dev/null; then
-        chown root:root "$_rb_stage_root" 2>/dev/null || true
-        chmod 700 "$_rb_stage_root"
-        _rb_stage="$_rb_stage_root/repo"
+# exsiem-update archived the whole deployable tree (release.tar.gz) before it
+# changed anything. It is verified against its checksum, unpacked into a
+# root-owned staging directory and synced over $INSTALL_DIR with the same
+# exclusions the update used — no network. Only a snapshot from an older helper,
+# which has no archive, falls back to re-fetching the recorded commit (never
+# offline). With neither, the rollback STOPS: rebuilding the tree that is there
+# now and calling it the previous version is what it used to do.
+_rb_excludes=("${SYNC_EXCLUDES_BAKED[@]}")
+_rb_stage_root="$BACKUP_ROOT/rollback-staging"
+rm -rf "$_rb_stage_root" 2>/dev/null
+mkdir -p "$_rb_stage_root" || die "Could not create $_rb_stage_root"
+chown root:root "$_rb_stage_root" 2>/dev/null || true
+chmod 700 "$_rb_stage_root"
+_rb_stage="$_rb_stage_root/repo"
+_rb_have_tree=false
+if [[ -f "$BACKUP_DIR/release.tar.gz" ]]; then
+    _want="$(tr -dc '0-9a-f' < "$BACKUP_DIR/release.sha256" 2>/dev/null)"
+    _got="$(sha256sum "$BACKUP_DIR/release.tar.gz" | cut -d' ' -f1)"
+    [[ -n "$_want" && "$_want" == "$_got" ]] || die "The release archive in $BACKUP_DIR does not match its checksum — refusing to restore from it."
+    mkdir -p "$_rb_stage"
+    tar -C "$_rb_stage" --no-same-owner -xzf "$BACKUP_DIR/release.tar.gz" || die "Could not unpack $BACKUP_DIR/release.tar.gz"
+    _rb_have_tree=true
+else
+    COMMIT=$(cat "$BACKUP_DIR/git-commit.txt" 2>/dev/null | tr -dc '0-9a-f')
+    if [[ -n "$COMMIT" && "$_STRICT_OFFLINE" != true ]]; then
+        # EXSIEM-106-001: root clones into a directory it owns, hooks off; the
+        # service user's .git is never handed to a git command.
         _rb_git=(git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c credential.helper= -c protocol.ext.allow=never)
         if "${_rb_git[@]}" clone --no-checkout "$GITHUB_REPO" "$_rb_stage" 2>/dev/null \
-           && "${_rb_git[@]}" -C "$_rb_stage" checkout --detach "$COMMIT" 2>/dev/null \
-           && [[ -f "$_rb_stage/package.json" && -d "$_rb_stage/server" ]]; then
-            # Same exclusions the update's sync uses: customer state stays put.
-            _rb_excludes=('.git' '.env' 'logs' 'node_modules' 'uploads' 'backups' '.ingest-spool' '.exsiem-state' '.cluster-node' 'data/geoip')
-            if command -v rsync >/dev/null 2>&1; then
-                _rbx=(); for _e in "${_rb_excludes[@]}"; do _rbx+=(--exclude="$_e"); done
-                rsync -a --delete "${_rbx[@]}" "$_rb_stage/" "$INSTALL_DIR/" \
-                    || echo -e "${YELLOW}Warning: could not restore the code at $COMMIT${NC}"
-            else
-                _rbt=(); for _e in "${_rb_excludes[@]}"; do _rbt+=(--exclude="./$_e"); done
-                { ( cd "$_rb_stage" && tar "${_rbt[@]}" -cf - . ) | ( cd "$INSTALL_DIR" && tar -xf - ); } \
-                    || echo -e "${YELLOW}Warning: could not restore the code at $COMMIT${NC}"
-            fi
-        else
-            echo -e "${YELLOW}Warning: could not fetch $COMMIT from GitHub — the code is unchanged; .env, VERSION and scripts are still restored below${NC}"
+           && "${_rb_git[@]}" -C "$_rb_stage" checkout --detach "$COMMIT" 2>/dev/null; then
+            _rb_have_tree=true
         fi
-        rm -rf "$_rb_stage_root" 2>/dev/null || true
-    else
-        echo -e "${YELLOW}Warning: could not create $_rb_stage_root — skipping the code restore${NC}"
     fi
 fi
+if [[ "$_rb_have_tree" != true || ! -f "$_rb_stage/package.json" || ! -d "$_rb_stage/server" ]]; then
+    rm -rf "$_rb_stage_root" 2>/dev/null || true
+    _start_service
+    die "This snapshot has no copy of the previous release (no release.tar.gz${COMMIT:+, and commit $COMMIT could not be fetched}). Nothing was changed; the service was started again on the current code."
+fi
+if command -v rsync >/dev/null 2>&1; then
+    _rbx=(); for _e in "${_rb_excludes[@]}"; do _rbx+=(--exclude="$_e"); done
+    rsync -a --checksum --delete "${_rbx[@]}" "$_rb_stage/" "$INSTALL_DIR/" \
+        || die "Could not restore the previous release into $INSTALL_DIR"
+else
+    _rbt=(); for _e in "${_rb_excludes[@]}"; do _rbt+=(--exclude="./$_e"); done
+    { ( cd "$_rb_stage" && tar "${_rbt[@]}" -cf - . ) | ( cd "$INSTALL_DIR" && tar -xf - ); } \
+        || die "Could not restore the previous release into $INSTALL_DIR"
+fi
+rm -rf "$_rb_stage_root" 2>/dev/null || true
+# VERSION and scripts/ came with the tree; the copies taken separately are the
+# fallback for an archive that somehow lacked them.
+[[ -f "$INSTALL_DIR/VERSION" ]] || _safe_restore "$BACKUP_DIR/VERSION" "$INSTALL_DIR/VERSION"
+chown -R "$SVC_USER":"$SVC_USER" "$INSTALL_DIR" 2>/dev/null || true
 
 # Restore .env (symlink-safe — see _safe_restore)
 _safe_restore "$BACKUP_DIR/.env" "$INSTALL_DIR/.env"
@@ -5506,12 +5638,17 @@ _node_extra_ca=""
 # and skip the browser download for the same reason the update does.
 _roll_npm_log="$BACKUP_DIR/npm-rollback.log"
 echo "Reinstalling dependencies (log: $_roll_npm_log)..."
+_npm_net=(--prefer-offline); [[ "$_STRICT_OFFLINE" == true ]] && _npm_net=(--offline)
 if ! sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
-        PUPPETEER_SKIP_DOWNLOAD=1 npm ci --prefer-offline >>"$_roll_npm_log" 2>&1; then
-    echo -e "${YELLOW}npm ci failed during rollback — retrying with npm install${NC}"
-    sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
-        PUPPETEER_SKIP_DOWNLOAD=1 npm install >>"$_roll_npm_log" 2>&1 || \
-        echo -e "${YELLOW}npm install also failed — see $_roll_npm_log${NC}"
+        PUPPETEER_SKIP_DOWNLOAD=1 npm ci "${_npm_net[@]}" >>"$_roll_npm_log" 2>&1; then
+    if [[ "$_STRICT_OFFLINE" == true ]]; then
+        echo -e "${YELLOW}npm ci --offline failed during rollback (strict offline: no registry fallback)${NC}"
+    else
+        echo -e "${YELLOW}npm ci failed during rollback — retrying with npm install${NC}"
+        sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
+            PUPPETEER_SKIP_DOWNLOAD=1 npm install >>"$_roll_npm_log" 2>&1 || \
+            echo -e "${YELLOW}npm install also failed — see $_roll_npm_log${NC}"
+    fi
 fi
 if [[ ! -x "$INSTALL_DIR/node_modules/.bin/vite" && ! -f "$INSTALL_DIR/node_modules/vite/bin/vite.js" ]]; then
     echo -e "${RED}Dependencies are incomplete — vite is missing, so the build cannot run.${NC}"
@@ -5531,11 +5668,22 @@ fi
 _start_service
 sleep 5
 # Verify the rolled-back service is healthy on its configured port.
-if curl -sf --max-time 10 "http://127.0.0.1:${APP_PORT}/api/health" >/dev/null 2>&1; then
+_rb_scheme=http; _rb_tls=()
+if [[ -n "$(_env_get EXSIEM_CLUSTER_TLS_CERT)" ]]; then
+    _rb_scheme=https; _ca="$(_env_get EXSIEM_CLUSTER_CA)"; [[ -f "$_ca" ]] && _rb_tls=(--cacert "$_ca")
+fi
+_rb_ok=false
+for _i in $(seq 1 24); do
+    if curl -sf --max-time 10 "${_rb_tls[@]}" "${_rb_scheme}://127.0.0.1:${APP_PORT}/api/health" >/dev/null 2>&1; then _rb_ok=true; break; fi
+    sleep 5
+done
+if [[ "$_rb_ok" == true ]]; then
     echo -e "${GREEN}Rollback complete. Previous version restored and serving on port ${APP_PORT}.${NC}"
 else
-    echo -e "${YELLOW}Rollback applied but service is not yet responding on port ${APP_PORT}.${NC}"
+    echo -e "${YELLOW}Rollback applied but the service is not responding on port ${APP_PORT}.${NC}"
     echo "Check: journalctl -u $SERVICE -n 50  or  /var/log/exsiem/exsiem.log"
+    echo "Note: DB data was NOT changed."
+    exit 1
 fi
 echo "Note: DB data was NOT changed — all customer data is intact."
 ROLLBACKEOF

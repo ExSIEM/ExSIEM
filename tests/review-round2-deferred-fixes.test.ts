@@ -71,7 +71,8 @@ async function main() {
     const install = read("install.sh");
     for (const p of [".ingest-spool", ".exsiem-state", ".cluster-node", "data/geoip"]) {
       ok(new RegExp(`SYNC_EXCLUDES=\\([^)]*'${p.replace(".", "\\.")}'`).test(install), `install.sh sync excludes ${p}`);
-      ok(new RegExp(`_upd_excludes=\\([^)]*'${p.replace(".", "\\.")}'`).test(install), `exsiem-update excludes ${p}`);
+      // exsiem-update's list is SYNC_EXCLUDES itself, baked in at generation (INS-04).
+      ok(/SYNC_EXCLUDES_BAKED=\(\$\{SYNC_EXCLUDES\[\*\]@Q\}\)/.test(install) && /_upd_excludes=\("\$\{SYNC_EXCLUDES_BAKED\[@\]\}"\)/.test(install), `exsiem-update excludes ${p}`);
     }
     const lr = read("deploy/exsiem-logrotate");
     ok(!/^\/var\/log\/ExSIEM/m.test(lr) && /^\/var\/log\/exsiem\/ExSIEM-\*\.log/m.test(lr), "logrotate stanzas point at /var/log/exsiem/ (where the logger writes)");

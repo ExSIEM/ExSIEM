@@ -110,7 +110,7 @@ check "…the summary row says STILL PRESENT for the install directory" grep -qE
 check "…and it never claims ExSIEM was removed" bash -c '! grep -q "ExSIEM has been removed from this system" <<< "$1"' _ "$out"
 
 echo "── INS-21: the destructive-path guard ──"
-for d in /tmp/../etc /tmp/../usr/local /opt/exsiem/../../etc relative/path ./opt/exsiem /opt/./exsiem /opt//exsiem /opt/exsiem/.. ; do
+for d in /srv/../etc /srv/x/../../usr/local /opt/exsiem/../../etc relative/path ./opt/exsiem /opt/./exsiem /opt//exsiem /opt/exsiem/.. ; do
     check "refuses '$d'" run_u "! is_safe_install_dir '$d'"
 done
 ln -s /etc "$WORK/link-to-etc"

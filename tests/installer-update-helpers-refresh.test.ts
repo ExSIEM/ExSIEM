@@ -300,11 +300,14 @@ try {
     // install path this protects back where it was.
     for (const [label, re] of [
       ["fresh install", /SYNC_EXCLUDES=\(([^)]*)\)/],
-      ["update", /_upd_excludes=\(([^)]*)\)/],
+      // The update's list is baked from SYNC_EXCLUDES itself (INS-04).
+      ["update", /SYNC_EXCLUDES_BAKED=\(\$\{(SYNC_EXCLUDES)\[\*\]@Q\}\)/],
     ] as const) {
       const list = re.exec(sh)?.[1] ?? "";
       ok(list.length > 0, `${label} exclude list found in install.sh`);
-      ok(!/puppeteer/i.test(list) && !/'\*'|"\*"|\.\*/.test(list),
+      // '.env.bak.*' (INS-04) is the one wildcard, and it is anchored to a prefix
+      // that cannot match .puppeteerrc.cjs.
+      ok(!/puppeteer/i.test(list) && !/'\*'|"\*"|\.\*/.test(list.replace("'.env.bak.*'", "")),
         `${label} sync does not exclude .puppeteerrc.cjs (list: ${list.trim().slice(0, 120)})`);
     }
   }
@@ -364,7 +367,8 @@ try {
   console.log("\n4. and it replaces ITSELF, so the next improvement is not dead code again");
   ok(/create_update_script/.test(update),
     "the update regenerates the helpers from the source it just pulled");
-  ok(/source "\$1\/install\.sh"/.test(update),
+  // …the root-owned copy staged from the trusted source before the chown (INS-10).
+  ok(/source "\$1"; create_update_script' _ "\$_TRUSTED_DIR\/install\.sh"/.test(update),
     "…by sourcing the NEW install.sh, which is written to be sourceable without running");
   ok(/EXSIEM_SERVICE_USER="\$SVC_USER"/.test(update) && /EXSIEM_PORT="\$APP_PORT"/.test(update),
     "…passing the values baked into the running script rather than re-deriving them");

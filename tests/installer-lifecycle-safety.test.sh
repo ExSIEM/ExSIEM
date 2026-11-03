@@ -1,5 +1,5 @@
 # ExSIEM — release regression test.
-# shellcheck shell=bash
+# shellcheck shell=bash disable=SC2034
 # Behavioural gate for install.sh lifecycle safety (Assessment 110 installation
 # findings). The REAL functions are lifted out of install.sh (brace-matched,
 # byte for byte) and driven with stub commands on PATH and temporary roots —
@@ -68,6 +68,31 @@ check "the /opt/node22 extraction is recorded only when this run created it" \
     bash -c 'grep -q "_node22_was_there\" == false \]\] && _record_node_artifact \"dir /opt/node22\"" "$1"' _ "$INSTALLER"
 check "install.sh and uninstall.sh name the same record" \
     bash -c 'grep -q "installer-node-artifacts" "$1" && grep -q "installer-node-artifacts" "$2"' _ "$INSTALLER" "$ROOT/uninstall.sh"
+
+# ── INS-18 / INS-19 / INS-20: backups the service and cron can actually make ──
+echo "── INS-18/19/20: nightly backup reaches the configured database; executors present ──"
+check "INS-18: the service sandbox can write the runtime backup dir (\${INSTALL_DIR}-backups)" \
+    grep -qF 'ReadWritePaths=${INSTALL_DIR} ${INSTALL_DIR%/}-backups /var/log/exsiem' "$INSTALLER"
+check "INS-20: cron and logrotate are base tools the preflight installs" \
+    bash -c 'grep -q "\"cron:cron\"" "$1" && grep -q "\"logrotate:logrotate\"" "$1"' _ "$INSTALLER"
+check "INS-20: setup_backup enables the cron service" \
+    bash -c 'sed -n "/^setup_backup() {/,/^}/p" "$1" | grep -q "systemctl enable --now cron"' _ "$INSTALLER"
+bk="$TMP/bk"; mkdir -p "$bk/opt/exsiem" "$bk/state"
+printf 'DATABASE_URL=postgresql://siem:p%%40ss@db.example:6543/siemdb?sslmode=require\n' > "$bk/opt/exsiem/.env"
+lib "$TMP/bk.sh" setup_backup _has_systemd
+( source "$TMP/bk.sh"; _has_systemd() { return 1; }
+  INSTALL_DIR="$bk/opt/exsiem"; DB_NAME=siemdb; DB_USER=siem; SERVICE_USER=nobody; UPDATE_STATE_DIR="$bk/state"
+  mkdir() { command mkdir "$@"; }; chown() { :; }
+  sed -e 's#/etc/cron.d/exsiem-backup#'"$bk"'/cron#' <(declare -f setup_backup) > "$TMP/sb.sh"; source "$TMP/sb.sh"
+  setup_backup ) >/dev/null 2>&1
+stub pg_dump 'echo "host=$PGHOST port=$PGPORT user=$PGUSER db=$PGDATABASE pw=$PGPASSWORD" > "'"$bk"'/pgd"; printf -- "-- dump\n-- PostgreSQL database dump complete\n"'
+PATH="$BIN:$PATH" bash "$bk/opt/exsiem-backup/backup.sh" >/dev/null 2>&1; rc=$?
+check "INS-19: backup.sh dumped db.example:6543 as siem, password decoded, via environment (rc=$rc)" \
+    grep -qx "host=db.example port=6543 user=siem db=siemdb pw=p@ss" "$bk/pgd"
+stub pg_dump 'echo "-- truncated"'
+PATH="$BIN:$PATH" bash "$bk/opt/exsiem-backup/backup.sh" >/dev/null 2>&1; rc=$?
+check "INS-19: an incomplete dump fails the backup (rc=$rc)" test "$rc" -ne 0
+rm -f "$BIN/pg_dump"
 
 echo ""
 echo "═══════════════════════════════════════════════════"
