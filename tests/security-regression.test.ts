@@ -5319,8 +5319,8 @@ function goCaseWords(src: string, probe: string): string[] {
     "clickhouseClient: …and it is raise-only — silently shortening the safety net beneath per-tenant deletion is how evidence disappears");
   ok(/ALTER TABLE security_logs MODIFY \$\{_chTtlClause\(\)\} SETTINGS materialize_ttl_after_modify = 0/.test(cc),
     "clickhouseClient: initSchema must reconcile an existing table's TTL via _chTtlClause() (CREATE TABLE IF NOT EXISTS won't)");
-  ok(/return `TTL toDateTime\(timestamp\) \+ INTERVAL \$\{_chEffectiveTtlDays\} DAY`;/.test(cc),
-    "clickhouseClient: _chTtlClause() bottoms out at the effective-horizon single-DELETE TTL (S3 tiering off)");
+  ok(/return `TTL toDateTime\(timestamp\) \+ INTERVAL \$\{_chEffectiveTtlDays\} DAY DELETE\$\{_chHoldWhere\(_chHeldTenants\)\}`;/.test(cc),
+    "clickhouseClient: _chTtlClause() bottoms out at the effective-horizon single-DELETE TTL (S3 tiering off), never deleting a held tenant's rows (OPS-22)");
   // The three ROLLUP tables (eps_counters / source_hourly / threat_hourly) had
   // hardcoded 30/90/90-day TTLs while the raw table's is operator-configurable, so
   // raising CH_RAW_TTL_DAYS left the rollups expiring FIRST — a dashboard reading
@@ -8342,8 +8342,8 @@ function goCaseWords(src: string, probe: string): string[] {
   // Off path: plain single-DELETE TTL, no storage_policy setting appended.
   ok(/if \(_CH_S3_TIER && _CH_S3_TIER_DAYS < _chEffectiveTtlDays\)/.test(ch),
     "clickhouseClient: TTL move-clause only when S3 tiering on AND move horizon < the effective delete horizon");
-  ok(/return `TTL toDateTime\(timestamp\) \+ INTERVAL \$\{_chEffectiveTtlDays\} DAY`;/.test(ch),
-    "clickhouseClient: OFF path emits the unchanged single-DELETE TTL");
+  ok(/return `TTL toDateTime\(timestamp\) \+ INTERVAL \$\{_chEffectiveTtlDays\} DAY DELETE\$\{_chHoldWhere\(_chHeldTenants\)\}`;/.test(ch),
+    "clickhouseClient: OFF path emits the single-DELETE TTL (held tenants exempt, OPS-22)");
   ok(/const _chStorageSetting = _CH_S3_TIER \? `, storage_policy = '\$\{_CH_STORAGE_POLICY\}'` : "";/.test(ch),
     "clickhouseClient: storage_policy only appended when S3 tiering on (off = empty)");
   ok(/TO VOLUME '\$\{_CH_S3_VOLUME\}'/.test(ch),

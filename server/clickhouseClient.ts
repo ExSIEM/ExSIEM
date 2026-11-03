@@ -97,6 +97,22 @@ const _CH_S3_VOLUME = process.env.CH_S3_VOLUME ?? "s3";
 // so a configuration that was valid at boot can become inert later. The
 // omission is still the right behaviour — moving data at a horizon the operator
 // did not ask for would be worse — but it is now announced.
+// Tenants under legal hold / WORM (OPS-22). The raw-log TTL used to expire
+// their rows like anyone else's — ClickHouse holds the only raw copy after the
+// warm window, so a hold was a warning, not a preservation. The DELETE part of
+// the TTL now carries `WHERE tenant_id NOT IN (…)`; `"*"` (a hold with no
+// tenant, i.e. platform-wide) suspends TTL deletion entirely.
+let _chHeldTenants: string[] = [];
+let _chHoldsPushFailed = false;
+const _chQuote = (v: string) => `'${v.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+export function _chHoldWhere(held: readonly string[]): string {
+  if (held.length === 0) return "";
+  if (held.includes("*")) return " WHERE 0";
+  return ` WHERE tenant_id NOT IN (${[...new Set(held)].sort().map(_chQuote).join(", ")})`;
+}
+/** The raw-log TTL clause for the current horizon and holds (exported for the OPS-22 gate). */
+export function _chTtlClauseForTests(): string { return _chTtlClause(); }
+
 function _chTtlClause(): string {
   if (_CH_S3_TIER && _CH_S3_TIER_DAYS >= _chEffectiveTtlDays) {
     chLog.warn(
@@ -106,9 +122,9 @@ function _chTtlClause(): string {
     );
   }
   if (_CH_S3_TIER && _CH_S3_TIER_DAYS < _chEffectiveTtlDays) {
-    return `TTL toDateTime(timestamp) + INTERVAL ${_CH_S3_TIER_DAYS} DAY TO VOLUME '${_CH_S3_VOLUME}',\n              toDateTime(timestamp) + INTERVAL ${_chEffectiveTtlDays} DAY DELETE`;
+    return `TTL toDateTime(timestamp) + INTERVAL ${_CH_S3_TIER_DAYS} DAY TO VOLUME '${_CH_S3_VOLUME}',\n              toDateTime(timestamp) + INTERVAL ${_chEffectiveTtlDays} DAY DELETE${_chHoldWhere(_chHeldTenants)}`;
   }
-  return `TTL toDateTime(timestamp) + INTERVAL ${_chEffectiveTtlDays} DAY`;
+  return `TTL toDateTime(timestamp) + INTERVAL ${_chEffectiveTtlDays} DAY DELETE${_chHoldWhere(_chHeldTenants)}`;
 }
 // Per-insert rollup materialized views (eps_counters_mv, source_hourly_mv).
 //
@@ -1552,6 +1568,31 @@ class ClickHouseService {
       return true;
     } catch (err: any) {
       chLog.error(`raw horizon MODIFY TTL failed (${want}d): ${err?.message ?? String(err)}`);
+      return false;
+    }
+  }
+
+  /**
+   * Exempt held tenants from raw-log TTL deletion (OPS-22) and push the TTL to
+   * the live table. Returns false when the table could not be altered — the
+   * caller must then treat held evidence as still at risk.
+   */
+  async setRawRetentionHolds(tenants: readonly string[]): Promise<boolean> {
+    const next = [...new Set(tenants.map(String))].sort();
+    const changed = next.join("\u0000") !== _chHeldTenants.join("\u0000");
+    _chHeldTenants = next;
+    if (!this.client) return true;
+    if (!changed && !_chHoldsPushFailed) return true;
+    try {
+      await this.client.command({
+        query: `ALTER TABLE security_logs MODIFY ${_chTtlClause()} SETTINGS materialize_ttl_after_modify = 0`,
+      });
+      _chHoldsPushFailed = false;
+      chLog.info(next.length ? `security_logs raw TTL now exempts ${next.length} held tenant(s)` : "security_logs raw TTL holds cleared");
+      return true;
+    } catch (err: any) {
+      _chHoldsPushFailed = true;
+      chLog.error(`raw TTL hold exemption failed: ${err?.message ?? String(err)}`);
       return false;
     }
   }
