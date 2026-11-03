@@ -354,6 +354,8 @@ export interface CHQueryOptions {
   offset?: number;
   orderBy?: "timestamp" | "ai_threat_score" | "level" | "source" | "source_ip";
   orderDir?: "ASC" | "DESC";
+  /** Direction of the `id` tie-break; defaults to orderDir. The engine passes the display's (Q-R01). */
+  idDir?: "ASC" | "DESC";
   // Equality predicates over the custom_fields Map column, ANDed. When present,
   // the custom_fields column is also SELECTed (rows carry `custom_fields`).
   // Deliberately NOT selected otherwise: the column is outside _PROJECTION_COLS,
@@ -888,6 +890,7 @@ class ClickHouseService {
     const SAFE_COLS = new Set(["timestamp", "ai_threat_score", "level", "source", "source_ip"]);
     const orderBy = SAFE_COLS.has(opts.orderBy ?? "") ? opts.orderBy! : "timestamp";
     const orderDir = opts.orderDir === "ASC" ? "ASC" : "DESC";
+    const idDir = opts.idDir === "ASC" || opts.idDir === "DESC" ? opts.idDir : orderDir;
 
     // The count is opt-out (see CHQueryOptions.withTotal). When the caller has
     // residual filters this client cannot express, it recomputes the total from
@@ -920,7 +923,7 @@ class ClickHouseService {
                  ai_mitre_technique, ai_confidence, ai_action${cfPredicates > 0 || opts.withCustomFields ? ", custom_fields" : ""}${opts.withNormalized ? ", normalized_payload" : ""}${opts.withRaw ? ", raw_line" : ""}
           FROM security_logs
           WHERE ${where}
-          ORDER BY ${orderBy} ${orderDir}, id ${orderDir}
+          ORDER BY ${orderBy} ${orderDir}, id ${idDir}
           LIMIT {limit:UInt32} OFFSET {offset:UInt32}
         `,
         query_params: { ...params, limit, offset },

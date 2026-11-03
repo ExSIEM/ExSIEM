@@ -851,8 +851,14 @@ is not exhaustive — the plan and the page's receipt are marked partial or
   `source`, `sourceIp`) is pushed to ClickHouse, so `sort threatScore desc |
   head 10` is the window's real top 10. A sort ClickHouse cannot take, over a
   read that stopped at its cap, is marked incomplete. The cold archive keeps
-  each file's newest (or oldest) rows, not its first rows in storage order.
-  Equal sort keys are broken by `id`, descending, on every tier.
+  each file's newest (or oldest) rows, not its first rows in storage order,
+  and stops opening files only when no unread file's recorded time range can
+  hold a row that would rank in the page — files overlap in time, so the first
+  files filling the page is not enough.
+  Equal sort keys are broken by `id`, descending, on every tier and across
+  tiers (a `tail` reads the same order from the other end), so a tie split
+  between PostgreSQL and ClickHouse comes back in the order PostgreSQL alone
+  would give it.
 - **Paging.** Offset pages are assembled across tiers up to 10,000 rows deep;
   a deeper page, or one whose cross-tier assembly failed, is marked incomplete.
 - **Counts.** A page filled before the window past ClickHouse's TTL was read

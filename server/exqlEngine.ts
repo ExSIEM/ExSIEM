@@ -4360,6 +4360,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 // flips this: without the flip CH hands back its N newest rows and the
                 // merge below can only choose the newest — `tail` returning `head`.
                 orderDir: (tierFetchOldestFirst && (sortField === "timestamp" || chSortCol)) ? "ASC" : "DESC",
+                // Q-R01: ties on the sort key break on id as PostgreSQL's plainTiebreak does.
+                idDir: tailOnlyPlain ? "ASC" : "DESC",
                 // Only pay for CH's exact count when we will actually USE it.
                 // With residual filters present the total below is recomputed as
                 // pgTotal + chFiltered.length and chTotal is discarded — but the
@@ -4555,7 +4557,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   startTime: since,
                   endTime: coldEnd,
                   limit: coldGapWanted,
-                  order: coldFetchOrder,
+                  order: coldFetchOrder, idAsc: tailOnlyPlain, // Q-R01: PostgreSQL's tie-break
                   withNormalized: tierNeedsDocument,
                   withRaw: tierNeedsRaw,
                   textContains: gSearch as string | undefined,
@@ -4672,7 +4674,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 startTime: since,
                 endTime: parsed.timeRange?.end ?? null,
                 limit: coldOnlyWanted,
-                order: coldFetchOrder,
+                order: coldFetchOrder, idAsc: tailOnlyPlain, // Q-R01
                 withNormalized: tierNeedsDocument,
                 withRaw: tierNeedsRaw,
                 textContains: searchFilter as string | undefined,

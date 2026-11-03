@@ -70,7 +70,7 @@ console.log("\n── Q15: a Parquet file's newest rows, not its first ──");
   ok(oldest.join() === "old-a,mid-m", `order oldest, limit 2 → the two oldest, oldest first  [${oldest}]`);
   const viaSearch = (await searchParquetFiles([f], { tenantId: "T", limit: 1, order: "newest" } as any, { concurrency: 1 } as any)).map((r: any) => r.id);
   ok(viaSearch.join() === "new-z", `…and through searchParquetFiles  [${viaSearch}]`);
-  ok(/order: input\.order, \/\/ Q15/.test(read("server/coldTierQuery.ts")), "searchColdTier passes its order to the Parquet reader");
+  ok(/const order = input\.order;/.test(read("server/coldTierQuery.ts")) && /^\s+order, \/\/ Q15/m.test(read("server/coldTierQuery.ts")), "searchColdTier passes its order to the Parquet reader");
   ok(/if \(!q\.order\) \{ if \(out\.length >= limit\) break; \}/.test(read("server/parquetWorker.cjs")), "the worker-pool reader keeps time extremes too");
 }
 
@@ -79,7 +79,8 @@ console.log("\n── Q17 / Q-R01 (source) ──");
   const src = read("server/exqlEngine.ts");
   ok(/tierPageRefetchFailed = String\(/.test(src) && /queryPlan\.incomplete = true;\s*queryPlan\.degraded = \[\.\.\.\(queryPlan\.degraded \?\? \[\]\), \{ tier: "hot_warm", error: `cross-tier page window re-fetch failed/.test(src),
     "Q17: a failed page re-fetch marks the page incomplete and names the failure (no silent page-local merge)");
-  ok(/ORDER BY \$\{orderBy\} \$\{orderDir\}, id \$\{orderDir\}/.test(read("server/clickhouseClient.ts")), "Q-R01: ClickHouse breaks ties on id");
+  // The tie-break direction and the cross-tier tie are gated in tests/exql-tie-order-and-cold-early-stop.test.ts.
+  ok(/ORDER BY \$\{orderBy\} \$\{orderDir\}, id \$\{idDir\}/.test(read("server/clickhouseClient.ts")), "Q-R01: ClickHouse breaks ties on id");
 }
 
 console.log("\n── Q19: aggregates and timecharts carry the receipt ──");
