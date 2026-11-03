@@ -112,20 +112,46 @@ async function snapshotIndexes(url) {
   return failed ? null : out;
 }
 
-/** Re-create every snapshotted index that the push removed. Exported for the gate test. */
-async function restoreDroppedIndexes(url, before) {
-  if (!before || before.size === 0) return 0;
-  const after = await snapshotIndexes(url);
-  const missing = [...before.entries()].filter(([name]) => !after.has(name));
-  if (missing.length === 0) return 0;
+/**
+ * Indexes a failed restore still owes, persisted so the debt survives the run
+ * that incurred it (OPS-02). Without this, a rebuild failure was logged and
+ * forgotten: the next run's snapshot no longer contains the dropped index, the
+ * fingerprint skip suppresses the push entirely, and nothing ever looks for it.
+ */
+async function ensureIndexDebt(client) {
+  await client.query(`CREATE TABLE IF NOT EXISTS schema_index_debt (
+    name TEXT PRIMARY KEY,
+    def TEXT NOT NULL,
+    last_error TEXT,
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`);
+}
+
+/** Is `name` present AND valid? */
+async function indexIsValid(client, name) {
+  const r = await client.query(
+    `SELECT x.indisvalid FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid
+       JOIN pg_namespace n ON n.oid = i.relnamespace
+      WHERE i.relname = $1 AND n.nspname = 'public'`,
+    [name],
+  );
+  return Boolean(r.rows[0] && r.rows[0].indisvalid === true);
+}
+
+/**
+ * Re-create each [name, def] pair; return { restored, failed }. A build only
+ * counts as restored when the index then exists and is VALID. Failures are
+ * recorded in schema_index_debt and successes cleared from it.
+ */
+async function rebuildIndexes(url, entries, label) {
   const { Client } = require("pg");
   const client = new Client({ connectionString: urlWithLockTimeout(url) });
-  let restored = 0;
-  const startedAt = Date.now();
+  const restored = [];
+  const failed = [];
   try {
     await client.connect();
-    console.log(`[db:push] rebuilding ${missing.length} index(es) the push dropped — searches and dashboards read without them until this finishes`);
-    for (const [name, def] of missing) {
+    await ensureIndexDebt(client);
+    for (const [name, def] of entries) {
       // CONCURRENTLY: a plain CREATE INDEX holds a SHARE lock on the table for the
       // whole build — on security_logs that is every trigram/tsvector GIN over the
       // full table, blocking ingest writes for the duration of an upgrade run
@@ -137,26 +163,87 @@ async function restoreDroppedIndexes(url, before) {
       // for good while still being maintained on every write. Clear it first.
       // (tools/apply-sql-migrations.cjs and server/dbOptimize.ts both already
       // do this; this path was the one that did not.)
-      await sweepInvalidIndex(client, name);
+      let error = null;
       try {
+        await sweepInvalidIndex(client, name);
         await client.query(stmt);
-        restored++;
-        console.log(`[db:push] restored index dropped by push: ${name}`);
+        if (!(await indexIsValid(client, name))) error = "index is missing or INVALID after the build";
       } catch (err) {
-        const msg = err && err.message ? err.message : String(err);
-        console.warn(`[db:push] could not restore index ${name}: ${msg}`);
-        if (/lock timeout/i.test(msg)) {
-          console.warn(`[db:push]   it could not get its lock within ${LOCK_TIMEOUT} — something long-running is holding the table. It will be rebuilt at the next boot by server/dbOptimize.ts, or re-run this command when the estate is quieter.`);
-        }
+        error = err && err.message ? err.message : String(err);
       }
+      if (error) {
+        failed.push({ name, def, error });
+        console.error(`[db:push] could not ${label} index ${name}: ${error}`);
+        if (/lock timeout/i.test(error)) {
+          console.error(`[db:push]   it could not get its lock within ${LOCK_TIMEOUT} — something long-running is holding the table. Re-run this command when the estate is quieter.`);
+        }
+        await client.query(
+          `INSERT INTO schema_index_debt (name, def, last_error, recorded_at) VALUES ($1, $2, $3, NOW())
+           ON CONFLICT (name) DO UPDATE SET def = EXCLUDED.def, last_error = EXCLUDED.last_error, recorded_at = NOW()`,
+          [name, def, error],
+        ).catch((e) => console.error(`[db:push] could not record index debt for ${name}: ${e && e.message ? e.message : String(e)}`));
+      } else {
+        restored.push(name);
+        console.log(`[db:push] ${label === "restore" ? "restored index dropped by push" : "repaired owed index"}: ${name}`);
+        await client.query("DELETE FROM schema_index_debt WHERE name = $1", [name]).catch(() => {});
+      }
+    }
+  } catch (err) {
+    // Could not even connect / create the debt table: every entry is unpaid.
+    const msg = err && err.message ? err.message : String(err);
+    for (const [name, def] of entries) {
+      if (!restored.includes(name) && !failed.some((f) => f.name === name)) failed.push({ name, def, error: msg });
     }
   } finally {
     await client.end().catch(() => {});
   }
-  if (restored) {
-    console.log(`[db:push] ${restored} index(es) re-created in ${((Date.now() - startedAt) / 1000).toFixed(1)}s (drizzle-kit push drops every index shared/schema.ts does not declare)`);
+  return { restored: restored.length, failed };
+}
+
+/**
+ * Re-create every snapshotted index that the push removed. Exported for the gate test.
+ * Returns { restored, failed } — a non-empty `failed` means the schema is NOT in
+ * the state the fingerprint would claim, and the caller must not record it.
+ */
+async function restoreDroppedIndexes(url, before) {
+  if (!before || before.size === 0) return { restored: 0, failed: [] };
+  const after = await snapshotIndexes(url);
+  if (after === null) {
+    return { restored: 0, failed: [...before.keys()].map((name) => ({ name, def: before.get(name), error: "index catalogue unreadable after push" })) };
   }
-  return restored;
+  const missing = [...before.entries()].filter(([name]) => !after.has(name));
+  if (missing.length === 0) return { restored: 0, failed: [] };
+  const startedAt = Date.now();
+  console.log(`[db:push] rebuilding ${missing.length} index(es) the push dropped — searches and dashboards read without them until this finishes`);
+  const res = await rebuildIndexes(url, missing, "restore");
+  if (res.restored) {
+    console.log(`[db:push] ${res.restored} index(es) re-created in ${((Date.now() - startedAt) / 1000).toFixed(1)}s (drizzle-kit push drops every index shared/schema.ts does not declare)`);
+  }
+  return res;
+}
+
+/**
+ * Pay any index debt an earlier run recorded — on EVERY run, including one
+ * whose push is skipped by the fingerprint (OPS-02: reconcile drift even on
+ * skip runs). Returns the entries still unpaid.
+ */
+async function reconcileIndexDebt(url) {
+  const { Client } = require("pg");
+  const c = new Client({ connectionString: urlWithLockTimeout(url) });
+  let owed = [];
+  try {
+    await c.connect();
+    await ensureIndexDebt(c);
+    owed = (await c.query("SELECT name, def FROM schema_index_debt ORDER BY name")).rows.map((r) => [r.name, r.def]);
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err);
+    return [{ name: "<schema_index_debt>", def: "", error: `could not read index debt: ${msg}` }];
+  } finally {
+    await c.end().catch(() => {});
+  }
+  if (owed.length === 0) return [];
+  console.warn(`[db:push] ${owed.length} index(es) are owed from an earlier run whose rebuild failed — repairing: ${owed.map(([n]) => n).join(", ")}`);
+  return (await rebuildIndexes(url, owed, "repair")).failed;
 }
 
 /**
@@ -251,7 +338,7 @@ async function acquireMigrationChainLock(url) {
   }
 }
 
-module.exports = { snapshotIndexes, restoreDroppedIndexes, sweepInvalidIndex, pushFingerprint, urlWithLockTimeout,
+module.exports = { snapshotIndexes, restoreDroppedIndexes, reconcileIndexDebt, sweepInvalidIndex, pushFingerprint, urlWithLockTimeout,
   acquireMigrationChainLock, MIGRATION_CHAIN_LOCK_KEY };
 
 async function main() {
@@ -346,6 +433,15 @@ async function main() {
   // idx_security_logs_dest_ip, …). Re-create whatever vanished, verbatim.
   // Taken even when the push is skipped: it is one catalog query, and it keeps
   // the restore honest if the skip decision is ever wrong.
+  // Debt first: an index an earlier run dropped and could not rebuild is no
+  // longer in any snapshot, so only the persisted record can bring it back.
+  const unpaid = await reconcileIndexDebt(url);
+  if (unpaid.length > 0) {
+    console.error(`[db:push] FAILED: ${unpaid.length} owed index(es) still could not be rebuilt: ${unpaid.map((f) => `${f.name} (${f.error})`).join("; ")}`);
+    console.error("[db:push] Nothing further was applied. Re-run when the estate is quieter, or raise MIGRATION_LOCK_TIMEOUT.");
+    process.exit(1);
+  }
+
   const before = await snapshotIndexes(url);
   if (pushNeeded && before === null) {
     console.error("[db:push] REFUSING TO PUSH: the index catalogue could not be read, so there is no record of what the push would drop.");
@@ -452,10 +548,16 @@ async function main() {
       console.log("[db:push] ran interactively — drizzle-kit's own output above is the record of what was applied.");
     }
 
-    await restoreDroppedIndexes(url, before);
+    const restoreResult = await restoreDroppedIndexes(url, before);
 
     // Only NOW — a push that applied but whose indexes did not come back must
-    // not be recorded as done, or the next upgrade skips the repair.
+    // not be recorded as done, or the next upgrade skips the repair (OPS-02:
+    // this comment used to promise that while the code recorded it anyway).
+    if (restoreResult.failed.length > 0) {
+      console.error(`[db:push] FAILED: ${restoreResult.failed.length} index(es) the push dropped could not be rebuilt: ${restoreResult.failed.map((f) => f.name).join(", ")}.`);
+      console.error("[db:push] The push fingerprint is NOT recorded and the owed indexes are kept in schema_index_debt; the next run repairs them before anything else. Re-run when the estate is quieter.");
+      process.exit(1);
+    }
     const rec = new Client({ connectionString: url });
     try {
       await rec.connect();
