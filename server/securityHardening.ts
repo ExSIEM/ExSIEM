@@ -108,7 +108,7 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
 
 // ── Prototype Pollution Prevention ───────────────────────────────────────────
 
-function sanitizeObject(obj: any, depth = 0): any {
+export function sanitizeObject(obj: any, depth = 0): any {
   if (depth > 10) return obj; // Prevent infinite recursion
   if (obj === null || obj === undefined) return obj;
   if (typeof obj !== "object") return obj;

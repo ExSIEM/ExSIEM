@@ -313,6 +313,7 @@ import { fileURLToPath } from 'url';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll, EXTRA_CONFIG_SECRET_KEY_RE } from './edrCollectors';
 import * as maxmind from './maxmindService';
 import { applySecurityMiddleware } from './securityHardening';
+import { decodeNdjsonIngest, NDJSON_MAX_LINES } from './lib/ndjsonIngest';
 import { isPublicRoutableIp, nonPublicReason } from './ipScope';
 import { publicGeoUrl } from './geoProviderPolicy';
 import { syslogDropStats, getSyslogFairnessStats } from './syslogServer';
@@ -19042,18 +19043,20 @@ Be specific, actionable, and concise. Use security terminology.`;
         // ONE record (rawPayload char-indexed), and application/ndjson lost its
         // fields in the text branch (audit 110 ING-04). One record per line; a
         // non-JSON line is kept as raw text and counted in malformedLines.
+        // Each line gets what a JSON body gets (server/lib/ndjsonIngest.ts):
+        // processing reads it sanitized, rawPayload stores it as sent.
         let ndjsonItems: unknown[] | undefined;
+        let ndjsonRaw: unknown[] | undefined;
         if (isNdjson && typeof body === "string") {
-          const lines = body.split(/\r?\n/).filter((l: string) => l.trim());
-          if (lines.length > 10_000) {
+          const nd = decodeNdjsonIngest(body);
+          if (nd.lineCount > NDJSON_MAX_LINES) {
             return res.status(413).json({
-              message: `Too many log entries (${lines.length}); cap is 10000 per request. Split into smaller batches.`,
+              message: `Too many log entries (${nd.lineCount}); cap is ${NDJSON_MAX_LINES} per request. Split into smaller batches.`,
             });
           }
-          ndjsonItems = lines.map((line: string) => {
-            try { return JSON.parse(line); }
-            catch { malformedLines++; return { message: line, ndjsonMalformed: true }; }
-          });
+          ndjsonItems = nd.items;
+          ndjsonRaw = nd.rawItems;
+          malformedLines += nd.malformedLines;
         }
         const items = ndjsonItems ?? ingestItems(body);
         // Bound per-request work — reachable with only an API key (no session),
@@ -19079,7 +19082,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         // changes the element count), so a length match is sufficient to zip
         // them by index.
         const rawBody = (req as any).rawBody;
-        const rawItems: any[] = !ndjsonItems && rawBody !== undefined ? ingestItems(rawBody) : [];
+        const rawItems: any[] = ndjsonRaw ?? (rawBody !== undefined ? ingestItems(rawBody) : []);
         const rawAvailable = rawItems.length === items.length;
         // One row contract for every JSON ingress — the same server/lib/pushIngestRow.ts
         // the push and webhook routes use (XNF-001): the ExNorm normalizer reads the

@@ -111,12 +111,22 @@ console.log("\nserver/routes.ts: POST /api/logs/ingest reads rawPayload from the
 
 const ingestIdx = routesSrc.indexOf('app.post("/api/logs/ingest"');
 ok(ingestIdx !== -1, "POST /api/logs/ingest handler located");
-const ingestBody = routesSrc.slice(ingestIdx, ingestIdx + 6000);
+// The whole handler — up to the next route registration — rather than a fixed
+// character window that silently stops covering the code as the handler grows.
+const nextRoute = routesSrc.slice(ingestIdx + 10).search(/\n\s*app\.(?:get|post|put|patch|delete|use)\(/);
+const ingestBody = routesSrc.slice(ingestIdx, nextRoute === -1 ? undefined : ingestIdx + 10 + nextRoute);
 
 ok(ingestBody.includes('const rawBody = (req as any).rawBody;'), "reads req.rawBody");
 ok(
-  /const rawItems: any\[\] = rawBody !== undefined \? ingestItems\(rawBody\) : \[\];/.test(ingestBody) && /const items = ingestItems\(body\);/.test(ingestBody),
-  "normalizes req.rawBody into an array the same way `items` is derived from req.body (both through ingestItems: array, single record, or a logs/events/records envelope)",
+  /const rawItems: any\[\] = ndjsonRaw \?\? \(rawBody !== undefined \? ingestItems\(rawBody\) : \[\]\);/.test(ingestBody) && /const items = ndjsonItems \?\? ingestItems\(body\);/.test(ingestBody),
+  "normalizes req.rawBody into an array the same way `items` is derived from req.body (both through ingestItems: array, single record, or a logs/events/records envelope); an NDJSON body's evidence and items both come from its per-line decode",
+);
+// NDJSON (audit 110 ING-04) arrives as TEXT, so neither index.ts pass touches
+// it: the route must take both halves from decodeNdjsonIngest, never the raw
+// parsed lines as `items`.
+ok(
+  /const nd = decodeNdjsonIngest\(body\);/.test(ingestBody) && /ndjsonItems = nd\.items;/.test(ingestBody) && /ndjsonRaw = nd\.rawItems;/.test(ingestBody),
+  "an NDJSON body is processed from the sanitized per-line items and stores the as-sent lines as evidence",
 );
 ok(
   ingestBody.includes('const rawAvailable = rawItems.length === items.length;'),
@@ -223,6 +233,26 @@ ok(!("$set" in sanitizedBatch[0]), "the first item's $-prefixed key is gone from
 ok("$set" in rawBatchSnapshot[0], "...but present in the snapshot at the same index");
 ok(!nulStrippedBatch[1].message.includes("\u0000"), "the second item's NUL is gone from the NUL-stripped batch");
 ok(rawBatchSnapshot[1].message === "b\\u0000x", "...but encoded (not deleted) in the snapshot at the same index");
+
+// NDJSON — the same two halves, per line, from the route's own decoder.
+console.log("\nBehavioral: an NDJSON body gets the same two protections, per line:");
+{
+  const { decodeNdjsonIngest } = await import("../server/lib/ndjsonIngest");
+  const nd = decodeNdjsonIngest([
+    '{"message":"a","$where":"1==1","__proto__":{"polluted":true}}',
+    '{"message":"b\\u0000x","constructor":"z"}',
+    "not json at all",
+  ].join("\n"));
+  const it0: any = nd.items[0], raw0: any = nd.rawItems[0];
+  ok(nd.items.length === 3 && nd.rawItems.length === 3 && nd.malformedLines === 1, "three lines → three items and three evidence copies, one malformed");
+  ok(!("$where" in it0) && !Object.prototype.hasOwnProperty.call(it0, "__proto__") && (it0 as any).polluted === undefined,
+    "processing never sees an NDJSON line's $-prefixed or __proto__ key (as sanitizeBody does for JSON)");
+  ok(!Object.prototype.hasOwnProperty.call(nd.items[1] as any, "constructor"), "…nor its 'constructor' key");
+  ok(raw0.$where === "1==1" && Object.prototype.hasOwnProperty.call(raw0, "__proto__") && Object.getPrototypeOf(raw0) === Object.prototype,
+    "…while the stored evidence keeps both keys, as own data (no prototype re-pointed)");
+  ok((nd.rawItems[1] as any).message === "b\\u0000x", "an NDJSON NUL escape is stored as the visible text \\u0000, not lost");
+  ok((nd.rawItems[2] as any).message === "not json at all" && (nd.rawItems[2] as any).ndjsonMalformed === true, "a non-JSON line is kept as its text");
+}
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
