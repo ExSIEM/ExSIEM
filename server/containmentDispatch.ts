@@ -68,14 +68,25 @@ async function findLiveAgentForTarget(tenantId: string, target: string): Promise
   }
   const cutoff = Date.now() - AGENT_LIVE_WINDOW_MS;
   const t = target.toLowerCase();
+  // Liveness is the freshest contact we have, not lastHeartbeatAt alone. Every
+  // authenticated heartbeat bumps lastSeen (updateAgentLastSeen); lastHeartbeatAt
+  // is stamped only inside the health-SLA block, which can lag or be skipped. A
+  // just-enrolled agent that is genuinely heartbeating (fresh lastSeen, null/stale
+  // lastHeartbeatAt) was judged "not live" here, so a containment or kill_process
+  // aimed at it was refused for a window — found on 2026-11-03 when a SOAR
+  // kill_process could not reach an agent that had enrolled seconds earlier while
+  // an isolate_host two minutes later reached the same agent.
+  const liveness = (a: any): number => Math.max(
+    a.lastHeartbeatAt ? new Date(a.lastHeartbeatAt).getTime() : 0,
+    a.lastSeen ? new Date(a.lastSeen).getTime() : 0,
+  );
   const matches = agents.filter((a) => {
     const hn = String(a.hostname ?? "").toLowerCase();
     const ip = String(a.ipAddress ?? a.lastIpAddress ?? "").toLowerCase();
     const hostMatch = hn === t || ip === t;
-    const hb = a.lastHeartbeatAt ? new Date(a.lastHeartbeatAt).getTime() : 0;
-    return hostMatch && a.status === "active" && hb >= cutoff;
+    return hostMatch && a.status === "active" && liveness(a) >= cutoff;
   });
-  matches.sort((a, b) => new Date(b.lastHeartbeatAt ?? 0).getTime() - new Date(a.lastHeartbeatAt ?? 0).getTime());
+  matches.sort((a, b) => liveness(b) - liveness(a));
   return matches[0] ?? null;
 }
 
@@ -121,8 +132,8 @@ async function enqueueAgentAction(
  *   LOCAL account on the machine the user is on.
  */
 /**
- * The live agent covering `host` (hostname or IP; active, heartbeat within the
- * live window), or null. The SOAR agent_query step locates its target with it.
+ * The live agent covering `host` (hostname or IP; active, last contact within
+ * the live window), or null. The SOAR agent_query step locates its target with it.
  */
 export async function findLiveAgentForHost(tenantId: string, host: string): Promise<{ id: string; name?: string; hostname?: string } | null> {
   return findLiveAgentForTarget(tenantId, host);
@@ -147,7 +158,7 @@ export async function dispatchHostAgentAction(
     return { effected: false, detail: `refused: ${protectedReason}` };
   }
   const agent = await findLiveAgentForTarget(tenantId, host);
-  if (!agent) return { effected: false, detail: `no live agent covers ${host} (active, heartbeat within ${AGENT_LIVE_WINDOW_MS / 60_000} min)` };
+  if (!agent) return { effected: false, detail: `no live agent covers ${host} (active, last contact within ${AGENT_LIVE_WINDOW_MS / 60_000} min)` };
   const agentActionId = await enqueueAgentAction(agent, actionType, params, opts.reason, opts.requestedBy ?? null);
   return { effected: true, agentId: agent.id, agentActionId, detail: `${actionType} queued for agent ${agent.name ?? agent.id} on ${host}` };
 }

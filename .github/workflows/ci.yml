@@ -4055,6 +4055,9 @@ jobs:
       - name: The AI investigator can act on the host — isolate_host is a leased, real containment and agent_live_query reads the host, both under the grant, gateway and MCP controls
         run: npx tsx tests/ai-investigator-acts-on-the-host.test.ts
         timeout-minutes: 10
+      - name: A live agent is reachable by its freshest contact — a just-enrolled, heartbeating agent is not refused by kill_process or containment because its health clock lagged
+        run: npx tsx tests/a-live-agent-is-reachable-by-the-freshest-contact.test.ts
+        timeout-minutes: 10
 
   # ── The container install path must actually build and migrate (F-001) ──────
   # THE OTHER JOB THAT WAS MISSING, and the one that would have caught F-001.
@@ -4805,4 +4808,58 @@ jobs:
           set -e
           kill "$SRV" 2>/dev/null || true
           if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -80 conformance-server.log; fi
+          exit "$RC"
+
+  # The REAL Linux agent runtime against a booted server, doing the host-facing
+  # things the agent platform promises: a query pack that sees a process appear
+  # and vanish, a SOAR kill_process that kills it, an MCP live query answered by
+  # the agent, and an isolate_host that writes real iptables rules then restores
+  # them. It needs root + iptables and mutates the runner's firewall (briefly,
+  # keeping the SIEM link and DNS, with a 5-minute lease and an immediate
+  # unisolate), so it runs ON DEMAND only — never on a push or PR — via the
+  # workflow's manual trigger. The automatic protection for the liveness fix it
+  # found is tests/a-live-agent-is-reachable-by-the-freshest-contact.test.ts in
+  # the multinode-sized job above.
+  ubuntu-agent-e2e:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Start the runner's preinstalled PostgreSQL and create a fresh DB
+        run: |
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y postgresql -qq
+          fi
+          sudo systemctl start postgresql || sudo pg_ctlcluster "$(ls /etc/postgresql | head -1)" main start
+          for i in $(seq 1 15); do sudo -u postgres pg_isready -q && break; sleep 2; done
+          sudo -u postgres psql -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE exsiem_ae LOGIN PASSWORD 'exsiem_ae_pw';" \
+            -c "GRANT pg_read_all_stats TO exsiem_ae;" \
+            -c "CREATE DATABASE exsiem_ae OWNER exsiem_ae;"
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -d exsiem_ae -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
+      - run: npm ci
+      - run: npm run build
+      - name: Boot the server (MCP side effects on), register the first admin, run the real-agent lane as root
+        env:
+          DATABASE_URL: postgresql://exsiem_ae:exsiem_ae_pw@localhost:5432/exsiem_ae
+          SESSION_SECRET: ci-session-secret-for-ubuntu-agent-lane-only
+          FIELD_ENCRYPTION_KEY: ci-field-encryption-key-for-ubuntu-agent-lane-00000
+        run: |
+          npx drizzle-kit push --force
+          NODE_ENV=production EXSIEM_MCP_SIDE_EFFECTS=on COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5217 node dist/index.js > agent-lane-server.log 2>&1 &
+          SRV=$!
+          for i in $(seq 1 90); do curl -sf -o /dev/null http://127.0.0.1:5217/api/health && break; sleep 2; done
+          node tests/first-run-journey.mjs http://127.0.0.1:5217 agent-lane-server.log || true
+          set +e
+          # The lane isolates and restores the runner's firewall; it needs root for iptables.
+          sudo -E env "PATH=$PATH" npx tsx tests/ubuntu-agent-end-to-end.test.ts http://127.0.0.1:5217 firstuser@local.test 'FirstUser1234!'
+          RC=$?
+          set -e
+          kill "$SRV" 2>/dev/null || true
+          if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -80 agent-lane-server.log; fi
           exit "$RC"

@@ -774,7 +774,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         const aqHost = resolvedTarget(config.hostname) || resolvedTarget(config.ip) || context.triggerData?.hostname;
         if (!aqHost || String(aqHost).startsWith("{{")) throw new Error("No host specified for agent_query");
         const aqAgent = await findLiveAgentForHost(context.tenantId, String(aqHost));
-        if (!aqAgent) throw new Error(`No live agent covers ${aqHost} for agent_query (active, heartbeat within 5 min)`);
+        if (!aqAgent) throw new Error(`No live agent covers ${aqHost} for agent_query (active, last contact within 5 min)`);
         const aqParams = config.params && typeof config.params === "object" ? config.params : {};
         // Lazy on purpose: agentQueryPacks is wired by routes.ts, routes.ts imports
         // this engine, and a static import here would close a cycle that makes
