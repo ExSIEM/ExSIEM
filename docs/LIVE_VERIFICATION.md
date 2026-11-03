@@ -29,7 +29,7 @@ passed**, so it is usable in CI.
 | Script | Tool | Proves |
 | --- | --- | --- |
 | `verify:live` | `tools/verify-live.mjs` | preflight + the three below, summarized |
-| `verify:e2e` | `tools/e2e-ingest-to-detection.mjs` | ingest → alert → offense (the value path) |
+| `verify:e2e` | `tools/e2e-ingest-to-detection.mjs` | ingest → alert → offense (the value path): a collector-shaped Windows 4625 burst, each stage asserted on its own — both T1110 rules enabled, six rows stored and normalized, the Failed Login Attempt and brute-force alerts raised, an offense opened |
 | `verify:search` | `tools/e2e-search-investigation.mjs` | ingest → search (the investigation path) |
 | `verify:ui` | `tools/ui-flow-tests.mjs` | the interactive UI flows (suppression builder, offense `#id` search, case create) |
 | `verify:ui-sweep` | `tools/ui-browser-sweep.mjs` | all 89 UI routes render in a real browser (~10 min, opt-in) |

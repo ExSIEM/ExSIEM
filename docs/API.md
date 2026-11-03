@@ -2078,7 +2078,9 @@ POST /api/support/register   — trigger the registration ping (admin; { "compan
 
 ```
 GET /api/health      (alias /health)   — 200 {"status":"healthy"} or 503; body deliberately minimal
-GET /api/readiness   (alias /ready)    — 200 ready / 503 with reason (ingest_critical, rules_loading)
+GET /api/readiness   (alias /ready)    — 200 ready / 503 with reason (ingest_critical, rules_loading —
+                                          held until the shipped rule library is seeded AND loaded,
+                                          not merely until the first rule is)
 GET /api/liveness    (alias /alive)    — always 200 with uptime
 GET /api/metrics/prometheus (alias /metrics) — Prometheus text; gated on METRICS_ENABLED, optional METRICS_TOKEN bearer
 ```
