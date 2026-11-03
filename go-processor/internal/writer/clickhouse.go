@@ -52,6 +52,19 @@ type LogRow struct {
 	CustomFields map[string]string
 }
 
+// Ack is called once a row is DURABLE — inserted into ClickHouse, or written
+// and fsynced to the disk spool. The consume loop commits a Kafka offset only
+// after every message up to it has been acked (go-processor/main.go
+// offsetTracker; 2.1402.0 audit AGT-08). A row that is dropped is never acked,
+// so its offset is never committed and Kafka redelivers it after a restart.
+type Ack func()
+
+// pendingBatch is one batch on its way to a flusher, with the acks of its rows.
+type pendingBatch struct {
+	rows []LogRow
+	acks []Ack
+}
+
 // BatchWriter accumulates rows and flushes to ClickHouse in batches.
 //
 // Inserts run on dedicated flusher goroutines, NOT on the caller: previously
@@ -66,13 +79,14 @@ type LogRow struct {
 type BatchWriter struct {
 	conn         driver.Conn
 	batch        []LogRow
+	batchAcks    []Ack
 	mu           sync.Mutex
 	flushSize    int
 	flushTimeout time.Duration
 	timer        *time.Timer
 	stopTimer    bool
 
-	pending   chan []LogRow
+	pending   chan pendingBatch
 	flusherWG sync.WaitGroup
 	// sendMu serializes enqueue against Close's channel-close (a send on a
 	// closed channel panics). Enqueuers hold the read side; Close takes the
@@ -92,6 +106,14 @@ type BatchWriter struct {
 	// Rows currently buffered or queued — what "stalled" must be measured
 	// against: an idle topic is not a stalled writer.
 	inflight atomic.Int64
+	// Unix seconds at which inflight last rose from zero — when the oldest row
+	// still waiting started to wait. "Stalled" is measured from the later of
+	// this and the last successful insert, so a FIRST insert that never
+	// completes (lastFlushUnix still 0) is a stall too (AGT-17).
+	pendingSinceUnix atomic.Int64
+	// Rows dropped without an ack (insert failed and the spool could not take
+	// them): their Kafka offsets are never committed.
+	unacked atomic.Int64
 
 	// spool: a batch that exhausts its retries is written here as JSON and
 	// replayed later instead of being dropped. Kafka offsets auto-commit on a
@@ -194,6 +216,12 @@ func NewBatchWriter(dsn, cfgUser, cfgPass, cfgDB string, flushSize, flushTimeout
 	if err := conn.Ping(context.Background()); err != nil {
 		return nil, fmt.Errorf("clickhouse ping: %w", err)
 	}
+	if dir := spoolDirFromEnv(); dir != "" {
+		if err := CheckSpoolDir(dir); err != nil {
+			conn.Close()
+			return nil, fmt.Errorf("spool dir %q is not usable (%v): set PROCESSOR_SPOOL_DIR to a writable directory (the image uses /var/lib/exsiem-processor/spool), or PROCESSOR_SPOOL_DIR=off to run without the disk spool", dir, err)
+		}
+	}
 
 	return newBatchWriter(conn, flushSize, flushTimeoutMs, flushers), nil
 }
@@ -210,7 +238,7 @@ func newBatchWriter(conn driver.Conn, flushSize, flushTimeoutMs, flushers int) *
 		flushSize:    flushSize,
 		flushTimeout: time.Duration(flushTimeoutMs) * time.Millisecond,
 		lastFlush:    time.Now(),
-		pending:      make(chan []LogRow, pendingBatchesFor(flushers)),
+		pending:      make(chan pendingBatch, pendingBatchesFor(flushers)),
 		spoolDir:     spoolDirFromEnv(),
 		spoolMaxB:    spoolMaxBytesFromEnv(),
 		replayStop:   make(chan struct{}),
@@ -237,15 +265,28 @@ func newBatchWriter(conn driver.Conn, flushSize, flushTimeoutMs, flushers int) *
 
 func (w *BatchWriter) flushLoop() {
 	defer w.flusherWG.Done()
-	for rows := range w.pending {
-		w.insertRows(rows)
+	for b := range w.pending {
+		w.insertRows(b.rows, b.acks)
 	}
 }
 
-func (w *BatchWriter) Write(row LogRow) {
-	w.inflight.Add(1)
+// notePending records when rows start waiting (see pendingSinceUnix).
+func (w *BatchWriter) notePending(n int64) {
+	if w.inflight.Add(n) == n {
+		w.pendingSinceUnix.Store(time.Now().Unix())
+	}
+}
+
+func (w *BatchWriter) Write(row LogRow) { w.WriteAcked(row, nil) }
+
+// WriteAcked buffers one row; ack (when non-nil) runs once the row is durable.
+func (w *BatchWriter) WriteAcked(row LogRow, ack Ack) {
+	w.notePending(1)
 	w.mu.Lock()
 	w.batch = append(w.batch, row)
+	if ack != nil {
+		w.batchAcks = append(w.batchAcks, ack)
+	}
 	shouldFlush := len(w.batch) >= w.flushSize
 	w.mu.Unlock()
 
@@ -255,7 +296,7 @@ func (w *BatchWriter) Write(row LogRow) {
 }
 
 func (w *BatchWriter) WriteBatch(rows []LogRow) {
-	w.inflight.Add(int64(len(rows)))
+	w.notePending(int64(len(rows)))
 	w.mu.Lock()
 	w.batch = append(w.batch, rows...)
 	shouldFlush := len(w.batch) >= w.flushSize
@@ -279,42 +320,55 @@ func (w *BatchWriter) Flush() {
 		return
 	}
 	rows := w.batch
+	acks := w.batchAcks
 	w.batch = make([]LogRow, 0, w.flushSize)
+	w.batchAcks = nil
 	// Re-arm the flush timer while still holding the lock — w.timer must only be
 	// touched under w.mu (Flush runs concurrently from N worker goroutines, the
 	// AfterFunc goroutine, and Close).
 	w.resetTimerLocked()
 	w.mu.Unlock()
 
-	w.enqueue(rows)
+	w.enqueue(pendingBatch{rows: rows, acks: acks})
 }
 
 // enqueue hands a full batch to the flusher pool, blocking (backpressure) when
 // pendingBatches are already queued. After Close has flipped `closed`, the
 // batch is inserted synchronously instead — a late timer flush must defer,
 // never drop.
-func (w *BatchWriter) enqueue(rows []LogRow) {
+func (w *BatchWriter) enqueue(b pendingBatch) {
 	w.sendMu.RLock()
 	if w.closed {
 		w.sendMu.RUnlock()
-		w.insertRows(rows)
+		w.insertRows(b.rows, b.acks)
 		return
 	}
-	w.pending <- rows
+	w.pending <- b
 	w.sendMu.RUnlock()
 }
 
+func runAcks(acks []Ack) {
+	for _, a := range acks {
+		a()
+	}
+}
+
 // insertRows performs one durable insert (with retries) and settles the stats.
-func (w *BatchWriter) insertRows(rows []LogRow) {
+// The rows' acks run only once they are durable: inserted, or fsynced to the
+// spool. A dropped batch acks nothing — its offsets stay uncommitted.
+func (w *BatchWriter) insertRows(rows []LogRow, acks []Ack) {
 	defer w.inflight.Add(-int64(len(rows)))
 	if err := w.insertBatch(rows); err != nil {
 		if w.spill(rows, err) {
+			runAcks(acks)
 			return
 		}
-		fmt.Printf("[clickhouse-writer] insert error (dropped %d rows): %v\n", len(rows), err)
+		fmt.Printf("[clickhouse-writer] insert error (dropped %d rows; their Kafka offsets are NOT committed and are redelivered after a restart): %v\n", len(rows), err)
 		w.dropped.Add(int64(len(rows)))
+		w.unacked.Add(int64(len(acks)))
 		return
 	}
+	runAcks(acks)
 	w.inserted.Add(int64(len(rows)))
 	w.flushes.Add(1)
 	w.lastFlushUnix.Store(time.Now().Unix())
@@ -399,14 +453,16 @@ func (w *BatchWriter) resetTimerLocked() {
 
 func (w *BatchWriter) Stats() map[string]int64 {
 	return map[string]int64{
-		"inserted":        w.inserted.Load(),
-		"dropped":         w.dropped.Load(),
-		"flushes":         w.flushes.Load(),
-		"last_flush_unix": w.lastFlushUnix.Load(),
-		"inflight":        w.inflight.Load(),
-		"spooled":         w.spooled.Load(),
-		"spool_replayed":  w.spoolReplay.Load(),
-		"spool_dropped":   w.spoolDrops.Load(),
+		"inserted":           w.inserted.Load(),
+		"dropped":            w.dropped.Load(),
+		"flushes":            w.flushes.Load(),
+		"last_flush_unix":    w.lastFlushUnix.Load(),
+		"inflight":           w.inflight.Load(),
+		"pending_since_unix": w.pendingSinceUnix.Load(),
+		"unacked":            w.unacked.Load(),
+		"spooled":            w.spooled.Load(),
+		"spool_replayed":     w.spoolReplay.Load(),
+		"spool_dropped":      w.spoolDrops.Load(),
 	}
 }
 
@@ -442,6 +498,31 @@ func (w *BatchWriter) Close() error {
 }
 
 // ── DSN Parsing (clickhouse://user:pass@host:port/db) ────────────────────────
+
+// RedactDSN is the DSN as it may be logged: scheme, host:port and database,
+// never the userinfo (AGT-11 — the startup banner printed the DSN verbatim,
+// and an embedded password with it), and never the query string (which may
+// carry credentials too).
+func RedactDSN(dsn string) string {
+	userinfo, hostPort, dbPath, hasCreds := dsnParts(dsn)
+	_ = userinfo
+	scheme := ""
+	if idx := indexOf(dsn, "://"); idx >= 0 {
+		scheme = dsn[:idx+3]
+	}
+	out := scheme
+	if hasCreds {
+		out += "***@"
+	}
+	out += hostPort
+	if dbPath != "" {
+		out += "/" + dbPath
+	}
+	if strings.Contains(dsn, "?") {
+		out += "?…"
+	}
+	return out
+}
 
 // dsnParts splits a DSN (clickhouse://user:pass@host:port/db?opts) into its parts.
 // The scheme is stripped and the authority ends at the first '/'. userinfo is split
@@ -558,6 +639,52 @@ func lastIndexOf(s, sub string) int {
 
 // ── Disk spool: zero-drop across a ClickHouse outage ─────────────────────────
 
+// writeFileSync writes b to path (0600) and fsyncs it before closing.
+func writeFileSync(path string, b []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// syncDir fsyncs a directory so a rename inside it is durable.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+// SpoolDir is the spool directory the writer will use (PROCESSOR_SPOOL_DIR,
+// default .processor-spool), or "" when the spool is turned off.
+func SpoolDir() string { return spoolDirFromEnv() }
+
+// CheckSpoolDir creates dir and proves it writable (a probe file written,
+// fsynced and removed). NewBatchWriter refuses to start when it fails
+// (AGT-09): in the shipped non-root image the old relative default resolved
+// to "/", the MkdirAll failed, and the writer quietly ran with no spool.
+func CheckSpoolDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	probe := filepath.Join(dir, fmt.Sprintf(".probe-%d", time.Now().UnixNano()))
+	if err := writeFileSync(probe, []byte("exsiem")); err != nil {
+		return err
+	}
+	return os.Remove(probe)
+}
+
 func spoolDirFromEnv() string {
 	if v := os.Getenv("PROCESSOR_SPOOL_DIR"); v != "" {
 		if strings.EqualFold(v, "off") {
@@ -609,11 +736,19 @@ func (w *BatchWriter) spill(rows []LogRow, cause error) bool {
 	}
 	name := filepath.Join(w.spoolDir, fmt.Sprintf("%d-%d.json", time.Now().UnixNano(), len(rows)))
 	tmp := name + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	// Durable before it counts: the caller acks these rows (and their Kafka
+	// offsets get committed) as soon as this returns true, so the bytes and
+	// the rename must survive a crash — fsync the file, then the directory.
+	if err := writeFileSync(tmp, b); err != nil {
+		os.Remove(tmp)
 		return false
 	}
 	if err := os.Rename(tmp, name); err != nil {
 		os.Remove(tmp)
+		return false
+	}
+	if err := syncDir(w.spoolDir); err != nil {
+		fmt.Printf("[clickhouse-writer] spool dir fsync failed (%v): %d rows NOT treated as durable\n", err, len(rows))
 		return false
 	}
 	w.spooled.Add(int64(len(rows)))

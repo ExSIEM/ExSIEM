@@ -51,6 +51,10 @@ services:
       PROCESSOR_BATCH_FLUSH_MS: "100"
       AI_SAMPLE_RATE: "0"          # benchmark the pipeline, not the classifier
       # PUNT_TOPIC: exsiem.punt-logs   # enable to bench the punt split too
+    # The image sets PROCESSOR_SPOOL_DIR=/var/lib/exsiem-processor/spool (owned by
+    # the non-root user); a named volume keeps a spooled backlog across restarts.
+    volumes:
+      - processor-spool:/var/lib/exsiem-processor/spool
     depends_on:
       redpanda: { condition: service_healthy }
       clickhouse: { condition: service_healthy }
@@ -62,3 +66,6 @@ services:
     entrypoint: ["/exsiem-loadgen"]
     depends_on:
       redpanda: { condition: service_healthy }
+
+volumes:
+  processor-spool:
