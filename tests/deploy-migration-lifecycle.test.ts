@@ -87,7 +87,7 @@ const drizzleConfig = readFileSync(join(root, "drizzle.config.ts"), "utf8");
 const filterEntries = new Set([...drizzleConfig.matchAll(/^\s*"([a-z_]+)",?\s*$/gm)].map(m => m[1]));
 const declaredPg = new Set([...readFileSync(join(root, "shared/schema.ts"), "utf8").matchAll(/pgTable\(\s*"([a-z_]+)"/g)].map(m => m[1]));
 const NOISE = new Set(["above", "and", "at", "calls", "can", "is", "silently"]);
-const bootCreated = new Set<string>(["schema_migrations"]); // tools/apply-sql-migrations.cjs
+const bootCreated = new Set<string>(["schema_migrations", "schema_index_debt"]); // tools/apply-sql-migrations.cjs, tools/db-push.cjs (OPS-02 index debt)
 const interpolated: string[] = [];
 function walk(dir: string): string[] {
   return readdirSync(dir).flatMap(f => {

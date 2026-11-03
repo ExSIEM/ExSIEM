@@ -85,6 +85,10 @@ const BOOT_CREATED_TABLES = [
   "push_subscriptions",
   "scheduled_reports",
   "schema_migrations",
+  // Indexes a failed db:push rebuild still owes (tools/db-push.cjs, OPS-02).
+  // Created before the push, so without this entry drizzle-kit would ask
+  // whether a brand-new schema table is a rename of it.
+  "schema_index_debt",
   "soc_achievements",
   "soc_analyst_metrics",
   // The verified-scoring ledger (server/socGamificationRoutes.ts): one row per
