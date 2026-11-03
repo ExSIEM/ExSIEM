@@ -5,14 +5,31 @@
 // dropdowns, offense search by #id-prefix, end-to-end case creation, agents
 // page render. Creates its own fixtures and deletes them afterwards.
 //
-// Usage: node tools/ui-flow-tests.mjs   (EXSIEM_UI_EMAIL/PASSWORD to override login)
+// Usage: node tools/ui-flow-tests.mjs   (EXSIEM_UI_EMAIL/PASSWORD to override login,
+//        EXSIEM_BASE for a server not on http://localhost:5000, EXSIEM_UI_CHROMIUM
+//        for a Chromium binary playwright-core cannot find on its own)
 import { chromium } from "playwright-core";
-import { readFileSync } from "node:fs";
-const BASE = "http://localhost:5000";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+const BASE = (process.env.EXSIEM_BASE || "http://localhost:5000").replace(/\/+$/, "");
+// A preinstalled Chromium under /opt/pw-browsers (any revision), unless one is named.
+function findChromium() {
+  if (process.env.EXSIEM_UI_CHROMIUM) return process.env.EXSIEM_UI_CHROMIUM;
+  const root = "/opt/pw-browsers";
+  try {
+    for (const d of readdirSync(root).filter((n) => /^chromium-\d+$/.test(n)).sort().reverse()) {
+      for (const sub of ["chrome-linux64", "chrome-linux"]) {
+        const p = join(root, d, sub, "chrome");
+        if (existsSync(p)) return p;
+      }
+    }
+  } catch { /* not there: let playwright-core resolve its own */ }
+  return undefined;
+}
 const results = [];
 const ok = (name, cond, detail = "") => { results.push({ name, pass: !!cond, detail }); console.log(`${cond ? "✅" : "❌"} ${name}${detail ? " — " + detail : ""}`); };
 
-const browser = await chromium.launch({ headless: true, executablePath: "/opt/pw-browsers/chromium-1194/chrome-linux/chrome" });
+const browser = await chromium.launch({ headless: true, executablePath: findChromium() });
 const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 await ctx.request.post(`${BASE}/api/auth/login`, { data: { email: process.env.EXSIEM_UI_EMAIL ?? "loadadmin@test.local", password: process.env.EXSIEM_UI_PASSWORD ?? "VerifySweep123!" } });
 // Accept the CURRENT EULA version or the Free Software Notice modal overlays
@@ -33,27 +50,35 @@ await page.getByRole("button", { name: /New Rule/ }).click();
 await page.waitForTimeout(1000);
 const dialog = page.locator('[role="dialog"]');
 ok("suppression: create dialog opens", await dialog.count() > 0);
-// Field combobox has a populated datalist
-const fieldInput = dialog.locator('input[list]').first();
-const listId = await fieldInput.getAttribute("list");
-const optCount = await page.locator(`datalist[id="${listId}"] option`).count();
-ok("suppression: FIELD dropdown is populated", optCount >= 10, `${optCount} options`);
-// Operator select has the full set
-await dialog.locator('button[role="combobox"]').first().click();
+// The condition row is FIELD (a Select over the engine's closed field set —
+// it used to be a free-text <input list>), OPERATOR (a Select), VALUE (a
+// pick-or-type <input list> whose datalist follows the chosen field).
+const fieldTrigger = dialog.locator('[data-testid="suppression-field-0"]');
+await fieldTrigger.click();
 await page.waitForTimeout(500);
-const opCount = await page.locator('[role="option"]').count();
+const fieldOptions = page.locator('[role="listbox"] [role="option"]');
+const optCount = await fieldOptions.count();
+ok("suppression: FIELD dropdown is populated", optCount >= 10, `${optCount} options`);
+// Pick `level`, the field whose values the builder suggests.
+await fieldOptions.filter({ hasText: /^level\b/ }).first().click();
+await page.waitForTimeout(400);
+ok("suppression: FIELD selection sticks", /^level\b/.test((await fieldTrigger.innerText()).trim()), (await fieldTrigger.innerText()).trim());
+// Operator select has the full set (second combobox in the row).
+const opTrigger = fieldTrigger.locator('xpath=following-sibling::button[@role="combobox"][1]');
+await opTrigger.click();
+await page.waitForTimeout(500);
+const opCount = await page.locator('[role="listbox"] [role="option"]').count();
 ok("suppression: OPERATOR dropdown is populated", opCount >= 12, `${opCount} operators`);
 await page.keyboard.press("Escape");
+await page.waitForTimeout(300);
 // Value suggestions react to field choice
-await fieldInput.fill("severity");
-await page.waitForTimeout(400);
-const valueInput = dialog.locator('input[list]').nth(1);
+const valueInput = dialog.locator('input[list]').first();
 const vList = await valueInput.getAttribute("list");
-const vCount = await page.locator(`datalist[id="${vList}"] option`).count();
-ok("suppression: VALUE suggestions follow the field", vCount >= 3, `${vCount} suggestions for severity`);
+const vCount = vList ? await page.locator(`datalist[id="${vList}"] option`).count() : 0;
+ok("suppression: VALUE suggestions follow the field", vCount >= 3, `${vCount} suggestions for level`);
 // Create a real rule end-to-end
 await dialog.locator("input").first().fill(`flowtest-rule-${Date.now()}`);
-await valueInput.fill("low");
+await valueInput.fill("debug");
 await dialog.getByRole("button", { name: /Create Rule/ }).click();
 await page.waitForTimeout(2500);
 ok("suppression: rule creates (dialog closes)", await page.locator('[role="dialog"]').count() === 0);

@@ -74,6 +74,9 @@ be mistaken for a green one.
 - **Server** on `:5000` (`npm start`), or set `EXSIEM_BASE`.
 - **An admin login** — the tools authenticate as `loadadmin@test.local`; override
   with `EXSIEM_UI_EMAIL` / `EXSIEM_UI_PASSWORD`.
+- **A Chromium** for the browser flows (`npm run verify:ui`): a Playwright build
+  under `/opt/pw-browsers/chromium-*` is found on its own; otherwise point
+  `EXSIEM_UI_CHROMIUM` at the binary.
 - **`DATABASE_URL`** — the tools do DB-authoritative checks (the API caches
   `/api/offenses` for ~15–30s, so freshly promoted offenses are confirmed against
   the database, not the cache) and FK-ordered cleanup.
