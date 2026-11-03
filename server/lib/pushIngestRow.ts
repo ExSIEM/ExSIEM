@@ -167,6 +167,23 @@ export function withSelectedAddresses(
   return out;
 }
 
+/**
+ * The normalizer's own classification (ECS `event.category`, first value) for
+ * a record that names no category of its own. Without it every structured
+ * record on the push routes stored the route's placeholder (`ingested`) in
+ * the category column, while the same event parsed from a syslog line stored
+ * `authentication` — so a rule keyed on the column (the shipped
+ * `Brute Force - 5 Failed Logins in 5 Minutes` reads `category contains auth`)
+ * could never count a JSON-shipped Windows 4625 (EXSIEM-110-R04). The record's
+ * own category, type or logger still wins.
+ */
+function normalizedEventCategory(norm: NormalizedLogResult): string | undefined {
+  const ev = (norm?.normalizedPayload as Record<string, unknown> | undefined)?.event as Record<string, unknown> | undefined;
+  const c = ev?.category;
+  const first = Array.isArray(c) ? c.find((v) => typeof v === "string" && v.trim() !== "") : c;
+  return typeof first === "string" && first.trim() !== "" ? first.trim() : undefined;
+}
+
 export interface PushedLogRow {
   message: string;
   level: PushedLevel;
@@ -207,7 +224,8 @@ export function pushedLogRow(
     message,
     level: normalizePushedLevel(obj.level ?? obj.severity ?? log?.level ?? obj["log.level"]),
     source: scalarText(obj.source) ?? scalarText(host?.name) ?? scalarText(obj.hostname) ?? opts.sourceName,
-    category: scalarText(obj.category) ?? scalarText(obj.type) ?? scalarText(log?.logger) ?? opts.defaultCategory ?? "ingested",
+    category: scalarText(obj.category) ?? scalarText(obj.type) ?? scalarText(log?.logger)
+      ?? normalizedEventCategory(norm) ?? opts.defaultCategory ?? "ingested",
     timestamp: pushedTimestamp(obj.timestamp ?? obj["@timestamp"], opts.now),
     // The normalizer first; then the legacy flat spellings, as scalars only.
     // Never host.ip (XNR-001).

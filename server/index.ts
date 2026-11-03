@@ -44,8 +44,8 @@ import { startCloudTrailPollers, stopCloudTrailPollers } from "./cloudTrailPolle
 import { startAzureCollectors, stopAzureCollectors } from "./azureEventHub";
 import { batchLogWriter } from "./batchLogWriter";
 import { aiResourceManager } from "./aiResourceManager";
-import { startRealtimePipeline, ensureRulesLoaded, getNotificationsSuppressed, getPipelineStats } from "./realtimePipeline";
-import { seedOutOfBoxRules } from "./outOfBoxRules";
+import { startRealtimePipeline, ensureRulesLoaded, getNotificationsSuppressed, getPipelineStats, setRuleContentGate, refreshCorrelationRulesNow } from "./realtimePipeline";
+import { seedOutOfBoxRules, shippedRuleContentSettled } from "./outOfBoxRules";
 import { seedDefaultGateRules } from "./defaultGateRules";
 import { seedOutOfBoxAgentDetectionRules } from "./outOfBoxAgentRules";
 import { seedDefaultRoles } from "./seedDefaultRoles";
@@ -1215,6 +1215,11 @@ async function startServer(): Promise<void> {
         startLog.error(`[Leader] election start failed: ${e?.message ?? String(e)}`));
     }
 
+    // Readiness waits for the SHIPPED library, not for any one rule
+    // (EXSIEM-110-R04): installed before the pipeline's first refresh so that
+    // refresh cannot latch ready on the small packs seeded ahead of the library.
+    setRuleContentGate(shippedRuleContentSettled);
+
     // Start real-time analysis pipeline (AI sampling + correlation engine)
     startRealtimePipeline();
 
@@ -1224,6 +1229,8 @@ async function startServer(): Promise<void> {
       seedOutOfBoxRules().then(({ seeded, skipped }) => {
         if (seeded > 0) log(`Seeded ${seeded} out-of-box correlation rules`);
         if (skipped > 0) log(`Skipped ${skipped} rules (already exist)`);
+        // Load what was just inserted now, not at the next 120s interval (R04).
+        if (seeded > 0) return refreshCorrelationRulesNow();
       }).catch((err: any) => startLog.error(`[Seed] Rule seeding error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
 
       seedOutOfBoxPlaybooks().then(({ seeded, skipped }) => {

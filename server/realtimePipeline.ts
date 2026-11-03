@@ -734,26 +734,67 @@ const RULES_REFRESH_INTERVAL = 120_000;
 let rulesReady = false;
 export function areRulesReady(): boolean { return rulesReady; }
 
+// EXSIEM-110-R04: "≥1 rule loaded" was not "the shipped library is loaded".
+// The agent, cloud and AI-security packs land in correlation_rules seconds
+// before the 1,249-rule library does, so on a fresh install the first refresh
+// latched ready on those few rows and the library — `Failed Login Attempt`,
+// the brute-force threshold rule, everything else — stayed out of the cache
+// until the 120s interval refresh. The readiness probe said ready, the
+// verifier ingested its 4625 burst inside that window, and nothing fired.
+//
+// So boot installs a content gate (`setRuleContentGate`) BEFORE the pipeline
+// starts: while it is installed and not yet satisfied, no refresh may latch
+// ready, and ensureRulesLoaded() waits for the gate (every tenant marked as
+// holding the current library — see shippedRuleContentSettled) and only THEN
+// loads the cache, so the latch is set by a load that is known to contain the
+// library. With no gate installed (unit tests, tools) the old ≥1-rule latch is
+// unchanged.
+let ruleContentGate: (() => Promise<boolean>) | null = null;
+let ruleContentGateSatisfied = false;
+export function setRuleContentGate(gate: (() => Promise<boolean>) | null): void {
+  ruleContentGate = gate;
+  ruleContentGateSatisfied = gate == null;
+}
+function readyLatchAllowed(): boolean { return ruleContentGate == null || ruleContentGateSatisfied; }
+
 /**
  * Block until the correlation-rule cache holds ≥1 rule (i.e. the built-in rules
  * have been seeded AND loaded), or a bounded timeout elapses. Every worker/node
  * calls this — it re-queries the DB directly (bypassing the 120s interval), so
  * followers that don't run the seeder still wait for the leader's seed to land.
- * Fails OPEN after the timeout (returns false) so a genuinely broken seed can
- * never wedge the fleet; the readiness probe stays 503 in that case.
+ * When a content gate is installed it is consulted first and the cache is
+ * loaded only after it passes (R04). Fails OPEN after the timeout (returns
+ * false) so a genuinely broken seed can never wedge the fleet; the readiness
+ * probe stays 503 in that case until a later refresh loads rules.
  */
 export async function ensureRulesLoaded(timeoutMs = 60_000): Promise<boolean> {
   const deadline = Date.now() + Math.max(1_000, timeoutMs);
   let delay = 250;
   while (Date.now() < deadline) {
-    await refreshCorrelationRules();
-    if (rulesReady) return true;
+    if (!ruleContentGateSatisfied && ruleContentGate) {
+      let settled = false;
+      try { settled = await ruleContentGate(); } catch { settled = false; }
+      if (settled) ruleContentGateSatisfied = true;
+    }
+    if (readyLatchAllowed()) {
+      await refreshCorrelationRules();
+      if (rulesReady) return true;
+    }
     await new Promise((r) => setTimeout(r, delay));
     delay = Math.min(delay * 2, 3_000);
+  }
+  if (!readyLatchAllowed()) {
+    // Fail open: a seed that cannot record its completion must not keep the
+    // node out of rotation forever. From here a refresh with ≥1 rule latches.
+    plog.warn(`[startup] shipped rule library not confirmed seeded after ${timeoutMs}ms — readiness falls back to "≥1 rule loaded"`);
+    ruleContentGateSatisfied = true;
   }
   plog.warn(`[startup] ensureRulesLoaded timed out after ${timeoutMs}ms with ${compiledRules.length} rules — serving but readiness stays not-ready until rules load`);
   return false;
 }
+
+/** Reload the rule cache now (e.g. right after the seeder inserted the library) instead of waiting up to RULES_REFRESH_INTERVAL. */
+export async function refreshCorrelationRulesNow(): Promise<void> { await refreshCorrelationRules(); }
 
 // Cache of IOC IP/Domain values per tenant — refreshed every 5 minutes.
 // Stored as Map<tenantId, Map<lowercase-value, CachedIOC>> so the hot-path
@@ -1521,7 +1562,7 @@ async function refreshCorrelationRules(): Promise<void> {
     rulesLastRefreshed = Date.now();
     // F-001: mark the node ready for detection once at least one rule is loaded.
     // Latches true — a later transient empty load won't un-ready a live node.
-    if (usableRules.length > 0) rulesReady = true;
+    if (usableRules.length > 0 && readyLatchAllowed()) rulesReady = true;
   } catch (err) {
     const _e = err as any;
     plog.error(` Failed to refresh correlation rules: ${_e?.message ?? String(err)}${_e?.cause?.message ? ` | cause: ${_e.cause.message}` : ''}`, { stack: _e?.stack });
