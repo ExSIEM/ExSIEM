@@ -859,6 +859,17 @@ export type NvdFetchLike = (url: string, init?: { headers?: Record<string, strin
 /** What a product read came from, and how old the data is (epoch ms). */
 export interface ProductRead { doc: any; source: NvdSource; asOf: number }
 
+/**
+ * A product document that holds fewer CVEs than NVD said it has (OPS-17): the
+ * page ceiling was reached. Such a document can still produce real findings,
+ * but it cannot prove a host clean — the CVEs it lacks are the newest.
+ */
+export function isPartialProductDoc(doc: any): boolean {
+  const total = Number(doc?.totalResults);
+  const have = Array.isArray(doc?.vulnerabilities) ? doc.vulnerabilities.length : 0;
+  return Number.isFinite(total) && have < total;
+}
+
 /** `read: null` is a remembered failure — the product could not be read and is not retried until `expiresAt`. */
 interface CacheEntry { expiresAt: number; read: ProductRead | null }
 const productCache = new Map<string, CacheEntry>();
@@ -930,7 +941,7 @@ export async function fetchProductFromNetwork(
       // to its end, is complete. An empty page ends the walk whatever it says.
       if (total === null || got.length === 0 || startIndex >= total) break;
       if (page === NVD_MAX_PAGES - 1) {
-        nvdLog.warn(`NVD ${key}: ${total} CVEs on record, read the first ${startIndex} (${NVD_MAX_PAGES} pages of ${NVD_PAGE_SIZE}); the newest may be missing`);
+        nvdLog.warn(`NVD ${key}: ${total} CVEs on record, read the first ${startIndex} (${NVD_MAX_PAGES} pages of ${NVD_PAGE_SIZE}); the newest are missing — the document is PARTIAL and any scan using it is incomplete`);
       }
     }
     return { doc: { totalResults: total ?? vulnerabilities.length, vulnerabilities }, pages: Math.max(1, pages) };
@@ -980,7 +991,11 @@ export async function fetchProductDetailed(
     if (net) {
       const read: ProductRead = { doc: net.doc, source: "network", asOf: t };
       productCache.set(key, { expiresAt: t + CACHE_TTL_MS, read });
-      if (useStore) {
+      // A partial read never replaces a COMPLETE stored document (OPS-17); it
+      // is still served — labelled partial by its own totalResults — so the
+      // scan that uses it is marked incomplete rather than clean.
+      const partial = isPartialProductDoc(net.doc);
+      if (useStore && (!partial || !row || isPartialProductDoc(row.doc))) {
         await writeStoredProduct({ productKey: key, doc: net.doc, fetchedAt: t, cveCount: net.doc.vulnerabilities.length, pages: net.pages, source: "network" }, store);
       }
       return read;
@@ -1315,6 +1330,12 @@ export async function matchInstalledSoftware(
     queried++;
     const read = await fetchProductDetailed(product, fetchFn, opts.now, opts.sleep, opts.store);
     if (!read) { result.incomplete = true; continue; }
+    // OPS-17: a document cut off by the page ceiling cannot show that an
+    // install is unaffected by the CVEs it does not hold.
+    if (isPartialProductDoc(read.doc)) {
+      result.incomplete = true;
+      nvdLog.warn(`NVD ${key}: ${read.doc.vulnerabilities.length} of ${read.doc.totalResults} CVEs held — scan marked incomplete`);
+    }
     reads.set(key, read);
     result.productSources.push({ productKey: key, source: read.source, asOf: read.asOf });
   }
