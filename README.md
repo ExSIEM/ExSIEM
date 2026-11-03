@@ -6506,13 +6506,18 @@ sudo bash install.sh [OPTIONS]
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--mode <mode>` | `standalone` | Deployment mode: `standalone`, `manager`, `ingest`, `database` |
-| `--offline` | `false` | Disable phone-home / registration ping (air-gapped installs) |
+| `--offline` | `false` | Air-gapped: no network call at all (no apt, clone or download — prerequisites must be present), phone-home off, and `EXSIEM_NETWORK_OFFLINE=true` recorded so `exsiem-update`/`exsiem-rollback` stay offline too. Refused together with `--pull`. |
+| `--no-phone-home` / `--phone-home` | — | Turn only the phone-home ping off; `--phone-home` is how a re-run turns an existing `EXSIEM_OFFLINE=true` back off (otherwise it is kept) |
 | `--dir <path>` | `/opt/exsiem` | Installation directory |
 | `--port <n>` | `5000` | App port (Nginx proxies to this) |
 | `--service-user <u>` | `exsiem` | System service account name — a dedicated account: `root`, shared system accounts, human (UID ≥ 1000) accounts and an existing account whose home is not the install directory are refused |
 | `--db-name <name>` | `exsiem_db` | PostgreSQL database name |
 | `--db-user <user>` | `exsiem_user` | PostgreSQL user name |
-| `--db-host <host>` | `localhost` | Remote database host (for `ingest` connecting to `database` node) |
+| `--db-host <host>` | `localhost` | Remote database host: an `ingest` node's (default `--manager-ip`), or a `manager` that should use a `database` node instead of a local PostgreSQL — no local PostgreSQL is then installed or tuned |
+| `--db-port <n>` / `--db-password-file <f>` | `5432` / — | The remote database's port and the file holding its user's password (or `EXSIEM_DB_PASSWORD`; a re-run reuses the previous `.env`'s). The exact URL is smoke-tested before anything depends on it. Never pass the password on the command line. |
+| `--enrollment-token <t>` | — | Ingest: binds the node to a tenant (otherwise it registers unbound) |
+| `--cluster-tls` | — | Manager: generate the cluster CA and require TLS + mTLS. Ingest: the manager uses it — then `--cluster-ca`, `--cluster-cert` and `--cluster-client-key` are required |
+| `--ingest-node-ips <list>` / `--allowed-db-clients <list>` | — | Manager: ingest IPs to pre-authorize. Database: Manager/Ingest addresses allowed to connect |
 | `--manager-ip <ip>` | — | Manager node IP address (required for `ingest` mode) |
 | `--manager-port <port>` | `5000` | Manager node port (for `ingest` mode) |
 | `--node-name <name>` | `ingest-<hostname>` | Ingest node name shown in cluster view |
@@ -6597,7 +6602,7 @@ cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main
 
 It creates a rollback point, copies the new code over the install (keeping `.env`, the database, uploads and your custom content), reinstalls dependencies, rebuilds, runs migrations, restarts the service, verifies the new process is healthy and regenerates itself from the source it just installed. Start it from the install directory: a helper generated before October 2026 ran its npm steps in whatever directory it was started from and failed with `EACCES` on `~/Downloads/package.json`, and a helper only replaces itself after a *successful* update — so the `cd` is what gets an older server through its first one, and it is harmless after. Without `--source`, `sudo exsiem-update` clones `main` from GitHub, which works once the repository is public. Details: [DEPLOYMENT.md → Updating ExSIEM itself](DEPLOYMENT.md#updating-exsiem-itself).
 
-To roll back a bad update: `sudo exsiem-rollback <timestamp>` (printed at the end of each run). It restores `.env` and rebuilds; during the beta it cannot fetch the previous release's code from the private repository, so to return to an earlier release run the update again with that release's tree.
+To roll back a bad update: `sudo exsiem-rollback <timestamp>` (printed at the end of each run). Before changing anything, each update archives the release it is leaving (source, build, `VERSION`, `scripts/` — checksummed) in its root-only snapshot, and the rollback restores **that**, with no network; a snapshot without one is refused rather than "rolled back" onto the current code. An update **stops before restarting** if the database migration fails, and exits non-zero unless the *new* process comes up healthy (the Update button's unit reports the same status); update and rollback never run at the same time. On a host installed with `--offline` (or with `sudo exsiem-update --offline --source <dir>`), both helpers make no network call: no clone, npm from its local cache only.
 
 **Every update now prints where its time went** — rollback point, dependency install, build, database migration, service restart, health check, and a total — so "is the upgrade slower than it used to be?" is answered by the run itself rather than estimated. Before this, the only step the script timed was the `node_modules` snapshot.
 

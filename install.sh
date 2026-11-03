@@ -142,6 +142,13 @@ AI_ENDPOINTS=""
 INGEST_NODE_IPS=""
 ALLOWED_DB_CLIENTS=""
 OFFLINE_MODE=false      # phone-home suppression (written to config as EXSIEM_OFFLINE)
+PHONE_HOME_EXPLICIT=false # --phone-home: the operator's explicit consent to turn a
+                        # previous install's EXSIEM_OFFLINE=true back off. Without it
+                        # a re-run keeps the offline policy it found (INS-07).
+DB_PASSWORD_REMOTE=""   # remote database password (manager with --db-host, ingest):
+                        # from --db-password-file, EXSIEM_DB_PASSWORD, the previous
+                        # .env, or a hidden prompt — never a command-line value (INS-01).
+DB_PASSWORD_FILE=""
 PURGE_BROKEN_DKMS=false # standing consent to remove a third-party DKMS package whose
                         # failing module build has wedged dpkg (see _warn_stale_dkms_modules)
 ALLOW_STALE_INDEX=false # proceed when `apt-get update` fails, using whatever package
@@ -209,6 +216,16 @@ parse_args() {
             --node-name)     NODE_NAME="$2";         shift 2 ;;
             --cluster-key)   CLUSTER_KEY="$2";       shift 2 ;;
             --db-host)       DB_HOST_REMOTE="$2";    shift 2 ;;
+            --db-port)       DB_PORT_REMOTE="$2";    shift 2 ;;
+            --db-password-file) DB_PASSWORD_FILE="$2"; shift 2 ;;
+            --enrollment-token) ENROLLMENT_TOKEN="$2"; shift 2 ;;
+            --cluster-tls)   CLUSTER_TLS="yes";      shift ;;
+            --cluster-ca)    CLUSTER_CA_SRC="$2";    shift 2 ;;
+            --cluster-cert)  CLUSTER_NODE_CERT_SRC="$2"; shift 2 ;;
+            --cluster-client-key) CLUSTER_NODE_KEY_SRC="$2"; shift 2 ;;
+            --ingest-node-ips) INGEST_NODE_IPS="$2"; shift 2 ;;
+            --allowed-db-clients) ALLOWED_DB_CLIENTS="$2"; shift 2 ;;
+            --phone-home)    PHONE_HOME_EXPLICIT=true; shift ;;
             --ai-endpoints)  AI_ENDPOINTS="$2";      shift 2 ;;
             --tls-cert)      TLS_CERT_PATH="$2";     shift 2 ;;
             --tls-key)       TLS_KEY_PATH="$2";      shift 2 ;;
@@ -261,7 +278,22 @@ parse_args() {
                 echo "  --manager-port <port>     Manager port          (default: 5000)"
                 echo "  --node-name <name>        Ingest node name"
                 echo "  --cluster-key <key>       Cluster shared secret (ingest mode)"
-                echo "  --db-host <host>          Remote database host"
+                echo "  --db-host <host>          Remote database host (manager: use it instead of a"
+                echo "                            local PostgreSQL; ingest: default = --manager-ip)"
+                echo "  --db-port <port>          Remote database port  (default: 5432)"
+                echo "  --db-password-file <f>    File holding the remote database user's password"
+                echo "                            (or EXSIEM_DB_PASSWORD in the environment; a re-run"
+                echo "                            reuses the previous .env's). Never on the command line."
+                echo "  --enrollment-token <t>    Ingest: token that binds this node to a tenant"
+                echo "  --cluster-tls             Manager: generate the cluster PKI and require TLS+mTLS;"
+                echo "                            ingest: the manager uses cluster TLS (needs the next three)"
+                echo "  --cluster-ca <f>          Ingest: the manager's cluster CA certificate"
+                echo "  --cluster-cert <f>        Ingest: this node's client certificate"
+                echo "  --cluster-client-key <f>  Ingest: this node's client key"
+                echo "  --ingest-node-ips <list>  Manager: ingest node IPs to pre-authorize"
+                echo "  --allowed-db-clients <l>  Database: Manager/Ingest IPs or CIDRs allowed to connect"
+                echo "  --phone-home              Turn phone-home back on when the existing .env has"
+                echo "                            EXSIEM_OFFLINE=true (a re-run otherwise keeps it)"
                 echo "  --ai-endpoints <urls>     Comma-separated AI endpoint URLs"
                 echo ""
                 echo "Transport (standalone and manager modes must choose ONE):"
@@ -414,6 +446,21 @@ trap 'on_error $LINENO' ERR
 # Check for the systemd runtime directory — more reliable than is-system-running,
 # which can hang or return "offline" in restricted VMs and containers.
 _has_systemd() { command -v systemctl &>/dev/null && [[ -d /run/systemd/system ]]; }
+
+# The app's own port serves HTTPS when cluster TLS gave it a serving certificate
+# (server/routes.ts creates an https server then). Every installer probe and the
+# nginx upstream ask in the scheme it actually speaks, verified against the
+# cluster CA (INS-03) — plain http:// to that port fails on every request.
+_env_value() { grep -E "^$1=" "$INSTALL_DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2-; }
+backend_scheme() { [[ -n "$(_env_value EXSIEM_CLUSTER_TLS_CERT)" ]] && echo https || echo http; }
+backend_health_ok() {  # [max-time]
+    local scheme ca args=()
+    scheme=$(backend_scheme)
+    if [[ "$scheme" == https ]]; then
+        ca=$(_env_value EXSIEM_CLUSTER_CA); [[ -n "$ca" && -f "$ca" ]] && args=(--cacert "$ca")
+    fi
+    curl -sf --max-time "${1:-5}" "${args[@]}" "${scheme}://127.0.0.1:${APP_PORT}/api/health" >/dev/null 2>&1
+}
 
 svc_start() {
     if _has_systemd; then
@@ -857,6 +904,12 @@ select_deployment_mode() {
             *) print_error "Invalid --mode value: $DEPLOY_MODE  (standalone|manager|ingest|database)"; exit 1 ;;
         esac
         print_status "Deployment mode (CLI): $DEPLOY_MODE"
+        # A manager given --db-host uses THAT database: it is the CLI form of the
+        # interactive "Remote Database Node" choice, which used to stay at
+        # DB_LOCATION=1 and provision a local PostgreSQL instead (INS-01).
+        if [[ "$DEPLOY_MODE" == "manager" && -n "$DB_HOST_REMOTE" ]]; then
+            DB_LOCATION="2"
+        fi
         # For non-interactive ingest mode, validate required flags
         if [[ "$DEPLOY_MODE" == "ingest" ]]; then
             [[ -z "$MANAGER_IP" ]]  && { print_error "--manager-ip is required for ingest mode"; exit 1; }
@@ -1847,7 +1900,9 @@ install_timescaledb() {
     fi
 
     local used="" rc=0 prev=""
-    _tsdb_try_channel "$codename" "$pkg" "$list" "$keyring"; rc=$?
+    # `cmd; rc=$?` exits the installer under set -e before rc is read (INS-09);
+    # `|| rc=$?` is errexit-safe and lets the fallback below run.
+    rc=0; _tsdb_try_channel "$codename" "$pkg" "$list" "$keyring" || rc=$?
     if [[ $rc -eq 0 ]]; then
         used=$codename
     elif [[ -z "${EXSIEM_TSDB_CODENAME:-}" ]] && prev=$(_tsdb_previous_lts "$codename"); then
@@ -1856,7 +1911,7 @@ install_timescaledb() {
         else
             log "The Timescale ${codename} channel has no ${pkg} — trying the ${prev} channel"
         fi
-        _tsdb_try_channel "$prev" "$pkg" "$list" "$keyring"; rc=$?
+        rc=0; _tsdb_try_channel "$prev" "$pkg" "$list" "$keyring" || rc=$?
         [[ $rc -eq 0 ]] && used=$prev
     fi
     if [[ -z $used ]]; then
@@ -2172,7 +2227,13 @@ EOF
 # ── Nginx ──────────────────────────────────────────────────────────────────────
 install_nginx() {
     print_step "Nginx"
-    _apt_install_or_die nginx
+    # --offline makes no apt call (INS-08): nginx must already be installed.
+    if [[ "$NETWORK_OFFLINE" == "true" ]]; then
+        command -v nginx &>/dev/null || { print_error "Offline mode: nginx is not installed and cannot be fetched (--offline). Pre-install nginx and re-run."; exit 1; }
+        print_success "Offline mode: using pre-installed nginx"
+    else
+        _apt_install_or_die nginx
+    fi
     svc_start nginx
     svc_enable nginx
 
@@ -2249,6 +2310,176 @@ install_nginx() {
     else
         print_warning "Nginx is NOT running (likely: no systemd/dbus in this environment). The app still listens on :${APP_PORT}, but the reverse proxy is unavailable."
     fi
+}
+
+# ── Mode inputs and the remote database (INS-01 / INS-02) ─────────────────────
+# Percent-encode a value for the userinfo part of a postgresql:// URL.
+_urlencode() {
+    local LC_ALL=C s="$1" i c out=""
+    for (( i = 0; i < ${#s}; i++ )); do
+        c="${s:i:1}"
+        case "$c" in [A-Za-z0-9._~-]) out+="$c" ;; *) printf -v c '%%%02X' "'$c"; out+="$c" ;; esac
+    done
+    printf '%s' "$out"
+}
+# The application nodes whose database lives on another host.
+db_is_remote() {
+    [[ "$DEPLOY_MODE" == "ingest" ]] && return 0
+    [[ "$DEPLOY_MODE" == "manager" && "$DB_LOCATION" == "2" && -n "$DB_HOST_REMOTE" ]]
+}
+# Password of the previous .env's DATABASE_URL when it points at the same host
+# and port — a re-run must not demand it again, and must not rotate it.
+_previous_remote_db_password() {
+    local url auth rest hp
+    url=$(grep -E '^DATABASE_URL=' "$INSTALL_DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2-)
+    [[ -n "$url" ]] || return 1
+    url="${url#postgresql://}"; url="${url#postgres://}"
+    auth="${url%@*}"; rest="${url##*@}"; hp="${rest%%/*}"
+    [[ "$hp" == "${DB_HOST_REMOTE}:${DB_PORT_REMOTE}" && "$auth" == *:* ]] || return 1
+    local pw="${auth#*:}"; pw="${pw//\\/\\\\}"
+    printf '%b' "${pw//%/\\x}"
+}
+# One validation pass for interactive AND CLI selection: the CLI path used to
+# return before any of the prompts' checks ran, and offered no way at all to
+# give an enrollment token, cluster TLS material, a database port or password,
+# or the database node's allowed clients (INS-02).
+resolve_mode_inputs() {
+    local port
+    for port in "$MANAGER_PORT" "$DB_PORT_REMOTE"; do
+        [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( port >= 1 && port <= 65535 )) \
+            || { print_error "Invalid port '${port}' (1-65535)"; exit 1; }
+    done
+    if [[ -n "$DB_HOST_REMOTE" && ! "$DB_HOST_REMOTE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+        print_error "Invalid database host '${DB_HOST_REMOTE}' (a hostname or IPv4 address)"; exit 1
+    fi
+    case "$DEPLOY_MODE" in
+        ingest)
+            [[ -n "$MANAGER_IP" ]]  || { print_error "Ingest mode needs the Manager's address (--manager-ip)"; exit 1; }
+            [[ -n "$CLUSTER_KEY" ]] || { print_error "Ingest mode needs the Manager's CLUSTER_KEY (--cluster-key)"; exit 1; }
+            [[ -n "$NODE_NAME" ]]   || NODE_NAME="ingest-$(hostname -s)"
+            [[ -n "$DB_HOST_REMOTE" ]] || DB_HOST_REMOTE="$MANAGER_IP"
+            if [[ "$CLUSTER_TLS" == "yes" ]]; then
+                local f
+                for f in "$CLUSTER_CA_SRC" "$CLUSTER_NODE_CERT_SRC" "$CLUSTER_NODE_KEY_SRC"; do
+                    [[ -n "$f" && -f "$f" ]] || { print_error "Cluster TLS on an ingest node needs --cluster-ca, --cluster-cert and --cluster-client-key (files that exist); missing: '${f}'"; exit 1; }
+                done
+            elif [[ -n "$CLUSTER_CA_SRC$CLUSTER_NODE_CERT_SRC$CLUSTER_NODE_KEY_SRC" ]]; then
+                print_error "--cluster-ca/--cluster-cert/--cluster-client-key were given without --cluster-tls"; exit 1
+            fi
+            [[ -n "$ENROLLMENT_TOKEN" ]] || print_warning "No enrollment token (--enrollment-token): this node registers unbound and its logs are rejected until a superadmin enrolls it."
+            ;;
+        database)
+            [[ -n "$ALLOWED_DB_CLIENTS" ]] || print_warning "No --allowed-db-clients: no Manager or Ingest node will be allowed to connect until pg_hba.conf and the firewall are opened for it."
+            ;;
+    esac
+    db_is_remote || return 0
+
+    # The remote database's password: a file, the environment, the previous .env,
+    # or a hidden prompt — in that order. Never argv (it would sit in `ps` and in
+    # shell history), never generated (this installer does not own that role).
+    if [[ -n "$DB_PASSWORD_FILE" ]]; then
+        [[ -f "$DB_PASSWORD_FILE" && -r "$DB_PASSWORD_FILE" ]] || { print_error "--db-password-file: cannot read '$DB_PASSWORD_FILE'"; exit 1; }
+        IFS= read -r DB_PASSWORD_REMOTE < "$DB_PASSWORD_FILE" || true
+    elif [[ -n "${EXSIEM_DB_PASSWORD:-}" ]]; then
+        DB_PASSWORD_REMOTE="$EXSIEM_DB_PASSWORD"
+    elif DB_PASSWORD_REMOTE="$(_previous_remote_db_password)"; then
+        print_status "Reusing the database password from the existing .env for ${DB_HOST_REMOTE}:${DB_PORT_REMOTE}"
+    elif _can_prompt; then
+        _ask_secret "  Password of database user '${DB_USER}' on ${DB_HOST_REMOTE}:${DB_PORT_REMOTE}: " DB_PASSWORD_REMOTE
+    fi
+    [[ -n "$DB_PASSWORD_REMOTE" ]] || {
+        print_error "The database on ${DB_HOST_REMOTE}:${DB_PORT_REMOTE} needs its password: --db-password-file <file> or EXSIEM_DB_PASSWORD."
+        print_error "It is the password the database node printed for '${DB_USER}' (its .env, DB_PASSWORD)."
+        exit 1
+    }
+}
+_ask_secret() {  # _ask_secret <prompt> <varname> — no echo
+    local _v=""
+    if [[ -t 0 ]]; then read -rsp "$1" _v; else read -rsp "$1" _v < /dev/tty; fi
+    echo ""
+    printf -v "$2" '%s' "$_v"
+}
+
+install_postgresql_client() {
+    print_step "PostgreSQL client (database is remote: ${DB_HOST_REMOTE}:${DB_PORT_REMOTE})"
+    if command -v psql &>/dev/null; then
+        print_success "psql present: $(psql --version 2>/dev/null | awk '{print $3}')"
+        return 0
+    fi
+    if [[ "$NETWORK_OFFLINE" == "true" ]]; then
+        print_error "Offline mode: psql (postgresql-client) is not installed and cannot be fetched (--offline)."; exit 1
+    fi
+    _apt_install_or_die postgresql-client
+}
+
+# Point this node at the remote database and PROVE the exact credentials work
+# before anything is written that depends on them. Nothing local is created,
+# tuned or rotated (INS-01: the old path provisioned a local PostgreSQL, rotated
+# a LOCAL role's password, and wrote that password into a URL for the remote host).
+setup_remote_database() {
+    print_step "Database (remote)"
+    DB_HOST="$DB_HOST_REMOTE"; DB_PORT="$DB_PORT_REMOTE"; DB_PASSWORD="$DB_PASSWORD_REMOTE"
+    local pgpass_file="${INSTALL_DIR}/.pgpass" esc_pw
+    esc_pw="${DB_PASSWORD//\\/\\\\}"; esc_pw="${esc_pw//:/\\:}"
+    printf '%s:%s:%s:%s:%s\n' "${DB_HOST}" "${DB_PORT}" "${DB_NAME}" "${DB_USER}" "${esc_pw}" > "$pgpass_file"
+    chmod 600 "$pgpass_file"
+    chown "${SERVICE_USER}:${SERVICE_USER}" "$pgpass_file" 2>/dev/null || true
+    if PGPASSWORD="$DB_PASSWORD" PGCONNECT_TIMEOUT=15 psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" \
+            -tAqc "SELECT 1;" 2>"$EXSIEM_TMPDIR/remote-db.err" | grep -q 1; then
+        print_success "Connected to ${DB_NAME} on ${DB_HOST}:${DB_PORT} as ${DB_USER}"
+    else
+        print_error "Cannot connect to ${DB_NAME} on ${DB_HOST}:${DB_PORT} as ${DB_USER} with the password given."
+        print_error "  psql said: $(head -c 400 "$EXSIEM_TMPDIR/remote-db.err" 2>/dev/null)"
+        print_error "  Check the password, and that the database node allows this host (pg_hba.conf, firewall)."
+        exit 1
+    fi
+}
+
+# ── Root-run scripts come from an administrator-controlled tree (INS-10/11) ───
+# Root executes scripts/pg-tune.sh and tools/validate-install.sh. Both used to
+# be run from $INSTALL_DIR (or from beside an installer that was itself run out
+# of $INSTALL_DIR) — a tree install.sh hands to the service account, so its
+# owner could put code there for root to run. They are copied here, BEFORE any
+# chown, from the source tree the operator is installing from, and only when no
+# directory on that path belongs to the service account or is writable by
+# group/other without the sticky bit. Root then runs those copies only.
+TRUSTED_SCRIPT_DIR=""
+_path_admin_controlled() {  # $1 = file
+    local at svc_uid="" st owner mode
+    svc_uid=$(id -u "$SERVICE_USER" 2>/dev/null || true)
+    at=$(readlink -f -- "$1" 2>/dev/null) || return 1
+    while :; do
+        st=$(stat -c '%u %a' -- "$at" 2>/dev/null) || return 1
+        owner="${st%% *}"; mode="${st##* }"
+        [[ -n "$svc_uid" && "$owner" == "$svc_uid" ]] && return 1
+        if (( (8#$mode & 8#022) != 0 )); then
+            [[ -d "$at" ]] && (( (8#$mode & 8#1000) != 0 )) || return 1
+        fi
+        [[ "$at" == / ]] && break
+        at=$(dirname -- "$at")
+    done
+    return 0
+}
+stage_trusted_root_scripts() {
+    TRUSTED_SCRIPT_DIR="$EXSIEM_TMPDIR/trusted-scripts"
+    install -d -m 0700 "$TRUSTED_SCRIPT_DIR"
+    local src rel inst_real src_real
+    src="$(resolve_source_root || true)"
+    [[ -n "$src" ]] || return 0
+    src_real=$(readlink -f -- "$src" 2>/dev/null || echo "$src")
+    inst_real=$(readlink -f -- "$INSTALL_DIR" 2>/dev/null || echo "$INSTALL_DIR")
+    if [[ "$src_real" == "$inst_real" || "$src_real" == "$inst_real"/* ]]; then
+        print_warning "Installing from inside ${INSTALL_DIR}: its scripts belong to the service account, so root will not run pg-tune.sh or the validator from it."
+        return 0
+    fi
+    for rel in scripts/pg-tune.sh tools/validate-install.sh; do
+        [[ -f "$src/$rel" && ! -L "$src/$rel" ]] || continue
+        if _path_admin_controlled "$src/$rel"; then
+            install -m 0500 "$src/$rel" "$TRUSTED_SCRIPT_DIR/${rel##*/}"
+        else
+            print_warning "Not staging $src/$rel for root: a directory on its path is owned by ${SERVICE_USER} or writable by others."
+        fi
+    done
 }
 
 # ── Service user ───────────────────────────────────────────────────────────────
@@ -2699,6 +2930,12 @@ setup_application() {
         sync_source_tree "$src_root" "$INSTALL_DIR"
         [[ -n "${PULLED_TMP:-}" ]] && { rm -rf "$PULLED_TMP"; PULLED_TMP=""; }
         cd "$INSTALL_DIR"
+    elif [[ "$NETWORK_OFFLINE" == "true" ]]; then
+        # --offline never clones (INS-08). Without a local source tree there is
+        # nothing to install from.
+        print_error "Offline mode: no local ExSIEM source tree was found, and --offline forbids cloning."
+        print_error "Run install.sh from inside the downloaded ExSIEM source directory (the folder containing package.json)."
+        exit 1
     elif [[ -d "$INSTALL_DIR/.git" ]]; then
         # An existing git checkout and no local source → try to update from
         # origin. Tolerate an unreachable/private repo: keep the code on disk.
@@ -3033,6 +3270,7 @@ create_env_config() {
     local existing_osv_ecosystems existing_osv_enabled _vuln_data_block
     local existing_beats_enabled="" _beats_env_block _env_preexisted=false
     local existing_host="" existing_hops="" _listener_block _host_value _hops_value
+    local existing_cold_key_file="" existing_offline="" _env_bak=""
 
     # On reinstall: preserve SESSION_SECRET, FIELD_ENCRYPTION_KEY,
     # EXSIEM_INSTALL_ID, and EXSIEM_COLD_MASTER_KEY from the existing .env so
@@ -3043,6 +3281,13 @@ create_env_config() {
         field_enc_key=$( grep '^FIELD_ENCRYPTION_KEY='  "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         install_id=$(    grep '^EXSIEM_INSTALL_ID='     "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         cold_master_key=$(grep '^EXSIEM_COLD_MASTER_KEY='  "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
+        # A FILE-managed cold-tier key (EXSIEM_COLD_MASTER_KEY_FILE) is the key
+        # every encrypted partition was written with. An inline key takes
+        # precedence over it (coldTierEncryption.ts), so minting one here would
+        # silently switch keys and strand the historical data (INS-06).
+        existing_cold_key_file=$(grep '^EXSIEM_COLD_MASTER_KEY_FILE=' "$INSTALL_DIR/.env" | cut -d= -f2- | tail -1 | tr -d '[:space:]')
+        # The runtime offline policy outlives a re-run unless --phone-home (INS-07).
+        existing_offline=$(grep '^EXSIEM_OFFLINE=' "$INSTALL_DIR/.env" | cut -d= -f2- | tail -1 | tr -d '[:space:]')
         # The web push key pair every phone's subscription is bound to: losing
         # it on a re-run would make every phone re-enable its alerts.
         vapid_public_key=$(grep '^VAPID_PUBLIC_KEY='   "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
@@ -3080,7 +3325,7 @@ create_env_config() {
         # that warning.
         _env_bak="$INSTALL_DIR/.env.bak.$(date +%Y%m%d%H%M%S)"
         cp -P "$INSTALL_DIR/.env" "$_env_bak" && chmod 600 "$_env_bak" && chown "$SERVICE_USER" "$_env_bak" 2>/dev/null || true
-        print_warning "Existing .env backed up to $_env_bak — settings the installer does not manage must be re-added by hand."
+        print_status "Existing .env backed up to $_env_bak; every setting this installer does not write is carried over into the new one."
     fi
 
     # A .env copied from .env.example before install carries the template's
@@ -3100,7 +3345,19 @@ create_env_config() {
     # level encryption — but if they want a KMS-managed key instead, the
     # operator can set EXSIEM_COLD_MASTER_KEY_FILE in .env after install and
     # leave EXSIEM_COLD_MASTER_KEY empty.
-    [[ -z "$cold_master_key"  ]] && cold_master_key=$(openssl rand -hex 32)
+    if [[ -z "$cold_master_key" && -n "$existing_cold_key_file" ]]; then
+        print_status "Cold-tier key is file-managed (EXSIEM_COLD_MASTER_KEY_FILE=${existing_cold_key_file}) — not minting an inline key"
+    elif [[ -z "$cold_master_key" ]]; then
+        cold_master_key=$(openssl rand -hex 32)
+    fi
+    if [[ "$existing_offline" == "true" && "$OFFLINE_MODE" != "true" ]]; then
+        if [[ "$PHONE_HOME_EXPLICIT" == "true" ]]; then
+            print_warning "EXSIEM_OFFLINE=true in the previous .env is being turned OFF (--phone-home)."
+        else
+            OFFLINE_MODE=true
+            print_status "EXSIEM_OFFLINE=true kept from the previous .env (pass --phone-home to turn it off)"
+        fi
+    fi
     [[ -z "$vapid_public_key" || -z "$vapid_private_key" ]] && mint_vapid_keys
     if [[ -n "$vapid_public_key" && -n "$vapid_private_key" ]]; then
         _vapid_block="# Web push for the Mobile App (offense alerts): the key pair every phone's
@@ -3249,7 +3506,7 @@ OSV_MIRROR_ENABLED=false"
             cat > "$INSTALL_DIR/.env" <<EOF
 NODE_ENV=production
 EXSIEM_MODE=standalone
-DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}
+DATABASE_URL=postgresql://${DB_USER}:$(_urlencode "$DB_PASSWORD")@${DB_HOST}:${DB_PORT}/${DB_NAME}
 SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 ${_vapid_block}
@@ -3393,9 +3650,9 @@ EOF
             # Determine the actual DB host/port
             local db_url
             if [[ "$DB_LOCATION" == "2" && -n "$DB_HOST_REMOTE" ]]; then
-                db_url="postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST_REMOTE}:${DB_PORT_REMOTE}/${DB_NAME}"
+                db_url="postgresql://${DB_USER}:$(_urlencode "$DB_PASSWORD")@${DB_HOST_REMOTE}:${DB_PORT_REMOTE}/${DB_NAME}"
             else
-                db_url="postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}"
+                db_url="postgresql://${DB_USER}:$(_urlencode "$DB_PASSWORD")@${DB_HOST}:${DB_PORT}/${DB_NAME}"
             fi
 
             cat > "$INSTALL_DIR/.env" <<EOF
@@ -3514,7 +3771,7 @@ CLUSTER_KEY=${CLUSTER_KEY}
 # tenant (EX-001/EX-002). The manager derives tenant identity from this token,
 # never from node-supplied data. Blank = register unbound and enroll later.
 EXSIEM_ENROLLMENT_TOKEN=${ENROLLMENT_TOKEN}
-DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${db_host}:${db_port}/${DB_NAME}
+DATABASE_URL=postgresql://${DB_USER}:$(_urlencode "$DB_PASSWORD")@${db_host}:${db_port}/${DB_NAME}
 SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 ${_vapid_block}
@@ -3574,10 +3831,49 @@ EOF
     esac
 
     if [[ "$DEPLOY_MODE" != "database" ]]; then
+        merge_previous_env "$_env_bak" "$INSTALL_DIR/.env"
         chown "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR/.env"
         chmod 600 "$INSTALL_DIR/.env"
         print_success "Config written to $INSTALL_DIR/.env (mode=${DEPLOY_MODE:-standalone})"
     fi
+}
+
+# Carry every setting of the previous .env that the new one does not define
+# into it (INS-05). The template above writes only what the installer manages;
+# everything else — BEATS_SHARED_TOKEN, BEATS_TLS_CLIENT_CA,
+# SYSLOG_REQUIRE_SOURCE_MATCH, the cluster-TLS requirements, the cold-tier key
+# file, key ring and key id, SMTP/AI keys, a custom BACKUP_DIR — used to be
+# dropped, so a reinstall kept a listener ENABLED while discarding the
+# authentication and source restrictions that made it safe. Now nothing the
+# operator set is lost: it is appended verbatim, after the managed block, and
+# the result replaces the file in one rename. EXSIEM_NETWORK_OFFLINE (strict
+# offline for the lifecycle helpers) is recorded here when --offline was used.
+#   $1 = the previous .env backup ("" on a first install)   $2 = the new .env
+merge_previous_env() {
+    local old="$1" new="$2" tmp line key carried=0
+    # Built in the installer's private scratch dir; mv then replaces the .env
+    # ENTRY (never writing through a symlink planted at that name).
+    tmp="$(mktemp "${EXSIEM_TMPDIR:-/tmp}/env-merge.XXXXXX")" || return 1
+    cat -- "$new" > "$tmp"
+    if [[ "$NETWORK_OFFLINE" == "true" ]] && ! grep -q '^EXSIEM_NETWORK_OFFLINE=' "$tmp"; then
+        printf '\n# Strict offline (install.sh --offline): exsiem-update / exsiem-rollback make\n# no network call. Delete the line to allow it.\nEXSIEM_NETWORK_OFFLINE=true\n' >> "$tmp"
+    fi
+    if [[ -n "$old" && -f "$old" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)= ]] || continue
+            key="${BASH_REMATCH[1]}"
+            grep -q "^${key}=" "$tmp" && continue
+            if (( carried == 0 )); then
+                printf '\n# ── Carried over from the previous .env (not managed by install.sh) ──────────\n' >> "$tmp"
+            fi
+            printf '%s\n' "$line" >> "$tmp"
+            carried=$((carried + 1))
+        done < "$old"
+    fi
+    chmod 600 "$tmp"
+    mv -f -- "$tmp" "$new"
+    (( carried > 0 )) && print_status "Carried ${carried} setting(s) over from the previous .env"
+    return 0
 }
 
 # ── Database schema ────────────────────────────────────────────────────────────
@@ -3936,7 +4232,7 @@ EOF
         print_status "Waiting for ExSIEM to become healthy (up to 2 min)..."
         local healthy=false
         for i in $(seq 1 24); do
-            if curl -sf http://127.0.0.1:${APP_PORT}/api/health >/dev/null 2>&1; then
+            if backend_health_ok; then
                 healthy=true; break
             fi
             sleep 5
@@ -3997,7 +4293,7 @@ start() {
     fi
 
     # Start ExSIEM
-    if ! curl -sf http://127.0.0.1:${APP_PORT}/api/health >/dev/null 2>&1; then
+    if ! _health; then
         sudo -u "\$SERVICE_USER" -- bash -c "cd '\$INSTALL_DIR' && nohup '\$NODE_BIN' --env-file='\$INSTALL_DIR/.env' '\$INSTALL_DIR/dist/index.js' > '\$LOG_DIR/exsiem.log' 2>&1 &"
         # Capture the most recently started node PID owned by the service user.
         sleep 1
@@ -4023,13 +4319,24 @@ stop() {
     pkill -u "${SERVICE_USER}" -f "node.*mock-ai-server.js" 2>/dev/null || true
 }
 
+# The app port is HTTPS when cluster TLS gave it a certificate (INS-03).
+_health() {
+    local cert ca scheme=http args=()
+    cert=\$(grep -E '^EXSIEM_CLUSTER_TLS_CERT=' "\$INSTALL_DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2-)
+    if [[ -n "\$cert" ]]; then
+        scheme=https
+        ca=\$(grep -E '^EXSIEM_CLUSTER_CA=' "\$INSTALL_DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2-)
+        [[ -f "\$ca" ]] && args=(--cacert "\$ca")
+    fi
+    curl -sf "\${args[@]}" "\${scheme}://127.0.0.1:${APP_PORT}/api/health" >/dev/null 2>&1
+}
+
 case "\$1" in
     start)   start ;;
     stop)    stop ;;
     restart) stop; sleep 2; start ;;
     status)
-        curl -sf http://127.0.0.1:${APP_PORT}/api/health >/dev/null 2>&1 \
-            && echo "ExSIEM is running" || echo "ExSIEM is stopped"
+        _health && echo "ExSIEM is running" || echo "ExSIEM is stopped"
         ;;
     *)  echo "Usage: \$0 {start|stop|restart|status}"; exit 1 ;;
 esac
@@ -4058,7 +4365,7 @@ INITD
         print_status "Waiting for ExSIEM to become healthy (up to 2 min)..."
         local healthy=false
         for i in $(seq 1 24); do
-            if curl -sf http://127.0.0.1:${APP_PORT}/api/health >/dev/null 2>&1; then
+            if backend_health_ok; then
                 healthy=true; break
             fi
             sleep 5
@@ -4221,6 +4528,27 @@ configure_nginx() {
         print_success "TLS certificate installed (HTTPS will be enabled)"
     fi
 
+    # The backend's scheme (INS-03): with cluster TLS the app's port is HTTPS,
+    # so nginx proxies over TLS and verifies the manager certificate (SAN
+    # localhost/127.0.0.1) against the cluster CA, copied where nginx can read it.
+    local _backend_scheme _proxy_tls=""
+    _backend_scheme="$(backend_scheme)"
+    if [[ "$_backend_scheme" == https ]]; then
+        local _cca; _cca="$(_env_value EXSIEM_CLUSTER_CA)"
+        if [[ -n "$_cca" && -f "$_cca" ]]; then
+            install -d -o root -g root -m 0755 /etc/exsiem/tls
+            install -o root -g root -m 0644 "$_cca" /etc/exsiem/tls/cluster-ca.crt
+            _proxy_tls="
+        proxy_ssl_trusted_certificate /etc/exsiem/tls/cluster-ca.crt;
+        proxy_ssl_verify              on;
+        proxy_ssl_name                localhost;
+        proxy_ssl_server_name         on;"
+        else
+            print_error "The app serves HTTPS (EXSIEM_CLUSTER_TLS_CERT) but EXSIEM_CLUSTER_CA is missing — nginx cannot verify it."
+            exit 1
+        fi
+    fi
+
     local _server_name="${TLS_SERVER_NAME:-_}"
     # Host forwarded to the app: the configured canonical name when there is
     # one, otherwise the client's (\$host) — the app validates it itself.
@@ -4266,7 +4594,7 @@ server {
     server_name ${_server_name};
     access_log /var/log/nginx/exsiem.access.log exsiem_noquery;
     # Allow the LB health check on plaintext; redirect everything else to TLS.
-    location = /api/health { proxy_pass http://exsiem_backend; }
+    location = /api/health { proxy_pass ${_backend_scheme}://exsiem_backend;${_proxy_tls} }
     location / { return 301 https://\$host\$request_uri; }
 }
 
@@ -4299,7 +4627,7 @@ server {
     # fixed (F-007); the installer templates did not.
 
     location / {
-        proxy_pass         http://exsiem_backend;
+        proxy_pass         ${_backend_scheme}://exsiem_backend;${_proxy_tls}
         proxy_http_version 1.1;
         proxy_set_header   Upgrade    \$upstream_upgrade;
         proxy_set_header   Connection \$connection_upgrade;
@@ -4375,7 +4703,7 @@ server {
     # fixed (F-007); the installer templates did not.
 
     location / {
-        proxy_pass         http://exsiem_backend;
+        proxy_pass         ${_backend_scheme}://exsiem_backend;${_proxy_tls}
         proxy_http_version 1.1;
         proxy_set_header   Upgrade    \$upstream_upgrade;
         proxy_set_header   Connection \$connection_upgrade;
@@ -6064,8 +6392,8 @@ display_summary() {
     # The previous version was hardcoded to :5000 so any install with --port set
     # to a different value reported a false "not yet responding" warning even when
     # the backend was healthy.
-    if curl -sf --max-time 5 "http://127.0.0.1:${APP_PORT}/api/health" >/dev/null 2>&1; then
-        print_success "Backend health check: OK (http://127.0.0.1:${APP_PORT}/api/health)"
+    if backend_health_ok 5; then
+        print_success "Backend health check: OK ($(backend_scheme)://127.0.0.1:${APP_PORT}/api/health)"
     else
         print_warning "Backend not yet responding on port ${APP_PORT} — may still be starting up"
     fi
@@ -6076,14 +6404,16 @@ display_summary() {
     # is a belt-and-suspenders for installs that hit a transient error during
     # one of those steps. Surface the final pass/fail count so the operator
     # sees install health at a glance instead of having to manually invoke it.
-    if [[ -x "$INSTALL_DIR/tools/validate-install.sh" ]]; then
+    # The root-owned copy staged before the tree was handed to the service
+    # account (INS-10) — not $INSTALL_DIR/tools/validate-install.sh.
+    if [[ -n "$TRUSTED_SCRIPT_DIR" && -f "$TRUSTED_SCRIPT_DIR/validate-install.sh" ]]; then
         echo ""
         print_step "Install self-verification"
         local _vlog="$EXSIEM_TMPDIR/validate.log"
         # Pass EXSIEM_URL so the validator hits the configured port, not :5000.
         # Run with --fix so we auto-remediate before reporting.
-        if EXSIEM_URL="http://127.0.0.1:${APP_PORT}" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
-           bash "$INSTALL_DIR/tools/validate-install.sh" --fix > "$_vlog" 2>&1; then
+        if EXSIEM_URL="$(backend_scheme)://127.0.0.1:${APP_PORT}" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
+           bash "$TRUSTED_SCRIPT_DIR/validate-install.sh" --fix > "$_vlog" 2>&1; then
             local _passed
             _passed=$(grep -c "✓" "$_vlog" 2>/dev/null || true)
             [[ "$_passed" =~ ^[0-9]+$ ]] || _passed=0
@@ -6151,16 +6481,14 @@ LIMITS
 # ── PostgreSQL performance tuning ──────────────────────────────────────────────
 tune_postgresql() {
     print_step "PostgreSQL performance tuning"
-    local script_dir
-    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    local tune_script="$script_dir/scripts/pg-tune.sh"
-    if [[ ! -f "$tune_script" ]]; then
-        tune_script="$INSTALL_DIR/scripts/pg-tune.sh"
-    fi
-    if [[ -f "$tune_script" ]]; then
+    # Only the root-owned copy staged from the administrator's source tree
+    # (stage_trusted_root_scripts) — never $INSTALL_DIR/scripts/pg-tune.sh,
+    # which the service account can rewrite (INS-11).
+    local tune_script="${TRUSTED_SCRIPT_DIR:+$TRUSTED_SCRIPT_DIR/pg-tune.sh}"
+    if [[ -n "$tune_script" && -f "$tune_script" ]]; then
         bash "$tune_script" || print_warning "pg-tune.sh encountered a non-fatal error"
     else
-        print_warning "scripts/pg-tune.sh not found — skipping PostgreSQL tuning"
+        print_warning "No administrator-controlled scripts/pg-tune.sh to run as root — skipping PostgreSQL tuning (run it yourself from a trusted checkout: sudo bash scripts/pg-tune.sh)"
     fi
 }
 
@@ -6168,6 +6496,10 @@ tune_postgresql() {
 main() {
     # Parse arguments first (before logging banner, so --help exits cleanly)
     parse_args "$@"
+    if [[ "$NETWORK_OFFLINE" == "true" && "$FORCE_PULL" == "true" ]]; then
+        echo "ERROR: --offline and --pull contradict each other: --pull fetches from GitHub, --offline forbids any network use." >&2
+        exit 1
+    fi
 
     # Re-validate identifiers AFTER parsing: --db-name/--db-user override the
     # values validated at script start and then flow into SQL heredocs / psql -c
@@ -6192,6 +6524,15 @@ main() {
     # Deployment mode must be selected before installing packages so that
     # database-only nodes can skip Node.js entirely.
     select_deployment_mode
+
+    # Every mode-specific input — CLI or interactive — is validated in one place,
+    # and a remote database's credentials are resolved, while the host is still
+    # untouched (INS-01, INS-02).
+    resolve_mode_inputs
+
+    # Root runs two scripts from the source tree; stage root-owned copies of them
+    # now, from an administrator-controlled tree only (INS-10, INS-11).
+    stage_trusted_root_scripts
 
     # The service account is checked while the host is untouched (INS-24).
     if [[ "$DEPLOY_MODE" != "database" ]]; then
@@ -6218,7 +6559,13 @@ main() {
         install_nodejs
     fi
 
-    install_postgresql
+    # A remote database needs only the client here: no local server, no tuning,
+    # no local role or database (INS-01).
+    if db_is_remote; then
+        install_postgresql_client
+    else
+        install_postgresql
+    fi
 
     # Database mode: configure PostgreSQL, print summary, and exit — no Node.js app needed.
     if [[ "$DEPLOY_MODE" == "database" ]]; then
@@ -6227,10 +6574,14 @@ main() {
         exit 0
     fi
 
-    tune_postgresql
+    db_is_remote || tune_postgresql
     install_nginx
     create_system_user
-    setup_database
+    if db_is_remote; then
+        setup_remote_database
+    else
+        setup_database
+    fi
     setup_application
     setup_self_signed_tls
     create_env_config
