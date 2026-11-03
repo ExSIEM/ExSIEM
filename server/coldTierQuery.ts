@@ -102,6 +102,12 @@ export interface ColdSearchResult {
    */
   filesFailed?: number;
   /**
+   * NDJSON records skipped because they could not be parsed. An object holding
+   * any is ALSO counted in `filesFailed`/`remoteFilesFailed` (it was not fully
+   * read), so existing completeness checks mark the answer partial (OPS-04).
+   */
+  recordsMalformed?: number;
+  /**
    * Bytes transferred from object storage. Tracked separately from `bytesRead`
    * (which counts bytes fed to the decoders) so the staged tmp copy of a remote
    * object isn't counted twice.
@@ -291,6 +297,9 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
   // These used to be swallowed by a bare `continue`, so the result reported
   // fewer rows as if complete. Counted here and surfaced as `filesFailed`.
   let localFailed = 0;
+  // NDJSON records that could not be parsed (OPS-04). Each object holding one
+  // is also counted in filesFailed / remoteFilesFailed.
+  let recordsMalformed = 0;
   // One storage-service instance per query, created lazily on the first remote
   // ref — not one per object (each construction pulls in the storage layer).
   let remoteReader: any = null;
@@ -326,7 +335,11 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
     const encIvHex = (ref as any).encryptionIv as string | null | undefined;
     const encTagHex = (ref as any).encryptionAuthTag as string | null | undefined;
     if (encAlgo && (!encIvHex || !encTagHex)) {
-      clog.warn(`ref ${ref.id} marked encrypted but missing iv/auth_tag — skipping`);
+      // An eligible object we can never decrypt is an UNREADABLE object, not an
+      // empty one (OPS-03): count it in the tier it lives in, so the answer is
+      // marked incomplete instead of silently returning fewer rows.
+      clog.warn(`ref ${ref.id} marked encrypted but missing iv/auth_tag — NOT readable, results are incomplete`);
+      if (isRemote) remoteFailed++; else localFailed++;
       continue;
     }
 
@@ -379,8 +392,10 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
       // Path-traversal guard
       const baseResolved = path.resolve(basePath || COLD_EXPORT_DIR);
       if (!localPath.startsWith(baseResolved + path.sep) && localPath !== baseResolved) {
-        clog.warn(`skipping path-traversal candidate ${ref.objectKey}`);
-        continue;
+        // Refused for safety — and still an eligible object whose rows are not
+        // in this answer, so it is counted as unreadable (OPS-03).
+        clog.warn(`skipping path-traversal candidate ${ref.objectKey} — NOT read, results are incomplete`);
+        localFailed++; continue;
       }
       // A ref that points at a local blob which is no longer on disk (lost to a
       // disk failure, an out-of-band delete, or a botched restore) is a FAILED
@@ -516,6 +531,18 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
           // read). Gate on the gzip magic bytes: magic present but decompress fails =
           // corrupt → surface loudly and skip, not silently empty.
           const isGz = raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b;
+          // The declared codec decides, not the bytes alone (OPS-04): an object
+          // whose reference says gzip (or whose key says .gz) but whose leading
+          // magic was damaged used to fall into the plain-text branch and come
+          // back empty with no failure. Plain NDJSON stays supported where the
+          // reference says so ("none") or for legacy refs that declare nothing
+          // gzip-specific.
+          const declaredGzip = ref.compressionFormat === "gzip" || /\.gz$/i.test(String(ref.objectKey ?? ""));
+          if (declaredGzip && !isGz) {
+            clog.error(`cold object ${ref.objectKey ?? unit.readPath} is declared gzip but lacks the gzip magic (damaged header) — NOT read, results may be incomplete`);
+            if (refIsRemote) remoteFailed++; else localFailed++;
+            continue;
+          }
           if (isGz) {
             try { txt = (await gunzipAsync(raw)).toString("utf-8"); }
             catch (gzErr: any) {
@@ -529,8 +556,17 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
             txt = raw.toString("utf-8"); // legitimately plain (un-gzipped) NDJSON
           }
           const linesToTake = limit - rows.length;
-          const matched = scanNdjson(txt, input, linesToTake);
+          const scan = { malformed: 0 };
+          const matched = scanNdjson(txt, input, linesToTake, scan);
           rows.push(...matched);
+          if (scan.malformed > 0) {
+            // A record that cannot be parsed may be a matching row we cannot
+            // see. The readable rows are kept, but the object counts as not
+            // fully read so the answer is marked incomplete (OPS-04).
+            recordsMalformed += scan.malformed;
+            clog.warn(`cold object ${ref.objectKey ?? unit.readPath}: ${scan.malformed} malformed NDJSON record(s) skipped — results may be incomplete`);
+            if (refIsRemote) remoteFailed++; else localFailed++;
+          }
         } catch (err: any) {
           clog.warn(`ndjson read failed for ${unit.readPath}: ${err?.message ?? String(err)} — results may be incomplete`);
           if (refIsRemote) remoteFailed++; else localFailed++;
@@ -563,6 +599,7 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
     remoteFilesFetched: remoteFetched,
     remoteFilesFailed: remoteFailed,
     filesFailed: localFailed,
+    recordsMalformed,
     remoteBytesFetched,
     remoteTruncated: remoteSkippedOverCap > 0,
     filesTruncated,
@@ -679,7 +716,7 @@ async function resolveBucketBasePath(bucketId: string | null): Promise<string | 
   return (await resolveBucketRow(bucketId))?.basePath ?? null;
 }
 
-function scanNdjson(text: string, q: ColdSearchInput, max: number): ColdRow[] {
+export function scanNdjson(text: string, q: ColdSearchInput, max: number, stats?: { malformed: number }): ColdRow[] {
   const startMs = q.startTime ? new Date(q.startTime).getTime() : -Infinity;
   const endMs = q.endTime ? new Date(q.endTime).getTime() : Infinity;
   const needle = q.textContains?.toLowerCase();
@@ -697,8 +734,10 @@ function scanNdjson(text: string, q: ColdSearchInput, max: number): ColdRow[] {
     const line = j === -1 ? text.slice(i) : text.slice(i, j);
     i = j === -1 ? text.length : j + 1;
     if (!line) continue;
+    if (!line.trim()) continue;
     let row: any;
-    try { row = JSON.parse(line); } catch { continue; }
+    try { row = JSON.parse(line); } catch { if (stats) stats.malformed++; continue; }
+    if (row === null || typeof row !== "object" || Array.isArray(row)) { if (stats) stats.malformed++; continue; }
 
     if (row.timestamp) {
       const t = new Date(row.timestamp).getTime();
