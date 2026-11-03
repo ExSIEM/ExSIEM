@@ -4206,7 +4206,7 @@ Description=ExSIEM self-update (root helper, triggered by exsiem-update.path)
 Type=oneshot
 ExecStartPre=/bin/rm -f /var/lib/exsiem/update.request
 # The helper's own status is the unit's status (INS-14): the wrapper used to
-# end in `echo`, so a failed update was a successful unit.
+# end in \`echo\`, so a failed update was a successful unit.
 # ($$ is systemd's escape for a literal $.)
 ExecStart=/bin/bash -c '/usr/local/bin/exsiem-update; rc=\$\$?; echo "[UPDATE] EXIT \$\$rc"; exit \$\$rc'
 StandardOutput=append:/var/log/exsiem-installer/update.log

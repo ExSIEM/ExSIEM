@@ -1,0 +1,92 @@
+{
+  "_comment": "ExSIEM — ShellCheck 0.9.0 info/style notes per shipped shell script and code (Assessment 110 leftover). Only shrinks: tests/shellcheck-backlog-only-shrinks.test.ts fails on any increase, and on a decrease until --write lowers it.",
+  "counts": {
+    "art-runner/linux-atomics.sh": {
+      "SC2002": 2,
+      "SC2126": 1,
+      "SC2012": 1
+    },
+    "full-setup.sh": {
+      "SC2001": 2
+    },
+    "full_e2e_test.sh": {
+      "SC2317": 9,
+      "SC2002": 1
+    },
+    "install.sh": {
+      "SC2015": 8,
+      "SC2013": 1,
+      "SC2012": 1,
+      "SC2016": 1
+    },
+    "installer_test.sh": {
+      "SC2016": 8
+    },
+    "multi_node_test.sh": {
+      "SC2015": 1
+    },
+    "scripts/pg-tune.sh": {
+      "SC2012": 1
+    },
+    "tests/cert-helper-output-dir-not-service-writable.test.sh": {
+      "SC2016": 6
+    },
+    "tests/exsiem-update-runs-npm-in-the-install-dir.test.sh": {
+      "SC2016": 2,
+      "SC2015": 2
+    },
+    "tests/installer-lifecycle-safety.test.sh": {
+      "SC2016": 33,
+      "SC1091": 2,
+      "SC2317": 3
+    },
+    "tests/installer-os-detection.test.sh": {
+      "SC2181": 5,
+      "SC2016": 2
+    },
+    "tests/installer-source.test.sh": {
+      "SC2015": 11
+    },
+    "tests/installer-timescaledb.test.sh": {
+      "SC2016": 3,
+      "SC2030": 1,
+      "SC2031": 3
+    },
+    "tests/uninstall-teardown-safety.test.sh": {
+      "SC2016": 35
+    },
+    "tests/uninstaller-safety.test.sh": {
+      "SC2015": 1,
+      "SC2016": 1
+    },
+    "tests/update-helper-script-integrity-guard.test.sh": {
+      "SC2016": 8,
+      "SC2015": 4
+    },
+    "tests/update-rollback-lifecycle.test.sh": {
+      "SC2016": 16
+    },
+    "tests/update-rollback-root-state.test.sh": {
+      "SC2016": 8,
+      "SC2015": 1,
+      "SC2317": 2
+    },
+    "tests/validate-install-db-resolution.test.sh": {
+      "SC2015": 6
+    },
+    "tools/fetch-agent-msi.sh": {
+      "SC2015": 3
+    },
+    "tools/sandbox-postgres.sh": {
+      "SC2012": 1,
+      "SC2015": 1
+    },
+    "tools/validate-install.sh": {
+      "SC2015": 16
+    },
+    "uninstall.sh": {
+      "SC2015": 2,
+      "SC2012": 1
+    }
+  }
+}

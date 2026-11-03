@@ -759,7 +759,7 @@ stop_pm2() {
         # Re-save the dump WITHOUT our apps, so a reboot restores everything
         # else this daemon managed and nothing of ExSIEM's.
         sudo -u "$u" -H pm2 save --force >/dev/null 2>&1 || true
-        print_info "Removed ExSIEM app(s) from ${u}'s PM2 (ids: $(echo $ids))"
+        print_info "Removed ExSIEM app(s) from ${u}'s PM2 (ids: ${ids//$'\n'/ })"
     done
 
     # The dedicated service account's own PM2 daemon and boot unit exist only
