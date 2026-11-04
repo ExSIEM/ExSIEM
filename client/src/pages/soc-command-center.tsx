@@ -3,6 +3,7 @@ import { ThreatWorldMap } from "@/components/ThreatWorldMap";
 import { RoleGuard } from "@/components/RoleGuard";
 import { ExecutiveReportButton } from "@/components/ExecutiveReportButton";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { apiJson } from "@/lib/queryClient";
 import { slaChipFor } from "@/lib/slaRemaining";
 import { useLocation } from "wouter";
 import {
@@ -47,6 +48,9 @@ import {
   Users,
   BarChart2,
   Globe,
+  Server,
+  UserX,
+  Loader2,
 } from "lucide-react";
 
 // ─── TypeScript Interfaces ────────────────────────────────────────────────────
@@ -323,6 +327,34 @@ export default function SocCommandCenter() {
   // "active" this page uses, for the tile, the Priority Queue and the workload
   // strip alike. The tile used to show `byStatus.open` (status open only)
   // under a subtitle counting open + investigating criticals.
+  // Response posture: what automation is doing right now and what it has done.
+  // /api/soar/metrics is the run rollup (running, total, success rate); recent
+  // soar_actions give the containment verbs taken in the last 24h.
+  const { data: soarMetrics } = useQuery<{
+    totalPlaybooks: number; totalExecutions: number; successfulExecutions: number;
+    failedExecutions: number; runningExecutions: number; successRate: number;
+  }>({ queryKey: ["/api/soar/metrics"], refetchInterval: 30_000 });
+  const { data: soarActions = [] } = useQuery<Array<{ actionType: string; status: string; createdAt: string; target: string; playbookName: string | null }>>({
+    queryKey: ["/api/soar/actions", "posture"],
+    queryFn: () => apiJson("/api/soar/actions?limit=200"),
+    refetchInterval: 30_000,
+  });
+
+  const posture = useMemo(() => {
+    const since = Date.now() - 24 * 3600 * 1000;
+    const recent = soarActions.filter((a) => { const t = new Date(a.createdAt).getTime(); return Number.isFinite(t) && t >= since; });
+    const done = (a: { status: string }) => a.status === "success" || a.status === "completed";
+    const countVerb = (verb: string) => { const v = recent.filter((a) => a.actionType === verb); return { total: v.length, done: v.filter(done).length }; };
+    return {
+      last24: recent.length,
+      contained: recent.filter(done).length,
+      failed: recent.filter((a) => a.status === "failed").length,
+      isolate: countVerb("isolate_host"),
+      block: countVerb("block_ip"),
+      disable: countVerb("disable_user"),
+    };
+  }, [soarActions]);
+
   const { data: offenseCounts } = useQuery<{
     open?: number;
     activeBySeverity?: { critical: number; high: number };
@@ -718,6 +750,59 @@ export default function SocCommandCenter() {
 
           {/* Right column — 40% = 2/5 */}
           <div className="lg:col-span-2 space-y-5">
+
+            {/* Response posture — what automation is doing now and what it did in the last 24h */}
+            <Card className="border border-border" data-testid="response-posture-tile">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                  <Zap className="h-4 w-4 text-purple-500" />
+                  Response Posture
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="grid grid-cols-3 gap-3 text-center">
+                  <div>
+                    <div className="text-2xl font-bold flex items-center justify-center gap-1" data-testid="posture-running">
+                      {(soarMetrics?.runningExecutions ?? 0) > 0 && <Loader2 className="h-4 w-4 animate-spin text-purple-500" />}
+                      {soarMetrics?.runningExecutions ?? 0}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">Playbooks running</div>
+                  </div>
+                  <div>
+                    <div className="text-2xl font-bold text-green-600 dark:text-green-400" data-testid="posture-contained">{posture.contained}</div>
+                    <div className="text-[11px] text-muted-foreground">Contained (24h)</div>
+                  </div>
+                  <div>
+                    <div className="text-2xl font-bold" data-testid="posture-success-rate">{soarMetrics?.successRate ?? 0}%</div>
+                    <div className="text-[11px] text-muted-foreground">Success rate</div>
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <p className="text-[11px] text-muted-foreground font-medium">Actions in the last 24h</p>
+                  {([["Hosts isolated", Server, posture.isolate, "text-orange-500"], ["IPs blocked", Shield, posture.block, "text-red-500"], ["Users disabled", UserX, posture.disable, "text-purple-500"]] as const).map(([label, Icon, v, color]) => (
+                    <div key={label} className="flex items-center gap-2 text-sm">
+                      <Icon className={`h-3.5 w-3.5 ${color}`} />
+                      <span className="text-muted-foreground">{label}</span>
+                      <span className="ml-auto font-medium" data-testid={`posture-verb-${label.split(" ")[0].toLowerCase()}`}>
+                        {v.done}{v.total > v.done ? <span className="text-muted-foreground font-normal"> / {v.total} tried</span> : null}
+                      </span>
+                    </div>
+                  ))}
+                  {posture.last24 === 0 && (
+                    <p className="text-xs text-muted-foreground italic">No containment actions in the last 24 hours.</p>
+                  )}
+                </div>
+                {posture.failed > 0 && (
+                  <div className="flex items-center gap-2 text-xs text-red-500" data-testid="posture-failed">
+                    <AlertCircle className="h-3.5 w-3.5" />
+                    {posture.failed} action{posture.failed === 1 ? "" : "s"} did not carry out — an effector may be missing.
+                  </div>
+                )}
+                <Button variant="ghost" size="sm" className="w-full text-xs h-7" onClick={() => setLocation("/soar-playbooks")} data-testid="posture-open-soar">
+                  Open SOAR <ChevronRight className="h-3 w-3 ml-1" />
+                </Button>
+              </CardContent>
+            </Card>
 
             {/* Breach Likelihood Gauges */}
             <Card className="border border-border">

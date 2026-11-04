@@ -25,12 +25,16 @@ import {
   AlertCircle,
   Loader2,
   UserPlus,
-  ListChecks
+  ListChecks,
+  ShieldAlert,
+  ChevronDown
 } from "lucide-react";
 import { Link, useSearch, useLocation } from "wouter";
 import { useQueueCursor } from "@/hooks/use-queue-cursor";
 import { useAuth } from "@/hooks/useAuth";
 import { ShortcutsDialog, type Shortcut } from "@/components/ShortcutsDialog";
+import { SoarActionsPanel } from "@/components/SoarActionsPanel";
+import { OffenseKillChain } from "@/components/OffenseKillChain";
 import { decodeQueueState, encodeQueueState, syncQueueUrl, OFFENSE_QUEUE_SPEC } from "@/lib/queueUrlState";
 import { quickActionParam } from "@/lib/quickActions";
 import SIEMNavigation from "@/components/SIEMNavigation";
@@ -111,6 +115,11 @@ export default function OffensesPage() {
   // detector had to be worked one row at a time, or not at all, which is how a
   // queue stops being a queue.
   const [selectedOffenseIds, setSelectedOffenseIds] = useState<Set<string>>(new Set());
+  // One row's inline response panel at a time: Respond mounts SoarActionsPanel +
+  // the kill chain for that offense, so an analyst contains and sees the attack
+  // progression from the queue without opening the detail page. Single-open so a
+  // kill chain is fetched only when its row is opened, never for the whole page.
+  const [respondId, setRespondId] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -815,6 +824,23 @@ export default function OffensesPage() {
                              offense.status === "investigating" ? <CheckCircle className="h-3 w-3" /> :
                              <AlertCircle className="h-3 w-3" />}
                           </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="text-xs px-2 gap-1"
+                            aria-expanded={respondId === offense.id}
+                            aria-label={`Respond to ${offense.title}`}
+                            title="Contain from the queue: SOAR actions and the attack progression, without leaving this page"
+                            data-testid={`button-respond-${offense.id}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setRespondId((cur) => (cur === offense.id ? null : offense.id));
+                            }}
+                          >
+                            <ShieldAlert className="h-3 w-3" />
+                            Respond
+                            <ChevronDown className={`h-3 w-3 transition-transform ${respondId === offense.id ? "rotate-180" : ""}`} />
+                          </Button>
                           <Link href={`/offenses/${offense.id}`}>
                             <Button
                               variant="default"
@@ -828,6 +854,17 @@ export default function OffensesPage() {
                         </div>
                       </div>
                     </div>
+
+                    {respondId === offense.id && (
+                      <div
+                        className="mt-4 pt-4 border-t space-y-4"
+                        onClick={(e) => e.stopPropagation()}
+                        data-testid={`respond-panel-${offense.id}`}
+                      >
+                        <OffenseKillChain offenseId={offense.id} />
+                        <SoarActionsPanel offenseId={offense.id} />
+                      </div>
+                    )}
                   </div>
                 ))}
               

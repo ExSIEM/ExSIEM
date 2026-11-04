@@ -9,6 +9,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiRequest } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import AttackPathGraph from "@/components/AttackPathGraph";
+import { SoarActionsPanel } from "@/components/SoarActionsPanel";
 import { 
   GitBranch, 
   AlertTriangle,
@@ -287,6 +288,15 @@ export default function AttackPathPage() {
                   </div>
                 </div>
               )}
+              {/* Contain this node without leaving the graph. Block IP and Isolate
+                  Host start from the node's own address; the action is attributed
+                  to the offense whose path this is, so it lands in its history. */}
+              <div className="mt-4" data-testid="attack-path-node-actions">
+                <SoarActionsPanel
+                  offenseId={selectedOffense || undefined}
+                  sourceIp={selectedNode.ipAddress || selectedNode.hostname || null}
+                />
+              </div>
             </CardContent>
           </Card>
         )}
