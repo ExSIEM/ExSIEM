@@ -38,14 +38,37 @@
  *   node tools/comment-only-assertions.mjs --list       # print that set and exit
  *   node tools/comment-only-assertions.mjs --files x.test.ts --json out.json
  *   node tools/comment-only-assertions.mjs --keep       # keep the scratch tree
+ *   node tools/comment-only-assertions.mjs --jobs 1     # one child at a time (COMMENT_SCAN_JOBS)
+ *
+ * TIME. Each requested file is run twice (working tree, stripped copy), and the
+ * two big suites dominate: parser-universe and security-regression are 70–125 s
+ * a run on a 2-CPU host, every other file 1–7 s. One after the other that was
+ * 385–480 s, past the 420 s an assessment gives a single gate, and it timed out
+ * with no verdict. The runs are independent processes in two different trees,
+ * so they go through a pool (--jobs / COMMENT_SCAN_JOBS, default: the CPUs),
+ * slowest first, and the report is printed in request order once every run is
+ * in. The working-tree runs start before the stripping, which they do not need.
+ *
+ * MEMORY, and why the verdict is still the serial one. security-regression's
+ * live heap is under 2 GB, but with Node's default limit (8 GB on an 8 GB host)
+ * it lazily grows to 4–5 GB resident — two such runs side by side were killed by
+ * the OOM killer. So when more than one runs at a time, each child gets a heap
+ * limit (COMMENT_SCAN_CHILD_HEAP_MB, default 2560: it forces GC, it does not
+ * shrink what a test needs), and a new child starts only while that much memory
+ * is free — host or cgroup, whichever is tighter (tools/lib/memory-headroom.mjs). A limit can only make a run fail or crash, never make a failing
+ * assertion pass, so anything that is not a clean zero — a crash in either run,
+ * a pre-existing failure at HEAD, a behaviour claim, a worse verdict — is run
+ * AGAIN, both trees, one at a time, with no limit: exactly the serial scan.
+ * What is reported for that file is the re-run. --jobs 1 is the serial scan.
  */
 import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, mkdtempSync, mkdirSync, copyFileSync, rmSync, symlinkSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { tmpdir } from "node:os";
+import { tmpdir, availableParallelism } from "node:os";
 import { strip } from "./strip-comments.mjs";
+import { memoryHeadroom } from "./lib/memory-headroom.mjs";
 import esbuild from "esbuild";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -114,52 +137,61 @@ for (const rel of tracked) {
 symlinkSync(join(ROOT, "node_modules"), join(scratch, "node_modules"));
 console.log(`[comment-scan] mirrored ${tracked.length} working-tree file(s) into the scratch copy`);
 
-// ── 2 + 3. strip, verified file by file ─────────────────────────────────────
-const sources = [];
-const walk = (d) => { for (const e of readdirSync(join(scratch, d))) {
-  const rel = `${d}/${e}`;
-  if (statSync(join(scratch, rel)).isDirectory()) walk(rel);
-  else if (/\.(ts|tsx)$/.test(e) && !/\.d\.ts$/.test(e)) sources.push(rel); } };
-for (const r of SOURCE_ROOTS) if (existsSync(join(scratch, r))) walk(r);
-
-let stripped = 0, blanked = 0; const uncovered = [];
-for (const rel of sources) {
-  const p = join(scratch, rel);
-  const src = readFileSync(p, "utf8");
-  const out = strip(src);
-  if (out === src) continue;
-  // PROOF that only comments went: transpile both with minifyWhitespace, which
-  // discards comments and normalises spacing, and require byte-identical
-  // output. Anything the stripper touched beyond a comment survives into that
-  // output and fails the file.
-  //
-  // minifyWhitespace, NOT a plain transform: esbuild's transform KEEPS comments
-  // (checked — server/auth.ts round-trips with its `// connect-pg-simple
-  // expects seconds` intact), so a plain comparison marks every commented file
-  // as broken. It reported 327 of 650 that way before this was corrected.
-  const loader = rel.endsWith("tsx") ? "tsx" : "ts";
-  const opt = { loader, minifyWhitespace: true };
-  let before, after;
-  try { before = esbuild.transformSync(src, opt).code; }
-  catch (e) { uncovered.push([rel, `original does not transpile: ${e.errors?.[0]?.text ?? e.message}`]); continue; }
-  try { after = esbuild.transformSync(out, opt).code; }
-  catch (e) { uncovered.push([rel, `does not parse after stripping: ${e.errors?.[0]?.text ?? e.message}`]); continue; }
-  if (before !== after) { uncovered.push([rel, "transpiled output changed — the stripper removed more than comments"]); continue; }
-  stripped++; blanked += src.length - out.length;
-  writeFileSync(p, out);
-}
-console.log(`[comment-scan] stripped ${stripped}/${sources.length} source file(s), ${blanked} comment chars removed`);
-if (uncovered.length) {
-  console.log(`[comment-scan] ${uncovered.length} file(s) NOT stripped — assertions against them are NOT covered by this run:`);
-  for (const [f, why] of uncovered) console.log(`[comment-scan]   ${f}: ${why}`);
-}
-
-// ── 4. run both trees and diff the failures ─────────────────────────────────
+// ── the child runs: a bounded pool ──────────────────────────────────────────
+// Defined before the stripping so the working-tree runs (which read ROOT, not
+// the scratch copy) are already going while the main thread strips.
 // auth.ts rejects a short or low-entropy secret, so generate a real one rather
 // than letting every auth-touching import fail for an avoidable reason.
 const env = { ...process.env, SESSION_SECRET: process.env.SESSION_SECRET || randomBytes(48).toString("hex") };
 const TIMEOUT = parseInt(flag("--timeout", "1800000"), 10) || 1_800_000;
+const JOBS = Math.max(1, parseInt(flag("--jobs", process.env.COMMENT_SCAN_JOBS ?? ""), 10) || availableParallelism());
+const CHILD_HEAP_MB = parseInt(process.env.COMMENT_SCAN_CHILD_HEAP_MB ?? "", 10) || 2560;
+/** A child may start beside others only while its heap limit plus headroom is free. */
+const ADMIT_BYTES = (CHILD_HEAP_MB + 512) * 1024 * 1024;
+const MAX_OUTPUT = 256 * 1024 * 1024;
+/** The environment for a pooled (parallel) child: the same, plus the heap limit. */
+const capped = (e) => JOBS > 1
+  ? { ...e, NODE_OPTIONS: `${e.NODE_OPTIONS ? e.NODE_OPTIONS + " " : ""}--max-old-space-size=${CHILD_HEAP_MB}` }
+  : e;
 
+/** spawnSync's contract (status, stdout, stderr; status null on a kill), without blocking the pool. */
+function runChild(cwd, file, childEnv) {
+  return new Promise((resolve) => {
+    const child = spawn("npx", ["tsx", join("tests", file)], { cwd, env: childEnv, stdio: ["ignore", "pipe", "pipe"] });
+    const out = [], err = []; let size = 0, killedFor = null;
+    const take = (bucket) => (chunk) => {
+      size += chunk.length;
+      if (size > MAX_OUTPUT && !killedFor) { killedFor = "maxBuffer"; child.kill("SIGTERM"); return; }
+      bucket.push(chunk);
+    };
+    child.stdout.on("data", take(out));
+    child.stderr.on("data", take(err));
+    const timer = setTimeout(() => { killedFor = "timeout"; child.kill("SIGTERM"); }, TIMEOUT);
+    const done = (status) => {
+      clearTimeout(timer);
+      resolve({ status: killedFor ? null : status, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") });
+    };
+    child.on("error", () => done(null));
+    child.on("close", (code) => done(code));
+  });
+}
+
+let running = 0; const waiting = [];
+/** Run fn when a slot is free. Heavier work is queued with a higher weight and starts first. */
+function pooled(weight, fn) {
+  return new Promise((resolve, reject) => {
+    waiting.push({ weight, go: () => { running++; fn().then(resolve, reject).finally(() => { running--; next(); }); } });
+    waiting.sort((a, b) => b.weight - a.weight);
+    next();
+  });
+}
+function next() {
+  while (waiting.length && (running === 0 || (running < JOBS && memoryHeadroom() >= ADMIT_BYTES))) waiting.shift().go();
+}
+/** Bytes of the test file — a proxy for its run time that orders the big suites first. */
+const weightOf = (f) => { try { return statSync(join(ROOT, "tests", f)).size; } catch { return 0; } };
+
+// ── 4. run both trees and diff the failures ─────────────────────────────────
 /** `… 27 passed, 1 failed` — a run's own verdict, whatever name precedes it. */
 const SUMMARY_LINE = /\b(\d+)\s+passed,\s*(\d+)\s+failed\b/;
 /** The LAST verdict a run printed, or null when it printed none. */
@@ -196,15 +228,16 @@ const retryEnv = { ...env, DATABASE_URL: IMPORT_ONLY_DB_URL };
 const neededDbUrl = new Set();
 
 /** Failure messages a run reported, as a Set. Tests print "  ❌ msg", "✗ FAIL: msg" or "  FAIL msg". */
-function failuresOf(cwd, file) {
-  let r = spawnSync("npx", ["tsx", join("tests", file)], { cwd, env, encoding: "utf8", timeout: TIMEOUT, maxBuffer: 256 * 1024 * 1024 });
+async function failuresOf(cwd, file, pooledRun = true) {
+  const base = pooledRun ? capped(env) : env;
+  let r = await runChild(cwd, file, base);
   // Without this, a direct CLI run recorded security-regression.test.ts as
   // "crashes at HEAD" and measured nothing — while the gate that calls this
   // tool measured it fine, because IT supplies the dummy. Two ways to run the
   // same scan that disagree about whether the biggest suite is measurable.
   if (r.status !== 0 && NEEDS_DB_URL.test(`${r.stdout ?? ""}${r.stderr ?? ""}`) && !process.env.DATABASE_URL) {
     neededDbUrl.add(file);
-    r = spawnSync("npx", ["tsx", join("tests", file)], { cwd, env: retryEnv, encoding: "utf8", timeout: TIMEOUT, maxBuffer: 256 * 1024 * 1024 });
+    r = await runChild(cwd, file, pooledRun ? capped(retryEnv) : retryEnv);
   }
   const text = `${r.stdout ?? ""}${r.stderr ?? ""}`;
   const msgs = new Set();
@@ -263,6 +296,82 @@ const TREE_SENSITIVE = new Map([
   ["route-scope-ratchet.test.ts", "compares an allowlist against the tree it is scanning; the stripped copy is a different tree"],
 ]);
 
+// The working-tree runs need nothing from the stripped copy, so they start now
+// and run while the main thread strips. Each file's stripped run is queued as
+// soon as the stripped copy exists. Every run is started whatever the other one
+// does (a crash at HEAD is rare, and waiting for it would serialise the pair);
+// what is REPORTED is decided below exactly as the serial loop decided it.
+const measuredFiles = files.filter((f) => !TREE_SENSITIVE.has(f));
+const baseRuns = new Map(measuredFiles.map((f) => [f, pooled(weightOf(f), () => failuresOf(ROOT, f))]));
+
+// ── 2 + 3. strip, verified file by file ─────────────────────────────────────
+const sources = [];
+const walk = (d) => { for (const e of readdirSync(join(scratch, d))) {
+  const rel = `${d}/${e}`;
+  if (statSync(join(scratch, rel)).isDirectory()) walk(rel);
+  else if (/\.(ts|tsx)$/.test(e) && !/\.d\.ts$/.test(e)) sources.push(rel); } };
+for (const r of SOURCE_ROOTS) if (existsSync(join(scratch, r))) walk(r);
+
+let stripped = 0, blanked = 0; const uncovered = [];
+for (const rel of sources) {
+  const p = join(scratch, rel);
+  const src = readFileSync(p, "utf8");
+  const out = strip(src);
+  if (out === src) continue;
+  // PROOF that only comments went: transpile both with minifyWhitespace, which
+  // discards comments and normalises spacing, and require byte-identical
+  // output. Anything the stripper touched beyond a comment survives into that
+  // output and fails the file.
+  //
+  // minifyWhitespace, NOT a plain transform: esbuild's transform KEEPS comments
+  // (checked — server/auth.ts round-trips with its `// connect-pg-simple
+  // expects seconds` intact), so a plain comparison marks every commented file
+  // as broken. It reported 327 of 650 that way before this was corrected.
+  const loader = rel.endsWith("tsx") ? "tsx" : "ts";
+  const opt = { loader, minifyWhitespace: true };
+  let before, after;
+  try { before = esbuild.transformSync(src, opt).code; }
+  catch (e) { uncovered.push([rel, `original does not transpile: ${e.errors?.[0]?.text ?? e.message}`]); continue; }
+  try { after = esbuild.transformSync(out, opt).code; }
+  catch (e) { uncovered.push([rel, `does not parse after stripping: ${e.errors?.[0]?.text ?? e.message}`]); continue; }
+  if (before !== after) { uncovered.push([rel, "transpiled output changed — the stripper removed more than comments"]); continue; }
+  stripped++; blanked += src.length - out.length;
+  writeFileSync(p, out);
+}
+console.log(`[comment-scan] stripped ${stripped}/${sources.length} source file(s), ${blanked} comment chars removed`);
+if (uncovered.length) {
+  console.log(`[comment-scan] ${uncovered.length} file(s) NOT stripped — assertions against them are NOT covered by this run:`);
+  for (const [f, why] of uncovered) console.log(`[comment-scan]   ${f}: ${why}`);
+}
+
+
+const cutRuns = new Map(measuredFiles.map((f) => [f, pooled(weightOf(f), () => failuresOf(scratch, f))]));
+console.log(`[comment-scan] running ${measuredFiles.length * 2} test run(s), ${JOBS} at a time`);
+const baseOf = new Map(), cutOf = new Map();
+for (const f of measuredFiles) { baseOf.set(f, await baseRuns.get(f)); cutOf.set(f, await cutRuns.get(f)); }
+
+// Anything but a clean zero is measured again exactly as the serial scan
+// measured it: both trees, one run at a time, no heap limit (see MEMORY above).
+if (JOBS > 1) {
+  // "Did not finish" counts as not clean: a run the heap limit stops after it
+  // has printed some failures is not `crashed` by the definition below, and its
+  // list is short (measured: security-regression's stripped run ended 3
+  // documentation gates early under a limit).
+  const unfinished = (r) => r.code === null || r.code >= 128 || !r.verdict ||
+    /heap out of memory|Allocation failed/i.test(r.tail);
+  const recheck = measuredFiles.filter((f) => {
+    const b = baseOf.get(f), c = cutOf.get(f);
+    return b.crashed || c.crashed || unfinished(b) || unfinished(c) || b.msgs.size > 0 ||
+      [...c.msgs].some((m) => !DOC_GATE.test(m)) ||
+      Boolean(b.verdict && c.verdict && c.verdict.failed > b.verdict.failed);
+  });
+  for (const f of recheck) {
+    console.log(`[comment-scan] re-running ${f} alone, without a heap limit, before reporting it`);
+    baseOf.set(f, await failuresOf(ROOT, f, false));
+    cutOf.set(f, await failuresOf(scratch, f, false));
+  }
+}
+
 const report = [];
 const unmeasured = [];
 for (const f of files) {
@@ -271,13 +380,13 @@ for (const f of files) {
     console.log(`NOT COVERED  ${f} — ${TREE_SENSITIVE.get(f)}`);
     continue;
   }
-  const base = failuresOf(ROOT, f);
+  const base = baseOf.get(f);
   if (base.crashed) {
     unmeasured.push({ file: f, why: `crashes at HEAD (exit ${base.code}) before any comparison`, tail: base.tail.split("\n").slice(-8).join("\n") });
     console.log(`UNMEASURED  ${f} — crashes at HEAD (exit ${base.code}); NOTHING was compared:\n${base.tail.split("\n").slice(-6).join("\n")}`);
     continue;
   }
-  const cut = failuresOf(scratch, f);
+  const cut = cutOf.get(f);
   if (cut.crashed) {
     unmeasured.push({ file: f, why: `crashes with comments stripped (exit ${cut.code})`, tail: cut.tail.split("\n").slice(-8).join("\n") });
     console.log(`UNMEASURED  ${f} — crashed with comments stripped (exit ${cut.code}); NOTHING was compared:\n${cut.tail.split("\n").slice(-6).join("\n")}`);

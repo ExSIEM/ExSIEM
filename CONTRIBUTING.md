@@ -227,6 +227,15 @@ degraded and is relinted in halves; if it agrees, the drop is a real fix and
 cost one tiny lint. A single file that still loses is a tool failure — raise
 `LINT_RATCHET_HEAP_MB` — not a lint result.
 
+**Why the batches run side by side.** A batch's cost is the TypeScript program
+the project service builds before the first rule runs (profiled: 15 of a
+chunk's ~25 s), so forty batches one after another were 512 s on a CI runner and
+timed out under an assessment's 420 s budget with no verdict. The batches are
+independent processes over fixed file lists, so they run `LINT_RATCHET_JOBS` at
+a time (default: the CPUs, capped at one per 2.5 GB of available memory — host or cgroup, whichever is tighter) and are
+joined in batch order — the same files, the same single process per batch, the
+same JSON. A batch the kernel kills for memory is relinted once, one at a time.
+
 A planted sentinel file was tried first and does not work, which is worth
 knowing before anyone tries it again: eslint's project service assigns each file
 to its nearest `tsconfig.json`, so a fixture under `tests/` lives in the tests
@@ -319,7 +328,9 @@ in both trees and prints every assertion that flips. Files it cannot prove it
 handled are reported as NOT COVERED rather than assumed clean.
 `tests/comment-only-assertions.test.ts` holds the result to a ratchet in
 `tests/fixtures/comment-only-assertions-baseline.json`, and runs as its own CI
-job because two full runs per baselined file is minutes, not seconds. The number
+job because two full runs per baselined file is minutes, not seconds — run
+`--jobs N` (or `COMMENT_SCAN_JOBS`) at a time, slowest first, and reported in
+request order, so the parallel run prints what a serial one would. The number
 may go down, never up. Only the files named there have been measured — 645 test
 files read product source, so the rest is unknown rather than zero. A file
 listed at **0** is measured clean and pinned there: gaining one fails the gate.

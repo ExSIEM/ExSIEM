@@ -33,6 +33,8 @@
  *   LINT_RATCHET_CHUNK=60 node tools/lint-ratchet.mjs  # files per eslint process to START with; a
  *                                                # chunk that comes back under-counted is relinted
  *                                                # in halves until it does not (see lintChecked)
+ *   LINT_RATCHET_JOBS=1 node tools/lint-ratchet.mjs   # eslint processes at once (default: CPUs,
+ *                                                # capped at one per ~3 GB of RAM) — see "TIME" below
  *   node tools/lint-ratchet.mjs --from-json FILE # compare a saved eslint json instead of running
  *                                                # eslint (tests/lint-ratchet.test.ts proves the
  *                                                # comparison goes red with it)
@@ -40,13 +42,29 @@
  * Exit codes: 0 clean, 1 new violations (or eslint errors in --changed),
  * 2 eslint itself failed (config error, crash).
  *
+ * TIME. What a chunk costs is not its files: it is the TypeScript program the
+ * project service builds before the first rule runs. Profiled: a chunk of 8 test
+ * files takes 24 s, 15 of them in openClientFile → createProgram parsing the
+ * whole project, 2 in the rules; a chunk of 60 takes 30 s. Forty chunks paid
+ * that one after the other — 512 s on a CI runner, and past the 420 s an
+ * assessment gives one gate, which timed out with no verdict at all.
+ *
+ * The chunks are independent processes over fixed, disjoint file lists, so they
+ * run through a pool of LINT_RATCHET_JOBS processes and their results are
+ * joined in chunk order. Nothing about a chunk changes — same files, same
+ * boundaries, one process, eslint's own --concurrency still off — so the JSON,
+ * the tally and the verdict are what the serial loop produced; only the wall
+ * clock is shorter. The narrowing below goes through the same pool: a slot is
+ * held only while an eslint process runs, never while waiting on another.
+ *
  * #StumpIndustriesLLC;)
  */
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-import { tmpdir } from "node:os";
+import { spawn, spawnSync } from "node:child_process";
+import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { memoryHeadroom } from "./lib/memory-headroom.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const BASELINE = join(ROOT, "tests", "fixtures", "lint-baseline.json");
@@ -76,10 +94,47 @@ const { LINT_ROOTS } = await import(pathToFileURL(join(ROOT, "eslint.config.js")
 const posix = (p) => p.split(sep).join("/");
 const rel = (abs) => posix(relative(ROOT, abs));
 
+/**
+ * eslint processes at once. Each holds a project's TypeScript program — 2.1–2.3
+ * GB resident on this tree, measured — so the default is the CPU count capped at
+ * one per 2.5 GB of memory available at start (the host's MemAvailable or this
+ * cgroup's headroom, whichever is smaller — tools/lib/memory-headroom.mjs): 2 on
+ * an idle 7 GB, 2-CPU runner, 1 on a host that is already busy.
+ *
+ * If the kernel kills a chunk anyway (SIGKILL: the OOM killer, on a host shared
+ * with other work), the pool drops to one process and that chunk is linted
+ * again — once. Same files, same single process, so the same answer; a second
+ * kill is a tool failure, as before.
+ */
+const MEM_PER_JOB = 2.5 * 1024 ** 3;
+let JOBS = Math.max(1, parseInt(process.env.LINT_RATCHET_JOBS ?? "", 10) ||
+  Math.min(availableParallelism(), Math.max(1, Math.floor(memoryHeadroom() / MEM_PER_JOB))));
+let running = 0; const waiting = [];
+function slot() {
+  return new Promise((resolve) => { waiting.push(resolve); drain(); });
+}
+function drain() { while (running < JOBS && waiting.length) { running++; waiting.shift()(); } }
+function release() { running--; drain(); }
+
+/** spawnSync's result shape, without blocking the event loop the pool runs on. */
+function spawnAsync(cmd, args, opts) {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, { ...opts, stdio: ["ignore", "pipe", "pipe"] });
+    const out = [], err = [];
+    child.stdout.on("data", (c) => out.push(c));
+    child.stderr.on("data", (c) => err.push(c));
+    child.on("error", (e) => resolve({ status: null, signal: null, stdout: "", stderr: String(e) }));
+    child.on("close", (status, signal) => resolve({
+      status, signal, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8"),
+    }));
+  });
+}
+
 /** Run eslint with the JSON formatter; returns the parsed result array. */
-function lintToJson(targets, extraArgs = []) {
+async function lintToJson(targets, extraArgs = [], retried = false) {
   const dir = mkdtempSync(join(tmpdir(), "lint-ratchet-"));
   const out = join(dir, "eslint.json");
+  await slot();
   try {
     // Type-aware linting holds the whole TypeScript program in memory — the
     // 13.7k-line parser file and 4,000 parsers alone — and on a 7 GB CI runner
@@ -88,11 +143,16 @@ function lintToJson(targets, extraArgs = []) {
     // an explicit heap; the default (~2–4 GB depending on the host) is not
     // enough for this tree. Overridable for smaller/larger hosts.
     const heapMb = parseInt(process.env.LINT_RATCHET_HEAP_MB ?? "", 10) || 6144;
-    const r = spawnSync(process.execPath, [`--max-old-space-size=${heapMb}`, ESLINT_BIN, "--format", "json", "-o", out, ...extraArgs, ...targets], {
+    const r = await spawnAsync(process.execPath, [`--max-old-space-size=${heapMb}`, ESLINT_BIN, "--format", "json", "-o", out, ...extraArgs, ...targets], {
       cwd: ROOT,
-      stdio: ["ignore", "pipe", "pipe"],
-      maxBuffer: 64 * 1024 * 1024,
     });
+    if (r.signal === "SIGKILL" && !retried) {
+      if (JOBS > 1) {
+        JOBS = 1;
+        console.log("[lint-ratchet]   \u26a0 an eslint process was killed (SIGKILL — out of memory?); continuing one process at a time");
+      }
+      return null;
+    }
     // 0: no errors, 1: lint errors — both produce a result file.
     // 2: eslint itself failed (bad config, crash, unparseable invocation).
     if (r.status !== 0 && r.status !== 1) {
@@ -108,8 +168,13 @@ function lintToJson(targets, extraArgs = []) {
     }
     return JSON.parse(readFileSync(out, "utf8"));
   } finally {
+    release();
     rmSync(dir, { recursive: true, force: true });
   }
+}
+/** lintToJson, with the one re-run after a SIGKILL described at JOBS. */
+async function lintOnce(targets, extraArgs = []) {
+  return (await lintToJson(targets, extraArgs)) ?? (await lintToJson(targets, extraArgs, true));
 }
 
 /**
@@ -174,8 +239,8 @@ async function enumerateTargets(roots) {
  * touched, in a batch of a handful, which is where new code is read.
  */
 let narrowed = 0;
-function lintChecked(files, extraArgs, label, baseline) {
-  const raw = lintToJson(files, extraArgs);
+async function lintChecked(files, extraArgs, label, baseline) {
+  const raw = await lintOnce(files, extraArgs);
   if (!baseline) return raw;
 
   const errs = (f) => f.messages.filter((m) => m.severity === 2).length;
@@ -188,9 +253,9 @@ function lintChecked(files, extraArgs, label, baseline) {
   if (suspects.length === 0) return raw;
 
   const verified = new Map();
-  for (let i = 0; i < suspects.length; i += VERIFY_BATCH) {
-    for (const f of lintToJson(suspects.slice(i, i + VERIFY_BATCH), extraArgs)) verified.set(rel(f.filePath), errs(f));
-  }
+  const batches = [];
+  for (let i = 0; i < suspects.length; i += VERIFY_BATCH) batches.push(lintOnce(suspects.slice(i, i + VERIFY_BATCH), extraArgs));
+  for (const batch of await Promise.all(batches)) for (const f of batch) verified.set(rel(f.filePath), errs(f));
   const lost = suspects
     .map((f) => ({ file: f, chunk: seen.get(f) ?? 0, alone: verified.get(f) ?? 0 }))
     .filter((d) => d.alone > d.chunk);
@@ -214,10 +279,11 @@ function lintChecked(files, extraArgs, label, baseline) {
   console.log(`[lint-ratchet]   \u26a0 ${label}: ${lost.length} file(s) under-counted — ${lost[0].file} read`
     + ` ${lost[0].chunk} here and ${lost[0].alone} in a batch of ${VERIFY_BATCH}. ${files.length} files is past this`
     + ` host's type-aware limit; relinting as ${mid} + ${files.length - mid}`);
-  return [
-    ...lintChecked(files.slice(0, mid), extraArgs, `${label}a`, baseline),
-    ...lintChecked(files.slice(mid), extraArgs, `${label}b`, baseline),
-  ];
+  const [a, b] = await Promise.all([
+    lintChecked(files.slice(0, mid), extraArgs, `${label}a`, baseline),
+    lintChecked(files.slice(mid), extraArgs, `${label}b`, baseline),
+  ]);
+  return [...a, ...b];
 }
 
 /**
@@ -334,14 +400,18 @@ if (fromJson) {
   const chunk = parseInt(process.env.LINT_RATCHET_CHUNK ?? "", 10) || 60;
   const targets = await enumerateTargets(LINT_ROOTS);
   const parts = Math.ceil(targets.length / chunk);
-  console.log(`[lint-ratchet] eslint over ${LINT_ROOTS.join(", ")}: ${targets.length} files in ${parts} chunk(s) of ≤${chunk} (concurrency ${concurrency}) …`);
-  results = [];
+  console.log(`[lint-ratchet] eslint over ${LINT_ROOTS.join(", ")}: ${targets.length} files in ${parts} chunk(s) of ≤${chunk} (concurrency ${concurrency}, ${JOBS} chunk(s) at a time) …`);
+  const runs = [];
   for (let i = 0; i < targets.length; i += chunk) {
     const part = targets.slice(i, i + chunk);
-    const tc = Date.now();
-    results.push(...lintChecked(part, ["--concurrency", concurrency], `chunk ${i / chunk + 1}/${parts}`, baseline));
-    console.log(`[lint-ratchet]   chunk ${i / chunk + 1}/${parts}: ${part.length} files, ${((Date.now() - tc) / 1000).toFixed(1)}s`);
+    const n = i / chunk + 1;
+    runs.push(lintChecked(part, ["--concurrency", concurrency], `chunk ${n}/${parts}`, baseline).then((r) => {
+      console.log(`[lint-ratchet]   chunk ${n}/${parts}: ${part.length} files, done at ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+      return r;
+    }));
   }
+  // Joined in chunk order, whatever order they finished in.
+  results = (await Promise.all(runs)).flat();
   if (narrowed) console.log(`[lint-ratchet] ${narrowed} chunk(s) were relinted in halves after coming back under-counted.`);
   if (jsonOut) writeFileSync(jsonOut, JSON.stringify(results, null, 2));
 }
