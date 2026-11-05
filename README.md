@@ -7327,6 +7327,8 @@ Go to **Settings → AI Models** and add one of:
 
 Without an AI model, ExSIEM works fully — correlation rules, BLADE detection, alert stitching, and SOAR all run without AI. AI adds agentic investigation, file analysis, and natural language dashboard generation.
 
+Installing a recommended model into the local Ollama instance is a **superadmin** action: every tenant shares that instance. (So is **Sync Users from LDAP** on the SSO page, which copies the deployment-wide directory's users into a tenant.)
+
 ### 5. Use the AI Analyst
 
 Navigate to **AI Analyst** and type a natural language query:

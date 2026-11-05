@@ -1994,7 +1994,7 @@ All admin. Configuration is env-driven (`LDAP_*` vars); the PUT endpoint documen
 
 ```
 POST /api/ldap/test     — bind-test a supplied config: { "host", "baseDn", "bindDn" (required), "bindPassword"?, "port"?: 389, "userFilter"?, "emailAttr"?, "groupAttr"?, "adminGroupDn"?, "analystGroupDn"?, "useSsl"? }
-POST /api/ldap/sync     — sync users → { "synced", "created", "updated", "errors": [] } (audited)
+POST /api/ldap/sync     — sync users from the deployment-wide directory into the selected tenant → { "synced", "created", "updated", "errors": [] } (superadmin, audited)
 GET  /api/ldap/config   — current env config (password redacted to bindPasswordSet: true/false)
 PUT  /api/ldap/config   — informational: returns the required env var names
 ```

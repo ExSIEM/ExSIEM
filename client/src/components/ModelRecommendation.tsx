@@ -25,6 +25,7 @@ import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { useRole } from "@/hooks/useRole";
 import { apiJson } from "@/lib/queryClient";
 import { Cpu, Download, Gauge, HardDrive, Info, Sparkles, AlertTriangle, CheckCircle2, XCircle } from "lucide-react";
 
@@ -74,6 +75,10 @@ const fmtGb = (g: number) => `${g.toFixed(1)} GB`;
 
 export default function ModelRecommendation() {
   const { toast } = useToast();
+  // Installing pulls a model into the ONE Ollama instance every tenant shares: superadmin only (2.1405.0).
+  const { role } = useRole();
+  const canInstall = role === "superadmin";
+  const installTitle = canInstall ? undefined : "Only a superadmin can install models into the shared AI service";
   const queryClient = useQueryClient();
   const [jobId, setJobId] = useState<string | null>(null);
   const [confirmTag, setConfirmTag] = useState<string | null>(null);
@@ -190,7 +195,7 @@ export default function ModelRecommendation() {
                 </div>
               </div>
               {!best.installed && (
-                <Button onClick={() => setConfirmTag(best.tag)} disabled={!!jobId || install.isPending} data-testid="button-install-best">
+                <Button onClick={() => setConfirmTag(best.tag)} disabled={!!jobId || install.isPending || !canInstall} title={installTitle} data-testid="button-install-best">
                   <Download className="mr-2 h-4 w-4" /> Download ({best.downloadGb} GB)
                 </Button>
               )}
@@ -216,7 +221,7 @@ export default function ModelRecommendation() {
               <span className="font-medium">{bestNotInstalled.displayName}</span>
               <span className="text-muted-foreground"> · score {bestNotInstalled.score} · ~{bestNotInstalled.tokensPerSec} tok/s · not installed</span>
             </div>
-            <Button variant="outline" size="sm" onClick={() => setConfirmTag(bestNotInstalled.tag)} disabled={!!jobId || install.isPending} data-testid="button-install-alternate">
+            <Button variant="outline" size="sm" onClick={() => setConfirmTag(bestNotInstalled.tag)} disabled={!!jobId || install.isPending || !canInstall} title={installTitle} data-testid="button-install-alternate">
               <Download className="mr-2 h-4 w-4" /> Download ({bestNotInstalled.downloadGb} GB)
             </Button>
           </div>
@@ -262,7 +267,7 @@ export default function ModelRecommendation() {
                   {m.installed
                     ? <CheckCircle2 className="h-4 w-4 text-emerald-500" aria-label="installed" />
                     : (
-                      <Button variant="ghost" size="sm" onClick={() => setConfirmTag(m.tag)} disabled={!!jobId || install.isPending} data-testid={`button-install-${m.tag}`}>
+                      <Button variant="ghost" size="sm" onClick={() => setConfirmTag(m.tag)} disabled={!!jobId || install.isPending || !canInstall} title={installTitle} data-testid={`button-install-${m.tag}`}>
                         <Download className="h-3.5 w-3.5" />
                       </Button>
                     )}

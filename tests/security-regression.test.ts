@@ -17692,8 +17692,10 @@ function goCaseWords(src: string, probe: string): string[] {
     const m = new RegExp(`app\\.(?:post|get|put|patch|delete)\\(\\s*"${route.replace(/\//g, "\\/")}"`).exec(routes);
     ok(!!m, `${route} is registered`);
     const decl = routes.slice(m?.index ?? 0, (m?.index ?? 0) + 200);
-    ok(/isAuthenticated/.test(decl) && /requireAdmin/.test(decl) && /enforceTenantIsolation/.test(decl),
-      `${route} is authenticated, admin-only and tenant-scoped — it registers models and reads hardware`);
+    // 2.1405.0: installing pulls into the ONE Ollama instance every tenant shares — superadmin.
+    const guard = route === "/api/ai/models/install" ? /requireSuperAdmin/ : /requireAdmin/;
+    ok(/isAuthenticated/.test(decl) && guard.test(decl) && /enforceTenantIsolation/.test(decl),
+      `${route} is authenticated, ${route === "/api/ai/models/install" ? "superadmin" : "admin"}-only and tenant-scoped — it registers models and reads hardware`);
   }
 
   // The recommendation must stay computed rather than measured: no benchmark, no

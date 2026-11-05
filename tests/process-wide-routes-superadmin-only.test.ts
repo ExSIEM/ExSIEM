@@ -31,6 +31,10 @@
  *   PUT  /api/geoip/maxmind, POST /api/geoip/maxmind/test, POST /api/geoip/maxmind/sync
  *                                       the deployment's MaxMind account, licence key
  *                                       and GeoIP database, shared by every tenant
+ *   POST /api/ai/models/install         pulls a model into the ONE Ollama instance
+ *                                       every tenant's AI features share
+ *   POST /api/ldap/sync                 copies users from the deployment-wide LDAP
+ *                                       directory into the caller's tenant
  *
  * Reads that stay at admin, pinned here as a decision rather than an
  * oversight: GET /api/maintenance-alerts and /config (the System Health page)
@@ -133,6 +137,11 @@ async function main() {
       ["PUT", "/api/geoip/maxmind", { enabled: false }],
       ["POST", "/api/geoip/maxmind/test", {}],
       ["POST", "/api/geoip/maxmind/sync", { fromFile: "../outside-the-import-dir.zip" }],
+      // Owner decision (2.1405.0): the Ollama instance and the LDAP directory are shared by
+      // every tenant — pulling a model, or copying the directory's users into a tenant, is
+      // a platform-operator action. A non-catalogue tag / no LDAP config keeps a regression inert.
+      ["POST", "/api/ai/models/install", { tag: "__gate_not_in_catalog__" }],
+      ["POST", "/api/ldap/sync", {}],
     ];
     for (const [method, path, body] of refusals) {
       const r = await api(admin, method, path, body);

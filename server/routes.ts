@@ -15354,7 +15354,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // POST /api/ldap/sync — trigger user sync
-  app.post("/api/ldap/sync", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/ldap/sync", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       // LDAP is configured via env vars (see GET /api/ldap/config), and the UI
       // sends empty host/baseDn/bindDn expecting the server to source them — so
@@ -19904,7 +19904,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // POST body: { tag }. The tag is checked against MODEL_CATALOG by EXACT match —
   // an allowlist, not a pattern — so a name from a browser can never become an
   // arbitrary registry pull. The Ollama endpoint is discovered, never supplied.
-  app.post("/api/ai/models/install", aiSearchLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/ai/models/install", aiSearchLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tag = typeof req.body?.tag === "string" ? req.body.tag : "";
       if (!tag) return res.status(400).json({ error: "tag is required" });

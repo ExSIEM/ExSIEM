@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { useRole } from "@/hooks/useRole";
 import { apiJson, apiRequest, tenantHeaders } from "@/lib/queryClient";
 import {
   Key, CheckCircle, XCircle, Loader2, RefreshCw, ExternalLink, Server, Users,
@@ -41,6 +42,9 @@ const PROVIDER_INFO: Record<string, { name: string; note: string }> = {
 };
 
 export default function SsoConfig() {
+  // LDAP sync copies users from the deployment-wide directory: superadmin only (2.1405.0).
+  const { role } = useRole();
+  const canSyncLdap = role === "superadmin";
   const [ldapDialogOpen, setLdapDialogOpen] = useState(false);
   const [ldapResult, setLdapResult] = useState<any>(null);
   const { toast } = useToast();
@@ -266,8 +270,10 @@ export default function SsoConfig() {
               <div className="border-t pt-4 flex items-center gap-3">
                 <Button
                   onClick={() => ldapSyncMutation.mutate()}
-                  disabled={ldapSyncMutation.isPending}
+                  disabled={ldapSyncMutation.isPending || !canSyncLdap}
+                  title={canSyncLdap ? undefined : "Only a superadmin can sync users from the deployment's LDAP directory"}
                   variant="outline"
+                  data-testid="button-ldap-sync"
                 >
                   {ldapSyncMutation.isPending
                     ? <Loader2 className="h-4 w-4 mr-2 animate-spin" />
