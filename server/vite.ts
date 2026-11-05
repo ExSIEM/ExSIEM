@@ -5,7 +5,7 @@
 import { type Express } from "express";
 import fs from "fs";
 import path from "path";
-import { createServer as createViteServer, createLogger } from "vite";
+import { createServer as createViteServer, createLogger, type Logger } from "vite";
 import { type Server } from "http";
 import viteConfig from "../vite.config";
 import { nanoid } from "nanoid";
@@ -14,6 +14,33 @@ export { log, serveStatic } from "./staticServe";
 
 const viteLogger = createLogger();
 
+/**
+ * Vite's logger, with errors made fatal only while the dev server is starting.
+ *
+ * Vite reports request-level problems through logger.error too — most notably a
+ * request for a file outside the allow-list (`GET /@fs/etc/passwd` answers 403
+ * and logs "The request url ... is outside of Vite serving allow list"), but also
+ * transform errors in a file being edited. The template this came from exited
+ * the process on every logger.error, so one unauthenticated request could stop
+ * a dev / from-source instance. Once startup has completed, an error is logged
+ * and the request has already been answered by Vite; only an error during
+ * startup still exits, because then there is no working dev server to keep.
+ */
+export function createDevServerLogger(
+  base: Logger = viteLogger,
+  exit: (code: number) => void = (code) => process.exit(code),
+): { logger: Logger; markStarted: () => void } {
+  let started = false;
+  const logger: Logger = {
+    ...base,
+    error: (msg, options) => {
+      base.error(msg, options);
+      if (!started) exit(1);
+    },
+  };
+  return { logger, markStarted: () => { started = true; } };
+}
+
 export async function setupVite(app: Express, server: Server) {
   const serverOptions = {
     middlewareMode: true,
@@ -21,19 +48,15 @@ export async function setupVite(app: Express, server: Server) {
     allowedHosts: true as const,
   };
 
+  const devLogger = createDevServerLogger();
   const vite = await createViteServer({
     ...viteConfig,
     configFile: false,
-    customLogger: {
-      ...viteLogger,
-      error: (msg, options) => {
-        viteLogger.error(msg, options);
-        process.exit(1);
-      },
-    },
+    customLogger: devLogger.logger,
     server: serverOptions,
     appType: "custom",
   });
+  devLogger.markStarted();
 
   app.use(vite.middlewares);
   // Return JSON 404 for unmatched API routes instead of serving SPA HTML
