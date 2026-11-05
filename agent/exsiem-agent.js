@@ -5888,12 +5888,14 @@ async function main() {
   if (confirmUpgradeResult && confirmUpgradeResult.status === "confirmed") {
     try { if (config.enableSelfProtection) selfProtect.rebaseline("upgrade-confirmed"); } catch {}
   }
-  // AGT-07: a systemd install that predates the stable bootstrap still runs
-  // this file directly, so nothing outside the runtime guards its next
-  // upgrade. With no upgrade in flight, adopt the bootstrap once — verified
-  // download, one ExecStart line, systemd asked before and after, reverted
-  // unless it took (exsiem-selfupdate.js adoptBootstrap). A no-op on every
-  // other install, and on one already started through exsiem-boot.js.
+  // AGT-07: a systemd, launchd or scheduled-task install that predates the
+  // stable bootstrap still runs this file directly, so nothing outside the
+  // runtime guards its next upgrade. With no upgrade in flight, adopt the
+  // bootstrap once — verified download, one value of the unit / plist / task,
+  // the service manager asked before and after, reverted unless it took
+  // (exsiem-selfupdate.js adoptBootstrap). Nothing restarts. A no-op on every
+  // other install (Docker, the single executable), and on one already
+  // started through exsiem-boot.js.
   if (!(selfUpdate.hasPendingUpgrade && selfUpdate.hasPendingUpgrade())) {
     let cgroup = "";
     try { cgroup = fs.readFileSync("/proc/self/cgroup", "utf8"); } catch {}
@@ -5904,7 +5906,13 @@ async function main() {
       env: process.env,
       cgroup,
       installDir: INSTALL_DIR,
-      exec: (cmd, args) => require("child_process").spawnSync(cmd, args, { encoding: "utf8", timeout: 20000 }),
+      execPath: process.execPath,
+      pid: process.pid,
+      // opts.env: the values a PowerShell program reads with $env: (never its text).
+      exec: (cmd, args, opts) => require("child_process").spawnSync(cmd, args, {
+        encoding: "utf8", timeout: 60000, windowsHide: true,
+        env: opts && opts.env ? { ...process.env, ...opts.env } : process.env,
+      }),
       download: (name, dest) => downloadToFile(`${config.url}/downloads/agent/${name}`, dest),
       pendingUpgrade: () => !!(selfUpdate.hasPendingUpgrade && selfUpdate.hasPendingUpgrade()),
       log: (m) => console.log("[upgrade] " + m),

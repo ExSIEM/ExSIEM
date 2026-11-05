@@ -170,7 +170,10 @@ async function main() {
   await untouched("othercg", "running in another unit", { cgroup: "0::/user.slice/user-1000.slice/session-2.scope\n" }, {}, undefined, undefined, "not-applicable");
   await untouched("pending", "an upgrade still unconfirmed", { pendingUpgrade: () => true }, {}, undefined, undefined, "not-applicable");
   await untouched("sea", "the single executable", { isSea: true }, {}, undefined, undefined, "not-applicable");
-  await untouched("darwin", "macOS (launchd: not covered)", { platform: "darwin" }, {}, undefined, undefined, "not-applicable");
+  // launchd and the Windows task have their own adapters, gated in
+  // tests/agents-installed-agents-adopt-the-bootstrap-on-every-platform.test.ts;
+  // here: a Mac with no launchd job for the agent changes nothing.
+  await untouched("darwin", "macOS with no com.exsiem.agent launchd job", { platform: "darwin" }, {}, undefined, undefined, "not-applicable");
   {
     const s = setup("spacey");
     const spaced = join(s.dir, "opt/exsiem agent");

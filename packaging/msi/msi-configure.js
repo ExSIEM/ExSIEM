@@ -512,7 +512,13 @@ function registerTaskPlan(installDir) {
       // The stable bootstrap (exsiem-boot.js, AGT-07) when the MSI ships it: it
       // rolls back an upgraded runtime that cannot even load. An MSI built
       // before it was staged runs the runtime directly, as before.
-      EXSIEM_PS_ARG: fs.existsSync(path.join(installDir, "exsiem-boot.js")) ? path.join(installDir, "exsiem-boot.js") : path.join(installDir, "exsiem-agent.js"),
+      // QUOTED: Task Scheduler hands Arguments to the program verbatim, and
+      // the install directory is always under Program Files — a path with a
+      // space — so node.exe was given `C:\Program` as its script. The quotes
+      // cannot be broken out of: checkWindowsInstallDir refuses a directory
+      // containing `"`. (exsiem-selfupdate.js adoptBootstrap writes the same
+      // quoted form, and accepts this one.)
+      EXSIEM_PS_ARG: fs.existsSync(path.join(installDir, "exsiem-boot.js")) ? `"${path.join(installDir, "exsiem-boot.js")}"` : `"${path.join(installDir, "exsiem-agent.js")}"`,
       EXSIEM_PS_DIR: String(installDir),
       EXSIEM_PS_TASK: TASK_NAME,
     },
