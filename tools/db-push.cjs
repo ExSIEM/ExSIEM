@@ -230,7 +230,7 @@ async function restoreDroppedIndexes(url, before) {
 async function reconcileIndexDebt(url) {
   const { Client } = require("pg");
   const c = new Client({ connectionString: urlWithLockTimeout(url) });
-  let owed = [];
+  let owed;
   try {
     await c.connect();
     await ensureIndexDebt(c);

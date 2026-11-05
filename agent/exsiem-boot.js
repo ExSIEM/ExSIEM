@@ -100,7 +100,7 @@ function bootGuard(opts = {}) {
       const dst = path.join(installDir, name);
       if (!fs.existsSync(bak)) continue; // a file the upgrade added: the old runtime never requires it
       try {
-        try { fs.renameSync(bak, dst); } catch (renameErr) {
+        try { fs.renameSync(bak, dst); } catch (_renameErr) {
           if (displaceRunning && fs.existsSync(dst)) {
             const aside = `${dst}.old-${Date.now()}`;
             fs.renameSync(dst, aside);

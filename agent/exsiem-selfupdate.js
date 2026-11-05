@@ -58,11 +58,13 @@ const BOOTSTRAP_NAME = "exsiem-boot.js";
 // delivered it; adoptBootstrap() installs a downloaded bootstrap only when it
 // matches. tests/agents-installed-agents-adopt-the-bootstrap.test.ts recomputes
 // it from the source, so an edit to exsiem-boot.js that forgets the pin fails CI.
-const BOOTSTRAP_SHA256 = "4bd3e4e02e0d27f7cec6c0e0c40b6446e14e136f46d7553b16832e0581fb29c7";
+const BOOTSTRAP_SHA256 = "4b7741d7e8770da143533cbc848acfc323b5b70d0574080f286b735737f43a46";
 // A bootstrap already on disk from an earlier release is good enough to point
-// the unit at (2.1403.0 shipped this one); it is never overwritten.
+// the unit at; it is never overwritten. (2.1403.0 shipped f13d…, 2.1404.0
+// shipped 4bd3…; 2.1405.0 renamed an unused catch binding.)
 const KNOWN_BOOTSTRAP_SHA256 = [
   BOOTSTRAP_SHA256,
+  "4bd3e4e02e0d27f7cec6c0e0c40b6446e14e136f46d7553b16832e0581fb29c7",
   "f13d7080c71370a60fca2032d5d7f426bd45e1c86f34fe1fa5017f972e64c466",
 ];
 

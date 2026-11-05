@@ -285,7 +285,6 @@ function trimAdvisoryChecked(rawIn: unknown, prefixes: readonly string[], archiv
       // advisory's applicability. Refuse the record instead.
       if (versions.length > MAX_VERSIONS_PER_ENTRY) {
         if (!problems.overLimit) problems.overLimit = `${packageName} lists ${versions.length} versions (limit ${MAX_VERSIONS_PER_ENTRY})`;
-        versions = null;
         continue;
       }
       if (versions.length === 0) versions = null;

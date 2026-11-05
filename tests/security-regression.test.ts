@@ -7189,7 +7189,6 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 478. ExQL where: NOT (compound) must De Morgan-distribute, not match-all ─
 {
-  const ex = stripComments(read("server/exqlEngine.ts"));
   // parseWhereClause parses a single leaf, so `NOT (A AND B)` was handed whole and mis-parsed
   // into a match-all `!=` (value "A AND B") — INCLUDING the rows the analyst meant to exclude
   // (detection-evasion). The where handler must distribute the NOT: NOT(A AND B)=(NOT A)OR(NOT B),

@@ -29,7 +29,7 @@
  * Run: npx tsx tests/a-release-missing-assets-is-repaired-not-skipped.test.ts
  */
 import { load as loadYaml } from "js-yaml";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, chmodSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

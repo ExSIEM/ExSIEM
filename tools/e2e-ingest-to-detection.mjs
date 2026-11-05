@@ -25,7 +25,6 @@
 // Prereqs: server on :5000, an admin login (EXSIEM_UI_EMAIL/PASSWORD to override
 //          the default load-test admin), DATABASE_URL for the final cleanup.
 // Usage:   node tools/e2e-ingest-to-detection.mjs
-import { createHash } from "node:crypto";
 
 const BASE = process.env.EXSIEM_BASE ?? "http://localhost:5000";
 const EMAIL = process.env.EXSIEM_UI_EMAIL ?? "loadadmin@test.local";
@@ -60,7 +59,7 @@ async function api(path, { method = "GET", body, key } = {}) {
   });
   const sc = res.headers.getSetCookie?.() ?? [];
   if (sc.length) cookie = sc.map((c) => c.split(";")[0]).join("; ");
-  let json = null;
+  let json;
   const text = await res.text();
   try { json = text ? JSON.parse(text) : null; } catch { json = text; }
   return { status: res.status, json };
@@ -129,7 +128,7 @@ ok("mint write:logs API key", !!rawKey && keyRes.json?.scopes?.includes("write:l
 // so "no alert" can never be a missing or disabled rule mistaken for a
 // pipeline fault (or the reverse).
 const BRUTE_RULE = "Brute Force - 5 Failed Logins in 5 Minutes";
-let tenantId = null;
+let tenantId;
 {
   const { Client } = await import("pg");
   const c = new Client({ connectionString: process.env.DATABASE_URL });

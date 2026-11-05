@@ -157,4 +157,7 @@ async function main3() {
 main3().then(() => {
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
+}, (err) => {
+  console.error(err);
+  process.exit(1);
 });

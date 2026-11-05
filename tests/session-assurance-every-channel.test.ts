@@ -144,10 +144,12 @@ async function main() {
     return await new Promise<Conn>((resolve) => {
       ws.on("unexpected-response", (_req: any, resp: any) => { resolve({ opened: false, status: resp.statusCode, frames, closed, isClosed: () => true, ws }); try { ws.terminate(); } catch { /* */ } });
       ws.on("error", () => resolve({ opened: false, frames, closed, isClosed: () => true, ws }));
-      ws.on("open", async () => {
-        // wait for the server's "authenticated" frame (or a terminate)
-        for (let i = 0; i < 50 && !frames.some((f) => f.type === "authenticated") && !closedFlag; i++) await new Promise((x) => setTimeout(x, 10));
-        resolve({ opened: true, status: 101, frames, closed, isClosed: () => closedFlag, ws });
+      ws.on("open", () => {
+        void (async () => {
+          // wait for the server's "authenticated" frame (or a terminate)
+          for (let i = 0; i < 50 && !frames.some((f) => f.type === "authenticated") && !closedFlag; i++) await new Promise((x) => setTimeout(x, 10));
+          resolve({ opened: true, status: 101, frames, closed, isClosed: () => closedFlag, ws });
+        })();
       });
     });
   }

@@ -75,7 +75,7 @@ async function live() {
     await hier.setTenantParent(C, A, {}, null);
     await db.execute(sql`INSERT INTO tenant_content_opt_outs (tenant_id, content_type, content_id, reason) VALUES (${A}, 'correlation_rule', 'ops20-rule', 'gate')`);
     await resetChain();
-    const ev = [await auditEvent(A, 1), await auditEvent(A, 2), await auditEvent(A, 3)];
+    await auditEvent(A, 1); await auditEvent(A, 2); await auditEvent(A, 3);
     const s1 = await seal.sealAuditLog();
     ok(!!s1 && s1.rowCount === 3, `the three events are sealed (got ${JSON.stringify(s1)})`);
     ok((await seal.verifyAuditLog()).ok, "the trail verifies before backup");

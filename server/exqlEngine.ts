@@ -960,7 +960,7 @@ function readBooleanAtom(text: string, ctx: "base" | "where"): Filter[] | { anyO
   if (op) return [(ctx === "base" ? { ...op, fieldRef: undefined } : op) as Filter];
   const colon = /^@?[\w.-]+:/.test(text);
   if (ctx === "where" && !colon) return text;
-  let p: ParsedQuery | null = null;
+  let p: ParsedQuery | null;
   _keywordRoleDepth++;
   // Behind `logs`, so a shortcut named like a source (`email:`, `error:`) is the shortcut, not a route.
   try { p = _parseExQLRaw(`logs ${text}`); } catch { p = null; } finally { _keywordRoleDepth--; }

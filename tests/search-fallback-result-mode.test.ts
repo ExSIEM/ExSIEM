@@ -40,7 +40,6 @@
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
-import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -54,7 +53,6 @@ const ok = (cond: any, msg: string) => {
 
 async function main(): Promise<void> {
   const consistency = read("server/searchConsistency.ts");
-  const routes = readRouteSource();
   const feature = read("server/routes/featureRoutes.ts");
   const page = read("client/src/pages/log-search.tsx");
 

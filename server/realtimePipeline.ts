@@ -843,7 +843,7 @@ export async function ensureRulesLoaded(timeoutMs = 60_000): Promise<boolean> {
   let delay = 250;
   while (Date.now() < deadline) {
     if (!ruleContentGateSatisfied && ruleContentGate) {
-      let settled = false;
+      let settled: boolean;
       try { settled = await ruleContentGate(); } catch { settled = false; }
       if (settled) ruleContentGateSatisfied = true;
     }
