@@ -28,6 +28,7 @@ import { searchParquetFiles, keepTimeExtremes, orderedReadIsFinal, FAST_COLUMNS,
 import { probeBloom } from "./messageBloom";
 import { coldRowHasKeywords } from "./lib/keywordText";
 import { createChildLogger } from "./logger";
+import { usableLocalBucketDir } from "./lib/localStoragePath";
 
 const clog = createChildLogger("cold-tier-query");
 
@@ -389,10 +390,19 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
         remoteFailed++; continue;
       }
     } else {
-      const basePath = await resolveBucketBasePath((ref as any).bucketId);
-      localPath = path.resolve(basePath || COLD_EXPORT_DIR, ref.objectKey);
+      // The bucket's directory, only if it lies inside its tenant's storage area:
+      // one outside it (saved before that rule, or restored) is not read, and the
+      // object counts as unreadable so the answer is marked partial.
+      let baseResolved: string;
+      try {
+        const row = (ref as any).bucketId ? await resolveBucketRow((ref as any).bucketId) : null;
+        baseResolved = row ? await usableLocalBucketDir(row, COLD_EXPORT_DIR) : path.resolve(COLD_EXPORT_DIR);
+      } catch (err: any) {
+        clog.warn(`ref ${ref.id}: ${err?.message ?? String(err)} — NOT read, results are incomplete`);
+        localFailed++; continue;
+      }
+      localPath = path.resolve(baseResolved, ref.objectKey);
       // Path-traversal guard
-      const baseResolved = path.resolve(basePath || COLD_EXPORT_DIR);
       if (!localPath.startsWith(baseResolved + path.sep) && localPath !== baseResolved) {
         // Refused for safety — and still an eligible object whose rows are not
         // in this answer, so it is counted as unreadable (OPS-03).
@@ -731,9 +741,6 @@ async function resolveBucketRow(bucketId: string | null): Promise<any | null> {
     // blip mid-query shouldn't fail every remote object in the scan.
     return hit ? hit.v : null;
   }
-}
-async function resolveBucketBasePath(bucketId: string | null): Promise<string | null> {
-  return (await resolveBucketRow(bucketId))?.basePath ?? null;
 }
 
 export function scanNdjson(text: string, q: ColdSearchInput, max: number, stats?: { malformed: number }): ColdRow[] {

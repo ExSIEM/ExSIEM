@@ -20,9 +20,11 @@
  *   3. The Test button answered "Local storage is available" for ANY local
  *      bucket without touching the disk.
  *
- * Now a local bucket with no directory gets one of its own under the
- * cold-storage root (COLD_STORAGE_PATH, /var/lib/exsiem/cold by default —
- * the directory install.sh creates for the service user), the directory must
+ * Now a local bucket with no directory gets one of its own in its tenant's
+ * area under the cold-storage root (COLD_STORAGE_PATH/tenants/<tenant>,
+ * /var/lib/exsiem/cold by default — the directory install.sh creates for the
+ * service user; a typed directory must lie inside that area too, see
+ * tests/local-storage-path-is-the-tenants-own.test.ts), the directory must
  * take a write before the bucket is saved, an unusable one is refused with a
  * reason an operator can act on, and Test performs the same write.
  *
@@ -121,10 +123,11 @@ async function main() {
 
     console.log("\n=== 1. the dialog's own payload for Local is accepted ===");
     const first = await api("POST", "/api/storage/buckets", dialogPayload({ role: "cold" }));
-    const expectedDir = join(coldRoot, "buckets", `gate-archive-${S}`);
+    const tenantArea = join(coldRoot, "tenants", tenant);   // where this tenant's local directories may live
+    const expectedDir = join(tenantArea, `gate-archive-${S}`);
     ok(first.status === 201, `Add Bucket → Local → Save is created, not refused  [${first.status} ${first.body?.message ?? ""}]`);
     ok(first.body?.bucketName === `Gate archive ${S}`, `the blank bucket name falls back to the display name  [${first.body?.bucketName}]`);
-    ok(first.body?.basePath === expectedDir, `a blank directory becomes one of its own under COLD_STORAGE_PATH  [${first.body?.basePath}]`);
+    ok(first.body?.basePath === expectedDir, `a blank directory becomes one of its own in the tenant's area under COLD_STORAGE_PATH  [${first.body?.basePath}]`);
     ok(first.body?.basePath !== "/logs", "…never /logs, which a default install cannot write");
     ok(existsSync(expectedDir) && (statSync(expectedDir).mode & 0o777) === 0o700,
       `the directory exists and is owner-only, like every cold export  [${existsSync(expectedDir) ? (statSync(expectedDir).mode & 0o777).toString(8) : "missing"}]`);
@@ -135,13 +138,14 @@ async function main() {
     ok(second.status === 201 && second.body?.basePath === `${expectedDir}-2`,
       `a second bucket of the same name gets its own directory, never a shared one  [${second.body?.basePath}]`);
 
-    const chosen = join(work, "chosen-archive");
+    const chosen = join(tenantArea, "chosen-archive");
     const third = await api("POST", "/api/storage/buckets", dialogPayload({ name: `Chosen ${S}`, basePath: chosen }));
     ok(third.status === 201 && third.body?.basePath === chosen && existsSync(chosen), `a directory the operator types is used as given  [${third.status} ${third.body?.basePath}]`);
 
     console.log("\n=== 2. a directory the service cannot use is refused, with the reason ===");
     const before = (await bucketsNow()).length;
-    const aFile = join(work, "a-file");
+    mkdirSync(tenantArea, { recursive: true });
+    const aFile = join(tenantArea, "a-file");
     writeFileSync(aFile, "not a directory");
     const blocked = await api("POST", "/api/storage/buckets", dialogPayload({ name: `Blocked ${S}`, basePath: join(aFile, "archive") }));
     ok(blocked.status === 400 && blocked.body?.message?.includes(join(aFile, "archive")) && /existing file/.test(blocked.body?.message ?? ""),
@@ -150,7 +154,7 @@ async function main() {
     ok(sys.status === 400 && /must not be under \/etc/.test(sys.body?.message ?? "") && !existsSync(`/etc/exsiem-gate-${S}`),
       `a system directory is refused before anything is created there  [${sys.status} ${sys.body?.message}]`);
     if (typeof process.getuid === "function" && process.getuid() !== 0) {
-      const locked = join(work, "locked");
+      const locked = join(tenantArea, "locked");
       mkdirSync(locked, { mode: 0o500 });
       const denied = await api("POST", "/api/storage/buckets", dialogPayload({ name: `Denied ${S}`, basePath: join(locked, "archive") }));
       ok(denied.status === 400 && /is not allowed to create or write/.test(denied.body?.message ?? "") && /uid \d+/.test(denied.body?.message ?? ""),
@@ -171,11 +175,13 @@ async function main() {
         : spawnSync("sudo", ["-n", "true"]).status === 0 ? ["sudo", "-n"] : null;
       const hasUnshare = spawnSync("sh", ["-c", "command -v unshare && command -v mount"]).status === 0;
       if (priv && hasUnshare) {
-        const ro = join(work, "read-only");
+        const ro = join(tenantArea, "read-only");
         mkdirSync(ro);
         const script = join(work, "probe-ro.mts");
-        writeFileSync(script, `const m = await import(${JSON.stringify(join(ROOT, "server/lib/localStoragePath.ts"))});\n` +
-          `process.stdout.write(JSON.stringify(await m.probeLocalDirectory(${JSON.stringify(join(ro, "data", "archive"))})));\n`);
+        // sudo resets the environment, so the cold-storage root travels in the script.
+        writeFileSync(script, `process.env.COLD_STORAGE_PATH = ${JSON.stringify(coldRoot)};\n` +
+          `const m = await import(${JSON.stringify(join(ROOT, "server/lib/localStoragePath.ts"))});\n` +
+          `process.stdout.write(JSON.stringify(await m.probeLocalDirectory(${JSON.stringify(join(ro, "data", "archive"))}, ${JSON.stringify(tenant)})));\n`);
         const inner = `mount --bind '${ro}' '${ro}' && mount -o remount,ro,bind '${ro}' '${ro}' && '${process.execPath}' --import tsx '${script}'`;
         const r = spawnSync(priv[0] ?? "unshare", [...priv.slice(1), ...(priv.length ? ["unshare"] : []), "-m", "sh", "-c", inner], { cwd: ROOT, encoding: "utf8" });
         let probe: any = null;
@@ -206,7 +212,7 @@ async function main() {
     console.log("\n=== 4. editing a local bucket's directory is checked the same way ===");
     const badEdit = await api("PATCH", `/api/storage/buckets/${second.body?.id}`, { basePath: join(aFile, "y") });
     ok(badEdit.status === 400 && /existing file/.test(badEdit.body?.message ?? ""), `an unusable new directory → 400  [${badEdit.status} ${badEdit.body?.message}]`);
-    const goodDir = join(work, "moved-archive");
+    const goodDir = join(tenantArea, "moved-archive");
     const goodEdit = await api("PATCH", `/api/storage/buckets/${second.body?.id}`, { basePath: goodDir });
     ok(goodEdit.status === 200 && goodEdit.body?.basePath === goodDir && existsSync(goodDir), `a usable one is saved  [${goodEdit.status}]`);
 

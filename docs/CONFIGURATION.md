@@ -1512,16 +1512,42 @@ cold-tier check exists because an unusable path otherwise surfaces as `EACCES`
 inside a scheduled lifecycle run, days after go-live, on the job whose whole
 purpose is moving data off the hot tier.
 
-**Local storage buckets** (Storage Settings → Add Bucket → Local) live under
-`COLD_STORAGE_PATH` too, unless you type a directory: a blank one becomes
-`$COLD_STORAGE_PATH/buckets/<bucket name>` (`-2`, `-3`… if that name is taken —
-two buckets never share a directory). Saving writes a probe file there first,
-and a directory the service cannot use is refused with the reason. On an
-install made by `install.sh` the service runs under systemd with
-`ProtectSystem=strict`, so a directory you type must be under `/var/lib/exsiem`,
-`/var/log/exsiem` or the install directory — or be added to `ReadWritePaths` in
-`exsiem.service`. System directories (`/etc`, `/usr`, `/tmp`, …) are refused
-whatever the permissions.
+**Local storage buckets** (Storage Settings → Add Bucket → Local) live in the
+tenant's own storage area, `$COLD_STORAGE_PATH/tenants/<tenant id>`. A blank
+directory becomes `$COLD_STORAGE_PATH/tenants/<tenant id>/<bucket name>`
+(`-2`, `-3`… if that name is taken — two buckets never share a directory). A
+directory you type must lie **inside that area**: on a shared (MSSP) server the
+directory is not one tenant's to choose, so another tenant's directory, the rest
+of the cold-storage root, any other path on the host, a path with `..`, and a
+symbolic link inside the area that leads out of it are all refused with `400`.
+This holds for superadmins too — to put local buckets on another disk, move the
+whole cold-storage root there (`COLD_STORAGE_PATH`, and `ReadWritePaths` in
+`exsiem.service` on an install made by `install.sh`, whose service runs under
+systemd with `ProtectSystem=strict`). Saving writes a probe file there first,
+and a directory the service cannot use is refused with the reason. System
+directories (`/etc`, `/usr`, `/tmp`, …) are refused whatever the permissions.
+
+The same rule is applied every time a local bucket is **used**, so a bucket
+saved before it existed — including one made with a blank directory, which used
+to become `$COLD_STORAGE_PATH/buckets/<bucket name>` — or restored from a dump,
+that points outside its tenant's area is never written to, read from or deleted
+in. What you see: Storage Settings shows the bucket as failed with the reason,
+and **Test** reports it without touching the directory; the tiering job logs
+`Local storage bucket "<name>" points at <dir>, which is not inside its tenant's
+storage area …` and leaves the rows it could not export on the hot tier; a
+search over cold data skips that bucket's objects and is marked partial. To
+bring such a bucket back, move its directory into the area and point the bucket
+at the new location — move first, then edit, because saving probes the
+directory:
+
+```bash
+sudo -u exsiem mkdir -p /var/lib/exsiem/cold/tenants/<tenant id>
+sudo mv /var/lib/exsiem/cold/buckets/<bucket dir> /var/lib/exsiem/cold/tenants/<tenant id>/
+# then Storage Settings → edit the bucket → Directory: /var/lib/exsiem/cold/tenants/<tenant id>/<bucket dir>
+```
+
+Nothing is moved automatically: which tenant a directory belongs to is exactly
+the question the old rule never asked, so ExSIEM does not guess.
 
 ## Request Filtering
 

@@ -721,10 +721,11 @@ export default function StorageSettingsPage() {
                               data-testid="input-local-directory"
                             />
                             <p className="text-xs text-muted-foreground" data-testid="text-local-directory-help">
-                              Left blank, ExSIEM creates one for this bucket under its cold-storage directory
-                              (<code>COLD_STORAGE_PATH</code>, <code>/var/lib/exsiem/cold</code> on a default install).
-                              Saving checks that the ExSIEM service can write there; an installed server can write only
-                              under <code>/var/lib/exsiem</code>, <code>/var/log/exsiem</code> and its install directory.
+                              Left blank, ExSIEM creates one for this bucket in this tenant's storage area,
+                              <code>COLD_STORAGE_PATH/tenants/&lt;tenant&gt;</code> (<code>/var/lib/exsiem/cold</code> is
+                              the cold-storage directory on a default install). A directory you type must be inside that
+                              area — other tenants' directories and the rest of the server are refused. Saving checks
+                              that the ExSIEM service can write there.
                             </p>
                           </div>
                         )}
@@ -998,6 +999,11 @@ export default function StorageSettingsPage() {
                               </TableCell>
                               <TableCell className="text-foreground/80 font-mono text-sm">
                                 {bucket.storageBackend === "local" ? bucket.basePath : bucket.bucketName}
+                                {bucket.storageBackend === "local" && bucket.connectionStatus === "failed" && bucket.connectionErrorMessage && (
+                                  <p className="mt-1 font-sans text-xs text-red-500 whitespace-normal" data-testid={`text-bucket-error-${bucket.id}`}>
+                                    {bucket.connectionErrorMessage}
+                                  </p>
+                                )}
                               </TableCell>
                               <TableCell>
                                 <Badge className={getRoleBadgeColor(bucket.role)}>

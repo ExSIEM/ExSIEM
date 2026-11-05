@@ -3,7 +3,7 @@ import { customCssProblem } from "./brandingCss";
 import { fanOutAgentQuery, onAgentQueryCompleted, setAgentQueryPackIngest } from "./agentQueryPacks";
 import { registerAgentQueryPackRoutes } from "./routes/agentQueryPackRoutes";
 import { fluentbitRecordsToLogs, FluentbitRecordBudgetError } from "./fluentbitIngest";
-import { localStoragePathProblem, localBucketDir, localDirectoryProblem, probeLocalDirectory, coldStorageRoot, localBucketsRoot } from "./lib/localStoragePath";
+import { localStoragePathProblem, tenantLocalStoragePathProblem, tenantLocalStorageRoot, usableLocalBucketDir, LocalStorageDirectoryRefused, refusedLocalBucketStatus, localBucketDir, localDirectoryProblem, probeLocalDirectory, probeServerChosenDirectory, coldStorageRoot } from "./lib/localStoragePath";
 import {
   resolveInstallerBaseUrl,
   InstallerBaseUrlError,
@@ -8383,8 +8383,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
 
       // Prepare masked credential identifiers for storage (never store actual secrets)
+      // A local directory must lie inside this tenant's own storage area
+      // (server/lib/localStoragePath.ts) — a tenant admin used to be able to
+      // name /opt, /home or another tenant's bucket directory here.
       if ((storageBackend || 'local') === 'local' && basePath !== undefined && basePath !== null && basePath !== '') {
-        const problem = localStoragePathProblem(basePath);
+        const problem = await tenantLocalStoragePathProblem(basePath, tenantId);
         if (problem) return res.status(400).json({ message: problem });
       }
       const configData: any = {
@@ -8489,7 +8492,12 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       if (storageBackend === 'local') {
         // A real write (server/lib/localStoragePath.ts) — this used to answer "always works" without touching the disk.
-        testResult = await probeLocalDirectory(req.body.basePath || coldStorageRoot());
+        // Only inside this tenant's storage area: the probe CREATES the directory,
+        // so an unchecked path here was a mkdir anywhere for a tenant admin.
+        const area = tenantLocalStorageRoot(tenantId);
+        testResult = req.body.basePath ? await probeLocalDirectory(req.body.basePath, tenantId)
+          : area ? await probeServerChosenDirectory(area)
+          : { success: false, message: "local storage needs a tenant", details: {} };
       } else if (storageBackend === 'gcs') {
         // Test GCS connection
         try {
@@ -8777,9 +8785,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       
       const buckets = await storage.getLogStorageBuckets(tenantId);
       
-      // Mask sensitive credentials before returning
-      const maskedBuckets = buckets.map((bucket: any) => ({
+      // Mask sensitive credentials before returning. A local bucket whose
+      // directory is outside its tenant's storage area shows as failed, with why.
+      const maskedBuckets = await Promise.all(buckets.map(async (bucket: any) => ({
         ...bucket,
+        ...(await refusedLocalBucketStatus(bucket)),
         gcpServiceAccountKey: bucket.gcpServiceAccountKey ? '***ENCRYPTED***' : null,
         awsAccessKeyId: bucket.awsAccessKeyId ? '***ENCRYPTED***' : null,
         awsSecretAccessKey: bucket.awsSecretAccessKey ? '***ENCRYPTED***' : null,
@@ -8787,7 +8797,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         azureClientSecret: bucket.azureClientSecret ? '***ENCRYPTED***' : null,
         minioAccessKey: bucket.minioAccessKey ? '***ENCRYPTED***' : null,
         minioSecretKey: bucket.minioSecretKey ? '***ENCRYPTED***' : null,
-      }));
+      })));
       
       res.json(maskedBuckets);
     } catch (error: any) {
@@ -8809,6 +8819,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Mask sensitive credentials
       const maskedBucket = {
         ...bucket,
+        ...(await refusedLocalBucketStatus(bucket)),
         gcpServiceAccountKey: bucket.gcpServiceAccountKey ? '***ENCRYPTED***' : null,
         awsAccessKeyId: bucket.awsAccessKeyId ? '***ENCRYPTED***' : null,
         awsSecretAccessKey: bucket.awsSecretAccessKey ? '***ENCRYPTED***' : null,
@@ -8888,9 +8899,13 @@ Be specific, actionable, and concise. Use security terminology.`;
       const _allowedFormats = new Set(["ndjson", "parquet"]);
       const _storageFormat = _allowedFormats.has(storageFormat) ? storageFormat : "ndjson";
 
-      const basePath = storageBackend === 'local' ? await localBucketDir(givenBasePath, name) : givenBasePath; // blank → its own dir under COLD_STORAGE_PATH
-      if ((storageBackend || 'local') === 'local' && basePath !== undefined && basePath !== null && basePath !== '') {
-        const problem = localStoragePathProblem(basePath) ?? await localDirectoryProblem(basePath); // …and it must take a write NOW
+      // blank → its own dir in this tenant's storage area, <COLD_STORAGE_PATH>/tenants/<tenant>
+      const basePath = storageBackend === 'local' ? await localBucketDir(givenBasePath, name, tenantId) : givenBasePath;
+      if (storageBackend === 'local') {
+        // Inside the tenant's own area (never another tenant's directory, never
+        // a symlink out of it), and it must take a write NOW.
+        const problem = basePath ? (await tenantLocalStoragePathProblem(basePath, tenantId) ?? await localDirectoryProblem(basePath, tenantId))
+          : "local storage needs a tenant: this request has no tenant whose storage area the directory could belong to";
         if (problem) return res.status(400).json({ message: problem });
       }
       const bucketData: any = {
@@ -9028,8 +9043,18 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (description !== undefined) updateData.description = description;
       if (bucketName !== undefined) updateData.bucketName = bucketName;
       if (bucketRegion !== undefined) updateData.bucketRegion = bucketRegion;
-      if (basePath !== undefined) {
-        const problem = localStoragePathProblem(basePath) ?? ((storageBackendRaw ?? provider ?? backend ?? existingBucket.storageBackend) === 'local' ? await localDirectoryProblem(basePath) : null);
+      // The directory the bucket will have AFTER this edit, checked for the backend
+      // it will have: switching a remote bucket to local turns its stored key
+      // prefix into a directory on this server, so that is checked as well. The
+      // tenant is the BUCKET's, not the caller's session.
+      const backendAfter = (() => { const v = storageBackendRaw ?? provider ?? backend; return v !== undefined && new Set(["local","gcs","s3","azure_blob","minio"]).has(v) ? v : existingBucket.storageBackend; })();
+      if (backendAfter === 'local' && (basePath !== undefined || existingBucket.storageBackend !== 'local')) {
+        const dirAfter = basePath !== undefined ? basePath : existingBucket.basePath;
+        const problem = await tenantLocalStoragePathProblem(dirAfter, existingBucket.tenantId) ?? await localDirectoryProblem(dirAfter, existingBucket.tenantId);
+        if (problem) return res.status(400).json({ message: problem });
+        if (basePath !== undefined) updateData.basePath = basePath;
+      } else if (basePath !== undefined) {
+        const problem = localStoragePathProblem(basePath);
         if (problem) return res.status(400).json({ message: problem });
         updateData.basePath = basePath;
       }
@@ -9171,7 +9196,16 @@ Be specific, actionable, and concise. Use security terminology.`;
       let testResult = { success: false, message: '', details: {} as any };
 
       if (bucket.storageBackend === 'local') {
-        testResult = await probeLocalDirectory(bucket.basePath); // a real write, not "available" without touching the disk
+        // A real write, not "available" without touching the disk — and only in a
+        // directory the bucket may use: one saved before the tenant-area check
+        // (or restored from a dump) that points elsewhere is reported, not probed.
+        try {
+          const dir = await usableLocalBucketDir(bucket, coldStorageRoot());
+          testResult = bucket.basePath?.trim() ? await probeLocalDirectory(dir, bucket.tenantId) : await probeServerChosenDirectory(dir);
+        } catch (e: any) {
+          if (!(e instanceof LocalStorageDirectoryRefused)) throw e;
+          testResult = { success: false, message: e.message, details: { path: bucket.basePath } };
+        }
       } else if (bucket.storageBackend === 'gcs') {
         try {
           if (!bucket.gcpServiceAccountKey) {
@@ -9262,7 +9296,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       let testResult = { success: false, message: '', details: {} as any };
 
       if (storageBackend === 'local') {
-        testResult = await probeLocalDirectory(req.body.basePath || localBucketsRoot()); // where a blank directory would go
+        const tenantId = (req as any).tenantId;
+        const area = tenantLocalStorageRoot(tenantId);
+        testResult = req.body.basePath ? await probeLocalDirectory(req.body.basePath, tenantId)
+          : area ? await probeServerChosenDirectory(area) // where a blank directory would go
+          : { success: false, message: "local storage needs a tenant", details: {} };
       } else if (storageBackend === 'gcs') {
         try {
           if (!gcpServiceAccountJson) {

@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { loadModule } from "./_ops-vm-load";
+import * as localStoragePath from "../server/lib/localStoragePath";
 
 let passed = 0, failed = 0;
 const ok = (c: boolean, msg: string) => { if (c) { passed++; console.log(`  ✅ ${msg}`); } else { failed++; console.log(`  ❌ ${msg}`); } };
@@ -41,6 +42,9 @@ function coldWith(refs: any[]) {
     "./parquetColdReader": { FAST_COLUMNS: [], searchParquetFiles: async () => [] },
     "./messageBloom": { probeBloom: () => "unknown" },
     "./lib/keywordText": { coldRowHasKeywords: () => true },
+    // The real tenant-area check; every ref here has bucketId null, so the
+    // reader uses the cold-storage root and never consults it.
+    "./lib/localStoragePath": localStoragePath,
   }, "", { NODE_ENV: "test", COLD_STORAGE_PATH: coldDir });
 }
 

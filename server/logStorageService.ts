@@ -8,6 +8,7 @@ import { promisify } from "util";
 import { Storage as GCSStorage } from "@google-cloud/storage";
 import { decryptField, isEncrypted } from "./security";
 import { guardedFetch } from "./lib/ssrfGuard";
+import { coldStorageRoot, usableLocalBucketDir } from "./lib/localStoragePath";
 
 const gzipAsync = promisify(zlib.gzip);
 const gunzipAsync = promisify(zlib.gunzip);
@@ -95,7 +96,9 @@ async function bufferResponseCapped(response: Response, objectKey: string): Prom
 export class LogStorageService {
   private storage: DatabaseStorage;
   private gcsClient?: GCSStorage;
-  private localBasePath = "/tmp/exsiem-logs";
+  // A blank local directory means the cold-storage root — as in the tiering
+  // engine. It was /tmp/exsiem-logs, a directory every local account can write.
+  private get localBasePath(): string { return coldStorageRoot(); }
 
   constructor(storage: DatabaseStorage) {
     this.storage = storage;
@@ -497,7 +500,7 @@ export class LogStorageService {
   }
 
   private async writeToLocal(config: LogStorageConfig, objectKey: string, data: Buffer): Promise<void> {
-    const basePath = path.resolve(config.basePath || this.localBasePath);
+    const basePath = await usableLocalBucketDir(config, this.localBasePath); // refused outside the tenant's storage area
     const fullPath = path.resolve(basePath, objectKey);
     if (!fullPath.startsWith(basePath + path.sep) && fullPath !== basePath) {
       throw new Error("Path traversal detected in objectKey");
@@ -705,7 +708,7 @@ export class LogStorageService {
   }
 
   private async deleteFromLocalBucket(bucket: LogStorageBucket, objectKey: string): Promise<void> {
-    const basePath = path.resolve(bucket.basePath || this.localBasePath);
+    const basePath = await usableLocalBucketDir(bucket, this.localBasePath); // refused outside the tenant's storage area
     const fullPath = path.resolve(basePath, objectKey);
     if (!fullPath.startsWith(basePath + path.sep) && fullPath !== basePath) {
       throw new Error("Path traversal detected in objectKey");
@@ -834,7 +837,7 @@ export class LogStorageService {
   }
 
   private async writeToLocalBucket(bucket: LogStorageBucket, objectKey: string, data: Buffer): Promise<void> {
-    const basePath = path.resolve(bucket.basePath || this.localBasePath);
+    const basePath = await usableLocalBucketDir(bucket, this.localBasePath); // refused outside the tenant's storage area
     const fullPath = path.resolve(basePath, objectKey);
     if (!fullPath.startsWith(basePath + path.sep) && fullPath !== basePath) {
       throw new Error("Path traversal detected in objectKey");
@@ -991,7 +994,7 @@ export class LogStorageService {
   }
 
   private async readFromLocalBucket(bucket: LogStorageBucket, objectKey: string): Promise<Buffer> {
-    const basePath = path.resolve(bucket.basePath || this.localBasePath);
+    const basePath = await usableLocalBucketDir(bucket, this.localBasePath); // refused outside the tenant's storage area
     const fullPath = path.resolve(basePath, objectKey);
     if (!fullPath.startsWith(basePath + path.sep) && fullPath !== basePath) {
       throw new Error("Path traversal detected in objectKey");
@@ -1124,7 +1127,7 @@ export class LogStorageService {
   }
 
   private async readFromLocal(config: LogStorageConfig, objectKey: string): Promise<Buffer> {
-    const basePath = path.resolve(config.basePath || this.localBasePath);
+    const basePath = await usableLocalBucketDir(config, this.localBasePath); // refused outside the tenant's storage area
     const fullPath = path.resolve(basePath, objectKey);
     if (!fullPath.startsWith(basePath + path.sep) && fullPath !== basePath) {
       throw new Error("Path traversal detected in objectKey");
@@ -1303,7 +1306,7 @@ export class LogStorageService {
   }
 
   private async deleteFromLocal(config: LogStorageConfig, objectKey: string): Promise<void> {
-    const basePath = path.resolve(config.basePath || this.localBasePath);
+    const basePath = await usableLocalBucketDir(config, this.localBasePath); // refused outside the tenant's storage area
     const fullPath = path.resolve(basePath, objectKey);
     if (!fullPath.startsWith(basePath + path.sep) && fullPath !== basePath) {
       throw new Error("Path traversal detected in objectKey");
