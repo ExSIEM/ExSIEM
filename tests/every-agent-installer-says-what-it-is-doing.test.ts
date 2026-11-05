@@ -44,7 +44,7 @@ const tail = (s: string, n: number) => s.trim().split("\n").slice(-n).join(" | "
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 async function main() {
-  const { generateInstaller, RUNTIME_JS, AGENT_VERSION } = await import("../server/agentInstaller");
+  const { generateInstaller, RUNTIME_JS, INSTALLED_JS, BOOTSTRAP_JS, AGENT_VERSION } = await import("../server/agentInstaller");
   const base = { agentName: "web-01", apiKey: "exs_gatekey", baseUrl: "https://siem.example.com" };
   const files = RUNTIME_JS.map((name: string) => ({ name, content: Buffer.from("x") }));
   const gen = (os: string, o: Record<string, unknown> = base) => generateInstaller(os as never, o as never, files as never).body.toString("utf8");
@@ -126,15 +126,20 @@ async function main() {
     ok(/\[2\/6\] Checking the connection to https:\/\/siem\.example\.com/.test(a.out) && /reached/.test(a.out), "the connection is checked, and reported reached");
     ok(a.curl[0] === "https://siem.example.com/api/health", `the server is probed BEFORE anything is downloaded (first request: ${a.curl[0]})`);
     ok(/\[3\/6\] Node\.js runtime/.test(a.out) && /found .*node v22\.12\.0.*using it/.test(a.out), "the Node step says which Node it found and that it is using it");
-    const named = RUNTIME_JS.filter((f: string) => new RegExp(`\\[\\s*\\d+/${RUNTIME_JS.length}\\] ${f.replace(/\./g, "\\.")}`).test(a.out));
-    ok(named.length === RUNTIME_JS.length, `every one of the ${RUNTIME_JS.length} agent files is named as it is downloaded (${named.length} named)`);
+    // Since AGT-07 (2.1403.0) the installer also fetches the bootstrap the service runs,
+    // so the count is INSTALLED_JS (bootstrap + runtime), and every file of it is named.
+    const named = INSTALLED_JS.filter((f: string) => new RegExp(`\\[\\s*\\d+/${INSTALLED_JS.length}\\] ${f.replace(/\./g, "\\.")}`).test(a.out));
+    ok(named.length === INSTALLED_JS.length && INSTALLED_JS.includes(BOOTSTRAP_JS) && RUNTIME_JS.every((f: string) => INSTALLED_JS.includes(f)),
+      `every one of the ${INSTALLED_JS.length} agent files (bootstrap + runtime) is named as it is downloaded (${named.length} named)`);
     ok(/wrote .*agent-config\.json/.test(a.out) && /wrote .*exsiem-agent\.service/.test(a.out), "the config and the unit are named as they are written");
     ok(/\[6\/6\] Starting the agent/.test(a.out) && /systemd: active \(running\) after \d+s/.test(a.out), "the start is verified against systemd, not assumed");
     ok(/registered with the server as web-01/.test(a.out), "the agent's own first log lines are shown");
     ok(new RegExp(`DONE — ExSIEM agent ${AGENT_VERSION.replace(/\./g, "\\.")} installed and running \\(\\d+s\\)`).test(a.out), "it ends with DONE, the version and how long it took");
     const cfg = existsSync(join(a.dir, "agent-config.json")) ? JSON.parse(readFileSync(join(a.dir, "agent-config.json"), "utf8")) : null;
     ok(cfg?.url === base.baseUrl && cfg?.apiKey === base.apiKey, "…and the config it wrote carries the server and the key");
-    ok(existsSync(a.unit) && /ExecStart=.*exsiem-agent\.js/.test(readFileSync(a.unit, "utf8")), "…and the unit it wrote starts the agent");
+    // The unit starts the agent through its rollback bootstrap (AGT-07), which loads exsiem-agent.js.
+    ok(existsSync(a.unit) && /ExecStart=.*exsiem-boot\.js\s*$/m.test(readFileSync(a.unit, "utf8"))
+      && existsSync(join(a.dir, "exsiem-boot.js")) && existsSync(join(a.dir, "exsiem-agent.js")), "…and the unit it wrote starts the agent (through exsiem-boot.js, both installed)");
     const log = existsSync(join(a.dir, "install.log")) ? readFileSync(join(a.dir, "install.log"), "utf8") : "";
     ok(/\[1\/6\]/.test(log) && /\[6\/6\]/.test(log) && /DONE/.test(log), "everything it said is also in install.log beside the agent");
     ok(!/exs_gatekey/.test(a.out) && !/exs_gatekey/.test(log), "the credential is never printed or logged");
