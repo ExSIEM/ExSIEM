@@ -692,17 +692,22 @@ GET /api/security-logs        (alias: /api/siem/security-logs)
 Related log endpoints:
 
 ```
-GET  /api/logs/statistics         — aggregated stats by level/category/time window
+GET  /api/logs/statistics         — aggregated stats by level/category/time window (superadmin)
 GET  /api/logs/analytics          — time-series volume trends
 GET  /api/logs/export             — export as CSV/JSON (?format=&from=&to=&level=&limit=)
-GET  /api/logs/disk-usage         — storage usage
-GET  /api/logs/health             — ingestion pipeline health (syslog, batch writer, queues)
+GET  /api/logs/disk-usage         — storage usage of the host (superadmin)
+GET  /api/logs/health             — ingestion pipeline health (syslog, batch writer, queues) (superadmin)
 GET  /api/logs/management         — retention/tier configuration view
-POST /api/logs/archive            — archive old logs to cold storage
-POST /api/logs/cleanup            — remove logs past retention
-POST /api/logs/emergency-cleanup  — emergency space recovery (admin)
-POST /api/logs/verify-integrity   — verify stored checksums
+POST /api/logs/archive            — archive old logs to cold storage (superadmin)
+POST /api/logs/cleanup            — remove logs past retention (superadmin)
+POST /api/logs/emergency-cleanup  — emergency space recovery (superadmin)
+POST /api/logs/verify-integrity   — verify stored checksums (superadmin)
 ```
+
+The six statistics/health/disk-usage/archive/cleanup/verify-integrity routes act
+on the server's OWN log directory — one set of files holding every tenant's
+audit, security and application events — or on the host's disk, so they are
+superadmin-only; a tenant administrator gets `403`.
 
 ---
 
@@ -2000,9 +2005,9 @@ PUT  /api/ldap/config   — informational: returns the required env var names
 
 ```
 GET  /api/geoip/maxmind             — MaxMind config (admin; returns hasLicense, never the key)
-PUT  /api/geoip/maxmind             — save { "accountId", "licenseKey", "editionId", "enabled" } (admin)
-POST /api/geoip/maxmind/test        — validate the stored license
-POST /api/geoip/maxmind/sync        — download/import GeoLite2 ({ "fromFile"? } for air-gapped loads)
+PUT  /api/geoip/maxmind             — save { "accountId", "licenseKey", "editionId", "enabled" } (superadmin)
+POST /api/geoip/maxmind/test        — validate the stored license (superadmin)
+POST /api/geoip/maxmind/sync        — download/import GeoLite2 ({ "fromFile"? } for air-gapped loads) (superadmin)
 GET  /api/geoip/maxmind/lookup/:ip  — look up an IP in the local DB
 
 GET  /api/enrich/ip/:ip       — IP context: geo, IOC hit, recent alerts/logs (prefers local MaxMind, falls back to ip-api.com)

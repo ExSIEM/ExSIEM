@@ -393,6 +393,13 @@ Not Semgrep findings and not fixed here, recorded so they are not lost:
   process-wide log directory but are gated by tenant `admin`, not
   `superadmin`. The regex defect is fixed; the authority question is not.
 
+**Both since fixed** (follow-up to this triage): a local directory must lie
+inside `<COLD_STORAGE_PATH>/tenants/<tenant>`, checked at save and at every
+use (`tests/local-storage-path-is-the-tenants-own.test.ts`); the log-directory
+routes and their process-wide siblings (maintenance-alert ack/run/mute, GeoIP
+licence and sync) are `requireSuperAdmin`
+(`tests/process-wide-routes-superadmin-only.test.ts`).
+
 ## Keeping it true
 
 `tests/semgrep-triage-ratchet.test.ts` is the gate. It runs eight

@@ -1593,8 +1593,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Acknowledge an open maintenance alert.
-  app.post("/api/maintenance-alerts/:id/ack", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+  // Acknowledge an open maintenance alert. The alerts, the probes and the
+  // enabled/muted state below are PLATFORM-WIDE — one table, one schedule, for
+  // every tenant — so changing them (ack, run, mute) is superadmin work: a tenant
+  // admin muting the disk or certificate check silenced it for the operator of
+  // the whole deployment. Reading them stays admin (the System Health page).
+  app.post("/api/maintenance-alerts/:id/ack", apiLimiter, isAuthenticated, requireSuperAdmin, async (req: any, res) => {
     try {
       await ensureMaintenanceTable();
       const userId = req.user?.claims?.sub || req.user?.id || null;
@@ -1607,7 +1611,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Run the health probes on demand (admin) — useful for testing notifications.
-  app.post("/api/maintenance-alerts/run", apiLimiter, isAuthenticated, requireAdmin, async (_req: any, res) => {
+  app.post("/api/maintenance-alerts/run", apiLimiter, isAuthenticated, requireSuperAdmin, async (_req: any, res) => {
     try {
       await runMaintenanceChecks();
       res.json({ ok: true });
@@ -1643,7 +1647,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Enable/disable (mute) a check.
-  app.put("/api/maintenance-alerts/config/:key", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+  app.put("/api/maintenance-alerts/config/:key", apiLimiter, isAuthenticated, requireSuperAdmin, async (req: any, res) => {
     try {
       await setCheckEnabled(req.params.key, req.body?.enabled !== false);
       const [cfg, states] = await Promise.all([getCheckConfig(), getCheckStates()]);
@@ -16682,8 +16686,17 @@ Be specific, actionable, and concise. Use security terminology.`;
   // position the inline block occupied — Express matches in registration order.
   registerSystemSecurityRoutes(app);
 
-  // Log Management API endpoints
-  app.get("/api/logs/statistics", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+  // Log Management API endpoints.
+  //
+  // Every route in this block acts on the PROCESS-WIDE log directory
+  // (server/lib/log-management.ts: the audit, security and application logs of
+  // every tenant, in one set of files) or on the host's disk. They were gated by
+  // tenant `admin` — so the administrator of one customer tenant could delete
+  // every tenant's rotated logs (cleanup, emergency-cleanup), run integrity
+  // checks over and list other tenants' audit files, and read host disk usage.
+  // Platform work: requireSuperAdmin, like /api/logs/archive beside them.
+  // tests/process-wide-routes-superadmin-only.test.ts.
+  app.get("/api/logs/statistics", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       
       const statistics = await logManager.getLogStatistics();
@@ -16700,7 +16713,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.get("/api/logs/health", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/logs/health", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       
       const healthCheck = await logManager.healthCheck();
@@ -16718,14 +16731,8 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/logs/cleanup", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/logs/cleanup", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
-        return res.status(403).json({ message: "Admin access required" });
-      }
-
-      
       const { logType } = req.body;
       const cleanup = await logManager.cleanupOldLogs(logType);
       
@@ -16796,14 +16803,8 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/logs/verify-integrity", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/logs/verify-integrity", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
-        return res.status(403).json({ message: "Admin access required" });
-      }
-
-      
       const { logType } = req.body;
       const integrity = await logManager.verifyLogIntegrity(logType);
       
@@ -16827,7 +16828,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.get("/api/logs/disk-usage", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/logs/disk-usage", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       
       const diskUsage = await logManager.getDiskUsage();
@@ -16844,14 +16845,8 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/logs/emergency-cleanup", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/logs/emergency-cleanup", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
-        return res.status(403).json({ message: "Admin access required" });
-      }
-
-      
       await emergencyLogCleanup();
       
       auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, {

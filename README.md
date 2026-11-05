@@ -9747,13 +9747,13 @@ tenant regardless of query parameters.
 | `GET` | `/api/security-logs` | Search security logs with filtering |
 | `GET` | `/api/logs/management` | Log source management overview |
 | `GET` | `/api/logs/analytics` | Volume, category, and source analytics |
-| `GET` | `/api/logs/statistics` | Ingestion rate and health statistics |
-| `GET` | `/api/logs/health` | Log pipeline health status |
-| `GET` | `/api/logs/disk-usage` | Current log disk usage |
+| `GET` | `/api/logs/statistics` | Ingestion rate and health statistics of the server's own log files (superadmin — one directory for every tenant) |
+| `GET` | `/api/logs/health` | Log pipeline health status (superadmin) |
+| `GET` | `/api/logs/disk-usage` | Current log disk usage of the host (superadmin) |
 | `GET` | `/api/logs/export` | Export logs as CSV or JSON (params: `format`, `startDate`, `endDate`) |
-| `POST` | `/api/logs/archive` | Archive logs older than cutoff to cold storage |
-| `POST` | `/api/logs/cleanup` | Emergency cleanup — delete oldest logs to free space |
-| `POST` | `/api/logs/verify-integrity` | Verify log integrity hashes |
+| `POST` | `/api/logs/archive` | Archive logs older than cutoff to cold storage (superadmin) |
+| `POST` | `/api/logs/cleanup` | Delete the server's own log files past retention (superadmin — they hold every tenant's audit and security events; `/api/logs/emergency-cleanup` likewise) |
+| `POST` | `/api/logs/verify-integrity` | Verify log integrity hashes (superadmin) |
 | `POST` | `/api/logs/ai-search` | Natural language log search `{"query":"failed logins last hour"}` |
 
 **Single log ingest example:**
@@ -11258,10 +11258,10 @@ Error responses:
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `GET` | `/api/maintenance-alerts` | Open + recently-resolved platform maintenance alerts |
-| `POST` | `/api/maintenance-alerts/:id/ack` | Acknowledge an alert |
-| `POST` | `/api/maintenance-alerts/run` | Run the health probes on demand (test notifications) |
+| `POST` | `/api/maintenance-alerts/:id/ack` | Acknowledge an alert (superadmin — one alert table for the whole deployment) |
+| `POST` | `/api/maintenance-alerts/run` | Run the health probes on demand (test notifications) (superadmin) |
 | `GET` | `/api/maintenance-alerts/config` | List checks with their enabled state |
-| `PUT` | `/api/maintenance-alerts/config/:key` | Enable/disable (mute) a check |
+| `PUT` | `/api/maintenance-alerts/config/:key` | Enable/disable (mute) a check (superadmin — muting it mutes it for every tenant) |
 | `GET` | `/api/system/tls-certificate` | Current installed certificate info (superadmin — platform-wide nginx cert, not a tenant resource) |
 | `POST` | `/api/system/tls-certificate/validate` | Validate a pasted cert + key (key-match, expiry, SANs) (superadmin) |
 | `POST` | `/api/system/tls-certificate/install` | Install the validated cert + key and reload nginx (superadmin) |
