@@ -19,9 +19,6 @@
       "SC2012": 1,
       "SC2016": 1
     },
-    "installer_test.sh": {
-      "SC2016": 8
-    },
     "multi_node_test.sh": {
       "SC2015": 1
     },
