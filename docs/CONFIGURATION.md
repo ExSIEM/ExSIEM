@@ -971,6 +971,16 @@ HMAC-checked, format 2 files are not), and every verify or restore of one logs
 and returns a *legacy plaintext-bearing* warning — treat an off-box copy as
 disclosed and re-take the backup under the current release.
 
+`BACKUP_DIR` holds **tenant exports**, not a deployment. The whole-deployment
+archive — every table, the cold directory, `.env` and the key files — is made by
+the root helper `exsiem-recovery`, which has no `.env` settings of its own (its
+secret is a `--key-file`/`--passphrase-file`, its output `--out`, defaulting to
+the root-only `<install dir>-backup`). What it carries from this file matters:
+`FIELD_ENCRYPTION_KEY`, `SESSION_SECRET`, `EXSIEM_COLD_MASTER_KEY(_FILE)` and the
+retired keys in `EXSIEM_COLD_MASTER_KEY_RING`; on restore every value comes from
+the archive except `DATABASE_URL`, which stays the restoring host's. See
+[DEPLOYMENT.md → Whole-deployment recovery](../DEPLOYMENT.md#whole-deployment-recovery-exsiem-recovery).
+
 ### `BACKUP_DIR` on a from-source install
 
 `install.sh` writes an explicit `BACKUP_DIR` into `.env` (`<install dir>-backups`, e.g. `/opt/exsiem-backups`) and creates it owned by the service user, and `deploy/docker-compose.yml` mounts the `app_backups` volume there (the image creates the directory for uid 1001, so a fresh volume inherits it). A **from-source** deployment does neither, so the default path exists only as root-owned territory (or not at all) and the first backup fails its write preflight with `EACCES`.
@@ -1608,6 +1618,7 @@ keys (see [Required Variables](#required-variables)).
 |---|---|---|
 | `EXSIEM_COLD_MASTER_KEY` | *(unset)* | The 64-hex-character master key, given inline. |
 | `EXSIEM_COLD_MASTER_KEY_FILE` | *(unset)* | A file holding the key instead, read once at boot (`/etc/exsiem/cold-master.key`). |
+| `EXSIEM_COLD_MASTER_KEY_RING` | *(unset)* | Retired keys after a rotation, as JSON `{"<keyId>":"<64 hex>", …}`: objects written under an older key stay readable (the reader tries the primary, then each of these). Losing an entry loses every object written under it — `exsiem-recovery` carries this value with `.env` and its restore decrypts every local cold object to prove the ring is complete. |
 
 ## Dashboard Rollups
 

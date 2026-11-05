@@ -408,12 +408,12 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
         truncation: truncatedTables,
         // OPS-20: a tenant application export of the tables above, with
         // authentication secrets redacted — not a whole-deployment recovery
-        // point and not restorable as one. See DEPLOYMENT.md, Backup Strategy.
+        // point and not restorable as one; exsiem-recovery is (DEPLOYMENT.md).
         recoveryScope: {
           kind: 'tenant-application-export',
           wholeDeploymentRecovery: false,
           includes: tablesToExport.map(t => t.name),
-          note: 'Authentication secrets are redacted; audit checkpoints, tenant hierarchy, configuration not listed, raw/cold logs and key material are not included. Whole-deployment recovery: DEPLOYMENT.md, Backup Strategy.',
+          note: 'Authentication secrets are redacted; audit checkpoints, tenant hierarchy, configuration not listed, raw/cold logs and key material are not included. Whole-deployment recovery: sudo exsiem-recovery (DEPLOYMENT.md, Whole-deployment recovery).',
         },
       },
       data: tableExports,

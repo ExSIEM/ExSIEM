@@ -728,9 +728,97 @@ a superadmin re-applies them with `PUT /api/tenant-hierarchy/:id/parent`.
 Fingerprints (never the keys) of `FIELD_ENCRYPTION_KEY`, the audit signing key
 and the cold keyring ids are compared, and a mismatch is named in the
 response.
-Recovering the deployment needs everything below: the PostgreSQL dump, the
-`.env` (it holds `FIELD_ENCRYPTION_KEY`), `/etc/exsiem/cold-master.key` if
-present, the cold storage directory or bucket, and ClickHouse.
+
+### Whole-deployment recovery (`exsiem-recovery`)
+
+Recovering a *deployment* — a lost host, a corrupted database, a move to new
+hardware — needs more than any tenant export: the whole PostgreSQL database
+(including `audit_checkpoints`, the tenant hierarchy and every configuration
+table), the cold-storage directory, and the keys without which neither can be
+read or verified (`FIELD_ENCRYPTION_KEY`, `SESSION_SECRET`, the cold master key
+and the retired keys in `EXSIEM_COLD_MASTER_KEY_RING`, the TLS material and the
+cluster PKI). `install.sh` installs one helper that captures and restores all of
+it, `/usr/local/bin/exsiem-recovery`; `exsiem-update` keeps it current.
+
+```bash
+# A recovery secret: a key file (or --passphrase-file with a ≥12-character line).
+# Keep a copy OFF this host — an archive cannot be opened without it.
+sudo sh -c 'umask 077; openssl rand -out /root/exsiem-recovery.key 64'
+
+# Capture. --offline stops the service for a quiescent point (recommended
+# before a migration); without it the capture is online.
+sudo exsiem-recovery backup --key-file /root/exsiem-recovery.key [--out DIR] [--offline]
+
+# Check an archive: decrypt + manifest; --drill also restores it into a scratch
+# database and directory, verifies them, and removes them again.
+sudo exsiem-recovery verify /opt/exsiem-backup/exsiem-deployment-<ts>.exsiem-dr --drill --key-file …
+
+# Restore (on a new host: run install.sh first, then this).
+sudo exsiem-recovery restore /path/exsiem-deployment-<ts>.exsiem-dr --key-file … [--overwrite-live]
+```
+
+**What an archive is.** One file, `exsiem-deployment-<ts>.exsiem-dr`, encrypted
+with gpg (AES-256, integrity-protected) under the secret, owner-only, with an
+`.sha256` sidecar. Inside: `MANIFEST` (ExSIEM version, source host, the row count
+of every table taken in the *same snapshot* as the dump, the result of an audit
+chain verification at capture time, and a SHA-256 for every member), the
+`pg_dump` custom-format dump, `.env`, the `EXSIEM_COLD_MASTER_KEY_FILE` key,
+and tars of the cold directory (`COLD_STORAGE_PATH`), `/etc/exsiem` (without the
+installer's own host records), `cluster-tls/` and `uploads/`. Archives go to the
+root-only `/opt/exsiem-backup` by default; copy the archive and its `.sha256`
+off the host. `gpg --decrypt` opens one by hand if the helper is ever unavailable.
+
+**What it does not hold**, and says so in the manifest and on screen: ClickHouse
+(use ClickHouse's own `BACKUP`), objects in remote buckets (S3/GCS/Azure/MinIO —
+the archive carries their references and the encrypted bucket credentials, the
+objects stay in the bucket), a local bucket directory outside the cold directory,
+and any file an `.env` setting names outside `/etc/exsiem` and the cluster PKI.
+Database roles and grants are not carried: the restore runs `pg_restore
+--no-owner --no-privileges`, so the restored objects belong to the target's
+application role.
+
+**What restore does, in order.** Nothing outside its staging area is touched
+until every check before the swap has passed:
+
+1. The `.sha256` sidecar (when present) and decryption — a wrong secret or a
+   corrupt archive stops here (exit 3).
+2. The manifest: every member present, matching its checksum, nothing unlisted (exit 3).
+3. A live target — a database that already holds tables, or a running service —
+   is refused without `--overwrite-live` (exit 4). An archive from a newer ExSIEM
+   than the one installed is refused (`--allow-version-mismatch` overrides); an
+   older one is restored and you run `npm run db:migrate` afterwards.
+4. The dump is restored into a new database `<db>_dr_staging_<ts>` and the cold
+   directory unpacked beside the live one; every table's row count must equal
+   the manifest's.
+5. `tools/deployment-recovery-verify.ts`, run as the service account against
+   the staged copy with the archive's keys: **every** audit checkpoint is
+   re-derived and its signature checked, and every local cold object is read,
+   size-checked and — when encrypted — decrypted under the restored keyring
+   (including retired keys). Any failure: exit 5, the live install untouched.
+6. Only then: the service is stopped, the live database renamed to
+   `<db>_dr_previous_<ts>` and the staged one renamed into place; `.env` (the
+   archive's secrets, **this host's `DATABASE_URL`**), the cold directory, the
+   key file, `/etc/exsiem`, the PKI and uploads are swapped in. What was
+   replaced is kept: the old database under that name, the old cold directory
+   as `<cold>.pre-recovery-<ts>`, and the old files under
+   `/opt/exsiem-backup/pre-recovery-<ts>/`.
+7. Row counts and the verifier again, in place (exit 6 on failure, with where
+   the previous state is), then the service is started and its health checked
+   (exit 7 if it does not answer; `--no-start` skips this).
+
+The application role needs `CREATEDB` (or the database must be on this host,
+where the helper falls back to the `postgres` superuser) to create the staging
+database and rename. Once satisfied, drop `<db>_dr_previous_<ts>` and remove
+the `pre-recovery-<ts>` copies; `uninstall.sh` drops any `<db>_dr_*` databases
+with the installation's own (honouring `--keep-data`) and keeps archives under
+`--keep-backups`.
+
+The nightly `/opt/exsiem-backup/backup.sh` that `install.sh` schedules is a
+plaintext `pg_dump` + `.env` + uploads tarball kept 14 days — a quick local
+rollback point, not the above: it has no cold tier, no key files, no
+encryption and no verification. Schedule `exsiem-recovery backup` for off-host
+recovery points, for example in `/etc/cron.d/exsiem-recovery`:
+`30 3 * * 0 root /usr/local/bin/exsiem-recovery backup --key-file /root/exsiem-recovery.key --out /mnt/offsite`.
 
 ### Database Backup Script
 ```bash

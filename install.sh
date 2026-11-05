@@ -6024,7 +6024,692 @@ ROLLBACKEOF
     mkdir -p "$HELPER_BIN_DIR"
     mv -f "$_upd" "${HELPER_BIN_DIR}/exsiem-update"
     mv -f "$_rb"  "${HELPER_BIN_DIR}/exsiem-rollback"
-    print_success "Update and rollback scripts created"
+    # Generated here so exsiem-update, which re-runs this function from the new
+    # source, refreshes exsiem-recovery with the other two.
+    create_recovery_script
+    print_success "Update, rollback and recovery scripts created"
+}
+
+# ── exsiem-recovery: whole-deployment backup and restore (OPS-20) ──────────────
+# The in-app backups are tenant exports and the nightly backup.sh is a plaintext
+# pg_dump + .env tarball. Neither restores a DEPLOYMENT: the audit checkpoints and
+# the key that verifies them, the tenant hierarchy, the cold archive and the keys
+# that decrypt it. exsiem-recovery captures all of it in one archive encrypted
+# under an operator secret, with a manifest of checksums and row counts, and
+# restores it only after checking everything — into a staging database it
+# verifies (row counts, the audit chain, every local cold object) before swapping
+# it in. uninstall.sh removes the helper and the <db>_dr_* databases a restore
+# leaves; archives live in ${INSTALL_DIR}-backup and follow --keep-backups.
+# Exercised end to end by tests/deployment-recovery-roundtrip.test.sh.
+create_recovery_script() {
+    local _rec="${HELPER_BIN_DIR}/.exsiem-recovery.$$"
+    cat > "$_rec" <<EOF
+#!/bin/bash
+# ExSIEM whole-deployment recovery — see 'exsiem-recovery --help' and DEPLOYMENT.md.
+set -euo pipefail
+SVC_USER="${SERVICE_USER}"
+INSTALL_DIR="\${EXSIEM_INSTALL_DIR:-${INSTALL_DIR}}"
+SERVICE="exsiem"
+APP_PORT="${APP_PORT}"
+# Archives and the files a restore replaces go to the root-only nightly-backup
+# directory (setup_backup) unless --out says otherwise.
+RECOVERY_DIR_DEFAULT="\${INSTALL_DIR%/}-backup"
+EOF
+    cat >> "$_rec" <<'RECOVERYEOF'
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
+log()  { echo -e "${GREEN}[RECOVERY]${NC} $*"; }
+warn() { echo -e "${YELLOW}[WARN]${NC}  $*" >&2; }
+# die [code] message. Exit codes are part of the interface (DEPLOYMENT.md):
+#   1 usage or environment   3 archive rejected — nothing was touched
+#   4 refused: a live install and no --overwrite-live — nothing was touched
+#   5 the restored copy failed verification — the live install was not touched
+#   6 restored, but verification of the restored deployment failed
+#   7 restored and verified, but the service did not come back healthy
+die() { local rc=1; [[ "${1:-}" =~ ^[0-9]+$ ]] && { rc=$1; shift; }; echo -e "${RED}[FAIL]${NC}  $*" >&2; exit "$rc"; }
+
+FORMAT="exsiem-deployment-recovery/1"
+WORK=""
+# An unexpected failure names the line and command instead of exiting silently.
+set -E
+PRE_DIR=""
+_on_err() {
+    echo -e "${RED}[FAIL]${NC}  exsiem-recovery stopped at line $1: $2" >&2
+    [[ -z "$PRE_DIR" ]] || echo -e "${RED}[FAIL]${NC}  the restore had begun replacing the live install — what it replaced is in $PRE_DIR (previous-database names the old database)" >&2
+}
+trap '_on_err "$LINENO" "$BASH_COMMAND"' ERR
+usage() {
+    cat <<'USAGE'
+exsiem-recovery — capture or restore a WHOLE ExSIEM deployment
+
+  sudo exsiem-recovery backup  [--out DIR] [--offline] SECRET
+  sudo exsiem-recovery verify  ARCHIVE [--drill] SECRET
+  sudo exsiem-recovery restore ARCHIVE [--overwrite-live] [--no-start]
+                               [--allow-version-mismatch] SECRET
+
+  SECRET is one of
+    --passphrase-file FILE   first line of FILE (at least 12 characters)
+    --key-file FILE          any file of at least 32 bytes (openssl rand -out FILE 64)
+  or, at a terminal, a prompted passphrase. Never on the command line.
+
+An archive holds the PostgreSQL database (every table: audit checkpoints, the
+tenant hierarchy, configuration, log rows), the cold-storage directory, .env
+(FIELD_ENCRYPTION_KEY, SESSION_SECRET, the cold keyring and its retired keys),
+the cold master key file, /etc/exsiem (TLS), the cluster PKI and uploads —
+encrypted (gpg, AES-256) under SECRET, with a manifest of checksums and row
+counts. Keep SECRET and a copy of the archive OFF this host.
+
+verify   decrypts and checks the manifest; --drill also restores into a scratch
+         database and directory, verifies them, and removes them again.
+restore  checks everything before it touches anything, restores into a staging
+         database, verifies it (row counts, the audit chain, every local cold
+         object), and only then swaps it in. Refuses an install that holds data
+         unless --overwrite-live is given; the replaced database is kept as
+         <db>_dr_previous_<timestamp> and the replaced files under
+         <backup dir>/pre-recovery-<timestamp>.
+USAGE
+}
+
+_env_file_get() {  # $1 = .env file, $2 = key → value (last wins, quotes stripped)
+    local v
+    v=$(grep -E "^$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2-) || true
+    v="${v%\"}"; v="${v#\"}"; printf '%s' "$v"
+}
+_pgurl() {  # sets U_USER U_PASS U_HOST U_PORT U_DB from a postgres URL
+    local u="${1#postgresql://}" auth rest hp
+    u="${u#postgres://}"; U_USER=""; U_PASS=""; U_HOST=""; U_PORT=""; U_DB=""
+    if [[ "$u" == *@* ]]; then auth="${u%@*}"; rest="${u##*@}"; else auth=""; rest="$u"; fi
+    if [[ "$auth" == *:* ]]; then U_USER="${auth%%:*}"; U_PASS="${auth#*:}"; else U_USER="$auth"; fi
+    hp="${rest%%/*}"; [[ "$rest" == */* ]] && U_DB="${rest#*/}"; U_DB="${U_DB%%\?*}"
+    if [[ "$hp" == *:* ]]; then U_HOST="${hp%:*}"; U_PORT="${hp##*:}"; else U_HOST="$hp"; fi
+    local d; d="${U_PASS//\\/\\\\}"; U_PASS="$(printf '%b' "${d//%/\\x}")"
+}
+_url_with_db() {  # $1 = url, $2 = database name → the same url naming that database
+    local base="${1%%\?*}" q=""
+    [[ "$1" == *\?* ]] && q="?${1#*\?}"
+    printf '%s/%s%s' "${base%/*}" "$2" "$q"
+}
+DBH=""; DBP=""; DBU=""; DBW=""; DBN=""
+_set_db() { _pgurl "$1"; DBH="${U_HOST:-localhost}"; DBP="${U_PORT:-5432}"; DBU="$U_USER"; DBW="$U_PASS"; DBN="$U_DB"; }
+# psql/pg_dump/pg_restore as the application role. The password reaches them
+# through the environment, never argv.
+_as_app() { PGHOST="$DBH" PGPORT="$DBP" PGUSER="$DBU" PGPASSWORD="$DBW" PGCONNECT_TIMEOUT=15 "$@"; }
+_psql() { local db="$1"; shift; _as_app psql -X -q -A -t --no-password -v ON_ERROR_STOP=1 -d "$db" "$@"; }
+_is_local_db() { case "$DBH" in localhost|127.0.0.1|::1|/*) return 0 ;; esac; return 1; }
+# Database-level statements (CREATE/ALTER/DROP DATABASE): the application role
+# first (it needs CREATEDB), then — for a database on this host — postgres.
+_psql_admin() {
+    _psql postgres -c "$1" 2>/dev/null && return 0
+    if _is_local_db && id postgres >/dev/null 2>&1; then
+        sudo -u postgres psql -X -q -A -t -v ON_ERROR_STOP=1 -p "$DBP" -d postgres -c "$1" && return 0
+    fi
+    return 1
+}
+_sql_ident() { printf '"%s"' "${1//\"/\"\"}"; }
+_sql_lit()   { printf "'%s'" "${1//\'/\'\'}"; }
+_db_exists() { [[ "$(_psql postgres -c "SELECT 1 FROM pg_database WHERE datname = $(_sql_lit "$1")" 2>/dev/null)" == 1 ]]; }
+_drop_db() {
+    _psql_admin "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $(_sql_lit "$1") AND pid <> pg_backend_pid()" >/dev/null 2>&1 || true
+    _psql_admin "DROP DATABASE IF EXISTS $(_sql_ident "$1")" >/dev/null
+}
+
+# Every ordinary table, counted with ONLY so a partition or chunk is counted once,
+# in its own row. Run inside the dump's snapshot at backup time and against the
+# restored database afterwards: the two lists must be identical.
+COUNT_SQL="SELECT format('%I.%I', n.nspname, c.relname) || ' ' || (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM ONLY %I.%I', n.nspname, c.relname), false, true, '')))[1]::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema', '_timescaledb_catalog', '_timescaledb_config', '_timescaledb_cache', 'timescaledb_information', 'timescaledb_experimental') AND n.nspname NOT LIKE 'pg\\_%' ORDER BY 1"
+
+# ── The recovery secret ────────────────────────────────────────────────────────
+SECRET=""
+_load_secret() {  # $1 = passphrase|key, $2 = file
+    local f="$2" mode sz
+    [[ -f "$f" && ! -L "$f" ]] || die 1 "$f is not a regular file"
+    mode=$(stat -c '%a' "$f")
+    (( (8#$mode & 8#077) == 0 )) || warn "$f is readable by group or other (mode $mode) — keep the recovery secret owner-only"
+    if [[ "$1" == passphrase ]]; then
+        IFS= read -r SECRET < "$f" || true
+        SECRET="${SECRET%$'\r'}"
+        (( ${#SECRET} >= 12 )) || die 1 "the passphrase in $f is shorter than 12 characters"
+    else
+        sz=$(stat -c '%s' "$f")
+        (( sz >= 32 )) || die 1 "key file $f holds $sz bytes — use at least 32 random bytes (openssl rand -out FILE 64)"
+        SECRET="exsiem-recovery-key-file:$(sha512sum < "$f" | cut -d' ' -f1)"
+    fi
+}
+_prompt_secret() {  # $1 = confirm|once
+    [[ -t 0 ]] || die 1 "no recovery secret: give --passphrase-file FILE or --key-file FILE"
+    local again
+    read -r -s -p "Recovery passphrase: " SECRET; echo
+    (( ${#SECRET} >= 12 )) || die 1 "the passphrase is shorter than 12 characters"
+    if [[ "$1" == confirm ]]; then
+        read -r -s -p "Repeat it: " again; echo
+        [[ "$again" == "$SECRET" ]] || die 1 "the passphrases differ"
+    fi
+}
+# Scratch space. Never TMPDIR (a root shell can inherit the caller's) and never
+# a directory another account can write: whoever can rename entries in a parent
+# can swap root's working files for their own. A parent must belong to root (or
+# whoever runs this) and be writable by nobody else; scratch directories are
+# created inside one with mkdir's atomic, refuse-if-exists create.
+_private_parent() {  # $1 = directory (created 0700 when missing)
+    [[ -d "$1" ]] || install -d -m 0700 "$1" || die 1 "cannot create $1"
+    [[ -L "$1" ]] && die 1 "$1 is a symlink — refusing to work in it"
+    local st owner mode
+    st=$(stat -c '%u %a' -- "$1") || die 1 "cannot stat $1"
+    owner="${st%% *}"; mode="${st##* }"
+    [[ "$owner" == 0 || "$owner" == "$EUID" ]] || die 1 "$1 is owned by uid $owner — refusing to work in a directory another account owns"
+    (( (8#$mode & 8#022) == 0 )) || die 1 "$1 is writable by group or others (mode $mode) — refusing to work in it"
+}
+_private_dir() {  # $1 = private parent, $2 = name prefix → prints the new directory
+    local d _
+    for _ in 1 2 3 4 5; do
+        d="$1/.$2.$(od -An -N8 -tx8 /dev/urandom | tr -d ' \n')"
+        mkdir -m 0700 -- "$d" 2>/dev/null && { printf '%s' "$d"; return 0; }
+    done
+    die 1 "cannot create a private directory in $1"
+}
+GPG_SCRATCH=""   # set to the current private directory before _gpg runs
+# gpg with a throwaway home inside that directory (root's keyring is never
+# touched) and the secret on fd 3 — never argv, never the environment.
+_gpg() {
+    local gh rc=0
+    gh=$(_private_dir "$GPG_SCRATCH" gnupg)
+    GNUPGHOME="$gh" gpg --batch --yes --no-tty --quiet --no-permission-warning \
+        --pinentry-mode loopback --passphrase-fd 3 "$@" 3<<<"$SECRET" || rc=$?
+    gpgconf --homedir "$gh" --kill gpg-agent >/dev/null 2>&1 || true
+    rm -rf "$gh"
+    return "$rc"
+}
+
+_require_tools() {
+    local t missing=()
+    for t in "$@"; do command -v "$t" >/dev/null 2>&1 || missing+=("$t"); done
+    (( ${#missing[@]} == 0 )) || die 1 "missing: ${missing[*]} (apt-get install gnupg postgresql-client)"
+}
+_svc_active() {
+    command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]] && systemctl is-active --quiet "$SERVICE" 2>/dev/null
+}
+_stop_service() {
+    if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+        systemctl stop "$SERVICE" 2>/dev/null && return 0
+    fi
+    [[ -x /etc/init.d/exsiem ]] && /etc/init.d/exsiem stop 2>/dev/null
+    return 0
+}
+_start_service() {
+    if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+        systemctl start "$SERVICE" 2>/dev/null && return 0
+    fi
+    [[ -x /etc/init.d/exsiem ]] && /etc/init.d/exsiem start 2>/dev/null
+    return 0
+}
+
+# The verifier is application code (tools/deployment-recovery-verify.ts), so it
+# runs as the service account, never as root. Settings go in on stdin.
+#   $1 = settings text, rest = --audit / --cold
+_verify() {
+    local settings="$1"; shift
+    local tsx="$INSTALL_DIR/node_modules/.bin/tsx" tool="$INSTALL_DIR/tools/deployment-recovery-verify.ts"
+    if [[ ! -x "$tsx" || ! -f "$tool" ]]; then
+        warn "The verifier is not available ($tool with node_modules) — the audit chain and the cold archive were NOT verified"
+        return 2
+    fi
+    printf '%s\n' "$settings" | (cd "$INSTALL_DIR" && sudo -u "$SVC_USER" -H "$tsx" "$tool" "$@")
+}
+# Settings for the verifier: an .env, with the database, cold directory and an
+# inline cold key (read here as root from the key file) laid over it.
+#   $1 = env file  $2 = database url  $3 = cold dir  $4 = cold origin  $5 = key file or ""
+_settings() {
+    cat "$1"
+    printf '\nDATABASE_URL=%s\nCOLD_STORAGE_PATH=%s\nEXSIEM_RECOVERY_COLD_ORIGIN=%s\n' "$2" "$3" "$4"
+    if [[ -z "$(_env_file_get "$1" EXSIEM_COLD_MASTER_KEY)" && -n "$5" && -f "$5" ]]; then
+        printf 'EXSIEM_COLD_MASTER_KEY=%s\nEXSIEM_COLD_MASTER_KEY_FILE=\n' "$(tr -d '[:space:]' < "$5")"
+    fi
+}
+
+_sha() { sha256sum "$1" | cut -d' ' -f1; }
+
+# ── backup ─────────────────────────────────────────────────────────────────────
+cmd_backup() {
+    local out="$RECOVERY_DIR_DEFAULT" offline=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --out) out="${2:?--out needs a directory}"; shift 2 ;;
+            --offline) offline=true; shift ;;
+            --passphrase-file) _load_secret passphrase "${2:?}"; shift 2 ;;
+            --key-file) _load_secret key "${2:?}"; shift 2 ;;
+            -h|--help) usage; exit 0 ;;
+            *) die 1 "unknown option for backup: $1" ;;
+        esac
+    done
+    _require_tools gpg tar sha256sum sha512sum pg_dump psql
+    [[ -f "$INSTALL_DIR/.env" ]] || die 1 "$INSTALL_DIR/.env not found — nothing to capture"
+    [[ -n "$SECRET" ]] || _prompt_secret confirm
+    local url; url=$(_env_file_get "$INSTALL_DIR/.env" DATABASE_URL)
+    [[ -n "$url" ]] || die 1 "DATABASE_URL is not set in $INSTALL_DIR/.env"
+    _set_db "$url"
+
+    _private_parent "$out"
+    local ts name work
+    ts=$(date -u +%Y%m%d_%H%M%S); name="exsiem-deployment-${ts}"
+    work=$(_private_dir "$out" "$name"); WORK="$work"; GPG_SCRATCH="$work"
+    trap 'rm -rf "$WORK"' EXIT
+    local M="$work/MANIFEST"
+    local version; version=$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION" 2>/dev/null || echo unknown)
+    {
+        echo "format $FORMAT"
+        echo "created_utc $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        echo "exsiem_version ${version:-unknown}"
+        echo "source_host $(hostname 2>/dev/null || echo unknown)"
+        echo "install_dir $INSTALL_DIR"
+        echo "service_user $SVC_USER"
+        echo "db_name $DBN"
+    } > "$M"
+
+    if [[ "$offline" == true ]]; then
+        log "Stopping $SERVICE for a quiescent capture (--offline)"
+        _stop_service
+        trap 'rm -rf "$WORK"; _start_service' EXIT
+        echo "capture offline" >> "$M"
+    else
+        echo "capture online" >> "$M"
+    fi
+
+    # The database, and its row counts from the SAME snapshot: one session holds
+    # a repeatable-read transaction open and exports its snapshot; pg_dump reads
+    # through it; the counts are taken in the holding session.
+    log "Dumping database $DBN on $DBH:$DBP"
+    local snap="" line
+    coproc SNAPQ { _psql "$DBN" 2>&1; }
+    printf '%s\n' "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" "SELECT pg_export_snapshot();" 1>&"${SNAPQ[1]}"
+    IFS= read -r -t 60 snap <&"${SNAPQ[0]}" || true
+    [[ "$snap" =~ ^[0-9A-F-]+$ ]] || die 1 "could not open a snapshot on $DBN: ${snap:-no answer}"
+    _as_app pg_dump --no-password -d "$DBN" --snapshot="$snap" -Fc -f "$work/database.dump" \
+        || die 1 "pg_dump failed"
+    printf '%s\n' "$COUNT_SQL;" "SELECT 'ext ' || extname || ' ' || extversion FROM pg_extension ORDER BY 1;" \
+        "SELECT 'pg_server_version ' || current_setting('server_version_num');" "SELECT '__exsiem_end__';" 1>&"${SNAPQ[1]}"
+    local nrows=0 ended=false
+    while IFS= read -r -t 3600 line <&"${SNAPQ[0]}"; do
+        [[ "$line" == "__exsiem_end__" ]] && { ended=true; break; }
+        case "$line" in
+            ext\ *|pg_server_version\ *) echo "$line" >> "$M" ;;
+            *\ [0-9]*) echo "rows $line" >> "$M"; nrows=$((nrows + 1)) ;;
+            *) die 1 "row count failed: $line" ;;
+        esac
+    done
+    printf '%s\n' "COMMIT;" "\\q" 1>&"${SNAPQ[1]}" 2>/dev/null || true
+    wait "$SNAPQ_PID" 2>/dev/null || true
+    [[ "$ended" == true ]] || die 1 "the row count session on $DBN ended early"
+    (( nrows > 0 )) || die 1 "no tables were counted in $DBN"
+    grep -q '^rows public.audit_checkpoints ' "$M" || warn "$DBN has no audit_checkpoints table — is this an ExSIEM database?"
+
+    # Settings and key material.
+    install -m 0600 "$INSTALL_DIR/.env" "$work/env"
+    local cold cold_key
+    cold=$(_env_file_get "$INSTALL_DIR/.env" COLD_STORAGE_PATH)
+    [[ -n "$cold" ]] || cold=$(_env_file_get "$INSTALL_DIR/.env" COLD_EXPORT_DIR)
+    [[ -n "$cold" ]] || cold=/var/lib/exsiem/cold
+    cold_key=$(_env_file_get "$INSTALL_DIR/.env" EXSIEM_COLD_MASTER_KEY_FILE)
+    echo "cold_dir $cold" >> "$M"
+    if [[ -n "$cold_key" ]]; then
+        [[ -f "$cold_key" ]] || die 1 "EXSIEM_COLD_MASTER_KEY_FILE=$cold_key does not exist — the cold tier could not be decrypted after a restore"
+        install -m 0600 "$cold_key" "$work/cold-master.key"
+        echo "cold_key_file $cold_key" >> "$M"
+    fi
+    _tar_dir() {  # $1 = component, $2 = directory, rest = tar options
+        local comp="$1" dir="$2"; shift 2
+        [[ -d "$dir" ]] || return 0
+        local rc=0
+        tar -C "$dir" "$@" -cf "$work/$comp.tar" . || rc=$?
+        # 1 = a file changed while it was read (a live cold tier); 2+ = failure.
+        (( rc <= 1 )) || die 1 "could not archive $dir"
+        (( rc == 0 )) || warn "$dir changed while it was archived — use --offline for a quiescent capture"
+        echo "dir $comp $dir" >> "$M"
+    }
+    _tar_dir cold "$cold"
+    # /etc/exsiem: the TLS material and key files kept there. The installer's own
+    # records (installer-*) describe THIS host's firewall and links, not the
+    # deployment, and are left out.
+    _tar_dir etc-exsiem /etc/exsiem --exclude='./installer-*'
+    _tar_dir cluster-tls "$INSTALL_DIR/cluster-tls"
+    _tar_dir uploads "$INSTALL_DIR/uploads"
+
+    # What a whole-deployment archive still cannot hold, said in the manifest.
+    local k v
+    while IFS='=' read -r k v; do
+        v="${v%\"}"; v="${v#\"}"
+        [[ "$v" == /* && -f "$v" ]] || continue
+        case "$v" in /etc/exsiem/*|"$INSTALL_DIR"/cluster-tls/*|"$cold_key") continue ;; esac
+        echo "uncaptured_file $k $v" >> "$M"
+        warn "$k=$v is a file outside /etc/exsiem and the cluster PKI — NOT in the archive; keep a copy"
+    done < <(grep -E '^[A-Z][A-Z0-9_]*=' "$INSTALL_DIR/.env")
+    if [[ -n "$(_env_file_get "$INSTALL_DIR/.env" CLICKHOUSE_URL)" ]]; then
+        echo "uncaptured clickhouse" >> "$M"
+        warn "ClickHouse is configured and is NOT in the archive — back it up with ClickHouse's own BACKUP (DEPLOYMENT.md)"
+    fi
+    local remote bp
+    remote=$(_psql "$DBN" -c "SELECT count(*) FROM log_object_references WHERE storage_backend <> 'local'" 2>/dev/null || echo 0)
+    [[ "${remote:-0}" == 0 ]] || { echo "uncaptured remote_cold_objects $remote" >> "$M"; warn "$remote cold object(s) live in remote buckets — they stay there and are referenced, not copied"; }
+    while IFS= read -r bp; do
+        [[ -n "$bp" ]] || continue
+        case "$(realpath -m "$bp")/" in "$(realpath -m "$cold")"/*) continue ;; esac
+        echo "uncaptured local_bucket_dir $bp" >> "$M"
+        warn "local bucket directory $bp is outside $cold — NOT in the archive"
+    done < <(_psql "$DBN" -c "SELECT DISTINCT b.base_path FROM log_object_references r JOIN log_storage_buckets b ON b.id = r.bucket_id WHERE r.storage_backend = 'local' AND b.base_path IS NOT NULL" 2>/dev/null || true)
+
+    # Is the trail being captured intact? Recorded, so a restore can tell "broke
+    # in transit" from "was already broken".
+    local vout vrc=0
+    vout=$(_verify "$(cat "$INSTALL_DIR/.env")" --audit 2>&1) || vrc=$?
+    [[ -n "$vout" ]] && printf '%s\n' "$vout"
+    case "$vrc" in
+        0) echo "source_audit ok" >> "$M" ;;
+        1) echo "source_audit failed" >> "$M"; warn "The audit chain does NOT verify on this deployment now — the archive records that" ;;
+        *) echo "source_audit not-run" >> "$M" ;;
+    esac
+
+    local f
+    for f in database.dump env cold-master.key cold.tar etc-exsiem.tar cluster-tls.tar uploads.tar; do
+        [[ -f "$work/$f" ]] && echo "file $f $(_sha "$work/$f") $(stat -c '%s' "$work/$f")" >> "$M"
+    done
+    log "Encrypting the archive"
+    local members=(MANIFEST); for f in "$work"/*; do [[ "${f##*/}" == MANIFEST ]] || members+=("${f##*/}"); done
+    tar -C "$work" -cf - "${members[@]}" \
+        | _gpg --symmetric --cipher-algo AES256 --s2k-mode 3 --s2k-digest-algo SHA512 --s2k-count 65011712 \
+               --compress-algo none -o "$out/$name.exsiem-dr.tmp" \
+        || { rm -f "$out/$name.exsiem-dr.tmp"; die 1 "encrypting the archive failed"; }
+    mv -f "$out/$name.exsiem-dr.tmp" "$out/$name.exsiem-dr"
+    (cd "$out" && sha256sum "$name.exsiem-dr" > "$name.exsiem-dr.sha256")
+    rm -rf "$work"
+    log "Archive: $out/$name.exsiem-dr ($(stat -c '%s' "$out/$name.exsiem-dr") bytes, $nrows tables)"
+    log "Copy it, its .sha256 and the recovery secret OFF this host. Check it with: sudo exsiem-recovery verify $out/$name.exsiem-dr --drill"
+}
+
+# ── open an archive (verify / restore) ─────────────────────────────────────────
+# Decrypts into a root-only staging directory and checks every member against
+# the manifest. Nothing outside the staging directory is touched before this
+# returns successfully.
+STAGE=""; B=""
+_open_archive() {
+    local archive="$1"
+    [[ -f "$archive" ]] || die 1 "archive not found: $archive"
+    if [[ -f "$archive.sha256" ]]; then
+        # The recorded sum against the archive itself — whatever file name the
+        # sidecar mentions (the archive may have been renamed in transit).
+        [[ "$(head -c 64 "$archive.sha256")" == "$(_sha "$archive")" ]] \
+            || die 3 "$archive does not match its .sha256 — the archive is corrupt or was altered. Nothing was touched."
+    else
+        warn "no $archive.sha256 beside the archive — relying on the encryption's integrity check alone"
+    fi
+    # Decrypted in the root-only backup directory, never beside the archive
+    # (which may sit in a directory another account can write).
+    _private_parent "$RECOVERY_DIR_DEFAULT"
+    STAGE=$(_private_dir "$RECOVERY_DIR_DEFAULT" exsiem-dr-open); GPG_SCRATCH="$STAGE"
+    B="$STAGE/b"; mkdir "$B"
+    if ! _gpg --decrypt -o "$STAGE/bundle.tar" "$archive" 2>"$STAGE/gpg.err"; then
+        die 3 "could not decrypt $archive — wrong passphrase or key file, or the archive is corrupt ($(tr '\n' ' ' < "$STAGE/gpg.err" | cut -c1-200)). Nothing was touched."
+    fi
+    local member
+    while IFS= read -r member; do
+        case "$member" in
+            MANIFEST|database.dump|env|cold-master.key|cold.tar|etc-exsiem.tar|cluster-tls.tar|uploads.tar) ;;
+            *) die 3 "unexpected member '$member' in the archive. Nothing was touched." ;;
+        esac
+    done < <(tar -tf "$STAGE/bundle.tar" 2>/dev/null || echo '<unreadable>')
+    tar -C "$B" -xf "$STAGE/bundle.tar" || die 3 "the decrypted archive is not a readable tar. Nothing was touched."
+    rm -f "$STAGE/bundle.tar"
+    [[ "$(head -1 "$B/MANIFEST" 2>/dev/null)" == "format $FORMAT" ]] \
+        || die 3 "the archive's manifest is missing or of an unknown format. Nothing was touched."
+    local kw f sum size listed=()
+    while read -r kw f sum size; do
+        [[ "$kw" == file ]] || continue
+        [[ -f "$B/$f" ]] || die 3 "the manifest lists $f but the archive does not hold it. Nothing was touched."
+        [[ "$(_sha "$B/$f")" == "$sum" && "$(stat -c '%s' "$B/$f")" == "$size" ]] \
+            || die 3 "$f does not match its manifest checksum. Nothing was touched."
+        listed+=("$f")
+    done < "$B/MANIFEST"
+    for f in "$B"/*; do
+        f="${f##*/}"; [[ "$f" == MANIFEST ]] && continue
+        [[ " ${listed[*]} " == *" $f "* ]] || die 3 "$f is in the archive but not in its manifest. Nothing was touched."
+    done
+    [[ -f "$B/database.dump" && -f "$B/env" ]] || die 3 "the archive holds no database or no .env. Nothing was touched."
+}
+_m() { awk -v k="$1" '$1 == k { $1 = ""; sub(/^ /, ""); print; exit }' "$B/MANIFEST"; }
+_summary() {
+    log "Archive verified: ExSIEM $(_m exsiem_version) from $(_m source_host), $(_m created_utc), capture $(_m capture)"
+    log "  database $(_m db_name): $(grep -c '^rows ' "$B/MANIFEST") tables, audit_checkpoints rows: $(awk '$1=="rows" && $2=="public.audit_checkpoints"{print $3}' "$B/MANIFEST")"
+    log "  audit chain at capture: $(_m source_audit)"
+    local d; while read -r _ d _; do log "  directory: $d"; done < <(grep '^dir ' "$B/MANIFEST" | awk '{print $1, $3, $2}')
+    [[ -f "$B/cold-master.key" ]] && log "  cold master key file: $(_m cold_key_file)"
+    grep '^uncaptured' "$B/MANIFEST" | while read -r line; do warn "  not in this archive: ${line#uncaptured* }"; done || true
+}
+
+# Row counts of a database against the manifest. Prints every difference.
+_check_counts() {
+    local db="$1" diffs
+    diffs=$(diff <(awk '$1 == "rows" { print $2, $3 }' "$B/MANIFEST" | LC_ALL=C sort) <(_psql "$db" -c "$COUNT_SQL" 2>&1 | LC_ALL=C sort)) && return 0
+    printf '%s\n' "$diffs" | head -40 >&2
+    return 1
+}
+
+STAGING_DB=""; STAGED_COLD=""; SWAPPED=false
+_cleanup_restore() {
+    if [[ "$SWAPPED" != true ]]; then
+        if [[ -n "$STAGING_DB" ]]; then _drop_db "$STAGING_DB" >/dev/null 2>&1 || true; fi
+        [[ -n "$STAGED_COLD" && -d "$STAGED_COLD" ]] && rm -rf -- "$STAGED_COLD"
+    fi
+    [[ -n "$STAGE" && -d "$STAGE" ]] && rm -rf -- "$STAGE"
+    return 0
+}
+
+# Restore the database into a NEW database and check it. $1 = database name.
+_restore_db_into() {
+    local db="$1"
+    _psql_admin "CREATE DATABASE $(_sql_ident "$db")" >/dev/null \
+        || die 5 "could not create the staging database $db (the role needs CREATEDB, or run on the database host). The live install was not touched."
+    _psql_admin "ALTER DATABASE $(_sql_ident "$db") OWNER TO $(_sql_ident "$DBU")" >/dev/null 2>&1 || true
+    local ext; while read -r _ ext _; do
+        # Extensions the role may not create itself (timescaledb) are created by
+        # postgres where it can; pg_dump's CREATE EXTENSION IF NOT EXISTS then
+        # finds them.
+        _psql "$db" -c "CREATE EXTENSION IF NOT EXISTS $(_sql_ident "$ext")" >/dev/null 2>&1 \
+          || { _is_local_db && sudo -u postgres psql -X -q -p "$DBP" -d "$db" -c "CREATE EXTENSION IF NOT EXISTS $(_sql_ident "$ext")" >/dev/null 2>&1; } || true
+    done < <(grep '^ext ' "$B/MANIFEST")
+    local tsdb=false
+    grep -q '^ext timescaledb ' "$B/MANIFEST" && tsdb=true
+    [[ "$tsdb" == true ]] && { _psql "$db" -c "SELECT timescaledb_pre_restore()" >/dev/null || die 5 "timescaledb_pre_restore() failed on $db"; }
+    _as_app pg_restore --no-password --no-owner --no-privileges --exit-on-error -d "$db" "$B/database.dump" 2>"$STAGE/pg_restore.err" \
+        || die 5 "pg_restore into $db failed: $(tail -3 "$STAGE/pg_restore.err" | tr '\n' ' '). The live install was not touched."
+    [[ "$tsdb" == true ]] && { _psql "$db" -c "SELECT timescaledb_post_restore()" >/dev/null || die 5 "timescaledb_post_restore() failed on $db"; }
+    log "Checking row counts of every table against the manifest"
+    _check_counts "$db" || die 5 "the restored database's row counts differ from the manifest (above). The live install was not touched."
+    log "Row counts match ($(grep -c '^rows ' "$B/MANIFEST") tables)"
+}
+
+cmd_verify_or_restore() {
+    local mode="$1"; shift
+    local archive="" overwrite=false start=true drill=false allow_version=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --passphrase-file) _load_secret passphrase "${2:?}"; shift 2 ;;
+            --key-file) _load_secret key "${2:?}"; shift 2 ;;
+            --overwrite-live) overwrite=true; shift ;;
+            --no-start) start=false; shift ;;
+            --drill) drill=true; shift ;;
+            --allow-version-mismatch) allow_version=true; shift ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die 1 "unknown option: $1" ;;
+            *) [[ -z "$archive" ]] || die 1 "one archive at a time"; archive="$1"; shift ;;
+        esac
+    done
+    [[ -n "$archive" ]] || { usage; exit 1; }
+    [[ "$mode" == restore && "$drill" == true ]] && die 1 "--drill is for verify"
+    _require_tools gpg tar sha256sum sha512sum
+    [[ -n "$SECRET" ]] || _prompt_secret once
+    trap _cleanup_restore EXIT
+    _open_archive "$archive"
+    _summary
+    [[ "$mode" == verify && "$drill" != true ]] && { log "Archive OK — decrypts, and every member matches the manifest"; return 0; }
+    _require_tools pg_restore psql
+
+    # The target: this host's database settings when it has an install, the
+    # archive's otherwise. Every secret comes from the archive; the database
+    # connection belongs to the host.
+    local target_url ts
+    target_url=$(_env_file_get "$INSTALL_DIR/.env" DATABASE_URL)
+    [[ -n "$target_url" ]] || target_url=$(_env_file_get "$B/env" DATABASE_URL)
+    [[ -n "$target_url" ]] || die 1 "no DATABASE_URL on this host or in the archive"
+    _set_db "$target_url"
+    ts=$(date -u +%Y%m%d_%H%M%S)
+
+    local a_ver here_ver
+    a_ver=$(_m exsiem_version); here_ver=$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION" 2>/dev/null || echo unknown)
+    if [[ "$mode" == restore && "$a_ver" != "$here_ver" ]]; then
+        if [[ "$(printf '%s\n%s\n' "$a_ver" "$here_ver" | sort -V | tail -1)" == "$a_ver" && "$allow_version" != true ]]; then
+            die 4 "the archive is from ExSIEM $a_ver, newer than the $here_ver installed here — install $a_ver first (or pass --allow-version-mismatch). Nothing was touched."
+        fi
+        warn "the archive is from ExSIEM $a_ver and $here_ver is installed — after the restore run: cd $INSTALL_DIR && sudo -u $SVC_USER npm run db:migrate"
+    fi
+
+    if [[ "$mode" == restore ]]; then
+        local live=() n
+        if _db_exists "$DBN"; then
+            n=$(_psql "$DBN" -c "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'" 2>/dev/null || echo "?")
+            [[ "$n" == 0 ]] || live+=("database $DBN holds $n tables")
+        fi
+        _svc_active && live+=("the $SERVICE service is running")
+        if (( ${#live[@]} > 0 )) && [[ "$overwrite" != true ]]; then
+            die 4 "this host has a live install ($(IFS=';'; echo "${live[*]}")). Restoring replaces it: re-run with --overwrite-live. Nothing was touched."
+        fi
+    fi
+
+    # Stage: database and cold directory restored NEXT TO the live ones.
+    STAGING_DB="${DBN}_dr_staging_${ts}"
+    log "Restoring the database into $STAGING_DB"
+    _restore_db_into "$STAGING_DB"
+
+    local cold_final cold_origin key_final staged_key=""
+    cold_origin=$(_m cold_dir)
+    cold_final=$(_env_file_get "$B/env" COLD_STORAGE_PATH)
+    [[ -n "$cold_final" ]] || cold_final=$(_env_file_get "$B/env" COLD_EXPORT_DIR)
+    [[ -n "$cold_final" ]] || cold_final=/var/lib/exsiem/cold
+    cold_final="${cold_final%/}"
+    key_final=$(_m cold_key_file)
+    [[ -f "$B/cold-master.key" ]] && staged_key="$B/cold-master.key"
+    STAGED_COLD="${cold_final}.dr-staging-${ts}"
+    mkdir -p "$(dirname "$cold_final")"
+    install -d -m 0700 "$STAGED_COLD"
+    [[ -f "$B/cold.tar" ]] && { tar -C "$STAGED_COLD" -xf "$B/cold.tar" || die 5 "could not unpack the cold archive. The live install was not touched."; }
+    chown -R "$SVC_USER":"$SVC_USER" "$STAGED_COLD" 2>/dev/null || true
+
+    log "Verifying the restored copy: the audit chain and every local cold object"
+    local vrc=0
+    _verify "$(_settings "$B/env" "$(_url_with_db "$target_url" "$STAGING_DB")" "$STAGED_COLD" "${cold_origin:-$cold_final}" "$staged_key")" --audit --cold || vrc=$?
+    case "$vrc" in
+        0) log "Audit chain and cold archive verify on the restored copy" ;;
+        2) [[ "$mode" == verify ]] && die 5 "the drill could not run the verifier"
+           die 5 "the verifier could not run, so the restored copy is unverified — the live install was not touched" ;;
+        *) if [[ "$(_m source_audit)" == failed ]]; then warn "the audit chain did not verify when this archive was captured either"; fi
+           die 5 "the restored copy did NOT verify (above). The live install was not touched." ;;
+    esac
+
+    if [[ "$mode" == verify ]]; then
+        log "Drill passed: the archive restores, its row counts match and it verifies. Scratch copies removed."
+        return 0
+    fi
+
+    # ── Swap ──
+    local pre="$RECOVERY_DIR_DEFAULT/pre-recovery-${ts}"
+    install -d -m 0700 "$pre"; PRE_DIR="$pre"
+    log "Stopping $SERVICE and swapping the restored deployment in (replaced files: $pre)"
+    _stop_service
+    if _db_exists "$DBN"; then
+        _drop_conns() { _psql_admin "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $(_sql_lit "$1") AND pid <> pg_backend_pid()" >/dev/null 2>&1 || true; }
+        _drop_conns "$DBN"
+        _psql_admin "ALTER DATABASE $(_sql_ident "$DBN") RENAME TO $(_sql_ident "${DBN}_dr_previous_${ts}")" >/dev/null \
+            || die 5 "could not set the live database aside (rename $DBN). The live install was not changed; start it again with: systemctl start $SERVICE"
+        echo "${DBN}_dr_previous_${ts}" > "$pre/previous-database"
+    fi
+    if ! _psql_admin "ALTER DATABASE $(_sql_ident "$STAGING_DB") RENAME TO $(_sql_ident "$DBN")" >/dev/null; then
+        if [[ -f "$pre/previous-database" ]]; then
+            _psql_admin "ALTER DATABASE $(_sql_ident "${DBN}_dr_previous_${ts}") RENAME TO $(_sql_ident "$DBN")" >/dev/null || true
+        fi
+        die 5 "could not rename $STAGING_DB to $DBN — the previous database was put back"
+    fi
+    SWAPPED=true
+
+    # Files. Everything replaced goes to $pre first.
+    if [[ -f "$INSTALL_DIR/.env" ]]; then cp -p "$INSTALL_DIR/.env" "$pre/env"; fi
+    { awk '!/^DATABASE_URL=/' "$B/env"; echo "DATABASE_URL=$target_url"; } > "$INSTALL_DIR/.env.dr-new"
+    chown "$SVC_USER":"$SVC_USER" "$INSTALL_DIR/.env.dr-new" 2>/dev/null || true
+    chmod 600 "$INSTALL_DIR/.env.dr-new"
+    mv -f "$INSTALL_DIR/.env.dr-new" "$INSTALL_DIR/.env"
+    if [[ -d "$cold_final" ]]; then mv "$cold_final" "${cold_final}.pre-recovery-${ts}"; echo "${cold_final}.pre-recovery-${ts}" > "$pre/previous-cold-dir"; fi
+    mv "$STAGED_COLD" "$cold_final"; STAGED_COLD=""
+    if [[ -n "$staged_key" && -n "$key_final" ]]; then
+        [[ -f "$key_final" ]] && cp -p "$key_final" "$pre/cold-master.key"
+        install -d -m 0750 "$(dirname "$key_final")"
+        install -m 0600 "$staged_key" "$key_final"
+    fi
+    _restore_dir() {  # $1 = component, $2 = destination, $3 = owner or ""
+        [[ -f "$B/$1.tar" ]] || return 0
+        if [[ -d "$2" ]]; then
+            mkdir -p "$pre/$1"
+            find "$2" -mindepth 1 -maxdepth 1 ! -name 'installer-*' -exec mv -t "$pre/$1" {} +
+        fi
+        mkdir -p "$2"
+        tar -C "$2" -xpf "$B/$1.tar"
+        if [[ -n "$3" ]]; then chown -R "$3":"$3" "$2" 2>/dev/null || warn "could not give $2 to $3 — fix with: chown -R $3:$3 $2"; fi
+        return 0
+    }
+    _restore_dir etc-exsiem /etc/exsiem ""
+    _restore_dir cluster-tls "$INSTALL_DIR/cluster-tls" "$SVC_USER"
+    _restore_dir uploads "$INSTALL_DIR/uploads" "$SVC_USER"
+    if [[ -f "$B/etc-exsiem.tar" ]] && command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+        if systemctl is-active --quiet nginx 2>/dev/null; then
+            systemctl reload nginx 2>/dev/null || warn "nginx did not reload — check its TLS configuration"
+        fi
+    fi
+
+    # Verify the deployment as the application will now see it.
+    log "Verifying the restored deployment in place"
+    local final_key=""; [[ -n "$key_final" && -f "$key_final" ]] && final_key="$key_final"
+    if ! _check_counts "$DBN"; then
+        die 6 "row counts of $DBN differ from the manifest after the swap. Previous database: $(cat "$pre/previous-database" 2>/dev/null || echo none); previous files: $pre"
+    fi
+    vrc=0
+    _verify "$(_settings "$INSTALL_DIR/.env" "$target_url" "$cold_final" "${cold_origin:-$cold_final}" "$final_key")" --audit --cold || vrc=$?
+    (( vrc == 0 )) || die 6 "the restored deployment did not verify in place (above). Previous database: $(cat "$pre/previous-database" 2>/dev/null || echo none); previous files: $pre"
+    log "Restored and verified: row counts, audit chain, cold archive"
+
+    if [[ "$start" == true ]]; then
+        _start_service
+        local scheme=http tls=() ok=false
+        if [[ -n "$(_env_file_get "$INSTALL_DIR/.env" EXSIEM_CLUSTER_TLS_CERT)" ]]; then
+            scheme=https; local ca; ca=$(_env_file_get "$INSTALL_DIR/.env" EXSIEM_CLUSTER_CA); [[ -f "$ca" ]] && tls=(--cacert "$ca")
+        fi
+        for _ in $(seq 1 24); do
+            if curl -sf --max-time 10 "${tls[@]}" "${scheme}://127.0.0.1:${APP_PORT}/api/health" >/dev/null 2>&1; then ok=true; break; fi
+            sleep 5
+        done
+        [[ "$ok" == true ]] || die 7 "restored and verified, but $SERVICE is not answering on port $APP_PORT — check: journalctl -u $SERVICE -n 50"
+        log "$SERVICE is serving on port $APP_PORT"
+    fi
+    log "Done. The replaced database is kept as $(cat "$pre/previous-database" 2>/dev/null || echo '(none)') and the replaced files in $pre —"
+    log "drop and delete them once you are satisfied: sudo -u postgres dropdb <name>; sudo rm -rf $pre"
+}
+
+[[ $EUID -ne 0 ]] && die 1 "Run as root: sudo exsiem-recovery ${1:-backup|verify|restore}"
+umask 077
+case "${1:-}" in
+    backup)  shift; cmd_backup "$@" ;;
+    verify)  shift; cmd_verify_or_restore verify "$@" ;;
+    restore) shift; cmd_verify_or_restore restore "$@" ;;
+    -h|--help|help|"") usage ;;
+    *) usage; exit 1 ;;
+esac
+RECOVERYEOF
+    chmod 0755 "$_rec"
+    mkdir -p "$HELPER_BIN_DIR"
+    mv -f "$_rec" "${HELPER_BIN_DIR}/exsiem-recovery"
 }
 
 # ── Final summary ──────────────────────────────────────────────────────────────

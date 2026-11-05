@@ -90,9 +90,10 @@ const SENSITIVE_FIELDS: Record<string, string[]> = {
  * plus the `references` below: state the archive CARRIES so a restore can say
  * what it did and did not bring back, without writing it. It is not a
  * disaster-recovery image of the deployment: restoring it does not bring back
- * the state listed in `excludes`. Whole-deployment recovery is a PostgreSQL
- * dump plus the key files, the cold tier and ClickHouse — see DEPLOYMENT.md,
- * "Backup Strategy".
+ * the state listed in `excludes`. Whole-deployment recovery is the operator
+ * helper `exsiem-recovery` (install.sh): the whole PostgreSQL database, the
+ * cold directory, .env and the key files in one encrypted, manifest-checked
+ * archive — see DEPLOYMENT.md, "Whole-deployment recovery".
  *
  * Why the references are not restored:
  *   - audit_checkpoints is ONE chain for the whole deployment, signed with a key
@@ -129,13 +130,15 @@ export const BACKUP_RECOVERY_SCOPE = {
     "tenant hierarchy: this tenant's parent link and its children's links — compared on restore, never written (a superadmin re-applies them through the hierarchy API)",
     "key references: fingerprints (never the keys) of FIELD_ENCRYPTION_KEY, the audit signing key and the cold-tier keyring ids — compared on restore",
   ],
+  // Everything below IS in the deployment-level archive (exsiem-recovery), which
+  // is the recovery path for a lost deployment; this export is not.
   excludes: [
-    "the audit_checkpoints table and its signing key — a deployment that has lost its checkpoints cannot re-verify restored audit events under their original signed history; they are re-sealed under the live chain",
-    "saved searches, custom parsers, suppression rules, retention policies and other tenant configuration not listed in includes",
-    "raw/security log rows (PostgreSQL, ClickHouse) and the cold tier: log_object_references, cold objects and the cold master key",
-    "FIELD_ENCRYPTION_KEY, SESSION_SECRET and other .env secrets (only their fingerprints, see references)",
+    "the audit_checkpoints table and its signing key — a deployment that has lost its checkpoints cannot re-verify restored audit events under their original signed history from this export; they are re-sealed under the live chain (the deployment archive carries both)",
+    "saved searches, custom parsers, suppression rules, retention policies and other tenant configuration not listed in includes (the deployment archive carries the whole database)",
+    "raw/security log rows (PostgreSQL, ClickHouse) and the cold tier: log_object_references, cold objects and the cold master key (the deployment archive carries the PostgreSQL rows, the local cold directory and the keys; ClickHouse and remote buckets have their own backups)",
+    "FIELD_ENCRYPTION_KEY, SESSION_SECRET and other .env secrets — only their fingerprints, see references (the deployment archive carries .env, encrypted)",
   ],
-  wholeDeploymentRecoveryProcedure: "DEPLOYMENT.md — Backup Strategy (pg_dump + .env + key files + cold storage + ClickHouse)",
+  wholeDeploymentRecoveryProcedure: "sudo exsiem-recovery backup | verify --drill | restore — one archive of the whole PostgreSQL database (audit_checkpoints, tenant hierarchy, configuration, log rows), the cold directory, .env and key material, encrypted under an operator secret and verified on restore (row counts, audit chain, cold objects). DEPLOYMENT.md — Whole-deployment recovery",
 };
 
 /**

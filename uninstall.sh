@@ -1260,8 +1260,10 @@ remove_application() {
     fi
 
     # Remove the helper binaries installed by install.sh (create_update_script
-    # writes both exsiem-update and exsiem-rollback to /usr/local/bin).
-    for helper in /usr/local/bin/exsiem-update /usr/local/bin/exsiem-rollback; do
+    # writes exsiem-update, exsiem-rollback and exsiem-recovery to /usr/local/bin).
+    # Recovery ARCHIVES are not here: they live in ${INSTALL_DIR}-backup (or
+    # wherever --out put them) and follow --keep-backups below.
+    for helper in /usr/local/bin/exsiem-update /usr/local/bin/exsiem-rollback /usr/local/bin/exsiem-recovery; do
         if [[ -f "$helper" ]]; then
             rm -f "$helper"
             print_info "Removed $helper"
@@ -1427,6 +1429,31 @@ db_is_remote() {
     return 0
 }
 
+# A database exsiem-recovery made for THIS install: "<DB_NAME>_dr_staging_<ts>"
+# or "<DB_NAME>_dr_previous_<ts>", ts = YYYYMMDD_HHMMSS. Nothing else.
+_is_recovery_db() {
+    [[ -n "$DB_NAME" && "$1" == "${DB_NAME}_dr_"* ]] || return 1
+    [[ "${1#"${DB_NAME}_dr_"}" =~ ^(staging|previous)_[0-9]{8}_[0-9]{6}$ ]]
+}
+
+# The databases exsiem-recovery leaves beside this one: the database a restore
+# replaced (<db>_dr_previous_<ts>, kept so the operator can go back) and a
+# staging copy an interrupted restore could not drop (<db>_dr_staging_<ts>).
+# Exact prefix + exact suffix shape only — never a pattern that could reach
+# another database. remove_database calls this under its own guards (--keep-data,
+# a remote database); exercised by tests/deployment-recovery-roundtrip.test.sh.
+remove_recovery_databases() {
+    _is_protected_db_name "$DB_NAME" && return 0
+    local _dr_db
+    while IFS= read -r _dr_db; do
+        _is_recovery_db "$_dr_db" || continue
+        print_info "Dropping recovery database: $_dr_db"
+        sudo -u postgres dropdb --force "$_dr_db" 2>/dev/null \
+            || sudo -u postgres dropdb "$_dr_db" 2>/dev/null || print_warning "Failed to drop database $_dr_db"
+    done < <(sudo -u postgres psql -Atc "SELECT datname FROM pg_database" 2>/dev/null)
+    return 0
+}
+
 # Remove database
 remove_database() {
     if [[ "$KEEP_DATA" == true ]]; then
@@ -1473,6 +1500,9 @@ remove_database() {
                 sudo -u postgres dropdb "$DB_NAME" 2>/dev/null || print_warning "Failed to drop database"
             fi
         fi
+
+        # Before the role that owns them can be dropped.
+        remove_recovery_databases
 
         # Drop user (fixed-string match; never a protected/empty role)
         if _is_protected_role "$DB_USER"; then
@@ -2070,6 +2100,12 @@ _still_database() {
     sudo -u postgres psql -lqt 2>/dev/null | cut -d'|' -f1 \
         | awk -v n="$1" '{ gsub(/^[ \t]+|[ \t]+$/, ""); if ($0 == n) f = 1 } END { exit f ? 0 : 1 }'
 }
+_still_recovery_databases() {
+    local d
+    while IFS= read -r d; do _is_recovery_db "$d" && return 0; done \
+        < <(sudo -u postgres psql -Atc "SELECT datname FROM pg_database" 2>/dev/null)
+    return 1
+}
 _still_install_procs() {
     [[ -n "$INSTALL_DIR" ]] && is_safe_install_dir "$INSTALL_DIR" || return 1
     local re; re="$(_ere_escape "${INSTALL_DIR%/}")"
@@ -2124,6 +2160,7 @@ verify_removal() {
     # protected name we deliberately refused to drop)
     if [[ "$KEEP_DATA" == false ]] && command -v psql &>/dev/null && ! _is_protected_db_name "$DB_NAME" && ! db_is_remote; then
         check_removed "PostgreSQL database ($DB_NAME)" _still_database "$DB_NAME"
+        check_removed "Recovery databases (${DB_NAME}_dr_*)" _still_recovery_databases
     fi
 
     # The install-dir PATH is what we remove from /etc/crontab, so it is what
@@ -2143,6 +2180,7 @@ verify_removal() {
         check_removed "Cold-tier data (/var/lib/exsiem)" _still_dir /var/lib/exsiem
     fi
     check_removed "Helper bin (exsiem-rollback)"     _still_file /usr/local/bin/exsiem-rollback
+    check_removed "Helper bin (exsiem-recovery)"     _still_file /usr/local/bin/exsiem-recovery
     check_removed "nginx access log (exsiem.access.log)" _still_glob '/var/log/nginx/exsiem.access.log*'
     if [[ "$KEEP_DATA" == false ]]; then
         check_removed "PostgreSQL drop-in (exsiem-resilience.conf)" \
