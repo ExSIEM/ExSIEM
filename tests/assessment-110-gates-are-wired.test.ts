@@ -89,6 +89,20 @@ const GATES = [
   "shellcheck-backlog-only-shrinks.test.ts",
   "soar-host-steps-are-governed.test.ts",
   "ui-flow-harness-matches-the-suppression-dialog.test.ts",
+  // round 3 (2.1405.0)
+  "agent-multiline-start-pattern-redos.test.ts",
+  "agents-installed-agents-adopt-the-bootstrap-on-every-platform.test.ts",
+  "comment-scan-pool-reports-what-a-serial-scan-reports.test.ts",
+  "deployment-recovery-roundtrip.test.sh",
+  "file-tailer-glob-linear-time.test.ts",
+  "fixed-advisories-stay-fixed.test.ts",
+  "lint-ratchet-pool-matches-serial.test.ts",
+  "local-storage-path-is-the-tenants-own.test.ts",
+  "log-management-log-type-is-not-a-regex.test.ts",
+  "predetect-adjacent-quantifier-redos.test.ts",
+  "process-wide-routes-superadmin-only.test.ts",
+  "semgrep-triage-ratchet.test.ts",
+  "vite-dev-refused-path-keeps-serving.test.ts",
   // this file
   "assessment-110-gates-are-wired.test.ts",
 ];

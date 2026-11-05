@@ -2230,6 +2230,25 @@ jobs:
         env:
           TZ: America/New_York
         run: npx tsx tests/parser-universe.test.ts
+      # ── 2.1405.0 (round 3): database-free gates ───────────────────────────
+      - name: "launchd and Windows scheduled-task agents adopt the rollback bootstrap; the MSI task argument is quoted (AGT-07)"
+        run: npx tsx tests/agents-installed-agents-adopt-the-bootstrap-on-every-platform.test.ts
+      - name: "Every fixed dependency advisory stays fixed in both lockfiles; the deepmerge deferral stays exactly true"
+        run: npx tsx tests/fixed-advisories-stay-fixed.test.ts
+      - name: "Agent multilineStartPattern goes through the ReDoS guard"
+        run: npx tsx tests/agent-multiline-start-pattern-redos.test.ts
+      - name: "Predetect refuses an atom quantified twice in a row (agent and server)"
+        run: npx tsx tests/predetect-adjacent-quantifier-redos.test.ts
+      - name: "File-watch globs match in linear time"
+        run: npx tsx tests/file-tailer-glob-linear-time.test.ts
+      - name: "A requested log type is a name from the list, never a regex"
+        run: npx tsx tests/log-management-log-type-is-not-a-regex.test.ts
+      - name: "A request Vite refuses does not stop the dev server"
+        run: npx tsx tests/vite-dev-refused-path-keeps-serving.test.ts
+      - name: "The pooled lint ratchet reports exactly what the serial one does"
+        run: npx tsx tests/lint-ratchet-pool-matches-serial.test.ts
+      - name: "The pooled comment-only scan reports exactly what a serial scan does"
+        run: npx tsx tests/comment-scan-pool-reports-what-a-serial-scan-reports.test.ts
       # An operator in ~/Downloads ran `sudo exsiem-update --source ./ExSIEM-fixed-main`
       # and every npm step ran THERE, as the service account, which cannot read it
       # (EACCES on ~/Downloads/package.json); the die that should have named the
@@ -4023,6 +4042,11 @@ jobs:
       # Destructive: empties audit_checkpoints and security_audit_events. Last in the job.
       - name: "Backups carry checkpoint signatures, exact audit timestamps, hierarchy and key references; restore re-seals honestly (OPS-20)"
         run: npx tsx tests/ops-backup-recovery-references.test.ts
+      # ── 2.1405.0 (round 3): gates with a live-database half ───────────────
+      - name: "A tenant's local storage path is inside its own storage area — checked when saved and when used"
+        run: npx tsx tests/local-storage-path-is-the-tenants-own.test.ts
+      - name: "Routes that act on deployment-wide state are superadmin-only (logs, maintenance, GeoIP, AI model install, LDAP sync)"
+        run: npx tsx tests/process-wide-routes-superadmin-only.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump
@@ -4061,6 +4085,10 @@ jobs:
         run: npx tsx tests/full-install-simulation.ts
       - name: Backup -> restore -> verify parity
         run: bash tests/backup-restore.sh
+      - name: gpg for the deployment recovery archive
+        run: command -v gpg || (sudo apt-get update -qq && sudo apt-get install -y -qq gnupg)
+      - name: "Whole-deployment recovery: exsiem-recovery backup → verify → drill → restore, with corrupt / wrong-key / live-target negatives (OPS-20)"
+        run: bash tests/deployment-recovery-roundtrip.test.sh
 
   # ── Compiled-artifact production startup smoke (SOC audit F-01) ─────────────
   # The compiled bundle once crashed at import time on Node 22: an ESM `uuid`
@@ -4597,6 +4625,27 @@ jobs:
         run: npx tsx tests/agents-ebpf-sidecar-builds-its-object-and-reports-setuid-as-an-attempt.test.ts
       - name: "eBPF setuid/setreuid/setresuid report the kernel's verdict from sys_exit (AGT-15)"
         run: npx tsx tests/agents-ebpf-setuid-reports-the-kernel-verdict.test.ts
+
+  # ── 2.1405.0: Semgrep triage ratchet with Semgrep present ─────────────────
+  # Without Semgrep the gate runs only its bidi / AWS-key checks and prints
+  # NOT VERIFIED for the rest; here the stored high-severity rules run too and a
+  # finding not in docs/SEMGREP_TRIAGE.md's baseline fails the job.
+  semgrep-triage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Semgrep (pinned)
+        run: python3 -m pip install --user semgrep==1.183.0 && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: "No untriaged high-severity Semgrep finding"
+        env:
+          EXSIEM_SEMGREP_REQUIRED: "1"
+        run: npx tsx tests/semgrep-triage-ratchet.test.ts
 
   # ── Go↔Node parser parity: the firehose-lane fidelity contract ──────────────
   # The Go fast lane must never MIS-CLAIM an identity field (src/dst IP, port,

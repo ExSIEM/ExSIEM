@@ -187,6 +187,9 @@ for (const e of stale) console.log(`      STALE ${e.rule} ${e.path}: ${e.code}`)
 if (!sg) {
   console.log("\nNOT VERIFIED: semgrep is not installed — only the bidirectional-character and AWS-key checks ran.");
   console.log("Install it (pip install semgrep) to run the full rule set.");
+  // The CI job that installs Semgrep sets this: there, a missing binary is a
+  // broken job, not a reason to pass on the partial run.
+  ok(process.env.EXSIEM_SEMGREP_REQUIRED !== "1", "semgrep is present where EXSIEM_SEMGREP_REQUIRED=1 asks for it");
 }
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

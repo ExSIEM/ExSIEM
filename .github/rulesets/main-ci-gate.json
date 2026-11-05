@@ -35,6 +35,7 @@
           { "context": "backup-restore" },
           { "context": "go-processor" },
           { "context": "native-agent-gates" },
+          { "context": "semgrep-triage" },
           { "context": "shell-scripts" },
           { "context": "clickhouse-schema" },
           { "context": "supply-chain-age" },
