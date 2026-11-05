@@ -1,0 +1,637 @@
+{
+  "note": "Accepted findings of tests/fixtures/semgrep/exsiem-high-severity.yaml, each triaged in docs/SEMGREP_TRIAGE.md. Shrinks via --write; a new finding is fixed or triaged by hand (--stub-new appends an untriaged placeholder that keeps the gate red until filled in).",
+  "findings": [
+    {
+      "rule": "exsiem-aws-access-key-literal",
+      "path": "server/deceptionEngine.ts",
+      "code": "\"AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXSIEM1\",",
+      "count": 1,
+      "disposition": "false-positive",
+      "why": "Honeytoken: the fake .env served by the canary_file trap is meant to look like a credential. AKIAIOSFODNN7EXSIEM1 is AWS's documented example key with an EXSIEM suffix — it authenticates nowhere."
+    },
+    {
+      "rule": "exsiem-aws-access-key-literal",
+      "path": "server/parsers/pack12-batch-80-json-parsers.ts",
+      "code": "// aws-iam: event=CreateAccessKey user=svc-deploy key_id=AKIAIOSFODNN7EXAMPLE account=123456789 region=us-east-1 source_ip=10.0.1.5 status=Success",
+      "count": 1,
+      "disposition": "false-positive",
+      "why": "A comment showing a sample log line; AKIAIOSFODNN7EXAMPLE is AWS's published documentation example key."
+    },
+    {
+      "rule": "exsiem-prototype-walk-loop",
+      "path": "server/aiAgentPolicy.ts",
+      "code": "cur = cur[seg];",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Read-only dotted-path walk: the loop assigns the walk variable, never a property, so no prototype can be modified. Where the path is author text the walk is own-property-only or blocks __proto__/constructor/prototype (aiAgentPolicy readField, realtimePipeline payload walk, soarEngine resolvePath, exqlPayloadFields); elsewhere the paths are code constants (ocsfMappings at(), beatsReceiver dig(), logNormalizer alias tables)."
+    },
+    {
+      "rule": "exsiem-prototype-walk-loop",
+      "path": "server/beatsReceiver.ts",
+      "code": "cur = (cur as Record<string, unknown>)[seg];",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Read-only dotted-path walk: the loop assigns the walk variable, never a property, so no prototype can be modified. Where the path is author text the walk is own-property-only or blocks __proto__/constructor/prototype (aiAgentPolicy readField, realtimePipeline payload walk, soarEngine resolvePath, exqlPayloadFields); elsewhere the paths are code constants (ocsfMappings at(), beatsReceiver dig(), logNormalizer alias tables)."
+    },
+    {
+      "rule": "exsiem-prototype-walk-loop",
+      "path": "server/exqlPayloadFields.ts",
+      "code": "cur = cur[Number(part)];",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Read-only dotted-path walk: the loop assigns the walk variable, never a property, so no prototype can be modified. Where the path is author text the walk is own-property-only or blocks __proto__/constructor/prototype (aiAgentPolicy readField, realtimePipeline payload walk, soarEngine resolvePath, exqlPayloadFields); elsewhere the paths are code constants (ocsfMappings at(), beatsReceiver dig(), logNormalizer alias tables)."
+    },
+    {
+      "rule": "exsiem-prototype-walk-loop",
+      "path": "server/lib/structuredRecord.ts",
+      "code": "cur = cur[parts[i]] as Record<string, unknown>;",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "semconvToEcs set(): the only writer in the class. Every path it is called with is a string literal in the same function (structuredRecord.ts set(\"source.ip\") … set(\"event.outcome\")), into a fresh local object — no request-controlled segment can name __proto__."
+    },
+    {
+      "rule": "exsiem-prototype-walk-loop",
+      "path": "server/logNormalizer.ts",
+      "code": "cur = (cur as Record<string, unknown>)[p];",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Read-only dotted-path walk: the loop assigns the walk variable, never a property, so no prototype can be modified. Where the path is author text the walk is own-property-only or blocks __proto__/constructor/prototype (aiAgentPolicy readField, realtimePipeline payload walk, soarEngine resolvePath, exqlPayloadFields); elsewhere the paths are code constants (ocsfMappings at(), beatsReceiver dig(), logNormalizer alias tables)."
+    },
+    {
+      "rule": "exsiem-prototype-walk-loop",
+      "path": "server/logNormalizer.ts",
+      "code": "cur = (cur as Record<string, unknown>)[seg];",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Read-only dotted-path walk: the loop assigns the walk variable, never a property, so no prototype can be modified. Where the path is author text the walk is own-property-only or blocks __proto__/constructor/prototype (aiAgentPolicy readField, realtimePipeline payload walk, soarEngine resolvePath, exqlPayloadFields); elsewhere the paths are code constants (ocsfMappings at(), beatsReceiver dig(), logNormalizer alias tables)."
+    },
+    {
+      "rule": "exsiem-prototype-walk-loop",
+      "path": "server/ocsfMappings.ts",
+      "code": "cur = cur[part];",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Read-only dotted-path walk: the loop assigns the walk variable, never a property, so no prototype can be modified. Where the path is author text the walk is own-property-only or blocks __proto__/constructor/prototype (aiAgentPolicy readField, realtimePipeline payload walk, soarEngine resolvePath, exqlPayloadFields); elsewhere the paths are code constants (ocsfMappings at(), beatsReceiver dig(), logNormalizer alias tables)."
+    },
+    {
+      "rule": "exsiem-prototype-walk-loop",
+      "path": "server/realtimePipeline.ts",
+      "code": "cur = cur[p];",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Read-only dotted-path walk: the loop assigns the walk variable, never a property, so no prototype can be modified. Where the path is author text the walk is own-property-only or blocks __proto__/constructor/prototype (aiAgentPolicy readField, realtimePipeline payload walk, soarEngine resolvePath, exqlPayloadFields); elsewhere the paths are code constants (ocsfMappings at(), beatsReceiver dig(), logNormalizer alias tables)."
+    },
+    {
+      "rule": "exsiem-prototype-walk-loop",
+      "path": "server/soarEngine.ts",
+      "code": "cur = cur[p];",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Read-only dotted-path walk: the loop assigns the walk variable, never a property, so no prototype can be modified. Where the path is author text the walk is own-property-only or blocks __proto__/constructor/prototype (aiAgentPolicy readField, realtimePipeline payload walk, soarEngine resolvePath, exqlPayloadFields); elsewhere the paths are code constants (ocsfMappings at(), beatsReceiver dig(), logNormalizer alias tables)."
+    },
+    {
+      "rule": "exsiem-prototype-walk-loop",
+      "path": "server/soarEngine.ts",
+      "code": "cur = cur[part];",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Read-only dotted-path walk: the loop assigns the walk variable, never a property, so no prototype can be modified. Where the path is author text the walk is own-property-only or blocks __proto__/constructor/prototype (aiAgentPolicy readField, realtimePipeline payload walk, soarEngine resolvePath, exqlPayloadFields); elsewhere the paths are code constants (ocsfMappings at(), beatsReceiver dig(), logNormalizer alias tables)."
+    },
+    {
+      "rule": "exsiem-request-data-in-raw-response",
+      "path": "server/backupRoutes.ts",
+      "code": "res.send(result.data);",
+      "count": 2,
+      "disposition": "safe-by-construction",
+      "why": "Admin-only export/download: body is server-generated JSON or CSV, sent with an explicit Content-Type, Content-Disposition: attachment and the global helmet nosniff header (security.ts) — never rendered as HTML."
+    },
+    {
+      "rule": "exsiem-request-data-in-raw-response",
+      "path": "server/forensicExporter.ts",
+      "code": "res.status(200).send(out.body);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Body is the generated bundle (JSON) or report (HTML built with esc() on every interpolated value, forensicExporter.ts esc()), delivered as an attachment."
+    },
+    {
+      "rule": "exsiem-request-data-in-raw-response",
+      "path": "server/lib/clusterTls.ts",
+      "code": "if (body !== undefined) req.write(body);",
+      "count": 1,
+      "disposition": "false-positive",
+      "why": "An OUTBOUND https ClientRequest writing the caller's request body to a peer node — not an HTTP response."
+    },
+    {
+      "rule": "exsiem-request-data-in-raw-response",
+      "path": "server/lib/ssrfGuard.ts",
+      "code": "else if (b instanceof Uint8Array) req.end(Buffer.from(b));",
+      "count": 1,
+      "disposition": "false-positive",
+      "why": "An OUTBOUND ClientRequest (the SSRF-pinned fetch) writing its request body — not an HTTP response."
+    },
+    {
+      "rule": "exsiem-request-data-in-raw-response",
+      "path": "server/lib/ssrfGuard.ts",
+      "code": "else req.end(String(b));",
+      "count": 1,
+      "disposition": "false-positive",
+      "why": "An OUTBOUND ClientRequest (the SSRF-pinned fetch) writing its request body — not an HTTP response."
+    },
+    {
+      "rule": "exsiem-request-data-in-raw-response",
+      "path": "server/lib/ssrfGuard.ts",
+      "code": "if (typeof b === \"string\" || Buffer.isBuffer(b)) req.end(b);",
+      "count": 1,
+      "disposition": "false-positive",
+      "why": "An OUTBOUND ClientRequest (the SSRF-pinned fetch) writing its request body — not an HTTP response."
+    },
+    {
+      "rule": "exsiem-request-keyed-property-write",
+      "path": "server/cloudTrailPoller.ts",
+      "code": "data.extraConfig[k] = stored[k];",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Single-level write onto a local copy ({...x}) or onto a key that already exists on the same object, under keys from Object.keys of that object; sanitizeBody (securityHardening.ts) removes __proto__/constructor/prototype keys from request bodies before any handler. No nested write, so no shared prototype can be reached."
+    },
+    {
+      "rule": "exsiem-request-keyed-property-write",
+      "path": "server/integrationRoutes.ts",
+      "code": "if (prev !== undefined) h[name] = prev; else delete h[name];",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Single-level write onto a local copy ({...x}) or onto a key that already exists on the same object, under keys from Object.keys of that object; sanitizeBody (securityHardening.ts) removes __proto__/constructor/prototype keys from request bodies before any handler. No nested write, so no shared prototype can be reached."
+    },
+    {
+      "rule": "exsiem-request-keyed-property-write",
+      "path": "server/integrationRoutes.ts",
+      "code": "if (typeof h[name] === 'string' && h[name] && isSensitiveHeaderName(name)) h[name] = '••••••••';",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Single-level write onto a local copy ({...x}) or onto a key that already exists on the same object, under keys from Object.keys of that object; sanitizeBody (securityHardening.ts) removes __proto__/constructor/prototype keys from request bodies before any handler. No nested write, so no shared prototype can be reached."
+    },
+    {
+      "rule": "exsiem-request-keyed-property-write",
+      "path": "server/integrationRoutes.ts",
+      "code": "if (val.length > 0 && !isEncrypted(val)) h[name] = encryptField(val);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Single-level write onto a local copy ({...x}) or onto a key that already exists on the same object, under keys from Object.keys of that object; sanitizeBody (securityHardening.ts) removes __proto__/constructor/prototype keys from request bodies before any handler. No nested write, so no shared prototype can be reached."
+    },
+    {
+      "rule": "exsiem-request-keyed-property-write",
+      "path": "server/integrationService.ts",
+      "code": "if (typeof val === 'string' && isSensitiveHeaderName(name) && isEncrypted(val)) h[name] = decryptField(val);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Single-level write onto a local copy ({...x}) or onto a key that already exists on the same object, under keys from Object.keys of that object; sanitizeBody (securityHardening.ts) removes __proto__/constructor/prototype keys from request bodies before any handler. No nested write, so no shared prototype can be reached."
+    },
+    {
+      "rule": "exsiem-request-keyed-property-write",
+      "path": "server/routes/attackPaths.ts",
+      "code": "createdNodes[node.tempId || node.nodeLabel] = createdNode.id;",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "createdNodes is a fresh local map; a single-level write can at most set that object's own prototype (no global pollution), and sanitizeBody (securityHardening.ts) already strips __proto__/constructor/prototype keys from every JSON body. An inherited-name tempId only makes the requester's own insert fail."
+    },
+    {
+      "rule": "exsiem-request-keyed-property-write",
+      "path": "server/security.ts",
+      "code": "req.body[key] = req.body[key].substring(0, MAX_FIELD_LEN);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Length-capping middleware: rewrites the value of a key that already exists on req.body / req.query; it never creates a key from input."
+    },
+    {
+      "rule": "exsiem-request-keyed-property-write",
+      "path": "server/security.ts",
+      "code": "req.query[key] = v.substring(0, MAX_QUERY_LEN);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Length-capping middleware: rewrites the value of a key that already exists on req.body / req.query; it never creates a key from input."
+    },
+    {
+      "rule": "exsiem-request-keyed-property-write",
+      "path": "server/soarEngine.ts",
+      "code": "for (const k of Object.keys(oh)) if (oh[k] === SOAR_MASK && isSensitiveHeaderName(k)) oh[k] = \"\";",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Single-level write onto a local copy ({...x}) or onto a key that already exists on the same object, under keys from Object.keys of that object; sanitizeBody (securityHardening.ts) removes __proto__/constructor/prototype keys from request bodies before any handler. No nested write, so no shared prototype can be reached."
+    },
+    {
+      "rule": "exsiem-request-keyed-property-write",
+      "path": "server/soarEngine.ts",
+      "code": "if (blank(oh[k]) && isSensitiveHeaderName(k) && typeof eh[k] === \"string\" && eh[k]) oh[k] = eh[k];",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Single-level write onto a local copy ({...x}) or onto a key that already exists on the same object, under keys from Object.keys of that object; sanitizeBody (securityHardening.ts) removes __proto__/constructor/prototype keys from request bodies before any handler. No nested write, so no shared prototype can be reached."
+    },
+    {
+      "rule": "exsiem-request-keyed-property-write",
+      "path": "server/soarPlaybookGenerator.ts",
+      "code": "for (const k of Object.keys(actionConfig)) actionConfig[k] = repair(actionConfig[k]);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Single-level write onto a local copy ({...x}) or onto a key that already exists on the same object, under keys from Object.keys of that object; sanitizeBody (securityHardening.ts) removes __proto__/constructor/prototype keys from request bodies before any handler. No nested write, so no shared prototype can be reached."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-actions.js",
+      "code": "r = exec(s.file, s.args, { timeoutMs: execTimeoutMs, input });",
+      "count": 1,
+      "disposition": "false-positive",
+      "why": "exec here is defaultExec(file, args) = execFileSync with an argument vector (exsiem-actions.js defaultExec): no shell, and file/args come from the fixed action catalogue."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-agent.js",
+      "code": "exec(cmd, { encoding: \"utf8\", timeout: 8000, maxBuffer: WIN_EVENT_MAX_BUFFER }, (err, stdout) => { // Whatever came back — a full page, or a page truncated by the buffer // or a timeout — the COMPLETE blocks are the oldest events and are sa",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Windows logon-event poll: the only interpolations are the module constant WIN_EVENT_PAGE and lastWinEventTime, which is either new Date().toISOString() or a SystemTime attribute captured from wevtutil's own XML by /SystemTime=['\"]([^'\"]+)['\"]/ — it cannot contain a quote, and wevtutil XML-escapes event data."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-container.js",
+      "code": "const psText = deps.exec(`${runtime} ps --format '{{json .}}'`, execTimeoutMs);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "runtime / rt is one of the RUNTIME_CANDIDATES constants (docker, podman, nerdctl); ids come from the runtime daemon's own `ps` JSON (daemon-generated container IDs)."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-container.js",
+      "code": "return execSync(cmd, { encoding: \"utf8\", timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, stdio: [\"ignore\", \"pipe\", \"ignore\"], });",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "The injected exec wrapper itself: it runs whatever command string its call sites build. Every call site in this module passes a literal or interpolates only module constants / validated values — see docs/SEMGREP_TRIAGE.md (detect-child-process) for each call site."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-container.js",
+      "code": "try { inspectMap = parseInspect(deps.exec(`${runtime} inspect ${ids.join(\" \")}`, execTimeoutMs)); }",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "runtime / rt is one of the RUNTIME_CANDIDATES constants (docker, podman, nerdctl); ids come from the runtime daemon's own `ps` JSON (daemon-generated container IDs)."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-container.js",
+      "code": "try { out = String(deps.exec(`${rt} version --format '{{.Server.Version}}'`, execTimeoutMs) || \"\"); }",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "rt iterates the RUNTIME_CANDIDATES constants (docker, podman, nerdctl)."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-credguard.js",
+      "code": "deps.exec(`auditctl -a always,exit -F arch=${arch} -S ${sc} -F key=${auditKey}`);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "arch is from the literal [\"b64\",\"b32\"], sc from the module's syscall constant list, auditKey the AUDIT_KEY constant (not settable from config — exsiem-agent.js passes none); paths go through shq() single-quote escaping."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-credguard.js",
+      "code": "deps.exec(`auditctl -w ${shq(p)} -p r -k ${auditKey}`);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "arch is from the literal [\"b64\",\"b32\"], sc from the module's syscall constant list, auditKey the AUDIT_KEY constant (not settable from config — exsiem-agent.js passes none); paths go through shq() single-quote escaping."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-credguard.js",
+      "code": "exec: options.exec || ((cmd) => execSync(cmd, { encoding: \"utf8\", timeout: 6000, maxBuffer: 16 * 1024 * 1024, stdio: [\"ignore\", \"pipe\", \"pipe\"] })),",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "The injected exec wrapper itself: it runs whatever command string its call sites build. Every call site in this module passes a literal or interpolates only module constants / validated values — see docs/SEMGREP_TRIAGE.md (detect-child-process) for each call site."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-credguard.js",
+      "code": "try { deps.exec(`auditctl -d always,exit -F arch=${arch} -S ${sc} -F key=${auditKey}`); }",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "arch is from the literal [\"b64\",\"b32\"], sc from the module's syscall constant list, auditKey the AUDIT_KEY constant (not settable from config — exsiem-agent.js passes none); paths go through shq() single-quote escaping."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-credguard.js",
+      "code": "try { deps.exec(`auditctl -W ${shq(p)} -p r -k ${auditKey}`); }",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "arch is from the literal [\"b64\",\"b32\"], sc from the module's syscall constant list, auditKey the AUDIT_KEY constant (not settable from config — exsiem-agent.js passes none); paths go through shq() single-quote escaping."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-cryptomine.js",
+      "code": "return execSync(cmd, { encoding: \"utf8\", timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, stdio: [\"ignore\", \"pipe\", \"ignore\"], });",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "The injected exec wrapper itself: it runs whatever command string its call sites build. Every call site in this module passes a literal or interpolates only module constants / validated values — see docs/SEMGREP_TRIAGE.md (detect-child-process) for each call site."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-dnsmon.js",
+      "code": "return execSync(cmd, { encoding: \"utf8\", timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, stdio: [\"ignore\", \"pipe\", \"ignore\"], });",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "The injected exec wrapper itself: it runs whatever command string its call sites build. Every call site in this module passes a literal or interpolates only module constants / validated values — see docs/SEMGREP_TRIAGE.md (detect-child-process) for each call site."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-fwmon.js",
+      "code": "return execSync(cmd, { encoding: \"utf8\", timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, stdio: [\"ignore\", \"pipe\", \"ignore\"], });",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "The injected exec wrapper itself: it runs whatever command string its call sites build. Every call site in this module passes a literal or interpolates only module constants / validated values — see docs/SEMGREP_TRIAGE.md (detect-child-process) for each call site."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-identity.js",
+      "code": "return execSync(cmd, { encoding: \"utf8\", timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, stdio: [\"ignore\", \"pipe\", \"ignore\"], });",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "The injected exec wrapper itself: it runs whatever command string its call sites build. Every call site in this module passes a literal or interpolates only module constants / validated values — see docs/SEMGREP_TRIAGE.md (detect-child-process) for each call site."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-inventory.js",
+      "code": "return { out: execSync(cmd, { encoding: \"utf8\", timeout, maxBuffer: EXEC_MAX_BUFFER }), complete: true };",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "The injected exec wrapper itself: it runs whatever command string its call sites build. Every call site in this module passes a literal or interpolates only module constants / validated values — see docs/SEMGREP_TRIAGE.md (detect-child-process) for each call site."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-kmod.js",
+      "code": "return execSync(cmd, { encoding: \"utf8\", timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, stdio: [\"ignore\", \"pipe\", \"ignore\"], });",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "The injected exec wrapper itself: it runs whatever command string its call sites build. Every call site in this module passes a literal or interpolates only module constants / validated values — see docs/SEMGREP_TRIAGE.md (detect-child-process) for each call site."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-livequery.js",
+      "code": "const r = exec(`launchctl list ${name}`, 5000);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "name is a server-supplied service name accepted only by isSafeName (exsiem-livequery.js NAME_RE ^[A-Za-z0-9._@+\\-]+$, no leading '-'), checked in validateStructure before execution."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-livequery.js",
+      "code": "const r = exec(`sc query \"${name}\"`, 5000);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "name is a server-supplied service name accepted only by isSafeName (exsiem-livequery.js NAME_RE ^[A-Za-z0-9._@+\\-]+$, no leading '-'), checked in validateStructure before execution."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-livequery.js",
+      "code": "const r = exec(`systemctl is-active -- ${name}`, 5000);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "name is a server-supplied service name accepted only by isSafeName (exsiem-livequery.js NAME_RE ^[A-Za-z0-9._@+\\-]+$, no leading '-'), checked in validateStructure before execution."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-livequery.js",
+      "code": "const stdout = execSync(cmd, { encoding: \"utf8\", timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, stdio: [\"ignore\", \"pipe\", \"pipe\"] });",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "The injected exec wrapper itself: it runs whatever command string its call sites build. Every call site in this module passes a literal or interpolates only module constants / validated values — see docs/SEMGREP_TRIAGE.md (detect-child-process) for each call site."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-netmon.js",
+      "code": "return execSync(cmd, { encoding: \"utf8\", timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, stdio: [\"ignore\", \"pipe\", \"ignore\"], });",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "The injected exec wrapper itself: it runs whatever command string its call sites build. Every call site in this module passes a literal or interpolates only module constants / validated values — see docs/SEMGREP_TRIAGE.md (detect-child-process) for each call site."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-oslog.js",
+      "code": "const records = parseNdjson(exec(buildMacCommand({ sinceMs: sinceMs - MAC_OVERLAP_SECS * 1000, predicate: macPredicate, maxEvents: maxPerPoll }), execTimeoutMs), maxPerPoll)",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "buildMacCommand: the predicate is inside single quotes with every ' removed (sanitizeMacPredicate); the start time is formatted from numbers; maxEvents is parseInt-clamped."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-oslog.js",
+      "code": "const records = parseNdjson(exec(cmd, execTimeoutMs), maxPerPoll).map(normalizeJournal).filter(Boolean);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "cmd from buildJournalCommand/buildUnitCommand: units pass UNIT_RE, the cursor passes validCursor (^[A-Za-z0-9;:=_\\-/+.]+$) and is JSON-quoted, numbers are clamped integers."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-oslog.js",
+      "code": "return execSync(cmd, { encoding: \"utf8\", timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, stdio: [\"ignore\", \"pipe\", \"ignore\"] });",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "The injected exec wrapper itself: it runs whatever command string its call sites build. Every call site in this module passes a literal or interpolates only module constants / validated values — see docs/SEMGREP_TRIAGE.md (detect-child-process) for each call site."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-persist.js",
+      "code": "return execSync(cmd, { encoding: \"utf8\", timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, stdio: [\"ignore\", \"pipe\", \"ignore\"], });",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "The injected exec wrapper itself: it runs whatever command string its call sites build. Every call site in this module passes a literal or interpolates only module constants / validated values — see docs/SEMGREP_TRIAGE.md (detect-child-process) for each call site."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-proctree.js",
+      "code": "deps.exec(`auditctl -a always,exit -F arch=${arch} -S execve -F key=${auditKey}`);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "arch from the literal [\"b64\",\"b32\"]; auditKey is the AUDIT_KEY constant (exsiem-agent.js passes none)."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-proctree.js",
+      "code": "deps.exec(`auditctl -d always,exit -F arch=${arch} -S execve -F key=${auditKey}`);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "arch from the literal [\"b64\",\"b32\"]; auditKey is the AUDIT_KEY constant (exsiem-agent.js passes none)."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-proctree.js",
+      "code": "exec: options.exec || ((cmd) => execSync(cmd, { encoding: \"utf8\", timeout: 5000, maxBuffer: 16 * 1024 * 1024, stdio: [\"ignore\", \"pipe\", \"pipe\"] })),",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "The injected exec wrapper itself: it runs whatever command string its call sites build. Every call site in this module passes a literal or interpolates only module constants / validated values — see docs/SEMGREP_TRIAGE.md (detect-child-process) for each call site."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-regfim.js",
+      "code": "out = deps.exec(`reg query \"${key}\" /s`, execTimeoutMs);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "key passed SAFE_KEY_RE (exsiem-regfim.js), which forbids \" & | < > ^ % and newlines."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-regfim.js",
+      "code": "return execSync(cmd, { encoding: \"utf8\", timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, // Services /s output is large stdio: [\"ignore\", \"pipe\", \"ignore\"], });",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "The injected exec wrapper itself: it runs whatever command string its call sites build. Every call site in this module passes a literal or interpolates only module constants / validated values — see docs/SEMGREP_TRIAGE.md (detect-child-process) for each call site."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-rootcheck.js",
+      "code": "return execSync(cmd, { encoding: \"utf8\", timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, stdio: [\"ignore\", \"pipe\", \"ignore\"], });",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "The injected exec wrapper itself: it runs whatever command string its call sites build. Every call site in this module passes a literal or interpolates only module constants / validated values — see docs/SEMGREP_TRIAGE.md (detect-child-process) for each call site."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-sca.js",
+      "code": "out = execSync(target, { encoding: \"utf8\", timeout: 5000, stdio: [\"ignore\", \"pipe\", \"ignore\"] });",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "An SCA policy `c:` check runs its command by design. Policies are JSON files under the agent's own sca-policies/ directory (root-owned install dir); a server-pushed policy NAME is confined to that directory (exsiem-agent.js scanSca rejects absolute paths and ./.. segments), so the server cannot supply a command."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-usbmon.js",
+      "code": "return execSync(cmd, { encoding: \"utf8\", timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, stdio: [\"ignore\", \"pipe\", \"ignore\"], });",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "The injected exec wrapper itself: it runs whatever command string its call sites build. Every call site in this module passes a literal or interpolates only module constants / validated values — see docs/SEMGREP_TRIAGE.md (detect-child-process) for each call site."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-watchdog.js",
+      "code": "exec(execPath, [\"--register-task\"]);",
+      "count": 1,
+      "disposition": "false-positive",
+      "why": "exec is execFileSync(cmd, args) (exsiem-agent.js watchdog wiring); execPath is process.execPath — no shell."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-whodata.js",
+      "code": "deps.exec(`auditctl -w ${shq(p)} -p wa -k ${auditKey}`);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Watched path goes through shq() single-quote escaping; auditKey is the AUDIT_KEY constant (exsiem-agent.js createWhodata() passes none)."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-whodata.js",
+      "code": "deps.exec(`auditctl -W ${shq(p)} -p wa -k ${auditKey}`);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Watched path goes through shq() single-quote escaping; auditKey is the AUDIT_KEY constant (exsiem-agent.js createWhodata() passes none)."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-whodata.js",
+      "code": "exec: options.exec || ((cmd) => execSync(cmd, { encoding: \"utf8\", timeout: 5000, stdio: [\"ignore\", \"pipe\", \"pipe\"], })),",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "The injected exec wrapper itself: it runs whatever command string its call sites build. Every call site in this module passes a literal or interpolates only module constants / validated values — see docs/SEMGREP_TRIAGE.md (detect-child-process) for each call site."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-winlog.js",
+      "code": "const exists = exec(`wevtutil gl \"${spec.name}\" 2>nul`, execTimeoutMs);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "spec.name passed CHANNEL_RE (exsiem-winlog.js ^[A-Za-z0-9][A-Za-z0-9 _.%\\-/]{0,120}$) — no quote, &, |, <, >; the value sits inside double quotes."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-winlog.js",
+      "code": "const recs = parseEvents(exec(buildQuery(spec, after, maxPerPoll), execTimeoutMs), spec.name);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "spec.name passed CHANNEL_RE (exsiem-winlog.js ^[A-Za-z0-9][A-Za-z0-9 _.%\\-/]{0,120}$) — no quote, &, |, <, >; the value sits inside double quotes."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-winlog.js",
+      "code": "const xml = exec(`wevtutil qe \"${spec.name}\" /c:1 /rd:true /f:xml /e:Events 2>nul`, execTimeoutMs);",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "spec.name passed CHANNEL_RE (exsiem-winlog.js ^[A-Za-z0-9][A-Za-z0-9 _.%\\-/]{0,120}$) — no quote, &, |, <, >; the value sits inside double quotes."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-winlog.js",
+      "code": "return execSync(cmd, { encoding: \"utf8\", timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, stdio: [\"ignore\", \"pipe\", \"ignore\"] });",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "The injected exec wrapper itself: it runs whatever command string its call sites build. Every call site in this module passes a literal or interpolates only module constants / validated values — see docs/SEMGREP_TRIAGE.md (detect-child-process) for each call site."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "agent/exsiem-winsys.js",
+      "code": "const parsed = parsePs(exec(powerShellPath(), powerShellArgs(script), timeoutMs));",
+      "count": 1,
+      "disposition": "false-positive",
+      "why": "exec is defaultExec(file, args) = execFileSync (exsiem-winsys.js defaultExec); the script is a module constant passed as an argument, not through a shell."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "server/hardwareDetector.ts",
+      "code": "return execSync(cmd, { timeout: timeoutMs, stdio: ['pipe', 'pipe', 'pipe'], }).toString().trim();",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "run() wrapper; every call site passes a string literal (hardwareDetector.ts run(\"grep -m 1 …\"), run('sysctl …'), …)."
+    },
+    {
+      "rule": "exsiem-shell-exec-non-literal",
+      "path": "server/lib/reachabilityCheck.ts",
+      "code": "const health = await run(`${resolved.url}/api/health`);",
+      "count": 1,
+      "disposition": "false-positive",
+      "why": "run is the HTTP probe() of this module (opts.probe ?? probe), not a process — no shell involved."
+    },
+    {
+      "rule": "exsiem-tls-verification-disabled",
+      "path": "agent/exsiem-agent.js",
+      "code": "options.rejectUnauthorized = false;",
+      "count": 2,
+      "disposition": "safe-by-construction",
+      "why": "applyServerTls: (1) serverFingerprint pinning — verification is replaced by a leaf-fingerprint pin enforced in enforceFingerprintPin before any request byte is flushed (checked here: a pinned request to a mismatching server delivered 0 bytes, Authorization header included); (2) the explicit TLS_INSECURE_SKIP_VERIFY lab opt-in, which logs a SECURITY warning. The default is full verification."
+    },
+    {
+      "rule": "exsiem-tls-verification-disabled",
+      "path": "server/lib/clusterTls.ts",
+      "code": "const opts: https.ServerOptions = { cert, key, // Ask every client for a cert but do not reject at the TLS layer — browsers // have none. Cluster routes enforce presence + CA chain in middleware. requestCert: true, rejectUnauthorized: false",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "SERVER-side TLS options: requestCert with rejectUnauthorized:false so browsers without a client cert can complete the handshake; cluster routes enforce the client certificate against the pinned CA in enforceClusterTransport(), and EXSIEM_CLUSTER_MTLS without a pinned CA refuses to boot."
+    },
+    {
+      "rule": "exsiem-tls-verification-disabled",
+      "path": "server/lib/reachabilityCheck.ts",
+      "code": "{ protocol: u.protocol, hostname: u.hostname, port: u.port || (u.protocol === \"https:\" ? 443 : 80), path: u.pathname + u.search, method: \"GET\", // This connects to OUR OWN certificate over an address that may not be // in its SAN list (a LA",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Liveness probe of this server's OWN address (often a LAN IP not in the certificate's SAN list); it sends no credentials and reports only whether a socket answered — certificate validity is the TLS check's job."
+    },
+    {
+      "rule": "exsiem-tls-verification-disabled",
+      "path": "server/lib/serverTrustAnchor.ts",
+      "code": "socket = tls.connect({ // The address thisServerProbeScope checked, when it checked one: the // name is not looked up a second time, so it cannot answer differently // now. SNI and the identity check still use the name. host: connectHost ||",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Certificate-chain inspection: handshake() reports socket.authorized/authorizationError against an explicit CA list; fetchPublishedCa() fetches a candidate root that is only trusted after a second handshake proves the chain verifies for the host. Nothing sensitive is sent."
+    },
+    {
+      "rule": "exsiem-tls-verification-disabled",
+      "path": "server/lib/serverTrustAnchor.ts",
+      "code": "socket = tls.connect({ host: connectHost || host, port: Number(u.port) || 443, ...(isIP(host) ? {} : { servername: host }), rejectUnauthorized: false });",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Certificate-chain inspection: handshake() reports socket.authorized/authorizationError against an explicit CA list; fetchPublishedCa() fetches a candidate root that is only trusted after a second handshake proves the chain verifies for the host. Nothing sensitive is sent."
+    }
+  ]
+}
