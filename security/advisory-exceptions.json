@@ -22,6 +22,16 @@
       "recorded": "2026-10-26"
     },
     {
+      "id": "GHSA-67mh-4wv8-2f99",
+      "package": "esbuild",
+      "severity": "moderate",
+      "vulnerable": "<=0.24.2",
+      "title": "esbuild enables any website to send any requests to the development server and read the response",
+      "via": "drizzle-kit > @esbuild-kit/esm-loader > @esbuild-kit/core-utils (0.18.20; transform only, never serve(), and drizzle-kit 0.31 never loads esm-loader)",
+      "finding": "live advisory gate, 2026-11-05 (Assessment 110 round 3, item 1); fixed by overriding @esbuild-kit/core-utils esbuild to 0.25.12, the version the build already uses",
+      "recorded": "2026-11-05"
+    },
+    {
       "id": "GHSA-q3jh-wrc6-jgq8",
       "package": "follow-redirects",
       "severity": "high",
