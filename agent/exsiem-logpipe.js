@@ -523,6 +523,10 @@ module.exports = {
   // Pure helpers exported for unit tests + server-side reuse (kept in lockstep
   // with server/logPipeline.ts — change BOTH if the rule grammar changes).
   validatePipelineRule,
+  // The agent's ReDoS guard for an operator/server-supplied pattern: null when
+  // the pattern may be compiled, otherwise the reason it may not. Also used by
+  // exsiem-multiline.js for multilineStartPattern.
+  compilableRegex,
   isAgentOwnEvent,
   sampleKeep,
   fnv1a,
