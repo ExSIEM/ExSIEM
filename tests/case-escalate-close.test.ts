@@ -12,6 +12,11 @@
  *
  * Requires DATABASE_URL. Run:  DATABASE_URL=... npx tsx tests/case-escalate-close.test.ts
  */
+// The server pins its process to UTC before anything reads a clock
+// (server/bootTimezone.ts, first import of server/index.ts). This file runs
+// that server code in-process, so it pins the same clock first; without it
+// the result depends on the host's zone, which production never runs in.
+import "../server/bootTimezone";
 import { randomUUID, randomBytes } from "crypto";
 // server/auth rejects low-entropy/repeated-char secrets — use a real random one.
 if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = randomBytes(48).toString("hex");

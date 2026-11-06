@@ -36,6 +36,7 @@
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import http from "node:http";
+import { createRequire } from "node:module";
 import { PassThrough } from "node:stream";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
@@ -52,7 +53,12 @@ function ok(cond: unknown, msg: string): void {
   else { failed++; failures.push(msg); console.log(`  ✗ FAIL: ${msg}`); }
 }
 
-const bodyParserVersion: string = JSON.parse(readFileSync(join(ROOT, "node_modules", "body-parser", "package.json"), "utf8")).version;
+// The body-parser that matters is the one express.json() loads — resolved from
+// express's own location, the way Node resolves it for the app. A hard-coded
+// node_modules/body-parser exists under npm's flat layout but not under pnpm,
+// which does not hoist a transitive dependency to the top level.
+const requireFromExpress = createRequire(createRequire(import.meta.url).resolve("express"));
+const bodyParserVersion: string = JSON.parse(readFileSync(requireFromExpress.resolve("body-parser/package.json"), "utf8")).version;
 const [bpMaj, bpMin, bpPatch] = bodyParserVersion.split(".").map(Number);
 const bodyParserIsPatched = bpMaj > 1 || (bpMaj === 1 && (bpMin > 20 || (bpMin === 20 && bpPatch >= 9)));
 

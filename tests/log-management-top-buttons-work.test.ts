@@ -32,6 +32,11 @@
  *
  * Run: npx tsx tests/log-management-top-buttons-work.test.ts
  */
+// The server pins its process to UTC before anything reads a clock
+// (server/bootTimezone.ts, first import of server/index.ts). This file runs
+// that server code in-process, so it pins the same clock first; without it
+// the result depends on the host's zone, which production never runs in.
+import "../server/bootTimezone";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";

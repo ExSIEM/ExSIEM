@@ -12,6 +12,11 @@
  *
  * Usage: DATABASE_URL=... npx tsx tests/blade-detectors.test.ts
  */
+// The server pins its process to UTC before anything reads a clock
+// (server/bootTimezone.ts, first import of server/index.ts). This file runs
+// that server code in-process, so it pins the same clock first; without it
+// the result depends on the host's zone, which production never runs in.
+import "../server/bootTimezone";
 import { db } from "../server/db";
 import { sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
