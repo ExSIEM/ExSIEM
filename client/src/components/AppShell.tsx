@@ -282,12 +282,36 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
   );
 }
 
+/**
+ * At phone width with the sidebar collapsed the sidebar is not rendered at all
+ * (EXSIEM-110-R05: it must not take layout width), and with it went the two
+ * things its header and foot carry: the tenant's logo and the "Powered by
+ * ExSIEM" mark — which must be on every page, sidebar expanded or collapsed
+ * (components/PoweredByExsiem). This is the same pair, in the top bar, as a
+ * <nav> like the sidebar it stands in for, so the attribution guard and the
+ * tenant CSS it judges see the same structure in every presentation.
+ */
+function PhoneBrand({ branding }: { branding?: BrandingConfig }) {
+  return (
+    <nav aria-label="Brand" data-testid="phone-brand" className="flex items-center gap-2 shrink-0">
+      {branding?.logoUrl ? (
+        <img src={branding.logoUrl} alt={branding.companyName ?? "ExSIEM"} className="h-7 w-7 object-contain shrink-0" />
+      ) : (
+        <Shield className="h-5 w-5 text-sky-400 shrink-0" />
+      )}
+      <PoweredByExsiem collapsed surface="dark" />
+    </nav>
+  );
+}
+
 /* ─── Top bar ───────────────────────────────────────────────── */
 interface TopBarProps {
   collapsed: boolean;
   toggle: () => void;
   isRefreshing: boolean;
   onRefresh: () => void;
+  /** What stands in for the sidebar's header and foot when it is not on screen (phone width, collapsed). */
+  brand?: React.ReactNode;
 }
 
 interface SystemStatus {
@@ -484,7 +508,7 @@ function TenantSwitcher() {
   );
 }
 
-function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
+function TopBar({ collapsed, toggle, isRefreshing, onRefresh, brand }: TopBarProps) {
   const { data: shape } = useQuery<{ shape: "single_org" | "mssp" | "unset"; tenantCount: number }>({
     queryKey: ["/api/deployment-shape"], staleTime: 5 * 60_000,
   });
@@ -552,6 +576,8 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
       >
         {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
       </Button>
+
+      {brand}
 
       {/* Page label */}
       <span className="text-sm font-semibold text-foreground/80 tracking-wide truncate">
@@ -791,6 +817,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             toggle={toggle}
             isRefreshing={isRefreshing}
             onRefresh={handleRefresh}
+            brand={presentation === "hidden" ? <PhoneBrand branding={branding} /> : undefined}
           />
           {/* Why the tenant's custom CSS is not in effect — for the people who
               can change it. Everyone else gets the shell without it. */}
