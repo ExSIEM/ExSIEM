@@ -124,6 +124,15 @@ const metricsPayload = {
   }],
 };
 check(entriesEqual(agent.otlpMetricsToEntries(metricsPayload), srvMetrics(metricsPayload)), "metrics JSON flatten parity");
+// D5 parity: a log record carrying only server.address (the destination it reached)
+// has NO source address on either side — the agent once filed it as the source.
+{
+  const destOnly = { resourceLogs: [{ resource: { attributes: [{ key: "service.name", value: { stringValue: "web" } }] },
+    scopeLogs: [{ logRecords: [{ timeUnixNano: "1700000000000000000", body: { stringValue: "GET /" },
+      attributes: [{ key: "server.address", value: { stringValue: "203.0.113.9" } }] }] }] }] };
+  const [e] = agent.otlpLogsToEntries(destOnly);
+  check(!!e && e.sourceIp === undefined, "agent: server.address alone is not the source address", `got ${e?.sourceIp}`);
+}
 
 const tracesPayload = {
   resourceSpans: [{
