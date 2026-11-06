@@ -1,5 +1,6 @@
 # ExSIEM — release regression test.
 # shellcheck shell=bash
+# shellcheck disable=SC2016  # single-quoted sed programs and `bash -c` bodies take $ literally, on purpose
 # Whole-deployment recovery (OPS-20): the exsiem-recovery helper install.sh
 # generates captures a deployment — the PostgreSQL database (audit checkpoints,
 # tenant hierarchy, everything), the cold archive, .env with its keys and the
@@ -153,7 +154,7 @@ OUT="$TMP/archives"
 "$REC" backup --out "$OUT" --passphrase-file "$TMP/pass" > "$TMP/backup.log" 2>&1; rc=$?
 check "backup succeeds (rc=$rc)" test "$rc" = 0
 [[ $rc == 0 ]] || tail -30 "$TMP/backup.log"
-ARCH=$(ls "$OUT"/exsiem-deployment-*.exsiem-dr 2>/dev/null | head -1)
+ARCH=$(find "$OUT" -maxdepth 1 -name 'exsiem-deployment-*.exsiem-dr' -print -quit 2>/dev/null)
 check "one archive and its .sha256 sidecar" test -f "$ARCH" -a -f "$ARCH.sha256"
 check "the archive is encrypted: no secret, no table name, no manifest in the clear" \
     bash -c '! grep -aq -e "$2" -e "$3" -e "audit_checkpoints" -e "exsiem-deployment-recovery" "$1"' _ "$ARCH" "$FEK" "$KEY_NEW"
@@ -279,7 +280,7 @@ openssl rand -hex 32 > "$KEYFILE"
 [[ $rc == 0 ]] || tail -20 "$TMP/bad-backup.log"
 check "backup of a broken deployment completes and says the chain does not verify (rc=$rc)" \
     bash -c '[[ $1 == 0 ]] && grep -q "audit chain does NOT verify" "$2"' _ "$rc" "$TMP/bad-backup.log"
-BAD=$(ls "$OUT"/bad/exsiem-deployment-*.exsiem-dr | head -1)
+BAD=$(find "$OUT/bad" -maxdepth 1 -name 'exsiem-deployment-*.exsiem-dr' -print -quit)
 LIVE_COUNT=$(q "SELECT count(*) FROM tenants")
 "$REC" restore "$BAD" --overwrite-live --passphrase-file "$TMP/pass" > "$TMP/bad-restore.log" 2>&1; rc=$?
 check "restore of it: the staged copy fails verification, refused with 5 (rc=$rc)" \
