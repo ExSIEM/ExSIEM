@@ -608,10 +608,13 @@ for (const r of backendRoutes) {
   // of a const named *mw* / *middleware*) OR a manual session check
   // (`req.session.nativeUserId` etc.) OR explicit HMAC/node-secret check.
   let block = "";
+  let fileText = "";
+  let fileLines: string[] = [];
   try {
-    const file = readFileSync(resolve(root, r.file), "utf8").split("\n");
+    fileText = readFileSync(resolve(root, r.file), "utf8");
+    fileLines = fileText.split("\n");
     // Grab declaration line + 60 following lines (covers most handler bodies)
-    block = file.slice(r.line - 1, r.line + 60).join("\n");
+    block = fileLines.slice(r.line - 1, r.line + 60).join("\n");
   } catch { continue; }
   // `authenticateAgent` is the agent Bearer-key primitive (routes.ts:4360) — it
   // 401s on a missing/invalid/suspended key (and enforces mTLS cert-pinning when
@@ -637,7 +640,23 @@ for (const r of backendRoutes) {
   // X-Webhook-Token / ?token= IS the credential — looked up by hash, 401 on
   // no match, before the payload is read. Same reason as authenticateAgent.
   // These are strong signals the browser-session heuristic doesn't recognize.
-  const hasAuth = /isAuthenticated|authMiddleware|requireAuth|requireAdmin|requireContentDev|requireAnalyst|requireRole|webhookAuth|apiKeyAuth|ingestAuth|\.\.\.mw\b|\.\.\.middleware\b|\.\.\.authMw\b|req\.session\.\w+|\(req\.session as any\)\.\w+|verifyNodeSecret|verifyAgentToken|verifyWebhookSignature|verifyApiKey|hmacVerify|verifyHmacSignature|req\.body\.apiKey|\bapiKey\b\s*[,}]|timingSafeEqual|authenticateAgent|consumeAgentEnrollmentToken|getLogAgentConfigsByTokenHash|getApiKeyByHash|resolveIngestAuth|resolveIntegrationByToken/.test(block);
+  const AUTH_SIGNAL = /isAuthenticated|authMiddleware|requireAuth|requireAdmin|requireContentDev|requireAnalyst|requireRole|webhookAuth|apiKeyAuth|ingestAuth|\.\.\.mw\b|\.\.\.middleware\b|\.\.\.authMw\b|req\.session\.\w+|\(req\.session as any\)\.\w+|verifyNodeSecret|verifyAgentToken|verifyWebhookSignature|verifyApiKey|hmacVerify|verifyHmacSignature|req\.body\.apiKey|\bapiKey\b\s*[,}]|timingSafeEqual|authenticateAgent|consumeAgentEnrollmentToken|getLogAgentConfigsByTokenHash|getApiKeyByHash|resolveIngestAuth|resolveIntegrationByToken/;
+  // A route that spreads a middleware array (`app.post(path, ...chain, …)`)
+  // carries whatever that array holds — agentQueryPackRoutes.ts declares
+  // `const chain = [isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation]`
+  // above its routes, outside the declaration-onward window read above. Resolve
+  // each spread on the declaration line to its `const NAME = [ … ]` in the same
+  // file and look for the auth signal in what that array actually lists — a
+  // chain with no auth middleware in it is still caught, whatever it is called.
+  const spreadAuth = (() => {
+    const declLine = fileLines[r.line - 1] ?? "";
+    for (const m of declLine.matchAll(/\.\.\.(\w+)/g)) {
+      const def = new RegExp(`\\bconst\\s+${m[1]}\\s*(?::[^=]+)?=\\s*\\[([^\\]]*)\\]`).exec(fileText);
+      if (def && AUTH_SIGNAL.test(def[1])) return true;
+    }
+    return false;
+  })();
+  const hasAuth = AUTH_SIGNAL.test(block) || spreadAuth;
   // Exempt explicit "public" endpoints. The passkey login ceremony
   // (options → verify) and SSO discovery / the IdP callback are pre-session by
   // definition: the WebAuthn assertion or the IdP's signed response IS the

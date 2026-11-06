@@ -89,7 +89,7 @@ See `server/exqlEngine.ts`.
 
 ## AI Integration
 
-### Agentic Investigation (21 actions)
+### Agentic Investigation (22 actions)
 
 1. **PLAN** — LLM reads query → outputs JSON action array
 2. **EXECUTE** — Each action queries real DB/BLADE/MITRE/IOCs

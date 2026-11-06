@@ -168,7 +168,15 @@ async function main(): Promise<void> {
     ok(/const context = \{ tenantId, userId, offenseId, agentRun/.test(routes) && /agenticInvestigate\(query\.trim\(\), context\)/.test(routes),
       "the route passes the caller's id into the investigation context");
     ok(/"query":"What is the likely attack vector/.test(read("README.md")) && !/"type":"offense","id":"off_123"/.test(read("README.md")), "README's investigate example sends query and offenseId, the fields the route reads");
-    ok(/21 actions/.test(read("docs/SOC_API_REFERENCE.md")) && (a.match(/^reg\(\{/gm) ?? []).length === 21, "the SOC reference's action count matches the registry");
+    // The count is read from the registry, not pinned: agent_live_query (b5a49d6)
+    // made it 22 while both documents still said 21, and a pinned 21 here could
+    // only have been "fixed" by editing the test. A document that names a
+    // different number than the registry holds is what fails.
+    const registered = (a.match(/^reg\(\{/gm) ?? []).length;
+    const docCounts = [read("docs/SOC_API_REFERENCE.md"), read("ARCHITECTURE.md")]
+      .map((d) => [...d.matchAll(/\((\d+) actions\b/g)].map((m) => Number(m[1])));
+    ok(registered >= 20 && docCounts.every((c) => c.length > 0 && c.every((n) => n === registered)),
+      `the SOC reference's and ARCHITECTURE.md's action count matches the registry (${registered} registered; documents say ${JSON.stringify(docCounts)})`);
   }
 
   // ───────────────────────────────────────────────────────────────────────
