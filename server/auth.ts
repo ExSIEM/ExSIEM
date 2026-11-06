@@ -724,8 +724,11 @@ async function getAuthUserCached(id: string): Promise<any> {
  * Returns true when it answered the request.
  */
 async function rejectBySessionPolicy(req: any, res: any, tenantId: string): Promise<boolean> {
-  if (String(req.path ?? '').startsWith('/api/auth/logout') || String(req.originalUrl ?? '').startsWith('/api/auth/logout')) return false;
+  // The whole body is inside the try: a caller awaits this outside its own
+  // try (the passport branch), and a rejection there would leave the request
+  // hanging (tests/async-handlers-answer-on-throw).
   try {
+    if (String(req.path ?? '').startsWith('/api/auth/logout') || String(req.originalUrl ?? '').startsWith('/api/auth/logout')) return false;
     const verdict = await sessionPolicyVerdict(req.session, tenantId, req.ip, { touch: true });
     if (verdict) {
       if (verdict.destroySession) req.session?.destroy?.(() => {});
@@ -1020,8 +1023,10 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
     const mfaGate = evaluateMfaGate(req, passportDbUser);
     if (mfaGate) return res.status(403).json(mfaGate);
     // The tenant idle-timeout / IP-binding policy applies to SSO sessions too
-    // (AC-05): it used to be read only on the native branch.
-    if (await rejectBySessionPolicy(req, res, (user as any).tenantId || DEFAULT_TENANT_ID)) return;
+    // (AC-05): it used to be read only on the native branch. The call settles
+    // itself (fail open, as rejectBySessionPolicy documents): this branch has
+    // no try around it, and Express 4 does not answer a rejected handler.
+    if (await rejectBySessionPolicy(req, res, (user as any).tenantId || DEFAULT_TENANT_ID).catch(() => false)) return;
     // Log performance metrics for auth check
     const [seconds, nanoseconds] = process.hrtime(startTime);
     const duration = seconds * 1000 + nanoseconds / 1000000;
