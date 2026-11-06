@@ -107,7 +107,7 @@ async function main(): Promise<void> {
     "OTLP logs, metrics and traces carry the exporter's address as posterIp");
   ok(/posterIp: remoteIp/.test(stripComments(read("server/otlpGrpc.ts"))) && !/sourceIp: e\.sourceIp \?\? remoteIp/.test(stripComments(read("server/otlpGrpc.ts"))),
     "…and so does OTLP over gRPC");
-  ok(/posterIp = canonical\.sourceIp;/.test(rt) && /posterIp = m\[1\];/.test(rt) && /sourceIp: normalizedSourceIp, posterIp, destinationIp/.test(rt),
+  ok(/posterIp = canonical\.sourceIp;/.test(rt) && /posterIp = m\[1\];/.test(rt) && /sourceIp: recordSourceIp, posterIp, destinationIp/.test(rt) && /const recordSourceIp: string \| undefined = normalizedSourceIp \?\? otlpRec\?\.sourceIp;/.test(rt),
     "the agent relay's sender address is posterIp on both relay branches");
   {
     const o = fromOcsf({ class_uid: 4001, time: 1760000000000, src_endpoint: { ip: "10.1.1.1", port: 51515 }, dst_endpoint: { ip: "10.2.2.2", port: 443 },

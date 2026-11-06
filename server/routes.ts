@@ -207,7 +207,7 @@ import { ingestForwardOutcome } from "./lib/ingestForwardResponse";
 import { ingestQueueEnabled, enqueueToIngestQueue } from './ingestQueue';
 import { cachedIngestLookup } from './ingestAuthCache';
 import { toOcsf, fromOcsf, isOcsfEvent, OCSF_VERSION } from './ocsf';
-import { otlpLogsToEntries, countOtlpLogRecords, otlpMetricsToEntries, countOtlpMetricDataPoints, otlpTracesToEntries, countOtlpSpans, detectCollectorDistro, attrsToObject } from './otlpIngest';
+import { otlpLogsToEntries, countOtlpLogRecords, otlpMetricsToEntries, countOtlpMetricDataPoints, otlpTracesToEntries, countOtlpSpans, detectCollectorDistro, attrsToObject, otlpRecordFields } from './otlpIngest';
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from './otlpProtobuf';
 import { sendOtlpAck, INGEST_BUSY_RETRY_AFTER_SECONDS } from './lib/ingestAckContract';
 import { startOtlpGrpcServer } from './otlpGrpc';
@@ -6339,11 +6339,22 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
           // rows its first attempt stored (ING-18).
           const preLogId = mintAgentId({ timestamp, source, message, rawPayload: { metadata: entry?.metadata ?? null } });
           const metadata = entry?.metadata && typeof entry.metadata === "object" ? entry.metadata : {};
-          const destinationIp = entry?.destinationIp ?? entry?.destination_ip ?? metadata?.destinationIp ?? metadata?.destination_ip ?? metadata?.network?.destinationIp ?? metadata?.network?.destination_ip;
-          const user = entry?.user ?? entry?.username ?? entry?.user_name ?? metadata?.user?.name;
-          const action = entry?.action ?? entry?.event_action ?? metadata?.event?.action;
-          const protocol = entry?.protocol ?? metadata?.network?.protocol ?? metadata?.network?.transport;
-          const portRaw = entry?.port ?? entry?.destinationPort ?? entry?.destination_port ?? metadata?.network?.port;
+          // An OTLP record relayed by the agent's embedded receiver carries its
+          // semantic-convention resource + attributes in metadata (the agent
+          // cannot run the server's normalizer). Read them through the SAME
+          // function the server's own OTLP receiver uses (ING-05), so ports,
+          // protocol, process/url/host and the ExNorm document land the same
+          // whichever path carried the record (tests/otlp-agent-parity).
+          const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+          const otlpRec = metadata?.otlp === true && (isObj(metadata.attributes) || isObj(metadata.resource))
+            ? otlpRecordFields(isObj(metadata.resource) ? metadata.resource : {}, isObj(metadata.attributes) ? metadata.attributes : {})
+            : undefined;
+          const recordSourceIp: string | undefined = normalizedSourceIp ?? otlpRec?.sourceIp;
+          const destinationIp = entry?.destinationIp ?? entry?.destination_ip ?? metadata?.destinationIp ?? metadata?.destination_ip ?? metadata?.network?.destinationIp ?? metadata?.network?.destination_ip ?? otlpRec?.destinationIp;
+          const user = entry?.user ?? entry?.username ?? entry?.user_name ?? metadata?.user?.name ?? otlpRec?.user;
+          const action = entry?.action ?? entry?.event_action ?? metadata?.event?.action ?? otlpRec?.action;
+          const protocol = entry?.protocol ?? metadata?.network?.protocol ?? metadata?.network?.transport ?? otlpRec?.protocol;
+          const portRaw = entry?.port ?? entry?.destinationPort ?? entry?.destination_port ?? metadata?.network?.port ?? otlpRec?.port;
           const port = Number.isInteger(Number(portRaw)) && Number(portRaw) > 0 && Number(portRaw) <= 65535 ? Number(portRaw) : undefined;
           const rawPayload = {
             ...metadata,
@@ -6355,8 +6366,8 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
             ...(protocol ? { protocol } : {}),
             ...(port ? { port } : {}),
           };
-          const normalizedPayload = {
-            ...(normalizedSourceIp ? { source: { ip: normalizedSourceIp } } : {}),
+          const builtPayload: Record<string, any> = {
+            ...(recordSourceIp ? { source: { ip: recordSourceIp } } : {}),
             ...(destinationIp ? { destination: { ip: destinationIp } } : {}),
             ...(user ? { user: { name: user } } : {}),
             ...(action ? { event: { action, created: timestamp.toISOString() } } : {}),
@@ -6364,9 +6375,15 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
             ...(port ? { destination: { ...(destinationIp ? { ip: destinationIp } : {}), port } } : {}),
             ...(metadata?.process && typeof metadata.process === "object" ? { process: metadata.process } : {}),
           };
+          // The OTLP record's own document underneath; the fields resolved
+          // above (which already fall back to it) win, one level deep.
+          const normalizedPayload: Record<string, any> = { ...(otlpRec?.normalizedPayload ?? {}) };
+          for (const [k, v] of Object.entries(builtPayload)) {
+            normalizedPayload[k] = isObj(v) && isObj(normalizedPayload[k]) ? { ...normalizedPayload[k], ...v } : v;
+          }
           gatedEntries.push({
             id: preLogId, timestamp, source, level, category, message,
-            sourceIp: normalizedSourceIp, posterIp, destinationIp, user, action, protocol, port,
+            sourceIp: recordSourceIp, posterIp, destinationIp, user, action, protocol, port,
             rawPayload, normalizedPayload, syslog: syslogCanonical,
           });
 

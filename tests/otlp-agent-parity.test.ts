@@ -25,6 +25,8 @@ import {
   otlpTracesToEntries as srvTraces,
 } from "../server/otlpIngest";
 import { decodeOtlpLogs as srvDecodeLogs } from "../server/otlpProtobuf";
+import { otlpRecordFields } from "../server/otlpIngest";
+import { readRouteSource } from "./_route-source";
 
 const requireCjs = createRequire(import.meta.url);
 const agent = requireCjs("../agent/exsiem-otlp.js");
@@ -59,6 +61,8 @@ const logsPayload = {
             { key: "client.address", value: { stringValue: "203.0.113.7" } },
             { key: "user.name", value: { stringValue: "alice" } },
             { key: "http.status_code", value: { intValue: "504" } },
+            { key: "server.port", value: { intValue: "8443" } },
+            { key: "network.protocol.name", value: { stringValue: "http" } },
           ], traceId: "abc123", spanId: "def456" },
         { timeUnixNano: "1700000001000000000", severityNumber: 9, severityText: "INFO",
           body: { stringValue: "request handled" }, attributes: [] },
@@ -66,7 +70,43 @@ const logsPayload = {
     }],
   }],
 };
-check(entriesEqual(agent.otlpLogsToEntries(logsPayload), srvLogs(logsPayload)), "logs JSON flatten parity");
+// Since audit 110 ING-05 the server's receiver also reads each record through
+// the shared ExNorm normalizer (otlpRecordFields): port, protocol, action and
+// the normalized document. The agent cannot run that normalizer, so its
+// receiver ships the record's resource + attributes and /api/agents/logs reads
+// them through the SAME otlpRecordFields. The flatten parity therefore covers
+// everything but those server-derived fields — and the next checks pin that the
+// agent's entry carries what the server needs to derive them identically, and
+// that the agent route does derive them.
+const SERVER_DERIVED = ["normalizedPayload", "port", "protocol", "action"] as const;
+const withoutDerived = (es: any[]) => es.map((e) => { const c = { ...e }; for (const k of SERVER_DERIVED) delete c[k]; return c; });
+const agentLogs = agent.otlpLogsToEntries(logsPayload);
+const serverLogs = srvLogs(logsPayload);
+check(entriesEqual(agentLogs, withoutDerived(serverLogs)), "logs JSON flatten parity");
+check(!agentLogs.some((e: any) => SERVER_DERIVED.some((k) => e[k] !== undefined)),
+  "the agent's flattener leaves the normalizer-derived fields to the server");
+check(serverLogs[0]?.port === 8443 && serverLogs[0]?.protocol === "http" && !!serverLogs[0]?.normalizedPayload,
+  "the server's receiver derives port, protocol and the document from the record (the comparison below is not vacuous)",
+  JSON.stringify({ port: serverLogs[0]?.port, protocol: serverLogs[0]?.protocol, np: serverLogs[0]?.normalizedPayload }));
+{
+  let same = agentLogs.length === serverLogs.length;
+  for (let i = 0; same && i < agentLogs.length; i++) {
+    const fromAgent: any = otlpRecordFields(agentLogs[i].rawPayload.resource, agentLogs[i].rawPayload.attributes);
+    for (const k of SERVER_DERIVED) if (JSON.stringify(fromAgent[k]) !== JSON.stringify((serverLogs[i] as any)[k])) same = false;
+  }
+  check(same, "the agent-relayed record's resource + attributes yield the server receiver's port/protocol/action/document through otlpRecordFields");
+}
+{
+  // /api/agents/logs: an OTLP-flagged metadata goes through otlpRecordFields,
+  // and its document and typed fields reach the stored row.
+  const routes = readRouteSource();
+  const at = routes.indexOf('app.post("/api/agents/logs"');
+  const h = at >= 0 ? routes.slice(at, routes.indexOf("processIngestedLogs(gatedEntries", at)) : "";
+  check(/const otlpRec = metadata\?\.otlp === true[\s\S]{0,200}otlpRecordFields\(/.test(h)
+      && /\?\? otlpRec\?\.port;/.test(h) && /\?\? otlpRec\?\.protocol;/.test(h) && /\?\? otlpRec\?\.action;/.test(h) && /\?\? otlpRec\?\.destinationIp;/.test(h)
+      && /\{ \.\.\.\(otlpRec\?\.normalizedPayload \?\? \{\}\) \}/.test(h) && /rawPayload, normalizedPayload, syslog/.test(h),
+    "/api/agents/logs reads an agent-relayed OTLP record through otlpRecordFields into the row's typed fields and document");
+}
 
 const metricsPayload = {
   resourceMetrics: [{

@@ -20,6 +20,20 @@ import { normalizeLevel } from "./parsers/common";
 // The shared record reader (audit 110 ING-05): semconv attributes → ExNorm.
 import { semconvToEcs, structuredRecordFields } from "./lib/structuredRecord";
 
+/**
+ * The typed fields and ExNorm document of one OTLP log record, read from its
+ * semantic-convention attributes (record attributes win over resource ones) by
+ * the shared normalizer (audit 110 ING-05). Exported because the same record
+ * reaches the server two ways: straight to the OTLP receiver, and relayed by
+ * an agent's embedded receiver (agent/exsiem-otlp.js), which cannot run the
+ * server's normalizer and ships the record's resource + attributes in its
+ * metadata — /api/agents/logs reads them through this same function, so the
+ * stored row is the same whichever path carried it.
+ */
+export function otlpRecordFields(resourceAttrs: Record<string, unknown>, attrs: Record<string, unknown>) {
+  return structuredRecordFields(semconvToEcs({ ...resourceAttrs, ...attrs }));
+}
+
 export interface OtlpLogEntry {
   timestamp: Date;
   source: string;
@@ -260,7 +274,7 @@ function otlpLogsToEntriesInner(body: any): OtlpLogEntry[] {
         // the shared normalizer, so they reach the typed columns and the
         // document instead of losing to whatever the body text mentions
         // (audit 110 ING-05). Record attributes win over resource attributes.
-        const sf = structuredRecordFields(semconvToEcs(merged));
+        const sf = otlpRecordFields(resourceAttrs, attrs);
         const traceId = r?.traceId ?? r?.trace_id;
         const spanId = r?.spanId ?? r?.span_id;
 
