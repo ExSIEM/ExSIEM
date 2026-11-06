@@ -145,9 +145,16 @@ async function main(): Promise<void> {
     }
 
     // The pre-minted id is the event's own since audit 110 ING-18 (mintAgentId).
-    const agentPush = routes.slice(routes.indexOf("const preLogId = mintAgentId("), routes.indexOf("const preLogId = mintAgentId(") + 3000);
+    // The mapping ends at the row it pushes; read exactly that object rather than a
+    // fixed byte window (the 2.1405.0 OTLP-relay normalization pushed it past 3000).
+    const mapAt = routes.indexOf("const preLogId = mintAgentId(");
+    const pushAt = routes.indexOf("gatedEntries.push({", mapAt);
+    const rowEnd = pushAt > mapAt ? routes.indexOf("});", pushAt) + 3 : -1;
+    const agentPush = mapAt >= 0 && rowEnd > 0 ? routes.slice(mapAt, rowEnd) : "";   // the whole mapper
+    const agentRow = mapAt >= 0 && rowEnd > 0 ? routes.slice(pushAt, rowEnd) : "";     // the row it stores
+    ok(agentRow.length > 0, "the agent mapper builds its row with gatedEntries.push({…})");
     for (const f of ["destinationIp", "user", "action", "protocol", "port", "normalizedPayload"]) {
-      ok(new RegExp(`\\b${f}\\b`).test(agentPush), `the agent mapper maps ${f}`);
+      ok(new RegExp(`\\b${f}\\b`).test(agentRow), `the agent mapper maps ${f}`);
     }
     ok(/metadata\?\.process/.test(agentPush),
       "…and preserves process metadata into the ECS tree, which is what makes process: searchable");
