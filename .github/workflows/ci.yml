@@ -5011,6 +5011,15 @@ jobs:
           sudo -u postgres psql -v ON_ERROR_STOP=1 -d exsiem_ic -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
       - run: npm ci
       - run: npm run build
+      - name: Install the Playwright browser first-run-journey launches (pinned to the repo's playwright-core)
+        run: |
+          set -e
+          # first-run-journey.mjs drives Chromium. Without this step the job
+          # dies inside it with "browserType.launch: Executable doesn't exist"
+          # before the lane's own test runs. Pinned to playwright-core's version
+          # for the reason the http-integration job gives.
+          PW_VER="$(node -p "require('playwright-core/package.json').version")"
+          npx --yes "playwright@$PW_VER" install --with-deps chromium
       - name: Boot the built server with the syslog and NetFlow listeners, register the first admin, run the conformance test
         env:
           DATABASE_URL: postgresql://exsiem_ic:exsiem_ic_pw@localhost:5432/exsiem_ic
@@ -5064,6 +5073,15 @@ jobs:
           sudo -u postgres psql -v ON_ERROR_STOP=1 -d exsiem_ae -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
       - run: npm ci
       - run: npm run build
+      - name: Install the Playwright browser first-run-journey launches (pinned to the repo's playwright-core)
+        run: |
+          set -e
+          # first-run-journey.mjs drives Chromium. Without this step the job
+          # dies inside it with "browserType.launch: Executable doesn't exist"
+          # before the lane's own test runs. Pinned to playwright-core's version
+          # for the reason the http-integration job gives.
+          PW_VER="$(node -p "require('playwright-core/package.json').version")"
+          npx --yes "playwright@$PW_VER" install --with-deps chromium
       - name: Boot the server (MCP side effects on), register the first admin, run the real-agent lane as root
         env:
           DATABASE_URL: postgresql://exsiem_ae:exsiem_ae_pw@localhost:5432/exsiem_ae
