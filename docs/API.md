@@ -342,7 +342,7 @@ POST /api/logs/ingest
 
 > Note the three distinct machine credentials: **platform API keys** (`exsiem_…`, work here and across the API), **per-log-source ingest tokens** (work on that source's `/api/siem/log-sources/:id/ingest`/`webhook` endpoints), and **endpoint-agent keys** (`exs_…`, returned once by `POST /api/agents` and work only on the `/api/agents/*` machine endpoints — not here).
 
-**Content-Type:** `application/json` (an array of records, one record, or a `{ "logs": [...] }` / `{ "events": [...] }` / `{ "records": [...] }` envelope), `application/x-ndjson`, or `text/plain` (raw syslog lines).
+**Content-Type:** `application/json` (an array of records, one record, or a `{ "logs": [...] }` / `{ "events": [...] }` / `{ "records": [...] }` envelope), NDJSON (`application/x-ndjson`, `application/nd-json` or `application/ndjson` — one JSON record per line, each normalized as its own record; a line that is not valid JSON is kept as a raw text record and counted in `malformedLines`), or `text/plain` (raw syslog lines).
 
 **JSON array format:**
 ```json
@@ -360,6 +360,8 @@ POST /api/logs/ingest
 ECS-shaped events (Filebeat) and bare syslog text are also accepted and normalized.
 
 **Response:** `{ "accepted": 100, "rejected": 0, "batchId": "uuid", "total": 100, "policyDropped": 0, "backpressureDropped": 0, "retryAdvised": false }` — logs are enqueued in the batch writer and flushed to the store within 10–100 ms. `policyDropped` events were judged noise (never re-send); `backpressureDropped` events were not held (re-send them; `retryAdvised` is true when there are any).
+
+**Re-sending is safe.** On every machine-ingest route (this one, HEC, OTLP, Beats, Fluent Bit, the agent) a stored row's id is derived from the event — tenant, receiver, source, the sender's own event time, message and record — so a re-sent batch lands on the rows its first attempt stored instead of adding copies, while identical events inside one request stay separate rows. An event that carries no time of its own is stamped on arrival, so its re-send is a new row. A refused event is also never held back as a "duplicate" of itself: the gate's dedup window opens only for events that were actually retained.
 
 **On an ingest node** (`EXSIEM_MODE=ingest`, events forwarded to the manager) the status code is the durability promise, and the body says what happened to the batch on this node — `forwarded: true` plus `accepted` / `buffered` / `spooled` / `dropped` (summing to `total`) and `durable`:
 
@@ -398,8 +400,8 @@ POST /api/files/upload
 ### Agent-Based Ingestion
 
 ```
-POST /api/agents/logs                — endpoint agent bulk ingest (agent token; max 10,000 entries — see Endpoint Agents)
-POST /api/fluentbit/logs/:agentId    — Fluent Bit http output (json / json_lines / json_stream; X-API-Key: the tenant's forwarder secret). Every record is gated and stored as a security log, and the 201 answer carries recordsReceived, accepted, policyDropped and backpressureDropped
+POST /api/agents/logs                — endpoint agent bulk ingest (agent token; max 10,000 entries — see Endpoint Agents). 201 only when every event was retained or judged (policyDropped); any event the writer could not retain → 503 + Retry-After with backpressureDropped, and the agent keeps and re-sends the batch
+POST /api/fluentbit/logs/:agentId    — Fluent Bit http output (json / json_lines / json_stream, any Content-Type; X-API-Key: the tenant's forwarder secret; max 10,000 records, 413 above). Every record is gated and stored as a security log; the 201 answer carries recordsReceived, accepted, policyDropped, backpressureDropped and `analysis` (the best-effort upload analysis: completed | failed). Any record not retained → 503 + Retry-After, and Fluent Bit retries the batch
 POST /api/bindplane/logs/:agentId    — BindPlane agent configs
 ```
 
@@ -415,6 +417,10 @@ GET  /services/collector/health       (also /health/1.0)
 ```
 
 Authenticate the Splunk way: `Authorization: Splunk <token>` (Bearer also accepted). The token is an ExSIEM **API key with `write:logs`** (recommended) or a legacy log-source token — endpoint-agent `exs_…` keys are not accepted. Responses use Splunk's `{ "text": "...", "code": n }` envelope.
+
+- **Busy, not invalid.** If ExSIEM cannot read its credential store, the answer is `503` `{"code": 9}` with `Retry-After` — never `401` "Invalid token", which would tell the sender to stop. A batch with any event the writer could not retain is also `503` code 9; a policy (noise) drop is still `200` code 0.
+- **Framing is all or nothing.** A `/event` body is read as JSON only when the whole body is well-framed (one value, an array, or whitespace-separated objects). Anything else — a truncated final object, garbage between objects — is ingested line by line as text, so nothing the sender sent is silently discarded.
+- **`host` is the emitter.** The envelope `host` is stored as host identity (`host.name`, or `host.ip` when it is an address); the event's source address comes from the event and its `fields` (IPv4 or IPv6), never from `host`.
 
 ### Cloud & Connector Collectors
 
@@ -686,17 +692,22 @@ GET /api/security-logs        (alias: /api/siem/security-logs)
 Related log endpoints:
 
 ```
-GET  /api/logs/statistics         — aggregated stats by level/category/time window
+GET  /api/logs/statistics         — aggregated stats by level/category/time window (superadmin)
 GET  /api/logs/analytics          — time-series volume trends
 GET  /api/logs/export             — export as CSV/JSON (?format=&from=&to=&level=&limit=)
-GET  /api/logs/disk-usage         — storage usage
-GET  /api/logs/health             — ingestion pipeline health (syslog, batch writer, queues)
+GET  /api/logs/disk-usage         — storage usage of the host (superadmin)
+GET  /api/logs/health             — ingestion pipeline health (syslog, batch writer, queues) (superadmin)
 GET  /api/logs/management         — retention/tier configuration view
-POST /api/logs/archive            — archive old logs to cold storage
-POST /api/logs/cleanup            — remove logs past retention
-POST /api/logs/emergency-cleanup  — emergency space recovery (admin)
-POST /api/logs/verify-integrity   — verify stored checksums
+POST /api/logs/archive            — archive old logs to cold storage (superadmin)
+POST /api/logs/cleanup            — remove logs past retention (superadmin)
+POST /api/logs/emergency-cleanup  — emergency space recovery (superadmin)
+POST /api/logs/verify-integrity   — verify stored checksums (superadmin)
 ```
+
+The six statistics/health/disk-usage/archive/cleanup/verify-integrity routes act
+on the server's OWN log directory — one set of files holding every tenant's
+audit, security and application events — or on the host's disk, so they are
+superadmin-only; a tenant administrator gets `403`.
 
 ---
 
@@ -1570,7 +1581,7 @@ GET  /api/agents/addons                       — signed manifest of optional ke
 GET  /api/agents/threat-rules                 — pull enabled file-scan rules (hashes + YARA subset)
 GET  /api/agents/log-pipeline                 — pull edge pipeline rules (drop/sample/redact/enrich)
 GET  /api/agents/detection-rules              — pull on-endpoint detection rules
-POST /api/agents/logs                         — bulk log ingest (JSON array, max 10,000 entries; 413 above)
+POST /api/agents/logs                         — bulk log ingest (JSON array, max 10,000 entries; 413 above; 503 + Retry-After when any event was not retained)
 POST /api/agents/inventory                    — asset-inventory snapshot (packages, ports, users, patches, dependencies)
 POST /api/agents/enroll-cert                  — trust-on-first-use mTLS pin: { "certificateFingerprint" } or { "certificatePem" }
 GET  /api/agents/actions/pending              — poll pending response actions (pending → sent)
@@ -1983,7 +1994,7 @@ All admin. Configuration is env-driven (`LDAP_*` vars); the PUT endpoint documen
 
 ```
 POST /api/ldap/test     — bind-test a supplied config: { "host", "baseDn", "bindDn" (required), "bindPassword"?, "port"?: 389, "userFilter"?, "emailAttr"?, "groupAttr"?, "adminGroupDn"?, "analystGroupDn"?, "useSsl"? }
-POST /api/ldap/sync     — sync users → { "synced", "created", "updated", "errors": [] } (audited)
+POST /api/ldap/sync     — sync users from the deployment-wide directory into the selected tenant → { "synced", "created", "updated", "errors": [] } (superadmin, audited)
 GET  /api/ldap/config   — current env config (password redacted to bindPasswordSet: true/false)
 PUT  /api/ldap/config   — informational: returns the required env var names
 ```
@@ -1994,9 +2005,9 @@ PUT  /api/ldap/config   — informational: returns the required env var names
 
 ```
 GET  /api/geoip/maxmind             — MaxMind config (admin; returns hasLicense, never the key)
-PUT  /api/geoip/maxmind             — save { "accountId", "licenseKey", "editionId", "enabled" } (admin)
-POST /api/geoip/maxmind/test        — validate the stored license
-POST /api/geoip/maxmind/sync        — download/import GeoLite2 ({ "fromFile"? } for air-gapped loads)
+PUT  /api/geoip/maxmind             — save { "accountId", "licenseKey", "editionId", "enabled" } (superadmin)
+POST /api/geoip/maxmind/test        — validate the stored license (superadmin)
+POST /api/geoip/maxmind/sync        — download/import GeoLite2 ({ "fromFile"? } for air-gapped loads) (superadmin)
 GET  /api/geoip/maxmind/lookup/:ip  — look up an IP in the local DB
 
 GET  /api/enrich/ip/:ip       — IP context: geo, IOC hit, recent alerts/logs (prefers local MaxMind, falls back to ip-api.com)
@@ -2083,7 +2094,9 @@ POST /api/support/register   — trigger the registration ping (admin; { "compan
 
 ```
 GET /api/health      (alias /health)   — 200 {"status":"healthy"} or 503; body deliberately minimal
-GET /api/readiness   (alias /ready)    — 200 ready / 503 with reason (ingest_critical, rules_loading)
+GET /api/readiness   (alias /ready)    — 200 ready / 503 with reason (ingest_critical, rules_loading —
+                                          held until the shipped rule library is seeded AND loaded,
+                                          not merely until the first rule is)
 GET /api/liveness    (alias /alive)    — always 200 with uptime
 GET /api/metrics/prometheus (alias /metrics) — Prometheus text; gated on METRICS_ENABLED, optional METRICS_TOKEN bearer
 ```

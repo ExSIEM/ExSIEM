@@ -56,6 +56,9 @@ import { offenseActivities } from "@shared/schema";
 import { investigate, runReadOnlyAction, type ActionResult, type InvestigationContext } from "./agenticAI";
 import { runAgentTask, clampAgentLimits, type AgentRunResult, type AgentToolMode } from "./aiAgentRuntime";
 import { SIDE_EFFECT_CAPABILITIES } from "./aiAgentIdentity";
+import { agentGrantIsTemplated } from "./soarExecutionSurface";
+import { and, eq } from "drizzle-orm";
+import { offenses } from "@shared/schema";
 
 const log = createChildLogger("soar-ai");
 
@@ -176,7 +179,13 @@ export function parseTriageVerdict(raw: string): { ok: true; verdict: TriageVerd
   const verdict = VERDICT_ALIASES[verdictWord];
   if (!verdict) errors.push(`verdict "${verdictWord || "(missing)"}" is not one of ${TRIAGE_VERDICTS.join(", ")}`);
 
-  let confidence = Number(parsed.confidence);
+  // A JSON number, or a numeric string — nothing else (DET-05). Number() reads
+  // true as 1, null and "" as 0, so a boolean or an empty field became a
+  // fully-confident or zero-confidence verdict instead of a refusal.
+  const rawConfidence = parsed.confidence;
+  let confidence = typeof rawConfidence === "number" ? rawConfidence
+    : typeof rawConfidence === "string" && /^\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s*$/.test(rawConfidence) ? Number(rawConfidence)
+    : NaN;
   if (!Number.isFinite(confidence)) errors.push("confidence is missing or not a number");
   else if (confidence > 1 && confidence <= 100) confidence = confidence / 100;
   if (Number.isFinite(confidence) && (confidence < 0 || confidence > 1)) errors.push(`confidence ${confidence} is outside 0–1`);
@@ -193,7 +202,10 @@ export function parseTriageVerdict(raw: string): { ok: true; verdict: TriageVerd
     ok: true,
     verdict: {
       verdict: verdict!,
-      confidence: Math.round(confidence * 1000) / 1000,
+      // Full precision: the threshold compares THIS value. Rounding here moved
+      // 0.8496 to 0.85 and across a 0.85 automation threshold (DET-05); round
+      // for display only.
+      confidence,
       severity,
       summary,
       reasoning: String(parsed.reasoning ?? parsed.reason ?? "").trim().slice(0, 2000),
@@ -271,7 +283,8 @@ export interface AiStepDeps {
   readOnlyAction: (name: string, params: Record<string, any>, ctx: InvestigationContext) => Promise<ActionResult>;
   searchLogs: (opts: { tenantId: string; search?: string; sourceIp?: string; limit: number; startDate?: Date }) => Promise<{ logs: any[]; total: number }>;
   audit: (event: Record<string, any>) => Promise<unknown>;
-  noteOnOffense: (offenseId: string, description: string, metadata: Record<string, any>) => Promise<unknown>;
+  /** Writes only when the offense belongs to tenantId (DET-03); resolves false when it does not. */
+  noteOnOffense: (offenseId: string, description: string, metadata: Record<string, any>, tenantId: string) => Promise<unknown>;
   investigate: typeof investigate;
   now: () => number;
 }
@@ -282,8 +295,17 @@ export function defaultAiStepDeps(): AiStepDeps {
     readOnlyAction: runReadOnlyAction,
     searchLogs: (opts) => storage.getSecurityLogsPaginated(opts),
     audit: (event) => storage.createSecurityAuditEvent(event as any),
-    noteOnOffense: (offenseId, description, metadata) =>
-      db.insert(offenseActivities).values({ offenseId, activityType: "comment_added", description, userId: null, metadata } as any),
+    // offense_activities has no tenant column and a global FK, so the tenant is
+    // checked on the OFFENSE in the same statement: an id from another tenant
+    // writes nothing (DET-03).
+    noteOnOffense: async (offenseId, description, metadata, tenantId) => {
+      if (!tenantId) return false;
+      const [own] = await db.select({ id: offenses.id }).from(offenses)
+        .where(and(eq(offenses.id, offenseId), eq(offenses.tenantId, tenantId))).limit(1);
+      if (!own) return false;
+      await db.insert(offenseActivities).values({ offenseId: own.id, activityType: "comment_added", description, userId: null, metadata } as any);
+      return true;
+    },
     investigate,
     now: () => Date.now(),
   };
@@ -292,8 +314,11 @@ export function defaultAiStepDeps(): AiStepDeps {
 /** The entities a trigger names, read from the hydrated triggerData. */
 function triggerEntities(context: Record<string, any>) {
   const td = context.triggerData ?? {};
+  // The trigger entity first: it is the offense this run was started on and
+  // was resolved in the execution tenant. triggerData.offenseId is only a
+  // fallback for runs not started on an offense (DET-03).
   const offenseId: string | undefined =
-    str(td.offenseId, 100) ?? (context.triggerEntityType === "offense" ? str(context.triggerEntityId, 100) : undefined);
+    (context.triggerEntityType === "offense" ? str(context.triggerEntityId, 100) : undefined) ?? str(td.offenseId, 100);
   return {
     offenseId,
     sourceIp: str(td.sourceIp ?? td.src_ip ?? td.ipAddress, 64),
@@ -501,7 +526,7 @@ export async function runAiTriage(
   // Leave a record whichever way it went. Best effort: a failed audit write must
   // not fail a triage that the playbook is about to branch on.
   const entity = evidence.trigger.title ? `"${evidence.trigger.title}"` : `${context.triggerEntityType ?? "trigger"} ${context.triggerEntityId ?? ""}`.trim();
-  const pct = Math.round(verdict.confidence * 100);
+  const pct = Math.floor(verdict.confidence * 100); // display only; never rounds up past a threshold
   try {
     await deps.audit({
       eventType: "ai_triage_verdict",
@@ -521,9 +546,10 @@ export async function runAiTriage(
   const offenseId = triggerEntities(context).offenseId;
   if (offenseId) {
     try {
-      await deps.noteOnOffense(offenseId, `AI triage: ${verdict.verdict} (${pct}% confidence) → ${decision}. ${verdict.summary}`.slice(0, 2000), {
+      const wrote = await deps.noteOnOffense(offenseId, `AI triage: ${verdict.verdict} (${pct}% confidence) → ${decision}. ${verdict.summary}`.slice(0, 2000), {
         aiStep: "ai_triage", decision, verdict: verdict.verdict, confidence: verdict.confidence, model, executionId: context.executionId ?? null,
-      });
+      }, tenantId);
+      if (wrote === false) log.warn(`ai_triage did not note offense ${offenseId}: it is not an offense of tenant ${tenantId}`);
     } catch (e: any) {
       log.debug(`ai_triage offense note failed: ${e?.message ?? String(e)}`);
     }
@@ -655,24 +681,54 @@ export interface AgentStepOutput extends AgentRunResult {
 export async function runAiAgentStep(
   context: Record<string, any>,
   rawConfig: Record<string, any> | null | undefined,
-  overrides: { runAgent?: typeof runAgentTask } = {},
+  overrides: { runAgent?: typeof runAgentTask; authoredConfig?: Record<string, any> | null } = {},
   signal?: AbortSignal,
 ): Promise<AgentStepOutput> {
-  const cfg = normalizeAgentStepConfig(rawConfig);
+  // DET-01: the grant and the toolset are decided on the config the AUTHOR
+  // wrote (and the approver signed off in the steps hash), never on its
+  // {{template}}-resolved copy — trigger data must not be able to choose what
+  // an agent may do. A templated grant is refused outright.
+  const authored = overrides.authoredConfig ?? rawConfig ?? {};
+  const templatedGrant = agentGrantIsTemplated(authored);
+  const authoredTools = authored.tools ?? authored.toolset;
+  const templatedTools = typeof authoredTools === "string"
+    ? authoredTools.includes("{{")
+    : Array.isArray(authoredTools) && authoredTools.some((t: unknown) => String(t).includes("{{"));
+  const capabilityFields = { grant: undefined, grantedActions: undefined, capabilities: undefined, tools: undefined, toolset: undefined };
+  const cfg = normalizeAgentStepConfig({
+    ...(rawConfig ?? {}), ...capabilityFields,
+    ...(templatedGrant ? {} : { grant: authored.grant, grantedActions: authored.grantedActions, capabilities: authored.capabilities }),
+    ...(templatedTools ? {} : { tools: authored.tools, toolset: authored.toolset }),
+  });
+  if (templatedTools) cfg.warnings.push("the toolset is a {{template}} — trigger data cannot choose an agent's tools; the agent ran read-only");
   let goal = cfg.goal;
   if (!goal) {
     goal = defaultInvestigateQuestion(context);
     cfg.warnings.push("no goal was given — the agent investigates the trigger");
   }
-  // THE APPROVAL RULE. A playbook may hand an agent the power to act only when a
-  // human approves each run of that playbook: the SOAR approval gate is the
-  // sign-off on the grant as well as on the run. Anywhere else the grants are
-  // refused here, recorded in the output, and the agent runs read-only.
   const refusedGrants: Array<{ capability: string; reason: string }> = [];
+  if (templatedGrant) {
+    for (const g of agentGrantList(authored)) refusedGrants.push({ capability: g, reason: "a grant must be a literal capability name; a {{template}} would let trigger data choose what the agent may do" });
+  }
+  // THE APPROVAL RULE. A playbook may hand an agent the power to act only when a
+  // human approved THIS run: the SOAR approval gate is the sign-off on the grant
+  // as well as on the run. And the agent acts AS that approver (DET-02): its
+  // grants are bounded by the approver's own role, re-read at execution, so an
+  // analyst's approval cannot hand an agent an administrator's containment
+  // powers. A run with no recorded approver — the playbook does not require
+  // approval, or the run reached the engine without passing the approval route
+  // — runs read-only.
   let grant = cfg.grant;
   const approvalGated = context.playbookRequiresApproval === true;
+  const approver = context.approval && typeof context.approval.approvedBy === "string" && context.approval.approvedBy ? context.approval : null;
   if (grant.length && !approvalGated) {
     for (const g of grant) refusedGrants.push({ capability: g, reason: "a playbook that grants an agent the power to act must require approval; this playbook does not, so the agent ran read-only" });
+    grant = [];
+  } else if (grant.length && !approver) {
+    for (const g of grant) refusedGrants.push({ capability: g, reason: "this run carries no recorded approver, so there is no one for the agent to act as; it ran read-only" });
+    grant = [];
+  } else if (grant.length && !approver.role) {
+    for (const g of grant) refusedGrants.push({ capability: g, reason: "the approver is no longer an active member of this tenant; the agent ran read-only" });
     grant = [];
   }
   const runAgent = overrides.runAgent ?? runAgentTask;
@@ -689,11 +745,11 @@ export async function runAiAgentStep(
       offenseId: ents.offenseId ?? null,
     },
     {
-      tenantId: String(context.tenantId ?? ""), userId: null,
-      // The role the grants are bounded by. An approval-gated playbook's grants
-      // were signed off by an approver (the approval route enforces who may), so
-      // they are resolved as an administrator's; a read-only run needs none.
-      role: grant.length ? "admin" : null,
+      // The real principal: the approver this run was signed off by, with the
+      // role they hold now. Never a synthesised administrator.
+      tenantId: String(context.tenantId ?? ""),
+      userId: grant.length ? approver!.approvedBy : (context.actor?.userId ?? null),
+      role: grant.length ? approver!.role : null,
       source: "playbook", sourceLabel: `playbook "${context.playbookName ?? "?"}" execution ${context.executionId ?? "?"}`,
     },
     {},

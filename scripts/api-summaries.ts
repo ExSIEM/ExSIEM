@@ -135,6 +135,33 @@ export const OVERRIDES: Record<string, string> = {
   "POST /api/auth/mfa-step-up": "Prove the second factor for the current session (tenant MFA step-up)",
   "POST /api/tenants/:id/forwarder-legacy-window": "Grant a dated legacy window (identifier-only forwarder ingest, max 90 days)",
   "DELETE /api/tenants/:id/forwarder-legacy-window": "Close a legacy window early",
+  // Agent query packs — scheduled live queries whose differences become events
+  // (server/routes/agentQueryPackRoutes.ts). Admin, tenant-isolated.
+  "GET /api/agent-query-packs": "The tenant's agent query packs, newest first (admin)",
+  "POST /api/agent-query-packs":
+    "Create an agent query pack — name, queryType, params, targetSpec, intervalSecs — a live query run on that schedule whose result differences become events (admin)",
+  "PATCH /api/agent-query-packs/:id": "Change any field of a query pack; a disabled pack keeps its snapshots (admin)",
+  "DELETE /api/agent-query-packs/:id": "Remove a query pack and its snapshots (admin)",
+  "POST /api/agent-query-packs/:id/run":
+    "Fan a query pack out to its targets now (a manual run also moves the schedule); answers the batch id and how many agents it targeted (admin)",
+  "GET /api/agent-query-packs/:id/runs": "The query batches this pack produced, newest first (`limit`, default 50, max 500) (admin)",
+  // Process-wide surfaces: one per deployment, so changing them is superadmin
+  // work, not a tenant administrator's (tests/process-wide-routes-superadmin-only.test.ts).
+  "POST /api/maintenance-alerts/:id/ack": "Acknowledge a maintenance alert (superadmin)",
+  "POST /api/maintenance-alerts/run": "Run the maintenance health checks now — useful for testing their notifications (superadmin)",
+  "PUT /api/maintenance-alerts/config/:key": "Enable or disable one maintenance check ({ enabled }) and answer every check's state (superadmin)",
+  "GET /api/logs/statistics": "The server's own log files: sizes and counts per log type (superadmin)",
+  "GET /api/logs/health": "Health check of the server's own log files (superadmin)",
+  "POST /api/logs/cleanup": "Delete the server's own log files past retention, optionally one `logType` (superadmin)",
+  "POST /api/logs/verify-integrity": "Verify the integrity of the server's own log files, optionally one `logType` (superadmin)",
+  "GET /api/logs/disk-usage": "Disk usage of the server's log directory (superadmin)",
+  "POST /api/logs/emergency-cleanup": "Emergency cleanup of the server's own log files to free disk (superadmin)",
+  "PUT /api/geoip/maxmind": "Save the deployment's MaxMind account, licence key, edition and enabled flag (superadmin)",
+  "POST /api/geoip/maxmind/test": "Test the saved MaxMind licence (superadmin)",
+  "POST /api/geoip/maxmind/sync":
+    "Download or replace the deployment's GeoIP database — from MaxMind, or `fromFile` for an offline load (superadmin)",
+  "POST /api/ldap/sync": "Sync users from the LDAP directory; the env bind password is used only when the bind target also comes from the env (superadmin)",
+  "POST /api/ai/models/install": "Pull a catalogued model (`tag`) into the local Ollama; answers 202 with the job to poll on GET /api/ai/models/install/:id (superadmin)",
 };
 
 export function humanResource(seg: string): string {

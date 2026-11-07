@@ -37,7 +37,7 @@ while :; do
     CONN=$(psql "$DBURL" -At -c "SELECT count(*) FROM pg_stat_activity WHERE state IS NOT NULL" 2>/dev/null)
     ACT=$(psql "$DBURL" -At -c "SELECT count(*) FROM pg_stat_activity WHERE state='active'" 2>/dev/null)
   fi
-  RSS=$(awk '/VmRSS/{printf "%.0f", $2/1024}' /proc/$PID/status 2>/dev/null)
+  RSS=$(awk '/VmRSS/{printf "%.0f", $2/1024}' "/proc/$PID/status" 2>/dev/null)
   MS=$(curl -s -b "$COOKIE" -o /dev/null -w '%{time_total}' --max-time 30 "$BASE/api/dashboard-stats" 2>/dev/null)
   printf "%-6s %-8s %-8s %-9s %-10s\n" "$T" "${CONN:-?}" "${ACT:-?}" "${RSS:-?}" "$(awk "BEGIN{printf \"%.0f\", ${MS:-0}*1000}")"
   sleep 30

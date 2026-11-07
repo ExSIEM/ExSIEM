@@ -49,16 +49,87 @@ function splitStatements(sqlText) {
   return sqlText
     .split(/;\s*(?:\r?\n|$)/)
     .map((s) => s.trim())
-    .filter((s) => s.length > 0 && !/^(--.*\r?\n?)+$/.test(s));
+    .filter((s) => stripLeadingSqlComments(s).length > 0);
+}
+
+/**
+ * Remove whitespace, `-- line` comments and `/* block *\/` comments that PRECEDE
+ * a statement (OPS-01). The splitter keeps a file's header comment glued to the
+ * first statement after it, so a `CREATE INDEX CONCURRENTLY` that followed a
+ * comment was not recognised by concurrentIndexName below — neither swept when
+ * a previous build had left it INVALID nor checked for validity afterwards, and
+ * the file was then recorded as applied. 49 of the 86 shipped CONCURRENTLY
+ * statements were in that position. Nested block comments are honoured the way
+ * PostgreSQL honours them.
+ */
+function stripLeadingSqlComments(stmt) {
+  let i = 0;
+  const n = stmt.length;
+  for (;;) {
+    while (i < n && /\s/.test(stmt[i])) i++;
+    if (stmt.startsWith("--", i)) {
+      const nl = stmt.indexOf("\n", i);
+      i = nl === -1 ? n : nl + 1;
+      continue;
+    }
+    if (stmt.startsWith("/*", i)) {
+      let depth = 1;
+      let j = i + 2;
+      while (j < n && depth > 0) {
+        if (stmt.startsWith("/*", j)) { depth++; j += 2; }
+        else if (stmt.startsWith("*/", j)) { depth--; j += 2; }
+        else j++;
+      }
+      if (depth > 0) return ""; // unterminated comment: nothing executable
+      i = j;
+      continue;
+    }
+    return stmt.slice(i);
+  }
 }
 
 /**
  * The name a `CREATE INDEX [UNIQUE] CONCURRENTLY [IF NOT EXISTS] <name>`
- * statement builds, or null for anything else.
+ * statement builds, or null for anything else. Leading comments are skipped.
  */
 function concurrentIndexName(stmt) {
-  const m = /^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?("?[A-Za-z_][\w$]*"?)/i.exec(stmt);
+  const m = /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?("?[A-Za-z_][\w$]*"?)/i.exec(stripLeadingSqlComments(stmt));
   return m ? m[1].replace(/"/g, "") : null;
+}
+
+/**
+ * Every index a file's CONCURRENTLY statements own. A statement that mentions
+ * CREATE … INDEX CONCURRENTLY but whose name cannot be read is reported so the
+ * caller can refuse it rather than skip its repair/validity checks.
+ */
+function concurrentIndexesOf(sqlText) {
+  const names = [];
+  const unrecognised = [];
+  for (const stmt of splitStatements(sqlText)) {
+    const name = concurrentIndexName(stmt);
+    if (name) names.push(name);
+    else if (/\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\b/i.test(stripLeadingSqlComments(stmt))) unrecognised.push(stmt.slice(0, 120));
+  }
+  return { names, unrecognised };
+}
+
+/**
+ * Indexes the file owns that are missing or INVALID right now. Used on the
+ * ledger "up-to-date" path too: the ledger records that a file once applied,
+ * not that its indexes are still there and usable (OPS-01).
+ */
+async function unhealthyOwnedIndexes(client, names) {
+  if (names.length === 0) return [];
+  const res = await client.query(
+    `SELECT c.relname, i.indisvalid
+       FROM pg_class c
+       JOIN pg_index i ON i.indexrelid = c.oid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relname = ANY($1::text[]) AND n.nspname = ANY (current_schemas(false))`,
+    [names],
+  );
+  const valid = new Set(res.rows.filter((r) => r.indisvalid).map((r) => r.relname));
+  return names.filter((n) => !valid.has(n));
 }
 
 /**
@@ -188,16 +259,28 @@ async function main() {
       const key = `${path.basename(f.dir) === "migrations" && f.dir.includes("server") ? "server/migrations" : path.relative(ROOT, f.dir)}/${f.name}`;
       const text = fs.readFileSync(f.full, "utf8");
       const sum = sha256(text);
-      if (ledger.get(key) === sum) {
-        console.log(`[sql-migrations] up-to-date: ${key}`);
-        continue;
-      }
-
       const concurrent = /\bCONCURRENTLY\b/i.test(text);
       if (concurrent && text.includes("$$")) {
         console.error(`[sql-migrations] ${key} mixes CONCURRENTLY with dollar-quoted bodies — the statement splitter cannot handle this safely. Refactor the file.`);
         failed = true;
         break;
+      }
+      const owned = concurrent ? concurrentIndexesOf(text) : { names: [], unrecognised: [] };
+      if (owned.unrecognised.length > 0) {
+        console.error(`[sql-migrations] ${key} has CREATE INDEX CONCURRENTLY statement(s) whose index name cannot be read, so their invalid-index repair and validity check would be skipped: ${owned.unrecognised.join(" | ")}`);
+        failed = true;
+        break;
+      }
+      if (ledger.get(key) === sum) {
+        // The ledger says the file applied once. Its indexes may have been
+        // dropped or left INVALID since (a failed rebuild, a DBA, a push) —
+        // check them independently of the ledger and re-apply when not.
+        const unhealthy = await unhealthyOwnedIndexes(client, owned.names);
+        if (unhealthy.length === 0) {
+          console.log(`[sql-migrations] up-to-date: ${key}`);
+          continue;
+        }
+        console.warn(`[sql-migrations] ${key} is recorded as applied but owns missing/INVALID index(es): ${unhealthy.join(", ")} — re-applying.`);
       }
 
       // A bounded lock_timeout means a statement can lose its race with a
@@ -263,7 +346,8 @@ async function main() {
 // Exported so a gate can exercise the real invalid-index sweep rather than a
 // copy of it. db-push.cjs spawns this file as a script, so require.main is only
 // this module on the CLI path.
-module.exports = { concurrentIndexName, sweepInvalidIndex, assertIndexValid, splitStatements };
+module.exports = { concurrentIndexName, sweepInvalidIndex, assertIndexValid, splitStatements,
+  stripLeadingSqlComments, concurrentIndexesOf, unhealthyOwnedIndexes };
 
 if (require.main === module) {
   main().catch((err) => {

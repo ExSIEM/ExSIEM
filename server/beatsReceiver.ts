@@ -86,6 +86,7 @@ import { batchLogWriter } from "./batchLogWriter";
 import { lookupSourceConfig, startSourceConfigCache } from "./sourceConfigCache";
 import { resolveCertPaths } from "./tlsCert";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
+import { structuredRecordFields } from "./lib/structuredRecord";
 import { processIngestedLogs, authorizeIngestApiKey, type IngestableLog } from "./routes";
 import { normalizeLevel } from "./parsers/common";
 
@@ -899,12 +900,24 @@ export function beatsDocToLog(doc: Record<string, unknown>, peerIp: string): Ing
     ),
   );
 
+  // The document's own ECS fields — destination.port, network.protocol,
+  // process.*, url.*, host.* and the rest — read by the shared normalizer and
+  // handed on as typed fields AND an ExNorm document (audit 110 ING-05). Only
+  // the address/user columns were read here, so an explicit destination.port
+  // 8443 lost to the 22 the message text mentioned and process.name was gone
+  // from every canonical field. Skipped for an oversized document, whose body
+  // was dropped above.
+  const sf = (doc as any)[OVERSIZED_MARK] ? {} as ReturnType<typeof structuredRecordFields> : structuredRecordFields(doc);
   return {
     timestamp: beatsTimestamp(dig(doc, "@timestamp") ?? dig(doc, "timestamp") ?? dig(doc, "event.created")),
     source,
     level,
     category,
     message,
+    port: sf.port,
+    protocol: sf.protocol,
+    action: sf.action,
+    normalizedPayload: sf.normalizedPayload,
     // The complete ECS document. log.file.path, fields.*, tags[] and everything
     // else the shipper sent are preserved verbatim — the point of speaking the
     // native protocol instead of forcing an HTTP reformat.
@@ -917,15 +930,15 @@ export function beatsDocToLog(doc: Record<string, unknown>, peerIp: string): Ing
     // record's and the parser's addresses (Ingest D4) — it used to sit in
     // sourceIp, where a record-first merge would have labelled every event the
     // shipper forwarded with the shipper host and destroyed source-IP analytics.
-    sourceIp: firstString(dig(doc, "source.ip"), dig(doc, "client.ip")),
+    sourceIp: firstString(dig(doc, "source.ip"), dig(doc, "client.ip")) ?? sf.sourceIp,
     posterIp: peerIp,
-    destinationIp: firstString(dig(doc, "destination.ip"), dig(doc, "server.ip")),
+    destinationIp: firstString(dig(doc, "destination.ip"), dig(doc, "server.ip")) ?? sf.destinationIp,
     user: firstString(
       dig(doc, "user.name"),
       dig(doc, "winlog.event_data.SubjectUserName"),
       dig(doc, "winlog.event_data.TargetUserName"),
       dig(doc, "related.user"),
-    ),
+    ) ?? sf.user,
   } as IngestableLog;
 }
 

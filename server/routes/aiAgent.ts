@@ -230,7 +230,10 @@ app.put("/api/ai-agent/policy", apiLimiter, isAuthenticated, requireAdmin, enfor
           situation: b.situation && typeof b.situation === "object" ? b.situation : null,
           offenseId: typeof b.offenseId === "string" ? b.offenseId : null,
         },
-        { tenantId, userId, role, source: "api", sourceLabel: `API user ${userId ?? "unknown"}` },
+        // An API-key caller's explicit scopes bound what the run may be granted
+        // (AC-02 sibling): /api/ai-agent/runs is reachable with use:ai, which
+        // must not by itself carry containment authority.
+        { tenantId, userId, role, source: "api", sourceLabel: `API user ${userId ?? "unknown"}`, apiKeyScopes: req.apiKey ? (req.apiKey.scopes ?? []) : null },
         {},
         ac.signal,
       );

@@ -1617,7 +1617,28 @@ function run() {
   // it is not connecting — a rejected key, a certificate, a proxy — goes
   // nowhere. --status prints the tail.
   teeToAgentLog(path.join(dir, AGENT_LOG));
-  require("./exsiem-agent.js");
+  // The bootstrap's guard (exsiem-boot.js, 2.1402.0 AGT-07), compiled into
+  // this executable. Under an armed upgrade marker the boot is counted BEFORE
+  // the agent is loaded, so an upgraded executable whose agent throws while
+  // loading — or that keeps dying before it confirms healthy — is rolled back
+  // to the backed-up executable. The executable IS the runtime here, so the
+  // restore renames the running image aside (Windows allows that, not an
+  // overwrite) and this process exits 75 for the task to start the restored
+  // one. Limit, stated: the guard lives inside the image it guards, so an
+  // image that cannot reach this line at all (a corrupt blob, a Node that
+  // will not start) is not covered — only the task's restart is.
+  const { bootGuard } = require("./exsiem-boot.js");
+  const r = bootGuard({
+    installDir: dir,
+    workDir: process.cwd(),
+    loadRuntime: () => require("./exsiem-agent.js"),
+    displaceRunning: true,
+    reloadInProcess: false,
+  });
+  if (r && r.status === "rolled-back-restart") {
+    console.error(`[exsiem-boot] ${r.failedVersion} rolled back to ${r.restoredVersion}; exiting 75 so the task starts the restored executable`);
+    process.exit(75);
+  }
 }
 
 /** The value of `--name value` or `--name=value`; null when the flag is absent. */

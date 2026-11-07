@@ -4,6 +4,7 @@
 
 import { firstDnsRcode, firstDnsRrType } from "../dnsRegistries";
 import { cvssBaseScore, dnsQuestionName, usableSid } from "../ingestValueGuards";
+import { addressOrCidr } from "../lib/ipAddress";
 
 /**
  * ExSIEM Security Log Parser Library v0.2.3
@@ -327,17 +328,15 @@ export function safeIp(val: unknown): string | undefined {
   // zone names an interface on the emitting host and means nothing on any
   // other, so it cannot be a grouping key across a fleet.
   if (s.includes(":") && s.includes("%")) s = s.replace(/%[0-9A-Za-z._-]+/, "");
-  const bare = s.split("/")[0];
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(bare)) {
-    return bare.split(".").every((o) => Number(o) <= 255) ? s : undefined;
-  }
-  if (bare.includes(":")) {
-    if (/^([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}$/.test(bare)) return s;
-    if (bare.includes("::") && /^[0-9a-fA-F:]+$/.test(bare) && bare !== "::::" && !/:{3,}/.test(bare)) return s;
-    // IPv6 with a dotted-quad tail other than the ::ffff: form (rare, valid).
-    if (/^[0-9a-fA-F:]+:\d{1,3}(\.\d{1,3}){3}$/.test(bare) && bare.includes("::")) return s;
-  }
-  return undefined;
+  // The standard grammar decides (audit 110 ING-07). The hand-written IPv6
+  // test here was "hex and colons with a `::` somewhere", so `1::2::3` and
+  // `1:2:3:4:5:6:7:8::` passed, and a prefix suffix was never read, so
+  // `10.0.0.1/not-a-prefix` passed too. addressOrCidr is net.isIP on the
+  // address and a numeric, in-range prefix length; the mapped/zone handling
+  // above is unchanged. A well-formed CIDR is still returned here (a vendor
+  // may log a rule's network) — the endpoint columns refuse it at the gate
+  // and the shared merge (lib/ipAddress endpointIp).
+  return addressOrCidr(s);
 }
 
 /**

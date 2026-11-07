@@ -26,6 +26,11 @@
  * Requires DATABASE_URL pointed at a fresh DB. Invoked by scripts/acceptance.sh.
  * Standalone: DATABASE_URL=... npx tsx tests/acceptance-e2e.test.ts
  */
+// The server pins its process to UTC before anything reads a clock
+// (server/bootTimezone.ts, first import of server/index.ts). This file runs
+// that server code in-process, so it pins the same clock first; without it
+// the result depends on the host's zone, which production never runs in.
+import "../server/bootTimezone";
 if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "x".repeat(48);
 if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "x".repeat(64);
 process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";

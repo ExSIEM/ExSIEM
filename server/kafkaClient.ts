@@ -43,6 +43,41 @@ export interface RawLogMessage {
   receivedAt: string;       // ISO timestamp
   ingestSource: string;     // "syslog_udp" | "syslog_tcp" | "http" | "file" | "agent"
   priority?: "critical" | "high" | "medium" | "low";
+  /**
+   * The event's id as Node stored it (OPS-12). The Go processor writes its
+   * ClickHouse row under this id instead of minting a fresh UUID, and carries
+   * it through a punt, so one event is one id on every lane.
+   */
+  id?: string;
+}
+
+/**
+ * Replication for the topics this server creates (OPS-19). They were created
+ * with replicationFactor 1 and min.insync.replicas 1, so one broker loss lost
+ * acknowledged messages however many brokers the cluster had.
+ * KAFKA_REPLICATION_FACTOR (default: min(3, brokers in the cluster)) and
+ * KAFKA_MIN_INSYNC_REPLICAS (default: RF − 1, at least 1). A requested RF
+ * larger than the cluster is refused (topic creation would fail anyway) and
+ * reported; an existing topic below the target is reported, not altered.
+ */
+export function kafkaReplicationTargets(brokerCount: number, env: NodeJS.ProcessEnv = process.env): {
+  replicationFactor: number; minInsyncReplicas: number; problems: string[];
+} {
+  const problems: string[] = [];
+  const brokers = Math.max(1, Math.floor(brokerCount) || 1);
+  const parse = (v: string | undefined) => { const n = Number(v); return Number.isInteger(n) && n >= 1 ? n : null; };
+  let rf = parse(env.KAFKA_REPLICATION_FACTOR) ?? Math.min(3, brokers);
+  if (rf > brokers) {
+    problems.push(`KAFKA_REPLICATION_FACTOR=${rf} exceeds the ${brokers} broker(s) in the cluster — using ${brokers}`);
+    rf = brokers;
+  }
+  let minIsr = parse(env.KAFKA_MIN_INSYNC_REPLICAS) ?? Math.max(1, rf - 1);
+  if (minIsr > rf) {
+    problems.push(`KAFKA_MIN_INSYNC_REPLICAS=${minIsr} exceeds the replication factor ${rf} — using ${rf}`);
+    minIsr = rf;
+  }
+  if (rf === 1) problems.push("topics have replication factor 1: losing that broker loses acknowledged messages (single-broker cluster or KAFKA_REPLICATION_FACTOR=1)");
+  return { replicationFactor: rf, minInsyncReplicas: minIsr, problems };
 }
 
 export interface ParsedLogMessage {
@@ -148,6 +183,11 @@ class KafkaService {
 
   private async ensureTopics(): Promise<void> {
     if (!this.admin) return;
+    let brokerCount = 1;
+    try { brokerCount = (await this.admin.describeCluster()).brokers.length || 1; }
+    catch (err: any) { kLog.warn(`could not describe the Kafka cluster (${err?.message ?? String(err)}) — assuming 1 broker for topic replication`); }
+    const repl = kafkaReplicationTargets(brokerCount);
+    for (const p of repl.problems) kLog.warn(`Kafka replication: ${p}`);
     const existing = new Set(await this.admin.listTopics());
     const toCreate = Object.values(TOPICS)
       .filter(t => !existing.has(t))
@@ -157,7 +197,7 @@ class KafkaService {
         // partition — consumers read partition 0 from the earliest offset and
         // must see every full-set publication in order.
         numPartitions: topic === TOPICS.RAW_LOGS ? 16 : topic === TOPICS.CUSTOM_PARSERS ? 1 : 4,
-        replicationFactor: 1,
+        replicationFactor: repl.replicationFactor,
         configEntries: topic === TOPICS.CUSTOM_PARSERS
           ? [
               // Compacted control topic: the latest full-set message IS the
@@ -165,17 +205,34 @@ class KafkaService {
               // current state without replaying history.
               { name: "cleanup.policy", value: "compact" },
               { name: "compression.type", value: "lz4" },
-              { name: "min.insync.replicas", value: "1" },
+              { name: "min.insync.replicas", value: String(repl.minInsyncReplicas) },
             ]
           : [
               { name: "retention.ms", value: "86400000" },         // 24 h
               { name: "compression.type", value: "lz4" },
-              { name: "min.insync.replicas", value: "1" },
+              { name: "min.insync.replicas", value: String(repl.minInsyncReplicas) },
             ],
       }));
     if (toCreate.length > 0) {
       await this.admin.createTopics({ topics: toCreate });
-      kLog.info("Created Kafka topics", { topics: toCreate.map(t => t.topic) });
+      kLog.info("Created Kafka topics", { topics: toCreate.map(t => t.topic), replicationFactor: repl.replicationFactor, minInsyncReplicas: repl.minInsyncReplicas });
+    }
+    // Existing topics are not altered (a partition reassignment is an operator
+    // decision), but one below the target is said out loud, with the explicit
+    // operator path that raises it (tools/kafka-raise-replication.ts, OPS-19).
+    const already = Object.values(TOPICS).filter((t) => existing.has(t));
+    if (already.length > 0) {
+      try {
+        const meta = await this.admin.fetchTopicMetadata({ topics: already });
+        for (const t of meta.topics) {
+          const rf = Math.min(...t.partitions.map((p: any) => (p.replicas ?? []).length || 1));
+          if (rf < repl.replicationFactor) {
+            kLog.warn(`Kafka topic ${t.name} has replication factor ${rf}, below the target ${repl.replicationFactor} — it does not survive a broker loss until its partitions are reassigned; plan that with \`npx tsx tools/kafka-raise-replication.ts\` and start it with --apply (never automatic)`);
+          }
+        }
+      } catch (err: any) {
+        kLog.warn(`could not read existing topic replication (${err?.message ?? String(err)})`);
+      }
     }
   }
 

@@ -101,7 +101,8 @@ console.log("\n── 1. the OR on a historical row (no database) ──");
   const src = read("server/exqlEngine.ts");
   ok(/\.\.\.parsed\.pipes\.filter\(p => p\.type === "where_or"\)\.map\(p => whereOrResidual\(/.test(src), "the residual list carries every `where … OR …` pipe");
   ok(/const n = normalizeSecLogFilter\(f\);\s*return !IOC_VIRTUAL_FIELDS\.has\(n\.field\) && \(SECURITY_LOG_DB_FIELDS\.has\(n\.field\) \|\| \/\^\(\?:np\|rp\)\\\.\/\.test\(n\.field\)\) \? n : null;/.test(src)
-    && /group\.map\(normalizeSecLogFilter\)\s*\.filter\(f => !IOC_VIRTUAL_FIELDS\.has\(f\.field\) && \(SECURITY_LOG_DB_FIELDS\.has\(f\.field\) \|\| f\.field\.startsWith\("np\."\) \|\| f\.field\.startsWith\("rp\."\)\)\)/.test(src),
+    // Q05 (Assessment 110): the hot SQL pushes the OR only when EVERY leg is such a predicate.
+    && /const pushable = legs\.every\(g => g\.every\(f => !IOC_VIRTUAL_FIELDS\.has\(f\.field\) && !computedFieldNames\.has\(f\.field\)\s*&& \(SECURITY_LOG_DB_FIELDS\.has\(f\.field\) \|\| f\.field\.startsWith\("np\."\) \|\| f\.field\.startsWith\("rp\."\)\)\)\);/.test(src),
     "…its legs prepared as the hot SQL prepares its own (same normalization, same legs left to the pipes)");
   ok(/const tierDocumentFilters = documentTierFilters\(residualLegs\(tierResidualFilters\)\);/.test(src), "a document leg inside an OR asks the tiers for the document");
   ok(/\.\.\.\[\.\.\.parsed\.filters, \.\.\.parsed\.pipes\.filter\(p => p\.type === "where"\)\.map\(p => p\.args as unknown as Filter\)\]\.map\(normalizeSecLogFilter\),/.test(src),

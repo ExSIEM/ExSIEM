@@ -76,8 +76,14 @@ console.log("\n=== 2. every request site sends what the builder returns ===");
 // fields the sweep itself RAN with — the builder's body as it was then, never
 // the live controls — over only the unreached tenants, so the property holds
 // there too.
+// Six since a typed query's exact zero offers "Broaden to raw evidence"
+// (EXSIEM-110-R03, tests/exql-boolean-one-grammar-every-tier.test.ts): it
+// re-sends the fields that zero RAN with, plus the opt-in flag, so the property
+// holds there too.
 const sites = ls.match(/searchMutation\.mutate\(/g) ?? [];
-ok(sites.length === 5, `five request sites: URL restore, runSearch, narrow-to, saved-search run, search-the-remaining-tenants  [${sites.length}]`);
+ok(sites.length === 6, `six request sites: URL restore, runSearch, narrow-to, saved-search run, search-the-remaining-tenants, broaden-to-raw-evidence  [${sites.length}]`);
+ok(/const ran = resultFieldsRef\.current; if \(ran\) searchMutation\.mutate\(\{ \.\.\.ran, broadenToRawEvidence: true \}\);/.test(ls),
+  "…the broaden run sends the fields the zero ran with, plus the opt-in");
 ok(/const ran = resultFieldsRef\.current \?\? currentSearchFields\(base\.query\);\s*const vars: SearchRunFields = \{ \.\.\.ran, query: base\.query, scopeAll: undefined, tenantIds: remaining \};\s*sweepMergeRef\.current = \{ vars, base \};\s*searchMutation\.mutate\(vars\);/.test(ls)
    && /resultFieldsRef\.current = variables as SearchRunFields;/.test(ls),
   "…the remaining-tenants run sends the fields the sweep ran with (the builder's body), narrowed to the unreached tenants");
@@ -98,7 +104,7 @@ ok(/const searchFieldsRef = useRef\(currentSearchFields\);\s*searchFieldsRef\.cu
   "narrow-to reads the builder off a ref, so the window and filters are current without being dependencies");
 // The narrowed query is exact ExQL, so it runs deterministically; the body is
 // still the builder's (tests/log-search-narrows-what-ran.test.ts).
-ok(/const fields: SearchRunFields = \{ \.\.\.searchFieldsRef\.current\(next\), executionMode: "deterministic" \};\s*searchMutation\.mutate\(fields\);\s*lastRunRef\.current = next;/.test(ls),
+ok(/const ranFields = resultFieldsRef\.current;\s*const fields: SearchRunFields = ranFields \? \{ \.\.\.ranFields, query: next, broadenToRawEvidence: undefined, executionMode: "deterministic" \} : \{ \.\.\.searchFieldsRef\.current\(next\), executionMode: "deterministic" \};\s*searchMutation\.mutate\(fields\);\s*lastRunRef\.current = next;/.test(ls),
   "…narrowing sends the narrowed query WITH the current window, filters and scope");
 ok(/\}, \[searchMutation\.mutate, toast\]\);/.test(ls),
   "…and its identity no longer changes when the range or level does (the memoised result list keeps one onPivot)");

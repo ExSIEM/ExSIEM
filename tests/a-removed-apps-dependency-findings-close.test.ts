@@ -90,7 +90,8 @@ try {
   const agent = read("agent/exsiem-agent.js");
   ok(/if \(!depResult\.truncated\) removedApps = depsLib\.removedEcosystems\(depsLib\.readDepsState\(DEPS_STATE_PATH\), depResult\.lockfiles\);/.test(agent),
     "the agent compares only a FINISHED walk with the last finished walk");
-  ok(/dependencyScan: config\.enableDepScan \? \{ truncated: !!depResult\.truncated, removed: removedApps \} : undefined,/.test(agent), "…sends the removal report");
+  // AGT-01..05 added `incomplete` after `removed`; the removal report is still pinned.
+  ok(/dependencyScan: config\.enableDepScan \? \{ truncated: !!depResult\.truncated, removed: removedApps(?:, [^}]*)? \} : undefined,/.test(agent), "…sends the removal report");
   const send = agent.indexOf('await sendWithRetry(`${config.url}/api/agents/inventory`');
   const save = agent.indexOf("depsLib.writeDepsState(DEPS_STATE_PATH, depResult.lockfiles)");
   ok(send > 0 && save > send && /if \(config\.enableDepScan && !depResult\.truncated\) depsLib\.writeDepsState/.test(agent),

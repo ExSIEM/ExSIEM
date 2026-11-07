@@ -114,6 +114,12 @@ export interface InvestigationContext {
     reason: string;
     stage: string;
   }>;
+  /**
+   * The run's cancellation (DET-04). A side-effecting action is not dispatched
+   * once it is aborted — the last check before the effect, after every await
+   * the caller made on the way here (model, gateway, provenance).
+   */
+  signal?: AbortSignal;
 }
 
 export interface ActionResult {
@@ -1120,5 +1126,8 @@ export function actionCatalogWithEffects(): Array<{ name: string; description: s
 export async function runCatalogAction(name: string, params: Record<string, any>, ctx: InvestigationContext): Promise<ActionResult> {
   const def = actions.get(name);
   if (!def) throw new Error(`unknown investigator action: ${name}`);
+  if (ctx.signal?.aborted) {
+    return { actionName: name, success: false, summary: `not dispatched: the run was cancelled before "${name}" could act`, data: { cancelled: true }, duration: 0 };
+  }
   return def.execute(params ?? {}, ctx);
 }

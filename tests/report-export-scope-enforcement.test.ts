@@ -31,21 +31,20 @@ let passed = 0, failed = 0;
 const failures: string[] = [];
 function ok(c: any, m: string) { if (c) { passed++; console.log("  PASS", m); } else { failed++; failures.push(m); console.log("  FAIL", m); } }
 
-// Mirror of the handler's report-type → required-read-scopes mapping (kept in lockstep
-// with the source invariant in Part 2). Returns null for types that expose no raw
-// namespace data (metadata fallback).
+// The handler's report-type → required-read-scopes mapping. Since AC-03 it is
+// server/reportExportScope.ts reportExportRequiredScopes(), which the handler
+// calls for every format; this used to be a hand-kept mirror of inline code.
+// Returns null for types that expose no raw namespace data (metadata fallback).
+let requiredScopes: (shape: { type: string; format: string; complianceFramework: boolean }) => string[] | null;
 function neededScopesForType(type: string, keyHasScope: (s: any, r: string) => boolean, scopes: string[]): { needed: string[] | null; allowed: boolean } {
-  let needed: string[] | null = null;
-  if (/incident|summary|offense|executive|weekly|monthly|threat|compliance/.test(type)) needed = ["read:offenses"];
-  else if (/alert/.test(type)) needed = ["read:alerts"];
-  else if (/log/.test(type)) needed = ["read:logs", "manage:search"];
-  else if (/ioc/.test(type)) needed = ["read:ioc", "write:ioc", "manage:threat-intel"];
+  const needed = requiredScopes({ type, format: "csv", complianceFramework: false });
   const allowed = !needed || needed.some((s) => keyHasScope(scopes, s));
   return { needed, allowed };
 }
 
 async function main() {
   const { keyAllowsReadToPath, keyHasScope } = await import("../server/apiKeyService");
+  requiredScopes = (await import("../server/reportExportScope")).reportExportRequiredScopes;
 
   console.log("=== the bypass exists at the read-floor (real keyAllowsReadToPath) ===");
   {
@@ -122,8 +121,14 @@ async function main() {
     ok(/req as any\)\.apiKey/.test(handler),
       "the check is gated on req.apiKey (session/role auth unaffected)");
     ok(/keyHasScope\(/.test(handler), "the handler uses keyHasScope for the per-type check");
+    // The per-type mapping lives in server/reportExportScope.ts (AC-03): the
+    // handler must call it before the check, and it must name each scope.
+    const callIdx = handler.indexOf("reportExportRequiredScopes(");
+    ok(callIdx > 0 && callIdx < checkIdx, "the handler derives the needed scopes through reportExportRequiredScopes before the check");
+    const { readFileSync } = await import("node:fs");
+    const scopeSrc = readFileSync(new URL("../server/reportExportScope.ts", import.meta.url), "utf8");
     for (const s of ["read:offenses", "read:alerts", "read:logs", "read:ioc"]) {
-      ok(handler.includes(s), `the handler references the ${s} scope`);
+      ok(scopeSrc.includes(`"${s}"`), `the handler's scope mapping (reportExportScope.ts) references the ${s} scope`);
     }
   }
 

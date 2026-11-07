@@ -2,8 +2,8 @@ import type { Express } from "express";
 import { customCssProblem } from "./brandingCss";
 import { fanOutAgentQuery, onAgentQueryCompleted, setAgentQueryPackIngest } from "./agentQueryPacks";
 import { registerAgentQueryPackRoutes } from "./routes/agentQueryPackRoutes";
-import { fluentbitRecordsToLogs } from "./fluentbitIngest";
-import { localStoragePathProblem, localBucketDir, localDirectoryProblem, probeLocalDirectory, coldStorageRoot, localBucketsRoot } from "./lib/localStoragePath";
+import { fluentbitRecordsToLogs, FluentbitRecordBudgetError } from "./fluentbitIngest";
+import { localStoragePathProblem, tenantLocalStoragePathProblem, tenantLocalStorageRoot, usableLocalBucketDir, LocalStorageDirectoryRefused, refusedLocalBucketStatus, localBucketDir, localDirectoryProblem, probeLocalDirectory, probeServerChosenDirectory, coldStorageRoot } from "./lib/localStoragePath";
 import {
   resolveInstallerBaseUrl,
   InstallerBaseUrlError,
@@ -34,6 +34,7 @@ import { storage, computeBatchRollupStatus } from "./storage";
 import { safeDate } from "./lib/dates";
 import { maskedFieldError, maskedConfigKey } from "./lib/secretMask";
 import { createChildLogger } from "./logger";
+import { reportKafkaPublishDrop, processIngestedLogs, type IngestableLog } from "./routes/ingestPipeline";
 import { generateOffenseTemplate } from "./offenseSummaryTemplate";
 import { promoteAgentDetectionsToAlerts, AGENT_DETECTION_CATEGORIES } from "./agentDetectionAlerts";
 import { recordAgentDecoyEvent } from "./deceptionEngine";
@@ -68,20 +69,6 @@ const routeLog = createChildLogger("routes");
 // (safeDate is shared in ./lib/dates — imported above — so the same "malformed
 // date → null, never a RangeError 5xx" coercion is used across every route file.)
 
-// Throttled reporter for the fire-and-forget Kafka raw-log publish (feeds the
-// ClickHouse path). It used to be `.catch(() => {})` — a sustained broker outage
-// silently diverged the Postgres and ClickHouse stores with zero visibility.
-let _kafkaDropWarnAt = 0;
-let _kafkaDropCount = 0;
-function reportKafkaPublishDrop(err: any, batchLen: number): void {
-  _kafkaDropCount += batchLen;
-  const now = Date.now();
-  if (now - _kafkaDropWarnAt >= 30_000) {
-    _kafkaDropWarnAt = now;
-    routeLog.warn(`Kafka raw-log publish failing — ClickHouse path may be dropping events (~${_kafkaDropCount} since last notice): ${err?.message ?? String(err)}`);
-    _kafkaDropCount = 0;
-  }
-}
 import { setupLocalAuth, hashPassword, claimTotpCode } from "./localAuth";
 import { healthCheck, readinessCheck, livenessCheck, detailedHealthCheck } from "./routes/health";
 import { prometheusMetrics } from "./routes/metrics";
@@ -118,8 +105,8 @@ import { normalizeRelayedSyslog } from './syslogWorker';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
 import { executeExQL, validateExQL, detectUnknownSqlSource, maskQuotedLiterals, queryHasExplicitTimeToken } from './exqlEngine';
 import { validateExplicitSearchBounds, incompleteCustomRange } from './routes/searchWindowContract';
-import { placeInBaseSegment } from "./exqlTimeWindow";
-import { zeroResultConsistencyCheck } from './searchConsistency';
+import { placeInBaseSegment, withoutTimeTokens } from "./exqlTimeWindow";
+import { zeroResultPolicy } from './searchConsistency';
 import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult, type ExqlGenDiagnostics, type ExqlFallbackReason } from './exqlGenerator';
 import { translateNaturalLanguageToExQL, extractTimeToken, rebaseTimeWindow } from "./nlHeuristicTranslator";
 import { ensureBladeAITable } from './bladeAI';
@@ -152,7 +139,7 @@ import { registerInvestigatorRoutes } from "./investigatorRoutes";
 import { registerPurpleTeamRoutes } from "./purpleTeamRoutes";
 import { reparseSecurityLogs, reparseClickHouse } from "./reparseEngine";
 import { registerBreachLikelihoodRoutes } from "./breachLikelihoodEngine";
-import { runAssetScan, runDependencyScan, runWindowsUpdateScan, runSoftwareScan, dependencyWalkComplete, removedDependencyEcosystems } from "./vulnScanner";
+import { runAssetScan, runDependencyScan, runWindowsUpdateScan, runSoftwareScan, dependencyWalkComplete, removedDependencyEcosystems, incompleteDependencyEcosystems } from "./vulnScanner";
 import { buildVulnerabilityReport, renderVulnerabilityReportCsv, renderVulnerabilityReportJson, renderVulnerabilityReportPdf, vulnerabilityReportFilename, vulnerabilityReportRows, VULN_REPORT_CSV_COLUMNS } from "./vulnerabilityReport";
 import { handleForensicExportRequest } from "./forensicExporter";
 import { detectAndNormalize, autoNormalizeMany } from "./autoLogNormalizer";
@@ -164,7 +151,9 @@ import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
 import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis } from './aiService';
 import { isOverBudget as aiIsOverBudget, recordUsage as aiRecordUsage, estimateTokens as aiEstimateTokens, getBudgetStatus as aiGetBudgetStatus } from './aiTokenBudget';
-import { gateLog, getGateStats, invalidateTenantRuleCache } from './logGate';
+import { gateLog, getGateStats, invalidateTenantRuleCache, releaseDedupReservation, type DedupReservation } from './logGate';
+import { stableEventIds, stableIdMinter } from './lib/ingestEventId';
+import { normalizeLevel } from './parsers/common';
 import { getParserHealthStats } from './parserHealth';
 import { getSourceRateStats } from './sourceRateLimiter';
 import { discoverFromLogs } from './assetDiscovery';
@@ -218,9 +207,9 @@ import { ingestForwardOutcome } from "./lib/ingestForwardResponse";
 import { ingestQueueEnabled, enqueueToIngestQueue } from './ingestQueue';
 import { cachedIngestLookup } from './ingestAuthCache';
 import { toOcsf, fromOcsf, isOcsfEvent, OCSF_VERSION } from './ocsf';
-import { otlpLogsToEntries, countOtlpLogRecords, otlpMetricsToEntries, countOtlpMetricDataPoints, otlpTracesToEntries, countOtlpSpans, detectCollectorDistro, attrsToObject } from './otlpIngest';
+import { otlpLogsToEntries, countOtlpLogRecords, otlpMetricsToEntries, countOtlpMetricDataPoints, otlpTracesToEntries, countOtlpSpans, detectCollectorDistro, attrsToObject, otlpRecordFields } from './otlpIngest';
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from './otlpProtobuf';
-import { sendOtlpAck } from './lib/ingestAckContract';
+import { sendOtlpAck, INGEST_BUSY_RETRY_AFTER_SECONDS } from './lib/ingestAckContract';
 import { startOtlpGrpcServer } from './otlpGrpc';
 import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig, ensureTenantSamlStrategy } from './samlAuth';
 import { refuseIfMfaPolicyUnavailable } from './sessionAssurance';
@@ -318,17 +307,19 @@ import { computeIpBaseline, detectNetworkAnomalies, getTopActiveIps, getIpActivi
 import { soarActions, soarPlaybookSteps as soarPlaybookStepsTable } from '@shared/schema';
 import { resolve as pathResolve, dirname as pathDirname, sep as pathSep } from 'path';
 import { existsSync, readFileSync, statSync, openSync, readSync, closeSync, createWriteStream, mkdirSync, renameSync, rmSync } from 'fs';
-import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, RUNTIME_JS, RUNTIME_POLICIES, NODE_DIST_VERSION, MsiUnavailableError, type InstallerOs, type RuntimeFile } from './agentInstaller';
+import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, INSTALLED_JS, RUNTIME_POLICIES, NODE_DIST_VERSION, MsiUnavailableError, type InstallerOs, type RuntimeFile } from './agentInstaller';
 import { findGenericMsi, windowsMsiCapability, genericMsiFilename, MSI_CONTENT_TYPE, MSI_DOWNLOAD_FILENAME } from './agentMsi';
 import { fileURLToPath } from 'url';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll, EXTRA_CONFIG_SECRET_KEY_RE } from './edrCollectors';
 import * as maxmind from './maxmindService';
 import { applySecurityMiddleware } from './securityHardening';
+import { decodeNdjsonIngest, NDJSON_MAX_LINES } from './lib/ndjsonIngest';
 import { isPublicRoutableIp, nonPublicReason } from './ipScope';
 import { publicGeoUrl } from './geoProviderPolicy';
 import { syslogDropStats, getSyslogFairnessStats } from './syslogServer';
 import { getStagingStats } from './stagingFlusher';
 import { generateReport, ReportDataUnavailable, clampPromptField } from './reportGenerator';
+import { reportExportRequiredScopes } from './reportExportScope';
 import { foldLogCategory } from "@shared/logCategory";
 import { autoGenerateArtifactsFromOffense } from "./offenseArtifacts";
 import { generateLogAnalytics } from "./logAnalytics";
@@ -465,6 +456,8 @@ async function performAiLogSearch(query: string, filters: {
   // preserves the prior auto-detect behavior for every existing caller
   // (the Ask AI tab, the API, sweeps) that never set it.
   executionMode?: "deterministic" | "interpreted";
+  /** EXSIEM-110-R03: the analyst chose to broaden a typed zero to raw evidence. */
+  broadenToRawEvidence?: boolean;
 }) {
   const startTime = Date.now();
   // null = superadmin (no tenant filter); empty string falls back to null too
@@ -537,11 +530,11 @@ async function performAiLogSearch(query: string, filters: {
   // and the generated query doesn't already bound the same way, strip any
   // model-emitted relative/named time token and append the canonical bounds.
   const _hasExplicitDates = !!(filters.startDate || filters.endDate);
-  if (aiGenerated && _hasExplicitDates && !queryHasExplicitTimeToken(exqlQuery)) {
-    exqlQuery = exqlQuery
-      .replace(/\blast\s+\d+\s*\w+\b/gi, "")
-      .replace(/\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/gi, "")
-      .replace(/\s{2,}/g, " ").trim();
+  // Q22: "doesn't already bound" used to mean "has no time token at all", so a
+  // model's `last 24h` (a time token) beat the analyst's January dates. Every
+  // model-emitted bound now goes, whatever its form; the analyst's are applied.
+  if (aiGenerated && _hasExplicitDates) {
+    exqlQuery = withoutTimeTokens(exqlQuery);
     const _bounds: string[] = [];
     if (filters.startDate) _bounds.push(`after ${filters.startDate}`);
     if (filters.endDate) _bounds.push(`before ${filters.endDate}`);
@@ -622,73 +615,19 @@ async function performAiLogSearch(query: string, filters: {
     );
   }
 
-  // Step 2a: Ingest-to-search consistency contract (B50-UI-002). A zero-result
-  // answer over a tenant whose relational evidence store DOES contain matching
-  // accepted events is an analyst false negative — the search tier (ClickHouse
-  // primary, staging/queue drain) can lag the ingest acknowledgement. When the
-  // search tier says 0 for a plain row query, probe the tenant-scoped hot store
-  // for the query's high-value terms: matches are served as an explicitly
-  // MARKED fallback, pending-tier rows are reported as indexing lag, and a true
-  // zero is qualified with the tenant's window watermark.
-  let consistencyWarnings: string[] = [];
-  let fallbackServed = false;
-  // Why the fallback had to serve (B52-EXQL-001): a query the translator
-  // rewrote past its own evidence is not a lagging index, and telling the
-  // analyst it is sends them off to wait for nothing.
-  let fallbackReason: "indexing-lag" | "query-rewrite" | null = null;
-  // V72-AI-001: the consistency contract must be INDEPENDENT of presentation
-  // mode. This check used to skip aggregate/timechart results entirely, so an
-  // AI-generated `… | count by user,dst` that matched nothing sailed past the
-  // fallback and answered a live brute-force fixture with an unqualified
-  // "No results found" and low-risk analysis — while plain source-IP search
-  // found 27 events. Aggregates now run the same probe; they don't REPLACE
-  // their (shape-incompatible) result with fallback rows, but they surface
-  // the matching evidence, a loud warning, and a false-negative flag that
-  // suppresses the no-result/low-risk narrative below.
-  const isAggregatePresentation = !!(result.aggregation || result.timechart);
-  let aggregateFallbackEvidence: { total: number; rows: any[] } | null = null;
-  if (result.success && result.totalCount === 0 && tenantId) {
-    // servesFallback (non-aggregate only): this surface REPLACES the rows and
-    // the count below, so the warning must describe the ExQL's zero, not "the
-    // search"'s.
-    const probe = await zeroResultConsistencyCheck({
-      originalQuery: query, exqlQuery, tenantId, translated: !isExQL, servesFallback: !isAggregatePresentation,
-      // FOCUSED-SEARCH-002: the analyst's explicit selections are authoritative
-      // in the fallback too — the probe must never widen past them.
-      effectiveFilters: {
-        ...(_src && _src !== "all" && _src !== "any" ? { source: _src } : {}),
-        ...(_cat && _cat !== "all" && _cat !== "any" ? { category: _cat } : {}),
-        ...(filters.logLevel && filters.logLevel !== "all" ? { level: filters.logLevel } : {}),
-        ...(filters.startDate ? { start: new Date(filters.startDate) } : {}),
-        ...(filters.endDate ? { end: new Date(filters.endDate) } : {}),
-      },
-    });
-    if (probe) {
-      consistencyWarnings = probe.warnings;
-      if (probe.fallbackTotal > 0 && !isAggregatePresentation) {
-        fallbackServed = true;
-        fallbackReason = probe.fallbackReason;
-        result.rows = probe.fallbackRows;
-        result.totalCount = probe.fallbackTotal;
-      } else if (probe.fallbackTotal > 0 && isAggregatePresentation) {
-        // Aggregate zero with matching raw evidence: the executed query — not
-        // the estate — produced the zero. Keep the aggregate result shape,
-        // attach the evidence, and never let this read as a true no-match.
-        fallbackReason = probe.fallbackReason;
-        aggregateFallbackEvidence = { total: probe.fallbackTotal, rows: probe.fallbackRows.slice(0, 50) };
-        consistencyWarnings = [
-          `The generated aggregate query matched 0 events, but ${probe.fallbackTotal} accepted event(s) in this tenant match the search terms — this is a query fault, not an absence of activity. The matching evidence is attached; rewrite the query (or use the suggested direct filter) for a verified aggregate.`,
-          ...probe.warnings,
-        ];
-      } else if (probe.warnings.length === 0) {
-        consistencyWarnings = [
-          probe.tenantEventsInWindow > 0
-            ? `No events matched. This is a true no-match: the tenant has ${probe.tenantEventsInWindow} searchable event(s) in this window (latest at ${probe.latestEventAt ?? "unknown"}).`
-            : `No events matched, and the tenant has no searchable events in this window at all${probe.latestEventAt ? ` (latest stored event: ${probe.latestEventAt})` : ""}.`,
-        ];
-      }
-    }
-  }
+  // Step 2a: Ingest-to-search consistency contract (B50-UI-002, V72-AI-001,
+  // EXSIEM-110-R03) — server/searchConsistency.ts zeroResultPolicy: a typed
+  // query's zero stands and broadening to raw evidence is opt-in.
+  const { consistencyWarnings, fallbackServed, fallbackReason, aggregateFallbackEvidence, broadenAvailable } = await zeroResultPolicy({
+    result, originalQuery: query, exqlQuery, tenantId, typed: isExQL, broaden: filters.broadenToRawEvidence === true,
+    effectiveFilters: {
+      ...(_src && _src !== "all" && _src !== "any" ? { source: _src } : {}),
+      ...(_cat && _cat !== "all" && _cat !== "any" ? { category: _cat } : {}),
+      ...(filters.logLevel && filters.logLevel !== "all" ? { level: filters.logLevel } : {}),
+      ...(filters.startDate ? { start: new Date(filters.startDate) } : {}),
+      ...(filters.endDate ? { end: new Date(filters.endDate) } : {}),
+    },
+  });
 
   // Step 2b: Active learning — persist a successful AI translation so future
   // searches in this tenant get it as a few-shot example (and as an exact cache).
@@ -710,8 +649,12 @@ async function performAiLogSearch(query: string, filters: {
   // never disagree about who was in the results (server/searchFacets.ts).
   const facets = computeSearchFacets(result.rows.slice(0, 200), result.totalCount);
   let aiSummary: string;
-  let threatAnalysis: { riskLevel: string; suspiciousActivities: string[]; recommendations: string[] };
-  if (aggregateFallbackEvidence) {
+  let threatAnalysis: { riskLevel: string; suspiciousActivities: string[]; recommendations: string[]; highSeverityEvents?: number; elevatedEvents?: number };
+  if (result.totalCount === 0 && !fallbackServed && searchCompleteness(result.plan)?.partial) {
+    // Q21: an empty PARTIAL answer supports no risk conclusion, low or otherwise.
+    aiSummary = buildSearchSummary(query, result, facets);
+    threatAnalysis = { riskLevel: "unverified", suspiciousActivities: [], recommendations: ["Re-run once the unanswered tiers are available, or narrow the window to the tiers that answered."] };
+  } else if (aggregateFallbackEvidence) {
     aiSummary = `The generated aggregate query returned 0 direct results, but ${aggregateFallbackEvidence.total} matching event(s) exist in this tenant's evidence store — treat this as a query fault, NOT as an absence of activity. Review the attached evidence and refine the query.`;
     threatAnalysis = {
       riskLevel: "unverified",
@@ -756,6 +699,7 @@ async function performAiLogSearch(query: string, filters: {
     // control so the UI can show "0 direct results — but N matching events
     // exist" prominently, never as a verified aggregate.
     ...(aggregateFallbackEvidence ? { aggregateFallbackEvidence } : {}),
+    ...(broadenAvailable ? { broadenAvailable } : {}),
     // Machine-readable reliability of this answer: "direct" (the executed
     // query's own results), "fallback" (rows replaced by evidence-store
     // matches), or "unverified-zero" (aggregate zero contradicted by matching
@@ -773,7 +717,7 @@ async function performAiLogSearch(query: string, filters: {
 }
 
 
-function buildThreatAnalysis(result: any): { riskLevel: string; suspiciousActivities: string[]; recommendations: string[] } {
+function buildThreatAnalysis(result: any): { riskLevel: string; suspiciousActivities: string[]; recommendations: string[]; highSeverityEvents: number; elevatedEvents: number } {
   const rows = result.rows || [];
   // V75-EXQL-003: a display projection (`table` / `fields`) legitimately strips
   // level/severity/category/threatScore from the rows — but risk must never be
@@ -824,7 +768,8 @@ function buildThreatAnalysis(result: any): { riskLevel: string; suspiciousActivi
   if (categories.includes("authentication")) recommendations.push("Review account lockout policies");
   if (rows.length === 0) recommendations.push("Verify log sources are configured and sending data");
 
-  return { riskLevel, suspiciousActivities: activities, recommendations };
+  // R06: the counts behind the level, so the page's counter and this verdict are one rule over one population.
+  return { riskLevel, suspiciousActivities: activities, recommendations, highSeverityEvents: errors.length, elevatedEvents: warnings.length };
 }
 // Process Fluent Bit logs through AI pipeline
 async function performFluentbitLogProcessing(uploadedFile: UploadedFile, tenant: Tenant, logData: Buffer) {
@@ -1440,171 +1385,14 @@ async function resolveIngestTenant(req: any): Promise<string | null> {
   return r && "tenantId" in r ? r.tenantId : null;
 }
 
-export interface IngestableLog {
-  timestamp: Date; source: string; level: "error" | "warn" | "info" | "debug";
-  category: string; message: string; rawPayload: any;
-  // The record's own typed fields, as the receiver read them from the sender's
-  // structured record (an ECS source.ip in a Beats document, a HEC event field,
-  // an OTLP attribute, CloudTrail's sourceIPAddress). They win their columns;
-  // the gate's parse of the message fills what the record left empty, and the
-  // two documents merge leaf by leaf (receivedRowColumns, Ingest D4 in
-  // docs/EXNORM.md). Never the sender's own address: that is `posterIp`.
-  sourceIp?: string; user?: string; destinationIp?: string;
-  port?: number; protocol?: string; action?: string;
-  iocs?: string[];
-  normalizedPayload?: any;
-  // The sender's own address (the shipper's TCP peer, the HTTP poster, the
-  // OTLP exporter): a fallback behind the record's and the parser's source
-  // address, never a structured source (D6) — a Beats shipper's address on
-  // every event it forwards would label every SSH failure with the log host.
-  posterIp?: string;
-  // Optional caller-assigned UUID for the persisted security_logs row. When set,
-  // processIngestedLogs uses it instead of minting one internally, so the caller
-  // can pre-link the event elsewhere (e.g. an agent-detection alert's
-  // source_log_ids / log_offense_mapping) to the exact stored row — otherwise the
-  // promoted alert/offense has no pivot back to the triggering event (F-002).
-  id?: string;
-  // Enrolled agent UUID for agent-origin events. Carried through to the stored
-  // security_logs row (source_agent_id) so analysts can pivot from an event to
-  // the enrolled endpoint/health/owner and chain-of-custody is preserved. NULL
-  // for non-agent surfaces (HTTP/OTLP/syslog).
-  sourceAgentId?: string;
-  // Canonical syslog parse for an AGENT-RELAYED syslog line (F-003). When set,
-  // processIngestedLogs PREFERS these over the gate's re-derivation so a syslog
-  // line is stored identically whether it arrived on the direct listener or via
-  // the agent relay (category / parserUsed / protocol / facility / severity /
-  // appName / hostname parity). Without this the gate re-parses the header-stripped
-  // message and yields category=security/parser=raw instead of syslog/syslog3164.
-  syslog?: {
-    category: string; parserUsed: string; protocol: string;
-    facility: number; severity: number; appName: string; hostname: string;
-  };
-}
+// The shared ingest pipeline (IngestableLog, processIngestedLogs) lives in
+// ./routes/ingestPipeline — re-exported here for the receivers that import it from routes.
+export { processIngestedLogs, type IngestableLog } from "./routes/ingestPipeline";
 
-/** Run normalized logs through the standard pipeline (ingest-node forward →
- *  gate → batch writer → Kafka → AI classifier). Shared so every ingestion
- *  surface behaves identically. */
 // Query packs write their diffs through processIngestedLogs; the function is
 // handed over here rather than imported there (see server/agentQueryPacks.ts).
 setAgentQueryPackIngest((logs, tenantId, batchId, ingestSource, sourceAgentId) => processIngestedLogs(logs, tenantId, batchId, ingestSource, sourceAgentId));
 
-export async function processIngestedLogs(
-  logs: IngestableLog[], tenantId: string, batchId: string, ingestSource: string,
-  sourceAgentId?: string,
-): Promise<{
-  accepted: number;
-  dropped: number;
-  /** Events the GATE deliberately discarded (noise filter / suppression). The
-   *  event was evaluated and judged not worth storing — it is NOT lost work, and
-   *  a poller must NOT hold its cursor over these or it re-reads the same window
-   *  forever, duplicating everything it did accept. */
-  policyDropped: number;
-  /** Events the writer could NOT hold (lane saturated, durable spool off). These
-   *  ARE lost unless re-read, so a poller MUST hold its cursor over them. */
-  backpressureDropped: number;
-  forwarded?: number;
-  total: number;
-}> {
-  // INGEST_QUEUE_MODE=pg replaces the single-manager HTTP forward with a durable
-  // Postgres queue drained by any node (sub-phase 2). When it's on, we still gate
-  // locally (same rules, same UUID, same kafka/AI enrichment) but land the finished
-  // rows in ingest_queue instead of the in-process batch writer — so the persist
-  // step is durable + horizontally drainable and the ingestForwarder SPOF is retired.
-  const useQueue = ingestQueueEnabled();
-  if (shouldForwardLogs() && !useQueue) {
-    // A failed forward is durable only with the spool on. Beats has an ACK
-    // contract: acknowledging events that sit in this process's memory lets
-    // Filebeat advance its registry past them, and a restart loses them. So for
-    // Beats without a spool, do NOT buffer and report the batch as not held —
-    // the receiver refuses the ACK and the shipper replays. Every other surface
-    // has no replay, so the in-memory buffer stays their (best) copy.
-    const bufferOnFailure = !(ingestSource === "beats" && !forwardSpoolEnabled());
-    const result = await forwardLogsToManager(logs as any, tenantId, { bufferOnFailure });
-    // Loss on this path is either everything not forwarded (nothing held: the
-    // Beats no-spool contract, or no manager configured) or what the buffer
-    // shed to make room (spool off or full) — the forwarder now reports the
-    // latter per call, so syslog/HEC/OTLP/agent surfaces on an ingest node see
-    // overflow loss in backpressureDropped too, not only the HTTP route (M-10).
-    const notHeld = result.held === false ? logs.length - result.forwarded : (result.dropped ?? 0);
-    return { accepted: result.forwarded, dropped: notHeld, policyDropped: 0, backpressureDropped: notHeld, forwarded: result.forwarded, total: logs.length };
-  }
-  let accepted = 0, dropped = 0, policyDropped = 0, backpressureDropped = 0;
-  const kafkaBatch: import('./kafkaClient').RawLogMessage[] = [];
-  const queueRows: any[] = [];
-  await Promise.all(logs.map(async (log) => {
-    // A file_watch line comes from a file the operator picked by hand; the gate's
-    // security-score heuristic is for firehose sources deciding what to keep. See
-    // GateOptions.curated — noise patterns, tenant rules, dedup and the hard EPS
-    // block still apply; only the score-based drops are skipped.
-    const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId,
-      ingestSource === "file_watch" ? { curated: true } : undefined);
-    if (gate.action === 'drop') { dropped++; policyDropped++; return; }
-    accepted++;
-    // F-003: for an agent-relayed syslog line, prefer the canonical syslog parse
-    // (computed from the PRI-intact raw line, matching the direct listener) over
-    // the gate's re-derivation from the header-stripped message.
-    const sc = log.syslog;
-    const rp = { ...(log.rawPayload as any), parserUsed: sc?.parserUsed ?? gate.parserUsed, gateReason: gate.reason,
-      // Carry the parser's hostname/application into rawPayload (there is no
-      // first-class column for either). The syslog path already stashes these; this
-      // HTTP/OTLP/agent path dropped them, so the SAME log line yielded a row with
-      // hostname/application over syslog but a row missing them via /api/agents/logs.
-      hostname: sc?.hostname ?? gate.parsedFields.hostname ?? (log.rawPayload as any)?.hostname,
-      application: sc?.appName ?? gate.parsedFields.application ?? (log.rawPayload as any)?.application,
-      // Facility/severity/appName parity with the direct syslog path's rawPayload.
-      ...(sc ? { facility: sc.facility, severity: sc.severity, appName: sc.appName } : {}),
-      originalMessage: (gate.message && log.message && gate.message !== log.message) ? log.message : undefined };
-    // One stable UUID per log, shared by the row we insert (PG + ClickHouse) AND
-    // the AI classifier, so the classifier's ClickHouse enrichment update targets
-    // this exact row. The old synthetic `batchId + "-" + accepted` id was never a
-    // UUID and never matched a stored row, so enrichment was a silent no-op.
-    // Honor a caller-assigned id (F-002): the agent-detection path pre-mints the
-    // UUID so its promoted alert/offense can reference this exact stored row.
-    const logId = log.id ?? randomUUID();
-    // Ingest D4 (docs/EXNORM.md): the record's own typed fields win their
-    // columns, the parser fills what the record left empty, the two documents
-    // merge leaf by leaf, the sender's address is a fallback, and an
-    // agent-relayed syslog line keeps its canonical header parse (F-003) —
-    // receivedRowColumns, on the merge the generic and batch routes share. The
-    // gate's parse used to win here (`gate.parsedFields.x ?? log.x`), so a
-    // conflicting address in a Beats, HEC, OTLP or agent record's text silently
-    // replaced the address the record itself carried.
-    const cols = receivedRowColumns(log, gate);
-    const entry = {
-      id: logId,
-      tenantId, source: log.source, timestamp: log.timestamp,
-      ...cols,
-      sourceAgentType: ingestSource,
-      // Preserve the enrolled agent UUID end to end (per-log override wins, else
-      // the call-level agent id) so agent-origin rows retain source_agent_id for
-      // attribution/chain-of-custody instead of landing NULL.
-      sourceAgentId: (log as any).sourceAgentId ?? sourceAgentId,
-      ingestBatchId: batchId,
-      rawPayload: rp,
-    };
-    if (useQueue) {
-      queueRows.push(entry);
-    } else if (!batchLogWriter.enqueue(entry as any)) {
-      // Ingest lane saturated and the durable spool is off — the event was NOT
-      // held. Count it as dropped (not accepted) so the caller (OTLP/HTTP) can
-      // signal backpressure and the source retries instead of being told the
-      // batch fully succeeded. The write path is idempotent by id (ON CONFLICT),
-      // so a retry re-delivers without duplicating.
-      accepted--; dropped++; backpressureDropped++;
-      return;
-    }
-    kafkaBatch.push({ tenantId, line: gate.message, receivedAt: log.timestamp.toISOString(), ingestSource });
-    aiClassifier.enqueueFireAndForget({
-      id: logId, tenantId, message: gate.message, level: gate.level,
-      source: log.source, category: cols.category, sourceIp: cols.sourceIp,
-    });
-  }));
-  // Durable enqueue is awaited: if Postgres is down it THROWS, so the caller
-  // backpressures its source (HTTP 503 / syslog pause) rather than dropping.
-  if (useQueue && queueRows.length > 0) await enqueueToIngestQueue(queueRows);
-  if (kafkaBatch.length > 0) kafka.publishRawLogBatch(kafkaBatch).catch((e) => reportKafkaPublishDrop(e, kafkaBatch.length));
-  return { accepted, dropped, policyDropped, backpressureDropped, total: logs.length };
-}
 
 export async function registerRoutes(app: Express): Promise<Server> {
   // Ensure schema columns referenced by handlers below exist on upgraded installs.
@@ -1805,8 +1593,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Acknowledge an open maintenance alert.
-  app.post("/api/maintenance-alerts/:id/ack", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+  // Acknowledge an open maintenance alert. The alerts, the probes and the
+  // enabled/muted state below are PLATFORM-WIDE — one table, one schedule, for
+  // every tenant — so changing them (ack, run, mute) is superadmin work: a tenant
+  // admin muting the disk or certificate check silenced it for the operator of
+  // the whole deployment. Reading them stays admin (the System Health page).
+  app.post("/api/maintenance-alerts/:id/ack", apiLimiter, isAuthenticated, requireSuperAdmin, async (req: any, res) => {
     try {
       await ensureMaintenanceTable();
       const userId = req.user?.claims?.sub || req.user?.id || null;
@@ -1819,7 +1611,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Run the health probes on demand (admin) — useful for testing notifications.
-  app.post("/api/maintenance-alerts/run", apiLimiter, isAuthenticated, requireAdmin, async (_req: any, res) => {
+  app.post("/api/maintenance-alerts/run", apiLimiter, isAuthenticated, requireSuperAdmin, async (_req: any, res) => {
     try {
       await runMaintenanceChecks();
       res.json({ ok: true });
@@ -1855,7 +1647,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Enable/disable (mute) a check.
-  app.put("/api/maintenance-alerts/config/:key", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+  app.put("/api/maintenance-alerts/config/:key", apiLimiter, isAuthenticated, requireSuperAdmin, async (req: any, res) => {
     try {
       await setCheckEnabled(req.params.key, req.body?.enabled !== false);
       const [cfg, states] = await Promise.all([getCheckConfig(), getCheckStates()]);
@@ -2203,7 +1995,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // installer downloads exactly these files, and the agent requires them, so a
       // missing entry would 404 at install time and crash the agent on require.
       const AGENT_DOWNLOADABLES = new Set<string>([
-        ...RUNTIME_JS,
+        // INSTALLED_JS = the stable bootstrap (exsiem-boot.js, AGT-07) + RUNTIME_JS.
+        ...INSTALLED_JS,
         // From the authoritative per-OS policy list, for the same reason as
         // RUNTIME_JS: the Windows installer fetches the Windows baseline, and a
         // hand-copied literal here would 404 it while the Linux one kept working.
@@ -2965,6 +2758,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       sessionId: req.sessionID,
       userId: sessionUserId(req.session as any),
       sessionStore: req.sessionStore,
+      ip: req.ip,
       // Same DB re-check as /api/logs/live: drop the threat-map feed for a suspended
       // or re-tenanted user rather than streaming the connect-time tenant's data on.
       tenantId,
@@ -6399,12 +6193,13 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // keeping a copy. A copy that drifts would tell an author a rule is missing for
   // a category whose events never reach the correlation engine at all.
 
+  // The ONE level vocabulary every ingest path shares (audit 110 ING-14). This
+  // was a private table that knew no `err`, `crit` or `panic` (all stored as
+  // info) and graded `high` as error and `low` as debug where every parser,
+  // Beats, HEC and OTLP say warn and info — so one agent event was filed at a
+  // different level than the same word arriving over any other transport.
   function normalizeAgentLogLevel(v: any): "error" | "warn" | "info" | "debug" {
-    const s = String(v ?? "").toLowerCase();
-    if (["emergency", "alert", "critical", "fatal", "severe", "high", "error"].includes(s)) return "error";
-    if (["warn", "warning", "notice", "medium"].includes(s)) return "warn";
-    if (["debug", "trace", "verbose", "low"].includes(s)) return "debug";
-    return "info";
+    return normalizeLevel(v);
   }
 
   // Modern secure log ingestion endpoint using API key authentication.
@@ -6445,7 +6240,11 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         logsProcessed: entries.length,
       });
 
-      let accepted = 0, dropped = 0;
+      // policyDropped: judged and discarded (empty message, gate noise filter) —
+      // re-sending does not help. backpressureDropped: NOT retained (writer
+      // lane saturated, durable spool off) — the agent must keep the batch and
+      // re-send it (audit 110 ING-02).
+      let accepted = 0, dropped = 0, policyDropped = 0, backpressureDropped = 0;
       const gatedEntries: IngestableLog[] = [];
       // Wave 12: agent detection events (persistence/identity/credential-access/
       // container/network/process/malware) that qualify are ALSO promoted to
@@ -6453,6 +6252,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // additive — these categories are non-telemetry, so they still route to
       // gatedEntries/processIngestedLogs exactly as before.
       const detectionEntries: Array<{ category: string; level: string; source: string; message: string; timestamp: Date; metadata: any; logId: string }> = [];
+      // Row ids derived from the events (ING-18): the agent re-sends a refused
+      // batch, possibly regrouped by its disk spool, and each event must land
+      // on the row its earlier attempt stored rather than a fresh UUID.
+      const mintAgentId = stableIdMinter({ tenantId: agent.tenantId, ingestSource: "agent", sourceAgentId: agent.id });
 
       for (const entry of entries) {
         // Agent-supplied fields are untrusted. Coerce message to a string (a
@@ -6464,7 +6267,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         let message = typeof rawMessage === "string"
           ? rawMessage
           : (() => { try { return typeof rawMessage === "object" ? JSON.stringify(rawMessage) : String(rawMessage); } catch { return String(rawMessage); } })();
-        if (!message) { dropped++; continue; }
+        if (!message) { dropped++; policyDropped++; continue; }
         let category = entry?.category || "general";
         const level = normalizeAgentLogLevel(entry?.level);
         let source = entry?.source || agent.name || "agent";
@@ -6505,6 +6308,9 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         }
 
         if (AGENT_TELEMETRY_CATEGORIES.has(foldLogCategory(category))) {
+          // The event's own id, so the agent's re-send of a refused batch does
+          // not store a second copy of the rows that did land (ING-18).
+          const telemetryId = mintAgentId({ timestamp, source, message, rawPayload: { telemetry: entry?.metadata ?? null } });
           // enqueue() returns false when the lane is saturated AND the durable
           // spool is off (default) — the event is dropped and stats.totalDropped++
           // is bumped. Honor the return (as the HTTP/gated/OTLP paths do): counting
@@ -6519,22 +6325,36 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
             sourceAgentType: "agent",
             sourceAgentId: agent.id,
             rawPayload: entry?.metadata || {},
+            id: telemetryId,
           } as any)) {
             accepted++;
           } else {
-            dropped++;
+            dropped++; backpressureDropped++;
           }
         } else {
           // Pre-mint the persisted-row UUID so a detection promoted to an
           // alert/offense can reference this exact security_logs row (F-002).
           // Detection categories are non-telemetry, so they always land here.
-          const preLogId = randomUUID();
+          // Derived from the event, not random, so a re-sent batch maps to the
+          // rows its first attempt stored (ING-18).
+          const preLogId = mintAgentId({ timestamp, source, message, rawPayload: { metadata: entry?.metadata ?? null } });
           const metadata = entry?.metadata && typeof entry.metadata === "object" ? entry.metadata : {};
-          const destinationIp = entry?.destinationIp ?? entry?.destination_ip ?? metadata?.destinationIp ?? metadata?.destination_ip ?? metadata?.network?.destinationIp ?? metadata?.network?.destination_ip;
-          const user = entry?.user ?? entry?.username ?? entry?.user_name ?? metadata?.user?.name;
-          const action = entry?.action ?? entry?.event_action ?? metadata?.event?.action;
-          const protocol = entry?.protocol ?? metadata?.network?.protocol ?? metadata?.network?.transport;
-          const portRaw = entry?.port ?? entry?.destinationPort ?? entry?.destination_port ?? metadata?.network?.port;
+          // An OTLP record relayed by the agent's embedded receiver carries its
+          // semantic-convention resource + attributes in metadata (the agent
+          // cannot run the server's normalizer). Read them through the SAME
+          // function the server's own OTLP receiver uses (ING-05), so ports,
+          // protocol, process/url/host and the ExNorm document land the same
+          // whichever path carried the record (tests/otlp-agent-parity).
+          const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+          const otlpRec = metadata?.otlp === true && (isObj(metadata.attributes) || isObj(metadata.resource))
+            ? otlpRecordFields(isObj(metadata.resource) ? metadata.resource : {}, isObj(metadata.attributes) ? metadata.attributes : {})
+            : undefined;
+          const recordSourceIp: string | undefined = normalizedSourceIp ?? otlpRec?.sourceIp;
+          const destinationIp = entry?.destinationIp ?? entry?.destination_ip ?? metadata?.destinationIp ?? metadata?.destination_ip ?? metadata?.network?.destinationIp ?? metadata?.network?.destination_ip ?? otlpRec?.destinationIp;
+          const user = entry?.user ?? entry?.username ?? entry?.user_name ?? metadata?.user?.name ?? otlpRec?.user;
+          const action = entry?.action ?? entry?.event_action ?? metadata?.event?.action ?? otlpRec?.action;
+          const protocol = entry?.protocol ?? metadata?.network?.protocol ?? metadata?.network?.transport ?? otlpRec?.protocol;
+          const portRaw = entry?.port ?? entry?.destinationPort ?? entry?.destination_port ?? metadata?.network?.port ?? otlpRec?.port;
           const port = Number.isInteger(Number(portRaw)) && Number(portRaw) > 0 && Number(portRaw) <= 65535 ? Number(portRaw) : undefined;
           const rawPayload = {
             ...metadata,
@@ -6546,8 +6366,8 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
             ...(protocol ? { protocol } : {}),
             ...(port ? { port } : {}),
           };
-          const normalizedPayload = {
-            ...(normalizedSourceIp ? { source: { ip: normalizedSourceIp } } : {}),
+          const builtPayload: Record<string, any> = {
+            ...(recordSourceIp ? { source: { ip: recordSourceIp } } : {}),
             ...(destinationIp ? { destination: { ip: destinationIp } } : {}),
             ...(user ? { user: { name: user } } : {}),
             ...(action ? { event: { action, created: timestamp.toISOString() } } : {}),
@@ -6555,9 +6375,15 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
             ...(port ? { destination: { ...(destinationIp ? { ip: destinationIp } : {}), port } } : {}),
             ...(metadata?.process && typeof metadata.process === "object" ? { process: metadata.process } : {}),
           };
+          // The OTLP record's own document underneath; the fields resolved
+          // above (which already fall back to it) win, one level deep.
+          const normalizedPayload: Record<string, any> = { ...(otlpRec?.normalizedPayload ?? {}) };
+          for (const [k, v] of Object.entries(builtPayload)) {
+            normalizedPayload[k] = isObj(v) && isObj(normalizedPayload[k]) ? { ...normalizedPayload[k], ...v } : v;
+          }
           gatedEntries.push({
             id: preLogId, timestamp, source, level, category, message,
-            sourceIp: normalizedSourceIp, posterIp, destinationIp, user, action, protocol, port,
+            sourceIp: recordSourceIp, posterIp, destinationIp, user, action, protocol, port,
             rawPayload, normalizedPayload, syslog: syslogCanonical,
           });
 
@@ -6585,6 +6411,29 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         const result = await processIngestedLogs(gatedEntries, agent.tenantId, randomUUID(), "agent", agent.id);
         accepted += result.accepted;
         dropped += result.dropped;
+        policyDropped += result.policyDropped;
+        backpressureDropped += result.backpressureDropped;
+      }
+
+      // An agent treats any 2xx as "delivered": it acknowledges the spool
+      // segment and drops the live batch (agent/exsiem-agent.js drainSpool /
+      // flushQueue). So a batch with ANY event the writer did not retain is
+      // refused as a whole with the retryable 503 + Retry-After every other
+      // receiver uses (lib/ingestAckContract.ts) — the agent keeps it on disk
+      // and re-sends; the events that did land are not stored twice because
+      // their ids are the events' own (ING-18). It answered 201 "Logs
+      // processed successfully" here, with the loss only in a counter the
+      // agent never read (audit 110 ING-02).
+      if (backpressureDropped > 0) {
+        res.set("Retry-After", String(INGEST_BUSY_RETRY_AFTER_SECONDS));
+        routeLog.warn(`Agent ${agent.name} batch refused: ${backpressureDropped} of ${entries.length} event(s) not retained — answering 503`);
+        return res.status(503).json({
+          message: `Server is busy: ${backpressureDropped} of ${entries.length} event(s) were not retained (ingest writer saturated, durable spool off or full). Re-send this batch.`,
+          agent: agent.name,
+          accepted, dropped, policyDropped, backpressureDropped,
+          total: entries.length,
+          retryAdvised: true,
+        });
       }
 
       // Fire-and-forget alert promotion so it never blocks the 201 response,
@@ -6600,6 +6449,8 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         agent: agent.name,
         accepted,
         dropped,
+        policyDropped,
+        backpressureDropped,
         total: entries.length,
       });
 
@@ -6859,7 +6710,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         // Embed the FULL authoritative runtime manifest (agentInstaller.RUNTIME_JS)
         // + the SCA policy so the .deb ships every module the agent requires; a
         // stale subset would omit modules and crash the agent on require.
-        const names = [...RUNTIME_JS, ...RUNTIME_POLICIES];
+        const names = [...INSTALLED_JS, ...RUNTIME_POLICIES]; // the bootstrap the unit runs (AGT-07) + the runtime
         for (const name of names) {
           const p = pathResolve(agentDir, name);
           if (existsSync(p)) runtimeFiles.push({ name, content: readFileSync(p) });
@@ -6995,6 +6846,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         patches: patches && typeof patches === "object" ? patches : {},
         firewall: firewall && typeof firewall === "object" ? firewall : {},
         dependencies: depList, dependenciesComplete: dependencyWalkComplete(dependencyScan, dependencies, depList.length),
+        dependenciesIncompleteEcosystems: incompleteDependencyEcosystems(dependencyScan), // read only in part by the agent (AGT-01)
         ...(cloudMeta ? { cloud: cloudMeta } : {}),
         collectedAt: new Date().toISOString(),
       };
@@ -7049,6 +6901,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
           hostname: targetHostname,
           agentId: agent.id,
           dependencies: depList, walkComplete: metadata.dependenciesComplete, removedEcosystems: removedDependencyEcosystems(dependencyScan),
+          incompleteEcosystems: metadata.dependenciesIncompleteEcosystems,
         }, storage).catch((err: any) => {
           routeLog.error(`Dependency scan failed for ${targetHostname}: ${err?.message ?? String(err)}`, { stack: err?.stack });
         });
@@ -7123,32 +6976,68 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         if (!auth.ok) return res.status(auth.status).json({ message: auth.message });
       }
 
-      // Create a temporary file entry for processing
-      const fileData = {
-        filename: `fluentbit-logs-${Date.now()}.json`,
-        fileType: "application/json",
-        fileSize: Buffer.byteLength(logData),
-        tenantId: tenant.id,
-        fluentbitAgentId: agentId,
-        userId: null,
-        status: "pending"
-      };
-
-      const uploadedFile = await storage.createUploadedFile(fileData);
-
       // Every record is a security event first — gate → writer, the path Beats
       // and the generic route take (until 2026-11-01 this route only fed the
       // uploaded-file analysis, so nothing a forwarder sent was searchable).
-      const logs = fluentbitRecordsToLogs(logData, req.ip);
+      // Decoded before anything else, against the 10 000-record cap every
+      // sibling receiver applies (audit 110 ING-11).
+      let logs: IngestableLog[];
+      try { logs = fluentbitRecordsToLogs(logData, req.ip); }
+      catch (e: any) {
+        if (e instanceof FluentbitRecordBudgetError) return res.status(413).json({ message: e.message });
+        throw e;
+      }
       const ingest = await processIngestedLogs(logs, tenant.id, randomUUID(), "fluentbit");
-      await performFluentbitLogProcessing(uploadedFile, tenant, logData);
+
+      // Fluent Bit's http output retries a non-2xx and treats a 2xx as
+      // delivered. A batch with ANY record the writer did not retain is
+      // therefore refused whole — 503 + Retry-After, the retryable answer of
+      // lib/ingestAckContract.ts — instead of 201 with the loss in a JSON
+      // field the shipper never reads (audit 110 ING-03). Records that did land
+      // are not stored twice on the retry: their ids are their own (ING-18).
+      // Nothing is filed for upload analysis on a refused attempt, so the
+      // retry does not analyse the same body twice.
+      if (ingest.backpressureDropped > 0) {
+        res.set("Retry-After", String(INGEST_BUSY_RETRY_AFTER_SECONDS));
+        routeLog.warn(`Fluent Bit batch refused for tenant ${tenant.id}: ${ingest.backpressureDropped} of ${logs.length} record(s) not retained — answering 503`);
+        return res.status(503).json({
+          message: `Server is busy: ${ingest.backpressureDropped} of ${logs.length} record(s) were not retained (ingest writer saturated, durable spool off or full). Re-send this batch.`,
+          recordsReceived: logs.length,
+          accepted: ingest.accepted, policyDropped: ingest.policyDropped, backpressureDropped: ingest.backpressureDropped,
+          retryAdvised: true,
+        });
+      }
+
+      // The upload analysis is a separate, best-effort product of the same
+      // body. Its failure is reported as such — the security events above are
+      // already retained, and answering 500 for them would make the shipper
+      // re-send events that are stored.
+      let fileId: string | undefined;
+      let analysis: "completed" | "failed" = "completed";
+      try {
+        const uploadedFile = await storage.createUploadedFile({
+          filename: `fluentbit-logs-${Date.now()}.json`,
+          fileType: "application/json",
+          fileSize: Buffer.byteLength(logData),
+          tenantId: tenant.id,
+          fluentbitAgentId: agentId,
+          userId: null,
+          status: "pending",
+        } as any);
+        fileId = uploadedFile.id;
+        await performFluentbitLogProcessing(uploadedFile, tenant, logData);
+      } catch (err: any) {
+        analysis = "failed";
+        routeLog.warn(`Fluent Bit upload analysis failed for tenant ${tenant.id} (records retained): ${err?.message ?? String(err)}`);
+      }
 
       res.status(201).json({
         message: "Fluent Bit logs processed successfully",
-        fileId: uploadedFile.id,
+        fileId,
         tenant: tenant.name,
         recordsReceived: logs.length,
         accepted: ingest.accepted, policyDropped: ingest.policyDropped, backpressureDropped: ingest.backpressureDropped,
+        analysis,
       });
     } catch (error: any) {
       routeLog.error(`Fluent Bit log processing error: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -8059,6 +7948,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       sessionId: req.sessionID,
       userId: sessionUserId(req.session as any),
       sessionStore: req.sessionStore,
+      ip: req.ip,
       // Re-derive active-status + tenant each heartbeat so a suspended / re-tenanted
       // user is dropped instead of streaming the OLD tenant's live log tail (a tenant
       // change does not revoke sessions). Mirrors the WS revalidateSession DB re-check.
@@ -8514,8 +8404,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
 
       // Prepare masked credential identifiers for storage (never store actual secrets)
+      // A local directory must lie inside this tenant's own storage area
+      // (server/lib/localStoragePath.ts) — a tenant admin used to be able to
+      // name /opt, /home or another tenant's bucket directory here.
       if ((storageBackend || 'local') === 'local' && basePath !== undefined && basePath !== null && basePath !== '') {
-        const problem = localStoragePathProblem(basePath);
+        const problem = await tenantLocalStoragePathProblem(basePath, tenantId);
         if (problem) return res.status(400).json({ message: problem });
       }
       const configData: any = {
@@ -8620,7 +8513,12 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       if (storageBackend === 'local') {
         // A real write (server/lib/localStoragePath.ts) — this used to answer "always works" without touching the disk.
-        testResult = await probeLocalDirectory(req.body.basePath || coldStorageRoot());
+        // Only inside this tenant's storage area: the probe CREATES the directory,
+        // so an unchecked path here was a mkdir anywhere for a tenant admin.
+        const area = tenantLocalStorageRoot(tenantId);
+        testResult = req.body.basePath ? await probeLocalDirectory(req.body.basePath, tenantId)
+          : area ? await probeServerChosenDirectory(area)
+          : { success: false, message: "local storage needs a tenant", details: {} };
       } else if (storageBackend === 'gcs') {
         // Test GCS connection
         try {
@@ -8908,9 +8806,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       
       const buckets = await storage.getLogStorageBuckets(tenantId);
       
-      // Mask sensitive credentials before returning
-      const maskedBuckets = buckets.map((bucket: any) => ({
+      // Mask sensitive credentials before returning. A local bucket whose
+      // directory is outside its tenant's storage area shows as failed, with why.
+      const maskedBuckets = await Promise.all(buckets.map(async (bucket: any) => ({
         ...bucket,
+        ...(await refusedLocalBucketStatus(bucket)),
         gcpServiceAccountKey: bucket.gcpServiceAccountKey ? '***ENCRYPTED***' : null,
         awsAccessKeyId: bucket.awsAccessKeyId ? '***ENCRYPTED***' : null,
         awsSecretAccessKey: bucket.awsSecretAccessKey ? '***ENCRYPTED***' : null,
@@ -8918,7 +8818,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         azureClientSecret: bucket.azureClientSecret ? '***ENCRYPTED***' : null,
         minioAccessKey: bucket.minioAccessKey ? '***ENCRYPTED***' : null,
         minioSecretKey: bucket.minioSecretKey ? '***ENCRYPTED***' : null,
-      }));
+      })));
       
       res.json(maskedBuckets);
     } catch (error: any) {
@@ -8940,6 +8840,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Mask sensitive credentials
       const maskedBucket = {
         ...bucket,
+        ...(await refusedLocalBucketStatus(bucket)),
         gcpServiceAccountKey: bucket.gcpServiceAccountKey ? '***ENCRYPTED***' : null,
         awsAccessKeyId: bucket.awsAccessKeyId ? '***ENCRYPTED***' : null,
         awsSecretAccessKey: bucket.awsSecretAccessKey ? '***ENCRYPTED***' : null,
@@ -9019,9 +8920,13 @@ Be specific, actionable, and concise. Use security terminology.`;
       const _allowedFormats = new Set(["ndjson", "parquet"]);
       const _storageFormat = _allowedFormats.has(storageFormat) ? storageFormat : "ndjson";
 
-      const basePath = storageBackend === 'local' ? await localBucketDir(givenBasePath, name) : givenBasePath; // blank → its own dir under COLD_STORAGE_PATH
-      if ((storageBackend || 'local') === 'local' && basePath !== undefined && basePath !== null && basePath !== '') {
-        const problem = localStoragePathProblem(basePath) ?? await localDirectoryProblem(basePath); // …and it must take a write NOW
+      // blank → its own dir in this tenant's storage area, <COLD_STORAGE_PATH>/tenants/<tenant>
+      const basePath = storageBackend === 'local' ? await localBucketDir(givenBasePath, name, tenantId) : givenBasePath;
+      if (storageBackend === 'local') {
+        // Inside the tenant's own area (never another tenant's directory, never
+        // a symlink out of it), and it must take a write NOW.
+        const problem = basePath ? (await tenantLocalStoragePathProblem(basePath, tenantId) ?? await localDirectoryProblem(basePath, tenantId))
+          : "local storage needs a tenant: this request has no tenant whose storage area the directory could belong to";
         if (problem) return res.status(400).json({ message: problem });
       }
       const bucketData: any = {
@@ -9159,8 +9064,18 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (description !== undefined) updateData.description = description;
       if (bucketName !== undefined) updateData.bucketName = bucketName;
       if (bucketRegion !== undefined) updateData.bucketRegion = bucketRegion;
-      if (basePath !== undefined) {
-        const problem = localStoragePathProblem(basePath) ?? ((storageBackendRaw ?? provider ?? backend ?? existingBucket.storageBackend) === 'local' ? await localDirectoryProblem(basePath) : null);
+      // The directory the bucket will have AFTER this edit, checked for the backend
+      // it will have: switching a remote bucket to local turns its stored key
+      // prefix into a directory on this server, so that is checked as well. The
+      // tenant is the BUCKET's, not the caller's session.
+      const backendAfter = (() => { const v = storageBackendRaw ?? provider ?? backend; return v !== undefined && new Set(["local","gcs","s3","azure_blob","minio"]).has(v) ? v : existingBucket.storageBackend; })();
+      if (backendAfter === 'local' && (basePath !== undefined || existingBucket.storageBackend !== 'local')) {
+        const dirAfter = basePath !== undefined ? basePath : existingBucket.basePath;
+        const problem = await tenantLocalStoragePathProblem(dirAfter, existingBucket.tenantId) ?? await localDirectoryProblem(dirAfter, existingBucket.tenantId);
+        if (problem) return res.status(400).json({ message: problem });
+        if (basePath !== undefined) updateData.basePath = basePath;
+      } else if (basePath !== undefined) {
+        const problem = localStoragePathProblem(basePath);
         if (problem) return res.status(400).json({ message: problem });
         updateData.basePath = basePath;
       }
@@ -9302,7 +9217,16 @@ Be specific, actionable, and concise. Use security terminology.`;
       let testResult = { success: false, message: '', details: {} as any };
 
       if (bucket.storageBackend === 'local') {
-        testResult = await probeLocalDirectory(bucket.basePath); // a real write, not "available" without touching the disk
+        // A real write, not "available" without touching the disk — and only in a
+        // directory the bucket may use: one saved before the tenant-area check
+        // (or restored from a dump) that points elsewhere is reported, not probed.
+        try {
+          const dir = await usableLocalBucketDir(bucket, coldStorageRoot());
+          testResult = bucket.basePath?.trim() ? await probeLocalDirectory(dir, bucket.tenantId) : await probeServerChosenDirectory(dir);
+        } catch (e: any) {
+          if (!(e instanceof LocalStorageDirectoryRefused)) throw e;
+          testResult = { success: false, message: e.message, details: { path: bucket.basePath } };
+        }
       } else if (bucket.storageBackend === 'gcs') {
         try {
           if (!bucket.gcpServiceAccountKey) {
@@ -9393,7 +9317,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       let testResult = { success: false, message: '', details: {} as any };
 
       if (storageBackend === 'local') {
-        testResult = await probeLocalDirectory(req.body.basePath || localBucketsRoot()); // where a blank directory would go
+        const tenantId = (req as any).tenantId;
+        const area = tenantLocalStorageRoot(tenantId);
+        testResult = req.body.basePath ? await probeLocalDirectory(req.body.basePath, tenantId)
+          : area ? await probeServerChosenDirectory(area) // where a blank directory would go
+          : { success: false, message: "local storage needs a tenant", details: {} };
       } else if (storageBackend === 'gcs') {
         try {
           if (!gcpServiceAccountJson) {
@@ -9820,6 +9748,28 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!report) return res.status(404).json({ message: "Report not found" });
       const complianceFw = /^compliance$/i.test(String((report as any).type ?? "").trim()) ? normalizeComplianceFramework(req.query?.framework) : null;
 
+      // API-key scope enforcement for the DATA this download materialises, for
+      // EVERY format and BEFORE any render or cached artifact (AC-03). The
+      // /api/reports read floor only requires read:analytics, but a download
+      // renders offenses / alerts / logs / IOCs / vulnerability findings /
+      // compliance evidence — each with its own granular read scope that the
+      // direct routes enforce. The PDF branch used to return before this check,
+      // so a read:analytics key denied /api/vulnerabilities could take the same
+      // findings as a PDF. Session-cookie requests have no req.apiKey and are
+      // governed by role; keyHasScope passes unrestricted/admin keys.
+      const reqApiKey = (req as any).apiKey;
+      if (reqApiKey) {
+        const reportType = String((report as any).type ?? "").toLowerCase();
+        const neededAny = reportExportRequiredScopes({ type: reportType, format: ext, complianceFramework: !!complianceFw });
+        if (neededAny && !neededAny.some((s) => keyHasScope(reqApiKey.scopes, s))) {
+          return res.status(403).json({
+            error: "insufficient_scope",
+            message: `Exporting a '${reportType}' report as ${ext} returns data that requires one of these scopes: ${neededAny.join(", ")}.`,
+            requiredScopes: neededAny,
+          });
+        }
+      }
+
       if (ext === "pdf") {
         // pdfkit IS bundled (reportGenerator.generateReport → Buffer); the old
         // 501 was stale. Render a real executive PDF for the report's period.
@@ -9904,34 +9854,8 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const type = String((report as any).type ?? "").toLowerCase();
 
-      // API-key scope enforcement for the DATA this export actually materializes.
-      // The /api/reports read-floor only requires read:analytics, but a report
-      // download dumps raw rows from a specific data namespace (offenses / alerts /
-      // security logs / IOCs) — each of which has its own granular read scope that
-      // the direct routes enforce (read:offenses, read:alerts, read:logs, read:ioc).
-      // Without this a key scoped ONLY read:analytics could pull the full offenses /
-      // alert / log / IOC tables via a report id, exfiltrating exactly the data its
-      // scope was denied on /api/offenses, /api/logs, … (a confused-deputy / broken
-      // function-level authorization bypass). Require the matching granular read
-      // scope here too. Session-cookie requests have no req.apiKey and are governed
-      // by role — unaffected. keyHasScope returns true for unrestricted/admin keys.
-      const reqApiKey = (req as any).apiKey;
-      if (reqApiKey) {
-        let neededAny: string[] | null = null;
-        if (/incident|summary|offense|executive|weekly|monthly|threat|compliance/.test(type)) neededAny = ["read:offenses"];
-        else if (/alert/.test(type)) neededAny = ["read:alerts"];
-        else if (/log/.test(type)) neededAny = ["read:logs", "manage:search"];
-        else if (/ioc/.test(type)) neededAny = ["read:ioc", "write:ioc", "manage:threat-intel"];
-        else if (/vulnerab/.test(type)) neededAny = ["read:vulnerabilities", "read:assets"];
-        if (neededAny && !neededAny.some((s) => keyHasScope(reqApiKey.scopes, s))) {
-          return res.status(403).json({
-            error: "insufficient_scope",
-            message: `Exporting a '${type}' report returns data that requires one of these scopes: ${neededAny.join(", ")}.`,
-            requiredScopes: neededAny,
-          });
-        }
-      }
-
+      // (Granular API-key data scopes were enforced above, before the format
+      // branches — reportExportRequiredScopes.)
       if (complianceFw) return sendComplianceReport(res, ext === "json" ? "json" : "csv", await buildComplianceReport(tenantId, complianceFw));
       let rows: any[] = [];
       let columns: string[] = [];
@@ -10137,6 +10061,19 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
 
       if (format === "pdf") {
+        // The PDF is the executive briefing (offense / alert figures), not the
+        // report-metadata list the CSV/JSON branches return: hold an API key to
+        // the same granular scope the /api/reports/:id/download PDF takes
+        // (AC-03 sibling — this branch had no data-scope check at all).
+        const legacyKey = (req as any).apiKey;
+        const legacyNeeded = reportExportRequiredScopes({ type: "executive", format: "pdf", complianceFramework: false });
+        if (legacyKey && legacyNeeded && !legacyNeeded.some((s) => keyHasScope(legacyKey.scopes, s))) {
+          return res.status(403).json({
+            error: "insufficient_scope",
+            message: `The executive briefing PDF requires one of these scopes: ${legacyNeeded.join(", ")}.`,
+            requiredScopes: legacyNeeded,
+          });
+        }
         // pdfkit is bundled (reportGenerator.generateReport). Render a real
         // executive PDF for the tenant instead of the old 501.
         const tenant = await storage.getTenantById(tenantId);
@@ -10463,6 +10400,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           tenantId: t.id,
           userId: sweepUserId,
           executionMode,
+          broadenToRawEvidence: req.body?.broadenToRawEvidence === true,
         }), { concurrency: sweepCapacity.concurrency, timeBudgetMs: sweepCapacity.timeBudgetMs, graceMs: sweepCapacity.graceMs, startedAt: sweepStart });
         // The chunked-out tenants of an aggregated sweep are legs too — not searched, by name, with the reason.
         const overflowNames = overflow.length ? await tenantNamesFor(overflow) : new Map<string, string>();
@@ -10554,6 +10492,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         tenantId: effectiveSearchTenantId, // enforced tenant ID, or null when a verified superadmin asked for the aggregate view
         userId: (req as any).user?.id ?? (req as any).user?.claims?.sub, // per-user model ACL
         executionMode,
+        broadenToRawEvidence: req.body?.broadenToRawEvidence === true,
       });
 
       res.json(searchResult);
@@ -11554,6 +11493,7 @@ Be specific, actionable, and concise. Use security terminology.`;
             hostname,
             agentId,
             dependencies, walkComplete: typeof meta?.dependenciesComplete === "boolean" ? meta.dependenciesComplete : undefined,
+            incompleteEcosystems: Array.isArray(meta?.dependenciesIncompleteEcosystems) ? meta.dependenciesIncompleteEcosystems : undefined,
           }, storage)
         : 0;
 
@@ -13983,7 +13923,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           pathResolve(_serverDir, "..", "..", "agent"),
         ].find((p) => existsSync(p));
         if (!agentDir) return res.status(500).json({ message: "Agent runtime files not found on server" });
-        for (const name of [...RUNTIME_JS, ...RUNTIME_POLICIES]) {
+        for (const name of [...INSTALLED_JS, ...RUNTIME_POLICIES]) { // the bootstrap the unit runs (AGT-07) + the runtime
           const p = pathResolve(agentDir, name);
           if (existsSync(p)) runtimeFiles.push({ name, content: readFileSync(p) });
         }
@@ -15431,7 +15371,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // POST /api/ldap/sync — trigger user sync
-  app.post("/api/ldap/sync", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/ldap/sync", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       // LDAP is configured via env vars (see GET /api/ldap/config), and the UI
       // sends empty host/baseDn/bindDn expecting the server to source them — so
@@ -16763,8 +16703,17 @@ Be specific, actionable, and concise. Use security terminology.`;
   // position the inline block occupied — Express matches in registration order.
   registerSystemSecurityRoutes(app);
 
-  // Log Management API endpoints
-  app.get("/api/logs/statistics", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+  // Log Management API endpoints.
+  //
+  // Every route in this block acts on the PROCESS-WIDE log directory
+  // (server/lib/log-management.ts: the audit, security and application logs of
+  // every tenant, in one set of files) or on the host's disk. They were gated by
+  // tenant `admin` — so the administrator of one customer tenant could delete
+  // every tenant's rotated logs (cleanup, emergency-cleanup), run integrity
+  // checks over and list other tenants' audit files, and read host disk usage.
+  // Platform work: requireSuperAdmin, like /api/logs/archive beside them.
+  // tests/process-wide-routes-superadmin-only.test.ts.
+  app.get("/api/logs/statistics", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       
       const statistics = await logManager.getLogStatistics();
@@ -16781,7 +16730,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.get("/api/logs/health", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/logs/health", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       
       const healthCheck = await logManager.healthCheck();
@@ -16799,14 +16748,8 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/logs/cleanup", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/logs/cleanup", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
-        return res.status(403).json({ message: "Admin access required" });
-      }
-
-      
       const { logType } = req.body;
       const cleanup = await logManager.cleanupOldLogs(logType);
       
@@ -16877,14 +16820,8 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/logs/verify-integrity", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/logs/verify-integrity", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
-        return res.status(403).json({ message: "Admin access required" });
-      }
-
-      
       const { logType } = req.body;
       const integrity = await logManager.verifyLogIntegrity(logType);
       
@@ -16908,7 +16845,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.get("/api/logs/disk-usage", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/logs/disk-usage", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       
       const diskUsage = await logManager.getDiskUsage();
@@ -16925,14 +16862,8 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/logs/emergency-cleanup", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/logs/emergency-cleanup", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
-        return res.status(403).json({ message: "Admin access required" });
-      }
-
-      
       await emergencyLogCleanup();
       
       auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, {
@@ -17791,11 +17722,13 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Even with a per-script allowlist this is sensitive — restrict the
       // creation of run_script steps to admin/superadmin roles, not all
       // content devs.
-      if (Array.isArray(steps) && steps.some((s: any) => s?.actionType === 'run_script')) {
-        if (!["admin", "superadmin"].includes(userRole)) {
-          return res.status(403).json({ message: "Only admins can create playbooks with run_script steps" });
-        }
-      }
+      // kill_process and agent_query join it: their only manual routes are
+      // admin-only (ADMIN_ONLY_STEP_ACTIONS), so a playbook must not be the way
+      // round that.
+      { const adminOnly = (await import("./soarExecutionSurface")).adminOnlyStepAction(steps as any);
+        if (adminOnly && !["admin", "superadmin"].includes(userRole)) {
+          return res.status(403).json({ message: `Only admins can create playbooks with ${adminOnly} steps` });
+        } }
 
       const playbook = await storage.createSoarPlaybook({
         ...playbookData,
@@ -17873,6 +17806,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         const existingSteps = await storage.getSoarPlaybookSteps(req.params.id);
         if (existingSteps.some((s: any) => s.actionType === "run_script") && !roleAtLeast(effectiveRoleFor(req), "admin")) {
           return res.status(403).json({ message: "Only an admin may change approval, enablement or trigger settings on a playbook that runs scripts" });
+        }
+        // …and the same for the other ADMIN_ONLY_STEP_ACTIONS (kill_process, agent_query).
+        const adminOnly = (await import("./soarExecutionSurface")).adminOnlyStepAction(existingSteps as any);
+        if (adminOnly && !roleAtLeast(effectiveRoleFor(req), "admin")) {
+          return res.status(403).json({ message: `Only an admin may change approval, enablement or trigger settings on a playbook with ${adminOnly} steps` });
         }
       }
       const updateData: Record<string, any> = { lastModifiedBy: userId };
@@ -17954,8 +17892,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       // run_script executes host scripts — same admin gate as the create-playbook
       // route. Without this, a content_dev could add a run_script step via this
       // sub-route to sidestep the gate enforced only at playbook creation.
-      if (String(actionType) === 'run_script' && !["admin", "superadmin"].includes(req.user?.role)) {
-        return res.status(403).json({ message: "Only admins can create run_script steps" });
+      if ((await import("./soarExecutionSurface")).ADMIN_ONLY_STEP_ACTIONS.has(String(actionType)) && !["admin", "superadmin"].includes(req.user?.role)) {
+        return res.status(403).json({ message: `Only admins can create ${String(actionType)} steps` });
       }
       const step = await storage.createSoarPlaybookStep({
         playbookId: req.params.id,
@@ -18006,8 +17944,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       // config/args) is as sensitive as creating one — same admin gate, so the
       // PATCH sub-route can't be used to sidestep the creation gate.
       const effectiveActionType = actionType !== undefined ? String(actionType) : (existingStep as any).actionType;
-      if (effectiveActionType === 'run_script' && !["admin", "superadmin"].includes(req.user?.role)) {
-        return res.status(403).json({ message: "Only admins can modify run_script steps" });
+      // The same holds for every ADMIN_ONLY_STEP_ACTIONS member (kill_process, agent_query).
+      if ((await import("./soarExecutionSurface")).ADMIN_ONLY_STEP_ACTIONS.has(String(effectiveActionType)) && !["admin", "superadmin"].includes(req.user?.role)) {
+        return res.status(403).json({ message: `Only admins can modify ${effectiveActionType} steps` });
       }
       const allowed: any = {};
       if (name !== undefined)               allowed.name = String(name).slice(0, 200);
@@ -18352,6 +18291,28 @@ Be specific, actionable, and concise. Use security terminology.`;
           if (pendingSteps.some((s: any) => s.actionType === "run_script") && !roleAtLeast(effectiveRoleFor(req), "admin")) {
             return res.status(403).json({ message: "Only an admin may approve a playbook that runs scripts" });
           }
+          // kill_process / agent_query too: the run acts with the APPROVER's
+          // identity (context.actor), and their manual routes are admin-only.
+          { const adminOnly = (await import("./soarExecutionSurface")).adminOnlyStepAction(pendingSteps as any);
+            if (adminOnly && !roleAtLeast(effectiveRoleFor(req), "admin")) {
+              return res.status(403).json({ message: `Only an admin may approve a playbook with ${adminOnly} steps` });
+            } }
+          // DET-02: an ai_agent step acts AS its approver, so approving one that
+          // grants a capability is handing that capability over — the approver
+          // must hold the role it needs (block_ip/isolate_host/run_playbook: admin).
+          {
+            const { agentGrantsOf } = await import("./soarExecutionSurface");
+            const { capabilityMinRole } = await import("./aiAgentIdentity");
+            const needed = pendingSteps
+              .filter((s: any) => s.actionType === "ai_agent")
+              .flatMap((s: any) => agentGrantsOf(s.actionConfig))
+              .map((g: string) => capabilityMinRole(g))
+              .filter((r: string | null): r is "analyst" | "admin" => r !== null);
+            const need = needed.includes("admin") ? "admin" : needed.length ? "analyst" : null;
+            if (need && !roleAtLeast(effectiveRoleFor(req), need)) {
+              return res.status(403).json({ message: `Only a user with role ${need} may approve a playbook whose AI agent step is granted capabilities that need it` });
+            }
+          }
         }
         updateData.approvedBy = userId;
         updateData.approvedAt = new Date();
@@ -18658,11 +18619,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       { const problem = playbookStepsBudgetProblem(stepsData); if (problem) return res.status(400).json({ message: `Invalid import: ${problem}` }); }
       // Same gate as POST /api/soar/playbooks: imports carrying run_script
       // steps require admin to execute host commands.
-      if (Array.isArray(stepsData) && stepsData.some((s: any) => s?.actionType === 'run_script')) {
-        if (!["admin", "superadmin"].includes(userRole)) {
-          return res.status(403).json({ message: "Only admins can import playbooks containing run_script steps" });
-        }
-      }
+      { const adminOnly = (await import("./soarExecutionSurface")).adminOnlyStepAction(stepsData as any);
+        if (adminOnly && !["admin", "superadmin"].includes(userRole)) {
+          return res.status(403).json({ message: `Only admins can import playbooks containing ${adminOnly} steps` });
+        } }
       const newPlaybook = await storage.createSoarPlaybook({
         ...pbData,
         tenantId,
@@ -19125,9 +19085,30 @@ Be specific, actionable, and concise. Use security terminology.`;
         return isNaN(d.getTime()) ? new Date() : d;
       };
 
-      if (contentType.includes("application/json") || contentType.includes("application/x-ndjson") || contentType.includes("application/nd-json")) {
+      let malformedLines = 0; // NDJSON lines that were not JSON (ING-04)
+      const isNdjson = /application\/(?:x-ndjson|nd-json|ndjson)/i.test(contentType);
+      if (contentType.includes("application/json") || isNdjson) {
         const body = req.body;
-        const items = ingestItems(body);
+        // NDJSON arrives as text (index.ts express.text). As one string it was
+        // ONE record (rawPayload char-indexed), and application/ndjson lost its
+        // fields in the text branch (audit 110 ING-04). One record per line; a
+        // non-JSON line is kept as raw text and counted in malformedLines.
+        // Each line gets what a JSON body gets (server/lib/ndjsonIngest.ts):
+        // processing reads it sanitized, rawPayload stores it as sent.
+        let ndjsonItems: unknown[] | undefined;
+        let ndjsonRaw: unknown[] | undefined;
+        if (isNdjson && typeof body === "string") {
+          const nd = decodeNdjsonIngest(body);
+          if (nd.lineCount > NDJSON_MAX_LINES) {
+            return res.status(413).json({
+              message: `Too many log entries (${nd.lineCount}); cap is ${NDJSON_MAX_LINES} per request. Split into smaller batches.`,
+            });
+          }
+          ndjsonItems = nd.items;
+          ndjsonRaw = nd.rawItems;
+          malformedLines += nd.malformedLines;
+        }
+        const items = ndjsonItems ?? ingestItems(body);
         // Bound per-request work — reachable with only an API key (no session),
         // so a 10 MB array of tiny objects shouldn't enqueue ~1M entries at once.
         const MAX_LOGS_PER_REQUEST = 10_000;
@@ -19151,7 +19132,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         // changes the element count), so a length match is sufficient to zip
         // them by index.
         const rawBody = (req as any).rawBody;
-        const rawItems: any[] = rawBody !== undefined ? ingestItems(rawBody) : [];
+        const rawItems: any[] = ndjsonRaw ?? (rawBody !== undefined ? ingestItems(rawBody) : []);
         const rawAvailable = rawItems.length === items.length;
         // One row contract for every JSON ingress — the same server/lib/pushIngestRow.ts
         // the push and webhook routes use (XNF-001): the ExNorm normalizer reads the
@@ -19248,13 +19229,20 @@ Be specific, actionable, and concise. Use security terminology.`;
       // restarting it. Process in bounded chunks and setImmediate-yield between
       // them so the worker keeps serving other work.
       const INGEST_CHUNK = Math.max(1, parseInt(process.env.INGEST_PARSE_CHUNK ?? "50", 10) || 50);
-      const processOne = async (log: (typeof logs)[number]) => {
+      // Row ids derived from the events (ING-18): a sender told to retry
+      // (retryAdvised) re-sends the whole request, and the rows its first
+      // attempt stored must absorb the re-send instead of gaining copies.
+      const genericIds = stableEventIds(logs, { tenantId: tenantId as string, ingestSource: "direct_api" });
+      const queueReservations: DedupReservation[] = [];
+      const inFlight = new Set<DedupReservation>();
+      const processOne = async (log: (typeof logs)[number], idx: number) => {
         const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId as string);
         if (gate.action === 'drop') { gateDropped++; policyDropped++; return; }
+        if (gate.dedupReservation) inFlight.add(gate.dedupReservation);
         gateAccepted++;
         const rp = { ...(log.rawPayload as any), parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && log.message && gate.message !== log.message) ? log.message : undefined };
         // Stable UUID shared by the stored row and its AI-enrichment target.
-        const logId = randomUUID();
+        const logId = genericIds[idx];
         // EXSIEM-104-001 / XN103-001: the structured record's own typed fields
         // (log.*, set by pushedLogRow from the ExNorm normalizer) win over the
         // gate's text re-parse of the message, and the two documents merge leaf
@@ -19277,11 +19265,16 @@ Be specific, actionable, and concise. Use security terminology.`;
         };
         if (useQueue) {
           queueRows.push(entry);
+          if (gate.dedupReservation) { inFlight.delete(gate.dedupReservation); queueReservations.push(gate.dedupReservation); }
         } else if (!batchLogWriter.enqueue(entry as any)) {
           // Lane saturated + spool off → event NOT held. Report as rejected so
-          // the client retries (idempotent by id). See processIngestedLogs.
+          // the client retries (idempotent by id, ING-18), and close the dedup
+          // window the gate opened so the retry is not a "duplicate" (ING-01).
+          if (gate.dedupReservation) { inFlight.delete(gate.dedupReservation); releaseDedupReservation(gate.dedupReservation); }
           gateAccepted--; gateDropped++; backpressureDropped++;
           return;
+        } else if (gate.dedupReservation) {
+          inFlight.delete(gate.dedupReservation);
         }
         // Publish to Kafka for Go processor → ClickHouse high-throughput path
         kafkaBatch.push({
@@ -19289,6 +19282,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           line:         gate.message,
           receivedAt:   log.timestamp.toISOString(),
           ingestSource: "http-ingest",
+          id:           logId, // one event, one id on every lane (OPS-12)
         });
         // AI classification (heuristic fast-path + async Ollama)
         aiClassifier.enqueueFireAndForget({
@@ -19301,14 +19295,21 @@ Be specific, actionable, and concise. Use security terminology.`;
           sourceIp: gated.sourceIp,
         });
       };
-      for (let _ci = 0; _ci < logs.length; _ci += INGEST_CHUNK) {
-        await Promise.all(logs.slice(_ci, _ci + INGEST_CHUNK).map(processOne));
-        // Yield to the macrotask queue between chunks so accepted TCP connections,
-        // health probes and timers are serviced mid-batch instead of after it.
-        if (_ci + INGEST_CHUNK < logs.length) await new Promise<void>((r) => setImmediate(r));
+      try {
+        for (let _ci = 0; _ci < logs.length; _ci += INGEST_CHUNK) {
+          await Promise.all(logs.slice(_ci, _ci + INGEST_CHUNK).map((l, k) => processOne(l, _ci + k)));
+          // Yield to the macrotask queue between chunks so accepted TCP connections,
+          // health probes and timers are serviced mid-batch instead of after it.
+          if (_ci + INGEST_CHUNK < logs.length) await new Promise<void>((r) => setImmediate(r));
+        }
+        // Durable enqueue is awaited so a DB outage backpressures (throws) instead of dropping.
+        if (useQueue && queueRows.length > 0) await enqueueToIngestQueue(queueRows);
+      } catch (err) {
+        // Nothing queued was retained: close those dedup windows (ING-01).
+        for (const r of queueReservations) releaseDedupReservation(r);
+        for (const r of inFlight) releaseDedupReservation(r);
+        throw err;
       }
-      // Durable enqueue is awaited so a DB outage backpressures (throws) instead of dropping.
-      if (useQueue && queueRows.length > 0) await enqueueToIngestQueue(queueRows);
       // Publish batch to Kafka (fire-and-forget; falls back to no-op when broker unavailable)
       if (kafkaBatch.length > 0) {
         kafka.publishRawLogBatch(kafkaBatch).catch((e) => reportKafkaPublishDrop(e, kafkaBatch.length));
@@ -19324,6 +19325,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         accepted: gateAccepted, rejected: gateDropped, batchId, total: logs.length,
         policyDropped, backpressureDropped,
         retryAdvised: backpressureDropped > 0,
+        ...(malformedLines > 0 ? { malformedLines } : {}),
       });
     } catch (error: any) {
       routeLog.error(`[Ingest] HTTP log ingestion error: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -19919,7 +19921,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // POST body: { tag }. The tag is checked against MODEL_CATALOG by EXACT match —
   // an allowlist, not a pattern — so a name from a browser can never become an
   // arbitrary registry pull. The Ollama endpoint is discovered, never supplied.
-  app.post("/api/ai/models/install", aiSearchLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/ai/models/install", aiSearchLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tag = typeof req.body?.tag === "string" ? req.body.tag : "";
       if (!tag) return res.status(400).json({ error: "tag is required" });
@@ -20066,7 +20068,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       // used to authorise all four at once — it no longer grants anything on its
       // own, and a caller that sends it is told so in `refusedActions` rather
       // than silently losing the capability.
-      const { granted, refused } = resolveGrantedCapabilities(req.body, req.user?.role);
+      // An API-key caller's explicit scopes bound the grant too (AC-02 sibling):
+      // this route is reachable with use:ai, which is not containment authority.
+      const { granted, refused } = resolveGrantedCapabilities(req.body, req.user?.role, req.apiKey ? (req.apiKey.scopes ?? []) : null);
       const agentRun = newAgentRun(
         { userId: userId ?? null, role: req.user?.role ?? null, tenantId },
         granted,
@@ -21099,6 +21103,19 @@ ${briefCtx}
         return res.status(403).json({ message: 'Tenant context required' });
       }
       const tenantId: string = rawTenantId;
+      // The briefing is offense / alert figures for the period: hold an API key
+      // to the same granular data scope the report downloads take, BEFORE the
+      // one-hour cache can answer (AC-03 sibling). The write floor only asked
+      // for manage:reports.
+      const execKey = (req as any).apiKey;
+      const execNeeded = reportExportRequiredScopes({ type: "executive", format: "pdf", complianceFramework: false });
+      if (execKey && execNeeded && !execNeeded.some((s) => keyHasScope(execKey.scopes, s))) {
+        return res.status(403).json({
+          error: "insufficient_scope",
+          message: `The executive briefing requires one of these scopes: ${execNeeded.join(", ")}.`,
+          requiredScopes: execNeeded,
+        });
+      }
       const { periodDays = 7 } = req.body as { periodDays?: 7 | 30 };
 
       if (periodDays !== 7 && periodDays !== 30) {

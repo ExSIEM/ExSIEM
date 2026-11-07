@@ -41,7 +41,7 @@ const { createPreDetect } = require("./exsiem-predetect");
 const { createNetMon } = require("./exsiem-netmon");
 const { createContainerMonitor } = require("./exsiem-container");
 const { createLiveQuery, verifyQueryEd25519 } = require("./exsiem-livequery");
-const { createSelfUpdate, isSupervised, isEd25519PublicKey, signingKeyIdOf, describeEd25519Failure } = require("./exsiem-selfupdate");
+const { createSelfUpdate, adoptBootstrap, isSupervised, isEd25519PublicKey, signingKeyIdOf, describeEd25519Failure } = require("./exsiem-selfupdate");
 const { evaluateOfferedKey } = require("./exsiem-keypin");
 const { createWinSys } = require("./exsiem-winsys");
 const { applyProxy, describeProxy } = require("./exsiem-proxy");
@@ -4308,6 +4308,10 @@ async function scanInventory() {
         ...(config.enableDepScan ? {
           dependencyCount: depResult.dependencies.length,
           dependenciesTruncated: !!depResult.truncated,
+          // Ecosystems with a lockfile or Java archive the walk could not read:
+          // their part of the list is partial (exsiem-deps.js; AGT-01).
+          dependenciesIncomplete: depResult.incompleteEcosystems || [],
+          javaArchivesSkipped: depResult.stats && depResult.stats.archivesSkipped,
           depScanDurationMs: depResult.stats && depResult.stats.durationMs,
           // Java archives read, and those with no pom.properties — which are
           // reported as nothing rather than guessed at (exsiem-deps.js).
@@ -4335,7 +4339,10 @@ async function scanInventory() {
       // read a dependency it never reached as one that was removed.
       // removed: ecosystems whose every lockfile from the last finished walk is
       // gone from disk — the only way a removed app's findings close.
-      dependencyScan: config.enableDepScan ? { truncated: !!depResult.truncated, removed: removedApps } : undefined,
+      // incomplete: ecosystems the walk reached but could not read in full (an
+      // unreadable Java archive, a malformed lockfile) — the server resolves
+      // none of their findings from this list.
+      dependencyScan: config.enableDepScan ? { truncated: !!depResult.truncated, removed: removedApps, incomplete: depResult.incompleteEcosystems || [] } : undefined,
       // Cloud identity for the network-asset record (region/account/role NAME —
       // never credentials). Omitted on a non-cloud host / when the module is off.
       cloudMetadata: (config.enableCloudMetadata && cloudMeta.isActive()) ? cloudMeta.getContext() : undefined,
@@ -5880,6 +5887,37 @@ async function main() {
   // upgrade made never trips the tamper alarm.
   if (confirmUpgradeResult && confirmUpgradeResult.status === "confirmed") {
     try { if (config.enableSelfProtection) selfProtect.rebaseline("upgrade-confirmed"); } catch {}
+  }
+  // AGT-07: a systemd, launchd or scheduled-task install that predates the
+  // stable bootstrap still runs this file directly, so nothing outside the
+  // runtime guards its next upgrade. With no upgrade in flight, adopt the
+  // bootstrap once — verified download, one value of the unit / plist / task,
+  // the service manager asked before and after, reverted unless it took
+  // (exsiem-selfupdate.js adoptBootstrap). Nothing restarts. A no-op on every
+  // other install (Docker, the single executable), and on one already
+  // started through exsiem-boot.js.
+  if (!(selfUpdate.hasPendingUpgrade && selfUpdate.hasPendingUpgrade())) {
+    let cgroup = "";
+    try { cgroup = fs.readFileSync("/proc/self/cgroup", "utf8"); } catch {}
+    adoptBootstrap({
+      platform: PLATFORM,
+      isSea: IS_SEA,
+      mainFile: require.main && require.main.filename,
+      env: process.env,
+      cgroup,
+      installDir: INSTALL_DIR,
+      execPath: process.execPath,
+      pid: process.pid,
+      // opts.env: the values a PowerShell program reads with $env: (never its text).
+      exec: (cmd, args, opts) => require("child_process").spawnSync(cmd, args, {
+        encoding: "utf8", timeout: 60000, windowsHide: true,
+        env: opts && opts.env ? { ...process.env, ...opts.env } : process.env,
+      }),
+      download: (name, dest) => downloadToFile(`${config.url}/downloads/agent/${name}`, dest),
+      pendingUpgrade: () => !!(selfUpdate.hasPendingUpgrade && selfUpdate.hasPendingUpgrade()),
+      log: (m) => console.log("[upgrade] " + m),
+      emit: (message, level, metadata) => enqueue({ message, level, source: "agent-upgrade", category: "agent-health", metadata }),
+    }).catch(() => {});
   }
 
   // Compile any locally-configured threat rules, then pull + merge the

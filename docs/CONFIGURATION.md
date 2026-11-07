@@ -14,6 +14,8 @@ All configuration is done via environment variables. The Docker stacks read them
 
 The Docker stacks need their service passwords in the `.env` beside the compose file as well: `POSTGRES_PASSWORD`, `CLICKHOUSE_PASSWORD` and `REDIS_PASSWORD` for the quick-start stack (`scripts/quickstart.sh` generates them), `DB_PASSWORD`, `CLICKHOUSE_PASSWORD` and `REDIS_PASSWORD` for `deploy/` (from `deploy/.env.production`). Compose refuses to start without them, and a template placeholder left in place is refused at boot.
 
+What Redis is for: the bundled AI service's response cache and the health probe. The ExSIEM server keeps neither its cache (`server/cacheService.ts`) nor the experimental enterprise event queue (`/api/enterprise/queue/*`) in Redis — both are in-process memory, lost on restart and not shared between nodes, and setting `REDIS_URL` does not change that. Durable ingest is the PostgreSQL queue (`INGEST_QUEUE_MODE=pg`), not Redis. The enterprise event queue is not started by the shipped server, so its enqueue endpoint answers `503` rather than accepting events nothing will process.
+
 ### `FIELD_ENCRYPTION_KEY`
 
 It anchors four things: encryption of stored federated-search API keys
@@ -128,7 +130,7 @@ INGEST_FAST_COMMIT=true   # ~7.6% faster ingest; loses up to ~0.5s of logs on an
 | `SESSION_SECRET` | — | **Required.** Random string for cookie signing |
 | `OIDC_DOMAINS` | (none) | Comma-separated domains to enable OIDC SSO (e.g., `your-domain.com`) |
 | `CLUSTER_WORKERS` | `auto` | Worker processes. `auto` (or unset) sizes from CPU cores, capped at 8 in production: each worker holds its own database pools, and an unbounded count on a high-core host exhausted PostgreSQL's `max_connections` at boot. A number sets it explicitly — bounded by what PostgreSQL can hold, not by cores. |
-| `TRUSTED_PROXY_HOPS` | `1` | Trusted reverse-proxy hops in front of the app. Decides how `req.ip` is derived, which drives per-IP rate limiting, API-key IP allowlists and the first-admin registration "must come from the local network" gate. Behind the documented nginx install leave `1`; behind N chained proxies or a cloud load balancer set N; exposed directly with no proxy set `0` — with a non-zero value and no real proxy, a client can forge `req.ip` through `X-Forwarded-For`. `install.sh` writes it explicitly per mode (`1` for standalone and manager, `0` for an ingest node); `deploy/docker-compose.yml` passes `0` and the Caddy TLS overlay `1` — see [Reverse Proxy and TLS](#reverse-proxy-and-tls). It has no bearing on the `Secure` cookie flag, which follows `X-Forwarded-Proto` on its own. |
+| `TRUSTED_PROXY_HOPS` | `1` | Trusted reverse-proxy hops in front of the app. Decides how `req.ip` is derived, which drives per-IP rate limiting, API-key IP allowlists, the tenant session IP-binding policy (on HTTP and, computed the same way from the upgrade request, on the `/ws` live feed) and the first-admin registration "must come from the local network" gate. Behind the documented nginx install leave `1`; behind N chained proxies or a cloud load balancer set N; exposed directly with no proxy set `0` — with a non-zero value and no real proxy, a client can forge `req.ip` through `X-Forwarded-For`. `install.sh` writes it explicitly per mode (`1` for standalone and manager, `0` for an ingest node); `deploy/docker-compose.yml` passes `0` and the Caddy TLS overlay `1` — see [Reverse Proxy and TLS](#reverse-proxy-and-tls). It has no bearing on the `Secure` cookie flag, which follows `X-Forwarded-Proto` on its own. |
 | `EXSIEM_ALLOW_REMOTE_REGISTRATION` | `false` | The first admin registers from the local or a private network only, so a stranger who finds a fresh install on the internet cannot claim it; a caller from a public address sees the ordinary login page. Set `true` to allow that first registration from anywhere — only for a host nobody else can reach before you do (the one-time bootstrap token printed to the server log is still required). |
 | `COOKIE_SECURE` | *(unset)* | Leave unset for a normal HTTPS deployment: in production the session cookie is automatically marked `Secure`. Set `false` only on a plain-HTTP install with no TLS terminator, and never ship a copied `.env` that still says so. |
 | `AUTH_USER_CACHE_TTL_MS` | `5000` | How long (ms) an authenticated request may reuse the user row read for the previous one instead of re-reading it, so `isAuthenticated` does not hit the database on every request. A deactivation or role change takes effect within this window; the primary deactivation control (the user PATCH handler destroys the user's sessions) stays immediate. `0` disables the cache. |
@@ -294,6 +296,12 @@ To receive on the standard syslog port 514 on Ubuntu, either:
 
 Eager flush triggers when any lane reaches **50% of max size**.
 
+**Parse/score chunking before the writer:**
+
+| Variable | Default | Description |
+|---|---|---|
+| `INGEST_PARSE_CHUNK` | `50` | Events parsed and scored per burst before the worker yields to its event loop (`setImmediate`). Applies to `/api/logs/ingest` **and** the shared ingest pipeline every other receiver uses (agents, HEC, OTLP, Beats, Fluent Bit, OCSF import, file watch). Without the yield a large batch ran entirely in the microtask queue and health checks, sessions and dashboards on that worker stalled until it finished. Larger values trade that responsiveness for slightly less scheduling overhead; a malformed value or `0` falls back to `50`, a negative one clamps to `1`. |
+
 **Scaling the batch writer for 500K+ EPS:**
 - Ensure `DB_POOL_MAX` is at least 20 (4 flush threads × 5 concurrent batches)
 - On multi-socket systems, run multiple ExSIEM instances behind a load balancer, each with its own connection pool
@@ -361,6 +369,9 @@ parses + MITRE-matches each line, and batch-writes to ClickHouse. It reads:
 | `PROCESSOR_FLUSHERS` | `2` | Concurrent ClickHouse insert goroutines. Sustained write throughput ≈ flushers × batch size ÷ insert latency (inserts wait for the durable server-side flush), so the default clears ~200K EPS against a local ClickHouse; raise this (with `PROCESSOR_BATCH_SIZE`) for 500K+ EPS targets or a remote/high-latency ClickHouse. Malformed or `< 1` clamps to 1. |
 | `KAFKA_BROKERS` | `localhost:9092` | Comma-separated broker list. |
 | `KAFKA_GROUP_ID` | `exsiem-processor` | Consumer group for the raw-logs topic. |
+| `KAFKA_REQUIRED_ACKS` | `all` | Producer acknowledgement level for the Go lane's detections and punts. `all` waits for every in-sync replica, so a broker loss cannot lose an acknowledged message; `one` (leader only) trades that for latency. |
+| `KAFKA_REPLICATION_FACTOR` | `min(3, brokers)` | Replication factor for the topics the **ExSIEM server** creates (`exsiem.raw-logs` and the rest). Larger than the cluster is clamped and logged. Existing topics are never changed automatically — one below this is reported at startup. To raise it, run `npx tsx tools/kafka-raise-replication.ts` (a plan; changes nothing), then again with `--apply` to start the partition reassignment. `min.insync.replicas` is raised by a re-run once the copy has finished, never before (that would refuse acks=all writes), and never lowered. A target larger than the cluster is refused by the tool. |
+| `KAFKA_MIN_INSYNC_REPLICAS` | replication factor − 1 (at least 1) | `min.insync.replicas` for those topics. With acks=all, a write is refused rather than kept on fewer copies. |
 | `CLICKHOUSE_URL` | `clickhouse://localhost:9000` | Native-protocol DSN. May embed `user:pass@` and `/db`, which win over the discrete vars below. |
 | `CLICKHOUSE_USER` / `CLICKHOUSE_PASSWORD` / `CLICKHOUSE_DB` | `default` / *(empty)* / `exsiem` | Auth for credential-free DSNs. |
 | `PUNT_TOPIC` | *(unset = off)* | When set, lines the firehose parsers can't claim are forwarded to this topic for the Node full-fidelity chain instead of being stored raw. |
@@ -369,8 +380,10 @@ parses + MITRE-matches each line, and batch-writes to ClickHouse. It reads:
 | `KAFKA_SASL_USERNAME` / `KAFKA_SASL_PASSWORD` / `KAFKA_SASL_MECHANISM` | *(unset)* / `scram-sha-256` | SASL for the Go lane (`plain`, `scram-sha-256`, `scram-sha-512`). Unset, the lane is unauthenticated plaintext. |
 | `KAFKA_START_OFFSET` | `earliest` | Where a consumer group with **no committed offset** starts. `earliest` processes the backlog (a first deploy, a renamed group, an outage longer than the broker's offset retention); `latest` skips it — the pre-round-five behaviour, which silently skipped everything produced before the group existed. |
 | `CLICKHOUSE_SECURE` | `false` | `true` (or `?secure=true` on `CLICKHOUSE_URL`) uses TLS for the native connection. The DSN flag used to be stripped and ignored. |
-| `PROCESSOR_SPOOL_DIR` | `.processor-spool` | Directory where a batch that exhausted its ClickHouse insert retries is written and replayed every 30 s. Kafka offsets auto-commit on a timer, so before this a ClickHouse restart lost every batch in flight. `off` disables (batches are then dropped and counted). |
+| `PROCESSOR_SPOOL_DIR` | `.processor-spool` (bare binary, relative to the working directory); `/var/lib/exsiem-processor/spool` in the container image, owned by its non-root user and declared a volume | Directory where a batch that exhausted its ClickHouse insert retries is written, fsynced, and replayed every 30 s. The processor **refuses to start** when this directory cannot be created and written (it used to run silently without a spool). `off` disables the spool. |
 | `PROCESSOR_SPOOL_MAX_MB` | `1024` | Disk cap for the spool; past it batches are dropped and `spool_dropped` in `/health` counts them. |
+
+Kafka offsets on the Go lane are committed **only after the rows up to them are durable** — inserted into ClickHouse, or fsynced to the spool. A batch that is dropped (insert failed, spool off or full) is never acknowledged, so its partition's offset stays where it is and Kafka redelivers it after a restart: delivery is at-least-once (a crash can replay rows; it cannot lose them). `/health` reports `uncommitted_dropped_rows` and `kafka_commit_errors`; a worker stops fetching while 200,000 of its messages are uncommitted. `/health`'s `writer_stalled` also fires when the very first insert never completes. The startup banner prints `CLICKHOUSE_URL` with any `user:password@` replaced by `***@`.
 | `AI_SAMPLE_RATE` | `0.05` | Fraction of logs sampled for AI classification. |
 
 ---
@@ -390,7 +403,7 @@ parses + MITRE-matches each line, and batch-writes to ClickHouse. It reads:
 | `LOCAL_AI_ENDPOINTS` | *(unset)* | Comma-separated extra endpoints local AI discovery scans besides the well-known local ports. |
 | `AI_ALLOWED_LOCAL_HOSTS` | *(unset)* | Comma-separated hostnames trusted as local AI endpoints by exact match. Only loopback literals (`localhost`, `127.x`, `::1`) are trusted on their own; a private-network AI host must be listed here or its endpoint is refused as a rebinding risk. |
 | `EXSIEM_MCP` | `on` | Whether this server answers as a [Model Context Protocol](https://modelcontextprotocol.io) server at `POST /api/mcp` for external AI clients: an ExSIEM API key as the bearer token, analysts and above, a scoped key needing `use:ai`; the AI investigator's read-only actions as tools, plus `exsiem_agent_run` (an agent on the model this tenant assigned to `agent_run`) and `exsiem_rate_run`. `off` closes the endpoint. |
-| `EXSIEM_MCP_SIDE_EFFECTS` | `off` | Whether the MCP endpoint also offers the investigator's side-effecting actions (`block_ip`, `isolate_host`, `agent_live_query`, `create_ticket`, `run_playbook`) to **admin** keys. Off, every MCP tool only reads and `exsiem_agent_run` runs read-only agents. On, each such call is resolved against the role, verified through the Agent Identity Service and recorded with signed provenance — the path an `ai_agent` playbook step takes. |
+| `EXSIEM_MCP_SIDE_EFFECTS` | `off` | Whether the MCP endpoint also offers the investigator's side-effecting actions (`block_ip`, `isolate_host`, `agent_live_query`, `create_ticket`, `run_playbook`) to **admin** keys — narrowed, for a key with an explicit scope list, to the actions its scopes cover (`respond:actions`/`manage:soar` for containment and `run_playbook`, `manage:soar` for `draft_response_playbook`, `write:offenses` for `create_ticket`, `manage:config` for `agent_live_query`; `use:ai` alone acts on nothing). Off, every MCP tool only reads and `exsiem_agent_run` runs read-only agents. On, each such call is resolved against the role, verified through the Agent Identity Service and recorded with signed provenance — the path an `ai_agent` playbook step takes. |
 
 **AI models are also configurable via the UI** (Settings → AI Models). The UI config is stored in the database and takes precedence over environment variables for model-specific settings. The endpoint shapes the console presets write all work for the Test button and for inference alike: Anthropic `https://api.anthropic.com/v1/messages` (native SDK), Google `…/v1beta/models` (mapped to Gemini's OpenAI-compatible `…/v1beta/openai/`), Ollama `http://host:11434/api/chat`, `http://host:11434` or `http://host:11434/v1` (all mean the OpenAI-compatible `/v1`), an OpenAI-compatible `…/v1` or `…/v1/chat/completions`, and an Azure deployment URL with its `api-version` query. A gateway of your own is used as written.
 
@@ -958,6 +971,16 @@ HMAC-checked, format 2 files are not), and every verify or restore of one logs
 and returns a *legacy plaintext-bearing* warning — treat an off-box copy as
 disclosed and re-take the backup under the current release.
 
+`BACKUP_DIR` holds **tenant exports**, not a deployment. The whole-deployment
+archive — every table, the cold directory, `.env` and the key files — is made by
+the root helper `exsiem-recovery`, which has no `.env` settings of its own (its
+secret is a `--key-file`/`--passphrase-file`, its output `--out`, defaulting to
+the root-only `<install dir>-backup`). What it carries from this file matters:
+`FIELD_ENCRYPTION_KEY`, `SESSION_SECRET`, `EXSIEM_COLD_MASTER_KEY(_FILE)` and the
+retired keys in `EXSIEM_COLD_MASTER_KEY_RING`; on restore every value comes from
+the archive except `DATABASE_URL`, which stays the restoring host's. See
+[DEPLOYMENT.md → Whole-deployment recovery](../DEPLOYMENT.md#whole-deployment-recovery-exsiem-recovery).
+
 ### `BACKUP_DIR` on a from-source install
 
 `install.sh` writes an explicit `BACKUP_DIR` into `.env` (`<install dir>-backups`, e.g. `/opt/exsiem-backups`) and creates it owned by the service user, and `deploy/docker-compose.yml` mounts the `app_backups` volume there (the image creates the directory for uid 1001, so a fresh volume inherits it). A **from-source** deployment does neither, so the default path exists only as root-owned territory (or not at all) and the first backup fails its write preflight with `EACCES`.
@@ -1098,6 +1121,7 @@ at the top of each window) rather than rolling per key.
 | `TENANT_DEFAULT_QUOTA` | `10000` | Requests per minute for a tenant whose `api_quota_per_minute` is `NULL` — the fair-share limit between tenants that share one server, so a noisy tenant cannot degrade the others. **Not applied on a single-organisation install** (deployment shape `single_org`, or a lone tenant with no shape chosen): with one tenant there is nobody to be fair to, and the per-user, per-IP and per-API-key limits remain in force. Set a tenant's own column to `0` for unlimited (trusted internal tenants). Was `1000`, which [BENCHMARKS.md](../BENCHMARKS.md) measured as capping a single SOC at ~40 active analysts. |
 | `SCIM_RATE_LIMIT_PER_MIN` | `300` | Requests per minute one SCIM token may make (fleet-wide, through the same cluster limiter store as every other HTTP limit; floor 10). A second bucket of 5× this applies per source address, so a flood of invented tokens is bounded too. Over either limit → `429` with a SCIM error body. |
 | `TENANT_QUOTA_SHAPE_TTL_MS` | `300000` | How long `TENANT_DEFAULT_QUOTA`'s single-organisation exemption caches its "is this a single-org deployment?" check before re-reading it. A read error keeps the cached answer in force (fails closed on the side of the quota staying applied) rather than silently exempting every tenant. |
+| `TENANT_HIERARCHY_CROSS_NODE` | `on` | Each worker caches the tenant hierarchy (which parent may act in which child, and with what access) and LISTENs on PostgreSQL for changes, so a link downgraded or removed on one node stops granting access on every node at once (migrations/0045 adds the notifying trigger). While a worker cannot listen it re-reads the hierarchy for every decision instead of trusting its cache. `off` drops back to per-node invalidation plus a 30-second cache — only correct for a deployment that is a single node. |
 
 Tokens are minted per tenant by a tenant admin (`POST /api/scim/tokens`, see [API.md](API.md#scim-provisioning-tokens)) and carry a **provisionable ceiling** (`maxRole`, default `analyst`, never above `admin`): a role the IdP asks for above the ceiling is clamped down to it and audited, `superadmin` is refused, and a token cannot modify an existing user above its ceiling. `DELETE` through SCIM deactivates — it never removes the row — and ends the user's live sessions. Setup for Okta and Entra ID, and the attribute contract, are in [USER_MANAGEMENT_GUIDE.md](USER_MANAGEMENT_GUIDE.md#scim-provisioning-okta--entra-id).
 
@@ -1139,6 +1163,7 @@ proxy, and how".
 | `NO_PROXY` | unset | Hosts reached directly: exact host, `.suffix` or bare suffix (`corp.example` matches `siem.corp.example`, never `notcorp.example`), `host:port`, `*`. Put loopback and cluster peers here. |
 | `EXSIEM_PROXY` | unset | Beats the environment for every target; a bare `host:port` is accepted. For a service started with no environment to speak of. |
 | `EXSIEM_OFFLINE` | `false` | Air-gapped: threat-intel polling, the update check and the licence registration ping stop trying and say so, rather than failing every cycle. |
+| `EXSIEM_NETWORK_OFFLINE` | unset | Written `true` by `install.sh --offline`. The lifecycle helpers then make no network call: `exsiem-update` requires `--source` (no git clone), npm installs only from its local cache, the agent `.exe` build, apt and the MSI download are skipped, and `exsiem-rollback` restores from its local archive only; the build's world-atlas step never downloads. Separate from `EXSIEM_OFFLINE`, which only stops the product's own phone-home. Delete the line to allow network use again. A re-run of the installer keeps every setting it does not manage — this one included. |
 | `EXSIEM_EGRESS_MODULE_PATH` | unset | Where the proxy module lives, if not `agent/exsiem-proxy.js` beside the server. The server reuses the agent's module; a deployment that ships `dist/` without `agent/` boots and runs **direct**, and the boot line says `Egress: DIRECT although a proxy is configured — …`. Both Dockerfiles ship `agent/`. |
 
 Three things are worth knowing:
@@ -1487,16 +1512,42 @@ cold-tier check exists because an unusable path otherwise surfaces as `EACCES`
 inside a scheduled lifecycle run, days after go-live, on the job whose whole
 purpose is moving data off the hot tier.
 
-**Local storage buckets** (Storage Settings → Add Bucket → Local) live under
-`COLD_STORAGE_PATH` too, unless you type a directory: a blank one becomes
-`$COLD_STORAGE_PATH/buckets/<bucket name>` (`-2`, `-3`… if that name is taken —
-two buckets never share a directory). Saving writes a probe file there first,
-and a directory the service cannot use is refused with the reason. On an
-install made by `install.sh` the service runs under systemd with
-`ProtectSystem=strict`, so a directory you type must be under `/var/lib/exsiem`,
-`/var/log/exsiem` or the install directory — or be added to `ReadWritePaths` in
-`exsiem.service`. System directories (`/etc`, `/usr`, `/tmp`, …) are refused
-whatever the permissions.
+**Local storage buckets** (Storage Settings → Add Bucket → Local) live in the
+tenant's own storage area, `$COLD_STORAGE_PATH/tenants/<tenant id>`. A blank
+directory becomes `$COLD_STORAGE_PATH/tenants/<tenant id>/<bucket name>`
+(`-2`, `-3`… if that name is taken — two buckets never share a directory). A
+directory you type must lie **inside that area**: on a shared (MSSP) server the
+directory is not one tenant's to choose, so another tenant's directory, the rest
+of the cold-storage root, any other path on the host, a path with `..`, and a
+symbolic link inside the area that leads out of it are all refused with `400`.
+This holds for superadmins too — to put local buckets on another disk, move the
+whole cold-storage root there (`COLD_STORAGE_PATH`, and `ReadWritePaths` in
+`exsiem.service` on an install made by `install.sh`, whose service runs under
+systemd with `ProtectSystem=strict`). Saving writes a probe file there first,
+and a directory the service cannot use is refused with the reason. System
+directories (`/etc`, `/usr`, `/tmp`, …) are refused whatever the permissions.
+
+The same rule is applied every time a local bucket is **used**, so a bucket
+saved before it existed — including one made with a blank directory, which used
+to become `$COLD_STORAGE_PATH/buckets/<bucket name>` — or restored from a dump,
+that points outside its tenant's area is never written to, read from or deleted
+in. What you see: Storage Settings shows the bucket as failed with the reason,
+and **Test** reports it without touching the directory; the tiering job logs
+`Local storage bucket "<name>" points at <dir>, which is not inside its tenant's
+storage area …` and leaves the rows it could not export on the hot tier; a
+search over cold data skips that bucket's objects and is marked partial. To
+bring such a bucket back, move its directory into the area and point the bucket
+at the new location — move first, then edit, because saving probes the
+directory:
+
+```bash
+sudo -u exsiem mkdir -p /var/lib/exsiem/cold/tenants/<tenant id>
+sudo mv /var/lib/exsiem/cold/buckets/<bucket dir> /var/lib/exsiem/cold/tenants/<tenant id>/
+# then Storage Settings → edit the bucket → Directory: /var/lib/exsiem/cold/tenants/<tenant id>/<bucket dir>
+```
+
+Nothing is moved automatically: which tenant a directory belongs to is exactly
+the question the old rule never asked, so ExSIEM does not guess.
 
 ## Request Filtering
 
@@ -1593,6 +1644,7 @@ keys (see [Required Variables](#required-variables)).
 |---|---|---|
 | `EXSIEM_COLD_MASTER_KEY` | *(unset)* | The 64-hex-character master key, given inline. |
 | `EXSIEM_COLD_MASTER_KEY_FILE` | *(unset)* | A file holding the key instead, read once at boot (`/etc/exsiem/cold-master.key`). |
+| `EXSIEM_COLD_MASTER_KEY_RING` | *(unset)* | Retired keys after a rotation, as JSON `{"<keyId>":"<64 hex>", …}`: objects written under an older key stay readable (the reader tries the primary, then each of these). Losing an entry loses every object written under it — `exsiem-recovery` carries this value with `.env` and its restore decrypts every local cold object to prove the ring is complete. |
 
 ## Dashboard Rollups
 
@@ -1694,6 +1746,11 @@ Two details worth knowing:
   server, not with the proxy. Server verification, a pinned CA, a pinned
   fingerprint and client certificates all behave exactly as on a direct
   connection — the proxy is a pipe, not a party.
+- **An `https://` proxy is spoken to over TLS** — for an `http://` server too,
+  on port 443 unless the URL names another — so the request and the proxy's
+  credentials never cross the network in cleartext. Only `http://` and
+  `https://` proxy URLs are accepted; anything else (`socks5://…`) is refused
+  before any credential is attached.
 - **The setting is written into `agent-config.json` when the agent is
   installed.** A systemd unit or a Windows scheduled task starts with almost no
   environment, so an agent that only read `HTTPS_PROXY` at run time would work
@@ -2801,7 +2858,12 @@ certificate**: the repository secrets `MSI_SIGNING_PFX_BASE64` (the certificate
 and key as a base64-encoded PKCS#12) and `MSI_SIGNING_PFX_PASSWORD`, plus the
 repository variable `MSI_SIGNING_SUBJECT` — the exact signer subject the build
 must find on the result, or it fails (`.github/workflows/agent-msi.yml` explains
-each, and why no throwaway certificate is generated).
+each, and why no throwaway certificate is generated). They must be **repository
+(or organisation) secrets**: `release.yml` forwards exactly those two to the MSI
+workflow it calls (a called workflow sees no secret it is not passed), and the
+build job names no deployment environment, so secrets scoped to the `release`
+environment are not visible to it. Before 2.1402.0 nothing forwarded them, so an
+automatic release could never sign and published no MSI (audit RG-01).
 
 Since 2.1339.0 (audit M-07) those three are **required to publish an MSI at
 all**. A push or pull-request build with no certificate is still built, verified
@@ -2860,6 +2922,22 @@ the release later is not published until it is named there; release notes are
 not copied, since a CHANGELOG entry can describe a fix in detail before servers
 have it), writes `latest.json`, and marks the release *latest* only when it is the
 highest version there.
+
+`latest.json` is written only when the release carries the **complete signed
+add-on bundle** — every `exsiem-ktel-*` sidecar listed in and matching
+`SHA256SUMS`, both cosign signature pairs, no empty file. Otherwise the publish
+job fails and nothing reaches the public repository. The signed MSI is the one
+optional file (it exists only once MSI signing is configured); its absence is
+stated in the run summary.
+
+**A release missing assets.** The release is cut first and its assets are
+attached afterwards, so a failed signing or upload step can leave a published
+release without them. Later automatic runs do not rebuild (that would retry on
+every push) but warn, naming what is missing. To repair it, run **Actions →
+Release → Run workflow** from `main`: it rebuilds the assets from the commit the
+existing tag already points at (never re-tagging), re-proves that commit's
+provenance, attaches them, and re-runs this publish. Every asset is built from
+exactly that commit and refused at upload if it was not (audit RG-02).
 
 **Setup — once, by the repository owner.** The workflow writes to the public
 repository with its own token, never with the private repository's:

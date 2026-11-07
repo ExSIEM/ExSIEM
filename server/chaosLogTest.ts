@@ -200,7 +200,7 @@ const HORRIBLE: HorribleEntry[] = [
     payload: [{ message: "bad unicode � here (was lone surrogate)", level: "warn" }] },
 
   { label: "message: RTL override + bidi spoofing",
-    payload: [{ message: "‮reverse text attack‬", level: "error", source: "bidi-attack" }] },
+    payload: [{ message: "\u202Ereverse text attack\u202C", level: "error", source: "bidi-attack" }] },
 
   { label: "message: ANSI escape codes",
     payload: [{ message: "\x1B[31;1mRED ALERT\x1B[0m system compromised", level: "error" }] },

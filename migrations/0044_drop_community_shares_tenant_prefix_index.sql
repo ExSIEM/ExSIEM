@@ -1,0 +1,31 @@
+-- Drop idx_community_shares_tenant (EXSIEM-110-R08, audit 110 index group 2 of 2).
+--
+--   community_shares  idx_community_shares_tenant    (tenant_id)
+--                     ⊂ idx_community_shares_received (tenant_id, is_received)
+--
+-- Same access method, no predicate on either, and the wider index adds one
+-- boolean — the two are the same size (728 kB each on a 100 000-row fixture).
+-- Validated with EXPLAIN before removal, against PostgreSQL 16 on that fixture
+-- (50 tenants, both indexes and the table's unique arbiter present, ANALYZEd),
+-- for every tenant-scoped statement the product runs on this table
+-- (server/communityRoutes.ts, server/communityThreatNetwork.ts): the feed page
+-- (ORDER BY community_latest_seen), the feed count, the received-stats
+-- aggregates and the contributed page. The planner chose
+-- idx_community_shares_received for every one of them WITH the narrow index
+-- present — it was used by no plan — and the plans and their estimated costs
+-- were identical with it dropped. It was still written on every INSERT.
+--
+-- Its runtime CREATE in server/communityThreatNetwork.ts leaves in the same
+-- change; server/dbOptimize.ts already drops it at boot, which with the CREATE
+-- still in place was a drop/re-create on every start. This file is the
+-- ledgered upgrade path for installs that already have it.
+--
+-- The other group the audit named — cases.idx_cases_tenant ⊂
+-- idx_cases_tenant_triage — is deliberately NOT dropped: the same EXPLAIN pass
+-- showed the planner choosing the narrow index for the case stats, total and
+-- queue-page statements (it is 1.4 MB against the composite's 8.6 MB), so it
+-- is not unused, and the timing difference was inside this host's noise.
+--
+-- CONCURRENTLY so no writer waits (see migrations/README.md); IF EXISTS so a
+-- second pass, or an install that never had it, is a no-op.
+DROP INDEX CONCURRENTLY IF EXISTS idx_community_shares_tenant;

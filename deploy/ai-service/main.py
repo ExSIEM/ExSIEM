@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-SecureWatch Intelligence - AI Service
+ExSIEM AI Service
 Separate microservice for AI model inference and threat analysis
 """
 
@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 # Initialize FastAPI app
 app = FastAPI(
-    title="SecureWatch AI Service",
+    title="ExSIEM AI Service",
     description="AI model inference service for threat analysis",
     version="1.0.0"
 )
@@ -456,7 +456,7 @@ async def health_check():
     return {
         "status": "healthy",
         "timestamp": time.time(),
-        "service": "SecureWatch AI Service",
+        "service": "ExSIEM AI Service",
         "uptime_seconds": round(time.time() - _PROCESS_STARTED_AT, 3),
     }
 

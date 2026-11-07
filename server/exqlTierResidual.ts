@@ -46,6 +46,10 @@ export interface TierDocumentStats {
   refusedUnevaluated?: number;
   /** …and those fields. */
   unevaluatedFields?: Set<string>;
+  /** Rows an AND predicate refused because the row does not carry what it reads (Q01/Q02). */
+  refusedAndUnevaluated?: number;
+  /** …and those fields. */
+  andUnevaluatedFields?: Set<string>;
 }
 
 /**
@@ -94,6 +98,11 @@ export function noteDocumentRefusals(plan: ExQLResult["plan"] | undefined, stats
     plan.reason += `; ${rows(stats.refusedNoDocument)} carried no normalized document and could not be evaluated against ${fields} — not in the result (rows written before the document reached this tier, or by a writer that produces none)`;
     plan.incomplete = true;
   }
+  if ((stats.refusedAndUnevaluated ?? 0) > 0) {
+    const fields = [...(stats.andUnevaluatedFields ?? [])].join(", ");
+    plan.reason += `; ${rows(stats.refusedAndUnevaluated!)} could not be evaluated against ${fields} (the tier returned no value or document for it) — not in the result`;
+    plan.incomplete = true;
+  }
   if ((stats.refusedUnevaluated ?? 0) > 0) {
     const fields = [...(stats.unevaluatedFields ?? [])].join(", ");
     plan.reason += `; ${rows(stats.refusedUnevaluated!)} matched no alternative of a \`where … OR …\` this tier can evaluate and could not be evaluated against ${fields} (not carried on historical-tier rows) — not in the result`;
@@ -109,14 +118,16 @@ export const WHERE_OR_RESIDUAL = "_where_or";
 /**
  * One `| where … OR …` pipe as a residual filter. `prepareLeg` is the hot
  * tier's reading of a leg — normalized, or null for a leg its SQL leaves out
- * (IOC fields, computed fields: the pipes apply those). A group left with no
- * leg is left out as the SQL leaves it out; with no group left there is no
- * condition at all.
+ * (IOC fields, computed fields: the pipes apply those).
+ *
+ * Q05: one such leg makes the whole OR the pipes' to decide — no residual
+ * condition at all, as the hot SQL now pushes none. Dropping only that leg
+ * (and the group it emptied) narrowed the historical rows before the computed
+ * value existed: `eval m=1 | where m=1 OR port=22` kept port-22 rows only.
  */
 export function whereOrResidual<F extends TierFilter>(orGroups: F[][], prepareLeg: (f: F) => F | null): F {
-  const groups = orGroups
-    .map(g => g.map(prepareLeg).filter((f): f is F => f != null))
-    .filter(g => g.length > 0);
+  const prepared = orGroups.map(g => g.map(prepareLeg));
+  const groups = prepared.some(g => g.some(f => f == null)) ? [] : (prepared as F[][]).filter(g => g.length > 0);
   return { field: WHERE_OR_RESIDUAL, operator: "=", value: "", orGroups: groups } as TierFilter as F;
 }
 
@@ -162,6 +173,19 @@ export function countUndecidedRow(stats: TierDocumentStats | undefined, row: any
   stats.refusedUnevaluated = (stats.refusedUnevaluated ?? 0) + 1;
   stats.unevaluatedFields ??= new Set();
   for (const f of fields) stats.unevaluatedFields.add(f);
+}
+
+/**
+ * A row an AND residual could not decide — a raw-record or custom-label
+ * predicate on a row the tier returned without that document, a column the
+ * tier does not store. Counted so the plan says the answer is incomplete;
+ * passing such a row (the old behaviour) made the filter silently not filter.
+ */
+export function countUnevaluatedRow(stats: TierDocumentStats | undefined, fields: string[]): void {
+  if (!stats) return;
+  stats.refusedAndUnevaluated = (stats.refusedAndUnevaluated ?? 0) + 1;
+  stats.andUnevaluatedFields ??= new Set();
+  for (const f of fields) stats.andUnevaluatedFields.add(f);
 }
 
 // ── A cold-archive read that failed or stopped short (EXSIEM-109-010) ───────
@@ -217,4 +241,29 @@ export function noteColdReadShortfall(plan: QueryPlan | undefined, cold: ColdRea
   plan.totalCountIsLowerBound = true;
   if (residualDropped) plan.incomplete = true;
   plan.reason += `; the cold read filled its row limit${residualDropped ? " and filters it cannot evaluate then dropped rows of it in memory — matching rows past the limit are missing" : ""} — totalCount is a LOWER BOUND, not the number of matches`;
+}
+
+// ── Aggregates and timecharts carry the same receipt (Q19) ──────────────────
+
+/**
+ * An aggregate or timechart answered by PostgreSQL alone over a range that
+ * reaches past the warm boundary, or whose count is a floor, used to return
+ * only a text warning and NO plan — so the structured receipt
+ * (shared/searchCompleteness.ts) read "nothing to report" beside a total that
+ * undercounts. The plan is now built from the same facts the warning states.
+ */
+export function aggregateReceipt<R extends { plan?: QueryPlan; countIsLowerBound?: boolean; warnings?: string[] }>(res: R, coverageWarning: string | null): R {
+  if (res.plan) return res;
+  const coverage = coverageWarning && (res.warnings ?? []).includes(coverageWarning) ? coverageWarning : null;
+  if (!coverage && !res.countIsLowerBound) return res;
+  return {
+    ...res,
+    plan: {
+      tiers: ["hot_warm"],
+      reason: coverage ?? "the aggregate count is a lower bound (its read budget or match cap was reached)",
+      perTier: [],
+      ...(coverage ? { incomplete: true } : {}),
+      ...(res.countIsLowerBound ? { totalCountIsLowerBound: true } : {}),
+    } as QueryPlan,
+  };
 }

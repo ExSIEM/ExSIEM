@@ -86,8 +86,9 @@ console.log("\n=== the prerequisite is stated, not discovered ===");
   const { tmpdir } = await import("node:os");
   const outside = mkdtempSync(join(tmpdir(), "comment-scan-nogit-"));
   try {
-    mkdirSync(join(outside, "tools"), { recursive: true });
-    for (const f of ["comment-only-assertions.mjs", "strip-comments.mjs"]) {
+    mkdirSync(join(outside, "tools", "lib"), { recursive: true });
+    // lib/memory-headroom.mjs: the tool sizes its run pool with it (imported at load).
+    for (const f of ["comment-only-assertions.mjs", "strip-comments.mjs", "lib/memory-headroom.mjs"]) {
       copyFileSync(join(ROOT, "tools", f), join(outside, "tools", f));
     }
     // node_modules, because the tool imports esbuild at module load — before it

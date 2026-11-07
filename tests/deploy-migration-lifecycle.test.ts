@@ -87,7 +87,7 @@ const drizzleConfig = readFileSync(join(root, "drizzle.config.ts"), "utf8");
 const filterEntries = new Set([...drizzleConfig.matchAll(/^\s*"([a-z_]+)",?\s*$/gm)].map(m => m[1]));
 const declaredPg = new Set([...readFileSync(join(root, "shared/schema.ts"), "utf8").matchAll(/pgTable\(\s*"([a-z_]+)"/g)].map(m => m[1]));
 const NOISE = new Set(["above", "and", "at", "calls", "can", "is", "silently"]);
-const bootCreated = new Set<string>(["schema_migrations"]); // tools/apply-sql-migrations.cjs
+const bootCreated = new Set<string>(["schema_migrations", "schema_index_debt"]); // tools/apply-sql-migrations.cjs, tools/db-push.cjs (OPS-02 index debt)
 const interpolated: string[] = [];
 function walk(dir: string): string[] {
   return readdirSync(dir).flatMap(f => {
@@ -148,8 +148,12 @@ for (const s of ["db:push", "db:migrate", "db:push:force"]) {
 
 console.log("install.sh: fresh installs fail on migration errors; updates migrate un-silenced");
 const install = readFileSync(join(root, "install.sh"), "utf8");
-ok(/die "\$\{_mig_failed\} migration file\(s\) failed/.test(install),
-  "fresh install DIES when a supplemental migration fails (no more schema-drift-by-warning)");
+// INS-15: supplemental SQL runs once, inside tools/db-push.cjs (ledger + chain
+// lock), whose failure already exits the install; the raw replay loop is gone.
+ok(/node "\$INSTALL_DIR\/tools\/db-push\.cjs" --force[\s\S]{0,400}?\|\| _dk_rc=\$\?/.test(install)
+    && /if \[\[ \$_dk_rc -ne 0 \]\]; then[\s\S]{0,2500}?exit 1/.test(install)
+    && !/psql "\$db_url" -v ON_ERROR_STOP=1 -f "\$sql_file"/.test(install),
+  "fresh install DIES when the ledger-aware migration chain fails, and never replays SQL outside it");
 ok(/npm run db:migrate/.test(install) && !/npx drizzle-kit push 2>\/dev\/null/.test(install),
   "update helper runs npm run db:migrate with visible output (raw silenced drizzle-kit push is gone)");
 

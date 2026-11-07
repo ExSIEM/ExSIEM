@@ -42,6 +42,11 @@ process.env.EXSIEM_OFFLINE ||= "true";
 const HAS_DB = !!process.env.DATABASE_URL;
 process.env.DATABASE_URL ||= "postgres://unused:unused@127.0.0.1:1/unused";
 
+// The server pins the process to UTC before anything reads a clock (server/
+// bootTimezone.ts); this gate runs the engine directly, so it pins the same
+// way — otherwise, on a host with a local TZ, the fixture's JS-Date timestamps
+// and the `last 1h` bound land on different clocks and every row falls outside.
+await import("../server/bootTimezone");
 import { randomUUID } from "crypto";
 
 let passed = 0, failed = 0, skipped = 0;

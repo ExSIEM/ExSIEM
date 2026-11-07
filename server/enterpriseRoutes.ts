@@ -81,11 +81,25 @@ router.post('/queue/enqueue', requireAdmin, async (req, res) => {
     
     const result = eventQueue.enqueueBatch(queuedEvents);
     
+    // OPS-24: this queue is experimental and memory-only, and nothing in the
+    // shipped server starts it. Events no running processor handles are
+    // refused rather than reported as queued.
+    if (result.inactive > 0 && result.success === 0) {
+      return res.status(503).json({
+        success: false,
+        error: "The enterprise event queue is not active (no running processor for these event types). It is experimental and memory-only; ingest logs through the normal ingest endpoints.",
+        queued: 0,
+        failed: result.failed,
+        inactive: result.inactive,
+      });
+    }
     return res.json({
-      success: true,
+      success: result.failed === 0,
       queued: result.success,
       failed: result.failed,
-      backPressure: result.backPressure
+      inactive: result.inactive,
+      backPressure: result.backPressure,
+      durability: 'memory-only'
     });
   } catch (error: any) {
     entLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -117,8 +131,9 @@ router.post('/queue/dead-letter/retry', requireAdmin, async (req, res) => {
     if (eventIds !== undefined && (!Array.isArray(eventIds) || eventIds.some(id => typeof id !== 'string'))) {
       return res.status(400).json({ error: 'eventIds must be an array of strings' });
     }
-    const retried = eventQueue.retryDeadLetter(eventIds, scopeTenant(req));
-    return res.json({ success: true, retried });
+    const r = eventQueue.retryDeadLetter(eventIds, scopeTenant(req));
+    // OPS-05: only admitted events left the dead-letter queue; refused ones stay.
+    return res.json({ success: r.refused === 0, retried: r.retried, refused: r.refused, notFound: r.notFound, refusedIds: r.refusedIds });
   } catch (error: any) {
     entLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: "Internal server error" });

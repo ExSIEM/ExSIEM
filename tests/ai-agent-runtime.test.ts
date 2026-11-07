@@ -200,8 +200,8 @@ async function main() {
   const s1 = await steps.runAiAgentStep({ ...ctxBase, playbookRequiresApproval: false }, { goal: "Work {{triggerData.title}}", tools: "all", grant: ["create_ticket", "block_ip"] }, { runAgent: fakeRun });
   ok(captured[0].spec.grantedActions.length === 0 && s1.refusedGrants.length === 2 && /must require approval/.test(s1.refusedGrants[0].reason), "no approval gate: every grant is refused with the reason, and the agent runs read-only");
   ok(captured[0].principal.role === null && captured[0].principal.source === "playbook", "…as a principal with no role to bound grants by");
-  const s2 = await steps.runAiAgentStep({ ...ctxBase, playbookRequiresApproval: true }, { goal: "Work it", tools: "all", grant: ["create_ticket", "block_ip"], maxSteps: 3 }, { runAgent: fakeRun });
-  ok(captured[1].spec.grantedActions.join() === "create_ticket,block_ip" && captured[1].principal.role === "admin" && s2.refusedGrants.length === 0, "approval-gated: the grants pass through, resolved as an administrator's (the approver signed off)");
+  const s2 = await steps.runAiAgentStep({ ...ctxBase, playbookRequiresApproval: true, approval: { approvedBy: "u-approver", role: "admin", approvedAt: null } }, { goal: "Work it", tools: "all", grant: ["create_ticket", "block_ip"], maxSteps: 3 }, { runAgent: fakeRun });
+  ok(captured[1].spec.grantedActions.join() === "create_ticket,block_ip" && captured[1].principal.role === "admin" && captured[1].principal.userId === "u-approver" && s2.refusedGrants.length === 0, "approval-gated and approved: the grants pass through, bounded by the APPROVER's own role and attributed to the approver (DET-02)");
   ok(captured[1].spec.situation.trigger.sourceIp === "203.0.113.9" && captured[1].spec.offenseId === "off-1" && captured[1].spec.limits.maxSteps === 3, "…with the trigger as the situation, the offense scoped, and the limits carried");
   const s3 = await steps.runAiAgentStep({ ...ctxBase }, { grant: "create_ticket, bogus_power" }, { runAgent: fakeRun });
   ok(/Investigate offense "SSH brute force"/.test(s3.goal) && s3.configWarnings.some((w) => /no goal/.test(w)) && s3.configWarnings.some((w) => /bogus_power/.test(w)), "a missing goal falls back to investigating the trigger, and an unknown capability is warned about");
@@ -211,7 +211,7 @@ async function main() {
   section("5. wired in everywhere a step, a task type and a route have to exist");
   const eng = read("server/soarEngine.ts");
   ok(/^ {6}case "ai_agent": \{/m.test(eng) && /context\.agent = output;/.test(eng), "the engine's executor has the case and exposes the result as `agent`");
-  ok(/playbookRequiresApproval: !!\(playbook as any\)\.requiresApproval,/.test(eng) && /"playbookRequiresApproval", "__proto__"/.test(eng), "the engine tells the step whether the playbook is approval-gated, through a protected context key");
+  ok(/playbookRequiresApproval: !!\(playbook as any\)\.requiresApproval,/.test(eng) && /"playbookRequiresApproval", "approval", "actor", "__proto__"/.test(eng), "the engine tells the step whether the playbook is approval-gated, through a protected context key");
   ok(/isActionAllowed\(step\.actionType, persistedPolicy, step\.actionConfig\)/.test(eng), "the execution-policy gate judges an agent step by what it was granted");
   ok(surface.surfaceOf("ai_agent", { grant: ["create_ticket"] }) === "local" && surface.surfaceOf("ai_agent", { grant: ["block_ip"] }) === "containment" && surface.surfaceOf("ai_agent", { grant: "run_playbook" }) === "containment" && surface.surfaceOf("ai_agent") === "local",
     "an agent step's surface is local read-only or with ticket grants, containment with a grant that can reach the estate");

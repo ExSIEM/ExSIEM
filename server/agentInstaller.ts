@@ -46,6 +46,19 @@ export const AGENT_VERSION = "1.29.7";
 // graph from agent/exsiem-agent.js and fails if it is not exactly this set, so
 // adding a collector without shipping it can no longer reach a release.
 export const RUNTIME_JS = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-schedule.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js", "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js", "exsiem-identity.js", "exsiem-winlog.js", "exsiem-oslog.js", "exsiem-budget.js", "exsiem-fimwatch.js", "exsiem-usbmon.js", "exsiem-decoy.js", "exsiem-fwmon.js", "exsiem-kmod.js", "exsiem-dnsmon.js", "exsiem-cryptomine.js", "exsiem-ktelemetry.js", "exsiem-ktelfetch.js", "exsiem-aiclient.js", "exsiem-multiline.js", "exsiem-otlp.js", "exsiem-proxy.js", "exsiem-watchdog.js", "exsiem-files.js", "exsiem-persist-remove.js", "exsiem-agent-collect.js", "exsiem-keypin.js", "exsiem-winsys.js"];
+
+/**
+ * The stable bootstrap the service manager runs (agent/exsiem-boot.js). It
+ * counts a boot under an armed upgrade marker BEFORE the runtime loads and
+ * restores the backup when the upgraded runtime cannot even load — the case the
+ * runtime's own guard (exsiem-selfupdate.js onStartup) never reaches (2.1402.0
+ * audit AGT-07). Installed beside RUNTIME_JS by every installer, but NOT in
+ * RUNTIME_JS: the signed self-upgrade manifest is built from RUNTIME_JS, and an
+ * upgrade must never be able to replace the code that rolls it back.
+ */
+export const BOOTSTRAP_JS = "exsiem-boot.js";
+/** Every .js file an installer puts in the install dir: the bootstrap and the runtime. */
+export const INSTALLED_JS: readonly string[] = [BOOTSTRAP_JS, ...RUNTIME_JS];
 // Three Windows variants, in the order the Agents page offers them:
 //
 //   "windows-exe"  ExSIEMAgent.exe — the default. One self-contained file this
@@ -415,14 +428,79 @@ finish_trust() {
 }
 
 /**
+ * Shell helpers for the privileged Unix installers: decide whether a Node
+ * binary may be RUN as root, without running it first (2.1402.0 audit
+ * AGT-13), and hash a file with whatever SHA-256 tool the host has (AGT-14).
+ *
+ * The old order was `node -v` (the PATH node, executed as root) and only then
+ * an ownership check — of the final file alone, never of the directories
+ * above it, so a root-owned binary in a user-writable directory (or reached
+ * through a link in one) passed. Now the PATH candidate is resolved link by
+ * link without executing anything; every hop's directory, up to /, and the
+ * final file must be root-owned and not group/world-writable; only then is it
+ * executed for its version.
+ */
+function shTrustHelpers(): string {
+  return `# Every hop of a symlink chain, the path itself first and the final file last.
+# Nothing is executed. Fails on a relative path, a loop, or a final non-file.
+resolve_chain() {
+  local f="$1" n=0 l
+  case "$f" in /*) ;; *) return 1 ;; esac
+  printf '%s\\n' "$f"
+  while [ -L "$f" ]; do
+    n=$((n + 1)); [ "$n" -le 40 ] || return 1
+    l=$(readlink "$f") || return 1
+    case "$l" in /*) f="$l" ;; *) f="$(dirname "$f")/$l" ;; esac
+    printf '%s\\n' "$f"
+  done
+  [ -f "$f" ]
+}
+# Owned by root and neither group- nor world-writable (no -L: a link's own
+# entry is judged by its directory, the file it names by itself).
+root_only() {
+  local f="$1" owner perm
+  owner=$(stat -c %U "$f" 2>/dev/null || stat -f %Su "$f" 2>/dev/null) || return 1
+  perm=$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f" 2>/dev/null) || return 1
+  [ "$owner" = "root" ] || return 1
+  [ $(( 8#$perm & 8#022 )) -eq 0 ] || return 1
+}
+# A directory and every directory above it, up to /, are root's alone.
+dir_chain_root_only() {
+  local d="$1"
+  while :; do
+    root_only "$d" || return 1
+    [ "$d" = "/" ] && return 0
+    d=$(dirname "$d")
+  done
+}
+# May this binary be run as root? Decided WITHOUT running it.
+node_is_trusted() {
+  local hops
+  hops=$(resolve_chain "$1") || return 1
+  printf '%s\\n' "$hops" | while IFS= read -r hop; do
+    dir_chain_root_only "$(dirname "$hop")" || exit 1
+  done || return 1
+  root_only "$(printf '%s\\n' "$hops" | tail -n 1)"
+}
+# SHA-256 of a file with whichever tool this host has; fails when it has none.
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}'
+  elif command -v openssl >/dev/null 2>&1; then openssl dgst -sha256 -r "$1" | awk '{print $1}'
+  else return 1; fi
+}
+have_sha256() { command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || command -v openssl >/dev/null 2>&1; }`;
+}
+
+/**
  * Download the agent's runtime from the server, explaining a refused
  * certificate instead of leaving curl's own message as the last line.
  */
 function shDownloadRuntime(): string {
   // Each file is named as it is fetched: this is the stretch that used to be
   // silent, and the one an operator most wants to see moving.
-  return `RUNTIME_N=${RUNTIME_JS.length}; RUNTIME_I=0
-for f in ${RUNTIME_JS.join(" ")}; do
+  return `RUNTIME_N=${INSTALLED_JS.length}; RUNTIME_I=0
+for f in ${INSTALLED_JS.join(" ")}; do
   RUNTIME_I=$((RUNTIME_I + 1))
   note "[$RUNTIME_I/$RUNTIME_N] $f"
   rc=0; DL "$EXSIEM_URL/downloads/agent/$f" "$INSTALL_DIR/$f" || rc=$?
@@ -438,7 +516,7 @@ done
 note "[policy] ${RUNTIME_POLICY}"
 DL "$EXSIEM_URL/downloads/agent/${RUNTIME_POLICY}" "$INSTALL_DIR/${RUNTIME_POLICY}" \\
   || note "  (not on this server — configuration assessment runs without a baseline policy)"
-note "all ${RUNTIME_JS.length} files in $INSTALL_DIR"`;
+note "all ${INSTALLED_JS.length} files in $INSTALL_DIR"`;
 }
 
 /** Thrown by generateInstaller("windows") when no MSI can be produced. Carries
@@ -728,30 +806,23 @@ step "Node.js runtime"
 # official prebuilt Node from nodejs.org into the agent dir and use that — the
 # operator no longer has to install Node by hand.
 NODE_BIN=""
-# True when the resolved binary is owned by root and not group/world-writable
-# (stat -L follows the symlink chain; GNU and BSD spellings both tried).
-node_is_root_owned() {
-  local f="$1" owner perm
-  owner=$(stat -L -c %U "$f" 2>/dev/null || stat -L -f %Su "$f" 2>/dev/null) || return 1
-  perm=$(stat -L -c %a "$f" 2>/dev/null || stat -L -f %Lp "$f" 2>/dev/null) || return 1
-  [ "$owner" = "root" ] || return 1
-  [ $(( 8#$perm & 8#022 )) -eq 0 ] || return 1
-  return 0
-}
+${shTrustHelpers()}
 ensure_node() {
-  if command -v node >/dev/null 2>&1; then
-    local major
-    major=$(node -v 2>/dev/null | sed 's/v//' | cut -d. -f1)
-    if [ "\${major:-0}" -ge 18 ]; then
-      # Only adopt a PATH node that root controls. This binary runs as root in
-      # the service; nvm/volta/Homebrew installs live in a user-writable
-      # directory, so adopting one let any code running as that user replace
-      # node and become root at the next service start. Otherwise fall through
-      # to the private, checksum-verified copy below.
-      if node_is_root_owned "$(command -v node)"; then NODE_BIN="$(command -v node)"; note "found $NODE_BIN $(node -v), root-owned — using it"; return; fi
-      note "found Node $(node -v) on PATH but it is not root-owned/read-only — installing a private copy for the service"
+  local cand major
+  cand=$(command -v node 2>/dev/null || true)
+  if [ -n "$cand" ]; then
+    # Only adopt a PATH node that root alone controls — the file, every link
+    # on the way to it, and every directory above them. This binary runs as
+    # root in the service; nvm/volta/Homebrew installs live in user-writable
+    # directories, so adopting one let any code running as that user replace
+    # node and become root. It is decided BEFORE the binary is run: the version
+    # check used to execute the PATH node as root first (AGT-13).
+    if node_is_trusted "$cand"; then
+      major=$("$cand" -v 2>/dev/null | sed 's/v//' | cut -d. -f1)
+      if [ "\${major:-0}" -ge 18 ]; then NODE_BIN="$cand"; note "found $NODE_BIN $("$cand" -v), root-owned — using it"; return; fi
+      note "found Node $("$cand" -v) at $cand but the agent needs 18+ — installing a private copy"
     else
-      note "found Node $(node -v) but the agent needs 18+ — installing a private copy"
+      note "found $cand on PATH, but it (or a link or directory on the way to it) is not root's alone — not running it; installing a private copy for the service"
     fi
   fi
   if [ -x "$INSTALL_DIR/node/bin/node" ]; then NODE_BIN="$INSTALL_DIR/node/bin/node"; note "using the private copy already at $NODE_BIN ($("$NODE_BIN" -v 2>/dev/null || echo '?'))"; return; fi
@@ -776,12 +847,18 @@ ensure_node() {
     if DL "$EXSIEM_URL/downloads/node/$1" "$2" 2>/dev/null; then return 0; fi
     PUB_DL "$base/$1" "$2"
   }
+  # A runtime that cannot be verified is not installed (AGT-14): it used to be
+  # unpacked and run as root, unverified, on a host without sha256sum. Checked
+  # before the 30–45 MB download, so the operator learns it at once.
+  if ! have_sha256; then
+    say "This machine has no SHA-256 tool (sha256sum, shasum or openssl), so a downloaded Node runtime cannot be verified."
+    say "Refusing to install an unverified Node runtime that would run as root. Install coreutils (sha256sum) or openssl, or a root-owned Node 18+, and re-run."
+    exit 1
+  fi
   with_progress "$tmp/$tarball" fetch_node "$tarball" "$tmp/$tarball" || { say "Failed to download Node ($tarball) from the ExSIEM server or nodejs.org"; exit 1; }
   note "received $(( $(wc -c < "$tmp/$tarball" 2>/dev/null | tr -d ' ' || echo 0) / 1048576 )) MB"
-  # Verify only when sha256sum exists — guard it so a missing tool doesn't abort
-  # the install under 'set -e'.
-  #
-  # Every branch below FAILS CLOSED. It used to fail open in two places, and this
+  # Every branch below FAILS CLOSED, and so does a host with no SHA-256 tool
+  # (checked before the download, above). It used to fail open in two places, and this
   # binary is unpacked and then run as root by the systemd unit, so "unverified"
   # is the same as "attacker-supplied" for anyone able to influence the download
   # (a plain-http install, a proxy, or the ExSIEM server's own node-dist path):
@@ -790,24 +867,20 @@ ensure_node() {
   #     the old test "-n want AND want != got" is FALSE when want is empty —
   #     so a tampered checksum file needed only to DELETE one line to disable the
   #     check, which is strictly easier than forging a matching hash.
-  if command -v sha256sum >/dev/null 2>&1; then
-    fetch_node "SHASUMS256.txt" "$tmp/SHASUMS256.txt" || {
-      say "Could not fetch SHASUMS256.txt from the ExSIEM server or nodejs.org."
-      say "Refusing to install an unverified Node runtime that would run as root."
-      exit 1; }
-    want=$(awk -v f="$tarball" '$2==f {print $1}' "$tmp/SHASUMS256.txt")
-    got=$(sha256sum "$tmp/$tarball" | awk '{print $1}')
-    if [ -z "$want" ]; then
-      say "SHASUMS256.txt carries no entry for $tarball — refusing to install an unverified Node."
-      exit 1
-    fi
-    if [ "$want" != "$got" ]; then
-      say "Node download checksum mismatch — aborting for safety."; exit 1
-    fi
-    note "checksum verified against SHASUMS256.txt"
-  else
-    note "sha256sum is not installed on this machine, so the download was NOT checksum-verified"
+  fetch_node "SHASUMS256.txt" "$tmp/SHASUMS256.txt" || {
+    say "Could not fetch SHASUMS256.txt from the ExSIEM server or nodejs.org."
+    say "Refusing to install an unverified Node runtime that would run as root."
+    exit 1; }
+  want=$(awk -v f="$tarball" '$2==f {print $1}' "$tmp/SHASUMS256.txt")
+  got=$(sha256_of "$tmp/$tarball") || got=""
+  if [ -z "$want" ]; then
+    say "SHASUMS256.txt carries no entry for $tarball — refusing to install an unverified Node."
+    exit 1
   fi
+  if [ -z "$got" ] || [ "$want" != "$got" ]; then
+    say "Node download checksum mismatch — aborting for safety."; exit 1
+  fi
+  note "checksum verified against SHASUMS256.txt"
   note "unpacking to $INSTALL_DIR/node"
   mkdir -p "$INSTALL_DIR/node"
   tar -xzf "$tmp/$tarball" -C "$INSTALL_DIR/node" --strip-components=1
@@ -817,7 +890,7 @@ ensure_node() {
 }
 ensure_node
 
-step "Downloading the agent (${RUNTIME_JS.length} files from $EXSIEM_URL)"
+step "Downloading the agent (${INSTALLED_JS.length} files from $EXSIEM_URL)"
 finish_trust
 ${shDownloadRuntime()}
 
@@ -841,14 +914,14 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=$INSTALL_DIR
-ExecStart=$NODE_BIN $INSTALL_DIR/exsiem-agent.js
+ExecStart=$NODE_BIN $INSTALL_DIR/exsiem-boot.js
 Restart=always
 RestartSec=10
 
 [Install]
 WantedBy=multi-user.target
 EOF
-note "wrote /etc/systemd/system/exsiem-agent.service (runs $NODE_BIN $INSTALL_DIR/exsiem-agent.js as root; restarts on failure)"
+note "wrote /etc/systemd/system/exsiem-agent.service (runs $NODE_BIN $INSTALL_DIR/exsiem-boot.js — the bootstrap that loads exsiem-agent.js — as root; restarts on failure)"
 
 step "Starting the agent"
 if [ "$HAS_SYSTEMD" = 1 ]; then
@@ -881,7 +954,7 @@ if [ "$HAS_SYSTEMD" = 1 ]; then
   fi
 else
   say "systemd is not managing this system, so the agent was NOT started."
-  note "start it with your init system, or run:  $NODE_BIN $INSTALL_DIR/exsiem-agent.js"
+  note "start it with your init system, or run:  $NODE_BIN $INSTALL_DIR/exsiem-boot.js"
   say ""
   say "ExSIEM agent ${AGENT_VERSION} files installed ($(( SECONDS - INSTALL_T0 ))s); the service was not started (no systemd)."
 fi
@@ -941,30 +1014,23 @@ step "Node.js runtime"
 # Ensure a usable Node 18+. Prefer one already on PATH; otherwise download the
 # official prebuilt Node for macOS from nodejs.org into the agent dir.
 NODE_BIN=""
-# True when the resolved binary is owned by root and not group/world-writable
-# (stat -L follows the symlink chain; GNU and BSD spellings both tried).
-node_is_root_owned() {
-  local f="$1" owner perm
-  owner=$(stat -L -c %U "$f" 2>/dev/null || stat -L -f %Su "$f" 2>/dev/null) || return 1
-  perm=$(stat -L -c %a "$f" 2>/dev/null || stat -L -f %Lp "$f" 2>/dev/null) || return 1
-  [ "$owner" = "root" ] || return 1
-  [ $(( 8#$perm & 8#022 )) -eq 0 ] || return 1
-  return 0
-}
+${shTrustHelpers()}
 ensure_node() {
-  if command -v node >/dev/null 2>&1; then
-    local major
-    major=$(node -v 2>/dev/null | sed 's/v//' | cut -d. -f1)
-    if [ "\${major:-0}" -ge 18 ]; then
-      # Only adopt a PATH node that root controls. This binary runs as root in
-      # the service; nvm/volta/Homebrew installs live in a user-writable
-      # directory, so adopting one let any code running as that user replace
-      # node and become root at the next service start. Otherwise fall through
-      # to the private, checksum-verified copy below.
-      if node_is_root_owned "$(command -v node)"; then NODE_BIN="$(command -v node)"; note "found $NODE_BIN $(node -v), root-owned — using it"; return; fi
-      note "found Node $(node -v) on PATH but it is not root-owned/read-only — installing a private copy for the service"
+  local cand major
+  cand=$(command -v node 2>/dev/null || true)
+  if [ -n "$cand" ]; then
+    # Only adopt a PATH node that root alone controls — the file, every link
+    # on the way to it, and every directory above them. This binary runs as
+    # root in the service; nvm/volta/Homebrew installs live in user-writable
+    # directories, so adopting one let any code running as that user replace
+    # node and become root. It is decided BEFORE the binary is run: the version
+    # check used to execute the PATH node as root first (AGT-13).
+    if node_is_trusted "$cand"; then
+      major=$("$cand" -v 2>/dev/null | sed 's/v//' | cut -d. -f1)
+      if [ "\${major:-0}" -ge 18 ]; then NODE_BIN="$cand"; note "found $NODE_BIN $("$cand" -v), root-owned — using it"; return; fi
+      note "found Node $("$cand" -v) at $cand but the agent needs 18+ — installing a private copy"
     else
-      note "found Node $(node -v) but the agent needs 18+ — installing a private copy"
+      note "found $cand on PATH, but it (or a link or directory on the way to it) is not root's alone — not running it; installing a private copy for the service"
     fi
   fi
   if [ -x "$INSTALL_DIR/node/bin/node" ]; then NODE_BIN="$INSTALL_DIR/node/bin/node"; note "using the private copy already at $NODE_BIN ($("$NODE_BIN" -v 2>/dev/null || echo '?'))"; return; fi
@@ -986,6 +1052,14 @@ ensure_node() {
     if DL "$EXSIEM_URL/downloads/node/$1" "$2" 2>/dev/null; then return 0; fi
     PUB_DL "$base/$1" "$2"
   }
+  # A runtime that cannot be verified is not installed (AGT-14): it used to be
+  # unpacked and run as root, unverified, on a host without sha256sum. Checked
+  # before the 30–45 MB download, so the operator learns it at once.
+  if ! have_sha256; then
+    say "This machine has no SHA-256 tool (sha256sum, shasum or openssl), so a downloaded Node runtime cannot be verified."
+    say "Refusing to install an unverified Node runtime that would run as root. Install coreutils (sha256sum) or openssl, or a root-owned Node 18+, and re-run."
+    exit 1
+  fi
   with_progress "$tmp/$tarball" fetch_node "$tarball" "$tmp/$tarball" || { say "Failed to download Node ($tarball) from the ExSIEM server or nodejs.org"; exit 1; }
   note "received $(( $(wc -c < "$tmp/$tarball" 2>/dev/null | tr -d ' ' || echo 0) / 1048576 )) MB"
   # Fails closed on all three of: no checksum file, no entry for this tarball,
@@ -996,12 +1070,12 @@ ensure_node() {
     say "Refusing to install an unverified Node runtime that would run as root."
     exit 1; }
   want=$(awk -v f="$tarball" '$2==f {print $1}' "$tmp/SHASUMS256.txt")
-  got=$(shasum -a 256 "$tmp/$tarball" | awk '{print $1}')
+  got=$(sha256_of "$tmp/$tarball") || got=""
   if [ -z "$want" ]; then
     say "SHASUMS256.txt carries no entry for $tarball — refusing to install an unverified Node."
     exit 1
   fi
-  if [ "$want" != "$got" ]; then
+  if [ -z "$got" ] || [ "$want" != "$got" ]; then
     say "Node download checksum mismatch — aborting for safety."; exit 1
   fi
   note "checksum verified against SHASUMS256.txt"
@@ -1014,7 +1088,7 @@ ensure_node() {
 }
 ensure_node
 
-step "Downloading the agent (${RUNTIME_JS.length} files from $EXSIEM_URL)"
+step "Downloading the agent (${INSTALLED_JS.length} files from $EXSIEM_URL)"
 finish_trust
 ${shDownloadRuntime()}
 
@@ -1037,7 +1111,7 @@ cat > "$PLIST" <<EOF
 <dict>
   <key>Label</key><string>com.exsiem.agent</string>
   <key>ProgramArguments</key>
-  <array><string>$NODE_BIN</string><string>$INSTALL_DIR/exsiem-agent.js</string></array>
+  <array><string>$NODE_BIN</string><string>$INSTALL_DIR/exsiem-boot.js</string></array>
   <key>WorkingDirectory</key><string>$INSTALL_DIR</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -1412,14 +1486,14 @@ Step "Node.js runtime"
 $nodePath = Ensure-Node
 Note ("using " + $nodePath)
 
-Step "Downloading the agent (${RUNTIME_JS.length} files from $ExsiemUrl)"
+Step "Downloading the agent (${INSTALLED_JS.length} files from $ExsiemUrl)"
 New-Item -ItemType Directory -Force -Path "$InstallDir\\sca-policies" | Out-Null
 # -UseBasicParsing: required on Server Core / freshly-imaged hosts where the IE
 # engine Invoke-WebRequest otherwise depends on has never been initialized (it
 # is the default and harmless on Windows 10/11 and Server 2019+).
 # Each file is named as it is fetched: this is the stretch that used to be
 # silent, and the one an operator most wants to see moving.
-$ExsiemFiles = @(${RUNTIME_JS.map((f) => JSON.stringify(f)).join(", ")})
+$ExsiemFiles = @(${INSTALLED_JS.map((f) => JSON.stringify(f)).join(", ")})
 $ExsiemI = 0
 foreach ($f in @($ExsiemFiles)) {
   $ExsiemI++
@@ -1460,7 +1534,7 @@ $config = $cfg | ConvertTo-Json
 [System.IO.File]::WriteAllText("$InstallDir\\agent-config.json", $config, (New-Object System.Text.UTF8Encoding $false))
 Note "wrote $InstallDir\\agent-config.json (${cred.kind}; TLS verification $ExsiemTlsVerify) - readable by SYSTEM and Administrators only"
 
-$action = New-ScheduledTaskAction -Execute $nodePath -Argument "$InstallDir\\exsiem-agent.js" -WorkingDirectory $InstallDir
+$action = New-ScheduledTaskAction -Execute $nodePath -Argument "$InstallDir\\exsiem-boot.js" -WorkingDirectory $InstallDir
 $trigger = New-ScheduledTaskTrigger -AtStartup
 $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
 # Robustness for a long-lived agent across every Windows edition:
@@ -1501,7 +1575,7 @@ if ($ExsiemState -eq "Running") {
   Say ""
   Say ("INSTALLED, but the scheduled task is not running (state: " + $ExsiemState + ", after " + $ExsiemTook + "s).")
   Note "diagnose:  Get-ScheduledTaskInfo 'ExSIEM Agent' (LastTaskResult), then run the agent by hand to see its output:"
-  Note ("           & '" + $nodePath + "' '" + $InstallDir + "\\exsiem-agent.js'")
+  Note ("           & '" + $nodePath + "' '" + $InstallDir + "\\exsiem-boot.js'")
   Write-InstallLog
   exit 1
 }
@@ -1545,7 +1619,7 @@ export function windowsPowerShellText(script: string): Buffer {
 function buildDockerCompose(opts: InstallerOpts): GeneratedInstaller {
   const url = sanitizeBaseUrl(opts.baseUrl);
   const cred = resolveInstallerCredential(opts);
-  const dl = RUNTIME_JS.map((f) => `wget -qO /app/${f} ${url}/downloads/agent/${f}`).join(" && ");
+  const dl = INSTALLED_JS.map((f) => `wget -qO /app/${f} ${url}/downloads/agent/${f}`).join(" && ");
   const body = `# ExSIEM endpoint agent (Docker) for "${safeText(opts.agentName)}"
 # Save as docker-compose.yml and run:  docker compose up -d
 services:
@@ -1564,7 +1638,7 @@ services:
     command:
       - sh
       - -c
-      - "mkdir -p /app/sca-policies && ${dl} && (wget -qO /app/${RUNTIME_POLICY} ${url}/downloads/agent/${RUNTIME_POLICY} || true) && node exsiem-agent.js"
+      - "mkdir -p /app/sca-policies && ${dl} && (wget -qO /app/${RUNTIME_POLICY} ${url}/downloads/agent/${RUNTIME_POLICY} || true) && node exsiem-boot.js"
 `;
   return { filename: "docker-compose.yml", contentType: "application/x-yaml; charset=utf-8", body: Buffer.from(body, "utf8") };
 }
@@ -1677,7 +1751,7 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=/opt/exsiem-agent
-ExecStart=/usr/bin/node /opt/exsiem-agent/exsiem-agent.js
+ExecStart=/usr/bin/node /opt/exsiem-agent/exsiem-boot.js
 Restart=always
 RestartSec=10
 
@@ -1708,7 +1782,7 @@ echo "ExSIEM agent: wrote /etc/systemd/system/exsiem-agent.service"
 SD_MARKER="\${EXSIEM_SYSTEMD_MARKER_DIR:-/run/systemd/system}"
 if ! command -v systemctl >/dev/null 2>&1 || [ ! -d "$SD_MARKER" ]; then
   echo "ExSIEM agent: files installed. systemd is not managing this system, so the agent was NOT started."
-  echo "ExSIEM agent: start it with your init system, or run: /usr/bin/node /opt/exsiem-agent/exsiem-agent.js"
+  echo "ExSIEM agent: start it with your init system, or run: /usr/bin/node /opt/exsiem-agent/exsiem-boot.js"
   exit 0
 fi
 

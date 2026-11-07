@@ -179,7 +179,8 @@ await reset();
   const bounded = (await client.query(
     "SELECT oldest_open_xact IS NOT NULL AS b, format_version FROM audit_checkpoints WHERE seq = $1",
     [cp!.seq])).rows[0];
-  ok(Number(bounded.format_version) === 4, `the checkpoint is written under format v4 (got ${bounded.format_version})`);
+  // v5 (OPS-06) is v4's bound semantics with an injective row serialization.
+  ok(Number(bounded.format_version) >= 4, `the checkpoint is written under a bounded format, v4 or later (got ${bounded.format_version})`);
   ok(bounded.b === canObserve,
     `it records a bound exactly when the sealer could observe backends (bound=${bounded.b}, canObserve=${canObserve})`);
 

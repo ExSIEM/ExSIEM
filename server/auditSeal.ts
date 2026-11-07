@@ -161,7 +161,14 @@ const MAX_ROWS_PER_CHECKPOINT = Math.max(
  *     back-dating axis it recorded is reported rather than failed, because it
  *     cannot tell an honest slow writer from a forgery.
  * 4 = row-set commitment plus the oldest transaction open at seal time, which
- *     can. Only a v4 checkpoint fails verification for back-dating.
+ *     can. Only a v4+ checkpoint fails verification for back-dating.
+ * 5 = v4, with an INJECTIVE row serialization (OPS-06). v2–v4 replaced every
+ *     unit separator inside a field with a space before joining on it, so
+ *     "left right" and "left\x1fright" hashed identically — an edit between the
+ *     two was invisible to the chain root. v5 escapes instead (see
+ *     canonicalizeAuditRow); a row with neither \x1b nor \x1f in any field
+ *     serializes to exactly the same bytes as before. Older checkpoints keep
+ *     their own serialization when verified — evidence is never rewritten.
  *
  * The version string is part of the SIGNED payload, so a v2 signature can never
  * be replayed as a v3 one, and flipping `audit_checkpoints.format_version` in
@@ -169,11 +176,14 @@ const MAX_ROWS_PER_CHECKPOINT = Math.max(
  * the format from whichever signature validates, and trusts the column for
  * nothing.
  */
-const CHECKPOINT_FORMAT = 4;
+const CHECKPOINT_FORMAT = 5;
 
 /** Versions this build can verify, newest first. Every one is tried against the
  *  signature; the one that validates says which semantics the checkpoint carries. */
-const VERIFIABLE_FORMATS = [4, 3, 2];
+const VERIFIABLE_FORMATS = [5, 4, 3, 2];
+
+/** The first format whose row serialization is injective (OPS-06). */
+const INJECTIVE_ROW_FORMAT = 5;
 
 /** Cap on how many late arrivals a verification enumerates. Bounds a report an
  *  operator has to read; `lateArrivalsTruncated` says when it was hit. */
@@ -235,7 +245,7 @@ export function auditSealEnabled(): boolean {
  * than taken from the row object, so a driver that reorders keys cannot silently
  * change the digest and make an untampered log look tampered.
  */
-export function canonicalizeAuditRow(r: Record<string, any>): string {
+export function canonicalizeAuditRow(r: Record<string, any>, format: number = CHECKPOINT_FORMAT): string {
     // created_at_txt is rendered BY POSTGRES in a fixed format (see TS_FMT). It is
   // deliberately not derived from the driver's own value: this column comes back
   // as a string here and as a Date elsewhere depending on type parsers, and the
@@ -250,13 +260,21 @@ export function canonicalizeAuditRow(r: Record<string, any>): string {
     r.id, at, r.event_type, r.severity, r.source, r.description ?? "",
     details, r.user_id ?? "", r.tenant_id ?? "", r.ip_address ?? "",
     r.user_agent ?? "", r.resource_type ?? "", r.resource_id ?? "", r.outcome ?? "",
-  ].map((v) => String(v ?? "").replace(/\x1f/g, " ")).join("\x1f");
+  ].map((v) => {
+    const t = String(v ?? "");
+    // v5+: escape, so distinct values stay distinct — \x1b doubles, \x1f
+    // becomes \x1b followed by "f". Pre-v5 formats keep the lossy rewrite
+    // their signatures were computed over.
+    return format >= INJECTIVE_ROW_FORMAT
+      ? t.replace(/\x1b/g, "\x1b\x1b").replace(/\x1f/g, "\x1bf")
+      : t.replace(/\x1f/g, " ");
+  }).join("\x1f");
 }
 
-/** Fold a set of rows into one chain root, oldest first. */
-export function chainRoot(rows: Record<string, any>[]): string {
+/** Fold a set of rows into one chain root, oldest first, under `format`'s row serialization. */
+export function chainRoot(rows: Record<string, any>[], format: number = CHECKPOINT_FORMAT): string {
   let h = GENESIS;
-  for (const r of rows) h = sha256(h + "\x1e" + canonicalizeAuditRow(r));
+  for (const r of rows) h = sha256(h + "\x1e" + canonicalizeAuditRow(r, format));
   return h;
 }
 
@@ -404,7 +422,7 @@ export async function sealAuditLog(): Promise<{ seq: number; rowCount: number; c
     // this clause is absent entirely.
     const legacyRes: any = await tx.execute(sql`
       SELECT to_char(to_created_at, ${TS_FMT}) AS to_txt, to_id
-      FROM audit_checkpoints WHERE format_version < ${CHECKPOINT_FORMAT}
+      FROM audit_checkpoints WHERE format_version < 3
       ORDER BY seq DESC LIMIT 1
     `);
     const legacy = (legacyRes.rows ?? legacyRes)[0];
@@ -773,7 +791,7 @@ export async function verifyAuditLog(opts: { maxCheckpoints?: number } = {}): Pr
       fail(rowSetCommitted
         ? `the checkpoint sealed ${c.row_count} events but ${rows.length} still carry its seal — events were deleted, or unmarked to hide them`
         : `sealed range holds ${rows.length} events but the checkpoint sealed ${c.row_count} — events were deleted or inserted`);
-    } else if (chainRoot(rows) !== String(c.chain_root)) {
+    } else if (chainRoot(rows, effectiveVersion) !== String(c.chain_root)) {
       fail("sealed events no longer hash to the sealed root — at least one event was modified");
     }
     out.eventsVerified += rows.length;

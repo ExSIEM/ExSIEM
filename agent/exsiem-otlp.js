@@ -543,7 +543,10 @@ const first = (o, keys) => {
   return undefined;
 };
 
-const IP_KEYS = ["client.address", "source.address", "source.ip", "net.peer.ip", "net.sock.peer.addr", "server.address"];
+// The peer that connected. server.address is the DESTINATION — the server stopped
+// reading it as the source on 2026-10-14 (D5); the agent's copy now agrees, so a
+// record carrying only the server it reached is not filed as coming from it.
+const IP_KEYS = ["client.address", "source.address", "source.ip", "net.peer.ip", "net.sock.peer.addr"];
 const USER_KEYS = ["enduser.id", "user.name", "user.id"];
 const SOURCE_KEYS = ["service.name", "host.name", "host.hostname", "k8s.pod.name"];
 

@@ -59,16 +59,27 @@ export function readPayloadPath(payload: unknown, path: string): unknown {
   let cur: any = payload;
   for (const part of path.split(".")) {
     if (cur == null) return undefined;
+    if (Array.isArray(cur) && /^\d+$/.test(part)) {
+      // A numeric segment indexes the array, as PostgreSQL's `#>` does — the
+      // field table's pivot on `dns.answers.0.data` read property "0" of every
+      // answer and matched nothing on the historical tiers (Q12).
+      cur = cur[Number(part)];
+      continue;
+    }
     if (Array.isArray(cur)) {
       // A member-wise read of an array of objects, which is how the engine's own
       // JSONB predicates treat `np.<path>` over an array node.
-      const vals = cur.map((x) => (x != null && typeof x === "object" ? x[part] : undefined)).filter((v) => v !== undefined);
+      // Own members of object elements only — an array element has no named
+      // members (`["a","b"].length` is not a field), and PostgreSQL's reading
+      // (exqlDocumentPathSql.ts) takes object elements only (Q12).
+      const vals = cur.map((x) => (x != null && typeof x === "object" && !Array.isArray(x) && Object.hasOwn(x, part) ? x[part] : undefined)).filter((v) => v !== undefined);
       if (vals.length === 0) return undefined;
       cur = vals.length === 1 ? vals[0] : vals;
       continue;
     }
     if (typeof cur !== "object") return undefined;
-    cur = cur[part];
+    // Own keys only: `np.constructor` is not a field of any document.
+    cur = Object.hasOwn(cur, part) ? cur[part] : undefined;
   }
   return cur;
 }

@@ -21,6 +21,11 @@
  *
  * Usage: DATABASE_URL=postgresql://exsiem:exsiem@localhost:5432/exsiem npx tsx tests/soar-check-triggers-cooldown.test.ts
  */
+// The server pins its process to UTC before anything reads a clock
+// (server/bootTimezone.ts, first import of server/index.ts). This file runs
+// that server code in-process, so it pins the same clock first; without it
+// the result depends on the host's zone, which production never runs in.
+import "../server/bootTimezone";
 process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://exsiem:exsiem@localhost:5432/exsiem";
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-secret-at-least-16-chars";
 

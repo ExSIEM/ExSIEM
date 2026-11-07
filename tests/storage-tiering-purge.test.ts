@@ -16,10 +16,9 @@
  */
 if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgres://ci:ci@127.0.0.1:5432/ci_novalue";
 
-import { readFileSync, existsSync, mkdtempSync, rmSync } from "fs";
+import { readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
-import { tmpdir } from "os";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(join(__dirname, "..", rel), "utf8");
@@ -36,8 +35,14 @@ async function throwsAsync(fn: () => Promise<any>): Promise<boolean> {
 const { LogStorageService } = await import("../server/logStorageService.ts");
 const svc = new (LogStorageService as any)({} as any);
 
-const dir = mkdtempSync(join(tmpdir(), "tiering-purge-"));
-const localBucket = { storageBackend: "local", basePath: dir } as any;
+// A local bucket's directory must lie inside its tenant's storage area,
+// <COLD_STORAGE_PATH>/tenants/<tenant> (server/lib/localStoragePath.ts), and
+// never under /tmp — checked every time it is used, so this one is built there.
+const coldRoot = mkdtempSync(join(__dirname, "..", ".tiering-purge-"));
+process.env.COLD_STORAGE_PATH = coldRoot;
+const dir = join(coldRoot, "tenants", "tenantA", "frozen-bucket");
+mkdirSync(dir, { recursive: true });
+const localBucket = { storageBackend: "local", tenantId: "tenantA", basePath: dir } as any;
 
 console.log("\n=== local backend: put → get → delete round-trip ===");
 {
@@ -155,7 +160,7 @@ console.log("\n=== the purge must DRAIN, not nibble (deletion cannot lose a race
     "…and it too is a bounded drain whose exhausted budget is logged (a smaller budget than the purge's — this one COPIES bytes between buckets)");
 }
 
-rmSync(dir, { recursive: true, force: true });
+rmSync(coldRoot, { recursive: true, force: true });
 
 console.log(`\n=== storage-tiering-purge: ${passed} passed, ${failed} failed ===`);
 if (failed > 0) { console.log("❌ FAILURES"); process.exit(1); }

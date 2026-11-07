@@ -150,11 +150,11 @@ console.log("\n=== a retried failure that later succeeds stops early ===");
 console.log("\n=== source invariants: the real engine matches the tested semantics ===");
 {
   const eng = read("server/soarEngine.ts");
-  ok(/async function executeStep\(step: any, context: Record<string, any>, signal\?: AbortSignal\)/.test(eng),
+  ok(/async function executeStep\(\s*step: any,\s*context: Record<string, any>,\s*signal\?: AbortSignal[,)]/.test(eng),
     "executeStep accepts an AbortSignal");
   ok(/const ac = new AbortController\(\)/.test(eng), "the retry loop creates a per-attempt AbortController");
   ok(/timedOut = true;\s*ac\.abort\(\);/.test(eng), "the step timeout aborts the in-flight action");
-  ok(/executeStep\(step, context, ac\.signal\)/.test(eng), "the attempt's signal is threaded into executeStep");
+  ok(/executeStep\(step, context, ac\.signal[,)]/.test(eng), "the attempt's signal is threaded into executeStep");
   ok(/if \(timedOut\) break;/.test(eng), "a step-level timeout is terminal (no retry)");
   // All three fetch-based actions (send_notification, api_call, disable_user) must
   // forward the signal so abort actually cancels them. Each safeFetchJson(...) call

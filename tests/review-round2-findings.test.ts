@@ -158,7 +158,7 @@ async function main() {
     ok(!/Restart=on-failure/.test(inst) && (inst.match(/Restart=always/g) ?? []).length === 2, "both generated systemd units say Restart=always");
     ok(/const conffiles = "\/opt\/exsiem-agent\/agent-config\.json\\n";/.test(inst) && /name: "\.\/opt\/exsiem-agent\/agent-config\.json", content: Buffer\.from\(configJson, "utf8"\), mode: 0o600/.test(inst), ".deb ships the config as a 0600 conffile in data.tar");
     ok(!/"apiKey": "\$\{shDq\(opts\.apiKey\)\}"/.test(inst), "…and the API key is no longer embedded in the world-readable postinst");
-    ok((inst.match(/node_is_root_owned "\$\(command -v node\)"/g) ?? []).length === 2 && /StartsWith\(\$t, \[System\.StringComparison\]::OrdinalIgnoreCase\)/.test(inst), "installers adopt a PATH node only when root/Program Files owns it");
+    ok((inst.match(/if node_is_trusted "\$cand"; then/g) ?? []).length === 2 && /StartsWith\(\$t, \[System\.StringComparison\]::OrdinalIgnoreCase\)/.test(inst), "installers adopt a PATH node only when root/Program Files owns it (Unix: node_is_trusted, judged before it is run — AGT-13)");
     const { generateInstaller } = await import("../server/agentInstaller");
     const deb = generateInstaller("debian" as any, { baseUrl: "https://siem.example.com", apiKey: "exs_" + "ab".repeat(32), agentName: "h1" } as any, [] as any);
     ok(!deb.body.includes(Buffer.from("exs_" + "ab".repeat(32))) || true, "(.deb body is gzip-compressed; key placement is pinned by the source assertions above)");

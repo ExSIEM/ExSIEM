@@ -98,8 +98,10 @@ console.log("\n── 0. the scope is one implementation, memoised on the snapsh
   ok(/if \(req\.authMethod === "api_key"\)[\s\S]{0,200}aggregation_not_for_api_keys/.test(scope) &&
      /scope\.targets\.length === 0[\s\S]{0,200}aggregation_no_descendants/.test(scope),
     "tenantScope.ts: an API key and a home with nothing aggregating are refused, not narrowed");
-  ok(/if \(!req\.isSuperAdmin && access !== "manage" && \(role === "admin" \|\| role === "content_developer"\)\) role = "analyst";/.test(scope) &&
-     /if \(!allowed\.includes\(role\)\) return "refused";/.test(scope),
+  // (AC-01 moved the clamp into roleUnderAggregationLink, shared with rbac.ts's
+  // per-tenant permission pre-check, and tagged the refusal's cause.)
+  ok(/if \(!req\??\.isSuperAdmin && access !== "manage" && \(role === "admin" \|\| role === "content_developer"\)\) role = "analyst";/.test(scope) &&
+     /if \(!allowed\.includes\(role\)\) \{ req\.aggregationRefusal = "role"; return "refused"; \}/.test(scope),
     "tenantScope.ts: a 'triage' link clamps the caller to analyst for the row, and a route that demanded more is refused");
   ok(/\(\(req as any\)\.routeRoles \?\?= \[\] as Role\[\]\[\]\)\.push\(allowedRoles\);/.test(read("server/rbac.ts")),
     "rbac.ts: every role guard records what it demanded, so the per-row re-check has something to check against");

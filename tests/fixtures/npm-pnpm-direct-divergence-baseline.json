@@ -1,0 +1,4 @@
+{
+  "_comment": "ExSIEM — npm/pnpm direct-dependency resolution divergence baseline (2.1402.0 audit, RG-09). Each name here resolves to a DIFFERENT version in package-lock.json and pnpm-lock.yaml. Only shrinks: tests/npm-and-pnpm-resolve-the-same-direct-versions.test.ts fails on a new name, and on a converged one until --write drops it.",
+  "divergent": {}
+}

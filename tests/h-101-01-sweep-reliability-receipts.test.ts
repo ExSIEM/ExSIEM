@@ -118,7 +118,9 @@ async function main() {
     async function sweep(query: string, tenantIds: string[]) {
       const res = await fetch(`http://127.0.0.1:${port}/api/logs/ai-search`, {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ query, tenantIds }),
+        // EXSIEM-110-R03: a typed query's zero is exact unless the analyst opts in to
+        // raw-evidence broadening; these receipts are about the opted-in fallback.
+        body: JSON.stringify({ query, tenantIds, broadenToRawEvidence: true }),
       });
       const text = await res.text();
       let parsed: any; try { parsed = JSON.parse(text); } catch { parsed = { raw: text }; }

@@ -3,8 +3,8 @@
 // JS Date parameters and bulk-ingest timestamps disagree by the UTC offset in
 // the same column, which silently empties every ExQL query that carries an
 // upper time bound.
-import { startContainmentLeaseSweep, stopContainmentLeaseSweep } from "./containmentDispatch";
 import { REQUESTED_TZ, TZ_WAS_OVERRIDDEN } from "./bootTimezone";
+import { startContainmentLeaseSweep, stopContainmentLeaseSweep } from "./containmentDispatch";
 import express, { type Request, Response, NextFunction } from "express";
 import compression from "compression";
 import { guardBodyDecoders } from "./lib/bodyDecoderGuard";
@@ -44,8 +44,8 @@ import { startCloudTrailPollers, stopCloudTrailPollers } from "./cloudTrailPolle
 import { startAzureCollectors, stopAzureCollectors } from "./azureEventHub";
 import { batchLogWriter } from "./batchLogWriter";
 import { aiResourceManager } from "./aiResourceManager";
-import { startRealtimePipeline, ensureRulesLoaded, refreshRulesIfChanged, getNotificationsSuppressed, getPipelineStats } from "./realtimePipeline";
-import { seedOutOfBoxRules } from "./outOfBoxRules";
+import { startRealtimePipeline, ensureRulesLoaded, refreshRulesIfChanged, getNotificationsSuppressed, getPipelineStats, setRuleContentGate, refreshCorrelationRulesNow } from "./realtimePipeline";
+import { seedOutOfBoxRules, shippedRuleContentSettled } from "./outOfBoxRules";
 import { seedDefaultGateRules } from "./defaultGateRules";
 import { seedOutOfBoxAgentDetectionRules } from "./outOfBoxAgentRules";
 import { seedDefaultRoles } from "./seedDefaultRoles";
@@ -788,10 +788,19 @@ async function startServer(): Promise<void> {
     // limit the global parser has already applied.
     [["/api/integrations/tickets/webhook"], "256kb"],
     // Everything else that legitimately batches.
-    [["/api/logs", "/api/siem/logs", "/api/agents", "/api/fluentbit",
+    [["/api/logs", "/api/siem/logs", "/api/agents",
       "/api/ingest", "/services/collector", "/api/hec",
       "/api/soar", "/api/ioc/enrich"], "10mb"],
   ];
+  // Fluent Bit's http output sends `json_stream` — records back to back,
+  // `{…}{…}` — under Content-Type application/json. That is not one JSON
+  // document, so the JSON parser above answered 400 before the route's own
+  // decoder (which understands all three out_http formats) ever saw the bytes
+  // (audit 110 ING-10). The route reads the raw body, so it gets the raw body:
+  // every content type as a Buffer, at the 10 MB the route declares. The NUL
+  // and key sanitisers below skip a Buffer by design; the decoder's records go
+  // through the writer's sanitation like every other receiver's.
+  app.use("/api/fluentbit", express.raw({ type: () => true, limit: "10mb" }));
   for (const [prefixes, limit] of BODY_LIMIT_PREFIXES) {
     app.use(prefixes, express.json({ limit }));
     app.use(prefixes, express.urlencoded({ extended: false, limit }));
@@ -1218,6 +1227,11 @@ async function startServer(): Promise<void> {
         startLog.error(`[Leader] election start failed: ${e?.message ?? String(e)}`));
     }
 
+    // Readiness waits for the SHIPPED library, not for any one rule
+    // (EXSIEM-110-R04): installed before the pipeline's first refresh so that
+    // refresh cannot latch ready on the small packs seeded ahead of the library.
+    setRuleContentGate(shippedRuleContentSettled);
+
     // Start real-time analysis pipeline (AI sampling + correlation engine)
     startRealtimePipeline();
 
@@ -1227,9 +1241,14 @@ async function startServer(): Promise<void> {
       seedOutOfBoxRules().then(({ seeded, skipped }) => {
         if (seeded > 0) log(`Seeded ${seeded} out-of-box correlation rules`);
         if (skipped > 0) log(`Skipped ${skipped} rules (already exist)`);
-        // The seeding worker is live the moment its rows land; the others
-        // follow within the pipeline's rule-change poll.
-        if (seeded > 0) return refreshRulesIfChanged().then(() => undefined);
+        // Load what was just inserted now, not at the next interval or the
+        // rule-change poll (R04): a forced full refresh, which also records the
+        // new fingerprint, so the seeding worker is live the moment its rows land
+        // and the other workers follow within the pipeline's rule-change poll.
+        // refreshRulesIfChanged() is skipped (returns false) while another
+        // refresh or poll is in flight — one that may have read the table
+        // before these rows landed — so fall back to the forced reload then.
+        if (seeded > 0) return refreshRulesIfChanged().then((ran) => (ran ? undefined : refreshCorrelationRulesNow()));
       }).catch((err: any) => startLog.error(`[Seed] Rule seeding error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
 
       seedOutOfBoxPlaybooks().then(({ seeded, skipped }) => {

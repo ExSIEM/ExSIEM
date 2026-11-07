@@ -15,8 +15,24 @@
  * #StumpIndustriesLLC;)
  */
 
-// The one import: the level vocabulary every ingest path shares (pure, no I/O).
+// The level vocabulary every ingest path shares (pure, no I/O).
 import { normalizeLevel } from "./parsers/common";
+// The shared record reader (audit 110 ING-05): semconv attributes → ExNorm.
+import { semconvToEcs, structuredRecordFields } from "./lib/structuredRecord";
+
+/**
+ * The typed fields and ExNorm document of one OTLP log record, read from its
+ * semantic-convention attributes (record attributes win over resource ones) by
+ * the shared normalizer (audit 110 ING-05). Exported because the same record
+ * reaches the server two ways: straight to the OTLP receiver, and relayed by
+ * an agent's embedded receiver (agent/exsiem-otlp.js), which cannot run the
+ * server's normalizer and ships the record's resource + attributes in its
+ * metadata — /api/agents/logs reads them through this same function, so the
+ * stored row is the same whichever path carried it.
+ */
+export function otlpRecordFields(resourceAttrs: Record<string, unknown>, attrs: Record<string, unknown>) {
+  return structuredRecordFields(semconvToEcs({ ...resourceAttrs, ...attrs }));
+}
 
 export interface OtlpLogEntry {
   timestamp: Date;
@@ -27,7 +43,35 @@ export interface OtlpLogEntry {
   sourceIp?: string;
   destinationIp?: string;
   user?: string;
+  port?: number;
+  protocol?: string;
+  action?: string;
+  normalizedPayload?: Record<string, unknown>;
   rawPayload: any;
+}
+
+/**
+ * Aggregate element budget for one JSON conversion (audit 110 ING-12) — the
+ * same 200 000 the protobuf decoder spends across KeyValues, array elements
+ * and repeated messages (otlpProtobuf MAX_KEY_VALUES_PER_DECODE). The JSON
+ * route capped only the RECORD count, so one record carrying 200 001
+ * attributes (a 9.5 MB body) was materialised whole. Every KeyValue and every
+ * ArrayValue element — resource, scope, record and nested — spends one unit;
+ * the overrun throws RangeError, which the routes answer 400 exactly as they
+ * answer the protobuf decoder's.
+ */
+export const MAX_OTLP_JSON_ELEMENTS = 200_000;
+let _jsonBudget: { left: number } | null = null;
+function spendJson(what: string): void {
+  if (_jsonBudget && --_jsonBudget.left < 0) {
+    throw new RangeError(`OTLP payload exceeds ${MAX_OTLP_JSON_ELEMENTS} ${what}`);
+  }
+}
+/** Run `fn` with a fresh element budget (nested calls share the outer one). */
+function withJsonBudget<T>(fn: () => T): T {
+  if (_jsonBudget) return fn();
+  _jsonBudget = { left: MAX_OTLP_JSON_ELEMENTS };
+  try { return fn(); } finally { _jsonBudget = null; }
 }
 
 // Cap on OTLP AnyValue nesting depth. A hostile record can nest arrayValue/kvlistValue
@@ -44,7 +88,13 @@ function anyValueToJs(v: any, depth = 0): any {
   if ("doubleValue" in v) return v.doubleValue;
   if ("boolValue" in v) return v.boolValue;
   if ("bytesValue" in v) return v.bytesValue;
-  if ("arrayValue" in v) return (v.arrayValue?.values ?? []).map((x: any) => anyValueToJs(x, depth + 1));
+  if ("arrayValue" in v) {
+    const vals = v.arrayValue?.values;
+    if (!Array.isArray(vals)) return [];
+    const out: any[] = [];
+    for (const x of vals) { spendJson("array elements"); out.push(anyValueToJs(x, depth + 1)); }
+    return out;
+  }
   if ("kvlistValue" in v) return attrsToObject(v.kvlistValue?.values ?? [], depth + 1);
   return v;
 }
@@ -52,7 +102,9 @@ function anyValueToJs(v: any, depth = 0): any {
 // OTLP KeyValue[] → { key: value } object.
 export function attrsToObject(attrs: any[], depth = 0): Record<string, any> {
   const o: Record<string, any> = {};
-  for (const a of attrs ?? []) {
+  if (!Array.isArray(attrs)) return o;
+  for (const a of attrs) {
+    spendJson("attributes");
     if (a?.key != null) o[String(a.key)] = anyValueToJs(a.value, depth + 1);
   }
   return o;
@@ -168,11 +220,16 @@ function bodyToMessage(body: any): string {
 }
 
 // OTLP timestamps are unix nanoseconds (string to avoid 53-bit loss). → Date(ms).
+// A finite number can still be beyond what a Date represents (timeUnixNano
+// "1e100" → Invalid Date), and an Invalid Date that reaches the pipeline throws
+// RangeError on its first toISOString — after the row was enqueued (audit 110
+// ING-19). Validity of the DATE is checked, not just finiteness of the number.
 function nanoToDate(nano?: string | number): Date {
   if (nano == null) return new Date();
   const n = typeof nano === "string" ? Number(nano) : nano;
   if (!Number.isFinite(n) || n <= 0) return new Date();
-  return new Date(Math.floor(n / 1e6));
+  const d = new Date(Math.floor(n / 1e6));
+  return Number.isNaN(d.getTime()) ? new Date() : d;
 }
 
 const first = (o: Record<string, any>, keys: string[]): any => {
@@ -180,8 +237,12 @@ const first = (o: Record<string, any>, keys: string[]): any => {
   return undefined;
 };
 
-/** Flatten an OTLP logs payload into normalized ExSIEM log entries. */
+/** Flatten an OTLP logs payload into normalized ExSIEM log entries. Throws RangeError past the element budget. */
 export function otlpLogsToEntries(body: any): OtlpLogEntry[] {
+  return withJsonBudget(() => otlpLogsToEntriesInner(body));
+}
+
+function otlpLogsToEntriesInner(body: any): OtlpLogEntry[] {
   const out: OtlpLogEntry[] = [];
   const resourceLogs = body?.resourceLogs ?? body?.resource_logs ?? [];
   if (!Array.isArray(resourceLogs)) return out;
@@ -190,12 +251,15 @@ export function otlpLogsToEntries(body: any): OtlpLogEntry[] {
     const resourceAttrs = attrsToObject(rl?.resource?.attributes ?? []);
     const source = first(resourceAttrs, ["service.name", "host.name", "host.hostname", "k8s.pod.name"]) ?? "otlp";
     const scopeLogs = rl?.scopeLogs ?? rl?.scope_logs ?? [];
+    if (!Array.isArray(scopeLogs)) continue;
 
     for (const sl of scopeLogs) {
       const scopeName = sl?.scope?.name;
       const records = sl?.logRecords ?? sl?.log_records ?? [];
+      if (!Array.isArray(records)) continue;
 
       for (const r of records) {
+        spendJson("log records");
         const attrs = attrsToObject(r?.attributes ?? []);
         const merged = { ...resourceAttrs, ...attrs };
         // Semconv: client.* / source.* / net.peer.* is the peer that connected;
@@ -205,6 +269,12 @@ export function otlpLogsToEntries(body: any): OtlpLogEntry[] {
         const sourceIp = first(merged, ["client.address", "source.address", "source.ip", "net.peer.ip", "net.sock.peer.addr"]);
         const destinationIp = first(merged, ["server.address", "destination.address", "destination.ip", "net.sock.host.addr"]);
         const user = first(merged, ["enduser.id", "user.name", "user.id"]);
+        // Every semantic-convention attribute the ExNorm model has a home for —
+        // server.port, network.protocol.name, host.*, process.*, url.* — read by
+        // the shared normalizer, so they reach the typed columns and the
+        // document instead of losing to whatever the body text mentions
+        // (audit 110 ING-05). Record attributes win over resource attributes.
+        const sf = otlpRecordFields(resourceAttrs, attrs);
         const traceId = r?.traceId ?? r?.trace_id;
         const spanId = r?.spanId ?? r?.span_id;
 
@@ -214,9 +284,13 @@ export function otlpLogsToEntries(body: any): OtlpLogEntry[] {
           level: severityToLevel(r?.severityNumber ?? r?.severity_number, r?.severityText ?? r?.severity_text),
           category: scopeName ? String(scopeName).slice(0, 255) : "otlp",
           message: bodyToMessage(r?.body),
-          sourceIp: sourceIp != null ? String(sourceIp) : undefined,
-          destinationIp: destinationIp != null ? String(destinationIp) : undefined,
+          sourceIp: sf.sourceIp ?? (sourceIp != null ? String(sourceIp) : undefined),
+          destinationIp: sf.destinationIp ?? (destinationIp != null ? String(destinationIp) : undefined),
           user: user != null ? String(user) : undefined,
+          port: sf.port,
+          protocol: sf.protocol,
+          action: sf.action,
+          normalizedPayload: sf.normalizedPayload,
           rawPayload: {
             otlp: true,
             resource: resourceAttrs,
@@ -296,6 +370,11 @@ function metricPointMessage(name: string, unit: string, type: string, dp: any): 
 
 /** Flatten an OTLP metrics payload into normalized ExSIEM entries (one per data point). */
 export function otlpMetricsToEntries(body: any): OtlpLogEntry[] {
+  // Same aggregate element budget as the logs converter (audit 110 ING-12).
+  return withJsonBudget(() => otlpMetricsToEntriesInner(body));
+}
+
+function otlpMetricsToEntriesInner(body: any): OtlpLogEntry[] {
   const out: OtlpLogEntry[] = [];
   const resourceMetrics = body?.resourceMetrics ?? body?.resource_metrics ?? [];
   if (!Array.isArray(resourceMetrics)) return out;
@@ -426,6 +505,11 @@ function spanIsError(status: any): boolean {
 
 /** Flatten an OTLP traces payload into normalized ExSIEM entries (one per span). */
 export function otlpTracesToEntries(body: any): OtlpLogEntry[] {
+  // Same aggregate element budget as the logs converter (audit 110 ING-12).
+  return withJsonBudget(() => otlpTracesToEntriesInner(body));
+}
+
+function otlpTracesToEntriesInner(body: any): OtlpLogEntry[] {
   const out: OtlpLogEntry[] = [];
   const resourceSpans = body?.resourceSpans ?? body?.resource_spans ?? [];
   if (!Array.isArray(resourceSpans)) return out;

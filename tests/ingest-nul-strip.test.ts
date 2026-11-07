@@ -39,12 +39,16 @@ const nBody = src.slice(nIdx, src.indexOf("enqueue(entry", nIdx));
 ok(nIdx !== -1, "normalize located");
 
 // The strip loop over string fields, guarded by includes, replacing U+0000.
+// Since audit 110 ING-16 the loop is stripNulFromRow(), shared with the durable
+// ingest queue; normalize() hands it the entry.
+const rIdx = src.indexOf("export function stripNulFromRow");
+const rBody = rIdx === -1 ? "" : src.slice(rIdx, src.indexOf("\n}\n", rIdx));
 ok(
-  /for\s*\(const k in entry\)/.test(nBody),
+  /stripNulFromRow\(entry\b/.test(nBody) && /for\s*\(const k in row\)/.test(rBody),
   "iterates the entry's fields",
 );
 ok(
-  /typeof v === "string" && v\.includes\("\\u0000"\)\)[\s\S]{0,60}?v\.replace\(\/\\u0000\/g,\s*""\)/.test(src),
+  /typeof v === "string"\)\s*\{\s*if \(v\.includes\("\\u0000"\)\)[\s\S]{0,60}?v\.replace\(\/\\u0000\/g,\s*""\)/.test(rBody),
   "NUL-bearing string fields are replaced (U+0000 stripped), guarded by includes",
 );
 

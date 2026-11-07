@@ -21,6 +21,12 @@ updates:
         dependency-type: development
         update-types: [minor, patch]
     labels: [dependencies, javascript]
+    # The repository's seven-day release-age window (pnpm-workspace.yaml
+    # minimumReleaseAge), applied where Dependabot proposes versions: it does
+    # not offer one younger than this. CI's supply-chain-age job still audits
+    # what lands; this keeps Dependabot from opening PRs that job must refuse.
+    cooldown:
+      default-days: 7
 
   # Go ingest processor
   - package-ecosystem: gomod
@@ -29,6 +35,11 @@ updates:
       interval: weekly
     open-pull-requests-limit: 5
     labels: [dependencies, go]
+    # Go modules are outside tools/supply-chain-age-audit.mjs. This cooldown
+    # keeps Dependabot's own version-update PRs out of the window; it does not
+    # audit go.sum, and a hand-run `go get` is not held to it.
+    cooldown:
+      default-days: 7
 
   # GitHub Actions used by every workflow. Each `uses:` is pinned to a commit
   # SHA (tests/workflow-actions-sha-pinned.test.ts refuses a mutable tag), and

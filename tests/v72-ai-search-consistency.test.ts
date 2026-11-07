@@ -51,7 +51,8 @@ console.log("\n=== source: the consistency probe is presentation-independent ===
     "an aggregate zero with matching evidence carries attached evidence and reliability: unverified-zero");
   ok(routes.includes("query fault, NOT as an absence of activity"),
     "…and the narrative is replaced with a qualified statement — no synthesized no-result/low-risk conclusion");
-  const probeIdx = routes.indexOf("servesFallback: !isAggregatePresentation");
+  // The probe moved to server/searchConsistency.ts zeroResultPolicy (EXSIEM-110-R03).
+  const probeIdx = readFileSync(join(ROOT, "server", "searchConsistency.ts"), "utf8").indexOf("servesFallback: !isAggregatePresentation");
   ok(probeIdx >= 0, "aggregates run the SAME probe (servesFallback off — their result shape is never silently replaced)");
 }
 

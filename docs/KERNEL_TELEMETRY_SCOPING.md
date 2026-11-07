@@ -116,7 +116,7 @@ Attach points (tracepoints preferred for stability; kprobes where needed):
 | File open on sensitive paths | `tracepoint/syscalls/sys_enter_openat` (path-filtered in BPF) | FIM real-time who-touched | T1552, T1005 | planned |
 | `ptrace` / `process_vm_readv` | syscall tracepoints | credguard real-time (LSASS-equiv) | T1003 | ✅ shipped 0.2.0 (ptrace) |
 | `bpf()` / `init_module` / `finit_module` | syscall tracepoints | kmod/rootkit real-time | T1547.006, T1014 | planned |
-| `setuid`/`setgid` / cred changes | tracepoint | identity/priv-esc real-time | T1548, T1078 | ✅ shipped 0.2.0 (setuid) |
+| `setuid`/`setgid` / cred changes | tracepoint | identity/priv-esc real-time | T1548, T1078 | ✅ shipped 0.2.0 (setuid); setuid/setreuid/setresuid now matched entry→exit per thread, so each line carries the kernel's verdict (`result: "success"`/`"failed"`, `errno`, `uidafter`). Only where the `sys_exit_*` tracepoints cannot attach does the entry-only fallback report an **attempt** with `result: "unobserved"`. setgid-family calls are not watched. |
 | `mount` / `umount` | syscall tracepoint | container escape, removable media | T1611, T1091 | planned |
 
 All of these feed the **existing** pre-detection engine and detection modules — eBPF

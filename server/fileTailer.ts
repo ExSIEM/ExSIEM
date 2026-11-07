@@ -706,6 +706,130 @@ function globToRegExp(glob: string): RegExp {
 }
 
 /**
+ * The glob as a matcher that runs in time linear in the path.
+ *
+ * globToRegExp above is the reference for WHAT a glob means, but V8's regex
+ * engine backtracks: every `*` becomes `[^/]*`, so a glob with k stars in one
+ * segment is a degree-k polynomial in the name's length. A tenant admin's
+ * `/var/log/journal/*0*0*0*0*0*0*0*x` against the hex-heavy journal file names
+ * stalls the server's event loop for minutes — for every tenant — at the next
+ * 30-second discovery tick (Semgrep detect-non-literal-regexp triage,
+ * docs/SEMGREP_TRIAGE.md). This compiles the same grammar (`**`, `*`, `?`,
+ * `[...]`, `{a,b}`, everything else literal) to a Thompson NFA and simulates
+ * it: O(path length × glob length), no backtracking, whatever the glob.
+ * tests/file-tailer-glob-linear-time.test.ts checks it against globToRegExp on
+ * thousands of generated globs and paths.
+ */
+type GlobState =
+  | { t: "char"; test: (c: string) => boolean; next: number }
+  | { t: "split"; out: number[] }
+  | { t: "match" };
+
+function globMatcher(glob: string): { test(p: string): boolean } {
+  const states: GlobState[] = [];
+  const add = (st: GlobState): number => { states.push(st); return states.length - 1; };
+  // Fragments are built back to front: each builder receives the state index
+  // its fragment continues into and returns the fragment's entry state.
+  type Builder = (next: number) => number;
+  const notSlash = (c: string) => c !== "/";
+  const notNul = (c: string) => c !== "\0";
+  const star = (pred: (c: string) => boolean): Builder => (next) => {
+    const loop = add({ t: "split", out: [] });
+    const eat = add({ t: "char", test: pred, next: loop });
+    (states[loop] as { out: number[] }).out.push(eat, next);
+    return loop;
+  };
+  // (?:[^/]+/)* — zero or more whole directory segments.
+  const segments: Builder = (next) => {
+    const a = add({ t: "split", out: [] });
+    const b = add({ t: "split", out: [] });
+    const first = add({ t: "char", test: notSlash, next: b });
+    const more = add({ t: "char", test: notSlash, next: b });
+    const slash = add({ t: "char", test: (c) => c === "/", next: a });
+    (states[a] as { out: number[] }).out.push(first, next);
+    (states[b] as { out: number[] }).out.push(more, slash);
+    return a;
+  };
+  const one = (test: (c: string) => boolean): Builder => (next) => add({ t: "char", test, next });
+  const seq = (parts: Builder[]): Builder => (next) => {
+    let at = next;
+    for (let k = parts.length - 1; k >= 0; k--) at = parts[k](at);
+    return at;
+  };
+  const alt = (branches: Builder[][]): Builder => (next) =>
+    add({ t: "split", out: branches.map((b) => seq(b)(next)) });
+
+  // Parse exactly as globToRegExp does, producing builders instead of regex text.
+  const stack: Builder[][][] = [[[]]]; // groups → branches → parts
+  const cur = () => { const g = stack[stack.length - 1]; return g[g.length - 1]; };
+  let i = 0;
+  while (i < glob.length) {
+    const c = glob[i];
+    if (c === "*") {
+      if (glob[i + 1] === "*") {
+        i += 2;
+        if (glob[i] === "/") { cur().push(segments); i++; }
+        else cur().push(star(notNul));
+        continue;
+      }
+      cur().push(star(notSlash)); i++; continue;
+    }
+    if (c === "?") { cur().push(one(notSlash)); i++; continue; }
+    if (c === "[") {
+      let j = i + 1;
+      let cls = "";
+      if (glob[j] === "!" || glob[j] === "^") { cls += "^"; j++; }
+      for (; j < glob.length && glob[j] !== "]"; j++) {
+        cls += /[\\\]^]/.test(glob[j]) ? "\\" + glob[j] : glob[j];
+      }
+      if (j >= glob.length || cls === "" || cls === "^") { cur().push(one((x) => x === "[")); i++; continue; }
+      // One character against a one-character class: no repetition, no backtracking.
+      const re1 = new RegExp(`^[${cls}]$`);
+      cur().push(one((x) => re1.test(x)));
+      i = j + 1;
+      continue;
+    }
+    if (c === "{") { stack.push([[]]); i++; continue; }
+    if (c === "}" && stack.length > 1) { const g = stack.pop()!; cur().push(alt(g)); i++; continue; }
+    if (c === "," && stack.length > 1) { stack[stack.length - 1].push([]); i++; continue; }
+    cur().push(one((x) => x === c));
+    i++;
+  }
+  while (stack.length > 1) { const g = stack.pop()!; cur().push(alt(g)); } // tolerate an unclosed '{'
+  const accept = add({ t: "match" });
+  const start = seq(stack[0][0])(accept);
+
+  const closure = (set: Set<number>, from: number): void => {
+    const todo = [from];
+    while (todo.length) {
+      const k = todo.pop()!;
+      if (set.has(k)) continue;
+      set.add(k);
+      const st = states[k];
+      if (st.t === "split") for (const o of st.out) todo.push(o);
+    }
+  };
+  return {
+    test(p: string): boolean {
+      let now = new Set<number>();
+      closure(now, start);
+      // UTF-16 code units, as the (non-`u`) reference regex consumes them.
+      for (let k = 0; k < p.length; k++) {
+        const ch = p[k];
+        const next = new Set<number>();
+        for (const k of now) {
+          const st = states[k];
+          if (st.t === "char" && st.test(ch)) closure(next, st.next);
+        }
+        if (next.size === 0) return false;
+        now = next;
+      }
+      return now.has(accept);
+    },
+  };
+}
+
+/**
  * Expand a glob into concrete, allowlist-approved file paths.
  *
  * Bounded on every axis (depth, entries scanned, results) so a pattern rooted at
@@ -717,8 +841,8 @@ async function expandGlob(glob: string, excludeGlob: string | null): Promise<str
   const shapeErr = validateGlobShape(glob);
   if (shapeErr) throw new Error(shapeErr);
 
-  const re = globToRegExp(glob);
-  const excludeRe = excludeGlob ? globToRegExp(excludeGlob) : null;
+  const re = globMatcher(glob);
+  const excludeRe = excludeGlob ? globMatcher(excludeGlob) : null;
   const base = globStaticBase(glob);
   if (!isWithinAllowedRoots(base)) {
     fileTailerStats.pathRejections++;
@@ -2040,6 +2164,10 @@ export async function stopFileTailer(): Promise<void> {
 
 export function _globToRegExpForTest(glob: string): RegExp {
   return globToRegExp(glob);
+}
+
+export function _globMatcherForTest(glob: string): { test(p: string): boolean } {
+  return globMatcher(glob);
 }
 
 export function _extractLinesForTest(

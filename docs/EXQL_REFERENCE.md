@@ -282,18 +282,38 @@ are too many of them to keep — and a name not seen for 180 days is dropped.
 
 ### Boolean OR / AND / NOT
 
-- `word1 OR word2` in free text builds one keyword filter that takes either
-  term; `word1 AND word2` (or just `word1 word2`) builds one keyword filter per
-  term, ANDed together — see [Keyword search](#keyword-search) for where a
-  keyword is looked for.
-- Inside `| where …`, `AND`/`OR`/parentheses are fully supported, quote-aware,
-  with `OR` binding looser than `AND` (`A AND B OR C` → `(A AND B) OR C`,
-  `server/exqlEngine.ts:2412-2497`).
-- `NOT (A AND B)` / `NOT (A OR B)` is distributed via De Morgan's law before
-  the OR/AND split: `NOT (A AND B)` → `(NOT A) OR (NOT B)`;
-  `NOT (A OR B)` → `(NOT A) AND (NOT B)` (lines 2414-2439).
-- `NOT <shortcut>:value` works per-shortcut (see [§4](#4-shortcuts)), not as
-  a blanket negation.
+The base query and `| where …` share **one** Boolean grammar
+(`server/exqlBoolean.ts`): `NOT` binds tightest, then `AND`, then `OR`;
+adjacent conditions are ANDed; parentheses nest to any depth; connectives are
+case-insensitive and are text inside quotes; `field between A and B` is one
+condition. Each condition is read by the same function in both places, so
+`message:"x"` or `sourceIp:"198.51.100.44"` means the same thing before and
+after the pipe, and every operator is kept (`port>100 OR port<22` is a range
+OR, never an `IN` list).
+
+```
+message:"M" AND message:"alpha"                         both must appear
+message:"M" AND (sourceIp:"198.51.100.44" OR sourceIp:"198.51.100.45")
+action=deny OR port=22                                  either
+logs | where NOT (port between 1 and 10) AND user != "svc"
+```
+
+- `NOT` is pushed to the conditions by De Morgan's law and each operator is
+  flipped to its exact complement; a condition with no exact complement (a log
+  family word such as `firewall`) is **refused**, never run positive.
+- The expression becomes "conditions every alternative shares" AND "an OR of
+  AND-groups" — evaluated identically on PostgreSQL, ClickHouse and the cold
+  archive. More than 64 alternatives after expansion is refused.
+- A bare keyword, a log-family word or a multi-column shortcut (`host:`,
+  `domain:`) may AND with an OR but cannot itself be one alternative of an OR:
+  `message:fail foo OR bar` is refused (AND binds tighter, so it means
+  `(message:fail foo) OR bar`); write `message:fail (foo OR bar)`. An OR made
+  only of bare keywords stays the keyword search (`needle OR other`, with or
+  without a leading `logs`).
+- An unreadable condition, an unclosed parenthesis or a dangling connective
+  refuses the whole query with the reason; nothing is silently dropped.
+- An OR with a leg on a computed field (`eval`, `rex`, …) is decided after the
+  pipes on every tier, never narrowed in SQL first.
 
 ### Comparison and text operators
 
@@ -823,6 +843,32 @@ warning that contradicted its own (correct) result.
 
 ## 11. Row limits and pagination
 
+Across the historical tiers (ClickHouse, cold archive) the answer says when it
+is not exhaustive — the plan and the page's receipt are marked partial or
+"at least N" rather than reading complete:
+
+- **Sorting.** A `sort` on a column ClickHouse stores (`threatScore`, `level`,
+  `source`, `sourceIp`) is pushed to ClickHouse, so `sort threatScore desc |
+  head 10` is the window's real top 10. A sort ClickHouse cannot take, over a
+  read that stopped at its cap, is marked incomplete. The cold archive keeps
+  each file's newest (or oldest) rows, not its first rows in storage order,
+  and stops opening files only when no unread file's recorded time range can
+  hold a row that would rank in the page — files overlap in time, so the first
+  files filling the page is not enough.
+  Equal sort keys are broken by `id`, descending, on every tier and across
+  tiers (a `tail` reads the same order from the other end), so a tie split
+  between PostgreSQL and ClickHouse comes back in the order PostgreSQL alone
+  would give it.
+- **Paging.** Offset pages are assembled across tiers up to 10,000 rows deep;
+  a deeper page, or one whose cross-tier assembly failed, is marked incomplete.
+- **Counts.** A page filled before the window past ClickHouse's TTL was read
+  makes the total a floor. A hot-only aggregate or `timechart` over a range
+  past the warm boundary carries a partial receipt, not only a warning.
+- **SQL-style `OFFSET`.** `SELECT … LIMIT n OFFSET m` (m > 0) is refused: the
+  query text cannot skip rows; page with the request's `offset`.
+- **`contains`** is a case-insensitive substring on every tier (`contains
+  passw` matches "Failed password").
+
 The default row limit for any query with no `head`/`tail`/`limit` pipe is
 **1,000** (`_parseExQLRaw`, `server/exqlEngine.ts:3160`). A `head N`/`tail
 N`/`limit N` pipe overrides that default.
@@ -855,7 +901,10 @@ path) is evaluated on the ClickHouse and cold-Parquet rows against the normalize
 document those tiers now store (ClickHouse `normalized_payload`, the Parquet column
 of the same name), with the hot tier's semantics: an array node matches when any
 member does, a negation when no member does, and a missing path satisfies a
-negation only. The document is read only when the query has such a predicate or
+negation only. A path through an array of objects reads each object's member on
+every tier, PostgreSQL included: `np.user.name = bob` matches
+`user: [{name: "alice"}, {name: "bob"}]`, `np.user.age > 30` holds when any user is
+over 30, and a numeric segment indexes the array (`np.dns.answers.1.data`). The document is read only when the query has such a predicate or
 a pipe that references a document field (`| table process.name`), in which case the
 historical rows carry it as `normalizedPayload` like hot rows do. On such a query
 the display pipes (`| table`, `| fields`) run once, over the merged rows, and the
@@ -1068,6 +1117,13 @@ Explorer-only execution path.
   and its rate limiter alike; a sentence that merely opens with a source word
   ("firewall denies in the last 2 weeks") or a ranking phrase ("top 5
   processes by host") is prose and reaches the model.
+- **A typed query's zero is exact.** When typed ExQL matches nothing, the
+  answer stays `0` with `reliability: "direct"` even if accepted events mention
+  its terms in their text; the response carries `broadenAvailable` (how many)
+  and the page offers **Broaden to raw evidence**, which re-runs the request
+  with `broadenToRawEvidence: true` and shows those rows under the
+  evidence-store banner as `reliability: "fallback"`. A question typed as prose
+  (translated by the platform) keeps the marked fallback as before.
 - In `exql` mode, a link reads **"Open the full ExQL Explorer (syntax help,
   templates) →"** — Log Search's ExQL mode is the lightweight inline
   version; the Explorer is where syntax help and query templates live.

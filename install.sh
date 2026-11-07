@@ -86,6 +86,9 @@ readonly EXSIEM_BASE_TOOLS=(
     "sudo:sudo"          # drops privilege to SERVICE_USER and to postgres
     "openssl:openssl"    # self-signed TLS material and issue-node-cert.sh
     "fuser:psmisc"       # waits for the apt lock instead of racing it
+    "cron:cron"          # runs the nightly backup (/etc/cron.d/exsiem-backup) and the
+                         # hourly log-rotation driver; a minimal image may lack it (INS-20)
+    "logrotate:logrotate" # what that hourly driver and /etc/logrotate.d/exsiem call
     "msibuild:msitools"  # bakes each agent's URL and key into the Windows MSI so
                          # the Agents page hands Windows users a ready installer
                          # (server/agentMsi.ts); without it the page falls back
@@ -139,6 +142,13 @@ AI_ENDPOINTS=""
 INGEST_NODE_IPS=""
 ALLOWED_DB_CLIENTS=""
 OFFLINE_MODE=false      # phone-home suppression (written to config as EXSIEM_OFFLINE)
+PHONE_HOME_EXPLICIT=false # --phone-home: the operator's explicit consent to turn a
+                        # previous install's EXSIEM_OFFLINE=true back off. Without it
+                        # a re-run keeps the offline policy it found (INS-07).
+DB_PASSWORD_REMOTE=""   # remote database password (manager with --db-host, ingest):
+                        # from --db-password-file, EXSIEM_DB_PASSWORD, the previous
+                        # .env, or a hidden prompt — never a command-line value (INS-01).
+DB_PASSWORD_FILE=""
 PURGE_BROKEN_DKMS=false # standing consent to remove a third-party DKMS package whose
                         # failing module build has wedged dpkg (see _warn_stale_dkms_modules)
 ALLOW_STALE_INDEX=false # proceed when `apt-get update` fails, using whatever package
@@ -206,6 +216,16 @@ parse_args() {
             --node-name)     NODE_NAME="$2";         shift 2 ;;
             --cluster-key)   CLUSTER_KEY="$2";       shift 2 ;;
             --db-host)       DB_HOST_REMOTE="$2";    shift 2 ;;
+            --db-port)       DB_PORT_REMOTE="$2";    shift 2 ;;
+            --db-password-file) DB_PASSWORD_FILE="$2"; shift 2 ;;
+            --enrollment-token) ENROLLMENT_TOKEN="$2"; shift 2 ;;
+            --cluster-tls)   CLUSTER_TLS="yes";      shift ;;
+            --cluster-ca)    CLUSTER_CA_SRC="$2";    shift 2 ;;
+            --cluster-cert)  CLUSTER_NODE_CERT_SRC="$2"; shift 2 ;;
+            --cluster-client-key) CLUSTER_NODE_KEY_SRC="$2"; shift 2 ;;
+            --ingest-node-ips) INGEST_NODE_IPS="$2"; shift 2 ;;
+            --allowed-db-clients) ALLOWED_DB_CLIENTS="$2"; shift 2 ;;
+            --phone-home)    PHONE_HOME_EXPLICIT=true; shift ;;
             --ai-endpoints)  AI_ENDPOINTS="$2";      shift 2 ;;
             --tls-cert)      TLS_CERT_PATH="$2";     shift 2 ;;
             --tls-key)       TLS_KEY_PATH="$2";      shift 2 ;;
@@ -258,7 +278,22 @@ parse_args() {
                 echo "  --manager-port <port>     Manager port          (default: 5000)"
                 echo "  --node-name <name>        Ingest node name"
                 echo "  --cluster-key <key>       Cluster shared secret (ingest mode)"
-                echo "  --db-host <host>          Remote database host"
+                echo "  --db-host <host>          Remote database host (manager: use it instead of a"
+                echo "                            local PostgreSQL; ingest: default = --manager-ip)"
+                echo "  --db-port <port>          Remote database port  (default: 5432)"
+                echo "  --db-password-file <f>    File holding the remote database user's password"
+                echo "                            (or EXSIEM_DB_PASSWORD in the environment; a re-run"
+                echo "                            reuses the previous .env's). Never on the command line."
+                echo "  --enrollment-token <t>    Ingest: token that binds this node to a tenant"
+                echo "  --cluster-tls             Manager: generate the cluster PKI and require TLS+mTLS;"
+                echo "                            ingest: the manager uses cluster TLS (needs the next three)"
+                echo "  --cluster-ca <f>          Ingest: the manager's cluster CA certificate"
+                echo "  --cluster-cert <f>        Ingest: this node's client certificate"
+                echo "  --cluster-client-key <f>  Ingest: this node's client key"
+                echo "  --ingest-node-ips <list>  Manager: ingest node IPs to pre-authorize"
+                echo "  --allowed-db-clients <l>  Database: Manager/Ingest IPs or CIDRs allowed to connect"
+                echo "  --phone-home              Turn phone-home back on when the existing .env has"
+                echo "                            EXSIEM_OFFLINE=true (a re-run otherwise keeps it)"
                 echo "  --ai-endpoints <urls>     Comma-separated AI endpoint URLs"
                 echo ""
                 echo "Transport (standalone and manager modes must choose ONE):"
@@ -411,6 +446,21 @@ trap 'on_error $LINENO' ERR
 # Check for the systemd runtime directory — more reliable than is-system-running,
 # which can hang or return "offline" in restricted VMs and containers.
 _has_systemd() { command -v systemctl &>/dev/null && [[ -d /run/systemd/system ]]; }
+
+# The app's own port serves HTTPS when cluster TLS gave it a serving certificate
+# (server/routes.ts creates an https server then). Every installer probe and the
+# nginx upstream ask in the scheme it actually speaks, verified against the
+# cluster CA (INS-03) — plain http:// to that port fails on every request.
+_env_value() { grep -E "^$1=" "$INSTALL_DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2-; }
+backend_scheme() { [[ -n "$(_env_value EXSIEM_CLUSTER_TLS_CERT)" ]] && echo https || echo http; }
+backend_health_ok() {  # [max-time]
+    local scheme ca args=()
+    scheme=$(backend_scheme)
+    if [[ "$scheme" == https ]]; then
+        ca=$(_env_value EXSIEM_CLUSTER_CA); [[ -n "$ca" && -f "$ca" ]] && args=(--cacert "$ca")
+    fi
+    curl -sf --max-time "${1:-5}" "${args[@]}" "${scheme}://127.0.0.1:${APP_PORT}/api/health" >/dev/null 2>&1
+}
 
 svc_start() {
     if _has_systemd; then
@@ -854,6 +904,12 @@ select_deployment_mode() {
             *) print_error "Invalid --mode value: $DEPLOY_MODE  (standalone|manager|ingest|database)"; exit 1 ;;
         esac
         print_status "Deployment mode (CLI): $DEPLOY_MODE"
+        # A manager given --db-host uses THAT database: it is the CLI form of the
+        # interactive "Remote Database Node" choice, which used to stay at
+        # DB_LOCATION=1 and provision a local PostgreSQL instead (INS-01).
+        if [[ "$DEPLOY_MODE" == "manager" && -n "$DB_HOST_REMOTE" ]]; then
+            DB_LOCATION="2"
+        fi
         # For non-interactive ingest mode, validate required flags
         if [[ "$DEPLOY_MODE" == "ingest" ]]; then
             [[ -z "$MANAGER_IP" ]]  && { print_error "--manager-ip is required for ingest mode"; exit 1; }
@@ -1486,6 +1542,31 @@ update_system() {
 }
 
 # ── Node.js 22 ─────────────────────────────────────────────────────────────────
+# What install_nodejs creates for ExSIEM, recorded so uninstall.sh --remove-deps
+# removes exactly that and nothing else (INS-30): one line per artifact,
+#   dir  /opt/node22
+#   link /usr/local/bin/node /opt/node22/bin/node
+# uninstall.sh removes a link only while it still points at the recorded target.
+NODE_ARTIFACTS_MARKER="${EXSIEM_NODE_ARTIFACTS_MARKER:-/etc/exsiem/installer-node-artifacts}"
+_record_node_artifact() {
+    local dir; dir=$(dirname "$NODE_ARTIFACTS_MARKER")
+    [[ -d "$dir" ]] || install -d -o root -g root -m 0755 "$dir" 2>/dev/null || return 0
+    { [[ -f "$NODE_ARTIFACTS_MARKER" ]] && grep -vxF -- "$1" "$NODE_ARTIFACTS_MARKER"; printf '%s\n' "$1"; } \
+        > "${NODE_ARTIFACTS_MARKER}.tmp" 2>/dev/null && mv -f "${NODE_ARTIFACTS_MARKER}.tmp" "$NODE_ARTIFACTS_MARKER"
+    chmod 0644 "$NODE_ARTIFACTS_MARKER" 2>/dev/null || true
+}
+_link_node_bin() {  # $1 = target, $2 = link path
+    local target="$1" link="$2"
+    if [[ -L "$link" && "$link" -ef "$target" ]]; then
+        return 0                                   # already resolves to it: ours, or the operator's own identical link
+    fi
+    if [[ -e "$link" || -L "$link" ]]; then
+        print_warning "Replacing the existing $link with a link to $target"
+    fi
+    ln -sfn -- "$target" "$link" 2>/dev/null || return 0
+    _record_node_artifact "link $link $target"
+}
+
 install_nodejs() {
     print_step "Node.js 22 LTS"
 
@@ -1513,9 +1594,9 @@ install_nodejs() {
                 # If node is in a non-standard path (e.g. /opt/node22/bin), symlink into
                 # /usr/local/bin so sudo's secure_path can find node/npm/npx
                 if [[ "$node_dir" != /usr/bin && "$node_dir" != /usr/local/bin && "$node_dir" != /snap/bin ]]; then
-                    ln -sf "$node_dir/node" /usr/local/bin/node 2>/dev/null || true
-                    ln -sf "$node_dir/npm"  /usr/local/bin/npm  2>/dev/null || true
-                    ln -sf "$node_dir/npx"  /usr/local/bin/npx  2>/dev/null || true
+                    _link_node_bin "$node_dir/node" /usr/local/bin/node
+                    _link_node_bin "$node_dir/npm"  /usr/local/bin/npm
+                    _link_node_bin "$node_dir/npx"  /usr/local/bin/npx
                 fi
                 # Install pm2 via the found npm (skip if already installed)
                 local node_dir_local
@@ -1587,15 +1668,20 @@ install_nodejs() {
                 print_error "Node.js tarball checksum mismatch (possible MITM) — aborting binary install"
                 rm -f "$node_tar"
             else
+                local _node22_was_there=false
+                [[ -e /opt/node22 ]] && _node22_was_there=true
                 tar -xJf "$node_tar" -C /opt/ 2>/dev/null && \
                 mv /opt/node-v22.12.0-linux-x64 /opt/node22 2>/dev/null || true
                 rm -f "$node_tar"
                 if [[ -x /opt/node22/bin/node ]]; then
+                    # Recorded only when THIS run created it: uninstall.sh
+                    # removes nothing under /opt it has no record of (INS-30).
+                    [[ "$_node22_was_there" == false ]] && _record_node_artifact "dir /opt/node22"
                     export PATH="/opt/node22/bin:$PATH"
                     # Symlink into /usr/local/bin so sudo's secure_path can find node/npm/npx
-                    ln -sf /opt/node22/bin/node /usr/local/bin/node 2>/dev/null || true
-                    ln -sf /opt/node22/bin/npm  /usr/local/bin/npm  2>/dev/null || true
-                    ln -sf /opt/node22/bin/npx  /usr/local/bin/npx  2>/dev/null || true
+                    _link_node_bin /opt/node22/bin/node /usr/local/bin/node
+                    _link_node_bin /opt/node22/bin/npm  /usr/local/bin/npm
+                    _link_node_bin /opt/node22/bin/npx  /usr/local/bin/npx
                     installed=true
                 fi
             fi
@@ -1814,7 +1900,9 @@ install_timescaledb() {
     fi
 
     local used="" rc=0 prev=""
-    _tsdb_try_channel "$codename" "$pkg" "$list" "$keyring"; rc=$?
+    # `cmd; rc=$?` exits the installer under set -e before rc is read (INS-09);
+    # `|| rc=$?` is errexit-safe and lets the fallback below run.
+    rc=0; _tsdb_try_channel "$codename" "$pkg" "$list" "$keyring" || rc=$?
     if [[ $rc -eq 0 ]]; then
         used=$codename
     elif [[ -z "${EXSIEM_TSDB_CODENAME:-}" ]] && prev=$(_tsdb_previous_lts "$codename"); then
@@ -1823,7 +1911,7 @@ install_timescaledb() {
         else
             log "The Timescale ${codename} channel has no ${pkg} — trying the ${prev} channel"
         fi
-        _tsdb_try_channel "$prev" "$pkg" "$list" "$keyring"; rc=$?
+        rc=0; _tsdb_try_channel "$prev" "$pkg" "$list" "$keyring" || rc=$?
         [[ $rc -eq 0 ]] && used=$prev
     fi
     if [[ -z $used ]]; then
@@ -2139,7 +2227,13 @@ EOF
 # ── Nginx ──────────────────────────────────────────────────────────────────────
 install_nginx() {
     print_step "Nginx"
-    _apt_install_or_die nginx
+    # --offline makes no apt call (INS-08): nginx must already be installed.
+    if [[ "$NETWORK_OFFLINE" == "true" ]]; then
+        command -v nginx &>/dev/null || { print_error "Offline mode: nginx is not installed and cannot be fetched (--offline). Pre-install nginx and re-run."; exit 1; }
+        print_success "Offline mode: using pre-installed nginx"
+    else
+        _apt_install_or_die nginx
+    fi
     svc_start nginx
     svc_enable nginx
 
@@ -2218,19 +2312,227 @@ install_nginx() {
     fi
 }
 
+# ── Mode inputs and the remote database (INS-01 / INS-02) ─────────────────────
+# Percent-encode a value for the userinfo part of a postgresql:// URL.
+_urlencode() {
+    local LC_ALL=C s="$1" i c out=""
+    for (( i = 0; i < ${#s}; i++ )); do
+        c="${s:i:1}"
+        case "$c" in [A-Za-z0-9._~-]) out+="$c" ;; *) printf -v c '%%%02X' "'$c"; out+="$c" ;; esac
+    done
+    printf '%s' "$out"
+}
+# The application nodes whose database lives on another host.
+db_is_remote() {
+    [[ "$DEPLOY_MODE" == "ingest" ]] && return 0
+    [[ "$DEPLOY_MODE" == "manager" && "$DB_LOCATION" == "2" && -n "$DB_HOST_REMOTE" ]]
+}
+# Password of the previous .env's DATABASE_URL when it points at the same host
+# and port — a re-run must not demand it again, and must not rotate it.
+_previous_remote_db_password() {
+    local url auth rest hp
+    url=$(grep -E '^DATABASE_URL=' "$INSTALL_DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2-)
+    [[ -n "$url" ]] || return 1
+    url="${url#postgresql://}"; url="${url#postgres://}"
+    auth="${url%@*}"; rest="${url##*@}"; hp="${rest%%/*}"
+    [[ "$hp" == "${DB_HOST_REMOTE}:${DB_PORT_REMOTE}" && "$auth" == *:* ]] || return 1
+    local pw="${auth#*:}"; pw="${pw//\\/\\\\}"
+    printf '%b' "${pw//%/\\x}"
+}
+# One validation pass for interactive AND CLI selection: the CLI path used to
+# return before any of the prompts' checks ran, and offered no way at all to
+# give an enrollment token, cluster TLS material, a database port or password,
+# or the database node's allowed clients (INS-02).
+resolve_mode_inputs() {
+    local port
+    for port in "$MANAGER_PORT" "$DB_PORT_REMOTE"; do
+        [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( port >= 1 && port <= 65535 )) \
+            || { print_error "Invalid port '${port}' (1-65535)"; exit 1; }
+    done
+    if [[ -n "$DB_HOST_REMOTE" && ! "$DB_HOST_REMOTE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+        print_error "Invalid database host '${DB_HOST_REMOTE}' (a hostname or IPv4 address)"; exit 1
+    fi
+    case "$DEPLOY_MODE" in
+        ingest)
+            [[ -n "$MANAGER_IP" ]]  || { print_error "Ingest mode needs the Manager's address (--manager-ip)"; exit 1; }
+            [[ -n "$CLUSTER_KEY" ]] || { print_error "Ingest mode needs the Manager's CLUSTER_KEY (--cluster-key)"; exit 1; }
+            [[ -n "$NODE_NAME" ]]   || NODE_NAME="ingest-$(hostname -s)"
+            [[ -n "$DB_HOST_REMOTE" ]] || DB_HOST_REMOTE="$MANAGER_IP"
+            if [[ "$CLUSTER_TLS" == "yes" ]]; then
+                local f
+                for f in "$CLUSTER_CA_SRC" "$CLUSTER_NODE_CERT_SRC" "$CLUSTER_NODE_KEY_SRC"; do
+                    [[ -n "$f" && -f "$f" ]] || { print_error "Cluster TLS on an ingest node needs --cluster-ca, --cluster-cert and --cluster-client-key (files that exist); missing: '${f}'"; exit 1; }
+                done
+            elif [[ -n "$CLUSTER_CA_SRC$CLUSTER_NODE_CERT_SRC$CLUSTER_NODE_KEY_SRC" ]]; then
+                print_error "--cluster-ca/--cluster-cert/--cluster-client-key were given without --cluster-tls"; exit 1
+            fi
+            [[ -n "$ENROLLMENT_TOKEN" ]] || print_warning "No enrollment token (--enrollment-token): this node registers unbound and its logs are rejected until a superadmin enrolls it."
+            ;;
+        database)
+            [[ -n "$ALLOWED_DB_CLIENTS" ]] || print_warning "No --allowed-db-clients: no Manager or Ingest node will be allowed to connect until pg_hba.conf and the firewall are opened for it."
+            ;;
+    esac
+    db_is_remote || return 0
+
+    # The remote database's password: a file, the environment, the previous .env,
+    # or a hidden prompt — in that order. Never argv (it would sit in `ps` and in
+    # shell history), never generated (this installer does not own that role).
+    if [[ -n "$DB_PASSWORD_FILE" ]]; then
+        [[ -f "$DB_PASSWORD_FILE" && -r "$DB_PASSWORD_FILE" ]] || { print_error "--db-password-file: cannot read '$DB_PASSWORD_FILE'"; exit 1; }
+        IFS= read -r DB_PASSWORD_REMOTE < "$DB_PASSWORD_FILE" || true
+    elif [[ -n "${EXSIEM_DB_PASSWORD:-}" ]]; then
+        DB_PASSWORD_REMOTE="$EXSIEM_DB_PASSWORD"
+    elif DB_PASSWORD_REMOTE="$(_previous_remote_db_password)"; then
+        print_status "Reusing the database password from the existing .env for ${DB_HOST_REMOTE}:${DB_PORT_REMOTE}"
+    elif _can_prompt; then
+        _ask_secret "  Password of database user '${DB_USER}' on ${DB_HOST_REMOTE}:${DB_PORT_REMOTE}: " DB_PASSWORD_REMOTE
+    fi
+    [[ -n "$DB_PASSWORD_REMOTE" ]] || {
+        print_error "The database on ${DB_HOST_REMOTE}:${DB_PORT_REMOTE} needs its password: --db-password-file <file> or EXSIEM_DB_PASSWORD."
+        print_error "It is the password the database node printed for '${DB_USER}' (its .env, DB_PASSWORD)."
+        exit 1
+    }
+}
+_ask_secret() {  # _ask_secret <prompt> <varname> — no echo
+    local _v=""
+    if [[ -t 0 ]]; then read -rsp "$1" _v; else read -rsp "$1" _v < /dev/tty; fi
+    echo ""
+    printf -v "$2" '%s' "$_v"
+}
+
+install_postgresql_client() {
+    print_step "PostgreSQL client (database is remote: ${DB_HOST_REMOTE}:${DB_PORT_REMOTE})"
+    if command -v psql &>/dev/null; then
+        print_success "psql present: $(psql --version 2>/dev/null | awk '{print $3}')"
+        return 0
+    fi
+    if [[ "$NETWORK_OFFLINE" == "true" ]]; then
+        print_error "Offline mode: psql (postgresql-client) is not installed and cannot be fetched (--offline)."; exit 1
+    fi
+    _apt_install_or_die postgresql-client
+}
+
+# Point this node at the remote database and PROVE the exact credentials work
+# before anything is written that depends on them. Nothing local is created,
+# tuned or rotated (INS-01: the old path provisioned a local PostgreSQL, rotated
+# a LOCAL role's password, and wrote that password into a URL for the remote host).
+setup_remote_database() {
+    print_step "Database (remote)"
+    DB_HOST="$DB_HOST_REMOTE"; DB_PORT="$DB_PORT_REMOTE"; DB_PASSWORD="$DB_PASSWORD_REMOTE"
+    local pgpass_file="${INSTALL_DIR}/.pgpass" esc_pw
+    esc_pw="${DB_PASSWORD//\\/\\\\}"; esc_pw="${esc_pw//:/\\:}"
+    printf '%s:%s:%s:%s:%s\n' "${DB_HOST}" "${DB_PORT}" "${DB_NAME}" "${DB_USER}" "${esc_pw}" > "$pgpass_file"
+    chmod 600 "$pgpass_file"
+    chown "${SERVICE_USER}:${SERVICE_USER}" "$pgpass_file" 2>/dev/null || true
+    if PGPASSWORD="$DB_PASSWORD" PGCONNECT_TIMEOUT=15 psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" \
+            -tAqc "SELECT 1;" 2>"$EXSIEM_TMPDIR/remote-db.err" | grep -q 1; then
+        print_success "Connected to ${DB_NAME} on ${DB_HOST}:${DB_PORT} as ${DB_USER}"
+    else
+        print_error "Cannot connect to ${DB_NAME} on ${DB_HOST}:${DB_PORT} as ${DB_USER} with the password given."
+        print_error "  psql said: $(head -c 400 "$EXSIEM_TMPDIR/remote-db.err" 2>/dev/null)"
+        print_error "  Check the password, and that the database node allows this host (pg_hba.conf, firewall)."
+        exit 1
+    fi
+}
+
+# ── Root-run scripts come from an administrator-controlled tree (INS-10/11) ───
+# Root executes scripts/pg-tune.sh and tools/validate-install.sh. Both used to
+# be run from $INSTALL_DIR (or from beside an installer that was itself run out
+# of $INSTALL_DIR) — a tree install.sh hands to the service account, so its
+# owner could put code there for root to run. They are copied here, BEFORE any
+# chown, from the source tree the operator is installing from, and only when no
+# directory on that path belongs to the service account or is writable by
+# group/other without the sticky bit. Root then runs those copies only.
+TRUSTED_SCRIPT_DIR=""
+_path_admin_controlled() {  # $1 = file
+    local at svc_uid="" st owner mode
+    svc_uid=$(id -u "$SERVICE_USER" 2>/dev/null || true)
+    at=$(readlink -f -- "$1" 2>/dev/null) || return 1
+    while :; do
+        st=$(stat -c '%u %a' -- "$at" 2>/dev/null) || return 1
+        owner="${st%% *}"; mode="${st##* }"
+        [[ -n "$svc_uid" && "$owner" == "$svc_uid" ]] && return 1
+        if (( (8#$mode & 8#022) != 0 )); then
+            [[ -d "$at" ]] && (( (8#$mode & 8#1000) != 0 )) || return 1
+        fi
+        [[ "$at" == / ]] && break
+        at=$(dirname -- "$at")
+    done
+    return 0
+}
+stage_trusted_root_scripts() {
+    TRUSTED_SCRIPT_DIR="$EXSIEM_TMPDIR/trusted-scripts"
+    install -d -m 0700 "$TRUSTED_SCRIPT_DIR"
+    local src rel inst_real src_real
+    src="$(resolve_source_root || true)"
+    [[ -n "$src" ]] || return 0
+    src_real=$(readlink -f -- "$src" 2>/dev/null || echo "$src")
+    inst_real=$(readlink -f -- "$INSTALL_DIR" 2>/dev/null || echo "$INSTALL_DIR")
+    if [[ "$src_real" == "$inst_real" || "$src_real" == "$inst_real"/* ]]; then
+        print_warning "Installing from inside ${INSTALL_DIR}: its scripts belong to the service account, so root will not run pg-tune.sh or the validator from it."
+        return 0
+    fi
+    for rel in scripts/pg-tune.sh tools/validate-install.sh; do
+        [[ -f "$src/$rel" && ! -L "$src/$rel" ]] || continue
+        if _path_admin_controlled "$src/$rel"; then
+            install -m 0500 "$src/$rel" "$TRUSTED_SCRIPT_DIR/${rel##*/}"
+        else
+            print_warning "Not staging $src/$rel for root: a directory on its path is owned by ${SERVICE_USER} or writable by others."
+        fi
+    done
+}
+
 # ── Service user ───────────────────────────────────────────────────────────────
+# The account every ExSIEM unit runs as, that owns $INSTALL_DIR, and that
+# uninstall.sh later kills (pkill -u), wipes the crontab of and deletes. It must
+# therefore be a DEDICATED account (INS-24): `--service-user root` used to pass
+# the name check and run the whole stack as root, and any existing shared or
+# human account was silently reused. Refused now: UID 0, the well-known system
+# and service accounts, human-range UIDs, and an existing account whose home is
+# not this installation's directory (the provenance useradd --home-dir gives the
+# account it creates, and that uninstall.sh checks before tearing it down).
+_is_protected_account_name() {
+    case "$1" in
+        root|daemon|bin|sys|sync|games|man|lp|mail|news|uucp|proxy|www-data|backup|list|irc|gnats|nobody|\
+        postgres|nginx|ubuntu|admin|syslog|messagebus|sshd|_apt|docker|systemd-*|polkitd|lxd|pollinate|tss|uuidd|landscape|fwupd-refresh|usbmux|tcpdump|dnsmasq)
+            return 0 ;;
+    esac
+    return 1
+}
+_uid_min() {
+    local m=""
+    [[ -r /etc/login.defs ]] && m=$(awk '$1=="UID_MIN"{print $2}' /etc/login.defs 2>/dev/null)
+    [[ "$m" =~ ^[0-9]+$ ]] && printf '%s' "$m" || printf '1000'
+}
+# 0 = acceptable as the ExSIEM service account (absent, or a dedicated system
+# account whose home is $INSTALL_DIR). Prints the reason on refusal.
+service_account_acceptable() {
+    local u="$1" ent uid home
+    [[ "$u" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "use lowercase letters, digits, _ or - (start with a letter or _)"; return 1; }
+    _is_protected_account_name "$u" && { echo "'$u' is a system or shared account; ExSIEM needs a dedicated one"; return 1; }
+    ent=$(getent passwd "$u" 2>/dev/null) || return 0      # absent: it will be created
+    uid=$(cut -d: -f3 <<< "$ent"); home=$(cut -d: -f6 <<< "$ent")
+    [[ "$uid" =~ ^[0-9]+$ ]] || { echo "cannot read the UID of '$u'"; return 1; }
+    (( uid == 0 )) && { echo "'$u' has UID 0 (root)"; return 1; }
+    (( uid >= $(_uid_min) )) && { echo "'$u' is a regular (human-range UID $uid) account, not a system account"; return 1; }
+    [[ "${home%/}" == "${INSTALL_DIR%/}" ]] || { echo "the existing account '$u' has home '$home', not $INSTALL_DIR — it was not created for this installation"; return 1; }
+    return 0
+}
+
 create_system_user() {
     print_step "Service user"
-    # Validate name: lowercase letters, digits, underscore, hyphen; must start with letter or _
-    [[ "$SERVICE_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || \
-        { print_error "Invalid SERVICE_USER '${SERVICE_USER}': use lowercase letters, digits, _ or -"; exit 1; }
+    local why
+    if ! why=$(service_account_acceptable "$SERVICE_USER"); then
+        print_error "Refusing service user '${SERVICE_USER}': ${why}. Choose a dedicated account name with --service-user (it is created for you)."
+        exit 1
+    fi
     if ! id "$SERVICE_USER" &>/dev/null; then
         # --no-log-init avoids lastlog/wtmp init failures common in containers/VMs
         useradd --system --no-log-init --shell /bin/bash \
                 --home-dir "$INSTALL_DIR" --create-home "$SERVICE_USER"
         print_success "User '$SERVICE_USER' created"
     else
-        print_success "User '$SERVICE_USER' already exists"
+        print_success "User '$SERVICE_USER' already exists (dedicated to $INSTALL_DIR)"
     fi
     # Always ensure the install directory exists with correct ownership.
     # useradd skips home creation if the directory already exists (reinstall case),
@@ -2485,7 +2787,15 @@ version_cmp() {  # $1, $2  → is $1 newer/older/same relative to $2
 # (.ingest-spool: acked events not yet flushed), file-tailer offsets
 # (.exsiem-state: losing them re-ingests every tailed file from byte 0), the
 # ingest-node identity (.cluster-node) and the synced GeoIP database.
-SYNC_EXCLUDES=('.git' 'logs' '.env' 'node_modules' '.ingest-spool' '.exsiem-state' '.cluster-node' 'data/geoip' 'uploads' 'backups')
+#
+# Identity and credential material lives here too and must survive in the same
+# way (INS-04): the cluster PKI (cluster-tls/ — the CA key every ingest node's
+# certificate chains to; deleting it made a manager reinstall mint a NEW CA and
+# orphan every node), the .pgpass the service account authenticates with, the
+# .env.bak.* copies create_env_config keeps, and npm's cache (.npm), which is
+# what lets a rollback reinstall the previous dependencies without a network.
+# exsiem-update and exsiem-rollback are generated with this same list.
+SYNC_EXCLUDES=('.git' 'logs' '.env' 'node_modules' '.ingest-spool' '.exsiem-state' '.cluster-node' 'data/geoip' 'uploads' 'backups' 'cluster-tls' '.pgpass' '.env.bak.*' '.npm')
 
 sync_source_tree() {  # $1 = source dir, $2 = destination dir
     local src="${1%/}" dest="${2%/}"
@@ -2494,7 +2804,11 @@ sync_source_tree() {  # $1 = source dir, $2 = destination dir
     if command -v rsync &>/dev/null; then
         local rsync_excludes=()
         local e; for e in "${SYNC_EXCLUDES[@]}"; do rsync_excludes+=(--exclude="$e"); done
-        rsync -a --delete "${rsync_excludes[@]}" "$src/" "$dest/"
+        # --checksum: rsync's default quick check skips a file whose size and
+        # mtime match, so a changed file of the same length written in the same
+        # second as the installed one was silently NOT copied (INS-17). The
+        # release is authoritative; compare contents.
+        rsync -a --checksum --delete "${rsync_excludes[@]}" "$src/" "$dest/"
         return
     fi
 
@@ -2616,6 +2930,12 @@ setup_application() {
         sync_source_tree "$src_root" "$INSTALL_DIR"
         [[ -n "${PULLED_TMP:-}" ]] && { rm -rf "$PULLED_TMP"; PULLED_TMP=""; }
         cd "$INSTALL_DIR"
+    elif [[ "$NETWORK_OFFLINE" == "true" ]]; then
+        # --offline never clones (INS-08). Without a local source tree there is
+        # nothing to install from.
+        print_error "Offline mode: no local ExSIEM source tree was found, and --offline forbids cloning."
+        print_error "Run install.sh from inside the downloaded ExSIEM source directory (the folder containing package.json)."
+        exit 1
     elif [[ -d "$INSTALL_DIR/.git" ]]; then
         # An existing git checkout and no local source → try to update from
         # origin. Tolerate an unreachable/private repo: keep the code on disk.
@@ -2950,6 +3270,7 @@ create_env_config() {
     local existing_osv_ecosystems existing_osv_enabled _vuln_data_block
     local existing_beats_enabled="" _beats_env_block _env_preexisted=false
     local existing_host="" existing_hops="" _listener_block _host_value _hops_value
+    local existing_cold_key_file="" existing_offline="" _env_bak=""
 
     # On reinstall: preserve SESSION_SECRET, FIELD_ENCRYPTION_KEY,
     # EXSIEM_INSTALL_ID, and EXSIEM_COLD_MASTER_KEY from the existing .env so
@@ -2960,6 +3281,13 @@ create_env_config() {
         field_enc_key=$( grep '^FIELD_ENCRYPTION_KEY='  "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         install_id=$(    grep '^EXSIEM_INSTALL_ID='     "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         cold_master_key=$(grep '^EXSIEM_COLD_MASTER_KEY='  "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
+        # A FILE-managed cold-tier key (EXSIEM_COLD_MASTER_KEY_FILE) is the key
+        # every encrypted partition was written with. An inline key takes
+        # precedence over it (coldTierEncryption.ts), so minting one here would
+        # silently switch keys and strand the historical data (INS-06).
+        existing_cold_key_file=$(grep '^EXSIEM_COLD_MASTER_KEY_FILE=' "$INSTALL_DIR/.env" | cut -d= -f2- | tail -1 | tr -d '[:space:]')
+        # The runtime offline policy outlives a re-run unless --phone-home (INS-07).
+        existing_offline=$(grep '^EXSIEM_OFFLINE=' "$INSTALL_DIR/.env" | cut -d= -f2- | tail -1 | tr -d '[:space:]')
         # The web push key pair every phone's subscription is bound to: losing
         # it on a re-run would make every phone re-enable its alerts.
         vapid_public_key=$(grep '^VAPID_PUBLIC_KEY='   "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
@@ -2997,7 +3325,7 @@ create_env_config() {
         # that warning.
         _env_bak="$INSTALL_DIR/.env.bak.$(date +%Y%m%d%H%M%S)"
         cp -P "$INSTALL_DIR/.env" "$_env_bak" && chmod 600 "$_env_bak" && chown "$SERVICE_USER" "$_env_bak" 2>/dev/null || true
-        print_warning "Existing .env backed up to $_env_bak — settings the installer does not manage must be re-added by hand."
+        print_status "Existing .env backed up to $_env_bak; every setting this installer does not write is carried over into the new one."
     fi
 
     # A .env copied from .env.example before install carries the template's
@@ -3017,7 +3345,19 @@ create_env_config() {
     # level encryption — but if they want a KMS-managed key instead, the
     # operator can set EXSIEM_COLD_MASTER_KEY_FILE in .env after install and
     # leave EXSIEM_COLD_MASTER_KEY empty.
-    [[ -z "$cold_master_key"  ]] && cold_master_key=$(openssl rand -hex 32)
+    if [[ -z "$cold_master_key" && -n "$existing_cold_key_file" ]]; then
+        print_status "Cold-tier key is file-managed (EXSIEM_COLD_MASTER_KEY_FILE=${existing_cold_key_file}) — not minting an inline key"
+    elif [[ -z "$cold_master_key" ]]; then
+        cold_master_key=$(openssl rand -hex 32)
+    fi
+    if [[ "$existing_offline" == "true" && "$OFFLINE_MODE" != "true" ]]; then
+        if [[ "$PHONE_HOME_EXPLICIT" == "true" ]]; then
+            print_warning "EXSIEM_OFFLINE=true in the previous .env is being turned OFF (--phone-home)."
+        else
+            OFFLINE_MODE=true
+            print_status "EXSIEM_OFFLINE=true kept from the previous .env (pass --phone-home to turn it off)"
+        fi
+    fi
     [[ -z "$vapid_public_key" || -z "$vapid_private_key" ]] && mint_vapid_keys
     if [[ -n "$vapid_public_key" && -n "$vapid_private_key" ]]; then
         _vapid_block="# Web push for the Mobile App (offense alerts): the key pair every phone's
@@ -3166,7 +3506,7 @@ OSV_MIRROR_ENABLED=false"
             cat > "$INSTALL_DIR/.env" <<EOF
 NODE_ENV=production
 EXSIEM_MODE=standalone
-DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}
+DATABASE_URL=postgresql://${DB_USER}:$(_urlencode "$DB_PASSWORD")@${DB_HOST}:${DB_PORT}/${DB_NAME}
 SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 ${_vapid_block}
@@ -3310,9 +3650,9 @@ EOF
             # Determine the actual DB host/port
             local db_url
             if [[ "$DB_LOCATION" == "2" && -n "$DB_HOST_REMOTE" ]]; then
-                db_url="postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST_REMOTE}:${DB_PORT_REMOTE}/${DB_NAME}"
+                db_url="postgresql://${DB_USER}:$(_urlencode "$DB_PASSWORD")@${DB_HOST_REMOTE}:${DB_PORT_REMOTE}/${DB_NAME}"
             else
-                db_url="postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}"
+                db_url="postgresql://${DB_USER}:$(_urlencode "$DB_PASSWORD")@${DB_HOST}:${DB_PORT}/${DB_NAME}"
             fi
 
             cat > "$INSTALL_DIR/.env" <<EOF
@@ -3431,7 +3771,7 @@ CLUSTER_KEY=${CLUSTER_KEY}
 # tenant (EX-001/EX-002). The manager derives tenant identity from this token,
 # never from node-supplied data. Blank = register unbound and enroll later.
 EXSIEM_ENROLLMENT_TOKEN=${ENROLLMENT_TOKEN}
-DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${db_host}:${db_port}/${DB_NAME}
+DATABASE_URL=postgresql://${DB_USER}:$(_urlencode "$DB_PASSWORD")@${db_host}:${db_port}/${DB_NAME}
 SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 ${_vapid_block}
@@ -3491,10 +3831,49 @@ EOF
     esac
 
     if [[ "$DEPLOY_MODE" != "database" ]]; then
+        merge_previous_env "$_env_bak" "$INSTALL_DIR/.env"
         chown "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR/.env"
         chmod 600 "$INSTALL_DIR/.env"
         print_success "Config written to $INSTALL_DIR/.env (mode=${DEPLOY_MODE:-standalone})"
     fi
+}
+
+# Carry every setting of the previous .env that the new one does not define
+# into it (INS-05). The template above writes only what the installer manages;
+# everything else — BEATS_SHARED_TOKEN, BEATS_TLS_CLIENT_CA,
+# SYSLOG_REQUIRE_SOURCE_MATCH, the cluster-TLS requirements, the cold-tier key
+# file, key ring and key id, SMTP/AI keys, a custom BACKUP_DIR — used to be
+# dropped, so a reinstall kept a listener ENABLED while discarding the
+# authentication and source restrictions that made it safe. Now nothing the
+# operator set is lost: it is appended verbatim, after the managed block, and
+# the result replaces the file in one rename. EXSIEM_NETWORK_OFFLINE (strict
+# offline for the lifecycle helpers) is recorded here when --offline was used.
+#   $1 = the previous .env backup ("" on a first install)   $2 = the new .env
+merge_previous_env() {
+    local old="$1" new="$2" tmp line key carried=0
+    # Built in the installer's private scratch dir; mv then replaces the .env
+    # ENTRY (never writing through a symlink planted at that name).
+    tmp="$(mktemp "${EXSIEM_TMPDIR:-/tmp}/env-merge.XXXXXX")" || return 1
+    cat -- "$new" > "$tmp"
+    if [[ "$NETWORK_OFFLINE" == "true" ]] && ! grep -q '^EXSIEM_NETWORK_OFFLINE=' "$tmp"; then
+        printf '\n# Strict offline (install.sh --offline): exsiem-update / exsiem-rollback make\n# no network call. Delete the line to allow it.\nEXSIEM_NETWORK_OFFLINE=true\n' >> "$tmp"
+    fi
+    if [[ -n "$old" && -f "$old" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)= ]] || continue
+            key="${BASH_REMATCH[1]}"
+            grep -q "^${key}=" "$tmp" && continue
+            if (( carried == 0 )); then
+                printf '\n# ── Carried over from the previous .env (not managed by install.sh) ──────────\n' >> "$tmp"
+            fi
+            printf '%s\n' "$line" >> "$tmp"
+            carried=$((carried + 1))
+        done < "$old"
+    fi
+    chmod 600 "$tmp"
+    mv -f -- "$tmp" "$new"
+    (( carried > 0 )) && print_status "Carried ${carried} setting(s) over from the previous .env"
+    return 0
 }
 
 # ── Database schema ────────────────────────────────────────────────────────────
@@ -3636,40 +4015,13 @@ init_database() {
         print_warning "Could not enable pg_trgm — substring search will fall back to seq-scan. Run \`CREATE EXTENSION pg_trgm\` manually as a superuser. Log: $EXSIEM_TMPDIR/pgtrgm.log"
     fi
 
-    # Apply supplemental SQL migration files (indexes, new tables not in Drizzle schema).
-    # Skip files matching 0000_*.sql — those are drizzle-kit's initial baseline
-    # dump (raw CREATE TABLE without IF NOT EXISTS). drizzle-kit push above
-    # already created the schema from the current TS definitions, so re-applying
-    # the baseline produces "relation already exists" errors with no benefit.
-    # The 0001+ files use CREATE/ALTER ... IF NOT EXISTS and layer on top safely.
-    local mig_dirs=("$INSTALL_DIR/migrations" "$INSTALL_DIR/server/migrations")
-    local _mig_failed=0
-    local _mig_log="$EXSIEM_TMPDIR/sql-migrations.log"
-    : > "$_mig_log"
-    for mig_dir in "${mig_dirs[@]}"; do
-        [[ -d "$mig_dir" ]] || continue
-        for sql_file in "$mig_dir"/*.sql; do
-            [[ -f "$sql_file" ]] || continue
-            local _bn
-            _bn=$(basename "$sql_file")
-            if [[ "$_bn" =~ ^0000_ ]]; then
-                echo "skipped (drizzle baseline): $_bn" >> "$_mig_log"
-                continue
-            fi
-            if ! psql "$db_url" -v ON_ERROR_STOP=1 -f "$sql_file" >>"$_mig_log" 2>&1; then
-                print_warning "Migration $_bn failed — see $_mig_log"
-                _mig_failed=$((_mig_failed + 1))
-            fi
-        done
-    done
-    if [[ $_mig_failed -eq 0 ]]; then
-        print_success "SQL migrations applied"
-    else
-        # Fail the fresh install outright (audit F-002): a node that reports a
-        # successful install while missing schema DDL is schema drift by design.
-        # The files are idempotent — fix the cause and re-run the installer.
-        die "${_mig_failed} migration file(s) failed — see $_mig_log. Install aborted (re-run after fixing)."
-    fi
+    # Supplemental SQL (migrations/*.sql, server/migrations/*.sql) is NOT replayed
+    # here (INS-15). tools/db-push.cjs above already ran apply-sql-migrations.cjs,
+    # which applies each file once, in order, under the schema_migrations ledger
+    # and its chain lock, and fails the command when one fails. The loop that used
+    # to follow re-ran every non-baseline file outside that ledger on every install
+    # — re-executing one-time data migrations such as 0034, which granted a fresh
+    # 30-day identifier-only window to every tenant without a secret at each re-run.
 }
 
 # ── Mock AI service (pilot / air-gapped envs) ──────────────────────────────────
@@ -3818,7 +4170,7 @@ EnvironmentFile=${INSTALL_DIR}/.env
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=${INSTALL_DIR} /var/log/exsiem /var/lib/exsiem /tmp
+ReadWritePaths=${INSTALL_DIR} ${INSTALL_DIR%/}-backups /var/log/exsiem /var/lib/exsiem /tmp
 LimitNOFILE=1048576
 LimitNPROC=65536
 
@@ -3853,7 +4205,10 @@ Description=ExSIEM self-update (root helper, triggered by exsiem-update.path)
 [Service]
 Type=oneshot
 ExecStartPre=/bin/rm -f /var/lib/exsiem/update.request
-ExecStart=/bin/bash -c '/usr/local/bin/exsiem-update; echo "[UPDATE] EXIT \$?"'
+# The helper's own status is the unit's status (INS-14): the wrapper used to
+# end in \`echo\`, so a failed update was a successful unit.
+# ($$ is systemd's escape for a literal $.)
+ExecStart=/bin/bash -c '/usr/local/bin/exsiem-update; rc=\$\$?; echo "[UPDATE] EXIT \$\$rc"; exit \$\$rc'
 StandardOutput=append:/var/log/exsiem-installer/update.log
 StandardError=append:/var/log/exsiem-installer/update.log
 EOF
@@ -3877,7 +4232,7 @@ EOF
         print_status "Waiting for ExSIEM to become healthy (up to 2 min)..."
         local healthy=false
         for i in $(seq 1 24); do
-            if curl -sf http://127.0.0.1:${APP_PORT}/api/health >/dev/null 2>&1; then
+            if backend_health_ok; then
                 healthy=true; break
             fi
             sleep 5
@@ -3938,7 +4293,7 @@ start() {
     fi
 
     # Start ExSIEM
-    if ! curl -sf http://127.0.0.1:${APP_PORT}/api/health >/dev/null 2>&1; then
+    if ! _health; then
         sudo -u "\$SERVICE_USER" -- bash -c "cd '\$INSTALL_DIR' && nohup '\$NODE_BIN' --env-file='\$INSTALL_DIR/.env' '\$INSTALL_DIR/dist/index.js' > '\$LOG_DIR/exsiem.log' 2>&1 &"
         # Capture the most recently started node PID owned by the service user.
         sleep 1
@@ -3964,13 +4319,24 @@ stop() {
     pkill -u "${SERVICE_USER}" -f "node.*mock-ai-server.js" 2>/dev/null || true
 }
 
+# The app port is HTTPS when cluster TLS gave it a certificate (INS-03).
+_health() {
+    local cert ca scheme=http args=()
+    cert=\$(grep -E '^EXSIEM_CLUSTER_TLS_CERT=' "\$INSTALL_DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2-)
+    if [[ -n "\$cert" ]]; then
+        scheme=https
+        ca=\$(grep -E '^EXSIEM_CLUSTER_CA=' "\$INSTALL_DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2-)
+        [[ -f "\$ca" ]] && args=(--cacert "\$ca")
+    fi
+    curl -sf "\${args[@]}" "\${scheme}://127.0.0.1:${APP_PORT}/api/health" >/dev/null 2>&1
+}
+
 case "\$1" in
     start)   start ;;
     stop)    stop ;;
     restart) stop; sleep 2; start ;;
     status)
-        curl -sf http://127.0.0.1:${APP_PORT}/api/health >/dev/null 2>&1 \
-            && echo "ExSIEM is running" || echo "ExSIEM is stopped"
+        _health && echo "ExSIEM is running" || echo "ExSIEM is stopped"
         ;;
     *)  echo "Usage: \$0 {start|stop|restart|status}"; exit 1 ;;
 esac
@@ -3999,7 +4365,7 @@ INITD
         print_status "Waiting for ExSIEM to become healthy (up to 2 min)..."
         local healthy=false
         for i in $(seq 1 24); do
-            if curl -sf http://127.0.0.1:${APP_PORT}/api/health >/dev/null 2>&1; then
+            if backend_health_ok; then
                 healthy=true; break
             fi
             sleep 5
@@ -4162,6 +4528,27 @@ configure_nginx() {
         print_success "TLS certificate installed (HTTPS will be enabled)"
     fi
 
+    # The backend's scheme (INS-03): with cluster TLS the app's port is HTTPS,
+    # so nginx proxies over TLS and verifies the manager certificate (SAN
+    # localhost/127.0.0.1) against the cluster CA, copied where nginx can read it.
+    local _backend_scheme _proxy_tls=""
+    _backend_scheme="$(backend_scheme)"
+    if [[ "$_backend_scheme" == https ]]; then
+        local _cca; _cca="$(_env_value EXSIEM_CLUSTER_CA)"
+        if [[ -n "$_cca" && -f "$_cca" ]]; then
+            install -d -o root -g root -m 0755 /etc/exsiem/tls
+            install -o root -g root -m 0644 "$_cca" /etc/exsiem/tls/cluster-ca.crt
+            _proxy_tls="
+        proxy_ssl_trusted_certificate /etc/exsiem/tls/cluster-ca.crt;
+        proxy_ssl_verify              on;
+        proxy_ssl_name                localhost;
+        proxy_ssl_server_name         on;"
+        else
+            print_error "The app serves HTTPS (EXSIEM_CLUSTER_TLS_CERT) but EXSIEM_CLUSTER_CA is missing — nginx cannot verify it."
+            exit 1
+        fi
+    fi
+
     local _server_name="${TLS_SERVER_NAME:-_}"
     # Host forwarded to the app: the configured canonical name when there is
     # one, otherwise the client's (\$host) — the app validates it itself.
@@ -4207,7 +4594,7 @@ server {
     server_name ${_server_name};
     access_log /var/log/nginx/exsiem.access.log exsiem_noquery;
     # Allow the LB health check on plaintext; redirect everything else to TLS.
-    location = /api/health { proxy_pass http://exsiem_backend; }
+    location = /api/health { proxy_pass ${_backend_scheme}://exsiem_backend;${_proxy_tls} }
     location / { return 301 https://\$host\$request_uri; }
 }
 
@@ -4240,7 +4627,7 @@ server {
     # fixed (F-007); the installer templates did not.
 
     location / {
-        proxy_pass         http://exsiem_backend;
+        proxy_pass         ${_backend_scheme}://exsiem_backend;${_proxy_tls}
         proxy_http_version 1.1;
         proxy_set_header   Upgrade    \$upstream_upgrade;
         proxy_set_header   Connection \$connection_upgrade;
@@ -4316,7 +4703,7 @@ server {
     # fixed (F-007); the installer templates did not.
 
     location / {
-        proxy_pass         http://exsiem_backend;
+        proxy_pass         ${_backend_scheme}://exsiem_backend;${_proxy_tls}
         proxy_http_version 1.1;
         proxy_set_header   Upgrade    \$upstream_upgrade;
         proxy_set_header   Connection \$connection_upgrade;
@@ -4505,12 +4892,21 @@ DB_USER="${DB_USER}"
 INSTALL_DIR="${INSTALL_DIR}"
 SVC_USER="${SERVICE_USER}"
 mkdir -p "\$DIR/\$NAME"
-# pg_dump runs as the service user so it can use its ~/.pgpass (mode 600, correct owner).
-# Root cannot use a .pgpass owned by another user — libpq rejects it.
-sudo -u "\$SVC_USER" PGPASSFILE="\$INSTALL_DIR/.pgpass" \
-    pg_dump -U "\$DB_USER" -h localhost "\$DB_NAME" \
-    > "\$DIR/\$NAME/database.sql" 2>/dev/null || \
-    sudo -u postgres pg_dump "\$DB_NAME" > "\$DIR/\$NAME/database.sql"
+# The database the install USES: host, port, user and password from the
+# DATABASE_URL in .env (INS-19) — not localhost:5432, which on a non-default
+# port or a remote database dumped nothing, or a local namesake. The password
+# reaches pg_dump through its environment, never argv. A dump that does not end
+# with pg_dump's completion marker is a failed backup, and says so.
+URL=\$(grep -E '^DATABASE_URL=' "\$INSTALL_DIR/.env" | tail -1 | cut -d= -f2-)
+U="\${URL#postgresql://}"; U="\${U#postgres://}"
+AUTH="\${U%@*}"; REST="\${U##*@}"; HP="\${REST%%/*}"; DBN="\${REST#*/}"; DBN="\${DBN%%\\?*}"
+PUSER="\${AUTH%%:*}"; PPASS="\${AUTH#*:}"; P="\${PPASS//\\\\/\\\\\\\\}"; PPASS=\$(printf '%b' "\${P//%/\\\\x}")
+if [[ "\$HP" == *:* ]]; then PHOST="\${HP%:*}"; PPORT="\${HP##*:}"; else PHOST="\$HP"; PPORT=5432; fi
+PGHOST="\${PHOST:-localhost}" PGPORT="\${PPORT:-5432}" PGUSER="\${PUSER:-\$DB_USER}" PGPASSWORD="\$PPASS" \
+    PGDATABASE="\${DBN:-\$DB_NAME}" pg_dump --no-password > "\$DIR/\$NAME/database.sql" 2>/dev/null \
+  || { case "\${PHOST:-localhost}" in localhost|127.0.0.1|::1) sudo -u postgres pg_dump -p "\${PPORT:-5432}" "\$DB_NAME" > "\$DIR/\$NAME/database.sql" ;; *) false ;; esac; }
+tail -n 5 "\$DIR/\$NAME/database.sql" | grep -q 'PostgreSQL database dump complete' \
+  || { echo "Backup FAILED: the database dump is incomplete" >&2; exit 1; }
 cp "\$INSTALL_DIR/.env" "\$DIR/\$NAME/" 2>/dev/null || true
 [[ -d "\$INSTALL_DIR/uploads" ]] && cp -r "\$INSTALL_DIR/uploads" "\$DIR/\$NAME/"
 cd "\$DIR" && tar -czf "\${NAME}.tar.gz" "\$NAME" && rm -rf "\$NAME"
@@ -4520,6 +4916,13 @@ EOF
 
     chmod +x "$_backup_dir/backup.sh"
     echo "0 2 * * * root $_backup_dir/backup.sh" > /etc/cron.d/exsiem-backup
+    # A cron.d entry is only a schedule: the daemon that runs it must exist and
+    # be enabled (INS-20 — cron is a base tool now; a minimal image may still
+    # have it installed but disabled).
+    if _has_systemd; then
+        systemctl enable --now cron >/dev/null 2>&1 \
+            || print_warning "Could not enable the cron service — the nightly backup and hourly log rotation will not run until it is: systemctl enable --now cron"
+    fi
 }
 
 # ── exsiem-update helper ───────────────────────────────────────────────────────
@@ -4553,6 +4956,9 @@ APP_PORT="${APP_PORT}"
 # UPDATEEOF heredoc, so the repository has to be baked in at install time. It
 # was a second literal copy of the URL at the top of this file.
 GITHUB_REPO="${GITHUB_REPO}"
+# The runtime state and identity material a sync must never touch — install.sh's
+# SYNC_EXCLUDES, baked in so the two lists cannot drift (INS-04).
+SYNC_EXCLUDES_BAKED=(${SYNC_EXCLUDES[*]@Q})
 EOF
     cat >> "$_upd" <<'UPDATEEOF'
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
@@ -4561,7 +4967,38 @@ RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; NC='\
 
 log()  { echo -e "${GREEN}[UPDATE]${NC} $*"; }
 warn() { echo -e "${YELLOW}[WARN]${NC}  $*"; }
-die()  { echo -e "${RED}[FAIL]${NC}  $*" >&2; exit 1; }
+die()  { echo -e "${RED}[FAIL]${NC}  $*" >&2; [[ -n "${_RECEIPT:-}" && -d "$(dirname "$_RECEIPT")" ]] && printf 'FAILED %s\n%s\n' "$(date -Is)" "$*" > "$_RECEIPT"; exit 1; }
+
+# One value from the installed .env (last occurrence, quotes stripped).
+_env_get() {
+    local v
+    v=$(grep -E "^$1=" "$INSTALL_DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2-)
+    v="${v%\"}"; v="${v#\"}"; printf '%s' "$v"
+}
+
+# STRICT OFFLINE (INS-08). install.sh --offline records EXSIEM_NETWORK_OFFLINE=true
+# in .env; `exsiem-update --offline` asks for it per run. Either way this helper
+# then makes no network call at all: no git clone (a --source tree is required),
+# npm resolves only from its local cache, and the agent .exe build, apt and the
+# MSI download are skipped. EXSIEM_OFFLINE is NOT this switch — it only stops
+# the product's phone-home.
+_STRICT_OFFLINE=false
+[[ "$(_env_get EXSIEM_NETWORK_OFFLINE)" == "true" ]] && _STRICT_OFFLINE=true
+
+# The app's own port speaks HTTPS when cluster TLS gave it a serving certificate
+# (server/routes.ts), so every probe asks the scheme the server actually uses,
+# and verifies it against the cluster CA (INS-03).
+_health_url() {
+    if [[ -n "$(_env_get EXSIEM_CLUSTER_TLS_CERT)" ]]; then
+        printf 'https://127.0.0.1:%s/api/health' "$APP_PORT"
+    else
+        printf 'http://127.0.0.1:%s/api/health' "$APP_PORT"
+    fi
+}
+_curl_tls() {
+    local ca; ca="$(_env_get EXSIEM_CLUSTER_CA)"
+    if [[ -n "$(_env_get EXSIEM_CLUSTER_TLS_CERT)" && -n "$ca" && -f "$ca" ]]; then printf -- '--cacert\n%s\n' "$ca"; fi
+}
 
 # ── Where the time goes ───────────────────────────────────────────────────────
 # An upgrade on a populated install runs for minutes and this script reported no
@@ -4688,9 +5125,13 @@ SRC_DIR=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --source|-s) SRC_DIR="${2:-}"; shift 2 ;;
+    --offline)   _STRICT_OFFLINE=true; shift ;;
     *) if [[ -d "$1" && -f "$1/package.json" ]]; then SRC_DIR="$1"; fi; shift ;;
   esac
 done
+if [[ "$_STRICT_OFFLINE" == true && -z "$SRC_DIR" ]]; then
+    die "Strict offline (EXSIEM_NETWORK_OFFLINE=true or --offline): no network fetch is allowed. Copy the new release to this host and run:  sudo exsiem-update --source /path/to/ExSIEM-fixed-main"
+fi
 
 # ── Work from the install tree, whatever directory the operator is standing in ─
 # Every npm step below — `npm ci`, `npm run build`, `npm run db:migrate` — runs
@@ -4730,6 +5171,28 @@ if [[ -L "$INSTALL_DIR/.env" ]]; then die "$INSTALL_DIR/.env is a symlink — re
 cp -P "$INSTALL_DIR/.env"        "$BACKUP_DIR/.env"           2>/dev/null || true
 cp "$INSTALL_DIR/VERSION"        "$BACKUP_DIR/VERSION"        2>/dev/null || true
 cp -r "$INSTALL_DIR/scripts"     "$BACKUP_DIR/scripts"        2>/dev/null || true
+_RECEIPT="$BACKUP_DIR/UPDATE-STATUS"
+printf 'STARTED %s\n' "$(date -Is)" > "$_RECEIPT"
+
+# THE RELEASE WE ARE LEAVING, AS IT IS ON DISK (INS-12). The rollback point used
+# to be a commit id — recorded only for a .git checkout — and the rollback
+# re-cloned it from GitHub. A zip or air-gapped install had no code rollback at
+# all, and when the clone failed the "rollback" rebuilt the NEW tree. The whole
+# deployable tree (source, dist, VERSION, scripts — everything but runtime state
+# and node_modules) is archived here, verified by checksum, before anything is
+# changed; exsiem-rollback restores from it with no network.
+_upd_excludes=("${SYNC_EXCLUDES_BAKED[@]}")
+_rel_tex=(); for _e in "${_upd_excludes[@]}"; do _rel_tex+=(--exclude="./$_e"); done
+log "Archiving the current release for rollback..."
+_rel_rc=0
+tar -C "$INSTALL_DIR" "${_rel_tex[@]}" --warning=no-file-changed -czf "$BACKUP_DIR/release.tar.gz" . || _rel_rc=$?
+# tar exits 1 when a file changed while it was read — a live log, not a defect.
+if (( _rel_rc > 1 )) || [[ ! -s "$BACKUP_DIR/release.tar.gz" ]]; then
+    rm -f "$BACKUP_DIR/release.tar.gz"
+    die "Could not archive the running release (tar exit $_rel_rc) — refusing to update without a way back."
+fi
+sha256sum "$BACKUP_DIR/release.tar.gz" | cut -d' ' -f1 > "$BACKUP_DIR/release.sha256"
+unset _rel_tex _rel_rc
 
 # Save the current commit for rollback, WITHOUT running git in this tree.
 #
@@ -4775,11 +5238,25 @@ _head_commit > "$BACKUP_DIR/git-commit.txt" 2>/dev/null || true
 # DB dump (schema only — data stays in PostgreSQL, no wipe risk)
 # Strip scheme://user:pass@host:port/ then drop any ?params — handles passwords
 # that contain '/', which breaks the simpler s/.*\/// regex.
-DB_NAME=$(grep "^DATABASE_URL=" "$INSTALL_DIR/.env" 2>/dev/null \
-    | sed 's|.*@[^/]*/||' | cut -d'?' -f1 | head -1)
-if [[ -n "$DB_NAME" ]]; then
-    log "Backing up DB schema to $BACKUP_DIR/schema.sql..."
-    sudo -u postgres pg_dump --schema-only "$DB_NAME" > "$BACKUP_DIR/schema.sql" 2>/dev/null || \
+# The database the install USES — host, port, user, password from DATABASE_URL
+# (INS-19: the local postgres superuser's default cluster is not necessarily it,
+# and on a manager or ingest node it is another host). The password goes to
+# pg_dump through its environment, never argv.
+_DBURL="$(_env_get DATABASE_URL)"
+_pgurl() {  # sets U_USER U_PASS U_HOST U_PORT U_DB from a postgres URL
+    local u="${1#postgresql://}" auth rest hp
+    u="${u#postgres://}"; U_USER=""; U_PASS=""; U_HOST=""; U_PORT=""; U_DB=""
+    if [[ "$u" == *@* ]]; then auth="${u%@*}"; rest="${u##*@}"; else auth=""; rest="$u"; fi
+    if [[ "$auth" == *:* ]]; then U_USER="${auth%%:*}"; U_PASS="${auth#*:}"; else U_USER="$auth"; fi
+    hp="${rest%%/*}"; [[ "$rest" == */* ]] && U_DB="${rest#*/}"; U_DB="${U_DB%%\?*}"
+    if [[ "$hp" == *:* ]]; then U_HOST="${hp%:*}"; U_PORT="${hp##*:}"; else U_HOST="$hp"; fi
+    local d; d="${U_PASS//\\/\\\\}"; U_PASS="$(printf '%b' "${d//%/\\x}")"
+}
+if [[ -n "$_DBURL" ]]; then
+    _pgurl "$_DBURL"
+    log "Backing up DB schema (${U_HOST:-localhost}:${U_PORT:-5432}/${U_DB}) to $BACKUP_DIR/schema.sql..."
+    PGHOST="${U_HOST:-localhost}" PGPORT="${U_PORT:-5432}" PGUSER="$U_USER" PGPASSWORD="$U_PASS" \
+        PGDATABASE="$U_DB" PGCONNECT_TIMEOUT=15 pg_dump --no-password --schema-only > "$BACKUP_DIR/schema.sql" 2>/dev/null || \
         warn "DB schema backup skipped (non-critical)"
 fi
 
@@ -4840,10 +5317,12 @@ fi
 # update on a minimal host doesn't silently no-op (same guard as install.sh's
 # sync_source_tree).
 # Same runtime-state list as SYNC_EXCLUDES in install.sh's sync_source_tree.
-_upd_excludes=('.git' '.env' 'logs' 'node_modules' 'uploads' 'backups' '.ingest-spool' '.exsiem-state' '.cluster-node' 'data/geoip')
+# (_upd_excludes was set from SYNC_EXCLUDES_BAKED in Step 1.) --checksum, not
+# rsync's size+mtime quick check: a changed file of the same length and second
+# was skipped, and the update reported success over the old file (INS-17).
 if command -v rsync >/dev/null 2>&1; then
     _rex=(); for _e in "${_upd_excludes[@]}"; do _rex+=(--exclude="$_e"); done
-    rsync -a --delete "${_rex[@]}" "$SRC_DIR/" "$INSTALL_DIR/" \
+    rsync -a --checksum --delete "${_rex[@]}" "$SRC_DIR/" "$INSTALL_DIR/" \
         || die "Failed to copy source from $SRC_DIR"
 else
     warn "rsync not found; using tar fallback to update source tree"
@@ -4859,6 +5338,24 @@ else
           done
 fi
 
+# ROOT RUNS ONLY ROOT-OWNED COPIES (INS-10). Later this script executes
+# tools/validate-install.sh and sources install.sh as root. Those paths sit in
+# $INSTALL_DIR, which the service account can write — and a hash checked just
+# before executing a path the account can still rewrite is a race, not a guard.
+# The two files are copied NOW, from the trusted source tree itself (never from
+# $INSTALL_DIR), into the root-only snapshot directory, and root later runs those
+# copies and nothing else.
+_TRUSTED_DIR="$BACKUP_DIR/trusted"
+# Created by root inside the root-only snapshot directory, so root-owned.
+install -d -m 0700 "$_TRUSTED_DIR"
+for _tf in tools/validate-install.sh install.sh; do
+    if [[ -f "$SRC_DIR/$_tf" && ! -L "$SRC_DIR/$_tf" ]]; then
+        install -m 0500 "$SRC_DIR/$_tf" "$_TRUSTED_DIR/${_tf##*/}" \
+            || warn "Could not stage a root-owned copy of $_tf — it will not be run as root"
+    fi
+done
+unset _tf
+
 # The staging clone is root-owned and transient: it has served its purpose once
 # the tree is in place, and leaving it would hand the next compromise a root-owned
 # copy to tamper with between runs.
@@ -4869,25 +5366,10 @@ fi
 # Restore .env (never let either path overwrite it) and fix ownership
 _safe_restore "$BACKUP_DIR/.env" "$INSTALL_DIR/.env"
 
-# Snapshot the checksum of every script root will later execute/source AS
-# ROOT — tools/validate-install.sh ("Running install validator" below) and
-# install.sh itself ("Adopt the NEW update helpers" below) — before the next
-# line hands the whole tree back to the service account for npm/build. The
-# content here just came from the trusted sync (git fetch+merge, or the
-# operator-provided --source tree) and is the thing to trust; past this point
-# the service account — or a malicious npm postinstall hook run AS that
-# account by "npm ci"/"npm run build" just below — has full write access to
-# every file in $INSTALL_DIR, these two included. Without this snapshot,
-# root would later run/source whatever is sitting at those paths with no way
-# to tell "the trusted sync" from "modified after the chown" apart — a
-# service-user → root privilege escalation. Only these two paths are
-# checked: they are the only ones root subsequently executes or sources; a
-# post-chown change anywhere else in the tree still flows into the npm
-# build/app code as before, which is unprivileged.
-_root_script_sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
-_PRECHOWN_SHA_VALIDATE_INSTALL="$(_root_script_sha "$INSTALL_DIR/tools/validate-install.sh")"
-_PRECHOWN_SHA_INSTALL_SH="$(_root_script_sha "$INSTALL_DIR/install.sh")"
-
+# Everything root later executes or sources was copied above, root-owned, out
+# of the trusted source (INS-10); past the chown below the service account — or
+# an npm postinstall hook running as it — may change anything in the tree, and
+# root no longer reads any of it as code.
 chown -R "$SVC_USER":"$SVC_USER" "$INSTALL_DIR" 2>/dev/null || true
 log ".env configuration preserved"
 
@@ -4975,12 +5457,17 @@ log "Installing dependencies (log: $_npm_log)..."
 # treat the whole install as failed and stop — leaving vite uninstalled, the
 # build dead, and the rollback dead at the same step. A server update must not
 # hinge on that.
+_npm_net=(--prefer-offline); [[ "$_STRICT_OFFLINE" == true ]] && _npm_net=(--offline)
 if ! sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
-        PUPPETEER_SKIP_DOWNLOAD=1 npm ci --prefer-offline >>"$_npm_log" 2>&1; then
-    warn "npm ci failed — retrying with npm install (see $_npm_log)"
-    sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
-        PUPPETEER_SKIP_DOWNLOAD=1 npm install >>"$_npm_log" 2>&1 || \
-        warn "npm install also failed — see $_npm_log"
+        PUPPETEER_SKIP_DOWNLOAD=1 npm ci "${_npm_net[@]}" >>"$_npm_log" 2>&1; then
+    if [[ "$_STRICT_OFFLINE" == true ]]; then
+        warn "npm ci --offline failed: a dependency is not in the local npm cache (see $_npm_log). Strict offline: no registry fallback."
+    else
+        warn "npm ci failed — retrying with npm install (see $_npm_log)"
+        sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
+            PUPPETEER_SKIP_DOWNLOAD=1 npm install >>"$_npm_log" 2>&1 || \
+            warn "npm install also failed — see $_npm_log"
+    fi
 fi
 
 # Validate: vite and esbuild must be present for the build to succeed
@@ -5033,7 +5520,9 @@ sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build || die "Build failed. The 
 # every Windows endpoint asks for an upgrade and is correctly told there are no
 # files, which reads as "remote update does not work".
 # Best-effort: never fails an update.
-if [[ -f "$INSTALL_DIR/tools/prepare-agent-exe.mjs" ]]; then
+if [[ "$_STRICT_OFFLINE" == true ]]; then
+    log "Strict offline: not building the Windows agent executable here (it downloads the Node.js runtime)."
+elif [[ -f "$INSTALL_DIR/tools/prepare-agent-exe.mjs" ]]; then
     log "Building the Windows agent executable for this version..."
     if ( set -o pipefail; sudo -u "$SVC_USER" HOME="$INSTALL_DIR" bash -c "cd '$INSTALL_DIR' && npm run --silent agent:exe" 2>&1 | sed 's/^/    /' ); then
         log "Windows agent executable ready"
@@ -5049,7 +5538,9 @@ fi
 # the Agents page still hands out the PowerShell script, which reads as "the MSI
 # does not work" rather than "one 200 KB package is missing".
 # Best-effort: an update must never fail over it.
-if ! command -v msibuild >/dev/null 2>&1; then
+if [[ "$_STRICT_OFFLINE" == true ]]; then
+    command -v msibuild >/dev/null 2>&1 || log "Strict offline: msitools is not installed and apt is not used offline."
+elif ! command -v msibuild >/dev/null 2>&1; then
     log "Installing msitools (lets the Agents page bake per-agent Windows MSIs)..."
     if DEBIAN_FRONTEND=noninteractive apt-get install -y -qq msitools >/dev/null 2>&1 \
        || { apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq msitools >/dev/null 2>&1; }; then
@@ -5067,6 +5558,7 @@ fi
 # published there yet) are skips, not failures.
 if [[ -x "$INSTALL_DIR/tools/fetch-agent-msi.sh" || -f "$INSTALL_DIR/tools/fetch-agent-msi.sh" ]]; then
     _release_dl="${EXSIEM_RELEASE_DOWNLOADS:-$(sed -n 's/^EXSIEM_RELEASE_DOWNLOADS=//p' "$INSTALL_DIR/.env" 2>/dev/null | tail -1)}"
+    [[ "$_STRICT_OFFLINE" == true ]] && _release_dl=off
     _msi_rc=0
     ( set -o pipefail; sudo -u "$SVC_USER" HOME="$INSTALL_DIR" EXSIEM_RELEASE_DOWNLOADS="$_release_dl" \
         bash "$INSTALL_DIR/tools/fetch-agent-msi.sh" 2>&1 | sed 's/^/    /' ) || _msi_rc=$?
@@ -5085,10 +5577,16 @@ log "Running database migrations (additive only — no data loss)..."
 # schema_migrations ledger (audit F-002: the raw drizzle-kit push used before
 # skipped every migrations/*.sql file, so updated nodes drifted from fresh
 # installs). Output is NOT silenced any more — a failed migration must be seen.
+# A FAILED MIGRATION STOPS THE UPDATE HERE (INS-13). It used to warn and restart
+# anyway — new code on a schema it requires and does not have. The service has
+# not been restarted yet, so the release that was running keeps running; the
+# receipt in the snapshot says where this stopped.
 if ! sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run db:migrate; then
-    warn "DATABASE MIGRATION FAILED — the service will still restart on the OLD schema."
-    warn "New-version code may malfunction until this is fixed. Re-run manually:"
-    warn "  cd $INSTALL_DIR && sudo -u $SVC_USER npm run db:migrate"
+    warn "DATABASE MIGRATION FAILED — the service was NOT restarted; the previous release is still the one running."
+    warn "Its source and build on disk are already the new version, so do not restart it by hand. Either:"
+    warn "  fix the cause, run:   cd $INSTALL_DIR && sudo -u $SVC_USER npm run db:migrate   — then restart the $SERVICE service"
+    warn "  or go back:           sudo exsiem-rollback $TIMESTAMP"
+    die "Update stopped at the database migration (receipt: $_RECEIPT)."
 fi
 
 # ── Step 6: Restart service ───────────────────────────────────────────────────
@@ -5157,7 +5655,8 @@ _new_pid=""
 _pid_confirmed=false
 _health_deadline=$(( $(date +%s) + 120 ))
 while :; do
-    HEALTH=$(curl -sf --max-time 5 "http://127.0.0.1:${APP_PORT}/api/health" 2>/dev/null || echo '{"status":"unknown"}')
+    mapfile -t _tls_args < <(_curl_tls)
+    HEALTH=$(curl -sf --max-time 5 "${_tls_args[@]}" "$(_health_url)" 2>/dev/null || echo '{"status":"unknown"}')
     STATUS=$(echo "$HEALTH" | python3 -c "import sys,json; print(json.load(sys.stdin).get('status','?'))" 2>/dev/null || echo "unknown")
     if [[ "$_HAS_SYSTEMD" == true ]]; then
         _new_pid="$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || true)"
@@ -5172,13 +5671,20 @@ while :; do
     [[ $(date +%s) -ge $_health_deadline ]] && break
     sleep 3
 done
+# SUCCESS MEANS THE NEW PROCESS IS UP AND HEALTHY (INS-14). A healthy answer from
+# the process that was running BEFORE the update is not a successful update.
+_update_ok=false
+if [[ "$STATUS" == "healthy" ]] && { [[ "$_HAS_SYSTEMD" != true ]] || [[ "$_pid_confirmed" == true ]]; }; then
+    _update_ok=true
+fi
 if [[ "$STATUS" == "healthy" && "$_HAS_SYSTEMD" == true && "$_pid_confirmed" != true ]]; then
     warn "The service is healthy, but it is still the process that was running before the update"
-    warn "(MainPID ${_OLD_MAIN_PID:-unknown} did not change). The new code may not be live yet."
+    warn "(MainPID ${_OLD_MAIN_PID:-unknown} did not change). The new code is NOT confirmed live."
     warn "Check: systemctl status $SERVICE"
 fi
 
-if [[ "$STATUS" == "healthy" ]]; then
+if [[ "$_update_ok" == true ]]; then
+    printf 'SUCCEEDED %s\n' "$(date -Is)" > "$_RECEIPT"
     echo ""
     echo -e "${GREEN}${BOLD}╔══════════════════════════════════════════════════╗${NC}"
     echo -e "${GREEN}${BOLD}║   ExSIEM updated successfully!                   ║${NC}"
@@ -5200,29 +5706,21 @@ if [[ "$STATUS" == "healthy" ]]; then
     # added a column / extension / dir and the operator didn't rerun
     # install.sh (just exsiem-update). --fix handles the safe gaps; any
     # remaining failures are surfaced for follow-up.
-    if [[ -x "$INSTALL_DIR/tools/validate-install.sh" ]]; then
-        # Refuse to run a file the service account (or something running as
-        # it — an npm postinstall hook, a compromised session) modified
-        # since the pre-chown snapshot above. This is the actual guard: a
-        # changed hash here means root is about to execute code that was NOT
-        # part of the trusted sync.
-        if [[ "$(_root_script_sha "$INSTALL_DIR/tools/validate-install.sh")" != "$_PRECHOWN_SHA_VALIDATE_INSTALL" ]]; then
-            warn "tools/validate-install.sh changed after the update's trusted sync landed it, before this validator ran — refusing to execute it as root."
-            warn "  Inspect: diff <(sudo cat $INSTALL_DIR/tools/validate-install.sh) <(git -C $INSTALL_DIR show HEAD:tools/validate-install.sh)"
-            warn "  Only re-run it yourself once you have confirmed that change: sudo bash $INSTALL_DIR/tools/validate-install.sh --fix"
+    if [[ -f "$_TRUSTED_DIR/validate-install.sh" ]]; then
+        # The root-owned copy staged from the trusted source before the chown
+        # (INS-10) — never the service-writable $INSTALL_DIR/tools path.
+        log "Running install validator..."
+        VLOG="$BACKUP_DIR/validate.log"
+        _vurl="$(_health_url)"; _vurl="${_vurl%/api/health}"
+        if EXSIEM_URL="$_vurl" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
+           bash "$_TRUSTED_DIR/validate-install.sh" --fix > "$VLOG" 2>&1; then
+            PASSED=$(grep -c "✓" "$VLOG" 2>/dev/null || true)
+            [[ "$PASSED" =~ ^[0-9]+$ ]] || PASSED=0
+            log "Validator: $PASSED checks passed"
         else
-            log "Running install validator..."
-            VLOG="$BACKUP_DIR/validate.log"
-            if EXSIEM_URL="http://127.0.0.1:${APP_PORT}" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
-               bash "$INSTALL_DIR/tools/validate-install.sh" --fix > "$VLOG" 2>&1; then
-                PASSED=$(grep -c "✓" "$VLOG" 2>/dev/null || true)
-                [[ "$PASSED" =~ ^[0-9]+$ ]] || PASSED=0
-                log "Validator: $PASSED checks passed"
-            else
-                FAILED=$(grep -c "❌" "$VLOG" 2>/dev/null || true)
-                [[ "$FAILED" =~ ^[0-9]+$ ]] || FAILED=0
-                warn "Validator: $FAILED check(s) failed — see $VLOG"
-            fi
+            FAILED=$(grep -c "❌" "$VLOG" 2>/dev/null || true)
+            [[ "$FAILED" =~ ^[0-9]+$ ]] || FAILED=0
+            warn "Validator: $FAILED check(s) failed — see $VLOG"
         fi
     fi
     # ── Adopt the NEW update helpers ───────────────────────────────────────
@@ -5243,17 +5741,11 @@ if [[ "$STATUS" == "healthy" ]]; then
     #
     # Best-effort, and last: a failure here must never fail an update that has
     # already succeeded. The next run simply uses the old helper again.
-    if [[ -f "$INSTALL_DIR/install.sh" ]]; then
-        # Same guard as the validator above: refuse to SOURCE install.sh as
-        # root if it changed since the pre-chown snapshot — sourcing runs
-        # every top-level statement in the file, a strictly larger blast
-        # radius than executing validate-install.sh.
-        if [[ "$(_root_script_sha "$INSTALL_DIR/install.sh")" != "$_PRECHOWN_SHA_INSTALL_SH" ]]; then
-            warn "install.sh changed after the update's trusted sync landed it — refusing to source it as root to regenerate the update helpers."
-            warn "  This update still applied; re-run install.sh yourself once you have confirmed that change, to pick up its new update-helper logic."
-        elif EXSIEM_INSTALL_DIR="$INSTALL_DIR" EXSIEM_PORT="$APP_PORT" \
+    if [[ -f "$_TRUSTED_DIR/install.sh" ]]; then
+        # Sourced from the root-owned copy of the trusted source (INS-10).
+        if EXSIEM_INSTALL_DIR="$INSTALL_DIR" EXSIEM_PORT="$APP_PORT" \
            EXSIEM_SERVICE_USER="$SVC_USER" EXSIEM_UPDATE_STATE_DIR="$BACKUP_ROOT" \
-           bash -c 'set -euo pipefail; source "$1/install.sh"; create_update_script' _ "$INSTALL_DIR" >/dev/null 2>&1; then
+           bash -c 'set -euo pipefail; source "$1"; create_update_script' _ "$_TRUSTED_DIR/install.sh" >/dev/null 2>&1; then
             log "Update helpers refreshed from the new source"
         else
             warn "Could not refresh exsiem-update/exsiem-rollback from the new source — this update applied, but new UPDATE steps will not run until you re-run install.sh"
@@ -5263,8 +5755,12 @@ if [[ "$STATUS" == "healthy" ]]; then
     # Clean old backups (keep last 5)
     ls -dt "${BACKUP_ROOT}"/pre-update-* 2>/dev/null | tail -n +6 | xargs rm -rf 2>/dev/null || true
 else
+    printf 'FAILED %s\nhealth=%s new_process_confirmed=%s\n' "$(date -Is)" "$STATUS" "$_pid_confirmed" > "$_RECEIPT"
     warn "Health check returned: $STATUS — check logs: journalctl -u exsiem -n 50"
     warn "To roll back: sudo exsiem-rollback $TIMESTAMP"
+    # Non-zero, so the Update button's unit, automation and the operator's
+    # shell all see a failed update as failed (INS-14).
+    exit 1
 fi
 UPDATEEOF
 
@@ -5282,6 +5778,7 @@ SERVICE="exsiem"
 APP_PORT="${APP_PORT}"
 # Baked in for the same reason — ROLLBACKEOF below is single-quoted.
 GITHUB_REPO="${GITHUB_REPO}"
+SYNC_EXCLUDES_BAKED=(${SYNC_EXCLUDES[*]@Q})
 EOF
     cat >> "$_rb" <<'ROLLBACKEOF'
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; NC='\033[0m'
@@ -5336,6 +5833,21 @@ _safe_restore() {
 
 _assert_root_only_dir "$BACKUP_ROOT"
 
+# THE SAME LOCK exsiem-update holds (INS-16): a rollback rewrites the same tree,
+# reinstalls the same node_modules and restarts the same service, so it must
+# never overlap an update — or another rollback.
+exec 9>"$BACKUP_ROOT/.update.lock" || die "Cannot open the lifecycle lock at $BACKUP_ROOT/.update.lock"
+flock -n 9 || die "An exsiem-update or exsiem-rollback is already running — wait for it to finish."
+
+_env_get() {
+    local v
+    v=$(grep -E "^$1=" "$INSTALL_DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2-)
+    v="${v%\"}"; v="${v#\"}"; printf '%s' "$v"
+}
+_STRICT_OFFLINE=false
+[[ "$(_env_get EXSIEM_NETWORK_OFFLINE)" == "true" ]] && _STRICT_OFFLINE=true
+if [[ "${1:-}" == "--offline" ]]; then _STRICT_OFFLINE=true; shift; fi
+
 TIMESTAMP="${1:-$(cat "$BACKUP_ROOT/last-update-timestamp" 2>/dev/null)}"
 [[ -z "$TIMESTAMP" ]] && { echo "Usage: sudo exsiem-rollback <timestamp>"; ls "$BACKUP_ROOT/" 2>/dev/null; exit 1; }
 
@@ -5383,45 +5895,61 @@ _stop_service
 
 cd "$INSTALL_DIR"
 
-# Restore the code at the pre-update commit.
+# Restore the code of the release we left (INS-12).
 #
-# EXSIEM-106-001. This used to be `git checkout "$COMMIT"` run as ROOT inside
-# $INSTALL_DIR — the service account's own directory — so a planted
-# .git/hooks/post-checkout executed as root on the one command an operator reaches
-# for when everything else has already gone wrong. Root clones the commit into a
-# directory it owns, with hooks off, and copies the tree in; the service user's
-# .git is never handed to a git command.
-COMMIT=$(cat "$BACKUP_DIR/git-commit.txt" 2>/dev/null | tr -dc '0-9a-f')
-if [[ -n "$COMMIT" ]]; then
-    _rb_stage_root="$BACKUP_ROOT/rollback-staging"
-    rm -rf "$_rb_stage_root" 2>/dev/null
-    if mkdir -p "$_rb_stage_root" 2>/dev/null; then
-        chown root:root "$_rb_stage_root" 2>/dev/null || true
-        chmod 700 "$_rb_stage_root"
-        _rb_stage="$_rb_stage_root/repo"
+# exsiem-update archived the whole deployable tree (release.tar.gz) before it
+# changed anything. It is verified against its checksum, unpacked into a
+# root-owned staging directory and synced over $INSTALL_DIR with the same
+# exclusions the update used — no network. Only a snapshot from an older helper,
+# which has no archive, falls back to re-fetching the recorded commit (never
+# offline). With neither, the rollback STOPS: rebuilding the tree that is there
+# now and calling it the previous version is what it used to do.
+_rb_excludes=("${SYNC_EXCLUDES_BAKED[@]}")
+_rb_stage_root="$BACKUP_ROOT/rollback-staging"
+rm -rf "$_rb_stage_root" 2>/dev/null
+mkdir -p "$_rb_stage_root" || die "Could not create $_rb_stage_root"
+chown root:root "$_rb_stage_root" 2>/dev/null || true
+chmod 700 "$_rb_stage_root"
+_rb_stage="$_rb_stage_root/repo"
+_rb_have_tree=false
+if [[ -f "$BACKUP_DIR/release.tar.gz" ]]; then
+    _want="$(tr -dc '0-9a-f' < "$BACKUP_DIR/release.sha256" 2>/dev/null)"
+    _got="$(sha256sum "$BACKUP_DIR/release.tar.gz" | cut -d' ' -f1)"
+    [[ -n "$_want" && "$_want" == "$_got" ]] || die "The release archive in $BACKUP_DIR does not match its checksum — refusing to restore from it."
+    mkdir -p "$_rb_stage"
+    tar -C "$_rb_stage" --no-same-owner -xzf "$BACKUP_DIR/release.tar.gz" || die "Could not unpack $BACKUP_DIR/release.tar.gz"
+    _rb_have_tree=true
+else
+    COMMIT=$(cat "$BACKUP_DIR/git-commit.txt" 2>/dev/null | tr -dc '0-9a-f')
+    if [[ -n "$COMMIT" && "$_STRICT_OFFLINE" != true ]]; then
+        # EXSIEM-106-001: root clones into a directory it owns, hooks off; the
+        # service user's .git is never handed to a git command.
         _rb_git=(git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c credential.helper= -c protocol.ext.allow=never)
         if "${_rb_git[@]}" clone --no-checkout "$GITHUB_REPO" "$_rb_stage" 2>/dev/null \
-           && "${_rb_git[@]}" -C "$_rb_stage" checkout --detach "$COMMIT" 2>/dev/null \
-           && [[ -f "$_rb_stage/package.json" && -d "$_rb_stage/server" ]]; then
-            # Same exclusions the update's sync uses: customer state stays put.
-            _rb_excludes=('.git' '.env' 'logs' 'node_modules' 'uploads' 'backups' '.ingest-spool' '.exsiem-state' '.cluster-node' 'data/geoip')
-            if command -v rsync >/dev/null 2>&1; then
-                _rbx=(); for _e in "${_rb_excludes[@]}"; do _rbx+=(--exclude="$_e"); done
-                rsync -a --delete "${_rbx[@]}" "$_rb_stage/" "$INSTALL_DIR/" \
-                    || echo -e "${YELLOW}Warning: could not restore the code at $COMMIT${NC}"
-            else
-                _rbt=(); for _e in "${_rb_excludes[@]}"; do _rbt+=(--exclude="./$_e"); done
-                { ( cd "$_rb_stage" && tar "${_rbt[@]}" -cf - . ) | ( cd "$INSTALL_DIR" && tar -xf - ); } \
-                    || echo -e "${YELLOW}Warning: could not restore the code at $COMMIT${NC}"
-            fi
-        else
-            echo -e "${YELLOW}Warning: could not fetch $COMMIT from GitHub — the code is unchanged; .env, VERSION and scripts are still restored below${NC}"
+           && "${_rb_git[@]}" -C "$_rb_stage" checkout --detach "$COMMIT" 2>/dev/null; then
+            _rb_have_tree=true
         fi
-        rm -rf "$_rb_stage_root" 2>/dev/null || true
-    else
-        echo -e "${YELLOW}Warning: could not create $_rb_stage_root — skipping the code restore${NC}"
     fi
 fi
+if [[ "$_rb_have_tree" != true || ! -f "$_rb_stage/package.json" || ! -d "$_rb_stage/server" ]]; then
+    rm -rf "$_rb_stage_root" 2>/dev/null || true
+    _start_service
+    die "This snapshot has no copy of the previous release (no release.tar.gz${COMMIT:+, and commit $COMMIT could not be fetched}). Nothing was changed; the service was started again on the current code."
+fi
+if command -v rsync >/dev/null 2>&1; then
+    _rbx=(); for _e in "${_rb_excludes[@]}"; do _rbx+=(--exclude="$_e"); done
+    rsync -a --checksum --delete "${_rbx[@]}" "$_rb_stage/" "$INSTALL_DIR/" \
+        || die "Could not restore the previous release into $INSTALL_DIR"
+else
+    _rbt=(); for _e in "${_rb_excludes[@]}"; do _rbt+=(--exclude="./$_e"); done
+    { ( cd "$_rb_stage" && tar "${_rbt[@]}" -cf - . ) | ( cd "$INSTALL_DIR" && tar -xf - ); } \
+        || die "Could not restore the previous release into $INSTALL_DIR"
+fi
+rm -rf "$_rb_stage_root" 2>/dev/null || true
+# VERSION and scripts/ came with the tree; the copies taken separately are the
+# fallback for an archive that somehow lacked them.
+[[ -f "$INSTALL_DIR/VERSION" ]] || _safe_restore "$BACKUP_DIR/VERSION" "$INSTALL_DIR/VERSION"
+chown -R "$SVC_USER":"$SVC_USER" "$INSTALL_DIR" 2>/dev/null || true
 
 # Restore .env (symlink-safe — see _safe_restore)
 _safe_restore "$BACKUP_DIR/.env" "$INSTALL_DIR/.env"
@@ -5438,12 +5966,17 @@ _node_extra_ca=""
 # and skip the browser download for the same reason the update does.
 _roll_npm_log="$BACKUP_DIR/npm-rollback.log"
 echo "Reinstalling dependencies (log: $_roll_npm_log)..."
+_npm_net=(--prefer-offline); [[ "$_STRICT_OFFLINE" == true ]] && _npm_net=(--offline)
 if ! sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
-        PUPPETEER_SKIP_DOWNLOAD=1 npm ci --prefer-offline >>"$_roll_npm_log" 2>&1; then
-    echo -e "${YELLOW}npm ci failed during rollback — retrying with npm install${NC}"
-    sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
-        PUPPETEER_SKIP_DOWNLOAD=1 npm install >>"$_roll_npm_log" 2>&1 || \
-        echo -e "${YELLOW}npm install also failed — see $_roll_npm_log${NC}"
+        PUPPETEER_SKIP_DOWNLOAD=1 npm ci "${_npm_net[@]}" >>"$_roll_npm_log" 2>&1; then
+    if [[ "$_STRICT_OFFLINE" == true ]]; then
+        echo -e "${YELLOW}npm ci --offline failed during rollback (strict offline: no registry fallback)${NC}"
+    else
+        echo -e "${YELLOW}npm ci failed during rollback — retrying with npm install${NC}"
+        sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
+            PUPPETEER_SKIP_DOWNLOAD=1 npm install >>"$_roll_npm_log" 2>&1 || \
+            echo -e "${YELLOW}npm install also failed — see $_roll_npm_log${NC}"
+    fi
 fi
 if [[ ! -x "$INSTALL_DIR/node_modules/.bin/vite" && ! -f "$INSTALL_DIR/node_modules/vite/bin/vite.js" ]]; then
     echo -e "${RED}Dependencies are incomplete — vite is missing, so the build cannot run.${NC}"
@@ -5463,11 +5996,22 @@ fi
 _start_service
 sleep 5
 # Verify the rolled-back service is healthy on its configured port.
-if curl -sf --max-time 10 "http://127.0.0.1:${APP_PORT}/api/health" >/dev/null 2>&1; then
+_rb_scheme=http; _rb_tls=()
+if [[ -n "$(_env_get EXSIEM_CLUSTER_TLS_CERT)" ]]; then
+    _rb_scheme=https; _ca="$(_env_get EXSIEM_CLUSTER_CA)"; [[ -f "$_ca" ]] && _rb_tls=(--cacert "$_ca")
+fi
+_rb_ok=false
+for _i in $(seq 1 24); do
+    if curl -sf --max-time 10 "${_rb_tls[@]}" "${_rb_scheme}://127.0.0.1:${APP_PORT}/api/health" >/dev/null 2>&1; then _rb_ok=true; break; fi
+    sleep 5
+done
+if [[ "$_rb_ok" == true ]]; then
     echo -e "${GREEN}Rollback complete. Previous version restored and serving on port ${APP_PORT}.${NC}"
 else
-    echo -e "${YELLOW}Rollback applied but service is not yet responding on port ${APP_PORT}.${NC}"
+    echo -e "${YELLOW}Rollback applied but the service is not responding on port ${APP_PORT}.${NC}"
     echo "Check: journalctl -u $SERVICE -n 50  or  /var/log/exsiem/exsiem.log"
+    echo "Note: DB data was NOT changed."
+    exit 1
 fi
 echo "Note: DB data was NOT changed — all customer data is intact."
 ROLLBACKEOF
@@ -5480,7 +6024,692 @@ ROLLBACKEOF
     mkdir -p "$HELPER_BIN_DIR"
     mv -f "$_upd" "${HELPER_BIN_DIR}/exsiem-update"
     mv -f "$_rb"  "${HELPER_BIN_DIR}/exsiem-rollback"
-    print_success "Update and rollback scripts created"
+    # Generated here so exsiem-update, which re-runs this function from the new
+    # source, refreshes exsiem-recovery with the other two.
+    create_recovery_script
+    print_success "Update, rollback and recovery scripts created"
+}
+
+# ── exsiem-recovery: whole-deployment backup and restore (OPS-20) ──────────────
+# The in-app backups are tenant exports and the nightly backup.sh is a plaintext
+# pg_dump + .env tarball. Neither restores a DEPLOYMENT: the audit checkpoints and
+# the key that verifies them, the tenant hierarchy, the cold archive and the keys
+# that decrypt it. exsiem-recovery captures all of it in one archive encrypted
+# under an operator secret, with a manifest of checksums and row counts, and
+# restores it only after checking everything — into a staging database it
+# verifies (row counts, the audit chain, every local cold object) before swapping
+# it in. uninstall.sh removes the helper and the <db>_dr_* databases a restore
+# leaves; archives live in ${INSTALL_DIR}-backup and follow --keep-backups.
+# Exercised end to end by tests/deployment-recovery-roundtrip.test.sh.
+create_recovery_script() {
+    local _rec="${HELPER_BIN_DIR}/.exsiem-recovery.$$"
+    cat > "$_rec" <<EOF
+#!/bin/bash
+# ExSIEM whole-deployment recovery — see 'exsiem-recovery --help' and DEPLOYMENT.md.
+set -euo pipefail
+SVC_USER="${SERVICE_USER}"
+INSTALL_DIR="\${EXSIEM_INSTALL_DIR:-${INSTALL_DIR}}"
+SERVICE="exsiem"
+APP_PORT="${APP_PORT}"
+# Archives and the files a restore replaces go to the root-only nightly-backup
+# directory (setup_backup) unless --out says otherwise.
+RECOVERY_DIR_DEFAULT="\${INSTALL_DIR%/}-backup"
+EOF
+    cat >> "$_rec" <<'RECOVERYEOF'
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
+log()  { echo -e "${GREEN}[RECOVERY]${NC} $*"; }
+warn() { echo -e "${YELLOW}[WARN]${NC}  $*" >&2; }
+# die [code] message. Exit codes are part of the interface (DEPLOYMENT.md):
+#   1 usage or environment   3 archive rejected — nothing was touched
+#   4 refused: a live install and no --overwrite-live — nothing was touched
+#   5 the restored copy failed verification — the live install was not touched
+#   6 restored, but verification of the restored deployment failed
+#   7 restored and verified, but the service did not come back healthy
+die() { local rc=1; [[ "${1:-}" =~ ^[0-9]+$ ]] && { rc=$1; shift; }; echo -e "${RED}[FAIL]${NC}  $*" >&2; exit "$rc"; }
+
+FORMAT="exsiem-deployment-recovery/1"
+WORK=""
+# An unexpected failure names the line and command instead of exiting silently.
+set -E
+PRE_DIR=""
+_on_err() {
+    echo -e "${RED}[FAIL]${NC}  exsiem-recovery stopped at line $1: $2" >&2
+    [[ -z "$PRE_DIR" ]] || echo -e "${RED}[FAIL]${NC}  the restore had begun replacing the live install — what it replaced is in $PRE_DIR (previous-database names the old database)" >&2
+}
+trap '_on_err "$LINENO" "$BASH_COMMAND"' ERR
+usage() {
+    cat <<'USAGE'
+exsiem-recovery — capture or restore a WHOLE ExSIEM deployment
+
+  sudo exsiem-recovery backup  [--out DIR] [--offline] SECRET
+  sudo exsiem-recovery verify  ARCHIVE [--drill] SECRET
+  sudo exsiem-recovery restore ARCHIVE [--overwrite-live] [--no-start]
+                               [--allow-version-mismatch] SECRET
+
+  SECRET is one of
+    --passphrase-file FILE   first line of FILE (at least 12 characters)
+    --key-file FILE          any file of at least 32 bytes (openssl rand -out FILE 64)
+  or, at a terminal, a prompted passphrase. Never on the command line.
+
+An archive holds the PostgreSQL database (every table: audit checkpoints, the
+tenant hierarchy, configuration, log rows), the cold-storage directory, .env
+(FIELD_ENCRYPTION_KEY, SESSION_SECRET, the cold keyring and its retired keys),
+the cold master key file, /etc/exsiem (TLS), the cluster PKI and uploads —
+encrypted (gpg, AES-256) under SECRET, with a manifest of checksums and row
+counts. Keep SECRET and a copy of the archive OFF this host.
+
+verify   decrypts and checks the manifest; --drill also restores into a scratch
+         database and directory, verifies them, and removes them again.
+restore  checks everything before it touches anything, restores into a staging
+         database, verifies it (row counts, the audit chain, every local cold
+         object), and only then swaps it in. Refuses an install that holds data
+         unless --overwrite-live is given; the replaced database is kept as
+         <db>_dr_previous_<timestamp> and the replaced files under
+         <backup dir>/pre-recovery-<timestamp>.
+USAGE
+}
+
+_env_file_get() {  # $1 = .env file, $2 = key → value (last wins, quotes stripped)
+    local v
+    v=$(grep -E "^$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2-) || true
+    v="${v%\"}"; v="${v#\"}"; printf '%s' "$v"
+}
+_pgurl() {  # sets U_USER U_PASS U_HOST U_PORT U_DB from a postgres URL
+    local u="${1#postgresql://}" auth rest hp
+    u="${u#postgres://}"; U_USER=""; U_PASS=""; U_HOST=""; U_PORT=""; U_DB=""
+    if [[ "$u" == *@* ]]; then auth="${u%@*}"; rest="${u##*@}"; else auth=""; rest="$u"; fi
+    if [[ "$auth" == *:* ]]; then U_USER="${auth%%:*}"; U_PASS="${auth#*:}"; else U_USER="$auth"; fi
+    hp="${rest%%/*}"; [[ "$rest" == */* ]] && U_DB="${rest#*/}"; U_DB="${U_DB%%\?*}"
+    if [[ "$hp" == *:* ]]; then U_HOST="${hp%:*}"; U_PORT="${hp##*:}"; else U_HOST="$hp"; fi
+    local d; d="${U_PASS//\\/\\\\}"; U_PASS="$(printf '%b' "${d//%/\\x}")"
+}
+_url_with_db() {  # $1 = url, $2 = database name → the same url naming that database
+    local base="${1%%\?*}" q=""
+    [[ "$1" == *\?* ]] && q="?${1#*\?}"
+    printf '%s/%s%s' "${base%/*}" "$2" "$q"
+}
+DBH=""; DBP=""; DBU=""; DBW=""; DBN=""
+_set_db() { _pgurl "$1"; DBH="${U_HOST:-localhost}"; DBP="${U_PORT:-5432}"; DBU="$U_USER"; DBW="$U_PASS"; DBN="$U_DB"; }
+# psql/pg_dump/pg_restore as the application role. The password reaches them
+# through the environment, never argv.
+_as_app() { PGHOST="$DBH" PGPORT="$DBP" PGUSER="$DBU" PGPASSWORD="$DBW" PGCONNECT_TIMEOUT=15 "$@"; }
+_psql() { local db="$1"; shift; _as_app psql -X -q -A -t --no-password -v ON_ERROR_STOP=1 -d "$db" "$@"; }
+_is_local_db() { case "$DBH" in localhost|127.0.0.1|::1|/*) return 0 ;; esac; return 1; }
+# Database-level statements (CREATE/ALTER/DROP DATABASE): the application role
+# first (it needs CREATEDB), then — for a database on this host — postgres.
+_psql_admin() {
+    _psql postgres -c "$1" 2>/dev/null && return 0
+    if _is_local_db && id postgres >/dev/null 2>&1; then
+        sudo -u postgres psql -X -q -A -t -v ON_ERROR_STOP=1 -p "$DBP" -d postgres -c "$1" && return 0
+    fi
+    return 1
+}
+_sql_ident() { printf '"%s"' "${1//\"/\"\"}"; }
+_sql_lit()   { printf "'%s'" "${1//\'/\'\'}"; }
+_db_exists() { [[ "$(_psql postgres -c "SELECT 1 FROM pg_database WHERE datname = $(_sql_lit "$1")" 2>/dev/null)" == 1 ]]; }
+_drop_db() {
+    _psql_admin "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $(_sql_lit "$1") AND pid <> pg_backend_pid()" >/dev/null 2>&1 || true
+    _psql_admin "DROP DATABASE IF EXISTS $(_sql_ident "$1")" >/dev/null
+}
+
+# Every ordinary table, counted with ONLY so a partition or chunk is counted once,
+# in its own row. Run inside the dump's snapshot at backup time and against the
+# restored database afterwards: the two lists must be identical.
+COUNT_SQL="SELECT format('%I.%I', n.nspname, c.relname) || ' ' || (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM ONLY %I.%I', n.nspname, c.relname), false, true, '')))[1]::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema', '_timescaledb_catalog', '_timescaledb_config', '_timescaledb_cache', 'timescaledb_information', 'timescaledb_experimental') AND n.nspname NOT LIKE 'pg\\_%' ORDER BY 1"
+
+# ── The recovery secret ────────────────────────────────────────────────────────
+SECRET=""
+_load_secret() {  # $1 = passphrase|key, $2 = file
+    local f="$2" mode sz
+    [[ -f "$f" && ! -L "$f" ]] || die 1 "$f is not a regular file"
+    mode=$(stat -c '%a' "$f")
+    (( (8#$mode & 8#077) == 0 )) || warn "$f is readable by group or other (mode $mode) — keep the recovery secret owner-only"
+    if [[ "$1" == passphrase ]]; then
+        IFS= read -r SECRET < "$f" || true
+        SECRET="${SECRET%$'\r'}"
+        (( ${#SECRET} >= 12 )) || die 1 "the passphrase in $f is shorter than 12 characters"
+    else
+        sz=$(stat -c '%s' "$f")
+        (( sz >= 32 )) || die 1 "key file $f holds $sz bytes — use at least 32 random bytes (openssl rand -out FILE 64)"
+        SECRET="exsiem-recovery-key-file:$(sha512sum < "$f" | cut -d' ' -f1)"
+    fi
+}
+_prompt_secret() {  # $1 = confirm|once
+    [[ -t 0 ]] || die 1 "no recovery secret: give --passphrase-file FILE or --key-file FILE"
+    local again
+    read -r -s -p "Recovery passphrase: " SECRET; echo
+    (( ${#SECRET} >= 12 )) || die 1 "the passphrase is shorter than 12 characters"
+    if [[ "$1" == confirm ]]; then
+        read -r -s -p "Repeat it: " again; echo
+        [[ "$again" == "$SECRET" ]] || die 1 "the passphrases differ"
+    fi
+}
+# Scratch space. Never TMPDIR (a root shell can inherit the caller's) and never
+# a directory another account can write: whoever can rename entries in a parent
+# can swap root's working files for their own. A parent must belong to root (or
+# whoever runs this) and be writable by nobody else; scratch directories are
+# created inside one with mkdir's atomic, refuse-if-exists create.
+_private_parent() {  # $1 = directory (created 0700 when missing)
+    [[ -d "$1" ]] || install -d -m 0700 "$1" || die 1 "cannot create $1"
+    [[ -L "$1" ]] && die 1 "$1 is a symlink — refusing to work in it"
+    local st owner mode
+    st=$(stat -c '%u %a' -- "$1") || die 1 "cannot stat $1"
+    owner="${st%% *}"; mode="${st##* }"
+    [[ "$owner" == 0 || "$owner" == "$EUID" ]] || die 1 "$1 is owned by uid $owner — refusing to work in a directory another account owns"
+    (( (8#$mode & 8#022) == 0 )) || die 1 "$1 is writable by group or others (mode $mode) — refusing to work in it"
+}
+_private_dir() {  # $1 = private parent, $2 = name prefix → prints the new directory
+    local d _
+    for _ in 1 2 3 4 5; do
+        d="$1/.$2.$(od -An -N8 -tx8 /dev/urandom | tr -d ' \n')"
+        mkdir -m 0700 -- "$d" 2>/dev/null && { printf '%s' "$d"; return 0; }
+    done
+    die 1 "cannot create a private directory in $1"
+}
+GPG_SCRATCH=""   # set to the current private directory before _gpg runs
+# gpg with a throwaway home inside that directory (root's keyring is never
+# touched) and the secret on fd 3 — never argv, never the environment.
+_gpg() {
+    local gh rc=0
+    gh=$(_private_dir "$GPG_SCRATCH" gnupg)
+    GNUPGHOME="$gh" gpg --batch --yes --no-tty --quiet --no-permission-warning \
+        --pinentry-mode loopback --passphrase-fd 3 "$@" 3<<<"$SECRET" || rc=$?
+    gpgconf --homedir "$gh" --kill gpg-agent >/dev/null 2>&1 || true
+    rm -rf "$gh"
+    return "$rc"
+}
+
+_require_tools() {
+    local t missing=()
+    for t in "$@"; do command -v "$t" >/dev/null 2>&1 || missing+=("$t"); done
+    (( ${#missing[@]} == 0 )) || die 1 "missing: ${missing[*]} (apt-get install gnupg postgresql-client)"
+}
+_svc_active() {
+    command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]] && systemctl is-active --quiet "$SERVICE" 2>/dev/null
+}
+_stop_service() {
+    if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+        systemctl stop "$SERVICE" 2>/dev/null && return 0
+    fi
+    [[ -x /etc/init.d/exsiem ]] && /etc/init.d/exsiem stop 2>/dev/null
+    return 0
+}
+_start_service() {
+    if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+        systemctl start "$SERVICE" 2>/dev/null && return 0
+    fi
+    [[ -x /etc/init.d/exsiem ]] && /etc/init.d/exsiem start 2>/dev/null
+    return 0
+}
+
+# The verifier is application code (tools/deployment-recovery-verify.ts), so it
+# runs as the service account, never as root. Settings go in on stdin.
+#   $1 = settings text, rest = --audit / --cold
+_verify() {
+    local settings="$1"; shift
+    local tsx="$INSTALL_DIR/node_modules/.bin/tsx" tool="$INSTALL_DIR/tools/deployment-recovery-verify.ts"
+    if [[ ! -x "$tsx" || ! -f "$tool" ]]; then
+        warn "The verifier is not available ($tool with node_modules) — the audit chain and the cold archive were NOT verified"
+        return 2
+    fi
+    printf '%s\n' "$settings" | (cd "$INSTALL_DIR" && sudo -u "$SVC_USER" -H "$tsx" "$tool" "$@")
+}
+# Settings for the verifier: an .env, with the database, cold directory and an
+# inline cold key (read here as root from the key file) laid over it.
+#   $1 = env file  $2 = database url  $3 = cold dir  $4 = cold origin  $5 = key file or ""
+_settings() {
+    cat "$1"
+    printf '\nDATABASE_URL=%s\nCOLD_STORAGE_PATH=%s\nEXSIEM_RECOVERY_COLD_ORIGIN=%s\n' "$2" "$3" "$4"
+    if [[ -z "$(_env_file_get "$1" EXSIEM_COLD_MASTER_KEY)" && -n "$5" && -f "$5" ]]; then
+        printf 'EXSIEM_COLD_MASTER_KEY=%s\nEXSIEM_COLD_MASTER_KEY_FILE=\n' "$(tr -d '[:space:]' < "$5")"
+    fi
+}
+
+_sha() { sha256sum "$1" | cut -d' ' -f1; }
+
+# ── backup ─────────────────────────────────────────────────────────────────────
+cmd_backup() {
+    local out="$RECOVERY_DIR_DEFAULT" offline=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --out) out="${2:?--out needs a directory}"; shift 2 ;;
+            --offline) offline=true; shift ;;
+            --passphrase-file) _load_secret passphrase "${2:?}"; shift 2 ;;
+            --key-file) _load_secret key "${2:?}"; shift 2 ;;
+            -h|--help) usage; exit 0 ;;
+            *) die 1 "unknown option for backup: $1" ;;
+        esac
+    done
+    _require_tools gpg tar sha256sum sha512sum pg_dump psql
+    [[ -f "$INSTALL_DIR/.env" ]] || die 1 "$INSTALL_DIR/.env not found — nothing to capture"
+    [[ -n "$SECRET" ]] || _prompt_secret confirm
+    local url; url=$(_env_file_get "$INSTALL_DIR/.env" DATABASE_URL)
+    [[ -n "$url" ]] || die 1 "DATABASE_URL is not set in $INSTALL_DIR/.env"
+    _set_db "$url"
+
+    _private_parent "$out"
+    local ts name work
+    ts=$(date -u +%Y%m%d_%H%M%S); name="exsiem-deployment-${ts}"
+    work=$(_private_dir "$out" "$name"); WORK="$work"; GPG_SCRATCH="$work"
+    trap 'rm -rf "$WORK"' EXIT
+    local M="$work/MANIFEST"
+    local version; version=$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION" 2>/dev/null || echo unknown)
+    {
+        echo "format $FORMAT"
+        echo "created_utc $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        echo "exsiem_version ${version:-unknown}"
+        echo "source_host $(hostname 2>/dev/null || echo unknown)"
+        echo "install_dir $INSTALL_DIR"
+        echo "service_user $SVC_USER"
+        echo "db_name $DBN"
+    } > "$M"
+
+    if [[ "$offline" == true ]]; then
+        log "Stopping $SERVICE for a quiescent capture (--offline)"
+        _stop_service
+        trap 'rm -rf "$WORK"; _start_service' EXIT
+        echo "capture offline" >> "$M"
+    else
+        echo "capture online" >> "$M"
+    fi
+
+    # The database, and its row counts from the SAME snapshot: one session holds
+    # a repeatable-read transaction open and exports its snapshot; pg_dump reads
+    # through it; the counts are taken in the holding session.
+    log "Dumping database $DBN on $DBH:$DBP"
+    local snap="" line
+    coproc SNAPQ { _psql "$DBN" 2>&1; }
+    printf '%s\n' "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" "SELECT pg_export_snapshot();" 1>&"${SNAPQ[1]}"
+    IFS= read -r -t 60 snap <&"${SNAPQ[0]}" || true
+    [[ "$snap" =~ ^[0-9A-F-]+$ ]] || die 1 "could not open a snapshot on $DBN: ${snap:-no answer}"
+    _as_app pg_dump --no-password -d "$DBN" --snapshot="$snap" -Fc -f "$work/database.dump" \
+        || die 1 "pg_dump failed"
+    printf '%s\n' "$COUNT_SQL;" "SELECT 'ext ' || extname || ' ' || extversion FROM pg_extension ORDER BY 1;" \
+        "SELECT 'pg_server_version ' || current_setting('server_version_num');" "SELECT '__exsiem_end__';" 1>&"${SNAPQ[1]}"
+    local nrows=0 ended=false
+    while IFS= read -r -t 3600 line <&"${SNAPQ[0]}"; do
+        [[ "$line" == "__exsiem_end__" ]] && { ended=true; break; }
+        case "$line" in
+            ext\ *|pg_server_version\ *) echo "$line" >> "$M" ;;
+            *\ [0-9]*) echo "rows $line" >> "$M"; nrows=$((nrows + 1)) ;;
+            *) die 1 "row count failed: $line" ;;
+        esac
+    done
+    printf '%s\n' "COMMIT;" "\\q" 1>&"${SNAPQ[1]}" 2>/dev/null || true
+    wait "$SNAPQ_PID" 2>/dev/null || true
+    [[ "$ended" == true ]] || die 1 "the row count session on $DBN ended early"
+    (( nrows > 0 )) || die 1 "no tables were counted in $DBN"
+    grep -q '^rows public.audit_checkpoints ' "$M" || warn "$DBN has no audit_checkpoints table — is this an ExSIEM database?"
+
+    # Settings and key material.
+    install -m 0600 "$INSTALL_DIR/.env" "$work/env"
+    local cold cold_key
+    cold=$(_env_file_get "$INSTALL_DIR/.env" COLD_STORAGE_PATH)
+    [[ -n "$cold" ]] || cold=$(_env_file_get "$INSTALL_DIR/.env" COLD_EXPORT_DIR)
+    [[ -n "$cold" ]] || cold=/var/lib/exsiem/cold
+    cold_key=$(_env_file_get "$INSTALL_DIR/.env" EXSIEM_COLD_MASTER_KEY_FILE)
+    echo "cold_dir $cold" >> "$M"
+    if [[ -n "$cold_key" ]]; then
+        [[ -f "$cold_key" ]] || die 1 "EXSIEM_COLD_MASTER_KEY_FILE=$cold_key does not exist — the cold tier could not be decrypted after a restore"
+        install -m 0600 "$cold_key" "$work/cold-master.key"
+        echo "cold_key_file $cold_key" >> "$M"
+    fi
+    _tar_dir() {  # $1 = component, $2 = directory, rest = tar options
+        local comp="$1" dir="$2"; shift 2
+        [[ -d "$dir" ]] || return 0
+        local rc=0
+        tar -C "$dir" "$@" -cf "$work/$comp.tar" . || rc=$?
+        # 1 = a file changed while it was read (a live cold tier); 2+ = failure.
+        (( rc <= 1 )) || die 1 "could not archive $dir"
+        (( rc == 0 )) || warn "$dir changed while it was archived — use --offline for a quiescent capture"
+        echo "dir $comp $dir" >> "$M"
+    }
+    _tar_dir cold "$cold"
+    # /etc/exsiem: the TLS material and key files kept there. The installer's own
+    # records (installer-*) describe THIS host's firewall and links, not the
+    # deployment, and are left out.
+    _tar_dir etc-exsiem /etc/exsiem --exclude='./installer-*'
+    _tar_dir cluster-tls "$INSTALL_DIR/cluster-tls"
+    _tar_dir uploads "$INSTALL_DIR/uploads"
+
+    # What a whole-deployment archive still cannot hold, said in the manifest.
+    local k v
+    while IFS='=' read -r k v; do
+        v="${v%\"}"; v="${v#\"}"
+        [[ "$v" == /* && -f "$v" ]] || continue
+        case "$v" in /etc/exsiem/*|"$INSTALL_DIR"/cluster-tls/*|"$cold_key") continue ;; esac
+        echo "uncaptured_file $k $v" >> "$M"
+        warn "$k=$v is a file outside /etc/exsiem and the cluster PKI — NOT in the archive; keep a copy"
+    done < <(grep -E '^[A-Z][A-Z0-9_]*=' "$INSTALL_DIR/.env")
+    if [[ -n "$(_env_file_get "$INSTALL_DIR/.env" CLICKHOUSE_URL)" ]]; then
+        echo "uncaptured clickhouse" >> "$M"
+        warn "ClickHouse is configured and is NOT in the archive — back it up with ClickHouse's own BACKUP (DEPLOYMENT.md)"
+    fi
+    local remote bp
+    remote=$(_psql "$DBN" -c "SELECT count(*) FROM log_object_references WHERE storage_backend <> 'local'" 2>/dev/null || echo 0)
+    [[ "${remote:-0}" == 0 ]] || { echo "uncaptured remote_cold_objects $remote" >> "$M"; warn "$remote cold object(s) live in remote buckets — they stay there and are referenced, not copied"; }
+    while IFS= read -r bp; do
+        [[ -n "$bp" ]] || continue
+        case "$(realpath -m "$bp")/" in "$(realpath -m "$cold")"/*) continue ;; esac
+        echo "uncaptured local_bucket_dir $bp" >> "$M"
+        warn "local bucket directory $bp is outside $cold — NOT in the archive"
+    done < <(_psql "$DBN" -c "SELECT DISTINCT b.base_path FROM log_object_references r JOIN log_storage_buckets b ON b.id = r.bucket_id WHERE r.storage_backend = 'local' AND b.base_path IS NOT NULL" 2>/dev/null || true)
+
+    # Is the trail being captured intact? Recorded, so a restore can tell "broke
+    # in transit" from "was already broken".
+    local vout vrc=0
+    vout=$(_verify "$(cat "$INSTALL_DIR/.env")" --audit 2>&1) || vrc=$?
+    [[ -n "$vout" ]] && printf '%s\n' "$vout"
+    case "$vrc" in
+        0) echo "source_audit ok" >> "$M" ;;
+        1) echo "source_audit failed" >> "$M"; warn "The audit chain does NOT verify on this deployment now — the archive records that" ;;
+        *) echo "source_audit not-run" >> "$M" ;;
+    esac
+
+    local f
+    for f in database.dump env cold-master.key cold.tar etc-exsiem.tar cluster-tls.tar uploads.tar; do
+        [[ -f "$work/$f" ]] && echo "file $f $(_sha "$work/$f") $(stat -c '%s' "$work/$f")" >> "$M"
+    done
+    log "Encrypting the archive"
+    local members=(MANIFEST); for f in "$work"/*; do [[ "${f##*/}" == MANIFEST ]] || members+=("${f##*/}"); done
+    tar -C "$work" -cf - "${members[@]}" \
+        | _gpg --symmetric --cipher-algo AES256 --s2k-mode 3 --s2k-digest-algo SHA512 --s2k-count 65011712 \
+               --compress-algo none -o "$out/$name.exsiem-dr.tmp" \
+        || { rm -f "$out/$name.exsiem-dr.tmp"; die 1 "encrypting the archive failed"; }
+    mv -f "$out/$name.exsiem-dr.tmp" "$out/$name.exsiem-dr"
+    (cd "$out" && sha256sum "$name.exsiem-dr" > "$name.exsiem-dr.sha256")
+    rm -rf "$work"
+    log "Archive: $out/$name.exsiem-dr ($(stat -c '%s' "$out/$name.exsiem-dr") bytes, $nrows tables)"
+    log "Copy it, its .sha256 and the recovery secret OFF this host. Check it with: sudo exsiem-recovery verify $out/$name.exsiem-dr --drill"
+}
+
+# ── open an archive (verify / restore) ─────────────────────────────────────────
+# Decrypts into a root-only staging directory and checks every member against
+# the manifest. Nothing outside the staging directory is touched before this
+# returns successfully.
+STAGE=""; B=""
+_open_archive() {
+    local archive="$1"
+    [[ -f "$archive" ]] || die 1 "archive not found: $archive"
+    if [[ -f "$archive.sha256" ]]; then
+        # The recorded sum against the archive itself — whatever file name the
+        # sidecar mentions (the archive may have been renamed in transit).
+        [[ "$(head -c 64 "$archive.sha256")" == "$(_sha "$archive")" ]] \
+            || die 3 "$archive does not match its .sha256 — the archive is corrupt or was altered. Nothing was touched."
+    else
+        warn "no $archive.sha256 beside the archive — relying on the encryption's integrity check alone"
+    fi
+    # Decrypted in the root-only backup directory, never beside the archive
+    # (which may sit in a directory another account can write).
+    _private_parent "$RECOVERY_DIR_DEFAULT"
+    STAGE=$(_private_dir "$RECOVERY_DIR_DEFAULT" exsiem-dr-open); GPG_SCRATCH="$STAGE"
+    B="$STAGE/b"; mkdir "$B"
+    if ! _gpg --decrypt -o "$STAGE/bundle.tar" "$archive" 2>"$STAGE/gpg.err"; then
+        die 3 "could not decrypt $archive — wrong passphrase or key file, or the archive is corrupt ($(tr '\n' ' ' < "$STAGE/gpg.err" | cut -c1-200)). Nothing was touched."
+    fi
+    local member
+    while IFS= read -r member; do
+        case "$member" in
+            MANIFEST|database.dump|env|cold-master.key|cold.tar|etc-exsiem.tar|cluster-tls.tar|uploads.tar) ;;
+            *) die 3 "unexpected member '$member' in the archive. Nothing was touched." ;;
+        esac
+    done < <(tar -tf "$STAGE/bundle.tar" 2>/dev/null || echo '<unreadable>')
+    tar -C "$B" -xf "$STAGE/bundle.tar" || die 3 "the decrypted archive is not a readable tar. Nothing was touched."
+    rm -f "$STAGE/bundle.tar"
+    [[ "$(head -1 "$B/MANIFEST" 2>/dev/null)" == "format $FORMAT" ]] \
+        || die 3 "the archive's manifest is missing or of an unknown format. Nothing was touched."
+    local kw f sum size listed=()
+    while read -r kw f sum size; do
+        [[ "$kw" == file ]] || continue
+        [[ -f "$B/$f" ]] || die 3 "the manifest lists $f but the archive does not hold it. Nothing was touched."
+        [[ "$(_sha "$B/$f")" == "$sum" && "$(stat -c '%s' "$B/$f")" == "$size" ]] \
+            || die 3 "$f does not match its manifest checksum. Nothing was touched."
+        listed+=("$f")
+    done < "$B/MANIFEST"
+    for f in "$B"/*; do
+        f="${f##*/}"; [[ "$f" == MANIFEST ]] && continue
+        [[ " ${listed[*]} " == *" $f "* ]] || die 3 "$f is in the archive but not in its manifest. Nothing was touched."
+    done
+    [[ -f "$B/database.dump" && -f "$B/env" ]] || die 3 "the archive holds no database or no .env. Nothing was touched."
+}
+_m() { awk -v k="$1" '$1 == k { $1 = ""; sub(/^ /, ""); print; exit }' "$B/MANIFEST"; }
+_summary() {
+    log "Archive verified: ExSIEM $(_m exsiem_version) from $(_m source_host), $(_m created_utc), capture $(_m capture)"
+    log "  database $(_m db_name): $(grep -c '^rows ' "$B/MANIFEST") tables, audit_checkpoints rows: $(awk '$1=="rows" && $2=="public.audit_checkpoints"{print $3}' "$B/MANIFEST")"
+    log "  audit chain at capture: $(_m source_audit)"
+    local d; while read -r _ d _; do log "  directory: $d"; done < <(grep '^dir ' "$B/MANIFEST" | awk '{print $1, $3, $2}')
+    [[ -f "$B/cold-master.key" ]] && log "  cold master key file: $(_m cold_key_file)"
+    grep '^uncaptured' "$B/MANIFEST" | while read -r line; do warn "  not in this archive: ${line#uncaptured* }"; done || true
+}
+
+# Row counts of a database against the manifest. Prints every difference.
+_check_counts() {
+    local db="$1" diffs
+    diffs=$(diff <(awk '$1 == "rows" { print $2, $3 }' "$B/MANIFEST" | LC_ALL=C sort) <(_psql "$db" -c "$COUNT_SQL" 2>&1 | LC_ALL=C sort)) && return 0
+    printf '%s\n' "$diffs" | head -40 >&2
+    return 1
+}
+
+STAGING_DB=""; STAGED_COLD=""; SWAPPED=false
+_cleanup_restore() {
+    if [[ "$SWAPPED" != true ]]; then
+        if [[ -n "$STAGING_DB" ]]; then _drop_db "$STAGING_DB" >/dev/null 2>&1 || true; fi
+        [[ -n "$STAGED_COLD" && -d "$STAGED_COLD" ]] && rm -rf -- "$STAGED_COLD"
+    fi
+    [[ -n "$STAGE" && -d "$STAGE" ]] && rm -rf -- "$STAGE"
+    return 0
+}
+
+# Restore the database into a NEW database and check it. $1 = database name.
+_restore_db_into() {
+    local db="$1"
+    _psql_admin "CREATE DATABASE $(_sql_ident "$db")" >/dev/null \
+        || die 5 "could not create the staging database $db (the role needs CREATEDB, or run on the database host). The live install was not touched."
+    _psql_admin "ALTER DATABASE $(_sql_ident "$db") OWNER TO $(_sql_ident "$DBU")" >/dev/null 2>&1 || true
+    local ext; while read -r _ ext _; do
+        # Extensions the role may not create itself (timescaledb) are created by
+        # postgres where it can; pg_dump's CREATE EXTENSION IF NOT EXISTS then
+        # finds them.
+        _psql "$db" -c "CREATE EXTENSION IF NOT EXISTS $(_sql_ident "$ext")" >/dev/null 2>&1 \
+          || { _is_local_db && sudo -u postgres psql -X -q -p "$DBP" -d "$db" -c "CREATE EXTENSION IF NOT EXISTS $(_sql_ident "$ext")" >/dev/null 2>&1; } || true
+    done < <(grep '^ext ' "$B/MANIFEST")
+    local tsdb=false
+    grep -q '^ext timescaledb ' "$B/MANIFEST" && tsdb=true
+    [[ "$tsdb" == true ]] && { _psql "$db" -c "SELECT timescaledb_pre_restore()" >/dev/null || die 5 "timescaledb_pre_restore() failed on $db"; }
+    _as_app pg_restore --no-password --no-owner --no-privileges --exit-on-error -d "$db" "$B/database.dump" 2>"$STAGE/pg_restore.err" \
+        || die 5 "pg_restore into $db failed: $(tail -3 "$STAGE/pg_restore.err" | tr '\n' ' '). The live install was not touched."
+    [[ "$tsdb" == true ]] && { _psql "$db" -c "SELECT timescaledb_post_restore()" >/dev/null || die 5 "timescaledb_post_restore() failed on $db"; }
+    log "Checking row counts of every table against the manifest"
+    _check_counts "$db" || die 5 "the restored database's row counts differ from the manifest (above). The live install was not touched."
+    log "Row counts match ($(grep -c '^rows ' "$B/MANIFEST") tables)"
+}
+
+cmd_verify_or_restore() {
+    local mode="$1"; shift
+    local archive="" overwrite=false start=true drill=false allow_version=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --passphrase-file) _load_secret passphrase "${2:?}"; shift 2 ;;
+            --key-file) _load_secret key "${2:?}"; shift 2 ;;
+            --overwrite-live) overwrite=true; shift ;;
+            --no-start) start=false; shift ;;
+            --drill) drill=true; shift ;;
+            --allow-version-mismatch) allow_version=true; shift ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die 1 "unknown option: $1" ;;
+            *) [[ -z "$archive" ]] || die 1 "one archive at a time"; archive="$1"; shift ;;
+        esac
+    done
+    [[ -n "$archive" ]] || { usage; exit 1; }
+    [[ "$mode" == restore && "$drill" == true ]] && die 1 "--drill is for verify"
+    _require_tools gpg tar sha256sum sha512sum
+    [[ -n "$SECRET" ]] || _prompt_secret once
+    trap _cleanup_restore EXIT
+    _open_archive "$archive"
+    _summary
+    [[ "$mode" == verify && "$drill" != true ]] && { log "Archive OK — decrypts, and every member matches the manifest"; return 0; }
+    _require_tools pg_restore psql
+
+    # The target: this host's database settings when it has an install, the
+    # archive's otherwise. Every secret comes from the archive; the database
+    # connection belongs to the host.
+    local target_url ts
+    target_url=$(_env_file_get "$INSTALL_DIR/.env" DATABASE_URL)
+    [[ -n "$target_url" ]] || target_url=$(_env_file_get "$B/env" DATABASE_URL)
+    [[ -n "$target_url" ]] || die 1 "no DATABASE_URL on this host or in the archive"
+    _set_db "$target_url"
+    ts=$(date -u +%Y%m%d_%H%M%S)
+
+    local a_ver here_ver
+    a_ver=$(_m exsiem_version); here_ver=$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION" 2>/dev/null || echo unknown)
+    if [[ "$mode" == restore && "$a_ver" != "$here_ver" ]]; then
+        if [[ "$(printf '%s\n%s\n' "$a_ver" "$here_ver" | sort -V | tail -1)" == "$a_ver" && "$allow_version" != true ]]; then
+            die 4 "the archive is from ExSIEM $a_ver, newer than the $here_ver installed here — install $a_ver first (or pass --allow-version-mismatch). Nothing was touched."
+        fi
+        warn "the archive is from ExSIEM $a_ver and $here_ver is installed — after the restore run: cd $INSTALL_DIR && sudo -u $SVC_USER npm run db:migrate"
+    fi
+
+    if [[ "$mode" == restore ]]; then
+        local live=() n
+        if _db_exists "$DBN"; then
+            n=$(_psql "$DBN" -c "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'" 2>/dev/null || echo "?")
+            [[ "$n" == 0 ]] || live+=("database $DBN holds $n tables")
+        fi
+        _svc_active && live+=("the $SERVICE service is running")
+        if (( ${#live[@]} > 0 )) && [[ "$overwrite" != true ]]; then
+            die 4 "this host has a live install ($(IFS=';'; echo "${live[*]}")). Restoring replaces it: re-run with --overwrite-live. Nothing was touched."
+        fi
+    fi
+
+    # Stage: database and cold directory restored NEXT TO the live ones.
+    STAGING_DB="${DBN}_dr_staging_${ts}"
+    log "Restoring the database into $STAGING_DB"
+    _restore_db_into "$STAGING_DB"
+
+    local cold_final cold_origin key_final staged_key=""
+    cold_origin=$(_m cold_dir)
+    cold_final=$(_env_file_get "$B/env" COLD_STORAGE_PATH)
+    [[ -n "$cold_final" ]] || cold_final=$(_env_file_get "$B/env" COLD_EXPORT_DIR)
+    [[ -n "$cold_final" ]] || cold_final=/var/lib/exsiem/cold
+    cold_final="${cold_final%/}"
+    key_final=$(_m cold_key_file)
+    [[ -f "$B/cold-master.key" ]] && staged_key="$B/cold-master.key"
+    STAGED_COLD="${cold_final}.dr-staging-${ts}"
+    mkdir -p "$(dirname "$cold_final")"
+    install -d -m 0700 "$STAGED_COLD"
+    [[ -f "$B/cold.tar" ]] && { tar -C "$STAGED_COLD" -xf "$B/cold.tar" || die 5 "could not unpack the cold archive. The live install was not touched."; }
+    chown -R "$SVC_USER":"$SVC_USER" "$STAGED_COLD" 2>/dev/null || true
+
+    log "Verifying the restored copy: the audit chain and every local cold object"
+    local vrc=0
+    _verify "$(_settings "$B/env" "$(_url_with_db "$target_url" "$STAGING_DB")" "$STAGED_COLD" "${cold_origin:-$cold_final}" "$staged_key")" --audit --cold || vrc=$?
+    case "$vrc" in
+        0) log "Audit chain and cold archive verify on the restored copy" ;;
+        2) [[ "$mode" == verify ]] && die 5 "the drill could not run the verifier"
+           die 5 "the verifier could not run, so the restored copy is unverified — the live install was not touched" ;;
+        *) if [[ "$(_m source_audit)" == failed ]]; then warn "the audit chain did not verify when this archive was captured either"; fi
+           die 5 "the restored copy did NOT verify (above). The live install was not touched." ;;
+    esac
+
+    if [[ "$mode" == verify ]]; then
+        log "Drill passed: the archive restores, its row counts match and it verifies. Scratch copies removed."
+        return 0
+    fi
+
+    # ── Swap ──
+    local pre="$RECOVERY_DIR_DEFAULT/pre-recovery-${ts}"
+    install -d -m 0700 "$pre"; PRE_DIR="$pre"
+    log "Stopping $SERVICE and swapping the restored deployment in (replaced files: $pre)"
+    _stop_service
+    if _db_exists "$DBN"; then
+        _drop_conns() { _psql_admin "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $(_sql_lit "$1") AND pid <> pg_backend_pid()" >/dev/null 2>&1 || true; }
+        _drop_conns "$DBN"
+        _psql_admin "ALTER DATABASE $(_sql_ident "$DBN") RENAME TO $(_sql_ident "${DBN}_dr_previous_${ts}")" >/dev/null \
+            || die 5 "could not set the live database aside (rename $DBN). The live install was not changed; start it again with: systemctl start $SERVICE"
+        echo "${DBN}_dr_previous_${ts}" > "$pre/previous-database"
+    fi
+    if ! _psql_admin "ALTER DATABASE $(_sql_ident "$STAGING_DB") RENAME TO $(_sql_ident "$DBN")" >/dev/null; then
+        if [[ -f "$pre/previous-database" ]]; then
+            _psql_admin "ALTER DATABASE $(_sql_ident "${DBN}_dr_previous_${ts}") RENAME TO $(_sql_ident "$DBN")" >/dev/null || true
+        fi
+        die 5 "could not rename $STAGING_DB to $DBN — the previous database was put back"
+    fi
+    SWAPPED=true
+
+    # Files. Everything replaced goes to $pre first.
+    if [[ -f "$INSTALL_DIR/.env" ]]; then cp -p "$INSTALL_DIR/.env" "$pre/env"; fi
+    { awk '!/^DATABASE_URL=/' "$B/env"; echo "DATABASE_URL=$target_url"; } > "$INSTALL_DIR/.env.dr-new"
+    chown "$SVC_USER":"$SVC_USER" "$INSTALL_DIR/.env.dr-new" 2>/dev/null || true
+    chmod 600 "$INSTALL_DIR/.env.dr-new"
+    mv -f "$INSTALL_DIR/.env.dr-new" "$INSTALL_DIR/.env"
+    if [[ -d "$cold_final" ]]; then mv "$cold_final" "${cold_final}.pre-recovery-${ts}"; echo "${cold_final}.pre-recovery-${ts}" > "$pre/previous-cold-dir"; fi
+    mv "$STAGED_COLD" "$cold_final"; STAGED_COLD=""
+    if [[ -n "$staged_key" && -n "$key_final" ]]; then
+        [[ -f "$key_final" ]] && cp -p "$key_final" "$pre/cold-master.key"
+        install -d -m 0750 "$(dirname "$key_final")"
+        install -m 0600 "$staged_key" "$key_final"
+    fi
+    _restore_dir() {  # $1 = component, $2 = destination, $3 = owner or ""
+        [[ -f "$B/$1.tar" ]] || return 0
+        if [[ -d "$2" ]]; then
+            mkdir -p "$pre/$1"
+            find "$2" -mindepth 1 -maxdepth 1 ! -name 'installer-*' -exec mv -t "$pre/$1" {} +
+        fi
+        mkdir -p "$2"
+        tar -C "$2" -xpf "$B/$1.tar"
+        if [[ -n "$3" ]]; then chown -R "$3":"$3" "$2" 2>/dev/null || warn "could not give $2 to $3 — fix with: chown -R $3:$3 $2"; fi
+        return 0
+    }
+    _restore_dir etc-exsiem /etc/exsiem ""
+    _restore_dir cluster-tls "$INSTALL_DIR/cluster-tls" "$SVC_USER"
+    _restore_dir uploads "$INSTALL_DIR/uploads" "$SVC_USER"
+    if [[ -f "$B/etc-exsiem.tar" ]] && command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+        if systemctl is-active --quiet nginx 2>/dev/null; then
+            systemctl reload nginx 2>/dev/null || warn "nginx did not reload — check its TLS configuration"
+        fi
+    fi
+
+    # Verify the deployment as the application will now see it.
+    log "Verifying the restored deployment in place"
+    local final_key=""; [[ -n "$key_final" && -f "$key_final" ]] && final_key="$key_final"
+    if ! _check_counts "$DBN"; then
+        die 6 "row counts of $DBN differ from the manifest after the swap. Previous database: $(cat "$pre/previous-database" 2>/dev/null || echo none); previous files: $pre"
+    fi
+    vrc=0
+    _verify "$(_settings "$INSTALL_DIR/.env" "$target_url" "$cold_final" "${cold_origin:-$cold_final}" "$final_key")" --audit --cold || vrc=$?
+    (( vrc == 0 )) || die 6 "the restored deployment did not verify in place (above). Previous database: $(cat "$pre/previous-database" 2>/dev/null || echo none); previous files: $pre"
+    log "Restored and verified: row counts, audit chain, cold archive"
+
+    if [[ "$start" == true ]]; then
+        _start_service
+        local scheme=http tls=() ok=false
+        if [[ -n "$(_env_file_get "$INSTALL_DIR/.env" EXSIEM_CLUSTER_TLS_CERT)" ]]; then
+            scheme=https; local ca; ca=$(_env_file_get "$INSTALL_DIR/.env" EXSIEM_CLUSTER_CA); [[ -f "$ca" ]] && tls=(--cacert "$ca")
+        fi
+        for _ in $(seq 1 24); do
+            if curl -sf --max-time 10 "${tls[@]}" "${scheme}://127.0.0.1:${APP_PORT}/api/health" >/dev/null 2>&1; then ok=true; break; fi
+            sleep 5
+        done
+        [[ "$ok" == true ]] || die 7 "restored and verified, but $SERVICE is not answering on port $APP_PORT — check: journalctl -u $SERVICE -n 50"
+        log "$SERVICE is serving on port $APP_PORT"
+    fi
+    log "Done. The replaced database is kept as $(cat "$pre/previous-database" 2>/dev/null || echo '(none)') and the replaced files in $pre —"
+    log "drop and delete them once you are satisfied: sudo -u postgres dropdb <name>; sudo rm -rf $pre"
+}
+
+[[ $EUID -ne 0 ]] && die 1 "Run as root: sudo exsiem-recovery ${1:-backup|verify|restore}"
+umask 077
+case "${1:-}" in
+    backup)  shift; cmd_backup "$@" ;;
+    verify)  shift; cmd_verify_or_restore verify "$@" ;;
+    restore) shift; cmd_verify_or_restore restore "$@" ;;
+    -h|--help|help|"") usage ;;
+    *) usage; exit 1 ;;
+esac
+RECOVERYEOF
+    chmod 0755 "$_rec"
+    mkdir -p "$HELPER_BIN_DIR"
+    mv -f "$_rec" "${HELPER_BIN_DIR}/exsiem-recovery"
 }
 
 # ── Final summary ──────────────────────────────────────────────────────────────
@@ -5848,8 +7077,8 @@ display_summary() {
     # The previous version was hardcoded to :5000 so any install with --port set
     # to a different value reported a false "not yet responding" warning even when
     # the backend was healthy.
-    if curl -sf --max-time 5 "http://127.0.0.1:${APP_PORT}/api/health" >/dev/null 2>&1; then
-        print_success "Backend health check: OK (http://127.0.0.1:${APP_PORT}/api/health)"
+    if backend_health_ok 5; then
+        print_success "Backend health check: OK ($(backend_scheme)://127.0.0.1:${APP_PORT}/api/health)"
     else
         print_warning "Backend not yet responding on port ${APP_PORT} — may still be starting up"
     fi
@@ -5860,14 +7089,16 @@ display_summary() {
     # is a belt-and-suspenders for installs that hit a transient error during
     # one of those steps. Surface the final pass/fail count so the operator
     # sees install health at a glance instead of having to manually invoke it.
-    if [[ -x "$INSTALL_DIR/tools/validate-install.sh" ]]; then
+    # The root-owned copy staged before the tree was handed to the service
+    # account (INS-10) — not $INSTALL_DIR/tools/validate-install.sh.
+    if [[ -n "$TRUSTED_SCRIPT_DIR" && -f "$TRUSTED_SCRIPT_DIR/validate-install.sh" ]]; then
         echo ""
         print_step "Install self-verification"
         local _vlog="$EXSIEM_TMPDIR/validate.log"
         # Pass EXSIEM_URL so the validator hits the configured port, not :5000.
         # Run with --fix so we auto-remediate before reporting.
-        if EXSIEM_URL="http://127.0.0.1:${APP_PORT}" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
-           bash "$INSTALL_DIR/tools/validate-install.sh" --fix > "$_vlog" 2>&1; then
+        if EXSIEM_URL="$(backend_scheme)://127.0.0.1:${APP_PORT}" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
+           bash "$TRUSTED_SCRIPT_DIR/validate-install.sh" --fix > "$_vlog" 2>&1; then
             local _passed
             _passed=$(grep -c "✓" "$_vlog" 2>/dev/null || true)
             [[ "$_passed" =~ ^[0-9]+$ ]] || _passed=0
@@ -5935,16 +7166,14 @@ LIMITS
 # ── PostgreSQL performance tuning ──────────────────────────────────────────────
 tune_postgresql() {
     print_step "PostgreSQL performance tuning"
-    local script_dir
-    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    local tune_script="$script_dir/scripts/pg-tune.sh"
-    if [[ ! -f "$tune_script" ]]; then
-        tune_script="$INSTALL_DIR/scripts/pg-tune.sh"
-    fi
-    if [[ -f "$tune_script" ]]; then
+    # Only the root-owned copy staged from the administrator's source tree
+    # (stage_trusted_root_scripts) — never $INSTALL_DIR/scripts/pg-tune.sh,
+    # which the service account can rewrite (INS-11).
+    local tune_script="${TRUSTED_SCRIPT_DIR:+$TRUSTED_SCRIPT_DIR/pg-tune.sh}"
+    if [[ -n "$tune_script" && -f "$tune_script" ]]; then
         bash "$tune_script" || print_warning "pg-tune.sh encountered a non-fatal error"
     else
-        print_warning "scripts/pg-tune.sh not found — skipping PostgreSQL tuning"
+        print_warning "No administrator-controlled scripts/pg-tune.sh to run as root — skipping PostgreSQL tuning (run it yourself from a trusted checkout: sudo bash scripts/pg-tune.sh)"
     fi
 }
 
@@ -5952,6 +7181,10 @@ tune_postgresql() {
 main() {
     # Parse arguments first (before logging banner, so --help exits cleanly)
     parse_args "$@"
+    if [[ "$NETWORK_OFFLINE" == "true" && "$FORCE_PULL" == "true" ]]; then
+        echo "ERROR: --offline and --pull contradict each other: --pull fetches from GitHub, --offline forbids any network use." >&2
+        exit 1
+    fi
 
     # Re-validate identifiers AFTER parsing: --db-name/--db-user override the
     # values validated at script start and then flow into SQL heredocs / psql -c
@@ -5977,6 +7210,24 @@ main() {
     # database-only nodes can skip Node.js entirely.
     select_deployment_mode
 
+    # Every mode-specific input — CLI or interactive — is validated in one place,
+    # and a remote database's credentials are resolved, while the host is still
+    # untouched (INS-01, INS-02).
+    resolve_mode_inputs
+
+    # Root runs two scripts from the source tree; stage root-owned copies of them
+    # now, from an administrator-controlled tree only (INS-10, INS-11).
+    stage_trusted_root_scripts
+
+    # The service account is checked while the host is untouched (INS-24).
+    if [[ "$DEPLOY_MODE" != "database" ]]; then
+        local _why
+        if ! _why=$(service_account_acceptable "$SERVICE_USER"); then
+            print_error "Refusing service user '${SERVICE_USER}': ${_why}. Choose a dedicated account name with --service-user (it is created for you)."
+            exit 1
+        fi
+    fi
+
     # How the web front door is reached (H-03): decided — or refused — here,
     # while the host is still untouched, so a missing flag costs nothing.
     select_transport_policy
@@ -5993,7 +7244,13 @@ main() {
         install_nodejs
     fi
 
-    install_postgresql
+    # A remote database needs only the client here: no local server, no tuning,
+    # no local role or database (INS-01).
+    if db_is_remote; then
+        install_postgresql_client
+    else
+        install_postgresql
+    fi
 
     # Database mode: configure PostgreSQL, print summary, and exit — no Node.js app needed.
     if [[ "$DEPLOY_MODE" == "database" ]]; then
@@ -6002,10 +7259,14 @@ main() {
         exit 0
     fi
 
-    tune_postgresql
+    db_is_remote || tune_postgresql
     install_nginx
     create_system_user
-    setup_database
+    if db_is_remote; then
+        setup_remote_database
+    else
+        setup_database
+    fi
     setup_application
     setup_self_signed_tls
     create_env_config

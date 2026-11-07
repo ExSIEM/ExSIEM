@@ -28,6 +28,12 @@
  *
  * #StumpIndustriesLLC;)
  */
+// The server pins its process to UTC before anything reads a clock
+// (server/bootTimezone.ts, first import of server/index.ts). This file runs
+// that server code in-process, so it pins the same clock first; without it,
+// "since 00:00 UTC today" was the host's midnight for the hours between
+// UTC midnight and local midnight.
+import "../server/bootTimezone";
 import express from "express";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";

@@ -174,9 +174,12 @@ async function main() {
     ok(localStoragePathProblem("/srv/exsiem/cold") === null, "an ordinary absolute path is accepted");
     ok(localStoragePathProblem("relative/cold") !== null && localStoragePathProblem("/srv/../etc/cold") !== null && localStoragePathProblem("/tmp/cold") !== null && localStoragePathProblem("/etc") !== null && localStoragePathProblem("/") !== null,
       "relative, traversing, /tmp, /etc and / base paths are refused");
-    ok((routes.match(/localStoragePathProblem\(basePath\)/g) ?? []).length === 3, "all three basePath write sites validate it");
+    ok((routes.match(/tenantLocalStoragePathProblem\(/g) ?? []).length === 3, "all three basePath write sites validate it (inside the tenant's own storage area since the tenant-admin basePath fix)");
     const te = strip(read("server/storageTieringEngine.ts")); const ls = strip(read("server/logStorageService.ts"));
-    ok((te.match(/mode: 0o700/g) ?? []).length >= 2 && /fs\.open\(tmp, "wx", 0o600\)/.test(te) && (te.match(/await writeLocalVerified\(fullPath, /g) ?? []).length === 2 && (ls.match(/mode: 0o700/g) ?? []).length === 2 && (ls.match(/mode: 0o600/g) ?? []).length === 2,
+    // Since OPS-21 the exclusive 0600 tmp create lives in lib/durableWrite.ts
+    // (writeFileDurable); writeLocalVerified hands it mode 0o600.
+    const dw = strip(read("server/lib/durableWrite.ts"));
+    ok((te.match(/mode: 0o700/g) ?? []).length >= 2 && /await writeFileDurable\(fullPath, data, \{ mode: 0o600\b/.test(te) && /fs\.open\(tmp, "wx", opts\.mode \?\? 0o600\)/.test(dw) && (te.match(/await writeLocalVerified\(fullPath, /g) ?? []).length === 2 && (ls.match(/mode: 0o700/g) ?? []).length === 2 && (ls.match(/mode: 0o600/g) ?? []).length === 2,
       "cold-tier exports are written 0700/0600 on every local path");
   }
 

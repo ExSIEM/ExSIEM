@@ -30,7 +30,7 @@
  * payloads and over the source of productionSiem.ts, so the route cannot grow
  * a fallback of its own again without the gate noticing.
  */
-import { isIP } from "node:net";
+import { endpointIp } from "./ipAddress";
 import type { NormalizedLogResult } from "../logNormalizer";
 import { normalizeLevel } from "../parsers/common";
 
@@ -127,7 +127,10 @@ export function mergeNormalizedPayload(parserPayload: unknown, exnormPayload: un
  * the parser found a real address in the text.
  */
 export function preferStructuredIp(structuredIp: string | undefined, parsedIp: string | undefined): string | undefined {
-  return structuredIp !== undefined && isIP(structuredIp) !== 0 ? structuredIp : parsedIp;
+  // Both sides are validated (audit 110 ING-07): the parser's fallback used to
+  // be trusted as-is, so a parser that let `1::2::3` or a CIDR through stored it
+  // in the endpoint column and, via withSelectedAddresses, in the document.
+  return endpointIp(structuredIp) ?? endpointIp(parsedIp);
 }
 
 /**
@@ -157,7 +160,7 @@ export function withSelectedAddresses(
     const leaf = isPlainObject(fam) ? fam.ip : undefined;
     if (selected !== undefined) {
       if (leaf !== selected) out = { ...out, [family]: { ...(isPlainObject(fam) ? fam : {}), ip: selected } };
-    } else if (leaf !== undefined && !(typeof leaf === "string" && isIP(leaf) !== 0)) {
+    } else if (leaf !== undefined && endpointIp(leaf) === undefined) {
       const { ip: _malformed, ...rest } = fam as Record<string, unknown>;
       out = { ...out };
       if (Object.keys(rest).length > 0) out[family] = rest;
@@ -165,6 +168,23 @@ export function withSelectedAddresses(
     }
   }
   return out;
+}
+
+/**
+ * The normalizer's own classification (ECS `event.category`, first value) for
+ * a record that names no category of its own. Without it every structured
+ * record on the push routes stored the route's placeholder (`ingested`) in
+ * the category column, while the same event parsed from a syslog line stored
+ * `authentication` — so a rule keyed on the column (the shipped
+ * `Brute Force - 5 Failed Logins in 5 Minutes` reads `category contains auth`)
+ * could never count a JSON-shipped Windows 4625 (EXSIEM-110-R04). The record's
+ * own category, type or logger still wins.
+ */
+function normalizedEventCategory(norm: NormalizedLogResult): string | undefined {
+  const ev = (norm?.normalizedPayload as Record<string, unknown> | undefined)?.event as Record<string, unknown> | undefined;
+  const c = ev?.category;
+  const first = Array.isArray(c) ? c.find((v) => typeof v === "string" && v.trim() !== "") : c;
+  return typeof first === "string" && first.trim() !== "" ? first.trim() : undefined;
 }
 
 export interface PushedLogRow {
@@ -207,13 +227,16 @@ export function pushedLogRow(
     message,
     level: normalizePushedLevel(obj.level ?? obj.severity ?? log?.level ?? obj["log.level"]),
     source: scalarText(obj.source) ?? scalarText(host?.name) ?? scalarText(obj.hostname) ?? opts.sourceName,
-    category: scalarText(obj.category) ?? scalarText(obj.type) ?? scalarText(log?.logger) ?? opts.defaultCategory ?? "ingested",
+    category: scalarText(obj.category) ?? scalarText(obj.type) ?? scalarText(log?.logger)
+      ?? normalizedEventCategory(norm) ?? opts.defaultCategory ?? "ingested",
     timestamp: pushedTimestamp(obj.timestamp ?? obj["@timestamp"], opts.now),
     // The normalizer first; then the legacy flat spellings, as scalars only.
     // Never host.ip (XNR-001).
-    sourceIp: norm.sourceIp ?? scalarText(obj.sourceIp) ?? scalarText(obj.source_ip),
-    destinationIp: norm.destinationIp ?? scalarText(obj.destinationIp) ?? scalarText(obj.destination_ip)
-      ?? scalarText(obj.destIp) ?? scalarText(obj.dest_ip),
+    // Addresses only (audit 110 ING-08): a legacy spelling holding `not-an-ip`
+    // was stored in the typed column of the direct push and webhook rows.
+    sourceIp: endpointIp(norm.sourceIp) ?? endpointIp(obj.sourceIp) ?? endpointIp(obj.source_ip),
+    destinationIp: endpointIp(norm.destinationIp) ?? endpointIp(obj.destinationIp) ?? endpointIp(obj.destination_ip)
+      ?? endpointIp(obj.destIp) ?? endpointIp(obj.dest_ip),
     port: norm.port,
     protocol: norm.protocol,
     action: norm.action,

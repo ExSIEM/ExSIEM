@@ -27,6 +27,8 @@ const tlog = createChildLogger("tiering");
  */
 
 import { db, pool } from "./db";
+import { writeFileDurable } from "./lib/durableWrite";
+import { usableLocalBucketDir } from "./lib/localStoragePath";
 import {
   securityLogs, retentionPolicies, tenants,
   logStorageBuckets, logObjectReferences, logStorageConfigs,
@@ -466,7 +468,8 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
           // because encryption rewrites the bytes.
           const finalPath = coldLocalPath(objectKey);
           await fs.mkdir(path.dirname(finalPath), { recursive: true });
-          await fs.writeFile(finalPath, blob);
+          // Durable before the hot rows are deleted (OPS-21).
+          await writeLocalVerified(finalPath, blob);
         }
       } finally {
         await fs.unlink(tmpPath).catch(() => {});
@@ -552,7 +555,8 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
         encryptionKeyId = enc.keyId;
         const finalPath = coldLocalPath(objectKey);
         await fs.mkdir(path.dirname(finalPath), { recursive: true });
-        await fs.writeFile(finalPath, enc.blob);
+        // Durable before the hot rows are deleted (OPS-21).
+        await writeLocalVerified(finalPath, enc.blob);
         fileSizeBytes = enc.blob.length;
       } else {
         // Record the actual on-disk (gzip-compressed) size, not the uncompressed
@@ -1000,13 +1004,15 @@ async function purgeExpiredObjectPage(
         // COLD_EXPORT_DIR for label-only frozen objects (the tier LABEL changed but
         // the file never physically moved out of the cold dir). The old code looked
         // under FROZEN_EXPORT_DIR, which almost never held the bytes.
-        let basePath = COLD_EXPORT_DIR;
+        let baseResolved = path.resolve(COLD_EXPORT_DIR);
         if ((obj as any).bucketId) {
           const [bucket] = await db.select().from(logStorageBuckets)
             .where(eq(logStorageBuckets.id, (obj as any).bucketId)).limit(1);
-          if (bucket?.basePath) basePath = bucket.basePath;
+          // Only a directory inside the bucket's tenant's storage area is purged
+          // in; one outside it (saved before that rule, or restored) is refused.
+          try { if (bucket) baseResolved = await usableLocalBucketDir(bucket, COLD_EXPORT_DIR); }
+          catch (e: any) { tlog.error(`Frozen purge: ${e?.message ?? String(e)} — reference retained`); continue; }
         }
-        const baseResolved = path.resolve(basePath);
         const localPath = path.resolve(baseResolved, obj.objectKey || "");
         if (!localPath.startsWith(baseResolved + path.sep)) {
           tlog.error(`Path traversal blocked for objectKey: ${obj.objectKey} — reference retained`);
@@ -1090,19 +1096,14 @@ async function writeToLocalColdStorage(tenantId: string, objectKey: string, data
  * said archived, a missing/short file, and no rows.
  */
 async function writeLocalVerified(fullPath: string, data: Buffer): Promise<void> {
-  const tmp = `${fullPath}.${process.pid}.${Date.now().toString(36)}.tmp`;
-  const fh = await fs.open(tmp, "wx", 0o600);
+  // Exclusive tmp → fsync → rename → fsync(dir) → read back (OPS-21): the
+  // rename was not itself durable without the directory fsync, and the two
+  // local fallbacks above used a bare writeFile.
   try {
-    await fh.writeFile(data);
-    await fh.sync();
-  } finally {
-    await fh.close();
-  }
-  await fs.rename(tmp, fullPath);
-  const st = await fs.stat(fullPath);
-  if (st.size !== data.length) {
+    await writeFileDurable(fullPath, data, { mode: 0o600, verify: "readback" });
+  } catch (err) {
     await fs.unlink(fullPath).catch(() => {});
-    throw new Error(`cold object ${fullPath} verified short: ${st.size} of ${data.length} bytes`);
+    throw err;
   }
 }
 
@@ -1110,7 +1111,9 @@ async function writeToBucket(bucket: any, objectKey: string, data: Buffer): Prom
   const backend = bucket.storageBackend || "local";
 
   if (backend === "local") {
-    const basePath = path.resolve(bucket.basePath || COLD_EXPORT_DIR);
+    // Throws for a directory outside the bucket's tenant's storage area, so the
+    // export fails and the rows stay hot (the caller never deletes them).
+    const basePath = await usableLocalBucketDir(bucket, COLD_EXPORT_DIR);
     const fullPath = path.resolve(basePath, objectKey);
     if (!fullPath.startsWith(basePath + path.sep)) {
       throw new Error("Path traversal detected in objectKey");
@@ -1137,7 +1140,7 @@ async function writeToBucket(bucket: any, objectKey: string, data: Buffer): Prom
 async function readFromBucket(bucket: any, objectKey: string): Promise<Buffer> {
   const backend = bucket.storageBackend || "local";
   if (backend === "local") {
-    const basePath = path.resolve(bucket.basePath || COLD_EXPORT_DIR);
+    const basePath = await usableLocalBucketDir(bucket, COLD_EXPORT_DIR); // refused outside the tenant's area
     const fullPath = path.resolve(basePath, objectKey);
     if (!fullPath.startsWith(basePath + path.sep) && fullPath !== basePath) {
       throw new Error("Path traversal detected in objectKey");
@@ -1176,7 +1179,7 @@ export function samePhysicalStore(a: any, b: any): boolean {
 export async function deleteFromBucket(bucket: any, objectKey: string): Promise<void> {
   const backend = bucket.storageBackend || "local";
   if (backend === "local") {
-    const basePath = path.resolve(bucket.basePath || COLD_EXPORT_DIR);
+    const basePath = await usableLocalBucketDir(bucket, COLD_EXPORT_DIR); // refused outside the tenant's area
     const fullPath = path.resolve(basePath, objectKey);
     if (!fullPath.startsWith(basePath + path.sep)) {
       throw new Error("Path traversal detected in objectKey");

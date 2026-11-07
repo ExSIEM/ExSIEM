@@ -19,7 +19,7 @@ import { useTheme } from "@/contexts/ThemeContext";
 import { useClockPreference } from "@/hooks/useClockPreference";
 import { zoneLabel } from "@/lib/clock";
 import { Button } from "@/components/ui/button";
-import { defaultSidebarCollapsed, isPhoneWidth } from "@/lib/phoneShell";
+import { defaultSidebarCollapsed, isPhoneWidth, sidebarPresentation, PHONE_MAX_WIDTH_QUERY } from "@/lib/phoneShell";
 import PoweredByExsiem from "@/components/PoweredByExsiem";
 import { useTenantBranding } from "@/hooks/useTenantBranding";
 // Lazy: LiveEpsWidget pulls recharts + framer-motion (~560K of JS) that the
@@ -282,12 +282,36 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
   );
 }
 
+/**
+ * At phone width with the sidebar collapsed the sidebar is not rendered at all
+ * (EXSIEM-110-R05: it must not take layout width), and with it went the two
+ * things its header and foot carry: the tenant's logo and the "Powered by
+ * ExSIEM" mark — which must be on every page, sidebar expanded or collapsed
+ * (components/PoweredByExsiem). This is the same pair, in the top bar, as a
+ * <nav> like the sidebar it stands in for, so the attribution guard and the
+ * tenant CSS it judges see the same structure in every presentation.
+ */
+function PhoneBrand({ branding }: { branding?: BrandingConfig }) {
+  return (
+    <nav aria-label="Brand" data-testid="phone-brand" className="flex items-center gap-2 shrink-0">
+      {branding?.logoUrl ? (
+        <img src={branding.logoUrl} alt={branding.companyName ?? "ExSIEM"} className="h-7 w-7 object-contain shrink-0" />
+      ) : (
+        <Shield className="h-5 w-5 text-sky-400 shrink-0" />
+      )}
+      <PoweredByExsiem collapsed surface="dark" />
+    </nav>
+  );
+}
+
 /* ─── Top bar ───────────────────────────────────────────────── */
 interface TopBarProps {
   collapsed: boolean;
   toggle: () => void;
   isRefreshing: boolean;
   onRefresh: () => void;
+  /** What stands in for the sidebar's header and foot when it is not on screen (phone width, collapsed). */
+  brand?: React.ReactNode;
 }
 
 interface SystemStatus {
@@ -484,7 +508,7 @@ function TenantSwitcher() {
   );
 }
 
-function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
+function TopBar({ collapsed, toggle, isRefreshing, onRefresh, brand }: TopBarProps) {
   const { data: shape } = useQuery<{ shape: "single_org" | "mssp" | "unset"; tenantCount: number }>({
     queryKey: ["/api/deployment-shape"], staleTime: 5 * 60_000,
   });
@@ -552,6 +576,8 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
       >
         {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
       </Button>
+
+      {brand}
 
       {/* Page label */}
       <span className="text-sm font-semibold text-foreground/80 tracking-wide truncate">
@@ -708,6 +734,22 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   });
   const [isRefreshing, setIsRefreshing] = useState(false);
   const queryClient = useQueryClient();
+  // R05: follow the viewport, not just the first render. Entering phone width
+  // collapses the sidebar (not persisted); leaving it restores the stored choice.
+  const [narrow, setNarrow] = useState<boolean>(() => isPhoneWidth());
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia(PHONE_MAX_WIDTH_QUERY);
+    const onChange = () => {
+      setNarrow(mq.matches);
+      let stored: string | null;
+      try { stored = localStorage.getItem("sidebar-collapsed"); } catch { stored = null; }
+      setCollapsed(mq.matches ? true : defaultSidebarCollapsed(stored, false));
+    };
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+  const presentation = sidebarPresentation(narrow, collapsed);
 
   const { data: branding } = useQuery<BrandingConfig>({
     queryKey: ["/api/branding"],
@@ -747,7 +789,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const toggle = () => {
     setCollapsed((prev) => {
       const next = !prev;
-      try { localStorage.setItem("sidebar-collapsed", String(next)); } catch {}
+      // Opening the phone-width overlay is not a desktop preference.
+      if (!narrow) { try { localStorage.setItem("sidebar-collapsed", String(next)); } catch {} }
       return next;
     });
   };
@@ -761,13 +804,20 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <ShellContext.Provider value={{ collapsed, toggle }}>
       <div className="flex h-screen w-full overflow-hidden bg-background">
-        <Sidebar collapsed={collapsed} criticalCount={criticalCount} branding={branding} />
+        {(presentation === "full" || presentation === "rail") && <Sidebar collapsed={collapsed} criticalCount={criticalCount} branding={branding} />}
+        {presentation === "overlay" && (
+          <div className="fixed inset-0 z-40 flex" data-testid="sidebar-overlay">
+            <Sidebar collapsed={false} criticalCount={criticalCount} branding={branding} />
+            <button type="button" aria-label="Close navigation" className="flex-1 bg-black/40" onClick={toggle} />
+          </div>
+        )}
         <div className="flex flex-col flex-1 min-w-0">
           <TopBar
             collapsed={collapsed}
             toggle={toggle}
             isRefreshing={isRefreshing}
             onRefresh={handleRefresh}
+            brand={presentation === "hidden" ? <PhoneBrand branding={branding} /> : undefined}
           />
           {/* Why the tenant's custom CSS is not in effect — for the people who
               can change it. Everyone else gets the shell without it. */}

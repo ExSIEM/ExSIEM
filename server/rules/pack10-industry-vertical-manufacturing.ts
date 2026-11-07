@@ -160,7 +160,9 @@ export const RULES_PACK10: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. auditd names the path: `/proc/1842/mem`. Reading another process's memory through /proc IS the credential access; the rule asked the log to also say `credential read`.
-      { field: "message", operator: "regex", value: "(?i)(/proc/[0-9]{1,7}/mem\\b|/proc/[0-9]{1,7}/environ\\b|key[\\s:=\\\"]{1,4}[\\\"']?proc_mem_read|/proc/kcore\\b|/proc/[0-9]{1,7}/maps[^\\n]{0,60}(?:dump|credential|harvest)|proc[^\\n]{0,20}mem[^\\n]{0,20}(?:dump|scrape|harvest))" },
+      // DET-20: a process reading its own /proc/<pid>/environ is self-inspection. environ now counts when a
+      // generic reader (cat, strings, grep, gdb, python…) pulls it or credential material is named beside it.
+      { field: "message", operator: "regex", value: "(?i)(/proc/[0-9]{1,7}/mem\\b|(?:\\b(?:cat|strings|xxd|od|head|tail|grep|perl|gdb)\\b|python[0-9.]{0,4})[^\\n]{0,200}/proc/[0-9]{1,7}/environ\\b|/proc/[0-9]{1,7}/environ\\b[^\\n]{0,160}(?:password|passwd|secret|token|credential|harvest|dump|AWS_SECRET|API_KEY)|key[\\s:=\\\"]{1,4}[\\\"']?proc_mem_read|/proc/kcore\\b|/proc/[0-9]{1,7}/maps[^\\n]{0,60}(?:dump|credential|harvest)|proc[^\\n]{0,20}mem[^\\n]{0,20}(?:dump|scrape|harvest))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1661,7 +1663,11 @@ export const RULES_PACK10: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. Checkov writes the check id and name — `CKV_SECRET_6 Base64 High Entropy String` — against the chart path. `Infrastructure as Code Security Violation` reads the generic FAILED and is a different, lower-severity claim; the overlap is recorded as a duplication lead.
-      { field: "message", operator: "regex", value: "(?i)(CKV_SECRET_[0-9]{1,3}|Base64[\\s_]High[\\s_]Entropy[\\s_]String|hardcoded[\\s_]secret[^\\n]{0,60}(?:Helm|chart|values\\.yaml|Dockerfile|manifest)|(?:Dockerfile|values\\.yaml|deployment\\.yaml)[^\\n]{0,80}(?:hardcoded|plaintext)[\\s_](?:secret|password|credential)|\\bENV\\b[^\\n]{0,30}(?:PASSWORD|SECRET|TOKEN)[\\s:=][^\\n]{0,60}Dockerfile|secret[^\\n]{0,30}hardcod[^\\n]{0,40}(?:container|image|k8s|kubernetes))" },
+      // DET-32: a Checkov secret check ID appears on PASSED and SKIPPED results too. The check ID and the
+      // entropy check name now count only with a FAILED result.
+      // DET-32: a Checkov secret check ID appears on PASSED and SKIPPED results too. The check ID and the
+      // entropy check name now count only with a FAILED result.
+      { field: "message", operator: "regex", value: "(?i)((?:CKV_SECRET_\\d{1,3}|Base64[\\s_]High[\\s_]Entropy[\\s_]String)[^\\n]{0,300}\\bFAIL|\\bFAILED\\b[^\\n]{0,300}CKV_SECRET_\\d{1,3}|hardcoded[\\s_]secret[^\\n]{0,60}(?:Helm|chart|values\\.yaml|Dockerfile|manifest)|(?:Dockerfile|values\\.yaml|deployment\\.yaml)[^\\n]{0,80}(?:hardcoded|plaintext)[\\s_](?:secret|password|credential)|\\bENV\\b[^\\n]{0,30}(?:PASSWORD|SECRET|TOKEN)[\\s:=][^\\n]{0,60}Dockerfile|secret[^\\n]{0,30}hardcod[^\\n]{0,40}(?:container|image|k8s|kubernetes))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

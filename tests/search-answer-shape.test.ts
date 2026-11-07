@@ -181,7 +181,7 @@ console.log("\n=== 6. the evidence is on the row, not behind a toggle ===");
   // The narrowed query runs deterministically (it is exact ExQL built on the
   // query that ran — tests/log-search-narrows-what-ran.test.ts); the receipt
   // is still the builder's body.
-  ok(/const fields: SearchRunFields = \{ \.\.\.searchFieldsRef\.current\(next\), executionMode: "deterministic" \};\s*searchMutation\.mutate\(fields\);/.test(page),
+  ok(/const ranFields = resultFieldsRef\.current;\s*const fields: SearchRunFields = ranFields \? \{ \.\.\.ranFields, query: next, broadenToRawEvidence: undefined, executionMode: "deterministic" \} : \{ \.\.\.searchFieldsRef\.current\(next\), executionMode: "deterministic" \};\s*searchMutation\.mutate\(fields\);/.test(page),
     "…and a facet click re-runs the search rather than only rewriting the box");
 
   const panel = stripComments(read("client/src/components/SearchFacets.tsx"));

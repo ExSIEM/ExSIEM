@@ -110,7 +110,8 @@ const P = (role: string) => ({ userId: "u1", role, tenantId: "t1" });
   ok(/context\.agentRun\.modelId = plannerSource === "model" \? \(modelUsed \?\? null\) : null/.test(ag),
     "the model that produced the plan is bound into the run identity — and none when the keyword fallback planned");
 
-  ok(/resolveGrantedCapabilities\(req\.body, req\.user\?\.role\)/.test(rt)
+  // (AC-02 added the API key's scopes as a third argument.)
+  ok(/resolveGrantedCapabilities\(req\.body, req\.user\?\.role[,)]/.test(rt)
      && /newAgentRun\(/.test(rt),
     "the route resolves an explicit grant and mints a run identity");
   ok(/ai_agent_action_refused/.test(rt) && /ai_agent_action_executed/.test(rt),

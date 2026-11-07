@@ -154,6 +154,8 @@ export async function fanOutAgentQuery(opts: {
  */
 export async function askAgent(opts: {
   tenantId: string; agentId: string; queryType: unknown; params?: unknown; reason: string; requestedBy?: string | null; waitSecs?: unknown;
+  /** Stops the wait (not the dispatched query) when the caller is cancelled or times out. */
+  signal?: AbortSignal;
 }): Promise<{ ok: false; status: number; message: string } | { ok: true; batchId: string; answered: boolean; status: string; rowCount: number; rows: Record<string, unknown>[] }> {
   const r = await fanOutAgentQuery({
     tenantId: opts.tenantId, queryType: opts.queryType, params: opts.params ?? {}, target: { mode: "agents", agentIds: [opts.agentId] },
@@ -163,10 +165,14 @@ export async function askAgent(opts: {
   const waitSecs = Math.min(Math.max(Number(opts.waitSecs) || 0, 0), 300);
   const deadline = Date.now() + waitSecs * 1000;
   let answer: AgentQuery | null = null;
-  while (waitSecs > 0 && Date.now() < deadline) {
+  while (waitSecs > 0 && Date.now() < deadline && !opts.signal?.aborted) {
     const [q] = await db.select().from(agentQueries).where(and(eq(agentQueries.queryBatchId, r.batchId), eq(agentQueries.agentId, opts.agentId))).limit(1);
     if (q && (q.status === "completed" || q.status === "failed" || q.status === "expired")) { answer = q; break; }
-    await new Promise((res) => setTimeout(res, 2000));
+    await new Promise<void>((res) => {
+      const t = setTimeout(done, 2000);
+      function done() { clearTimeout(t); opts.signal?.removeEventListener("abort", done); res(); }
+      opts.signal?.addEventListener("abort", done, { once: true });
+    });
   }
   const rows = Array.isArray((answer?.result as any)?.rows) ? ((answer!.result as any).rows as Record<string, unknown>[]).slice(0, 200) : [];
   return { ok: true, batchId: r.batchId, answered: !!answer, status: answer?.status ?? "pending", rowCount: answer?.rowCount ?? rows.length, rows };

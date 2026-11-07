@@ -20,7 +20,7 @@
 process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://t:t@127.0.0.1:1/t";
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-session-secret-at-least-16-chars-long";
 
-import { mkdtempSync, writeFileSync, existsSync, mkdirSync } from "fs";
+import { mkdtempSync, writeFileSync, existsSync, mkdirSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { readFileSync } from "fs";
@@ -39,14 +39,18 @@ async function main() {
   const { deleteFromBucket, samePhysicalStore } = await import("../server/storageTieringEngine.ts");
 
   console.log("\n=== deleteFromBucket physically removes a local object ===");
-  const coldDir = mkdtempSync(join(tmpdir(), "exsiem-cold-"));
+  // Inside its tenant's storage area (<COLD_STORAGE_PATH>/tenants/<tenant>),
+  // not /tmp: the delete refuses any other directory (server/lib/localStoragePath.ts).
+  const coldRoot = mkdtempSync(join(dirname(fileURLToPath(import.meta.url)), "..", ".cold-frozen-purge-"));
+  process.env.COLD_STORAGE_PATH = coldRoot;
+  const coldDir = join(coldRoot, "tenants", "tenant-a", "cold");
   const key = "cold/tenant-a/2026-07/batch-1.ndjson.gz";
   const full = join(coldDir, key);
   mkdirSync(dirname(full), { recursive: true });
   writeFileSync(full, "ciphertext-bytes");
   ok(existsSync(full), "cold source object exists before the transition");
 
-  const coldBucket = { id: "c1", storageBackend: "local", basePath: coldDir };
+  const coldBucket = { id: "c1", storageBackend: "local", tenantId: "tenant-a", basePath: coldDir };
   await deleteFromBucket(coldBucket, key);
   ok(!existsSync(full), "deleteFromBucket removes the cold-bucket source bytes");
 
@@ -80,6 +84,7 @@ async function main() {
   const deleteIdx = fn.indexOf("deleteFromBucket(coldBucket");
   ok(repointIdx > 0 && deleteIdx > repointIdx, "the cold-source delete runs AFTER the reference is repointed to frozen (crash-safe)");
 
+  rmSync(coldRoot, { recursive: true, force: true });
   console.log(`\n=== cold-frozen-purge: ${passed} passed, ${failed} failed ===`);
   if (failed > 0) { console.log("FAILURES"); process.exit(1); }
   console.log("Cold→Frozen now MOVES the object — purged/erased data no longer survives in cold storage.");

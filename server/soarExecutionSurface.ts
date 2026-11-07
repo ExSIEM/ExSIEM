@@ -55,6 +55,12 @@ export const ACTION_SURFACE: Record<string, ExecutionSurface> = {
   // Shell execution on a host. Never AI-authored (the generator drops it), but
   // classified here so a hand-authored playbook is still governed at execution.
   run_script: "containment",
+  // Kills a process on the triggering host through its endpoint agent — the
+  // signed action the Agent Hub queues. It changes the state of a host, so it is
+  // containment. Added to the engine (89aa899) without an entry here, it fell to
+  // surfaceOf's fail-closed default, "external_integration": a playbook whose
+  // policy refused containment but allowed external calls still killed processes.
+  kill_process: "containment",
 
   // Leaves the building.
   send_notification: "external_notification",
@@ -83,7 +89,40 @@ export const ACTION_SURFACE: Record<string, ExecutionSurface> = {
   // entry is what a caller that has no config to show gets, and the coverage
   // gate's proof that the action was classified at all.
   ai_agent: "local",
+  // A live query to the triggering host's agent (processes, connections, users,
+  // a file's hash). It READS the estate and changes nothing, and its answer lands
+  // in this install's run and agent_queries rows — the same class the ai_agent
+  // step's `agent_live_query` grant has (not in AGENT_CONTAINMENT_GRANTS). What it
+  // reads is privileged, which is a ROLE question, not a surface one: see
+  // ADMIN_ONLY_STEP_ACTIONS below.
+  agent_query: "local",
 };
+
+/**
+ * Steps whose only manual counterpart is an admin-only route, so authoring one,
+ * arming one (approval off / enable / auto-trigger), or approving a run of one
+ * needs an admin too. Otherwise a playbook is a way for a content developer or
+ * an analyst approver to obtain what the product refuses them directly:
+ *
+ *   run_script   — shell on a host (the original gate).
+ *   kill_process — POST /api/agents/:id/actions is requireAdmin.
+ *   agent_query  — POST /api/agents/:id/queries is requireAdmin, and the
+ *                  ai_agent capability for the same thing (agent_live_query)
+ *                  needs an admin approver (DET-02).
+ *
+ * One list, read by every authoring, arming and approval route in routes.ts.
+ */
+export const ADMIN_ONLY_STEP_ACTIONS: ReadonlySet<string> = new Set(["run_script", "kill_process", "agent_query"]);
+
+/** The first admin-only action among the steps, or null. */
+export function adminOnlyStepAction(steps: ReadonlyArray<{ actionType?: unknown } | null | undefined> | null | undefined): string | null {
+  if (!Array.isArray(steps)) return null;
+  for (const s of steps) {
+    const a = String(s?.actionType ?? "");
+    if (ADMIN_ONLY_STEP_ACTIONS.has(a)) return a;
+  }
+  return null;
+}
 
 /** Capabilities an ai_agent step may grant that reach the estate. run_playbook can run anything, so it counts. */
 export const AGENT_CONTAINMENT_GRANTS: ReadonlySet<string> = new Set(["block_ip", "isolate_host", "run_playbook"]);
@@ -101,9 +140,38 @@ export function agentGrantsOf(config: Record<string, any> | null | undefined): s
  * unavailable under a restrictive policy rather than silently permitted by it.
  */
 export function surfaceOf(actionType: string, config?: Record<string, any> | null): ExecutionSurface {
-  // An agent's reach is what it was GRANTED, not a fixed class.
-  if (actionType === "ai_agent") return agentGrantsOf(config).some((g) => AGENT_CONTAINMENT_GRANTS.has(g)) ? "containment" : "local";
+  // An agent's reach is what it was GRANTED, not a fixed class. A grant that is
+  // a {{template}} is decided by trigger data at run time, so it is classified
+  // as the widest thing it could become (DET-01) — and the step refuses it.
+  if (actionType === "ai_agent") {
+    if (agentGrantIsTemplated(config)) return "containment";
+    return agentGrantsOf(config).some((g) => AGENT_CONTAINMENT_GRANTS.has(g)) ? "containment" : "local";
+  }
+  // create_ticket opens an ExSIEM offense — and, with ticketSystem jira or
+  // servicenow, a ticket in that third-party system (DET-06). A templated
+  // ticketSystem could resolve to either, so it is external too.
+  if (actionType === "create_ticket") {
+    const ts = config?.ticketSystem;
+    if (ts != null && String(ts).trim() !== "") {
+      const v = String(ts).trim().toLowerCase();
+      if (v.includes("{{") || EXTERNAL_TICKET_SYSTEMS.has(v)) return "external_integration";
+    }
+    return "local";
+  }
   return ACTION_SURFACE[actionType] ?? "external_integration";
+}
+
+/** The ticket systems create_ticket reaches over the network (server/ticketSync.ts). */
+export const EXTERNAL_TICKET_SYSTEMS: ReadonlySet<string> = new Set(["jira", "servicenow"]);
+
+/** True when any grant field of an ai_agent config holds a {{template}} rather than a literal. */
+export function agentGrantIsTemplated(config: Record<string, any> | null | undefined): boolean {
+  for (const key of ["grant", "grantedActions", "capabilities"]) {
+    const v = config?.[key];
+    const vals: unknown[] = Array.isArray(v) ? v : v == null ? [] : [v];
+    if (vals.some((x) => typeof x === "string" ? x.includes("{{") : (x != null && typeof x === "object"))) return true;
+  }
+  return false;
 }
 
 export interface ExecutionPolicy {

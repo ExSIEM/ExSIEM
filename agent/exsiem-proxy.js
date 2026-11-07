@@ -232,6 +232,13 @@ function createTunnelAgent(proxyUrl, tlsOptions) {
 function applyProxy(options, targetUrl, env, cfgProxy) {
   const proxy = resolveProxy(targetUrl, env, cfgProxy);
   if (!proxy) return { options, proxied: false, proxy: null };
+  // Only http:// and https:// proxies are spoken here. Anything else (socks5://,
+  // a typo) used to be dialled as if it were plain HTTP — with the
+  // Proxy-Authorization header — so it is refused BEFORE any credential is
+  // attached (AGT-12).
+  if (proxy.protocol !== "http:" && proxy.protocol !== "https:") {
+    throw new Error(`proxy ${proxy.protocol}//${proxy.hostname} is not supported: use an http:// or https:// proxy URL`);
+  }
 
   const isHttps = String(targetUrl).startsWith("https://");
   if (isHttps) {
@@ -251,10 +258,27 @@ function applyProxy(options, targetUrl, env, cfgProxy) {
 
   // Plain HTTP: address the proxy, and ask for the absolute URL.
   const u = new URL(targetUrl);
+  const proxyIsTls = proxy.protocol === "https:";
   options.hostname = proxy.hostname;
-  options.port = Number(proxy.port) || 80;
+  options.port = Number(proxy.port) || (proxyIsTls ? 443 : 80);
   options.path = targetUrl;
   options.headers = { ...(options.headers || {}), Host: u.host };
+  if (proxyIsTls) {
+    // An https:// proxy is reached over TLS, whatever the target's scheme. The
+    // caller still uses http.request (the TARGET is http://), which on its own
+    // would send the request — and Proxy-Authorization — in cleartext to the
+    // proxy's port, defaulting to 80 (AGT-12). So the connection to the proxy
+    // is made here, verified against the proxy's own name.
+    const tls = require("tls");
+    const proxyHost = proxy.hostname;
+    const proxyPort = options.port;
+    delete options.agent;
+    options.createConnection = () => tls.connect({
+      host: proxyHost,
+      port: proxyPort,
+      servername: net.isIP(proxyHost) ? "" : proxyHost,
+    });
+  }
   const auth = proxyAuthHeader(proxy);
   if (auth) options.headers["Proxy-Authorization"] = auth;
   return { options, proxied: true, proxy };

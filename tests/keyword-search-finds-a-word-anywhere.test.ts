@@ -112,7 +112,9 @@ console.log("\n=== 1. what a query becomes ===");
   const fmk = filtersOf("message:fail WIN-7HJKL2");
   ok(fmk.some((f) => f.field === "message" && !f.anywhere && f.value === "fail") && fmk.some((f) => f.anywhere && f.value === "WIN-7HJKL2"),
     `an explicit message:x does not swallow the keyword beside it — it searched for "fail" alone  [${JSON.stringify(fmk)}]`);
-  const fmo = filtersOf("message:fail foo OR bar");
+  // Parenthesised since one Boolean grammar reads the base (EXSIEM-110-R01/R02):
+  // AND binds tighter than OR, so the unparenthesised form is refused instead.
+  const fmo = filtersOf("message:fail (foo OR bar)");
   ok(fmo.some((f) => f.anywhere && f.operator === "in" && f.value === "foo|bar"),
     `…nor an OR of keywords beside it  [${JSON.stringify(fmo)}]`);
   const fm = filtersOf("message:fin-db-07");

@@ -93,7 +93,10 @@ async function main() {
     ok(/JOIN offenses o ON o\.id = m\.offense_id\s+WHERE m\.log_id = l\.id AND o\.status IN \('open', 'investigating', 'escalated'\)/.test(re), "log retention keeps evidence of open offenses");
     ok(/o\.id = alerts\.offense_id AND o\.status IN/.test(re) && /o\.id = ueba_anomalies\.linked_offense_id AND o\.status IN/.test(re), "…and so do the alert and anomaly purges");
     const te = strip(read("server/storageTieringEngine.ts"));
-    ok(/async function writeLocalVerified\(/.test(te) && /await fh\.sync\(\);/.test(te) && /await fs\.rename\(tmp, fullPath\);/.test(te) && /st\.size !== data\.length/.test(te), "local cold writes are tmp → fsync → rename → size-verified before the hot rows go");
+    // Since OPS-21 (2.1403.0) writeLocalVerified delegates to the shared durable writer.
+    const dw = strip(read("server/lib/durableWrite.ts"));
+    ok(/async function writeLocalVerified\(/.test(te) && /await writeFileDurable\(fullPath, data,/.test(te)
+      && /await fh\.sync\(\);/.test(dw) && /await fs\.rename\(tmp, fullPath\);/.test(dw) && /st\.size !== buf\.length/.test(dw), "local cold writes are tmp → fsync → rename → size-verified before the hot rows go");
     ok(/const back: Buffer = await service\.getRawObject\(bucket, objectKey\);/.test(te) && /!back\.equals\(data\)/.test(te), "remote cold writes are read back and compared");
   }
 
@@ -139,7 +142,9 @@ async function main() {
     ok(/func \(w \*BatchWriter\) spill\(rows \[\]LogRow, cause error\) bool/.test(ch) && /if w\.spill\(rows, err\) \{/.test(ch) && /func \(w \*BatchWriter\) replaySpool\(\) int/.test(ch), "a batch that exhausts its retries is spooled to disk and replayed, not dropped");
     ok(/TLS:\s*tlsCfg,/.test(ch) && /func dsnSecure\(dsn string\) bool/.test(ch), "ClickHouse honours ?secure=true / CLICKHOUSE_SECURE");
     const mg = read("go-processor/main.go");
-    ok(/stalled := stats\["inflight"\] > 0 &&/.test(mg), "/health reports writer_stalled only when rows are actually waiting");
+    // Since AGT-17 (2.1403.0) the decision is writerStalled(): nothing in flight is never a stall.
+    ok(/stalled := writerStalled\(stats, now\)/.test(mg) && /func writerStalled\(stats map\[string\]int64, now time\.Time\) bool \{\s*if stats\["inflight"\] <= 0 \{\s*return false/.test(mg),
+      "/health reports writer_stalled only when rows are actually waiting");
     ok(/StartOffset:\s*startOffsetFor\(cfg\.KafkaStartOffset\)/.test(mg) && /func kafkaDialer\(cfg \*config\.Config\)/.test(mg) && /Transport:\s*&kafka\.Transport\{TLS: dialer\.TLS, SASL: dialer\.SASLMechanism\}/.test(mg), "Kafka start offset is configurable and TLS/SASL apply to readers and the producer");
     ok(/statDetectionPublishErrors\.Add\(1\)/.test(mg) && /statSkipped\.Add\(1\)/.test(mg), "dropped detections and skipped empty messages are counted");
   }

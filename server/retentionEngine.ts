@@ -118,28 +118,43 @@ interface ResolvedRetention {
  * worth being loud about.
  */
 export async function reconcileClickHouseHorizon(): Promise<{
-  requiredDays: number; configuredDays: number; raised: boolean; holds: string[];
+  requiredDays: number; configuredDays: number; raised: boolean; holds: string[]; holdsEnforced?: boolean;
 }> {
   const configuredDays = CH_RAW_TTL_DAYS;
-  const result = { requiredDays: configuredDays, configuredDays, raised: false, holds: [] as string[] };
+  const result: { requiredDays: number; configuredDays: number; raised: boolean; holds: string[]; holdsEnforced?: boolean } =
+    { requiredDays: configuredDays, configuredDays, raised: false, holds: [] as string[] };
   if (!clickhouse.isEnabled) return result;
 
   try {
     const policies = await db.select().from(retentionPolicies);
     let maxDays = configuredDays;
+    const heldTenantIds: string[] = [];
     for (const p of policies as any[]) {
       const ret = resolveRetention(p);
-      if (ret.legalHold) result.holds.push(String(p.tenantId ?? p.name ?? "unknown"));
+      if (ret.legalHold) {
+        result.holds.push(String(p.tenantId ?? p.name ?? "unknown"));
+        // A hold on a policy with no tenant is platform-wide: suspend TTL
+        // deletion for everyone rather than guess whom it covers.
+        heldTenantIds.push(p.tenantId ? String(p.tenantId) : "*");
+      }
       // Only policies that actually govern raw logs matter here.
       if (ret.logDays > maxDays) maxDays = ret.logDays;
     }
     result.requiredDays = maxDays;
 
-    if (result.holds.length) {
+    // OPS-22: ENFORCE the hold on the raw-log TTL — held tenants' rows are
+    // exempt from TTL deletion — instead of only warning that it will delete
+    // them. Reported as at-risk only when the exemption could not be applied.
+    const holdsApplied = await clickhouse.setRawRetentionHolds(heldTenantIds);
+    result.holdsEnforced = holdsApplied;
+    if (result.holds.length && holdsApplied) {
+      rlog.info(`ClickHouse raw-log TTL exempts ${result.holds.length} legal-hold/WORM tenant(s) from deletion`, { tenants: result.holds });
+    }
+    if (result.holds.length && !holdsApplied) {
       rlog.error(
         `ClickHouse raw-log horizon is ${configuredDays}d but ${result.holds.length} tenant(s) are under legal-hold/WORM. ` +
-        `A hold has no end date, so it cannot be satisfied by a day count: raise CH_RAW_TTL_DAYS or archive the held ` +
-        `tenants' raw logs. Until then the TTL WILL delete held evidence, and ClickHouse is its only copy.`,
+        `The TTL exemption for them could NOT be applied to ClickHouse, so until it is the TTL WILL delete held ` +
+        `evidence, and ClickHouse is its only copy. Fix ClickHouse access, or raise CH_RAW_TTL_DAYS / archive the held tenants' raw logs.`,
         { tenants: result.holds },
       );
       // Lazy import, matching the pattern used further down: a top-level storage

@@ -201,6 +201,69 @@ console.log("\n7. the command line: exit 0 for a whole release, 1 for a cut one,
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
+// CRC-32 is linear: four chosen bytes appended to any data give any CRC. Used
+// below to build a member whose bytes differ from the commit's while its CRC
+// field — and its real CRC — equal the commit's.
+const CRC_T = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+const CRC_REV = new Map(CRC_T.map((t, i) => [t >>> 24, i]));
+function forgeCrc(data: Buffer, target: number): Buffer {
+  let r = (crc32(data) ^ 0xffffffff) >>> 0;             // the register after `data`
+  const ks: number[] = [];
+  let want = (target ^ 0xffffffff) >>> 0;
+  for (let i = 0; i < 4; i++) { const k = CRC_REV.get(want >>> 24)!; ks.unshift(k); want = ((want ^ CRC_T[k]) << 8) >>> 0; }
+  const tail = Buffer.alloc(4);
+  for (let i = 0; i < 4; i++) { tail[i] = (r ^ ks[i]) & 0xff; r = ((r >>> 8) ^ CRC_T[ks[i]]) >>> 0; }
+  return Buffer.concat([data, tail]);
+}
+
+console.log("\n9. RG-03 (2.1402.0): a damaged ORDINARY source file — one no contract happens to read — is caught");
+{
+  const schema = original.find((e) => rel(e) === "shared/schema.ts")!;
+  ok(!!schema && schema.method === 8, "shared/schema.ts is a deflated member (the assessor's probe target)");
+  // Flip a byte INSIDE the compressed stream, leaving every directory field as it was.
+  const flipped = { ...schema, data: Buffer.from(schema.data) };
+  flipped.data[Math.floor(flipped.data.length / 2)] ^= 0x01;
+  const damaged = rezip(original.map((e) => e === schema ? flipped : e));
+  const rn = check(damaged, { useGit: false });
+  ok(!rn.ok && rn.failures.some((f: string) => f.startsWith(`${PREFIX}shared/schema.ts:`) && /damaged/.test(f)),
+    `with no clone: the corrupted shared/schema.ts fails the check, naming it (${rn.ok ? "ok:true — the 2.1402.0 defect" : text(rn).slice(0, 110)})`);
+  const rg = check(damaged);
+  ok(!rg.ok && rg.failures.some((f: string) => f.startsWith(`${PREFIX}shared/schema.ts:`)),
+    "…and against the commit too, where the zip's unchanged CRC field used to compare equal");
+  // Different bytes, same CRC-32 as the commit's: the archive's own metadata
+  // cannot be the comparison. Only a digest of the contents tells them apart.
+  const realSchema = entryData(head, parsed.entries.find((e: any) => e.name === schema.name));
+  const forged = forgeCrc(Buffer.from(realSchema.toString("utf8").replace("pgTable", "pgTabIe"), "utf8"), schema.crc);
+  ok((crc32(forged) >>> 0) === schema.crc && !forged.equals(realSchema), "the forged shared/schema.ts has the commit's CRC-32 over different bytes");
+  const rf = check(rezip(original.map((e) => e === schema ? deflated(schema.name, forged) : e)));
+  ok(!rf.ok && rf.failures.some((f: string) => f.includes("differ from the commit") && f.includes("shared/schema.ts")),
+    "…and against the commit it is caught by content digest, not waved through on a matching CRC");
+  // A member that inflates past its declared size (or short of it) is damage too.
+  const lying = { ...schema, usize: schema.usize - 10 };
+  const rl = check(rezip(original.map((e) => e === schema ? lying : e)), { useGit: false });
+  ok(!rl.ok && rl.failures.some((f: string) => f.startsWith(`${PREFIX}shared/schema.ts:`)), "a member whose inflated size is not what it declares fails");
+}
+
+console.log("\n10. RG-04 (2.1402.0): the same path twice, or a path that is both a file and a directory, is refused");
+{
+  const schema = original.find((e) => rel(e) === "shared/schema.ts")!;
+  const other = deflated(schema.name, "export const replaced = true;\n");
+  const last = rezip([...original, other]);
+  const r1 = check(last, { useGit: false });
+  ok(!r1.ok && r1.failures.some((f: string) => f.startsWith("shared/schema.ts appears more than once")),
+    `a second, different shared/schema.ts appended (the assessor's probe) fails with no clone (${r1.ok ? "ok:true — the 2.1402.0 defect" : "refused"})`);
+  const r2 = check(last);
+  ok(!r2.ok && r2.failures.some((f: string) => f.startsWith("shared/schema.ts appears more than once")), "…and against the commit");
+  const first = rezip([other, ...original]);
+  ok(!check(first, { useGit: false }).ok && !check(first).ok, "…and when the different copy comes FIRST, in both modes");
+  const same = rezip([...original, schema]);
+  ok(check(same, { useGit: false }).failures.some((f: string) => f.startsWith("shared/schema.ts appears more than once")),
+    "…even when both copies are identical: a duplicate member is never a whole release");
+  const fileDir = check(rezip([...original, deflated(`${PREFIX}shared`, "x")]), { useGit: false });
+  ok(!fileDir.ok && fileDir.failures.some((f: string) => f === "shared is both a file and a directory in the zip — it cannot extract"),
+    "a file named `shared` beside the shared/ directory fails");
+}
+
 console.log("\n8. one set of rules, wired in");
 {
   const gate = readFileSync(join(ROOT, "tests/every-file-ci-and-the-package-scripts-run-is-in-the-tree.test.ts"), "utf8");

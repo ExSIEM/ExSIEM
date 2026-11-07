@@ -83,8 +83,8 @@ console.log("\n── 2. The route feeds those rows to the shared ingest path be
   ok(start > 0, "the Fluent Bit route exists in server/routes.ts");
   const end = src.indexOf("\n  app.", start + 10);
   const route = src.slice(start, end > start ? end : undefined).replace(/^\s*\/\/.*$/gm, "");
-  ok(/import \{ fluentbitRecordsToLogs \} from "\.\/fluentbitIngest";/.test(src), "routes.ts imports the mapper");
-  ok(/const logs = fluentbitRecordsToLogs\(logData, req\.ip\);/.test(route), "the route maps the body with the poster's IP");
+  ok(/import \{ fluentbitRecordsToLogs(?:, FluentbitRecordBudgetError)? \} from "\.\/fluentbitIngest";/.test(src), "routes.ts imports the mapper");
+  ok(/logs = fluentbitRecordsToLogs\(logData, req\.ip\);/.test(route), "the route maps the body with the poster's IP");
   const ingestAt = route.search(/const ingest = await processIngestedLogs\(logs, tenant\.id, randomUUID\(\), "fluentbit"\);/);
   ok(ingestAt > 0, "…and awaits processIngestedLogs(rows, tenant, batch, \"fluentbit\") — the Beats / generic-route path");
   const respondAt = route.search(/res\.status\(201\)\.json\(\{/);

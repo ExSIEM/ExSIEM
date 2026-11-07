@@ -29,7 +29,7 @@ passed**, so it is usable in CI.
 | Script | Tool | Proves |
 | --- | --- | --- |
 | `verify:live` | `tools/verify-live.mjs` | preflight + the three below, summarized |
-| `verify:e2e` | `tools/e2e-ingest-to-detection.mjs` | ingest → alert → offense (the value path) |
+| `verify:e2e` | `tools/e2e-ingest-to-detection.mjs` | ingest → alert → offense (the value path): a collector-shaped Windows 4625 burst, each stage asserted on its own — both T1110 rules enabled, six rows stored and normalized, the Failed Login Attempt and brute-force alerts raised, an offense opened |
 | `verify:search` | `tools/e2e-search-investigation.mjs` | ingest → search (the investigation path) |
 | `verify:ui` | `tools/ui-flow-tests.mjs` | the interactive UI flows (suppression builder, offense `#id` search, case create) |
 | `verify:ui-sweep` | `tools/ui-browser-sweep.mjs` | all 89 UI routes render in a real browser (~10 min, opt-in) |
@@ -74,6 +74,9 @@ be mistaken for a green one.
 - **Server** on `:5000` (`npm start`), or set `EXSIEM_BASE`.
 - **An admin login** — the tools authenticate as `loadadmin@test.local`; override
   with `EXSIEM_UI_EMAIL` / `EXSIEM_UI_PASSWORD`.
+- **A Chromium** for the browser flows (`npm run verify:ui`): a Playwright build
+  under `/opt/pw-browsers/chromium-*` is found on its own; otherwise point
+  `EXSIEM_UI_CHROMIUM` at the binary.
 - **`DATABASE_URL`** — the tools do DB-authoritative checks (the API caches
   `/api/offenses` for ~15–30s, so freshly promoted offenses are confirmed against
   the database, not the cache) and FK-ordered cleanup.

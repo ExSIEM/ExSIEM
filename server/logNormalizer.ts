@@ -6,6 +6,7 @@
 // lists now live, so a spelling added to the model is read at ingest too.
 import { EXNORM_INGEST as I, EXNORM_PASSTHROUGH_FIELDS, resolveExNormField } from "@shared/exnorm";
 import { normalizeAction as canonicalAction } from "./parsers/common";
+import { endpointIp } from "./lib/ipAddress";
 import { ecsCategoriesForHouseCategory } from "@shared/logCategory";
 import { firstDnsRcode, firstDnsRrType } from "./dnsRegistries";
 import { cloudProjectId as guardCloudProjectId, cvssBaseScore, dnsQuestionName, firstUserId,
@@ -284,6 +285,16 @@ function pick(obj: Record<string, unknown>, keys: readonly string[] | undefined)
     // their readers handle them.
     if (typeof val === "object" && !Array.isArray(val)) continue;
     return val;
+  }
+  return undefined;
+}
+
+/** The first of `keys` holding a valid endpoint address (lib/ipAddress endpointIp), canonicalised. */
+function pickEndpointIp(obj: Record<string, unknown>, keys: readonly string[] | undefined): string | undefined {
+  if (!keys) return undefined;
+  for (const k of keys) {
+    const ip = endpointIp(getNestedValue(obj, k));
+    if (ip !== undefined) return ip;
   }
   return undefined;
 }
@@ -1357,8 +1368,12 @@ function doNormalize(rawIn: Record<string, unknown>, opts?: { skipIocScan?: bool
   // `ingest`), in the order it declares — the first present key wins. The model
   // is the one place a spelling is added; tests/exnorm-model.test.ts executes
   // each declared key through this function and proves it lands.
-  const sourceIp = str(pick(raw, I["source.ip"]));
-  const destinationIp = str(pick(raw, I["destination.ip"]));
+  // An endpoint address is an ADDRESS (audit 110 ING-08): the first spelling
+  // that holds a valid one wins, and a spelling holding `not-an-ip`,
+  // `999.999.999.999` or a CIDR is passed over rather than string-coerced into
+  // the typed column and the document. The record as sent stays in raw_payload.
+  const sourceIp = pickEndpointIp(raw, I["source.ip"]);
+  const destinationIp = pickEndpointIp(raw, I["destination.ip"]);
   const srcPort = toPort(pick(raw, I["source.port"]));
   const dstPort = toPort(pick(raw, I["destination.port"]));
   const port = dstPort ?? srcPort;

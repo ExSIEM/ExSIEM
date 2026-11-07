@@ -313,7 +313,9 @@ export const RULES_PACK05: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. CodeIntegrity 3077 states the violation and that the policy is in audit mode, which is the control not enforcing.
-      { field: "message", operator: "regex", value: "(?i)(WDAC[^\\n]{0,30}bypass|Device[^\\n]{0,10}Guard[^\\n]{0,20}bypass|regsvr32[^\\n]{0,20}wdac[^\\n]{0,20}bypass|msbuild[^\\n]{0,20}WDAC[^\\n]{0,20}bypass|WDAC[^\\n]{0,20}policy[^\\n]{0,20}circumvent|WDAC[^\\n]{0,30}audit[\\s_-]?mode|Code[\\s_]Integrity[^\\n]{0,100}violated[^\\n]{0,40}polic)" },
+      // DET-11: a Code Integrity policy violation that ENFORCEMENT blocked is the control working, not a bypass.
+      // The bare `Code Integrity ... violated ... policy` branch now requires audit mode or an allowed load.
+      { field: "message", operator: "regex", value: "(?i)(WDAC[^\\n]{0,30}bypass|Device[^\\n]{0,10}Guard[^\\n]{0,20}bypass|regsvr32[^\\n]{0,20}wdac[^\\n]{0,20}bypass|msbuild[^\\n]{0,20}WDAC[^\\n]{0,20}bypass|WDAC[^\\n]{0,20}policy[^\\n]{0,20}circumvent|WDAC[^\\n]{0,30}audit[\\s_-]?mode|Code[\\s_]Integrity[^\\n]{0,160}violated[^\\n]{0,40}polic[^\\n]{0,80}(?:audit[\\s_-]?mode|allowed[\\s_]to[\\s_](?:run|load)|would[\\s_]have[\\s_]been[\\s_]blocked))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -464,7 +466,12 @@ export const RULES_PACK05: SeedRule[] = [
       // retrieval reached nothing at all. 2.1402.0 withdrew the AWS-only duplicate
       // ("AWS Secrets Manager Mass Retrieval") into this rule, which makes covering
       // the other two providers this rule's job rather than a nicety.
-      { field: "message", operator: "regex", value: "(?i)(GetSecretValue|BatchGetSecretValue|\\bGetSecret\\b|AccessSecretVersion|secretmanager\\.googleapis\\.com|SecretManagerService[^\\n]{0,40}Access|vault\\.azure\\.net[^\\n]{0,60}secret|Microsoft\\.KeyVault[^\\n]{0,60}[Ss]ecret|keyvault[^\\n]{0,40}secret[^\\n]{0,30}(?:get|read|retriev)|secretsmanager[^\\n]{0,40}(?:bulk|mass)|SecretManager[^\\n]{0,40}access[^\\n]{0,40}multiple)" },
+      // DET-25: the service name (secretmanager.googleapis.com, vault.azure.net) and GCP's GetSecret are
+      // METADATA, and CreateSecret/ListSecrets/SecretPurge are not retrieval — ten of them counted as a bulk
+      // read. Only provider methods that return a secret VALUE count now: AWS GetSecretValue /
+      // BatchGetSecretValue, GCP AccessSecretVersion, Azure SecretGet — and only when they succeeded.
+      { field: "message", operator: "regex", value: "(?i)(\\bGetSecretValue\\b|\\bBatchGetSecretValue\\b|SecretManagerService\\.AccessSecretVersion|\\bAccessSecretVersion\\b|operationName[\\\"'\\s:=]{1,4}SecretGet\\b|Microsoft\\.KeyVault/vaults/secrets/(?:read|getSecret)/action|keyvault[^\\n]{0,40}secret[^\\n]{0,30}(?:\\bget\\b|\\bread\\b|retriev)|secretsmanager[^\\n]{0,40}(?:bulk|mass)|SecretManager[^\\n]{0,40}access[^\\n]{0,40}multiple)" },
+      { field: "message", operator: "not_regex", value: "(?i)(\\\"errorCode\\\"\\s{0,2}:|\\bAccessDenied(?:Exception)?\\b|PERMISSION_DENIED|\\\"resultType\\\"\\s{0,2}:\\s{0,2}\\\"Fail)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user" },
     timeWindowMinutes: 5,
@@ -851,7 +858,9 @@ export const RULES_PACK05: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. Windows states the registry value — AutoConfigURL — and the URL it was pointed at.
-      { field: "message", operator: "regex", value: "(?i)(proxy[^\\n]{0,20}pac[^\\n]{0,20}file[^\\n]{0,20}modif|\\.pac\\b[^\\n]{0,30}(?:file[^\\n]{0,10})?chang|WPAD[^\\n]{0,20}modif|proxy[^\\n]{0,20}auto-config[^\\n]{0,20}tamper|AutoConfigURL|wpad\\.dat[^\\n]{0,40}(?:unauthori[sz]ed|chang))" },
+      // DET-13: a bare AutoConfigURL matched `reg query ... /v AutoConfigURL`, a read. The value name now
+      // counts only beside a registry WRITE (Sysmon 13, SetValue, reg add, Set/New-ItemProperty).
+      { field: "message", operator: "regex", value: "(?i)(proxy[^\\n]{0,20}pac[^\\n]{0,20}file[^\\n]{0,20}modif|\\.pac\\b[^\\n]{0,30}(?:file[^\\n]{0,10})?chang|WPAD[^\\n]{0,20}modif|proxy[^\\n]{0,20}auto-config[^\\n]{0,20}tamper|(?:Registry[\\s_]value[\\s_]set|SetValue|RegSetValue|reg(?:\\.exe)?\\s{1,4}add|Set-ItemProperty|New-ItemProperty)[^\\n]{0,200}AutoConfigURL|AutoConfigURL[^\\n]{0,60}(?:\\bset\\b|chang|modif|written|updat)|wpad\\.dat[^\\n]{0,40}(?:unauthori[sz]ed|chang))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -867,7 +876,9 @@ export const RULES_PACK05: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. A DNS server being given a plugin DLL is the takeover, and Windows states the setting name. `serverlevelplugindll` is the finding.
-      { field: "message", operator: "regex", value: "(?i)(DNS[^\\n]{0,30}server[^\\n]{0,20}config[^\\n]{0,20}chang|named\\.conf[^\\n]{0,40}(?:modif|key[\\s:=])|resolv\\.conf[^\\n]{0,40}(?:tamper|key[\\s:=])|serverlevelplugindll|dnscmd[^\\n]{0,40}/config|DNS[^\\n]{0,30}forwarder[^\\n]{0,30}chang)" },
+      // DET-14: a bare serverlevelplugindll matched `dnscmd /info /serverlevelplugindll`, a read. It now
+      // counts only with /config, a registry write, or the DNS service reporting it configured.
+      { field: "message", operator: "regex", value: "(?i)(DNS[^\\n]{0,30}server[^\\n]{0,20}config[^\\n]{0,20}chang|named\\.conf[^\\n]{0,40}(?:modif|key[\\s:=])|resolv\\.conf[^\\n]{0,40}(?:tamper|key[\\s:=])|(?:/config\\b|Registry[\\s_]value[\\s_]set|SetValue|reg(?:\\.exe)?\\s{1,4}add|Set-ItemProperty|New-ItemProperty)[^\\n]{0,120}serverlevelplugindll|serverlevelplugindll[^\\n]{0,80}(?:has[\\s_]been[\\s_]configured|configured[\\s_]to|set[\\s_]to|changed)|dnscmd[^\\n]{0,40}/config|DNS[^\\n]{0,30}forwarder[^\\n]{0,30}chang)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1966,7 +1977,10 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. `wevtutil sl Security /ms:` IS the reduction; the rule wanted the word 'decrease' beside it.
-      { field: "message", operator: "regex", value: "(?i)(Security[^\\n]{0,20}EventLog[^\\n]{0,20}MaxSize[^\\n]{0,20}reduc|wevtutil[^\\n]{0,30}\\bsl\\b[^\\n]{0,20}Security[^\\n]{0,20}/ms:|EventLog[^\\n]{0,20}Security[^\\n]{0,20}size[^\\n]{0,20}shrink|audit[^\\n]{0,20}log[^\\n]{0,20}overwrite[^\\n]{0,20}enable|Eventlog\\\\\\\\Security[^\\n]{0,40}MaxSize)" },
+      // DET-12: `wevtutil sl Security /ms:` matched in any direction, so raising the log to 1 GB raised a
+      // 'size reduced' alert. A size is now 'reduced' only when it is below the Windows default
+      // (20,971,520 bytes): /ms: and the MaxSize registry value must be under 20,000,000.
+      { field: "message", operator: "regex", value: "(?i)(Security[^\\n]{0,20}EventLog[^\\n]{0,20}MaxSize[^\\n]{0,20}reduc|wevtutil[^\\n]{0,30}\\bsl\\b[^\\n]{0,20}Security[^\\n]{0,20}/ms:(?:\\d{1,7}|1\\d{7})\\b|EventLog[^\\n]{0,20}Security[^\\n]{0,20}size[^\\n]{0,20}shrink|audit[^\\n]{0,20}log[^\\n]{0,20}overwrite[^\\n]{0,20}enable|Eventlog\\\\\\\\Security[^\\n]{0,40}MaxSize[^\\n]{0,40}(?:0x0*[0-9a-f]{1,6}\\b|\\b(?:\\d{1,7}|1\\d{7})\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -70,7 +70,7 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `LOG_SOURCES` | No | `[]` | JSON array of extra log paths to watch |
 | `ENABLE_SYSLOG` | No | `false` | Set `true` to enable UDP syslog listener |
 | `SYSLOG_PORT` | No | `514` | UDP syslog port |
-| `ENABLE_OTLP` | No | `false` | Set `true` to embed an OpenTelemetry (OTLP/HTTP) receiver — apps/SDKs on this host POST native OTLP (JSON or protobuf) to `/v1/{logs,metrics,traces}` and it rides the agent's spool→server path |
+| `ENABLE_OTLP` | No | `false` | Set `true` to embed an OpenTelemetry (OTLP/HTTP) receiver — apps/SDKs on this host POST native OTLP (JSON or protobuf) to `/v1/{logs,metrics,traces}` and it rides the agent's spool→server path. The server reads each relayed record's semantic-convention attributes through the same normalizer as its own OTLP receiver, so ports, protocol, process/URL/host fields and the normalized document are stored the same either way |
 | `OTLP_PORT` | No | `4318` | OTLP/HTTP port (the OTLP standard) |
 | `OTLP_BIND` | No | `127.0.0.1` | Bind address for the OTLP receiver. Loopback by default; a non-loopback bind exposes the port off-host and is warned at boot |
 | `OTLP_MAX_BODY_MB` | No | `16` | Max size of a single OTLP request body (larger → 413) |
@@ -121,7 +121,7 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `AI_CLIENT_POLL_SECS` | No | `120` | How often to read the AI clients' local artifacts (min 30). |
 | `AI_CLIENT_CAPTURE_TOOL_INPUT` | No | `false` | Also emit raw tool arguments (still never prompt/response text). Read when the collector is built, so a change needs a restart. |
 | `EXSIEM_UNINSTALL_TOKEN` | No | _(unset)_ | When set, a local `--uninstall` must present it. The console's Uninstall & remove does not need it. |
-| `EXSIEM_PROXY` | No | _(unset)_ | Outbound proxy for everything the agent sends. Unset, it follows `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` like the rest of the box; set, it wins. **Also stored in `agent-config.json` at install time**, because a systemd unit or a scheduled task starts with essentially no environment — an agent that only read the variable at run time would work during the install and never again. https goes through a `CONNECT` tunnel, so TLS still terminates at your server and certificate pinning is unaffected. Credentials may be embedded (`http://user:pass@proxy:8080`) and are never logged. The `CONNECT` hop is bounded by the request's own timeout (10 s by default): a proxy that accepts the connection but never answers `CONNECT`, or hangs up without answering, fails the request with `proxy <host>:<port> did not answer CONNECT … within N ms` (or `… closed the connection before answering CONNECT`) and the normal retry applies, instead of stalling every heartbeat, flush and action poll behind it forever. |
+| `EXSIEM_PROXY` | No | _(unset)_ | Outbound proxy for everything the agent sends. Unset, it follows `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` like the rest of the box; set, it wins. **Also stored in `agent-config.json` at install time**, because a systemd unit or a scheduled task starts with essentially no environment — an agent that only read the variable at run time would work during the install and never again. https goes through a `CONNECT` tunnel, so TLS still terminates at your server and certificate pinning is unaffected. Credentials may be embedded (`http://user:pass@proxy:8080`) and are never logged. An `https://` proxy is reached over TLS (port 443 unless given) for an `http://` server too; a proxy scheme other than `http://`/`https://` is refused before any credential is sent. The `CONNECT` hop is bounded by the request's own timeout (10 s by default): a proxy that accepts the connection but never answers `CONNECT`, or hangs up without answering, fails the request with `proxy <host>:<port> did not answer CONNECT … within N ms` (or `… closed the connection before answering CONNECT`) and the normal retry applies, instead of stalling every heartbeat, flush and action poll behind it forever. |
 | `NO_PROXY` | No | _(unset)_ | Hosts to reach directly. Exact host, `.suffix` or bare suffix, `host:port`, or `*`. A suffix is a suffix, not a substring — `corp.local` does not match `notcorp.local`. |
 | `ENABLE_REMOTE_UPGRADE` | No | `true` | Whether an admin can press **Update agent** in the console and have this agent upgrade itself. Same signed manifest, sha256 and rollback as the timer below — it only skips `enableAutoUpgrade`. Set `false` for a host whose software must change only through your own change process. |
 | `ENABLE_AUTO_UPGRADE` | No | `false` | Set `true` to let the agent self-upgrade to a newer signed runtime the server advertises (verifies each file's sha256, swaps + restarts with a `.bak` rollback). **Powerful — opt-in.** |
@@ -797,9 +797,67 @@ new process calls a startup hook that counts the boot attempt; once it's healthy
 the `.bak` backup. If the new version keeps failing to reach a healthy state
 (attempts exceed a small threshold), or the running version isn't the upgrade
 target at all, the startup hook **rolls back** from `.bak` and restarts. It never
-throws — a failed upgrade can't take down the agent. (Honest limit: a crash that
-happens *before* the startup hook runs on every boot isn't self-healed by the
-agent alone; it relies on the service manager + the marker check.)
+throws — a failed upgrade can't take down the agent.
+
+**A swap that fails part-way is undone at once.** If moving the verified files
+into place fails after the first file (a permission, a full disk, a locked
+file), every file already swapped is put back from the backup before the error
+is reported, the marker is cleared, and the agent keeps running the version it
+was (`swap-failed-restored` event). If that restore fails too, the marker stays
+armed, a `rollback-failed` event names the files, and the agent restarts so the
+bootstrap retries it.
+
+**The bootstrap: a runtime that cannot even load is rolled back too.**
+Installers (the Linux script, the `.deb`, the macOS command and `.pkg`, the
+Windows PowerShell script, Docker) run `exsiem-boot.js`, a small loader that is
+never replaced by an upgrade — it is not in the signed manifest, and the
+updater refuses a manifest that names it. Before it loads `exsiem-agent.js` it
+counts the boot under an armed marker; if loading throws (a syntax error, a
+module that throws while loading, a file the manifest did not ship) it restores
+the backup and loads the restored runtime in the same process; and after three
+unconfirmed boots it restores before loading at all. Without it, the startup
+hook above lives inside the runtime it guards and is never reached by a runtime
+that cannot load.
+
+**Agents installed before the bootstrap existed.** An upgrade never ships
+`exsiem-boot.js` (it would then be replaceable by the thing it guards), so an
+agent installed before 2.1403.0 keeps a service that starts `exsiem-agent.js`
+directly. Where it can be done safely the upgraded agent adopts the bootstrap
+itself, once, after the upgrade has confirmed healthy and with no other upgrade
+in flight:
+
+| Install | What happens |
+|---|---|
+| Linux, systemd (`install-linux.sh`, `.deb`) | Adopted. Only if systemd itself reports `ExecStart=<node> <dir>/exsiem-agent.js` for `exsiem-agent.service`, from `/etc/systemd/system/exsiem-agent.service`, with exactly one `ExecStart=` line and paths that need no quoting. `exsiem-boot.js` is downloaded from the server and kept only if its sha256 equals the pin in the (signed) runtime, and only after the unit's own `node` has loaded it. Then that one line is rewritten — a comment above it records the old command — `systemctl daemon-reload` runs, and systemd is asked again; unless it now reports the bootstrap, the original unit is written back. Nothing is restarted: the bootstrap takes over at the next restart. Events: `bootstrap-adopted`, `bootstrap-adoption-reverted`; a refusal is logged with its reason and changes nothing. |
+| macOS, launchd (the `.command` and `.pkg`) | Adopted, **from the job's next load**. Only if `launchctl print system/com.exsiem.agent` reports this process's pid, `/Library/LaunchDaemons/com.exsiem.agent.plist` as the job's file and `<node> <dir>/exsiem-agent.js` as its arguments, and `plutil` reads the plist as exactly what the installer wrote (`Label`, `ProgramArguments`, `WorkingDirectory`, `RunAtLoad`, `KeepAlive`, nothing else) with the runtime path in it once. The bootstrap is obtained and verified as on Linux. The one `ProgramArguments` string is rewritten — an XML comment above it records the old command — in a file beside the plist with the plist's owner and mode, `plutil -lint`ed and read back before it replaces the plist; then `plutil` and `launchctl print` are asked again, and unless both agree the original bytes are written back. **The job is not reloaded**: launchd reads a plist only when it loads the job, and `launchctl bootout`/`bootstrap` would stop this agent first, so the bootstrap takes over at the next load — the next reboot, or an operator's `sudo launchctl bootout system/com.exsiem.agent && sudo launchctl bootstrap system /Library/LaunchDaemons/com.exsiem.agent.plist`. Until then a KeepAlive restart still runs `exsiem-agent.js`, as before. |
+| Windows, scheduled task `\ExSIEM Agent` (PowerShell installer, MSI) | Adopted, from the task's next start. Only if the task (root folder) runs as SYSTEM, is running, and has exactly one action whose program is this agent's `node.exe`, whose working directory is the install directory, and whose argument is `<dir>\exsiem-agent.js` (bare, as the PowerShell installer wrote it, or quoted). The bootstrap is obtained and verified as on Linux, with the task's own `node.exe`. The task is exported to `<dir>\agent-task.before-bootstrap.xml`, then only that action's argument is set — to `"<dir>\exsiem-boot.js"`, quoted — through the ScheduledTasks cmdlets, and the task is read back: if anything but that argument differs, the argument is put back, and if the task still differs it is re-registered from the exported XML, and checked again (`bootstrap-adoption-revert-failed`, an error event naming that file, if even that fails). The PowerShell programs are constants; every path travels as environment data. Nothing is started or stopped. |
+| Docker | **Nothing to adopt.** The container's command belongs to the compose file on the host — the agent inside cannot, and should not, change it. A compose file generated by 2.1403.0 or later already fetches and runs `exsiem-boot.js`; an older one keeps running `exsiem-agent.js` (startup hook only) until it is regenerated from the Agents page and applied with `docker compose up -d`. |
+
+What was exercised: on Linux, against `launchctl`, `plutil` and `powershell.exe`
+test doubles on `PATH` (the PowerShell programs themselves run in PowerShell 7
+over mock ScheduledTasks cmdlets when `pwsh` is available) —
+`tests/agents-installed-agents-adopt-the-bootstrap-on-every-platform.test.ts`.
+Not exercised: a real Mac, Windows PowerShell 5.1, or the real ScheduledTasks
+module on a SYSTEM task.
+
+**The MSI's task argument.** Until this release the MSI registered its task
+with the script path unquoted, and the MSI installs only under Program Files —
+a path with a space — so Task Scheduler handed `node.exe` `C:\Program` as its
+script. It is quoted now (`msi-configure.js`); a task registered by an older
+MSI is fixed by installing (or repairing with) the current MSI. Adoption takes
+the quoted form, and the bare one only where the path has no space — a bare
+path with a space cannot have started the agent that is asking. (Derived from
+how Task Scheduler passes arguments; not observed on a Windows host here.)
+
+**`ExSIEMAgent.exe`.** The single executable has the bootstrap's guard
+compiled in: `--run` loads the agent through the same `bootGuard`, so under an
+armed upgrade marker the boot is counted before the agent loads, and an agent
+that throws while loading (or a fourth unconfirmed boot) restores the backed-up
+executable — renaming the running image aside, as Windows requires — and exits
+75 for the scheduled task to start the restored one. The limit is inherent to
+one file: the guard lives inside the image it guards, so an executable that
+cannot reach its own entry point at all (a corrupt blob, a Node runtime that
+does not start) is covered only by the task's restart, not by a rollback.
 
 **Rollback of a running executable.** On Windows the rollback restores
 `ExSIEMAgent.exe` the same way the upgrade installed it: Windows will not let a
@@ -998,7 +1056,9 @@ the snap (`firefox`) or the application ID (`org.mozilla.firefox`). snapd is not
 installed, or Flatpak is not: nothing, and the list is whole. A mount
 directory, an installation, `/home` or a snap's `snap.yaml` that exists but
 cannot be read — or an AppStream file that is not a regular file of bounded
-size — makes the package list partial (`packagesComplete: false`, below), and
+size, or is not well-formed enough to read in one bounded pass (an unclosed
+tag, a character reference to no character, more than 4,096 components,
+64 levels or 50,000 tags) — makes the package list partial (`packagesComplete: false`, below), and
 with it no finding on the host is marked fixed from that inventory, the
 distribution packages' included. A home directory that is not mounted when the
 agent runs (an automounted or network home) is not seen at all.
@@ -1092,7 +1152,10 @@ CVE-2021-44228 (Log4Shell) and the fix in its own release line (2.15.0; a
   (nested ones included) and 1 GiB inflated; past either, the walk is cut
   short and flagged truncated like any other budget, so nothing is resolved
   from it. A zip64, spanned, encrypted, damaged or otherwise unreadable archive
-  (or entry) is skipped with a warning; it never stops the walk.
+  (or entry) is skipped with a warning; it never stops the walk — but Maven is
+  then reported *incomplete* (`dependencyScan.incomplete`), and the server
+  resolves none of the host's Maven findings from that walk: an archive it
+  could not read may hold the very coordinates a finding names.
 - **A jar without `pom.properties` is not identified, and nothing is reported
   for it.** Its file name gives an artifactId and a version but no groupId,
   and its manifest does not state one either: in Apache's own
@@ -1195,8 +1258,13 @@ Honest limits — read before enabling:
   reader's included), lockfiles parsed, total dependencies (cap 5000), and
   wall-clock time are all capped; a truncated result is flagged, and resolves
   nothing on the server. A 400-package virtualenv and a 1,500-package
-  `node_modules` fit well inside them. A malformed or oversized lockfile is
-  skipped with a warning — the collector never throws into the ingest path.
+  `node_modules` fit well inside them. A directory left unread below the depth
+  bound makes the walk truncated too. A malformed or oversized lockfile is
+  skipped with a warning and its ecosystem reported incomplete (nothing in it
+  resolved) — the collector never throws into the ingest path. Every file is
+  opened non-blocking without following a symlink and read only when it is a
+  regular file, so a FIFO named `METADATA` or `package-lock.json` cannot hold
+  the walk.
 - **A removed app's findings close on evidence, not on absence.** The agent
   keeps the lockfiles and installed trees (each `site-packages` and
   `node_modules` it read) of its last finished walk the server received in
@@ -2243,6 +2311,15 @@ the `.deb` declares it as a dependency). The companion modules
 fetched/installed alongside `exsiem-agent.js` automatically. The installer contains the agent's API key — treat it as a
 secret.
 
+The Linux and macOS scripts run as root, so they adopt a Node already on `PATH`
+only when root alone controls it — the binary, every link on the way to it and
+every directory above them root-owned and not group/world-writable — and they
+decide that **before running it** (a `node` in a user-writable directory is
+never executed, not even for `node -v`). Otherwise they install a private copy,
+and only one they can verify against `SHASUMS256.txt`: a host with no SHA-256
+tool at all (`sha256sum`, `shasum` or `openssl`) gets a clear refusal instead of
+an unverified runtime.
+
 Every installer announces its steps as it runs — the machine check, the
 connection check (before anything is written), the Node runtime, each agent file
 as it downloads, what it writes, and whether the service actually started — and
@@ -2297,6 +2374,8 @@ sudo pm2 logs exsiem-agent
 sudo mkdir -p /opt/exsiem-agent
 cd /opt/exsiem-agent
 sudo wget -O exsiem-agent.js https://your-exsiem-server/downloads/agent/exsiem-agent.js
+# The stable bootstrap the unit below runs (rolls back an upgrade that cannot load)
+sudo wget -O exsiem-boot.js https://your-exsiem-server/downloads/agent/exsiem-boot.js
 
 # Create config
 sudo tee /opt/exsiem-agent/agent-config.json > /dev/null <<'EOF'
@@ -2316,7 +2395,10 @@ After=network.target
 Type=simple
 User=root
 WorkingDirectory=/opt/exsiem-agent
-ExecStart=/usr/bin/node /opt/exsiem-agent/exsiem-agent.js
+# exsiem-boot.js (downloaded beside exsiem-agent.js) loads the runtime and rolls
+# back an upgrade whose runtime cannot load; running exsiem-agent.js directly
+# also works, without that protection.
+ExecStart=/usr/bin/node /opt/exsiem-agent/exsiem-boot.js
 Restart=always
 RestartSec=10
 StandardOutput=journal

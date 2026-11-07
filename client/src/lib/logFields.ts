@@ -62,6 +62,9 @@ export interface LogFieldSet {
   fields: LogField[];
   /** Fields the caps dropped. Rule 2: the panel must be able to say so. */
   omitted: number;
+  /** Q-R03: values the depth cap and the object-array cap dropped, counted the same way. */
+  omittedDeep?: number;
+  omittedArrayItems?: number;
 }
 
 /** A field list longer than this is a wall, not evidence. */
@@ -165,9 +168,10 @@ function walk(
   path: string,
   depth: number,
   out: Array<{ path: string; value: string; truncated?: boolean; members?: string[] }>,
+  dropped: { deep: number; arrayItems: number } = { deep: 0, arrayItems: 0 },
 ): void {
   if (node === null || node === undefined) return;
-  if (depth > MAX_DEPTH) return;
+  if (depth > MAX_DEPTH) { dropped.deep++; return; }
 
   const s = scalar(node);
   if (s !== null) { out.push({ path, ...cut(s) }); return; }
@@ -183,14 +187,15 @@ function walk(
       out.push({ path, ...cut(rest > 0 ? `${shown} (+${rest} more)` : shown), members: listed });
       return;
     }
-    node.slice(0, MAX_ARRAY_ITEMS).forEach((item, i) => walk(item, `${path}.${i}`, depth + 1, out));
+    dropped.arrayItems += Math.max(0, node.length - MAX_ARRAY_ITEMS);
+    node.slice(0, MAX_ARRAY_ITEMS).forEach((item, i) => walk(item, `${path}.${i}`, depth + 1, out, dropped));
     return;
   }
 
   if (typeof node === "object") {
     for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
       if (!k) continue;
-      walk(v, path ? `${path}.${k}` : k, depth + 1, out);
+      walk(v, path ? `${path}.${k}` : k, depth + 1, out, dropped);
     }
   }
 }
@@ -236,7 +241,8 @@ export function collectLogFields(log: LogLike | null | undefined): LogFieldSet {
 
   const np = log.normalizedPayload;
   const leaves: Array<{ path: string; value: string; truncated?: boolean; members?: string[] }> = [];
-  if (np && typeof np === "object" && !Array.isArray(np)) walk(np, "", 0, leaves);
+  const dropped = { deep: 0, arrayItems: 0 };
+  if (np && typeof np === "object" && !Array.isArray(np)) walk(np, "", 0, leaves, dropped);
 
   leaves.sort((a, b) => familyRank(a.path) - familyRank(b.path) || a.path.localeCompare(b.path));
 
@@ -244,6 +250,10 @@ export function collectLogFields(log: LogLike | null | undefined): LogFieldSet {
     // Rule 3: a twin is a duplicate only while the two agree.
     const twin = TWINS[leaf.path];
     if (twin && columnValues.get(twin) === leaf.value) continue;
+    // Q13: a twin that DISAGREES with its column pivots on the document path
+    // itself — `source.ip` resolves to the sourceIp column, which holds the
+    // other value, so the pivot excluded the very event it was clicked on.
+    const disagreeingTwin = !!twin && columnValues.has(twin);
 
     const family = leaf.path.includes(".") ? leaf.path.slice(0, leaf.path.indexOf(".")).toLowerCase() : leaf.path.toLowerCase();
     fields.push({
@@ -253,13 +263,14 @@ export function collectLogFields(log: LogLike | null | undefined): LogFieldSet {
       origin: "ecs",
       ...(leaf.truncated ? { truncated: true } : {}),
       ...(leaf.members && leaf.members.length > 1 ? { members: leaf.members } : {}),
-      ...(PIVOTABLE_FAMILIES.has(family) ? { exql: leaf.path } : {}),
+      ...(PIVOTABLE_FAMILIES.has(family) ? { exql: disagreeingTwin ? `np.${leaf.path}` : leaf.path } : {}),
     });
   }
 
   // Rule 2: what the cap dropped is counted, never silently swallowed.
   const omitted = Math.max(0, fields.length - MAX_FIELDS);
-  return { fields: omitted > 0 ? fields.slice(0, MAX_FIELDS) : fields, omitted };
+  return { fields: omitted > 0 ? fields.slice(0, MAX_FIELDS) : fields, omitted,
+    ...(dropped.deep > 0 ? { omittedDeep: dropped.deep } : {}), ...(dropped.arrayItems > 0 ? { omittedArrayItems: dropped.arrayItems } : {}) };
 }
 
 /**

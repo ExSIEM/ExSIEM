@@ -2937,6 +2937,31 @@ async function libraryFingerprint(rules: SeedRule[]): Promise<string> {
 
 // ── Seed function (runs on first startup) ────────────────────────────────────
 
+/**
+ * EXSIEM-110-R04 readiness gate: true once EVERY tenant is marked as holding
+ * the CURRENT shipped library (tenant_content_seed.fingerprint, written last by
+ * seedOutOfBoxRules, only for tenants it completed). Until then the rule cache
+ * may hold only the small packs that are seeded first, and a node that reports
+ * ready would accept events the library never sees. Any error (table not yet
+ * created, DB hiccup) answers false; ensureRulesLoaded's timeout fails open.
+ */
+export async function shippedRuleContentSettled(): Promise<boolean> {
+  const { db } = await import("./db");
+  const fingerprint = await libraryFingerprint(await getResolvedRules());
+  let r: any;
+  try {
+    r = await db.execute(sql`
+      SELECT count(*)::int AS unsettled FROM tenants t
+       WHERE NOT EXISTS (SELECT 1 FROM tenant_content_seed s
+                          WHERE s.tenant_id = t.id AND s.fingerprint = ${fingerprint})`);
+  } catch {
+    return false; // tenant_content_seed not created yet — the seeder has not run
+  }
+  const row = (r?.rows ?? r ?? [])[0];
+  if (!row) return false;
+  return Number(row.unsettled) === 0;
+}
+
 export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: number }> {
   const { db } = await import("./db");
   const { createChildLogger } = await import("./logger");

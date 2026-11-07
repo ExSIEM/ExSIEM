@@ -42,12 +42,32 @@ name: Release
 # tag, once pushed, is the one part of a release that cannot be corrected.
 # Every one of those gaps is now a hard failure, on BOTH trigger paths where
 # it applies, and tests/release-workflow-provenance.test.ts keeps them so.
+#
+# 2.1402.0 audit (assessment 110):
+#   * RG-08 — "all CI" includes the secret/SAST scan (security-scan.yml) and the
+#     clean-install schema lanes (fresh-db-smoke.yml). Both run on every push
+#     to main; both are now required contexts in the committed ruleset, in the
+#     trigger list below, and proved for the exact candidate commit here and
+#     again at every asset write boundary.
+#   * RG-02 — the asset workflows are handed the candidate COMMIT (release_sha)
+#     as well as the tag, build from exactly that commit, and refuse to upload
+#     unless what they built is the commit the tag resolves to. Without it, a
+#     workflow_run caller's github.sha is main's CURRENT head: CI finishing for
+#     A after main moved to B released A with assets built from B.
+#   * RG-01 — the MSI signing secrets are forwarded to the reusable MSI
+#     workflow by name. A reusable workflow receives no secrets it is not
+#     passed, so the release path could never sign (it failed closed).
+#   * RG-07 — a version that is already released but is MISSING required
+#     assets is not silently skipped: the automatic path says so loudly, and a
+#     manual dispatch from main REPAIRS it — rebuilding the assets from the
+#     commit the existing tag points at (never re-targeting the tag), under
+#     the same provenance proofs, then re-running the public publish.
 on:
   workflow_run:
     # BOTH release-gating workflows. Either completing on main offers a
     # candidate commit; the job proves both passed for it, so whichever lane
     # finishes second is the one whose run actually cuts the release.
-    workflows: [CI, Platform gates]
+    workflows: [CI, Platform gates, security-scan, Fresh DB smoke]
     types: [completed]
     branches: [main]
   workflow_dispatch:
@@ -110,6 +130,13 @@ jobs:
       # actually created rather than re-deriving it.
       tag: ${{ steps.ver.outputs.tag }}
       skip: ${{ steps.gate.outputs.skip }}
+      # RG-02: the immutable commit the asset jobs must build. On a fresh
+      # release it is the candidate this job proved and tagged; on a repair it
+      # is the commit the EXISTING tag already points at.
+      sha: ${{ steps.gate.outputs.release_sha }}
+      # RG-07: the release exists but lacks required assets, and this is a
+      # manual dispatch — rebuild and re-attach them for the existing tag.
+      repair: ${{ steps.gate.outputs.repair }}
     steps:
       - name: Resolve the commit to release (the green CI head, or main's head)
         id: sha
@@ -215,6 +242,42 @@ jobs:
             sleep 30
           done
 
+      - name: Prove the secret/SAST scan and the fresh-database lanes passed for that exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.sha.outputs.sha }}
+        run: |
+          set -eu
+          # 2.1402.0 audit, RG-08. security-scan.yml (gitleaks over the whole
+          # history + Semgrep) and fresh-db-smoke.yml (drizzle push onto a clean
+          # PostgreSQL 16 and 18) ran on every push but were consulted by
+          # nothing, so a release could publish while either was red. Same
+          # waiting semantics as the two proofs above, for the same reason.
+          for wf in security-scan.yml fresh-db-smoke.yml; do
+            deadline=$(( $(date +%s) + 30 * 60 ))
+            while :; do
+              runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?head_sha=$SHA&event=push&per_page=20" --jq '[.workflow_runs[] | {status: .status, conclusion: .conclusion}]')"
+              total="$(printf '%s' "$runs" | jq 'length')"
+              good="$(printf '%s' "$runs" | jq '[.[] | select(.status == "completed" and .conclusion == "success")] | length')"
+              bad="$(printf '%s' "$runs" | jq '[.[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "cancelled")] | length')"
+              inflight="$(printf '%s' "$runs" | jq '[.[] | select(.status != "completed")] | length')"
+              echo "$wf for $SHA: ${total} run(s) — ${good} successful, ${bad} failed, ${inflight} in flight"
+              if [ "$good" -ge 1 ]; then
+                echo "A push-triggered $wf run succeeded for $SHA"
+                break
+              fi
+              if [ "$bad" -ge 1 ]; then
+                echo "::error::a push-triggered $wf run for $SHA concluded unsuccessfully — the secret/SAST scan and the clean-install schema lanes are release prerequisites (RG-08), not diagnostics"
+                exit 1
+              fi
+              if [ "$(date +%s)" -ge "$deadline" ]; then
+                echo "::error::no successful push-triggered $wf run for $SHA after 30 minutes (${total} run(s) seen, ${inflight} still in flight). Re-dispatch Release once it is green."
+                exit 1
+              fi
+              sleep 30
+            done
+          done
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ steps.sha.outputs.sha }}
@@ -249,17 +312,62 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Tag: $TAG"
 
-      - name: Skip if this version is already released
+      - name: Skip if this version is already released (or repair its missing assets)
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          CANDIDATE_SHA: ${{ steps.sha.outputs.sha }}
+          EVENT: ${{ github.event_name }}
         run: |
-          if gh release view "${{ steps.ver.outputs.tag }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::notice::Release ${{ steps.ver.outputs.tag }} already exists — nothing to do."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # A fresh release: the asset jobs build the candidate this job proved.
+            { echo "skip=false"; echo "repair=false"; echo "release_sha=$CANDIDATE_SHA"; } >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+          # 2.1402.0 audit, RG-07. Publication is not atomic: the release is
+          # cut first and the asset jobs attach to it afterwards, so a transient
+          # signing/upload failure leaves a published release without its MSI or
+          # add-ons — and every later run used to stop right here, so nothing
+          # ever repaired it. The REQUIRED asset set is checked instead of the
+          # release's mere existence.
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > existing-assets.txt
+          missing=""
+          grep -qE '^ExSIEMAgent-.+[.]msi$' existing-assets.txt || missing="$missing ExSIEMAgent-<agent>.msi"
+          grep -qE '^ExSIEMAgent-.+[.]msi[.]sha256$' existing-assets.txt || missing="$missing ExSIEMAgent-<agent>.msi.sha256"
+          grep -qE '^exsiem-ktel-' existing-assets.txt || missing="$missing exsiem-ktel-*"
+          for f in SHA256SUMS SHA256SUMS.sig SHA256SUMS.pem addons-manifest.json addons-manifest.json.sig addons-manifest.json.pem; do
+            grep -qxF "$f" existing-assets.txt || missing="$missing $f"
+          done
+          if [ -z "$missing" ]; then
+            echo "::notice::Release $TAG already exists with every required asset — nothing to do."
+            echo "repair=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$EVENT" != "workflow_dispatch" ]; then
+            # The automatic path never rebuilds: every push to main would
+            # otherwise retry a signing step the owner may not have configured.
+            echo "::warning::Release $TAG exists but is MISSING required assets:$missing. Repair it with Actions → Release → Run workflow (from main), which rebuilds them from the commit $TAG already points at."
+            echo "repair=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Repair. The tag is immutable: resolve the commit it ALREADY points at
+          # and build that — never the candidate, which may be a later commit
+          # carrying the same version. The asset jobs re-prove that commit's
+          # provenance and refuse anything they did not build from it.
+          ref_json="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG")"
+          TAG_SHA="$(printf '%s' "$ref_json" | jq -r '.object.sha')"
+          if [ "$(printf '%s' "$ref_json" | jq -r '.object.type')" = "tag" ]; then
+            TAG_SHA="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$TAG_SHA" --jq '.object.sha')"
+          fi
+          case "$TAG_SHA" in
+            [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;;
+            *) echo "::error::could not resolve $TAG to a commit for the repair"; exit 1 ;;
+          esac
+          echo "::notice::Release $TAG is missing:$missing — repairing from $TAG_SHA (the commit the tag points at)."
+          { echo "repair=true"; echo "release_sha=$TAG_SHA"; } >> "$GITHUB_OUTPUT"
 
       - name: Extract release notes from CHANGELOG.md (a missing section is a failure)
         if: steps.gate.outputs.skip == 'false'
@@ -284,10 +392,19 @@ jobs:
           fi
           echo "--- notes preview ---"; head -20 RELEASE_NOTES.md
 
-      - name: Every locked dependency predates the declared release-age window
+      - name: Every npm- and pnpm-locked dependency predates the declared release-age window
         if: steps.gate.outputs.skip == 'false'
         run: |
           set -eu
+          # SCOPE, stated rather than implied (2.1402.0 audit): this tool reads
+          # the two NODE lockfiles, package-lock.json and pnpm-lock.yaml — every
+          # entry in both. It does not read the Go modules (go-processor/go.sum,
+          # agent-addons/*/go.sum), which no release-age check covers, or the
+          # Python locks (deploy/ai-service/requirements.lock,
+          # art-runner/requirements.lock), which are generated under the window
+          # with --exclude-newer but not re-audited here.
+          # tests/release-age-claims-match-what-is-enforced.test.ts keeps this
+          # list in step with the lockfiles in the tree.
           # 2.1339.0 audit, M-06. pnpm-workspace.yaml declares a seven-day
           # minimumReleaseAge; tools/supply-chain-age-audit.mjs is the only thing
           # that can hold package-lock.json to it (npm has no such setting), and
@@ -329,10 +446,18 @@ jobs:
   # no release carries the MSI.
   #
   # A failure here does not undo the release: it is already published by the
-  # time these start. It fails the run, visibly, with the assets missing.
+  # time these start. It fails the run, visibly, with the assets missing — and
+  # (RG-07) a manual dispatch of this workflow from main then REPAIRS it: the
+  # gate step sees the missing assets and re-runs these calls for the commit
+  # the existing tag points at.
+  #
+  # RG-02: each call receives `release_sha`, the immutable commit to build. A
+  # reusable workflow runs in the CALLER's context, and on the workflow_run
+  # path the caller's github.sha is main's current head, not the commit this
+  # release tagged — so an un-pinned checkout built whatever main had become.
   attach-agent-msi:
     needs: release
-    if: needs.release.outputs.skip == 'false'
+    if: needs.release.outputs.skip == 'false' || needs.release.outputs.repair == 'true'
     permissions:
       contents: write
       # The called workflow's attach job re-proves this release's provenance
@@ -344,10 +469,19 @@ jobs:
     uses: ./.github/workflows/agent-msi.yml
     with:
       release_tag: ${{ needs.release.outputs.tag }}
+      release_sha: ${{ needs.release.outputs.sha }}
+    # RG-01. A reusable workflow sees ONLY the secrets its caller passes —
+    # configuring these as repository secrets is not enough on its own, and
+    # without this map every automatic release failed the MSI's signing guard
+    # (closed, never unsigned). Named one by one rather than `secrets: inherit`,
+    # so the MSI build is handed the signing material and nothing else.
+    secrets:
+      MSI_SIGNING_PFX_BASE64: ${{ secrets.MSI_SIGNING_PFX_BASE64 }}
+      MSI_SIGNING_PFX_PASSWORD: ${{ secrets.MSI_SIGNING_PFX_PASSWORD }}
 
   attach-agent-addons:
     needs: release
-    if: needs.release.outputs.skip == 'false'
+    if: needs.release.outputs.skip == 'false' || needs.release.outputs.repair == 'true'
     permissions:
       contents: write
       id-token: write   # keyless signing, as the add-on job already declares
@@ -355,6 +489,7 @@ jobs:
     uses: ./.github/workflows/agent-addons.yml
     with:
       release_tag: ${{ needs.release.outputs.tag }}
+      release_sha: ${{ needs.release.outputs.sha }}
 
   # ── The public release repository ───────────────────────────────────────────
   # ExSIEM's own repository is private during the beta, so nothing a server
@@ -365,10 +500,12 @@ jobs:
   # both asset jobs WHATEVER they concluded (an unsigned MSI is refused, by
   # design, and the add-ons can still be published), re-proves provenance like
   # them, and writes only to the public repository with its own token. Without
-  # EXSIEM_RELEASES_TOKEN it publishes nothing and says so.
+  # EXSIEM_RELEASES_TOKEN it publishes nothing and says so. It refuses to write
+  # latest.json unless the release carries the complete signed add-on bundle
+  # (RG-07), and it runs again on a repair so the public copy catches up.
   publish-public-release:
     needs: [release, attach-agent-msi, attach-agent-addons]
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.skip == 'false' }}
+    if: ${{ !cancelled() && needs.release.result == 'success' && (needs.release.outputs.skip == 'false' || needs.release.outputs.repair == 'true') }}
     permissions:
       contents: read
       actions: read

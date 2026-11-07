@@ -911,7 +911,10 @@ export const RULES_PACK09: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. The attack is READING Groups.xml out of SYSVOL, where a GPP cPassword is encrypted with a key Microsoft published. The rule wanted `GPP password cPassword` adjacent; the record is a Get-Content of the UNC path.
-      { field: "message", operator: "regex", value: "(?i)(cPassword|Get-GPPPassword|gpp-?decrypt|SYSVOL[^\\n]{0,160}Preferences[^\\n]{0,60}Groups\\.xml|Groups\\.xml[^\\n]{0,60}(?:read|Get-Content|type|copy)|(?:Get-Content|cat|type|copy)[^\\n]{0,160}Groups\\.xml|Policies[^\\n]{0,120}Preferences[^\\n]{0,40}(?:Groups|Services|ScheduledTasks)[^\\n]{0,20}\\.xml)" },
+      // DET-19: reading SYSVOL Groups.xml is ordinary Group Policy processing; the exposure is the
+      // cpassword attribute in it. The bare read branches were removed — cPassword, Get-GPPPassword and
+      // gpp-decrypt are what show the password being sought or found.
+      { field: "message", operator: "regex", value: "(?i)(cPassword|Get-GPPPassword|gpp-?decrypt)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -989,7 +992,9 @@ export const RULES_PACK09: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. Sysmon names the compiler, the source file and the path it came from. Nothing writes 'compile after delivery'.
-      { field: "message", operator: "regex", value: "(?i)((?:csc|vbc|jsc)\\.exe[^\\n]{0,120}\\.(?:cs|vb|js)\\b|(?:csc|vbc)\\.exe[^\\n]{0,90}(?:AppData|\\\\Temp\\\\|\\\\Public\\\\|/tmp/)|\\bgcc\\b[^\\n]{0,60}(?:/tmp/|/dev/shm/)[^\\n]{0,40}\\.c\\b|compile[^\\n]{0,30}after[^\\n]{0,30}delivery)" },
+      // DET-17: `csc.exe ... hello.cs` is a developer compiling. Compilation now counts when the source
+      // sits in a user-writable drop path or a script host / Office process started the compiler.
+      { field: "message", operator: "regex", value: "(?i)((?:csc|vbc|jsc)\\.exe[^\\n]{0,160}(?:\\\\Users\\\\Public\\\\|\\\\AppData\\\\|\\\\Temp\\\\|\\\\Downloads\\\\|\\\\ProgramData\\\\|/tmp/|/dev/shm/)[^\\n]{0,80}\\.(?:cs|vb|js)\\b|(?:csc|vbc)\\.exe[^\\n]{0,90}(?:AppData|\\\\Temp\\\\|\\\\Public\\\\|/tmp/)|(?:csc|vbc|jsc)\\.exe[^\\n]{0,240}ParentImage[\\s:=]{1,3}[^\\n]{0,80}(?:powershell|pwsh|wscript|cscript|mshta|winword|excel|outlook|rundll32|regsvr32)\\.exe|\\bgcc\\b[^\\n]{0,60}(?:/tmp/|/dev/shm/)[^\\n]{0,40}\\.c\\b|compile[^\\n]{0,30}after[^\\n]{0,30}delivery)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1119,7 +1124,7 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects enumeration of domain password policies to tune attack parameters.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bnet\\b.*accounts.*domain.*policy.*enum|Get-ADDefaultDomainPasswordPolicy|password.*policy.*discover.*AD|domain.*lockout.*threshold.*enum|password.*complexity.*discover)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bnet\\b[^\\n]{0,20}\\baccounts\\b[^\\n]{0,60}\\bdomain\\b[^\\n]{0,60}\\bpolicy\\b[^\\n]{0,60}\\benum|Get-ADDefaultDomainPasswordPolicy|\\bpassword\\b[^\\n]{0,40}\\bpolicy\\b[^\\n]{0,60}\\bdiscover[^\\n]{0,60}\\bAD\\b|\\bdomain\\b[^\\n]{0,40}\\blockout\\b[^\\n]{0,40}\\bthreshold\\b[^\\n]{0,60}\\benum|\\bpassword\\b[^\\n]{0,40}\\bcomplexity\\b[^\\n]{0,60}\\bdiscover)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

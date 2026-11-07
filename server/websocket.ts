@@ -9,6 +9,7 @@ import cookie from "cookie";
 import cookieSignature from "cookie-signature";
 import { storage } from "./storage";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
+import { evaluateStreamSessionAssurance, sessionAssuranceDeadline, upgradeClientIp } from "./sessionGate";
 
 interface WebSocketClient extends WebSocket {
   userId?: string;
@@ -22,6 +23,10 @@ interface WebSocketClient extends WebSocket {
   // Consecutive frames refused by the per-client rate limit; reset on any
   // accepted frame, closes the socket past MAX_OVER_LIMIT_STRIKES.
   overLimitStrikes?: number;
+  // Trust-proxy-aware client address at upgrade, for tenant IP-binding policy.
+  clientIp?: string;
+  // When the backing session stops satisfying its lifetime gate (AC-04).
+  assuranceDeadline?: number;
 }
 
 interface BroadcastMessage {
@@ -251,42 +256,33 @@ class WebSocketManager {
             if (err || !session) { resolve(); return; }
 
             const sessionData = session as SessionData;
-            // Support both OIDC (user.id + user.tenantId) and native username/password
-            // (nativeUserId only — tenant must be resolved via DB lookup, matching auth.ts).
-            let userId = sessionData?.user?.id || sessionData?.passport?.user?.id || sessionData?.passport?.user?.claims?.sub;
-            let tenantId = sessionData?.user?.tenantId || sessionData?.passport?.user?.tenantId;
-            if (userId && !tenantId) {
-              // SSO sessions carry the id but tenant is stamped from the DB per
-              // request (auth.ts); resolve it the same way native sessions do.
-              const dbUser = await storage.getUser(userId);
-              if (!dbUser || (dbUser as any).isActive === false) { try { ws.terminate(); } catch {} resolve(); return; }
-              tenantId = dbUser.tenantId ?? undefined;
-            }
-            if (!userId && sessionData?.nativeUserId) {
-              const dbUser = await storage.getUser(sessionData.nativeUserId);
-              if (!dbUser) { try { ws.terminate(); } catch {} resolve(); return; }
-              // Fail closed on a deactivated (suspended) account — the WS path was the
-              // lone auth entrypoint that never re-checked isActive, so a suspended user
-              // whose session wasn't revoked could keep streaming the tenant's live feed.
-              // Every HTTP entrypoint (auth.ts) already rejects `isActive === false`.
-              if ((dbUser as any).isActive === false) { try { ws.terminate(); } catch {} resolve(); return; }
-              userId = dbUser.id;
-              tenantId = (dbUser as any).tenantId || DEFAULT_TENANT_ID; // match auth.ts derivation exactly (NULL → default tenant, not phantom self-id)
-            } else if (userId) {
-              // OIDC/SSO path: the session carries user.id + user.tenantId, but those
-              // are FROZEN at login. Re-derive active-status and tenant from the DB at
-              // connect — exactly as the native branch above and revalidateSession do —
-              // so an admin who suspends or re-tenants a still-logged-in SSO user
-              // (without revoking the session) can't leave them opening a socket that
-              // streams the (possibly stale) tenant's live security feed until the next
-              // ~5-min revalidation sweep. The HTTP path already re-stamps from the DB
-              // every request; this closes the same gap the native fix closed, on the
-              // branch it was never applied to.
+            // Every login path (native nativeUserId, passport SSO principal,
+            // legacy session.user) resolves through sessionUserId, and the
+            // user's active status and tenant are re-derived from the DB — the
+            // session's copies are frozen at login. Then the SAME assurance
+            // questions isAuthenticated asks on HTTP (AC-04): absolute native
+            // lifetime / federated token validity, the tenant MFA gate, and the
+            // tenant idle-timeout / IP-binding policy.
+            let userId = sessionUserId(sessionData);
+            let tenantId: string | undefined;
+            if (userId) {
               const dbUser = await storage.getUser(userId);
               if (!dbUser) { try { ws.terminate(); } catch {} resolve(); return; }
+              // Fail closed on a deactivated (suspended) account, as every HTTP
+              // entrypoint does (auth.ts rejects isActive === false).
               if ((dbUser as any).isActive === false) { try { ws.terminate(); } catch {} resolve(); return; }
-              userId = dbUser.id;
-              tenantId = (dbUser as any).tenantId || DEFAULT_TENANT_ID;
+              tenantId = (dbUser as any).tenantId || DEFAULT_TENANT_ID; // NULL → default tenant, matching auth.ts
+              const verdict = await evaluateStreamSessionAssurance({
+                session: sessionData, dbUser, tenantId: tenantId!, ip: upgradeClientIp(req as any), path: "/ws",
+              });
+              if (verdict) {
+                wsLog.info(`WebSocket session refused after upgrade: ${verdict.reason}`);
+                try { ws.terminate(); } catch {}
+                resolve(); return;
+              }
+              userId = (dbUser as any).id;
+              ws.clientIp = upgradeClientIp(req as any);
+              ws.assuranceDeadline = sessionAssuranceDeadline(sessionData);
             }
 
             if (userId) {
@@ -339,7 +335,23 @@ class WebSocketManager {
         this.sessionStore!.get(sessionId, (err: any, session: any) => {
           if (err || !session) { resolve(false); return; }
           const sessionData = session as SessionData;
-          resolve(Boolean(sessionUserId(sessionData)));
+          const userId = sessionUserId(sessionData);
+          if (!userId) { resolve(false); return; }
+          // A signed session naming a user is NOT enough (AC-04): the upgrade
+          // must pass the same assurance gate as an HTTP request, or a
+          // password-only session in an MFA-required tenant, an expired native
+          // session or an expired SSO token would get the live tenant feed.
+          // Any error answers false — the upgrade fails closed.
+          storage.getUser(userId)
+            .then((dbUser) => evaluateStreamSessionAssurance({
+              session: sessionData, dbUser, tenantId: (dbUser as any)?.tenantId || DEFAULT_TENANT_ID,
+              ip: upgradeClientIp(req as any), path: "/ws",
+            }))
+            .then((verdict) => {
+              if (verdict) wsLog.info(`WebSocket upgrade refused: ${verdict.reason}`);
+              resolve(!verdict);
+            })
+            .catch(() => resolve(false));
         });
       });
     } catch {
@@ -399,7 +411,12 @@ class WebSocketManager {
         // Periodically confirm the session still exists and still maps to the
         // same user; terminate otherwise. Bounds stale-privilege exposure to
         // one revalidation window instead of "until the client disconnects".
-        if (revalidate) this.revalidateSession(client);
+        // …and the session's own lifetime (native 12 h cap / SSO token expiry)
+        // is honoured on the tick it lapses, not up to a sweep later (AC-04).
+        // Revalidation re-reads the session, so an SSO token refreshed by an
+        // ordinary request in the meantime extends the deadline instead.
+        const lapsed = client.assuranceDeadline !== undefined && Date.now() > client.assuranceDeadline;
+        if (revalidate || lapsed) this.revalidateSession(client);
       });
     }, 30000);
 
@@ -425,11 +442,27 @@ class WebSocketManager {
       // session) doesn't leave the socket streaming its ORIGINAL tenant's live security
       // feed until it happens to disconnect. Mirrors the connect-time isActive/tenant
       // derivation in authenticateFromSession. A transient DB error is not a drop signal.
+      let dbUser: any;
       try {
-        const dbUser = await storage.getUser(client.userId!);
-        const reason = socketDropReasonForUserState(client, dbUser, DEFAULT_TENANT_ID);
-        if (reason) this.dropClient(client, reason);
-      } catch { /* transient DB blip — leave the socket for the next window */ }
+        dbUser = await storage.getUser(client.userId!);
+      } catch { return; /* transient DB blip — leave the socket for the next window */ }
+      const reason = socketDropReasonForUserState(client, dbUser, DEFAULT_TENANT_ID);
+      if (reason) { this.dropClient(client, reason); return; }
+      // Re-ask the assurance questions on the CURRENT session (AC-04): the
+      // native 12 h cap or the SSO token can lapse, the tenant can turn MFA on,
+      // the session can go idle past the tenant's policy. An evaluation error
+      // drops the socket (fail closed) — the client simply reconnects through
+      // the upgrade gate.
+      try {
+        const verdict = await evaluateStreamSessionAssurance({
+          session: data, dbUser, tenantId: dbUser?.tenantId || DEFAULT_TENANT_ID,
+          ip: client.clientIp, path: "/ws",
+        });
+        if (verdict) { this.dropClient(client, `Session assurance lapsed: ${verdict.reason}`); return; }
+        client.assuranceDeadline = sessionAssuranceDeadline(data);
+      } catch {
+        this.dropClient(client, "Session assurance could not be re-verified");
+      }
     });
   }
 

@@ -94,7 +94,8 @@ async function main() {
     "the PG [0, offset+limit) window re-fetch runs only when a historical tier will be consulted");
   ok(/\.limit\(tierPageNeed\)\.offset\(0\)/.test(src),
     "the re-fetch reads from row 0 with the full page window");
-  ok(/limit: Math\.min\(tierMergeNeed, 5000\)/.test(src),
+  // Q16 (Assessment 110): as deep as the page window serves (TIER_PAGE_CAP), not 5000 under it.
+  ok(/limit: Math\.min\(tierMergeNeed, TIER_PAGE_CAP\)/.test(src),
     "ClickHouse is asked for the full page window (bounded by its fetch cap)");
   ok((src.match(/sliceTierSelection\(sortMergedTierRows\(rows\.concat\(\w+\)\), tierMergeNeed\)/g) ?? []).length === 3,
     "all three tier merges (CH, cold gap-fill, cold-only) keep the full page window");

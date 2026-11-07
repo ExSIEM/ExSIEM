@@ -8,7 +8,7 @@
 import type { Express } from "express";
 import { isAuthenticated } from "../auth";
 import * as maxmind from "../maxmindService";
-import { requireAdmin } from "../rbac";
+import { requireAdmin, requireSuperAdmin } from "../rbac";
 import { SecurityEvents, apiLimiter, auditLog } from "../security";
 import { createChildLogger } from "../logger";
 
@@ -24,7 +24,12 @@ app.get("/api/geoip/maxmind", apiLimiter, isAuthenticated, requireAdmin, async (
   }
 });
 
-app.put("/api/geoip/maxmind", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+// The MaxMind account, licence key and the GeoIP database itself are ONE per
+// deployment — every tenant's events are enriched from the same table — so
+// changing them (save, test the licence, sync/replace the database) is
+// superadmin work. They were tenant `admin`. Reading the status and looking an
+// address up stay admin. tests/process-wide-routes-superadmin-only.test.ts.
+app.put("/api/geoip/maxmind", apiLimiter, isAuthenticated, requireSuperAdmin, async (req: any, res) => {
   try {
     const { accountId, licenseKey, editionId, enabled } = req.body ?? {};
     const cfg = await maxmind.saveConfig({ accountId, licenseKey, editionId, enabled });
@@ -38,7 +43,7 @@ app.put("/api/geoip/maxmind", apiLimiter, isAuthenticated, requireAdmin, async (
   }
 });
 
-app.post("/api/geoip/maxmind/test", apiLimiter, isAuthenticated, requireAdmin, async (_req: any, res) => {
+app.post("/api/geoip/maxmind/test", apiLimiter, isAuthenticated, requireSuperAdmin, async (_req: any, res) => {
   try {
     res.json(await maxmind.testLicense());
   } catch (error: any) {
@@ -46,7 +51,7 @@ app.post("/api/geoip/maxmind/test", apiLimiter, isAuthenticated, requireAdmin, a
   }
 });
 
-app.post("/api/geoip/maxmind/sync", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+app.post("/api/geoip/maxmind/sync", apiLimiter, isAuthenticated, requireSuperAdmin, async (req: any, res) => {
   try {
     // Optional local-file source for air-gapped installs / offline load.
     const fromFile = typeof req.body?.fromFile === "string" ? req.body.fromFile : undefined;

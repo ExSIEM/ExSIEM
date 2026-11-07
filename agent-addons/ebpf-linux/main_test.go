@@ -1,6 +1,11 @@
 package main
 
-import "testing"
+import (
+	"encoding/binary"
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 // mkComm packs a comm string into the fixed 16-byte field.
 func mkComm(s string) [16]byte {
@@ -120,9 +125,19 @@ func TestDecodePtrace(t *testing.T) {
 
 func TestDecodeSetuid(t *testing.T) {
 	// process dropping/gaining uid 0 (new uid carried in Rport)
-	l, ok := decode(ktelEvent{Kind: ktelSetuid, Pid: 7, Rport: 0, Comm: mkComm("su")})
-	if !ok || l.T != "setuid" || l.Newuid != 0 || l.Process != "su" {
+	l, ok := decode(ktelEvent{Kind: ktelSetuid, Pid: 7, Uid: 1000, Rport: 0, Comm: mkComm("su")})
+	if !ok || l.T != "setuid" || l.Newuid == nil || *l.Newuid != 0 || l.Process != "su" {
 		t.Fatalf("setuid decode: %+v ok=%v", l, ok)
+	}
+	// AGT-15: sys_enter_setuid fires before the kernel decides — the line is an
+	// attempt with an unobserved result, carrying who asked (olduid) and for
+	// what (newuid), and setuid(0) is emitted as newuid 0, not dropped.
+	if !l.Attempt || l.Result != "unobserved" || l.Olduid == nil || *l.Olduid != 1000 {
+		t.Fatalf("setuid must be labelled an attempt with the caller's uid: %+v", l)
+	}
+	b, _ := json.Marshal(l)
+	if !strings.Contains(string(b), `"newuid":0`) || !strings.Contains(string(b), `"attempt":true`) || !strings.Contains(string(b), `"result":"unobserved"`) {
+		t.Fatalf("setuid wire line lost a field: %s", b)
 	}
 }
 
@@ -157,5 +172,66 @@ func TestDecodeConnectBadFamily(t *testing.T) {
 	// family 0 → no ip → dropped
 	if _, ok := decode(ktelEvent{Kind: ktelConnect, Family: 0}); ok {
 		t.Fatal("connect with no family should be dropped")
+	}
+}
+
+// AGT-15: with the sys_exit_* probes attached the sidecar reports the
+// kernel's verdict, not an attempt. These events are built the way
+// report_setuid() in the BPF object writes them: family = (s32) syscall
+// return, arg = u32 sc, ruid, euid, suid, uid-after.
+func mkSetuidResult(sc, olduid, asked uint32, ret int32, ruid, euid, suid, after uint32) ktelEvent {
+	var a [256]byte
+	for i, v := range []uint32{sc, ruid, euid, suid, after} {
+		binary.LittleEndian.PutUint32(a[i*4:], v)
+	}
+	return ktelEvent{Kind: ktelSetuidResult, Pid: 7, Uid: olduid, Rport: asked, Family: uint32(ret), Comm: mkComm("su"), Arg: a}
+}
+
+func TestDecodeSetuidResultGranted(t *testing.T) {
+	l, ok := decode(mkSetuidResult(1, 0, 1000, 0, 1000, 1000, 1000, 1000))
+	if !ok || l.T != "setuid" || l.Syscall != "setuid" || l.Result != "success" || l.Attempt || l.Errno != nil {
+		t.Fatalf("granted setuid must read as a completed change: %+v ok=%v", l, ok)
+	}
+	if *l.Newuid != 1000 || *l.Olduid != 0 || l.Uidafter == nil || *l.Uidafter != 1000 {
+		t.Fatalf("granted setuid uids: %+v", l)
+	}
+}
+
+func TestDecodeSetuidResultRefused(t *testing.T) {
+	l, ok := decode(mkSetuidResult(1, 65534, 0, -1, 0, 0, 0, 65534))
+	if !ok || l.Result != "failed" || l.Attempt || l.Errno == nil || *l.Errno != 1 || l.ErrnoName != "EPERM" {
+		t.Fatalf("an EPERM'd setuid(0) must read as refused with errno 1: %+v ok=%v", l, ok)
+	}
+	if *l.Newuid != 0 || *l.Uidafter != 65534 {
+		t.Fatalf("refused setuid uids: %+v", l)
+	}
+	b, _ := json.Marshal(l)
+	for _, want := range []string{`"result":"failed"`, `"errno":1`, `"newuid":0`, `"syscall":"setuid"`, `"uidafter":65534`} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("refused setuid wire line lacks %s: %s", want, b)
+		}
+	}
+	if strings.Contains(string(b), `"attempt"`) {
+		t.Fatalf("a result line is not an attempt: %s", b)
+	}
+}
+
+func TestDecodeSetresuidResult(t *testing.T) {
+	// setresuid(-1, 0, -1) refused: the effective uid asked for is 0.
+	l, ok := decode(mkSetuidResult(2, 65534, 0, -1, 0xffffffff, 0, 0xffffffff, 65534))
+	if !ok || l.Syscall != "setresuid" || l.Result != "failed" || *l.Newuid != 0 {
+		t.Fatalf("setresuid decode: %+v ok=%v", l, ok)
+	}
+	if l.Reqruid == nil || *l.Reqruid != -1 || *l.Reqeuid != 0 || l.Reqsuid == nil || *l.Reqsuid != -1 {
+		t.Fatalf("setresuid requested ids: %+v", l)
+	}
+	// setreuid(0, -1): euid unchanged, so newuid falls back to the ruid asked for.
+	l, ok = decode(mkSetuidResult(3, 0, 0xffffffff, 0, 0, 0xffffffff, 0xffffffff, 0))
+	if !ok || l.Syscall != "setreuid" || l.Result != "success" || *l.Newuid != 0 || l.Reqsuid != nil {
+		t.Fatalf("setreuid decode: %+v ok=%v", l, ok)
+	}
+	// An unknown syscall id is dropped, never rendered with a guessed name.
+	if _, ok := decode(mkSetuidResult(9, 0, 0, 0, 0, 0, 0, 0)); ok {
+		t.Fatal("unknown setuid-family syscall id must be dropped")
 	}
 }

@@ -42,6 +42,10 @@
  *
  * Usage: DATABASE_URL=… npx tsx tests/exql-cross-source-join-and-field-ordering.test.ts
  */
+// FIRST, as in server/index.ts: the process is pinned to UTC before any module
+// reads a clock. Without it, on a host with a local TZ the fixture's JS-Date
+// timestamps and `last 1h` land on different clocks and RG-17 matches nothing.
+import "../server/bootTimezone";
 import { db } from "../server/db";
 import { sql } from "drizzle-orm";
 import { executeExQL } from "../server/exqlEngine";

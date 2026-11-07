@@ -153,11 +153,13 @@ async function main() {
 
     console.log("\n=== 3. a valid subscription: accepted, res.ok is true, and a row is actually written ===");
     {
-      // A real public push-service host, so the SSRF guard's DNS-based check
-      // passes without depending on this sandbox's outbound HTTPS proxy (which
-      // blocks unrelated hosts like api.twilio.com) — the guard here only
-      // resolves the hostname, it never sends the endpoint a request.
-      const endpoint = `https://fcm.googleapis.com/fcm/send/${S}`;
+      // A public IP literal, not a push-service hostname: the SSRF guard
+      // resolves a hostname and fails closed when it cannot (correctly), so a
+      // name made this gate depend on the runner having DNS — a host without
+      // it got "Invalid push endpoint" (400) for a well-formed subscription.
+      // A literal is still checked against the private/metadata ranges, and
+      // nothing ever sends the endpoint a request.
+      const endpoint = `https://142.250.80.10/fcm/send/${S}`;
       const r = await subscribe({ endpoint, keys: { p256dh: "test-p256dh-key", auth: "test-auth-secret" } });
       ok(r.ok && r.status === 200, `a well-formed subscription is accepted  [${r.status}]`);
       ok(r.body?.subscribed === true, "…with the shape the client's res.ok check treats as success");

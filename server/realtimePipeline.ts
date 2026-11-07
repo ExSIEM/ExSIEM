@@ -22,6 +22,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { batchLogWriter, type BatchLogEntry, type LogPriority } from "./batchLogWriter";
 import { ECS_DOTTED_FIELD_FAMILIES, NON_SCALAR_CATALOG_FIELDS } from "./dataFieldCatalog";
 import { resolveExNormField } from "@shared/exnorm";
@@ -191,6 +192,32 @@ export function referenceSetHas(tenantId: string, setNameLower: string, valueLow
 }
 
 /** Pure: fold the flat (tenant, name, value) rows into the cache structure. Exported for tests. */
+/**
+ * Reference-set membership for a rule evaluated against an event (DET-08).
+ *
+ * A propagated rule is OWNED by one tenant and evaluated against another's
+ * events. The trigger read the owner's set and the threshold recount read the
+ * event tenant's, so one event could match at trigger time and count zero in
+ * the window (or the reverse). One definition, both paths:
+ *
+ *   - the exclusion (not_in_referenceset) is the OWNER's policy: only the
+ *     owner's set can suppress its rule, so a child cannot exempt itself from
+ *     an inherited detection by editing a list it controls;
+ *   - membership (in_referenceset) is satisfied by the owner's set OR the
+ *     executing tenant's own set of the same name — widening a positive can
+ *     only add detections.
+ */
+export function referenceSetMember(
+  ruleTenantId: string | null | undefined, eventTenantId: string | null | undefined,
+  setNameLower: string, valueLower: string, polarity: "positive" | "negative",
+): boolean {
+  const owner = String(ruleTenantId ?? "");
+  if (referenceSetHas(owner, setNameLower, valueLower)) return true;
+  if (polarity === "negative") return false;
+  const evt = String(eventTenantId ?? "");
+  return evt !== "" && evt !== owner && referenceSetHas(evt, setNameLower, valueLower);
+}
+
 export function buildReferenceSetCache(
   rows: Array<{ tenantId: string | null; name: string; value: string }>,
 ): Map<string, Map<string, Set<string>>> {
@@ -608,13 +635,13 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         // the per-tenant cache so member edits take effect without a recompile.
         const setName = value.toLowerCase().trim();
         const tenant = r.tenantId;
-        checks.push((log, lc) => referenceSetHas(tenant, setName, lcValWide(log, lc)));
+        checks.push((log, lc) => referenceSetMember(tenant, (log as any).tenantId, setName, lcValWide(log, lc), "positive"));
         break;
       }
       case "not_in_referenceset": {
         const setName = value.toLowerCase().trim();
         const tenant = r.tenantId;
-        checks.push((log, lc) => !referenceSetHas(tenant, setName, lcVal(log, lc)));
+        checks.push((log, lc) => !referenceSetMember(tenant, (log as any).tenantId, setName, lcVal(log, lc), "negative"));
         break;
       }
       case "exists":
@@ -778,26 +805,67 @@ export function _compiledRuleForTests(id: string): CompiledRule | undefined { re
 let rulesReady = false;
 export function areRulesReady(): boolean { return rulesReady; }
 
+// EXSIEM-110-R04: "≥1 rule loaded" was not "the shipped library is loaded".
+// The agent, cloud and AI-security packs land in correlation_rules seconds
+// before the 1,249-rule library does, so on a fresh install the first refresh
+// latched ready on those few rows and the library — `Failed Login Attempt`,
+// the brute-force threshold rule, everything else — stayed out of the cache
+// until the 120s interval refresh. The readiness probe said ready, the
+// verifier ingested its 4625 burst inside that window, and nothing fired.
+//
+// So boot installs a content gate (`setRuleContentGate`) BEFORE the pipeline
+// starts: while it is installed and not yet satisfied, no refresh may latch
+// ready, and ensureRulesLoaded() waits for the gate (every tenant marked as
+// holding the current library — see shippedRuleContentSettled) and only THEN
+// loads the cache, so the latch is set by a load that is known to contain the
+// library. With no gate installed (unit tests, tools) the old ≥1-rule latch is
+// unchanged.
+let ruleContentGate: (() => Promise<boolean>) | null = null;
+let ruleContentGateSatisfied = false;
+export function setRuleContentGate(gate: (() => Promise<boolean>) | null): void {
+  ruleContentGate = gate;
+  ruleContentGateSatisfied = gate == null;
+}
+function readyLatchAllowed(): boolean { return ruleContentGate == null || ruleContentGateSatisfied; }
+
 /**
  * Block until the correlation-rule cache holds ≥1 rule (i.e. the built-in rules
  * have been seeded AND loaded), or a bounded timeout elapses. Every worker/node
  * calls this — it re-queries the DB directly (bypassing the 120s interval), so
  * followers that don't run the seeder still wait for the leader's seed to land.
- * Fails OPEN after the timeout (returns false) so a genuinely broken seed can
- * never wedge the fleet; the readiness probe stays 503 in that case.
+ * When a content gate is installed it is consulted first and the cache is
+ * loaded only after it passes (R04). Fails OPEN after the timeout (returns
+ * false) so a genuinely broken seed can never wedge the fleet; the readiness
+ * probe stays 503 in that case until a later refresh loads rules.
  */
 export async function ensureRulesLoaded(timeoutMs = 60_000): Promise<boolean> {
   const deadline = Date.now() + Math.max(1_000, timeoutMs);
   let delay = 250;
   while (Date.now() < deadline) {
-    await refreshCorrelationRules();
-    if (rulesReady) return true;
+    if (!ruleContentGateSatisfied && ruleContentGate) {
+      let settled: boolean;
+      try { settled = await ruleContentGate(); } catch { settled = false; }
+      if (settled) ruleContentGateSatisfied = true;
+    }
+    if (readyLatchAllowed()) {
+      await refreshCorrelationRules();
+      if (rulesReady) return true;
+    }
     await new Promise((r) => setTimeout(r, delay));
     delay = Math.min(delay * 2, 3_000);
+  }
+  if (!readyLatchAllowed()) {
+    // Fail open: a seed that cannot record its completion must not keep the
+    // node out of rotation forever. From here a refresh with ≥1 rule latches.
+    plog.warn(`[startup] shipped rule library not confirmed seeded after ${timeoutMs}ms — readiness falls back to "≥1 rule loaded"`);
+    ruleContentGateSatisfied = true;
   }
   plog.warn(`[startup] ensureRulesLoaded timed out after ${timeoutMs}ms with ${compiledRules.length} rules — serving but readiness stays not-ready until rules load`);
   return false;
 }
+
+/** Reload the rule cache now (e.g. right after the seeder inserted the library) instead of waiting up to RULES_REFRESH_INTERVAL. */
+export async function refreshCorrelationRulesNow(): Promise<void> { await refreshCorrelationRules(); }
 
 // Cache of IOC IP/Domain values per tenant — refreshed every 5 minutes.
 // Stored as Map<tenantId, Map<lowercase-value, CachedIOC>> so the hot-path
@@ -1020,7 +1088,7 @@ export function fireIocAlert(log: any, tenantId: string, hitValue: string, kind:
   // stitcher a mapping batch that grows with it. duplicate_count already carries
   // the true volume; this column is evidence an analyst reads, and the first
   // hits are the ones worth keeping.
-  db.execute(sql`
+  const iocWrite = db.execute(sql`
     INSERT INTO alerts (
       tenant_id, title, description,
       severity, status, category, threat_score,
@@ -1054,8 +1122,9 @@ export function fireIocAlert(log: any, tenantId: string, hitValue: string, kind:
       END,
       updated_at = NOW()
   `)
-    .then(() => { pipelineStats.alertsCreated++; })
-    .catch((err: any) => plog.debug(`IOC alert creation failed: ${err?.message ?? String(err)}`));
+    .then(() => { pipelineStats.alertsCreated++; });
+  oweDetection(iocWrite, `IOC alert ${kind} ${hitValue}`);
+  iocWrite.catch((err: any) => plog.debug(`IOC alert creation failed: ${err?.message ?? String(err)}`));
 
   // Bump the matched indicator's detection counter + last_seen so the IOC UI
   // reflects real hits. Key the UPDATE on the MATCHED IOC's stored value
@@ -1567,7 +1636,7 @@ async function refreshCorrelationRules(): Promise<void> {
     rulesFingerprint = fingerprintBefore;
     // F-001: mark the node ready for detection once at least one rule is loaded.
     // Latches true — a later transient empty load won't un-ready a live node.
-    if (usableRules.length > 0) rulesReady = true;
+    if (usableRules.length > 0 && readyLatchAllowed()) rulesReady = true;
   } catch (err) {
     const _e = err as any;
     plog.error(` Failed to refresh correlation rules: ${_e?.message ?? String(err)}${_e?.cause?.message ? ` | cause: ${_e.cause.message}` : ''}`, { stack: _e?.stack });
@@ -2202,6 +2271,11 @@ function resolveViaExNorm(np: any, field: string): string {
   return en && !en.column ? scalarKey(getByPath(np, en.name)) : "";
 }
 
+/** The normalized-document path that holds a column-backed field when its column is empty. */
+const COLUMN_DOCUMENT_PATH: Record<string, string> = {
+  sourceIp: "source.ip", destinationIp: "destination.ip", user: "user.name", level: "log.level",
+};
+
 export function resolveEntryField(entry: any, field: string): string {
   if (!entry || !field) return "";
   const mapped = normalizeGroupByField(field) ?? field;
@@ -2227,6 +2301,16 @@ export function resolveEntryField(entry: any, field: string): string {
   if (columnBacked) {
     const v = entry[mapped];
     if (v != null && v !== "") return String(v);
+    // DET-38: every spelling of a column-backed field is folded to its column
+    // name at compile time (`source.ip` → `sourceIp`), and the tiers below are
+    // keyed by the spelling — so a rule grouped by `source.ip` resolved "" on a
+    // row whose address lives only in the document, and failed closed. The
+    // column's own ECS path is the parser-chosen tier for it.
+    const docPath = ownGet(COLUMN_DOCUMENT_PATH, mapped);
+    if (docPath) {
+      const s = scalarKey(getByPath(entry.normalizedPayload, docPath));
+      if (s !== "") return s;
+    }
   }
   // THE OTHER REAL COLUMNS. SECURITY_LOG_COLUMN_MAP lists only the six fields a
   // groupBy may narrow in SQL; it is not the list of columns an event carries.
@@ -2359,7 +2443,10 @@ const MAX_ARRAY_MEMBERS_SCANNED = 256;
 function memberStrings(v: unknown): string[] {
   if (!Array.isArray(v)) return [];
   const out: string[] = [];
-  for (let i = 0; i < v.length && out.length < MAX_ARRAY_MEMBERS_SCANNED; i++) {
+  // Bounded by members INSPECTED, not members kept (DET-39): objects and empty
+  // strings advance i without adding to out, so the old bound let an
+  // arbitrarily long non-scalar prefix be walked synchronously on the hot path.
+  for (let i = 0; i < v.length && i < MAX_ARRAY_MEMBERS_SCANNED; i++) {
     const s = scalarKey(v[i]);
     if (s !== "") out.push(s);
   }
@@ -2407,8 +2494,10 @@ function matchNonScalarCondition(
     case "starts_with":    return lower.some((m) => m.startsWith(cLower));
     case "ends_with":      return lower.some((m) => m.endsWith(cLower));
     case "regex":          return regex ? lower.some((m) => regexTest(regex, m.length > 4096 ? m.slice(0, 4096) : m)) : false;
-    case "in":             { const set = new Set(cLower.split(",").map((x) => x.trim())); return lower.some((m) => set.has(m)); }
-    case "in_referenceset": { const n = cLower.trim(); return lower.some((m) => referenceSetHas(tenantId, n, m)); }
+    // parseAnyList, as the scalar path uses (DET-09): a JSON-array value list
+    // was comma-split into `["a"` / `"b"]` and never matched a member.
+    case "in":             { const set = new Set(parseAnyList(value)); return lower.some((m) => set.has(m)); }
+    case "in_referenceset": { const n = cLower.trim(); return lower.some((m) => referenceSetMember(tenantId, entry?.tenantId, n, m, "positive")); }
     case "gt":  { const b = Number(value); return !isNaN(b) && members.some((m) => { const a = Number(m); return !isNaN(a) && a > b; }); }
     case "lt":  { const b = Number(value); return !isNaN(b) && members.some((m) => { const a = Number(m); return !isNaN(a) && a < b; }); }
     case "gte": { const b = Number(value); return !isNaN(b) && members.some((m) => { const a = Number(m); return !isNaN(a) && a >= b; }); }
@@ -2753,7 +2842,13 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
     // so `col` comes back undefined and the clause is skipped) — but the safety of a
     // raw-SQL identifier should not rest on that coincidence.
     const col = ownGet(SECURITY_LOG_COLUMN_MAP, rule.groupByField);
-    if (col) groupByClause = sql`AND lower(${sql.raw(col)}) = ${groupVal}`;
+    // A true SUPERSET (DET-38): resolveGroupKey falls back from an EMPTY column
+    // to the normalized document (agent/OTLP/webhook rows carry source.ip or
+    // user.name only there), so a narrowing on the column alone dropped exactly
+    // those rows — the trigger's own included — and the group could never reach
+    // its threshold. Empty-column rows stay candidates; the in-memory
+    // resolveGroupKey filter below is still the authoritative grouping.
+    if (col) groupByClause = sql`AND (lower(${sql.raw(col)}) = ${groupVal} OR COALESCE(${sql.raw(col)}, '') = '')`;
   }
 
   // Cap the count window at the trigger event's own time (see the backfill note in
@@ -2916,7 +3011,7 @@ export async function fireThresholdGroup(
   }
 }
 
-function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][0]): boolean {
+function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][0], ruleTenantId?: string | null): boolean {
   // Resolve the field value. Do NOT fall back to log.message: the authoritative
   // compiled matcher (compileRule.lcVal) resolves an absent field to "", and this
   // interpreted path — used for the threshold-window recount (fireIfThresholdMet)
@@ -2953,12 +3048,18 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
   // a threshold rule matches once and then counts zero survivors forever. Same
   // helper, same additive placement: the scalar switch below decides first, and
   // the member/existence path is consulted only when it said no.
+  const ownerTenant = ruleTenantId ?? String((log as any).tenantId ?? "");
   const nsField = nonScalarCatalogName(cond.field);
-  if (nsField && matchNonScalarCondition(log, nsField, cond.operator, cond.value, cond.regex, String((log as any).tenantId ?? ""))) {
+  if (nsField && matchNonScalarCondition(log, nsField, cond.operator, cond.value, cond.regex, ownerTenant)) {
     return true;
   }
+  // Positive substring/regex on `message` read message + the preserved raw
+  // line, exactly as compileRule's SEARCHABLE_KEY surface (DET-07).
+  const isMsg = (cond.field || "message") === "message";
+  const searchLower = isMsg ? (buildLowerCache(log)[SEARCHABLE_KEY] ?? posLower) : posLower;
   switch (cond.operator) {
-    case "contains":      return posLower.includes(condLower);
+    // An empty needle matches everything; compileRule fails it closed (DET-10).
+    case "contains":      return condLower !== "" && searchLower.includes(condLower);
     case "not_contains":  return !lower.includes(condLower);
     case "equals":        return posValue === cond.value;
     case "not_equals":    return fieldValue !== cond.value;
@@ -2974,12 +3075,21 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
     // which proves the non-match in O(n) and skips the regex — the blowup only ever occurs
     // while the engine exhaustively proves a NON-match. Same results, 10⁴× faster; the
     // regex shape is still left untouched.
-    case "regex":         return cond.regex ? regexTest(cond.regex, posValue.length > 4096 ? posValue.slice(0, 4096) : posValue) : false;
+    case "regex": {
+      if (!cond.regex) return false;
+      const subject = isMsg ? searchLower : posValue;
+      return regexTest(cond.regex, subject.length > 4096 ? subject.slice(0, 4096) : subject);
+    }
     // An absent compiled regex means the safety gate refused the pattern. It is
     // NOT "the value did not match", so it must not be inverted into a match —
     // that turned a rejected exclusion into a hit on every event (V89-003). Both
     // polarities answer false, and the compiled matcher above does the same.
-    case "not_regex":     return cond.regex ? !regexTest(cond.regex, fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue) : false;
+    // Same surface as the positive (and as compileRule's not_regex).
+    case "not_regex": {
+      if (!cond.regex) return false;
+      const subject = isMsg ? searchLower : fieldValue;
+      return !regexTest(cond.regex, subject.length > 4096 ? subject.slice(0, 4096) : subject);
+    }
     // Numeric ops read the resolved raw directly (matching compileRule's
     // `Number(rawVal(log))`), NOT the stringified value — an absent field must
     // be NaN (→ no match), not Number("")===0.
@@ -2991,8 +3101,8 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
     case "not_in":        return !parseAnyList(cond.value).includes(lower);
     case "contains_any":        return parseAnyList(cond.value).some(n => posLower.includes(n));
     case "not_contains_any":    return !parseAnyList(cond.value).some(n => lower.includes(n));
-    case "in_referenceset":     return referenceSetHas(String((log as any).tenantId ?? ""), cond.value.toLowerCase().trim(), posLower);
-    case "not_in_referenceset": return !referenceSetHas(String((log as any).tenantId ?? ""), cond.value.toLowerCase().trim(), lower);
+    case "in_referenceset":     return referenceSetMember(ownerTenant, (log as any).tenantId, cond.value.toLowerCase().trim(), posLower, "positive");
+    case "not_in_referenceset": return !referenceSetMember(ownerTenant, (log as any).tenantId, cond.value.toLowerCase().trim(), lower, "negative");
     case "exists":        return resolvedRaw !== undefined && resolvedRaw !== null && resolvedRaw !== "";
     case "not_exists":    return negValue === "";
     // Unknown operator (author typo / not-yet-wired op) MUST fail closed here to
@@ -3006,6 +3116,11 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
     // matches every log). Fail closed: an unknown op never matches on either path.
     default:              return false;
   }
+}
+
+/** Test hook: one interpreted condition (the matcher for a never-compiled rule). */
+export function _evaluateConditionForTests(log: BatchLogEntry, cond: CompiledRule["conditions"][0], ruleTenantId?: string | null): boolean {
+  return evaluateCondition(log, cond, ruleTenantId);
 }
 
 /** Test hook: the interpreted matcher (threshold-window recount path), so gates
@@ -3024,7 +3139,13 @@ function evaluateRule(log: BatchLogEntry, rule: CompiledRule): boolean {
   // threshold recount hydrates the CHILD's rows, so this must agree with the
   // streaming check or an inherited threshold rule could never count to N.
   if (!ruleAppliesTo(rule, log.tenantId)) return false;
-  return rule.conditions.every(cond => evaluateCondition(log, cond));
+  // DET-07/08/10: the recount used to be a second implementation of the
+  // matcher and drifted from it — message+raw search surface, empty contains,
+  // reference-set tenant. A compiled rule now recounts with the SAME closure
+  // that fired the trigger, over the hydrated row; the interpreted path below
+  // remains only for a rule that was never compiled, and agrees with it.
+  if (rule.match) return rule.match(log, buildLowerCache(log));
+  return rule.conditions.every(cond => evaluateCondition(log, cond, rule.tenantId));
 }
 
 // Alert numbers are assigned by the alerts.alert_number SERIAL sequence in the
@@ -3041,8 +3162,52 @@ function evaluateRule(log: BatchLogEntry, rule: CompiledRule): boolean {
  * but never correlated: no alerts, no offenses, no SOAR. The drain now hands the
  * rows it moved (snake_case, as Postgres returns them) here.
  */
+// ── Detection obligations (OPS-16) ───────────────────────────────────────────
+// The ingest-queue drain deletes a row's correlation_outbox debt once
+// correlateDrainedRows resolves. processFlushBatch resolves after it has only
+// SCHEDULED the threshold checks and IOC alert writes it owes — they run
+// detached, and a failure was logged and forgotten — so a crash or a database
+// error in that interval lost the detection while the debt read as paid.
+// Inside runWithDetectionObligations every such write registers its promise
+// here; the call resolves only when all of them have settled and throws if any
+// failed or was deferred, so the outbox keeps the rows owed for the sweeper.
+interface DetectionObligations { pending: Array<Promise<void>>; failures: string[]; closed: boolean }
+const _detectionObligations = new AsyncLocalStorage<DetectionObligations>();
+
+function oweDetection(p: Promise<unknown>, what: string): void {
+  const sink = _detectionObligations.getStore();
+  // A timer created inside the run (the deferred-check redrive) carries the
+  // context with it; once the run has settled, nothing is waiting any more.
+  if (!sink || sink.closed) return;
+  sink.pending.push(p.then(() => undefined, (err: any) => { sink.failures.push(`${what}: ${err?.message ?? String(err)}`); }));
+}
+function oweDetectionFailure(what: string): void {
+  const sink = _detectionObligations.getStore();
+  if (sink && !sink.closed) sink.failures.push(what);
+}
+
+/** Run `fn`, then wait for every detection write it scheduled; throw if any did not persist. */
+export async function runWithDetectionObligations(fn: () => Promise<void>): Promise<void> {
+  const sink: DetectionObligations = { pending: [], failures: [], closed: false };
+  try {
+    await _detectionObligations.run(sink, fn);
+    // A settled obligation can schedule another (a trailing re-check), so the
+    // list may grow while it is awaited.
+    for (let i = 0; i < sink.pending.length; i++) await sink.pending[i];
+  } finally {
+    sink.closed = true;
+  }
+  if (sink.failures.length > 0) {
+    throw new Error(`${sink.failures.length} detection write(s) did not persist: ${sink.failures.slice(0, 3).join("; ")}`);
+  }
+}
+
 export async function correlateDrainedRows(rows: Array<Record<string, unknown>>): Promise<void> {
   if (!rows.length) return;
+  await runWithDetectionObligations(() => correlateDrainedRowsInner(rows));
+}
+
+async function correlateDrainedRowsInner(rows: Array<Record<string, unknown>>): Promise<void> {
   const camel = (k: string) => k.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
   const entries: BatchLogEntry[] = rows.map((r) => {
     const e: Record<string, unknown> = {};
@@ -3655,6 +3820,11 @@ function _releaseCheckSlot(): void {
   }
 }
 
+// The settle promise of each in-flight key's check task (OPS-16), so a caller
+// whose check was coalesced into it can wait for the trailing re-check that
+// covers its log.
+const _inFlightCheckDone = new Map<string, Promise<void>>();
+
 function scheduleThresholdCheck(key: string, rule: CompiledRule, log: BatchLogEntry): void {
   if (_inFlightChecks.has(key)) {
     // Coalesce: keep the LATEST-timestamp anchor (same rationale as the
@@ -3662,6 +3832,9 @@ function scheduleThresholdCheck(key: string, rule: CompiledRule, log: BatchLogEn
     const prev = _inFlightChecks.get(key);
     const tsOf = (l: BatchLogEntry) => new Date((l as any).timestamp ?? 0).getTime() || 0;
     if (!prev || tsOf(log) > tsOf(prev.log)) _inFlightChecks.set(key, { rule, log });
+    const running = _inFlightCheckDone.get(key);
+    if (running) oweDetection(running, `threshold check ${key} (coalesced)`);
+    else oweDetectionFailure(`threshold check ${key} coalesced into a check that cannot be awaited`);
     return;
   }
   const tenantId = log.tenantId || "";
@@ -3682,37 +3855,51 @@ function scheduleThresholdCheck(key: string, rule: CompiledRule, log: BatchLogEn
       _deferOrLose(key, tenantId, rule, log, _waitingTotal >= THRESHOLD_WAITERS_MAX
         ? `THRESHOLD_WAITERS_MAX (${THRESHOLD_WAITERS_MAX}) waiting keys reached`
         : `THRESHOLD_WAITERS_PER_TENANT_MAX (${THRESHOLD_WAITERS_PER_TENANT_MAX}) waiting keys reached for this tenant`);
+      // Deferred is not done: a drained row stays owed (OPS-16).
+      oweDetectionFailure(`threshold check ${key} deferred (no slot)`);
       return;
     }
   }
   _inFlightChecks.set(key, null); // in flight (or waiting), nothing pending
   // Admitted, so any obligation standing for this key is about to be discharged.
   _forgetDeferred(tenantId, key);
-  void (async () => {
+  // Resolves when this key's check task (with its trailing re-checks) has run;
+  // REJECTS when any run failed or the waiter aged out, so an obligation-aware
+  // caller (the queue drain, OPS-16) keeps its rows owed. Callers outside
+  // runWithDetectionObligations see exactly the previous fire-and-forget.
+  const done = (async () => {
     const granted = await admission;
     if (!granted) {
+      _inFlightCheckDone.delete(key);
       if (epoch !== _schedulerEpoch) return; // the scheduler was reset under us
       // Aged out at the front of the queue. The releaser already forgot the key
       // and returned the slot; the OBLIGATION is recorded here, where the rule
       // and the anchoring log are still in scope.
       _deferOrLose(key, tenantId, rule, log,
         `the waiter for this key exceeded THRESHOLD_WAITER_MAX_AGE_MS (${THRESHOLD_WAITER_MAX_AGE_MS} ms)`);
-      return;
+      throw new Error("deferred: waiter aged out before a slot was free");
     }
+    let firstError: unknown = null;
     try {
       let current: { rule: CompiledRule; log: BatchLogEntry } | null = { rule, log };
       while (current) {
-        await _thresholdRunner(current.rule, current.log).catch((err: any) =>
-          plog.error(` Threshold check failed: ${(err as any)?.message ?? String(err)}${(err as any)?.cause?.message ? ` — cause: ${(err as any).cause.message}` : ""}`, { stack: (err as any)?.stack })
-        );
+        await _thresholdRunner(current.rule, current.log).catch((err: any) => {
+          if (firstError === null) firstError = err;
+          plog.error(` Threshold check failed: ${(err as any)?.message ?? String(err)}${(err as any)?.cause?.message ? ` — cause: ${(err as any).cause.message}` : ""}`, { stack: (err as any)?.stack });
+        });
         current = _inFlightChecks.get(key) ?? null; // trailing re-check if events coalesced
         if (current) _inFlightChecks.set(key, null);
       }
     } finally {
       _inFlightChecks.delete(key);
+      _inFlightCheckDone.delete(key);
       _releaseCheckSlot();
     }
+    if (firstError !== null) throw firstError;
   })();
+  _inFlightCheckDone.set(key, done);
+  done.catch(() => { /* logged above; awaited only by obligation-aware callers */ });
+  oweDetection(done, `threshold check ${key}`);
 }
 
 /**
@@ -3815,6 +4002,7 @@ export function _resetThresholdSchedulerForTests(): void {
   _waitingTotal = 0;
   _activeChecks = 0;
   _inFlightChecks.clear();
+  _inFlightCheckDone.clear();
   _waiterDroppedTotal = 0;
   _waiterDroppedByTenant.clear();
   _lastWaiterDropWarnAt = 0;

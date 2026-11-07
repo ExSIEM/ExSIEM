@@ -31,6 +31,15 @@ name: Agent Add-ons (kernel-telemetry sidecars)
 #     re-proves release.yml's whole provenance rule from the API before the
 #     first byte is uploaded. tests/release-upload-authority.test.ts enumerates
 #     every release write path in .github/workflows and holds each to that rule.
+#
+# BUILT FROM THE RELEASED COMMIT (2.1402.0 audit, RG-02). Proving the target
+# release is legitimate says nothing about what is uploaded to it. release.yml
+# passes `release_sha`, the exact commit the tag points at; every build and the
+# packaging job check it out, each sidecar build records the commit it built,
+# packaging refuses a mixed set, the manifest's `generated` field names that
+# commit, and attach-to-release refuses to upload unless it equals the commit
+# the tag resolves to. Without it, a reusable workflow called from release.yml's
+# workflow_run path checked out the caller's github.sha — main's CURRENT head.
 
 on:
   push:
@@ -57,6 +66,10 @@ on:
         description: "Release tag to attach the signed add-on bundle to"
         required: true
         type: string
+      release_sha:
+        description: "The exact commit release_tag points at; every sidecar is built from it (RG-02)"
+        required: false
+        type: string
   # BUILD ONLY — deliberately no release_tag input (audit H-01).
   workflow_dispatch:
 
@@ -82,7 +95,21 @@ jobs:
       matrix:
         goarch: [amd64, arm64]
     steps:
+      # RG-02: the released commit when called by release.yml; checkout's own
+      # default (the event's commit) otherwise.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.release_sha }}
+      - name: Record the commit this sidecar is built from
+        env:
+          WANT_SHA: ${{ inputs.release_sha }}
+        run: |
+          set -euo pipefail
+          built="$(git rev-parse HEAD)"
+          if [ -n "${WANT_SHA:-}" ] && [ "$built" != "$WANT_SHA" ]; then
+            echo "::error::checked out $built but the release names $WANT_SHA"; exit 1
+          fi
+          printf '%s\n' "$built" > "agent-addons/ebpf-linux/built-sha-ebpf-linux-${{ matrix.goarch }}.txt"
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -121,7 +148,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: exsiem-ktel-ebpf-linux-${{ matrix.goarch }}
-          path: agent-addons/ebpf-linux/exsiem-ktel-ebpf-linux-${{ matrix.goarch }}
+          path: |
+            agent-addons/ebpf-linux/exsiem-ktel-ebpf-linux-${{ matrix.goarch }}
+            agent-addons/ebpf-linux/built-sha-ebpf-linux-${{ matrix.goarch }}.txt
           if-no-files-found: error
 
   # ── Windows ETW sidecar: portable unit tests + cross-compile from Linux ─────
@@ -134,6 +163,18 @@ jobs:
         goarch: [amd64, arm64]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.release_sha }}
+      - name: Record the commit this sidecar is built from
+        env:
+          WANT_SHA: ${{ inputs.release_sha }}
+        run: |
+          set -euo pipefail
+          built="$(git rev-parse HEAD)"
+          if [ -n "${WANT_SHA:-}" ] && [ "$built" != "$WANT_SHA" ]; then
+            echo "::error::checked out $built but the release names $WANT_SHA"; exit 1
+          fi
+          printf '%s\n' "$built" > "agent-addons/etw-windows/built-sha-etw-windows-${{ matrix.goarch }}.txt"
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -158,7 +199,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: exsiem-ktel-etw-windows-${{ matrix.goarch }}
-          path: agent-addons/etw-windows/exsiem-ktel-etw-windows-${{ matrix.goarch }}.exe
+          path: |
+            agent-addons/etw-windows/exsiem-ktel-etw-windows-${{ matrix.goarch }}.exe
+            agent-addons/etw-windows/built-sha-etw-windows-${{ matrix.goarch }}.txt
           if-no-files-found: error
 
   # ── Package + checksum + keyless-sign ──────────────────────────────────────
@@ -183,12 +226,38 @@ jobs:
     permissions:
       contents: read  # the release write lives in attach-to-release below
       id-token: write # cosign keyless (OIDC) signing
+    outputs:
+      built_sha: ${{ steps.built.outputs.sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.release_sha }}
       - name: Download all built sidecars
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: staging
+      - name: Every sidecar was built from the one commit being packaged (RG-02)
+        id: built
+        env:
+          WANT_SHA: ${{ inputs.release_sha }}
+          IS_CALL: ${{ inputs.release_tag != '' && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          BUILT_SHA="$(git rev-parse HEAD)"
+          if [ "$IS_CALL" = "true" ] && [ -z "${WANT_SHA:-}" ]; then
+            echo "::error::called with release_tag but no release_sha — a release asset must be built from the exact commit its tag names"; exit 1
+          fi
+          if [ -n "${WANT_SHA:-}" ] && [ "$BUILT_SHA" != "$WANT_SHA" ]; then
+            echo "::error::packaging checked out $BUILT_SHA but the release names $WANT_SHA"; exit 1
+          fi
+          mapfile -t records < <(find staging -type f -name 'built-sha-*.txt' | sort)
+          [ "${#records[@]}" -eq 4 ] || { echo "::error::expected 4 built-sha records (2 add-ons x 2 arches), found ${#records[@]}"; exit 1; }
+          for r in "${records[@]}"; do
+            got="$(tr -d '[:space:]' < "$r")"
+            [ "$got" = "$BUILT_SHA" ] || { echo "::error::$(basename "$r") says $got, not $BUILT_SHA — refusing to package sidecars built from different commits"; exit 1; }
+          done
+          echo "sha=$BUILT_SHA" >> "$GITHUB_OUTPUT"
+          echo "All sidecars built from $BUILT_SHA"
       - name: Flatten + checksum
         id: pkg
         run: |
@@ -199,12 +268,16 @@ jobs:
           echo "--- artifacts ---"; ls -la; echo "--- SHA256SUMS ---"; cat SHA256SUMS
       - name: Build signed-distribution manifest
         working-directory: dist
+        env:
+          # The commit the sidecars were built from (checked above), not the
+          # caller's GITHUB_SHA — the two differ on release.yml's automatic path.
+          BUILT_SHA: ${{ steps.built.outputs.sha }}
         run: |
           VERSION="$(node -p "require('../package.json').version" 2>/dev/null || echo unknown)"
           {
             echo '{'
             echo "  \"platformVersion\": \"${VERSION}\","
-            echo "  \"generated\": \"${GITHUB_SHA}\","
+            echo "  \"generated\": \"${BUILT_SHA}\","
             echo '  "addons": ['
             first=1
             for f in exsiem-ktel-*; do
@@ -272,6 +345,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+          BUILT_SHA: ${{ needs.package-and-sign.outputs.built_sha }}
         run: |
           set -euo pipefail
           # ── The release.yml provenance rule, re-proved at the write boundary ──
@@ -299,6 +373,19 @@ jobs:
           [ -n "$TAG_SHA" ] && [ "$TAG_SHA" != "null" ] || { echo "::error::could not resolve $RELEASE_TAG to a commit"; exit 1; }
           echo "$RELEASE_TAG → $TAG_SHA"
 
+          # (1b) What THIS run built is that commit (2.1402.0 audit, RG-02).
+          #      Everything below proves the DESTINATION is a legitimate
+          #      release; this is the one check that binds the ARTIFACT to it.
+          #      A reusable workflow runs in its caller's context, and a
+          #      workflow_run caller's github.sha is main's current head — so
+          #      without it, assets built from a later commit B were uploaded
+          #      under the tag for A with every proof below still green.
+          if [ -z "${BUILT_SHA:-}" ] || [ "$BUILT_SHA" != "$TAG_SHA" ]; then
+            echo "::error::this run built ${BUILT_SHA:-<unrecorded>} but $RELEASE_TAG points at $TAG_SHA — refusing to attach assets built from a different commit"
+            exit 1
+          fi
+          echo "built commit $BUILT_SHA is the tagged commit"
+
           # (2) That commit is on the DEFAULT BRANCH. `compare` answers `identical`
           #     or `behind` for an ancestor of the branch head, and `ahead`/
           #     `diverged` for a commit that lives only on some other ref — which
@@ -318,7 +405,10 @@ jobs:
           #     platform-gates.yml is in this list because the Windows agent and
           #     installer behaviour it proves cannot be established on Linux
           #     (audit M-11) — and this job is publishing exactly that package.
-          for wf in ci.yml platform-gates.yml; do
+          #     security-scan.yml and fresh-db-smoke.yml are release gates too
+          #     since the 2.1402.0 audit (RG-08), required by the ruleset and
+          #     proved by release.yml; the write boundary asks the same set.
+          for wf in ci.yml platform-gates.yml security-scan.yml fresh-db-smoke.yml; do
             count="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?head_sha=$TAG_SHA&status=success&event=push&per_page=1" --jq '.total_count')"
             echo "Successful push-triggered $wf runs for $TAG_SHA: ${count:-0}"
             if [ "${count:-0}" -lt 1 ]; then

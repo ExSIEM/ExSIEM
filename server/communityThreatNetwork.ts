@@ -512,11 +512,10 @@ async function ensureTablesOnce(): Promise<void> {
       )
     `);
 
-    // Index for fast lookups
-    await tx.execute(sql`
-      CREATE INDEX IF NOT EXISTS idx_community_shares_tenant
-        ON community_shares (tenant_id)
-    `);
+    // Index for fast lookups. No (tenant_id)-only index: it is a prefix of
+    // idx_community_shares_received below, and EXPLAIN showed the planner using
+    // the wider one for every tenant-scoped statement even with both present
+    // (EXSIEM-110-R08; migrations/0044 drops it on existing installs).
     await tx.execute(sql`
       CREATE INDEX IF NOT EXISTS idx_community_shares_hash
         ON community_shares (ioc_value_hash)

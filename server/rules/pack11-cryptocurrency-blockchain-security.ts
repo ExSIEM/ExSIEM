@@ -1740,7 +1740,9 @@ export const RULES_PACK11: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. The API name alone is the finding, and an EDR writes 'injection via QueueUserAPC' — the rule required QueueUserAPC first.
-      { field: "message", operator: "regex", value: "(?i)(QueueUserAPC|NtQueueApcThread|early[\\s_-]?bird[^\\n]{0,30}APC|APC[^\\n]{0,30}inject|inject[^\\n]{0,40}\\bAPC\\b)" },
+      // DET-18: QueueUserAPC is ordinary async-completion plumbing inside one process. The API name now
+      // counts only aimed at another process (into/target/remote) or beside an injection verdict.
+      { field: "message", operator: "regex", value: "(?i)((?:QueueUserAPC|NtQueueApcThread(?:Ex)?)[^\\n]{0,80}(?:\\binto\\b|inject|target(?:ed)?[\\s_]process|remote[\\s_](?:thread|process))|inject[^\\n]{0,40}(?:QueueUserAPC|NtQueueApcThread)|early[\\s_-]?bird[^\\n]{0,30}APC|APC[^\\n]{0,30}inject|inject[^\\n]{0,40}\\bAPC\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1886,7 +1888,10 @@ export const RULES_PACK11: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. auditd states the watched path and the key the administrator named. A private key being READ is the finding; the rule wanted the words `copy unauthorised`.
+      // DET-21: the SSH client reading the user's own key IS an approved login. A read whose kernel-reported
+      // exe is ssh / ssh-agent / ssh-add / ssh-keygen / sshd is excluded; any other reader still alerts.
       { field: "message", operator: "regex", value: "(?i)(key[\\s:=\\\"]{1,4}[\\\"']?ssh_key_read|name[\\s:=\\\"]{1,4}[^\\n]{0,3}/[^\\n]{0,60}/\\.ssh/id_(?:rsa|ecdsa|ed25519)\\b|\\.ssh/id_(?:rsa|ecdsa|ed25519)[^\\n]{0,60}(?:exfil|steal|copi|copy|upload)|(?:cat|cp|scp|base64|tar|curl)[^\\n]{0,40}\\.ssh/id_(?:rsa|ecdsa|ed25519)\\b|ssh[^\\n]{0,20}private[^\\n]{0,20}key[^\\n]{0,20}(?:theft|steal|exfil))" },
+      { field: "message", operator: "not_regex", value: "(?i)\\bexe[\\s:=]{1,3}\\\"?/usr/(?:local/)?s?bin/(?:ssh|ssh-agent|ssh-add|ssh-keygen|sshd)\\\"?(?:[\\s;,]|$)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

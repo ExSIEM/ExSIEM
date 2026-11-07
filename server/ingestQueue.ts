@@ -27,7 +27,7 @@
  * #StumpIndustriesLLC;)
  */
 
-import { clampEventTimestamp } from "./batchLogWriter";
+import { clampEventTimestamp, stripNulFromRow } from "./batchLogWriter";
 import { copyPool } from "./db";
 import { createChildLogger } from "./logger";
 
@@ -141,6 +141,11 @@ export interface IngestQueueRow {
 export async function enqueueToIngestQueue(rows: IngestQueueRow[]): Promise<{ enqueued: number }> {
   if (rows.length === 0) return { enqueued: 0 };
   if (!_tableReady) await ensureIngestQueueTable();
+  // The writer's NUL sanitation, applied here too (audit 110 ING-16): this path
+  // bypasses batchLogWriter.normalize(), and one NUL in a message, an IOC or a
+  // payload (key or value, at any depth) makes Postgres refuse the WHOLE
+  // insert — with no dead-letter tier here, a permanently failing batch.
+  for (const r of rows) stripNulFromRow(r as any);
 
   const ids          = rows.map(r => r.id ?? null);
   const timestamps   = rows.map(r => {

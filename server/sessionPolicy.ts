@@ -108,6 +108,12 @@ if (typeof process !== "undefined" && process.on) {
   });
 }
 
+/** Test hook: serve `policy` for `tenantId` as if it had just been read from the
+ *  store (lets the auth/stream gates be exercised without a database). */
+export function _primeSessionPolicyForTest(tenantId: string, policy: Partial<SessionPolicy>): void {
+  cache.set(tenantId, { policy: clampPolicy(policy), loadedAt: Date.now() });
+}
+
 /** Test hook: forget everything, including the stale-fallback map. */
 export function _resetSessionPolicyState(): void {
   cache.clear();

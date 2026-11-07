@@ -56,6 +56,14 @@ const retentionPolicies = {
   } as LogConfig
 };
 
+/** The log types this manager knows; a request may name only these. */
+export const LOG_TYPES = ['application', 'error', 'audit', 'security', 'performance'] as const;
+function assertKnownLogType(logType: unknown): void {
+  if (typeof logType !== 'string' || !(LOG_TYPES as readonly string[]).includes(logType)) {
+    throw new Error(`Unknown log type: ${String(logType).slice(0, 40)} (expected one of ${LOG_TYPES.join(', ')})`);
+  }
+}
+
 export class LogManager {
   private logsDir: string;
   private config: LogConfig;
@@ -184,6 +192,7 @@ export class LogManager {
     const deletedFiles: string[] = [];
     let freedSpace = 0;
 
+    if (logType) assertKnownLogType(logType);
     const logTypes = logType ? [logType] : ['application', 'error', 'audit', 'security', 'performance'];
 
     for (const type of logTypes) {
@@ -297,6 +306,7 @@ export class LogManager {
     const corrupted: string[] = [];
     let valid = 0;
 
+    if (logType) assertKnownLogType(logType);
     const logTypes = logType ? [logType] : ['audit', 'security']; // Focus on critical logs
 
     for (const type of logTypes) {
@@ -408,8 +418,13 @@ export class LogManager {
   private async getLogFiles(pattern: string): Promise<string[]> {
     try {
       const files = await fs.readdir(this.logsDir);
-      // pattern is e.g. "ExSIEM-*.log*" — convert glob wildcards to regex
-      const regexStr = pattern.replace(/\./g, '\\.').replace(/\*/g, '.*');
+      // pattern is e.g. "ExSIEM-*.log*" — convert glob wildcards to regex.
+      // Every other regex metacharacter is escaped: the prefix can carry a
+      // caller-supplied log type, and it used to reach new RegExp() with only
+      // `.` escaped — so `(.*)*(.*)*…` from a request body was compiled and run
+      // against every file name in the log directory (Semgrep
+      // detect-non-literal-regexp; docs/SEMGREP_TRIAGE.md).
+      const regexStr = pattern.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
       const regex = new RegExp(`^${regexStr}$`);
       return files.filter(file => regex.test(file)).sort();
     } catch (error) {

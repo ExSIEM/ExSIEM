@@ -205,3 +205,45 @@ overrides:
   fast-xml-parser: 5.10.1
   strnum: 2.4.1
   fast-xml-builder: 1.3.0
+  # ── Advisory pins, round 3 of Assessment 110 (2026-11-05) ─────────────────
+  # Each mirrors package.json "overrides" for npm (the nested esbuild entry is
+  # `"@esbuild-kit/core-utils": {"esbuild": …}` there). Every target clears the
+  # seven-day window above on the day it was adopted, and
+  # tests/fixed-advisories-stay-fixed.test.ts reads BOTH lockfiles to prove no
+  # copy inside a fixed advisory's range comes back.
+  #
+  # Why plain names and not version-range selectors ("glob@>=9 <14.0.2"): each
+  # package below has exactly one copy in the graph today, and npm does not apply
+  # a range-keyed override stably — tools/regenerate-npm-lock.mjs moved glob to
+  # 14.0.3 on one run and re-nested 13.0.6 under test-exclude on the next, once
+  # the resolved 14.0.3 no longer matched its own key. A plain name is stable in
+  # both managers. If a dependency ever needs another major of one of these, the
+  # gate's both-lockfile check is where that shows up.
+  #
+  # GHSA-67mh-4wv8-2f99 (moderate, PRODUCTION): esbuild <= 0.24.2 lets any page
+  # read the dev server's responses. drizzle-kit (a production dependency — the
+  # installer's schema push goes through tools/db-push.cjs > drizzle-kit) reaches
+  # esbuild 0.18.20 through @esbuild-kit/esm-loader > @esbuild-kit/core-utils,
+  # which asks for ~0.18.20 and only ever calls transform/transformSync — no
+  # serve(). drizzle-kit 0.31 declares esm-loader but its bin never loads it.
+  # 0.25.12 is the esbuild the build already uses, so this adds no new version.
+  "@esbuild-kit/core-utils>esbuild": ^0.25.12
+  # GHSA-6j4f-fj2g-mc7p / GHSA-qhr7-859c-m2p7 (high), GHSA-q2hr-2g5m-vwhr
+  # (moderate): brace-expansion 4.x–5.0.11 expansion blow-ups. 5.0.12 (2026-09-14).
+  brace-expansion: ^5.0.12
+  # GHSA-g3hv-75wg-m249 (moderate): minimatch 7.0.0–11.0.0 backtracking matcher.
+  # The fix is the v11 matcher, which upstream says will not be backported, so
+  # this crosses a major for eslint, typescript-eslint and c8's test-exclude —
+  # all dev-only, all use only minimatch()/new Minimatch() (no makeRe, which v11
+  # dropped). 11.0.3 (2026-10-28); 11.0.4 is inside the window.
+  minimatch: ^11.0.3
+  # GHSA-3g3m-2fjr-6pw4 (moderate): glob 9.0.0–14.0.1, via c8 > test-exclude.
+  # 14.0.3 (2026-10-28) is the glob that asks for minimatch ^11.
+  glob: ^14.0.3
+  # GHSA-68fv-2mgg-jv7q (high): source-map-js 1.0.0–1.2.1, via postcss and
+  # @tailwindcss/node (build time). 1.2.2 (2026-09-30).
+  source-map-js: ^1.2.2
+  # GHSA-rj75-hqrm-r3gf (moderate): postcss-selector-parser < 6.1.5, via
+  # tailwindcss 3 and @tailwindcss/typography (which pins exactly 6.0.10).
+  # 6.1.5 (2026-10-19) — same major.
+  postcss-selector-parser: ^6.1.5

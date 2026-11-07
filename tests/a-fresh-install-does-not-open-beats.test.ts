@@ -119,7 +119,7 @@ ok(!/^\s*ufw allow 5044\/tcp\s*>\/dev\/null\s*$/m.test(installSh), "no unconditi
 ok(/print_warning "Beats 5044 is open too \(--enable-beats\)/.test(installSh), "with the flag, the firewall step warns about the open listener the way it does for syslog");
 const uninstallSh = read("uninstall.sh");
 const replay = uninstallSh.match(/while IFS= read -r _rule; do[\s\S]*?done < "\$_marker"/)?.[0] ?? "";
-ok(/5044\/tcp\)[\s\S]*?ufw delete allow 5044\/tcp/.test(replay), "uninstall.sh closes a recorded 5044/tcp when it replays the installer's marker (paired lifecycle: what --enable-beats opened, uninstall closes)");
+ok(/5044\/tcp\)[\s\S]*?(ufw delete allow|_ufw_delete) 5044\/tcp/.test(replay) && /_ufw_delete\(\) \{[\s\S]*?ufw delete allow "\$@"/.test(uninstallSh), "uninstall.sh closes a recorded 5044/tcp when it replays the installer's marker (paired lifecycle: what --enable-beats opened, uninstall closes)");
 const fixedList = uninstallSh.match(/local -a exsiem_only_rules=\(([\s\S]*?)\)/)?.[1] ?? "";
 ok(fixedList.includes("5514/udp") && !fixedList.includes("5044"), "…and only from the record: 5044 is Logstash's port too, so the fixed list of ExSIEM-only rules never guesses it");
 ok((installSh.match(/beats_summary_line "\$ip"/g) ?? []).length === 3, "all three install summaries carry the Beats line (ingest node, standalone/manager, first steps)");

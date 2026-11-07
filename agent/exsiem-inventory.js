@@ -775,8 +775,62 @@ function flatpakInstallations(systemDir = FLATPAK_SYSTEM_DIR, homeParents = HOME
 }
 
 const XML_ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
-const decodeXml = (s) => String(s).replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (all, e) => (
-  e[0] === "#" ? String.fromCodePoint(e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)) : XML_ENTITIES[e.toLowerCase()] || all));
+
+/** A malformed AppStream document: the app's version is not known, and the inventory says so (complete:false). */
+class AppStreamError extends Error {}
+
+/** A character XML 1.0 allows (the Char production): a numeric reference to anything else is malformed, not a character. */
+const isXmlChar = (cp) => cp === 0x9 || cp === 0xA || cp === 0xD || (cp >= 0x20 && cp <= 0xD7FF)
+  || (cp >= 0xE000 && cp <= 0xFFFD) || (cp >= 0x10000 && cp <= 0x10FFFF);
+
+const decodeXml = (s) => String(s).replace(/&(#x[0-9a-f]{1,8}|#\d{1,10}|amp|lt|gt|quot|apos);/gi, (all, e) => {
+  if (e[0] !== "#") return XML_ENTITIES[e.toLowerCase()] || all;
+  const cp = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+  if (!isXmlChar(cp)) throw new AppStreamError(`character reference ${all} is not an XML character`);
+  return String.fromCodePoint(cp);
+});
+
+// Bounds on one document, beside APPSTREAM_MAX_BYTES: a real per-app AppStream
+// file holds one component (a composed catalogue a few hundred), a few levels deep.
+const APPSTREAM_MAX_COMPONENTS = 4096;
+const APPSTREAM_MAX_DEPTH = 64;
+// Tags read per document. A real per-app file has a few hundred; this bounds
+// the pass to tens of milliseconds whatever the 4 MiB holds.
+const APPSTREAM_MAX_TAGS = 50000;
+// Elements whose <id> names ANOTHER component, never the one they sit in.
+const APPSTREAM_FOREIGN_ID = new Set(["provides", "requires", "recommends", "suggests", "supports", "extends", "replaces"]);
+const XML_NAME_END = /[\s/>]/;
+
+/** One start/end tag at `lt` (the '<'): {end, name, closing, selfClosing, attrs}. One pass, quote-aware; no backtracking. */
+function readXmlTag(xml, lt) {
+  let i = lt + 1;
+  const closing = xml[i] === "/";
+  if (closing) i++;
+  const nameStart = i;
+  while (i < xml.length && !XML_NAME_END.test(xml[i])) i++;
+  const name = xml.slice(nameStart, i);
+  const attrs = {};
+  for (;;) {
+    while (i < xml.length && /\s/.test(xml[i])) i++;
+    if (i >= xml.length) throw new AppStreamError(`<${name}> is never closed`);
+    if (xml[i] === ">") return { end: i + 1, name, closing, selfClosing: false, attrs };
+    if (xml[i] === "/" && xml[i + 1] === ">") return { end: i + 2, name, closing, selfClosing: true, attrs };
+    const keyStart = i;
+    while (i < xml.length && !/[\s=/>]/.test(xml[i])) i++;
+    const key = xml.slice(keyStart, i);
+    if (!key) throw new AppStreamError(`a malformed attribute in <${name}>`);
+    while (i < xml.length && /\s/.test(xml[i])) i++;
+    if (xml[i] !== "=") { attrs[key] = ""; continue; }
+    i++;
+    while (i < xml.length && /\s/.test(xml[i])) i++;
+    const q = xml[i];
+    if (q !== '"' && q !== "'") throw new AppStreamError(`an unquoted attribute in <${name}>`);
+    const close = xml.indexOf(q, i + 1);
+    if (close < 0) throw new AppStreamError(`an unterminated attribute in <${name}>`);
+    attrs[key] = xml.slice(i + 1, close);
+    i = close + 1;
+  }
+}
 
 /**
  * An AppStream document's version for one application, chosen the way
@@ -784,26 +838,86 @@ const decodeXml = (s) => String(s).replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|ap
  * component whose own <id> is the app's (or "<id>.desktop", the legacy form),
  * and of its releases the one with the newest timestamp or date. A release
  * with neither is not chosen; no such release is no version. Pure.
+ *
+ * One forward pass over the document — every '<' is visited once and every
+ * tag is read once — so the time it takes grows with the file's length and
+ * nothing else. (It used to match whole components with a lazy regex, which
+ * re-scanned the rest of the file from every unclosed "<component>": 176 KB of
+ * them held the agent's event loop for seconds.) A document that is not
+ * well-formed enough to read — an unclosed tag, a character reference to no
+ * character, more components or nesting than any real file has — throws
+ * AppStreamError; readFlatpakVersion reports that app's version as unknown.
  */
 function appstreamVersion(xml, appId) {
-  for (const component of String(xml || "").match(/<component\b[^>]*>[\s\S]*?<\/component>/g) || []) {
-    // <id> also appears inside <provides>, <requires>, <extends> …; only the component's own counts.
-    const own = component.replace(/<(provides|requires|recommends|suggests|supports|extends|replaces)\b[^>]*>[\s\S]*?<\/\1>/g, "");
-    const id = own.match(/<id\b[^>]*>([^<]*)<\/id>/);
-    const cid = id ? decodeXml(id[1]).trim() : "";
-    if (cid !== appId && cid !== `${appId}.desktop`) continue;
-    let best = null;
-    let bestTs = 0;
-    for (const tag of component.matchAll(/<release\b([^>]*?)\/?>/g)) {
-      const attrs = {};
-      for (const a of tag[1].matchAll(/([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) attrs[a[1]] = decodeXml(a[2] !== undefined ? a[2] : a[3]);
-      if (!attrs.version) continue;
-      const ts = attrs.timestamp ? Number(attrs.timestamp) : attrs.date ? Date.parse(attrs.date) / 1000 : 0;
-      if (Number.isFinite(ts) && ts > bestTs) { bestTs = ts; best = attrs.version.trim(); }
+  xml = String(xml || "");
+  const stack = [];
+  let components = 0;
+  let tags = 0;
+  let comp = null; // { depth, foreign, id, idText, inId, best, bestTs }
+  let pos = 0;
+  for (;;) {
+    const lt = xml.indexOf("<", pos);
+    if (comp && comp.inId) comp.idText += xml.slice(pos, lt < 0 ? xml.length : lt);
+    if (lt < 0) return null; // the end, without the app's component closed
+    if (xml.startsWith("<!--", lt)) {
+      const end = xml.indexOf("-->", lt + 4);
+      if (end < 0) throw new AppStreamError("an unterminated comment");
+      pos = end + 3; continue;
     }
-    return best || null;
+    if (xml.startsWith("<![CDATA[", lt)) {
+      const end = xml.indexOf("]]>", lt + 9);
+      if (end < 0) throw new AppStreamError("an unterminated CDATA section");
+      if (comp && comp.inId) comp.idText += xml.slice(lt + 9, end).replace(/&/g, "&amp;");
+      pos = end + 3; continue;
+    }
+    if (xml[lt + 1] === "?" || xml[lt + 1] === "!") {
+      const end = xml.indexOf(">", lt + 2);
+      if (end < 0) throw new AppStreamError("an unterminated declaration");
+      pos = end + 1; continue;
+    }
+    if (++tags > APPSTREAM_MAX_TAGS) throw new AppStreamError(`more than ${APPSTREAM_MAX_TAGS} tags`);
+    const tag = readXmlTag(xml, lt);
+    pos = tag.end;
+    if (tag.closing) {
+      // Close back to the matching open element (a stray close is ignored, as the old matcher did).
+      const at = stack.lastIndexOf(tag.name);
+      if (at < 0) continue;
+      stack.length = at;
+      if (comp) {
+        if (comp.inId && tag.name === "id") { comp.inId = false; if (comp.id === null) comp.id = decodeXml(comp.idText).trim(); }
+        if (comp.foreign > stack.length) comp.foreign = 0;
+        if (stack.length <= comp.depth) {
+          const done = comp; comp = null;
+          if (done.id === appId || done.id === `${appId}.desktop`) return done.best || null;
+        }
+      }
+      continue;
+    }
+    if (tag.name === "component") {
+      if (++components > APPSTREAM_MAX_COMPONENTS) throw new AppStreamError(`more than ${APPSTREAM_MAX_COMPONENTS} components`);
+      // A component inside a component (not AppStream) restarts the search at the inner one.
+      if (!tag.selfClosing) comp = { depth: stack.length, foreign: 0, id: null, idText: "", inId: false, best: null, bestTs: 0 };
+    } else if (comp) {
+      if (tag.name === "release") {
+        const a = tag.attrs;
+        const version = a.version !== undefined ? decodeXml(a.version) : "";
+        if (version) {
+          const ts = a.timestamp !== undefined ? Number(decodeXml(a.timestamp)) : a.date !== undefined ? Date.parse(decodeXml(a.date)) / 1000 : 0;
+          if (Number.isFinite(ts) && ts > comp.bestTs) { comp.bestTs = ts; comp.best = version.trim(); }
+        }
+      } else if (tag.name === "id" && !tag.selfClosing && !comp.foreign && comp.id === null) {
+        comp.inId = true; comp.idText = "";
+      } else if (APPSTREAM_FOREIGN_ID.has(tag.name) && !tag.selfClosing && !comp.foreign) {
+        comp.foreign = stack.length + 1;
+      } else if (comp.inId) {
+        comp.inId = false; // <id> holding markup is not an id
+      }
+    }
+    if (!tag.selfClosing) {
+      if (stack.length >= APPSTREAM_MAX_DEPTH) throw new AppStreamError(`elements nested more than ${APPSTREAM_MAX_DEPTH} deep`);
+      stack.push(tag.name);
+    }
   }
-  return null;
 }
 
 /**
@@ -832,7 +946,11 @@ function readFlatpakVersion(deployDir, appId) {
       if (isAbsent(e)) continue;
       return { version: null, complete: false };
     }
-    const version = appstreamVersion(xml, appId);
+    let version;
+    try { version = appstreamVersion(xml, appId); } catch {
+      // A document that cannot be read (AppStreamError) is a version not known — said, never guessed.
+      return { version: null, complete: false };
+    }
     if (version) return { version, complete: true };
   }
   return { version: null, complete: true };
@@ -1189,7 +1307,8 @@ function collectDependencies(opts) {
   try {
     return deps.collectDependencies(opts || {});
   } catch (e) {
-    return { dependencies: [], truncated: false, stats: { error: e && e.message ? e.message : String(e) }, warnings: [String(e && e.message ? e.message : e)] };
+    // A walk that threw finished nothing: truncated, so nothing reads as removed or fixed.
+    return { dependencies: [], truncated: true, incompleteEcosystems: [], stats: { error: e && e.message ? e.message : String(e) }, warnings: [String(e && e.message ? e.message : e)], lockfiles: [] };
   }
 }
 
@@ -1288,6 +1407,8 @@ module.exports = {
   readSnaps,
   flatpakInstallations,
   appstreamVersion,
+  AppStreamError,
+  APPSTREAM_LIMITS: { maxComponents: APPSTREAM_MAX_COMPONENTS, maxDepth: APPSTREAM_MAX_DEPTH, maxTags: APPSTREAM_MAX_TAGS },
   readFlatpakVersion,
   readFlatpaks,
   collectLinuxAppPackages,

@@ -163,7 +163,8 @@ async function main() {
       "FS-006: model-generated ExQL is augmented with the analyst's explicit dates");
     ok(/after \$\{filters\.startDate\}/.test(perform) && /before \$\{filters\.endDate\}/.test(perform),
       "FS-006: canonical after/before bounds are appended");
-    ok(/replace\(\/\\blast\\s\+\\d\+\\s\*\\w\+\\b\/gi/.test(perform),
+    // Q22 (Assessment 110): every model-emitted bound goes (withoutTimeTokens), not only `last N`.
+    ok(/exqlQuery = withoutTimeTokens\(exqlQuery\);/.test(perform),
       "FS-006: a conflicting model-emitted relative window is stripped first");
     ok(/effectiveFilters:\s*\{/.test(perform),
       "FS-002: the zero-result probe receives the analyst's explicit facets");

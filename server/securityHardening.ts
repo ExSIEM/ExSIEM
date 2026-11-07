@@ -34,6 +34,22 @@ const log = createChildLogger("security-middleware");
 
 // ── Security Headers ─────────────────────────────────────────────────────────
 
+/** Request headers that select which tenant(s) an /api response describes. */
+export const TENANT_VARY_HEADERS = ["X-Selected-Tenant", "X-Tenant-Scope"] as const;
+
+/** Merge fields into the Vary header without clobbering what is already there. */
+export function appendVary(res: Response, fields: readonly string[]): void {
+  const current = res.getHeader("Vary");
+  const existing = (Array.isArray(current) ? current.join(",") : current == null ? "" : String(current))
+    .split(",").map((f) => f.trim()).filter(Boolean);
+  if (existing.includes("*")) return;
+  const seen = new Set(existing.map((f) => f.toLowerCase()));
+  for (const f of fields) {
+    if (!seen.has(f.toLowerCase())) { existing.push(f); seen.add(f.toLowerCase()); }
+  }
+  res.setHeader("Vary", existing.join(", "));
+}
+
 export function securityHeaders(req: Request, res: Response, next: NextFunction): void {
   // The superadmin tenant scope travels in a REQUEST HEADER (X-Selected-Tenant),
   // not in the URL, and many /api responses are Cache-Control: private, max-age=N.
@@ -44,8 +60,14 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
   // minute. The React Query cache is already cleared on switch; this closes the
   // layer underneath it. Applied centrally so every current and future cacheable
   // route is covered rather than each res.set('Cache-Control') site.
+  //
+  // X-Tenant-Scope (the aggregated parent+descendant view, server/tenantScope.ts)
+  // is a second request header that changes the body of the same URL — the
+  // dashboard KPIs are private, max-age=30 in both home and aggregated mode —
+  // so it must be a cache key too (AC-06). appendVary keeps any Vary another
+  // layer (cors → Origin, compression → Accept-Encoding) has already set.
   if (req.path.startsWith("/api")) {
-    res.setHeader("Vary", "X-Selected-Tenant");
+    appendVary(res, TENANT_VARY_HEADERS);
   }
   // Prevent clickjacking + comprehensive CSP restrictions
   res.setHeader("X-Frame-Options", "DENY");
@@ -86,7 +108,7 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
 
 // ── Prototype Pollution Prevention ───────────────────────────────────────────
 
-function sanitizeObject(obj: any, depth = 0): any {
+export function sanitizeObject(obj: any, depth = 0): any {
   if (depth > 10) return obj; // Prevent infinite recursion
   if (obj === null || obj === undefined) return obj;
   if (typeof obj !== "object") return obj;

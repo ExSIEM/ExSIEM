@@ -80,7 +80,8 @@ writeFileSync(fixture, [
   ["network",   "n3", "exsiem-victim_default", "exsiem-victim", "/srv/unrelated",            "/srv/unrelated/docker-compose.yml",            NONE],
 ].map((r) => r.join(T)).join("\n") + "\n");
 
-// The fake docker: records "$*" per call, answers ls/inspect from the fixture,
+// The fake docker: records "$*" per call, answers ls/inspect from the fixture
+// (inspect output joined by \x1f, the separator uninstall.sh's -f templates ask for — INS-26),
 // succeeds silently on stop/rm. It keys on the label filter and the -f format
 // the uninstaller passes; the Go templates themselves are not interpreted.
 writeFileSync(join(shimDir, "docker"), `#!/usr/bin/env bash
@@ -97,20 +98,20 @@ case "$1" in
     elif [[ "$*" == *"name=exsiem"* ]]; then named container | awk -F'\\t' '{print $2}'; fi ;;
   inspect)
     shift; [[ "$1" == "-f" ]] && shift 2
-    for id in "$@"; do rows container | awk -F'\\t' -v i="$id" '$2==i{printf "%s\\t/%s\\t%s\\t%s\\t%s\\t%s\\n",$2,$3,$4,$5,$6,$7}'; done ;;
+    for id in "$@"; do rows container | awk -F'\\t' -v i="$id" '$2==i{printf "%s\\037/%s\\037%s\\037%s\\037%s\\037%s\\n",$2,$3,$4,$5,$6,$7}'; done ;;
   volume)
     case "$2" in
       ls) if [[ "$*" == *"label=com.docker.compose.project"* ]]; then labelled volume | awk -F'\\t' '{print $3}'
           elif [[ "$*" == *"name=exsiem"* ]]; then named volume | awk -F'\\t' '{print $3}'; fi ;;
       inspect) shift 2; [[ "$1" == "-f" ]] && shift 2
-          for n in "$@"; do rows volume | awk -F'\\t' -v i="$n" '$3==i{printf "%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n",$3,$3,$4,$5,$6,$7}'; done ;;
+          for n in "$@"; do rows volume | awk -F'\\t' -v i="$n" '$3==i{printf "%s\\037%s\\037%s\\037%s\\037%s\\037%s\\n",$3,$3,$4,$5,$6,$7}'; done ;;
       rm) exit 0 ;;
     esac ;;
   network)
     case "$2" in
       ls) [[ "$*" == *"label="* ]] && labelled network | awk -F'\\t' '{print $2}' ;;
       inspect) shift 2; [[ "$1" == "-f" ]] && shift 2
-          for id in "$@"; do rows network | awk -F'\\t' -v i="$id" '$2==i{printf "%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n",$2,$3,$4,$5,$6,$7}'; done ;;
+          for id in "$@"; do rows network | awk -F'\\t' -v i="$id" '$2==i{printf "%s\\037%s\\037%s\\037%s\\037%s\\037%s\\n",$2,$3,$4,$5,$6,$7}'; done ;;
       rm) exit 0 ;;
     esac ;;
   stop|rm) exit 0 ;;

@@ -1504,7 +1504,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 95. Correlation-rule regex eval must cap input length (ReDoS on ingest) ─────
 {
   const rp = stripComments(read("server/realtimePipeline.ts"));
-  ok(/regexTest\(cond\.regex, fieldValue\.length > 4096 \? fieldValue\.slice\(0, 4096\)/.test(rp),
+  ok(/regexTest\(cond\.regex, (?:fieldValue|subject)\.length > 4096 \? (?:fieldValue|subject)\.slice\(0, 4096\)/.test(rp),
     "realtimePipeline.ts: rule regex eval must cap the field value to 4 KB (backstop for patterns the prefilter can't analyse)");
   // The cap ALONE is not sufficient — unanchored degree-2 shapes are O(n³), so even a
   // 4 KB input costs ~11 s. Both eval paths must go through the required-literal
@@ -1743,7 +1743,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // isActive check and the tenant re-derivation. A suspended/re-tenanted SSO user
   // could open a socket streaming the (stale) tenant feed until the ~5-min
   // revalidation sweep. Both connect branches must re-derive active-status + tenant.
-  ok(/else if \(userId\) \{[\s\S]{0,600}?storage\.getUser\(userId\)[\s\S]{0,400}?isActive === false/.test(ws),
+  // (AC-04 merged the native and SSO connect branches into one path that resolves
+  // every login type through sessionUserId and re-derives from the DB.)
+  ok(/let userId = sessionUserId\(sessionData\);[\s\S]{0,400}?storage\.getUser\(userId\)[\s\S]{0,400}?isActive === false/.test(ws),
     "websocket.ts: the OIDC/SSO connect path re-derives isActive + tenant from the DB, not the login-frozen session (matches the native branch)");
 }
 
@@ -5317,8 +5319,8 @@ function goCaseWords(src: string, probe: string): string[] {
     "clickhouseClient: …and it is raise-only — silently shortening the safety net beneath per-tenant deletion is how evidence disappears");
   ok(/ALTER TABLE security_logs MODIFY \$\{_chTtlClause\(\)\} SETTINGS materialize_ttl_after_modify = 0/.test(cc),
     "clickhouseClient: initSchema must reconcile an existing table's TTL via _chTtlClause() (CREATE TABLE IF NOT EXISTS won't)");
-  ok(/return `TTL toDateTime\(timestamp\) \+ INTERVAL \$\{_chEffectiveTtlDays\} DAY`;/.test(cc),
-    "clickhouseClient: _chTtlClause() bottoms out at the effective-horizon single-DELETE TTL (S3 tiering off)");
+  ok(/return `TTL toDateTime\(timestamp\) \+ INTERVAL \$\{_chEffectiveTtlDays\} DAY DELETE\$\{_chHoldWhere\(_chHeldTenants\)\}`;/.test(cc),
+    "clickhouseClient: _chTtlClause() bottoms out at the effective-horizon single-DELETE TTL (S3 tiering off), never deleting a held tenant's rows (OPS-22)");
   // The three ROLLUP tables (eps_counters / source_hourly / threat_hourly) had
   // hardcoded 30/90/90-day TTLs while the raw table's is operator-configurable, so
   // raising CH_RAW_TTL_DAYS left the rollups expiring FIRST — a dashboard reading
@@ -5622,10 +5624,11 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/referenceSetCache\.get\(tenantId\)\?\.get\(setNameLower\)/.test(rp) &&
      /members\.size > REFSET_COUNT_INLINE_CAP\) return sql``/.test(rp),
     "realtimePipeline reference-set count must resolve members from the per-tenant cache with a size-capped count-all fallback (never-miss)");
-  // The threshold count is now computed by the in-memory evaluator, which resolves
-  // reference-set membership against the LOG's tenant (not an SQL-inlined set count).
-  ok(/referenceSetHas\(String\(\(log as any\)\.tenantId \?\? ""\)/.test(rp),
-    "realtimePipeline: reference-set membership is resolved in-memory against the log's tenant (evaluateCondition)");
+  // The threshold count is computed in memory (not an SQL-inlined set count), and
+  // since DET-08 by the SAME reference-set policy as the trigger: exclusions read
+  // the rule owner's set, memberships widen to the executing tenant's.
+  ok(/referenceSetMember\(ownerTenant, \(log as any\)\.tenantId,/.test(rp),
+    "realtimePipeline: reference-set membership is resolved in-memory by the owner/executing-tenant policy shared with compileRule (evaluateCondition, DET-08)");
 }
 
 // ── 379. Warm→cold cutover must be atomic (ref insert + source delete in one tx) ─
@@ -6331,7 +6334,9 @@ function goCaseWords(src: string, probe: string): string[] {
 {
   const rt = stripComments(readRouteSource());
   // IngestableLog carries an optional caller-assigned id, and processIngestedLogs honors it.
-  ok(/const logId = log\.id \?\? randomUUID\(\);/.test(rt),
+  // Audit 110 ING-18: without a caller id the row id is the event's own
+  // (stableEventIds), not a fresh randomUUID per attempt — the caller id wins either way.
+  ok(/const logId = log\.id \?\? stableIds\[idx\];/.test(rt),
     "routes.ts: processIngestedLogs must honor a caller-assigned log id (log.id ?? randomUUID) — F-002");
   ok(/detectionEntries\.push\(\{[\s\S]*?logId: preLogId/.test(rt),
     "routes.ts: agent detection entries must carry the pre-minted persisted log id — F-002");
@@ -6475,8 +6480,8 @@ function goCaseWords(src: string, probe: string): string[] {
   // Reads the set that was actually COMPILED, not the raw query result. V89-003
   // drops rules whose regex the safety gate refused, so a refresh returning only
   // unusable rules must not latch the node ready on rules it is not running.
-  ok(/if \(usableRules\.length > 0\) rulesReady = true;/.test(rp),
-    "realtimePipeline.ts must latch rulesReady once ≥1 USABLE rule is loaded — F-001");
+  ok(/if \(usableRules\.length > 0(?: && readyLatchAllowed\(\))?\) rulesReady = true;/.test(rp),
+    "realtimePipeline.ts must latch rulesReady once ≥1 USABLE rule is loaded (and, at boot, the shipped library is settled — R04) — F-001");
   ok(/compiledRules = usableRules;/.test(rp),
     "…and the compiled set the latch refers to is the one the engine evaluates — F-001 / V89-003");
   const idx = stripComments(read("server/index.ts"));
@@ -6890,7 +6895,12 @@ function goCaseWords(src: string, probe: string): string[] {
   // parseWhereClause and became one filter (value "A OR B") matching nothing — the
   // A/B alternatives were silently dropped (under-inclusive detection gap). Each OR
   // part must be re-split on OR so every alternative becomes its own group.
-  ok(/for \(const sub of parenAwareSplit\(inner, "OR"\)\) \{\s*\n\s*const subInner = sub\.trim\(\)\.replace\(\/\^\\\(\|\\\)\$\/g, ""\)\.trim\(\);/.test(ex),
+  // Since Assessment 110 (EXSIEM-110-R01/R02) the where body is parsed by one
+  // recursive Boolean grammar (server/exqlBoolean.ts): a parenthesized group is
+  // a full OR expression at any depth, so no alternative can be dropped.
+  const bx = stripComments(read("server/exqlBoolean.ts"));
+  ok(/booleanFilterExpression\(seg\.replace\(\/\^where\\s\+\/i, ""\), "where"\)/.test(ex)
+     && /if \(t\.t === "\("\) \{[\s\S]{0,120}?const inner = orExpr\(\);/.test(bx),
     "exqlEngine where top-OR branch: each OR part must be re-split on OR (parenthesized inner OR group not dropped)");
 }
 
@@ -7179,14 +7189,16 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 478. ExQL where: NOT (compound) must De Morgan-distribute, not match-all ─
 {
-  const ex = stripComments(read("server/exqlEngine.ts"));
   // parseWhereClause parses a single leaf, so `NOT (A AND B)` was handed whole and mis-parsed
   // into a match-all `!=` (value "A AND B") — INCLUDING the rows the analyst meant to exclude
   // (detection-evasion). The where handler must distribute the NOT: NOT(A AND B)=(NOT A)OR(NOT B),
   // NOT(A OR B)=(NOT A)AND(NOT B).
-  ok(/const ng = body\.trim\(\)\.match\(\/\^NOT\\s\*\\\(\(\.\+\)\\\)\$\/i\);/.test(ex) &&
-     /const joiner = orP\.length > 1 \? " AND " : " OR ";/.test(ex) &&
-     /body = leaves\.map\(l => `NOT \$\{l\}`\)\.join\(joiner\)/.test(ex),
+  // Now De Morgan over any depth in server/exqlBoolean.ts booleanToDnf: NOT flips
+  // the connective of the group under it and each leaf's operator.
+  const bx2 = stripComments(read("server/exqlBoolean.ts"));
+  ok(/if \(n\.kind === "not"\) return go\(n\.kid, !neg\);/.test(bx2) &&
+     /const conj = \(n\.kind === "and"\) !== neg;/.test(bx2) &&
+     /const g = negate\(f\);/.test(bx2),
     "exqlEngine where: NOT (compound) must De Morgan-distribute the negation over the group");
 }
 
@@ -7708,7 +7720,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // selects the tenant's concrete parser bucket from it, and passing undefined
   // silently bypassed every tenant-scoped custom parser on live ingest
   // (B47-P1-01 — see tests/live-gate-tenant-custom-parser.test.ts).
-  ok(/parsed = parseLogLine\(text, tenantId, `\$\{tenantId \?\? ""\}/.test(lg),
+  ok(/parsed = (?:opts\?\.preParsed \?\? )?parseLogLine\(text, tenantId, `\$\{tenantId \?\? ""\}/.test(lg),
     "logGate: gateLog must pass tenantId AND the tenant+source key to parseLogLine");
   ok(/parserAffinity: getParserAffinityStats\(\)/.test(lg),
     "logGate: getGateStats must expose the parser-affinity counters");
@@ -7742,7 +7754,7 @@ function goCaseWords(src: string, probe: string): string[] {
   const sharedMergeKeepsGateTree = /normalizedPayload: mergeNormalizedPayload\(gate\.normalizedPayload, row\.normalizedPayload\)/.test(merge)
     && /normalizedPayload: mergeNormalizedPayload\(gate\.normalizedPayload, mergeNormalizedPayload\(columnsDocument\(log\), log\.normalizedPayload\)\)/.test(merge);
   const genericViaShared = /const gated = gatedPushedRow\(log, gate\);/.test(read("server/routes.ts"));
-  const pipelineViaShared = /const cols = receivedRowColumns\(log, gate\);/.test(read("server/routes.ts"));
+  const pipelineViaShared = /const cols = receivedRowColumns\(log, gate\);/.test(read("server/routes/ingestPipeline.ts"));
   const batchViaShared = /const gated = gatedPushedRow\(row, gate\);/.test(read("server/routes/socOperations.ts"));
   ok(sharedMergeKeepsGateTree && genericViaShared && pipelineViaShared && batchViaShared,
     "routes: processIngestedLogs, /api/logs/ingest and /api/logs/ingest/batch must attach gate.normalizedPayload to the entry");
@@ -8340,8 +8352,8 @@ function goCaseWords(src: string, probe: string): string[] {
   // Off path: plain single-DELETE TTL, no storage_policy setting appended.
   ok(/if \(_CH_S3_TIER && _CH_S3_TIER_DAYS < _chEffectiveTtlDays\)/.test(ch),
     "clickhouseClient: TTL move-clause only when S3 tiering on AND move horizon < the effective delete horizon");
-  ok(/return `TTL toDateTime\(timestamp\) \+ INTERVAL \$\{_chEffectiveTtlDays\} DAY`;/.test(ch),
-    "clickhouseClient: OFF path emits the unchanged single-DELETE TTL");
+  ok(/return `TTL toDateTime\(timestamp\) \+ INTERVAL \$\{_chEffectiveTtlDays\} DAY DELETE\$\{_chHoldWhere\(_chHeldTenants\)\}`;/.test(ch),
+    "clickhouseClient: OFF path emits the single-DELETE TTL (held tenants exempt, OPS-22)");
   ok(/const _chStorageSetting = _CH_S3_TIER \? `, storage_policy = '\$\{_CH_STORAGE_POLICY\}'` : "";/.test(ch),
     "clickhouseClient: storage_policy only appended when S3 tiering on (off = empty)");
   ok(/TO VOLUME '\$\{_CH_S3_VOLUME\}'/.test(ch),
@@ -8926,7 +8938,7 @@ function goCaseWords(src: string, probe: string): string[] {
     "exqlEngine.ts: must define sortMergedTierRows to re-order the PG+tier merge");
   ok((eq.match(/sortMergedTierRows\(rows\.concat\(/g) || []).length >= 3,
     "exqlEngine.ts: all three tier merge sites (CH, gap-fill, cold) must re-sort before slicing");
-  ok(/orderDir: \(tierFetchOldestFirst && sortField === "timestamp"\) \? "ASC" : "DESC"/.test(eq),
+  ok(/orderDir: \(tierFetchOldestFirst && \(sortField === "timestamp" \|\| chSortCol\)\) \? "ASC" : "DESC"/.test(eq),
     "exqlEngine.ts: CH fan-out must fetch oldest-first for a timestamp-ascending sort (via tierFetchOldestFirst)");
   ok(/const tierFetchOldestFirst = tierReadsOldestFirst\(tailOnlyPlain, tierSortAsc\)/.test(eq),
     "exqlEngine.ts: tierFetchOldestFirst = tierReadsOldestFirst(tailOnlyPlain, tierSortAsc) — reads oldest-first for a plain timestamp-asc sort, correctly refined for tail queries");
@@ -10976,7 +10988,7 @@ function goCaseWords(src: string, probe: string): string[] {
     "…and only settled rows are sealed, so an honest concurrent write cannot fall into a closed range and cry wolf");
   ok(/LOCALTIMESTAMP/.test(a) && !/created_at <= NOW\(\)/.test(a),
     "…compared on the same clock basis as the column, so the settle lag cannot silently become a timezone offset");
-  ok(/EXSIEM-AUDIT-CHECKPOINT-v\$\{version\}/.test(a) && /const CHECKPOINT_FORMAT = 4/.test(a),
+  ok(/EXSIEM-AUDIT-CHECKPOINT-v\$\{version\}/.test(a) && /const CHECKPOINT_FORMAT = 5/.test(a),
     "…with the payload version in the signed bytes, so a signature can never be replayed across formats");
   // v3: a checkpoint commits to the SET of rows it sealed, not to the interval
   // they span. `created_at` is NOW(), which is TRANSACTION-START time, so a
@@ -10985,7 +10997,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // "events were deleted or inserted" on an honest trail.
   ok(/WHERE sealed_seq = \$\{seq\}/.test(a) && /WHERE sealed_seq IS NULL/.test(a),
     "…and v3 seals and verifies by SET MEMBERSHIP (sealed_seq), so a transaction that outlives the seal is an unsealed row rather than a tamper alarm");
-  ok(/const VERIFIABLE_FORMATS = \[4, 3, 2\]/.test(a) && /for \(const v of VERIFIABLE_FORMATS\)/.test(a),
+  ok(/const VERIFIABLE_FORMATS = \[5, 4, 3, 2\]/.test(a) && /for \(const v of VERIFIABLE_FORMATS\)/.test(a),
     "…while a pre-upgrade v2 checkpoint still verifies under v2, so an upgrade raises no alarm on history it cannot re-derive");
   // The set commitment must not have bought quiet by retiring the back-dating
   // check. v3 tried to preserve it with the row's xmin, on the premise that xmin
@@ -11573,7 +11585,10 @@ function goCaseWords(src: string, probe: string): string[] {
     `…and every identity field flows through them (${ipSites} IP sites, ${userSites} user sites)`);
   // A colon-bearing value is returned only as 8 full groups or a `::`-compressed
   // form; a 6-group MAC is neither and falls through to `return undefined`.
-  ok(/if \(bare\.includes\(":"\)\) \{\s*if \(\/\^\(\[0-9a-fA-F\]\{1,4\}:\)\{7\}\[0-9a-fA-F\]\{1,4\}\$\/\.test\(bare\)\) return s;\s*if \(bare\.includes\("::"\) && \/\^\[0-9a-fA-F:\]\+\$\/\.test\(bare\)[\s\S]{0,400}?\}\s*return undefined;\s*\}/.test(lp),
+  // Audit 110 ING-07: safeIp now delegates to the standard grammar
+  // (lib/ipAddress addressOrCidr → net.isIP), which refuses a MAC outright;
+  // tests/ingest-transport-parity.test.ts executes it on one.
+  ok(/return addressOrCidr\(s\);/.test(lp) && /isIP\(s\) !== 0/.test(readFileSync(join(ROOT, "server/lib/ipAddress.ts"), "utf8")),
     "…with MACs explicitly rejected (Zeek dhcp.log put one in destinationIp)");
 
   // Zeek TSV logs do not share one column layout; a positional read of dhcp /
@@ -17676,8 +17691,10 @@ function goCaseWords(src: string, probe: string): string[] {
     const m = new RegExp(`app\\.(?:post|get|put|patch|delete)\\(\\s*"${route.replace(/\//g, "\\/")}"`).exec(routes);
     ok(!!m, `${route} is registered`);
     const decl = routes.slice(m?.index ?? 0, (m?.index ?? 0) + 200);
-    ok(/isAuthenticated/.test(decl) && /requireAdmin/.test(decl) && /enforceTenantIsolation/.test(decl),
-      `${route} is authenticated, admin-only and tenant-scoped — it registers models and reads hardware`);
+    // 2.1405.0: installing pulls into the ONE Ollama instance every tenant shares — superadmin.
+    const guard = route === "/api/ai/models/install" ? /requireSuperAdmin/ : /requireAdmin/;
+    ok(/isAuthenticated/.test(decl) && guard.test(decl) && /enforceTenantIsolation/.test(decl),
+      `${route} is authenticated, ${route === "/api/ai/models/install" ? "superadmin" : "admin"}-only and tenant-scoped — it registers models and reads hardware`);
   }
 
   // The recommendation must stay computed rather than measured: no benchmark, no

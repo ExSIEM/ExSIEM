@@ -194,7 +194,7 @@ case "$1 $2" in
   "release view")
     if [[ " $* " == *" --json assets "* ]]; then
       if [[ " $* " == *" --repo $PUBLIC_REPO "* ]]; then printf '%s\\n' latest.json ExSIEMAgent-1.29.7.msi ExSIEMAgent-1.29.7.msi.sha256 exsiem-ktel-ebpf-linux-amd64 SHA256SUMS; exit 0; fi
-      printf '%s\\n' ExSIEMAgent-1.29.7.msi ExSIEMAgent-1.29.7.msi.sha256 exsiem-ktel-ebpf-linux-amd64 SHA256SUMS source-code.tar.gz private-notes.md .env
+      printf '%s\\n' ExSIEMAgent-1.29.7.msi ExSIEMAgent-1.29.7.msi.sha256 exsiem-ktel-ebpf-linux-amd64 SHA256SUMS SHA256SUMS.sig SHA256SUMS.pem addons-manifest.json addons-manifest.json.sig addons-manifest.json.pem source-code.tar.gz private-notes.md .env
       exit 0
     fi
     [[ " $* " == *" --repo $PUBLIC_REPO "* ]] && exit \${PUBLIC_HAS_RELEASE:-1}
@@ -204,6 +204,9 @@ case "$1 $2" in
     case "$p" in
       ExSIEMAgent-1.29.7.msi) printf '%s' "${msiBody}" > "$d/$p" ;;
       ExSIEMAgent-1.29.7.msi.sha256) printf '%s  ExSIEMAgent-1.29.7.msi' "\${SIDECAR:-${msiSha}}" > "$d/$p" ;;
+      # The add-on bundle is mandatory before latest.json (2.1402.0 RG-07), and
+      # each sidecar must match SHA256SUMS: every other file here is "x".
+      SHA256SUMS) printf '%s  exsiem-ktel-ebpf-linux-amd64\\n' "${createHash("sha256").update("x").digest("hex")}" > "$d/$p" ;;
       *) printf 'x' > "$d/$p" ;;
     esac
     exit 0 ;;
@@ -247,7 +250,7 @@ exit 0
     const collect = runStep(stepRun("Collect the release files"), ws, { ...base, PUBLIC_REPO: BRAND_RELEASE_REPO_SLUG });
     const copied = existsSync(join(ws, "out")) ? readdirSync(join(ws, "out")).sort() : [];
     ok(collect.status === 0, `the collect step runs (exit ${collect.status} ${collect.stderr.trim().slice(0, 200)})`);
-    ok(copied.join(",") === "ExSIEMAgent-1.29.7.msi,ExSIEMAgent-1.29.7.msi.sha256,SHA256SUMS,exsiem-ktel-ebpf-linux-amd64",
+    ok(copied.join(",") === "ExSIEMAgent-1.29.7.msi,ExSIEMAgent-1.29.7.msi.sha256,SHA256SUMS,SHA256SUMS.pem,SHA256SUMS.sig,addons-manifest.json,addons-manifest.json.pem,addons-manifest.json.sig,exsiem-ktel-ebpf-linux-amd64",
       `only allow-listed release files are copied — no source archive, notes or anything else (${copied.join(", ")})`);
     rmSync(join(ws, "out"), { recursive: true, force: true });
     const badSidecar = runStep(stepRun("Collect the release files"), ws, { ...base, SIDECAR: "0".repeat(64) });

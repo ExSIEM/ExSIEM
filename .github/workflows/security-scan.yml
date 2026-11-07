@@ -26,8 +26,11 @@ on:
 permissions:
   contents: read
 
+# One group per main commit (2.1402.0 audit, RG-08): release.yml requires a
+# successful run of this workflow for the exact commit it tags, and GitHub
+# evicts a PENDING run from a shared group whatever cancel-in-progress says.
 concurrency:
-  group: security-scan-${{ github.ref }}
+  group: security-scan-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'shared' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:

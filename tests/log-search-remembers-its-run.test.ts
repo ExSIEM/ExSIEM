@@ -158,7 +158,7 @@ console.log("\n=== 2. the page writes the run and re-runs from it ===");
     "rememberRun builds the receipt from the fields a search was ACTUALLY sent with, via the shared pure transform");
   // A narrowed query is exact ExQL, so narrow-to now lands it in the search
   // bar and records the run as a Search-mode run (tests/log-search-narrows-what-ran.test.ts).
-  ok(/const fields: SearchRunFields = \{ \.\.\.searchFieldsRef\.current\(next\), executionMode: "deterministic" \};\s*searchMutation\.mutate\(fields\);\s*lastRunRef\.current = next;\s*syncQueueUrl\(encodeQueueState\(searchRunToQueueState\(fields, fromCaseIdRef\.current \?\? "", "search"\), LOG_SEARCH_SPEC\)\);/.test(ls),
+  ok(/const ranFields = resultFieldsRef\.current;\s*const fields: SearchRunFields = ranFields \? \{ \.\.\.ranFields, query: next, broadenToRawEvidence: undefined, executionMode: "deterministic" \} : \{ \.\.\.searchFieldsRef\.current\(next\), executionMode: "deterministic" \};\s*searchMutation\.mutate\(fields\);\s*lastRunRef\.current = next;\s*syncQueueUrl\(encodeQueueState\(searchRunToQueueState\(fields, fromCaseIdRef\.current \?\? "", "search"\), LOG_SEARCH_SPEC\)\);/.test(ls),
     "narrow-to writes the narrowed query it ran, its filters and scope, and the tab it ran in — Search (the case read off a ref, not a dependency)");
   ok(!/useEffect\(\(\) => \{[^}]*syncQueueUrl/.test(ls), "…and no effect writes it on a keystroke — only a run does");
   ok(/query=\{searchResults\?\.query \?\? searchQuery\}/.test(ls),

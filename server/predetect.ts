@@ -71,7 +71,14 @@ function isCatastrophicRegex(pattern: string): boolean {
       || /\([^)]*\|[^)]*\)\s*[+*{]/.test(p)
       // Polynomial degree >= 3 (.*a.*a.*b) and .*.* — mirrors the agent.
       || (p.match(/(\.\s*[*+]|\\[SDW]\s*[*+]|\[\^[^\]]*\]\s*[*+])/g) || []).length >= 3
-      || /\.[*+]\.[*+]/.test(p);
+      || /\.[*+]\.[*+]/.test(p)
+      // The same atom quantified twice in a row (\w+\w+!, \d+\d+x, [a-z]+[a-z]+!):
+      // no nesting and no adjacent quantifier characters, so every check above
+      // passed it, yet `\w+\w+!` held the event loop for 14 s on one 3,000-
+      // character command line. exsiem-logpipe.js has refused this shape for
+      // pipeline rules all along; predetect conditions run on the same loop.
+      || /(\\[dwsSDW])[+*]\1[+*]/.test(p)
+      || /(\[[^\]]*\])[+*]\1[+*]/.test(p);
 }
 
 // ── Detection-rule validation ─────────────────────────────────────────────────

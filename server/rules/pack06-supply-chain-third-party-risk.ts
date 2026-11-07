@@ -173,7 +173,11 @@ export const RULES_PACK06: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. A dropper asks WMI for the model and manufacturer, or calls IsDebuggerPresent. It does not announce an anti-analysis technique.
-      { field: "message", operator: "regex", value: "(?i)(sandbox[^\\n]{0,20}evasion|IsDebuggerPresent|CheckRemoteDebuggerPresent|NtQueryInformationProcess[^\\n]{0,40}Debug|computersystem[^\\n]{0,20}get[^\\n]{0,30}model|Win32_ComputerSystem[^\\n]{0,40}(?:model|manufacturer)|\\bSbieDll\\b|anti[\\s_-]?vm[^\\n]{0,20}technique|cpuid[^\\n]{0,30}hypervisor)" },
+      // DET-15: `wmic computersystem get model` is what every inventory agent runs. Alone it is not
+      // anti-analysis; it now needs a hypervisor string to test against, or a parent in a user-writable path.
+      // DET-15: `wmic computersystem get model` is what every inventory agent runs. Alone it is not
+      // anti-analysis; it now needs a hypervisor string to test against, or a parent in a user-writable path.
+      { field: "message", operator: "regex", value: "(?i)(sandbox[^\\n]{0,20}evasion|IsDebuggerPresent|CheckRemoteDebuggerPresent|NtQueryInformationProcess[^\\n]{0,40}Debug|(?:computersystem|Win32_ComputerSystem|Win32_BIOS)[^\\n]{0,120}(?:VMware|VirtualBox|VBOX|QEMU|\\bXen\\b|Hyper-?V|\\bKVM\\b)|computersystem[^\\n]{0,20}get[^\\n]{0,30}model[^\\n]{0,160}ParentImage\\W{1,3}[^\\n]{0,60}(?:\\\\Users\\\\Public\\\\|\\\\AppData\\\\|\\\\Temp\\\\|\\\\Downloads\\\\)|\\bSbieDll\\b|anti[\\s_-]?vm[^\\n]{0,20}technique|cpuid[^\\n]{0,30}hypervisor)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -773,7 +777,10 @@ export const RULES_PACK06: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. Keycloak writes `error=invalid_redirect_uri` with the URI it was asked to send the code to. `portal.corp.example.attacker.io` is a different registrable domain from `portal.corp.example`, and the error IS the attempt.
-      { field: "message", operator: "regex", value: "(?i)(error[\\s:=\\\"]{1,4}[\\\"']?invalid_redirect_uri|redirect_uri[^\\n]{0,120}(?:unregistered|not[\\s_]registered|mismatch)|CODE_TO_TOKEN_ERROR[^\\n]{0,120}redirect|unregistered[\\s_]redirect[\\s_]URI|redirect[\\s_]uri[^\\n]{0,60}id_token[^\\n]{0,30}fragment|authorization[\\s_]code[^\\n]{0,60}delivered[^\\n]{0,60}unregistered)" },
+      // DET-37: error=invalid_redirect_uri on LOGIN_ERROR is the IdP REJECTING the redirect, with no code
+      // issued. The rule now needs evidence a code or token reached an unregistered redirect
+      // (CODE_TO_TOKEN_ERROR after issuance, 'delivered/issued to unregistered redirect').
+      { field: "message", operator: "regex", value: "(?i)(redirect_uri[^\\n]{0,120}(?:unregistered|not[\\s_]registered|mismatch)[^\\n]{0,120}(?:code|token)[^\\n]{0,30}(?:issued|delivered|sent|returned)|CODE_TO_TOKEN_ERROR[^\\n]{0,120}redirect|(?:delivered|issued|sent)[^\\n]{0,60}unregistered[\\s_]redirect[\\s_]URI|redirect[\\s_]uri[^\\n]{0,60}id_token[^\\n]{0,30}fragment|authorization[\\s_]code[^\\n]{0,60}delivered[^\\n]{0,60}unregistered)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1494,12 +1501,16 @@ export const RULES_PACK06: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. An S3 access log states the operation and the key: `REST.GET.OBJECT ... prod/terraform.tfstate ... 200`, with the user agent. A state file holds every credential Terraform manages.
-      { field: "message", operator: "regex", value: "(?i)(REST\\.GET\\.OBJECT[^\\n]{0,120}\\.tfstate\\b|GET[^\\n]{0,80}\\.tfstate\\b[^\\n]{0,60}20[0-9]\\b|\\.tfstate\\b[^\\n]{0,80}(?:curl|wget|python-requests|aws-cli)|terraform\\.tfstate[^\\n]{0,60}(?:download|exfil|unauthori[sz])|tfstate[^\\n]{0,40}(?:copied|downloaded)[^\\n]{0,40}extern)" },
       // TERRAFORM ITSELF READS THE STATE FILE on every plan and apply, so the object
       // alone is not a finding — the CLIENT is. A state file pulled by a browser or a
       // shell tool is somebody reading credentials; one pulled by Terraform or an AWS
       // SDK is Terraform doing its job.
-      { field: "message", operator: "not_regex", value: "(?i)(Terraform/[0-9]|HashiCorp|aws-sdk-[a-z]{2,6}/|APN/[0-9]|Boto3/|aws-cli/[0-9][^\\n]{0,40}terraform)" },
+      // DET-24: the exclusion used to be the User-Agent alone, which the CALLER writes: a stolen key sending
+      // aws-sdk-go/1.2 read prod state silently. A Terraform/SDK client is now excused only when the
+      // AUTHENTICATED principal is an IaC automation role (terraform, atlantis, spacelift, env0, …) —
+      // the requester ARN is stamped by the provider, not the client.
+      { field: "message", operator: "regex", value: "(?i)(REST\\.GET\\.OBJECT[^\\n]{0,120}\\.tfstate\\b|GET[^\\n]{0,80}\\.tfstate\\b[^\\n]{0,60}20[0-9]\\b|\\.tfstate\\b[^\\n]{0,80}(?:curl|wget|python-requests|aws-cli)|terraform\\.tfstate[^\\n]{0,60}(?:download|exfil|unauthori[sz])|tfstate[^\\n]{0,40}(?:copied|downloaded)[^\\n]{0,40}extern)" },
+      { field: "message", operator: "not_regex", value: "(?i)((?:assumed-role|role)/[\\w+=,.@-]{0,64}(?:terraform|\\btf[-_]|atlantis|spacelift|env0|scalr|iac[-_]|infra[-_]?(?:ci|deploy|pipeline))[^\\n]{0,400}(?:Terraform/[0-9]|HashiCorp|aws-sdk-[a-z]{2,6}/|APN/[0-9]|Boto3/)|(?:Terraform/[0-9]|HashiCorp|aws-sdk-[a-z]{2,6}/|APN/[0-9]|Boto3/)[^\\n]{0,400}(?:assumed-role|role)/[\\w+=,.@-]{0,64}(?:terraform|\\btf[-_]|atlantis|spacelift|env0|scalr|iac[-_]|infra[-_]?(?:ci|deploy|pipeline)))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1517,7 +1528,9 @@ export const RULES_PACK06: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // REWRITTEN ONTO WHAT THE RECORD SAYS. An EDR names the API — UpdateProcThreadAttribute — and writes 'parent process spoofing', in that order. The rule demanded the reverse.
-      { field: "message", operator: "regex", value: "(?i)(PPID[^\\n]{0,40}spoof|spoof[^\\n]{0,40}\\bPPID\\b|parent[\\s_]process[^\\n]{0,30}spoof|spoof[^\\n]{0,30}parent[\\s_]process|UpdateProcThreadAttribute|PROC_THREAD_ATTRIBUTE_PARENT_PROCESS|parent[^\\n]{0,20}process[^\\n]{0,20}ID[^\\n]{0,20}manipulat)" },
+      // DET-35: UpdateProcThreadAttribute sets MANY attributes (mitigation policy, handle lists, job lists).
+      // Only the PARENT_PROCESS attribute is the spoof, so the bare API name no longer matches.
+      { field: "message", operator: "regex", value: "(?i)(PPID[^\\n]{0,40}spoof|spoof[^\\n]{0,40}\\bPPID\\b|parent[\\s_]process[^\\n]{0,30}spoof|spoof[^\\n]{0,30}parent[\\s_]process|PROC_THREAD_ATTRIBUTE_PARENT_PROCESS|UpdateProcThreadAttribute[^\\n]{0,80}PARENT_PROCESS|parent[^\\n]{0,20}process[^\\n]{0,20}ID[^\\n]{0,20}manipulat)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

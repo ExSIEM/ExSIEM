@@ -1,0 +1,125 @@
+# ExSIEM-authored Semgrep rules for the high-severity classes of the
+# Assessment 110 static scan (see docs/SEMGREP_TRIAGE.md). Written for this
+# repository — not copies of registry rules — so the gate needs no network and
+# no rule-licence question. tests/semgrep-triage-ratchet.test.ts runs them and
+# fails on any finding that is not in tests/fixtures/semgrep-triage-baseline.json.
+rules:
+  - id: exsiem-tls-verification-disabled
+    message: "Certificate verification is turned off for this connection."
+    severity: ERROR
+    languages: [javascript, typescript]
+    pattern-either:
+      - pattern: "{..., rejectUnauthorized: false, ...}"
+      - pattern: $X.rejectUnauthorized = false
+      - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = $V
+      - pattern: process.env["NODE_TLS_REJECT_UNAUTHORIZED"] = $V
+      - pattern: "{..., checkServerIdentity: () => undefined, ...}"
+      - pattern: "{..., insecure: true, ...}"
+
+  - id: exsiem-aws-access-key-literal
+    message: "A literal that has the shape of an AWS access key id."
+    severity: ERROR
+    languages: [generic]
+    pattern-regex: \b(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}\b
+
+  - id: exsiem-bidirectional-character
+    message: "A raw Unicode bidirectional control character (Trojan Source, CVE-2021-42574). Write it as an escape."
+    severity: ERROR
+    languages: [generic]
+    pattern-regex: "[‪-‮⁦-⁩]"
+
+  - id: exsiem-prototype-walk-loop
+    message: "A loop walks an object by computed keys; if the walk is ever followed by a write, a __proto__/constructor key pollutes the prototype."
+    severity: WARNING
+    languages: [javascript, typescript]
+    patterns:
+      - pattern-either:
+          - pattern: $O = $O[$K]
+          - pattern: $O = $O[$K] = $V
+          - pattern: $O = $O[$K] || $Z
+          - pattern: $O = $O[$K] ?? $Z
+      - pattern-either:
+          - pattern-inside: for (...) { ... }
+          - pattern-inside: while (...) { ... }
+          - pattern-inside: $A.forEach(...)
+          - pattern-inside: $A.reduce(...)
+
+  - id: exsiem-request-keyed-property-write
+    message: "An object property is written under a key taken from the request."
+    severity: ERROR
+    languages: [javascript, typescript]
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: $REQ.body
+          - pattern: $REQ.query
+          - pattern: $REQ.params
+          - pattern: $REQ.headers
+    pattern-sinks:
+      - patterns:
+          - pattern: $O[$KEY] = $V
+          - focus-metavariable: $KEY
+    pattern-sanitizers:
+      - pattern: String(...).replace(...)
+
+  - id: exsiem-request-data-in-raw-response
+    message: "Request data is written to a raw (non-JSON) response body."
+    severity: ERROR
+    languages: [javascript, typescript]
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: $REQ.body
+          - pattern: $REQ.query
+          - pattern: $REQ.params
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $RES.send($X)
+              - pattern: $RES.write($X)
+              - pattern: $RES.end($X)
+          - focus-metavariable: $X
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: xmlEscape(...)
+          - pattern: escapeHtml(...)
+          - pattern: htmlEscape(...)
+          - pattern: JSON.stringify(...)
+
+  - id: exsiem-plaintext-websocket-url
+    message: "A plaintext ws:// URL."
+    severity: WARNING
+    languages: [javascript, typescript]
+    patterns:
+      - pattern: '"$S"'
+      - metavariable-regex:
+          metavariable: $S
+          regex: ^ws://
+
+  - id: exsiem-shell-exec-non-literal
+    message: "A shell-interpreted command is built from a non-literal; every interpolated value must be validated or quoted."
+    severity: WARNING
+    languages: [javascript, typescript]
+    pattern-either:
+      # child_process.exec / execSync (and spawn with shell:true) given anything
+      # but a plain string literal.
+      - patterns:
+          - pattern-either:
+              - pattern: exec($CMD, ...)
+              - pattern: execSync($CMD, ...)
+              - pattern: $CP.execSync($CMD, ...)
+              - pattern: 'spawn($CMD, $ARGS, {..., shell: true, ...})'
+              - pattern: 'spawnSync($CMD, $ARGS, {..., shell: true, ...})'
+          - metavariable-pattern:
+              metavariable: $CMD
+              patterns:
+                - pattern-not: '"..."'
+      # An injected exec wrapper (deps.exec, exec, run, runCollector) handed a
+      # template literal with an interpolation: the value reaches a shell.
+      - patterns:
+          - pattern-either:
+              - pattern: $O.exec(`...${$X}...`, ...)
+              - pattern: $O.execSync(`...${$X}...`, ...)
+              - pattern: exec(`...${$X}...`, ...)
+              - pattern: run(`...${$X}...`, ...)
+              - pattern: runCollector(`...${$X}...`, ...)

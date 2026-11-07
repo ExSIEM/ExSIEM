@@ -63,8 +63,10 @@ console.log("\n── 2. The route reads records through it, raw snapshot includ
   const end = src.indexOf("\n  app.", start + 10);
   const route = src.slice(start, end > start ? end : undefined).replace(/^\s*\/\/.*$/gm, "");
   ok(/import \{[^}]*\bingestItems\b[^}]*\} from '\.\/lib\/pushIngestRow';/.test(src), "routes.ts imports ingestItems from the shared row contract");
-  ok(/const items = ingestItems\(body\);/.test(route), "the sanitized body goes through ingestItems");
-  ok(/const rawItems: any\[\] = rawBody !== undefined \? ingestItems\(rawBody\) : \[\];/.test(route), "…and so does the raw-body snapshot, so rawPayload zips by index");
+  // An NDJSON body (audit 110 ING-04) is one record per line and has its own
+  // per-line decode; every other JSON body goes through ingestItems.
+  ok(/const items = ndjsonItems \?\? ingestItems\(body\);/.test(route), "the sanitized body goes through ingestItems");
+  ok(/const rawItems: any\[\] = ndjsonRaw \?\? \(rawBody !== undefined \? ingestItems\(rawBody\) : \[\]\);/.test(route), "…and so does the raw-body snapshot, so rawPayload zips by index");
   ok(!/Array\.isArray\(body\) \? body : \[body\]/.test(route), "the old one-record fallback is gone from the route");
 }
 

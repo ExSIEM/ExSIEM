@@ -47,7 +47,9 @@ const provider = readFileSync(join(ROOT, "server", "aiModelProvider.ts"), "utf8"
 console.log("\n=== V70-SOAR-001: offense-triggered runs hydrate triggerData from the offense ===");
 {
   const hydrateIdx = engine.indexOf('triggerEntityType === "offense"');
-  const ctxIdx = engine.indexOf("triggerData: { ...hydrated, ...(inputData || {}) }");
+  // DET-03 appended `...identityKeys`: the entity's id/offenseId/alertId are the
+  // tenant-verified ones; every other key the caller sent still wins.
+  const ctxIdx = engine.search(/triggerData: \{ \.\.\.hydrated, \.\.\.\(inputData \|\| \{\}\)(?:, \.\.\.identityKeys)? \}/);
   ok(hydrateIdx >= 0 && ctxIdx >= 0 && hydrateIdx < ctxIdx,
     "runPlaybookSteps loads the trigger offense and spreads its normalized fields into triggerData (caller inputData still wins per key)");
   ok(/Source IP:\\s\*\(\[0-9a-fA-F:.\]\+\)/.test(engine) || engine.includes("Source IP:\\s*([0-9a-fA-F:.]+)"),

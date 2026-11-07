@@ -200,7 +200,8 @@ console.log("\n=== fallback provenance distinguishes rewrite from indexing lag =
     "the query-rewrite warning says outright that it is not indexing lag", rewriteMsg.slice(0, 200));
 
   const routesSrc = readRouteSource();
-  ok(/translated: !isExQL/.test(routesSrc),
+  // EXSIEM-110-R03 moved the probe call into searchConsistency.ts zeroResultPolicy; the route passes typed: isExQL.
+  ok(/typed: isExQL/.test(routesSrc) && /translated: !opts\.typed/.test(readFileSync(join(__dirname, "..", "server", "searchConsistency.ts"), "utf8")),
     "the search route tells the probe whether the ExQL was machine-generated");
   ok(/^\s*fallbackReason,$/m.test(routesSrc),
     "the search response carries fallbackReason for the UI");

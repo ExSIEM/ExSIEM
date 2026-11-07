@@ -155,6 +155,16 @@ exception, never for bypassing the window. Fixed advisories stay listed: that is
 lets `tests/production-advisories-are-fixed-or-excepted.test.ts` catch a lockfile
 regenerated back onto a vulnerable version.
 
+**npm and pnpm are two resolved graphs, not one.** The specifiers match, but 53
+direct dependencies resolved to different versions under the two lockfiles when
+the 2.1402.0 audit counted them (RG-09: `pg` 8.20.0 under npm, 8.23.0 under
+pnpm). Most runtime tests run on the npm tree; the pnpm matrix typechecks and
+builds. `tests/npm-and-pnpm-resolve-the-same-direct-versions.test.ts` keeps the
+existing differences on a list that only shrinks
+(`tests/fixtures/npm-pnpm-direct-divergence-baseline.json`): a lock change that
+makes a new direct dependency diverge fails, and a converged one must be dropped
+with `--write`.
+
 ### Linting
 
 ESLint runs type-aware over `server/`, `shared/`, `client/src/`, `tests/` and
@@ -216,6 +226,15 @@ relinted in a batch of eight. If the small batch finds more, the chunk was
 degraded and is relinted in halves; if it agrees, the drop is a real fix and
 cost one tiny lint. A single file that still loses is a tool failure — raise
 `LINT_RATCHET_HEAP_MB` — not a lint result.
+
+**Why the batches run side by side.** A batch's cost is the TypeScript program
+the project service builds before the first rule runs (profiled: 15 of a
+chunk's ~25 s), so forty batches one after another were 512 s on a CI runner and
+timed out under an assessment's 420 s budget with no verdict. The batches are
+independent processes over fixed file lists, so they run `LINT_RATCHET_JOBS` at
+a time (default: the CPUs, capped at one per 2.5 GB of available memory — host or cgroup, whichever is tighter) and are
+joined in batch order — the same files, the same single process per batch, the
+same JSON. A batch the kernel kills for memory is relinted once, one at a time.
 
 A planted sentinel file was tried first and does not work, which is worth
 knowing before anyone tries it again: eslint's project service assigns each file
@@ -309,7 +328,9 @@ in both trees and prints every assertion that flips. Files it cannot prove it
 handled are reported as NOT COVERED rather than assumed clean.
 `tests/comment-only-assertions.test.ts` holds the result to a ratchet in
 `tests/fixtures/comment-only-assertions-baseline.json`, and runs as its own CI
-job because two full runs per baselined file is minutes, not seconds. The number
+job because two full runs per baselined file is minutes, not seconds — run
+`--jobs N` (or `COMMENT_SCAN_JOBS`) at a time, slowest first, and reported in
+request order, so the parallel run prints what a serial one would. The number
 may go down, never up. Only the files named there have been measured — 645 test
 files read product source, so the rest is unknown rather than zero. A file
 listed at **0** is measured clean and pinned there: gaining one fails the gate.
@@ -639,7 +660,11 @@ was not, and the assessor found out one failed command at a time (`db:migrate`,
    `--commit <tag>` for a zip that has lost it); a file the release's CI, package
    scripts or Dockerfiles need that is not there; a shell script converted to CRLF
    line endings (a Windows checkout with `core.autocrlf`, which bash then refuses);
-   and names Windows cannot extract. `tests/a-cut-off-release-zip-is-caught-before-it-is-sent.test.ts`
+   names Windows cannot extract; any member whose contents do not inflate to their
+   declared size and CRC-32 (every file, not only the ones it otherwise reads —
+   compared with the commit by SHA-256 of the contents, not the zip's own CRC);
+   and a path that appears twice or is both a file and a directory.
+   `tests/a-cut-off-release-zip-is-caught-before-it-is-sent.test.ts`
    holds it to the 2.1399.0 shape.
 
 ## MSSP Business Considerations
@@ -858,7 +883,9 @@ later is covered without anyone remembering to add it to a list.
 ## Branch protection
 
 `.github/rulesets/main-ci-gate.json` is an importable ruleset. It requires
-every CI job listed in it to pass and the branch to be up to date before
+every CI job listed in it to pass — since 2.1402.0 (audit RG-08) that includes
+the secret/SAST scan (`gitleaks`, `semgrep`) and both fresh-database lanes, which
+`release.yml` and every asset write now also prove for the exact commit — and the branch to be up to date before
 changes land on the default branch, refuses deletion and non-fast-forward
 pushes, and — since 2.1339.0 — requires a pull request with one approval and a
 review from the Code Owner. A repo admin applies it once via **Settings → Rules
@@ -918,7 +945,9 @@ from a ref the rule excludes.
 `.github/workflows/agent-msi.yml` refuses to attach an unsigned package to a
 release (audit M-07). Set the repository secrets `MSI_SIGNING_PFX_BASE64` and
 `MSI_SIGNING_PFX_PASSWORD` and the repository variable `MSI_SIGNING_SUBJECT`
-(the exact signer subject, as Windows prints it). Until then, releases publish
+(the exact signer subject, as Windows prints it). Repository or organisation
+secrets — not `release`-environment secrets: `release.yml` forwards these two to
+the MSI workflow by name, and its build job names no environment. Until then, releases publish
 **with no MSI asset** — which is the intended failure, not a regression: the
 package installs a SYSTEM-level scheduled task, and a checksum from the same
 release authenticates nobody. Then set `EXSIEM_MSI_EXPECTED_SIGNER` on each

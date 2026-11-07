@@ -170,8 +170,16 @@ console.log("\n── 3. Authentication actually calls it ──");
 {
   // A correct helper nothing calls is the shape of a fix that does not ship.
   const auth = read("server/auth.ts");
-  const i = auth.indexOf("apiKey.keyPrefix");
-  const apiKeyBlock = i >= 0 ? auth.slice(Math.max(0, i - 4000), i + 4000) : "";
+  // The API-key branch itself — from the key presentation to where it marks the
+  // request api_key-authenticated. A ±4000-char window around the first
+  // `apiKey.keyPrefix` used to stand in for it; when AC-04/05 shortened the
+  // native-session branch above, that window reached back into the native
+  // branch's own (correct) `role: dbUser.role || 'viewer'` and went red.
+  const i = auth.indexOf("if (rawApiKey) {");
+  const j = i >= 0 ? auth.indexOf("(req as any).authMethod = 'api_key'", i) : -1;
+  const apiKeyBlock = i >= 0 && j > i ? auth.slice(i, j) : "";
+  ok(apiKeyBlock.includes("apiKey.keyPrefix") && apiKeyBlock.includes("(req as any).user = {"),
+    "the API-key branch of isAuthenticated was located (key lookup through the request's user)");
   ok(/apiKeyEffectiveRole\(\{/.test(apiKeyBlock),
     "the API-key branch of isAuthenticated derives the role through apiKeyEffectiveRole");
   ok(!/role:\s*\(dbUser as any\)\.role\s*\|\|\s*'viewer'/.test(apiKeyBlock),

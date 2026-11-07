@@ -91,6 +91,14 @@ if (fs.existsSync(DEST) && fs.statSync(DEST).size > 0) {
   }
 }
 
+// Strict offline (install.sh --offline records EXSIEM_NETWORK_OFFLINE=true in
+// .env, which the build reads via --env-file-if-exists): never reach the CDN.
+// Assessment 110 INS-08 — the build was the one lifecycle step that still
+// fetched when the vendored file was absent.
+if (process.env.EXSIEM_NETWORK_OFFLINE === "true") {
+  unavailable("strict offline (EXSIEM_NETWORK_OFFLINE=true): no download attempted");
+}
+
 fs.mkdirSync(path.dirname(DEST), { recursive: true });
 
 const req = https.get(URL, { timeout: 15_000 }, (res) => {

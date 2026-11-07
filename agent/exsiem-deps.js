@@ -468,20 +468,50 @@ function pythonDistFromEntryName(entry) {
   return at > 0 ? { name: stem.slice(0, at), version: stem.slice(at + 1) } : { name: stem, version: null };
 }
 
-function readHead(file, max) {
-  const fd = fs.openSync(file, "r");
+// Opening a FIFO for reading blocks until a writer appears — a plain
+// openSync(file, "r") on a METADATA that is a named pipe held the agent past
+// every time budget (the budget is only checked between files). So every file
+// the walk reads is opened non-blocking and without following a symlink, and
+// read only when fstat says the descriptor IS a regular file.
+const SAFE_OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+
+/** Run fn(fd, stat) on `file` when it is a regular file; throws (code ENOTREG) when it is anything else. Never blocks on a FIFO or device. */
+function withRegularFile(file, fn) {
+  const fd = fs.openSync(file, SAFE_OPEN_FLAGS);
   try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw Object.assign(new Error(`not a regular file: ${file}`), { code: "ENOTREG" });
+    return fn(fd, st);
+  } finally { fs.closeSync(fd); }
+}
+
+/** At most `max` bytes from the start of a regular file. */
+function readHead(file, max) {
+  return withRegularFile(file, (fd) => {
     const buf = Buffer.allocUnsafe(max);
     return buf.toString("utf8", 0, fs.readSync(fd, buf, 0, max, 0));
-  } finally { fs.closeSync(fd); }
+  });
+}
+
+/** A whole regular file of at most `max` bytes, as UTF-8; throws (code EFBIG) past it. */
+function readRegularFile(file, max) {
+  return withRegularFile(file, (fd, st) => {
+    if (st.size > max) throw Object.assign(new Error(`${st.size} bytes (the limit is ${max})`), { code: "EFBIG" });
+    const buf = Buffer.allocUnsafe(st.size);
+    let got = 0;
+    while (got < st.size) {
+      const n = fs.readSync(fd, buf, got, st.size - got, got);
+      if (n === 0) break;
+      got += n;
+    }
+    return buf.toString("utf8", 0, got);
+  });
 }
 
 /** A package.json's {name, version}, or null: not a plain file (a symlink is not followed), too large, or no name and version. */
 function readPackageManifest(file) {
   try {
-    const st = fs.lstatSync(file);
-    if (!st.isFile() || st.size > MAX_MANIFEST_BYTES) return null;
-    const j = JSON.parse(fs.readFileSync(file, "utf8"));
+    const j = JSON.parse(readRegularFile(file, MAX_MANIFEST_BYTES));
     return j && typeof j.name === "string" && j.name && typeof j.version === "string" ? { name: j.name, version: j.version } : null;
   } catch { return null; }
 }
@@ -868,14 +898,22 @@ function createArchiveScanner(ctx) {
     return true;
   };
 
+  // An archive (or a pom.properties inside one) that could not be read may
+  // hold coordinates this walk never saw: Maven is not complete, so the server
+  // resolves none of its Maven findings off this walk (dependencyScan.incomplete).
+  const skipped = (msg) => {
+    stats.archivesSkipped++;
+    ctx.incomplete("Maven", msg);
+    warn(msg);
+  };
+
   // One archive, from an open source; its nested archives below it.
   const scan = (src, label, depth) => {
     if (!canGoOn()) return false;
     opened++;
     let zip;
     try { zip = readZipDirectory(src, L, want); } catch (err) {
-      stats.archivesSkipped++;
-      warn(`skipped Java archive ${label}: ${reason(err)}`);
+      skipped(`skipped Java archive ${label}: ${reason(err)}`);
       return true;
     }
     stats.archivesRead++;
@@ -889,6 +927,7 @@ function createArchiveScanner(ctx) {
       if (!spend(Math.min(e.usize, L.maxPomBytes))) return false;
       let dep;
       try { dep = parsePomProperties(inflateEntry(src, zip, e, L.maxPomBytes, L).toString("utf8"), e.name); } catch (err) {
+        ctx.incomplete("Maven", `skipped ${label}!/${e.name}`);
         warn(`skipped ${label}!/${e.name}: ${reason(err)}`);
         continue;
       }
@@ -901,7 +940,7 @@ function createArchiveScanner(ctx) {
     for (const e of nested) {
       if (!canGoOn()) return false;
       const child = `${label}!/${e.name}`;
-      if (depth >= L.maxDepth) { stats.archivesSkipped++; warn(`skipped Java archive ${child}: nested more than ${L.maxDepth} archives deep`); continue; }
+      if (depth >= L.maxDepth) { skipped(`skipped Java archive ${child}: nested more than ${L.maxDepth} archives deep`); continue; }
       let childSrc;
       try {
         if (e.method === 0) {
@@ -913,8 +952,7 @@ function createArchiveScanner(ctx) {
           childSrc = bufferSource(inflateEntry(src, zip, e, L.maxNestedBytes, L));
         }
       } catch (err) {
-        stats.archivesSkipped++;
-        warn(`skipped Java archive ${child}: ${reason(err)}`);
+        skipped(`skipped Java archive ${child}: ${reason(err)}`);
         continue;
       }
       if (!scan(childSrc, child, depth + 1)) return false;
@@ -934,8 +972,7 @@ function createArchiveScanner(ctx) {
       if (!st.isFile()) return true;
       return scan(fileSource(fd, st.size), filePath, 0);
     } catch (err) {
-      stats.archivesSkipped++;
-      warn(`skipped Java archive ${filePath}: ${reason(err)}`);
+      skipped(`skipped Java archive ${filePath}: ${reason(err)}`);
       return true;
     } finally {
       if (fd !== null) { try { fs.closeSync(fd); } catch { /* already closed */ } }
@@ -957,6 +994,7 @@ function createArchiveScanner(ctx) {
           if (!scanFile(path.join(dir, name))) return;
         }
       } catch (err) {
+        ctx.incomplete("Maven", `Java archives in ${dir} not read`);
         warn(`Java archives in ${dir} not read: ${reason(err)}`);
       }
     },
@@ -993,7 +1031,12 @@ function defaultRoots(platform, listDir = safeListDir) {
  * opts: { roots?, platform?, maxDeps?, maxFiles?, maxDirs?, maxDepth?,
  *         timeBudgetMs?, now?, archiveLimits?, managedJarDirs? }
  *         (now(), archiveLimits and managedJarDirs injectable for tests)
- * Returns: { dependencies, truncated, stats, warnings, lockfiles } — never throws.
+ * Returns: { dependencies, truncated, incompleteEcosystems, stats, warnings, lockfiles } — never throws.
+ * `truncated`: the walk stopped before reaching everything under its roots
+ * (a budget, or the depth bound with directories left below it) — nothing on
+ * the host may be read as removed. `incompleteEcosystems`: ecosystems with a
+ * lockfile, Java archive or pom.properties the walk reached but could not read —
+ * their part of the list is partial even when the walk finished.
  * `lockfiles` is every lockfile and Java archive the walk passed and every
  * installed tree it read (a site-packages or node_modules directory), [{path, ecosystem}].
  */
@@ -1015,6 +1058,15 @@ function collectDependencies(opts = {}) {
   const lockfiles = [];
   const stats = { roots: roots.slice(), dirsScanned: 0, filesParsed: 0, pomSkipped: 0, installedTrees: 0, installedPackages: 0, pinsSuperseded: 0, durationMs: 0 };
   let truncated = false;
+  // Ecosystems this walk could not read in full — a lockfile, Java archive or
+  // pom.properties it passed but could not parse. The walk as a whole may
+  // still be finished (truncated:false); what it lists for these ecosystems is
+  // only part of what is on disk, so the server must not resolve their
+  // findings from it (dependencyScan.incomplete; AGT-01).
+  const incompleteEcosystems = new Map(); // ecosystem -> first reason
+  const incomplete = (ecosystem, why) => {
+    if (ecosystem && !incompleteEcosystems.has(ecosystem)) incompleteEcosystems.set(ecosystem, why);
+  };
 
   const outOfTime = () => (now() - started) > timeBudgetMs;
 
@@ -1041,13 +1093,18 @@ function collectDependencies(opts = {}) {
 
   const parseFile = (filePath, parser) => {
     if (stats.filesParsed >= maxFiles) { truncated = true; if (!warnings.includes(`dependency walk stopped at ${maxFiles} lockfiles`)) warnings.push(`dependency walk stopped at ${maxFiles} lockfiles`); return; }
+    const ecosystem = LOCKFILE_ECOSYSTEM[path.basename(filePath)];
     try {
-      const st = fs.statSync(filePath);
-      if (!st.isFile() || st.size > MAX_FILE_BYTES) {
-        if (st.size > MAX_FILE_BYTES) warnings.push(`skipped oversized lockfile ${filePath} (${st.size} bytes)`);
-        return;
+      let text;
+      try { text = readRegularFile(filePath, MAX_FILE_BYTES); } catch (e) {
+        if (e && e.code === "ENOTREG") return; // a FIFO, device or symlink named like a lockfile: not one
+        if (e && e.code === "EFBIG") {
+          incomplete(ecosystem, `oversized lockfile ${filePath}`);
+          warnings.push(`skipped oversized lockfile ${filePath} (${e.message})`);
+          return;
+        }
+        throw e;
       }
-      const text = fs.readFileSync(filePath, "utf8");
       const parsed = parser(text) || [];
       stats.filesParsed++;
       for (const d of parsed) {
@@ -1055,6 +1112,7 @@ function collectDependencies(opts = {}) {
         if (dependencies.length >= maxDeps) { truncated = true; break; }
       }
     } catch (e) {
+      incomplete(ecosystem, `unreadable/malformed lockfile ${filePath}`);
       warnings.push(`skipped unreadable/malformed lockfile ${filePath}: ${e && e.message ? e.message : String(e)}`);
     }
   };
@@ -1086,7 +1144,7 @@ function collectDependencies(opts = {}) {
   };
   // Java archives (.jar/.war/.ear) — see "Java archives" above.
   const archives = createArchiveScanner({
-    addDep, stopped, outOfTime, warnings, stats,
+    addDep, stopped, incomplete, outOfTime, warnings, stats,
     full: () => {
       if (dependencies.length < maxDeps) return false;
       stopped(`dependency walk stopped at ${maxDeps} dependencies`);
@@ -1097,6 +1155,7 @@ function collectDependencies(opts = {}) {
     managedDirs: Array.isArray(opts.managedJarDirs) ? opts.managedJarDirs : PACKAGE_MANAGED_JAR_DIRS,
   });
 
+  let depthCut = false;
   const walk = (root) => {
     // Iterative DFS so a deep tree can't blow the call stack.
     const stack = [{ dir: root, depth: 0 }];
@@ -1129,12 +1188,20 @@ function collectDependencies(opts = {}) {
       }
       archives.scanDir(dir, names);
 
-      if (depth >= maxDepth) continue;
       const here = path.basename(dir);
       for (const e of entries) {
         if (!e.isDirectory() || e.isSymbolicLink()) continue;
         if (SKIP_DIRS.has(e.name) && !readsInstalledTree(e.name, names)) continue;
         if (isCacheTree(here, e.name)) continue;
+        // A directory the depth bound leaves unvisited may hold lockfiles of any
+        // ecosystem: the walk is not finished, and says so (AGT-04) — a scan
+        // boundary is not evidence that a dependency below it was removed.
+        if (depth >= maxDepth) {
+          if (!depthCut) stopped(`dependency walk stopped at depth ${maxDepth}; directories below it were not read (first: ${path.join(dir, e.name)})`);
+          depthCut = true;
+          truncated = true;
+          break;
+        }
         stack.push({ dir: path.join(dir, e.name), depth: depth + 1 });
       }
     }
@@ -1160,7 +1227,7 @@ function collectDependencies(opts = {}) {
   stats.pinsSuperseded = dependencies.length - reported.length;
 
   stats.durationMs = now() - started;
-  return { dependencies: reported, truncated, stats, warnings, lockfiles };
+  return { dependencies: reported, truncated, incompleteEcosystems: [...incompleteEcosystems.keys()].sort(), stats, warnings, lockfiles };
 }
 
 module.exports = {

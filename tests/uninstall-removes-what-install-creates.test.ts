@@ -133,8 +133,16 @@ create_final_backup; echo "__FINAL__=$FINAL_BACKUP_DIR"`, { EXSIEM_UPDATE_STATE_
   const state3 = join(work, "s1c-state"); mkdirSync(state3); chmodSync(state3, 0o777);
   const r3 = bash(`INSTALL_DIR=${JSON.stringify(join(opt2, "exsiem"))}; BACKUP_DIR=${JSON.stringify(join(opt2, "exsiem-backups"))}; KEEP_DATA=true
 create_final_backup; echo "__FINAL__=$FINAL_BACKUP_DIR"`, { EXSIEM_UPDATE_STATE_DIR: state3 });
-  ok(/__FINAL__=$/m.test(r3.out) && ls(state3).length === 0 && ls(join(opt2, "exsiem-backups")).length === 0 && /No safe place for the final backup/.test(r3.out),
-    "with no safe directory at all, nothing is written anywhere and the operator is told to back up first");
+  // Under --keep-data that is no longer a warning: the kept data is unreadable
+  // without the keys this backup carries, so the uninstall stops before any
+  // removal (INS-25).
+  ok(r3.code !== 0 && !/__FINAL__=/.test(r3.out) && ls(state3).length === 0 && ls(join(opt2, "exsiem-backups")).length === 0
+      && /No safe place for the final backup/.test(r3.out) && /Nothing has been removed/.test(r3.out),
+    "with no safe directory at all under --keep-data, nothing is written anywhere and the uninstall stops before removing anything");
+  const r3b = bash(`INSTALL_DIR=${JSON.stringify(join(opt2, "exsiem"))}; BACKUP_DIR=${JSON.stringify(join(opt2, "exsiem-backups"))}; KEEP_DATA=false; KEEP_BACKUPS=true
+create_final_backup; echo "__FINAL__=$FINAL_BACKUP_DIR"`, { EXSIEM_UPDATE_STATE_DIR: state3 });
+  ok(/__FINAL__=$/m.test(r3b.out) && ls(state3).length === 0 && /No safe place for the final backup/.test(r3b.out),
+    "without --keep-data, the operator is told to back up first and nothing is written anywhere");
 }
 
 console.log("\n── 2. --keep-data keeps the backup that holds its keys, even with --remove-backups ──");
@@ -276,7 +284,7 @@ console.log("\n── 6. every system path install.sh writes is removed or kept 
     ["the hourly logrotate driver and its state", /\/etc\/cron\.hourly\/exsiem-logrotate/, /rm -f \/etc\/cron\.hourly\/exsiem-logrotate[\s\S]*?rm -f \/var\/lib\/logrotate\/exsiem\.state/],
     ["the nightly backup cron", /\/etc\/cron\.d\/exsiem-backup/, /for cronfile in \/etc\/cron\.d\/exsiem \/etc\/cron\.d\/exsiem-\*/],
     ["application logs", /\/var\/log\/exsiem\/exsiem\.log/, /rm -rf \/var\/log\/exsiem\n/],
-    ["the install directory", /INSTALL_DIR=/, /rm -rf "\$INSTALL_DIR"/],
+    ["the install directory", /INSTALL_DIR=/, /rm -rf -- "\$INSTALL_DIR"/],
     ["the service user", /useradd/, /userdel "\$SERVICE_USER"/],
     ["the database and its role", /CREATE DATABASE \$\{DB_NAME\}/, /dropdb --force "\$DB_NAME"[\s\S]*?dropuser "\$DB_USER"/],
   ];

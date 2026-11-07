@@ -3,7 +3,7 @@
 openapi: 3.0.3
 info:
   title: ExSIEM API
-  version: 2.1402.0
+  version: 2.1405.0
   description: "Complete REST API for the ExSIEM SIEM platform. Every endpoint the server serves is listed here (generated from the live route table via GET /api/meta/routes). All responses are JSON; the API is rate-limited, audited, and tenant-isolated. Search answers carry a reliability receipt: POST /api/logs/ai-search may answer a query that matched nothing directly with evidence-store rows, and marks that with reliability=\"fallback\", hotStoreFallback=true and fallbackReason (\"query-rewrite\" or \"indexing-lag\"); an aggregate query keeps its executed result and carries the control in aggregateFallbackEvidence instead. A consumer needing strict predicate semantics must read reliability !== \"direct\" as zero direct matches and present the rows as evidence, never as field-filter hits."
   license:
     name: GPL-2.0
@@ -23,6 +23,8 @@ tags:
     name: agent-enrollment-tokens
   -
     name: agent-groups
+  -
+    name: agent-query-packs
   -
     name: agent-version
   -
@@ -853,6 +855,195 @@ paths:
           application/json:
             schema:
               type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/agent-query-packs:
+    get:
+      tags:
+        - agent-query-packs
+      summary: "The tenant's agent query packs, newest first (admin)"
+      operationId: get_api_agent_query_packs
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+    post:
+      tags:
+        - agent-query-packs
+      summary: "Create an agent query pack — name, queryType, params, targetSpec, intervalSecs — a live query run on that schedule whose result differences become events (admin)"
+      operationId: post_api_agent_query_packs
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/agent-query-packs/{id}:
+    delete:
+      tags:
+        - agent-query-packs
+      summary: Remove a query pack and its snapshots (admin)
+      operationId: delete_api_agent_query_packs_id
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+    patch:
+      tags:
+        - agent-query-packs
+      summary: Change any field of a query pack; a disabled pack keeps its snapshots (admin)
+      operationId: patch_api_agent_query_packs_id
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/agent-query-packs/{id}/run:
+    post:
+      tags:
+        - agent-query-packs
+      summary: Fan a query pack out to its targets now (a manual run also moves the schedule); answers the batch id and how many agents it targeted (admin)
+      operationId: post_api_agent_query_packs_id_run
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/agent-query-packs/{id}/runs:
+    get:
+      tags:
+        - agent-query-packs
+      summary: "The query batches this pack produced, newest first (`limit`, default 50, max 500) (admin)"
+      operationId: get_api_agent_query_packs_id_runs
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
       security:
         -
           cookieAuth: []
@@ -3216,7 +3407,7 @@ paths:
     post:
       tags:
         - ai
-      summary: Install install
+      summary: "Pull a catalogued model (`tag`) into the local Ollama; answers 202 with the job to poll on GET /api/ai/models/install/:id (superadmin)"
       operationId: post_api_ai_models_install
       responses:
         200:
@@ -14291,7 +14482,7 @@ paths:
     put:
       tags:
         - geoip
-      summary: Update maxmind
+      summary: "Save the deployment's MaxMind account, licence key, edition and enabled flag (superadmin)"
       operationId: put_api_geoip_maxmind
       responses:
         200:
@@ -14352,7 +14543,7 @@ paths:
     post:
       tags:
         - geoip
-      summary: Sync sync
+      summary: "Download or replace the deployment's GeoIP database — from MaxMind, or `fromFile` for an offline load (superadmin)"
       operationId: post_api_geoip_maxmind_sync
       responses:
         200:
@@ -14381,7 +14572,7 @@ paths:
     post:
       tags:
         - geoip
-      summary: Test test
+      summary: Test the saved MaxMind licence (superadmin)
       operationId: post_api_geoip_maxmind_test
       responses:
         200:
@@ -15964,7 +16155,7 @@ paths:
     post:
       tags:
         - ldap
-      summary: Create sync
+      summary: Sync users from the LDAP directory; the env bind password is used only when the bind target also comes from the env (superadmin)
       operationId: post_api_ldap_sync
       responses:
         200:
@@ -16425,7 +16616,7 @@ paths:
     post:
       tags:
         - logs
-      summary: Create cleanup
+      summary: "Delete the server's own log files past retention, optionally one `logType` (superadmin)"
       operationId: post_api_logs_cleanup
       responses:
         200:
@@ -16454,7 +16645,7 @@ paths:
     get:
       tags:
         - logs
-      summary: List disk usages
+      summary: Disk usage of the server's log directory (superadmin)
       operationId: get_api_logs_disk_usage
       responses:
         200:
@@ -16478,7 +16669,7 @@ paths:
     post:
       tags:
         - logs
-      summary: Create emergency cleanup
+      summary: Emergency cleanup of the server's own log files to free disk (superadmin)
       operationId: post_api_logs_emergency_cleanup
       responses:
         200:
@@ -16560,7 +16751,7 @@ paths:
     get:
       tags:
         - logs
-      summary: List healths
+      summary: Health check of the server's own log files (superadmin)
       operationId: get_api_logs_health
       responses:
         200:
@@ -16883,7 +17074,7 @@ paths:
     get:
       tags:
         - logs
-      summary: List statistics
+      summary: "The server's own log files: sizes and counts per log type (superadmin)"
       operationId: get_api_logs_statistics
       responses:
         200:
@@ -16955,7 +17146,7 @@ paths:
     post:
       tags:
         - logs
-      summary: Create verify integrity
+      summary: "Verify the integrity of the server's own log files, optionally one `logType` (superadmin)"
       operationId: post_api_logs_verify_integrity
       responses:
         200:
@@ -17008,7 +17199,7 @@ paths:
     post:
       tags:
         - maintenance-alerts
-      summary: Ack ack
+      summary: Acknowledge a maintenance alert (superadmin)
       operationId: post_api_maintenance_alerts_id_ack
       responses:
         200:
@@ -17069,7 +17260,7 @@ paths:
     put:
       tags:
         - maintenance-alerts
-      summary: Update config
+      summary: "Enable or disable one maintenance check ({ enabled }) and answer every check's state (superadmin)"
       operationId: put_api_maintenance_alerts_config_key
       responses:
         200:
@@ -17106,7 +17297,7 @@ paths:
     post:
       tags:
         - maintenance-alerts
-      summary: Create run
+      summary: Run the maintenance health checks now — useful for testing their notifications (superadmin)
       operationId: post_api_maintenance_alerts_run
       responses:
         200:

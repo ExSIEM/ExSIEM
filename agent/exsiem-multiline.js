@@ -22,8 +22,21 @@ const MULTILINE_FLUSH_MS = 1500;
 function createMultilineJoiner(emit, startPattern, opts = {}) {
   let re = MULTILINE_DEFAULT_START;
   if (startPattern) {
-    try { re = new RegExp(String(startPattern).slice(0, 512)); }
-    catch { console.warn(`[tail] invalid multilineStartPattern — using default heuristic`); }
+    // The start pattern is .test()ed against EVERY tailed line on the agent's
+    // single event loop, and the lines are written by whatever logs to the
+    // tailed file — a web server's access log carries attacker-chosen text. A
+    // catastrophic-backtracking pattern therefore lets anyone who can get one
+    // long line into that file freeze the agent. Gate it through the same ReDoS
+    // guard the pipeline rules use (exsiem-logpipe.js compilableRegex), as the
+    // server's syslog multiline path does with isSafeRegex.
+    const src = String(startPattern).slice(0, 512);
+    const refused = require("./exsiem-logpipe.js").compilableRegex(src);
+    if (refused) {
+      console.warn(`[tail] multilineStartPattern refused (${refused}) — using default heuristic`);
+    } else {
+      try { re = new RegExp(src); }
+      catch { console.warn(`[tail] invalid multilineStartPattern — using default heuristic`); }
+    }
   }
   const maxLines = opts.maxLines ?? MULTILINE_MAX_LINES;
   const maxBytes = opts.maxBytes ?? MULTILINE_MAX_BYTES;

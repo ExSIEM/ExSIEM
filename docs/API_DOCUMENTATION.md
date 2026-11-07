@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1402.0 · 1213 endpoints · generated from the live route table.
+> Version 2.1405.0 · 1219 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -25,6 +25,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [agent-detection-rules](#agent-detection-rules) (4)
 - [agent-enrollment-tokens](#agent-enrollment-tokens) (3)
 - [agent-groups](#agent-groups) (4)
+- [agent-query-packs](#agent-query-packs) (6)
 - [agent-version](#agent-version) (1)
 - [agents](#agents) (48)
 - [ai](#ai) (21)
@@ -239,6 +240,17 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `DELETE` | `/api/agent-groups/:id` | Delete agent group by id |
 | `PATCH` | `/api/agent-groups/:id` | Update agent group |
 
+## agent-query-packs
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/agent-query-packs` | The tenant's agent query packs, newest first (admin) |
+| `POST` | `/api/agent-query-packs` | Create an agent query pack — name, queryType, params, targetSpec, intervalSecs — a live query run on that schedule whose result differences become events (admin) |
+| `DELETE` | `/api/agent-query-packs/:id` | Remove a query pack and its snapshots (admin) |
+| `PATCH` | `/api/agent-query-packs/:id` | Change any field of a query pack; a disabled pack keeps its snapshots (admin) |
+| `POST` | `/api/agent-query-packs/:id/run` | Fan a query pack out to its targets now (a manual run also moves the schedule); answers the batch id and how many agents it targeted (admin) |
+| `GET` | `/api/agent-query-packs/:id/runs` | The query batches this pack produced, newest first (`limit`, default 50, max 500) (admin) |
+
 ## agent-version
 
 | Method | Path | Description |
@@ -316,7 +328,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/ai/harness/recommendations/:id/apply` | Apply apply |
 | `POST` | `/api/ai/harness/route` | Route route |
 | `GET` | `/api/ai/model-recommendations` | List model recommendations |
-| `POST` | `/api/ai/models/install` | Install install |
+| `POST` | `/api/ai/models/install` | Pull a catalogued model (`tag`) into the local Ollama; answers 202 with the job to poll on GET /api/ai/models/install/:id (superadmin) |
 | `GET` | `/api/ai/models/install/:id` | Get install by id |
 | `GET` | `/api/ai/network-hierarchy` | List network hierarchys |
 | `GET` | `/api/ai/offense-notes` | List offense notes |
@@ -1087,10 +1099,10 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/geoip/maxmind` | List maxminds |
-| `PUT` | `/api/geoip/maxmind` | Update maxmind |
+| `PUT` | `/api/geoip/maxmind` | Save the deployment's MaxMind account, licence key, edition and enabled flag (superadmin) |
 | `GET` | `/api/geoip/maxmind/lookup/:ip` | Get lookup by ip |
-| `POST` | `/api/geoip/maxmind/sync` | Sync sync |
-| `POST` | `/api/geoip/maxmind/test` | Test test |
+| `POST` | `/api/geoip/maxmind/sync` | Download or replace the deployment's GeoIP database — from MaxMind, or `fromFile` for an offline load (superadmin) |
+| `POST` | `/api/geoip/maxmind/test` | Test the saved MaxMind licence (superadmin) |
 
 ## health
 
@@ -1204,7 +1216,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 |--------|------|-------------|
 | `GET` | `/api/ldap/config` | List configs |
 | `PUT` | `/api/ldap/config` | Update config |
-| `POST` | `/api/ldap/sync` | Create sync |
+| `POST` | `/api/ldap/sync` | Sync users from the LDAP directory; the env bind password is used only when the bind target also comes from the env (superadmin) |
 | `POST` | `/api/ldap/test` | Create test |
 
 ## license
@@ -1251,12 +1263,12 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/logs/ai-search-available` | List ai search availables |
 | `GET` | `/api/logs/analytics` | List analytics |
 | `POST` | `/api/logs/archive` | Create archive |
-| `POST` | `/api/logs/cleanup` | Create cleanup |
-| `GET` | `/api/logs/disk-usage` | List disk usages |
-| `POST` | `/api/logs/emergency-cleanup` | Create emergency cleanup |
+| `POST` | `/api/logs/cleanup` | Delete the server's own log files past retention, optionally one `logType` (superadmin) |
+| `GET` | `/api/logs/disk-usage` | Disk usage of the server's log directory (superadmin) |
+| `POST` | `/api/logs/emergency-cleanup` | Emergency cleanup of the server's own log files to free disk (superadmin) |
 | `GET` | `/api/logs/export` | List exports |
 | `POST` | `/api/logs/exql` | Create exql |
-| `GET` | `/api/logs/health` | List healths |
+| `GET` | `/api/logs/health` | Health check of the server's own log files (superadmin) |
 | `POST` | `/api/logs/identify` | Create identify |
 | `POST` | `/api/logs/ingest` | Create ingest |
 | `POST` | `/api/logs/ingest/batch` | Batch batch |
@@ -1268,20 +1280,20 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/logs/ocsf/import` | Import import |
 | `POST` | `/api/logs/reparse` | Create reparse |
 | `POST` | `/api/logs/search` | Create search |
-| `GET` | `/api/logs/statistics` | List statistics |
+| `GET` | `/api/logs/statistics` | The server's own log files: sizes and counts per log type (superadmin) |
 | `GET` | `/api/logs/suggest` | List suggests |
 | `GET` | `/api/logs/sweep-capacity` | How many tenants one Log Search sweep may name on this deployment (20 per data node: this server, online data nodes, ClickHouse — or SWEEP_MAX_TENANTS), how it was computed, and the sweep's concurrency and time budget |
-| `POST` | `/api/logs/verify-integrity` | Create verify integrity |
+| `POST` | `/api/logs/verify-integrity` | Verify the integrity of the server's own log files, optionally one `logType` (superadmin) |
 
 ## maintenance-alerts
 
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/maintenance-alerts` | List maintenance alerts |
-| `POST` | `/api/maintenance-alerts/:id/ack` | Ack ack |
+| `POST` | `/api/maintenance-alerts/:id/ack` | Acknowledge a maintenance alert (superadmin) |
 | `GET` | `/api/maintenance-alerts/config` | List configs |
-| `PUT` | `/api/maintenance-alerts/config/:key` | Update config |
-| `POST` | `/api/maintenance-alerts/run` | Create run |
+| `PUT` | `/api/maintenance-alerts/config/:key` | Enable or disable one maintenance check ({ enabled }) and answer every check's state (superadmin) |
+| `POST` | `/api/maintenance-alerts/run` | Run the maintenance health checks now — useful for testing their notifications (superadmin) |
 
 ## mcp
 

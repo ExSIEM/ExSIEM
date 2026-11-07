@@ -38,6 +38,72 @@ import { noteStoredLogs, startObservedValuesWriter, stopObservedValuesWriter } f
 export const MIN_PLAUSIBLE_EVENT_MS = Date.UTC(1990, 0, 1);
 /** ...and more than this far ahead of the writer's clock likewise. */
 export const MAX_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000;
+// ── NUL sanitation, shared by the writer and the durable queue ───────────────
+//
+// PostgreSQL text/jsonb/text[] cannot hold U+0000. One NUL anywhere in a row
+// aborts the COPY, then the unnest insert; the writer then bisects and
+// dead-letters the row (anti-forensics: a crafted %00 deletes its own event).
+// The writer's normalize() stripped it; the durable ingest queue
+// (INGEST_QUEUE_MODE=pg) bypassed normalize() and forwarded raw strings, so
+// in queue mode a NUL-bearing message, IOC or payload reached Postgres
+// unchanged and the whole queue batch failed — which, with no dead-letter
+// tier on that path, stalls the source's retries (audit 110 ING-16). Both
+// paths now call the same functions below.
+
+/** Past this nesting depth the walk stops and the remaining subtree is cleaned by a serialisation pass. */
+export const NUL_STRIP_DEPTH = 24;
+
+// A JSON NUL escape that is not itself an escaped backslash followed by "u0000".
+const JSON_NUL_ESCAPE = /(?<=(?:^|[^\\])(?:\\\\)*)\\u0000/g;
+
+/**
+ * Strip NUL from a value and everything nested in it (values AND keys),
+ * mutating containers in place. Within NUL_STRIP_DEPTH it walks; a subtree
+ * deeper than that is cleaned whole through its JSON form — never left with a
+ * NUL that would poison the batch — and an unserialisable deep subtree is
+ * replaced by an explicit marker rather than passed through.
+ */
+export function stripNulDeep(v: any, depth: number = NUL_STRIP_DEPTH): any {
+  if (typeof v === "string") return v.includes("\u0000") ? v.replace(/\u0000/g, "") : v;
+  if (v === null || typeof v !== "object") return v;
+  if (depth <= 0) {
+    if (v instanceof Date || Buffer.isBuffer(v)) return v;
+    let text: string;
+    try { text = JSON.stringify(v); } catch { return "[exsiem: unserialisable nested value removed]"; }
+    if (text === undefined || !text.includes("\\u0000")) return v;
+    try { return JSON.parse(text.replace(JSON_NUL_ESCAPE, "")); } catch { return "[exsiem: unserialisable nested value removed]"; }
+  }
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) {
+      const c = v[i];
+      if (c !== null && (typeof c === "string" || typeof c === "object")) v[i] = stripNulDeep(c, depth - 1);
+    }
+    return v;
+  }
+  for (const k in v) {
+    const c = (v as any)[k];
+    const cleaned = (c !== null && (typeof c === "string" || typeof c === "object")) ? stripNulDeep(c, depth - 1) : c;
+    if (k.includes("\u0000")) {
+      // A NUL inside a jsonb KEY is just as fatal as one inside a value.
+      delete (v as any)[k];
+      (v as any)[k.replace(/\u0000/g, "")] = cleaned;
+    } else {
+      (v as any)[k] = cleaned;
+    }
+  }
+  return v;
+}
+
+/** Strip NUL from every field of one row — top-level strings, payloads, IOC arrays. Mutates and returns the row. */
+export function stripNulFromRow<T extends Record<string, any>>(row: T): T {
+  for (const k in row) {
+    const v = (row as any)[k];
+    if (typeof v === "string") { if (v.includes("\u0000")) (row as any)[k] = v.replace(/\u0000/g, ""); }
+    else if (v !== null && typeof v === "object" && !(v instanceof Date)) (row as any)[k] = stripNulDeep(v, NUL_STRIP_DEPTH);
+  }
+  return row;
+}
+
 /** The plausibility clamp, exported for the paths that bypass normalize() (ingest queue mode). */
 export function clampEventTimestamp(d: Date, now = Date.now()): Date {
   const ms = d.getTime();
@@ -524,31 +590,7 @@ class BatchLogWriter {
   // never spin the hot path; Date/Buffer and other exotic objects enumerate to
   // nothing and pass straight through.
   private static stripNul(v: any, depth: number): any {
-    if (typeof v === "string") return v.includes("\u0000") ? v.replace(/\u0000/g, "") : v;
-    if (v === null || typeof v !== "object" || depth <= 0) return v;
-    if (Array.isArray(v)) {
-      for (let i = 0; i < v.length; i++) {
-        const c = v[i];
-        if (c !== null && (typeof c === "string" || typeof c === "object")) {
-          v[i] = BatchLogWriter.stripNul(c, depth - 1);
-        }
-      }
-      return v;
-    }
-    for (const k in v) {
-      const c = (v as any)[k];
-      const cleaned = (c !== null && (typeof c === "string" || typeof c === "object"))
-        ? BatchLogWriter.stripNul(c, depth - 1)
-        : c;
-      if (k.includes("\u0000")) {
-        // A NUL inside a jsonb KEY is just as fatal as one inside a value.
-        delete (v as any)[k];
-        (v as any)[k.replace(/\u0000/g, "")] = cleaned;
-      } else {
-        (v as any)[k] = cleaned;
-      }
-    }
-    return v;
+    return stripNulDeep(v, depth);
   }
 
   // Assign a stable id and coerce poison fields (timestamp/port). Run BEFORE the
@@ -585,11 +627,7 @@ class BatchLogWriter {
     // %00 in a parsed field that the parser stashes under rawPayload still killed
     // COPY, then unnest, and the row was dead-lettered by the bisect isolator
     // while totalWritten counted it as persisted. Walk containers as well.
-    for (const k in entry) {
-      const v = (entry as any)[k];
-      if (typeof v === "string" && v.includes("\u0000")) (entry as any)[k] = v.replace(/\u0000/g, "");
-      else if (v !== null && typeof v === "object") (entry as any)[k] = BatchLogWriter.stripNul(v, 24);
-    }
+    stripNulFromRow(entry as any);
     // Timestamp guard. A missing timestamp defaults to now; an Invalid Date
     // (e.g. new Date("garbage") from a malformed agent/log timestamp) is truthy
     // but throws RangeError at Date.toISOString() during the bulk INSERT, failing

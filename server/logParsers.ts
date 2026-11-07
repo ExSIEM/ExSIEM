@@ -19,7 +19,7 @@
 import { foldLogCategory } from "@shared/logCategory";
 // The ingest length guards, moved out whole to keep this module under the
 // size ratchet. See server/logParseGuards.ts.
-import { _MAX_PARSE_BYTES, _hasLongUnbrokenRun } from "./logParseGuards";
+import { _MAX_PARSE_BYTES, _hasLongUnbrokenRun, _isPlainUnstructured } from "./logParseGuards";
 import {
   NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _IOC_MAX, inferLevelFromText, _msgOrSummary, _parseRfc3164Utc, extractIPs, extractTimestamp, vendorTime, _OPENVPN_CLIENT_PREFIX,
   _deriveOutcome, _mergeRawCveIocs, normalizeAction, normalizeOutcomeFields, parseSeverityFromPRI, safeIp, safePort,
@@ -679,6 +679,8 @@ export function setCustomParserHook(
   _customParserHook = hook;
   _builtInOverrideCheck = overrideCheck;
 }
+/** The hook customParseForTenant (parsers/customParseForTenant.ts, ING-17) asks. */
+export const getCustomParserHook = () => _customParserHook;
 
 // Bound the per-line CPU cost — parser regexes scan the full input so each
 // parse is roughly linear in line length. Benchmark numbers from
@@ -743,12 +745,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   // and no AWS-resource prefixes (eni-, i-, vpc-, subnet-, arn:). Such
   // lines have no KV form, no JSON, no syslog envelope, no Apache / IIS
   // structure, no CEF / LEEF — nothing to match. Skip the chain.
-  if (trimmed.length < 200
-      && !/[=:[\]{}<\t]/.test(trimmed)
-      && !/^\d{4}-\d{2}-\d{2}/.test(trimmed)
-      && !/^\w{3}\s+\d{1,2}\s/.test(trimmed)
-      && !/\b(?:eni-|i-[0-9a-f]{8}|vpc-|subnet-|arn:aws)/.test(trimmed)
-      && (trimmed.match(/\s+/g) ?? []).length < 8) {
+  if (_isPlainUnstructured(trimmed)) {
     return {
       timestamp: new Date(),
       source: "unknown",

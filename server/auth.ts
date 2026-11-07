@@ -15,6 +15,7 @@ import { SecurityEvents, authLimiter } from "./security";
 import { apiKeyEffectiveRole } from "./rbac";
 import { PLACEHOLDER_CREDENTIAL_RE } from "./securityHardening";
 import { evaluateMfaGate, assuranceForOidcClaims, requireTenantMfaPolicy, isMfaPolicyUnavailable } from "./sessionAssurance";
+import { nativeSessionExpired, sessionPolicyVerdict } from "./sessionGate";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
 
 // Fail fast at module load when SESSION_SECRET is missing, too short, or an
@@ -713,20 +714,46 @@ async function getAuthUserCached(id: string): Promise<any> {
   return user;
 }
 
+/**
+ * Tenant session-policy enforcement (idle timeout + IP binding) for EVERY
+ * interactive session type — native, passkey, OIDC, SAML (AC-05). No-op unless
+ * an admin configured a policy (default idle 0 / ipBinding false). Exempt logout
+ * so a user whose session is idle/rebound can still explicitly end it. Fail OPEN
+ * on a policy-module error — a policy hiccup must never lock a tenant out (the
+ * store itself keeps enforcing its last-known-good policy, sessionPolicy.ts).
+ * Returns true when it answered the request.
+ */
+async function rejectBySessionPolicy(req: any, res: any, tenantId: string): Promise<boolean> {
+  // The whole body is inside the try: a caller awaits this outside its own
+  // try (the passport branch), and a rejection there would leave the request
+  // hanging (tests/async-handlers-answer-on-throw).
+  try {
+    if (String(req.path ?? '').startsWith('/api/auth/logout') || String(req.originalUrl ?? '').startsWith('/api/auth/logout')) return false;
+    const verdict = await sessionPolicyVerdict(req.session, tenantId, req.ip, { touch: true });
+    if (verdict) {
+      if (verdict.destroySession) req.session?.destroy?.(() => {});
+      res.status(verdict.status).json(verdict.body);
+      return true;
+    }
+  } catch (e: any) {
+    authLog.warn(`session-policy enforcement skipped: ${e?.message ?? String(e)}`);
+  }
+  return false;
+}
+
 export const isAuthenticated: RequestHandler = async (req, res, next) => {
   const startTime = process.hrtime();
 
   // Check native session auth first (username/password login)
   const nativeUserId = (req.session as any)?.nativeUserId;
   if (nativeUserId) {
-    // Absolute session expiry — 12 hours regardless of rolling cookie refresh
-    const MAX_NATIVE_SESSION_MS = 12 * 60 * 60 * 1000;
-    const loginAt = (req.session as any).loginAt as number | undefined;
+    // Absolute session expiry — 12 hours regardless of rolling cookie refresh.
     // Fail closed: every legitimate native login/MFA/register path stamps
     // `loginAt`, so a native session missing it is malformed/legacy and must not
     // be allowed to live for the full 1-week rolling cookie TTL. Treat absent
-    // loginAt as expired.
-    if (!loginAt || Date.now() - loginAt > MAX_NATIVE_SESSION_MS) {
+    // loginAt as expired. The predicate is shared with the /ws socket and the
+    // SSE streams (server/sessionGate.ts, AC-04) so the channels cannot drift.
+    if (nativeSessionExpired(req.session)) {
       req.session.destroy(() => {});
       return res.status(401).json({ message: "Session expired, please log in again" });
     }
@@ -781,37 +808,9 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
         const mfaGate = evaluateMfaGate(req, dbUser);
         if (mfaGate) return res.status(403).json(mfaGate);
 
-        // Tenant session-policy enforcement (idle timeout + IP binding). No-op unless an
-        // admin configured a policy (default idle 0 / ipBinding false). Exempt logout so a
-        // user whose session is idle/rebound can still explicitly end it. Fail OPEN on a
-        // policy-store error — a policy hiccup must never lock a tenant out.
-        if (!req.path.startsWith('/api/auth/logout')) {
-          try {
-            const { getSessionPolicy, normalizeIp } = await import('./sessionPolicy');
-            const policy = await getSessionPolicy((req as any).user.tenantId);
-            if (policy.ipBinding) {
-              const curIp = normalizeIp(req.ip);
-              const boundIp = (req.session as any).boundIp as string | undefined;
-              if (!boundIp) {
-                (req.session as any).boundIp = curIp; // first authenticated request binds the session
-              } else if (curIp && boundIp !== curIp) {
-                req.session.destroy(() => {});
-                return res.status(401).json({ message: "Session IP changed; please log in again.", sessionIpMismatch: true });
-              }
-            }
-            if (policy.idleTimeoutMinutes > 0) {
-              const idleMs = policy.idleTimeoutMinutes * 60_000;
-              const last = (req.session as any).lastActivity as number | undefined;
-              if (last && Date.now() - last > idleMs) {
-                req.session.destroy(() => {});
-                return res.status(401).json({ message: "Session timed out due to inactivity, please log in again.", sessionIdleTimeout: true });
-              }
-              (req.session as any).lastActivity = Date.now();
-            }
-          } catch (e: any) {
-            authLog.warn(`session-policy enforcement skipped: ${e?.message ?? String(e)}`);
-          }
-        }
+        // Tenant session-policy enforcement (idle timeout + IP binding) — shared
+        // with the passport branch below (AC-05) and the streams (AC-04).
+        if (await rejectBySessionPolicy(req, res, (req as any).user.tenantId)) return;
 
         return next();
       }
@@ -1023,6 +1022,11 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
     // in-session step-up. Enrolled users are told to step up, others to enrol.
     const mfaGate = evaluateMfaGate(req, passportDbUser);
     if (mfaGate) return res.status(403).json(mfaGate);
+    // The tenant idle-timeout / IP-binding policy applies to SSO sessions too
+    // (AC-05): it used to be read only on the native branch. The call settles
+    // itself (fail open, as rejectBySessionPolicy documents): this branch has
+    // no try around it, and Express 4 does not answer a rejected handler.
+    if (await rejectBySessionPolicy(req, res, (user as any).tenantId || DEFAULT_TENANT_ID).catch(() => false)) return;
     // Log performance metrics for auth check
     const [seconds, nanoseconds] = process.hrtime(startTime);
     const duration = seconds * 1000 + nanoseconds / 1000000;
@@ -1095,6 +1099,7 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
     // branch, or a refresh would hand out one ungated request per token TTL.
     const refreshMfaGate = evaluateMfaGate(req, refreshedDbUser);
     if (refreshMfaGate) return res.status(403).json(refreshMfaGate);
+    if (await rejectBySessionPolicy(req, res, (user as any).tenantId || DEFAULT_TENANT_ID)) return;
 
     // Log successful token refresh
     auditLog(

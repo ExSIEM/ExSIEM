@@ -28,6 +28,21 @@
 #                                     file is anything else.
 #   vars.MSI_SIGNING_TIMESTAMP_URL    optional RFC 3161 TSA; DigiCert's default
 #
+# The two secrets are REPOSITORY (or organisation) secrets. When release.yml
+# calls this workflow it forwards them by name, and `on.workflow_call.secrets`
+# below declares them (2.1402.0 audit, RG-01): a reusable workflow receives
+# no secret its caller does not pass, so before that every automatic release
+# hit the "no MSI_SIGNING_PFX_BASE64" guard below and shipped no MSI. Secrets
+# scoped to the `release` ENVIRONMENT are not visible to the build job, which
+# deliberately names no environment (it also runs for every pull request).
+#
+# BUILT FROM THE RELEASED COMMIT (RG-02). release.yml passes `release_sha`,
+# the exact commit the tag points at; the build checks it out, records what it
+# built, and the attach job refuses to upload unless that equals the commit the
+# tag resolves to. A reusable workflow runs in its caller's context, and a
+# workflow_run caller's github.sha is main's CURRENT head — so an un-pinned
+# checkout could build commit B and upload it under the tag for commit A.
+#
 # A PFX in secrets rather than a cloud signing service: it needs no provider
 # account, works with any CA the organisation already buys from, and the key
 # exists on the runner only for the duration of the sign step, inside
@@ -106,6 +121,20 @@ on:
         description: "Release tag to attach the built MSI to"
         required: true
         type: string
+      release_sha:
+        description: "The exact commit release_tag points at; the MSI is built from it and nothing else (RG-02)"
+        required: false
+        type: string
+    # RG-01. Declared here and forwarded by name from release.yml. Not
+    # `required: true`: a missing certificate must reach the signing guard
+    # below and fail there with the explanation, not as a call-site error.
+    secrets:
+      MSI_SIGNING_PFX_BASE64:
+        description: "Code-signing certificate + key as base64 PKCS#12"
+        required: false
+      MSI_SIGNING_PFX_PASSWORD:
+        description: "Password of MSI_SIGNING_PFX_BASE64"
+        required: false
   # BUILD ONLY — deliberately no release_tag input (audit H-01). A dispatched
   # run builds, signs and verifies the MSI and uploads it as a workflow
   # artifact; it has no tag to attach to and therefore never reaches the
@@ -129,8 +158,35 @@ jobs:
       version: ${{ steps.manifest.outputs.version }}
       signed: ${{ steps.signing.outputs.enabled }}
       signer: ${{ steps.verify.outputs.subject }}
+      built_sha: ${{ steps.built.outputs.sha }}
     steps:
+      # RG-02: the released commit, not the caller's github.sha. Empty on
+      # push/PR/dispatch and on the `release` event (whose github.sha IS the
+      # tagged commit), where checkout's own default is the right one.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.release_sha }}
+
+      - name: Record the commit this MSI is built from (a release names it)
+        id: built
+        shell: bash
+        env:
+          WANT_SHA: ${{ inputs.release_sha }}
+          FOR_RELEASE: ${{ (inputs.release_tag != '' || github.event_name == 'release') && 'true' || 'false' }}
+          IS_CALL: ${{ inputs.release_tag != '' && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          BUILT_SHA="$(git rev-parse HEAD)"
+          echo "sha=$BUILT_SHA" >> "$GITHUB_OUTPUT"
+          echo "Building from $BUILT_SHA"
+          if [ "$IS_CALL" = "true" ] && [ -z "${WANT_SHA:-}" ]; then
+            echo "::error::called with release_tag but no release_sha — a release asset must be built from the exact commit its tag names (RG-02)"
+            exit 1
+          fi
+          if [ "$FOR_RELEASE" = "true" ] && [ -n "${WANT_SHA:-}" ] && [ "$BUILT_SHA" != "$WANT_SHA" ]; then
+            echo "::error::checked out $BUILT_SHA but the release names $WANT_SHA"
+            exit 1
+          fi
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -169,7 +225,12 @@ jobs:
           if (-not (Test-Path "agent/sca-policies/windows-baseline.json")) { throw "agent/sca-policies/windows-baseline.json is missing — the MSI must ship the Windows SCA baseline" }
           Copy-Item "agent/sca-policies/windows-baseline.json" "staging/sca-policies/"
           Copy-Item "packaging/msi/msi-configure.js" "staging/"
-          Write-Host "Staged $($files.Count) runtime modules"
+          # AGT-07: the stable bootstrap the service runs. It counts boots and
+          # rolls back an upgrade that cannot load; msi-configure.js points the
+          # service at it when present. Hard-fail so an MSI never ships without it.
+          if (-not (Test-Path "agent/exsiem-boot.js")) { throw "agent/exsiem-boot.js is missing — the MSI must ship the agent bootstrap (AGT-07)" }
+          Copy-Item "agent/exsiem-boot.js" "staging/"
+          Write-Host "Staged $($files.Count) runtime modules + exsiem-boot.js"
 
       - name: Stage pinned Node runtime
         shell: pwsh
@@ -401,6 +462,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+          BUILT_SHA: ${{ needs.build-msi.outputs.built_sha }}
         run: |
           set -euo pipefail
           # ── The release.yml provenance rule, re-proved at the write boundary ──
@@ -428,6 +490,19 @@ jobs:
           [ -n "$TAG_SHA" ] && [ "$TAG_SHA" != "null" ] || { echo "::error::could not resolve $RELEASE_TAG to a commit"; exit 1; }
           echo "$RELEASE_TAG → $TAG_SHA"
 
+          # (1b) What THIS run built is that commit (2.1402.0 audit, RG-02).
+          #      Everything below proves the DESTINATION is a legitimate
+          #      release; this is the one check that binds the ARTIFACT to it.
+          #      A reusable workflow runs in its caller's context, and a
+          #      workflow_run caller's github.sha is main's current head — so
+          #      without it, assets built from a later commit B were uploaded
+          #      under the tag for A with every proof below still green.
+          if [ -z "${BUILT_SHA:-}" ] || [ "$BUILT_SHA" != "$TAG_SHA" ]; then
+            echo "::error::this run built ${BUILT_SHA:-<unrecorded>} but $RELEASE_TAG points at $TAG_SHA — refusing to attach assets built from a different commit"
+            exit 1
+          fi
+          echo "built commit $BUILT_SHA is the tagged commit"
+
           # (2) That commit is on the DEFAULT BRANCH. `compare` answers `identical`
           #     or `behind` for an ancestor of the branch head, and `ahead`/
           #     `diverged` for a commit that lives only on some other ref — which
@@ -447,7 +522,10 @@ jobs:
           #     platform-gates.yml is in this list because the Windows agent and
           #     installer behaviour it proves cannot be established on Linux
           #     (audit M-11) — and this job is publishing exactly that package.
-          for wf in ci.yml platform-gates.yml; do
+          #     security-scan.yml and fresh-db-smoke.yml are release gates too
+          #     since the 2.1402.0 audit (RG-08), required by the ruleset and
+          #     proved by release.yml; the write boundary asks the same set.
+          for wf in ci.yml platform-gates.yml security-scan.yml fresh-db-smoke.yml; do
             count="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?head_sha=$TAG_SHA&status=success&event=push&per_page=1" --jq '.total_count')"
             echo "Successful push-triggered $wf runs for $TAG_SHA: ${count:-0}"
             if [ "${count:-0}" -lt 1 ]; then

@@ -52,7 +52,10 @@ async function main() {
   const eq = filterTierRows(rows, [{ field: "np.labels.sessionId", operator: "=", value: "91F2" } as any]);
   ok(eq.some(r => r.id === "a"), "case-insensitive equality keeps the match");
   ok(!eq.some(r => r.id === "b"), "non-match dropped");
-  ok(eq.some(r => r.id === "c"), "row without the map passes (over-include, never wrongly exclude)");
+  // Q02 (Assessment 110): a row that carries neither the map nor the document's
+  // labels cannot be decided — it is refused and counted (the plan says the
+  // answer is incomplete), never passed unfiltered.
+  ok(!eq.some(r => r.id === "c"), "row without the map is refused, not passed (Q02)");
 
   const contains = filterTierRows(rows, [{ field: "np.labels.detectName", operator: "contains", value: "credential" } as any]);
   ok(contains.some(r => r.id === "a") && !contains.some(r => r.id === "b"), "contains applied against the map");
@@ -61,7 +64,7 @@ async function main() {
     { field: "level", operator: "=", value: "warn" } as any,
     { field: "np.labels.sessionId", operator: "=", value: "77aa" } as any,
   ]);
-  ok(combined.length === 2 && combined.some(r => r.id === "b") && combined.some(r => r.id === "c"),
+  ok(combined.length === 1 && combined.some(r => r.id === "b"),
     `core + label filters compose (got ${JSON.stringify(combined.map(r => r.id))})`);
 
   console.log("\n── CH predicate builder: bounded, key-validated, case-folded ──");

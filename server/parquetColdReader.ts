@@ -57,6 +57,65 @@ export interface ColdQuery {
   }>;
   /** Hard cap on rows returned. Defaults to 10_000. */
   limit?: number;
+  /**
+   * Which END of the time range the limit keeps (Q15). Files are written
+   * ordered by (source, source_ip, timestamp), so "the first N matching rows"
+   * of a file are the first N SOURCES, not the newest N — `head 1` returned
+   * the alphabetically-first source's row. With an order, the whole file is
+   * read and the N newest (or oldest) are kept, bounded in memory.
+   */
+  order?: "newest" | "oldest";
+  /**
+   * Equal timestamps rank by id ASCENDING (default: descending). The engine
+   * sets it on a `tail` read, which reads the display order backwards — the
+   * same tie-break PostgreSQL and ClickHouse use for that read (Q-R01).
+   */
+  idAsc?: boolean;
+}
+
+/** Keep the `limit` rows at the requested end of the time range (Q15), ties by id (Q-R01). */
+export function keepTimeExtremes<T extends { timestamp?: any; id?: any }>(rows: T[], limit: number, order: "newest" | "oldest", idAsc = false): T[] {
+  const t = (r: T) => (r.timestamp instanceof Date ? r.timestamp.getTime() : new Date(r.timestamp ?? 0).getTime());
+  rows.sort((a, b) => {
+    const d = order === "newest" ? t(b) - t(a) : t(a) - t(b);
+    if (d !== 0) return d;
+    const ai = String(a.id ?? ""), bi = String(b.id ?? "");
+    const c = ai < bi ? 1 : ai > bi ? -1 : 0;
+    return idAsc ? -c : c;
+  });
+  if (rows.length > limit) rows.length = limit;
+  return rows;
+}
+
+/** A cold object's [min, max] event time in epoch ms, from its log_object_references row. */
+export interface ColdFileTimeRange { min: number; max: number }
+
+/**
+ * Q15: may an ordered multi-file read stop scheduling files?
+ *
+ * Only when `top` (already kept by keepTimeExtremes) holds `limit` rows and NO
+ * unread file can hold a row that ranks inside them: for "newest" every unread
+ * file's max is strictly older than the N-th newest row, for "oldest" every
+ * unread file's min is strictly newer than the N-th oldest. Strictly — a row at
+ * the same instant can still outrank the N-th on the id tie-break. A file whose
+ * range is unknown can hold anything, so it always has to be read. Files are
+ * picked by partition date, and files overlap in time (late arrivals, backfill,
+ * re-tiering), so "the first files filled the limit" was never a proof: it
+ * stopped with a newer row sitting in the next file.
+ */
+export function orderedReadIsFinal(
+  top: ReadonlyArray<{ timestamp?: any }>,
+  limit: number,
+  order: "newest" | "oldest",
+  unread: ReadonlyArray<ColdFileTimeRange | null | undefined>,
+): boolean {
+  if (unread.length === 0) return true;
+  if (top.length < limit || limit <= 0) return false;
+  const edge = top[limit - 1]?.timestamp;
+  const e = edge instanceof Date ? edge.getTime() : new Date(edge ?? NaN).getTime();
+  if (!Number.isFinite(e)) return false;
+  return unread.every((r) => r != null && Number.isFinite(r.min) && Number.isFinite(r.max)
+    && (order === "newest" ? r.max < e : r.min > e));
 }
 
 export interface ColdRow {
@@ -233,12 +292,13 @@ export async function readParquetFile(
       }
 
       out.push(row);
-      if (out.length >= limit) break;
+      if (!q.order) { if (out.length >= limit) break; }
+      else if (out.length >= limit * 2 + 1000) keepTimeExtremes(out, limit, q.order, q.idAsc);
     }
   } finally {
     await reader.close().catch(() => {});
   }
-  return out;
+  return q.order ? keepTimeExtremes(out, limit, q.order, q.idAsc) : out;
 }
 
 /**
@@ -270,7 +330,11 @@ function cpuCount(): number {
 export async function searchParquetFiles(
   filePaths: string[],
   q: ColdQuery,
-  opts: { concurrency?: number; useWorkerPool?: boolean; failures?: { count: number; paths?: string[] } } = {},
+  opts: {
+    concurrency?: number; useWorkerPool?: boolean; failures?: { count: number; paths?: string[] };
+    /** Each file's [min, max] event time, parallel to filePaths — what lets an ordered read stop early (Q15). */
+    ranges?: ReadonlyArray<ColdFileTimeRange | null | undefined>;
+  } = {},
 ): Promise<ColdRow[]> {
   const limit = q.limit ?? DEFAULT_LIMIT;
   const cores = cpuCount();
@@ -289,7 +353,7 @@ export async function searchParquetFiles(
     // path below. Without it, coldTierQuery's `filesFailed` under-reported when
     // the worker pool was engaged (COLD_WORKER_THRESHOLD lowered) — a corrupt
     // cold parquet dropped its rows and the partial answer looked complete.
-    return await searchViaWorkerPool(filePaths, q, concurrency, limit, opts.failures);
+    return await searchViaWorkerPool(filePaths, q, concurrency, limit, opts.failures, opts.ranges);
   }
 
   // Path B: in-process async. Faster for small file counts.
@@ -303,6 +367,7 @@ export async function searchParquetFiles(
   // CONTIGUOUS completed prefix already satisfies the limit — so the returned
   // rows are always identical to a serial, in-order execution.
   const perFile: (ColdRow[] | undefined)[] = new Array(filePaths.length);
+  const ordered = orderedTop(q, limit, filePaths.length, opts.ranges);
   let nextIdx = 0;
   let stopped = false;
   async function worker() {
@@ -317,7 +382,7 @@ export async function searchParquetFiles(
         perFile[i] = []; // a failed file yields nothing, same as serial
         if (opts.failures) { opts.failures.count++; opts.failures.paths?.push(fp); } // surface it — not a silent empty read
       }
-      if (completedPrefixRows(perFile) >= limit) { stopped = true; return; }
+      if (ordered ? ordered.add(perFile[i]!, nextIdx) : completedPrefixRows(perFile) >= limit) { stopped = true; return; }
     }
   }
   const workers = Array.from(
@@ -325,7 +390,29 @@ export async function searchParquetFiles(
     () => worker(),
   );
   await Promise.all(workers);
-  return assembleInFileOrder(perFile, limit);
+  return ordered ? ordered.rows() : assembleInFileOrder(perFile, limit);
+}
+
+/**
+ * The running top-N of an ORDERED read (Q15): every completed file's rows are
+ * merged in, and `add` answers whether the files from `nextUnread` on can be
+ * skipped (orderedReadIsFinal). Rows from files still in flight when it says
+ * yes are merged too — they only ever improve the answer. The result is the
+ * exact top N over every file read, which (by the stop rule) is the top N over
+ * all of them, so it is the same whatever order the reads complete in.
+ */
+function orderedTop(q: ColdQuery, limit: number, fileCount: number, ranges?: ReadonlyArray<ColdFileTimeRange | null | undefined>) {
+  if (!q.order) return null;
+  const order = q.order;
+  let top: ColdRow[] = [];
+  return {
+    add(rows: ColdRow[], nextUnread: number): boolean {
+      top = keepTimeExtremes(top.concat(rows), limit, order, q.idAsc);
+      const unread = Array.from({ length: Math.max(0, fileCount - nextUnread) }, (_, j) => ranges?.[nextUnread + j]);
+      return orderedReadIsFinal(top, limit, order, unread);
+    },
+    rows: () => top,
+  };
 }
 
 /**
@@ -369,8 +456,10 @@ async function searchViaWorkerPool(
   concurrency: number,
   limit: number,
   failures?: { count: number; paths?: string[] },
+  ranges?: ReadonlyArray<ColdFileTimeRange | null | undefined>,
 ): Promise<ColdRow[]> {
   const perFile: (ColdRow[] | undefined)[] = new Array(filePaths.length);
+  const ordered = orderedTop(q, limit, filePaths.length, ranges);
   let nextIdx = 0;
   let stopped = false;
 
@@ -422,13 +511,13 @@ async function searchViaWorkerPool(
       const r = await runOne(filePaths[i], limit);
       perFile[i] = r.rows;
       if (r.failed && failures) { failures.count++; failures.paths?.push(filePaths[i]); } // surface it — not a silent empty read
-      if (completedPrefixRows(perFile) >= limit) { stopped = true; return; }
+      if (ordered ? ordered.add(r.rows, nextIdx) : completedPrefixRows(perFile) >= limit) { stopped = true; return; }
     }
   }
   await Promise.all(
     Array.from({ length: Math.min(concurrency, filePaths.length) }, () => poolWorker()),
   );
-  return assembleInFileOrder(perFile, limit);
+  return ordered ? ordered.rows() : assembleInFileOrder(perFile, limit);
 }
 
 /**

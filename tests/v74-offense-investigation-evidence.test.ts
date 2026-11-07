@@ -20,6 +20,11 @@
  *
  * Requires DATABASE_URL. Run: npx tsx tests/v74-offense-investigation-evidence.test.ts
  */
+// The server pins its process to UTC before anything reads a clock
+// (server/bootTimezone.ts, first import of server/index.ts). This file runs
+// that server code in-process, so it pins the same clock first; without it
+// the result depends on the host's zone, which production never runs in.
+import "../server/bootTimezone";
 process.env.NODE_ENV ||= "test";
 process.env.SESSION_SECRET ||= "test-only-0123456789abcdef0123456789abcdef";
 process.env.DATABASE_URL ||= "postgresql://postgres@127.0.0.1:5432/exsiem_test";

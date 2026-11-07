@@ -32,11 +32,12 @@
  * Run: npx tsx tests/lint-ratchet.test.ts
  */
 import { ESLint } from "eslint";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { memoryHeadroom } from "../tools/lib/memory-headroom.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const RATCHET = join(ROOT, "tools", "lint-ratchet.mjs");
@@ -287,11 +288,30 @@ console.log("\n=== 5. the ratchet's count for a file equals a solo lint of that 
   const PROBES = [...new Map(pick.map((c) => [c.file, c])).values()];
   console.log(`  probing ${PROBES.map((p) => `${p.file} (${p.typed} type-aware)`).join(", ")}`);
 
+  // The solo lints are independent processes (each pays for a whole TypeScript
+  // program, ~25 s), so they run side by side — as many at once as the ratchet
+  // itself would run (LINT_RATCHET_JOBS; CPUs capped at one per 2.5 GB of headroom). Each is
+  // still exactly one file in one eslint process: that is the definition.
+  const JOBS = Math.max(1, parseInt(process.env.LINT_RATCHET_JOBS ?? "", 10) ||
+    Math.min(availableParallelism(), Math.max(1, Math.floor(memoryHeadroom() / (2.5 * 1024 ** 3)))));
+  const soloLint = (file: string) => new Promise<string>((resolve) => {
+    const child = spawn(process.execPath, ["--max-old-space-size=4096", ESLINT_BIN, "--format", "json", file],
+      { cwd: ROOT, stdio: ["ignore", "pipe", "ignore"] });
+    const out: Buffer[] = [];
+    child.stdout.on("data", (c: Buffer) => out.push(c));
+    child.on("close", () => resolve(Buffer.concat(out).toString("utf8")));
+    child.on("error", () => resolve(""));
+  });
+  const soloOut = new Map<string, string>();
+  for (let i = 0; i < PROBES.length; i += JOBS) {
+    const batch = PROBES.slice(i, i + JOBS);
+    const outs = await Promise.all(batch.map((p) => soloLint(p.file)));
+    batch.forEach((p, k) => soloOut.set(p.file, outs[k]));
+  }
+
   for (const probe of PROBES) {
     const inRatchet = probe.errors;
-    const solo = spawnSync(process.execPath, ["--max-old-space-size=4096", ESLINT_BIN, "--format", "json", probe.file],
-      { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-    const soloJson = JSON.parse(solo.stdout || "[]") as any[];
+    const soloJson = JSON.parse(soloOut.get(probe.file) || "[]") as any[];
     const soloMsgs = soloJson[0] ? soloJson[0].messages.filter((m: any) => m.severity === 2) : [];
     const alone = soloJson[0] ? soloMsgs.length : -1;
     ok(alone > 0, `${probe.file} linted alone has findings to compare (${alone})`);

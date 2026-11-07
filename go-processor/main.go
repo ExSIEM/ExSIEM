@@ -30,6 +30,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -55,6 +56,35 @@ type RawLogMessage struct {
 	ReceivedAt   string `json:"receivedAt"`
 	IngestSource string `json:"ingestSource"`
 	Priority     string `json:"priority"`
+	// ID is the event id Node stored the line under (OPS-12). The ClickHouse
+	// row is written under it, and a punt carries it back, so one event has
+	// one id on every lane instead of a fresh UUID per writer.
+	ID string `json:"id,omitempty"`
+}
+
+// rowIDFor returns the producer-assigned event id when it is a UUID, or a new one.
+func rowIDFor(raw RawLogMessage) string {
+	if raw.ID != "" {
+		if u, err := uuid.Parse(raw.ID); err == nil {
+			return u.String()
+		}
+	}
+	return uuid.New().String()
+}
+
+// requiredAcksFromEnv is the producer acknowledgement level (OPS-19).
+// Default "all": a detection or punt acknowledged only by the partition leader
+// is lost if that leader dies before replicating it. KAFKA_REQUIRED_ACKS=one
+// trades that for latency, deliberately.
+func requiredAcksFromEnv() kafka.RequiredAcks {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("KAFKA_REQUIRED_ACKS"))) {
+	case "one", "1", "leader":
+		return kafka.RequireOne
+	case "none", "0":
+		return kafka.RequireNone
+	default:
+		return kafka.RequireAll
+	}
 }
 
 type DetectionMessage struct {
@@ -99,6 +129,8 @@ var (
 	// Kafka ReadMessage failures. Printed before, never counted — a broker the
 	// consumer could not reach looked identical to an idle topic in /health.
 	statKafkaErrors atomic.Int64
+	// Explicit offset commits that failed (retried by the next commit; AGT-08).
+	statCommitErrors atomic.Int64
 	// statSkipped counts messages with no line/tenant; statDetectionPublishErrors
 	// counts detections that were counted but never reached the topic.
 	statSkipped                atomic.Int64
@@ -116,16 +148,22 @@ type processor struct {
 	rng      *rand.Rand
 }
 
-func (p *processor) processMessage(msg kafka.Message) {
+// processMessage handles one fetched message. done marks its offset
+// committable (offsetTracker): it is called once the message's outcome is
+// settled — at once for a skipped, malformed or punted message, and by the
+// batch writer once the stored row is durable (AGT-08). Never more than once.
+func (p *processor) processMessage(msg kafka.Message, done func()) {
 	var raw RawLogMessage
 	if err := json.Unmarshal(msg.Value, &raw); err != nil {
 		statErrors.Add(1)
+		done()
 		return
 	}
 	if raw.Line == "" || raw.TenantID == "" {
 		// Counted: a producer emitting empty lines or no tenant used to vanish
 		// with no trace in /health.
 		statSkipped.Add(1)
+		done()
 		return
 	}
 
@@ -143,6 +181,7 @@ func (p *processor) processMessage(msg kafka.Message) {
 	if parsed.ParserUsed == "raw" && p.cfg.PuntTopic != "" {
 		if p.punt(raw) {
 			statPunted.Add(1)
+			done() // the punt produce was acknowledged by the broker
 			return
 		}
 	}
@@ -151,7 +190,7 @@ func (p *processor) processMessage(msg kafka.Message) {
 	detections := mitre.Match(parsed.Message)
 
 	// Build ClickHouse row
-	id := uuid.New().String()
+	id := rowIDFor(raw)
 	row := writer.LogRow{
 		ID:           id,
 		TenantID:     raw.TenantID,
@@ -184,8 +223,9 @@ func (p *processor) processMessage(msg kafka.Message) {
 		}
 	}
 
-	// Write to ClickHouse (batched)
-	p.chWriter.Write(row)
+	// Write to ClickHouse (batched). The offset becomes committable only when
+	// the row is durable: inserted, or fsynced to the spool.
+	p.chWriter.WriteAcked(row, writer.Ack(done))
 	statProcessed.Add(1)
 
 	// Emit detection events if MITRE patterns matched
@@ -304,7 +344,8 @@ func main() {
 	fmt.Printf("ExSIEM Go Processor starting\n")
 	fmt.Printf("  Workers:    %d\n", cfg.WorkerCount)
 	fmt.Printf("  Kafka:      %v\n", cfg.KafkaBrokers)
-	fmt.Printf("  ClickHouse: %s\n", cfg.ClickHouseURL)
+	// Never the DSN verbatim: it may carry user:password (AGT-11).
+	fmt.Printf("  ClickHouse: %s\n", writer.RedactDSN(cfg.ClickHouseURL))
 	fmt.Printf("  Batch size: %d rows, flush every %dms, %d concurrent inserters\n", cfg.BatchSize, cfg.BatchFlushMs, cfg.Flushers)
 	// AI classification is NOT implemented on this lane (classifyWithOllama
 	// returns nil unconditionally); say so instead of advertising a sample rate.
@@ -338,7 +379,7 @@ func main() {
 		Balancer:               &kafka.Hash{},
 		BatchSize:              1000,
 		BatchTimeout:           50 * time.Millisecond,
-		RequiredAcks:           kafka.RequireOne,
+		RequiredAcks:           requiredAcksFromEnv(),
 		Compression:            kafka.Lz4,
 		AllowAutoTopicCreation: true,
 		Transport:              &kafka.Transport{TLS: dialer.TLS, SASL: dialer.SASLMechanism},
@@ -349,18 +390,23 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	var wg sync.WaitGroup
+	// Shutdown order (AGT-08): stop fetching (cancel), drain the writer so every
+	// durable row is acked, THEN make the final commit and close the readers.
+	var fetchWG, wg sync.WaitGroup
+	drained := make(chan struct{})
 	for i := 0; i < cfg.WorkerCount; i++ {
 		wg.Add(1)
+		fetchWG.Add(1)
 		go func(workerID int) {
 			defer wg.Done()
 			reader := kafka.NewReader(kafka.ReaderConfig{
-				Brokers:        cfg.KafkaBrokers,
-				GroupID:        cfg.KafkaGroupID,
-				Topic:          "exsiem.raw-logs",
-				MinBytes:       10 * 1024,        // 10 KB
-				MaxBytes:       10 * 1024 * 1024, // 10 MB
-				CommitInterval: time.Second,
+				Brokers:  cfg.KafkaBrokers,
+				GroupID:  cfg.KafkaGroupID,
+				Topic:    "exsiem.raw-logs",
+				MinBytes: 10 * 1024,        // 10 KB
+				MaxBytes: 10 * 1024 * 1024, // 10 MB
+				// No CommitInterval: offsets are committed explicitly, only once
+				// every row up to them is durable (offsetTracker, AGT-08).
 				// Where a group with no committed offset starts. LastOffset skipped
 				// the whole backlog for a first deploy, a renamed group, or an outage
 				// longer than the broker's offset retention — and counted nothing.
@@ -378,19 +424,63 @@ func main() {
 				rng:      rand.New(rand.NewSource(time.Now().UnixNano() + int64(workerID))),
 			}
 
-			for {
-				msg, err := reader.ReadMessage(ctx)
+			tracker := newOffsetTracker()
+			commit := func() {
+				msgs := tracker.Commit()
+				if len(msgs) == 0 {
+					return
+				}
+				cctx, ccancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer ccancel()
+				if err := reader.CommitMessages(cctx, msgs...); err != nil {
+					// Not fatal: a later commit covers these offsets, and anything
+					// never committed is redelivered (at-least-once).
+					statCommitErrors.Add(1)
+					fmt.Printf("[worker-%d] Kafka commit error: %v\n", workerID, err)
+				}
+			}
+			commitStop := make(chan struct{})
+			commitDone := make(chan struct{})
+			go func() {
+				defer close(commitDone)
+				t := time.NewTicker(time.Second)
+				defer t.Stop()
+				for {
+					select {
+					case <-commitStop:
+						return
+					case <-t.C:
+						commit()
+					}
+				}
+			}()
+
+			fetching := true
+			for fetching {
+				// Bounded: a dropped (never-acked) row holds its partition's commit
+				// point, so fetching stops here rather than growing without limit;
+				// /health reports the drop and a restart redelivers from it.
+				for tracker.Pending() >= maxUncommittedPerWorker && ctx.Err() == nil {
+					time.Sleep(50 * time.Millisecond)
+				}
+				msg, err := reader.FetchMessage(ctx)
 				if err != nil {
 					if ctx.Err() != nil {
-						return // shutdown
+						fetching = false // shutdown
+						continue
 					}
 					statKafkaErrors.Add(1)
 					fmt.Printf("[worker-%d] Kafka read error: %v\n", workerID, err)
 					time.Sleep(time.Second)
 					continue
 				}
-				p.processMessage(msg)
+				p.processMessage(msg, tracker.Track(msg))
 			}
+			fetchWG.Done()
+			<-drained // the writer has inserted or spooled everything it held
+			close(commitStop)
+			<-commitDone
+			commit()
 		}(i)
 	}
 
@@ -403,14 +493,7 @@ func main() {
 	if cfg.CustomParsersTopic != "" {
 		go func() {
 			for ctx.Err() == nil {
-				reader := kafka.NewReader(kafka.ReaderConfig{
-					Brokers:     cfg.KafkaBrokers,
-					Topic:       cfg.CustomParsersTopic,
-					Partition:   0,
-					MinBytes:    1,
-					MaxBytes:    10 * 1024 * 1024,
-					StartOffset: kafka.FirstOffset,
-				})
+				reader := kafka.NewReader(customParsersReaderConfig(cfg, dialer))
 				for {
 					msg, err := reader.ReadMessage(ctx)
 					if err != nil {
@@ -489,12 +572,11 @@ func main() {
 			}
 			recentDrop := !lastDropAt.IsZero() && now.Sub(lastDropAt) < 5*time.Minute
 			healthMu.Unlock()
-			// Stalled = rows are WAITING and nothing has flushed for 5 minutes. The
-			// old test ignored whether anything was pending, so a healthy processor
-			// on a quiet topic flipped to 503 five minutes after its last message
-			// and a liveness probe restart-looped it precisely when idle.
-			stalled := stats["inflight"] > 0 && stats["last_flush_unix"] > 0 &&
-				now.Sub(time.Unix(stats["last_flush_unix"], 0)) > 5*time.Minute
+			// Stalled = rows are WAITING and nothing has flushed for 5 minutes
+			// (writerStalled) — measured from the later of the last insert and
+			// the moment the oldest waiting row began to wait, so a first insert
+			// that never completes is a stall too (AGT-17).
+			stalled := writerStalled(stats, now)
 			status := "ok"
 			if recentDrop || stalled {
 				status = "degraded"
@@ -509,6 +591,8 @@ func main() {
 				"spooled":                  stats["spooled"],
 				"spool_replayed":           stats["spool_replayed"],
 				"spool_dropped":            stats["spool_dropped"],
+				"uncommitted_dropped_rows": stats["unacked"],
+				"kafka_commit_errors":      statCommitErrors.Load(),
 				"uptime_sec":               uptime,
 				"processed":                statProcessed.Load(),
 				"detected":                 statDetected.Load(),
@@ -535,8 +619,10 @@ func main() {
 
 	fmt.Println("Shutting down...")
 	cancel()
-	wg.Wait()
-	chWriter.Flush()
+	fetchWG.Wait()   // every worker has stopped fetching
+	chWriter.Close() // insert (or spool) everything buffered; acks fire
+	close(drained)
+	wg.Wait() // final commits, readers closed
 	fmt.Printf("Done. Total processed: %d, detected: %d\n", statProcessed.Load(), statDetected.Load())
 }
 
@@ -560,6 +646,45 @@ func newHealthServer(addr string, handler http.Handler) *http.Server {
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       60 * time.Second,
+	}
+}
+
+// maxUncommittedPerWorker bounds the messages one worker holds fetched but not
+// yet behind a commit point (AGT-08).
+const maxUncommittedPerWorker = 200_000
+
+// writerStalled: rows are waiting and nothing has been inserted for five
+// minutes. The clock starts at the later of the last successful insert and
+// the moment the oldest waiting row started to wait (pending_since_unix) — the
+// old test required last_flush_unix > 0, so a first-ever insert that hung was
+// never a stall (AGT-17). An idle writer (nothing in flight) is never stalled.
+func writerStalled(stats map[string]int64, now time.Time) bool {
+	if stats["inflight"] <= 0 {
+		return false
+	}
+	ref := stats["last_flush_unix"]
+	if ps := stats["pending_since_unix"]; ps > ref {
+		ref = ps
+	}
+	if ref <= 0 {
+		return false
+	}
+	return now.Sub(time.Unix(ref, 0)) > 5*time.Minute
+}
+
+// customParsersReaderConfig is the control-topic reader. It dials with the
+// SAME dialer as the raw-logs readers — KAFKA_SSL / KAFKA_SASL_* — which it
+// used to omit, so on a TLS/SASL broker the custom-parser set never loaded
+// (AGT-10).
+func customParsersReaderConfig(cfg *config.Config, dialer *kafka.Dialer) kafka.ReaderConfig {
+	return kafka.ReaderConfig{
+		Brokers:     cfg.KafkaBrokers,
+		Topic:       cfg.CustomParsersTopic,
+		Partition:   0,
+		MinBytes:    1,
+		MaxBytes:    10 * 1024 * 1024,
+		StartOffset: kafka.FirstOffset,
+		Dialer:      dialer,
 	}
 }
 

@@ -40,7 +40,7 @@ import { createChildLogger } from "./logger";
 import { processIngestedLogs, authorizeIngestApiKey, type IngestableLog } from "./routes";
 import { classifyBody, eventToLog, extractHecToken, rawLineToLog } from "./hecFormats";
 import { cachedIngestLookup } from "./ingestAuthCache";
-import { hecAckOutcome, HEC_CODE_SERVER_BUSY } from "./lib/ingestAckContract";
+import { hecAckOutcome, HEC_CODE_SERVER_BUSY, INGEST_BUSY_RETRY_AFTER_SECONDS } from "./lib/ingestAckContract";
 
 const log = createChildLogger("hec");
 
@@ -126,7 +126,10 @@ export async function hecAuthBeforeBody(req: Request, res: Response, next: NextF
   if (req.method !== "POST" || /\/health(\/1\.0)?$/.test(req.path)) return next();
   try {
     const auth = await resolveHecTenant(req);
-    if ("status" in auth) { res.status(auth.status).json(auth.body); return; }
+    if ("status" in auth) {
+      if (auth.retryAfterSeconds) res.set("Retry-After", String(auth.retryAfterSeconds));
+      res.status(auth.status).json(auth.body); return;
+    }
     (req as any).__hecTenant = auth;
     next();
   } catch (err: any) {
@@ -135,7 +138,7 @@ export async function hecAuthBeforeBody(req: Request, res: Response, next: NextF
   }
 }
 
-export async function resolveHecTenant(req: Request): Promise<{ tenantId: string } | { status: number; body: any }> {
+export async function resolveHecTenant(req: Request): Promise<{ tenantId: string } | { status: number; body: any; retryAfterSeconds?: number }> {
   const pre = (req as any).__hecTenant;
   if (pre && typeof pre.tenantId === "string") return pre;
   const token = extractHecToken(req.headers as any, req.query as any);
@@ -148,6 +151,15 @@ export async function resolveHecTenant(req: Request): Promise<{ tenantId: string
   // profile sends ONE event per request, so an uncached SELECT per request is
   // the dominant cost of that pattern. Policy (active/expiry/IP/scope/rate)
   // still runs per-request inside authorizeIngestApiKey.
+  // A credential store that could not be READ says nothing about the token
+  // (audit 110 ING-15). Both lookups used to swallow their error and fall
+  // through to 401 "Invalid token" — the one answer that tells a Splunk sender
+  // its credential is bad, so it stops (or pages someone to rotate a token
+  // that is fine) instead of retrying a transient outage. When a lookup fails
+  // and the other did not authenticate the token, the answer is the retryable
+  // 503 / code 9 "Server is busy" with Retry-After — the same split
+  // resolveIngestAuth makes for OTLP and the generic route.
+  let lookupFailed = false;
   try {
     const key = await cachedIngestLookup("apiKey", hash, () => (storage as any).getApiKeyByHash?.(hash));
     if (key) {
@@ -155,13 +167,16 @@ export async function resolveHecTenant(req: Request): Promise<{ tenantId: string
       if ("status" in verdict) return { status: verdict.status, body: { text: verdict.message, code: 4 } };
       return { tenantId: verdict.tenantId };
     }
-  } catch { /* fall through */ }
+  } catch { lookupFailed = true; }
 
   try {
     const agentCfg = await cachedIngestLookup("agentToken", hash, () => storage.getAgentByTokenHash?.(hash));
     if (agentCfg?.tenantId) return { tenantId: agentCfg.tenantId };
-  } catch { /* fall through */ }
+  } catch { lookupFailed = true; }
 
+  if (lookupFailed) {
+    return { status: 503, retryAfterSeconds: INGEST_BUSY_RETRY_AFTER_SECONDS, body: { text: "Server is busy: token store unavailable", code: HEC_CODE_SERVER_BUSY } };
+  }
   return { status: 401, body: HEC.invalidToken };
 }
 
@@ -205,7 +220,10 @@ export function registerHecRoutes(app: Express): void {
   const eventHandler = async (req: Request, res: Response) => {
     try {
       const auth = await resolveHecTenant(req);
-      if ("status" in auth) return res.status(auth.status).json(auth.body);
+      if ("status" in auth) {
+        if (auth.retryAfterSeconds) res.set("Retry-After", String(auth.retryAfterSeconds));
+        return res.status(auth.status).json(auth.body);
+      }
 
       const raw = rawBodyText(req);
       if (!raw.trim()) return res.status(400).json(HEC.noData);
@@ -237,7 +255,10 @@ export function registerHecRoutes(app: Express): void {
   const rawHandler = async (req: Request, res: Response) => {
     try {
       const auth = await resolveHecTenant(req);
-      if ("status" in auth) return res.status(auth.status).json(auth.body);
+      if ("status" in auth) {
+        if (auth.retryAfterSeconds) res.set("Retry-After", String(auth.retryAfterSeconds));
+        return res.status(auth.status).json(auth.body);
+      }
 
       const body = rawBodyText(req);
       // /raw metadata comes from query params (Splunk convention); each

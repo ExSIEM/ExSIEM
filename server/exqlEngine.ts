@@ -90,15 +90,17 @@ import { SECURITY_LOG_DB_FIELDS, LOG_GROUPABLE_FIELDS } from "./exqlLogColumns";
 import { virtualSourceCondition } from "./exqlVirtualSources";
 import { planKeywordSearch, keywordResidueTerms, keywordFilterCondition, familyKeywordCondition, isAnywhereKeyword, keywordFilterMatches, virtualFiltersMatch, type KeywordWordRole } from "./exqlKeywordSearch";
 import { keywordDocument } from "./lib/keywordText";
-import { documentTierFilters, tierDocument, noteDocumentRefusals, whereOrResidual, residualLegs, whereOrVerdict, countUndecidedRow, noteColdTierFailure, coldOnlyFailurePlan, noteColdReadShortfall, WHERE_OR_RESIDUAL, type TierDocumentStats } from "./exqlTierResidual";
+import { documentTierFilters, tierDocument, noteDocumentRefusals, whereOrResidual, residualLegs, whereOrVerdict, countUndecidedRow, countUnevaluatedRow, aggregateReceipt, noteColdTierFailure, coldOnlyFailurePlan, noteColdReadShortfall, WHERE_OR_RESIDUAL, type TierDocumentStats } from "./exqlTierResidual";
 export { documentTierFilters, tierDocument, noteDocumentRefusals, type TierDocumentStats } from "./exqlTierResidual";
 import { dbColName, fieldSqlExpr } from "./exqlFieldSql";
+import { documentPathPredicates } from "./exqlDocumentPathSql";
 import { ungroupableKeyFindings, emptyBucketWarning } from "./exqlGroupKeyWarnings";
 import { hydratePayloadFields, payloadFieldRefs, readPayloadPath, isAggregatableJsonbPath, jsonbNumericExpr } from "./exqlPayloadFields";
 import { computedSortSampleWarning } from "./exqlComputedSort";
 import { groupTopRare, countOrSum } from "./exqlComputedGrouping";
 import { parseTimeRange, resolveTimeRange, buildTimeRange, EXQL_PIPE_FIRST_RX, type ExqlTimeRange } from "./exqlTimeWindow";
 import { whereLeaves, leafFieldToken, EXQL_WHERE_FIELD_RX } from "./exqlWhereLeaves";
+import { parseBooleanExpression, hasBooleanStructure, hasGrouping, booleanAtoms, booleanToDnf, factorCommon, parseOperatorLeaf, parseLiteralColonLeaf } from "./exqlBoolean";
 import { unquoteLiteral, closest, splitPipesSafe, isEscapedAt } from "./exqlTextHelpers";
 import { patternSites, refusedPatternWarnings } from "./exqlPatternRefusals";
 import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
@@ -328,6 +330,10 @@ interface Filter {
    * sources read the filter as the `message` filter it still is.
    */
   anywhere?: boolean;
+  /** One of the `ip:X` shortcut's pair: X as source OR destination (never an explicit AND of the two). */
+  ipEither?: boolean;
+  /** An unquoted right-hand side that may name a computed field (`where a > avg_a`); a quoted one never does (Q08). */
+  fieldRef?: boolean;
   /** Keyword terms (lower-cased) that are also a log-family word → their `_virtual_*` field. */
   keywordVirtual?: Record<string, string>;
   /** On a `_virtual_*` filter: the typed word OR-ed with the family (exqlKeywordSearch.ts). */
@@ -942,10 +948,107 @@ function keywordWordRole(word: string): KeywordWordRole {
   return role;
 }
 
+// ── Boolean expressions (exqlBoolean.ts) ──
+// One atom → the filters it means. Explicit operators first (same grammar in
+// the base and in `where`); then the base shortcut registry, the word parsed
+// alone, so `alias:value` means one thing everywhere; then `field:value` read
+// literally. Nothing is dropped: an atom nothing reads is an error.
+const _isPlainLeg = (f: Filter) => !f.field.startsWith("_") && !f.anywhere;
+function readBooleanAtom(text: string, ctx: "base" | "where"): Filter[] | { anyOf: Filter[][] } | string {
+  const op = parseOperatorLeaf(text);
+  // The base runs before any pipe computes a field, so its right-hand sides are literals.
+  if (op) return [(ctx === "base" ? { ...op, fieldRef: undefined } : op) as Filter];
+  const colon = /^@?[\w.-]+:/.test(text);
+  if (ctx === "where" && !colon) return text;
+  let p: ParsedQuery | null;
+  _keywordRoleDepth++;
+  // Behind `logs`, so a shortcut named like a source (`email:`, `error:`) is the shortcut, not a route.
+  try { p = _parseExQLRaw(`logs ${text}`); } catch { p = null; } finally { _keywordRoleDepth--; }
+  const fs = p && p.source === "logs" && p.pipes.length === 0 && !p.parseErrors ? p.filters : [];
+  if (fs.length === 2 && fs[0].ipEither && fs[1].ipEither && fs[0].operator === "=" && fs[1].operator === "=") {
+    return { anyOf: [[fs[0]], [fs[1]]] };
+  }
+  if (fs.length > 0 && (ctx === "base" || fs.every(_isPlainLeg))) return fs;
+  const lit = colon ? parseLiteralColonLeaf(text) : null;
+  return lit ? [lit as Filter] : text;
+}
+function negateBooleanLeaf(f: Filter): Filter | string {
+  const op = EXQL_NEGATED_OP[f.operator];
+  if (!op || f.field.startsWith("_virtual_")) return `NOT cannot be applied to "${f.rawField ?? f.field}" (${f.operator}) — it has no exact complement`;
+  return { ...f, operator: op };
+}
+const _legKey = (f: Filter) => JSON.stringify([f.field, f.operator, f.value, f.value2 ?? null, f.anywhere ?? false, f.rawField ?? null]);
+/**
+ * A Boolean filter expression → the filters every alternative shares (AND) and
+ * the remaining OR of AND-groups (a `where_or`), or the reason it is refused.
+ */
+function booleanFilterExpression(body: string, ctx: "base" | "where"): { common: Filter[]; rest: Filter[][] | null } | { error: string } {
+  const ast = parseBooleanExpression(body);
+  if (!ast.ok) return { error: `${body.trim()} (${ast.error})` };
+  let badAtom: string | null = null;
+  const dnf = booleanToDnf<Filter>(ast.node, (t) => { const r = readBooleanAtom(t, ctx); if (typeof r === "string") badAtom = r; return r; }, negateBooleanLeaf);
+  if (!dnf.ok) return { error: badAtom ?? `${body.trim()} (${dnf.error})` };
+  const { common, rest: rest0 } = factorCommon(dnf.groups, _legKey);
+  let rest = rest0;
+  // An OR of bare keywords is the keyword search's own `in a|b` (matched across the event).
+  if (rest && rest.every((g) => g.length === 1 && g[0].anywhere && g[0].operator === "contains")) {
+    common.push({ field: "message", operator: "in", value: rest.map((g) => g[0].value).join("|"), anywhere: true });
+    rest = null;
+  }
+  // An OR of `=` on one column is that column's IN list (same exact semantics, one indexable predicate).
+  if (rest && rest.every((g) => g.length === 1 && g[0].operator === "=" && g[0].field === rest![0][0].field && SECURITY_LOG_DB_FIELDS.has(g[0].field)
+      && g[0].field !== "message" && !g[0].fieldRef && !/[,|]/.test(String(g[0].value)))) {
+    common.push({ field: rest[0][0].field, operator: "in", value: rest.map((g) => g[0].value).join(",") });
+    rest = null;
+  }
+  const unsafe = rest?.flat().find((f) => !_isPlainLeg(f));
+  if (unsafe) return { error: `${body.trim()} (a keyword, log-family word or multi-column shortcut cannot be one alternative of an OR — write it as a field predicate)` };
+  return { common, rest };
+}
+
+/**
+ * The base query's Boolean expression, when it has one over field predicates.
+ * `prefix` is the routing word the source routing still reads (`logs`, or a
+ * log family such as `auth`); a base of bare keywords only stays with the
+ * keyword search (planKeywordSearch) and returns null.
+ */
+function booleanBase(seg: string): { prefix: string; result: ReturnType<typeof booleanFilterExpression> | null } | null {
+  if (!seg.trim() || !hasBooleanStructure(seg)) return null;
+  let prefix = "", body = seg.trim(), routed = false;
+  const m = body.match(/^(\S+)\s+(\S[\s\S]*)$/);
+  if (m && !/[:=<>!("']/.test(m[1]) && !/^(?:AND|OR|NOT)$/i.test(m[1])) {
+    const role = keywordWordRole(m[1]);
+    if (role.kind === "elsewhere") return null;
+    const nextIsOr = /^OR\b/i.test(m[2]);
+    if (role.kind === "routing" || (role.kind === "family" && !nextIsOr)) { prefix = m[1]; body = m[2].replace(/^AND\s+/i, ""); routed = role.kind === "routing"; }
+  }
+  const ast = parseBooleanExpression(body);
+  if (ast.ok) {
+    // A shortcut that selects another source (`tenant:`) keeps its own routing.
+    if (booleanAtoms(ast.node).some((a) => { _keywordRoleDepth++; try { return _parseExQLRaw(`logs ${a}`).source !== "logs"; } catch { return false; } finally { _keywordRoleDepth--; } })) return null;
+    const fieldish = booleanAtoms(ast.node).some((a) => !!parseOperatorLeaf(a) || /^@?[\w.-]+:/.test(a));
+    // Keywords only: the keyword search reads it — without the `logs` routing
+    // word, which it took for the first search term (Q06: `logs needle OR
+    // other` searched for "logs needle" or "other").
+    if (!fieldish) {
+      // Grouped keywords (`(needle OR other) third`) are read by the grammar too
+      // (Q06: the old pass made it "needle" or "other third"); a flat keyword
+      // expression, or one the grammar refuses, stays with the keyword search.
+      if (hasGrouping(body)) {
+        const r = booleanFilterExpression(body, "base");
+        if (!("error" in r)) return { prefix, result: r };
+      }
+      return routed ? { prefix: body, result: null } : null;
+    }
+  }
+  return { prefix, result: booleanFilterExpression(body, "base") };
+}
+
 function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // If query starts with a bare aggregation/pipe command (no base query), prepend implicit base
   let rawQueryFixed = rawQuery.trim();
 
+  let sqlOffsetRefusal: string | null = null;
   // ── SQL-style ExQL → pipe form ─────────────────────────────────────────────
   // SELECT <cols> FROM <source> [WHERE …] [GROUP BY f] [ORDER BY f [dir]]
   // [LIMIT n] [OFFSET n] is documented ExQL surface syntax, but the pipe
@@ -956,10 +1059,14 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // the equivalent pipe query and let the existing parser do the rest.
   {
     const sqlM = rawQueryFixed.match(
-      /^select\s+(.+?)\s+from\s+(\w+)(?:\s+where\s+(.+?))?(?:\s+group\s+by\s+([\w.]+))?(?:\s+order\s+by\s+([\w.]+)(?:\s+(asc|desc))?)?(?:\s+limit\s+(\d+))?(?:\s+offset\s+\d+)?\s*;?\s*$/is,
+      /^select\s+(.+?)\s+from\s+(\w+)(?:\s+where\s+(.+?))?(?:\s+group\s+by\s+([\w.]+))?(?:\s+order\s+by\s+([\w.]+)(?:\s+(asc|desc))?)?(?:\s+limit\s+(\d+))?(?:\s+offset\s+(\d+))?\s*;?\s*$/is,
     );
     if (sqlM) {
-      const [, colsRaw, src, whereRaw, groupField, orderField, orderDir, limitRaw] = sqlM;
+      const [, colsRaw, src, whereRaw, groupField, orderField, orderDir, limitRaw, offsetRaw] = sqlM;
+      // Q24: a non-zero OFFSET was validated and then silently dropped (page 1
+      // came back for `LIMIT 2 OFFSET 10`). The query text has no row offset;
+      // refuse it with the way to page instead.
+      if (offsetRaw && Number(offsetRaw) > 0) sqlOffsetRefusal = `OFFSET ${offsetRaw} (a query's text cannot skip rows — page with the request's offset parameter, or the result pager)`;
       const cols = colsRaw.trim();
       let base = src.toLowerCase();
       if (whereRaw) base += ` ${whereRaw.trim()}`;
@@ -1017,8 +1124,13 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // (`search message contains "powershell"`, the demo hunts), not a keyword:
   // read as one it had to appear in every event — `search fin-db-07` found
   // nothing.
-  const baseSegment = cleaned.startsWith("|") ? "" : segments[0].replace(/^search\s+(?=\S)/i, "");
+  let baseSegment = cleaned.startsWith("|") ? "" : segments[0].replace(/^search\s+(?=\S)/i, "");
   const pipeSegments = cleaned.startsWith("|") ? segments : segments.slice(1);
+  // A base with Boolean structure over field predicates is read by the same
+  // grammar as `where` (EXSIEM-110-R01/R02, Q04): the routing word stays for
+  // the routing below, the expression becomes base filters + a `where_or`.
+  const _boolBase = _keywordRoleDepth === 0 ? booleanBase(baseSegment) : null;
+  if (_boolBase) baseSegment = _boolBase.prefix;
 
   const filters: Filter[] = [];
   // A base made only of keywords is read by planKeywordSearch: every word
@@ -1519,8 +1631,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       // correctly stops being OR-joined instead of becoming "src!=X OR dst!=X",
       // which every row satisfies.
       pushWithPolarity(ipNegated, "ip",
-        { field: "sourceIp", operator: "=", value: ipShortcut[1] },
-        { field: "destinationIp", operator: "=", value: ipShortcut[1] });
+        { field: "sourceIp", operator: "=", value: ipShortcut[1], ipEither: true },
+        { field: "destinationIp", operator: "=", value: ipShortcut[1], ipEither: true });
     }
   }
 
@@ -2376,239 +2488,26 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // that silently does not filter is the worst outcome; executeExQL refuses
   // the query instead and says which leaf.
   const parseErrors: string[] = [];
+  if (sqlOffsetRefusal) parseErrors.push(sqlOffsetRefusal);
+  if (_boolBase?.result && "error" in _boolBase.result) parseErrors.push(_boolBase.result.error);
+  else if (_boolBase?.result && !("error" in _boolBase.result)) {
+    filters.push(..._boolBase.result.common);
+    if (_boolBase.result.rest) pipes.push({ type: "where_or", args: { orGroups: _boolBase.result.rest } });
+  }
   for (const seg of pipeSegments) {
     const parts = seg.trim().split(/\s+/);
     const cmd = parts[0].toLowerCase();
 
     switch (cmd) {
       case "where": {
-        // Parse a single where sub-clause → Filter | null
-        // A field token may carry "-" only when ExNorm knows the spelling
-        // (`fw-action`, `c-ip`, `sc-status`, `cs-uri-stem`, `User-Agent`): the
-        // model declares them, `count by` and the rule engine read them, and the
-        // where grammar refused them at the first "-". Any other hyphenated
-        // token is still not a field.
-        const WHERE_FIELD = String.raw`(@?[\w.]+(?:-[\w.]+)*)`;
-        const hyphenatedUnknown = (tok: string) => tok.includes("-") && !resolveExNormField(tok);
-        const parseWhereClause = (clause: string): Filter | null => {
-          const f = parseWhereLeaf(clause);
-          if (f === null && clause.trim()) parseErrors.push(clause.trim());
-          return f;
-        };
-        const parseWhereLeaf = (clause: string): Filter | null => {
-          // Strip surrounding parens
-          clause = clause.trim();
-          while (clause.startsWith("(") && clause.endsWith(")")) clause = clause.slice(1, -1).trim();
-          // Handle "NOT field op value" prefix form — negate the inner filter
-          const notPrefix = /^NOT\s+/i.test(clause);
-          if (notPrefix) {
-            const inner = parseWhereClause(clause.replace(/^NOT\s+/i, ""));
-            if (!inner) return null;
-            // Negate the operator
-            const negated: Record<string, Filter["operator"]> = {
-              "=": "!=", "!=": "=", ">": "<=", "<": ">=", ">=": "<", "<=": ">",
-              "contains": "not_contains", "not_contains": "contains",
-              "ilike": "not_ilike", "not_ilike": "ilike",
-              "in": "not_in", "not_in": "in",
-              "in_referenceset": "not_in_referenceset", "not_in_referenceset": "in_referenceset",
-              "regex": "not_regex", "not_regex": "regex",
-              "is_null": "is_not_null", "is_not_null": "is_null",
-              // Pattern operators had no negated entry, so `NOT x startswith "y"`
-              // fell through to `: inner` below and returned the POSITIVE filter —
-              // silently inverting the analyst's intent. Map them to dedicated
-              // not_* operators (exact NULL-inclusive complements in every
-              // execution path) rather than to not_ilike, whose in-memory
-              // wildcard handling ('_'→'.', '%'→'.*') would mis-negate values
-              // containing '_' (common in usernames/hostnames).
-              "starts_with": "not_startswith", "startswith": "not_startswith",
-              "ends_with": "not_endswith", "endswith": "not_endswith",
-              // `between` had no entry, so `NOT (port between 80 and 443)` fell
-              // through to `: inner` and returned the POSITIVE range filter —
-              // silently matching rows INSIDE the range (the exact opposite of the
-              // analyst's exclusion, a detection-evasion hazard). Map both ways.
-              "between": "not_between", "not_between": "between",
-            };
-            const negOp = negated[inner.operator];
-            return negOp ? { ...inner, operator: negOp } : inner;
-          }
-          const bMatch = clause.match(new RegExp(`^${WHERE_FIELD}\\s+between\\s+(['"]?)([^'"]+?)\\2\\s+and\\s+(['"]?)([^'"]+?)\\4$`, "i"));
-          if (bMatch && hyphenatedUnknown(bMatch[1])) return null;
-          if (bMatch) { const nf = normalizeField(bMatch[1]); return { field: nf, rawField: bMatch[1] !== nf ? bMatch[1] : undefined, operator: "between", value: bMatch[3].trim(), value2: bMatch[5].trim() }; }
-          const nMatch = clause.match(new RegExp(`^${WHERE_FIELD}\\s+(is_null|is_not_null|is\\s+null|is\\s+not\\s+null)\\s*$`, "i"));
-          if (nMatch && hyphenatedUnknown(nMatch[1])) return null;
-          if (nMatch) { const nf = normalizeField(nMatch[1]); return { field: nf, rawField: nMatch[1] !== nf ? nMatch[1] : undefined, operator: nMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null", value: "" }; }
-          const wMatch = clause.match(new RegExp(`^${WHERE_FIELD}\\s*(=~|!~|==|!=|>=|<=|>|<|=|not\\s+ilike|not\\s+like|ilike|like|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in_referenceset|in_referenceset|not_in|in)\\s*(['"]?)(.+?)\\3\\s*$`, "i"));
-          if (wMatch && hyphenatedUnknown(wMatch[1])) return null;
-          if (wMatch) {
-            const nf = normalizeField(wMatch[1]);
-            const rawOp = wMatch[2].toLowerCase().replace(/\s+/g, "_");
-            // Map SQL-style operators to internal operator names
-            // =~ → regex (SPL-style), !~ → not_regex, == → =, like → ilike, not_like → not_ilike
-            const op = (
-              rawOp === "=~" ? "regex" :
-              rawOp === "!~" ? "not_regex" :
-              rawOp === "==" ? "=" :
-              rawOp === "like" ? "ilike" :
-              rawOp === "not_like" ? "not_ilike" : rawOp
-            ) as Filter["operator"];
-            return { field: nf, rawField: wMatch[1] !== nf ? wMatch[1] : undefined, operator: op, value: unquoteLiteral(wMatch[4].trim(), wMatch[3]) };
-          }
-          // field:value shortcut INSIDE a where clause (V72-AI-001). The AI
-          // generator — and any analyst copying base-filter syntax — writes
-          // `where src:198.51.100.44 AND port:22`. These leaves parsed to null
-          // and were SILENTLY DROPPED by the AND/OR assembly below: dropping
-          // an AND leaf WIDENS the filter (rows the analyst excluded come
-          // back), and in the V72 reproduction the dropped source-IP leaf left
-          // an aggregate query that matched nothing — reported as a
-          // confident "No results found" on live brute-force telemetry.
-          // Accept the colon form with the same alias map as everything else
-          // (src → sourceIp); numeric/IP-shaped values compare exact, text
-          // values match contains — the base-filter semantics.
-          const cMatch = clause.match(new RegExp(`^${WHERE_FIELD}:(?:(['"])(.+?)\\2|(\\S+))$`));
-          if (cMatch && hyphenatedUnknown(cMatch[1])) return null;
-          if (cMatch) {
-            const nf = normalizeField(cMatch[1]);
-            const val = cMatch[3] !== undefined ? unquoteLiteral(cMatch[3].trim(), cMatch[2]) : cMatch[4].trim();
-            const exactish = /^[0-9.:a-fA-F]+$/.test(val) && /\d/.test(val);
-            return { field: nf, rawField: cMatch[1] !== nf ? cMatch[1] : undefined, operator: exactish ? "=" : "contains", value: val };
-          }
-          return null;
-        };
-
-        // Paren-aware split: split string by a top-level keyword (AND or OR), respecting nested parens
-        const parenAwareSplit = (s: string, keyword: string): string[] => {
-          const upper = keyword.toUpperCase();
-          const parts: string[] = [];
-          let depth = 0, start = 0, i = 0, quote = "";
-          while (i < s.length) {
-            const ch = s[i];
-            // Skip everything inside a quoted string — a boolean keyword that
-            // appears inside a quoted filter value (`contains "failed AND blocked"`)
-            // must not be treated as a top-level connective, which shredded the
-            // value and dropped the rest of the clause.
-            if (quote) { if (ch === quote) quote = ""; i++; continue; }
-            if (ch === '"' || ch === "'") { quote = ch; i++; continue; }
-            if (ch === "(") { depth++; i++; continue; }
-            if (ch === ")") { depth--; i++; continue; }
-            if (depth === 0) {
-              // Check if s[i..] starts with a word-boundary-delimited keyword
-              const ahead = s.slice(i);
-              const kLen = upper.length;
-              if (
-                ahead.slice(0, kLen).toUpperCase() === upper &&
-                (i === 0 || !/\w/.test(s[i - 1])) &&
-                (i + kLen >= s.length || !/\w/.test(s[i + kLen]))
-              ) {
-                parts.push(s.slice(start, i));
-                start = i + kLen;
-                i = start;
-                continue;
-              }
-            }
-            i++;
-          }
-          parts.push(s.slice(start));
-          return parts.map(p => p.trim()).filter(Boolean);
-        };
-
-        let body = seg.replace(/^where\s+/i, "");
-
-        // De Morgan: parseWhereClause only parses a single leaf, so `NOT (A AND B)` /
-        // `NOT (A OR B)` was handed whole to it and mis-parsed into a match-all `!=`
-        // (value = "A AND B") — silently including the very rows the analyst meant to
-        // EXCLUDE (detection-evasion). Distribute the negation over the top-level group:
-        //   NOT (A AND B) === (NOT A) OR  (NOT B)
-        //   NOT (A OR  B) === (NOT A) AND (NOT B)
-        // so the OR/AND splitters below handle it and parseWhereClause negates each leaf.
-        {
-          const ng = body.trim().match(/^NOT\s*\((.+)\)$/i);
-          if (ng) {
-            const innerBody = ng[1].trim();
-            const orP = parenAwareSplit(innerBody, "OR");
-            const andP = parenAwareSplit(innerBody, "AND");
-            const parts = orP.length > 1 ? orP : (andP.length > 1 ? andP : null);
-            const joiner = orP.length > 1 ? " AND " : " OR ";   // De Morgan flips the connective
-            if (parts) {
-              const leaves = parts.map(p => p.trim().replace(/^\(|\)$/g, "").trim());
-              // Only rewrite when every part is a single leaf, so a bare `NOT <leaf>` per
-              // part is unambiguous (the OR/AND splitters strip a lone outer paren, which
-              // would unbalance a wrapped `NOT (leaf)`). Nested groups fall through to the
-              // existing path unchanged rather than risk a mis-grouping.
-              const allLeaves = leaves.every(l => parenAwareSplit(l, "OR").length === 1 && parenAwareSplit(l, "AND").length === 1);
-              if (allLeaves) body = leaves.map(l => `NOT ${l}`).join(joiner);
-            }
-          }
-        }
-
-        // Single between clause — must be checked BEFORE compound AND split because
-        // "between N and M" contains the word "and" which would be misidentified as a compound AND
-        const betweenMatch = seg.match(/where\s+(@?[\w.]+)\s+between\s+"?([^"]+?)"?\s+and\s+"?([^"]+?)"?$/i);
-        if (betweenMatch) {
-          pipes.push({ type: "where", args: { field: normalizeField(betweenMatch[1]), operator: "between", value: betweenMatch[2].trim(), value2: betweenMatch[3].trim() } });
-          break;
-        }
-
-        // Split OR first (lower precedence) so "A AND B OR C" parses as "(A AND B) OR C"
-        // Each OR-part may itself be an AND group (e.g. "(A AND B) OR C" or "A AND B OR C")
-        const topOrParts = parenAwareSplit(body, "OR");
-        if (topOrParts.length > 1) {
-          const orGroups: Filter[][] = [];
-          for (const orPart of topOrParts) {
-            const inner = orPart.trim().replace(/^\(|\)$/g, "").trim();
-            // A parenthesized OR-part carries its own OR (e.g. "(A OR B) OR C"): the outer
-            // split yielded "(A OR B)" and stripping the parens left "A OR B", which — with
-            // no top-level AND — was handed whole to parseWhereClause and parsed as ONE
-            // filter (value "A OR B"), matching nothing. Re-split each part on OR so every
-            // alternative becomes its own OR group; a plain part (no inner OR) yields a
-            // single sub and behaves exactly as before.
-            for (const sub of parenAwareSplit(inner, "OR")) {
-              const subInner = sub.trim().replace(/^\(|\)$/g, "").trim();
-              const andSubParts = parenAwareSplit(subInner, "AND");
-              if (andSubParts.length > 1) {
-                const andFilters = andSubParts.map(p => parseWhereClause(p.trim())).filter(Boolean) as Filter[];
-                if (andFilters.length > 0) orGroups.push(andFilters);
-              } else {
-                const f = parseWhereClause(subInner);
-                if (f) orGroups.push([f]);
-              }
-            }
-          }
-          if (orGroups.length > 0) { pipes.push({ type: "where_or", args: { orGroups } }); break; }
-        }
-
-        // No top-level OR — split on AND (all AND semantics, each becomes a separate where pipe)
-        const andParts = parenAwareSplit(body, "AND");
-        if (andParts.length > 1) {
-          for (const part of andParts) {
-            const inner = part.trim().replace(/^\(|\)$/g, "").trim();
-            // This AND part may itself contain an OR group (e.g. "(A OR B) AND C")
-            const innerOrParts = parenAwareSplit(inner, "OR");
-            if (innerOrParts.length > 1) {
-              const orGroup: Filter[][] = [];
-              for (const orPart of innerOrParts) {
-                const f2 = parseWhereClause(orPart.trim().replace(/^\(|\)$/g, "").trim());
-                if (f2) orGroup.push([f2]);
-              }
-              if (orGroup.length > 0) pipes.push({ type: "where_or", args: { orGroups: orGroup } });
-            } else {
-              const f = parseWhereClause(inner);
-              if (f) pipes.push({ type: "where", args: f });
-            }
-          }
-          break;
-        }
-
-        // Single clause
-        const nullMatch = seg.match(/where\s+(@?[\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
-        if (nullMatch) {
-          const op = nullMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null";
-          const nf = normalizeField(nullMatch[1]);
-          pipes.push({ type: "where", args: { field: nf, rawField: nullMatch[1] !== nf ? nullMatch[1] : undefined, operator: op, value: "" } });
-          break;
-        }
-        // Delegate to parseWhereClause so all operators (ilike, like, not_ilike, etc.) are handled uniformly
-        const wcf = parseWhereClause(body);
-        if (wcf) pipes.push({ type: "where", args: wcf });
+        // One Boolean grammar for the pipe and the base query (exqlBoolean.ts):
+        // NOT > AND > OR, nested parentheses, `between … and …` kept whole, and
+        // the leaves read by readBooleanAtom — `field:value` means here what it
+        // means in the base. An unreadable leaf refuses the query.
+        const r = booleanFilterExpression(seg.replace(/^where\s+/i, ""), "where");
+        if ("error" in r) { parseErrors.push(r.error); break; }
+        for (const f of r.common) pipes.push({ type: "where", args: f });
+        if (r.rest) pipes.push({ type: "where_or", args: { orGroups: r.rest } });
         break;
       }
       case "top": {
@@ -3319,25 +3218,6 @@ const BLADE_SOURCE_WHERE_FIELDS: Record<string, ReadonlySet<string>> = {
   agents: AGENTS_WHERE_FIELDS,
 };
 
-/**
- * Decide if a "contains" value is safe to route to the tsvector index.
- *
- * Safe: a single alphanumeric token (incl. underscore), length 2-64.
- * Unsafe (fall back to trigram ILIKE): hyphens, dots, spaces, special
- * chars, wildcards. Those would be split or mishandled by tsvector's
- * 'simple' tokeniser, leading to false negatives (e.g. user types
- * "CVE-2021-44228" but tsvector only sees three numeric tokens).
- *
- * Conservative on purpose — anything not clearly a single word stays
- * on the trigram path so users never get surprising "no results".
- */
-function isSingleTsvectorToken(v: string | null | undefined): boolean {
-  if (!v || typeof v !== "string") return false;
-  if (v.length < 2 || v.length > 64) return false;
-  return /^[A-Za-z0-9_]+$/.test(v);
-}
-
-
 // ── Query Result Cache ───────────────────────────────────────────────────────
 // Short-lived (10 s) result cache for identical queries from polling dashboards.
 // Key: `${tenantId}:${offset}:${query}` — isolated per tenant and page.
@@ -3451,7 +3331,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
     if (parsed.parseErrors && parsed.parseErrors.length > 0) {
       return {
         success: false, query, rows: [], totalCount: 0, executionMs: 0, columns: [],
-        error: `where clause cannot be parsed: ${parsed.parseErrors.map((l) => `"${l}"`).join(", ")} — a field path may contain only letters, digits, "_" and "." (a leading @ as in @timestamp is allowed; a "-" only inside a spelling ExNorm defines, such as fw-action). The query was refused rather than run without the clause.`,
+        error: `filter clause cannot be parsed: ${parsed.parseErrors.map((l) => `"${l}"`).join(", ")} — AND binds tighter than OR, so group alternatives in parentheses; a field path may contain only letters, digits, "_" and "." (a leading @ as in @timestamp is allowed; a "-" only inside a spelling ExNorm defines, such as fw-action). The query was refused rather than run without the clause.`,
       };
     }
     let rows: any[] = [];
@@ -3550,7 +3430,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
 
         // Only the POSITIVE pair is OR-joined. `NOT ip:X` emits src!=X AND dst!=X
         // (De Morgan); OR-joining those would match every row (V89-001).
-        if (ipFilters.length >= 2 && ipFilters[0].value === ipFilters[1].value
+        // Only the `ip:X` pair (ipEither) — an explicit `sourceIp=X destinationIp=X` is an AND.
+        if (ipFilters.length >= 2 && ipFilters[0].value === ipFilters[1].value && ipFilters[0].ipEither && ipFilters[1].ipEither
             && ipFilters[0].operator === "=" && ipFilters[1].operator === "=") {
           conditions.push(or(
             eq(securityLogs.sourceIp, ipFilters[0].value),
@@ -3568,27 +3449,31 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           error: "error", warn: "warn", warning: "warn",
         };
         // Fields that store lowercase enum values in the DB — normalize to lowercase on equality ops
-        const LOWERCASE_ENUM_FIELDS = new Set(["protocol", "action", "level", "category", "severity"]);
+        const LOWERCASE_ENUM_FIELDS = LOWERCASE_ENUM_COLUMNS;
         const normalizeSecLogFilter = (f: Filter): Filter => {
+          // Q11: a NEGATIVE list normalizes like a positive one — `NOT severity in
+          // (high, medium)` compared level against "high","medium", values the
+          // column never holds, and so excluded nothing.
+          const isList = f.operator === "in" || f.operator === "not_in";
           if (f.field === "severity") {
-            if (f.operator === "in") {
-              const mapped = f.value.split(",").map(v => SEV_TO_LEVEL[v.trim().toLowerCase()] ?? v.trim()).join(",");
+            if (isList) {
+              const mapped = f.value.replace(/^[\[(]|[\])]$/g, "").split(",").map(v => { const t = v.trim().replace(/^["']|["']$/g, ""); return SEV_TO_LEVEL[t.toLowerCase()] ?? t; }).join(",");
               return { ...f, field: "level", value: mapped };
             }
             return { ...f, field: "level", value: SEV_TO_LEVEL[f.value.toLowerCase()] ?? f.value };
           }
           // Normalize level values too: warning→warn, informational→info, high→error, etc.
           if (f.field === "level") {
-            if (f.operator === "in") {
-              const mapped = f.value.split(",").map(v => SEV_TO_LEVEL[v.trim().toLowerCase()] ?? v.trim()).join(",");
+            if (isList) {
+              const mapped = f.value.replace(/^[\[(]|[\])]$/g, "").split(",").map(v => { const t = v.trim().replace(/^["']|["']$/g, ""); return SEV_TO_LEVEL[t.toLowerCase()] ?? t; }).join(",");
               return { ...f, value: mapped };
             }
             const normalized = SEV_TO_LEVEL[f.value.toLowerCase()];
             if (normalized) return { ...f, value: normalized };
           }
           // Lowercase enum values for protocol/action/category on equality comparisons
-          if (LOWERCASE_ENUM_FIELDS.has(f.field) && (f.operator === "=" || f.operator === "!=" || f.operator === "in")) {
-            if (f.operator === "in") {
+          if (LOWERCASE_ENUM_FIELDS.has(f.field) && (f.operator === "=" || f.operator === "!=" || isList)) {
+            if (isList) {
               return { ...f, value: f.value.split(",").map(v => v.trim().toLowerCase()).join(",") };
             }
             return { ...f, value: f.value.toLowerCase() };
@@ -3652,6 +3537,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // - everything else → SQL WHERE
         const iocVirtualWheres: Filter[] = [];
         const computedWheres: Filter[] = [];
+        /** `where … OR …` pipes with a leg SQL cannot evaluate: decided after the pipes, like a computed where (Q05). */
+        const deferredOrs: Pipe[] = [];
 
         // Collect all field names produced by computed pipes (eventstats/eval/streamstats/delta/accum/bin/risk)
         // so that | where fieldA > computedField can be classified as in-memory (not SQL)
@@ -3682,7 +3569,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               iocVirtualWheres.push(f);
             } else if (!SECURITY_LOG_DB_FIELDS.has(f.field) && !f.field.startsWith("np.") && !f.field.startsWith("rp.")) {
               computedWheres.push(f);
-            } else if (computedFieldNames.has(f.value)) {
+            } else if (f.fieldRef && computedFieldNames.has(f.value)) {
               // Value references a computed field (e.g. threatScore > avg_threat) → must be in-memory
               computedWheres.push(f);
             } else if (f.rawField && computedFieldNames.has(f.rawField)) {
@@ -3693,14 +3580,18 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               conditions.push(buildCondition(securityLogs, f));
             }
           } else if (pipe.type === "where_or") {
-            const orGroups = (pipe.args.orGroups as Filter[][]);
-            const ors = orGroups.map(group => {
-              const andConds = group.map(normalizeSecLogFilter)
-                .filter(f => !IOC_VIRTUAL_FIELDS.has(f.field) && (SECURITY_LOG_DB_FIELDS.has(f.field) || f.field.startsWith("np.") || f.field.startsWith("rp.")))
-                .map(f => buildCondition(securityLogs, f));
-              return andConds.length === 1 ? andConds[0] : andConds.length > 1 ? and(...andConds) : undefined;
-            }).filter(Boolean);
-            if (ors.length > 0) conditions.push(ors.length === 1 ? ors[0] : or(...ors));
+            // Q05: an OR is pushed to SQL only when EVERY leg is a column or
+            // document predicate. Dropping a computed/IOC leg (and with it a
+            // whole alternative) narrowed the scan before the computed value
+            // existed — `eval m=1 | where m=1 OR port=22` lost every m=1 row
+            // not on port 22. Otherwise the whole OR runs after the pipes.
+            const legs = (pipe.args.orGroups as Filter[][]).map(g => g.map(normalizeSecLogFilter));
+            const pushable = legs.every(g => g.every(f => !IOC_VIRTUAL_FIELDS.has(f.field) && !computedFieldNames.has(f.field)
+              && (SECURITY_LOG_DB_FIELDS.has(f.field) || f.field.startsWith("np.") || f.field.startsWith("rp."))));
+            if (pushable && legs.length > 0) {
+              const ors = legs.map(g => { const c = g.map(f => buildCondition(securityLogs, f)); return c.length === 1 ? c[0] : and(...c); });
+              conditions.push(ors.length === 1 ? ors[0] : or(...ors)!);
+            } else if (legs.length > 0) deferredOrs.push(pipe);
           }
         }
 
@@ -3759,9 +3650,9 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // Long-range `count` is mergeable — fan out to ClickHouse and complete
             // the number when possible; otherwise the honest partial label stands.
             if (aggCoverageWarning && tenantId && aggSince != null && clickhouse.isEnabled) {
-              return await fanoutCountAggregation(aggResult, { parsed, tenantId, aggPipe: normAggPipe, sinceMs: aggSince.getTime(), warmRetentionDays: aggWarmDays, coverageWarning: aggCoverageWarning, execOpts });
+              return aggregateReceipt(await fanoutCountAggregation(aggResult, { parsed, tenantId, aggPipe: normAggPipe, sinceMs: aggSince.getTime(), warmRetentionDays: aggWarmDays, coverageWarning: aggCoverageWarning, execOpts }), aggCoverageWarning);
             }
-            return aggResult;
+            return aggregateReceipt(aggResult, aggCoverageWarning); // Q19: the receipt, not only a warning
           }
           // Has non-DB by fields (computed): fetch all matching rows with a cap, then in-memory agg
           // (falls through to regular row fetch path below, where applyPostProcessing handles in-memory stats)
@@ -3774,7 +3665,15 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
 
         // Timechart pipe (skip DB path when makeresults generates synthetic data)
         const tcPipe = parsed.pipes.find(p => p.type === "timechart");
-        if (tcPipe && !makeresultsPipeAheadAgg) return await executeTimechart(query, securityLogs, where, tcPipe, t0, parsed.pipes);
+        if (tcPipe && !makeresultsPipeAheadAgg) {
+          // Q19: a timechart reads PostgreSQL only; past the warm boundary its
+          // older buckets are hot-only, and the result now says so (warning + plan).
+          const tc = await executeTimechart(query, securityLogs, where, tcPipe, t0, parsed.pipes);
+          let tcDays = CH_FANOUT_DAYS;
+          if (tenantId) { try { tcDays = Math.min(CH_FANOUT_DAYS, await (await import("./storageTieringEngine")).getWarmRetentionDays(tenantId)); } catch { /* keep CH_FANOUT_DAYS */ } }
+          const tcCov = longRangeCoverageWarning(parsed.timeRange?.start?.getTime(), Date.now(), tcDays);
+          return tcCov && tc.success ? aggregateReceipt({ ...tc, warnings: [...(tc.warnings ?? []), tcCov] }, tcCov) : tc;
+        }
 
         // Sort — computed before queries so count+data can run in parallel
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
@@ -3821,6 +3720,13 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               const an = Number(av), bn = Number(bv);
               diff = (!Number.isNaN(an) && !Number.isNaN(bn)) ? an - bn : String(av).localeCompare(String(bv));
             }
+            if (diff === 0 && col !== "id") {
+              // Q-R01: equal keys fall back to id, descending, as PostgreSQL's
+              // `ORDER BY …, id DESC` and ClickHouse's `…, id` break ties, so a
+              // merged page is the same page on every run.
+              const ai = String(a.id ?? ""), bi = String(b.id ?? "");
+              return ai < bi ? 1 : ai > bi ? -1 : 0;
+            }
             return tierSortAsc ? diff : -diff;
           });
           return arr;
@@ -3838,12 +3744,12 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           computedWheres.length > 0 ||
           !!(iocPipeAhead && iocVirtualWheres.length > 0)
         )) || !!(preMultistatsPipeAhead && iocPipeAhead && iocVirtualWheres.length > 0);
-        const needsPool = (iocPipeAhead && iocVirtualWheres.length > 0) || dedupPipeAhead || computedWheres.length > 0 || txPipeAhead || multistatsPipeAhead || inMemStatsPipeAhead || sortIsComputed;
+        const needsPool = (iocPipeAhead && iocVirtualWheres.length > 0) || dedupPipeAhead || computedWheres.length > 0 || deferredOrs.length > 0 || txPipeAhead || multistatsPipeAhead || inMemStatsPipeAhead || sortIsComputed;
         const dedupIsComputedField = dedupPipeAhead && !SECURITY_LOG_DB_FIELDS.has(dedupPipeAhead.args.field);
         const statsWithComputedWherePool = !!aggPipe && computedWheres.length > 0;
         const eventstatsWherePool = parsed.pipes.some(p => p.type === "eventstats");
         const statsPoolBase = Math.max(requestedLimit, parsed.limit);
-        const computedWheresNoStats = computedWheres.length > 0 && !aggPipe;
+        const computedWheresNoStats = (computedWheres.length > 0 || deferredOrs.length > 0) && !aggPipe;
         const fetchLimit = multistatsPipeAhead
           ? Math.min(50000, Math.max(statsPoolBase * 100, 5000))
           : statsWithComputedWherePool || eventstatsWherePool || computedWheresNoStats
@@ -3974,8 +3880,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           }
         }
         // Split computed wheres: late ones reference eventstats-computed fields and must run after eventstats
-        const lateComputedWheres = computedWheres.filter(f => computedFieldNames.has(f.value));
-        const earlyComputedWheres = computedWheres.filter(f => !computedFieldNames.has(f.value));
+        const lateComputedWheres = computedWheres.filter(f => f.fieldRef && computedFieldNames.has(f.value));
+        const earlyComputedWheres = computedWheres.filter(f => !(f.fieldRef && computedFieldNames.has(f.value)));
         const makeResultsPipeAhead = parsed.pipes.find(p => (p.type as string) === "makeresults");
         // Rows that are still RAW LOG ROWS after the pipes — no aggregation, dedup,
         // transaction, in-memory stats, makeresults, ioclookup or computed where —
@@ -3999,7 +3905,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // If makeresults replaced the rows, update totalCount to reflect synthetic row count
         if (makeResultsPipeAhead) totalCount = rows.length;
         // After dedup/transaction/multistats/in-memory-stats, totalCount reflects post-processing row count
-        if (dedupPipeAhead || txPipeAhead || multistatsPipeAhead || inMemStatsPipeAhead || lateComputedWheres.length > 0) totalCount = rows.length;
+        if (dedupPipeAhead || txPipeAhead || multistatsPipeAhead || inMemStatsPipeAhead || lateComputedWheres.length > 0 || (deferredOrs.length > 0 && !aggPipe)) totalCount = rows.length;
         // Apply early computed-field where filters (eval/streamstats outputs not from eventstats) in-memory.
         // Skip when in-memory stats was involved: applyPostProcessing already applied the where
         // filters before aggregation, and the aggregated rows no longer carry the filter field.
@@ -4035,7 +3941,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // page 1. offset only applies to pooled results (non-pool paths already
         // offset at the DB); tail slicing keeps its from-the-end semantics.
         const poolOffset = needsPool ? Math.max(0, offset) : 0;
-        if (!skipDbAgg && (dedupPipeAhead || txPipeAhead || computedWheres.length > 0 || multistatsPipeAhead || inMemStatsPipeAhead) && (rows.length > requestedLimit || poolOffset > 0)) {
+        if (!skipDbAgg && (dedupPipeAhead || txPipeAhead || computedWheres.length > 0 || deferredOrs.length > 0 || multistatsPipeAhead || inMemStatsPipeAhead) && (rows.length > requestedLimit || poolOffset > 0)) {
           const hasHeadPipe = parsed.pipes.some(p => p.type === "head");
           const hasTailPipe = parsed.pipes.some(p => p.type === "tail");
           if (hasTailPipe && !hasHeadPipe) {
@@ -4233,6 +4139,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           const tierPageNeed = Math.min(requestedLimit + pageOffset, TIER_PAGE_CAP);
           const willConsultCold = rowsAreRawLogRows && isLongRange && tenantId != null;
           let tierGlobalPageActive = false;
+          let tierPageRefetchFailed: string | null = null;
           if (pageOffset > 0 && (useFanout || willConsultCold)) {
             // The PG rows in hand are the [offset, offset+limit) window. Re-fetch
             // [0, offset+limit) (bounded) so historical-tier rows can be positioned
@@ -4248,7 +4155,10 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               rows = pr;
               tierGlobalPageActive = true;
             } catch (pageErr) {
-              log.warn(`cross-tier page window re-fetch failed (falling back to page-local merge): ${String(pageErr)}`);
+              // Q17: the page-local merge is known to repeat/omit rows across
+              // pages; it is no longer served as if it were the global page.
+              tierPageRefetchFailed = String((pageErr as any)?.message ?? pageErr).slice(0, 300);
+              log.warn(`cross-tier page window re-fetch failed (page-local merge, marked incomplete): ${tierPageRefetchFailed}`);
             }
           }
           // Tier fetch/merge budget: the full page window when global paging is
@@ -4294,11 +4204,19 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           // with no log family OR-ed in — a superset it applies in its own
           // engine before the exact pass here (tierKeywordPush).
           const tierKeywordFilters = tierResidualFilters.filter(f => isAnywhereKeyword(f) || f.keywordText !== undefined);
-          const tierNeedsRaw = tierKeywordFilters.length > 0;
+          // The raw record rides the tier rows for keywords, a residual `rp.*`
+          // predicate and a pipe that reads a raw field (Q01/Q25: only keywords
+          // asked for it, so `rp.verdict = deny` passed every historical row and
+          // `| table rp.verdict` projected nothing).
+          const tierLegs = residualLegs(tierResidualFilters);
+          const tierNeedsRaw = tierKeywordFilters.length > 0 || tierLegs.some(f => f.field.startsWith("rp."))
+            || payloadFieldRefs(parsed.pipes, normalizeField).some(r => r.column === "rawPayload");
+          // Custom labels are read from the map on every operator, not only a pushed `=` (Q02).
+          const tierNeedsLabels = tierLegs.some(f => f.field.startsWith("np.labels.") && f.field.length > 10);
           const tierKeywordPush = tierKeywordFilters
             .filter(f => f.operator === "contains" && !f.keywordVirtual)
             .map(f => String(f.value));
-          const tierNeedsDocument = tierDocumentFilters.length > 0 || tierKeywordFilters.length > 0
+          const tierNeedsDocument = tierDocumentFilters.length > 0 || tierKeywordFilters.length > 0 || tierNeedsLabels
             || payloadFieldRefs(parsed.pipes, normalizeField).some(r => r.column === "normalizedPayload");
           const tierDocumentStats: TierDocumentStats = { refusedNoDocument: 0 };
           // The row-shaping pipes, applied to a historical-tier batch after its
@@ -4315,8 +4233,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           // fetch ONLY source-side matches and permanently miss dest-side matches
           // (source≠X, dest=X). Detect the pair and suppress the source_ip push-down
           // for it — filterTierRows re-applies the OR in memory over the broader set.
-          const _srcIpEq = parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=");
-          const _dstIpEq = parsed.filters.find(f => f.field === "destinationIp" && f.operator === "=");
+          const _srcIpEq = parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=" && f.ipEither);
+          const _dstIpEq = parsed.filters.find(f => f.field === "destinationIp" && f.operator === "=" && f.ipEither);
           const _ipEitherPair = !!_srcIpEq && !!_dstIpEq && _srcIpEq.value === _dstIpEq.value;
           // How many rows to ask the cold tier for. `requestedLimit - rows.length` is a
           // fill-the-page test: it assumes the already-merged rows win, so a full page
@@ -4328,6 +4246,15 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           // genuinely older cold rows were never consulted. In old-end mode always
           // consult cold for the full N (cold rows can displace every merged row).
           const coldOnlyWanted = tierFetchOldestFirst ? requestedLimit : Math.max(0, tierMergeNeed - rows.length);
+          // The ClickHouse column for the display sort, when it has one (Q14).
+          const chSortCol = sortField === "timestamp" ? null : ({ threatScore: "ai_threat_score", level: "level", source: "source", sourceIp: "source_ip" } as const)[sortField as "level"] ?? null;
+          // A tier read newest-first and THEN sorted by another field is not a top-N
+          // over the window when the read stopped at its cap: say so (Q14).
+          const noteSortPool = (tier: string, got: number, cap: number) => {
+            if (!sortPipe || sortField === "timestamp" || got < cap || !queryPlan) return;
+            queryPlan.incomplete = true;
+            queryPlan.reason += `; the ${tier} read stopped at ${cap} rows in time order and \`sort ${sortField}\` ranked only those — rows outside them may rank higher, so this is not the window's true top ${requestedLimit}`;
+          };
           if (useFanout) {
             // Extract simple filter values that ClickHouse understands
             const _levelPipe = parsed.pipes.find(p => p.type === "where" && (p.args as any).field === "level" && (p.args as any).operator === "=");
@@ -4412,21 +4339,29 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 search: searchFilter,
                 keywords: tierKeywordPush.length > 0 ? tierKeywordPush : undefined,
                 customFields: Object.keys(customFieldPush).length > 0 ? customFieldPush : undefined,
+                withCustomFields: tierNeedsLabels,
                 withNormalized: tierNeedsDocument,
                 withRaw: tierNeedsRaw,
                 // Full page window under global offset paging (F-004); the CH
                 // fetch cap still applies — a deeper page than the cap can serve
                 // is reported in the plan below rather than silently wrong.
-                limit: Math.min(tierMergeNeed, 5000),
+                // Q16: the same depth the global page window serves (it was 5000
+                // under a 10000 page cap, so pages past row 5000 came back empty).
+                limit: Math.min(tierMergeNeed, TIER_PAGE_CAP),
                 offset: 0,
-                orderBy: "timestamp",
+                // Q14: a sort on a column ClickHouse holds is pushed, so `sort
+                // threatScore desc | head 1` reads CH's top row by score, not its
+                // newest row re-sorted.
+                orderBy: chSortCol ?? "timestamp",
                 // Fetch oldest-first when the effective sort is `timestamp asc`, so
                 // the genuinely-oldest cold rows are retrieved (not the newest N that
                 // a fixed DESC would return and the asc re-sort could never recover).
                 // A `tail N` selects from the OPPOSITE end of the display order, so it
                 // flips this: without the flip CH hands back its N newest rows and the
                 // merge below can only choose the newest — `tail` returning `head`.
-                orderDir: (tierFetchOldestFirst && sortField === "timestamp") ? "ASC" : "DESC",
+                orderDir: (tierFetchOldestFirst && (sortField === "timestamp" || chSortCol)) ? "ASC" : "DESC",
+                // Q-R01: ties on the sort key break on id as PostgreSQL's plainTiebreak does.
+                idDir: tailOnlyPlain ? "ASC" : "DESC",
                 // Only pay for CH's exact count when we will actually USE it.
                 // With residual filters present the total below is recomputed as
                 // pgTotal + chFiltered.length and chTotal is discarded — but the
@@ -4543,7 +4478,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // unfiltered window far more grossly. Reporting it WITHOUT saying so
             // is not: "1,247 results" for a query with half a million matches is
             // the kind of number an analyst closes an investigation on.
-            const _chFetchCap = Math.min(tierMergeNeed, 5000);
+            const _chFetchCap = Math.min(tierMergeNeed, TIER_PAGE_CAP);
             // Two ways the total is a floor: the residual page filled (the rows
             // are then incomplete too), or the no-residual count was BOUNDED
             // (the rows are the full page; only the number is a floor).
@@ -4571,6 +4506,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               // page floor, not of a bounded count (its page is whole).
               ...(_totalIsFloor ? { totalCountIsLowerBound: true, ...(_pageFloor ? { incomplete: true } : {}) } : {}),
             };
+            if (!chError && !chSortCol) noteSortPool("ClickHouse", chRows.length, _chFetchCap);
             if (_pageFloor) {
               queryPlan.reason += `; the ClickHouse read filled its ${_chFetchCap}-row page, and ${tierResidualFilters.length > 0 ? "filters ClickHouse cannot evaluate were re-applied in memory" : "no exact count was requested"} — totalCount is a LOWER BOUND, not the number of matches`;
             } else if (_boundedFloor) {
@@ -4592,6 +4528,12 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // from the old end just like `tail`, so the fill-the-page shortcut must not
             // skip the beyond-CH-TTL gap window for it.
             const coldGapWanted = tierFetchOldestFirst ? requestedLimit : Math.max(0, tierMergeNeed - rows.length);
+            // Q18: a page ClickHouse already filled never reads the window past
+            // CH's TTL, so its rows are not counted either — the total is a floor.
+            if (tenantId && since != null && since < chHorizon && coldGapWanted <= 0 && !chError && queryPlan) {
+              queryPlan.totalCountIsLowerBound = true;
+              queryPlan.reason += `; the page was filled before the window past ClickHouse's ${CH_RAW_TTL_DAYS}-day TTL (cold archive) was read, so its events are not counted — totalCount is a LOWER BOUND`;
+            }
             if (tenantId && since != null && since < chHorizon && coldGapWanted > 0) {
               try {
                 const { searchColdTier } = await import("./coldTierQuery");
@@ -4615,7 +4557,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   startTime: since,
                   endTime: coldEnd,
                   limit: coldGapWanted,
-                  order: coldFetchOrder,
+                  order: coldFetchOrder, idAsc: tailOnlyPlain, // Q-R01: PostgreSQL's tie-break
                   withNormalized: tierNeedsDocument,
                   withRaw: tierNeedsRaw,
                   textContains: gSearch as string | undefined,
@@ -4681,6 +4623,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 // Same causes, same phrasing as the CH-off cold-only path below.
                 queryPlan.reason += buildColdWarnings(gapCold);
                 noteColdReadShortfall(queryPlan, gapCold, gapFiltered.length < gapNorm.length);
+                noteSortPool("cold archive", gapCold.rows.length, coldGapWanted);
               } catch (gapErr) {
                 // Logged AND recorded: a gap-fill that threw left the plan reading
                 // complete (EXSIEM-109-010). Same contract as a failed ClickHouse leg.
@@ -4731,7 +4674,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 startTime: since,
                 endTime: parsed.timeRange?.end ?? null,
                 limit: coldOnlyWanted,
-                order: coldFetchOrder,
+                order: coldFetchOrder, idAsc: tailOnlyPlain, // Q-R01
                 withNormalized: tierNeedsDocument,
                 withRaw: tierNeedsRaw,
                 textContains: searchFilter as string | undefined,
@@ -4814,6 +4757,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               };
               noteDocumentRefusals(queryPlan, tierDocumentStats, tierDocumentFilters);
               noteColdReadShortfall(queryPlan, cold, coldFiltered.length < normalized.length);
+              noteSortPool("cold archive", cold.rows.length, coldOnlyWanted);
             } catch (err: any) {
               // The plan was left unset here, so the fallback below said the range
               // needed no fan-out at all (EXSIEM-109-010). Name the failed tier.
@@ -4835,8 +4779,13 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               queryPlan.reason += `; global page window [${pageOffset}, ${pageOffset + requestedLimit}) merged across tiers before slicing`;
               if (requestedLimit + pageOffset > TIER_PAGE_CAP) {
                 queryPlan.reason += `; WARNING: page depth exceeds the ${TIER_PAGE_CAP}-row cross-tier paging cap — rows beyond it are not reachable by offset; narrow the time range instead`;
+                queryPlan.incomplete = true; // Q16: the page is short, not complete
               }
             }
+          } else if (tierPageRefetchFailed && queryPlan) {
+            queryPlan.incomplete = true;
+            queryPlan.degraded = [...(queryPlan.degraded ?? []), { tier: "hot_warm", error: `cross-tier page window re-fetch failed: ${tierPageRefetchFailed}` }];
+            queryPlan.reason += `; the cross-tier page window could not be assembled (re-fetch failed), so this page was merged page-locally and may repeat or skip rows of other pages`;
           } else if (offset > 0 && tailOnlyPlain && (useFanout || willConsultCold) && queryPlan) {
             // tail-mode offset paging stays PG-local (the UI pages head-mode);
             // say so instead of implying tier-global correctness.
@@ -7272,13 +7221,24 @@ export function computeStreamStats(
 }
 
 // Apply a single Filter condition against an in-memory row (post-enrichment filtering)
+/** security_logs enum columns whose values are stored, and compared, lower-cased. */
+const LOWERCASE_ENUM_COLUMNS: ReadonlySet<string> = new Set(["protocol", "action", "level", "category", "severity"]);
 function applyInMemoryFilter(row: any, f: Filter): boolean {
   // Prefer rawField when it exists in row (handles rex/extract-extracted fields whose name was normalized)
   const effectiveField = (f.rawField && f.rawField in row) ? f.rawField : f.field;
   const rawVal = row[effectiveField];
   const rowStr = rawVal === null || rawVal === undefined ? "" : String(rawVal);
-  // If the value is a field name that exists in the row, use that row value (field-vs-field comparison)
-  const resolvedValue = (f.value in row) ? row[f.value] : f.value;
+  // Field-vs-field comparison (`where threatScore > avg_threat`): only for an
+  // UNQUOTED right-hand side naming a field the pipes computed. A quoted value
+  // is a literal, and a stored column name is a literal too — the SQL binds it
+  // as one, so `user = "source"` matched rows whose user equalled their own
+  // source column on the historical tiers and the literal on the hot one (Q08).
+  const resolvedValue = (f.fieldRef && typeof f.value === "string" && f.value in row && !SECURITY_LOG_DB_FIELDS.has(f.value)) ? row[f.value] : f.value;
+  // Exact equality on a stored text column, as PostgreSQL `=` and ClickHouse
+  // `=` compare it; a document path keeps its ILIKE (case-insensitive) reading,
+  // and a computed field the in-memory one (Q08).
+  const exactEq = SECURITY_LOG_DB_FIELDS.has(effectiveField) && !/^(?:np|rp)\./.test(effectiveField) && !LOWERCASE_ENUM_COLUMNS.has(effectiveField);
+  const eqStr = (a: string, b: string) => (exactEq ? a === b : a.toLowerCase() === b.toLowerCase());
   const cmpStr = String(resolvedValue ?? f.value ?? "");
   switch (f.operator) {
     case "=": {
@@ -7287,14 +7247,14 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
       // Handle boolean comparison: ioc_match = true/false
       if (cmpStr.toLowerCase() === "true")  return rawVal === true || rawVal === "true" || rawVal === 1;
       if (cmpStr.toLowerCase() === "false") return rawVal === false || rawVal === "false" || rawVal === 0;
-      return rowStr.toLowerCase() === cmpStr.toLowerCase();
+      return eqStr(rowStr, cmpStr);
     }
     case "!=": {
       // Null comparison: field != null → rawVal is not null/undefined
       if (f.value === null || cmpStr.toLowerCase() === "null") return rawVal !== null && rawVal !== undefined;
       if (cmpStr.toLowerCase() === "true")  return rawVal !== true && rawVal !== "true" && rawVal !== 1;
       if (cmpStr.toLowerCase() === "false") return rawVal === true || rawVal === "true" || rawVal === 1;
-      return rowStr.toLowerCase() !== cmpStr.toLowerCase();
+      return !eqStr(rowStr, cmpStr);
     }
     case ">":
     case "<":
@@ -7308,7 +7268,12 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
         if (rowRank === undefined || valRank === undefined) return false;
         return severityRankSatisfies(f.operator, rowRank, valRank);
       }
+      // Q10: an absent, empty or non-numeric value is not 0 — Number(null) is 0,
+      // so `port >= 0` matched every row with no port on the historical tiers
+      // while the guarded SQL comparison excluded them.
+      if (rawVal === null || rawVal === undefined || rowStr.trim() === "") return false;
       const a = Number(rawVal), b = Number(resolvedValue);
+      if (isNaN(a) || isNaN(b)) return false;
       return f.operator === ">" ? a > b : f.operator === "<" ? a < b : f.operator === ">=" ? a >= b : a <= b;
     }
     case "contains":     return rowStr.toLowerCase().includes(cmpStr.toLowerCase());
@@ -7331,6 +7296,7 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
     case "is_null":      return rawVal === null || rawVal === undefined;
     case "is_not_null":  return rawVal !== null && rawVal !== undefined;
     case "between": {
+      if (rawVal === null || rawVal === undefined || rowStr.trim() === "") return false; // Q10
       const n = Number(rawVal), lo = Number(f.value), hi = Number(f.value2 ?? f.value);
       return !isNaN(n) && !isNaN(lo) && !isNaN(hi) && n >= lo && n <= hi;
     }
@@ -7340,18 +7306,15 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
       // the negation map and the `NOT port:80-443` shortcut — fell through to
       // `default: return true`, so the exclusion silently passed every row.
       const n = Number(rawVal), lo = Number(f.value), hi = Number(f.value2 ?? f.value);
-      if (rawVal === null || rawVal === undefined || isNaN(n)) return true;
+      if (rawVal === null || rawVal === undefined || rowStr.trim() === "" || isNaN(n)) return true;
       return isNaN(lo) || isNaN(hi) || !(n >= lo && n <= hi);
     }
-    case "in": {
-      const raw3 = cmpStr.replace(/^[\[(]|[\])]$/g, "");
-      const inVals = raw3.split(",").map(s => s.trim().replace(/^["']|["']$/g, "").toLowerCase());
-      return inVals.includes(rowStr.toLowerCase());
-    }
+    case "in":
     case "not_in": {
-      const raw4 = cmpStr.replace(/^[\[(]|[\])]$/g, "");
-      const notInVals = raw4.split(",").map(s => s.trim().replace(/^["']|["']$/g, "").toLowerCase());
-      return !notInVals.includes(rowStr.toLowerCase());
+      // Exact on a stored column, as the SQL's OR of `=` (Q08); case-insensitive elsewhere.
+      const vals = cmpStr.replace(/^[\[(]|[\])]$/g, "").split(",").map(s => s.trim().replace(/^["']|["']$/g, ""));
+      const hit = vals.some(v => eqStr(rowStr, v));
+      return f.operator === "in" ? hit : !hit;
     }
     case "in_numeric": {
       // Multi-value numeric filter (e.g. `port:22,3389`, `port:443 port:80-100`).
@@ -7359,7 +7322,7 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
       // filter on cold/CH-tier rows matched EVERY historical row and inflated
       // totalCount (the SQL hot-tier path handles in_numeric correctly).
       const n = Number(rawVal);
-      if (isNaN(n)) return false;
+      if (rawVal === null || rawVal === undefined || rowStr.trim() === "" || isNaN(n)) return false; // Q10
       const nums = cmpStr.split(",").map(s => Number(s.trim())).filter(v => !isNaN(v));
       return nums.includes(n);
     }
@@ -7529,10 +7492,32 @@ function orLegMatches(r: any, f: Filter): boolean {
  */
 function tierLegVerdict(r: any, f: Filter): boolean | null {
   const has = (o: unknown) => o != null && typeof o === "object";
-  if (f.field.startsWith("np.labels.") && has(r.customFields)) return filterTierRows([r], [f]).length === 1;
+  if (f.field.startsWith("np.labels.") && f.field.length > 10) {
+    const map = has(r.customFields) ? r.customFields : has(r.normalizedPayload?.labels) ? r.normalizedPayload.labels : null;
+    return map ? applyInMemoryFilter({ [f.field]: (map as Record<string, unknown>)[f.field.slice(10)] }, f) : null;
+  }
   if (f.field.startsWith("np.") && f.field.length > 3) return has(r.normalizedPayload) ? documentFilterMatches(r.normalizedPayload, f) : null;
-  return SAFE_TIER_FILTER_FIELDS.has(f.field) ? applyInMemoryFilter(r, f) : null;
+  if (f.field.startsWith("rp.") && f.field.length > 3) return has(r.rawPayload) ? documentFilterMatches(r.rawPayload, f) : null;
+  const span = TIER_SHORTCUT_SPANS[f.field];
+  if (span) {
+    const terms = /or_contains$/.test(f.operator) ? String(f.value).split(",").map((t) => t.trim().toLowerCase()).filter(Boolean) : [String(f.value).toLowerCase()];
+    const any = span.some((read) => { const v = read(r); return v != null && terms.some((t) => String(v).toLowerCase().includes(t)); });
+    return isNegatedFilterOperator(f.operator) ? !any : any;
+  }
+  if (SAFE_TIER_FILTER_FIELDS.has(f.field) || f.field === "id") return applyInMemoryFilter(r, f);
+  return r[f.field] !== undefined ? applyInMemoryFilter(r, f) : null;
 }
+
+/** The multi-column shortcuts as the hot SQL spans them (shortcutSpan), read from a tier row. */
+const TIER_SHORTCUT_SPANS: Record<string, Array<(r: any) => unknown>> = {
+  _domain: [(r) => r.source, (r) => r.message],
+  _hostname: [(r) => r.source, (r) => r.message, (r) => r.normalizedPayload?.host?.name, (r) => r.normalizedPayload?.host?.hostname],
+  _email: [(r) => r.user, (r) => r.message],
+  _rule: [(r) => r.source, (r) => r.message],
+  _org: [(r) => r.category, (r) => r.user],
+  _process: [(r) => r.normalizedPayload?.process?.name, (r) => r.message],
+  mitreTechnique: [(r) => r.message],
+};
 
 // Re-apply the query's filters to cold/CH tier rows in memory. The fan-out only
 // pushes a handful of equality fields (level/source/sourceIp/category/search) down
@@ -7569,15 +7554,22 @@ export function filterTierRows(rows: any[], filters: Filter[], documentStats?: T
   // than wrongly excluding when a tier can't answer a predicate.
   const labelFilters = filters.filter(f =>
     typeof f.field === "string" && f.field.startsWith("np.labels.") && f.field.length > 10);
+  // Everything else the hot SQL evaluated: `rp.*`, `id`, the multi-column
+  // shortcuts (`host:`, `domain:`, …), mitre, columns the tier rows may carry.
+  // Each is decided per row (tierLegVerdict) or the row is refused and counted
+  // — Q01: they used to pass every historical row, complete and unflagged.
+  const handled = new Set<Filter>([...cidrFilters, ...keywordFilters, ...virtualFilters, ...orResiduals, ...safe, ...documentFilters, ...labelFilters]);
+  const otherFilters = filters.filter(f => !handled.has(f));
   if (safe.length === 0 && cidrFilters.length === 0 && labelFilters.length === 0 && documentFilters.length === 0
-      && keywordFilters.length === 0 && virtualFilters.length === 0 && orResiduals.length === 0) return rows;
+      && keywordFilters.length === 0 && virtualFilters.length === 0 && orResiduals.length === 0 && otherFilters.length === 0) return rows;
 
   // The `ip:X` shortcut pushes an equal-valued sourceIp/destinationIp PAIR meaning
   // "X as source OR destination" — the hot/warm SQL path OR-joins it. Applied as a
   // residual AND it would drop every historical row where X is only one side (a
   // silent false-negative), so detect the pair and OR it in memory instead.
-  const srcIdx = safe.findIndex(f => f.field === "sourceIp" && f.operator === "=");
-  const dstIdx = safe.findIndex(f => f.field === "destinationIp" && f.operator === "=");
+  // Only the `ip:X` shortcut's pair (ipEither): `where sourceIp=X AND destinationIp=X` is an AND.
+  const srcIdx = safe.findIndex(f => f.field === "sourceIp" && f.operator === "=" && f.ipEither);
+  const dstIdx = safe.findIndex(f => f.field === "destinationIp" && f.operator === "=" && f.ipEither);
   let ipEither: string | null = null;
   let andFilters = safe;
   if (srcIdx !== -1 && dstIdx !== -1 && safe[srcIdx].value === safe[dstIdx].value) {
@@ -7600,14 +7592,18 @@ export function filterTierRows(rows: any[], filters: Filter[], documentStats?: T
       const d = r.destinationIp != null && ipInCidr(String(r.destinationIp), cidr);
       if (isNegatedFilterOperator(cf.operator) ? (s || d) : (!s && !d)) return false;
     }
-    // Custom-field predicates: resolve the value from the row's customFields
-    // map under the label filter's key and reuse the standard operator
-    // semantics via applyInMemoryFilter on a synthetic one-field row.
-    if (labelFilters.length > 0 && r.customFields && typeof r.customFields === "object") {
-      for (const lf of labelFilters) {
-        const key = lf.field.slice(10);
-        if (!applyInMemoryFilter({ [lf.field]: (r.customFields as Record<string, unknown>)[key] }, lf)) return false;
-      }
+    // Custom-field predicates: the row's customFields map (ClickHouse), else
+    // the labels of its normalized document (cold). A row carrying neither is
+    // refused and counted, never passed (Q02).
+    for (const lf of labelFilters) {
+      const v = tierLegVerdict(r, lf);
+      if (v === null) { countUnevaluatedRow(documentStats, [lf.field]); return false; }
+      if (!v) return false;
+    }
+    for (const of_ of otherFilters) {
+      const v = tierLegVerdict(r, of_);
+      if (v === null) { countUnevaluatedRow(documentStats, [of_.field]); return false; }
+      if (!v) return false;
     }
     for (const kf of keywordFilters) if (!keywordFilterMatches(r, kf)) return false;
     if (virtualFilters.length > 0 && !virtualFiltersMatch(r, virtualFilters)) return false;
@@ -7737,30 +7733,11 @@ function applyWhereOrWith(pipes: Pipe[], compile: (f: Filter) => any, conditions
   }
 }
 
-// Numeric comparison against a text/JSONB expression whose value may be
-// non-numeric. A bare `expr::numeric` throws a Postgres cast error the instant
-// any matched row holds non-numeric text (common in heterogeneous JSONB
-// payloads), aborting the whole query → the hunt silently returns nothing. This
-// guards the cast: rows whose value isn't a plain number yield NULL (unmatched),
-// and a non-numeric literal makes the comparison impossible → match nothing.
 /** `in` / `not_in` list terms: brackets stripped, split on `|` or `,`, quotes removed. The column path's rule. */
 function inListTerms(value: string): string[] {
   const raw = String(value ?? "").replace(/^[\[(]|[\])]$/g, "").trim();
   const sep = raw.includes("|") ? "|" : ",";
   return raw.split(sep).map((t) => t.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
-}
-
-function numericCompare(expr: any, op: ">" | "<" | ">=" | "<=", value: any): any {
-  const num = Number(value);
-  if (value === "" || value === null || value === undefined || !Number.isFinite(num)) return sql`1=0`;
-  const guarded = sql`(CASE WHEN (${expr}) ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (${expr})::numeric END)`;
-  switch (op) {
-    case ">":  return sql`${guarded} > ${num}`;
-    case "<":  return sql`${guarded} < ${num}`;
-    case ">=": return sql`${guarded} >= ${num}`;
-    case "<=": return sql`${guarded} <= ${num}`;
-  }
-  return sql`1=0`;
 }
 
 /** The SQL one filter compiles to — exported for tests/exql-reads-a-field-the-same-way-everywhere.test.ts. */
@@ -7786,20 +7763,20 @@ function buildCondition(table: any, filter: Filter): any {
 
   const validField = safeField(filter.field);
 
-  // JSONB normalized_payload path: np.process.name → normalized_payload #>> '{process,name}'
-  if (validField.startsWith("np.")) {
+  // JSONB document paths: np.process.name → normalized_payload #>> '{process,name}',
+  // rp.verdict → raw_payload #>> '{verdict}'. ONE operator table for both (Q03):
+  // the raw branch was a second, shorter switch whose default compiled every
+  // operator it lacked — not_regex, in, not_in, ilike, between, … — to a
+  // POSITIVE escaped equality.
+  if (validField.startsWith("np.") || validField.startsWith("rp.")) {
+    const docCol = validField.startsWith("np.") ? "normalized_payload" : "raw_payload";
     const rawPath = validField.slice(3).replace(/\./g, ",");
     // Defense-in-depth: safeField() already validated, but confirm only safe chars before sql.raw
     if (!/^[a-zA-Z0-9_,]+$/.test(rawPath)) return sql`1=0`;
-    const jsonExpr = sql.raw(`normalized_payload #>> '{${rawPath}}'`);
-    // The same path as a jsonb NODE rather than as text, so an array can be
-    // matched by MEMBER. `#>>` renders an array as its JSON text — `["a","b"]` —
-    // and comparing against that is wrong in both directions: `= "a"` never
-    // matches a list containing exactly "a", while `contains ","` matches every
-    // list. 41 catalogued fields are arrays, so this was not an edge case; it is
-    // the same defect as V87-001 on the search side. A non-array node falls to
-    // the ELSE branch and behaves exactly as it always did.
-    const jsonNode = sql.raw(`normalized_payload #> '{${rawPath}}'`);
+    // The path as a jsonb NODE read as readPayloadPath reads it (Q12: through
+    // an array of objects, member-wise), so an array is matched by MEMBER — see
+    // exqlDocumentPathSql.ts. A non-array node falls to the ELSE branches.
+    const { jsonNode, jsonExpr, numericMember, betweenMember, nullMember } = documentPathPredicates(docCol, rawPath.split(","));
     const anyMember = (pattern: string) => sql`(CASE WHEN jsonb_typeof(${jsonNode}) = 'array'
       THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jsonNode}) AS _m(v) WHERE _m.v ILIKE ${pattern})
       ELSE ${jsonExpr} ILIKE ${pattern} END)`;
@@ -7809,10 +7786,10 @@ function buildCondition(table: any, filter: Filter): any {
     const noMember = (pattern: string) => sql`(${jsonExpr} IS NULL OR NOT ${anyMember(pattern)})`;
     switch (filter.operator) {
       case "=":
-        if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NULL`;
+        if (filter.value === null || filter.value === "null") return nullMember;
         return anyMember(escapeLike(filter.value));
       case "!=":
-        if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NOT NULL`;
+        if (filter.value === null || filter.value === "null") return sql`NOT ${nullMember}`;
         return noMember(escapeLike(filter.value));
       case "contains":    return anyMember("%" + escapeLike(filter.value) + "%");
       case "not_contains":return noMember("%" + escapeLike(filter.value) + "%");
@@ -7820,10 +7797,10 @@ function buildCondition(table: any, filter: Filter): any {
       case "ends_with":   return anyMember("%" + escapeLike(filter.value));
       case "not_startswith": return noMember(escapeLike(filter.value) + "%");
       case "not_endswith":   return noMember("%" + escapeLike(filter.value));
-      case ">":           return numericCompare(jsonExpr, ">", filter.value);
-      case "<":           return numericCompare(jsonExpr, "<", filter.value);
-      case ">=":          return numericCompare(jsonExpr, ">=", filter.value);
-      case "<=":          return numericCompare(jsonExpr, "<=", filter.value);
+      case ">":           return numericMember(">", filter.value);
+      case "<":           return numericMember("<", filter.value);
+      case ">=":          return numericMember(">=", filter.value);
+      case "<=":          return numericMember("<=", filter.value);
       case "is_null":     return sql`${jsonExpr} IS NULL`;
       case "is_not_null": return sql`${jsonExpr} IS NOT NULL`;
       case "regex": {
@@ -7876,52 +7853,15 @@ function buildCondition(table: any, filter: Filter): any {
       }
       case "between": {
         const v2 = filter.value2 ?? filter.value;
-        return sql`(${numericCompare(jsonExpr, ">=", filter.value)} AND ${numericCompare(jsonExpr, "<=", v2)})`;
+        return betweenMember(filter.value, v2);
       }
       case "not_between": {
         const v2 = filter.value2 ?? filter.value;
-        return sql`(${jsonExpr} IS NULL OR ${numericCompare(jsonExpr, "<", filter.value)} OR ${numericCompare(jsonExpr, ">", v2)})`;
+        return sql`(${jsonExpr} IS NULL OR NOT COALESCE(${betweenMember(filter.value, v2)}, false))`;
       }
       // An operator this branch does not implement matches NOTHING. The old
       // default matched as equality, which is how a negation became a match.
       default: return sql`1=0`;
-    }
-  }
-
-  // JSONB raw_payload path: rp.field → raw_payload #>> '{field}'
-  if (validField.startsWith("rp.")) {
-    const rawPath = validField.slice(3).replace(/\./g, ",");
-    // Defense-in-depth: safeField() already validated, but confirm only safe chars before sql.raw
-    if (!/^[a-zA-Z0-9_,]+$/.test(rawPath)) return sql`1=0`;
-    const jsonExpr = sql.raw(`raw_payload #>> '{${rawPath}}'`);
-    switch (filter.operator) {
-      case "=":
-        if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NULL`;
-        return sql`${jsonExpr} ILIKE ${escapeLike(filter.value)}`;
-      case "!=":
-        if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NOT NULL`;
-        return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${escapeLike(filter.value)})`;
-      case "contains":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
-      case "not_contains":return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"})`;
-      case "starts_with":
-      case "startswith":  return sql`${jsonExpr} ILIKE ${escapeLike(filter.value) + "%"}`;
-      case "ends_with":
-      case "endswith":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value)}`;
-      case "not_startswith": return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${escapeLike(filter.value) + "%"})`;
-      case "not_endswith":   return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value)})`;
-      case ">":           return numericCompare(jsonExpr, ">", filter.value);
-      case "<":           return numericCompare(jsonExpr, "<", filter.value);
-      case ">=":          return numericCompare(jsonExpr, ">=", filter.value);
-      case "<=":          return numericCompare(jsonExpr, "<=", filter.value);
-      case "is_null":     return sql`${jsonExpr} IS NULL`;
-      case "is_not_null": return sql`${jsonExpr} IS NOT NULL`;
-      case "regex": {
-        if (!safeRegex(filter.value)) return sql`1=0`;
-        return sql`${jsonExpr} ~* ${filter.value}`;
-      }
-      case "in_referenceset":
-      case "not_in_referenceset": return referenceSetMembershipSql(jsonExpr, filter);
-      default: return sql`${jsonExpr} ILIKE ${escapeLike(filter.value)}`;
     }
   }
 
@@ -8015,27 +7955,16 @@ function buildCondition(table: any, filter: Filter): any {
       return isNum ? sql`${col}::numeric <= ${filter.value}::numeric` : sql`${col} <= ${filter.value}`;
     }
     case "contains": {
-      // Smart route: single-token alphanumeric keyword on the message
-      // column → tsvector GIN index (2-3x faster, 60% smaller index
-      // than the trigram path). Anything else (multi-word, hyphens,
-      // wildcards, hex strings, IPs, CVE-IDs) → trigram via ILIKE
-      // because tsvector tokenises on punctuation and would split them.
-      //
-      // The two indexes are complementary; PG can use either based on
-      // which operator we emit.
-      if (validField === "message" && isSingleTsvectorToken(filter.value)) {
-        const tok = filter.value.toLowerCase();
-        return sql`to_tsvector('simple', ${col}) @@ to_tsquery('simple', ${tok})`;
-      }
+      // Substring, on every column and every tier (Q07). A single alphanumeric
+      // term on `message` used to go to the tsvector index, which matches WHOLE
+      // tokens: `contains "passw"` missed "Failed password" in PostgreSQL while
+      // ClickHouse and the cold archive (substring) matched it. The trigram
+      // index (idx_security_logs_message_trgm) serves this ILIKE.
       return ilike(col, `%${escapeLike(filter.value)}%`);
     }
     case "not_contains": {
       // NULL-inclusive negation (see `!=`): a NULL field is not "containing" the
       // term, so it belongs in the exclusion result.
-      if (validField === "message" && isSingleTsvectorToken(filter.value)) {
-        const tok = filter.value.toLowerCase();
-        return sql`(${col} IS NULL OR NOT (to_tsvector('simple', ${col}) @@ to_tsquery('simple', ${tok})))`;
-      }
       return sql`(${col} IS NULL OR ${col} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"})`;
     }
     // ilike/like: user supplies the full pattern (may include % wildcards themselves)
@@ -8111,15 +8040,8 @@ function buildCondition(table: any, filter: Filter): any {
       }
       // The free-text `message` column stores full log lines, so an IN list of
       // keywords (e.g. "mimikatz OR powershell" → message IN mimikatz|powershell)
-      // must match as substrings — exact equality would never hit. Mirror the
-      // `contains` smart-routing: tsvector for single tokens, ILIKE otherwise.
-      if (validField === "message") {
-        return or(...terms.map(term =>
-          isSingleTsvectorToken(term)
-            ? sql`to_tsvector('simple', ${col}) @@ to_tsquery('simple', ${term.toLowerCase()})`
-            : ilike(col, `%${escapeLike(term)}%`)
-        ));
-      }
+      // must match as substrings — exact equality would never hit (Q07: substring, as `contains`).
+      if (validField === "message") return or(...terms.map(term => ilike(col, `%${escapeLike(term)}%`)));
       // String IN: use exact equality OR (safer than ILIKE for enum-like fields)
       return or(...terms.map(term => eq(col, term)));
     }
@@ -9050,6 +8972,9 @@ export function validateExQL(query: string): ExQLValidation {
   const pipeSegs = startsWithPipeCmd ? segments : segments.slice(1);
   // EXQL-005: a field a pipe earlier in this query computes isn't "unknown".
   const parsedForValidation = parseExQL(query);
+  // A clause the parser refuses (an unreadable Boolean leaf, a SQL OFFSET — Q24)
+  // is refused by the executor, so the validator does not call the query valid.
+  for (const e of parsedForValidation.parseErrors ?? []) argErrors.push(`cannot be parsed: ${e}`);
   const computedFields = pipelineComputedFieldNames(parsedForValidation.pipes);
   // EXQL-BLADE-001: a BLADE source (anomalies/profiles/assets/rules/users/
   // playbooks/agents) only recognizes a narrow, source-specific set of

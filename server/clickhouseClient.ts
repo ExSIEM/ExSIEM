@@ -97,6 +97,22 @@ const _CH_S3_VOLUME = process.env.CH_S3_VOLUME ?? "s3";
 // so a configuration that was valid at boot can become inert later. The
 // omission is still the right behaviour — moving data at a horizon the operator
 // did not ask for would be worse — but it is now announced.
+// Tenants under legal hold / WORM (OPS-22). The raw-log TTL used to expire
+// their rows like anyone else's — ClickHouse holds the only raw copy after the
+// warm window, so a hold was a warning, not a preservation. The DELETE part of
+// the TTL now carries `WHERE tenant_id NOT IN (…)`; `"*"` (a hold with no
+// tenant, i.e. platform-wide) suspends TTL deletion entirely.
+let _chHeldTenants: string[] = [];
+let _chHoldsPushFailed = false;
+const _chQuote = (v: string) => `'${v.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+export function _chHoldWhere(held: readonly string[]): string {
+  if (held.length === 0) return "";
+  if (held.includes("*")) return " WHERE 0";
+  return ` WHERE tenant_id NOT IN (${[...new Set(held)].sort().map(_chQuote).join(", ")})`;
+}
+/** The raw-log TTL clause for the current horizon and holds (exported for the OPS-22 gate). */
+export function _chTtlClauseForTests(): string { return _chTtlClause(); }
+
 function _chTtlClause(): string {
   if (_CH_S3_TIER && _CH_S3_TIER_DAYS >= _chEffectiveTtlDays) {
     chLog.warn(
@@ -106,9 +122,9 @@ function _chTtlClause(): string {
     );
   }
   if (_CH_S3_TIER && _CH_S3_TIER_DAYS < _chEffectiveTtlDays) {
-    return `TTL toDateTime(timestamp) + INTERVAL ${_CH_S3_TIER_DAYS} DAY TO VOLUME '${_CH_S3_VOLUME}',\n              toDateTime(timestamp) + INTERVAL ${_chEffectiveTtlDays} DAY DELETE`;
+    return `TTL toDateTime(timestamp) + INTERVAL ${_CH_S3_TIER_DAYS} DAY TO VOLUME '${_CH_S3_VOLUME}',\n              toDateTime(timestamp) + INTERVAL ${_chEffectiveTtlDays} DAY DELETE${_chHoldWhere(_chHeldTenants)}`;
   }
-  return `TTL toDateTime(timestamp) + INTERVAL ${_chEffectiveTtlDays} DAY`;
+  return `TTL toDateTime(timestamp) + INTERVAL ${_chEffectiveTtlDays} DAY DELETE${_chHoldWhere(_chHeldTenants)}`;
 }
 // Per-insert rollup materialized views (eps_counters_mv, source_hourly_mv).
 //
@@ -336,8 +352,10 @@ export interface CHQueryOptions {
   destIp?: string;
   limit?: number;
   offset?: number;
-  orderBy?: "timestamp" | "ai_threat_score";
+  orderBy?: "timestamp" | "ai_threat_score" | "level" | "source" | "source_ip";
   orderDir?: "ASC" | "DESC";
+  /** Direction of the `id` tie-break; defaults to orderDir. The engine passes the display's (Q-R01). */
+  idDir?: "ASC" | "DESC";
   // Equality predicates over the custom_fields Map column, ANDed. When present,
   // the custom_fields column is also SELECTed (rows carry `custom_fields`).
   // Deliberately NOT selected otherwise: the column is outside _PROJECTION_COLS,
@@ -345,6 +363,10 @@ export interface CHQueryOptions {
   // entity-pivot fast path — a query filtering on custom fields cannot use those
   // projections anyway.
   customFields?: Record<string, string>;
+  // SELECT custom_fields even with no pushed equality (Q02): a residual
+  // `np.labels.x contains y` / `!=` / `in` is decided in memory against the
+  // map, and a row that came back without it could not be decided at all.
+  withCustomFields?: boolean;
   // SELECT the normalized_payload column too; rows then carry
   // `normalized_payload` (JSON text, '' when the row has none). Asked for only
   // when the query has a document predicate or projects a document field: the
@@ -868,6 +890,7 @@ class ClickHouseService {
     const SAFE_COLS = new Set(["timestamp", "ai_threat_score", "level", "source", "source_ip"]);
     const orderBy = SAFE_COLS.has(opts.orderBy ?? "") ? opts.orderBy! : "timestamp";
     const orderDir = opts.orderDir === "ASC" ? "ASC" : "DESC";
+    const idDir = opts.idDir === "ASC" || opts.idDir === "DESC" ? opts.idDir : orderDir;
 
     // The count is opt-out (see CHQueryOptions.withTotal). When the caller has
     // residual filters this client cannot express, it recomputes the total from
@@ -897,10 +920,10 @@ class ClickHouseService {
                  source, level, category, message,
                  source_ip, dest_ip, port, protocol, action, user, hostname,
                  application, parser_used, ai_threat_score, ai_category,
-                 ai_mitre_technique, ai_confidence, ai_action${cfPredicates > 0 ? ", custom_fields" : ""}${opts.withNormalized ? ", normalized_payload" : ""}${opts.withRaw ? ", raw_line" : ""}
+                 ai_mitre_technique, ai_confidence, ai_action${cfPredicates > 0 || opts.withCustomFields ? ", custom_fields" : ""}${opts.withNormalized ? ", normalized_payload" : ""}${opts.withRaw ? ", raw_line" : ""}
           FROM security_logs
           WHERE ${where}
-          ORDER BY ${orderBy} ${orderDir}
+          ORDER BY ${orderBy} ${orderDir}, id ${idDir}
           LIMIT {limit:UInt32} OFFSET {offset:UInt32}
         `,
         query_params: { ...params, limit, offset },
@@ -1548,6 +1571,31 @@ class ClickHouseService {
       return true;
     } catch (err: any) {
       chLog.error(`raw horizon MODIFY TTL failed (${want}d): ${err?.message ?? String(err)}`);
+      return false;
+    }
+  }
+
+  /**
+   * Exempt held tenants from raw-log TTL deletion (OPS-22) and push the TTL to
+   * the live table. Returns false when the table could not be altered — the
+   * caller must then treat held evidence as still at risk.
+   */
+  async setRawRetentionHolds(tenants: readonly string[]): Promise<boolean> {
+    const next = [...new Set(tenants.map(String))].sort();
+    const changed = next.join("\u0000") !== _chHeldTenants.join("\u0000");
+    _chHeldTenants = next;
+    if (!this.client) return true;
+    if (!changed && !_chHoldsPushFailed) return true;
+    try {
+      await this.client.command({
+        query: `ALTER TABLE security_logs MODIFY ${_chTtlClause()} SETTINGS materialize_ttl_after_modify = 0`,
+      });
+      _chHoldsPushFailed = false;
+      chLog.info(next.length ? `security_logs raw TTL now exempts ${next.length} held tenant(s)` : "security_logs raw TTL holds cleared");
+      return true;
+    } catch (err: any) {
+      _chHoldsPushFailed = true;
+      chLog.error(`raw TTL hold exemption failed: ${err?.message ?? String(err)}`);
       return false;
     }
   }

@@ -3,6 +3,285 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1405.0] - 2026-11-05
+
+### Assessment 110 — round three
+
+Every fix has a gate that was run with the defect reintroduced and seen to fail. The 13 new
+gates are wired into CI and listed in `tests/assessment-110-gates-are-wired.test.ts`; a new
+`semgrep-triage` job (Semgrep 1.183.0 pinned) is a required check on `main`.
+
+**Authorization.**
+- A tenant admin could point a local storage bucket anywhere outside a short list of system
+  roots — `/opt`, `/home`, another tenant's bucket — and the server wrote exports there. A
+  local path must now sit strictly inside `<COLD_STORAGE_PATH>/tenants/<tenant id>`, checked as
+  written (no `..`) and after resolving symlinks, on create, update and the three Test routes,
+  and again on every write, read, delete and frozen purge. Buckets that already point
+  elsewhere fail closed (Storage Settings shows them failed; rows stay hot; cold search is
+  marked partial). Local buckets created with a blank directory before this release lived in
+  the shared `$COLD_STORAGE_PATH/buckets/<name>` and now show failed — `docs/CONFIGURATION.md`
+  gives the move-then-edit steps.
+- Superadmin-only now: `POST /api/logs/cleanup`, `/verify-integrity`, `/emergency-cleanup`,
+  `GET /api/logs/statistics`, `/health`, `/disk-usage`, `POST /api/maintenance-alerts/:id/ack`,
+  `/run`, `PUT /api/maintenance-alerts/config/:key`, `PUT /api/geoip/maxmind`,
+  `POST /api/geoip/maxmind/test`, `/sync`, `POST /api/ai/models/install` (the Ollama instance
+  every tenant shares) and `POST /api/ldap/sync` (the deployment-wide directory). The client
+  disables the model-install and LDAP-sync buttons for other roles and says why.
+
+**Whole-deployment recovery (OPS-20).** `exsiem-recovery` (written by install.sh beside
+`exsiem-update` and `exsiem-rollback`, removed by uninstall.sh) captures the database
+(`pg_dump -Fc` with same-snapshot row counts), the cold directory, `.env` (including
+`FIELD_ENCRYPTION_KEY` and the retired cold keys), the cold master key file, `/etc/exsiem`,
+`cluster-tls` and `uploads`, gpg AES-256 under an operator key or passphrase file, with a
+`MANIFEST` of SHA-256s. `verify [--drill]` checks it, the drill restores into scratch.
+`restore` refuses a bad checksum, decryption or manifest (exit 3) and a live target without
+`--overwrite-live` (exit 4); restores into a staging database, compares row counts, re-verifies
+every audit checkpoint and decrypts every cold object (exit 5 on failure, live untouched);
+then swaps, keeping the old database and files. ClickHouse and remote buckets are not captured,
+and the manifest says so. The nightly `backup.sh` is unchanged and DEPLOYMENT.md says it is not
+a recovery point.
+
+**Semgrep triage.** The assessment's scan (308 results, 158 timeouts) re-run on current `main`
+with the public rule set and 60 s per-file timeouts: 287 unique sites, 0 timeouts. Fixed:
+a file-watch glob that stalled the event loop for 60 s on a 138-character name (now a
+linear-time matcher, checked against the old regex on 36k pairs); `logType` from a request body
+used as a regex; the agent's `multilineStartPattern` bypassing the ReDoS guard; the predetect
+guard missing `\w+\w+!` (14 s on one command line); raw bidi characters in
+`server/chaosLogTest.ts`. The other 279 are safe by construction or false positives, each with
+evidence. In dev/from-source mode a single request Vite refuses (e.g. `/@fs/etc/passwd`) no
+longer stops the server.
+
+**Dependencies.** Full graph from 8 High / 13 Moderate / 2 Low to 1 Low; production from
+esbuild Moderate + deepmerge Low to deepmerge Low. vite 5.4.21 → 6.4.5, puppeteer 24 → 25.16.0
+(drops the unpatched extract-zip), ws ^8.22.0, and same-major overrides for esbuild,
+brace-expansion, source-map-js and postcss-selector-parser; glob and minimatch cross a major
+(dev-only). deepmerge GHSA-gcqx-w48m-w2h4 has no patched release; its only caller path is
+unused. `tests/fixed-advisories-stay-fixed.test.ts` fails if any fixed advisory returns.
+
+**Endpoint agents (AGT-07).** macOS launchd and Windows scheduled-task installs (PowerShell
+installer and MSI) adopt the rollback bootstrap after a confirmed upgrade, with the same bar as
+systemd: only the pinned bootstrap, nothing restarted, exact restore on any disagreement. On
+macOS the change takes effect at the job's next load, because reloading would stop the agent
+doing it. Docker has nothing to adopt: compose files from 2.1403.0 on already run the
+bootstrap. The MSI registered the task with its script path unquoted, so under Program Files
+`node.exe` would have received `C:\Program`; it is quoted, and tasks from an older MSI need a
+repair or reinstall.
+
+**Gates that had stopped giving verdicts.** The lint ratchet and comment-only-assertions gates
+timed out without a verdict; both now run their work in a memory-aware pool and report exactly
+what the serial path reports. The lint gate's first verdict found 13 findings added by the
+2.1403.0 and 2.1404.0 remediation (unused bindings, useless initial assignments, unhandled
+promises in test harnesses) — cleared, and the baseline tightened from 3353 to 3346.
+`BOOTSTRAP_SHA256` follows the one-line change to `exsiem-boot.js`, and 2.1404.0's bootstrap
+joins the known list. `installer_test.sh` had been stopping at check 1.11d; it now runs to the
+end and its 12 stale checks test the properties where they live. Two CI gates left red by
+2.1403.0 (`every-agent-installer-says-what-it-is-doing`, `review-round5-findings`) pin the
+bootstrap install and the moved durable-write and stall code. `bootTimezone` is again the first
+import of `server/index.ts`.
+
+**The whole suite, run end to end.** Every release before this one was verified with its own
+gates plus a selection of cross-cutting suites; that missed regressions. This release ran all
+1,390 test files with `tools/run-tests.cjs --isolate` and compared each failure against the
+assessed commit:
+- 13 regressions had shipped in 2.1403.0/2.1404.0 — 10 from this remediation and 3 from a
+  concurrent session's commits merged in 2.1403.0. Three were product defects, now fixed:
+  `isAuthenticated`'s OIDC/SAML branch could throw instead of failing open (AC-05);
+  agent-relayed OTLP records were stored with fewer fields than direct ones (ING-05) — both now
+  share `otlpRecordFields()`; and at phone width with the sidebar collapsed (R05) the
+  "Powered by ExSIEM" mark and tenant logo disappeared — the top bar now carries them. The
+  rest were checks pinned to code that had moved, re-pointed and red-checked; the API reference
+  gained the six `/api/agent-query-packs` routes.
+- The agent's embedded OTLP receiver still read `server.address` as the source address, which
+  the server stopped doing in October; it no longer does.
+- 17 files that also failed on the assessed commit: 14 ran server code in-process without the
+  boot UTC pin on a non-UTC host and now load it; one read `node_modules/body-parser` directly,
+  which pnpm does not hoist; one needed DNS; the lint gate needs more than the runner's per-file
+  limit on a 2-CPU host (it passes alone, 3346 = baseline).
+- Final run: 1,384 of 1,390 pass in the runner. Two of the six were fixed after it (a
+  byte-window pin the OTLP change outgrew, and one more missing UTC pin that only showed after
+  UTC midnight); two are live-server tests CI runs in their own lanes (`ingest-conformance`
+  21/0 and `exsiem-attribution-browser` 470/0 against a booted server here); the lint gate hit
+  the runner's time limit (3346 = baseline when run alone); and `one-migration-at-a-time`
+  fails only under concurrency (passes alone, twice).
+
+**Not exercised here:** a real Mac or Windows host, systemd and nginx, a second host for
+recovery, TimescaleDB, Docker builds and GitHub Actions. Base-image digests (RG-11) remain
+unpinned because the registries are unreachable from here.
+
+## [2.1404.0] - 2026-11-03
+
+### Assessment 110 — round two
+
+Every item below was reproduced first, and every fix has a gate that was run with the defect
+reintroduced and seen to fail. Ten new gates are wired into CI and added to
+`tests/assessment-110-gates-are-wired.test.ts`.
+
+**Search.**
+- Q12: PostgreSQL reads a document path through an array of objects (`np.user.name` over
+  `user: [{name}, …]`) with exact parity to the in-memory evaluator, including numeric,
+  `between`/`not_between` and `= null` per member (`server/exqlDocumentPathSql.ts`; 200
+  path × operator cells compared). `not_between` now matches a non-numeric value on
+  PostgreSQL, as it already did in memory. Payload field reads ignore inherited properties.
+- Q-R01: one id tie-break on every tier. A timestamp tie split across tiers now merges in the
+  order PostgreSQL alone gives; ClickHouse no longer breaks ties in the sort direction; the
+  cold readers keep the right tied row on `tail`.
+- Q15: an ordered cold read stops early only when no unread file's recorded time range can
+  hold a row that would rank; files with no recorded range are always read. `searchColdTier`
+  no longer reads only the first N lines of an NDJSON file.
+
+**Detection and SOAR.**
+- `kill_process` had no execution surface and fell to "external integration", so a policy
+  that forbade containment but allowed external calls still killed processes. It is now
+  containment; `agent_query` is a local read. Both record the approver, check cancellation
+  right before dispatch (the up-to-300 s query wait stops on cancel), and authoring,
+  importing, arming or approving a playbook with either step needs an admin.
+- DET-26 does not reproduce as reported. AWS documents that `BatchGetSecretValue` writes a
+  `GetSecretValue` CloudTrail entry per secret (1–20 per call); the assessor's
+  `secretValuesRetrieved: 87` field is not one any provider logs. The shipped bulk rule
+  already counts each secret; `tests/det-26-batch-secret-retrieval-counts-each-secret.test.ts`
+  proves it. No rule added.
+
+**Ingestion and operations.**
+- OPS-19: `tools/kafka-raise-replication.ts` plans by default and reassigns only with
+  `--apply`; it never removes a replica, keeps the leader first, raises
+  `min.insync.replicas` only on a later run after the copy completes, carries a topic's other
+  config forward, and refuses during a running reassignment.
+- OPS-20: two restore defects fixed — a restored audit event kept its old seal number and
+  failed verification after the chain was rebuilt, and audit `created_at` lost its
+  microseconds. Archives now carry the sealing checkpoints' signatures, content opt-outs, the
+  tenant's hierarchy links and key fingerprints (never keys); restore reports them in a
+  `recovery` section and never writes hierarchy. Whole-deployment recovery remains out of
+  scope, and `recoveryScope` says so.
+- NDJSON lines now get the same prototype-key cleaning and NUL marking as JSON bodies
+  (`server/lib/ndjsonIngest.ts`).
+- `INGEST_PARSE_CHUNK` documented in `docs/CONFIGURATION.md`.
+
+**Endpoint agents and release.**
+- AGT-15: `setuid`/`setreuid`/`setresuid` record the request on entry and the kernel's verdict
+  on exit (`result`, `errno`, `uidafter`); verified on a live 6.18 kernel.
+- AGT-07, still partial: installed Linux systemd agents adopt `exsiem-boot.js` after a
+  confirmed upgrade (sha256 pinned in the signed runtime, unit restored if systemd does not
+  accept the change); `ExSIEMAgent.exe --run` boots through the guard. macOS launchd,
+  Windows scheduled-task/MSI and Docker installs from before 2.1403.0 still need a reinstall
+  (`agent/README.md`).
+- RG-09: npm and pnpm now resolve identical direct versions (53 → 0). `@dsnp/parquetjs` is
+  pinned at 1.8.8 in both, because 1.8.9 requires Node >= 24.18.
+- The installer's `exsiem-update.service` heredoc ran `echo` from a backticked comment; fixed.
+  The remaining ShellCheck info/style notes are held by a shrinking baseline.
+- The shipped UI-flow harness drives the current suppression dialog (13/13 against a built
+  server).
+- Still deferred: deepmerge GHSA-gcqx-w48m-w2h4 (Low; no patched release exists, and the only
+  caller path is unused) and RG-11 base-image digests (registries unreachable here).
+
+**Long-failing tests.** Of ten tests that failed before this work, six failed only because
+the host ran in America/New_York while the server pins UTC at boot; each now loads the same
+pin (`exql-cross-source-join-and-field-ordering`, `exql-shortcut-negation-coverage`,
+`tiering-lifecycle-conservation`, `batch-writer-nested-nul-and-requeue-depth`,
+`backtest-tester-and-engine-agree`; `parser-universe` now reads zone-less times as UTC and
+fails on a non-UTC host if the product stops doing so — CI also runs it under
+`TZ=America/New_York`). `streaming-threshold-engine` launched tsx's shell shim with Node.
+`rule-fixtures` needs the `default` tenant seeded and now says so. `v74-soar-execution-policy` was the `kill_process` defect above. `ingest-rawpayload-preserves-evidence` pinned code the NDJSON change had rewritten, and exposed the NDJSON cleaning gap above. `bootTimezone` is again the
+first import in `server/index.ts`, and its gate checks the first import, not "before express".
+
+**Not exercised here:** real systemd/launchd/Windows hosts, a Kafka cluster, ClickHouse,
+remote object storage and GitHub Actions.
+
+## [2.1403.0] - 2026-11-03
+
+### External Assessment 110 (2.1402.0) — remediation
+
+Assessment 110 retained 177 source-reviewed findings plus nine runtime findings (186 in its
+register): 75 High, 94 Medium, 17 Low. Every finding was reproduced against the assessed
+source before it was changed. Every fix has a gate under `tests/`, and every gate was run
+with its defect reintroduced and seen to fail. All 51 gates are wired into CI;
+`tests/assessment-110-gates-are-wired.test.ts` fails if one is dropped. The Go/eBPF gates run
+in a new `native-agent-gates` job, now a required check in `.github/rulesets/main-ci-gate.json`
+(the ruleset must be re-applied on GitHub to take effect).
+
+**Search (34).** One Boolean grammar (`server/exqlBoolean.ts`) for the search bar and
+`| where`: NOT, then AND, then OR, with nesting. The assessor's controlled matrix now returns
+exact event sets on PostgreSQL, cold Parquet and the ClickHouse path (R01, R02). A typed
+predicate's zero stays an authoritative zero; "Broaden to raw evidence" is an explicit,
+labelled opt-in (R03). Historical residual, custom-label and raw operators, null comparisons,
+cross-tier ordering, paging, counts and receipts fixed (Q01–Q25). Mobile query width (R05) and
+the risk counter (R06) fixed. Behaviour changes: `message:fail foo OR bar` is refused (write
+`message:fail (foo OR bar)`); a bare keyword or family word cannot be one side of an OR;
+`=`, `!=` and `in` are case-sensitive on every tier; `contains` on `message` is a substring
+match; `SELECT … OFFSET m>0` is refused (use the request offset).
+Partial: Q12 (PostgreSQL cannot read through arrays of objects such as `np.user.name`),
+Q-R01 (one of its two order checks is not red-on-revert), Q15 (an early stop across
+overlapping cold files can still miss rows).
+
+**Access control (7).** `/ws` upgrade, post-upgrade auth, the periodic re-check and every SSE
+stream apply the HTTP session gate (MFA, 12 h lifetime, SSO expiry, idle, IP binding) and close
+at the session deadline (AC-04, AC-05). MCP tools and agent grants honour API-key action
+scopes (AC-02). Aggregated rows re-check fine-grained permissions in the row's tenant (AC-01).
+Report downloads check data scope before every format and cache (AC-03). `Vary` and CORS
+carry `X-Tenant-Scope` (AC-06, AC-07). Same flaw fixed in `/api/ai-agent/runs`,
+`/api/ai-analyst/investigate`, `GET /api/reports/download/:filename` and
+`POST /api/reports/executive`.
+
+**Detection and SOAR (41).** Automated response runs as the recorded approver with their
+current role, read-only when none is recorded; cancellation stops pending side effects;
+trigger entity ids win over caller input; Jira/ServiceNow tickets are external actions
+(DET-01–06). Threshold recounts use the trigger's own matcher (DET-07–10, DET-38, DET-39).
+Thirty-plus rules tightened against the assessor's near-misses with positives kept
+(DET-11–37); efficacy unchanged at 1642/1651. R04: the shipped 4625 burst raised nothing
+because readiness latched on ~42 agent/cloud rules before the 1,249-rule library seeded, and
+JSON records without a category stored `ingested`; both fixed, and
+`tools/e2e-ingest-to-detection.mjs` now asserts every stage (12/12 on a fresh database).
+R07: Password Policy Discovery and Water Treatment Facility Attack rewritten as bounded
+patterns. Partial: DET-26 — one call returning many secrets still counts as one event; a
+per-secret rule is a separate change.
+
+**Installation and lifecycle (33).** Uninstall verification is structured functions, not
+`eval` (R09); the uninstaller exits 0 (removed and verified), 1 (refused before removing) or
+2 (finished with leftovers). Remote-database manager/ingest installs take credentials from a
+file, `EXSIEM_DB_PASSWORD`, the previous `.env` or a prompt and install no local PostgreSQL.
+New flags: `--enrollment-token`, `--cluster-tls`, `--cluster-ca`, `--cluster-cert`,
+`--cluster-client-key`, `--db-port`, `--ingest-node-ips`, `--allowed-db-clients`. `--offline`
+means no network at all (`EXSIEM_NETWORK_OFFLINE`). Updates stop before restart on a failed
+migration, archive the release they replace, and rollback restores that archive or refuses.
+The installer refuses root, shared system and human accounts as the service user.
+
+**Ingestion (20).** Dedup windows open only on a store decision and are released when the
+writer refuses; agents, Fluent Bit and HEC get 503 + Retry-After for anything not retained.
+Six transports store one identical row per event; one address grammar; bounded decoders;
+tenant custom parsers run on syslog. Row ids derive from the event so re-sends collapse.
+R08: the unused `community_shares` tenant index is dropped by `migrations/0044`; the `cases`
+index is kept (the planner uses it).
+
+**Endpoint agents (16).** Dependency walks report what they could not read; Flatpak AppStream
+is parsed in one bounded pass; a part-way upgrade swap is undone at once; the new
+`agent/exsiem-boot.js` rolls back a runtime that cannot load (source-built installers and the
+MSI build stage it); the Go processor commits only durable offsets; https proxies are spoken
+to over TLS; Unix installers verify `node` before running it; the eBPF object builds from
+source. Partial: AGT-07 — already-installed agents and the single-file `ExSIEMAgent.exe` get
+the bootstrap only on reinstall/rebuild. AGT-15 — setuid is reported as an attempt; matching
+the syscall exit is not built.
+
+**Operations (24).** Migration CONCURRENTLY parsing and invalid-index debt; cold reads count
+undecryptable, damaged and malformed inputs; event-queue admission keeps ids and lanes;
+audit checkpoint v5 is injective; backups fail whole and restores never cross tenants;
+OSV/NVD never replace complete data with partial; hierarchy changes invalidate every worker
+via `migrations/0045` NOTIFY (`TENANT_HIERARCHY_CROSS_NODE`); durable archive writes; legal
+hold suspends the ClickHouse raw TTL; proxied egress connects to the address the SSRF guard
+checked. Partial: OPS-19 (existing Kafka topics are reported, not reassigned), OPS-20
+(archives carry a `recoveryScope` manifest; whole-deployment recovery is not implemented).
+
+**Release governance (11).** The MSI release receives its signing secrets by name; MSI and
+add-on builds are bound to the tagged commit and uploads refuse a mismatch; release ZIP checks
+compare SHA-256 contents; the Docker dependency layer fails when `npm ci` fails; missing
+release assets are repaired, not skipped; `drizzle-kit` is a runtime dependency. The AI
+service no longer names itself "SecureWatch". Partial: RG-09 (53 npm/pnpm version
+differences recorded as a shrinking list), RG-11 (Python inputs hash-locked; base-image
+digests not pinned).
+
+**Not exercised here:** real Windows/macOS hosts, kernel eBPF attach, Docker image builds,
+systemd/nginx/PM2 lifecycles, Kafka and ClickHouse servers, multi-host HA, GitHub Actions
+runs and Authenticode signing. Those fixes are gated from source, unit and stubbed-command
+tests.
+
 ## [2.1402.0] - 2026-11-01
 
 ### Detection — the Credential Access cluster

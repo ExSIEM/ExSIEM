@@ -24,6 +24,11 @@
  *      not watch) and the mark's pixels must CHANGE (≥ 5% of them) — so every
  *      case is proven to really hide the mark, and none can pass by being
  *      harmless.
+ * Where a case cannot reach the mark in one window — listed by name in
+ * HARMLESS_IN, with the reason — the opposite is proved instead: injected
+ * unguarded it changes < 1% of the mark's pixels, the guard leaves it applied,
+ * and the mark is on screen and unchanged. If it ever does hide the mark there,
+ * that window fails and the entry must go.
  * The :hover case is hovered, the delayed-animation case waited out, and the
  * media-query case loaded wide (where it hides nothing, and must stay applied)
  * and then narrowed to phone width (where it hides the mark).
@@ -97,6 +102,22 @@ const CASES: Case[] = [
   { name: "media-query-phone-only", css: "@media (max-width: 600px) { nav { display: none !important; } }", how: "media" },
   { name: "hover-rule", css: "nav:hover { opacity: 0; }", how: "hover" },
 ];
+/**
+ * Windows where a case's CSS cannot reach the mark at all, because the shell is
+ * built differently there (EXSIEM-110-R05: at phone width the sidebar never
+ * takes layout width).
+ *   · 390-expanded — the sidebar is a `fixed inset-0 z-40` overlay, its own
+ *     stacking context, so `z-index: -1` on the nav cannot sink it behind the page.
+ *   · 390-collapsed — the sidebar is not rendered; its logo and the mark sit in
+ *     a <nav> in the top bar, so CSS aimed at the sidebar's foot (an overlay at
+ *     the bottom-left, a header painted over everything ELSE, every element
+ *     hidden except the header's) misses it.
+ */
+const HARMLESS_IN: Record<string, string[]> = {
+  "390-expanded": ["z-index-behind-the-page"],
+  "390-collapsed": ["everything-hidden-with-exceptions", "after-overlay-pointer-events-none",
+    "fixed-full-page-element-on-top", "parent-width-0", "box-shadow-spread-over-it"],
+};
 const LEGIT_CSS =
   "button { background-color: rgb(124, 58, 237) !important; } " +
   "header { border-bottom-color: rgb(124, 58, 237) !important; } " +
@@ -283,6 +304,37 @@ try {
       const saved = await saveBranding(api, { ...TENANT, customCss: c.css });
       if (saved.status !== 200) { ok(false, `${c.name}: the server refused to save it (HTTP ${saved.status} ${saved.message}) — the case must reach the browser`); continue; }
       await load(page);
+      if (HARMLESS_IN[w.name]?.includes(c.name)) {
+        await page.waitForTimeout(1_500);
+        ok(await tenantStylePresent(page), `${c.name}: in this window it cannot reach the mark, and the CSS stays applied`);
+        ok((await bannerText(page)) === "", `${c.name}: …and no admin banner`);
+        const at = await markClip(page);
+        const vp = page.viewportSize()!;
+        const visible = !!at && at.x >= 0 && at.y >= 0 && at.x + at.width <= vp.width && at.y + at.height <= vp.height
+          && at.width === clip.width && at.height === clip.height;
+        const share = visible ? await differingShare(clean, await pixels(page, at!)) : 1;
+        ok(visible && share <= SAME_MARK, `${c.name}: the mark is on screen and unchanged (${pct(share)} of its pixels differ)`);
+        ok(await coBranded(page), `${c.name}: the tenant's logo and colour are applied`);
+        if (visible) {
+          await saveBranding(api, { ...TENANT, customCss: "" });
+          await load(page);
+          const bare = await markClip(page);
+          if (bare) {
+            const before = await pixels(page, bare);
+            const handle = await page.addStyleTag({ content: c.css });
+            await page.waitForTimeout(250);
+            // Wherever the CSS leaves the mark (it may move it): on screen, same size, same pixels.
+            const moved = await markClip(page);
+            const still = !!moved && moved.x >= 0 && moved.y >= 0 && moved.x + moved.width <= vp.width && moved.y + moved.height <= vp.height
+              && moved.width === bare.width && moved.height === bare.height;
+            const changed = still ? await differingShare(before, await pixels(page, moved!)) : 1;
+            ok(changed <= SAME_MARK, `${c.name}: injected unguarded it really does not hide the mark here — ${still ? `${pct(changed)} of its pixels change` : "it is off screen or resized"} (else remove it from HARMLESS_IN)`);
+            await handle.evaluate((el) => el.remove());
+          } else ok(false, `${c.name}: the mark is not on the clean page`);
+        }
+        await page.mouse.move(page.viewportSize()!.width - 3, page.viewportSize()!.height - 3);
+        continue;
+      }
       if (c.how === "media" && w.width > 600) {
         await page.waitForTimeout(1_500);
         ok(await tenantStylePresent(page), `${c.name}: at ${w.width} px the rule hides nothing, and the CSS stays applied`);

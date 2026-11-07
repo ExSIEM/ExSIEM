@@ -36,7 +36,14 @@ const pm2 = body("stop_pm2");
 check("stop_pm2() is defined", pm2.length > 0);
 check("it deletes the app from PM2", /pm2 delete/.test(pm2));
 check("it overwrites the saved dump so nothing is restored", /pm2 save --force/.test(pm2));
-check("it removes PM2's own boot unit", /pm2 unstartup/.test(pm2) && /pm2-root/.test(pm2));
+check("it removes the dedicated account's PM2 boot unit", /pm2 unstartup/.test(pm2) && /pm2-\$\{SERVICE_USER\}/.test(pm2));
+// INS-23: root's PM2 is shared. Only the apps running from $INSTALL_DIR are deleted;
+// root's daemon, boot unit, dump and other apps are never touched.
+check("it never runs `pm2 delete all`", !/pm2 delete all/.test(pm2));
+check("it selects apps by their cwd/script inside INSTALL_DIR", /_pm2_owned_ids/.test(pm2) && /pm_cwd/.test(src) && /pm_exec_path/.test(src));
+const pm2Code = pm2.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+check("it never removes root's pm2-root.service or /root/.pm2", !/pm2-root/.test(pm2Code) && !/\/root\/\.pm2/.test(pm2Code));
+check("unstartup/kill run only for the dedicated service account", /SERVICE_USER_DEDICATED" == true[\s\S]*pm2 unstartup/.test(pm2));
 check("it stops the per-user PM2 daemon", /pm2 kill/.test(pm2));
 check("it reloads systemd after removing the unit", /daemon-reload/.test(pm2));
 check("it is a no-op when pm2 is not installed", /command -v pm2 .*\|\| return 0/.test(pm2));
@@ -51,8 +58,8 @@ check("…before kill_exsiem_processes (PM2 would otherwise restart what the kil
 
 console.log("── 3. verify_removal reports a surviving PM2 startup unit ──");
 const verify = body("verify_removal");
-check("verify_removal checks for pm2-root.service / pm2-<user>.service",
-  /check_removed "PM2 startup unit"/.test(verify) && /pm2-root\.service/.test(verify) && /pm2-\$\{SERVICE_USER\}\.service/.test(verify));
+check("verify_removal checks for surviving ExSIEM PM2 apps and the pm2-<user>.service unit",
+  /check_removed "PM2 apps from/.test(verify) && /_still_pm2_apps/.test(verify) && /pm2-\$\{SERVICE_USER\}\.service/.test(verify));
 
 console.log(`\n═══════════════════════════════════════════════════\n  Uninstall PM2 teardown gate: ${pass} passed, ${fail} failed\n═══════════════════════════════════════════════════`);
 if (fail > 0) { console.log("❌ A PM2-managed install survives the uninstaller."); process.exit(1); }

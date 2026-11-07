@@ -40,7 +40,6 @@
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
-import { readRouteSource } from "./_route-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -54,7 +53,6 @@ const ok = (cond: any, msg: string) => {
 
 async function main(): Promise<void> {
   const consistency = read("server/searchConsistency.ts");
-  const routes = readRouteSource();
   const feature = read("server/routes/featureRoutes.ts");
   const page = read("client/src/pages/log-search.tsx");
 
@@ -78,9 +76,11 @@ async function main(): Promise<void> {
     // Formatting-tolerant since the v74 remediation made the call multi-line
     // (it now also threads effectiveFilters); the invariant pinned here is
     // unchanged: servesFallback is the negation of isAggregatePresentation.
-    ok(/zeroResultConsistencyCheck\(\{[\s\S]{0,400}?servesFallback: !isAggregatePresentation/.test(routes),
+    // Since EXSIEM-110-R03 the call lives in searchConsistency.ts zeroResultPolicy,
+    // and a typed query's authoritative zero (no opt-in) is never replaced either.
+    ok(/zeroResultConsistencyCheck\(\{[\s\S]{0,400}?servesFallback: !isAggregatePresentation && !authoritative/.test(consistency),
       "AI Log Search — which replaces result.rows and result.totalCount when the presentation is rows — passes it presentation-dependently");
-    ok(/result\.rows = probe\.fallbackRows;[\s\S]{0,80}result\.totalCount = probe\.fallbackTotal;/.test(routes),
+    ok(/result\.rows = probe\.fallbackRows;[\s\S]{0,80}result\.totalCount = probe\.fallbackTotal;/.test(consistency),
       "…control: that replacement is exactly why the old sentence contradicted the screen");
     ok(/zeroResultConsistencyCheck\(\{ originalQuery, exqlQuery, tenantId \}\)/.test(feature),
       "the structured ExQL surfaces do not, because they only ATTACH the warning");

@@ -195,8 +195,13 @@ export default function ObservabilityPage() {
 
   const handleRetryDeadLetter = async () => {
     try {
-      await apiJson("/api/enterprise/queue/dead-letter/retry", "POST", {});
-      toast({ title: "Success", description: "Dead letter queue retry initiated" });
+      const r: any = await apiJson("/api/enterprise/queue/dead-letter/retry", "POST", {});
+      // Refused events stay in the dead-letter queue (full lane / no running processor).
+      if (r && r.refused > 0) {
+        toast({ title: "Partially retried", description: `${r.retried ?? 0} re-queued; ${r.refused} refused and kept in the dead-letter queue`, variant: "destructive" });
+      } else {
+        toast({ title: "Success", description: `${r?.retried ?? 0} dead-letter event(s) re-queued` });
+      }
       refetch();
     } catch (error: any) {
       toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });

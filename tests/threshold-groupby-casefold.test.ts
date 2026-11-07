@@ -66,7 +66,9 @@ ok(/export function resolveGroupKey\(entry: any, field: string\): string \{\s*\n
   "resolveGroupKey folds via resolveEntryField(...).toLowerCase()");
 ok(/groupVal = resolveGroupKey\(log, rule\.groupByField\)/.test(src),
   "the threshold trigger derives groupVal via resolveGroupKey");
-ok(/AND lower\(\$\{sql\.raw\(col\)\}\) = \$\{groupVal\}/.test(src),
+// DET-38 widened the narrow to `AND (lower(col) = groupVal OR COALESCE(col, '') = '')`
+// (empty-column rows stay candidates); the column is still folded with lower().
+ok(/AND \(?lower\(\$\{sql\.raw\(col\)\}\) = \$\{groupVal\}/.test(src),
   "the SQL candidate narrow folds the column with lower() to match groupVal");
 ok(/survivors\.filter\(\(c\) => resolveGroupKey\(c, rule\.groupByField!\) === groupVal\)/.test(src),
   "the authoritative in-memory grouping uses resolveGroupKey");

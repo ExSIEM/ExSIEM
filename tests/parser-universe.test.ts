@@ -2786,11 +2786,20 @@ const covered = new Set<string>();
   // the right call because the event IS the state change. Collect every one the
   // line offers and accept a parse that matches any of them; matching only the
   // first one found called a correct parser wrong.
+  // A zone-less ISO date-time in the line is UTC — the contract the server
+  // keeps by pinning its process to UTC (server/bootTimezone.ts) and the one
+  // the parsers implement. Date.parse would read it in the HOST zone, so on a
+  // non-UTC machine a correct parse looked hours wrong (1,424 lines at
+  // America/New_York). Reading it as UTC here keeps the check host-independent
+  // without pinning this process, so a parser that leaned on the host zone
+  // still shows up on such a host.
+  const zonelessAsUtc = (v: string): string =>
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(v) ? v + "Z" : v;
   const readAllLineTs = (line: string): number[] => {
     const out: number[] = [];
     for (const rx of [new RegExp(RXS[0].source, "g"), new RegExp(RXS[1].source, "g")]) {
       for (const m of line.matchAll(rx)) {
-        let v = m[1].replace(" ", "T").replace(/\s+([+-]\d{2}):?(\d{2})$/, "$1:$2");
+        let v = zonelessAsUtc(m[1].replace(" ", "T").replace(/\s+([+-]\d{2}):?(\d{2})$/, "$1:$2"));
         let d = Date.parse(v);
         if (isNaN(d)) d = Date.parse(m[1]);
         if (!isNaN(d)) out.push(d);
@@ -2805,7 +2814,7 @@ const covered = new Set<string>();
       // "2026-07-02 14:23:11.456 -0700" — Date.parse needs the T and a colon in
       // the offset. Without this the offset is dropped and a correct parse looks
       // seven hours wrong, which is exactly the false positive this sweep hit.
-      let v = m[1].replace(" ", "T").replace(/\s+([+-]\d{2}):?(\d{2})$/, "$1:$2");
+      let v = zonelessAsUtc(m[1].replace(" ", "T").replace(/\s+([+-]\d{2}):?(\d{2})$/, "$1:$2"));
       let d = Date.parse(v);
       if (isNaN(d)) d = Date.parse(m[1]);
       if (!isNaN(d)) return d;
