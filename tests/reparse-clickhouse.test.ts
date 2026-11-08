@@ -46,12 +46,16 @@ async function main() {
   const staleId = "aaaaaaaa-bbbb-4ccc-8ddd-000000000001";
   const goodId = "aaaaaaaa-bbbb-4ccc-8ddd-000000000002";
 
+  // Relative to now: fixed July 2026 dates fell outside the raw-log TTL
+  // (CH_RAW_TTL_DAYS, 90 days) on 2026-10-18, and a fresh ClickHouse drops
+  // expired rows in a TTL merge right after the insert (see clickhouse-live).
+  const t0 = Date.now() - 10 * 86_400_000;
   await clickhouse.insertLogs([
     // stale: raw text present, but stored as a generic parse with no fields
-    { id: staleId, tenant_id: tenant, timestamp: new Date("2026-07-20T10:00:00Z"), source: "asa-fw",
+    { id: staleId, tenant_id: tenant, timestamp: new Date(t0), source: "asa-fw",
       level: "info", category: "syslog", message: RAW, raw_line: RAW, parser_used: "raw" },
     // already-good: a real vendor parse, but its raw text is now unrecognizable
-    { id: goodId, tenant_id: tenant, timestamp: new Date("2026-07-20T10:01:00Z"), source: "vendor",
+    { id: goodId, tenant_id: tenant, timestamp: new Date(t0 + 60_000), source: "vendor",
       level: "warn", category: "firewall", message: "no-recognizable-format", raw_line: "no-recognizable-format",
       source_ip: "9.9.9.9", user: "keepme", parser_used: "forcepoint" },
   ]);
@@ -92,7 +96,7 @@ async function main() {
   const iso = await reparseClickHouse(`${tenant}-other`, { apply: true });
   check("CH other tenant scans zero of our rows", iso.scanned === 0, `scanned=${iso.scanned}`);
 
-  await clickhouse.deleteLogsOlderThan(tenant, new Date("2030-01-01T00:00:00Z"));
+  await clickhouse.deleteLogsOlderThan(tenant, new Date(Date.now() + 86_400_000));   // every row of ours
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
