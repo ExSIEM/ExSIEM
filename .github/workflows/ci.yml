@@ -3394,8 +3394,11 @@ jobs:
           node tests/first-run-journey.mjs http://127.0.0.1:8081 firstrun-proxy-server.log
           RC=$?
           set -e
+          # Every request on failure (a first visit is a few dozen): the last five
+          # showed only what came after a slow first load, not where the time went.
           echo "===== nginx request log (the request field carries no query string) ====="
-          docker logs firstrun-nginx 2>&1 | grep -E '"(GET|POST) ' | tail -5 || true
+          if [ "$RC" -ne 0 ]; then docker logs firstrun-nginx 2>&1 | grep -E '"(GET|POST) ' || true
+          else docker logs firstrun-nginx 2>&1 | grep -E '"(GET|POST) ' | tail -5 || true; fi
           docker rm -f firstrun-nginx >/dev/null || true
           kill "$SRV" 2>/dev/null || true
           if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -60 firstrun-proxy-server.log; fi

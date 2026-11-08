@@ -119,12 +119,27 @@ async function navigate(label) {
   console.log('virgin install confirmed (firstInstall=true)');
 }
 
+// What the page shows: the document-load counter, #root's children, its text.
+const snap = () => p.evaluate(()=>({l:sessionStorage.getItem('__l'), kids:document.getElementById('root')?.childElementCount, t:(document.body.innerText||'').replace(/\s+/g,' ').trim()}));
+// Wait at least `minMs`, long enough for a reload loop to show itself in the
+// load counter, then until the app has drawn, up to `maxMs`. This was a single
+// read after a fixed sleep: on 2026-11-08 the first visit through nginx read an
+// empty #root at 8 s, and the bundle's font was requested a second later. A
+// page that is really blank stays blank for the whole window and still fails;
+// a slow shared runner no longer reads as one. The time it took is printed.
+async function settle(minMs, maxMs) {
+  const t0 = Date.now();
+  await p.waitForTimeout(minMs);
+  let v = await snap();
+  while (!(v.kids > 0 && v.t.length > 20) && Date.now() - t0 < maxMs) { await p.waitForTimeout(500); v = await snap(); }
+  return { ...v, ms: Date.now() - t0 };
+}
+
 console.log('\n=== 1. first visit: the app loads and stays loaded ===');
 await navigate('first visit');
-await p.waitForTimeout(8000);
-let s = await p.evaluate(()=>({l:sessionStorage.getItem('__l'), kids:document.getElementById('root')?.childElementCount, t:(document.body.innerText||'').replace(/\s+/g,' ').trim()}));
+let s = await settle(8000, 30000);
 ok(Number(s.l)===1, `exactly ONE document load, no reload loop (got ${s.l})`);
-ok(s.kids>0, 'the app rendered something');
+ok(s.kids>0, `the app rendered something (${s.kids>0 ? `drawn by ${s.ms} ms` : `nothing after ${s.ms} ms`})`);
 ok(s.t.length>20, `the page has visible content (${s.t.slice(0,60)}…)`);
 
 console.log('\n=== 2. no licence wall anywhere in the first-run path ===');
@@ -146,9 +161,8 @@ ok(reg.status>=200 && reg.status<300, `first admin registers (HTTP ${reg.status}
 
 console.log('\n=== 4. …and reach the app ===');
 await navigate('post-registration visit');
-await p.waitForTimeout(9000);
-s = await p.evaluate(()=>({l:sessionStorage.getItem('__l'), kids:document.getElementById('root')?.childElementCount, t:(document.body.innerText||'').replace(/\s+/g,' ').trim()}));
-ok(s.kids>0, 'the authenticated app renders');
+s = await settle(9000, 30000);
+ok(s.kids>0, `the authenticated app renders (${s.kids>0 ? `drawn by ${s.ms} ms` : `nothing after ${s.ms} ms`})`);
 ok(!/activate|licen[cs]e key/i.test(s.t), 'still no licence wall after logging in');
 console.log('     visible:', JSON.stringify(s.t.slice(0,140)));
 
