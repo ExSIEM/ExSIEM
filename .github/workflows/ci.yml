@@ -2103,6 +2103,8 @@ jobs:
       # reach the target AND the proxy must have carried it.
       - name: The server reaches the internet through a corporate egress proxy (guarded fetches, the web-push agent and global fetch, through a real proxy; SSRF policy unchanged; NO_PROXY direct)
         run: npx tsx tests/egress-proxy.test.ts
+      - name: Through an egress proxy, a request goes to an address the proxy can reach (the guard-approved IPv4 address when the name has one, never the resolver's ::1-first answer)
+        run: npx tsx tests/a-proxied-request-goes-to-an-address-the-proxy-can-reach.test.ts
       - name: A server without syslog shuts down cleanly (the stub worker pool answers destroy(); every restart of such an install logged an Application Error on the way down)
         run: npx tsx tests/syslog-disabled-clean-shutdown.test.ts
       - name: Installer rebuilds on a version change (an mtime-only gate let rsync -a timestamps keep the PREVIOUS release's client bundle served after an upgrade)

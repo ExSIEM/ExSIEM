@@ -285,11 +285,30 @@ async function preflightGuard(hostname: string, guard: LookupFunction): Promise<
     (guard as any)(hostname, { all: true }, (err: any, addresses: any) => {
       if (err) return reject(err);
       const list = Array.isArray(addresses) ? addresses : [{ address: addresses }];
-      const first = list.find((a: any) => a && typeof a.address === "string")?.address;
-      if (!first) return reject(new Error(`SSRF blocked: ${hostname} resolved to no address`));
-      resolve(first);
+      const pinned = pinnedAddressFor(list);
+      if (!pinned) return reject(new Error(`SSRF blocked: ${hostname} resolved to no address`));
+      resolve(pinned);
     });
   });
+}
+
+/**
+ * Which of the guard-approved addresses the proxy is told to connect to: an
+ * IPv4 one when the name has one, else the first.
+ *
+ * Pinning (OPS-26) took the family choice away from the proxy. It used to
+ * resolve the name and connect however it could; now it is handed one address
+ * and has no other. Taking the resolver's first answer handed it IPv6 wherever
+ * the host lists ::1 or an AAAA first, which is the default on current
+ * Ubuntu: a dual-stack destination behind an IPv4-only corporate proxy was
+ * refused, and so was `localhost` when the service listens on 127.0.0.1 (CI
+ * runner, 2026-11-08: "refused CONNECT to ::1:39557"). Direct connections never
+ * had this problem: they pass the whole list to Node, which tries each family.
+ * Every address here already passed the guard, so the choice weakens nothing.
+ */
+export function pinnedAddressFor(list: ReadonlyArray<{ address?: unknown } | null | undefined>): string | null {
+  const usable = list.map((a) => a?.address).filter((a): a is string => typeof a === "string" && a.length > 0);
+  return usable.find((a) => isIP(a) === 4) ?? usable[0] ?? null;
 }
 
 /** Options for http(s).request to `url` through the egress proxy, pinned to the guard-approved `pinned` address. */
