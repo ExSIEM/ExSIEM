@@ -139,9 +139,29 @@ function startSiem(cert: string, key: string): Promise<Siem> {
 // the script's own "already installed" path ($INSTALL_DIR/node/bin/node), so no
 // runtime is downloaded and nothing about the trust handling is bypassed.
 const stubs = join(work, "stubs"); mkdirSync(stubs);
-for (const t of ["launchctl", "systemctl"]) {
-  writeFileSync(join(stubs, t), `#!/bin/sh\necho "${t} $*" >> "${work}/service.log"\n`); chmodSync(join(stubs, t), 0o755);
-}
+writeFileSync(join(stubs, "launchctl"), `#!/bin/sh\necho "launchctl $*" >> "${work}/service.log"\n`); chmodSync(join(stubs, "launchctl"), 0o755);
+// systemctl answers is-active the way a real unit does while it starts —
+// "activating", then "active" — because the installer reads the state back
+// rather than trust restart's exit code. The stub used to print nothing, so on
+// a host WITH systemd (every CI runner) the installer saw no state, reported
+// "INSTALLED, but the agent is NOT running" and exited 1; on a host without
+// systemd the branch never ran, which is why the test passed there. Builtins
+// only: it also runs under the wget case's minimal PATH.
+writeFileSync(join(stubs, "systemctl"), [
+  "#!/bin/sh",
+  `echo "systemctl $*" >> "${work}/service.log"`,
+  'if [ "$1" = "is-active" ]; then',
+  `  f="${work}/is-active.count"; n=0; [ -f "$f" ] && read -r n < "$f"; n=$((n + 1)); echo "$n" > "$f"`,
+  '  if [ $((n % 2)) -eq 1 ]; then echo activating; exit 3; fi',
+  '  echo active',
+  "fi",
+  "",
+].join("\n")); chmodSync(join(stubs, "systemctl"), 0o755);
+// Which branch the Linux installer takes is pinned, not left to the host: it
+// looks for systemd at EXSIEM_SYSTEMD_MARKER_DIR (default /run/systemd/system).
+// One Linux case runs each branch, so both are exercised on every machine.
+const SYSTEMD_ON = join(work, "run-systemd-system"); mkdirSync(SYSTEMD_ON);
+const SYSTEMD_OFF = join(work, "no-systemd-here");
 const realId = execFileSync("sh", ["-c", "command -v id"], { encoding: "utf8" }).trim();
 writeFileSync(join(stubs, "id"), `#!/bin/sh\n[ "$1" = "-u" ] && { echo 0; exit 0; }\nexec ${realId} "$@"\n`); chmodSync(join(stubs, "id"), 0o755);
 
@@ -161,13 +181,13 @@ const runProc = (cmd: string, args: string[], opts: { env?: Record<string, strin
     const poll = opts.killWhen ? setInterval(() => { if (opts.killWhen!()) { try { child.kill("SIGKILL"); } catch { /* gone */ } } }, 250) : null;
     child.on("close", (code) => { clearTimeout(timer); if (poll) clearInterval(poll); resolve({ out, code }); });
   });
-async function install(body: string, args: string[] = [], pathDir = stubs) {
+async function install(body: string, args: string[] = [], pathDir = stubs, systemd = true) {
   const dir = join(work, `installed-${++n}`);
   mkdirSync(join(dir, "node", "bin"), { recursive: true });
   symlinkSync(process.execPath, join(dir, "node", "bin", "node"));
   const script = join(work, `installer-${n}.sh`);
   writeFileSync(script, relocate(body, dir));
-  const r = await runProc(BASH, [script, ...args], { env: { PATH: `${pathDir}:${process.env.PATH}` } });
+  const r = await runProc(BASH, [script, ...args], { env: { PATH: `${pathDir}:${process.env.PATH}`, EXSIEM_SYSTEMD_MARKER_DIR: systemd ? SYSTEMD_ON : SYSTEMD_OFF } });
   const cfgFile = join(dir, "agent-config.json");
   let cfg: any = null;
   if (existsSync(cfgFile)) { try { cfg = JSON.parse(readFileSync(cfgFile, "utf8")); } catch { cfg = "INVALID JSON"; } }
@@ -212,13 +232,27 @@ try {
 
   // ───────────────────────── 2. each script installs, and its agent connects
   console.log("\n2. against install.sh's self-signed server, each script installs and the agent it installed connects");
-  for (const [label, body, args] of [
-    ["macOS .command", gen("macos", siem.url, anchor), []],
-    ["Linux .sh", gen("linux", siem.url, anchor), []],
-    ["Linux one-liner (install-agent.sh)", gen("linux", siem.url, anchor, { bootstrap: true, apiKey: undefined }), ["--api-key", KEY]],
-  ] as Array<[string, string, string[]]>) {
-    const r = await install(body, args);
+  for (const [label, body, args, systemd] of [
+    ["macOS .command", gen("macos", siem.url, anchor), [], true],
+    ["Linux .sh", gen("linux", siem.url, anchor), [], true],
+    ["Linux one-liner (install-agent.sh)", gen("linux", siem.url, anchor, { bootstrap: true, apiKey: undefined }), ["--api-key", KEY], false],
+  ] as Array<[string, string, string[], boolean]>) {
+    const logBefore = existsSync(join(work, "service.log")) ? readFileSync(join(work, "service.log"), "utf8").length : 0;
+    const r = await install(body, args, stubs, systemd);
     ok(r.code === 0, `${label}: installs (exit ${r.code}) — ${tail(r.out, 1)}`);
+    if (label.startsWith("Linux")) {
+      const calls = existsSync(join(work, "service.log")) ? readFileSync(join(work, "service.log"), "utf8").slice(logBefore) : "";
+      if (systemd) {
+        ok(existsSync(join(r.dir, "exsiem-agent.service"))
+          && ["daemon-reload", "enable exsiem-agent", "restart exsiem-agent"].every((c) => calls.includes(`systemctl ${c}`))
+          && (calls.match(/systemctl is-active exsiem-agent/g) ?? []).length >= 2
+          && /installed and running/.test(r.out),
+          `${label}: with systemd, the unit is written, enabled and restarted, and the install waits through "activating" until systemd reports active`);
+      } else {
+        ok(!calls.includes("systemctl") && /the service was not started \(no systemd\)/.test(r.out),
+          `${label}: without systemd, nothing is started and the install says so`);
+      }
+    }
     const pem = existsSync(r.caFile) ? pemCertificates(readFileSync(r.caFile, "utf8")) : [];
     ok(pem.length > 50 && der(pem[0]).equals(der(selfsigned.cert)),
       `${label}: server-ca.pem holds the server's certificate first, then Node's roots (${pem.length} certificates)`);
@@ -303,7 +337,11 @@ try {
     else {
       // A PATH with every tool the script uses except curl.
       const nocurl = join(work, "no-curl"); mkdirSync(nocurl);
-      for (const t2 of ["bash", "sh", "cat", "rm", "mkdir", "mktemp", "chmod", "sed", "cut", "awk", "stat", "tar", "uname", "wget", "env", "head", "tr", "grep"]) {
+      // sleep, date, sha256sum/shasum and openssl joined the list when the
+      // installer started verifying downloads and reading systemd's state back;
+      // without them this case exited 127 on any host where systemd is present.
+      for (const t2 of ["bash", "sh", "cat", "rm", "mkdir", "mktemp", "chmod", "sed", "cut", "awk", "stat", "tar", "uname", "wget", "env", "head", "tr", "grep",
+        "sleep", "date", "sha256sum", "shasum", "openssl"]) {
         try { symlinkSync(execFileSync("sh", ["-c", `command -v ${t2}`], { encoding: "utf8" }).trim(), join(nocurl, t2)); } catch { /* not needed everywhere */ }
       }
       for (const t2 of ["systemctl", "id"]) symlinkSync(join(stubs, t2), join(nocurl, t2));
@@ -311,7 +349,7 @@ try {
       mkdirSync(join(dir, "node", "bin"), { recursive: true });
       symlinkSync(process.execPath, join(dir, "node", "bin", "node"));
       writeFileSync(join(work, "wget.sh"), relocate(gen("linux", siem.url, anchor), dir));
-      const w = await runProc(join(nocurl, "bash"), [join(work, "wget.sh")], { env: { PATH: nocurl } });
+      const w = await runProc(join(nocurl, "bash"), [join(work, "wget.sh")], { env: { PATH: nocurl, EXSIEM_SYSTEMD_MARKER_DIR: SYSTEMD_ON } });
       const cfg = existsSync(join(dir, "agent-config.json")) ? JSON.parse(readFileSync(join(dir, "agent-config.json"), "utf8")) : null;
       ok(w.code === 0 && cfg?.serverCaPath === join(dir, "server-ca.pem"), `with wget and no curl the install holds wget to the certificate too (exit ${w.code}: ${tail(w.out, 1)})`);
       const dir2 = join(work, `installed-${++n}`);
@@ -319,7 +357,7 @@ try {
       symlinkSync(process.execPath, join(dir2, "node", "bin", "node"));
       const imp = await startSiem(impostor.cert, impostor.key); servers.push(imp);
       writeFileSync(join(work, "wget2.sh"), relocate(gen("linux", imp.url, anchor), dir2));
-      const w2 = await runProc(join(nocurl, "bash"), [join(work, "wget2.sh")], { env: { PATH: nocurl } });
+      const w2 = await runProc(join(nocurl, "bash"), [join(work, "wget2.sh")], { env: { PATH: nocurl, EXSIEM_SYSTEMD_MARKER_DIR: SYSTEMD_ON } });
       ok(w2.code !== 0 && /certificate was not accepted at \S+ \(exit 60\)/.test(w2.out), `…and wget's refusal (its exit 5) is explained as a certificate refusal (${tail(w2.out, 4)})`);
     }
   }
