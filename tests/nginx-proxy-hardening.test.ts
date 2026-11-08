@@ -108,6 +108,26 @@ console.log("\n=== the templates stay inside the nginx the OLDEST supported rele
     `the TLS template keeps the \`listen 443 ssl http2\` form, which parses on nginx ${floor} and newer`);
 }
 
+console.log("\n=== every shell variable a template expands is one this render sets ===");
+// install.sh writes the templates through an UNQUOTED heredoc, so every
+// ${VAR} in them is a shell expansion. One the render below does not set
+// expands to NOTHING — and the failure then surfaces far from its cause: when
+// b2113cb7 made the backend protocol-aware (${_backend_scheme}, ${_proxy_tls}),
+// this render still set only three variables, rendered "proxy_pass
+// ://exsiem_backend", and nginx -t failed with "invalid URL prefix" on every
+// CI run. Name the variable instead.
+// The proxy-TLS block install.sh assigns when the app serves HTTPS, read from
+// install.sh itself so a change there is what this test renders.
+const proxyTlsBlock = /_proxy_tls="(\n[\s\S]*?)"\n/.exec(install)?.[1] ?? "";
+ok(proxyTlsBlock.includes("proxy_ssl_trusted_certificate"), "install.sh's proxy-TLS block is found (what the https-backend render uses)");
+const RENDER_SETS = new Set(["APP_PORT", "_server_name", "_proxy_host", "_backend_scheme", "_proxy_tls"]);
+for (const [i, t] of templates.entries()) {
+  const used = [...new Set([...t.matchAll(/(?<!\\)\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g)].map((m) => m[1]))]
+    .filter((v) => /^[A-Z_][A-Z0-9_]*$/.test(v) || v.startsWith("_"));
+  const unset = used.filter((v) => !RENDER_SETS.has(v));
+  ok(unset.length === 0, `template ${i}: every shell variable it expands is set by the render${unset.length ? ` — not set: ${unset.join(", ")}` : ""}`);
+}
+
 console.log("\n=== the rendered installer templates parse (nginx -t) ===");
 const nginxBin = spawnSync("sh", ["-c", "command -v nginx"], { encoding: "utf8" }).stdout.trim();
 if (!nginxBin) {
@@ -120,12 +140,20 @@ if (!nginxBin) {
     execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "server.key"),
       "-out", join(dir, "server.crt"), "-days", "1", "-subj", "/CN=exsiem.test"], { stdio: "ignore" });
     const cases = [
-      { name: "tls-named", idx: 0, server: "siem.example.com", host: "siem.example.com" },
-      { name: "plain-default", idx: 1, server: "_", host: "$host" },
+      { name: "tls-named", idx: 0, server: "siem.example.com", host: "siem.example.com", scheme: "http" },
+      { name: "plain-default", idx: 1, server: "_", host: "$host", scheme: "http" },
+      // With cluster TLS the app's own port is HTTPS and nginx proxies over TLS,
+      // verifying the app's certificate against the cluster CA (INS-03).
+      { name: "tls-named-https-backend", idx: 0, server: "siem.example.com", host: "siem.example.com", scheme: "https" },
+      { name: "plain-default-https-backend", idx: 1, server: "_", host: "$host", scheme: "https" },
     ];
     for (const c of cases) {
       const t = templates[c.idx].replace(/\/etc\/exsiem\/tls\/server\.(crt|key)/g, join(dir, "server.$1"));
-      const render = `APP_PORT=5000; _server_name='${c.server}'; _proxy_host='${c.host}'; cat <<NGINX\n${t}\nNGINX\n`;
+      // The variables install.sh sets before it writes the heredoc — all of them
+      // (see the check above); the https backend gets install.sh's own TLS block
+      // with the cluster CA pointed at a certificate that exists here.
+      const proxyTls = c.scheme === "https" ? proxyTlsBlock.replace(/\/etc\/exsiem\/tls\/cluster-ca\.crt/g, join(dir, "server.crt")) : "";
+      const render = `APP_PORT=5000; _server_name='${c.server}'; _proxy_host='${c.host}'; _backend_scheme='${c.scheme}'; _proxy_tls='${proxyTls}'; cat <<NGINX\n${t}\nNGINX\n`;
       // install.sh writes these through an UNQUOTED heredoc, deliberately, so
       // that ${APP_PORT} and ${_proxy_host} expand. That also makes bash run any
       // backtick or $() in the text — as root, on the installing host. It did:
@@ -162,6 +190,10 @@ if (!nginxBin) {
       const r = spawnSync(nginxBin, ["-t", "-c", wrapper, "-p", dir], { encoding: "utf8" });
       ok(r.status === 0, `${c.name}: rendered template passes nginx -t${r.status === 0 ? "" : " — " + (r.stderr || r.stdout).trim().split("\n").slice(-2).join(" | ")}`);
       ok(/proxy_set_header\s+Host\s+(siem\.example\.com|\$host);/.test(rendered), `${c.name}: Host renders as ${c.host}`);
+      const passes = [...rendered.matchAll(/proxy_pass\s+(\S+?);/g)].map((m) => m[1]);
+      ok(passes.length > 0 && passes.every((u) => u === `${c.scheme}://exsiem_backend`),
+        `${c.name}: every proxy_pass is ${c.scheme}://exsiem_backend [${[...new Set(passes)].join(", ")}]`);
+      if (c.scheme === "https") ok(/proxy_ssl_verify\s+on;/.test(rendered), `${c.name}: the https backend is verified (proxy_ssl_verify on)`);
       const dump = spawnSync(nginxBin, ["-T", "-c", wrapper, "-p", dir], { encoding: "utf8" }).stdout;
       ok(/"~\*\^websocket\$"\s+\$http_upgrade;/.test(dump), `${c.name}: nginx's own dump shows the websocket-only Upgrade map`);
     }
