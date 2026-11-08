@@ -818,7 +818,17 @@ jobs:
     # — the full run plus its red-proof and three solo probe lints — takes 512s,
     # and the whole job 1258s (~21 min). 45 leaves room for a slower runner
     # without letting a genuine hang sit for an hour.
-    timeout-minutes: 45
+    #
+    # Re-measured 2026-11-08, the first runs in weeks to get past step 226 (an
+    # earlier step had failed every run, so nobody saw the job's full length):
+    # 616 steps; the lint ratchet alone took 628 s, 910 s and 959 s on three
+    # runners; the other steps average ~2 s. The 5bf7e42c run was cancelled
+    # at exactly 45:00 on step 553 of 616, all green — a job outgrowing its
+    # limit, not a hang. A full run is ~48-50 min on the slow runner. 75 keeps
+    # ~50% headroom; a real hang still stops well short of the platform's six
+    # hours. Splitting the lint ratchet into its own job would take ~16 min
+    # off this one — the next lever if it grows again.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -2105,6 +2115,8 @@ jobs:
         run: npx tsx tests/egress-proxy.test.ts
       - name: Through an egress proxy, a request goes to an address the proxy can reach (the guard-approved IPv4 address when the name has one, never the resolver's ::1-first answer)
         run: npx tsx tests/a-proxied-request-goes-to-an-address-the-proxy-can-reach.test.ts
+      - name: A refresh asked for after a write reads the write (custom parsers and export drains never hand a writer the stale refresh already running)
+        run: npx tsx tests/a-refresh-asked-for-after-a-write-reads-the-write.test.ts
       - name: A server without syslog shuts down cleanly (the stub worker pool answers destroy(); every restart of such an install logged an Application Error on the way down)
         run: npx tsx tests/syslog-disabled-clean-shutdown.test.ts
       - name: Installer rebuilds on a version change (an mtime-only gate let rsync -a timestamps keep the PREVIOUS release's client bundle served after an upgrade)
