@@ -39,6 +39,7 @@
  */
 
 import { createHash } from "crypto";
+import { freshSingleFlight } from "./lib/freshRefresh";
 import { db } from "./db";
 import { customParsers } from "@shared/schema";
 import { eq, and, desc, sql, asc } from "drizzle-orm";
@@ -627,7 +628,8 @@ function compileParser(row: any): CompiledParser | null {
 // so a single query slower than the ingest interval had hundreds of copies of
 // the same SELECT racing for pool connections. See `_refreshAttempted` below
 // for why that became self-sustaining.
-let _refreshInFlight: Promise<number> | null = null;
+// (The single-flight itself is freshSingleFlight, below: one run at a time,
+// and a caller arriving mid-run gets a run that starts after it, not the stale one.)
 // Stamped on every ATTEMPT, success or failure, and the backoff floor after a
 // failure. `lastRefresh` is stamped only on success — correct for "how stale is
 // the cache", fatally wrong as a rate limiter, because a FAILED refresh left it
@@ -649,17 +651,22 @@ const REFRESH_RETRY_MAX_MS = 300_000;
 // what keeps the loop closed: the caller does not start another query until the
 // backoff expires, no matter how many log lines arrive.
 function _refreshAllowed(now: number): boolean {
-  if (_refreshInFlight) return false;
+  if (_parserRefresh.busy()) return false;
   if (_refreshFailures === 0) return now - lastRefresh > REFRESH_INTERVAL;
   const backoff = Math.min(REFRESH_RETRY_MIN_MS * 2 ** (_refreshFailures - 1), REFRESH_RETRY_MAX_MS);
   return now - _refreshAttempted > backoff;
 }
 
-export function refreshCustomParsers(): Promise<number> {
-  if (_refreshInFlight) return _refreshInFlight;
+// A route that writes a parser awaits this so the change is in force when it
+// answers. Returning a refresh already running handed it one that had read the
+// table BEFORE the write (see server/lib/freshRefresh.ts).
+const _parserRefresh = freshSingleFlight<number>(() => {
   _refreshAttempted = Date.now();
-  _refreshInFlight = _refreshCustomParsersOnce().finally(() => { _refreshInFlight = null; });
-  return _refreshInFlight;
+  return _refreshCustomParsersOnce();
+});
+
+export function refreshCustomParsers(): Promise<number> {
+  return _parserRefresh.refresh();
 }
 
 async function _refreshCustomParsersOnce(): Promise<number> {

@@ -9,6 +9,7 @@
  */
 
 import type { Express } from "express";
+import { freshSingleFlight } from "./lib/freshRefresh";
 import { createHmac } from "crypto";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
@@ -143,14 +144,14 @@ const lastGoodDrains: Record<ExportKind, OtlpDestination[]> = { otlp: [], webhoo
  */
 // In-flight guard: the 60s interval fire-and-forgets, and a slow DB could let an
 // older tick's reads finish AFTER a newer tick (or a CRUD-triggered refresh)
-// published — republishing stale lists. One refresh at a time; a request that
-// arrives mid-refresh awaits the running one.
-let refreshInFlight: Promise<void> | null = null;
+// published — republishing stale lists. One refresh at a time. A request that
+// arrives mid-refresh used to await the running one, which had read the tables
+// before the request's write, so a new or deleted drain waited for the next
+// tick; it now gets a run that starts after it (server/lib/freshRefresh.ts).
+const exportDrainRefresh = freshSingleFlight<void>(() => doRefreshExportDrains());
 
 function refreshExportDrains(): Promise<void> {
-  if (refreshInFlight) return refreshInFlight;
-  refreshInFlight = doRefreshExportDrains().finally(() => { refreshInFlight = null; });
-  return refreshInFlight;
+  return exportDrainRefresh.refresh();
 }
 
 async function doRefreshExportDrains(): Promise<void> {
