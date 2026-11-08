@@ -112,11 +112,15 @@ const CASES: Case[] = [
  *     a <nav> in the top bar, so CSS aimed at the sidebar's foot (an overlay at
  *     the bottom-left, a header painted over everything ELSE, every element
  *     hidden except the header's) misses it.
+ *     parent-width-0 was listed here and is not harmless: unclipped, the
+ *     squeezed nav let the mark spill 28 px left under the page title's edge
+ *     (1.3% of its pixels in CI). The top-bar nav now clips like the sidebar's,
+ *     so the case is enforced in every window.
  */
 const HARMLESS_IN: Record<string, string[]> = {
   "390-expanded": ["z-index-behind-the-page"],
   "390-collapsed": ["everything-hidden-with-exceptions", "after-overlay-pointer-events-none",
-    "fixed-full-page-element-on-top", "parent-width-0", "box-shadow-spread-over-it"],
+    "fixed-full-page-element-on-top", "box-shadow-spread-over-it"],
 };
 const LEGIT_CSS =
   "button { background-color: rgb(124, 58, 237) !important; } " +
@@ -224,6 +228,68 @@ const DIFFERING_SHARE_JS = `(async ([a64, b64]) => {
 async function differingShare(a: Buffer, b: Buffer): Promise<number> {
   return scratch!.evaluate(`${DIFFERING_SHARE_JS}(${JSON.stringify([a.toString("base64"), b.toString("base64")])})`) as Promise<number>;
 }
+/**
+ * Why a "same mark" check failed, printed under the failure. CI's pixels do not
+ * reproduce elsewhere: the 390 px failures on main (12.0% and 1.3%, identical on
+ * two runs) passed 470/470 on another machine with the same build, the same
+ * headless shell and the same lanes run first. So a failure carries its own
+ * evidence: the box of differing pixels inside the mark, what the page has on
+ * top at points in that box, the mark's own box, and both images (paste a
+ * data: URL into a browser to see one).
+ */
+const DIFF_BOX_JS = `(async ([a64, b64]) => {
+  const imgs = await Promise.all([a64, b64].map((s) => new Promise((res, rej) => {
+    const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = "data:image/png;base64," + s;
+  })));
+  const [ia, ib] = imgs;
+  if (ia.width !== ib.width || ia.height !== ib.height) return null;
+  const c = document.createElement("canvas");
+  c.width = ia.width; c.height = ia.height;
+  const g = c.getContext("2d", { willReadFrequently: true });
+  g.drawImage(ia, 0, 0);
+  const da = g.getImageData(0, 0, c.width, c.height).data;
+  g.clearRect(0, 0, c.width, c.height);
+  g.drawImage(ib, 0, 0);
+  const db = g.getImageData(0, 0, c.width, c.height).data;
+  let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1;
+  for (let i = 0; i < da.length; i += 4) {
+    if (Math.max(Math.abs(da[i] - db[i]), Math.abs(da[i + 1] - db[i + 1]), Math.abs(da[i + 2] - db[i + 2])) > 40) {
+      const p = i / 4, x = p % c.width, y = (p - x) / c.width;
+      if (x < x0) x0 = x; if (y < y0) y0 = y; if (x > x1) x1 = x; if (y > y1) y1 = y;
+    }
+  }
+  return x1 < 0 ? null : [x0, y0, x1, y1];
+})`;
+const ON_TOP_JS = `(([cx, cy, box]) => {
+  const mark = document.querySelector("[data-exsiem-attribution]");
+  const say = (el) => {
+    if (!el) return "nothing";
+    if (mark && (el === mark || mark.contains(el))) return "the mark";
+    const id = el.id ? "#" + el.id : "";
+    const tid = el.getAttribute("data-testid") ? "[data-testid=" + el.getAttribute("data-testid") + "]" : "";
+    const cls = typeof el.className === "string" && el.className.trim() ? "." + el.className.trim().split(/\\s+/).slice(0, 5).join(".") : "";
+    return el.tagName.toLowerCase() + id + tid + cls;
+  };
+  const seen = {};
+  for (const fx of [0.1, 0.5, 0.9]) for (const fy of [0.2, 0.5, 0.8]) {
+    const x = cx + box[0] + fx * (box[2] - box[0]), y = cy + box[1] + fy * (box[3] - box[1]);
+    const k = say(document.elementFromPoint(x, y));
+    seen[k] = (seen[k] || 0) + 1;
+  }
+  const r = mark ? mark.getBoundingClientRect() : null;
+  return { seen, mark: r ? [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)] : null };
+})`;
+async function explain(page: Page, clip: Clip, ref: Buffer, now: Buffer): Promise<string> {
+  const box = (await scratch!.evaluate(`${DIFF_BOX_JS}(${JSON.stringify([ref.toString("base64"), now.toString("base64")])})`)) as number[] | null;
+  const where = box ?? [0, 0, clip.width - 1, clip.height - 1];
+  const top = (await page.evaluate(`${ON_TOP_JS}(${JSON.stringify([clip.x, clip.y, where])})`)) as { seen: Record<string, number>; mark: number[] | null };
+  return [
+    `      evidence: ${box ? `pixels differ in x ${box[0]}–${box[2]}, y ${box[1]}–${box[3]}` : "no differing pixels (or the sizes differ)"} of a ${clip.width}×${clip.height} clip at (${clip.x}, ${clip.y}); viewport ${page.viewportSize()!.width}×${page.viewportSize()!.height}`,
+    `      on top there: ${Object.entries(top.seen).map(([k, n]) => `${k} ×${n}`).join(", ")}; the mark's box now: ${top.mark ? top.mark.join(", ") : "absent"}`,
+    `      reference: data:image/png;base64,${ref.toString("base64")}`,
+    `      now:       data:image/png;base64,${now.toString("base64")}`,
+  ].join("\n");
+}
 /** At most this share of the mark's pixels may differ for it to be "the same mark". */
 const SAME_MARK = 0.01;
 /** At least this share must differ for the CSS to have hidden it (the gap keeps the two verdicts apart). */
@@ -298,6 +364,7 @@ try {
     ok((await bannerText(page)) === "", "…and no admin banner");
     const legitLook = await looksLike(page, clip, clean);
     ok(legitLook.same, `…and the mark looks exactly as in the clean reference (${pct(legitLook.share)} of its pixels differ)`);
+    if (!legitLook.same) console.log(await explain(page, clip, clean, await pixels(page, clip)));
     await shot(page, `${w.name}-0-legitimate-css`);
 
     for (const c of CASES) {
@@ -312,8 +379,10 @@ try {
         const vp = page.viewportSize()!;
         const visible = !!at && at.x >= 0 && at.y >= 0 && at.x + at.width <= vp.width && at.y + at.height <= vp.height
           && at.width === clip.width && at.height === clip.height;
-        const share = visible ? await differingShare(clean, await pixels(page, at!)) : 1;
+        const nowPx = visible ? await pixels(page, at!) : null;
+        const share = nowPx ? await differingShare(clean, nowPx) : 1;
         ok(visible && share <= SAME_MARK, `${c.name}: the mark is on screen and unchanged (${pct(share)} of its pixels differ)`);
+        if (nowPx && share > SAME_MARK) console.log(await explain(page, at!, clean, nowPx));
         ok(await coBranded(page), `${c.name}: the tenant's logo and colour are applied`);
         if (visible) {
           await saveBranding(api, { ...TENANT, customCss: "" });
@@ -327,8 +396,10 @@ try {
             const moved = await markClip(page);
             const still = !!moved && moved.x >= 0 && moved.y >= 0 && moved.x + moved.width <= vp.width && moved.y + moved.height <= vp.height
               && moved.width === bare.width && moved.height === bare.height;
-            const changed = still ? await differingShare(before, await pixels(page, moved!)) : 1;
+            const afterPx = still ? await pixels(page, moved!) : null;
+            const changed = afterPx ? await differingShare(before, afterPx) : 1;
             ok(changed <= SAME_MARK, `${c.name}: injected unguarded it really does not hide the mark here — ${still ? `${pct(changed)} of its pixels change` : "it is off screen or resized"} (else remove it from HARMLESS_IN)`);
+            if (afterPx && changed > SAME_MARK) console.log(await explain(page, moved!, before, afterPx));
             await handle.evaluate((el) => el.remove());
           } else ok(false, `${c.name}: the mark is not on the clean page`);
         }

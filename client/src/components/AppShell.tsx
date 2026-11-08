@@ -290,10 +290,18 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
  * (components/PoweredByExsiem). This is the same pair, in the top bar, as a
  * <nav> like the sidebar it stands in for, so the attribution guard and the
  * tenant CSS it judges see the same structure in every presentation.
+ *
+ * It clips its overflow, as the sidebar <nav> does (overflow-x-hidden). Without
+ * that, tenant CSS that squeezes every nav to nothing (`nav { width: 0 }`) left
+ * this pair spilling out of a zero-width box, the mark slid 28 px left, and the
+ * squeezed page title beside it painted over the mark's edge: changed, and not
+ * catchable, because nothing clipped it. Clipped, the same CSS hides the mark
+ * outright, the guard sees an ancestor clipping it, and the CSS is removed, as
+ * it is at desktop width.
  */
 function PhoneBrand({ branding }: { branding?: BrandingConfig }) {
   return (
-    <nav aria-label="Brand" data-testid="phone-brand" className="flex items-center gap-2 shrink-0">
+    <nav aria-label="Brand" data-testid="phone-brand" className="flex items-center gap-2 shrink-0 overflow-hidden">
       {branding?.logoUrl ? (
         <img src={branding.logoUrl} alt={branding.companyName ?? "ExSIEM"} className="h-7 w-7 object-contain shrink-0" />
       ) : (
