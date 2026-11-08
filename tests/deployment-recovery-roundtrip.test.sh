@@ -36,9 +36,16 @@ if [[ -z "${DATABASE_URL:-}" ]]; then
 fi
 for t in gpg pg_dump pg_restore psql; do command -v "$t" >/dev/null || { echo "[FAIL] $t is required"; exit 1; }; done
 
+# Resolved NOW, before the harness puts its fake sudo first on PATH (below).
+# The harness's own superuser calls must reach the real sudo: when a later
+# pg_super call hit the fake instead, sudo's -n landed on bash's exec
+# ("exec: -n: invalid option") and 14 checks failed on every non-root CI
+# runner — and had the fake swallowed -n, psql would have run as the runner,
+# not postgres, so the drops and the lookalike checks would have tested nothing.
+REAL_SUDO="$(command -v sudo || true)"
 pg_super() {  # psql as the cluster superuser
     if [[ $EUID -eq 0 ]]; then runuser -u postgres -- psql -X -q -At -v ON_ERROR_STOP=1 "$@"
-    else sudo -n -u postgres psql -X -q -At -v ON_ERROR_STOP=1 "$@"; fi
+    else "${REAL_SUDO:?the real sudo is needed to act as the postgres superuser}" -n -u postgres psql -X -q -At -v ON_ERROR_STOP=1 "$@"; fi
 }
 ROLE=exsiem_dr_app; ROLE_PW="dr-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 LIVE_DB=exsiem_dr_live
@@ -85,10 +92,20 @@ BIN="$TMP/bin"; mkdir -p "$BIN"
 export T_STATE="$TMP/stub"; mkdir -p "$T_STATE"; export T_SYS="$TMP/systemctl.log"; : > "$T_SYS"
 cat > "$BIN/sudo" <<'STUB'
 #!/usr/bin/env bash
-# The privilege drop is not under test; postgres admin fallback is not used
-# (the scratch role has CREATEDB).
-[[ "${1:-}" == "-u" ]] && shift 2
-[[ "${1:-}" == "-H" ]] && shift
+# Stands in for sudo for the HELPER UNDER TEST: the privilege drop is not under
+# test. Strip sudo's own options — any of them, those that take a value with
+# it — and run the command. It used to strip only a leading -u USER and -H, so
+# any other option (-n, -E, …) reached bash's exec. The harness's own
+# superuser psql calls do not come here: pg_super uses the real sudo, resolved
+# before this stub went on PATH.
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -u|-g|-p|-C|-D|-r|-t|-T|-U) shift 2 ;;
+        --) shift; break ;;
+        -*) shift ;;
+        *) break ;;
+    esac
+done
 exec "$@"
 STUB
 cat > "$BIN/systemctl" <<'STUB'
@@ -107,6 +124,11 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$BIN/chown"
 chmod +x "$BIN"/*
 ORIG_PATH="$PATH"
 export PATH="$BIN:$PATH"
+# Both checks run as root or not, so the defect they pin can be shown here and
+# not only on a non-root CI runner (where it failed 14 checks on every run).
+check "the sudo stub accepts any of sudo's options (-n, -E, -u USER, --)" "$BIN/sudo" -n -E -u nobody -- true
+check "pg_super reaches the real sudo, not the stub (resolved before the stub went on PATH)" \
+    bash -c '[[ -n "$1" && "$1" != "$2" ]] && grep -q "REAL_SUDO" <<<"$3"' _ "$REAL_SUDO" "$BIN/sudo" "$(declare -f pg_super)"
 
 # ── a deployment ──────────────────────────────────────────────────────────────
 KEY_OLD=$(openssl rand -hex 32); KEY_NEW=$(openssl rand -hex 32)
