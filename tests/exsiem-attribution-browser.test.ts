@@ -143,7 +143,14 @@ const WINDOWS = [
 ];
 
 const SANDBOX_CHROMIUM = "/opt/pw-browsers/chromium";
-const launchOpts: Parameters<typeof chromium.launch>[0] = { args: ["--no-sandbox"] };
+// Greyscale text antialiasing, always. Chromium picks subpixel (LCD) text per
+// compositing layer, and CSS that changes nothing about the mark can flip it:
+// at 390 px with the sidebar open, the legitimate CSS's nav box-shadow turned
+// the words "Powered by ExSIEM" from LCD to greyscale, the same glyphs in the
+// same place, and the comparison read 12.0% different. CI's runner enables
+// subpixel rendering in fontconfig; a machine that does not never saw it. The
+// gate compares marks, not antialiasing modes, so the mode is pinned.
+const launchOpts: Parameters<typeof chromium.launch>[0] = { args: ["--no-sandbox", "--disable-lcd-text"] };
 if (existsSync(SANDBOX_CHROMIUM)) launchOpts.executablePath = SANDBOX_CHROMIUM;
 
 async function signIn(ctx: BrowserContext, email: string, password: string): Promise<APIRequestContext> {
