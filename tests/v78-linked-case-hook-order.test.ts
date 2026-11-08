@@ -166,7 +166,9 @@ async function renderSection() {
   const pptr = (await import("puppeteer")).default;
   let execPath = resolveBrowser();
   if (!execPath) {
-    try { const p = pptr.executablePath(); if (existsSync(p)) execPath = p; } catch { /* not downloaded */ }
+    // Awaited: puppeteer 25 made executablePath() async. Passing its Promise to
+    // existsSync answered false, so CI installed Chrome and the gate said NONE.
+    try { const p = await pptr.executablePath(); if (p && existsSync(p)) execPath = p; } catch { /* not downloaded */ }
   }
   if (!execPath && existsSync("/opt/pw-browsers/chromium")) execPath = "/opt/pw-browsers/chromium";
   if (execPath && !existsSync(execPath)) {

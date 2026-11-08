@@ -191,7 +191,7 @@ const series = (pairs: Array<[number, number]>) =>
 }
 
 // ── 6. End to end: the real scanner against the fake app ─────────────────────
-function findChromium(): string | null {
+async function findChromium(): Promise<string | null> {
   const candidates = [
     process.env.PUPPETEER_EXECUTABLE_PATH,
     "/opt/pw-browsers/chromium-1194/chrome-linux/chrome",
@@ -202,14 +202,15 @@ function findChromium(): string | null {
   try {
     // puppeteer's own download, when present
     const pptr = require("puppeteer");
-    const p = pptr.executablePath();
+    // Awaited: puppeteer 25 made executablePath() async (a Promise is not a path).
+    const p = await pptr.executablePath();
     if (p && fs.existsSync(p)) return p;
   } catch {}
   return null;
 }
 
 async function endToEnd() {
-  const chrome = findChromium();
+  const chrome = await findChromium();
   if (!chrome) {
     console.log("\n[skip] no Chromium found — the browser-driven half of this test did not run.");
     console.log("       Install one, or set PUPPETEER_EXECUTABLE_PATH, to exercise the scanner itself.");
