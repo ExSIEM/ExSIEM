@@ -57,6 +57,9 @@ const ADMIN_A = `tkt-admin-a-${MARK}@example.test`;
 const ADMIN_B = `tkt-admin-b-${MARK}@example.test`;
 const TOKEN_A = `jira-secret-a-${crypto.randomBytes(12).toString("hex")}`;
 const TOKEN_B = `jira-secret-b-${crypto.randomBytes(12).toString("hex")}`;
+// When each delivery under TOKEN_B was sent and answered, so section 10 knows
+// which of them count against the rate-limit window its burst runs in.
+const tokenBDeliveries: Array<{ sent: number; done: number }> = [];
 const TOKEN_SN = `snow-secret-${crypto.randomBytes(12).toString("hex")}`;
 const FIELD_KEY = "0".repeat(64);
 
@@ -362,7 +365,9 @@ console.log("\n── 5. Tenant B's link with the same key is untouched by tenan
   // to anyway. Neither half could see a cross-tenant leak.
   const actsABefore = await activities(caseA1);
   // And B's own token moves B's case — the key is resolved inside B.
+  const sentB = Date.now();
   const r = await anon(`/api/integrations/tickets/webhook/jira`, { body: jiraEvent(keyA1, "Done", "done", "Bea"), headers: { "x-webhook-token": TOKEN_B } });
+  tokenBDeliveries.push({ sent: sentB, done: Date.now() });
   ok(r.status === 202 && (await caseRow(caseB1)).status === "resolved", "tenant B's token resolves the same key to tenant B's case");
   const actsAAfter = await activities(caseA1);
   ok(actsAAfter.length === actsABefore.length,
@@ -504,12 +509,36 @@ console.log("\n── 10. Body cap and per-integration rate limit ──");
   const big = JSON.stringify({ ...jiraEvent(keyA1, "Done", "done"), pad: "x".repeat(300 * 1024) });
   const r = await anon(`/api/integrations/tickets/webhook/jira?token=${encodeURIComponent(TOKEN_A)}`, { raw: big });
   ok(r.status === 413, `a 300 KB body is refused with 413 (got ${r.status})`);
+  // The per-integration limiter counts in fixed wall-clock windows
+  // (alignWindow in server/clusterRateLimiter.ts). A burst that crosses a
+  // window boundary splits its count across two windows and need never reach
+  // the limit. That is the limiter working, and it made this check flaky: on
+  // 2026-11-06 CI sent 125 deliveries from 03:19:56.6 to 03:20:01.2 and saw no
+  // 429. So the burst starts only with time to spare in its window, the check
+  // below proves it stayed there, and B's earlier delivery is counted only if
+  // it landed in the same window.
+  const { getLimiter, alignWindow } = await import("../server/clusterRateLimiter");
+  const WINDOW = getLimiter("ticket-webhook:integration")!.windowMs;
+  const MAX = sync.TICKET_WEBHOOK_MAX_PER_INTEGRATION_PER_MIN;
+  const SPARE_MS = 20_000;
+  const leftInWindow = () => alignWindow(Date.now(), WINDOW) + WINDOW - Date.now();
+  if (leftInWindow() < SPARE_MS) await sleep(leftInWindow() + 50);
+  const burstStart = Date.now();
+  const win = alignWindow(burstStart, WINDOW);
   let first429 = -1;
-  for (let i = 0; i < sync.TICKET_WEBHOOK_MAX_PER_INTEGRATION_PER_MIN + 5; i++) {
+  for (let i = 0; i < MAX + 5; i++) {
     const x = await anon(`/api/integrations/tickets/webhook/jira`, { body: jiraEvent("SEC-424242", "Done", "done"), headers: { "x-webhook-token": TOKEN_B } });
     if (x.status === 429) { first429 = i; break; }
   }
-  ok(first429 > 0 && first429 <= sync.TICKET_WEBHOOK_MAX_PER_INTEGRATION_PER_MIN, `tenant B's integration is throttled after its per-minute budget (first 429 at delivery #${first429 + 1})`);
+  const burstEnd = Date.now();
+  ok(alignWindow(burstEnd, WINDOW) === win,
+    `the burst stayed inside one ${WINDOW / 1000}s limiter window (${burstEnd - burstStart} ms, started ${win + WINDOW - burstStart} ms before the window closed)`);
+  // Every earlier delivery happened before the burst, so one sent inside this
+  // window certainly counts and one answered before it certainly does not.
+  const priorMin = tokenBDeliveries.filter((d) => d.sent >= win).length;
+  const priorMax = tokenBDeliveries.filter((d) => d.done >= win).length;
+  ok(first429 >= MAX - priorMax && first429 <= MAX - priorMin,
+    `tenant B's integration is throttled exactly at its budget of ${MAX} per window, counting ${priorMin === priorMax ? priorMin : `${priorMin}–${priorMax}`} earlier delivery(ies) in the window (${first429 < 0 ? `no 429 in ${MAX + 5} deliveries` : `first 429 at burst delivery #${first429 + 1}`})`);
   const stillA = await anon(`/api/integrations/tickets/webhook/jira?token=${encodeURIComponent(TOKEN_A)}`, { body: jiraEvent(keyA1, "Done", "done") });
   ok(stillA.status === 202, `…while tenant A's integration is unaffected (got ${stillA.status})`);
 }
