@@ -48,13 +48,14 @@ import { createHash, createSign, generateKeyPairSync, randomBytes, createPrivate
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import { freePort } from "./_free-port";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DATABASE_URL = process.env.DATABASE_URL;
 if (!DATABASE_URL) { console.error("passkey-login: DATABASE_URL is not set."); process.exit(1); }
 
 const RUN = randomBytes(4).toString("hex");
-const PORT = 5000 + 700 + Math.floor(Math.random() * 90);
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const RP_ID = "127.0.0.1";
 

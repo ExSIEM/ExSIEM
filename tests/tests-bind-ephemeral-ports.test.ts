@@ -24,6 +24,10 @@ const files = readdirSync(dir).filter((f) => f.endsWith(".test.ts") && f !== SEL
 console.log("\n── no test hard-codes a port it listens on ──");
 {
   const offenders: string[] = [];
+  const RANDOM_PORT = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*number\s*)?=\s*([^;\n]*Math\.random\(\)[^;\n]*);/g;
+  ok([..."const PORT = 5000 + 1000 + Math.floor(Math.random() * 90);".matchAll(RANDOM_PORT)].length === 1
+     && [..."const jitter = Math.random() * 5;".matchAll(RANDOM_PORT)].every((m) => !/port/i.test(m[1])),
+    "the random-in-a-range rule matches a guessed port and not an unrelated random number");
   for (const f of files) {
     const src = readFileSync(resolve(dir, f), "utf8");
     // Does this file ever hold a port? Only a file that LISTENS can collide with
@@ -61,6 +65,14 @@ console.log("\n── no test hard-codes a port it listens on ──");
     // it protects. The listener condition keeps the real rule: an env port that
     // a listener in the same file reads is still an offender, which the
     // red-proof below exercises.
+    // `const PORT = 5000 + 1000 + Math.floor(Math.random() * 90)` — a guess inside
+    // a fixed range is still a fixed range. Six servers-under-test picked their
+    // port this way and the literal checks above could not see it (2026-11-08,
+    // while a db-simulation boot timed out on one of them). Two of the six
+    // shared 5900-5989 outright.
+    for (const m of src.matchAll(RANDOM_PORT)) {
+      if (/port/i.test(m[1])) offenders.push(`${f}: ${m[1]} = ${m[2].trim()}`);
+    }
     if (listens) {
       for (const m of src.matchAll(/process\.env\.(\w*PORT\w*)\s*=\s*["'](\d{4,5})["']/gi)) {
         offenders.push(`${f}: process.env.${m[1]} = "${m[2]}"`);

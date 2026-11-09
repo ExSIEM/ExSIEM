@@ -40,10 +40,11 @@ import { readFileSync } from "fs";
 import crypto from "crypto";
 import pg from "pg";
 import { requireLiveDbConnection } from "./_require-live-db";
+import { freePort } from "./_free-port";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DATABASE_URL = process.env.DATABASE_URL || "";
-const PORT = 5000 + 1100 + Math.floor(Math.random() * 90);
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const MARK = crypto.randomBytes(4).toString("hex");
 const TENANT_A = `rd-gate-a-${MARK}`;

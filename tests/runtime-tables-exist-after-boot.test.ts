@@ -41,10 +41,11 @@ import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { spawn, type ChildProcess } from "child_process";
 import pg from "pg";
+import { freePort } from "./_free-port";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DATABASE_URL = process.env.DATABASE_URL!;
-const PORT = 5000 + 700 + Math.floor(Math.random() * 200);
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 
 let passed = 0, failed = 0;

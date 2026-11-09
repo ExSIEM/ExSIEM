@@ -56,6 +56,7 @@ import { generateKeyPairSync, randomBytes, randomUUID, sign as cryptoSign } from
 import { inflateRawSync } from "zlib";
 import { createRequire } from "module";
 import pg from "pg";
+import { freePort } from "./_free-port";
 
 // xml-crypto is what @node-saml/node-saml verifies signatures with, and it is
 // only THAT package's dependency: under pnpm's strict layout it is not
@@ -70,7 +71,7 @@ const { SignedXml } = nodeSamlRequire("xml-crypto") as { SignedXml: any };
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DATABASE_URL = process.env.DATABASE_URL!;
-const PORT = 5000 + 900 + Math.floor(Math.random() * 90);
+const PORT = await freePort();
 const IDP_PORT = PORT + 1000;
 const BASE = `http://127.0.0.1:${PORT}`;
 const ISSUER = `http://127.0.0.1:${IDP_PORT}`;

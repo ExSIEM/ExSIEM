@@ -51,11 +51,12 @@ import { readFileSync } from "fs";
 import crypto from "crypto";
 import pg from "pg";
 import { requireLiveDbConnection } from "./_require-live-db";
+import { freePort } from "./_free-port";
 import { stripComments } from "./_strip-comments";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DATABASE_URL = process.env.DATABASE_URL || "";
-const PORT = 5000 + 1000 + Math.floor(Math.random() * 90);
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const MARK = crypto.randomBytes(4).toString("hex");
 const TENANT = `ss-gate-${MARK}`;
@@ -162,10 +163,20 @@ child = spawn(process.execPath, ["--import", "tsx", join(root, "server", "index.
 // blocks the process writing to it, and a boot that fails with no output is a CI log that explains nothing
 // (db-simulation timed out here once after 180 s with no way to tell why).
 const serverTail: string[] = [];
+// The first lines too: the boot sequence says whether the server got as far as
+// listening. And a line repeated back to back is kept once with a count — on
+// 2026-11-08 the whole 60-line tail was one scheduler warning from one second,
+// and a 180 s boot timeout ("db-simulation timed out here once after 180 s")
+// recurred with nothing to say why.
+const serverHead: string[] = [];
+let lastLine = "", repeats = 0;
 let serverExit: string | null = null;
 const keepTail = (chunk: Buffer): void => {
   for (const line of chunk.toString().split("\n")) {
     if (!line) continue;
+    if (serverHead.length < 40) serverHead.push(line);
+    if (line === lastLine) { repeats++; serverTail[serverTail.length - 1] = `${line}  (×${repeats + 1})`; continue; }
+    lastLine = line; repeats = 0;
     serverTail.push(line);
     if (serverTail.length > 60) serverTail.shift();
   }
@@ -180,7 +191,9 @@ for (let i = 0; i < 180 && serverExit === null; i++) {
 }
 ok(healthy, "the server boots and serves /api/health");
 if (!healthy) {
-  console.log(`  the server ${serverExit ?? "was still running after 180 s and never answered /api/health"}; last ${serverTail.length} line(s) of its output:`);
+  console.log(`  the server ${serverExit ?? `was still running after 180 s and never answered /api/health on port ${PORT}`}; first ${serverHead.length} line(s) of its output:`);
+  for (const line of serverHead) console.log(`    | ${line.slice(0, 300)}`);
+  console.log(`  …and the last ${serverTail.length} (repeats collapsed):`);
   for (const line of serverTail) console.log(`    | ${line.slice(0, 300)}`);
   cleanupProc();
   process.exit(1);
