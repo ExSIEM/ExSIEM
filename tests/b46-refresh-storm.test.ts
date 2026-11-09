@@ -36,14 +36,20 @@ function ok(cond: boolean, label: string) {
 }
 const read = (p: string) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
 const src = read("server/customParserEngine.ts");
+// Since 2026-11-08 the single-flight lives in server/lib/freshRefresh.ts: one run
+// at a time, as before, but a caller arriving mid-run gets one follow-up run
+// instead of the run already going, which had read the table before the
+// caller's write (tests/a-refresh-asked-for-after-a-write-reads-the-write).
+const helper = read("server/lib/freshRefresh.ts");
 
 console.log("=== the per-line refresh cannot start a second query ===");
 {
-  ok(/let _refreshInFlight: Promise<number> \| null = null;/.test(src),
-    "an in-flight refresh is tracked process-wide");
-  ok(/export function refreshCustomParsers\(\): Promise<number> \{\s*\n\s*if \(_refreshInFlight\) return _refreshInFlight;/.test(src),
-    "a concurrent caller joins the in-flight refresh instead of starting its own");
-  ok(/_refreshInFlight = _refreshCustomParsersOnce\(\)\.finally\(\(\) => \{ _refreshInFlight = null; \}\)/.test(src),
+  ok(/^const _parserRefresh = freshSingleFlight<number>\(/m.test(src) && /return _parserRefresh\.refresh\(\);/.test(src)
+     && /let current: Promise<T> \| null = null;/.test(helper),
+    "an in-flight refresh is tracked process-wide (one module-level single-flight, one running slot)");
+  ok(/if \(!current\) return start\(\);/.test(helper) && /if \(!queued\) \{/.test(helper) && /queued = after\.then\(/.test(helper),
+    "a concurrent caller never starts a second query: it waits for the running one, then shares one follow-up");
+  ok(/run\(\)\.finally\(\(\) => \{ if \(current === p\) current = null; \}\)/.test(helper),
     "the in-flight slot is released on failure as well as success (finally, not then)");
 }
 
@@ -56,7 +62,7 @@ console.log("\n=== a FAILED refresh backs off instead of retrying per log line =
   ok(/REFRESH_RETRY_MIN_MS \* 2 \*\* \(_refreshFailures - 1\), REFRESH_RETRY_MAX_MS/.test(src),
     "the retry interval grows exponentially and is capped");
   const guard = src.slice(src.indexOf("function _refreshAllowed"), src.indexOf("function _refreshAllowed") + 500);
-  ok(/if \(_refreshInFlight\) return false;/.test(guard),
+  ok(/if \(_parserRefresh\.busy\(\)\) return false;/.test(guard),
     "_refreshAllowed refuses while a refresh is in flight");
   ok(/_refreshFailures === 0.*\n?.*now - lastRefresh > REFRESH_INTERVAL/.test(guard) ||
      /now - lastRefresh > REFRESH_INTERVAL/.test(guard),
