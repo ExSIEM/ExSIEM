@@ -32,3 +32,16 @@ import { strip } from "../tools/strip-comments.mjs";
 export function stripComments(src: string): string {
   return strip(src) as string;
 }
+
+/**
+ * Comments are stripped from SOURCE; Markdown and other prose come back as they
+ * are. The stripper lexes JavaScript, so in a README it reads every apostrophe
+ * as a quote and every `tests/*.ts` as the start of a block comment. On
+ * 2026-11-08 one added "destination's" flipped its string state for the rest
+ * of a 2 MB README and the next block-comment opener and closer swallowed 116,000 characters,
+ * with them the sentences two README checks look for — red for a reason that
+ * had nothing to do with either. A README claim is read as written.
+ */
+export function stripCommentsUnlessProse(path: string, src: string): string {
+  return /\.(md|markdown|mdx|txt)$/i.test(path) ? src : stripComments(src);
+}

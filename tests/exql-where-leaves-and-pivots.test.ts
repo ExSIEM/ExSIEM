@@ -35,7 +35,7 @@ process.env.DATABASE_URL ||= "postgresql://u:u@127.0.0.1:1/unused";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { stripComments } from "./_strip-comments";
+import { stripCommentsUnlessProse } from "./_strip-comments";
 import { collectLogFields, pivotFragment, pivotFragmentFor } from "../client/src/lib/logFields";
 import { withServerAdvice } from "../client/src/lib/serverAdvice";
 import { EXQL_MAX_QUERY_CHARS } from "../shared/exqlLimits";
@@ -44,7 +44,7 @@ import { whereLeaves, leafFieldToken } from "../server/exqlWhereLeaves";
 const { parseExQLQuery, validateExQL } = await import("../server/exqlEngine");
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const read = (p: string) => stripComments(readFileSync(join(ROOT, p), "utf8"));
+const read = (p: string) => stripCommentsUnlessProse(p, readFileSync(join(ROOT, p), "utf8"));
 
 let passed = 0, failed = 0;
 const failures: string[] = [];

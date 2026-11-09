@@ -51,13 +51,13 @@ import { sql } from "drizzle-orm";
 import { executeExQL } from "../server/exqlEngine";
 import { randomUUID } from "crypto";
 import { purgeTenantVia } from "./_tenant-cleanup";
-import { stripComments } from "./_strip-comments";
+import { stripCommentsUnlessProse } from "./_strip-comments";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const read = (p: string) => stripComments(readFileSync(join(ROOT, p), "utf8"));
+const read = (p: string) => stripCommentsUnlessProse(p, readFileSync(join(ROOT, p), "utf8"));
 
 const TENANT = "e8f4a2c1-9b7d-4e3a-8f6c-1a2b3c4d5e6f";
 const USER_ID = "a1b2c3d4-e5f6-4789-9abc-def012345678";

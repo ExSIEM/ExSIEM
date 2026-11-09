@@ -2117,6 +2117,8 @@ jobs:
         run: npx tsx tests/a-proxied-request-goes-to-an-address-the-proxy-can-reach.test.ts
       - name: A refresh asked for after a write reads the write (custom parsers and export drains never hand a writer the stale refresh already running)
         run: npx tsx tests/a-refresh-asked-for-after-a-write-reads-the-write.test.ts
+      - name: README claims are read as written (no gate runs Markdown through the JavaScript comment stripper, where one apostrophe can swallow a sentence)
+        run: npx tsx tests/readme-claims-are-read-as-written.test.ts
       - name: A server without syslog shuts down cleanly (the stub worker pool answers destroy(); every restart of such an install logged an Application Error on the way down)
         run: npx tsx tests/syslog-disabled-clean-shutdown.test.ts
       - name: Installer rebuilds on a version change (an mtime-only gate let rsync -a timestamps keep the PREVIOUS release's client bundle served after an upgrade)

@@ -25,7 +25,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { stripComments } from "./_strip-comments";
+import { stripCommentsUnlessProse } from "./_strip-comments";
 
 // A localStorage for the recents helpers, before they are imported.
 const store = new Map<string, string>();
@@ -39,7 +39,7 @@ const { documentTitleFor, recordIdFromPath, shortRecordId } = await import("../c
 const { pushRecent, loadRecents, pushRecentRecord, loadRecentRecords, isCatalogHref } = await import("../client/src/lib/searchIndex");
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const read = (p: string) => stripComments(readFileSync(join(ROOT, p), "utf8"));
+const read = (p: string) => stripCommentsUnlessProse(p, readFileSync(join(ROOT, p), "utf8"));
 
 let passed = 0, failed = 0;
 const failures: string[] = [];

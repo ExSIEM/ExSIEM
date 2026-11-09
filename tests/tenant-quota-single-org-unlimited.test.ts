@@ -28,7 +28,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { requireLiveDb } from "./_require-live-db";
-import { stripComments } from "./_strip-comments";
+import { stripCommentsUnlessProse } from "./_strip-comments";
 
 if (!requireLiveDb("tenant quota on a single-organisation install")) process.exit(0);
 
@@ -43,7 +43,7 @@ const { tenantQuotaMiddleware, getTenantQuotaSnapshot } = await import("../serve
 const { sql } = await import("drizzle-orm");
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const read = (p: string) => stripComments(readFileSync(join(ROOT, p), "utf8"));
+const read = (p: string) => stripCommentsUnlessProse(p, readFileSync(join(ROOT, p), "utf8"));
 
 let passed = 0, failed = 0;
 function ok(cond: boolean, msg: string) {

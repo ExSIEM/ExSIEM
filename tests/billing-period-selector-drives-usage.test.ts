@@ -30,11 +30,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { purgeTenant, tenantResidue } from "./_tenant-cleanup";
-import { stripComments } from "./_strip-comments";
+import { stripCommentsUnlessProse } from "./_strip-comments";
 import { billingPeriodWindow, inBillingWindow, BILLING_PERIODS } from "../server/billingPeriod";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const read = (p: string) => stripComments(readFileSync(join(ROOT, p), "utf8"));
+const read = (p: string) => stripCommentsUnlessProse(p, readFileSync(join(ROOT, p), "utf8"));
 
 const DATABASE_URL = process.env.DATABASE_URL;
 if (!DATABASE_URL) {
