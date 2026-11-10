@@ -16,7 +16,9 @@
 // Usage: node tools/release-notes.mjs --banner <file> --changelog <file>
 //                                     [--version X.Y.Z] [--date YYYY-MM-DD]
 // Default version is a minor bump of VERSION. Prints the version it wrote.
-import { readFileSync, writeFileSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
+import { dirname } from "path";
+import { archiveReadmeBanners, RELEASE_HISTORY_FILE } from "./lib/readme-banners.mjs";
 
 const args = process.argv.slice(2);
 const arg = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
@@ -187,7 +189,21 @@ const readmeVersioned = readmeDemoted.replace(rmFrom, `**Version ${next}**`);
 // before `**Version X**` was substituted would be off by the length change.
 const insertAt = readmeVersioned.search(/^> \*\*(?:Latest \(|\d+\.\d+\.\d+\*\*)/m);
 if (insertAt < 0) { console.error("README.md: no release banner to insert above"); process.exit(1); }
-out.set("README.md", readmeVersioned.slice(0, insertAt) + banner + "\n\n" + readmeVersioned.slice(insertAt));
+// The README keeps the banner just inserted and the few releases before it; the
+// one this cut pushes past that limit moves to docs/RELEASE_HISTORY.md in the
+// same atomic write. Nothing used to take a banner off the front page, so by
+// 2.1405.0 it held 972 of them — 1.7 MB — and "Install on Ubuntu" started on
+// line 6,432. A tree with no history file yet (a first cut, or the sandbox the
+// release-hygiene gate builds) gets one.
+{
+  const withBanner = readmeVersioned.slice(0, insertAt) + banner + "\n\n" + readmeVersioned.slice(insertAt);
+  const historyNow = existsSync(RELEASE_HISTORY_FILE) ? readFileSync(RELEASE_HISTORY_FILE, "utf8") : null;
+  let archived;
+  try { archived = archiveReadmeBanners(withBanner, historyNow); }
+  catch (e) { console.error(`README.md: ${e.message}`); process.exit(1); }
+  out.set("README.md", archived.readme);
+  if (archived.moved > 0 || historyNow === null) out.set(RELEASE_HISTORY_FILE, archived.history);
+}
 
 // The published API artifacts are a SIXTH and SEVENTH version surface, and
 // they drifted furthest of all: Build 54 shipped as 2.1062.0 while
@@ -222,5 +238,5 @@ if (changelog.includes(`## [${next}]`)) { console.error(`CHANGELOG.md already ha
 const head = notes.startsWith("## [") ? notes : `## [${next}] - ${date}\n\n${notes}`;
 out.set("CHANGELOG.md", changelog.slice(0, clAt) + head + "\n\n" + changelog.slice(clAt));
 
-for (const [f, content] of out) writeFileSync(f, content);
+for (const [f, content] of out) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, content); }
 console.log(next);

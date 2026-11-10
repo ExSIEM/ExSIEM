@@ -75,6 +75,7 @@ three above drifted apart in the first place.
 | `GETTING_STARTED.md` / `DEPLOYMENT.md` | The install paths, step by step. |
 | `docs/CONFIGURATION.md` | The environment-variable reference. Every setting gets an entry here. |
 | `CHANGELOG.md` / README banner | Written by the release tool. Never by hand. |
+| `docs/RELEASE_HISTORY.md` | Every release banner older than the five the README keeps. The release tool moves the overflow there on each cut (`tools/lib/readme-banners.mjs`); `tests/readme-stays-a-front-door.test.ts` holds the limit. Never by hand. |
 
 ## A new test file carries the ExSIEM label on its first line
 
@@ -103,7 +104,8 @@ line 2.
 ## Never hand-edit the release surfaces
 
 `tools/release-notes.mjs` writes `VERSION`, `package.json`, `package-lock.json`,
-`README.md`'s version line and "Latest" banner, `CHANGELOG.md`, the two API document
+`README.md`'s version line and "Latest" banner, `docs/RELEASE_HISTORY.md` (the banner the
+cut pushes off the README), `CHANGELOG.md`, the two API document
 version lines and the Helm chart's `appVersion` — atomically, in one pass, validating
 each file before writing any of them. `tools/stamp-docs-version.mjs`
 does the same for the published API artifacts.
