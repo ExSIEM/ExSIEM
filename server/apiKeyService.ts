@@ -311,7 +311,10 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // configuration change, so it is confined to export:data rather than
   // manage:config: a key that manages integrations has no business dumping the
   // database.
-  { prefixes: ["/api/backups", "/api/exports"], scopes: ["export:data"] },
+  // /api/config-backup (configuration backup to Git) is the same capability by
+  // another road: a run sends the tenant's whole detection and response content
+  // to a repository, and its settings name where. export:data, not manage:config.
+  { prefixes: ["/api/backups", "/api/exports", "/api/config-backup"], scopes: ["export:data"] },
   // Tenant security configuration. These were mapped for READ (read:config)
   // but not for WRITE, so a POST fell to the coarse "any write-ish scope"
   // floor (LAST in the list: a namespace an earlier rule maps more narrowly
@@ -601,7 +604,10 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   // ["read:logs"] therefore inherited both, which defeats every other rule in this
   // list at once: the floor carefully gates /api/logs, /api/alerts, /api/cases and
   // /api/iocs, then left open a route returning all of them together.
-  { prefixes: ["/api/backups", "/api/exports"], scopes: ["export:data"] },
+  // /api/config-backup (configuration backup to Git) is the same capability by
+  // another road: a run sends the tenant's whole detection and response content
+  // to a repository, and its settings name where. export:data, not manage:config.
+  { prefixes: ["/api/backups", "/api/exports", "/api/config-backup"], scopes: ["export:data"] },
   // Storage settings/metadata (backup directory path, counts, sizes). This is
   // configuration rather than data, so read:config covers it; export:data does not
   // need to imply it, and vice versa.
