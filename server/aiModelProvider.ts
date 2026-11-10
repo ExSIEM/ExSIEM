@@ -1212,11 +1212,12 @@ export class AIModelProvider {
       ? model.apiKey
       : 'local-no-auth';
 
-    // Same rule as invokeOnce: scrubbed unless the destination is this deployment's own.
-    const destination = usesNativeAnthropic(model.modelType, model.endpoint) ? (model.endpoint ?? null) : this.getBaseUrl(model.modelType, model.endpoint);
-    const lockedMessages = scrubMessagesFor(destination, this.applyDomainLock(messages));
+    // Same rule as invokeOnce: scrubbed unless the destination is this
+    // deployment's own. Where it is going is only known inside each branch below.
+    const domainLocked = this.applyDomainLock(messages);
 
     if (usesNativeAnthropic(model.modelType, model.endpoint)) {
+      const lockedMessages = scrubMessagesFor(model.endpoint ?? null, domainLocked);
       const client = this.createAnthropicClient(effectiveKey, modelHeaders(model.headers));
       const systemContent = lockedMessages.find(m => m.role === 'system')?.content;
       const nonSystemMessages = lockedMessages.filter(m => m.role !== 'system');
@@ -1251,6 +1252,7 @@ export class AIModelProvider {
     // OpenAI and OpenAI-compatible providers (Google, custom endpoints, local)
     const baseURL = this.getBaseUrl(model.modelType, model.endpoint);
     const client = this.createOpenAIClient(effectiveKey, baseURL, this.shouldPinEndpoint(model.modelType, model.endpoint), modelHeaders(model.headers));
+    const lockedMessages = scrubMessagesFor(baseURL, domainLocked);
 
     const response = await Promise.race([
       client.chat.completions.create({

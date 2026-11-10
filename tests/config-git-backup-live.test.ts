@@ -189,7 +189,7 @@ try {
     check("an unbound ciphertext planted in the column is refused, not used", unbound.status === "failed" && /access token cannot be read/.test(unbound.error ?? ""), String(unbound.error));
     // Test connection reads the token before it dials, so an https URL is safe
     // here: the unreadable token is reported and nothing is contacted.
-    await db.execute(sql`UPDATE config_git_backups SET remote_url = 'https://github.com/exsiem-probe/does-not-exist.git' WHERE tenant_id = ${A}`);
+    await db.execute(sql`UPDATE config_git_backups SET remote_url = 'https://github.com/config-backup-probe/does-not-exist.git' WHERE tenant_id = ${A}`);
     const probe = await m.testConfigGitRemote(A);
     check("…and Test connection reports it instead of failing the request", probe.ok === false && /access token cannot be read/.test(probe.error ?? ""), JSON.stringify(probe));
     await db.execute(sql`UPDATE config_git_backups SET auth_token = ${bound(A, TOKEN)}, remote_url = ${remote} WHERE tenant_id = ${A}`);
