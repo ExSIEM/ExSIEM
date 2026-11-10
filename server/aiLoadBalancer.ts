@@ -11,6 +11,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { scrubMessagesFor } from "./lib/aiOutboundScrub";
 import { storage } from './storage';
 import { randomBytes } from "crypto";
 import { isAllowedFetchUrl } from "./security";
@@ -413,9 +414,15 @@ export class AILoadBalancer {
    */
   private async callModelAPI(
     model: AiModel,
-    messages: Array<{ role: string; content: string }>,
+    rawMessages: Array<{ role: string; content: string }>,
     options?: any
   ): Promise<{ content: string; tokensUsed: number }> {
+    // Credentials in the evidence do not go to a model somebody else runs
+    // (server/lib/aiOutboundScrub.ts); a local endpoint is left alone by default.
+    const messages = scrubMessagesFor(
+      model.modelType === 'anthropic' && !model.endpoint ? null : this.getBaseUrl(model.modelType, model.endpoint),
+      rawMessages,
+    );
     const timeoutMs = options?.timeout ?? 30000;
     const timeout = new Promise<never>((_, reject) =>
       setTimeout(() => reject(new Error("inference_timeout")), timeoutMs).unref()

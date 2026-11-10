@@ -12,6 +12,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { scrubPromptFor } from "./lib/aiOutboundScrub";
 import { createChildLogger } from "./logger";
 import { guardedFetch } from "./lib/ssrfGuard";
 import { buildOpenAIChatTokenParams } from "./aiModelProvider";
@@ -176,10 +177,16 @@ function validateThreatInsight(t: any): boolean {
 
 export async function callAIForAnalysis(
   model: AIModelConfig,
-  prompt: string
+  rawPrompt: string
 ): Promise<AIAnalysisResult> {
   const timeoutMs = model.timeoutMs || 120000;
   const modelType = model.modelType?.toLowerCase() ?? "";
+  // Credentials in the evidence do not go to a model somebody else runs
+  // (server/lib/aiOutboundScrub.ts). Every branch below sends `prompt`; where it
+  // goes is the model's own endpoint, or — for a local model type with none
+  // set — the local default. A cloud type with no endpoint is the provider's API.
+  const destination = model.endpoint ?? (LOCAL_MODEL_TYPES.has(modelType) ? (LOCAL_DEFAULT_ENDPOINTS[modelType] ?? "http://localhost:11434/v1") : null);
+  const prompt = scrubPromptFor(destination, rawPrompt);
 
   try {
     // ── Cloud: Anthropic ──────────────────────────────────────────────────

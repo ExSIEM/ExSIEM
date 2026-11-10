@@ -13,6 +13,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { scrubPromptFor } from "./lib/aiOutboundScrub";
 import { createHash } from 'crypto';
 import { endpointIp } from './lib/ipAddress';
 import { parseLogLine, getParserAffinityStats } from './logParsers';
@@ -850,7 +851,8 @@ ${rawLogs.map((r, i) => `${i}: ${r.substring(0, 300)}`).join('\n')}`;
       headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
       body: JSON.stringify({
         model: model.name ?? 'gpt-4o-mini',
-        messages: [{ role: 'user', content: prompt }],
+        // Credentials in the raw lines do not go to a model somebody else runs.
+        messages: [{ role: 'user', content: scrubPromptFor(model.endpoint ?? null, prompt) }],
         max_tokens: rawLogs.length * 60 + 50,
         temperature: 0,
       }),

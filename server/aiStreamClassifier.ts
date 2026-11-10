@@ -19,6 +19,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { scrubPromptFor } from "./lib/aiOutboundScrub";
 import { createChildLogger } from "./logger";
 import { isAllowedFetchUrl } from "./security";
 import { clickhouse, type CHSecurityLog } from "./clickhouseClient";
@@ -161,7 +162,8 @@ Return ONLY a JSON array with one object per log, in the same order as input.`;
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       model,
-      prompt: `${systemPrompt}\n\nLogs to classify:\n${userPrompt}\n\nReturn JSON array:`,
+      // Local by design (Ollama); scrubbed all the same if the URL is not a private address.
+      prompt: scrubPromptFor(ollamaUrl, `${systemPrompt}\n\nLogs to classify:\n${userPrompt}\n\nReturn JSON array:`),
       stream: false,
       options: { temperature: 0.1, top_p: 0.9, num_predict: 2000 },
     }),

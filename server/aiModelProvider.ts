@@ -1,4 +1,5 @@
 import OpenAI from 'openai';
+import { scrubMessagesFor } from "./lib/aiOutboundScrub";
 import Anthropic from '@anthropic-ai/sdk';
 import { createHash } from 'crypto';
 import { createChildLogger } from "./logger";
@@ -821,7 +822,10 @@ export class AIModelProvider {
     messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
     options?: { tenantId?: string; maxTokens?: number; temperature?: number; reasoningEffort?: ReasoningEffort },
   ): Promise<string> {
-    const finalMessages = this.assembleMessages(messages, config);
+    // Credentials and regulated identifiers in the evidence do not go to a
+    // model somebody else runs (server/lib/aiOutboundScrub.ts). The SDK client
+    // knows where it is pointed; a local endpoint is left alone by default.
+    const finalMessages = scrubMessagesFor((config.client.sdk as { baseURL?: string }).baseURL ?? null, this.assembleMessages(messages, config));
 
     // Bound every SDK call: a hung provider must not stall the caller forever.
     // The narrative queue (incidentNarrativeEngine) is serialized, so one wedged
@@ -1208,7 +1212,9 @@ export class AIModelProvider {
       ? model.apiKey
       : 'local-no-auth';
 
-    const lockedMessages = this.applyDomainLock(messages);
+    // Same rule as invokeOnce: scrubbed unless the destination is this deployment's own.
+    const destination = usesNativeAnthropic(model.modelType, model.endpoint) ? (model.endpoint ?? null) : this.getBaseUrl(model.modelType, model.endpoint);
+    const lockedMessages = scrubMessagesFor(destination, this.applyDomainLock(messages));
 
     if (usesNativeAnthropic(model.modelType, model.endpoint)) {
       const client = this.createAnthropicClient(effectiveKey, modelHeaders(model.headers));

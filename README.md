@@ -3568,6 +3568,7 @@ OLLAMA_BASE_URL=http://localhost:11434
 # AI harness (all optional)
 EXSIEM_PREFER_LOCAL_AI=true              # prefer auto-discovered local models in the default fallback
 EXSIEM_AI_DOMAIN_LOCK=true               # prepend the cybersecurity-only domain lock to every call through the AI plane (aiModelProvider; the stream classifier has its own fixed prompt)
+AI_OUTBOUND_SCRUB=remote                 # passwords, keys, tokens, card numbers and SSNs in log evidence are replaced before a prompt goes to a model outside your network (remote|all|off); IPs, hosts and users are NOT removed — use a local model if those may not leave
 EXSIEM_AI_TELEMETRY_RETENTION_DAYS=30    # prune ai_inference_events / ai_health_events older than N days
 EXSIEM_HARDWARE_TIER_OVERRIDE=           # force a hardware tier (testing/CI), e.g. enterprise_large
 
