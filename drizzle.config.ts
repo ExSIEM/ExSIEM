@@ -63,6 +63,9 @@ const BOOT_CREATED_TABLES = [
   "data_export_webhooks",
   "deception_events",
   "detection_content_sources",
+  // server/configGitBackup.ts — configuration backup to Git
+  "config_git_backups",
+  "config_git_backup_runs",
   "edr_collectors",
   "exql_learned_queries",
   "federated_instances",
