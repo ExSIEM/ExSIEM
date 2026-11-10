@@ -335,7 +335,7 @@ console.log("\n=== 8. the case's own quick actions call routes the server serves
 
 console.log("\n=== 9. the front door says so ===");
 {
-  const readme = raw("README.md");
+  const readme = raw("README.md") + "\n" + raw("docs/API_QUICK_REFERENCE.md");
   ok(/\*\*SOAR Quick\s+Actions\*\*[\s\S]{0,200}Block IP, Isolate Host, Disable User[\s\S]{0,200}which effector\s+is missing/.test(readme),
     "README: the SOAR Quick Actions are the three verbs the route dispatches, and they show its answer");
   ok(/\*\*Quick actions\*\* on the home page, the dashboard and the phone dashboard follow the same rule/.test(readme),

@@ -252,7 +252,7 @@ async function main() {
   ok(/process\.env\.EXSIEM_MCP\b/.test(mcpSrc) && /process\.env\.EXSIEM_MCP_SIDE_EFFECTS\b/.test(mcpSrc), "both switches are read from the environment");
 
   section("11. the operator can read about it");
-  const readme = read("README.md");
+  const readme = (read("README.md") + "\n" + read("docs/API_QUICK_REFERENCE.md"));
   ok(/### Connecting an external AI client over MCP/.test(readme) && /`POST \/api\/mcp`/.test(readme), "README has the MCP section and names the endpoint");
   ok(/EXSIEM_MCP_SIDE_EFFECTS=on/.test(readme) && /`EXSIEM_MCP=off`/.test(readme), "…and both switches");
   ok(/exsiem_agent_run/.test(readme) && /exsiem_rate_run/.test(readme), "…and the two built-in tools");

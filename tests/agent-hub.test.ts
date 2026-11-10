@@ -215,7 +215,7 @@ section("wiring: route, page, endpoint guards and order, API-key scope, storage,
   ok(/eq\(vf\.status, "active"\)/.test(storage) && /\.groupBy\(vf\.hostname\)/.test(storage), "the finding rollup counts active findings per hostname");
   ok(/jsonb_array_length\(\$\{vf\.cveIds\}\) > 0/.test(storage), "…and counts findings that carry CVE ids");
 
-  const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+  const readme = (readFileSync(join(ROOT, "README.md"), "utf8") + "\n" + readFileSync(join(ROOT, "docs", "API_QUICK_REFERENCE.md"), "utf8"));
   ok(/\*\*Agent Hub\*\*/.test(readme) && /`AGENT HUB`/.test(readme), "README describes the hub and the sidebar section");
   const ci = readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8");
   ok(/npx tsx tests\/agent-hub\.test\.ts/.test(ci), "CI runs this gate");

@@ -34,7 +34,11 @@ Two gates enforce the parts that can be enforced:
   rules, playbooks) recomputed from the sources the seeders use. They had drifted, all
   in the flattering direction: SOAR playbooks read `400+` against an actual 52.
 
-Both cover *claims*. The rest of the rule — that a user-visible change reaches the
+A third, `tests/no-competitor-comparison.test.ts`, refuses a current document or screen that
+compares ExSIEM to a named competing SIEM (naming one as a log source, format or integration
+is fine).
+
+All three cover *claims*. The rest of the rule — that a user-visible change reaches the
 front door at all — is still yours to keep.
 
 ## The repository is private until the beta ends
@@ -74,6 +78,7 @@ three above drifted apart in the first place.
 | `README.md` | Front door. Quick Start, what the product is, short pointers with a sentence on *why a setting matters*. Never the full option table. |
 | `GETTING_STARTED.md` / `DEPLOYMENT.md` | The install paths, step by step. |
 | `docs/CONFIGURATION.md` | The environment-variable reference. Every setting gets an entry here. |
+| `docs/API_QUICK_REFERENCE.md` | The by-domain endpoint tables (one row per route). A gate that checks "the docs list this route" reads README **and** this file. |
 | `CHANGELOG.md` / README banner | Written by the release tool. Never by hand. |
 | `docs/RELEASE_HISTORY.md` | Every release banner older than the five the README keeps. The release tool moves the overflow there on each cut (`tools/lib/readme-banners.mjs`); `tests/readme-stays-a-front-door.test.ts` holds the limit. Never by hand. |
 

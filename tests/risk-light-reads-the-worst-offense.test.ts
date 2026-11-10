@@ -201,7 +201,7 @@ async function main() {
     ok(/const showBadge = isCriticalBadge && criticalCount > 0;/.test(shell) && !/<span className="shrink-0 rounded px-1\.5 py-0\.5 text-\[9px\] font-bold bg-red-500\/20/.test(shell),
       "…the inert span inside the page link is gone");
 
-    const readme = read("README.md");
+    const readme = (read("README.md") + "\n" + read("docs/API_QUICK_REFERENCE.md"));
     ok(/[Tt]he top-bar risk light is the \*\*most severe active offense\*\*/.test(readme),
       "README says what the risk light reads");
   }

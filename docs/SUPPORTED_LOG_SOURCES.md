@@ -231,7 +231,7 @@ The Fortinet parser handles ALL Fortinet products through a single unified parse
 
 ## Custom Parsers (User-Defined)
 
-ExSIEM includes a **Custom Parser Engine** — the equivalent of QRadar's DSM Editor. Analysts can create, test, and deploy regex-based log parsers without code changes or server restarts.
+ExSIEM includes a **Custom Parser Engine**. Analysts can create, test, and deploy regex-based log parsers without code changes or server restarts.
 
 ### How Custom Parsers Work
 

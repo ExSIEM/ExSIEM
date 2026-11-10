@@ -167,7 +167,7 @@ async function main(): Promise<void> {
     const routes = read("server/routes.ts");
     ok(/const context = \{ tenantId, userId, offenseId, agentRun/.test(routes) && /agenticInvestigate\(query\.trim\(\), context\)/.test(routes),
       "the route passes the caller's id into the investigation context");
-    ok(/"query":"What is the likely attack vector/.test(read("README.md")) && !/"type":"offense","id":"off_123"/.test(read("README.md")), "README's investigate example sends query and offenseId, the fields the route reads");
+    ok(/"query":"What is the likely attack vector/.test((read("README.md") + "\n" + read("docs/API_QUICK_REFERENCE.md"))) && !/"type":"offense","id":"off_123"/.test((read("README.md") + "\n" + read("docs/API_QUICK_REFERENCE.md"))), "README's investigate example sends query and offenseId, the fields the route reads");
     // The count is read from the registry, not pinned: agent_live_query (b5a49d6)
     // made it 22 while both documents still said 21, and a pinned 21 here could
     // only have been "fixed" by editing the test. A document that names a
@@ -234,7 +234,7 @@ async function main(): Promise<void> {
 
     const preview = slice(routes, 'app.post("/api/custom-dashboards/ai-preview"', "});\n  });");
     ok(/generatedBy: analysis\.generatedBy, modelInvoked: analysis\.modelInvoked/.test(preview), "the dashboard preview says who designed it, as ai-generate does");
-    ok(/keyword templates, no model call/.test(read("README.md")), "README no longer calls ai-regenerate AI regeneration");
+    ok(/keyword templates, no model call/.test((read("README.md") + "\n" + read("docs/API_QUICK_REFERENCE.md"))), "README no longer calls ai-regenerate AI regeneration");
     ok(/`dateRange` and `storageBackend` are accepted for compatibility and ignored/.test(read("docs/API.md")), "the API reference says which request fields the older route ignores");
     const ueba = read("client/src/pages/ueba.tsx");
     ok(/data-testid="blade-nl-fallback"/.test(ueba) && /not the BLADE anomaly store/.test(ueba), "the BLADE card shows the fallback reason and does not call log rows anomalies");

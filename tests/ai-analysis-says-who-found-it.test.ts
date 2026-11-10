@@ -113,7 +113,7 @@ async function main() {
 
   console.log("\n=== 5. the documents say what the route returns ===");
   {
-    const readme = read("README.md");
+    const readme = (read("README.md") + "\n" + read("docs/API_QUICK_REFERENCE.md"));
     ok(!/\| `GET` \| `\/api\/offenses\/:offenseId\/ai-summary`/.test(readme) && /\| `POST` \| `\/api\/offenses\/:offenseId\/ai-summary`/.test(readme),
       "README lists the offense summary as POST (there is no GET)");
     const ti = read("docs/THREAT_INTELLIGENCE_GUIDE.md");

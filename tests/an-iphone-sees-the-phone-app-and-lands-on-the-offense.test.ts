@@ -282,7 +282,7 @@ async function main(): Promise<void> {
     ok(new RegExp(`^# ${v}=`, "m").test(envx) && conf.includes(`\`${v}\``), `${v} is in .env.example and the configuration reference`);
   }
   for (const f of ["docker-compose.yml", "deploy/docker-compose.yml"]) ok(/APNS_KEY_ID[:=]\s*\$\{APNS_KEY_ID:-\}/.test(read(f)) && /APNS_KEY[:=]\s*\$\{APNS_KEY:-\}/.test(read(f)), `${f} passes the APNs settings through`);
-  ok(/device-register[^\n]*paged over APNs/.test(read("README.md")) && /opens on the phone dashboard/.test(read("README.md")), "README says what device-register does and what the phone app now does");
+  ok(/device-register[^\n]*paged over APNs/.test((read("README.md") + "\n" + read("docs/API_QUICK_REFERENCE.md"))) && /opens on the phone dashboard/.test((read("README.md") + "\n" + read("docs/API_QUICK_REFERENCE.md"))), "README says what device-register does and what the phone app now does");
 
   console.log(`\n  An iPhone sees the phone app and lands on the offense: ${passed} passed, ${failed} failed`);
   if (failed > 0) { console.log("FAILURES:\n" + fails.map((f) => "  - " + f).join("\n")); process.exit(1); }

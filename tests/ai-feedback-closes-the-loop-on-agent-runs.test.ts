@@ -66,7 +66,7 @@ console.log("\n=== 1. the surfaces, by source ===");
     "an ai_agent step is rated by its runId — the same subject an API or MCP caller rates");
   ok(/rate-correct-\$\{s\.index\}/.test(page) && /rate-partial-\$\{s\.index\}/.test(page) && /rate-incorrect-\$\{s\.index\}/.test(page), "Right, Partly and Wrong are each a button");
   ok(/feedback\/by-subject\?type=\$\{type\}&id=/.test(page) && /Rated \{RATING_LABEL\[latest\.rating\]/.test(page), "…and what was already said is read back and shown");
-  const readme = read("README.md");
+  const readme = (read("README.md") + "\n" + read("docs/API_QUICK_REFERENCE.md"));
   ok(/### Telling the AI it was wrong/.test(readme) && /\*\*Review AI steps\*\*/.test(readme) && /subjectType/.test(readme), "README explains the review control and the subject fields");
   ok(/\| `GET` \| `\/api\/ai\/harness\/feedback\/by-subject` \|/.test(readme), "…and the API table lists the by-subject route");
 }

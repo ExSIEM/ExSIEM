@@ -227,14 +227,14 @@ async function main() {
   const pol = policies.DEFAULT_TASK_POLICIES.agent_run;
   ok(pol && pol.requireJson === true && pol.minimumTier === "gpu_small" && pol.preferredTier === "gpu_medium" && pol.escalateOnInvalidJson === true,
     "the harness's task policy for agent_run requires JSON and prefers a GPU-tier model (local GPU servers and cloud both qualify; cpu_small is below the floor)");
-  ok(/Local models on GPU servers\./.test(read("README.md")) && /LOCAL_AI_ENDPOINTS/.test(read("README.md").slice(read("README.md").indexOf("### Spawning an AI agent"))), "README says how to run agents on a local GPU server");
+  ok(/Local models on GPU servers\./.test((read("README.md") + "\n" + read("docs/API_QUICK_REFERENCE.md"))) && /LOCAL_AI_ENDPOINTS/.test((read("README.md") + "\n" + read("docs/API_QUICK_REFERENCE.md")).slice((read("README.md") + "\n" + read("docs/API_QUICK_REFERENCE.md")).indexOf("### Spawning an AI agent"))), "README says how to run agents on a local GPU server");
   ok(/agent_run: \{[\s\S]*?routed: true/.test(read("client/src/lib/aiTaskCatalog.ts")), "…and the catalog explains what the assignment drives");
   const route = read("server/routes/aiAgent.ts");
   ok(/app\.post\("\/api\/ai-agent\/runs", aiSearchLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation/.test(route) && /runAgentTask\(/.test(route), "POST /api/ai-agent/runs spawns a run for an analyst, rate-limited and tenant-scoped");
   ok(/role: string \| null = req\.user\?\.role/.test(route) && /source: "api"/.test(route), "…with grants bounded by the caller's role");
   const ui = read("client/src/pages/soar-playbooks.tsx");
   ok(/value: "ai_agent"/.test(ui) && /selectedStep\.actionType === "ai_agent"/.test(ui) && /requires approval/.test(ui), "the editor offers the step with a form that says when grants are honoured");
-  const readme = read("README.md");
+  const readme = (read("README.md") + "\n" + read("docs/API_QUICK_REFERENCE.md"));
   ok(/\| `ai_agent` \|/.test(readme) && /### Spawning an AI agent from a playbook/.test(readme) && /`POST` \| `\/api\/ai-agent\/runs`/.test(readme), "README documents the step, the rule and the route");
 
   console.log(`\n${passed} passed, ${failed} failed`);

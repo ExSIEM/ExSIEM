@@ -6020,3 +6020,409 @@ Written by `tools/release-notes.mjs`. Never by hand.
 > [CHANGELOG.md](CHANGELOG.md#220---2026-06-12).
 
 > **2.1.0 — Performance & correctness sweep (~40 PRs):** Parser pipeline median throughput nearly tripled — 28.5 → 10.3 µs/call (~35 k → ~97 k EPS/core) via the raw-line fast-path (skips the 1000-gate dispatch for clearly-unstructured lines, 40-50× win on noisy ingest) and the parseJSON generic-only fast-path (skips the 300-deep vendor chain when keys are all generic-log fields, 50× win on flat JSON). BLADE engine: `buildBaseline` rewritten as a single-pass O(n) routine — 30-88× faster at the operating range (n=100-10 000). Single shared baseline fetch replacing 3× `SELECT *` per cycle. 9 O(N×K) `logs.filter(l => l.user === user)` anti-patterns in detector loops collapsed to O(1) `byUser` Map lookups. 3 dead-code BLADE baselines (`failedAuthRate`, `errorRate`, `blockedRate`) wired with proper per-day/hour distributions instead of single-element arrays the z-score guard would always reject. ExQL: cached `ilike`/regex compilation on `Filter` (was rebuilt per row across million-row scans) — plus a follow-up correctness fix for field-vs-field comparisons. 7 `Math.min/max(...arr)` and `push(...arr)` spread sites switched to single-pass loops / `concat` — these stack-overflow at ~100 k elements which a busy SIEM hits routinely. N+1 seeder loops in deception engine, out-of-box rules, out-of-box playbooks, retention engine, and storage tiering engine collapsed to 2-query batch patterns (each was 2N round-trips at engine boot — on a 1000-tenant install, 2000 → 2). ~15 multi-pass `.filter(...).filter(...).reduce()` aggregations across `routes.ts`, `securityRoutes`, `socOperations`, `entityProfilingRoutes`, `emailService`, `soarEngine` collapsed to single-pass for-loops. 14 detection-engineering fields (`eventId`, `processName`, `commandLine`, `parentProcess`, `httpStatus`, `httpMethod`, `requestUrl`, `userAgent`, `fileName`, `filePath`, `targetUser`, `mitreTechniqueId`, `outcome`, `logonType`) now surfaced uniformly across all ~150 vendor parsers via a centralised post-parse extractor — correlation rules, BLADE, and ExQL can pivot on them without per-parser plumbing. Six vendor field-capture gaps closed (CrowdStrike `SHA256String` → `iocs[]`, Slack `_failed` actions → warn, Jira Cloud `remoteAddress` → `sourceIp`, OpenVPN distinctive on-wire syntax recognised, Zscaler ZIA uppercase NSS keys, Elastic ECS network flows). Smoke 13 632/13 632, parser-completeness 191/191, Microsoft 80/80, EDR mocks 116/116. See [CHANGELOG.md](CHANGELOG.md#210---2026-05-29) for the full list.
+
+---
+
+## Early changelog (v0.8 to v2.23.0)
+
+Kept by hand in the README until CHANGELOG.md took over; moved here unchanged. Several of the oldest entries exist nowhere else.
+
+### v2.23.0 (2026-07-04)
+
+**Endpoint-agent MITRE ATT&CK coverage map**
+- New `server/agentAttackCoverage.ts`: honest capability→technique map (credential-guard→T1003, process-exec→T1059/T1055, network-monitor→T1071, FIM/registry→T1547/T1543/T1546, rootcheck→T1014, threat-scan→T1027/T1105, container→T1610/T1611); response/posture/operational caps excluded
+- `GET /api/agents/attack-coverage`: a technique is covered iff an active agent reports the enabling capability or an enabled rule carries its MITRE id; per-tactic + overall rollups + remediation gaps; reuses the platform MITRE catalog
+- Fixed a route-shadowing bug (`/attack-coverage` was captured by `/api/agents/:id`); MITRE Coverage page gains a "Detection Rules"/"Endpoint Agent" view switcher with the agent heatmap + honest framing
+- No agent change; 46-check CI suite + live verification (capabilities + a rule lit up the expected techniques)
+
+### v2.22.0 (2026-07-04)
+
+**Credential-theft / memory-access detection — MITRE T1003 (agent 1.18.0)**
+- New `exsiem-credguard.js`: Windows LSASS access (Sysmon 10 dangerous GrantedAccess masks + 4656/4663 fallback, benign-accessor whitelist) → T1003.001; SAM/reg dumps + tool cmdlines → T1003.001/.002
+- Linux auditd `ptrace`/`process_vm_readv` (→ T1003.007) + `/etc/shadow` reads (→ T1003.008) via key `exsiem_cred` (coexists with fim/exec keys); `/proc/*/mem`, gcore, mimipenguin, LaZagne cmdline heuristics; macOS keychain/dscl heuristics
+- Each finding tagged with its T1003 sub-technique + fed through pre-detect; 24 built-in signatures extensible via config; rate-limited + deduped; off by default (`enableCredentialGuard`)
+- 110-check CI suite + live verification (real cmdline heuristics fired on proc-mem/shadow, silent on benign; Sysmon/auditd via fixtures)
+
+### v2.21.0 (2026-07-04)
+
+**Fleet health SLA + stale-agent detection + auto-quarantine (agent 1.17.0)**
+- Heartbeat stamps `lastHeartbeatAt` + derives healthy/degraded from cpu/ram/disk vs a per-tenant policy; a 60s sweep marks silent agents `stale`
+- Transition-debounced alerts through the normal pipeline (healthy→stale = high, →degraded = medium, recovery = info) — a dead agent alerts once, not every sweep
+- Optional auto-quarantine (default off) isolates a still-reachable tamper-flagged agent via active response; silent agents get detect+alert+status (can't command a dead agent — documented honestly)
+- New `agent_health_policies` table + agent health columns (`npm run db:push`); `GET /api/fleet/health` + policy routes + Fleet Health page; agent now reports cpu/ram/disk in heartbeat; 44-check CI suite + live verification
+
+### v2.20.0 (2026-07-04)
+
+**Process-exec telemetry + process-tree lineage (agent 1.16.0)**
+- New `exsiem-proctree.js`: process-execution stream with lineage — Linux auditd execve (reuses whodata's audit-tail/parse; coexists via key `exsiem_exec`) with a `/proc`-diff fallback; Windows Security 4688 + Sysmon 1; macOS `ps` diff
+- Each exec carries `{pid, ppid, user, exe, cmdline, cwd, comm, parentName, parentCmd}`; the pre-detect `process` target gains `ppid`/`parentName`/`exe`/`cwd` for lineage rules; matches ride the durable spool
+- Rate-limited (default 50/s) with dropped-count summary; off by default (`enableProcessExec`); banner shows the active source
+- 108-check CI suite + lineage cases in agent-predetect; verified live catching a real spawned `sleep 2` with parent=node via the `/proc` poller + fixture auditd/4688/Sysmon parsing
+
+### v2.19.0 (2026-07-04)
+
+**Cloud metadata / IMDS enrichment (agent 1.15.0)**
+- New `exsiem-cloudmeta.js`: detects AWS (IMDSv2→v1) / GCP / Azure, collects instance id, region, account/project, IAM role name, private IP; precedence AWS→GCP→Azure, cached + hourly refresh, fast-fail to null on non-cloud
+- Stamps `metadata.cloud` on every event + inventory + register/heartbeat (alerts become cloud-attributable); agents UI shows a cloud badge
+- Credential-safe: only the IAM role name is read (never the temporary keys), scrubbed agent-side + re-sanitized server-side; IMDSv1-enabled misconfig raises a cloud-posture finding
+- New nullable `agents.cloud_metadata` jsonb (`npm run db:push` on upgrade); 73-check CI suite + live fast-fail + fixture per-cloud verification
+
+### v2.18.0 (2026-07-04)
+
+**Agent edge log pipeline (agent 1.14.0)**
+- New `exsiem-logpipe.js`: ordered drop/sample/redact/enrich rules applied in `enqueue()` before events ship; deterministic hash-based sampling (not random); built-in redaction sets (email/ipv4/credit-card/jwt/aws-key/secret) + custom regex
+- Fail-open (a rule error passes the event through unchanged) and agent-own operational events always bypass; bounded (256-rule cap, per-event budget); off by default (`enableLogPipeline`, passthrough)
+- Server `log_pipeline_rules` table (priority-ordered) + machine pull + admin CRUD + Log Pipeline page; shared validator; `npm run db:push` on upgrade
+- 89-check CI coverage (`agent-logpipe` 55 + `log-pipeline-api` 34) + live verification (drop/sample/redact/enrich/fail-open/bypass)
+
+### v2.17.0 (2026-07-04)
+
+**Fleet-wide live-query broadcast**
+- `POST /api/agents/queries/broadcast` fans a read-only query out to all agents / a group / a selected set as individually-signed per-agent queries (agent unchanged); target resolution is tenant-scoped, capped at 1000, cross-tenant ids rejected
+- Aggregation endpoint returns a per-host result table + summary (answered/matched/pending/failed, total rows); batch rollup status computed on read from children; new admin-only Fleet Query page
+- New `agent_query_batches` table + `agent_queries.query_batch_id` (`npm run db:push` on upgrade); 39-check CI suite + live end-to-end verification across 15 agents
+
+### v2.16.0 (2026-07-04)
+
+**Container / Docker runtime monitoring (agent 1.13.0)**
+- New `exsiem-container.js`: detects docker/podman/nerdctl (daemon-alive probe), enumerates via `ps` + batched `inspect`, normalizes 14 container fields
+- Risk flags (once per container+risk): privileged/hostNet/hostPid/docker.sock-mount = error, root-user/dangerous-caps = warn; lifecycle started/stopped diff
+- Pre-detection engine gains a `container` target so admins write container rules (image regex, `privileged==true`, `mountsSock==true`); matches ride the durable spool
+- Off by default (`enableContainerMonitor`, min 30s); 61-check CI coverage (`agent-container` 48 + 13 predetect cases) + graceful-degradation + fixture verification
+
+### v2.15.0 (2026-07-03)
+
+**Certificate-pinned agent auth — mTLS defense-in-depth (agent 1.12.0)**
+- Optional client-cert pinning on top of Bearer: `authenticateAgent` requires a matching cert fingerprint (TLS peer cert or trusted proxy header) whenever an agent has a pinned certificate; backward compatible (Bearer-only agents unaffected)
+- Admin enroll/unpin routes + optional TOFU self-enroll; new `agents.auth_method` column (`npm run db:push` on upgrade); `exsiem-mtls.js` presents/generates a client cert via openssl, degrading to Bearer when absent
+- Fixed a bug found in live testing: enforcement had gated on a never-persisted `authMethod` field, so pinned agents weren't actually enforced — now keyed on the persisted fingerprint, with a regression test; verified live 8/8
+- 75-check CI coverage (`agent-mtls-api` 54 + `agent-mtls` 21). Honest scope: the TLS handshake itself is proxy/operator config, documented in agent/README.md
+
+### v2.14.0 (2026-07-03)
+
+**Live query — on-demand fleet interrogation (agent 1.11.0)**
+- New `exsiem-livequery.js`: 9 read-only allowlisted query types (processes, connections, listening_ports, users, installed_package, file, find_file, service_status, kernel_modules) answered by the collectors the agent already has
+- Signed + TTL-bounded like active response (`server/liveQuery.ts` mirrors `activeResponse.ts`); admin enqueue + history routes + two Bearer machine endpoints; new `agent_queries` table (`npm run db:push` on upgrade)
+- Read-only by design (fixed collector allowlist, no shell); server bounds results (5000 rows / 2 MiB), agent caps rows/time/hash-bytes/walk; Live Query dialog on the agents page
+- 77-check CI coverage (`agent-livequery` 36 + `live-query-api` 41) + live verification with real collectors
+
+### v2.13.0 (2026-07-03)
+
+**Agent self-protection / anti-tamper (agent 1.10.0)**
+- New `exsiem-selfprotect.js`: sha256-baselines the agent's own runtime modules (incl. itself) and reports HIGH-severity tamper on modify/add/remove
+- Config-tamper detection: flipping a monitor `enable*` flag true→false is an error, benign edits warn (before/after flag diff)
+- Records stop signals before flush (survives kill via spool) and catches `kill -9` via a missing clean-exit marker on next start; managed/systemd/upgrade restarts distinguished from suspicious kills
+- Self-upgrade handshake re-baselines silently so a legitimate signed upgrade never false-alarms; off by default (`enableSelfProtection`); 62-check CI suite + live verification. Tamper-evident, not tamper-proof (run under systemd)
+
+### v2.12.0 (2026-07-03)
+
+**Network connection monitoring + C2 detection (agent 1.9.0)**
+- New `exsiem-netmon.js`: enumerates established/listening connections (Linux `/proc/net` hex-parsed with pid/process resolved via socket inodes; Windows netstat/tasklist; macOS best-effort)
+- Reports new external outbound connections (baseline-diffed, internal ranges skipped by default) and flags C2 beaconing via inter-arrival cadence (regular = beacon, irregular/persistent = quiet)
+- Pre-detection engine gains a `connection` target so admins write connection rules (remoteIp/remotePort/proto/process/direction) in the existing UI; matches ride the durable spool
+- Off by default (`enableNetworkMonitor`, min 15s interval); 67-check CI suite + live verification (real connections enumerated with process names)
+
+### v2.11.0 (2026-07-03)
+
+**Fleet ergonomics (agent 1.8.0)**
+- Agent groups: a group config template deep-merges with per-agent overrides (objects merge, arrays replace, agent wins); machine config endpoint returns the resolved config + effective `configUpdatedAt = max(agent, group)`, so a group edit re-pulls every member; admin CRUD + Agent Groups page + per-agent group selector
+- Signed self-upgrade (off by default): server publishes `GET /api/agents/version` with per-file sha256 + HMAC signature; agent semver-compares, verifies every file (all-or-nothing), backs up to `.bak`, atomically swaps, and restarts (systemd or bare) with a fail-to-start rollback guard
+- Fleet UI: per-agent reported-vs-current version, "outdated" badges, fleet summary, auto-upgrade toggle (flip fleet-wide via a group template)
+- New `agent_groups` table (`npm run db:push` on upgrade); 128-check CI coverage + live verification (config merge + good/bad manifest swap)
+
+### v2.10.0 (2026-07-03)
+
+**Agent-side pre-detection (agent 1.7.0)**
+- Server-pushed local detection engine: JSON rules over processes (cmd/user) and log lines (line/source), conditions regex/contains/equals with any/all, optional thresholded sliding windows (e.g. 5 failed logins in 60s → one brute-force event), MITRE-tagged
+- Runs on the endpoint, so threats are flagged even when the server is unreachable; detections buffer in the durable spool and deliver on reconnect
+- Former 11 hardcoded process patterns become preserved MITRE-tagged defaults; server-pulled + inline rules add to them; on by default (`enableLocalDetection`)
+- New `agent_detection_rules` table (distinct from the server correlation engine) + admin CRUD + Agent Detection Rules page; 79-check CI coverage + live on-box verification
+
+### v2.9.0 (2026-07-03)
+
+**On-endpoint threat scanning (agent 1.6.0)**
+- FIM-flagged files scanned against known-bad hashes (MD5/SHA-1/SHA-256, lazy multi-algo) and a pure-JS YARA-subset engine (text/hex/regex strings; any/all/N-of-them/boolean conditions) — no external yara binary
+- Central `threat_rules` management (admin CRUD, per-tenant enable/disable) pulled over a Bearer machine endpoint and merged with inline config; new Threat Rules page
+- Off by default (`enableThreatScan`), piggybacks FIM add/modify (no extra walk), size cap + time budget + event cap; matches raise `source=threat-scan` malware events with who-data while preserving the FIM event
+- 82-check CI coverage + live on-box verification (hash + YARA both fired, size cap honored)
+
+### v2.8.0 (2026-07-03)
+
+**Application-dependency CVE scanning + Windows missing-update inventory (agent 1.5.0)**
+- Agent walks dependency lockfiles (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven — lockfiles only, no code execution, bounded walk + 5000-dep cap, prunes node_modules/vendor/.git) and reports `{name, version, ecosystem}` on inventory
+- Server `runDependencyScan` groups by ecosystem and reuses the OSV matcher; findings tagged `source=osv-dep` + `package_ecosystem`, reconcile namespaced by source so OS and app-dep scans never resolve each other
+- Windows: installed-KB + pending-update inventory surfaced as `source=windows-update` findings labeled "Missing security updates" (honest — OSV has no Windows-OS ecosystem)
+- Vulnerabilities page gains a source/ecosystem facet; `enableDepScan` off by default; 76-check CI suite + live 1,117-dep parse in 14ms
+
+### v2.7.0 (2026-07-03)
+
+**Active response (agent 1.4.0)**
+- Server-commanded agent actions: block_ip/unblock_ip, kill_process, disable_user, isolate_host/unisolate_host — per-OS (iptables/netsh, usermod/net user)
+- Signed action queue over the authenticated config channel with full audit trail (requester, reason, outcome); admin-gated; `enableActiveResponse` off by default
+- Guardrails: never kill pid 1 or the agent's own process, never block/isolate away the SIEM link, never disable root; failed commands report `failed` without crashing the poll loop
+- New `agent_actions` table (`npm run db:push` on upgrade); per-agent Response + History dialogs shown only when the agent reports the capability; 82-check CI coverage + live iptables verification
+
+### v2.6.0 (2026-07-02)
+
+**Agent hardening (agent 1.3.0)**
+- Durable on-disk log queue: bounded NDJSON spool with oldest-first eviction, at-least-once replay after reconnect, crash-safe shutdown persistence; `queueMaxDiskMb` local/remote config; 43-check CI suite + live crash/replay simulation
+- Rootkit & anomaly checks (`enableRootcheck`): hidden processes (/proc vs ps), kernel-hidden listening ports (/proc/net vs ss), new-SUID/SGID baseline audit with high-risk path escalation, sticky-bit + unowned-file spot checks; 83-check CI suite + live positive detection test
+- FIM who-data (`enableWhodata`, Linux/auditd): FIM change events carry who made the change (user via auid, pid, exe, comm, syscall) joined from auditd watch rules the agent adds and removes surgically (never flushes the ruleset); degrades honestly when auditd is absent
+- Windows registry FIM (`registryPaths`): poll-based value diffing of Run/RunOnce, Services, IFEO, and Winlogon persistence keys with per-key baselines; Run/IFEO/Winlogon changes are errors, Services warns; 146-check CI suite covering both features
+
+### v2.5.0 (2026-07-02)
+
+**CVE vulnerability detection (new)**
+- Agent package inventory correlated against OSV.dev (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS v3 scores, severity, fixed-in versions; matched by source package and full version including epoch, so findings name the source package (glibc, not libc6)
+- Automatic scan on every agent inventory push + per-asset on-demand rescan; active→resolved lifecycle when patched inventory arrives
+- New **Vulnerabilities** page: summary cards, severity/status/hostname filters, OSV + NVD links; "Scan for CVEs" on endpoint assets
+- New `vulnerability_findings` table (run `npm run db:push` on upgrade)
+
+**Parsers validated against real data**
+- 397 authentic vendor log lines across ~180 products: baseline 88% correct routing / 215 field gaps → **100% routing, 0 gaps**
+- 15 parsers added, 34 extended, 24 misroutes fixed, ~150 field-extraction bugs fixed
+- Corpus is a permanent CI gate (`tests/parser-corpus.test.ts`)
+
+**Docs** — native endpoint agent API reference, Vulnerabilities/Agents feature rows, versioning made consistent
+
+_(v2.4.0 — full security scan with authorization fixes, accessibility pass: see [CHANGELOG.md](CHANGELOG.md#240---2026-06-27).)_
+
+### v2.3.0 (2026-06-25)
+
+**System Health & maintenance alerting (new)**
+- New **System Health** page (`/system-health`, admin) — view/acknowledge/mute maintenance alerts, run probes on demand, and manage the TLS certificate in one place
+- Maintenance engine with **9 health probes** (database, ClickHouse, disk, ingestion stall, AI model failures, DB connection pool, backups, license expiry, TLS-cert expiry) that alert operators on **state transitions** (open / escalate / recover) via email **and** notification channels (Slack/Teams/webhook), never per-cycle
+- Per-check enable/disable; alerts target operators (superadmin/admin), not customer tenants; every probe fails open
+
+**Easy TLS certificates**
+- Paste → **validate** (confirms key matches cert, shows subject/SANs/expiry) → **install** (writes nginx cert paths, backs up old, reloads nginx) from System Health — no SSH / nginx editing
+- `install.sh --enable-cert-ui` drops a tightly-scoped sudoers helper (one fixed root command, no wildcards) so **Install** is one click; otherwise it returns a single copy-paste command. `uninstall.sh` removes both.
+
+**AI cost controls & operations**
+- **Monthly AI token budget** per tenant — AI pauses (falls back to rules) when the cap is hit; **email + notification-channel alerts at 80 % and 100 %**
+- **Per-task connection Test** button (runs the real task→model routing); **AI Models** test now actually contacts local runtimes (Ollama/vLLM/llamafile) instead of faking success
+- Per-task **ⓘ help** (hover tooltip + details popup) explaining what each AI task controls and its phase
+
+**AI pipeline**
+- BLADE/UEBA now **auto-triages** high/critical anomalies with the LLM on detection, **creates offenses** (not just alerts) with AI incident **narratives**
+- Threat-hunt AI analysis routed through the model-phasing layer (was hardcoded to a cloud model + env keys)
+- New `POST /api/logs/identify` (Phase-1 format/vendor identification)
+
+**Custom dashboards**
+- AI-generated dashboards now **persist their widgets** (were silently dropped) and **every widget type renders real data** (added 7 previously-placeholder renderers)
+- Dashboard **refresh button + auto-refresh** (auto-starts after creation) and a "click Refresh" prompt
+
+**UI fixes**
+- Toast notifications no longer render with a transparent background or a hidden/undismissable close button; fixed two transparent recharts tooltips
+- Installer test suite: shellcheck-clean `install.sh`, corrected a stale `limits.conf` backup check
+
+### v2.2.0 (2026-06-24)
+
+_Consolidated from commit history between v1.3.0 and v2.3.0 (intermediate versions were not separately tagged)._
+
+**Multi-tenant & onboarding**
+- Canonical **default tenant** so a fresh superadmin sees all data out of the box; superadmin resolves to a concrete tenant on every page; **tenant switcher** (own / specific / all tenants)
+- Bootstrap superadmin now joins the default tenant (fixes an empty `/api/users`); seed default **RBAC roles** for the default tenant
+- Demo seed populates security/auth, source-health, assets, attack-chains, cases and hunts modules; fixed Fleet 500s
+
+**Detection & correlation**
+- Seed the **full rule library per tenant** + fix correlation worker-pool exhaustion; default gate rule (VMware = authentication-only)
+- Correlation rules: server-side **pagination + search** (was capped at 50)
+- Agent management adds **OpenTelemetry** as an agent type; removed the legacy SOC View page
+
+**BLADE / ingestion**
+- Fixed BLADE profile bloat + broken anomaly dedup; added on-demand BLADE/UEBA analysis (`POST /api/ueba/analyze`)
+- Fixed remote log ingestion (agent-key / API-key auth without a session); route untenanted syslog to the default tenant
+- Hardened log-ingest endpoints with per-request entry caps (DoS bound)
+
+**Installer & audit findings**
+- Installer discovers the real PostgreSQL port and gives actionable schema-init failures; port 80/443 preflight + dpkg recovery; `validate-install` scans the real log source
+- `uninstall.sh` guards against dropping system DB roles/databases; errorSanitizer preserves intentional 5xx messages
+
+**Routes, navigation & UI**
+- Route cleanup: surfaced stranded admin / orphaned / URL-only pages in nav, dropped 11 dead aliases; added a **route-manifest check** in CI; Mobile App + SOAR Playbooks nav entries
+- Fixed object-storage 503 leak, attack-chains crash, and a Zero-Trust assessment that could stall the UI under volume; replaced faked dashboard stats with real data
+- Fixed transparent cards/popovers/tooltips (wrapped theme colors in `hsl()`)
+- Added crash/perf/soak test harnesses (detail-view, per-page latency, leak detection)
+
+### v1.3.0 (2026-06-14)
+
+**Security hardening**
+- **RBAC fail-safe**: Unknown/missing roles now default to `viewer` (minimum privilege) instead of `analyst` — prevents privilege escalation on invalid session data
+- **TOTP replay prevention**: TOTP codes are now tracked in a per-user in-memory cache for 90 seconds — a captured code cannot be replayed within the same validity window; applies to login, MFA enable, and MFA disable flows
+- **SSRF guards**: Added SSRF validation to `federatedSearch.ts` ping and search fan-out paths; SOAR `api_call` and webhook URLs were already guarded
+- **Mass-assignment fix**: PATCH `/entity-profiling-configs/:id` now uses an explicit field whitelist instead of spreading `req.body` directly into the DB update
+
+**Data integrity fixes**
+- **Dual-write loss (Critical)**: `batchLogWriter.ts` — when ClickHouse succeeds but PostgreSQL metadata fails, the batch is now requeued with `_pgOnly: true` so metadata is never silently lost
+- **Cold storage compression (Critical)**: NDJSON files exported to cold tier were written uncompressed to `.ndjson.gz` keys, causing decompression failures on retrieval; now correctly gzip-compressed
+- **Cold→frozen migration (Critical)**: When using a single bucket for both cold and frozen tiers, the object key was being renamed in the DB without moving the file; objects are now only relabeled in-place
+- **S3/GCS/MinIO writes (Critical)**: `storageTieringEngine` was calling the wrong method for remote bucket writes, silently falling back to local storage and then deleting the source rows; now uses `putRawObject()`
+- **Attack-path orphans**: `causalityEngine.ts` — attack path INSERT is now inside the same transaction as nodes/edges; previously a node/edge failure left an orphan path row
+- **Alert number race**: Removed non-atomic `getNextAlertNumber()` (SELECT max()+1); `alertNumber` is a PostgreSQL `serial` column and is assigned atomically
+
+**Concurrency fixes**
+- **SOAR concurrent limit**: Per-playbook concurrent execution limit check (COUNT) + INSERT now happen inside a single advisory-locked transaction, eliminating the TOCTOU race
+- **SOAR dedup**: Advisory lock now covers row insertion so the dedup guarantee holds across commit
+- **SOAR cooldown**: Cooldown re-read from DB inside the advisory transaction; burst triggers can no longer all pass a stale cached `lastExecutedAt`
+- **UEBA dedup**: Anomaly SELECT-check + INSERT now under per-tenant advisory lock to prevent concurrent workers from both seeing empty dupSet
+- **UEBA risk score**: Risk score updates now use `SET risk_score = LEAST(100, COALESCE(risk_score,0)+delta)` SQL expression — eliminates non-atomic read-modify-write loss under concurrency
+
+**Scheduling fixes**
+- **Saved search cron**: Parser now handles daily (`0 H * * *`) and weekly (`0 H * * D`) patterns; previously only `*/N` and hourly were recognized
+- **Scheduler overlap**: `savedSearches.ts` and `storageTieringEngine.ts` schedulers now use in-flight guards to prevent concurrent cycle overlap
+- **Report scheduler stub**: Scheduled and on-demand reports now actually invoke `generateReport()` — the scheduler was previously a no-op that only updated `last_run_at`
+
+**Performance (N+1 elimination)**
+- `retentionEngine.ts`: Pre-fetch all tenant policies in one `inArray` query
+- `ollamaDiscovery.ts`: Batch-check existing models with `inArray` before inserting
+- `artifactLifecycle.ts`: Parallel batch-update offense links via `Promise.all`
+- `routes/productionSiem.ts`: MITRE technique queries now select only required columns with `LIMIT 5000`
+
+**Other fixes**
+- `netflowCollector.ts`: Flows received before tenant ID resolves are now dropped rather than written with `tenant_id=null`
+- `index.ts`: Added `wsManager.shutdown()` and `stopIngestForwarder()` to graceful shutdown
+- `logGate.ts`: Added hard-eviction to dedup LRU map when TTL sweep doesn't free enough entries
+
+### v1.2.0 (2026-05-22)
+
+**Installer hardening — Ubuntu 24.04 production-ready**
+- **INST-001 (Critical)**: `log()` helper now defined before first use — raw installer no longer exits 127 on Ubuntu 24.04
+- **INST-002**: TimescaleDB package version is auto-detected from the running PostgreSQL major version (`timescaledb-2-postgresql-{N}`) instead of being hardcoded to `-16`
+- **INST-003**: Database credential smoke test after `setup_database()` — auto-repairs missing `GRANT` privileges and retries before writing `.env`
+- **Hostname resolution**: `_ensure_hostname_resolves()` adds the server hostname to `/etc/hosts` early in startup, eliminating `sudo: unable to resolve host` noise
+- **Nginx verification**: Post-config curl retry loop (5 attempts, 2s sleep) confirms port 80 is responding; prints a clear warning with diagnostic command if not
+- **Better install summary**: Final banner prints both loopback (`127.0.0.1:5000`) and network IP; live backend curl health-check confirms the app is up before the installer exits
+
+**Server reliability fixes**
+- **DDL race condition (High)**: `scheduled_reports`, `data_export_webhooks`, and `threat_hunts` tables were being created by all 6 cluster workers simultaneously on startup, causing PostgreSQL DDL lock conflicts. All three `CREATE TABLE IF NOT EXISTS` calls are now gated behind `workerId() <= 1` (runs on first worker or single-process mode only)
+- **Duplicate scheduler init**: `initReportScheduler()` was called both from `routes.ts` (all workers) and `index.ts` (worker 1 only). Removed the unguarded duplicate; worker-1-only call remains
+- **Health endpoint liveness vs. readiness (High)**: `/api/health` previously returned `status: healthy` even when feature modules failed to initialize. The response now includes a `modules` object — `reportScheduler`, `dataExport`, and `threatHunting` each show `"ready"` or `"degraded"` based on whether their backing tables are present
+
+**UI fix**
+- **UI-001**: Authenticated users navigating to `/login` now redirect immediately to `/` instead of rendering a 404 "Page Not Found" screen
+
+### v1.1.0 (2026-05-21)
+
+**SOAR Visual Canvas (Tier 1)**
+- Drag-and-drop playbook builder powered by @xyflow/react — four custom node types: Trigger (cyan), Action (blue), Condition (diamond/amber), End (emerald)
+- Auto-layout with `buildPlaybookGraph()` converter; properties panel on node click; List ↔ Visual mode toggle
+
+**Auto Case Management (Tier 2)**
+- `autoCreateCaseForOffense()` — idempotent auto-case creation on high/critical offense creation or severity escalation, called from every automated offense creator (correlation pipeline, alert stitching, UEBA/BLADE, AI batch) as well as manual escalation
+- SLA wired automatically: critical → P1 due in 4h, high → P2 due in 24h; duplicate check prevents double-creation
+- Case ↔ SOAR linkage: playbook executions carry a `case_id` (resolved from the trigger entity at every insert point, alert → offense → case included), terminal outcomes are written to the case timeline as engine-only `playbook_run` activities, `GET /api/cases/:id/soar` lists a case's runs, and a `create_case` SOAR action opens the case from inside a playbook
+
+**MSSP Co-Branding (Tier 2)**
+- Per-tenant logo, name, primary/accent CSS variables, and custom CSS applied at runtime via `/api/branding`
+- `/branding` settings page with live preview panel; Paintbrush nav entry for admins
+- The **"Powered by ExSIEM"** mark is not removable: it is rendered in the sidebar for every role, branded or not, and the browser checks it is really visible whenever the tenant CSS, the route, the window or the sidebar changes — CSS that hides it is removed. `POST /api/branding` refuses CSS that names the mark with a 400
+
+**Asset Risk Scoring Engine (Tier 2)**
+- Formula: `criticalityWeight × alertScore × exposureMultiplier`, normalized 0–100
+- Public IPs get 2× exposure multiplier; scores refresh every 15 minutes; `GET /api/assets/risk-summary` returns top-10 highest-risk assets
+
+**ExQL True LRU Cache (Tier 3)**
+- Parse cache upgraded from FIFO to true LRU using Map delete-and-reinsert on hit; 26× speedup confirmed on cache hits
+
+**Bug fixes**
+- `incidentNarrativeEngine`: Drizzle ORM column reference in raw SQL template fixed (`offense_notes.tags` not `${offenseNotes.tags}`)
+- `edrCollectors`: All 7 pollers returned stale cursor on empty result → infinite re-poll; fixed to advance cursor to `NOW()`
+- `timescaledbSetup`: `INTERVAL ${days}` → `INTERVAL '${days} days'` (PostgreSQL syntax error)
+- `routes.ts`: Added missing `GET /api/edr-collectors/:id` route (SPA catch-all was returning HTML instead of JSON)
+
+### v0.9.0 (2026-05-14)
+
+**ExQL v3.3 — 50 virtual sources, 30+ shortcuts, full English natural language queries**
+- **50 virtual sources**: type the attack type or platform name directly — `ssh`, `rdp`, `smb`, `ldap`, `kerberos`, `aws`, `azure`, `gcp`, `o365`, `powershell`, `registry`, `wmi`, `scheduled_tasks`, `tor`, `honeypot`, `bruteforce`, `lateral`, `exfil`, `c2`, `ransomware`, `exploit`, `scanning`, `blocked`, `failed`, `privileged`, `admin`, `compliance`, `mobile`, `ot`, `devops`, `chat`, `backup`, `supply_chain`, and more
+- **30+ field shortcuts**: `host:` `src:` `dst:` `hash:` `file:` `cmd:` `url:` `status:` `method:` `cve:` `family:` `verdict:` `agent:` `sensor:` `tactic:` `technique:` `mitre:` `alert:` `offense:` `bytes:` `since:` `before:`
+- **Standalone severity/action shortcuts**: `high:` `med:` `low:` `crit:` `warn:` `error:` `blocked:` `failed:` `allowed:` `denied:` `success:` — no value needed
+- **Full expression evaluator**: `eval` pipe now supports `if()`, `case()`, `cidrmatch()`, math, string ops, `age_minutes()`, `strftime()`, multi-value functions and 80+ built-in functions
+- **6 new pipes**: `transaction` (session grouping), `sequence` (ordered event patterns), `makeresults` (test data), `multisort` (multi-field sort), `multistats` (multiple aggregates × multiple group keys), `join`
+- **No schema knowledge needed**: queries read like plain English — `lateral user:admin last 7d | count by sourceIp | head 10`
+
+**ExQL v3.2 — expression evaluator and session analytics**
+- Full recursive-descent expression parser wired into `eval` pipe
+- `transaction by field maxspan=5m` — group events into sessions with duration/count
+- `sequence [field=value] [field2=val2]` — find ordered multi-step attack patterns
+- `multistats count, avg(threatScore) by source, category` — multi-dimensional aggregation
+
+**ExQL v3.1 — 26 virtual sources and 19 new pipes**
+- Virtual sources for WAF, DLP, vuln scanners, containers, Windows/Sysmon, Linux, NetFlow, IAM, audit, CDN, API gateway, OSQuery
+- Pipes: `streamstats`, `eventstats`, `mvexpand`, `rex`, `delta`, `accum`, `addtotals`, `transpose`, `ioclookup`, `bin`, `replace`, `coalesce`, `concatv`, `split`, `urldecode`, `base64decode`, `len`, `risk`, `lookup`
+- 185 example queries across 36 categories
+
+### v0.8.4 (2026-05-10)
+
+**ExQL v2.0 — comprehensive query language expansion**
+- **5 new queryable sources**: `assets`/`network`, `rules`/`correlations`, `users`, `playbooks`, `agents` — all with tenant isolation and field whitelisting
+- **9 new shortcuts**: `cve:CVE-2024-XXX`, `proto:tcp`, `severity:critical`, `category:malware`, `action:block`, `app:nginx`, `net:10.0.0.0/24` (CIDR), `today`, `yesterday`, `this week`, `this month`
+- **10 new pipe commands**: `rare N field` (least-frequent), `sample N` (random), `timechart span=1h count`, `fillnull value=X`, `fields - f1 f2` (exclude), `limit N` (alias for head), `extract "regex" from field as name`, `format json|csv`, `rare` aggregation in all sources
+- **44 example queries** organized into 8 categories (Threat Hunting, Incident Response, User Behavior, Network Analysis, Detection Engineering, IOC/Threat Intel, Infrastructure, Compliance)
+- **Security hardening**: users source never returns `passwordHash`, `mfaSecret`, `backupCodes`; agents source never returns `apiKey` or `apiKeyHash`
+
+**ExQL Explorer UI — complete redesign**
+- Dark navy design language matching the rest of the platform
+- Query template library organized by category with icons, click-to-load, copy button
+- Row click → expand full JSON record with copy-to-clipboard
+- CSV and JSON export buttons
+- Aggregation results: color-coded multi-bar charts with percentage labels
+- Query history: 30 entries, re-run or load without running, clear all
+- Improved result table: severity/status cells auto-badged, overflow count, "showing N of total" footer
+
+**Role-Based Access Control (RBAC)**
+- Four-tier role hierarchy: `analyst < content_developer < admin < superadmin`
+- Backend: `requireAdmin` and `requireContentDev` middleware in `server/rbac.ts` — 15+ endpoints guarded
+- Frontend: `RoleGuard` component, `AdminOnly`/`ContentDevOnly` convenience wrappers, `useRole` hook
+- Role-filtered sidebar: `PLATFORM` section hidden from analysts and content developers
+- Role chip in sidebar: color-coded badge (Analyst=blue, Content Dev=violet, Admin=amber, Super Admin=red)
+- 9 admin-only pages with full-page "Access Restricted" UI: integrations, storage, backup, billing, audit logs, tenants, roles, users
+- 3 content-dev pages guarded: correlation rules, SOAR playbooks, AI harness
+- Analysts can upload evidence/screenshots to offense notes and cases (file upload correctly open to all authenticated users)
+
+### v0.8.3 (2026-05-11)
+
+**Installer improvements**
+- **Data-safe reinstall**: Running `install.sh` on an existing installation now preserves the database and all data — the old behavior dropped and recreated the database on every reinstall
+- **Secret preservation**: `SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, and `EXSIEM_INSTALL_ID` are preserved from the existing `.env` on reinstall — changing these values previously made all encrypted data unreadable
+- **`--offline` flag**: Disables all outbound phone-home for air-gapped / no-internet environments; sets `EXSIEM_OFFLINE=true` in `.env`
+- **Stable install UUID**: `EXSIEM_INSTALL_ID` is generated once at install time and preserved on every subsequent update
+- **`--help` updated**: All flags documented in help output
+
+**Uninstaller improvements**
+- **Old-version compatibility**: Uninstall is now tested against both current and older ExSIEM deployments
+- **Safe sysctl.conf cleanup**: Replaced open-ended `sed` range delete with per-key deletion — no risk of removing unrelated kernel parameters
+- **Node.js full cleanup**: Removes `/opt/node22`, `/opt/node20`, `/opt/node18`, `/opt/nodejs` directories and `/usr/local/bin/{node,npm,npx}` symlinks
+- **PostgreSQL version detection**: Uses `dpkg -l` to find installed `postgresql-NN` packages and removes them all (not just `postgresql`)
+- **Broader process cleanup**: Kills processes by service user and multiple path patterns — catches old versions that ran from different directories
+- **limits.conf backward compat**: Removes entries written by both current and older installer formats
+- **init.d cleanup**: Removes SysV init.d scripts and rc*.d symlinks for systems that used the legacy init system
+
+**Registration / Support (RHEL-style phone-home)**
+- New **Support page** at `/support` — shows installation ID, registration status, and support tier
+- Optional registration sends a JSON payload to `EXSIEM_REGISTRATION_URL` (configurable webhook) when an admin registers — software works 100% without this
+- `companyName` field added to user registration
+- `GET /api/support/status` and `POST /api/support/register` API endpoints
+- Pending pings are stored in the database and retried on next server start (handles offline-at-registration scenarios)
+- Support card added to the Home dashboard
+
+### v0.8.2 (2026-05-07)
+- **Security**: Fixed CSS class injection in email templates — severity now validated against whitelist before use in HTML class attributes
+- **Security**: Fixed `getOffensesByThreatId` missing tenant isolation — cross-tenant offense queries no longer possible
+- **Security**: Enhanced SSRF protection — decimal/hex/octal IP notation, IPv6 ULA, link-local, and carrier-grade NAT ranges now blocked in webhook targets
+- **Reliability**: Added UEBA anomaly deduplication — same anomaly type for same entity no longer inserted multiple times per analysis cycle
+- **Reliability**: Fixed SOAR `create_ticket` leaving unresolved `{{placeholder}}` tokens in offense titles
+- **Performance**: Replaced N+1 `linkLogToOffense` loop with single batch insert
+- **Feature**: Added `email` channel handler to realtime pipeline notification dispatch — alerts now route to configured email channels
+- **Feature**: Added `linkLogsToOffense` batch method to storage layer
+- **Bug**: Fixed API key validation not checking `isActive` and `expiresAt` — revoked/expired keys no longer accepted
+- **Bug**: Fixed notification payload missing `message` field — all integrations (Slack, Discord, Teams, etc.) were silently failing
+- **Bug**: Fixed HIBP dark web monitor circuit breaker — 5 consecutive failures now pause scanning for 30 minutes
+- **Bug**: Fixed syslog drop stats not being counted — `syslogDropStats` now tracks oversized, lookup-failed, and batch-dropped messages
+- **Bug**: Fixed multi-chunk batch log INSERT not wrapped in transaction — partial commits on failure no longer possible
+- **Bug**: Fixed entity profile race condition — `onConflictDoUpdate` now used instead of check-then-insert
+- **Bug**: Fixed plaintext email storage in credential breach records — only SHA-256 hash stored now (GDPR)
+- **UI**: Fixed custom dashboard widget `dataSource` name mismatch (underscores vs hyphens) — all widgets now load correctly
+- **UI**: Fixed threat heatmap always showing empty — real DB aggregation query now supplies data
+- **UI**: Fixed SOC dashboard wrong health endpoint — `/api/source-health` used instead of non-existent `/api/log-sources/health`
+- **UI**: Fixed billing dashboard hardcoded mock data — real API called for invoices and usage

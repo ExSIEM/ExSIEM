@@ -193,7 +193,7 @@ for (const path of ["/api/system/version", "/api/system/update-status"]) {
 // ───────────────────────────────────────────────────────────────────────────
 console.log("\n── 5. The front door says the same thing ──");
 {
-  const readme = read("README.md");
+  const readme = (read("README.md") + "\n" + read("docs/API_QUICK_REFERENCE.md"));
   ok(/\| `GET` \| `\/api\/system\/update\/history` \| Superadmin \|/.test(readme), "README lists update/history as Superadmin");
   ok(/\| `GET` \| `\/api\/system\/update\/stream` \| Superadmin \|/.test(readme), "README lists update/stream as Superadmin");
   ok(/`\/api\/cluster\/status`[^\n]*superadmin/.test(readme), "README says /api/cluster/status is superadmin");

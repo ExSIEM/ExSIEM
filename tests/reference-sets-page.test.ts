@@ -147,7 +147,7 @@ console.log("\n4. Rule builder: a picker of the tenant's sets, not a free-text s
 
 console.log("\n5. Docs and CI");
 {
-  const readme = read("README.md");
+  const readme = (read("README.md") + "\n" + read("docs/API_QUICK_REFERENCE.md"));
   ok(/named\n\*\*reference sets\*\* \(allow\/deny\/watch lists\) that correlation rules test with\n`in_referenceset` \/ `not_in_referenceset`, ExQL queries with the same operators/.test(readme),
     "README's detection paragraph says reference sets are usable from rules and ExQL…");
   ok(/and a \*\*Reference Sets\*\* page\nmaintains/.test(readme), "…and from the Reference Sets page");

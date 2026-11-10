@@ -15,6 +15,8 @@ Choose the tier that matches your expected ingestion volume. All tiers require a
 
 ### Quick Reference
 
+> **Design targets, not measurements.** The EPS figure against each tier above the smallest is what the architecture is sized for; no published run has measured 100K, 500K or 1M EPS. The largest measured figures are 7,363 events/s on a 4-vCPU node sharing its box with PostgreSQL and 19,025 events/s on a dedicated 4-vCPU VM — see [BENCHMARKS.md](../BENCHMARKS.md), and [WHAT-TO-PROMISE.md](WHAT-TO-PROMISE.md) before quoting any number for hardware that has not been benchmarked.
+
 | Tier | Tenants | Peak EPS | CPU | RAM | Storage | Network | GPU |
 |---|---|---|---|---|---|---|---|
 | Dev / Demo | 1 | ~1,000 | 2 cores | 4 GB | 20 GB SSD | any | not needed |

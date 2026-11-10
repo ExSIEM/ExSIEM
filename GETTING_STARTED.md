@@ -400,7 +400,7 @@ Without AI, all detection (correlation rules, BLADE, MITRE matching) still works
 
 ## Using ExQL (Log Search)
 
-ExQL is ExSIEM's Splunk-style search language.
+ExQL is ExSIEM's pipe-based search language.
 
 ```
 # All errors in the last hour

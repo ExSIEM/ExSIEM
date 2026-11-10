@@ -1,12 +1,14 @@
 # ExSIEM — Open-Source Enterprise SIEM Platform
 
-ExSIEM is a production-ready, multi-tenant Security Information and Event Management (SIEM) platform designed for Managed Security Service Providers (MSSPs) and enterprise security teams. It is fully self-hostable, requires no cloud dependencies, and is designed from the ground up to handle **500K+ events per second** on CPU or GPU hardware.
+ExSIEM is a production-ready, multi-tenant Security Information and Event Management (SIEM) platform designed for Managed Security Service Providers (MSSPs) and enterprise security teams. It is fully self-hostable, requires no cloud dependencies, and is designed around a batched ingest path with a 500K events-per-second design target (measured throughput, with the hardware named, is in [BENCHMARKS.md](../BENCHMARKS.md)).
 
 ---
 
 ## Hardware Requirements
 
 Choose the tier that matches your expected peak ingestion volume.
+
+> **Design targets, not measurements.** The EPS figure against each tier above the smallest is what the architecture is sized for; no published run has measured 100K, 500K or 1M EPS. The largest measured figures are 7,363 events/s on a 4-vCPU node sharing its box with PostgreSQL and 19,025 events/s on a dedicated 4-vCPU VM — see [BENCHMARKS.md](../BENCHMARKS.md), and [WHAT-TO-PROMISE.md](WHAT-TO-PROMISE.md) before quoting any number for hardware that has not been benchmarked.
 
 | Tier | Tenants | Peak EPS | CPU | RAM | Storage | Network | GPU |
 |---|---|---|---|---|---|---|---|
@@ -48,7 +50,7 @@ See [DEPLOYMENT.md](DEPLOYMENT.md) for full hardware specifications including di
 
 | Feature | Detail |
 |---|---|
-| **500K+ EPS throughput** | Ring-buffer batch writer — single bulk INSERT per 10–100 ms vs individual row inserts |
+| **Batched ingest (500K EPS design target)** | Ring-buffer batch writer — single bulk INSERT per 10–100 ms vs individual row inserts |
 | **CPU & GPU AI analysis** | Routes analysis to Ollama/vLLM GPU models; falls back to CPU or rule-based |
 | **Multi-protocol ingestion** | Syslog UDP/TCP (RFC 3164 + RFC 5424), HTTP (JSON/NDJSON/plain), file upload |
 | **Multi-tenant isolation** | Every query, API call, and WebSocket message is tenant-scoped |
@@ -107,7 +109,7 @@ The key design decision for 500K+ EPS performance is the **Batch Log Writer** (`
 
 - Instead of one `INSERT` per log entry (which would generate 500,000 SQL round-trips/second), logs are accumulated in-memory in four priority lanes.
 - Each lane flushes on a timer **and** when it reaches 50% capacity, using a single `INSERT ... VALUES (...)` statement that writes thousands of rows at once.
-- PostgreSQL handles bulk inserts at 500K–1M+ rows/second on commodity hardware.
+- Bulk inserts are what make high ingest rates reachable at all; the rate a given box actually sustains is in [BENCHMARKS.md](../BENCHMARKS.md) (500K EPS is the design target and has not been measured).
 - The connection pool is tuned to 50 connections by default (configurable via `DB_POOL_MAX`).
 
 ### AI Analysis Sampling

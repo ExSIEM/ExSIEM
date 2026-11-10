@@ -118,7 +118,7 @@ async function main(): Promise<void> {
   const mobile = read("server/mobileRoutes.ts");
   ok(/pushDelivery: 'apns-not-configured'/.test(mobile) && /pushDelivery: 'fcm-not-implemented'/.test(mobile) && !/'Device registered for push notifications'/.test(mobile),
     "/api/mobile/device-register says whether the token will be paged (APNs with a key; stored only without one, and for Android)");
-  ok(/device-register[^\n]*"deviceToken"[^\n]*Web Push/.test(read("README.md")), "…and the README's row names the real field and says the same");
+  ok(/device-register[^\n]*"deviceToken"[^\n]*Web Push/.test((read("README.md") + "\n" + read("docs/API_QUICK_REFERENCE.md"))), "…and the README's row names the real field and says the same");
 
   console.log("\n── 5. the keys outlive a restart ──");
   const sh = read("install.sh");

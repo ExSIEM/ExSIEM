@@ -2,11 +2,12 @@
 
 The curated reference for the ExSIEM REST API: platform conventions, authentication, and the endpoints you will use day-to-day, with request/response examples taken from the implementation.
 
-Three API documents ship with ExSIEM — use the right one for the job:
+Four API documents ship with ExSIEM — use the right one for the job:
 
 | Document | Use it for |
 |---|---|
 | **API.md** (this file) | Conventions, auth, and worked examples for every major API domain |
+| [API_QUICK_REFERENCE.md](API_QUICK_REFERENCE.md) | Endpoint tables by domain, one line per endpoint — the fastest way to find a route |
 | [API_DOCUMENTATION.md](API_DOCUMENTATION.md) | Auto-generated exhaustive index of **every** endpoint the server serves (1,072 at v2.868.0), grouped by path prefix |
 | [openapi-spec.yaml](openapi-spec.yaml) | Machine-readable OpenAPI 3.0 spec (import into Postman, Insomnia, code generators) |
 
