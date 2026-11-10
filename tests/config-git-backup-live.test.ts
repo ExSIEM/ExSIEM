@@ -88,9 +88,10 @@ try {
   // The settings rows are written directly for the local remote: the public
   // save path (correctly) accepts only https, which a test cannot serve.
   const TOKEN = `tok-${tag}`;
-  const { encryptField } = await import("../server/security");
+  const { encryptField, fieldContext } = await import("../server/security");
+  const bound = (tenant: string, value: string) => encryptField(value, fieldContext("config_git_backups", "auth_token", tenant));
   await db.execute(sql`INSERT INTO config_git_backups (tenant_id, remote_url, branch, path_prefix, auth_username, auth_token, schedule)
-    VALUES (${A}, ${remote}, 'main', ${"exsiem-config/alpha"}, 'probe', ${encryptField(TOKEN)}, 'daily')`);
+    VALUES (${A}, ${remote}, 'main', ${"exsiem-config/alpha"}, 'probe', ${bound(A, TOKEN)}, 'daily')`);
   {
     const s = await m.getConfigGitSettings(A);
     const raw = rows(await db.execute(sql`SELECT auth_token FROM config_git_backups WHERE tenant_id = ${A}`))[0].auth_token as string;
@@ -172,6 +173,26 @@ try {
       runs.map((r) => r.status).join(","));
     check("the history is the tenant's own", (await m.listConfigGitRuns(B, 50)).length === 0);
     check("a tenant with no repository configured is told so", (await m.runConfigGitBackup(B, "manual", "probe")).status === "not_configured");
+  }
+
+  console.log("\n── the token belongs to its row ──");
+  {
+    await db.execute(sql`UPDATE config_git_backups SET remote_url = ${remote} WHERE tenant_id = ${A}`);
+    check("with its own token the run works again", (await m.runConfigGitBackup(A, "manual", "probe")).status !== "failed");
+    // Someone who can write the table copies in a token that was encrypted for
+    // another tenant, then one encrypted for no row in particular.
+    await db.execute(sql`UPDATE config_git_backups SET auth_token = ${bound(B, "token-of-tenant-beta")} WHERE tenant_id = ${A}`);
+    const foreign = await m.runConfigGitBackup(A, "manual", "probe");
+    check("a token encrypted for another tenant's row does not decrypt in this one", foreign.status === "failed" && /access token cannot be read/.test(foreign.error ?? ""), String(foreign.error));
+    await db.execute(sql`UPDATE config_git_backups SET auth_token = ${encryptField("an-unbound-token")} WHERE tenant_id = ${A}`);
+    const unbound = await m.runConfigGitBackup(A, "manual", "probe");
+    check("an unbound ciphertext planted in the column is refused, not used", unbound.status === "failed" && /access token cannot be read/.test(unbound.error ?? ""), String(unbound.error));
+    // Test connection reads the token before it dials, so an https URL is safe
+    // here: the unreadable token is reported and nothing is contacted.
+    await db.execute(sql`UPDATE config_git_backups SET remote_url = 'https://github.com/exsiem-probe/does-not-exist.git' WHERE tenant_id = ${A}`);
+    const probe = await m.testConfigGitRemote(A);
+    check("…and Test connection reports it instead of failing the request", probe.ok === false && /access token cannot be read/.test(probe.error ?? ""), JSON.stringify(probe));
+    await db.execute(sql`UPDATE config_git_backups SET auth_token = ${bound(A, TOKEN)}, remote_url = ${remote} WHERE tenant_id = ${A}`);
   }
 
   console.log("\n── the live schema ──");

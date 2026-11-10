@@ -21,7 +21,7 @@ cases, alerts and users; this one holds what your team *wrote*, in a form you ca
 | Branch | Created by the first backup if it does not exist. History is never rewritten — there is no force push. |
 | Folder in the repository | Everything inside it is replaced on each backup; everything outside it is left alone. Give each tenant its own folder (`exsiem-config/acme`) if several share a repository. |
 | Username | Most servers accept any name alongside a token. |
-| Access token | Stored encrypted with `FIELD_ENCRYPTION_KEY`, never shown again, never written to the repository. Leave the field empty on a later save to keep the stored one. |
+| Access token | Stored encrypted with `FIELD_ENCRYPTION_KEY` and bound to this tenant's row (a copy placed in another tenant's row does not decrypt), never shown again, never written to the repository. Leave the field empty on a later save to keep the stored one. |
 | Schedule | Manual, hourly, daily or weekly. A run with nothing changed makes no commit. |
 
 4. **Test connection** asks the repository for the branch with your credentials and writes nothing.

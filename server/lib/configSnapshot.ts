@@ -206,7 +206,7 @@ const SECRET_KEY = /(password|passwd|secret|token|apikey|credential|privatekey|a
 // …and the keys that contain one of those words without holding a secret.
 const NOT_SECRET_KEY = /(tokens(per|$)|^costpertoken$|^maxtokens|^mintokens|tokenbudget|tokenlimit|tokenprefix$|token(issued|expires|lastused|revoked)at$|(credential|secret|token)(s)?id$|^authenticationtype$|^authmethod$|^requires?(password|token|mfa)|^allowbackupcodes$|passwordpolicy|passwordminlength)/;
 
-const CIPHERTEXT = /^[0-9a-f]{32}:[0-9a-f]{24}:[0-9a-f]{32}:[0-9a-f]+$/; // server/security.ts encryptField
+const CIPHERTEXT = /^[0-9a-f]{32}:[0-9a-f]{24}:[0-9a-f]{32}:[0-9a-f]+(?::a1)?$/; // server/security.ts encryptField (bound or not)
 const PRIVATE_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 // Hosts whose URL is itself the credential: whoever holds it can post.
 const BEARER_URL_HOST = /(^|\.)(hooks\.slack\.com|discord(app)?\.com|webhook\.office\.com|outlook\.office\.com|outlook\.office365\.com|api\.telegram\.org|chat\.googleapis\.com|events\.pagerduty\.com|hooks\.zapier\.com|maker\.ifttt\.com|logic\.azure\.com)$/i;

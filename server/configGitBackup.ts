@@ -28,7 +28,7 @@ import { fileURLToPath } from "url";
 import { sql } from "drizzle-orm";
 import { db } from "./db";
 import { createChildLogger } from "./logger";
-import { encryptField, decryptField, isEncrypted } from "./security";
+import { encryptField, decryptField, isEncrypted, fieldContext } from "./security";
 import { isPublicFetchUrlSafe, privateOutboundAllowed } from "./lib/ssrfGuard";
 import { CONFIG_SETS, buildSnapshot, type ConfigSet, type SnapshotSetInput, type Snapshot } from "./lib/configSnapshot";
 import { pushSnapshot, probeRemote, gitVersion, remoteUrlProblem, branchProblem, pathPrefixProblem, GitPushError, type GitPushResult } from "./lib/gitPush";
@@ -242,7 +242,7 @@ export async function saveConfigGitSettings(tenantId: string, input: ConfigGitSe
     }
     token = existing?.auth_token ?? null;
   } else {
-    token = input.authToken ? encryptField(input.authToken) : null;
+    token = input.authToken ? encryptField(input.authToken, tokenContext(tenantId)) : null;
   }
   const next = nextRun(input.schedule, input.isEnabled);
   const r = rowsOf(await db.execute(sql`
@@ -356,9 +356,16 @@ export interface ConfigGitRunOutcome {
 let _allowLocalRemoteForTests = false;
 export function __allowLocalRemoteForTests(v: boolean): void { _allowLocalRemoteForTests = v; }
 
-function decryptToken(stored: string | null): string | null {
+// The token is bound to this table, column and tenant: a ciphertext copied in
+// from another tenant's row, or from any other encrypted column, does not
+// decrypt here. Anything that is not a bound ciphertext is refused outright —
+// this column never held another format worth keeping.
+const tokenContext = (tenantId: string) => fieldContext("config_git_backups", "auth_token", tenantId);
+function decryptToken(stored: string | null, tenantId: string): string | null {
   if (!stored) return null;
-  return isEncrypted(stored) ? decryptField(stored) : stored;
+  if (!isEncrypted(stored)) throw new GitPushError("The stored access token cannot be read — enter it again", "credential");
+  try { return decryptField(stored, tokenContext(tenantId)); }
+  catch { throw new GitPushError("The stored access token cannot be read — enter it again", "credential"); }
 }
 
 function commitMessage(tenantName: string | null, trigger: string, actor: string | null, snap: Snapshot): string {
@@ -397,7 +404,7 @@ export async function runConfigGitBackup(tenantId: string, trigger: "manual" | "
     }
     const snap = await snapshotTenantConfig(tenantId);
     const tenantName = (JSON.parse(snap.files.get("manifest.json")!) as any).tenant?.name ?? null;
-    const token = decryptToken(claimed.auth_token);
+    const token = decryptToken(claimed.auth_token, tenantId);
     const pushed: GitPushResult = await pushSnapshot({
       remoteUrl: claimed.remote_url,
       branch: claimed.branch,
@@ -448,11 +455,11 @@ export async function testConfigGitRemote(tenantId: string, candidate?: { remote
   if (rp) return { ok: false, branchExists: false, error: rp };
   // The stored token is offered only to the host it was saved for.
   const storedUsable = !!stored && sameOrigin(stored.remote_url, remoteUrl);
-  const token = typeof candidate?.authToken === "string" && candidate.authToken
-    ? candidate.authToken
-    : storedUsable ? decryptToken(stored.auth_token) : null;
   const username = candidate?.authUsername?.trim() || (storedUsable ? stored.auth_username : null) || "exsiem";
   try {
+    const token = typeof candidate?.authToken === "string" && candidate.authToken
+      ? candidate.authToken
+      : storedUsable ? decryptToken(stored.auth_token, tenantId) : null;
     const r = await probeRemote({ remoteUrl, branch, auth: token ? { username, token } : null });
     return { ok: true, branchExists: r.exists, error: null };
   } catch (e: any) {

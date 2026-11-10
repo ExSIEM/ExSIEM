@@ -70,6 +70,38 @@ const getTenantId = (req: Request): string => {
   return (req as any).tenantId || '';
 };
 
+/**
+ * The name of a field in a client's request that holds something shaped like
+ * this server's own ciphertext, or null.
+ *
+ * A client never has a reason to send ciphertext: GET masks every secret, and
+ * the mask is what means "unchanged". But the write paths below treat an
+ * already-encrypted value as "ours, already validated" — they store it as-is
+ * and skip the webhook-URL (SSRF) check on it. So a ciphertext-shaped string
+ * FROM THE CLIENT walked past that check and into the row, to be decrypted and
+ * dialled at dispatch time (deferred as D-10 in the September 2026 review).
+ * Only a value this server restored from the stored row may be ciphertext.
+ */
+export function clientSuppliedCiphertext(body: any): string | null {
+  if (!body || typeof body !== 'object') return null;
+  if (typeof body.apiEndpoint === 'string' && isEncrypted(body.apiEndpoint)) return 'apiEndpoint';
+  const cfg = body.config;
+  if (cfg && typeof cfg === 'object' && !Array.isArray(cfg)) {
+    for (const [k, v] of Object.entries(cfg)) {
+      if (typeof v === 'string' && isEncrypted(v)) return `config.${k}`;
+    }
+    const headers = (cfg as any).headers;
+    if (headers && typeof headers === 'object' && !Array.isArray(headers)) {
+      for (const [k, v] of Object.entries(headers)) {
+        if (typeof v === 'string' && isEncrypted(v)) return `config.headers.${k}`;
+      }
+    }
+  }
+  return null;
+}
+const CIPHERTEXT_REFUSED = (field: string) =>
+  ({ error: `${field} looks like stored ciphertext. Send the new value, or the mask (••••••••) to keep the stored one.`, field });
+
 router.get('/', isAuthenticated, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
@@ -148,6 +180,8 @@ router.post('/', isAuthenticated, requireAdmin, async (req: Request, res: Respon
       connectorType: req.body.connectorType ?? (inferredProvider ? PROVIDER_CONNECTOR_KIND[String(inferredProvider).toLowerCase()] : undefined),
     };
 
+    const planted = clientSuppliedCiphertext(normalisedBody);
+    if (planted) return res.status(400).json(CIPHERTEXT_REFUSED(planted));
     const validation = createIntegrationSchema.safeParse(normalisedBody);
     if (!validation.success) {
       return res.status(400).json({ error: 'Invalid request', details: validation.error.issues });
@@ -204,6 +238,10 @@ router.patch('/:id', isAuthenticated, requireAdmin, async (req: Request, res: Re
   try {
     const tenantId = getTenantId(req);
     const { id } = req.params;
+
+    // Checked on the raw body, before any stored value is restored into it.
+    const planted = clientSuppliedCiphertext(req.body);
+    if (planted) return res.status(400).json(CIPHERTEXT_REFUSED(planted));
 
     const updateSchema = partialForPatch(createIntegrationSchema);
     const validation = updateSchema.safeParse(req.body);

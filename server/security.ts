@@ -1295,7 +1295,28 @@ function deriveFieldKey(masterKey: string, salt: Buffer, saltHex: string): Buffe
   return key;
 }
 
-export function encryptField(plaintext: string): string {
+/**
+ * Suffix of a ciphertext that is BOUND to a context (AES-GCM additional
+ * authenticated data). A bound value decrypts only when the caller presents
+ * the same context it was encrypted under, so a ciphertext copied from one
+ * row, column or tenant into another does not decrypt there — the property the
+ * September 2026 review asked for (D-10). The suffix is part of the format,
+ * not a hint: a bound value with the suffix cut off fails authentication,
+ * because the context is in the tag.
+ */
+const BOUND_SUFFIX = ":a1";
+
+/** The context string for a stored secret: where it lives and whose it is. */
+export function fieldContext(table: string, column: string, tenantId: string): string {
+  return `${table}.${column}:${tenantId}`;
+}
+
+/**
+ * Encrypt a field for storage. With `context` (see fieldContext) the result is
+ * bound to it; without, it is the original unbound format every existing row
+ * uses.
+ */
+export function encryptField(plaintext: string, context?: string): string {
   const ENCRYPTION_KEY = getEncryptionKey();
   const salt = randomBytes(16);
   // Fresh random salt per encryption — cache the derivation anyway so the
@@ -1303,16 +1324,36 @@ export function encryptField(plaintext: string): string {
   const key = deriveFieldKey(ENCRYPTION_KEY, salt, salt.toString('hex'));
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
+  if (context !== undefined) {
+    if (typeof context !== 'string' || context.length === 0) throw new Error("encryptField: an empty context binds nothing");
+    cipher.setAAD(Buffer.from(context, 'utf8'));
+  }
   const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
   const authTag = cipher.getAuthTag();
-  return `${salt.toString('hex')}:${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`;
+  return `${salt.toString('hex')}:${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}${context !== undefined ? BOUND_SUFFIX : ''}`;
 }
 
-export function decryptField(encryptedStr: string): string {
+/**
+ * Decrypt a stored field.
+ *
+ * `context` given: the value MUST be bound to exactly that context. An unbound
+ * (original-format) value is refused — otherwise binding would be optional for
+ * whoever can write the column, who would simply plant an unbound ciphertext.
+ * A column therefore passes a context only once every row in it is bound.
+ * `context` omitted: the original behaviour, for the columns not yet bound; a
+ * bound value presented without its context is refused rather than guessed at.
+ */
+export function decryptField(encryptedStr: string, context?: string): string {
   try {
     const ENCRYPTION_KEY = getEncryptionKey();
-    const [saltHex, ivHex, authTagHex, ciphertextHex] = encryptedStr.split(':');
-    if (!saltHex || !ivHex || !authTagHex || !ciphertextHex) return encryptedStr;
+    const bound = encryptedStr.endsWith(BOUND_SUFFIX);
+    if (context !== undefined && !bound) throw new Error("value is not bound to a context, and this column requires it");
+    if (context === undefined && bound) throw new Error("value is bound to a context and none was presented");
+    const [saltHex, ivHex, authTagHex, ciphertextHex] = (bound ? encryptedStr.slice(0, -BOUND_SUFFIX.length) : encryptedStr).split(':');
+    if (!saltHex || !ivHex || !authTagHex || !ciphertextHex) {
+      if (context !== undefined) throw new Error("malformed encrypted field");
+      return encryptedStr;
+    }
     // Frame lengths are checked BEFORE the key is touched, and the decipher is
     // told the tag length. Without `authTagLength`, Node accepts any tag of
     // 4, 8, 12, 13, 14, 15 or 16 bytes at setAuthTag() — so a stored value whose
@@ -1331,6 +1372,7 @@ export function decryptField(encryptedStr: string): string {
     const key = deriveFieldKey(ENCRYPTION_KEY, salt, saltHex);
     const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
     decipher.setAuthTag(authTag);
+    if (context !== undefined) decipher.setAAD(Buffer.from(context, 'utf8'));
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
   } catch (err: any) {
     _fieldLog.error(`decryptField failed — possible key rotation mismatch or corrupt ciphertext: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -1339,7 +1381,7 @@ export function decryptField(encryptedStr: string): string {
 }
 
 export function isEncrypted(value: string): boolean {
-  return /^[0-9a-f]{32}:[0-9a-f]{24}:[0-9a-f]{32}:[0-9a-f]+$/.test(value);
+  return /^[0-9a-f]{32}:[0-9a-f]{24}:[0-9a-f]{32}:[0-9a-f]+(?::a1)?$/.test(value);
 }
 
 // Chat/webhook providers whose top-level `apiEndpoint` column is itself a BEARER SECRET
