@@ -1873,6 +1873,20 @@ GET  /api/exports/:tableName      — dump one table (?format=json|csv; global t
 GET  /api/storage-info            — { "storageBackend", "backupDir", "backupCount", "totalBackupSize", "lastBackup": {...} }
 ```
 
+### Configuration Backup to Git
+
+Admin, tenant-scoped. Commits the tenant's configuration (rules, playbooks, parsers, saved searches, reference sets, integrations, settings) to a Git repository, one JSON file per object, with every secret replaced. Guide: [CONFIG_BACKUP_GIT.md](CONFIG_BACKUP_GIT.md).
+
+```
+GET    /api/config-backup/git           — { settings | null, environment: { gitVersion, privateRemotesAllowed, sets, schedules } }; settings carry hasToken, never the token
+PUT    /api/config-backup/git           — { remoteUrl (https), branch, pathPrefix, authUsername?, authToken?, schedule: manual|hourly|daily|weekly, isEnabled }; omit authToken to keep the stored one (refused if the host changed)
+DELETE /api/config-backup/git           — removes settings, token and run history; the repository is not touched
+POST   /api/config-backup/git/test      — { ok, branchExists, error }; ls-remote only
+GET    /api/config-backup/git/preview   — { files, objects: { "<kind>": n }, redactions, incomplete }
+POST   /api/config-backup/git/run       — { status: pushed|unchanged, commit, filesChanged, redactions, incomplete, changes }; 422 failed · 409 busy · 404 not configured (audited DATA_EXPORT)
+GET    /api/config-backup/git/runs      — [{ id, trigger, actor, startedAt, finishedAt, status, commit, filesChanged, redactions, incomplete, error }]
+```
+
 ---
 
 ## Cluster / HA

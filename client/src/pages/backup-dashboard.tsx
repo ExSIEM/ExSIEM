@@ -1,7 +1,5 @@
-import { useEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { Link, useLocation } from "wouter";
-import { useAuth } from "@/hooks/useAuth";
+import { useLocation } from "wouter";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, queryClient } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
@@ -37,6 +35,7 @@ import {
   Copy,
 } from "lucide-react";
 import { formatDateTime, formatNumber } from "@/lib/clock";
+import { ConfigGitBackupCard } from "@/components/ConfigGitBackupCard";
 
 interface StorageInfo {
   storageBackend: string;
@@ -137,7 +136,6 @@ const handleDownload = (url: string, filename: string) => {
 };
 
 export default function BackupDashboard() {
-  const { user } = useAuth();
   const { toast } = useToast();
   const [, navigate] = useLocation();
 
@@ -179,8 +177,8 @@ export default function BackupDashboard() {
       return backup;
     },
     onSuccess: (backup) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/backups"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/storage-info"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/backups"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/storage-info"] });
       toast(
         backup?.truncated
           ? {
@@ -197,8 +195,8 @@ export default function BackupDashboard() {
       // Refresh both surfaces on failure too: the failed row belongs in the
       // history table where the operator is now looking, and the storage card
       // carries the readiness state that most likely explains the failure.
-      queryClient.invalidateQueries({ queryKey: ["/api/backups"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/storage-info"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/backups"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/storage-info"] });
       toast({ title: "Backup Failed", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
@@ -305,13 +303,12 @@ export default function BackupDashboard() {
                     variant="outline"
                     size="sm"
                     data-testid="copy-backup-remediation"
-                    onClick={async () => {
-                      const copied = await copyText(storageInfo.backupDirRemediation as string);
-                      toast(
+                    onClick={() => {
+                      void copyText(storageInfo.backupDirRemediation as string).then((copied) => toast(
                         copied
                           ? { title: "Command copied" }
                           : { title: "Copy failed", description: "Select the command and copy it manually.", variant: "destructive" },
-                      );
+                      ));
                     }}
                   >
                     <Copy className="h-4 w-4 mr-1" />
@@ -579,6 +576,9 @@ export default function BackupDashboard() {
             })}
           </div>
         </div>
+
+        {/* Configuration (rules, playbooks, settings) to a Git repository — separate from the database backup above. */}
+        <ConfigGitBackupCard />
       </PageContainer>
     </div>
     </RoleGuard>

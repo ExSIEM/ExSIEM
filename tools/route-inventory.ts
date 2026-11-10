@@ -98,6 +98,7 @@ export const BOOT_REGISTRARS = {
     ["mountHoneypotDispatcher", "../server/deceptionEngine"],
     ["registerTicketWebhookRoute", "../server/ticketSync"],
     ["registerDetectionContentRoutes", "../server/detectionContentRoutes"],
+    ["registerConfigGitBackupRoutes", "../server/configGitBackupRoutes"],
     ["registerNodeRegistryRoutes", "../server/nodeRegistry"],
   ] as [string, string][],
   /** Registered AFTER it. */

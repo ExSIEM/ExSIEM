@@ -1536,6 +1536,13 @@ Windows hosts report the security updates the Windows Update Agent says are miss
 | `POST` | `/api/backups` | Trigger manual backup |
 | `GET` | `/api/backups/:id/download` | Download backup archive |
 | `GET` | `/api/exports/:tableName` | Export table as CSV (e.g. `/api/exports/security_logs`) |
+| `GET` | `/api/config-backup/git` | Configuration-backup-to-Git settings (never the token) and environment |
+| `PUT` | `/api/config-backup/git` | Save the repository, branch, folder, credentials and schedule (admin) |
+| `DELETE` | `/api/config-backup/git` | Remove the settings, the stored token and the run history |
+| `POST` | `/api/config-backup/git/test` | Check the repository answers with the credentials; writes nothing |
+| `GET` | `/api/config-backup/git/preview` | What a backup would write: object counts, secrets left out |
+| `POST` | `/api/config-backup/git/run` | Back the tenant's configuration up to Git now (`422` if the push failed, `409` if one is running) |
+| `GET` | `/api/config-backup/git/runs` | Run history |
 
 **Secure (passphrase) backups are encrypted as a whole.** The archive on disk is a small cleartext envelope (format, version, backup id, KDF parameters, salt, IV) plus one AES-256-GCM ciphertext covering every record — offenses, alerts, IOCs, rules, login and audit events, users — with the credential columns additionally field-encrypted and the body HMAC'd inside it. A wrong passphrase fails before anything is decrypted; a single modified byte fails authentication with no output. Earlier backups (formats 2.x/3.0) encrypted only six credential columns and left the operational records readable: they still verify and restore, and every verify or restore of one now warns that it is *plaintext-bearing* — re-take them. Details in [docs/CONFIGURATION.md](CONFIGURATION.md#backups).
 

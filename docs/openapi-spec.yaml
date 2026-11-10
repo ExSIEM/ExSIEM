@@ -98,6 +98,8 @@ tags:
   -
     name: compliance
   -
+    name: config-backup
+  -
     name: correlation-rules
   -
     name: cost-metrics
@@ -8841,6 +8843,187 @@ paths:
         - compliance
       summary: Generate generate
       operationId: post_api_compliance_reports_generate
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/config-backup/git:
+    delete:
+      tags:
+        - config-backup
+      summary: Delete git
+      operationId: delete_api_config_backup_git
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+    get:
+      tags:
+        - config-backup
+      summary: List gits
+      operationId: get_api_config_backup_git
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+    put:
+      tags:
+        - config-backup
+      summary: Update git
+      operationId: put_api_config_backup_git
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/config-backup/git/preview:
+    get:
+      tags:
+        - config-backup
+      summary: Get preview preview
+      operationId: get_api_config_backup_git_preview
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/config-backup/git/run:
+    post:
+      tags:
+        - config-backup
+      summary: Run run
+      operationId: post_api_config_backup_git_run
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/config-backup/git/runs:
+    get:
+      tags:
+        - config-backup
+      summary: Get run run
+      operationId: get_api_config_backup_git_runs
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/config-backup/git/test:
+    post:
+      tags:
+        - config-backup
+      summary: Test test
+      operationId: post_api_config_backup_git_test
       responses:
         200:
           description: Success

@@ -1,9 +1,9 @@
 {
-  "total": 3346,
+  "total": 3338,
   "byRule": {
-    "@typescript-eslint/no-floating-promises": 398,
-    "@typescript-eslint/no-misused-promises": 1934,
-    "@typescript-eslint/no-unused-vars": 838,
+    "@typescript-eslint/no-floating-promises": 394,
+    "@typescript-eslint/no-misused-promises": 1933,
+    "@typescript-eslint/no-unused-vars": 835,
     "eqeqeq": 3,
     "no-async-promise-executor": 1,
     "no-case-declarations": 2,
@@ -59,7 +59,6 @@
     "client/src/pages/assets.tsx": 22,
     "client/src/pages/attack-chains.tsx": 4,
     "client/src/pages/attack-path.tsx": 6,
-    "client/src/pages/backup-dashboard.tsx": 8,
     "client/src/pages/billing-dashboard.tsx": 15,
     "client/src/pages/branding.tsx": 1,
     "client/src/pages/breach-calculator.tsx": 10,

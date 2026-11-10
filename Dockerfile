@@ -11,7 +11,8 @@ WORKDIR /app
 # (server/agentMsi.ts). Without it the Agents page falls back to the PowerShell
 # script for Windows, and says so. The MSI itself is fetched at deploy time by
 # tools/fetch-agent-msi.sh into EXSIEM_AGENT_DIST_DIR (mount a volume there).
-RUN apk add --no-cache dumb-init msitools
+# git: the configuration backup to Git (Backup & Recovery) shells out to it.
+RUN apk add --no-cache dumb-init msitools git
 COPY package*.json ./
 RUN npm ci --production=true --ignore-scripts
 COPY --from=builder /app/dist ./dist

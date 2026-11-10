@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1405.0 · 1219 endpoints · generated from the live route table.
+> Version 2.1405.0 · 1226 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -62,6 +62,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [cluster](#cluster) (10)
 - [community](#community) (10)
 - [compliance](#compliance) (6)
+- [config-backup](#config-backup) (7)
 - [correlation-rules](#correlation-rules) (2)
 - [cost-metrics](#cost-metrics) (2)
 - [credential-breaches](#credential-breaches) (4)
@@ -701,6 +702,18 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/compliance/frameworks/:id` | Get framework by id |
 | `GET` | `/api/compliance/reports` | List reports |
 | `POST` | `/api/compliance/reports/generate` | Generate generate |
+
+## config-backup
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `DELETE` | `/api/config-backup/git` | Delete git |
+| `GET` | `/api/config-backup/git` | List gits |
+| `PUT` | `/api/config-backup/git` | Update git |
+| `GET` | `/api/config-backup/git/preview` | Get preview preview |
+| `POST` | `/api/config-backup/git/run` | Run run |
+| `GET` | `/api/config-backup/git/runs` | Get run run |
+| `POST` | `/api/config-backup/git/test` | Test test |
 
 ## correlation-rules
 

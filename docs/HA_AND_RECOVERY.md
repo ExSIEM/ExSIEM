@@ -158,6 +158,7 @@ DATABASE_URL=postgres://…  npx tsx tests/ingestion-load.bench.ts 40000 5000
 - The clamp (§6) prevents this at boot. If it still happens, PostgreSQL `max_connections` is lower than the app + admin + replication demand: **lower `DB_POOL_MAX`/`COPY_POOL_SIZE`/`CLUSTER_WORKERS`, or raise PostgreSQL `max_connections` and set `DB_MAX_CONNECTIONS` to match.** The boot log prints the resolved budget (`[DB] connection budget: …`).
 
 ### 8.5 Backup / restore
+- Configuration (rules, playbooks, parsers, settings) can additionally be committed to a Git repository on a schedule — readable, diffable, and without secrets. It complements the database backup and does not restore by itself: [CONFIG_BACKUP_GIT.md](CONFIG_BACKUP_GIT.md).
 - PostgreSQL is the system of record for everything except the transient in-memory/disk-spool buffers. Use standard `pg_dump`/PITR. `tests/backup-restore.sh` is a reference harness. Restore, then start the app; boot replays any spool.
 
 ### 8.6 Upgrade rollback

@@ -90,6 +90,8 @@ import { startThreatIntelHub } from "./threatIntelHub";
 import { startAgentQueryPackScheduler } from "./agentQueryPacks";
 import { startDetectionContentHub } from "./detectionContentHub";
 import { registerDetectionContentRoutes } from "./detectionContentRoutes";
+import { registerConfigGitBackupRoutes } from "./configGitBackupRoutes";
+import { startConfigGitBackupScheduler, stopConfigGitBackupScheduler } from "./configGitBackup";
 import { db, warmupPool, withStartupDdlLock } from "./db";
 import { ensureRuleVersionsTable } from "./ruleVersioning";
 import { storage } from "./storage";
@@ -319,6 +321,7 @@ async function stopSingletonEngines(): Promise<void> {
     ["detectionValidation",  () => stopDetectionValidation()],
     ["threatIntelHub",       () => threatIntel.stopThreatIntelHub?.()],
     ["detectionContentHub",  () => detectionContent.stopDetectionContentHub?.()],
+    ["configGitBackup",      () => stopConfigGitBackupScheduler()],
     ["causalityEngine",      () => causality.stopCausalityEngine?.()],
   ];
   for (const [name, stop] of stops) {
@@ -974,6 +977,8 @@ async function startServer(): Promise<void> {
   // app.use('/api', isAuthenticated, ...) middleware registered inside registerRoutes.
   // Detection content source management (list/add/remove/poll-now).
   registerDetectionContentRoutes(app);
+  // Configuration backup to a Git repository (settings, test, preview, run, history).
+  registerConfigGitBackupRoutes(app);
 
   registerNodeRegistryRoutes(app);
 
@@ -1415,6 +1420,10 @@ async function startServer(): Promise<void> {
       // the same inserts.
       _stagger(() => startDetectionContentHub());
 
+      // Configuration backup to Git. A run claims its tenant in the database, so
+      // this is leader-started only to avoid N workers waking to find nothing due.
+      _stagger(() => startConfigGitBackupScheduler());
+
       // Start source health monitor (detects silent/dead log sources, 5-min cycle)
       _stagger(() => startSourceHealthMonitor());
 
@@ -1808,6 +1817,7 @@ async function startServer(): Promise<void> {
         ["causalityEngine",   stopCausalityEngine],
         ["threatIntelHub",    stopThreatIntelHub],
         ["detectionContentHub", stopDetectionContentHub],
+        ["configGitBackup",   stopConfigGitBackupScheduler],
         ["sourceHealthMonitor", stopSourceHealthMonitor],
         ["detectionValidation", stopDetectionValidation],
         ["cloudApiPoller",    stopCloudApiPoller],
