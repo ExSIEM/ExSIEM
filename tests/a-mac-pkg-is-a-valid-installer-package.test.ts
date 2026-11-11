@@ -335,8 +335,14 @@ try {
       notVerified("a real `sudo installer -pkg` (set EXSIEM_PKG_REAL_INSTALL=1 on a disposable Mac — it installs a launchd daemon)");
     } else {
       const before = seen.length;
-      const inst = spawnSync("sudo", ["-n", "installer", "-pkg", file, "-target", "/"], { encoding: "utf8", timeout: 600_000 });
-      ok(inst.status === 0, `sudo installer -pkg ExSIEMAgent.pkg -target / succeeds (${tail(inst.stdout + inst.stderr, 2)})`);
+      // NOT spawnSync. The server this install registers with lives in THIS
+      // process; a synchronous spawn stops the event loop for as long as
+      // Installer runs, so the postinstall's first request met a listening
+      // socket that never completed a TLS handshake ("curl: (28) SSL connection
+      // timeout", install FAILED at step 2/6). The lane was red on that for
+      // every run on record — a gate failing for a reason of its own.
+      const inst = await runProc("sudo", ["-n", "installer", "-pkg", file, "-target", "/"], { maxMs: 600_000 });
+      ok(inst.code === 0, `sudo installer -pkg ExSIEMAgent.pkg -target / succeeds (${tail(inst.out, 2)})`);
       const receipt = spawnSync("pkgutil", ["--pkg-info", PKG_IDENTIFIER], { encoding: "utf8" });
       ok(receipt.status === 0 && /opt\/exsiem-agent/.test(receipt.stdout), `the receipt is recorded (${receipt.stdout.trim().split("\n").join("; ")})`);
       const deadline = Date.now() + 120_000;
