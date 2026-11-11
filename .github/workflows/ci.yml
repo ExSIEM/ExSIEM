@@ -2142,6 +2142,8 @@ jobs:
       # lsb_release did not start accepting Fedora (41 also parses to >= 24).
       - name: Installer identifies a supported host without lsb_release (minimal Ubuntu images)
         run: bash tests/installer-os-detection.test.sh
+      - name: The install validator checks the database the install actually uses (--db-name, ?sslmode, a trailing slash, the override, the installer's default)
+        run: bash tests/validate-install-db-resolution.test.sh
       # TimescaleDB must install on every supported release's PostgreSQL (24.04 →
       # 16, 26.04 → 18): the major is detected, never a literal 16; a release
       # whose Timescale channel is not published yet falls back to the previous
@@ -3491,6 +3493,27 @@ jobs:
           if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -60 attribution-server.log; fi
           exit "$RC"
         timeout-minutes: 15
+      # The offense queue's inline Respond panel (SOAR Quick Actions + the kill
+      # chain, mounted only for the row an analyst opens), the SOC command
+      # center's Response Posture tile and the attack-path page, driven in
+      # Chromium. It seeds its own offense through the API. It was written with
+      # those features and ran nowhere: no step named it, and the catch-all lane
+      # selects *.test.ts only (tests/every-test-file-runs-somewhere now counts
+      # *.e2e.ts and *.test.sh too).
+      - name: 'Respond from the offense queue in a real browser (inline SOAR actions and kill chain for the opened row only; the SOC Response Posture tile; the attack-path page mounts)'
+        run: |
+          set -e
+          DATABASE_URL="postgresql://exsiem_it:exsiem_it_pw@localhost:5432/exsiem_it_firstrun" NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5214 node dist/index.js > respond-server.log 2>&1 &
+          SRV=$!
+          for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:5214/api/health && break; sleep 2; done
+          set +e
+          npx tsx tests/offense-queue-respond-inline.e2e.ts http://127.0.0.1:5214 firstuser@local.test 'FirstUser1234!'
+          RC=$?
+          set -e
+          kill "$SRV" 2>/dev/null || true
+          if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -60 respond-server.log; fi
+          exit "$RC"
+        timeout-minutes: 10
       - name: HTTP integration (boots dist/index.js, drives it over HTTP)
         run: npx tsx tests/integration-http.test.ts
       - name: API coverage (boots server, sweeps every GET endpoint + CRUD smoke)

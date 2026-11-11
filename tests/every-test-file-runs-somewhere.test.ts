@@ -124,6 +124,23 @@ console.log("\n=== the suffix hazard that hid one for weeks ===");
     "memory-bounds.test.ts runs somewhere — the file this gate exists for");
 }
 
+console.log("\n=== browser e2e and shell tests, which no catch-all lane selects ===");
+{
+  // The catch-all lane and the runner select *.test.ts only, so a *.e2e.ts or
+  // *.test.sh runs only if a step names it. Two did not (2026-11-11):
+  // offense-queue-respond-inline.e2e.ts, written with the feature it drives,
+  // and validate-install-db-resolution.test.sh. Both passed when finally run.
+  // Benchmarks and live-cluster tools (*.bench.mjs, cluster-rate-live.mjs) are
+  // manual by design and are not tests of a build, so they are not counted.
+  const byName = readdirSync(TESTS).filter((f) => /\.(e2e\.ts|test\.sh)$/.test(f)).sort();
+  ok(byName.length >= 2, `${byName.length} browser e2e / shell test file(s) on disk`);
+  const unrun = byName.filter((f) => !namedInCi(f));
+  ok(unrun.length === 0,
+    unrun.length === 0
+      ? "every one is named by a workflow step"
+      : `these run NOWHERE — no step names them and no lane selects them: ${unrun.join(", ")}`);
+}
+
 console.log("\n=== the runner decides it by boundary, not substring ===");
 {
   const runner = readFileSync(join(ROOT, "tools/run-tests.cjs"), "utf8");
