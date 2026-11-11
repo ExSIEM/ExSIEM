@@ -99,6 +99,7 @@ const expand = (line, i) =>
 export async function buildLedger() {
   const rp = await import("../server/realtimePipeline.ts");
   const { parseLogLine } = await import("../server/logParsers.ts");
+  const { normalizeParsedLine } = await import("../server/logNormalizer.ts");
   const { isSafeRegexShape } = await import("../server/customParserEngine.ts");
   const { SCENARIOS } = await import("../tests/detection-efficacy.scenarios.ts");
   const { BENIGN_TEMPLATES } = await import("../tests/fixtures/benign-corpus.ts");
@@ -151,7 +152,16 @@ export async function buildLedger() {
   // `action` sees what it would see in production rather than a tidy stub.
   const mkEvent = (raw) => {
     const p = parseLogLine(raw) ?? {};
+    // The ExNorm document ingest attaches (syslogWorker, logGate, ruleEvaluator
+    // all call normalizeParsedLine(p, undefined, raw)). Without it a rule that
+    // reads a COLUMN — `event.outcome`, `url.full` — resolved nothing here, so it
+    // could never be PROVEN however many real failed logins the corpus held:
+    // both brute-force rules, one of them critical, sat in UNTESTED for that
+    // reason alone. "Exactly as ingest builds them" has to include this.
+    let normalizedPayload;
+    try { normalizedPayload = normalizeParsedLine(p, undefined, raw); } catch { normalizedPayload = undefined; }
     return {
+      normalizedPayload,
       tenantId: TENANT, source: p.source ?? "unknown", level: p.level ?? "info",
       category: p.category ?? "general", message: p.message ?? "",
       sourceIp: p.sourceIp, destinationIp: p.destinationIp, user: p.user,
@@ -238,6 +248,30 @@ export async function buildLedger() {
     attackLines: attack.length, benignEvents: benign.length,
     disabled,
   };
+
+  // UNTESTED means "no RAW LINE reached it" — and some rules can never be
+  // reached by one. The AI pack's events are built in the server (the Agent
+  // Identity Service, the compliance ingest) or stamped by the endpoint agent;
+  // none of them passes parseLogLine, so this ledger's method cannot see them
+  // fire. The `*-rules-fire-on-real-logs` gates drive exactly those producers
+  // through the same compiled matcher, per rule, by name. Counting such a rule
+  // in the debt overstated it: three of the four "untested criticals" were
+  // rules a gate fires on every run. The status is NOT changed — this ledger
+  // did not observe the match — but the number that is truly unexamined is
+  // reported beside it.
+  const { readdirSync, readFileSync: read } = await import("node:fs");
+  const gateDir = new URL("../tests/", import.meta.url).pathname;
+  const gates = readdirSync(gateDir).filter((f) => f.endsWith("-rules-fire-on-real-logs.test.ts")).sort()
+    .map((f) => ({ f, text: read(gateDir + f, "utf8") }));
+  const producerGated = {};
+  for (const r of rows) {
+    if (r.status !== "UNTESTED") continue;
+    const key = JSON.stringify(r.name) + ":";
+    const g = gates.find((x) => x.text.includes(key));
+    if (g) { r.producerGate = g.f; producerGated[r.name] = g.f; }
+  }
+  summary.untestedButProducerGated = Object.keys(producerGated).length;
+  summary.unexamined = summary.untested - summary.untestedButProducerGated;
   return { summary, rows };
 }
 
@@ -273,6 +307,8 @@ async function main() {
   console.log(`  NOISY     ${String(summary.noisy).padStart(5)}  ${pct(summary.noisy).padStart(6)}  fires on CLEAN traffic — a false positive`);
   console.log(`  DEAD      ${String(summary.dead).padStart(5)}  ${pct(summary.dead).padStart(6)}  cannot fire: a regex does not compile`);
   console.log(`  UNTESTED  ${String(summary.untested).padStart(5)}  ${pct(summary.untested).padStart(6)}  nothing has ever reached it — UNEXAMINED, not passing`);
+  console.log(`            ${String(summary.untestedButProducerGated).padStart(5)}          …of those are fired by a producer gate (server-built events no raw line can carry)`);
+  console.log(`            ${String(summary.unexamined).padStart(5)}  ${pct(summary.unexamined).padStart(6)}  truly unexamined`);
   console.log("───────────────────────────────────────────────────────────────");
   const disabled = summary.disabled ?? [];
   if (disabled.length) {
@@ -307,11 +343,11 @@ async function main() {
   // highest-value scenario anyone can write: it is the rule most likely to be
   // relied on and least likely to have been checked.
   const rank = { critical: 0, high: 1, medium: 2, low: 3 };
-  const untested = rows.filter((r) => r.status === "UNTESTED")
+  const untested = rows.filter((r) => r.status === "UNTESTED" && !r.producerGate)
     .sort((a, b) => (rank[a.severity] ?? 9) - (rank[b.severity] ?? 9) || a.name.localeCompare(b.name));
   const bySev = {};
   for (const r of untested) bySev[r.severity] = (bySev[r.severity] ?? 0) + 1;
-  console.log("  UNTESTED by severity: " + Object.entries(bySev).map(([k, v]) => `${k} ${v}`).join("   "));
+  console.log("  UNEXAMINED by severity: " + Object.entries(bySev).map(([k, v]) => `${k} ${v}`).join("   "));
   console.log("  Next 20 to write a scenario for (highest severity first):");
   for (const r of untested.slice(0, 20)) console.log(`    [${r.severity}] ${r.name}`);
   console.log("───────────────────────────────────────────────────────────────");

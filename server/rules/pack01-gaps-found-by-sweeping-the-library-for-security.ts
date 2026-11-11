@@ -2150,7 +2150,12 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Script interpreter executing files from temp or network paths",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bwscript|\\bcscript).*\\.(\\bvbs|\\bjs|\\bwsf|\\bhta).*(\\btemp|\\bappdata|\\\\c\\$|http:|ftp:)" },
+      // The location may come BEFORE the script name, and on a real command line it
+      // always does: `wscript.exe "C:\Users\x\AppData\Local\Temp\Invoice.js"`.
+      // The first form required extension-then-location, which only a URL argument
+      // after the script satisfies; measured against a Sysmon process-create for a
+      // .js run from Temp out of Outlook, the rule raised nothing. Both orders now.
+      { field: "message", operator: "regex", value: "(?i)\\b[wc]script\\b[^\\n]{0,300}(\\\\temp\\\\|\\\\appdata\\\\|\\\\c\\$|https?:|ftp:)[^\\n]{0,200}\\.(vbs|vbe|js|jse|wsf|hta)\\b|\\b[wc]script\\b[^\\n]{0,300}\\.(vbs|vbe|js|jse|wsf|hta)\\b[^\\n]{0,200}(\\btemp|\\bappdata|\\\\c\\$|https?:|ftp:)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

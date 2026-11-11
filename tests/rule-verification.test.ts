@@ -38,7 +38,7 @@
  *        …and after a deliberate change:
  *        npx tsx tools/rule-verification-ledger.mjs --write
  */
-import { readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -180,6 +180,34 @@ ok(summary.accumulatesOnBenign <= b.accumulatesOnBenign,
 // A guard on the guard. If the ledger ever returns nothing — a bad DB, a changed
 // snapshot shape — every assertion above passes vacuously and this file reports
 // success while measuring an empty library.
+// A rule that reads a COLUMN can be proven at all. The ledger built its events
+// without the ExNorm document ingest attaches, so `event.outcome` resolved to
+// nothing and both brute-force rules — one critical — were UNTESTED however many
+// failed logins the corpus held. If that document is dropped again, these fall
+// back to UNTESTED and this says why, rather than the PROVEN ratchet saying
+// only that a number moved.
+for (const name of ["Brute Force - 5 Failed Logins in 5 Minutes", "Brute Force - 20 Failed Logins in 10 Minutes (Critical)"]) {
+  const r = rows.find((x: any) => x.name === name);
+  ok(r?.status === "PROVEN",
+    `"${name}" reads event.outcome and must be PROVEN by a real failed login (got ${r?.status ?? "no such rule"}) — ` +
+    `is the ledger still attaching normalizedPayload to its events?`);
+}
+// The WScript rule matches the order a real command line has: location, then
+// script name. It required the reverse and raised nothing on a .js run from Temp.
+{
+  const r = rows.find((x: any) => x.name === "LOLBin - WScript / CScript Execution");
+  ok(r?.status === "PROVEN", `"LOLBin - WScript / CScript Execution" is PROVEN by a Sysmon process-create (got ${r?.status})`);
+}
+// Producer-gated rules are counted apart from the truly unexamined, and only
+// when the gate that names them exists.
+{
+  const gated = rows.filter((r: any) => r.producerGate);
+  ok(gated.every((r: any) => r.status === "UNTESTED" && existsSync(join(__dirname, r.producerGate))),
+    "a producer-gated rule keeps its UNTESTED status and names a gate file that exists");
+  ok(summary.untestedButProducerGated === gated.length && summary.unexamined === summary.untested - gated.length,
+    `the unexamined count is UNTESTED minus the producer-gated (${summary.unexamined} = ${summary.untested} − ${gated.length})`);
+}
+
 ok(summary.rules > 1000, `expected >1000 rules in the ledger, got ${summary.rules}`);
 ok(summary.attackLines > 100 && summary.benignEvents > 200,
   `expected the corpora to be intact, got ${summary.attackLines} attack lines / ${summary.benignEvents} benign events`);
