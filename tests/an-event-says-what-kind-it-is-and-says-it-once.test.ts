@@ -253,7 +253,18 @@ const read = (line: string) => {
   };
   const total = records.reduce(
     (s, r) => s + Object.keys(r.np?.labels ?? {}).filter((k) => !arrayPath(k)).length, 0);
-  ok(total <= 4227, `7: ${total} de-duplicable label entries remain (ceiling 4227, was 4607 — may only shrink)`);
+  // What is ratcheted is the number of labels THE RULE WOULD DROP that are
+  // still there — not the size of the bag. The bag's size was the ceiling
+  // until a round added 19 real-format corpus records (F5 ASM, Falco, Grafana,
+  // Alertmanager — vendors with many fields no column owns): the total went
+  // 4227 → 4267 with none of the 40 a duplicate, because a total over the
+  // corpus grows with the corpus. A ceiling a correct change trips measures the
+  // wrong thing (the array-path note above is the same lesson). The 9 that
+  // remain are labels whose column was filled AFTER the label pass ran.
+  const droppable = records.reduce((s, r) => s + Object.keys(r.np?.labels ?? {}).filter((k) =>
+    !arrayPath(k) && r.p?.fields?.[k] !== undefined && _labelValueAlreadyStored(r.np, k, r.p.fields[k])).length, 0);
+  ok(droppable <= 9,
+    `7: ${droppable} labels duplicate a value their column already holds (ceiling 9 — may only shrink; ${total} label entries in all)`);
   // The value is in the column, the name is query-resolvable, the field is
   // scalar → the label is a duplicate and goes.
   const cef = "CEF:0|McAfee|Endpoint Security|10.7.0|34060|Firewall traffic blocked|5|"

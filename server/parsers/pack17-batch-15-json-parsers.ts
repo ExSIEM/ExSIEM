@@ -1908,8 +1908,16 @@ export function parseGELF(obj: any): NormalizedLog | null {
     })(),
     category: obj._category || obj._facility || "application",
     message: (obj.full_message || obj.short_message).substring(0, 500),
-    sourceIp: safeIp(obj._src_ip || obj._source_ip || extractIPs(obj.short_message)[0]),
-    user: safeUser(obj._user || obj._username),
+    // GELF has no standard field for a peer or a principal; applications carry
+    // them as additional (underscore) fields under a handful of common names.
+    sourceIp: safeIp(obj._src_ip || obj._source_ip || obj._remote_addr || obj._client_ip || extractIPs(obj.short_message)[0]),
+    user: safeUser(obj._user || obj._username || obj._user_name || obj._user_id),
+    // GELF is a transport: an application's failed sign-in arrives as a
+    // sentence in short_message with nothing structured to say what it is.
+    // Left as prose, it is invisible to every rule that asks in columns — the
+    // brute-force rules among them. The sentence is read once, here.
+    ...(/\b(?:failed|invalid|incorrect)\s+(?:login|logon|sign-?in|auth\w*|password)\b|\b(?:login|logon|sign-?in|authentication)\s+(?:failed|failure|denied)\b/i.test(String(obj.short_message))
+      ? { action: "login_failed", fields: { outcome: "failure" } } : {}),
     hostname: obj.host,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "gelf",

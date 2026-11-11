@@ -1394,18 +1394,37 @@ export function parseOracleAudit(line: string): NormalizedLog | null {
     };
   }
   if (!/ACTION\s*:\s*\[|SESSIONID/.test(line)) return null;
-  const action = line.match(/ACTION\s*:\s*\[\d+\]\s*'([^']+)'/)?.[1];
+  // Two real record shapes share this parser. The SYS audit file quotes with
+  // apostrophes and names its fields in words (ACTION :[7] 'CONNECT',
+  // DATABASE USER:[1] '/', STATUS:[1] '0'). The STANDARD audit trail written
+  // to the OS or syslog (AUDIT_TRAIL=OS, AUDIT_SYSLOG_LEVEL) quotes with double
+  // quotes and uses the AUD$ column names: USERID, ACTION as its numeric code
+  // (100 = LOGON), RETURNCODE, OS$USERID. Only the first was read, so on a
+  // standard-audit record nothing matched: no user, the action was whatever a
+  // generic key=value pass made of `ACTION:[3]` — the literal string "[3" —
+  // and a failed logon (RETURNCODE 1017) was an info line with no outcome.
+  const oraField = (name: string) => line.match(new RegExp(`${name}\\s*:\\s*\\[\\d+\\]\\s*(?:'([^']*)'|"([^"]*)")`))?.slice(1).find((v) => v !== undefined);
+  const oraActionRaw = oraField("ACTION");
+  const action = oraActionRaw && /^\d+$/.test(oraActionRaw) ? (ORACLE_AUDIT_ACTIONS[oraActionRaw] ?? `ACTION ${oraActionRaw}`) : oraActionRaw;
   // STATUS is the Oracle return code: 0 is success, anything else is the ORA error
   // that stopped the operation (1017 = invalid username/password). It was never
   // read, so a FAILED SYSDBA logon — the highest-privilege account in the database
   // — was byte-identical to a successful one: same level, same action, same
   // message. Brute-force and privileged-logon-failure content had nothing to match.
-  const oraStatus = line.match(/STATUS\s*:\s*\[\d+\]\s*'(\d+)'/)?.[1];
+  const oraStatusRaw = oraField("STATUS") ?? oraField("RETURNCODE");
+  const oraStatus = oraStatusRaw && /^\d+$/.test(oraStatusRaw) ? oraStatusRaw : undefined;
   const oraFailed = !!oraStatus && oraStatus !== "0";
-  const oraPriv = line.match(/PRIVILEGE\s*:\s*\[\d+\]\s*'([^']+)'/)?.[1];
-  const oraClientUser = line.match(/CLIENT USER\s*:\s*\[\d+\]\s*'([^']+)'/)?.[1];
-  const user = line.match(/DATABASE USER\s*:\s*\[\d+\]\s*'([^']+)'/)?.[1] ||
-               line.match(/CLIENT USER\s*:\s*\[\d+\]\s*'([^']+)'/)?.[1];
+  const oraPriv = oraField("PRIVILEGE") || undefined;
+  const oraClientUser = oraField("CLIENT USER") || oraField("OS\\$USERID") || undefined;
+  // `DATABASE USER:[1] '/'` is not an account: it is how the SYS audit file
+  // records OS authentication (`sqlplus / as sysdba`). The person is the OS
+  // account in CLIENT USER.
+  const oraDbUser = oraField("DATABASE USER") || oraField("USERID");
+  const user = (oraDbUser && oraDbUser !== "/" ? oraDbUser : undefined) || oraClientUser;
+  // The client's address is inside COMMENT$TEXT as a TNS descriptor; the first
+  // IP on the line is otherwise whatever happens to come first.
+  const oraClientIp = line.match(/\(HOST=([0-9a-fA-F.:]+)\)/)?.[1];
+  const oraHost = oraField("USERHOST") || undefined;
   return {
     timestamp: new Date(), source: "oracle",
     level: oraFailed ? "warn"
@@ -1418,9 +1437,23 @@ export function parseOracleAudit(line: string): NormalizedLog | null {
               oraFailed ? `FAILED ORA-${oraStatus!.padStart(5, "0")}` : ""].filter(Boolean).join(" "),
     user: safeUser(user),
     action: oraFailed ? "deny" : action?.toLowerCase(),
-    sourceIp: safeIp(extractIPs(line)[0]), rawLine: line, parserUsed: "oracle",
+    hostname: oraHost,
+    sourceIp: safeIp(oraClientIp) ?? safeIp(extractIPs(line)[0]), rawLine: line, parserUsed: "oracle",
   };
 }
+
+// AUD$.ACTION# codes of the standard audit trail (AUDIT_ACTIONS view) that
+// matter to detection: sessions, accounts, privileges and destructive DDL. A
+// code not listed is reported as "ACTION <n>" rather than guessed at.
+const ORACLE_AUDIT_ACTIONS: Record<string, string> = {
+  "100": "LOGON", "101": "LOGOFF", "102": "LOGOFF BY CLEANUP",
+  "51": "CREATE USER", "43": "ALTER USER", "53": "DROP USER",
+  "52": "CREATE ROLE", "54": "DROP ROLE", "114": "GRANT ROLE", "115": "REVOKE ROLE",
+  "108": "SYSTEM GRANT", "109": "SYSTEM REVOKE", "17": "GRANT OBJECT", "18": "REVOKE OBJECT",
+  "1": "CREATE TABLE", "12": "DROP TABLE", "15": "ALTER TABLE", "85": "TRUNCATE TABLE",
+  "2": "INSERT", "3": "SELECT", "6": "UPDATE", "7": "DELETE",
+  "49": "ALTER SYSTEM", "35": "ALTER DATABASE", "104": "SYSTEM AUDIT", "105": "SYSTEM NOAUDIT",
+};
 
 // ══════════════════════════════════════════════════════════════════════════════
 // 47. Microsoft SQL Server Audit
@@ -3000,6 +3033,30 @@ export function parseCitrixADC(line: string): NormalizedLog | null {
 // 60. FreeRADIUS / NPS (syslog / detail file)
 // ══════════════════════════════════════════════════════════════════════════════
 
+/**
+ * The user out of radiusd's bracket. radiusd writes `[<user>/<second part>]`,
+ * where the second part is how the request was authenticated or, with
+ * `log { auth_badpass = yes }`, THE PASSWORD THE USER TYPED:
+ *
+ *   Login incorrect (mschap: …): [jmiller/<via Auth-Type = eap>] (from client …)
+ *   Login incorrect: [jmiller/Summer2026!] (from client …)
+ *   Login OK: [host/FIN-LT-0142.corp.example.org/<via Auth-Type = eap>] (…)
+ *
+ * The whole bracket was taken as the user, so every 802.1X login was filed
+ * under a name ending "/<via Auth-Type = eap>" — one identity per method, none
+ * matching the directory — and a mistyped password became part of a user name,
+ * searchable by anyone who can read events. Only the user is kept. A machine
+ * account's own slash (host/…) survives because the cut is made at the LAST
+ * separator, or at "/<" when the second part is one of radiusd's markers.
+ */
+function radiusdBracketUser(inner: string | undefined): string | undefined {
+  if (!inner) return undefined;
+  const marker = inner.indexOf("/<");
+  if (marker > 0) return inner.slice(0, marker);
+  const last = inner.lastIndexOf("/");
+  return last > 0 ? inner.slice(0, last) : inner;
+}
+
 export function parseRADIUS(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/radius|RADIUS|Auth-Type|Acct-Status|Access-Accept|Access-Reject|NAS-IP|Calling-Station/i.test(line)) return null;
@@ -3027,7 +3084,7 @@ export function parseRADIUS(line: string): NormalizedLog | null {
     // `Login incorrect: [-]` would be filed as a user named "-") and from
     // backslash normalisation. Wrap the whole chain, not its first branch.
     user: safeUser(line.match(/User-Name\s*=?\s*"?([^",\s]+)/)?.[1]
-       ?? line.match(/Login (?:OK|incorrect)[^[]*\[([^\]]+)\]/i)?.[1]
+       ?? radiusdBracketUser(line.match(/Login (?:OK|incorrect)[^[]*\[([^\]]+)\]/i)?.[1])
        ?? line.match(/\buser(?:name)?=([^\s,;]+)/i)?.[1]),
     action: isReject ? "login_failed" : isAccept ? "login_success" : undefined,
     rawLine: line, parserUsed: "radius",

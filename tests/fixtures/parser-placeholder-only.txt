@@ -2,14 +2,13 @@
 # corpus line — every value a placeholder. These are REACHABLE but NOT
 # VERIFIED: nothing here shows the parser reads the vendor's real fields,
 # and a guard-derived line PINS the gate's behaviour even when it is wrong.
-# 1299 of 3888 as of the last run.
+# 1294 of 3888 as of the last run.
 # Replacing one with a realistic vendor record is the unit of work.
 actimize-syslog
 acunetix
 airflow-json
 airflow-syslog
 akamai-etp-syslog
-alertmanager
 alienvault
 ambassador-syslog
 anyrun-syslog
@@ -125,7 +124,6 @@ freeradius-syslog
 ftp
 fugue-cloud-syslog
 gcp-audit-syslog
-gelf
 ghas-syslog
 gigamon-threatinsight-syslog
 gitguardian-json
@@ -134,7 +132,6 @@ glastopf-syslog
 gloo-gateway-syslog
 google-cloud-ids-syslog
 gosec-syslog
-grafana
 gravwell-syslog
 graylog-syslog
 guardduty-syslog
@@ -213,7 +210,6 @@ nginx-plus-api-syslog
 nifi-syslog
 nightfall-syslog
 nikto
-nmap-text
 nomad
 notary-syslog
 ntopng-syslog
@@ -573,7 +569,6 @@ parseF5BIGIPSyslog
 parseF5DistributedCloudSyslog
 parseFOSSASyslog
 parseFalcoAuditSyslog
-parseFalcoExtSyslog
 parseFalcoRuntimeJson
 parseFalcoRuntimeSyslog
 parseFalconLogScaleSyslog

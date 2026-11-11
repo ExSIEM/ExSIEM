@@ -2622,11 +2622,26 @@ export function parseSplunk(line: string): NormalizedLog | null {
 export function parseGrafana(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\bgrafana\b|grafana-server|GF_/i.test(line)) return null;
-  const level = line.match(/\blvl[=:\s]+(\S+)/i)?.[1] || line.match(/\b(error|warn|info|debug)\b/i)?.[1] || "info";
+  // Grafana 9+ writes `level=`; older releases wrote `lvl=`. The pair is read
+  // before falling back to "the first level-like word on the line", which on
+  // a request line is as likely to be in the path or the message.
+  const level = line.match(/\b(?:lvl|level)=(\w+)/i)?.[1] || line.match(/\blvl[=:\s]+(\S+)/i)?.[1] || line.match(/\b(error|warn|info|debug)\b/i)?.[1] || "info";
   const msg = line.match(/\bmsg[=:\s]+"?([^"'\n]+)"?/i)?.[1];
   const alertname = line.match(/(?:alertname|rule)[=:\s]+"?([^"',\s]+)/i)?.[1];
   const state = line.match(/state[=:\s]+(\S+)/i)?.[1];
-  const gfLogin = line.match(/\b(?:login|username|user)\s*=\s*"?([^"\s]{1,128})/i)?.[1];
+  // The request logger (`logger=context … msg="Request Completed"`) names the
+  // signed-in user as `uname=`, and states what was asked and how it ended in
+  // `method=`, `path=` and `status=`. None of the four was read: every API
+  // call — including one refused with 403 — was an anonymous "Request
+  // Completed" with no path and no outcome.
+  const gfLogin = line.match(/\b(?:login|username|user)\s*=\s*"?([^"\s]{1,128})/i)?.[1]
+    // No whitespace is allowed after the `=`: an anonymous request is written
+    // `uname= t=2026-…`, and skipping the space made the timestamp the user.
+    ?? line.match(/\buname="?([^"\s]{1,128})/)?.[1];
+  const gfMethod = line.match(/\bmethod=([A-Z]{3,7})\b/)?.[1];
+  const gfPath = line.match(/\bpath=(\S{1,300})/)?.[1];
+  const gfStatus = line.match(/\bstatus=(\d{3})\b/)?.[1];
+  const gfRefused = gfStatus === "401" || gfStatus === "403";
   const gfAddr = line.match(/\b(?:remote_addr|client)\s*=\s*"?([0-9a-fA-F.:]+)/i)?.[1];
   const gfError = line.match(/\berror\s*=\s*"([^"]{1,200})"/i)?.[1];
   const gfAuthFail = /invalid username or password|invalid password|unauthorized|login attempt failed/i.test(line);
@@ -2640,6 +2655,8 @@ export function parseGrafana(line: string): NormalizedLog | null {
     // password" arrived with no principal and no address, which is every field
     // a brute-force rule needs.
     message: [msg || "",
+              gfMethod && gfPath ? `${gfMethod} ${gfPath}` : "",
+              gfStatus ? `status=${gfStatus}` : "",
               gfLogin ? `login=${gfLogin}` : "",
               gfError ? `error=${gfError}` : "",
               alertname ? `alert=${alertname}` : "",
@@ -2648,8 +2665,8 @@ export function parseGrafana(line: string): NormalizedLog | null {
     user: safeUser(gfLogin),
     // Authentication is one of the few classes where allow/deny genuinely IS
     // the outcome; anything else Grafana logs gets no verdict invented for it.
-    action: gfAuthFail ? "deny" : undefined,
-    fields: gfAuthFail ? { outcome: "failure" } : undefined,
+    action: gfAuthFail || gfRefused ? "deny" : undefined,
+    fields: gfAuthFail || gfRefused ? { outcome: "failure" } : undefined,
     rawLine: line,
     parserUsed: "grafana",
   };
@@ -2664,13 +2681,22 @@ export function parseAlertmanager(line: string): NormalizedLog | null {
   if (!/alertmanager|AlertManager|prometheus.alertmanager/i.test(line)) return null;
   const level = line.match(/level[=:\s]+"?(\S+)"?/i)?.[1] || "info";
   const msg = line.match(/\bmsg[=:\s]+"?([^"'\n]+)"?/i)?.[1];
-  const alert = line.match(/alertname[=:"]+([^",\s}]+)/i)?.[1];
+  // In Alertmanager's own log the alert name sits inside the quoted aggrGroup
+  // (`aggrGroup="{}:{alertname=\"HighErrorRate\"}"`), so its quotes arrive
+  // escaped. The pattern stopped at the backslash and reported the alert as `\`.
+  const alert = line.match(/alertname\s*[=:]\s*\\?"?([^"\\,\s}]+)/i)?.[1];
+  // Why a notification did not go out is the whole content of a notify failure.
+  // Lazy and bounded, ending at the quote that closes the pair (followed by the
+  // next key or the end of the line) — the value itself holds escaped quotes.
+  const amErr = line.match(/\berr="(.{1,300}?)"(?:\s+[A-Za-z_]+=|\s*$)/)?.[1]?.replace(/\\"/g, '"');
+  const amReceiver = line.match(/\breceiver=([^\s"]{1,120})/)?.[1];
   return {
     timestamp: new Date(),
     source: "alertmanager",
     level: normalizeLevel(level),
     category: "monitoring",
-    message: `${msg || ""} ${alert ? `alert=${alert}` : ""}`.trim() || line.substring(0, 200),
+    message: [msg || "", alert ? `alert=${alert}` : "", amReceiver ? `receiver=${amReceiver}` : "", amErr ? `err=${amErr}` : ""]
+      .filter(Boolean).join(" ").trim() || line.substring(0, 200),
     rawLine: line,
     parserUsed: "alertmanager",
   };

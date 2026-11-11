@@ -859,6 +859,10 @@ function loadCorpus(cfg, log) {
 // distinct, *current* event, while leaving the vendor's syntax untouched.
 
 const RE_ISO = /\d{4}-\d{2}-\d{2}([T ])\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:?\d{2})?/g;
+// MariaDB / MySQL error log pads the hour with a space, not a zero
+// ("2023-10-15  3:22:41"), so RE_ISO's two-digit hour never matched it and the
+// line went out carrying the fixture's year.
+const RE_ISO_SPACE_HOUR = /\d{4}-\d{2}-\d{2}  \d:\d{2}:\d{2}/g;
 const RE_SLASH = /\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}/g;
 const RE_BSD = /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})\s(\d{2}:\d{2}:\d{2})/g;
 const RE_CLF = /\d{2}\/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\/\d{4}:\d{2}:\d{2}:\d{2}\s[+-]\d{4}/g;
@@ -886,6 +890,10 @@ function mutateLine(line, c, mode) {
     if (zone === undefined) out = out.replace(/Z$/, "");
     else if (zone && zone !== "Z") out = out.replace(/Z$/, zone.includes(":") ? "+00:00" : "+0000");
     return out;
+  });
+  s = s.replace(RE_ISO_SPACE_HOUR, () => {
+    const [d, t] = c.ts.iso().replace(/\.\d+Z$/, "").split("T");
+    return `${d} ${t.replace(/^0/, " ")}`;
   });
   s = s.replace(RE_SLASH, () => c.ts.slash());
   s = s.replace(RE_CLF, () => c.ts.clf());

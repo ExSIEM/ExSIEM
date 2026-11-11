@@ -3226,12 +3226,18 @@ export function parseFalcoExtSyslog(line: string): NormalizedLog | null {
   const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
   const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
+  // Falco's own output — stdout, a file, or syslog — is
+  //   <HH:MM:SS.nnnnnnnnn>: <Priority> <rule output> (key=value …)
+  // and the priority is a bare word after the time, not a `priority=` pair.
+  // Nothing read it, so a `Critical` or `Warning` alert from the runtime
+  // sensor arrived at level info, the same as a debug line.
+  const falcoNative = line.match(/\b\d{2}:\d{2}:\d{2}\.\d{3,9}:\s+(Emergency|Alert|Critical|Error|Warning|Notice|Informational|Info|Debug)\s+(.+)$/);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Falco",
-    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
+    level: falcoNative ? mapSeverity(falcoNative[1]) : sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
-    message: msgMatch?.[1] || _extSyslogBody(line),
+    message: msgMatch?.[1] || (falcoNative ? `${falcoNative[1]} ${falcoNative[2]}`.slice(0, 500) : _extSyslogBody(line)),
     hostname: host,
     sourceIp: safeIp(srcMatch?.[1]),
     action: _extVerdict(line),
