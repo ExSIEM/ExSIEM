@@ -342,8 +342,12 @@ try {
       const deadline = Date.now() + 120_000;
       while (!registered(before) && Date.now() < deadline) await new Promise((d) => setTimeout(d, 1000));
       ok(registered(before), "launchd runs the installed agent, and it registers with the self-signed server");
-      const log = spawnSync("sh", ["-c", "grep -i exsiem /var/log/install.log | tail -5"], { encoding: "utf8" });
-      if (!registered(before)) console.log(`    install.log: ${log.stdout.trim()}`);
+      // What the postinstall itself printed. Installer logs a script's output
+      // under `package_script_service … ./postinstall:` — lines that need not
+      // contain the product name, so a grep for it showed only PackageKit's
+      // "an error occurred while running scripts" and never the reason.
+      const log = spawnSync("sh", ["-c", "grep -iE 'package_script_service|postinstall|exsiem' /var/log/install.log | tail -40 | cut -c1-400"], { encoding: "utf8" });
+      if (!registered(before)) console.log(`    install.log:\n${log.stdout.trim()}`);
       spawnSync("sudo", ["-n", "launchctl", "bootout", "system/com.exsiem.agent"]);
       spawnSync("sudo", ["-n", "rm", "-rf", "/opt/exsiem-agent", "/Library/LaunchDaemons/com.exsiem.agent.plist"]);
       spawnSync("sudo", ["-n", "pkgutil", "--forget", PKG_IDENTIFIER]);
