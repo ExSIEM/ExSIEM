@@ -17,7 +17,7 @@ function assert(cond: boolean, name: string) {
 function section(n: string) { console.log(`\n── ${n} ──`); }
 
 async function main() {
-  const { generateInstaller, RUNTIME_JS, NODE_DIST_VERSION, INSTALLER_OS_LIST } = await import("../server/agentInstaller");
+  const { generateInstaller, RUNTIME_JS, NODE_DIST_VERSION, INSTALLER_OS_LIST, BOOTSTRAP_JS } = await import("../server/agentInstaller");
   const { AGENT_INSTALLER_OPTIONS, defaultEndpointAgentName } = await import("../shared/agentInstallers");
   const opts = { agentName: "win-host-1", apiKey: "KEY-ABC-123", baseUrl: "https://siem.example.com" };
   const runtimeFiles = RUNTIME_JS.map((name: string) => ({ name, content: Buffer.from("x") }));
@@ -168,8 +168,13 @@ async function main() {
       let parsed: any = null;
       try { parsed = JSON.parse(asJson.stdout); } catch { /* asserted below */ }
       assert(parsed?.Label === "com.exsiem.agent", "macos: …with the label launchctl will list it under");
-      assert(Array.isArray(parsed?.ProgramArguments) && parsed.ProgramArguments[1] === "/opt/exsiem-agent/exsiem-agent.js",
-        "macos: …running the agent entry point from the install directory");
+      // The service manager runs the stable bootstrap, which loads the agent
+      // (AGT-07) — on launchd as on systemd and the Windows task. This check
+      // still named exsiem-agent.js after that change and has been the one
+      // red step on the macOS lane since; it runs nowhere else, so nothing
+      // local showed it. The name is read from the generator, not repeated.
+      assert(Array.isArray(parsed?.ProgramArguments) && parsed.ProgramArguments[1] === `/opt/exsiem-agent/${BOOTSTRAP_JS}`,
+        `macos: …running the stable bootstrap (${BOOTSTRAP_JS}) from the install directory (got ${JSON.stringify(parsed?.ProgramArguments)})`);
       assert(parsed?.WorkingDirectory === "/opt/exsiem-agent", "macos: …with the install directory as its working directory");
       assert(parsed?.RunAtLoad === true && parsed?.KeepAlive === true, "macos: …started at load and kept alive, so a crash restarts it");
     }
