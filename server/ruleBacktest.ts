@@ -25,11 +25,36 @@ import { db } from "./db";
 import { inheritedRuleFor } from "./inheritedContent";
 import { correlationRules } from "@shared/schema";
 import { and, eq, sql } from "drizzle-orm";
+import type { BatchLogEntry } from "./batchLogWriter";
 import {
   type RuleBody, compileRuleBody, hydrateLogRow, matches, simulateFirings, loadReferenceSetsIfUsed,
 } from "./ruleEvaluator";
 
-export const BACKTEST_MAX_LOGS = 50_000;
+/**
+ * How far a replay may read.
+ *
+ * It used to read the newest 50,000 rows in one query and stop. A tenant taking
+ * 100 events a second writes that many in eight minutes, so "replay the last 30
+ * days" answered for the last few minutes and said `truncated` — true, and no
+ * use to somebody deciding whether to switch a rule on. The replay now walks the
+ * window in keyset pages and keeps only what matched, so memory follows the
+ * matches rather than the window, and it stops on whichever comes first: the
+ * window's start, the event ceiling, the time budget, or a match count past
+ * which the answer ("far too noisy") cannot change.
+ */
+export const BACKTEST_DEFAULT_MAX_LOGS = 2_000_000;
+export const BACKTEST_PAGE = 5_000;
+export const BACKTEST_BUDGET_MS = 20_000;
+export const BACKTEST_MAX_MATCHES = 50_000;
+
+/** The event ceiling: RULE_REPLAY_MAX_EVENTS, clamped to [1,000, 20,000,000]. Read per call. */
+export function backtestMaxLogs(): number {
+  const raw = parseInt(String(process.env.RULE_REPLAY_MAX_EVENTS ?? ""), 10);
+  if (!Number.isFinite(raw) || raw <= 0) return BACKTEST_DEFAULT_MAX_LOGS;
+  return Math.min(Math.max(raw, 1_000), 20_000_000);
+}
+
+export type BacktestStop = "events" | "time" | "matches";
 
 export interface BacktestResult {
   ruleId: string | null;
@@ -57,8 +82,12 @@ export interface BacktestResult {
   /** Ids of matched rows (newest first, bounded) so a caller can compare verdicts row by row. */
   matchedLogIds: string[];
   recommendation: string;
-  /** True when the window hit BACKTEST_MAX_LOGS and older events were not replayed. */
+  /** True when the replay stopped before the start of the requested window. */
   truncated: boolean;
+  /** Why it stopped early: the event ceiling, the time budget, or too many matches to matter. */
+  truncatedBy: BacktestStop | null;
+  /** The event ceiling in force for this replay. */
+  maxEvents: number;
 }
 
 /** Clamp a caller-supplied day count to [1, 90]. */
@@ -91,25 +120,52 @@ export async function backtestRuleBody(tenantId: string, body: RuleBody, days: n
   const since = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
   // The same columns fetchThresholdCandidates selects, hydrated the same way,
   // so a condition on any column or payload path reads what production reads.
-  const r: any = await db.execute(sql`
-    SELECT id, timestamp, tenant_id, source, level, category, message,
-           source_ip, destination_ip, port, protocol, action, "user",
-           threat_score, normalized_payload, raw_payload
-      FROM security_logs
-     WHERE tenant_id = ${tenantId}
-       AND timestamp >= ${since}
-     ORDER BY timestamp DESC
-     LIMIT ${BACKTEST_MAX_LOGS}`);
-  const rows: any[] = (r.rows ?? r) as any[];
-  const entries = rows.map(hydrateLogRow);
+  const maxEvents = backtestMaxLogs();
+  const started = Date.now();
+  const matchedNewestFirst: BatchLogEntry[] = [];
+  let totalEvents = 0;
+  let oldest: Date | null = null;
+  let stop: BacktestStop | null = null;
+  // Keyset cursor. The timestamp travels as TEXT: the column holds microseconds
+  // and a JS Date holds milliseconds, so a Date cursor would re-read or skip the
+  // rows that share a millisecond with the page boundary.
+  let cursorTs: string | null = null;
+  let cursorId: string | null = null;
+  for (;;) {
+    const want = Math.min(BACKTEST_PAGE, maxEvents - totalEvents);
+    if (want <= 0) { stop = "events"; break; }
+    const r: any = await db.execute(sql`
+      SELECT id, timestamp, tenant_id, source, level, category, message,
+             source_ip, destination_ip, port, protocol, action, "user",
+             threat_score, normalized_payload, raw_payload,
+             to_char(timestamp, 'YYYY-MM-DD HH24:MI:SS.US') AS replay_cursor
+        FROM security_logs
+       WHERE tenant_id = ${tenantId}
+         AND timestamp >= ${since}
+         AND (${cursorTs}::text IS NULL OR (timestamp, id) < (${cursorTs}::timestamp, ${cursorId}::varchar))
+       ORDER BY timestamp DESC, id DESC
+       LIMIT ${want}`);
+    const rows: any[] = (r.rows ?? r) as any[];
+    if (rows.length === 0) break;
+    for (const row of rows) {
+      const entry = hydrateLogRow(row);
+      if (matches(compiled, entry)) matchedNewestFirst.push(entry);
+    }
+    totalEvents += rows.length;
+    const last = rows[rows.length - 1];
+    cursorTs = String(last.replay_cursor);
+    cursorId = String(last.id);
+    oldest = new Date(last.timestamp);
+    if (rows.length < want) break;                                   // the window is exhausted
+    if (totalEvents >= maxEvents) { stop = "events"; break; }
+    if (matchedNewestFirst.length >= BACKTEST_MAX_MATCHES) { stop = "matches"; break; }
+    if (Date.now() - started > BACKTEST_BUDGET_MS) { stop = "time"; break; }
+  }
 
-  const totalEvents = entries.length;
-  const truncated = totalEvents >= BACKTEST_MAX_LOGS;
-  const oldest = entries.length ? new Date((entries[entries.length - 1] as any).timestamp) : since;
-  const coveredFrom = truncated && oldest > since ? oldest : since;
+  const truncated = stop !== null;
+  const coveredFrom = truncated && oldest && oldest > since ? oldest : since;
   const coveredDays = Math.max((now.getTime() - coveredFrom.getTime()) / 86_400_000, 1 / 24);
 
-  const matchedNewestFirst = entries.filter((e) => matches(compiled, e));
   const matchingEvents = matchedNewestFirst.length;
   const firings = simulateFirings(compiled, [...matchedNewestFirst].reverse());
   const wouldHaveFired = firings.length;
@@ -127,7 +183,12 @@ export async function backtestRuleBody(tenantId: string, body: RuleBody, days: n
     recommendation = `Tune — ${matchingEvents} log matches but the threshold was not reached inside the ${compiled.timeWindowMs / 60000}-minute window${compiled.groupByField ? ` per ${compiled.groupByField}` : ""}. Lower the threshold, widen the window or broaden the conditions.`;
   }
   if (truncated) {
-    recommendation += ` Only the newest ${BACKTEST_MAX_LOGS.toLocaleString()} events (back to ${coveredFrom.toISOString()}) were replayed; shorten the window to cover it fully.`;
+    const why = stop === "time"
+      ? `the ${BACKTEST_BUDGET_MS / 1000}-second replay budget ran out`
+      : stop === "matches"
+        ? `${BACKTEST_MAX_MATCHES.toLocaleString()} events had already matched`
+        : `the ${maxEvents.toLocaleString()}-event ceiling was reached`;
+    recommendation += ` The replay stopped at ${coveredFrom.toISOString()} because ${why}: ${totalEvents.toLocaleString()} events were read; shorten the window to cover it fully.`;
   }
 
   return {
@@ -150,5 +211,7 @@ export async function backtestRuleBody(tenantId: string, body: RuleBody, days: n
     matchedLogIds: matchedNewestFirst.slice(0, 1000).map((e: any) => String(e.id ?? "")).filter(Boolean),
     recommendation,
     truncated,
+    truncatedBy: stop,
+    maxEvents,
   };
 }

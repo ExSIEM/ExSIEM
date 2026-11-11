@@ -530,7 +530,7 @@ export default function CorrelationRules() {
       toast({
         title: `Backtest: ${data?.matchingEvents ?? 0} match(es), ${data?.wouldHaveFired ?? 0} firing(s) over ${data?.period ?? "?"}`,
         description: data?.truncated
-          ? `Only the newest ${data?.totalEvents?.toLocaleString?.() ?? data?.totalEvents} events were replayed — see the covered span.`
+          ? `The replay stopped early after ${data?.totalEvents?.toLocaleString?.() ?? data?.totalEvents} events — see the covered span.`
           : (data?.recommendation || `${data?.wouldHaveFired ?? 0} alert(s) would have fired.`),
       });
     },
@@ -1760,7 +1760,10 @@ export default function CorrelationRules() {
               {backtestResult.truncated && (
                 <div className="rounded border-l-4 border-amber-500 bg-amber-500/10 p-2 text-xs" data-testid="backtest-truncated">
                   <AlertTriangle className="inline h-3.5 w-3.5 mr-1 text-amber-600" />
-                  Truncated: only the newest {backtestResult.totalEvents?.toLocaleString?.() ?? backtestResult.totalEvents} events were replayed,
+                  Stopped early: {backtestResult.totalEvents?.toLocaleString?.() ?? backtestResult.totalEvents} events were replayed
+                  {backtestResult.truncatedBy === "time" ? " before the replay's time budget ran out"
+                    : backtestResult.truncatedBy === "matches" ? " and so many matched that reading further could not change the answer"
+                    : " before the event ceiling was reached"},
                   so this covers {formatDateTime(backtestResult.coveredFrom)} → {formatDateTime(backtestResult.coveredTo)}
                   {" "}({backtestResult.coveredDays} of the {backtestResult.period} requested). Per-day figures use the covered span.
                 </div>

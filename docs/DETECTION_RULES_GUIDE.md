@@ -481,7 +481,10 @@ enabling.
   match what you expect.
 - **Backtest** (`POST /api/correlation-rules/:id/backtest`, body `{ "days": N }`,
   1–90) replays the rule against your historical logs so you can see how often
-  it would have fired and gauge noise before enabling it.
+  it would have fired and gauge noise before enabling it. The replay reads the
+  window in pages, up to `RULE_REPLAY_MAX_EVENTS` (default 2,000,000) or 20
+  seconds; if it stops before the start of the window the result says why and
+  which span it covered.
 
 Always backtest a new threshold rule to calibrate `threshold` and
 `timeWindowMinutes` against real volume.

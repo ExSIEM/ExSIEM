@@ -297,7 +297,12 @@ async function main() {
 
     console.log("\n=== 6. a truncated replay says so and reports the span it covered ===");
     {
-      const { BACKTEST_MAX_LOGS } = await import("../server/ruleBacktest");
+      // The ceiling is RULE_REPLAY_MAX_EVENTS (default 2,000,000). Set it to three
+      // pages' worth so the stop is reached by PAGING, not by one query's LIMIT.
+      process.env.RULE_REPLAY_MAX_EVENTS = "12000";
+      const { backtestMaxLogs, BACKTEST_PAGE } = await import("../server/ruleBacktest");
+      const BACKTEST_MAX_LOGS = backtestMaxLogs();
+      ok(BACKTEST_MAX_LOGS === 12000 && BACKTEST_MAX_LOGS > 2 * BACKTEST_PAGE, "the ceiling is read from RULE_REPLAY_MAX_EVENTS and spans several pages");
       // BACKTEST_MAX_LOGS + 1 rows spread evenly over the last 2 days in tenant B.
       await pool.query(
         `INSERT INTO security_logs (tenant_id, timestamp, source, level, category, message)
@@ -314,11 +319,36 @@ async function main() {
       const r = await api("POST", `/api/siem/correlation-rules/${ruleB}/backtest`, { days: 3 });
       ok(r.status === 200 && r.body.truncated === true, `${BACKTEST_MAX_LOGS + 1} rows in a 3-day window: truncated is reported  [${r.status} truncated=${r.body?.truncated}]`);
       ok(r.body.totalEvents === BACKTEST_MAX_LOGS, `…the replay stopped at BACKTEST_MAX_LOGS  [${r.body?.totalEvents}]`);
+      ok(r.body.truncatedBy === "events" && r.body.maxEvents === BACKTEST_MAX_LOGS,
+        `…and says the event ceiling is what stopped it  [truncatedBy=${r.body?.truncatedBy} maxEvents=${r.body?.maxEvents}]`);
       ok(new Date(r.body.coveredFrom).getTime() > new Date(r.body.since).getTime() && r.body.coveredDays < 3 && r.body.coveredDays > 1.5,
         `…and coveredFrom/coveredDays state the span actually replayed (~2 days of the 3 requested)  [coveredDays=${r.body?.coveredDays}]`);
       ok(Math.abs(r.body.avgMatchesPerDay - r.body.matchingEvents / r.body.coveredDays) < 1,
         "…and the per-day figure divides by the COVERED days, not the requested ones");
-      ok(/newest .* events/.test(String(r.body.recommendation)), "…and the recommendation says the window was cut");
+      ok(/replay stopped at .* because the 12,000-event ceiling was reached/.test(String(r.body.recommendation)), "…and the recommendation says the window was cut, and why");
+
+      // 6b. Paging reads every row once. 7,000 rows share ONE timestamp — more
+      // than a page — and sit among the 12,001 above, so page boundaries fall
+      // inside the tie. A cursor on the timestamp alone (or one rounded to a JS
+      // Date's milliseconds) skips or repeats the rest of the tie; the match
+      // count is then anything but 7,000.
+      delete process.env.RULE_REPLAY_MAX_EVENTS;
+      await pool.query(
+        `INSERT INTO security_logs (tenant_id, timestamp, source, level, category, message)
+         SELECT $1, date_trunc('milliseconds', NOW() - interval '1 hour') + interval '417 microseconds', 'gen', 'info', 'general', 'tied needle ' || g
+           FROM generate_series(1, 7000) AS g`, [tenantB]);
+      const ruleN = randomUUID();
+      await pool.query(
+        `INSERT INTO correlation_rules (id, tenant_id, name, rule_type, is_enabled, conditions, rule_logic, time_window_minutes, output_severity)
+         VALUES ($1,$2,$3,'threshold',false,$4::jsonb,$5::jsonb,5,'low')`,
+        [ruleN, tenantB, `needle-${S}`, JSON.stringify([{ field: "message", operator: "contains", value: "tied needle" }]), JSON.stringify({ threshold: 1 })]);
+      const n = await api("POST", `/api/siem/correlation-rules/${ruleN}/backtest`, { days: 3 });
+      ok(n.status === 200 && n.body.truncated === false && n.body.truncatedBy === null,
+        `with the default ceiling the same window is replayed whole  [${n.status} truncated=${n.body?.truncated}]`);
+      ok(n.body.totalEvents === BACKTEST_MAX_LOGS + 1 + 7000,
+        `…every row is read exactly once across ${Math.ceil((BACKTEST_MAX_LOGS + 7001) / BACKTEST_PAGE)} pages  [${n.body?.totalEvents} of ${BACKTEST_MAX_LOGS + 7001}]`);
+      ok(n.body.matchingEvents === 7000,
+        `…including 7,000 rows that share one microsecond timestamp across page boundaries  [${n.body?.matchingEvents}]`);
       SESSION = { nativeUserId: analystA, loginAt: Date.now() };
     }
 

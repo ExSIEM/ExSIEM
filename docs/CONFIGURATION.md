@@ -496,6 +496,21 @@ fire must not sit in the UI reporting coverage it does not provide.
 |---|---|---|
 | `CORRELATION_REGEX_BUDGET_MS` | `25` | CPU budget for one pattern's adversarial battery. Because the limit is enforced by **measuring**, it is relative to the machine: a pattern that clears it on an idle host can exceed it on a loaded one, and the cost of compiling every rule at boot (each worker, alongside seeding) is exactly when that happens. If you see `Correlation rule … DISABLED: … refused by the regex safety gate` for rules that used to work, raising this to `50`–`75` restores them without a code change; the shape gate still refuses the exponential class independently. Shipped patterns are held to 16% of the default by `tests/correlation-regex-execution-budget.test.ts`, so on a current build no shipped rule should need this. Minimum 1. |
 
+## Rule replay (backtest)
+
+Replaying a rule over stored logs — **Correlation Rules → Backtest**, for a saved
+rule or one still in the editor — walks the requested window newest-first in
+pages and keeps only the events that matched, so its memory follows the matches
+and not the size of the window. It stops at the first of: the start of the
+window, the event ceiling below, a 20-second time budget, or 50,000 matches
+(past which the answer is "far too noisy" whatever else is read). When it stops
+early the result says so (`truncated`, `truncatedBy`: `events` / `time` /
+`matches`) and reports the span it did cover; per-day figures use that span.
+
+| Variable | Default | Description |
+|---|---|---|
+| `RULE_REPLAY_MAX_EVENTS` | `2000000` | The most events one replay reads, clamped to 1,000–20,000,000. The time budget usually binds first; raise this on a server whose storage reads faster than about 100,000 rows a second. |
+
 ## Streaming threshold engine
 
 A threshold rule ("5 failed logins from one IP in 5 minutes") is evaluated from
