@@ -157,7 +157,9 @@ say nothing at all to be deny-by-default too.
 catch-all) · ECS normalization on every ingest path · compliance reporting for
 SOC 2 / ISO 27001 / PCI / HIPAA / NIST CSF **with a control→detection-rule
 coverage matrix** · data-source-aware ATT&CK coverage that separates *covered*
-from **blind** (a rule exists but its telemetry is not arriving), and exports
+from **blind** (a rule exists but its telemetry is not arriving) and, among the
+covered, *seen to work* from **never observed to fire** (each shipped rule's
+verdict against real vendor records ships with the product), and exports
 as a MITRE ATT&CK Navigator layer as well as CSV so the shared picture carries
 the same verdict · a rule test
 harness with positive **and** negative corpora · a multi-node cluster benchmark

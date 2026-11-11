@@ -41,6 +41,12 @@ interface TechniqueData {
   alertCount: number;
   ruleCount: number;
   lastDetected: string | null;
+  /**
+   * What stands behind `covered`: an alert that fired here, a live rule seen to
+   * fire on a real record, a tenant rule the ledger cannot speak for, or only
+   * shipped rules nothing has ever reached. null when telemetry is unverified.
+   */
+  proof?: "fired" | "proven" | "unlisted" | "unexamined" | "n/a" | null;
 }
 
 interface TacticData {
@@ -72,6 +78,11 @@ interface CoverageSummary {
   naiveCoveragePercent?: number;
   overstatementPoints?: number;
   blindTechniques?: number;
+  /** Covered cells where an alert fired here or a live rule has fired on a real record. */
+  provenTechniques?: number;
+  /** Covered cells resting only on shipped rules nothing has ever reached. */
+  unexaminedTechniques?: number;
+  provenCoveragePercent?: number;
   /**
    * Technique ids on rules or alerts that no cell of this heatmap can place —
    * not even through a parent technique. A sub-technique the grid does not
@@ -104,6 +115,7 @@ interface GapsResponse {
 
 function techniqueColor(tech: TechniqueData): string {
   if (!tech.covered) return "#dc2626";                      // red   — gap
+  if (tech.proof === "unexamined") return "#64748b";        // slate — covered on paper: no live rule has been seen to fire
   if (tech.ruleCount > 0 && tech.alertCount === 0) return "#2563eb"; // blue  — rule, no recent hits
   if (tech.alertCount >= 6) return "#16a34a";              // green — strong
   if (tech.alertCount >= 1) return "#ca8a04";              // yellow — light coverage
@@ -129,6 +141,10 @@ function coverageLabel(tech: TechniqueData): string {
   if (!tech.covered) return "Not covered";
   if (tech.alertCount >= 6) return "Strong";
   if (tech.alertCount >= 1) return "Partial";
+  // "Rule only" hid two different things: a rule that has been watched firing
+  // on a real record, and one nothing has ever reached.
+  if (tech.proof === "unexamined") return "Rule only — never observed to fire";
+  if (tech.proof === "proven") return "Rule only — proven on a real record";
   return "Rule only";
 }
 
@@ -229,6 +245,7 @@ function ColorLegend() {
     { color: "#16a34a", label: "Strong (6+ alerts/30d)" },
     { color: "#ca8a04", label: "Partial (1-5 alerts/30d)" },
     { color: "#2563eb", label: "Rule only (no recent hits)" },
+    { color: "#64748b", label: "Rule only, never observed to fire" },
     { color: "#dc2626", label: "Not covered (gap)" },
   ];
 
@@ -1084,6 +1101,13 @@ export default function MitreCoverage() {
                 ? `, with ${summary.blindTechniques} technique(s) having a rule but no telemetry to feed it`
                 : ""}
               .
+            </div>
+          )}
+          {summary?.telemetryVerified === true && (summary.unexaminedTechniques ?? 0) > 0 && (
+            <div className="text-[11px] text-muted-foreground" data-testid="text-coverage-proof">
+              Seen to work: <span className="text-foreground font-medium">{summary.provenCoveragePercent}%</span>{" "}
+              ({summary.provenTechniques} technique(s) where an alert fired here or a live rule has fired on a real record).{" "}
+              {summary.unexaminedTechniques} covered technique(s), shown in grey, rest only on shipped rules no real record has ever reached.
             </div>
           )}
           {/* Ids this heatmap cannot place. A sub-technique outside the grid

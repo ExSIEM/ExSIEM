@@ -81,6 +81,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { ruleProofOf } from "@shared/ruleProof";
 import { Router, type Request, type Response } from "express";
 import { z } from "zod";
 import { and, eq, sql } from "drizzle-orm";
@@ -1094,6 +1095,20 @@ export interface TechniqueCoverage {
   ruleNames: string[];          // capped for payload size — see RULE_NAME_CAP
   liveRuleCount: number;        // enabled rules whose telemetry IS arriving
   blindRuleCount: number;       // enabled rules whose telemetry is NOT arriving
+  /** Of the LIVE rules: shipped rules observed to fire on a real record (or via their producer). */
+  provenLiveRuleCount: number;
+  /** Of the LIVE rules: shipped rules nothing has ever reached. */
+  unexaminedLiveRuleCount: number;
+  /** Of the LIVE rules: not in the verification ledger (tenant-authored, or shipped switched off). */
+  unlistedLiveRuleCount: number;
+  /**
+   * What stands behind a COVERED cell. `proven`: at least one live rule has been
+   * seen to fire. `unlisted`: none proven, but a tenant rule the ledger cannot
+   * speak for is live. `unexamined`: every live rule is a shipped rule nothing
+   * has ever reached — the cell is green on a rule nobody has watched work.
+   * `n/a` for cells that are not COVERED.
+   */
+  proof: "proven" | "unlisted" | "unexamined" | "n/a";
   disabledRuleCount: number;    // content exists but is switched off
   requiredDataSources: TelemetryClass[];
   dataSourcesPresent: TelemetryClass[];   // required ∩ present
@@ -1135,6 +1150,14 @@ export interface DataSourceCoverageReport {
     naiveCoveragePercent: number;
     /** naive − real. The size of the lie the classic heatmap tells this tenant. */
     overstatementPoints: number;
+    /** COVERED cells with at least one live rule observed to fire. */
+    coveredProven: number;
+    /** COVERED cells whose live rules are all shipped rules nothing has ever reached. */
+    coveredUnexamined: number;
+    /** COVERED cells resting only on rules outside the ledger. */
+    coveredUnlisted: number;
+    /** coveredProven / total — coverage by rules that have been seen to work. */
+    provenCoveragePercent: number;
     enabledRules: number;
     disabledRules: number;
     rulesWithoutTechniqueMapping: number;
@@ -1293,6 +1316,13 @@ export async function computeDataSourceCoverage(
     const missing = required.filter((c) => !present.has(c));
 
     let live = 0, blind = 0, confirmedBlind = 0;
+    let provenLive = 0, unexaminedLive = 0, unlistedLive = 0;
+    const tallyProof = (name: string) => {
+      const proof = ruleProofOf(name);
+      if (proof === "proven" || proof === "producer_gated") provenLive++;
+      else if (proof === "unexamined") unexaminedLive++;
+      else unlistedLive++;
+    };
     for (const p of bucket.enabled) {
       const pin = pinSatisfied(p, liveSourceNames);
       if (pin === false) {
@@ -1304,7 +1334,7 @@ export async function computeDataSourceCoverage(
       // prefer them; fall back to the technique requirement when the rule's
       // content yielded nothing (inferenceBasis === "none").
       const ruleReq = p.inferredClasses.length ? p.inferredClasses : required;
-      if (pin === true || ruleReq.some((c) => present.has(c))) live++;
+      if (pin === true || ruleReq.some((c) => present.has(c))) { live++; tallyProof(p.name); }
       else blind++;
     }
 
@@ -1326,6 +1356,9 @@ export async function computeDataSourceCoverage(
       status = "COVERED";
       reason = `${live} enabled rule(s) can fire on telemetry that is currently arriving (${satisfiedByTelemetry.length ? satisfiedByTelemetry.join(", ") : "source-pinned"}).`
         + (blind > 0 ? ` ${blind} further rule(s) for this technique are blind.` : "");
+      if (provenLive === 0 && unlistedLive === 0) {
+        reason += ` None of them has been observed to fire: ${unexaminedLive === 1 ? "it is a shipped rule" : "they are shipped rules"} no real record has reached, so this cell is covered on paper only.`;
+      }
     } else {
       status = "BLIND";
       // `confirmed` ONLY when every blind rule is blind for a provable reason —
@@ -1364,6 +1397,10 @@ export async function computeDataSourceCoverage(
       ruleNames: bucket.enabled.slice(0, RULE_NAME_CAP).map((p) => p.name),
       liveRuleCount: live,
       blindRuleCount: blind,
+      provenLiveRuleCount: provenLive,
+      unexaminedLiveRuleCount: unexaminedLive,
+      unlistedLiveRuleCount: unlistedLive,
+      proof: status !== "COVERED" ? "n/a" : provenLive > 0 ? "proven" : unlistedLive > 0 ? "unlisted" : "unexamined",
       disabledRuleCount: bucket.disabled,
       requiredDataSources: required,
       dataSourcesPresent: satisfiedByTelemetry,
@@ -1404,7 +1441,20 @@ export async function computeDataSourceCoverage(
   // whole point: it makes the overstatement a number an executive can see.
   const naivePct = total ? Math.round(((covered + blind) / total) * 100) : 0;
 
+  const coveredProven = techniques.filter((t) => t.proof === "proven").length;
+  const coveredUnexamined = techniques.filter((t) => t.proof === "unexamined").length;
+  const coveredUnlisted = techniques.filter((t) => t.proof === "unlisted").length;
+
   const caveats: string[] = [];
+  if (coveredUnexamined > 0) {
+    caveats.push(
+      `${coveredUnexamined} of the ${covered} COVERED technique(s) rest only on shipped rules that no real record has ever reached (the verification ledger lists them UNTESTED). ` +
+      `Their telemetry is arriving and the rules are enabled, but nobody has watched them fire; coverage by rules that have been seen to work is ${total ? Math.round((coveredProven / total) * 100) : 0}%, not ${realPct}%.`,
+    );
+  }
+  if (covered > 0) {
+    caveats.push("Rule proof is of each rule AS SHIPPED, looked up by name. A built-in rule whose conditions this tenant has edited keeps its name and its proof status, though the edited conditions were never measured.");
+  }
   // Enumeration problems go FIRST and are quoted verbatim. A caveat that asserts a
   // reason ("no rollup rows, no recent security_logs") when the truth is "the
   // query threw" is itself a false statement, so the two cases are kept apart.
@@ -1458,6 +1508,8 @@ export async function computeDataSourceCoverage(
       realCoveragePercent: realPct,
       naiveCoveragePercent: naivePct,
       overstatementPoints: naivePct - realPct,
+      coveredProven, coveredUnexamined, coveredUnlisted,
+      provenCoveragePercent: total ? Math.round((coveredProven / total) * 100) : 0,
       enabledRules, disabledRules,
       rulesWithoutTechniqueMapping: unmapped,
       unknownTechniqueIds: [...unknownTechniqueIds].sort().slice(0, 50),

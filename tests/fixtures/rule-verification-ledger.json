@@ -1383,5 +1383,24 @@
     "Zoom Recording Downloaded": "UNTESTED",
     "ZTNA Micro-Segment Bypass Attempt": "UNTESTED",
     "ZTNA Policy Bypass via Legacy Protocol": "PROVEN"
+  },
+  "producerGated": {
+    "AI Agent Peer Verification Refused": "ai-security-rules-fire-on-real-logs.test.ts",
+    "AI Agent Presented an Attestation That No Longer Matches Its Grant": "ai-security-rules-fire-on-real-logs.test.ts",
+    "AI Agent Repeatedly Reached for Capabilities It Was Not Granted": "ai-security-rules-fire-on-real-logs.test.ts",
+    "AI Agent Request Signature Failed to Verify": "ai-security-rules-fire-on-real-logs.test.ts",
+    "AI Agent Request Signature Replayed": "ai-security-rules-fire-on-real-logs.test.ts",
+    "AI Agent Type Revoked": "ai-security-rules-fire-on-real-logs.test.ts",
+    "AI Client MCP Trust List Changed": "ai-security-rules-fire-on-real-logs.test.ts",
+    "AI Client Ran on an Endpoint With a High-Authority Tool": "ai-security-rules-fire-on-real-logs.test.ts",
+    "AI Client Trusts a Remotely-Launched MCP Server": "ai-security-rules-fire-on-real-logs.test.ts",
+    "AI Model Access Denied Repeatedly": "ai-security-rules-fire-on-real-logs.test.ts",
+    "AI Response Contained Credential Material": "ai-security-rules-fire-on-real-logs.test.ts",
+    "Credential or Key Material Pasted Into an AI Chat": "ai-security-rules-fire-on-real-logs.test.ts",
+    "Fine-Tuning or Model Customization Job Started": "ai-security-rules-fire-on-real-logs.test.ts",
+    "Human Approved a Consequential AI Agent Action": "ai-security-rules-fire-on-real-logs.test.ts",
+    "Internal Network Plan Disclosed to an AI": "ai-security-rules-fire-on-real-logs.test.ts",
+    "Regulated Personal Data Pasted Into an AI Chat": "ai-security-rules-fire-on-real-logs.test.ts",
+    "Revoked AI Agent Continued to Act": "ai-security-rules-fire-on-real-logs.test.ts"
   }
 }

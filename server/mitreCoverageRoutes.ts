@@ -462,6 +462,8 @@ const STATUS_RANK: Record<CoverageStatus, number> = { COVERED: 3, BLIND: 2, GAP:
 export interface TelemetryVerdict {
   statusById: Map<string, CoverageStatus>;
   missingById: Map<string, string[]>;
+  /** What stands behind a COVERED cell — see TechniqueCoverage.proof. Best of the cell and its sub-techniques. */
+  proofById: Map<string, CoverageProof>;
   verified: boolean;
   warning?: string;
 }
@@ -489,9 +491,13 @@ export function isTechniqueCovered(
   return verdict.verified ? verdict.statusById.get(techniqueId) === "COVERED" : naive;
 }
 
+type CoverageProof = "proven" | "unlisted" | "unexamined" | "n/a";
+const PROOF_RANK: Record<CoverageProof, number> = { "n/a": 0, unexamined: 1, unlisted: 2, proven: 3 };
+
 export async function getTelemetryVerdict(tenantId: string): Promise<TelemetryVerdict> {
   const statusById = new Map<string, CoverageStatus>();
   const missingById = new Map<string, string[]>();
+  const proofById = new Map<string, CoverageProof>();
   try {
     const report = await computeDataSourceCoverage(tenantId);
     for (const t of report.techniques) {
@@ -502,9 +508,11 @@ export async function getTelemetryVerdict(tenantId: string): Promise<TelemetryVe
           statusById.set(key, t.status);
           missingById.set(key, t.missingDataSources ?? []);
         }
+        const proof = (t.proof ?? "n/a") as CoverageProof;
+        if (PROOF_RANK[proof] > PROOF_RANK[proofById.get(key) ?? "n/a"]) proofById.set(key, proof);
       }
     }
-    return { statusById, missingById, verified: true };
+    return { statusById, missingById, proofById, verified: true };
   } catch (err: any) {
     // The telemetry inventory is unreadable (computeDataSourceCoverage throws
     // TELEMETRY_UNAVAILABLE rather than inventing an empty one). Fall back to the
@@ -513,7 +521,7 @@ export async function getTelemetryVerdict(tenantId: string): Promise<TelemetryVe
     // labelled is honest.
     mitreLog.warn(`telemetry verdict unavailable for tenant ${tenantId}: ${err?.message ?? String(err)}`);
     return {
-      statusById, missingById, verified: false,
+      statusById, missingById, proofById, verified: false,
       warning: "Telemetry could not be verified, so these figures count any mapped rule as coverage and may overstate it.",
     };
   }
@@ -631,6 +639,8 @@ export function registerMitreCoverageRoutes(app: Express): void {
       let coveredTechniques = 0;
       let blindTechniques = 0;
       let naiveCovered = 0;
+      let provenTechniques = 0;
+      let unexaminedTechniques = 0;
       const criticalGaps: string[] = [];
       const strongCoverage: string[] = [];
 
@@ -651,6 +661,13 @@ export function registerMitreCoverageRoutes(app: Express): void {
           const status = verdict.statusById.get(technique.id);
           const covered = isTechniqueCovered(s, verdict, technique.id);
           const blind = verdict.verified && s.alertCount === 0 && status === "BLIND";
+          // What stands behind "covered". An alert that FIRED in this tenant is the
+          // strongest evidence there is; failing that, whether any live rule has
+          // been observed to fire on a real record (shared/ruleProof.ts). `null`
+          // when the telemetry verdict is unavailable — proof is not guessed.
+          const proof: "fired" | CoverageProof | null = !covered ? "n/a"
+            : s.alertCount > 0 ? "fired"
+            : verdict.verified ? (verdict.proofById.get(technique.id) ?? "n/a") : null;
 
           if (!seenTechniques.has(technique.id)) {
             seenTechniques.add(technique.id);
@@ -658,6 +675,8 @@ export function registerMitreCoverageRoutes(app: Express): void {
             if (covered) coveredTechniques++;
             if (naive) naiveCovered++;
             if (blind) blindTechniques++;
+            if (proof === "fired" || proof === "proven") provenTechniques++;
+            if (proof === "unexamined") unexaminedTechniques++;
 
             // Identify critical gaps — high-KEV-priority uncovered
             const kevPriority = CISA_KEV_PRIORITY[technique.id] ?? 0;
@@ -670,6 +689,7 @@ export function registerMitreCoverageRoutes(app: Express): void {
             name: technique.name,
             covered,
             blind,
+            proof,
             status: verdict.verified ? (status ?? "UNMONITORED") : null,
             missingDataSources: verdict.missingById.get(technique.id) ?? [],
             alertCount: s.alertCount,
@@ -700,6 +720,13 @@ export function registerMitreCoverageRoutes(app: Express): void {
           blindTechniques,
           naiveCoveragePercent,
           overstatementPoints: Math.max(0, naiveCoveragePercent - coveragePercent),
+          // Covered is not the same as seen to work. `provenTechniques` are covered
+          // cells where an alert fired here or a live rule has fired on a real
+          // record; `unexaminedTechniques` are covered only by shipped rules
+          // nothing has ever reached.
+          provenTechniques,
+          unexaminedTechniques,
+          provenCoveragePercent: totalTechniques > 0 ? Math.round((provenTechniques / totalTechniques) * 100) : 0,
           telemetryVerified: verdict.verified,
           ...(verdict.warning ? { warning: verdict.warning } : {}),
           // Ids on rules or alerts that no grid cell (nor a parent) can place:
