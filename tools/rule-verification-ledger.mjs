@@ -260,6 +260,37 @@ export async function buildLedger() {
     });
   }
 
+  // A rule the ENGINE refused never reaches the loop above. The shape check here
+  // is one of two gates; the other measures a pattern against an adversarial
+  // battery. A rule failing either is not merely skipped: the engine sets
+  // is_enabled = false on its row, writes a `correlation_rule_disabled` audit
+  // event, and leaves it out of the compiled snapshot. So it was not DEAD in
+  // this ledger — it was absent. The rule count dropped by one, UNTESTED fell by
+  // one, and "DEAD 0" stayed true of the rules that were left: a rewrite of a
+  // shipped rule did exactly that and the summary read as an improvement. Ask
+  // the database which of this tenant's rules the engine switched off, and call
+  // them what they are.
+  {
+    const { db } = await import("../server/db.ts");
+    const { sql } = await import("drizzle-orm");
+    const r = await db.execute(sql`
+      SELECT cr.name, cr.output_severity, cr.output_category
+        FROM correlation_rules cr
+       WHERE cr.tenant_id = ${TENANT} AND cr.is_enabled = false
+         AND EXISTS (SELECT 1 FROM security_audit_events e
+                      WHERE e.event_type = 'correlation_rule_disabled' AND e.resource_id = cr.id)`);
+    const running = new Set(rules.map((x) => x.name));
+    for (const row of (r.rows ?? r)) {
+      if (running.has(row.name)) continue;
+      rows.push({
+        name: row.name, severity: row.output_severity ?? "?", category: row.output_category ?? null,
+        status: "DEAD", proof: null, threshold: 1, accumulatesOnBenign: false,
+        attackEvidence: [], cleanEvidence: [], policyEvidence: [],
+        deadReason: "the engine refused this rule at load (regex shape or execution budget) and switched it off",
+      });
+    }
+  }
+
   rows.sort((a, b) => a.name.localeCompare(b.name));
   const count = (s) => rows.filter((r) => r.status === s).length;
   const summary = {
@@ -336,7 +367,7 @@ async function main() {
   console.log(`  PROVEN    ${String(summary.proven).padStart(5)}  ${pct(summary.proven).padStart(6)}  a real attack line fires it, no clean traffic does`);
   console.log(`  POLICY    ${String(summary.policy).padStart(5)}  ${pct(summary.policy).padStart(6)}  fires only on traffic where alerting is a choice`);
   console.log(`  NOISY     ${String(summary.noisy).padStart(5)}  ${pct(summary.noisy).padStart(6)}  fires on CLEAN traffic — a false positive`);
-  console.log(`  DEAD      ${String(summary.dead).padStart(5)}  ${pct(summary.dead).padStart(6)}  cannot fire: a regex does not compile`);
+  console.log(`  DEAD      ${String(summary.dead).padStart(5)}  ${pct(summary.dead).padStart(6)}  cannot fire: a regex does not compile, or the engine refused the rule at load`);
   console.log(`  UNTESTED  ${String(summary.untested).padStart(5)}  ${pct(summary.untested).padStart(6)}  nothing has ever reached it — UNEXAMINED, not passing`);
   console.log(`            ${String(summary.untestedButProducerGated).padStart(5)}          …of those are fired by a producer gate (server-built events no raw line can carry)`);
   console.log(`            ${String(summary.unexamined).padStart(5)}  ${pct(summary.unexamined).padStart(6)}  truly unexamined`);

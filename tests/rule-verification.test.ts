@@ -198,6 +198,15 @@ for (const name of ["Brute Force - 5 Failed Logins in 5 Minutes", "Brute Force -
   const r = rows.find((x: any) => x.name === "LOLBin - WScript / CScript Execution");
   ok(r?.status === "PROVEN", `"LOLBin - WScript / CScript Execution" is PROVEN by a Sysmon process-create (got ${r?.status})`);
 }
+// Five rules rewritten against the record they exist to catch. Each raised
+// nothing on it before: prose patterns, or the right words in the wrong order.
+for (const name of [
+  "Linux SUID Binary Exploitation", "Environment Variable Code Injection", "JWT Token Manipulation Attack",
+  "Email Client Data Collected", "Abnormal Process Network Connection",
+]) {
+  const r = rows.find((x: any) => x.name === name);
+  ok(r?.status === "PROVEN", `"${name}" is PROVEN by a real record (got ${r?.status ?? "no such rule — did the engine refuse it?"})`);
+}
 // Producer-gated rules are counted apart from the truly unexamined, and only
 // when the gate that names them exists.
 {

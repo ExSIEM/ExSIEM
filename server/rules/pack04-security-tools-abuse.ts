@@ -692,7 +692,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects access to local email client data stores (Outlook PST/OST, Thunderbird profiles) for bulk email harvesting.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(outlook\\.pst.*copy|outlook\\.ost.*exfil|\\.pst.*archive.*collect|thunderbird.*profiles.*bulk|email.*store.*unauthori[sz]ed.*copy|mapi.*bulk.*export)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b(xcopy|robocopy|copy|move|7z|7za|rar|winrar|Compress-Archive|Copy-Item)\\b[^\\n]{0,300}\\.(pst|ost)\\b|outlook\\.pst.*copy|outlook\\.ost.*exfil|\\.pst.*archive.*collect|thunderbird.*profiles.*bulk|email.*store.*unauthori[sz]ed.*copy|mapi.*bulk.*export)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -921,7 +921,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects processes that normally never make network connections suddenly initiating outbound connections, indicating injection or hollowing.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((\\bnotepad|\\bcalc|\\bmspaint|\\bwordpad|\\bwmiprvse)\\.exe.*outbound.*connect|process.*unexpected.*network.*connection|non-network.*process.*connect.*external)" },
+      { field: "message", operator: "regex", value: "(?i)(Network connection detected[^\\n]{0,300}\\\\(notepad|calc|mspaint|wordpad)\\.exe\\b[^\\n]{0,400}DestinationIp|(\\bnotepad|\\bcalc|\\bmspaint|\\bwordpad|\\bwmiprvse)\\.exe.*outbound.*connect|process.*unexpected.*network.*connection|non-network.*process.*connect.*external)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

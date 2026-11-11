@@ -336,10 +336,15 @@ export const RULES_PACK06: SeedRule[] = [
   },
   {
     name: "Environment Variable Code Injection",
-    description: "Detects injection of executable code or payloads through environment variables.",
+    description: "Detects a process started with LD_PRELOAD pointing at a library in a world-writable directory (/tmp, /dev/shm, /var/tmp) — code injected through an environment variable.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(env.*variable.*code.*inject|PATH.*hijack.*malicious.*binary|LD_PRELOAD.*malicious.*lib|PYTHONPATH.*inject.*malicious|env.*injection.*exec)" },
+      // Rewritten against a real record. The five patterns this replaced were prose
+      // ("env.*variable.*code.*inject", "LD_PRELOAD.*malicious.*lib") that no audit
+      // trail writes, and their chained `.*` sat close enough to the regex execution
+      // budget that adding one alternative had the engine switch the rule off on a
+      // slow load. A preload hijack in a command line looks like this.
+      { field: "message", operator: "regex", value: "(?i)LD_PRELOAD=(/tmp/|/dev/shm/|/var/tmp/)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -581,7 +586,7 @@ export const RULES_PACK06: SeedRule[] = [
     description: "Detects JWT token manipulation including algorithm confusion (none alg) and key confusion attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(JWT.*alg.*none.*attack|JWT.*algorithm.*confusion|jwt.*key.*confusion.*RS256.*HS256|JWT.*signature.*bypass|json.*web.*token.*tamper)" },
+      { field: "message", operator: "regex", value: "(?i)(eyJhbGciOiJub25lI|JWT.*alg.*none.*attack|JWT.*algorithm.*confusion|jwt.*key.*confusion.*RS256.*HS256|JWT.*signature.*bypass|json.*web.*token.*tamper)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1002,7 +1007,7 @@ export const RULES_PACK06: SeedRule[] = [
     description: "Detects execution of SUID binaries in unusual ways to gain elevated privileges.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SUID.*binary.*exploit|find.*perm.*-4000.*exec|suid.*privesc.*gtfobins|SUID.*shell.*escape|bash.*SUID.*escalation)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bfind\\b[^\\n]{0,120}-perm[^\\n]{0,12}(-4000|-04000|-u=s|/4000)|SUID.*binary.*exploit|find.*perm.*-4000.*exec|suid.*privesc.*gtfobins|SUID.*shell.*escape|bash.*SUID.*escalation)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 10,
