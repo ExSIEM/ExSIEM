@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createChildLogger } from "./logger";
 const dbConnLog = createChildLogger("dbConn");
 import { RESOLVED_WORKER_COUNT } from "./cluster";
+import { rowSecurityMode, confinePool } from "./lib/rowSecurityContext";
 
 if (!process.env.DATABASE_URL) {
   throw new Error(
@@ -753,6 +754,20 @@ _pinSessionUtc(pool, "main");
 _pinSessionUtc(copyPool, "copy");
 _pinSessionUtc(interactivePool, "interactive");
 _pinSessionUtc(replicaPool, "replica");
+
+// Row-level security (EXSIEM_ROW_SECURITY=enforce): the pools that serve
+// requests confine a tenant-scoped request's queries to its tenants. The copy
+// and DDL pools are never confined — ingest and schema work run as the owner.
+// Standard PostgreSQL only: the serverless driver has no session to hold a role.
+if (rowSecurityMode() === "enforce") {
+  if (isNeon) {
+    dbConnLog.error("[DB] EXSIEM_ROW_SECURITY=enforce is not supported on the Neon serverless driver — queries are NOT confined");
+  } else {
+    const onResetFailure = (msg: string) => dbConnLog.error(`[DB] row security: ${msg}`);
+    for (const p of [pool, interactivePool, replicaPool]) confinePool(p, onResetFailure);
+    dbConnLog.info("[DB] row security: request pools confine tenant-scoped queries to their tenants");
+  }
+}
 
 export { pool, db, copyPool, replicaPool, interactivePool, interactiveDb, ddlPool, ddlDb };
 

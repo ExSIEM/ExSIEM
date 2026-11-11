@@ -434,3 +434,13 @@ Gate: `tests/ai-outbound-scrub.test.ts` (60 checks; red-proofed five ways — `c
 | R17-03 | Low | Routes (D-10, part) | **The integration create and update routes refuse a ciphertext-shaped value from the client (400).** They stored it as-is and skipped the webhook-URL check on it; only a value the server restored from the stored row may be ciphertext now (`clientSuppliedCiphertext`). |
 
 Gate: `tests/field-encryption-context.test.ts` (26 checks; red-proofed three ways — context not authenticated fails 4, unbound accepted where a context is required fails 1, update accepting client ciphertext fails 2) and four added checks in `tests/config-git-backup-live.test.ts` (a token bound to another tenant's row, and an unbound one, planted in the column are refused). The route refusal is checked by source order and by calling the function, not over HTTP.
+
+## Round eighteen — PostgreSQL row-level security under tenant isolation, opt-in
+
+| ID | Sev | Area | Change |
+|----|-----|------|--------|
+| R18-01 | Med | Tenancy | **`EXSIEM_ROW_SECURITY=enforce` (off by default):** queries made while serving a tenant-scoped request run as a confined database role (`exsiem_scoped`) that PostgreSQL limits to the request's tenants, their ancestors and their descendants. Ingest, engines, migrations, COPY and the superadmin all-tenants view are not confined. `server/lib/rowSecurityContext.ts` (request scope, pool wrapper), `server/rowSecurity.ts` (role, grants, policies), `enforceTenantIsolation` binds the request. Guide: `docs/ROW_SECURITY.md`. |
+
+**Limits stated rather than papered over.** Opt-in because 284 of the 855 database-backed tests were run under enforcement, not all; three legitimate cross-tenant reads were found and fixed in that sample. PostgreSQL only — ClickHouse and the cold tier are not covered. The owning role is not confined. No API throughput figure with enforcement on.
+
+Gate: `tests/row-security-live.test.ts` (37 checks against PostgreSQL through the real pool and middleware; red-proofed eight ways). The gate itself caught a defect in the first design: binding the request with `AsyncLocalStorage.enterWith` left the scope in force for unrelated code afterwards.

@@ -46,6 +46,7 @@
  *
  * #StumpIndustriesLLC;)
  */
+import { runWithRowScope } from "./rowSecurityContext";
 import { sql } from "drizzle-orm";
 import { inFlightSnapshot } from "../exqlInFlight";
 import { createChildLogger } from "../logger";
@@ -242,7 +243,12 @@ export async function runSweepLegs<T extends { id: string }, R>(
     peakInFlight = Math.max(peakInFlight, inFlight);
     const leg = (async () => {
       try {
-        const value = (await (_legHook ? _legHook(t.id, () => runLeg(t)) : runLeg(t))) as R;
+        // Each leg reads ONE tenant — the one the sweep was authorised to
+        // reach — whatever tenant the request itself is scoped to. Under row
+        // security the request's own scope would hide every other tenant's
+        // rows and the sweep would report zeros for them.
+        const confined = () => runWithRowScope([t.id], () => runLeg(t));
+        const value = (await (_legHook ? _legHook(t.id, confined) : confined())) as R;
         return { ok: true as const, value };
       } catch (e: any) {
         return { ok: false as const, error: String(e?.message ?? e).slice(0, 300) };

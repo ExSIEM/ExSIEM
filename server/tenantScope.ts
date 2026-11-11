@@ -47,7 +47,10 @@ import { eq, inArray, sql } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 import { tenants as tenantsTable } from "@shared/schema";
 import type { ParentAccess } from "@shared/tenantHierarchy";
+import { ancestorsOf, descendantsOf } from "@shared/tenantHierarchy";
 import type { AggregationScope } from "./tenantHierarchy";
+import { peekHierarchy, getHierarchy } from "./tenantHierarchy";
+import { runWithRowScope } from "./lib/rowSecurityContext";
 
 /** The request header; its only meaningful value is `aggregated`. */
 export const TENANT_SCOPE_HEADER = "x-tenant-scope";
@@ -153,6 +156,45 @@ export function scopeTenantIds(req: any): string[] | null {
   const scope = tenantScopeOf(req);
   if (scope) return scope.tenantIds;
   return req?.tenantId ? [String(req.tenantId)] : null;
+}
+
+/**
+ * The tenants the DATABASE should let this request touch, for row-level
+ * security (server/lib/rowSecurityContext.ts): what the request is scoped to,
+ * plus those tenants' place in the hierarchy —
+ *
+ *   - ANCESTORS: a child reads the rules, playbooks and searches its parents
+ *     publish to it, and those rows carry the parent's tenant id;
+ *   - DESCENDANTS: a parent's own pages count and name what is below it (how
+ *     many tenants a search applies to, which child opted out) from a request
+ *     scoped to the parent alone. A parent may already switch into any tenant
+ *     below it, so this exposes nothing the hierarchy has not granted.
+ *
+ * Siblings and unrelated tenants are never in it — which is the isolation an
+ * MSSP's customers need from each other.
+ *
+ * The hierarchy is read UNCONFINED: this function is what decides the scope of
+ * the very query that read would make. If it cannot be read, the scope is the
+ * request's own tenants and nothing more.
+ *
+ * null — the superadmin all-tenants view, or no tenant resolved — means the
+ * query is not confined, exactly as today.
+ */
+export async function rowScopeTenantIds(req: any): Promise<string[] | null> {
+  const ids = scopeTenantIds(req);
+  if (!ids) return null;
+  let snap = peekHierarchy();
+  if (!snap) {
+    try { snap = await runWithRowScope(null, () => getHierarchy()); }
+    catch { return ids; }
+  }
+  if (snap.links.size === 0) return ids;
+  const out = new Set(ids);
+  for (const id of ids) {
+    for (const a of ancestorsOf(snap, id)) out.add(a);
+    for (const d of descendantsOf(snap, id)) out.add(d.tenantId);
+  }
+  return [...out];
 }
 
 /**

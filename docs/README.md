@@ -346,6 +346,7 @@ Every guide that ships with ExSIEM, grouped by task. Links are relative to this
 | [UBUNTU_24_COMPATIBILITY.md](UBUNTU_24_COMPATIBILITY.md) | Ubuntu 22.04 / 24.04 / 26.04 LTS compatibility notes and support matrix |
 | [COMPLETE_ENABLEMENT_GUIDE.md](COMPLETE_ENABLEMENT_GUIDE.md) | Every subsystem in one place: what it does, how to enable it, how to verify it — with pointers to each deep guide |
 | [CONFIG_BACKUP_GIT.md](CONFIG_BACKUP_GIT.md) | Committing a tenant's configuration to a Git repository: what is written, what never is (secrets), setup, schedule and limits |
+| [ROW_SECURITY.md](ROW_SECURITY.md) | Opt-in PostgreSQL row-level security under the application's tenant isolation: what it confines, what it leaves alone, how to enable it, and what has not been verified yet |
 | [CONFIGURATION.md](CONFIGURATION.md) | Every environment variable, DB pool tuning, AI model config, storage tiers |
 | [LOG_ROTATION_CONFIGURATION.md](LOG_ROTATION_CONFIGURATION.md) | Log rotation, retention, and disk-management configuration |
 | [../SECURITY.md](../SECURITY.md) | Security policy and vulnerability-reporting process |

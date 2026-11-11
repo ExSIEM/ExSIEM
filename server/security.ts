@@ -5,7 +5,8 @@ import cors from "cors";
 import type { Express, Request, Response, NextFunction, RequestHandler } from "express";
 import { tenantQuotaMiddleware } from "./tenantQuotas";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
-import { aggregatedScopeRequested, applyAggregatedScope, assertRowInScope } from "./tenantScope";
+import { aggregatedScopeRequested, applyAggregatedScope, assertRowInScope, rowScopeTenantIds } from "./tenantScope";
+import { runBoundToRequest, setRowScopeResolver } from "./lib/rowSecurityContext";
 import { createChildLogger as _ipGateChildLogger } from "./logger";
 
 // Declared up here because the IP access gate below runs on every tenant-scoped
@@ -541,7 +542,24 @@ export function requestTenantId(req: any): string | null {
   return req?.tenantId || req?.user?.tenantId || null;
 }
 
+/**
+ * Tenant isolation for a request, then — when it let the request through — the
+ * same decision handed to the database (server/lib/rowSecurityContext.ts).
+ *
+ * The rest of the chain runs inside the binding, which is entered exactly when
+ * a tenant was resolved and never when the request was refused, and ends with
+ * the request. It costs one AsyncLocalStorage frame and is inert unless
+ * EXSIEM_ROW_SECURITY=enforce confined the pools.
+ */
 export const enforceTenantIsolation = async (req: Request, res: Response, next: NextFunction) => {
+  return resolveTenantIsolation(req, res, ((err?: any) => {
+    if (err) return next(err);
+    runBoundToRequest(req, () => next());
+  }) as NextFunction);
+};
+setRowScopeResolver(rowScopeTenantIds);
+
+const resolveTenantIsolation = async (req: Request, res: Response, next: NextFunction) => {
   const user = (req as any).user;
 
   if (!user) {

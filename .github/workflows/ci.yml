@@ -2827,7 +2827,14 @@ jobs:
           sudo -u postgres psql -v ON_ERROR_STOP=1 \
             -c "CREATE ROLE exsiem_ci LOGIN PASSWORD 'exsiem_ci_pw';" \
             -c "CREATE DATABASE exsiem_ci OWNER exsiem_ci;" \
-            -c "ALTER ROLE exsiem_ci CREATEDB;"
+            -c "ALTER ROLE exsiem_ci CREATEDB;" \
+            -c "CREATE ROLE exsiem_scoped NOLOGIN;" \
+            -c "GRANT exsiem_scoped TO exsiem_ci;"
+          # exsiem_scoped: the confined role row-level security switches to
+          # (docs/ROW_SECURITY.md). exsiem_ci may not create roles — like the
+          # account install.sh creates — so a superuser makes it once, here,
+          # exactly as the guide tells an operator to. tests/row-security-live
+          # runs in this lane and fails, rather than skipping, without it.
       - run: npm ci
       - name: Enable pg_trgm before the schema push (same ordering as install.sh)
         run: psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"

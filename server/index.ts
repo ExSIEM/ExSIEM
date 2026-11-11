@@ -91,6 +91,7 @@ import { startAgentQueryPackScheduler } from "./agentQueryPacks";
 import { startDetectionContentHub } from "./detectionContentHub";
 import { registerDetectionContentRoutes } from "./detectionContentRoutes";
 import { registerConfigGitBackupRoutes } from "./configGitBackupRoutes";
+import { rowSecurityMode } from "./lib/rowSecurityContext";
 import { startConfigGitBackupScheduler, stopConfigGitBackupScheduler } from "./configGitBackup";
 import { db, warmupPool, withStartupDdlLock } from "./db";
 import { ensureRuleVersionsTable } from "./ruleVersioning";
@@ -981,6 +982,24 @@ async function startServer(): Promise<void> {
   registerConfigGitBackupRoutes(app);
 
   registerNodeRegistryRoutes(app);
+
+  // Row-level security (EXSIEM_ROW_SECURITY=enforce). Installed before the
+  // server listens: the pools already switch scoped requests to the confined
+  // role, so that role and its policies must exist before the first request.
+  // An operator who asked for enforcement and cannot have it gets a refusal to
+  // start with the reason, not a server that quietly runs without it.
+  if (rowSecurityMode() === "enforce") {
+    const { installRowSecurity } = await import("./rowSecurity");
+    try {
+      await installRowSecurity();
+    } catch (e: any) {
+      startLog.error(`[startup] row security could not be installed: ${e?.message ?? String(e)}`);
+      process.exit(1);
+    }
+    // Modules create some of their tables during startup, after this point.
+    // Cover them once the staggered starts have run.
+    setTimeout(() => { installRowSecurity().catch((e: any) => startLog.error(`row security: second pass failed: ${e?.message ?? String(e)}`)); }, 180_000).unref();
+  }
 
   const server = await registerRoutes(app);
 

@@ -3514,6 +3514,7 @@ index in **[docs/README.md](docs/README.md)**. Quick links:
 | Deploy (modes, TLS, ClickHouse, AI, demo data) | [DEPLOYMENT.md](DEPLOYMENT.md) · [docs/UBUNTU_DEPLOYMENT.md](docs/UBUNTU_DEPLOYMENT.md) |
 | HA, capacity & recovery (clustering, leader election, failover, benchmarks) | [docs/HA_AND_RECOVERY.md](docs/HA_AND_RECOVERY.md) |
 | Configuration backup to Git (what is written, what never is, setup, limits) | [docs/CONFIG_BACKUP_GIT.md](docs/CONFIG_BACKUP_GIT.md) |
+| Row-level security — opt-in PostgreSQL enforcement under tenant isolation (`EXSIEM_ROW_SECURITY=enforce`), what it covers and what is not yet verified | [docs/ROW_SECURITY.md](docs/ROW_SECURITY.md) |
 | Configuration (every env var) | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) |
 | Theming & accent color (recolor from one place) | [§ Theming & Accent Color](#theming--accent-color) |
 | REST API + SDK | [docs/API.md](docs/API.md) · [docs/SDK_CODE_EXAMPLES.md](docs/SDK_CODE_EXAMPLES.md) · [docs/openapi-spec.yaml](docs/openapi-spec.yaml) |
