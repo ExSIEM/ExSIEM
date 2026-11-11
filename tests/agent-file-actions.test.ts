@@ -206,7 +206,15 @@ console.log("\n3. the round trip, on a real filesystem");
     } else {
       linkDir("/usr/bin", bindir);
       const viaLink = files.quarantineAllowed("linux", join(bindir, "ls"), install, { realpathSync });
-      ok(!viaLink.ok && /resolves to \/usr\/bin\/ls/.test(viaLink.reason ?? "") && /inside \/usr\/bin/.test(viaLink.reason ?? ""),
+      // What /usr/bin/ls IS on this machine, asked of the filesystem. It was
+      // hard-coded as /usr/bin/ls until a runner image shipped coreutils as
+      // symlinks into /usr/lib/cargo/bin: the agent then refused the path for
+      // what it really resolves to ("…/usr/lib/cargo/bin/coreutils/ls is inside
+      // /usr/lib") — the correct answer — and this check called that a failure.
+      const realLs = realpathSync("/usr/bin/ls");
+      const protectedDir = ["/usr/bin", "/usr/lib", "/usr/sbin", "/bin", "/sbin", "/lib"].find((d) => realLs.startsWith(d + "/"));
+      ok(!!protectedDir, `/usr/bin/ls resolves somewhere this check knows to be protected  [${realLs}]`);
+      ok(!viaLink.ok && (viaLink.reason ?? "").includes(`resolves to ${realLs}`) && (viaLink.reason ?? "").includes(`inside ${protectedDir}`),
         `THE DEFECT: a path through a symlinked parent is refused for what it resolves to — ${viaLink.reason}`);
     }
 
