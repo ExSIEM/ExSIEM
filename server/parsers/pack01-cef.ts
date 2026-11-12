@@ -1800,7 +1800,12 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
   // Found by `npm run rules:pivots` reporting `user` unresolvable on all five
   // corpus 5145 lines — and this repo's own fan-out test and corpus have been
   // written in the colon shape the whole time.
-  const providerEid = line.match(/Microsoft-Windows-[\w-]+[:\s]\s*(\d{1,5})\b/i)?.[1];
+  // "Microsoft-Windows-Windows Defender" is the one provider with a SPACE in
+  // its name. `[\w-]+` stopped at it, so a Defender Antivirus detection (1116)
+  // forwarded as text was never recognised as a Windows event: generic syslog,
+  // source = the hostname, no threat name — a malware detection filed as noise.
+  const providerEid = line.match(/Microsoft-Windows-[\w-]+[:\s]\s*(\d{1,5})\b/i)?.[1]
+    ?? line.match(/Microsoft-Windows-Windows Defender[:\s]\s*(\d{1,5})\b/i)?.[1];
   const eid = eventId || xmlEventId || providerEid;
   if (!eid) return null;
   // An Event-ID-shaped token is NOT evidence of Windows provenance, and the only
@@ -2311,6 +2316,7 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
     ?? line.match(/\bProviderName\s*[=:]\s*"([^"]{1,128})"/i)?.[1]
     ?? line.match(/\bProviderName\s*[=:]\s*([^\s"',;]{1,128})/i)?.[1]
     ?? providerChannel?.[1]
+    ?? line.match(/\b(Microsoft-Windows-Windows Defender)\b/i)?.[1]
     ?? line.match(/\b(Microsoft-Windows-[\w.-]{1,64})/i)?.[1], 128);
   putWin("channel", line.match(/<Channel>([^<]{1,128})<\/Channel>/i)?.[1]
     ?? line.match(/\b(?:Channel|Log\s?Name)\s*[=:]\s*["']?([^\s"',;]{1,128})/i)?.[1]
@@ -2327,10 +2333,15 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
   // Scoped to Defender's own channel: `Action:`, `Path:` and `Severity:` are
   // far too generic to read off an arbitrary Windows event.
   if (/Windows Defender/i.test(`${winFields.provider ?? ""} ${winFields.channel ?? ""}`)) {
-    putWin("threatName", line.match(/\bThreat\s+Name:\s*(\S{1,128})/i)?.[1], 128);
+    // The event's own text says `Name: HackTool:Win32/Mimikatz.D` — "Threat
+    // Name:" is how some forwarders relabel it. Both are read; `Process Name:`
+    // is not the threat, hence the lookbehind.
+    putWin("threatName", line.match(/\bThreat\s+Name:\s*(\S{1,128})/i)?.[1]
+      ?? line.match(/(?<!Process )(?<!\w)Name:\s*(\S{1,128})/)?.[1], 128);
     putWin("vendorSeverity", line.match(/\bSeverity:\s*(\S{1,32})/i)?.[1], 32);
     putWin("outcome", line.match(/\bAction:\s*(\S{1,32})/i)?.[1], 32);
-    putWin("filePath", line.match(/\bPath:\s*(\S{1,400})/i)?.[1], 400);
+    // Defender prefixes the resource kind: `file:_C:\Users\…`.
+    putWin("filePath", line.match(/\bPath:\s*(?:file:_|containerfile:_)?(\S{1,400})/i)?.[1], 400);
     putWin("detectionSource", line.match(/\bDetection\s+Source:\s*(\S{1,64})/i)?.[1], 64);
   }
   putWin("targetUser", dataOrKv("TargetUserName"), 128);
@@ -2412,7 +2423,13 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
     }
   }
 
-  const winMessage = `[EventID ${eid}] ${subject}${processContext}${detail}`;
+  // A Defender detection's message names WHAT was detected and where. It was
+  // the event's generic description, so a rule or search for the family name
+  // found the JSON-shipped hosts and none of the text-shipped ones.
+  const defenderFinding = winFields.threatName
+    ? ` ${winFields.threatName}${winFields.filePath ? ` at ${String(winFields.filePath).slice(0, 200)}` : ""}${winFields.vendorSeverity ? ` severity=${winFields.vendorSeverity}` : ""}`
+    : "";
+  const winMessage = `[EventID ${eid}] ${subject}${defenderFinding}${processContext}${detail}`;
   // parseLogLine's post-parse sweep reads `message`, which now carries the
   // binPath — but only the first 500 safe-cut characters of it. Sweep the value
   // itself as well so a URL sitting past that cut still surfaces as an

@@ -84,8 +84,12 @@ var (
 	// preference is Node's exactly — IP/port, then IOS-ACL IP(port), then
 	// DstPort:, then SrcPort: LAST (the ephemeral client port must never win
 	// over the service port detections pivot on).
-	reCiscoProtoKV    = regexp.MustCompile(`(?i)\bProtocol:\s*(\w+)`)
-	reCiscoProtoTok   = regexp.MustCompile(`(?i)\b(TCP|UDP|ICMP|ICMPV6|GRE|ESP|AH|SCTP)\b`)
+	reCiscoProtoKV  = regexp.MustCompile(`(?i)\bProtocol:\s*(\w+)`)
+	reCiscoProtoTok = regexp.MustCompile(`(?i)\b(TCP|UDP|ICMP|ICMPV6|GRE|ESP|AH|SCTP)\b`)
+	// `src <if>:<ip>/<port> dst <if>:<ip>/<port>` (ASA 106023 and its family):
+	// the first "/port" is the SOURCE's ephemeral port. The destination's is the
+	// one the event is about — same rule, same order, as Node.
+	reCiscoDstSlash   = regexp.MustCompile(`(?i)\bdst\s+[\w.-]+:\d{1,3}(?:\.\d{1,3}){3}/(\d{1,5})`)
 	reCiscoPortSlash  = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}/(\d{1,5})`)
 	reCiscoPortParen  = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}\((\d{1,5})\)`)
 	reCiscoDstPortKV  = regexp.MustCompile(`(?i)\bDstPort:\s*(\d{1,5})`)
@@ -231,7 +235,9 @@ func parseCiscoIOS(line string) *ParsedLog {
 		// dropped entirely here — an IOS ACL "denied tcp ... 1.2.3.4(443)" line
 		// had its service port on the Node lane and nothing on the firehose.
 		// Same four-shape preference chain as Node, DstPort before SrcPort.
-		if m := reCiscoPortSlash.FindStringSubmatch(msg); m != nil {
+		if m := reCiscoDstSlash.FindStringSubmatch(msg); m != nil {
+			p.Port = atoiPort(m[1])
+		} else if m := reCiscoPortSlash.FindStringSubmatch(msg); m != nil {
 			p.Port = atoiPort(m[1])
 		} else if m := reCiscoPortParen.FindStringSubmatch(msg); m != nil {
 			p.Port = atoiPort(m[1])

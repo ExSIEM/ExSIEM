@@ -1010,7 +1010,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   // action. See the note in parseWindowsEventLog: `user` resolved to "" on every
   // text-forwarded 4624/4625/5145, so rules grouping or counting DISTINCT users
   // over Windows events shared one empty bucket.
-  if ((NG.has(6649445)||NG.has(7170403)) && /*lit:event,microsoft*/ /Event\s*ID|<Event |Microsoft-Windows-[\w-]+[:\s]\s*\d/i.test(trimmed)) {
+  if ((NG.has(6649445)||NG.has(7170403)) && /*lit:event,microsoft*/ /Event\s*ID|<Event |Microsoft-Windows-[\w-]+[:\s]\s*\d|Microsoft-Windows-Windows Defender[:\s]\s*\d/i.test(trimmed)) {
     const parsed = parseWindowsEventLog(trimmed);
     if (parsed) return _memoHit(parseWindowsEventLog, parsed);
   }
