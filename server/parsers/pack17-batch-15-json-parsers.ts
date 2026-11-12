@@ -3201,19 +3201,144 @@ export function parseGitHubAudit(obj: any): NormalizedLog | null {
 //    { "actorDisplayName": "...", "ipAddress": "...", "category": "git", "operationType": "read" }
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseAzureDevOps(obj: any): NormalizedLog | null {
-  if (!obj?.actorDisplayName || !obj?.category || !obj?.operationType) return null;
+  // The audit log's own schema names the operation `actionId` ("Git.RefUpdatePoliciesBypassed",
+  // "Security.ModifyPermission") and describes it in `details`. This parser
+  // required `operationType`, a field that export does not have, so every real
+  // record was refused and stored as generic JSON: no actor, no action. A
+  // branch-policy bypass on main read as an anonymous application event.
+  const op = obj?.actionId || obj?.operationType;
+  if (!obj?.actorDisplayName || !obj?.category || !op) return null;
   if (!obj?.ipAddress && !obj?.actorUPN) return null;
+  if (obj.actionId && !(obj.scopeType || obj.area || obj.actorCUID || obj.scopeDisplayName)) return null;
+  const text = String(obj.details || obj.eventDisplayName || op);
+  const risky = /delete|destroy|remove|fail|error|bypass|ModifyPermission|RemovePermission|PolicyConfigRemoved|TokenCreate|PatCreate|SshCreate|Disable/i;
   return {
     timestamp: obj.timestamp ? vendorTime(obj.timestamp) : new Date(),
     source: "azure-devops",
-    level: /delete|destroy|remove|fail|error/i.test(obj.operationType + obj.eventDisplayName) ? "warn" : "info",
+    level: risky.test(String(op) + " " + text) ? "warn" : "info",
     category: "devops",
-    message: `${obj.eventDisplayName || obj.operationType} by ${obj.actorDisplayName} [${obj.category}]`,
+    message: `${text.slice(0, 400)} by ${obj.actorUPN || obj.actorDisplayName} [${obj.category}]`,
     sourceIp: safeIp(obj.ipAddress),
     user: safeUser(obj.actorUPN || obj.actorDisplayName),
-    action: obj.operationType,
+    action: String(op),
+    ...(obj.actionId ? {
+      fields: {
+        ...(obj.area ? { area: String(obj.area).slice(0, 64) } : {}),
+        ...(obj.projectName ? { project: String(obj.projectName).slice(0, 128) } : {}),
+        ...(obj.scopeDisplayName ? { organization: String(obj.scopeDisplayName).slice(0, 128) } : {}),
+        ...(obj.authenticationMechanism ? { authMethod: String(obj.authenticationMechanism).slice(0, 64) } : {}),
+      },
+    } : {}),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "azure-devops",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Azure Application Gateway — the diagnostic export, as it is written.
+//   category ApplicationGatewayFirewallLog: properties.{clientIp, requestUri,
+//     ruleId, message, action, hostname, details.{message,data}}
+//   category ApplicationGatewayAccessLog:   properties.{clientIP, httpMethod,
+//     requestUri, httpStatus, host, userAgent}
+// These reached the general Azure diagnostic parser, which knows neither
+// `properties.clientIp` nor `properties.action`: a WAF block had no source
+// address and its action read "ApplicationGatewayFirewall". The text-format
+// reader for this product (`ruleId=… clientIP=…`) never sees a JSON document.
+// ══════════════════════════════════════════════════════════════════════════════
+export function parseAzureAppGwJson(obj: any): NormalizedLog | null {
+  const cat = String(obj?.category ?? "");
+  const p = obj?.properties;
+  if (!p || typeof p !== "object") return null;
+  const host = (() => {
+    const segs = String(obj.resourceId ?? "").split("/").filter(Boolean);
+    return segs.length >= 2 ? segs[segs.length - 1] : undefined;
+  })();
+  if (cat === "ApplicationGatewayFirewallLog") {
+    const verdict = String(p.action ?? "");
+    const blocked = /^block/i.test(verdict);
+    return {
+      timestamp: (obj.time || obj.timeStamp) ? vendorTime(obj.time || obj.timeStamp) : new Date(),
+      source: "azure-appgw",
+      level: blocked ? "warn" : /^(detected|matched)/i.test(verdict) ? "warn" : "info",
+      category: "waf",
+      message: `${verdict || "WAF"} rule ${p.ruleId ?? ""}: ${String(p.message ?? "").slice(0, 200)} ${p.hostname ?? ""}${String(p.requestUri ?? "").slice(0, 200)}`.replace(/\s+/g, " ").trim(),
+      sourceIp: safeIp(p.clientIp ?? p.clientIP),
+      hostname: host,
+      action: blocked ? "block" : verdict ? verdict.toLowerCase() : undefined,
+      fields: {
+        ...(p.ruleId ? { ruleId: String(p.ruleId).slice(0, 32) } : {}),
+        ...(p.ruleSetType ? { ruleSet: `${p.ruleSetType} ${p.ruleSetVersion ?? ""}`.trim().slice(0, 64) } : {}),
+        ...(p.hostname ? { httpHost: String(p.hostname).slice(0, 253) } : {}),
+        ...(p.requestUri ? { urlPath: String(p.requestUri).slice(0, 400) } : {}),
+        ...(p.details?.data ? { matchedData: String(p.details.data).slice(0, 300) } : {}),
+      },
+      rawLine: JSON.stringify(obj),
+      parserUsed: "azure-appgw",
+    };
+  }
+  if (cat === "ApplicationGatewayAccessLog") {
+    const status = Number(p.httpStatus);
+    return {
+      timestamp: (obj.time || obj.timeStamp) ? vendorTime(obj.time || obj.timeStamp) : new Date(),
+      source: "azure-appgw",
+      level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+      category: "web",
+      message: `${p.httpMethod ?? ""} ${p.host ?? p.originalHost ?? ""}${String(p.requestUri ?? "").slice(0, 200)} ${Number.isFinite(status) ? status : ""}`.replace(/\s+/g, " ").trim(),
+      sourceIp: safeIp(p.clientIP ?? p.clientIp),
+      hostname: host,
+      fields: {
+        ...(Number.isFinite(status) ? { httpStatus: status } : {}),
+        ...(p.httpMethod ? { httpMethod: String(p.httpMethod).slice(0, 16) } : {}),
+        ...(p.host ? { httpHost: String(p.host).slice(0, 253) } : {}),
+        ...(p.requestUri ? { urlPath: String(p.requestUri).slice(0, 400) } : {}),
+        ...(p.userAgent ? { userAgent: String(p.userAgent).slice(0, 300) } : {}),
+      },
+      rawLine: JSON.stringify(obj),
+      parserUsed: "azure-appgw",
+    };
+  }
+  return null;
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// HashiCorp Nomad audit device (Enterprise) — one JSON event per API request:
+//   { "event_type":"audit", "payload": { "stage":"OperationComplete",
+//     "auth": { "accessor_id", "name" }, "request": { "operation", "endpoint",
+//     "namespace": {"id"}, "request_meta": {"remote_address"} },
+//     "response": { "status_code" } } }
+// The document does not contain the word "nomad". It carries
+// `"event_type":"audit"`, which the Suricata IDS Audit reader accepted on its
+// own — so every Nomad API call was filed as an IDS event from a product that
+// has no such event type, with the token, the endpoint and the caller dropped.
+// ══════════════════════════════════════════════════════════════════════════════
+export function parseNomadAuditEvent(obj: any): NormalizedLog | null {
+  const pl = obj?.payload;
+  if (obj?.event_type !== "audit" || !pl || typeof pl !== "object") return null;
+  const req = pl.request;
+  if (!req || typeof req !== "object" || typeof req.endpoint !== "string" || !req.request_meta) return null;
+  const status = Number(pl.response?.status_code);
+  const failed = Number.isFinite(status) && status >= 400;
+  const remote = String(req.request_meta?.remote_address ?? "").replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
+  const node = String(req.node_meta?.ip ?? "").replace(/:\d+$/, "");
+  const op = String(req.operation ?? "");
+  return {
+    timestamp: (pl.timestamp || obj.created_at) ? vendorTime(pl.timestamp || obj.created_at) : new Date(),
+    source: "nomad",
+    level: failed ? "warn" : /^(PUT|POST|DELETE)$/i.test(op) && /\/acl\/|\/operator\/|\/sentinel\//.test(req.endpoint) ? "warn" : "info",
+    category: "audit",
+    message: `Nomad ${op} ${req.endpoint}${Number.isFinite(status) ? ` → ${status}` : ""}${pl.auth?.name ? ` token=${pl.auth.name}` : ""}`.slice(0, 400),
+    sourceIp: safeIp(remote),
+    destinationIp: safeIp(node),
+    user: safeUser(pl.auth?.name),
+    action: `${op} ${req.endpoint}`.trim().slice(0, 200),
+    fields: {
+      ...(Number.isFinite(status) ? { httpStatus: status, outcome: failed ? "failure" : "success" } : {}),
+      ...(pl.stage ? { stage: String(pl.stage).slice(0, 32) } : {}),
+      ...(req.namespace?.id ? { namespace: String(req.namespace.id).slice(0, 128) } : {}),
+      ...(pl.auth?.accessor_id ? { tokenAccessor: String(pl.auth.accessor_id).slice(0, 64) } : {}),
+    },
+    rawLine: JSON.stringify(obj),
+    parserUsed: "nomad",
   };
 }
 

@@ -1,0 +1,152 @@
+[
+ {
+  "label": "check point log exporter (default syslog target): inbound SMB dropped",
+  "line": "<134>1 2026-07-02T11:00:00Z gw-edge-01 CheckPoint 18225 - [action:\"Drop\"; flags:\"400644\"; ifdir:\"inbound\"; ifname:\"eth0\"; logid:\"0\"; loguid:\"{0x60f1a2b3,0x1,0x101010a,0xc0000001}\"; origin:\"10.1.1.1\"; originsicname:\"CN=gw-edge-01,O=mgmt.example.com.x7k2pq\"; sequencenum:\"12\"; time:\"1782990000\"; version:\"5\"; dst:\"10.2.3.4\"; layer_name:\"Network\"; layer_uuid:\"b406b732-2437-4848-9741-6eae1f5bf112\"; match_id:\"7\"; rule_action:\"Drop\"; rule_name:\"Cleanup rule\"; rule_uid:\"1df6a4cb-9f0f-4c1c-8b0a-0d5e6f7a8b9c\"; product:\"VPN-1 & FireWall-1\"; proto:\"6\"; s_port:\"51234\"; service:\"445\"; service_id:\"microsoft-ds\"; src:\"203.0.113.7\"; ]",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "checkpoint",
+   "action": "block",
+   "level": "warn",
+   "hostname": "gw-edge-01",
+   "category": "firewall",
+   "destinationIp": "10.2.3.4",
+   "port": 445
+  }
+ },
+ {
+  "label": "zscaler zpa lss user activity: RDP to a jump host",
+  "line": "{\"LogTimestamp\":\"Thu Jul  2 11:00:00 2026\",\"Customer\":\"Contoso Ltd\",\"SessionID\":\"vkczUERSLl88Y+ytH8v5\",\"ConnectionID\":\"SqyZIMkg0JTj7EABsvwA,Q+EjXGdrvbF2lPiBbedm\",\"InternalReason\":\"\",\"ConnectionStatus\":\"active\",\"IPProtocol\":6,\"DoubleEncryption\":0,\"Username\":\"jdoe@contoso.com\",\"ServicePort\":3389,\"ClientPublicIP\":\"203.0.113.7\",\"ClientPrivateIP\":\"\",\"ClientLatitude\":45.0,\"ClientLongitude\":-119.0,\"ClientCountryCode\":\"US\",\"ClientZEN\":\"broker2b.pdx\",\"Policy\":\"RDP to jump hosts\",\"Connector\":\"ZDEMO-CONN-1\",\"ConnectorZEN\":\"broker2b.pdx\",\"ConnectorIP\":\"10.20.0.5\",\"ConnectorPort\":60266,\"Host\":\"jump01.corp.contoso.com\",\"Application\":\"Jump Hosts\",\"AppGroup\":\"Admin Access\",\"Server\":\"0\",\"ServerIP\":\"10.2.3.4\",\"ServerPort\":3389,\"PolicyProcessingTime\":115,\"ZENTotalBytesRxClient\":1034,\"ZENBytesRxClient\":1034,\"ZENTotalBytesTxClient\":8244,\"ZENBytesTxClient\":8244,\"Idp\":\"AzureAD\",\"ClientToClient\":\"0\"}",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "zscaler-zpa",
+   "user": "jdoe@contoso.com",
+   "level": "info",
+   "hostname": "jump01.corp.contoso.com",
+   "category": "zero_trust",
+   "destinationIp": "10.2.3.4",
+   "port": 3389
+  }
+ },
+ {
+  "label": "samba vfs_full_audit: file deleted on a share",
+  "line": "<30>Jul  2 11:00:00 fs01 smbd_audit: CORP\\jdoe|203.0.113.7|finance|unlink|ok|Q3/payroll-export.xlsx",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "samba",
+   "user": "jdoe",
+   "action": "unlink",
+   "level": "info",
+   "hostname": "fs01",
+   "category": "file"
+  }
+ },
+ {
+  "label": "powerdns recursor: question from a client",
+  "line": "<30>Jul  2 11:00:00 dns01 pdns_recursor[1422]: 3 [1/1] question for 'c2.badsite.example|A' from 10.1.2.33",
+  "wantSourceIp": "10.1.2.33",
+  "wantFields": {
+   "parserUsed": "powerdns",
+   "action": "allow",
+   "level": "info",
+   "hostname": "dns01",
+   "category": "dns"
+  }
+ },
+ {
+  "label": "hpe ilo 5: login failure on the BMC",
+  "line": "<14>Jul  2 11:00:00 ilo-esx07 #ILO 5: 07/02/2026 11:00 Login failure: Administrator - 203.0.113.7(DNS name not found).",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "hpe-ilo",
+   "user": "Administrator",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "ilo-esx07",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "dell idrac: USR0030 login from the GUI",
+  "line": "<134>Jul  2 11:00:00 idrac-r740-12 Severity: Informational, Category: Audit, MessageID: USR0030, Message: Successfully logged in using root, from 203.0.113.7 and GUI.",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "idrac",
+   "user": "root",
+   "action": "login",
+   "level": "info",
+   "hostname": "idrac-r740-12",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "proftpd: failed login (server address precedes the client)",
+  "line": "<86>Jul  2 11:00:00 ftp01 proftpd[20311]: 10.0.0.5 (203.0.113.7[203.0.113.7]) - USER admin (Login failed): Incorrect password",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "ftp",
+   "user": "admin",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "ftp01",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "azure application gateway WAF: SQLi blocked",
+  "line": "{\"resourceId\":\"/SUBSCRIPTIONS/00000000-0000-0000-0000-000000000001/RESOURCEGROUPS/RG-EDGE/PROVIDERS/MICROSOFT.NETWORK/APPLICATIONGATEWAYS/APPGW-PROD\",\"operationName\":\"ApplicationGatewayFirewall\",\"time\":\"2026-07-02T11:00:00.0000000Z\",\"category\":\"ApplicationGatewayFirewallLog\",\"properties\":{\"instanceId\":\"appgw_3\",\"clientIp\":\"203.0.113.7\",\"clientPort\":\"\",\"requestUri\":\"/login.php?id=1%27%20or%201=1--\",\"ruleSetType\":\"OWASP\",\"ruleSetVersion\":\"3.2\",\"ruleId\":\"942100\",\"message\":\"SQL Injection Attack Detected via libinjection\",\"action\":\"Blocked\",\"site\":\"Global\",\"details\":{\"message\":\"Warning. detected SQLi using libinjection.\",\"data\":\"Matched Data: 1' or 1=1-- found within ARGS:id\",\"file\":\"rules/REQUEST-942-APPLICATION-ATTACK-SQLI.conf\",\"line\":\"46\"},\"hostname\":\"app.contoso.com\",\"transactionId\":\"f7546159ylhjk7wal14568if5131t68h7\",\"policyId\":\"default\",\"policyScope\":\"Global\",\"policyScopeName\":\"Global\"}}",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "azure-appgw",
+   "action": "block",
+   "level": "warn",
+   "hostname": "APPGW-PROD",
+   "category": "waf"
+  }
+ },
+ {
+  "label": "azure devops audit: branch policy bypassed on main",
+  "line": "{\"id\":\"2ca69c9c;00000264-0000-8888-8000-000000000000;00000000-0000-0000-0000-000000000000;0\",\"correlationId\":\"8892b322-5f3b-4d6f-9ab2-1c2d3e4f5a6b\",\"activityId\":\"8892b322-5f3b-4d6f-9ab2-1c2d3e4f5a6b\",\"actorCUID\":\"fe950802-bf07-4f8b-9d20-6a1b2c3d4e5f\",\"actorUserId\":\"fe950802-bf07-4f8b-9d20-6a1b2c3d4e5f\",\"actorUPN\":\"jdoe@contoso.com\",\"authenticationMechanism\":\"AAD_Cookie\",\"timestamp\":\"2026-07-02T11:00:00.123Z\",\"scopeType\":\"organization\",\"scopeDisplayName\":\"contoso (Organization)\",\"scopeId\":\"e1f2a3b4-0000-1111-2222-333344445555\",\"projectId\":\"9a8b7c6d-0000-1111-2222-333344445555\",\"projectName\":\"web\",\"ipAddress\":\"203.0.113.7\",\"userAgent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64)\",\"actionId\":\"Git.RefUpdatePoliciesBypassed\",\"data\":{\"RepoName\":\"web\",\"Name\":\"refs/heads/main\",\"BypassReason\":\"hotfix\"},\"details\":\"Policies on \\\"refs/heads/main\\\" were bypassed in Git repository \\\"web\\\" in project web\",\"area\":\"Git\",\"category\":\"modify\",\"categoryDisplayName\":\"Modify\",\"actorDisplayName\":\"John Doe\"}",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "azure-devops",
+   "user": "jdoe@contoso.com",
+   "action": "Git.RefUpdatePoliciesBypassed",
+   "level": "warn",
+   "category": "devops"
+  }
+ },
+ {
+  "label": "hashicorp nomad audit device: job registered by a CI token",
+  "line": "{\"created_at\":\"2026-07-02T11:00:00.123456789Z\",\"event_type\":\"audit\",\"payload\":{\"id\":\"8b826146-b264-af15-6526-29cb905145aa\",\"stage\":\"OperationComplete\",\"type\":\"audit\",\"timestamp\":\"2026-07-02T11:00:00.123456789Z\",\"version\":1,\"auth\":{\"accessor_id\":\"a162f017-bcf7-900c-e22a-a2a8cbbcef53\",\"name\":\"ci-deploy\",\"global\":false,\"create_time\":\"2026-06-01T09:00:00Z\"},\"request\":{\"id\":\"02f0ac35-c7e8-0871-5a58-ee9dbc0a70ea\",\"operation\":\"PUT\",\"endpoint\":\"/v1/job/payments-api\",\"namespace\":{\"id\":\"default\"},\"request_meta\":{\"remote_address\":\"203.0.113.7:33648\",\"user_agent\":\"Go-http-client/1.1\"},\"node_meta\":{\"ip\":\"10.0.0.5:4646\"}},\"response\":{\"status_code\":200}}}",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "nomad",
+   "user": "ci-deploy",
+   "action": "PUT /v1/job/payments-api",
+   "level": "info",
+   "category": "audit",
+   "destinationIp": "10.0.0.5"
+  }
+ },
+ {
+  "label": "cisco aci fault F0532: port down",
+  "line": "<186>Jul  2 11:00:00 apic1 %LOG_LOCAL7-2-SYSTEM_MSG [F0532][raised][interface-physical-down][critical][topology/pod-1/node-101/sys/phys-[eth1/12]/phys/fault-F0532] Port is down, reason:linkNotConnected, used by:EPG",
+  "wantFields": {
+   "parserUsed": "cisco-aci",
+   "level": "error",
+   "hostname": "apic1",
+   "category": "network"
+  }
+ },
+ {
+  "label": "jenkins audit trail plugin: job configuration submitted",
+  "line": "Jul 2, 2026 11:00:00 AM /job/deploy-prod/configSubmit by jdoe",
+  "wantFields": {
+   "parserUsed": "jenkins",
+   "user": "jdoe",
+   "action": "configSubmit",
+   "level": "warn",
+   "category": "devops"
+  }
+ }
+]

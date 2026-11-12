@@ -776,8 +776,11 @@ export function parseZscaler(obj: any): NormalizedLog | null {
   // unparsed — including a policy DENIAL of access to a production database.
   if (obj.ApplicationSegmentName || obj.ConnectionReason || obj.SessionID
       || (obj.ClientPublicIP && obj.ConnectionStatus)) {
-    const reason = String(obj.ConnectionReason ?? "");
-    const denied = /denied|deny|blocked|fail/i.test(reason);
+    // LSS User Activity states why a session ended or never started in
+    // `InternalReason` (BRK_MT_SETUP_FAIL_REJECTED_BY_POLICY, …_NO_POLICY_FOUND);
+    // `ConnectionReason` is the older spelling and is absent from that feed.
+    const reason = String(obj.ConnectionReason || obj.InternalReason || "");
+    const denied = /denied|deny|blocked|fail|reject|no_policy/i.test(reason);
     return {
       timestamp: obj.LogTimestamp ? vendorTime(obj.LogTimestamp) : new Date(),
       source: "zscaler-zpa",
@@ -790,9 +793,13 @@ export function parseZscaler(obj: any): NormalizedLog | null {
                 reason ? `reason=${reason}` : "",
                 obj.ClientCountryCode ? `country=${obj.ClientCountryCode}` : ""].filter(Boolean).join(" "),
       sourceIp: safeIp(obj.ClientPublicIP ?? obj.ClientPrivateIP),
+      // The server the connector opened the session to. Read, the record says
+      // who reached what; unread, only who connected to the broker.
+      destinationIp: safeIp(obj.ServerIP),
       port: safePort(obj.ServicePort),
       user: safeUser(obj.Username ?? obj.User),
       hostname: typeof obj.Host === "string" ? obj.Host : undefined,
+      application: typeof obj.Application === "string" ? obj.Application.slice(0, 128) : undefined,
       // The reason a broker refused a session IS its verdict.
       action: denied ? "deny" : undefined,
       rawLine: JSON.stringify(obj).substring(0, 500),
@@ -4160,7 +4167,16 @@ export function parseBarracuda(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseCheckPoint(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/product=|cp_mgmt|FW-\d+/i.test(line) || !/src=|dst=|orig=/i.test(line)) return null;
+  // Log Exporter's DEFAULT target format ("syslog") is neither of the forms
+  // below: RFC 5424 with the fields in a bracketed list, `key:"value"; `
+  //   <134>1 2026-07-02T11:00:00Z gw CheckPoint 18225 - [action:"Drop"; … src:"203.0.113.7"; ]
+  // No `product=`, no `src=`, so the guard refused it and the generic RFC 5424
+  // reader took the line: category `syslog`, no port, no rule, no user — a
+  // firewall drop indistinguishable from a cron message.
+  // (Recognised by its field syntax, not by the header: the RFC 5424 reader
+  // strips the header before handing the body back to this chain.)
+  const cpExport = /\b(?:loguid|origin|ifdir|originsicname):"[^"]*";/.test(line) && /\b(?:src|dst|action|product):"/.test(line);
+  if (!cpExport && (!/product=|cp_mgmt|FW-\d+/i.test(line) || !/src=|dst=|orig=/i.test(line))) return null;
   const kv: Record<string, string> = {};
   // The bare-value class excludes `|`. Check Point's Log Exporter — the shape
   // every current deployment ships — separates fields with a PIPE and no
@@ -4176,7 +4192,17 @@ export function parseCheckPoint(line: string): NormalizedLog | null {
   // SPACES — the firewall blade's own product name is "VPN-1 & FireWall-1". So
   // when the line uses pipes, split on them and keep each value whole; the
   // whitespace-delimited OPSEC/SmartLog form keeps its original scan.
-  if (/\|\s*\w+=/.test(line)) {
+  if (cpExport) {
+    const re = /(\w+):"([^"]*)";/g;
+    let m;
+    while ((m = re.exec(line)) !== null) kv[m[1]] = m[2];
+    // This format has no `hostname` field; the gateway names itself in the
+    // RFC 5424 header, and `origin` is only its address.
+    const hdr = line.match(/^(?:<\d+>)?\d\s+\S+\s+(\S+)\s+CheckPoint\s/) ?? line.match(/originsicname:"CN=([^,"]+)/);
+    if (hdr && !kv.hostname) kv.hostname = hdr[1];
+    if (!kv.orig && kv.origin) kv.orig = kv.origin;
+    // The destination port is `service`; the source port is `s_port`.
+  } else if (/\|\s*\w+=/.test(line)) {
     for (const part of line.split("|")) {
       const eq = part.indexOf("=");
       if (eq <= 0) continue;
