@@ -1,0 +1,264 @@
+[
+ {
+  "label": "palo alto ngfw TRAFFIC: inbound SMB denied by policy",
+  "line": "<14>Jul  2 11:00:00 PA-3220 1,2026/07/02 11:00:00,007051000012345,TRAFFIC,drop,2561,2026/07/02 11:00:00,203.0.113.7,10.2.3.4,0.0.0.0,0.0.0.0,deny-inbound-smb,,,not-applicable,vsys1,untrust,trust,ethernet1/1,,Log-Forward-SIEM,2026/07/02 11:00:00,0,1,51234,445,0,0,0x0,tcp,deny,74,74,0,1,2026/07/02 10:59:59,0,any,0,7123456789012345601,0x8000000000000000,Romania,10.0.0.0-10.255.255.255,0,1,0,policy-deny,0,0,0,0,,PA-3220,from-policy,,,0,,0,,N/A,0,0,0,0",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "paloalto",
+   "action": "block",
+   "level": "info",
+   "hostname": "PA-3220",
+   "category": "firewall",
+   "destinationIp": "10.2.3.4",
+   "port": 445
+  }
+ },
+ {
+  "label": "palo alto ngfw THREAT vulnerability: Log4j RCE reset",
+  "line": "<14>Jul  2 11:00:00 PA-3220 1,2026/07/02 11:00:00,007051000012345,THREAT,vulnerability,2561,2026/07/02 11:00:00,203.0.113.7,10.2.3.4,203.0.113.7,198.51.100.4,allow-web-in,,,web-browsing,vsys1,untrust,dmz,ethernet1/1,ethernet1/3,Log-Forward-SIEM,2026/07/02 11:00:00,84512,1,51234,443,51234,443,0x402000,tcp,reset-both,\"app.contoso.com/api/login\",Apache Log4j Remote Code Execution Vulnerability(91991),any,critical,client-to-server,7123456789012345602,0x8000000000000000,Romania,United States,0,,0,,,0,,,,,,,,0,0,0,0,0,,PA-3220,,,,,0,,0,,N/A,code-execution,AppThreat-8850-8701,0x0,0,4294967295",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "paloalto",
+   "action": "block",
+   "level": "error",
+   "hostname": "PA-3220",
+   "category": "threat",
+   "destinationIp": "10.2.3.4",
+   "port": 443
+  }
+ },
+ {
+  "label": "palo alto ngfw THREAT url: phishing page blocked for a user",
+  "line": "<14>Jul  2 11:00:00 PA-3220 1,2026/07/02 11:00:00,007051000012345,THREAT,url,2561,2026/07/02 11:00:00,10.1.2.33,203.0.113.7,198.51.100.1,203.0.113.7,allow-outbound-web,corp\\jdoe,,ssl,vsys1,trust,untrust,ethernet1/2,ethernet1/1,Log-Forward-SIEM,2026/07/02 11:00:00,84513,1,51235,443,40211,443,0x40b000,tcp,block-url,\"evil.example/login\",(9999),phishing,informational,client-to-server,7123456789012345603,0x8000000000000000,10.0.0.0-10.255.255.255,Romania,0,text/html,0,,,1,Mozilla/5.0,,,,,,,0,0,0,0,0,,PA-3220,,,,get,0,,0,,N/A,unknown,AppThreat-0-0,0x0,0,4294967295",
+  "wantSourceIp": "10.1.2.33",
+  "wantFields": {
+   "parserUsed": "paloalto",
+   "user": "jdoe",
+   "action": "block",
+   "level": "info",
+   "hostname": "PA-3220",
+   "category": "threat",
+   "destinationIp": "203.0.113.7",
+   "port": 443
+  }
+ },
+ {
+  "label": "palo alto globalprotect: gateway authentication failed",
+  "line": "<14>Jul  2 11:00:00 PA-3220 1,2026/07/02 11:00:00,007051000012345,GLOBALPROTECT,0,2561,2026/07/02 11:00:00,vsys1,gateway-auth,login,LDAP,,jdoe,RO,WIN07,203.0.113.7,0.0.0.0,0.0.0.0,0.0.0.0,a1b2c3d4-1111-2222-3333-444455556666,PF1ABCDE,6.2.4,Windows,\"Microsoft Windows 11 Pro , 64-bit\",1,,Authentication failed: Invalid username or password,,failure,,0,user-logon,,GP-Gateway-Ext,7123456789012345604,0x8000000000000000",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "globalprotect",
+   "user": "jdoe",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "PA-3220",
+   "category": "vpn"
+  }
+ },
+ {
+  "label": "palo alto ngfw SYSTEM auth-fail: admin login failed",
+  "line": "<14>Jul  2 11:00:00 PA-3220 1,2026/07/02 11:00:00,007051000012345,SYSTEM,auth,2561,2026/07/02 11:00:00,,auth-fail,admin,0,0,general,medium,\"failed authentication for user 'admin'. Reason: Invalid username/password. From: 203.0.113.7.\",7123456789012345605,0x8000000000000000,0,0,0,0,,PA-3220",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "paloalto",
+   "user": "admin",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "PA-3220",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "palo alto ngfw CONFIG: security rule deleted by an admin",
+  "line": "<14>Jul  2 11:00:00 PA-3220 1,2026/07/02 11:00:00,007051000012345,CONFIG,0,2561,2026/07/02 11:00:00,203.0.113.7,,delete,admin,Web,Succeeded,vsys vsys1 rulebase security rules deny-inbound-smb,7123456789012345606,0x8000000000000000,0,0,0,0,,PA-3220",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "paloalto",
+   "user": "admin",
+   "action": "delete",
+   "level": "info",
+   "hostname": "PA-3220",
+   "category": "audit"
+  }
+ },
+ {
+  "label": "fortigate traffic forward: inbound SMB denied",
+  "line": "<189>date=2026-07-02 time=11:00:00 devname=\"FG100F-HQ\" devid=\"FG100FTK20001234\" eventtime=1782990000123456789 tz=\"+0000\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" vd=\"root\" srcip=203.0.113.7 srcport=51234 srcintf=\"wan1\" srcintfrole=\"wan\" dstip=10.2.3.4 dstport=445 dstintf=\"lan\" dstintfrole=\"lan\" srccountry=\"Romania\" dstcountry=\"Reserved\" sessionid=883421 proto=6 action=\"deny\" policyid=0 policytype=\"policy\" service=\"SMB\" trandisp=\"noop\" duration=0 sentbyte=0 rcvdbyte=0 sentpkt=0 appcat=\"unscanned\" crscore=30 craction=131072 crlevel=\"high\"",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "fortinet-fortigate",
+   "action": "block",
+   "level": "warn",
+   "hostname": "FG100F-HQ",
+   "category": "firewall",
+   "destinationIp": "10.2.3.4",
+   "port": 445
+  }
+ },
+ {
+  "label": "fortigate event system: admin login failed",
+  "line": "<185>date=2026-07-02 time=11:00:00 devname=\"FG100F-HQ\" devid=\"FG100FTK20001234\" eventtime=1782990000123456789 tz=\"+0000\" logid=\"0100032002\" type=\"event\" subtype=\"system\" level=\"alert\" vd=\"root\" logdesc=\"Admin login failed\" sn=\"0\" user=\"admin\" ui=\"https(203.0.113.7)\" method=\"https\" srcip=203.0.113.7 dstip=198.51.100.1 action=\"login\" status=\"failed\" reason=\"passwd_invalid\" msg=\"Administrator admin login failed from https(203.0.113.7) because of invalid password\"",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "fortinet-fortigate",
+   "user": "admin",
+   "action": "login_failed",
+   "level": "error",
+   "hostname": "FG100F-HQ",
+   "category": "authentication",
+   "destinationIp": "198.51.100.1"
+  }
+ },
+ {
+  "label": "fortigate event vpn: SSL VPN login fail",
+  "line": "<185>date=2026-07-02 time=11:00:00 devname=\"FG100F-HQ\" devid=\"FG100FTK20001234\" eventtime=1782990000123456789 tz=\"+0000\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" vd=\"root\" logdesc=\"SSL VPN login fail\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" tunnelid=0 remip=203.0.113.7 user=\"jdoe\" group=\"N/A\" dst_host=\"N/A\" reason=\"sslvpn_login_permission_denied\" msg=\"SSL user failed to logged in\"",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "fortinet-fortigate",
+   "user": "jdoe",
+   "action": "ssl-login-fail",
+   "level": "error",
+   "hostname": "FG100F-HQ",
+   "category": "vpn"
+  }
+ },
+ {
+  "label": "fortigate utm ips: Log4j signature dropped",
+  "line": "<185>date=2026-07-02 time=11:00:00 devname=\"FG100F-HQ\" devid=\"FG100FTK20001234\" eventtime=1782990000123456789 tz=\"+0000\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" level=\"alert\" vd=\"root\" severity=\"critical\" srcip=203.0.113.7 srccountry=\"Romania\" dstip=10.2.3.4 srcintf=\"wan1\" srcintfrole=\"wan\" dstintf=\"dmz\" dstintfrole=\"dmz\" sessionid=883422 action=\"dropped\" proto=6 service=\"HTTPS\" policyid=5 attack=\"Apache.Log4j.Error.Log.Remote.Code.Execution\" srcport=51234 dstport=443 hostname=\"app.contoso.com\" url=\"/api/login\" direction=\"outgoing\" attackid=51006 profile=\"default\" ref=\"http://www.fortinet.com/ids/VID51006\" incidentserialno=178299001 msg=\"applications3: Apache.Log4j.Error.Log.Remote.Code.Execution,\" crscore=50 craction=4096 crlevel=\"critical\"",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "fortinet-fortigate",
+   "action": "block",
+   "level": "error",
+   "hostname": "FG100F-HQ",
+   "category": "ids",
+   "destinationIp": "10.2.3.4",
+   "port": 443
+  }
+ },
+ {
+  "label": "cisco asa 106023: inbound SMB denied by access-group",
+  "line": "<164>Jul 02 2026 11:00:00 asa-edge-01 : %ASA-4-106023: Deny tcp src outside:203.0.113.7/51234 dst inside:10.2.3.4/445 by access-group \"OUTSIDE_IN\" [0x0, 0x0]",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "cisco",
+   "action": "block",
+   "level": "warn",
+   "category": "firewall",
+   "destinationIp": "10.2.3.4",
+   "port": 445
+  }
+ },
+ {
+  "label": "cisco asa 113005: AAA authentication rejected",
+  "line": "<166>Jul 02 2026 11:00:00 asa-edge-01 : %ASA-6-113005: AAA user authentication Rejected : reason = AAA failure : server = 10.0.0.10 : user = jdoe : user IP = 203.0.113.7",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "cisco",
+   "user": "jdoe",
+   "action": "login_failed",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "cisco asa 722051: anyconnect session assigned an address",
+  "line": "<166>Jul 02 2026 11:00:00 asa-edge-01 : %ASA-6-722051: Group <VPN-Users> User <jdoe> IP <203.0.113.7> IPv4 Address <10.99.0.15> IPv6 address <::> assigned to session",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "cisco",
+   "user": "jdoe",
+   "action": "vpn_address_assigned",
+   "level": "info",
+   "category": "vpn"
+  }
+ },
+ {
+  "label": "cisco asa 111008: admin removed an access-list entry",
+  "line": "<165>Jul 02 2026 11:00:00 asa-edge-01 : %ASA-5-111008: User 'admin' executed the 'no access-list OUTSIDE_IN extended deny ip any any' command.",
+  "wantFields": {
+   "parserUsed": "cisco",
+   "user": "admin",
+   "action": "command",
+   "level": "warn",
+   "category": "audit"
+  }
+ },
+ {
+  "label": "cisco ftd 430001: intrusion event blocked",
+  "line": "<113>Jul 02 2026 11:00:00 ftd-01 : %FTD-1-430001: DeviceUUID: 5c9d1f6e-1111-2222-3333-444455556666, SrcIP: 203.0.113.7, DstIP: 10.2.3.4, SrcPort: 51234, DstPort: 443, Protocol: tcp, IngressInterface: outside, EgressInterface: dmz, IngressZone: Outside, EgressZone: DMZ, Priority: 1, GID: 1, SID: 58722, Revision: 6, Message: SERVER-OTHER Apache Log4j logging remote code execution attempt, Classification: Attempted User Privilege Gain, User: Unknown, IntrusionPolicy: Balanced Security and Connectivity, ACPolicy: Default, AccessControlRuleName: allow-web, InlineResult: Blocked",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "cisco-ftd",
+   "action": "block",
+   "level": "error",
+   "category": "ids",
+   "destinationIp": "10.2.3.4",
+   "port": 443
+  }
+ },
+ {
+  "label": "sophos firewall: inbound SMB denied",
+  "line": "<30>device=\"SFW\" date=2026-07-02 time=11:00:00 timezone=\"UTC\" device_name=\"XGS2100\" device_id=X21001234567890 log_id=010102600002 log_type=\"Firewall\" log_component=\"Firewall Rule\" log_subtype=\"Denied\" status=\"Deny\" priority=Information duration=0 fw_rule_id=0 nat_rule_id=0 policy_type=1 user_name=\"\" user_gp=\"\" iap=0 ips_policy_id=0 appfilter_policy_id=0 application=\"\" in_interface=\"Port2\" out_interface=\"\" src_mac=00:50:56:aa:bb:cc src_ip=203.0.113.7 src_country_code=ROU dst_ip=10.2.3.4 dst_country_code=R1 protocol=\"TCP\" src_port=51234 dst_port=445 sent_pkts=0 recv_pkts=0 sent_bytes=0 recv_bytes=0",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "sophos-xg",
+   "action": "block",
+   "level": "warn",
+   "hostname": "XGS2100",
+   "category": "firewall",
+   "destinationIp": "10.2.3.4",
+   "port": 445
+  }
+ },
+ {
+  "label": "sonicwall: administrator login denied",
+  "line": "<129>id=firewall sn=18B1690729A8 time=\"2026-07-02 11:00:00 UTC\" fw=198.51.100.1 pri=1 c=32 m=30 msg=\"Administrator login denied due to bad credentials\" n=5 usr=\"admin\" src=203.0.113.7:51234:X1 dst=198.51.100.1:443:X1 proto=tcp/https",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "sonicwall",
+   "user": "admin",
+   "action": "login_failed",
+   "level": "error",
+   "category": "authentication",
+   "destinationIp": "198.51.100.1",
+   "port": 443
+  }
+ },
+ {
+  "label": "microsoft defender streaming api: DeviceProcessEvents LSASS dump",
+  "line": "{\"time\":\"2026-07-02T11:00:05.0000000Z\",\"tenantId\":\"0f1e2d3c-aaaa-bbbb-cccc-ddddeeeeffff\",\"operationName\":\"Publish\",\"category\":\"AdvancedHunting-DeviceProcessEvents\",\"properties\":{\"Timestamp\":\"2026-07-02T11:00:00.1234567Z\",\"DeviceId\":\"5c9d1f6e2b7a4c3d8e9f0a1b2c3d4e5f60718293\",\"DeviceName\":\"win07.corp.contoso.com\",\"ActionType\":\"ProcessCreated\",\"FileName\":\"rundll32.exe\",\"FolderPath\":\"C:\\\\Windows\\\\System32\\\\rundll32.exe\",\"SHA1\":\"ef3179d498793bf4234f708d3be28633aaaaaaaa\",\"SHA256\":\"9f914d42706fe215501044acd85a32d58aaef1419d404fddfa5d3b48f66ccd9f\",\"MD5\":\"ef3179d498793bf4234f708d3be28633\",\"ProcessId\":6120,\"ProcessCommandLine\":\"rundll32.exe C:\\\\Windows\\\\System32\\\\comsvcs.dll, MiniDump 624 C:\\\\temp\\\\l.dmp full\",\"ProcessIntegrityLevel\":\"High\",\"ProcessTokenElevation\":\"TokenElevationTypeFull\",\"ProcessCreationTime\":\"2026-07-02T11:00:00.1Z\",\"AccountDomain\":\"corp\",\"AccountName\":\"jdoe\",\"AccountSid\":\"S-1-5-21-1-2-3-1104\",\"LogonId\":123456,\"InitiatingProcessAccountDomain\":\"corp\",\"InitiatingProcessAccountName\":\"jdoe\",\"InitiatingProcessFileName\":\"cmd.exe\",\"InitiatingProcessId\":4016,\"InitiatingProcessCommandLine\":\"\\\"cmd.exe\\\"\",\"InitiatingProcessFolderPath\":\"c:\\\\windows\\\\system32\\\\cmd.exe\",\"InitiatingProcessParentFileName\":\"explorer.exe\",\"ReportId\":88213,\"MachineGroup\":\"Workstations\"}}",
+  "wantFields": {
+   "parserUsed": "ms-defender-endpoint",
+   "user": "jdoe",
+   "action": "ProcessCreated",
+   "level": "info",
+   "hostname": "win07.corp.contoso.com",
+   "category": "process"
+  }
+ },
+ {
+  "label": "okta system log: user.session.start failure",
+  "line": "{\"actor\":{\"id\":\"00u1abcd2EFGHIJKL345\",\"type\":\"User\",\"alternateId\":\"jdoe@contoso.com\",\"displayName\":\"John Doe\",\"detailEntry\":null},\"client\":{\"userAgent\":{\"rawUserAgent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64)\",\"os\":\"Windows 10\",\"browser\":\"CHROME\"},\"zone\":\"null\",\"device\":\"Computer\",\"id\":null,\"ipAddress\":\"203.0.113.7\",\"geographicalContext\":{\"city\":\"Bucharest\",\"state\":\"Bucuresti\",\"country\":\"Romania\",\"postalCode\":null,\"geolocation\":{\"lat\":44.43,\"lon\":26.1}}},\"device\":null,\"authenticationContext\":{\"authenticationProvider\":null,\"credentialProvider\":null,\"credentialType\":null,\"issuer\":null,\"interface\":null,\"authenticationStep\":0,\"externalSessionId\":\"unknown\"},\"displayMessage\":\"User login to Okta\",\"eventType\":\"user.session.start\",\"outcome\":{\"result\":\"FAILURE\",\"reason\":\"INVALID_CREDENTIALS\"},\"published\":\"2026-07-02T11:00:00.123Z\",\"securityContext\":{\"asNumber\":64496,\"asOrg\":\"example hosting\",\"isp\":\"example hosting\",\"domain\":\"evil.example\",\"isProxy\":false},\"severity\":\"WARN\",\"debugContext\":{\"debugData\":{\"requestId\":\"ZoPq1a2b3c4d5e6f7g8h9iAAABc\",\"requestUri\":\"/api/v1/authn\",\"url\":\"/api/v1/authn?\"}},\"legacyEventType\":\"core.user_auth.login_failed\",\"transaction\":{\"type\":\"WEB\",\"id\":\"ZoPq1a2b3c4d5e6f7g8h9iAAABc\",\"detail\":{}},\"uuid\":\"5c9d1f6e-1111-2222-3333-444455556666\",\"version\":\"0\",\"request\":{\"ipChain\":[{\"ip\":\"203.0.113.7\",\"geographicalContext\":{\"city\":\"Bucharest\",\"country\":\"Romania\"},\"version\":\"V4\",\"source\":null}]},\"target\":null}",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "okta",
+   "user": "jdoe@contoso.com",
+   "action": "fail",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "entra id SignInLogs: invalid password with medium risk",
+  "line": "{\"time\":\"2026-07-02T11:00:00.1234567Z\",\"resourceId\":\"/tenants/0f1e2d3c-aaaa-bbbb-cccc-ddddeeeeffff/providers/Microsoft.aadiam\",\"operationName\":\"Sign-in activity\",\"operationVersion\":\"1.0\",\"category\":\"SignInLogs\",\"tenantId\":\"0f1e2d3c-aaaa-bbbb-cccc-ddddeeeeffff\",\"resultType\":\"50126\",\"resultSignature\":\"None\",\"resultDescription\":\"Error validating credentials due to invalid username or password.\",\"durationMs\":0,\"callerIpAddress\":\"203.0.113.7\",\"correlationId\":\"5c9d1f6e-1111-2222-3333-444455556666\",\"identity\":\"John Doe\",\"Level\":4,\"location\":\"RO\",\"properties\":{\"id\":\"5c9d1f6e-1111-2222-3333-444455556667\",\"createdDateTime\":\"2026-07-02T11:00:00.1234567+00:00\",\"userDisplayName\":\"John Doe\",\"userPrincipalName\":\"jdoe@contoso.com\",\"userId\":\"fe950802-bf07-4f8b-9d20-6a1b2c3d4e5f\",\"appId\":\"00000002-0000-0ff1-ce00-000000000000\",\"appDisplayName\":\"Office 365 Exchange Online\",\"ipAddress\":\"203.0.113.7\",\"status\":{\"errorCode\":50126,\"failureReason\":\"Error validating credentials due to invalid username or password.\"},\"clientAppUsed\":\"Browser\",\"deviceDetail\":{\"operatingSystem\":\"Windows10\",\"browser\":\"Chrome 126.0.0\"},\"location\":{\"city\":\"Bucharest\",\"state\":\"Bucuresti\",\"countryOrRegion\":\"RO\"},\"conditionalAccessStatus\":\"notApplied\",\"isInteractive\":true,\"riskLevelDuringSignIn\":\"medium\",\"riskState\":\"atRisk\"}}",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "azure-ad",
+   "user": "jdoe@contoso.com",
+   "action": "risky_sign_in_medium",
+   "level": "warn",
+   "category": "authentication"
+  }
+ }
+]

@@ -3608,7 +3608,13 @@ export function parseGlobalProtect(line: string): NormalizedLog | null {
         message: `${eventId || "gp_event"} user=${csvUser || ""} ip=${csvIp || ""} status=${status || ""}`,
         sourceIp: safeIp(csvIp),
         user: safeUser(csvUser),
-        action: status || eventId,
+        // The stage of the event with its outcome — a failed gateway or portal
+        // authentication is a failed LOGIN. The bare status ("failure") said
+        // nothing about what failed, and no login rule reads it.
+        action: status === "failure" && /auth|login|connect/i.test(`${eventId ?? ""} ${f[9] ?? ""}`) ? "login_failed"
+          : status === "success" && /auth|login/i.test(`${eventId ?? ""} ${f[9] ?? ""}`) ? "login"
+          : status || eventId,
+        ...(status ? { fields: { outcome: status, ...(eventId ? { gpEvent: eventId } : {}), ...(f[14] ? { clientHost: f[14].slice(0, 255) } : {}) } } : {}),
         rawLine: line,
         parserUsed: "globalprotect",
       };

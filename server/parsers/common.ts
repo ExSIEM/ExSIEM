@@ -2674,7 +2674,11 @@ export function _extVerdict(line: string): string | undefined {
 // fabricated one is treated as a real principal by every groupBy-user rule and
 // every UEBA baseline, and it splits a threshold window instead of leaving it
 // empty.
-export const USER_PROSE_STOPWORDS = /^(?:directory|session|sessions|data|interface|account|accounts|name|names|id|ids|list|lists|group|groups|profile|profiles|agent|agents|input|record|records|management|activity|access|credential|credentials|information|details|settings|preferences|table|database|space|mode|level|type|types|count|limit|quota|role|roles|policy|policies|object|objects|context|token|tokens|password|passwords|login|logon|logins|found|none|unknown|error|errors|and|or|is|was|has|have|not|no|for|with|from|by|to|in|on|of|the|a|an)$/i;
+// "privilege" / "privileges": the Snort classification "Attempted User Privilege
+// Gain" (and "Attempted Administrator Privilege Gain") sits in every intrusion
+// event Snort, Suricata and Cisco FTD write. It put `Privilege` in the user
+// column of each one, so every such alert shared a single invented account.
+export const USER_PROSE_STOPWORDS = /^(?:privilege|privileges|directory|session|sessions|data|interface|account|accounts|name|names|id|ids|list|lists|group|groups|profile|profiles|agent|agents|input|record|records|management|activity|access|credential|credentials|information|details|settings|preferences|table|database|space|mode|level|type|types|count|limit|quota|role|roles|policy|policies|object|objects|context|token|tokens|password|passwords|login|logon|logins|found|none|unknown|error|errors|and|or|is|was|has|have|not|no|for|with|from|by|to|in|on|of|the|a|an)$/i;
 
 // The zone a key=value record states in a field of its own, as an ISO-8601
 // suffix — or "" when it states none.

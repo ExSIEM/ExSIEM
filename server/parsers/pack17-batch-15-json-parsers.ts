@@ -3301,6 +3301,83 @@ export function parseAzureAppGwJson(obj: any): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// Microsoft Defender XDR / Defender for Endpoint — raw telemetry streamed to an
+// Event Hub or storage account (the "Streaming API"). One envelope per event:
+//   { "time", "tenantId", "operationName":"Publish",
+//     "category":"AdvancedHunting-DeviceProcessEvents",
+//     "properties": { …the Advanced Hunting row… } }
+// The alert API was parsed; this, the stream that carries every process start,
+// network connection, logon and file write the sensor sees, was not — each
+// record fell to the generic JSON reader with no device, account or action.
+// Covers the Device*, Alert*, Email*, Identity* and CloudAppEvents tables by
+// the columns Advanced Hunting documents for them.
+// ══════════════════════════════════════════════════════════════════════════════
+export function parseDefenderAdvancedHunting(obj: any): NormalizedLog | null {
+  const cat = typeof obj?.category === "string" ? obj.category : "";
+  const p = obj?.properties;
+  if (!cat.startsWith("AdvancedHunting-") || !p || typeof p !== "object") return null;
+  const table = cat.slice("AdvancedHunting-".length);
+  const s = (v: unknown, n = 300) => (v === undefined || v === null || v === "" ? undefined : String(v).slice(0, n));
+  const actionType = s(p.ActionType, 96);
+  const failed = /Failed|Blocked|Denied/i.test(actionType ?? "");
+  const blocked = /Blocked|Prevented|Quarantin|Remediat/i.test(actionType ?? "") || /^(Block|Blocked)$/i.test(String(p.DeliveryAction ?? ""));
+  const isLogon = table === "DeviceLogonEvents" || table === "IdentityLogonEvents";
+  const isAlert = /^Alert(Info|Evidence)$/.test(table) || table === "DeviceAlertEvents";
+  const sev = String(p.Severity ?? "").toLowerCase();
+  const category = isLogon ? "authentication"
+    : table === "DeviceProcessEvents" || table === "DeviceImageLoadEvents" ? "process"
+    : table === "DeviceNetworkEvents" ? "network"
+    : table === "DeviceFileEvents" ? "file"
+    : table === "DeviceRegistryEvents" ? "registry"
+    : table.startsWith("Email") || table === "UrlClickEvents" ? "email"
+    : table === "CloudAppEvents" ? "cloud"
+    : table.startsWith("Identity") ? "identity"
+    : isAlert ? "edr" : "endpoint";
+  const account = p.AccountUpn ?? (p.AccountName
+      ? (p.AccountDomain ? `${p.AccountDomain}\\${p.AccountName}` : p.AccountName)
+      : p.InitiatingProcessAccountUpn ?? (p.InitiatingProcessAccountName
+        ? (p.InitiatingProcessAccountDomain ? `${p.InitiatingProcessAccountDomain}\\${p.InitiatingProcessAccountName}` : p.InitiatingProcessAccountName)
+        : p.RecipientEmailAddress));
+  const what = s(p.ProcessCommandLine ?? p.Title ?? p.RemoteUrl ?? p.FolderPath ?? p.RegistryKey ?? p.Subject ?? p.FileName, 300);
+  return {
+    timestamp: (p.Timestamp || obj.time) ? vendorTime(p.Timestamp || obj.time) : new Date(),
+    source: "ms-defender-endpoint",
+    level: isAlert ? (sev === "high" || sev === "critical" ? "error" : sev === "informational" ? "info" : "warn")
+      : failed || blocked ? "warn" : "info",
+    category,
+    message: `${table}${actionType ? ` ${actionType}` : ""}${p.DeviceName ? ` on ${p.DeviceName}` : ""}${what ? `: ${what}` : ""}`.slice(0, 600),
+    // For a network event the device is the source and the remote end the
+    // destination; for a logon the remote end is where the logon came FROM.
+    sourceIp: safeIp(isLogon ? (p.RemoteIP ?? p.IPAddress) : (p.LocalIP ?? p.SenderIPv4 ?? p.IPAddress)),
+    destinationIp: safeIp(isLogon ? undefined : p.RemoteIP),
+    port: safePort(isLogon ? undefined : p.RemotePort),
+    protocol: table === "DeviceNetworkEvents" ? safeProto(String(p.Protocol ?? "").replace(/^(Tcp|Udp|Icmp).*$/i, "$1").toLowerCase() || undefined) : undefined,
+    user: safeUser(account),
+    hostname: s(p.DeviceName, 255),
+    action: isLogon ? (failed ? "login_failed" : /Success/i.test(actionType ?? "") ? "login" : actionType)
+      : blocked && !actionType ? "block" : actionType,
+    fields: {
+      table,
+      ...(isLogon && actionType ? { outcome: failed ? "failure" : "success" } : {}),
+      ...(s(p.FileName) ? { processName: s(p.FileName, 255)! } : {}),
+      ...(s(p.ProcessCommandLine) ? { commandLine: s(p.ProcessCommandLine, 1000)! } : {}),
+      ...(s(p.InitiatingProcessFileName) ? { parentProcessName: s(p.InitiatingProcessFileName, 255)! } : {}),
+      ...(s(p.InitiatingProcessCommandLine) ? { parentCommandLine: s(p.InitiatingProcessCommandLine, 1000)! } : {}),
+      ...(s(p.FolderPath) ? { filePath: s(p.FolderPath, 400)! } : {}),
+      ...(s(p.SHA256) ? { sha256: s(p.SHA256, 64)! } : {}),
+      ...(s(p.RemoteUrl) ? { url: s(p.RemoteUrl, 400)! } : {}),
+      ...(s(p.LogonType) ? { logonType: s(p.LogonType, 32)! } : {}),
+      ...(s(p.RegistryKey) ? { registryKey: s(p.RegistryKey, 400)! } : {}),
+      ...(s(p.AlertId) ? { alertId: s(p.AlertId, 96)! } : {}),
+      ...(s(p.AttackTechniques) ? { mitreTechniques: s(p.AttackTechniques, 300)! } : {}),
+      ...(s(p.DeviceId) ? { deviceId: s(p.DeviceId, 64)! } : {}),
+    },
+    rawLine: JSON.stringify(obj),
+    parserUsed: "ms-defender-endpoint",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // HashiCorp Nomad audit device (Enterprise) — one JSON event per API request:
 //   { "event_type":"audit", "payload": { "stage":"OperationComplete",
 //     "auth": { "accessor_id", "name" }, "request": { "operation", "endpoint",

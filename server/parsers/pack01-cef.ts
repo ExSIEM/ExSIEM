@@ -2833,24 +2833,41 @@ export function parsePaloAlto(line: string): NormalizedLog | null {
         user: safeUser(fields[12]),
       };
     }
-    case "SYSTEM":
-      // SYSTEM logs don't use the TRAFFIC/THREAT column layout — columns 7/8
-      // are timestamps/blanks there, and any relevant IP or user lives in the
-      // free-text event description ("User admin logged in via Web from
-      // 192.168.10.99"), so network columns stay empty and both are scraped
-      // from the text.
+    case "SYSTEM": {
+      // FUTURE,recv,serial,SYSTEM,subtype,FUTURE,gen_time,vsys(7),event id(8),
+      // object(9),FUTURE,FUTURE,module(12),severity(13),description(14)
+      // SYSTEM logs don't use the TRAFFIC/THREAT column layout, and the
+      // description IS the event — "failed authentication for user 'admin'.
+      // Reason: … From: 203.0.113.7." — while the message kept only the device
+      // name. The account is quoted there, which the bare-word scan missed, so
+      // a password-guessing run against the firewall's own admin login had no
+      // user and the action "auth".
+      const eventId = (fields[8] ?? "").trim();
+      const desc = (fields[14] ?? "").trim();
+      const sev = (fields[13] ?? "").trim().toLowerCase();
+      const failed = /^auth-fail$/i.test(eventId) || /\bfailed authentication\b|\bauthentication failed\b/i.test(desc);
+      const ok = /^auth-success$/i.test(eventId) || /\bauthenticated for user\b|\bsuccessfully authenticated\b/i.test(desc);
       return {
         ...base,
-        level: "warn", category: "system",
-        sourceIp: safeIp(extractIPs(line)[0]),
-        action: subType || undefined,
-        user: safeUser(line.match(/\buser\s+([A-Za-z0-9._\\@\-]+)/i)?.[1]),
+        ...(desc ? { message: `PAN-OS SYSTEM/${subType}${eventId ? ` ${eventId}` : ""}: ${desc.slice(0, 500)}` } : {}),
+        level: sev === "critical" || sev === "high" ? "error" : sev === "informational" || sev === "low" ? (failed ? "warn" : "info") : "warn",
+        category: failed || ok ? "authentication" : "system",
+        sourceIp: safeIp(desc.match(/\bFrom:\s*((?:\d{1,3}\.){3}\d{1,3})/)?.[1]) ?? safeIp(extractIPs(line)[0]),
+        action: failed ? "login_failed" : ok ? "login" : eventId || subType || undefined,
+        user: safeUser(desc.match(/\buser\s+'([^']+)'/i)?.[1] ?? line.match(/\buser\s+([A-Za-z0-9._\\@\-]+)/i)?.[1]),
+        ...(failed || ok ? { fields: { outcome: failed ? "failure" : "success" } } : {}),
       };
+    }
     case "CONFIG":
       // FUTURE,recv,serial,CONFIG,subtype,FUTURE,gen_time,host(7),vsys(8),
       // command(9),admin(10),client(11),result(12),config-path(13),…
       return {
         ...base,
+        // Who changed what: command, administrator, client, result, path. The
+        // message kept the device name and nothing else, so a deleted security
+        // rule read "PAN-OS CONFIG/0: PA-3220".
+        message: `PAN-OS CONFIG ${fields[9] || "change"} by ${fields[10] || "unknown"}${fields[11] ? ` via ${fields[11]}` : ""}: ${(fields[13] ?? "").slice(0, 400)}${fields[12] ? ` [${fields[12]}]` : ""}`.replace(/\s+/g, " ").trim(),
+        ...((fields[13] ?? "").trim() ? { fields: { configPath: fields[13].trim().slice(0, 400), ...(fields[12] ? { outcome: /fail/i.test(fields[12]) ? "failure" : "success" } : {}) } } : {}),
         level: /fail/i.test(fields[12] ?? "") ? "warn" : "info",
         category: "audit",
         sourceIp: safeIp(fields[7]) ?? safeIp(extractIPs(line)[0]),
@@ -2991,6 +3008,7 @@ export function parseCiscoSyslog(line: string): NormalizedLog | null {
   //   ASA AAA (113005):       user = bwhite
   //   IOS SYS-5-CONFIG_I:     Configured from console by netadmin on vty0
   const user = msg.match(/\bUser\s*<([^>]+)>/i)?.[1]
+    ?? msg.match(/\bUser\s+'([^']+)'/)?.[1]
     ?? msg.match(/\[user:\s*([^\]]+)\]/i)?.[1]
     ?? msg.match(/\buser\s*=\s*([\w.@\\-]+)/i)?.[1]
     ?? msg.match(/\bby\s+([\w.@\\-]+)\s+on\s+(?:console|vty|tty)/i)?.[1]
@@ -3018,7 +3036,12 @@ export function parseCiscoSyslog(line: string): NormalizedLog | null {
   // and the old (?:Src|Dst) alternation matched whichever came FIRST in the
   // text — storing the ephemeral client port as the event's port instead of
   // the service port every detection rule pivots on (445, 3389, …).
-  const port = safePort(msg.match(/\d{1,3}(?:\.\d{1,3}){3}\/(\d{1,5})/)?.[1]
+  // `src <if>:<ip>/<port> dst <if>:<ip>/<port>` (106023, 106100, 710003): the
+  // port a firewall event is ABOUT is the destination's. The first "/port" on
+  // the line is the SOURCE's, an ephemeral number — a denied SMB connection
+  // came out as port 51234 and no rule on port 445 could see it.
+  const port = safePort(msg.match(/\bdst\s+[\w.-]+:\d{1,3}(?:\.\d{1,3}){3}\/(\d{1,5})/i)?.[1]
+    ?? msg.match(/\d{1,3}(?:\.\d{1,3}){3}\/(\d{1,5})/)?.[1]
     ?? msg.match(/\d{1,3}(?:\.\d{1,3}){3}\((\d{1,5})\)/)?.[1]
     ?? msg.match(/\bDstPort:\s*(\d{1,5})/i)?.[1]
     ?? msg.match(/\bSrcPort:\s*(\d{1,5})/i)?.[1]);
@@ -3037,7 +3060,38 @@ export function parseCiscoSyslog(line: string): NormalizedLog | null {
       ? "failed"
     : undefined;
 
+  // Message ids whose meaning the keyword scan gets wrong.
+  //   111008 / 111009 / 111010  an administrator ran a command. The command's
+  //     own words decided the verdict: `no access-list … deny ip any any` was
+  //     filed as a BLOCKED firewall event with no user.
+  //   113004 / 113005  AAA authentication accepted / rejected.
+  //   722051  an AnyConnect session was given its address.
+  const asaId = facility === "ASA" || facility === "FTD" || facility === "PIX" ? mnemonic : "";
+  if (/^11100[89]$|^111010$/.test(asaId)) {
+    const cmd = msg.match(/executed (?:the )?'(.+)'(?: command)?\.?\s*$/)?.[1];
+    return {
+      timestamp: new Date(),
+      source: `cisco-${facility.toLowerCase()}`,
+      level: severityNum <= 3 ? "error" : /^(?:no |clear |write erase|reload|erase )|\b(?:aaa|username|access-list|crypto|logging)\b/i.test(cmd ?? "") ? "warn" : "info",
+      category: "audit",
+      message: msg,
+      sourceIp: safeIp(msg.match(/\bfrom IP\s+([0-9a-fA-F.:]+)/i)?.[1]),
+      user: safeUser(user),
+      action: "command",
+      ...(cmd ? { fields: { command: cmd.slice(0, 400) } } : {}),
+      rawLine: line,
+      parserUsed: "cisco",
+    };
+  }
+  const asaAuth = asaId === "113004" ? "login" : asaId === "113005" ? "login_failed" : undefined;
+  const asaVpnAssign = asaId === "722051" ? msg.match(/IPv4 Address\s*<(\d{1,3}(?:\.\d{1,3}){3})>/i)?.[1] : undefined;
+  if (asaAuth) category = "authentication";
+  if (asaId === "722051") category = "vpn";
+
   return {
+    ...(asaAuth ? { fields: { outcome: asaAuth === "login" ? "success" : "failure" } }
+      : asaVpnAssign ? { fields: { assignedIp: asaVpnAssign, ...(msg.match(/Group\s*<([^>]+)>/)?.[1] ? { vpnGroup: msg.match(/Group\s*<([^>]+)>/)![1].slice(0, 128) } : {}) } }
+      : {}),
     timestamp: new Date(),
     source: `cisco-${facility.toLowerCase()}`,
     // Cisco stamps %ASA-6-611102 ("User authentication failed") at severity 6, so
@@ -3055,7 +3109,7 @@ export function parseCiscoSyslog(line: string): NormalizedLog | null {
     protocol: safeProto(protocol),
     port: safePort(port),
     user: safeUser(user),
-    action,
+    action: asaAuth ?? (asaId === "722051" ? "vpn_address_assigned" : action),
     rawLine: line,
     parserUsed: "cisco",
   };
@@ -3127,7 +3181,11 @@ export function parseFortinet(line: string): NormalizedLog | null {
   else if (devname.includes("fortiap") || devid.startsWith("FAP")) product = "fortiap";
   else if (devname.includes("fortidlp") || type === "dlp") product = "fortidlp";
 
-  const category = FORTINET_CATEGORIES[subtype] || FORTINET_CATEGORIES[type] || "firewall";
+  // An administrator logging in to the firewall is an authentication event,
+  // whatever subtype ("system") the firewall files it under.
+  const category = type === "event" && /^log(?:in|on|out|off)$/i.test(fields.action || "") && /admin|login|logout/i.test(fields.logdesc || fields.msg || "")
+    ? "authentication"
+    : FORTINET_CATEGORIES[subtype] || FORTINET_CATEGORIES[type] || "firewall";
 
   // Severity: Fortinet uses level field or priority
   const level = normalizeLevel(fields.level || fields.severity || fields.pri || "notice");
@@ -3207,7 +3265,13 @@ export function parseFortinet(line: string): NormalizedLog | null {
     destinationIp: safeIp(fields.dstip || fields.dst),
     port: safePort(fields.dstport),
     protocol: safeProto(fields.proto || fields.service),
-    action: fields.action || fields.status,
+    // An event log states the verb in `action` and the RESULT in `status`:
+    // `action="login" status="failed"` is a failed login, and read as "login" it
+    // was indistinguishable from a successful one — the brute-force rules, which
+    // look for a failure, could not see password guessing against the
+    // firewall's own admin interface. (`ssl-login-fail` already says it.)
+    action: /^log(?:in|on)$/i.test(fields.action || "") && /^fail/i.test(fields.status || "") ? "login_failed"
+      : fields.action || fields.status,
     // `recipient` ahead of `sender`. A `recipient` key only appears on the mail
     // subtypes (this same function routes devid FE* and emailfilter/spam records
     // to the fortimail product), and there the recipient is the tenant's mailbox
@@ -3221,6 +3285,8 @@ export function parseFortinet(line: string): NormalizedLog | null {
     hostname: fields.devname || (type === "utm" ? undefined : fields.hostname),
     application: fields.app || fields.appcat,
     fields: {
+      ...(type === "event" && /^(?:success|fail)/i.test(fields.status || "") ? { outcome: /^fail/i.test(fields.status) ? "failure" : "success" } : {}),
+      ...(type === "event" && fields.reason ? { reason: String(fields.reason).slice(0, 200) } : {}),
       ...(fields.catdesc ? { category: String(fields.catdesc).slice(0, 128) } : {}),
       ...(fields.url ? { requestUrl: String(fields.url).slice(0, 500) } : {}),
       ...(type === "utm" && fields.hostname ? { destinationHost: String(fields.hostname).slice(0, 253) } : {}),

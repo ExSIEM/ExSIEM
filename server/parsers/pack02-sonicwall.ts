@@ -39,13 +39,17 @@ export function parseSonicWall(line: string): NormalizedLog | null {
     // Map via parseSeverityFromPRI, whose severity = pri & 7 equals a bare 0-7 pri.
     source: "sonicwall",
     level: (() => { const p = parseInt(fields.pri ?? "", 10); return Number.isFinite(p) ? parseSeverityFromPRI(p).level : "info"; })(),
-    category: fields.id === "sslvpn" ? "vpn" : "firewall",
+    // A login event is about a person, not a packet. "Administrator login
+    // denied due to bad credentials" was filed as a firewall event with the
+    // verdict "allowed" — the text has "denied", the test looked for "deny".
+    category: fields.id === "sslvpn" ? "vpn" : /\blog(?:in|on)\b|\bauthenticat/i.test(fields.msg || "") ? "authentication" : "firewall",
     message: fields.msg || line, sourceIp: safeIp(src.ip), destinationIp: safeIp(dst.ip),
     port: safePort(fields.dstport ? parseInt(fields.dstport) : dst.port ?? src.port),
     // proto is "tcp/https" / "icmp/8" — keep the transport half.
     protocol: safeProto(fields.proto?.split("/")[0]),
     action: fields.fw_action && fields.fw_action !== "NA" ? fields.fw_action
-      : /drop|deny|block/i.test(fields.msg || "") ? "blocked" : "allowed",
+      : /\blog(?:in|on)\b[^.]{0,60}\b(?:denied|failed|failure|rejected|locked)|\b(?:failed|unsuccessful)\b[^.]{0,30}\blog(?:in|on)\b|\bbad credentials\b/i.test(fields.msg || "") ? "login_failed"
+      : /drop|den(?:y|ied)|block|reject/i.test(fields.msg || "") ? "blocked" : "allowed",
     user: safeUser(fields.usr), rawLine: line, parserUsed: "sonicwall",
   };
 }
@@ -4526,7 +4530,14 @@ export function parseCiscoFTD(line: string): NormalizedLog | null {
     port: safePort(kv.DestinationPort ?? kv.DstPort ? parseInt(kv.DestinationPort ?? kv.DstPort) : undefined),
     protocol: safeProto(kv.Protocol),
     action: /deny|drop|block/i.test(msg) ? "blocked" : /allow|permit/i.test(msg) ? "allowed" : undefined,
-    user: safeUser(kv.User),
+    // Read from the `User:` FIELD. The key scan above also meets the word
+    // "User" inside the classification text ("Attempted User Privilege Gain")
+    // and returned "Privilege" as the account on every such intrusion event.
+    // FTD writes "Unknown" / "No Authentication Required" when it has no identity.
+    user: (() => {
+      const u = msg.match(/(?:^|,\s*)User:\s*([^,]+)/)?.[1]?.trim();
+      return u && !/^(unknown|no authentication required|not found)$/i.test(u) ? safeUser(u) : undefined;
+    })(),
     rawLine: line,
     parserUsed: "cisco-ftd",
   };
