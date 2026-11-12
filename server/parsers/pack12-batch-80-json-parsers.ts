@@ -1068,11 +1068,20 @@ export function parseMSDefenderXDRJson(obj: any): NormalizedLog | null {
   // only deviceName meant a High-severity credential-dumping alert landed with NO
   // device attribution at all: no host to isolate, no join to that machine's other
   // telemetry, no per-asset risk contribution.
-  const deviceName = obj.devices?.[0]?.deviceName ?? obj.deviceName ?? obj.device?.name
+  // Microsoft Graph's alerts_v2 puts the device and the account inside
+  // `evidence[]` as typed entries — deviceEvidence.deviceDnsName,
+  // userEvidence.userAccount.{userPrincipalName, accountName}. Neither was read,
+  // so the alert Graph actually returns had no host and no user.
+  const gEv: any[] = Array.isArray(obj.evidence) ? obj.evidence : [];
+  const gDevice = gEv.find((e: any) => typeof e?.deviceDnsName === "string" && e.deviceDnsName);
+  const gUser = gEv.find((e: any) => e?.userAccount && typeof e.userAccount === "object")?.userAccount
+    ?? gDevice?.loggedOnUsers?.[0];
+  const deviceName = obj.devices?.[0]?.deviceName ?? obj.deviceName ?? obj.device?.name ?? gDevice?.deviceDnsName
     ?? obj.computerDnsName ?? obj.machineId ?? "";
   const mitreTechniques = (obj.mitreTechniques ?? []).join(",");
   const userName = obj.relatedUser?.userName ?? obj.userName
-    ?? (Array.isArray(obj.evidence) ? obj.evidence.find((e: any) => e?.accountName)?.accountName : undefined) ?? "";
+    ?? (Array.isArray(obj.evidence) ? obj.evidence.find((e: any) => e?.accountName)?.accountName : undefined)
+    ?? gUser?.userPrincipalName ?? gUser?.accountName ?? "";
   // evidence[] carries the file hashes, and the post-parse IOC sweep only scans
   // `message` — so the sha256 of the tool that ran was in the record and in no
   // field threat-intel enrichment or a hash pivot could reach.
@@ -1113,7 +1122,7 @@ export function parseMSDefenderXDRJson(obj: any): NormalizedLog | null {
     message: `Defender XDR: ${title}${severity ? ` severity=${severity}` : ""}${category ? ` category=${category}` : ""}${mitreTechniques ? ` MITRE=${mitreTechniques}` : ""}${deviceName ? ` device=${deviceName}` : ""}${evFile ? ` file=${String(evFile).slice(0, 300)}` : ""}${evCmd ? ` cmd=${String(evCmd).slice(0, 500)}` : ""}${obj.description ? ` — ${String(obj.description).slice(0, 400)}` : ""}`,
     user: safeUser(userName || undefined),
     hostname: deviceName || undefined,
-    sourceIp: safeIp(ev.find((e: any) => typeof e?.ipAddress === "string")?.ipAddress),
+    sourceIp: safeIp(ev.find((e: any) => typeof e?.ipAddress === "string")?.ipAddress) ?? safeIp(gDevice?.ipInterfaces?.[0]),
     // `status` (New / InProgress / Resolved) is the alert's disposition and never
     // reached `action`, so triage queries could not filter on it.
     action: obj.status ?? obj.classification ?? undefined,

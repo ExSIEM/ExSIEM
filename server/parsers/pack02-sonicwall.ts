@@ -1193,7 +1193,12 @@ export function parseOffice365(obj: any): NormalizedLog | null {
       return [base, ...bits].join(" ").substring(0, 600);
     })(),
     // EOP/Defender email records carry the connecting MTA in SenderIp.
-    sourceIp: safeIp(obj.ClientIP || obj.ActorIpAddress || obj.SenderIp),
+    // Exchange and SharePoint write the client as `address:port`
+    // ("203.0.113.7:51234", "[2001:db8::1]:51234"). With the port attached it is
+    // not an address, so the record had no source at all — on the workload
+    // where a mailbox forwarding rule set from abroad is the thing to catch.
+    sourceIp: safeIp(String(obj.ClientIP || obj.ActorIpAddress || obj.ClientIPAddress || obj.SenderIp || "")
+      .replace(/^\[([0-9a-fA-F:]+)\](?::\d+)?$/, "$1").replace(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/, "$1")),
     user: safeUser(obj.UserId || obj.UserKey || obj.MailboxOwnerUPN || obj.Actor?.[0]?.ID),
     // WHO WAS ADDED. The Management Activity API states a membership change's
     // subject in `Members[].UPN` — a UPN by the field's own name — and on a

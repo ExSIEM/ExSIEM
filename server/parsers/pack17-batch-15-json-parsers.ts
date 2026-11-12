@@ -2642,6 +2642,9 @@ export function parseNetskope(obj: any): NormalizedLog | null {
     sourceIp: safeIp(obj.srcip),
     destinationIp: safeIp(obj.dstip),
     user: safeUser(obj.user),
+    // The device the user was on. Netskope names it; it was not read, so a DLP
+    // block could not be tied to a machine.
+    hostname: typeof obj.hostname === "string" && obj.hostname ? obj.hostname.slice(0, 255) : undefined,
     action: obj.action,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "netskope",

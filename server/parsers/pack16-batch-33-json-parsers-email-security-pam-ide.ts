@@ -1878,6 +1878,21 @@ export function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
   if (!obj?.metadata?.eventType || !obj?.event) return null;
   if (!/DetectionSummaryEvent|AuthActivityAuditEvent|UserActivityAuditEvent|IncidentSummaryEvent|NetworkContainEvent|ProcessRollup2/i.test(obj.metadata.eventType)) return null;
   const ev = obj.event;
+  // The detection schema changed names in 2024 (EppDetectionSummaryEvent):
+  // Hostname for ComputerName, Name / Description for DetectName /
+  // DetectDescription, a 0–100 Severity. Reading only the old names left the
+  // current event with no host and no detection name.
+  const host = ev.ComputerName ?? ev.Hostname;
+  const detectName = ev.DetectName ?? ev.Name;
+  const detectDesc = ev.DetectDescription ?? ev.Description;
+  const evType = String(obj.metadata.eventType);
+  // The two audit streams are about the CONSOLE, not an endpoint: who signed
+  // in to Falcon and what they changed there. `Success: false` on an
+  // authentication was reported as action "allow".
+  const isAuthAudit = /AuthActivityAuditEvent/i.test(evType);
+  const isUserAudit = /UserActivityAuditEvent/i.test(evType);
+  const auditFailed = (isAuthAudit || isUserAudit) && ev.Success === false;
+  const fine = Number(ev.FineScore);
   // Precedence: === binds tighter than ||, and || tighter than ?:. Without the
   // parens this was Number((ev.Severity || SeverityName==="Critical") ? 4 : …) — so
   // ev.Severity was only a truthiness GATE and any numeric Severity (which normal
@@ -1900,8 +1915,12 @@ export function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
       : utcTs ? vendorTime(utcTs > 1e12 ? utcTs : utcTs * 1000)
       : new Date(),
     source: "crowdstrike-falcon",
-    level: sev >= 3 || /Critical|High/i.test(ev.SeverityName || "") ? "error" : sev >= 2 ? "warn" : "info",
-    category: /Detection|Incident/i.test(obj.metadata.eventType) ? "threat" : "endpoint",
+    level: auditFailed ? "warn"
+      : isAuthAudit || isUserAudit ? "info"
+      : /IncidentSummaryEvent/i.test(evType) && Number.isFinite(fine) ? (fine >= 8 ? "error" : fine >= 4 ? "warn" : "info")
+      : sev >= 3 || /Critical|High/i.test(ev.SeverityName || "") ? "error" : sev >= 2 ? "warn" : "info",
+    category: isAuthAudit ? "authentication" : isUserAudit ? "audit"
+      : /Detection|Incident/i.test(obj.metadata.eventType) ? "threat" : "endpoint",
     // DetectName/DetectDescription is WHAT CROWDSTRIKE FOUND — "Ransomware",
     // "Credential Theft" — and it was missing from the message entirely, so the
     // correlation engine (which matches on `message`) could not see it. Measured:
@@ -1928,12 +1947,17 @@ export function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
     // assignments that read as "this field is blank" rather than "the record
     // did not state it".
     message: [`[CrowdStrike Falcon] type=${obj.metadata.eventType}`,
-              ev.DetectName ? `detect="${String(ev.DetectName).substring(0, 120)}"` : "",
-              ev.DetectDescription ? `desc="${String(ev.DetectDescription).substring(0, 160)}"` : "",
+              detectName ? `detect="${String(detectName).substring(0, 120)}"` : "",
+              detectDesc ? `desc="${String(detectDesc).substring(0, 160)}"` : "",
+              ev.IncidentID ? `incident=${ev.IncidentID}` : "",
+              Number.isFinite(fine) ? `score=${fine}` : "",
+              ev.State ? `state=${ev.State}` : "",
               ev.OperationName ? `op=${ev.OperationName}` : "",
               ev.ServiceName ? `service="${ev.ServiceName}"` : "",
-              ev.Success !== undefined ? `success=${ev.Success}` : "",
-              ev.ComputerName ? `host=${ev.ComputerName}` : "",
+              // "failed", not `success=false`: a message that contains the word
+              // "success" reads as a success to anything scanning it for a verdict.
+              ev.Success !== undefined ? (ev.Success === false ? "result=failed" : "success=true") : "",
+              host ? `host=${host}` : "",
               ev.UserName || ev.UserId ? `user=${ev.UserName || ev.UserId}` : "",
               ev.FileName ? `file="${ev.FileName}"` : "",
               ev.CommandLine ? `cmd="${String(ev.CommandLine).substring(0, 400)}"` : "",
@@ -1945,7 +1969,7 @@ export function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
               ev.Tactic ? `tactic=${ev.Tactic}` : "",
               ev.Technique ? `technique=${ev.Technique}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(ev.LocalIP || ev.NetworkAccessIP || ev.UserIp),
-    hostname: ev.ComputerName,
+    hostname: host,
     user: safeUser(ev.UserName || ev.UserId),
     // "allow" was the default for ANY event whose disposition text didn't say
     // Blocked/Prevented/Killed — so a detection Falcon merely REPORTED (the common
@@ -1954,7 +1978,12 @@ export function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
     // detection that is not just wrong, it is backwards: unknown disposition means
     // the threat was DETECTED and possibly still running, so it is reported as
     // "detected" and only a genuine allow-verdict says allow.
-    action: isBlocked
+    action: isAuthAudit ? (auditFailed ? "login_failed" : "login")
+      // A console operation's name is not a verdict ("detection_update" is an
+      // analyst editing a detection, not a detection), so it goes in a field of
+      // its own and the action column is left empty.
+      : isUserAudit ? undefined
+      : isBlocked
       ? "deny"
       : /Detection|Incident/i.test(obj.metadata.eventType) ? "detected" : "allow",
     iocs: iocs.length > 0 ? iocs : undefined,
@@ -1962,6 +1991,12 @@ export function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
     // the post-parse extractor can only find a literal T#### string, which the
     // Streaming payload does not contain, so both were being thrown away.
     fields: {
+      ...(isAuthAudit || isUserAudit ? { outcome: auditFailed ? "failure" : "success" } : {}),
+      ...(isUserAudit && Array.isArray(ev.AuditKeyValues)
+        ? { auditDetail: ev.AuditKeyValues.map((k: any) => `${k?.Key}=${k?.ValueString ?? ""}`).join(" ").slice(0, 400) } : {}),
+      ...(ev.IncidentID ? { incidentId: String(ev.IncidentID).slice(0, 128) } : {}),
+      ...(isUserAudit && ev.OperationName ? { operation: String(ev.OperationName).slice(0, 96) } : {}),
+      ...(isUserAudit && ev.ServiceName ? { service: String(ev.ServiceName).slice(0, 96) } : {}),
       ...(ev.CommandLine ? { commandLine: String(ev.CommandLine).slice(0, 500) } : {}),
       ...(ev.FileName ? { fileName: String(ev.FileName).slice(0, 300) } : {}),
       ...(ev.FilePath ? { filePath: String(ev.FilePath).slice(0, 400) } : {}),

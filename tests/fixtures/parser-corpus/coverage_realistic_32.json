@@ -1,0 +1,149 @@
+[
+ {
+  "label": "crowdstrike event stream: EppDetectionSummaryEvent (2024 schema)",
+  "line": "{\"metadata\":{\"customerIDString\":\"0123456789abcdef0123456789abcdef\",\"offset\":14947765,\"eventType\":\"EppDetectionSummaryEvent\",\"eventCreationTime\":1782990000000,\"version\":\"1.0\"},\"event\":{\"ProcessStartTime\":1782989990,\"ProcessId\":38684386611,\"ParentProcessId\":38682494050,\"Hostname\":\"WIN07\",\"UserName\":\"jdoe\",\"Name\":\"Credential Dumping\",\"Description\":\"A process attempted to dump credentials from LSASS memory.\",\"Severity\":70,\"SeverityName\":\"High\",\"FileName\":\"rundll32.exe\",\"FilePath\":\"\\\\Device\\\\HarddiskVolume2\\\\Windows\\\\System32\",\"CommandLine\":\"rundll32.exe C:\\\\Windows\\\\System32\\\\comsvcs.dll, MiniDump 624 C:\\\\temp\\\\l.dmp full\",\"SHA256String\":\"9f914d42706fe215501044acd85a32d58aaef1419d404fddfa5d3b48f66ccd9f\",\"MD5String\":\"ef3179d498793bf4234f708d3be28633\",\"LogonDomain\":\"CORP\",\"FalconHostLink\":\"https://falcon.crowdstrike.com/activity-v2/detections/abc:ind:123\",\"AgentId\":\"1a2b3c4d5e6f47a8b9c0d1e2f3a4b5c6\",\"CompositeId\":\"0123456789abcdef0123456789abcdef:ind:1a2b3c4d5e6f47a8b9c0d1e2f3a4b5c6:38684386611-10141-33218\",\"LocalIP\":\"10.1.2.33\",\"MACAddress\":\"00-50-56-aa-bb-cc\",\"Tactic\":\"Credential Access\",\"Technique\":\"OS Credential Dumping\",\"Objective\":\"Gain Access\",\"PatternDispositionDescription\":\"Prevention, process killed.\",\"PatternDispositionValue\":16,\"PatternId\":10141,\"ParentImageFileName\":\"cmd.exe\",\"ParentCommandLine\":\"cmd.exe\",\"Platform\":\"Windows\",\"Type\":\"ldt\"}}",
+  "wantSourceIp": "10.1.2.33",
+  "wantFields": {
+   "parserUsed": "crowdstrike-falcon-json",
+   "user": "jdoe",
+   "action": "block",
+   "level": "error",
+   "hostname": "WIN07",
+   "category": "threat"
+  }
+ },
+ {
+  "label": "crowdstrike event stream: AuthActivityAuditEvent, console login failed",
+  "line": "{\"metadata\":{\"customerIDString\":\"0123456789abcdef0123456789abcdef\",\"offset\":14947765,\"eventType\":\"AuthActivityAuditEvent\",\"eventCreationTime\":1782990000000,\"version\":\"1.0\"},\"event\":{\"UserId\":\"admin@contoso.com\",\"UserIp\":\"203.0.113.7\",\"OperationName\":\"userAuthenticate\",\"ServiceName\":\"CrowdStrike Authentication\",\"Success\":false,\"UTCTimestamp\":1782990000}}",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "crowdstrike-falcon-json",
+   "user": "admin@contoso.com",
+   "action": "login_failed",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "crowdstrike event stream: UserActivityAuditEvent, detection marked false positive",
+  "line": "{\"metadata\":{\"customerIDString\":\"0123456789abcdef0123456789abcdef\",\"offset\":14947765,\"eventType\":\"UserActivityAuditEvent\",\"eventCreationTime\":1782990000000,\"version\":\"1.0\"},\"event\":{\"UserId\":\"analyst@contoso.com\",\"UserIp\":\"203.0.113.7\",\"OperationName\":\"detection_update\",\"ServiceName\":\"detections\",\"Success\":true,\"UTCTimestamp\":1782990000,\"AuditKeyValues\":[{\"Key\":\"detection_id\",\"ValueString\":\"ldt:1a2b3c4d5e6f47a8b9c0d1e2f3a4b5c6:38684386611\"},{\"Key\":\"new_state\",\"ValueString\":\"false_positive\"}]}}",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "crowdstrike-falcon-json",
+   "user": "analyst@contoso.com",
+   "level": "info",
+   "category": "audit"
+  }
+ },
+ {
+  "label": "crowdstrike event stream: IncidentSummaryEvent with lateral movement",
+  "line": "{\"metadata\":{\"customerIDString\":\"0123456789abcdef0123456789abcdef\",\"offset\":14947765,\"eventType\":\"IncidentSummaryEvent\",\"eventCreationTime\":1782990000000,\"version\":\"1.0\"},\"event\":{\"IncidentStartTime\":1782989000,\"IncidentEndTime\":1782990000,\"FalconHostLink\":\"https://falcon.crowdstrike.com/crowdscore/incidents/details/inc:1a2b:3c4d\",\"State\":\"open\",\"FineScore\":8.5,\"LateralMovement\":1,\"IncidentType\":1,\"IncidentID\":\"inc:1a2b3c4d5e6f47a8b9c0d1e2f3a4b5c6:3c4d5e6f\",\"HostID\":\"1a2b3c4d5e6f47a8b9c0d1e2f3a4b5c6\"}}",
+  "wantFields": {
+   "parserUsed": "crowdstrike-falcon-json",
+   "action": "detect",
+   "level": "error",
+   "category": "threat"
+  }
+ },
+ {
+  "label": "sentinelone threats api: infostealer quarantined",
+  "line": "{\"agentDetectionInfo\":{\"accountId\":\"433241117337583618\",\"agentDomain\":\"CORP\",\"agentIpV4\":\"10.1.2.33\",\"agentLastLoggedInUserName\":\"jdoe\",\"agentOsName\":\"Windows 11 Pro\",\"agentVersion\":\"23.4.2.14\",\"externalIp\":\"198.51.100.20\",\"siteName\":\"HQ\"},\"agentRealtimeInfo\":{\"agentComputerName\":\"WIN07\",\"agentDomain\":\"CORP\",\"agentId\":\"1234567890123456780\",\"agentInfected\":true,\"agentIsActive\":true,\"agentMachineType\":\"laptop\",\"agentOsType\":\"windows\",\"siteName\":\"HQ\"},\"id\":\"1234567890123456789\",\"indicators\":[],\"mitigationStatus\":[{\"action\":\"quarantine\",\"status\":\"success\"}],\"threatInfo\":{\"analystVerdict\":\"undefined\",\"classification\":\"Infostealer\",\"classificationSource\":\"Static\",\"confidenceLevel\":\"malicious\",\"createdAt\":\"2026-07-02T11:00:00.000000Z\",\"detectionType\":\"static\",\"engines\":[\"Reputation\"],\"filePath\":\"\\\\Device\\\\HarddiskVolume3\\\\Users\\\\jdoe\\\\Downloads\\\\mimikatz.exe\",\"incidentStatus\":\"unresolved\",\"initiatedBy\":\"agent_policy\",\"mitigationStatus\":\"mitigated\",\"originatorProcess\":\"explorer.exe\",\"processUser\":\"CORP\\\\jdoe\",\"sha1\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4\",\"sha256\":\"9f914d42706fe215501044acd85a32d58aaef1419d404fddfa5d3b48f66ccd9f\",\"threatId\":\"1234567890123456789\",\"threatName\":\"mimikatz.exe\"}}",
+  "wantSourceIp": "10.1.2.33",
+  "wantFields": {
+   "parserUsed": "sentinelone",
+   "user": "jdoe",
+   "action": "quarantine",
+   "level": "error",
+   "hostname": "WIN07",
+   "category": "edr"
+  }
+ },
+ {
+  "label": "microsoft 365 management activity: New-InboxRule forwarding externally",
+  "line": "{\"CreationTime\":\"2026-07-02T11:00:00\",\"Id\":\"2f0d6c1a-1111-4222-8333-944455556667\",\"Operation\":\"New-InboxRule\",\"OrganizationId\":\"0f1e2d3c-aaaa-bbbb-cccc-ddddeeeeffff\",\"RecordType\":1,\"ResultStatus\":\"True\",\"UserKey\":\"10032001A1B2C3D4\",\"UserType\":2,\"Version\":1,\"Workload\":\"Exchange\",\"ClientIP\":\"203.0.113.7:51234\",\"ObjectId\":\"NAMPR01A001.PROD.OUTLOOK.COM/Microsoft Exchange Hosted Organizations/contoso.onmicrosoft.com/jdoe\\\\Forward\",\"UserId\":\"jdoe@contoso.com\",\"ExternalAccess\":false,\"OrganizationName\":\"contoso.onmicrosoft.com\",\"OriginatingServer\":\"BN8PR01MB1234 (15.20.7000.031)\",\"Parameters\":[{\"Name\":\"ForwardTo\",\"Value\":\"attacker@evil.example\"},{\"Name\":\"DeleteMessage\",\"Value\":\"True\"},{\"Name\":\"Name\",\"Value\":\".\"}]}",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "office365",
+   "user": "jdoe@contoso.com",
+   "action": "New-InboxRule",
+   "level": "info",
+   "category": "email"
+  }
+ },
+ {
+  "label": "aws guardduty finding via eventbridge: SSH brute force",
+  "line": "{\"version\":\"0\",\"id\":\"c8c4daa7-a20c-2f03-0070-b7393dd542ad\",\"detail-type\":\"GuardDuty Finding\",\"source\":\"aws.guardduty\",\"account\":\"111122223333\",\"time\":\"2026-07-02T11:00:00Z\",\"region\":\"us-east-1\",\"resources\":[],\"detail\":{\"schemaVersion\":\"2.0\",\"accountId\":\"111122223333\",\"region\":\"us-east-1\",\"partition\":\"aws\",\"id\":\"16afba5c5c43e07c9e3e5e2e544e95df\",\"arn\":\"arn:aws:guardduty:us-east-1:111122223333:detector/123456789012abcdef/finding/16afba5c5c43e07c9e3e5e2e544e95df\",\"type\":\"UnauthorizedAccess:EC2/SSHBruteForce\",\"resource\":{\"resourceType\":\"Instance\",\"instanceDetails\":{\"instanceId\":\"i-0abc123def4567890\",\"instanceType\":\"t3.medium\",\"networkInterfaces\":[{\"privateIpAddress\":\"10.0.1.5\",\"publicIp\":\"198.51.100.5\",\"subnetId\":\"subnet-0abc\",\"vpcId\":\"vpc-0abc\"}]}},\"service\":{\"serviceName\":\"guardduty\",\"detectorId\":\"123456789012abcdef\",\"action\":{\"actionType\":\"NETWORK_CONNECTION\",\"networkConnectionAction\":{\"connectionDirection\":\"INBOUND\",\"remoteIpDetails\":{\"ipAddressV4\":\"203.0.113.7\",\"organization\":{\"asn\":\"64496\",\"asnOrg\":\"example hosting\"},\"country\":{\"countryName\":\"Romania\"}},\"remotePortDetails\":{\"port\":51234,\"portName\":\"Unknown\"},\"localPortDetails\":{\"port\":22,\"portName\":\"SSH\"},\"protocol\":\"TCP\",\"blocked\":false}},\"resourceRole\":\"TARGET\",\"eventFirstSeen\":\"2026-07-02T10:40:00Z\",\"eventLastSeen\":\"2026-07-02T10:59:00Z\",\"archived\":false,\"count\":40},\"severity\":5,\"createdAt\":\"2026-07-02T11:00:00.000Z\",\"updatedAt\":\"2026-07-02T11:00:00.000Z\",\"title\":\"203.0.113.7 is performing SSH brute force attacks against i-0abc123def4567890.\",\"description\":\"203.0.113.7 is performing SSH brute force attacks against i-0abc123def4567890. Brute force attacks are used to gain unauthorized access to your instance by guessing the SSH password.\"}}",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "guardduty",
+   "action": "NETWORK_CONNECTION",
+   "level": "warn",
+   "hostname": "i-0abc123def4567890",
+   "category": "cloud_threat",
+   "port": 22
+  }
+ },
+ {
+  "label": "google workspace reports api: login_failure",
+  "line": "{\"kind\":\"admin#reports#activity\",\"id\":{\"time\":\"2026-07-02T11:00:00.123Z\",\"uniqueQualifier\":\"-7123456789012345678\",\"applicationName\":\"login\",\"customerId\":\"C01abc234\"},\"etag\":\"\\\"abcDEF123/xyz\\\"\",\"actor\":{\"email\":\"jdoe@contoso.com\",\"profileId\":\"112233445566778899001\"},\"ipAddress\":\"203.0.113.7\",\"events\":[{\"type\":\"login\",\"name\":\"login_failure\",\"parameters\":[{\"name\":\"login_type\",\"value\":\"google_password\"},{\"name\":\"login_challenge_method\",\"multiValue\":[\"password\"]},{\"name\":\"login_failure_type\",\"value\":\"login_failure_invalid_password\"}]}]}",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "google-workspace",
+   "user": "jdoe@contoso.com",
+   "action": "login_failure",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "github audit log: repository made public",
+  "line": "{\"@timestamp\":1782990000123,\"_document_id\":\"Xq8zT1aBcDeFgHiJkLmNoP\",\"action\":\"repo.access\",\"actor\":\"jdoe\",\"actor_id\":4421907,\"actor_ip\":\"203.0.113.7\",\"actor_location\":{\"country_code\":\"RO\"},\"business\":\"contoso\",\"org\":\"contoso\",\"org_id\":881234,\"repo\":\"contoso/payments-api\",\"repo_id\":55667788,\"visibility\":\"public\",\"previous_visibility\":\"private\",\"user_agent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64)\",\"created_at\":1782990000123,\"operation_type\":\"modify\"}",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "github-enterprise",
+   "user": "jdoe",
+   "action": "repo.access",
+   "level": "info",
+   "category": "devops"
+  }
+ },
+ {
+  "label": "netskope alert api: DLP upload blocked",
+  "line": "{\"_id\":\"5c9d1f6e2b7a4c3d8e9f0a1b\",\"alert\":\"yes\",\"alert_type\":\"DLP\",\"alert_name\":\"Block PCI upload\",\"app\":\"Dropbox\",\"appcategory\":\"Cloud Storage\",\"activity\":\"Upload\",\"action\":\"block\",\"user\":\"jdoe@contoso.com\",\"userip\":\"10.1.2.33\",\"srcip\":\"203.0.113.7\",\"dstip\":\"162.125.1.18\",\"hostname\":\"WIN07\",\"device\":\"Windows Device\",\"os\":\"Windows 11\",\"browser\":\"Chrome\",\"object\":\"cards-export.xlsx\",\"object_type\":\"File\",\"file_size\":88213,\"policy\":\"Block PCI upload\",\"dlp_profile\":\"PCI-DSS\",\"dlp_rule\":\"Credit card numbers\",\"dlp_incident_id\":4412345678,\"severity\":\"high\",\"timestamp\":1782990000,\"type\":\"nspolicy\",\"site\":\"Dropbox\",\"url\":\"www.dropbox.com/upload\",\"organization_unit\":\"contoso.com/Finance\",\"access_method\":\"Client\",\"traffic_type\":\"CloudApp\",\"ccl\":\"high\",\"count\":1}",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "netskope",
+   "user": "jdoe@contoso.com",
+   "action": "block",
+   "level": "warn",
+   "hostname": "WIN07",
+   "category": "casb",
+   "destinationIp": "162.125.1.18"
+  }
+ },
+ {
+  "label": "1password events api: sign-in with a bad password",
+  "line": "{\"uuid\":\"EPNGUJLHFVHCXMJL5LJQGXTENA\",\"session_uuid\":\"UED4KFZ5BH37IQWTJ7LG4VPWK4\",\"timestamp\":\"2026-07-02T11:00:00.123456789Z\",\"category\":\"credentials_failed\",\"type\":\"password_secret_bad\",\"country\":\"RO\",\"details\":null,\"target_user\":{\"uuid\":\"IR7VJHJ36JHINBFAD7V2T5MP3E\",\"name\":\"John Doe\",\"email\":\"jdoe@contoso.com\"},\"client\":{\"app_name\":\"1Password Browser Extension\",\"app_version\":\"20254\",\"platform_name\":\"Chrome\",\"platform_version\":\"126.0.6478.127\",\"os_name\":\"Windows\",\"os_version\":\"11\",\"ip_address\":\"203.0.113.7\"},\"location\":{\"country\":\"Romania\",\"region\":\"Bucuresti\",\"city\":\"Bucharest\",\"latitude\":44.43,\"longitude\":26.1}}",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "1password",
+   "user": "jdoe@contoso.com",
+   "action": "block",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "microsoft graph security alerts_v2: LSASS credential dump",
+  "line": "{\"id\":\"da637551227677560813_-961444813\",\"providerAlertId\":\"da637551227677560813_-961444813\",\"incidentId\":\"28282\",\"status\":\"new\",\"severity\":\"high\",\"classification\":null,\"determination\":null,\"serviceSource\":\"microsoftDefenderForEndpoint\",\"detectionSource\":\"antivirus\",\"productName\":\"Microsoft Defender for Endpoint\",\"detectorId\":\"e0da400f-affd-43ef-b1d5-afc2eb6f2756\",\"tenantId\":\"0f1e2d3c-aaaa-bbbb-cccc-ddddeeeeffff\",\"title\":\"Suspicious credential dump from LSASS\",\"description\":\"A process dumped credentials from the Local Security Authority Subsystem Service.\",\"recommendedActions\":\"Isolate the device.\",\"category\":\"CredentialAccess\",\"assignedTo\":null,\"alertWebUrl\":\"https://security.microsoft.com/alerts/da637551227677560813_-961444813?tid=0f1e2d3c\",\"incidentWebUrl\":\"https://security.microsoft.com/incidents/28282?tid=0f1e2d3c\",\"actorDisplayName\":null,\"threatDisplayName\":null,\"threatFamilyName\":null,\"mitreTechniques\":[\"T1003.001\"],\"createdDateTime\":\"2026-07-02T11:00:00.1234567Z\",\"lastUpdateDateTime\":\"2026-07-02T11:00:30.0Z\",\"resolvedDateTime\":null,\"firstActivityDateTime\":\"2026-07-02T10:59:50.0Z\",\"lastActivityDateTime\":\"2026-07-02T10:59:50.0Z\",\"comments\":[],\"evidence\":[{\"@odata.type\":\"#microsoft.graph.security.deviceEvidence\",\"createdDateTime\":\"2026-07-02T11:00:00.1Z\",\"verdict\":\"unknown\",\"remediationStatus\":\"none\",\"roles\":[],\"tags\":[],\"mdeDeviceId\":\"5c9d1f6e2b7a4c3d8e9f0a1b2c3d4e5f60718293\",\"azureAdDeviceId\":null,\"deviceDnsName\":\"win07.corp.contoso.com\",\"osPlatform\":\"Windows11\",\"osBuild\":22631,\"version\":\"23H2\",\"healthStatus\":\"active\",\"riskScore\":\"high\",\"onboardingStatus\":\"onboarded\",\"defenderAvStatus\":\"updated\",\"ipInterfaces\":[\"10.1.2.33\"],\"loggedOnUsers\":[{\"accountName\":\"jdoe\",\"domainName\":\"CORP\"}]},{\"@odata.type\":\"#microsoft.graph.security.userEvidence\",\"createdDateTime\":\"2026-07-02T11:00:00.1Z\",\"verdict\":\"unknown\",\"remediationStatus\":\"none\",\"roles\":[],\"tags\":[],\"userAccount\":{\"accountName\":\"jdoe\",\"domainName\":\"CORP\",\"userSid\":\"S-1-5-21-1-2-3-1104\",\"azureAdUserId\":\"fe950802-bf07-4f8b-9d20-6a1b2c3d4e5f\",\"userPrincipalName\":\"jdoe@contoso.com\"}}]}",
+  "wantSourceIp": "10.1.2.33",
+  "wantFields": {
+   "parserUsed": "parseMSDefenderXDRJson",
+   "user": "jdoe@contoso.com",
+   "action": "new",
+   "level": "error",
+   "hostname": "win07.corp.contoso.com",
+   "category": "edr"
+  }
+ }
+]

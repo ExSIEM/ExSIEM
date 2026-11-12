@@ -382,8 +382,13 @@ export function parseJSON(line: string): NormalizedLog | null {
     const azureAD = parseAzureADSignIn(obj);
     if (azureAD) return azureAD;
 
-    const guardduty = (NG.has(7633264)||NG.has(7562614)||NG.has(7562610)) ? parseGuardDuty(obj) : null; /*lit:type,severity,service*/
-    if (guardduty) return guardduty;
+    // A finding delivered through EventBridge arrives wrapped: the finding is in
+    // `detail` and the envelope's own `account` and `source` sit on top. Parsed
+    // as it came, it fell to the generic reader with the ACCOUNT NUMBER in the
+    // user column. EventBridge is how most estates export GuardDuty.
+    const gdDoc = obj?.source === "aws.guardduty" && obj.detail && typeof obj.detail === "object" ? obj.detail : obj;
+    const guardduty = (NG.has(7633264)||NG.has(7562614)||NG.has(7562610)) ? parseGuardDuty(gdDoc) : null; /*lit:type,severity,service*/
+    if (guardduty) return gdDoc === obj ? guardduty : { ...guardduty, rawLine: JSON.stringify(obj) };
 
     const awsWaf = parseAWSWAF(obj);
     if (awsWaf) return awsWaf;
