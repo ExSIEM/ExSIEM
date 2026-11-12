@@ -1569,7 +1569,7 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects remote registry access used for reconnaissance or lateral movement.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(remote.*registry.*access.*lateral|\\breg\\b.*query.*remote.*host|regedit.*remote.*connect|WINREG.*remote.*open|\\\\\\\\.*\\\\registry|remote.*SAM.*hive.*access|remote.*SYSTEM.*hive.*access)" },
+      { field: "message", operator: "regex", value: "(?i)(remote.*registry.*access.*lateral|\\breg\\b.*query.*remote.*host|regedit.*remote.*connect|WINREG.*remote.*open|\\\\\\\\.*\\\\registry|remote.*SAM.*hive.*access|remote.*SYSTEM.*hive.*access|\\[EventID 5145\\][^\\n]{0,200}share=\\S{0,40}IPC\\$ relativeTarget=winreg\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

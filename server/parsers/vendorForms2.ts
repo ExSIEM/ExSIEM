@@ -169,3 +169,44 @@ export function parseJamfProtectAlert(obj: any): NormalizedLog | null {
     parserUsed: "jamf",
   };
 }
+
+/**
+ * The detail a Windows Security event carries in its EventData, for the JSON
+ * shippers (Winlogbeat, Elastic Agent, NXLog). Their readers composed
+ * `[EventID 5145] Network share access check — user=… src=…` and stopped: the
+ * share, the object, the privileges, the target server — the part of the event
+ * a rule is written on — were in `event_data` and never reached the message or
+ * a field. The text renderings of the same events already carry them.
+ */
+const _WIN_JSON_DETAIL: Record<string, Array<[label: string, key: string, field?: string]>> = {
+  "5140": [["share", "ShareName", "share"], ["accessMask", "AccessMask"]],
+  "5145": [["share", "ShareName", "share"], ["relativeTarget", "RelativeTargetName", "relativeTarget"], ["accessMask", "AccessMask"]],
+  "4663": [["objectName", "ObjectName", "objectName"], ["process", "ProcessName", "processPath"], ["accessMask", "AccessMask"]],
+  "4656": [["objectName", "ObjectName", "objectName"], ["process", "ProcessName", "processPath"], ["accessMask", "AccessMask"]],
+  "4672": [["privileges", "PrivilegeList", "privileges"]],
+  "4648": [["targetServer", "TargetServerName", "targetServer"], ["process", "ProcessName", "processPath"]],
+  "4776": [["workstation", "Workstation", "workstation"], ["status", "Status", "status"]],
+  "4771": [["status", "Status", "status"], ["preAuthType", "PreAuthType"]],
+  "4768": [["status", "Status", "status"], ["service", "ServiceName"], ["ticketEncryption", "TicketEncryptionType", "ticketEncryption"]],
+  "4769": [["status", "Status", "status"], ["service", "ServiceName", "serviceName"], ["ticketEncryption", "TicketEncryptionType", "ticketEncryption"]],
+  "4698": [["task", "TaskName", "taskName"]],
+  "4720": [["target", "TargetUserName", "targetUser"]],
+  "4728": [["member", "MemberName", "memberName"], ["group", "TargetUserName", "group"]],
+  "4732": [["member", "MemberName", "memberName"], ["group", "TargetUserName", "group"]],
+  "4756": [["member", "MemberName", "memberName"], ["group", "TargetUserName", "group"]],
+};
+export function winJsonDetail(eid: string, ed: any): { text: string; fields: Record<string, string> } {
+  const spec = _WIN_JSON_DETAIL[eid];
+  const fields: Record<string, string> = {};
+  if (!spec || !ed || typeof ed !== "object") return { text: "", fields };
+  const parts: string[] = [];
+  for (const [label, key, field] of spec) {
+    const v = ed[key];
+    if (typeof v !== "string" && typeof v !== "number") continue;
+    const t = String(v).replace(/\s+/g, " ").trim();
+    if (!t || t === "-") continue;
+    parts.push(`${label}=${t.slice(0, 300)}`);
+    if (field) fields[field] = t.slice(0, 400);
+  }
+  return { text: parts.length ? " " + parts.join(" ") : "", fields };
+}

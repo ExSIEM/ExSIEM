@@ -2,6 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
+import { winJsonDetail } from "./vendorForms2";
 import { NormalizedLog, _hashIocs, _iocUrl, _lokiEmbeddedPeers, extractHashIocs, safeIp, safePort, safeProto, safeUser, vendorTime } from "./common";
 import { WIN_EVENT_MAP } from "./pack01-cef";
 
@@ -1402,7 +1403,8 @@ export function parseNXLogWindowsEvent(obj: any): NormalizedLog | null {
     source: "windows",
     level: evt.level,
     category: evt.category,
-    message: `[EventID ${eid}] ${evt.desc}${fullUser ? ` — user=${fullUser}` : ""}${srcIp ? ` src=${srcIp}` : ""}`,
+    message: `[EventID ${eid}] ${evt.desc}${fullUser ? ` — user=${fullUser}` : ""}${srcIp ? ` src=${srcIp}` : ""}${winJsonDetail(eidStr, ed).text}`,
+    ...(Object.keys(winJsonDetail(eidStr, ed).fields).length ? { fields: winJsonDetail(eidStr, ed).fields } : {}),
     sourceIp: safeIp(srcIp),
     user: safeUser(fullUser),
     hostname: computer,
@@ -1437,7 +1439,8 @@ export function parseElasticAgentWindowsEvent(obj: any): NormalizedLog | null {
     source: "windows",
     level: evt.level,
     category: evt.category,
-    message: `[EventID ${eid}] ${evt.desc}${fullUser ? ` — user=${fullUser}` : ""}${srcIp ? ` src=${srcIp}` : ""}`,
+    message: `[EventID ${eid}] ${evt.desc}${fullUser ? ` — user=${fullUser}` : ""}${srcIp ? ` src=${srcIp}` : ""}${winJsonDetail(eidStr, ed).text}`,
+    ...(Object.keys(winJsonDetail(eidStr, ed).fields).length ? { fields: winJsonDetail(eidStr, ed).fields } : {}),
     sourceIp: safeIp(srcIp),
     user: safeUser(fullUser),
     hostname: computer,

@@ -176,6 +176,14 @@ const cfg2 = J({ version: "0", "detail-type": "Config Rules Compliance Change", 
 ok(cfg2.parserUsed === "aws-config" && /NON_COMPLIANT/.test(String(cfg2.message)) && /corp-finance-exports/.test(String(cfg2.message)) && cfg2.level === "warn",
   `AWS Config compliance change inside an EventBridge event  [${cfg2.parserUsed}/${cfg2.level}]`);
 
+// ── Windows events through a JSON shipper keep their EventData ───────────────
+const W = (code: string, ed: Record<string, string>) => J({ "@timestamp": "2026-07-02T10:00:00.123Z", agent: { type: "winlogbeat" }, host: { name: "DC01" },
+  winlog: { channel: "Security", provider_name: "Microsoft-Windows-Security-Auditing", event_id: code, computer_name: "DC01", event_data: ed }, event: { code } });
+const w5145 = W("5145", { SubjectUserName: "mreyes", SubjectDomainName: "CORP", IpAddress: "10.20.4.14", ShareName: "\\\\*\\IPC$", RelativeTargetName: "winreg", AccessMask: "0x12019f" });
+ok(/share=\S*IPC\$ relativeTarget=winreg/.test(String(w5145.message)) && w5145.fields?.relativeTarget === "winreg", `Winlogbeat 5145 names the share and the pipe  [${String(w5145.message).slice(-60)}]`);
+const w4663 = W("4663", { SubjectUserName: "mreyes", ObjectName: "C:\\Windows\\NTDS\\ntds.dit", ProcessName: "C:\\Windows\\System32\\esentutl.exe" });
+ok(/ntds\.dit/.test(String(w4663.message)) && /esentutl\.exe/.test(String(w4663.message)), "…and 4663 still names the object and the process");
+
 // ── …and the gate keeps them ────────────────────────────────────────────────
 // A record that gains its own category must not lose its place in storage: the
 // gate scores by category, and an info-level record in a category it does not

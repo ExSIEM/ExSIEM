@@ -954,7 +954,7 @@ export const RULE_PROOF: Readonly<Record<string, RuleProofStatus>> = {
   "Registry Modification to Disable Windows Defender": "proven",
   "Regulated Personal Data Pasted Into an AI Chat": "producer_gated",
   "Remote Desktop Enabled on a Host": "proven",
-  "Remote Registry Access for Lateral Movement": "unexamined",
+  "Remote Registry Access for Lateral Movement": "proven",
   "Remote-Access Tool Deployed From an Unusual Location": "proven",
   "Repeated Guardrail Interventions From One Principal": "proven",
   "Reported Phishing Attachment Hash Matches IOC": "unexamined",
