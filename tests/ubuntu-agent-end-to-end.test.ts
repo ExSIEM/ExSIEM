@@ -116,8 +116,16 @@ try {
   ok(run1.status === 201 && run1.json?.totalTargets >= 1, `run 1 fanned out to ${run1.json?.totalTargets} agent(s)`);
   const q1 = await queryDone(run1.json?.batchId);
   ok(q1?.status === "completed" && q1.row_count > 0, `the agent answered run 1 with ${q1?.row_count ?? "?"} processes (the baseline)`);
-  copyFileSync("/bin/sleep", join(dir, VICTIM)); victim = spawn(join(dir, VICTIM), ["600"], { stdio: "ignore" }); await sleep(500);
-  ok(victim.pid! > 0 && alive(victim.pid!), `a victim process is running: ${VICTIM} pid ${victim.pid}`);
+  // The victim is a renamed copy of the node running this test, idling: its comm
+  // (what pkill -x matches) is the file name, and node runs whatever it is called.
+  // A renamed /bin/sleep stopped working on Ubuntu 26.04, whose coreutils are
+  // uutils — ONE multicall binary that picks the utility from its own name — so
+  // `exv… 600` printed "600: function/utility not found" and exited at once.
+  copyFileSync(process.execPath, join(dir, VICTIM));
+  victim = spawn(join(dir, VICTIM), ["-e", "setInterval(() => {}, 1 << 30)"], { stdio: ["ignore", "ignore", "pipe"], env: { PATH: process.env.PATH ?? "" } });
+  let victimErr = ""; victim.stderr?.on("data", (d) => { victimErr += String(d); });
+  await sleep(500);
+  ok(victim.pid! > 0 && alive(victim.pid!), `a victim process is running: ${VICTIM} pid ${victim.pid}${alive(victim.pid!) ? "" : ` — it exited: ${JSON.stringify(victimErr.slice(-200))}`}`);
   const run2 = await api(`/api/agent-query-packs/${pk.json.id}/run`, { method: "POST" });
   const q2 = await queryDone(run2.json?.batchId);
   const ev2 = await waitEvents((m) => m.some((x) => /new processes/.test(x)));
