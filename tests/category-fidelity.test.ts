@@ -106,7 +106,9 @@ async function main() {
       why: "CEF field 5 is the Device Event Class ID — the signature identifier, which the spec allows to be a string OR an integer. A Deep Security IPS record filed its signature number as the category" },
     { label: "cisco-ftd-cef-intrusion", parser: "cef", category: "security", field: "signatureId", was: "1:41978:5",
       why: "the same field carrying a gid:sid:rev triple — one category per Snort rule in the estate" },
-    { label: "kaspersky-kes-threat-cef", parser: "cef", category: "security", field: "signatureId", was: "GNRL_EV_SUSPICIOUS_OBJECT_FOUND",
+    // Kaspersky's object-found events are filed under the house bucket `malware`
+    // (server/parsers/vendorForms.ts); the event constant is still not the category.
+    { label: "kaspersky-kes-threat-cef", parser: "cef", category: "malware", field: "signatureId", was: "GNRL_EV_SUSPICIOUS_OBJECT_FOUND",
       why: "and carrying a vendor event constant, which is a name for the event type, not a taxonomy our filters know" },
     { label: "digital-guardian-alert", parser: "cef", category: "security", field: "signatureId", was: "EGRESS-USB",
       why: "a DLP policy identifier is not a category either — the record is a security event, and the identifier is what makes it findable" },

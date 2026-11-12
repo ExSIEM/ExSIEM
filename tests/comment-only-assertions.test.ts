@@ -167,7 +167,10 @@ ok(!!measuredLine && measuredLine[1] === measuredLine[2],
 ok(scanExit === 0 && unmeasured.size === 0,
   unmeasured.size === 0 && scanExit === 0
     ? "…and exited clean, so the counts below come from runs that happened"
-    : `the scan could not measure ${[...unmeasured].join(", ") || "(see output)"} (exit ${scanExit}) — a missing count is NOT a count of zero`);
+    // The scan prints WHY under each UNMEASURED line (the last lines the child
+    // wrote). Without it a CI failure here names the file and nothing else.
+    : `the scan could not measure ${[...unmeasured].join(", ") || "(see output)"} (exit ${scanExit}) — a missing count is NOT a count of zero`
+      + `\n${(out.match(/^UNMEASURED[\s\S]{0,1200}/m)?.[0] ?? out.slice(-1200)).split("\n").map((l) => "      | " + l).join("\n")}`);
 
 const counts = new Map<string, number>();
 for (const m of out.matchAll(/^(\S+\.test\.ts): (\d+) behaviour claim\(s\) verified by a COMMENT/gm)) counts.set(m[1], parseInt(m[2], 10));

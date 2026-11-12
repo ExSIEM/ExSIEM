@@ -189,7 +189,13 @@ function scoreSecurityRelevance(text: string, level: string, category: string): 
   else if (level === 'warn') score += 1;
   // `\bauth\b` alone fails on "authentication"/"authorization"; match any
   // auth* category since they're all security-relevant.
-  if (/\b(?:auth\w*|security|firewall|ids|ips|edr|threat|intrusion)\b/i.test(category)) score += 2;
+  // The house categories that are security events by definition. A CEF record
+  // used to arrive as "security" whatever it was; now that CyberArk, Imperva,
+  // Kaspersky and Delinea records carry their own category, and a Linux
+  // `new user:` line is account_management rather than authentication, each of
+  // those would have scored nothing here and an info-level one — a secret
+  // viewed in the vault, an account created on a server — been dropped as noise.
+  if (/\b(?:auth\w*|security|firewall|ids|ips|edr|threat|intrusion|account_management|privileged_access|privilege\w*|pam|malware|waf|vpn)\b/i.test(category)) score += 2;
   for (const [re, w] of SCORE_POSITIVE) if (re.test(t)) score += w;
   for (const [re, w] of SCORE_NEGATIVE) if (re.test(t)) score += w;
   return score;

@@ -150,6 +150,22 @@ ok(um.user === "svc-update" && um.action === "group_member_added" && um.fields?.
 const umPlain = P("<86>May 16 10:00:31 web-01 usermod[4431]: add 'svc-update' to group 'video'");
 ok(umPlain.level === "info", `…while an ordinary group is routine  [${umPlain.level}]`);
 
+// ── …and the gate keeps them ────────────────────────────────────────────────
+// A record that gains its own category must not lose its place in storage: the
+// gate scores by category, and an info-level record in a category it does not
+// count as security is dropped as noise. That is how an account created on a
+// Linux server stopped being stored the moment it stopped being "authentication".
+const { gateLog } = await import("../server/logGate");
+const kept = async (line: string, why: string) => {
+  const g: any = await gateLog(line, "probe-host", "info", "syslog");
+  ok(g.action === "store", `the gate stores ${why}  [${g.action}: ${g.reason}]`);
+};
+await kept("<34>1 2026-07-02T10:00:00.000Z web-01 useradd 4242 - - new user: name=svc-report, UID=1107, GID=1107, home=/home/svc-report, shell=/bin/bash", "a Linux account creation");
+await kept("<34>1 2026-07-02T10:00:00.000Z web-01 usermod 4243 - - add 'svc-report' to group 'video'", "a Linux group change");
+await kept("CEF:0|Thycotic Software|Secret Server|11.5.000002|10004|SECRET - VIEW|2|msg=[[SecretServer]] Event: [Secret] Action: [View] By User: mreyes Item name: prod-db-root suser=mreyes src=10.20.4.14 fname=prod-db-root cs3Label=Folder cs3=Linux", "a secret viewed in Secret Server");
+await kept("CEF:0|Cyber-Ark|Vault|12.2.0000|295|Retrieve password|3|act=Retrieve password suser=mreyes shost=10.20.4.14 dhost=10.20.4.7 duser=root cs2Label=\"Safe Name\" cs2=Linux-Root", "a password retrieved from the CyberArk vault");
+await kept("CEF:0|Incapsula|SIEMintegration|1|1|Illegal Resource Access|3| sourceServiceName=shop.corp.example src=198.51.100.77 request=shop.corp.example/download requestMethod=GET app=HTTPS act=REQ_BLOCKED_SECURITY", "a request Imperva blocked");
+
 // ── A key the parser lifted is not stored a second time as a label ──────────
 const dupLine = "CEF:0|Trend Micro|Deep Security Agent|20.0.0.877|4000000|Eicar_test_file|6|dvchost=fin-ws-014 filePath=C:\\\\Users\\\\mreyes\\\\Desktop\\\\eicar.exe act=Delete msg=Realtime";
 const dupP = P(dupLine);
