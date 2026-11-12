@@ -71,7 +71,11 @@ ok(r.status === 0 && /__PASSED__/.test(r.out) && /identical to SESSION_SECRET/.t
 console.log("\n=== getEncryptionKey() at runtime ===");
 const useKey = 'import("./server/security.ts").then(m => { const a = m.encryptField("x"); const b = m.encryptField("y"); console.log("__ENCRYPTED__", m.decryptField(a) === "x" && m.decryptField(b) === "y"); }).catch(e => { console.log("__THREW__ " + e.message); process.exit(3); })';
 r = child(useKey, {});
-ok(r.status === 0 && /__ENCRYPTED__ true/.test(r.out), "production with a dedicated key encrypts and decrypts");
+// On a miss, say what the child did: this case failed once in CI (run 3502,
+// security-gate) with no detail and did not reproduce in 56 local runs.
+const said = (x: { status: number | null; out: string }) => `exit ${x.status}; output tail: ${JSON.stringify(x.out.slice(-400))}`;
+const encrypted = r.status === 0 && /__ENCRYPTED__ true/.test(r.out);
+ok(encrypted, `production with a dedicated key encrypts and decrypts${encrypted ? "" : ` (${said(r)})`}`);
 r = child(useKey, { FIELD_ENCRYPTION_KEY: undefined });
 ok(r.status === 3 && /__THREW__ FIELD_ENCRYPTION_KEY must be set in production/.test(r.out), "production WITHOUT the dedicated key throws at first use, naming the variable (no silent SESSION_SECRET fallback)");
 r = child(useKey, { NODE_ENV: "development", FIELD_ENCRYPTION_KEY: undefined });
