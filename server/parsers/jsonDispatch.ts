@@ -204,7 +204,7 @@ import {
   parseWinlogbeat, parseZabbixJson, parseZeroFoxJson, parseZscalerZIA,
 } from "./pack16-batch-33-json-parsers-email-security-pam-ide";
 import {
-  parseAWSSecurityHub, parseAqua, parseArgoCD, parseAuth0TenantLog, parseAzureDevOps, parseAzureFirewall, parseAzureSentinel, parseBitdefender,
+  parseAWSSecurityHub, parseAqua, parseArgoCD, parseAuth0TenantLog, parseAzureDevOps, parseAzureAppGwJson, parseNomadAuditEvent, parseAzureFirewall, parseAzureSentinel, parseBitdefender,
   parseBoxEvents, parseCarbonBlackCloud, parseCiscoAMP, parseCiscoUmbrella, parseClaroty, parseCloudWatchJson, parseCorelight, parseCortexXDR,
   parseCyberArkJson, parseCybereason, parseCylance, parseDarktrace, parseDeception, parseDeepInstinct, parseDefenderIdentity, parseDragos,
   parseExabeam, parseExtraHop, parseExtraHopJson, parseFalcoJson, parseGCPSCC, parseGELF, parseGitHubActions, parseGitHubAudit, parseGitLabAudit,
@@ -291,6 +291,13 @@ export function parseJSON(line: string): NormalizedLog | null {
     const cloudtrail = (NG.has(6649445)) ? parseCloudTrail(obj) : null; /*lit:eventname*/
     if (cloudtrail) return cloudtrail;
 
+    // Application Gateway's firewall and access logs, before the general
+    // diagnostic reader below takes them without their client or their verdict.
+    const appGw = parseAzureAppGwJson(obj);
+    if (appGw) return appGw;
+    // Nomad's audit device. Nothing in the document names the product.
+    const nomadAudit = parseNomadAuditEvent(obj);
+    if (nomadAudit) return nomadAudit;
     // AI control plane runs AHEAD of the generic cloud-audit parsers on purpose:
     // parseAzureLog and parseGCPAuditLog both claim their vendor's AI records on
     // the strength of a resourceId / protoPayload and reduce them to the bare

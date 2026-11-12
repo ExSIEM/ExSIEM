@@ -332,6 +332,39 @@ export function parseDelinea(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseJenkins(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
+  // The Audit Trail plugin's log — who touched which job or setting:
+  //   Jul 2, 2026 11:00:00 AM /job/deploy-prod/configSubmit by jdoe
+  // The line names no Java class and does not contain the word "Jenkins", so
+  // the guard below refused it and it was stored unparsed: a pipeline's
+  // configuration being rewritten had no user and no object.
+  const at = line.match(/^(\w{3} \d{1,2}, \d{4} \d{1,2}:\d{2}:\d{2}(?:,\d{1,3})? [AP]M)\s+(\/\S*)\s+by\s+(\S+)\s*$/);
+  if (at) {
+    const path = at[2];
+    const verb = path.match(/\/([A-Za-z]+)\/?$/)?.[1] ?? "request";
+    const job = [...path.matchAll(/\/job\/([^/]+)/g)].map((x) => x[1]).join("/");
+    return {
+      // The stamp carries no zone. Read as UTC, like every other zoneless vendor
+      // time here — handing "Jul 2, 2026 11:00:00 AM" to the Date constructor
+      // read it in the COLLECTOR's zone, so the same line became a different
+      // event time on a server in New York and one in Frankfurt.
+      timestamp: (() => {
+        const t = at[1].match(/^(\w{3}) (\d{1,2}), (\d{4}) (\d{1,2}):(\d{2}):(\d{2})(?:,(\d{1,3}))? ([AP])M$/);
+        const mon = t ? ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].indexOf(t[1].toLowerCase()) : -1;
+        if (!t || mon < 0) return new Date();
+        const h = (Number(t[4]) % 12) + (t[8] === "P" ? 12 : 0);
+        return new Date(Date.UTC(Number(t[3]), mon, Number(t[2]), h, Number(t[5]), Number(t[6]), Number(t[7] ?? 0)));
+      })(),
+      source: "jenkins",
+      level: /delete|doDelete|disable|script|configSubmit|updateSubmit/i.test(verb) ? "warn" : "info",
+      category: "devops",
+      message: `Jenkins ${verb}${job ? ` job=${job}` : ""} by ${at[3]}`,
+      user: safeUser(at[3]),
+      action: verb,
+      fields: { urlPath: path.slice(0, 400), ...(job ? { job: job.slice(0, 200) } : {}) },
+      rawLine: line,
+      parserUsed: "jenkins",
+    };
+  }
   if (!/hudson\.|jenkins\.|Jenkins/i.test(line)) return null;
   const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}[.,]\d+[+\-\d:Z]*)\s+\[(\w+)\]\s+([\w.$]+):\s+(.*)/);
   const msg = m ? m[4] : line;
@@ -2233,6 +2266,33 @@ export function parseOpenLDAP(line: string): NormalizedLog | null {
 export function parseFTP(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/vsftpd|proftpd|pure-ftpd|ftpd/i.test(line)) return null;
+  // ProFTPD: `proftpd[pid]: <server address> (<client host>[<client address>]) - <event>`
+  //   proftpd[20311]: 10.0.0.5 (203.0.113.7[203.0.113.7]) - USER admin (Login failed): Incorrect password
+  // The FIRST address on the line is the server's own. Taking it as the source
+  // attributed every failed login to the FTP server itself, so a brute-force
+  // rule grouping by source saw one "attacker" — the victim.
+  const pf = line.match(/\bproftpd(?:\[\d+\])?:\s+\S+\s+\(([^\[\s]*)\[([0-9a-fA-F.:]+)\]\)\s+-\s+(.+)$/);
+  if (pf) {
+    const text = pf[3];
+    const u = text.match(/\bUSER\s+([^\s:(]+)/)?.[1];
+    const failed = /Login failed|no such user|Maximum login attempts|denied|refused/i.test(text);
+    const ok = /Login successful/i.test(text);
+    const host = line.match(/^(?:<\d+>)?\w{3}\s+\d{1,2}\s[\d:]{8}\s(\S+)\s/)?.[1];
+    return {
+      timestamp: new Date(),
+      source: "ftp",
+      level: failed ? "warn" : "info",
+      category: failed || ok ? "authentication" : "ftp",
+      message: `FTP ${text.slice(0, 300)}`,
+      sourceIp: safeIp(pf[2]),
+      user: safeUser(u),
+      hostname: host,
+      ...(failed ? { action: "login_failed" } : ok ? { action: "login" } : {}),
+      ...(failed || ok ? { fields: { outcome: failed ? "failure" : "success" } } : {}),
+      rawLine: line,
+      parserUsed: "ftp",
+    };
+  }
   const ip = line.match(/\b([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})\b/)?.[1];
   const user = line.match(/(?:USER|user)\s+"?([^"'\s,]+)/)?.[1];
   const isFailure = /FAIL|failed|Failed|invalid/i.test(line);
@@ -2256,7 +2316,49 @@ export function parseFTP(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseSamba(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/\bsmbd\b|\bsamba\b|\bnmbd\b|SAMBA|winbindd/i.test(line)) return null;
+  if (!/\bsmbd\b|\bsamba\b|\bnmbd\b|SAMBA|winbindd|smbd_audit/i.test(line)) return null;
+  // vfs_full_audit — the record of WHO did WHAT to WHICH file on a share:
+  //   smbd_audit: CORP\jdoe|203.0.113.7|finance|unlink|ok|Q3/payroll.xlsx
+  // The leading fields are the operator's `full_audit:prefix` (%u|%I, usually
+  // with %S and sometimes %m); then operation | ok-or-fail | arguments. This
+  // parser only knew `user=` / `workstation=`, which smbd does not write here,
+  // so the line fell to the generic syslog reader and a mass delete on a file
+  // share had no user, no operation and no path.
+  const fa = line.match(/\bsmbd_audit(?:\[\d+\])?:\s*(.+)$/);
+  if (fa) {
+    const parts = fa[1].split("|");
+    const ri = parts.findIndex((x) => /^(?:ok|fail(?:\s*\(.*\))?)$/i.test(x.trim()));
+    if (ri >= 2) {
+      const op = parts[ri - 1].trim().toLowerCase();
+      const prefix = parts.slice(0, ri - 1).map((x) => x.trim());
+      const result = parts[ri].trim();
+      const failed = !/^ok$/i.test(result);
+      const ipTok = prefix.find((x) => !!safeIp(x));
+      const rest = prefix.filter((x, idx) => idx > 0 && x !== ipTok);
+      const share = rest.length ? rest[rest.length - 1] : undefined;
+      const target = parts.slice(ri + 1).join("|").trim();
+      const host = line.match(/^(?:<\d+>)?\w{3}\s+\d{1,2}\s[\d:]{8}\s(\S+)\s/)?.[1];
+      return {
+        timestamp: new Date(),
+        source: "samba",
+        level: failed ? "warn" : "info",
+        category: "file",
+        message: `SMB ${op} ${failed ? "failed" : "ok"}${share ? ` share=${share}` : ""}${target ? ` path=${target.slice(0, 200)}` : ""}`,
+        sourceIp: safeIp(ipTok),
+        user: safeUser(prefix[0]),
+        hostname: host,
+        action: op,
+        fields: {
+          outcome: failed ? "failure" : "success",
+          ...(share ? { share: share.slice(0, 128) } : {}),
+          ...(target ? { filePath: target.slice(0, 400) } : {}),
+          ...(failed && /\((.+)\)/.test(result) ? { reason: result.match(/\((.+)\)/)![1].slice(0, 200) } : {}),
+        },
+        rawLine: line,
+        parserUsed: "samba",
+      };
+    }
+  }
   const user = line.match(/user[=:\s]+"?([^"',\s]+)/i)?.[1];
   const ws = line.match(/workstation[=:\s]+"?([^"',\s]+)/i)?.[1] || line.match(/machine[=:\s]+"?([^"',\s]+)/i)?.[1];
   const ip = line.match(/\b([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})\b/)?.[1];
@@ -2859,6 +2961,43 @@ export function parseVersa(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseiDRAC(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
+  // What an iDRAC actually sends to a remote syslog server:
+  //   <134>Jul  2 11:00:00 idrac-r740 Severity: Informational, Category: Audit, MessageID: USR0030, Message: Successfully logged in using root, from 203.0.113.7 and GUI.
+  // There is no `EventCode=`; the code is `MessageID:`. Because the body begins
+  // "Severity:", the generic syslog reader took that word for the program name
+  // and the record's source became "Severity".
+  const lc = line.match(/Severity:\s*(\w+),\s*Category:\s*([\w ]+?),\s*MessageID:\s*(\w+),\s*Message:\s*(.+)$/);
+  if (lc) {
+    const [, sev, cat, msgId, text] = lc;
+    const host = line.match(/^(?:<\d+>)?\w{3}\s+\d{1,2}\s[\d:]{8}\s(\S+)\s/)?.[1];
+    const ip = text.match(/\bfrom\s+((?:\d{1,3}\.){3}\d{1,3}|[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){2,7})/)?.[1];
+    const who = text.match(/\busing\s+([^\s,]+),?\s+from\b/)?.[1]
+      || text.match(/\bfor\s+([^\s,]+)\s+from\b/)?.[1]
+      || text.match(/\buser(?:name)?\s+([^\s,]+)/i)?.[1];
+    // USR0030 logged in · USR0031 unable to log in · USR0032 session ended ·
+    // USR0034 login blocked after repeated failures.
+    const failed = /^USR003[14]$/.test(msgId) || /unable to log in|login (?:attempt )?(?:failed|blocked)/i.test(text);
+    const loggedIn = msgId === "USR0030" || /successfully logged in/i.test(text);
+    const isAuth = failed || loggedIn || msgId === "USR0032";
+    return {
+      timestamp: new Date(),
+      source: "idrac",
+      level: /critical/i.test(sev) ? "error" : /warning/i.test(sev) || failed ? "warn" : "info",
+      category: isAuth ? "authentication" : "infrastructure",
+      message: `${msgId}: ${text.slice(0, 300)}`,
+      sourceIp: safeIp(ip),
+      user: safeUser(who),
+      hostname: host,
+      ...(failed ? { action: "login_failed" } : loggedIn ? { action: "login" } : msgId === "USR0032" ? { action: "logout" } : {}),
+      fields: {
+        eventCode: msgId,
+        idracCategory: cat.trim().slice(0, 64),
+        ...(isAuth && msgId !== "USR0032" ? { outcome: failed ? "failure" : "success" } : {}),
+      },
+      rawLine: line,
+      parserUsed: "idrac",
+    };
+  }
   if (!/idrac|IDRAC|iDRAC|dell\s*emc|poweredge/i.test(line)) return null;
   const evCode = line.match(/EventCode[=:\s]+"?([^"',\s]+)/i)?.[1];
   const severity = line.match(/Severity[=:\s]+"?(\S+)"?/i)?.[1];
@@ -2880,7 +3019,36 @@ export function parseiDRAC(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseHPEiLO(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/\bilo\b|iLO|HP\s*iLO|hpe.ilo/i.test(line)) return null;
+  if (!/\bilo\b|iLO|HP\s*iLO|hpe.ilo|#ILO\s*\d/i.test(line)) return null;
+  // The Integrated Management Log as iLO forwards it:
+  //   <14>Jul  2 11:00:00 ilo-esx07 #ILO 5: 07/02/2026 11:00 Login failure: Administrator - 203.0.113.7(DNS name not found).
+  // `event_class=` / `description=` are not in it. The whole event was kept as
+  // message text, so a password-guessing run against a BMC — which owns the
+  // server beneath every OS control — had no user, no source and no verdict.
+  const iml = line.match(/#ILO\s*(\d+):\s*(?:\d{2}\/\d{2}\/\d{4}\s+\d{2}:\d{2}\s+)?(.+)$/);
+  if (iml) {
+    const text = iml[2].trim();
+    const host = line.match(/^(?:<\d+>)?\w{3}\s+\d{1,2}\s[\d:]{8}\s(\S+)\s/)?.[1];
+    // "<what>: <user> - <ip>(DNS name …)."
+    const who = text.match(/^([^:]{3,60}):\s*(\S+)\s+-\s+([0-9a-fA-F.:]{3,45})\(/);
+    const failed = /login failure|failed login|unauthorized/i.test(text);
+    const loggedIn = !failed && /\blogin\b/i.test(text) && !!who;
+    const loggedOut = /\blogout\b/i.test(text);
+    return {
+      timestamp: new Date(),
+      source: "hpe-ilo",
+      level: failed ? "warn" : /critical|failed|failure|degraded/i.test(text) ? "warn" : "info",
+      category: failed || loggedIn || loggedOut ? "authentication" : "infrastructure",
+      message: `iLO ${iml[1]}: ${text.slice(0, 300)}`,
+      sourceIp: safeIp(who?.[3]),
+      user: safeUser(who?.[2]),
+      hostname: host,
+      ...(failed ? { action: "login_failed" } : loggedOut ? { action: "logout" } : loggedIn ? { action: "login" } : {}),
+      ...(failed || loggedIn ? { fields: { outcome: failed ? "failure" : "success" } } : {}),
+      rawLine: line,
+      parserUsed: "hpe-ilo",
+    };
+  }
   const evClass = line.match(/event_class[=:\s]+"?([^"',\s]+)/i)?.[1];
   const desc = line.match(/description[=:\s]+"?([^"'\n]{1,200})/i)?.[1];
   const severity = line.match(/severity[=:\s]+"?(\S+)"?/i)?.[1];
@@ -2995,6 +3163,32 @@ export function parseAzureAppGW(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseCiscoACI(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
+  // An APIC fault, event or audit record over syslog:
+  //   <186>Jul  2 11:00:00 apic1 %LOG_LOCAL7-2-SYSTEM_MSG [F0532][raised][interface-physical-down][critical][topology/pod-1/node-101/sys/phys-[eth1/12]/phys/fault-F0532] Port is down, …
+  // code · lifecycle · cause · severity · DN, then the description. The line
+  // contains neither "ACI" nor "APIC" (the host is whatever the operator named
+  // it) and no `fltCode=`, so it was never recognised.
+  const f = line.match(/%LOG_LOCAL\d-(\d)-SYSTEM_MSG\s+\[([FE]\d+)\]\[([\w-]+)\]\[([\w-]+)\]\[(\w+)\]\[(.+?)\]\s+(.+)$/);
+  if (f) {
+    const [, , code, lifecycle, cause, sev, dn, descr] = f;
+    const host = line.match(/^(?:<\d+>)?\w{3}\s+\d{1,2}\s[\d:]{8}\s(\S+)\s/)?.[1];
+    const node = dn.match(/\bnode-(\d+)/)?.[1];
+    const cleared = /clear|retaining/i.test(lifecycle);
+    return {
+      timestamp: new Date(),
+      source: "cisco-aci",
+      level: cleared ? "info" : /critical|major/i.test(sev) ? "error" : /minor|warning/i.test(sev) ? "warn" : "info",
+      category: "network",
+      message: `${code} ${lifecycle} ${cause} [${sev}] ${descr.slice(0, 240)}`,
+      hostname: host,
+      fields: {
+        eventCode: code, lifecycle: lifecycle.slice(0, 32), cause: cause.slice(0, 80),
+        aciSeverity: sev.slice(0, 16), dn: dn.slice(0, 300), ...(node ? { node } : {}),
+      },
+      rawLine: line,
+      parserUsed: "cisco-aci",
+    };
+  }
   if (!/\bACI\b|\bAPIC\b|cisco.aci|applicationPolicy|fltCode/i.test(line)) return null;
   const flt = line.match(/fltCode[=:\s]+"?([^"',\s]+)/i)?.[1];
   const severity = line.match(/severity[=:\s]+"?(\S+)"?/i)?.[1];
@@ -3872,8 +4066,12 @@ export function parsePowerDNS(line: string): NormalizedLog | null {
     category: "dns",
     message: `[PowerDNS] ${line.substring(0, 300)}`,
     sourceIp: safeIp(remoteIp),
-    hostname: name,
+    // The host is the resolver that wrote the line. This used to be the QUERIED
+    // name with its type still attached ("c2.badsite.example|A"), which put a
+    // domain an attacker chose into the column assets are looked up by.
+    hostname: line.match(/^(?:<\d+>)?\w{3}\s+\d{1,2}\s[\d:]{8}\s(\S+)\s/)?.[1],
     action: isDenied ? "deny" : "allow",
+    ...(name ? { fields: { dnsQuery: name.split("|")[0].replace(/\.$/, "").slice(0, 253), ...(name.includes("|") ? { dnsQueryType: name.split("|")[1].slice(0, 16) } : {}) } } : {}),
     rawLine: line,
     parserUsed: "powerdns",
   };

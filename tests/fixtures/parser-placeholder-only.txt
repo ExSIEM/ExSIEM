@@ -2,7 +2,7 @@
 # corpus line — every value a placeholder. These are REACHABLE but NOT
 # VERIFIED: nothing here shows the parser reads the vendor's real fields,
 # and a guard-derived line PINS the gate's behaviour even when it is wrong.
-# 1294 of 3888 as of the last run.
+# 1282 of 3888 as of the last run.
 # Replacing one with a realistic vendor record is the unit of work.
 actimize-syslog
 acunetix
@@ -31,8 +31,6 @@ aws-api-gateway-syslog
 azure-ad-syslog
 azure-apim-json
 azure-apim-syslog
-azure-appgw
-azure-devops
 backup-exec-syslog
 betterstack-syslog
 betteruptime-syslog
@@ -50,11 +48,9 @@ carbonblack-cloud
 chainguard-enforce-syslog
 checkly-syslog
 checkmarx-json
-checkpoint
 chef-inspec
 cilium-syslog
 circleci
-cisco-aci
 cisco-dnac
 cisco-sna
 cisco-umbrella-dns
@@ -121,7 +117,6 @@ fortisandbox
 fortisiem-alert
 fortiweb-json
 freeradius-syslog
-ftp
 fugue-cloud-syslog
 gcp-audit-syslog
 ghas-syslog
@@ -139,7 +134,6 @@ gurucul-json
 harness-cicd-syslog
 hexnode
 horusec-syslog
-hpe-ilo
 hubble-syslog
 huggingface-syslog
 hunters-ai-syslog
@@ -148,7 +142,6 @@ hyperdx-syslog
 ibm-guardium-json
 ibm-racf
 ibm-resilient
-idrac
 imperva
 imperva-cloud-waf-json
 imperva-securesphere-syslog
@@ -162,7 +155,6 @@ instana-json
 instana-syslog
 ironnet
 jamf
-jenkins
 jfrog-xray
 jumio-syslog
 juniper-mist
@@ -210,7 +202,6 @@ nginx-plus-api-syslog
 nifi-syslog
 nightfall-syslog
 nikto
-nomad
 notary-syslog
 ntopng-syslog
 nutanix
@@ -1207,7 +1198,6 @@ pingdom-syslog
 pixie-syslog
 postgresql-audit
 postgresql-audit-json
-powerdns
 prefect-syslog
 prisma-cloud
 proofpoint-tap
@@ -1233,7 +1223,6 @@ rubrik
 safebreach
 safebreach-json
 saltstack-json
-samba
 saviynt-json
 sccm
 scylladb-syslog
@@ -1297,4 +1286,3 @@ zerotier-syslog
 zimperium
 zingbox-syslog
 zoom
-zscaler-zpa

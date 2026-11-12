@@ -961,7 +961,12 @@ export function parseSuricataIDSAuditSyslog(line: string): NormalizedLog | null 
 export function parseSuricataIDSAuditJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (obj.event_type !== "audit" && obj.source !== "SuricataAudit" && !obj.suricataAuditEvent && obj.engine !== "suricata-audit") return null;
+    // `event_type: "audit"` alone is not a Suricata marker — Suricata's EVE has
+    // no such type, and Nomad's audit device writes exactly that. It is accepted
+    // only alongside something that says Suricata.
+    const namesSuricata = obj.source === "SuricataAudit" || !!obj.suricataAuditEvent || obj.engine === "suricata-audit"
+      || /suricata/i.test(String(obj.app ?? obj.program ?? obj.product ?? obj.sensor ?? ""));
+    if (!namesSuricata) return null;
     return {
       timestamp: obj.timestamp ?? obj["@timestamp"] ?? new Date().toISOString(),
       source: "Suricata IDS Audit",

@@ -24,6 +24,7 @@ import {
   NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _IOC_MAX, inferLevelFromText, _msgOrSummary, _parseRfc3164Utc, extractIPs, extractTimestamp, vendorTime, _OPENVPN_CLIENT_PREFIX,
   _deriveOutcome, _mergeRawCveIocs, normalizeAction, normalizeOutcomeFields, parseSeverityFromPRI, safeIp, safePort,
 } from "./parsers/common";
+import { _vendorBeforeSyslog, _withEnvelopeHost, _preferEnvelopeTs } from "./parsers/syslogEnvelope";
 import { _detectCsvHeader, _parseCsvRowWithHeader } from "./parsers/csvHeaderRows";
 import { _parseKvGenericFallback, harvestKvBackfill } from "./parsers/kvGenericFallback";
 import { parseJSON } from "./parsers/jsonDispatch";
@@ -591,22 +592,6 @@ function _retainsLineContent(candidate: string, specific: NormalizedLog): boolea
   return Boolean(sp.user || sp.sourceIp || sp.destinationIp || sp.filePath || sp.url);
 }
 
-function _preferEnvelopeTs(specific: NormalizedLog, envTs: Date | string | undefined | null): NormalizedLog {
-  if (envTs == null) return specific;
-  const t = specific.timestamp instanceof Date ? specific.timestamp.getTime() : Date.parse(String(specific.timestamp));
-  if (Number.isFinite(t) && Math.abs(t - Date.now()) < 2_000) {
-    const e = envTs instanceof Date ? envTs : new Date(envTs);
-    // A 3164 envelope time is YEARLESS and year-inferred; months from now it
-    // is as likely a wrong-year guess as a real event time (an inner body can
-    // carry its own explicit date the inner parser simply didn't read).
-    // Substitute only when the envelope time is plausibly a live stream's.
-    if (!isNaN(e.getTime()) && Math.abs(e.getTime() - Date.now()) < 45 * 24 * 3600_000) {
-      return { ...specific, timestamp: e };
-    }
-  }
-  return specific;
-}
-
 // Recursive re-parse wrapper for the syslog envelope branches: inner payloads
 // must never record or consult the per-source memo (the source's format is the
 // OUTER envelope; memoizing the inner vendor fn would hijack non-syslog lines).
@@ -814,6 +799,9 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     if (parsed) return _memoHit(parseLEEF, parsed);
   }
 
+  // 3b/4c. Vendors whose syslog line the generic readers below would misread (./parsers/syslogEnvelope).
+  { const pre = _vendorBeforeSyslog(trimmed, line); if (pre) return _memoHit(pre.fn, pre.parsed); }
+
   // 4. Syslog RFC 5424 (starts with <PRI>VERSION)
   if (/^<\d{1,3}>\d\s/.test(trimmed)) {
     const parsed = parseSyslog5424(trimmed);
@@ -832,7 +820,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
         const specific = _parseInner(inner, tenantId);
         if (specific && specific.parserUsed !== "raw" && specific.parserUsed !== "syslog5424") {
           // Preserve syslog-envelope metadata the inner line doesn't carry
-          return { ..._preferEnvelopeTs(specific, parsed.timestamp), rawLine: line };
+          return { ..._withEnvelopeHost(_preferEnvelopeTs(specific, parsed.timestamp), parsed.hostname), rawLine: line };
         }
       }
       return parsed;
@@ -934,7 +922,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
           const specific = _parseInner(cand, tenantId);
           if (specific && specific.parserUsed !== "raw" && specific.parserUsed !== "syslog3164"
               && _retainsLineContent(cand, specific)) {
-            return { ..._preferEnvelopeTs(specific, parsed.timestamp), rawLine: line };
+            return { ..._withEnvelopeHost(_preferEnvelopeTs(specific, parsed.timestamp), parsed.hostname), rawLine: line };
           }
         }
       }
@@ -1501,7 +1489,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
 
   // Check Point SmartLog / OPSEC LEA — must fire BEFORE the broad authlog
   // gate (its key=value form happens to match the BSD syslog shape).
-  if (/product=|cp_mgmt|FW-\d+/i.test(trimmed) && /src=|dst=|orig=/i.test(trimmed)) {
+  if ((/product=|cp_mgmt|FW-\d+/i.test(trimmed) && /src=|dst=|orig=/i.test(trimmed)) || ((NG.has(7106407)||NG.has(7303785)) && /*lit:loguid,origin*/ /\b(?:loguid|origin|ifdir|originsicname):"[^"]*";/.test(trimmed))) {
     const parsed = parseCheckPoint(trimmed);
     if (parsed) return _memoHit(parseCheckPoint, parsed);
   }
@@ -1648,7 +1636,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   }
 
   // 61. Jenkins
-  if ((NG.has(6845796)||NG.has(6972782)) && /*lit:hudson,jenkins*/ /hudson\.|jenkins\./i.test(trimmed)) {
+  if (/^\w{3} \d{1,2}, \d{4} \d{1,2}:\d{2}:\d{2}(?:,\d{1,3})? [AP]M \/\S* by \S+\s*$/.test(trimmed) || (NG.has(6845796)||NG.has(6972782)) && /*lit:hudson,jenkins*/ /hudson\.|jenkins\./i.test(trimmed)) {
     const parsed = parseJenkins(trimmed);
     if (parsed) return _memoHit(parseJenkins, parsed);
   }
@@ -1997,7 +1985,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   }
 
   // 110. Samba / CIFS
-  if ((NG.has(7564642)||NG.has(7561581)||NG.has(7236962)||NG.has(7825774)) && /*lit:smbd,samba,nmbd,winbindd*/ /\bsmbd\b|\bsamba\b|\bnmbd\b|winbindd/i.test(trimmed)) {
+  if ((NG.has(7564642)||NG.has(7561581)||NG.has(7236962)||NG.has(7825774)) && /*lit:smbd,samba,nmbd,winbindd*/ /\bsmbd\b|\bsmbd_audit\b|\bsamba\b|\bnmbd\b|winbindd/i.test(trimmed)) {
     const parsed = parseSamba(trimmed);
     if (parsed) return _memoHit(parseSamba, parsed);
   }
@@ -2096,7 +2084,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   }
 
   // 126. Dell EMC iDRAC (server management)
-  if ((NG.has(6906994)||NG.has(7368567)) && /*lit:idrac,poweredge*/ /idrac|IDRAC|iDRAC|poweredge/i.test(trimmed)) {
+  if (((NG.has(6906994)||NG.has(7368567)) && /*lit:idrac,poweredge*/ /idrac|IDRAC|iDRAC|poweredge/i.test(trimmed)) || (NG.has(7169395) && /*lit:messageid*/ /Severity:\s*\w+,\s*Category:\s*[\w ]+,\s*MessageID:\s*\w+/.test(trimmed))) {
     const parsed = parseiDRAC(trimmed);
     if (parsed) return _memoHit(parseiDRAC, parsed);
   }
@@ -2132,7 +2120,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   }
 
   // 132. Cisco ACI (SDN)
-  if ((NG.has(6382441)||NG.has(6385769)||NG.has(6712436)) && /*lit:aci,apic,fltcode*/ /\bACI\b|\bAPIC\b|fltCode/i.test(trimmed)) {
+  if ((NG.has(7567731) && /*lit:system_msg*/ /%LOG_LOCAL\d-\d-SYSTEM_MSG\s+\[[FE]\d+\]\[/.test(trimmed)) || ((NG.has(6382441)||NG.has(6385769)||NG.has(6712436)) && /*lit:aci,apic,fltcode*/ /\bACI\b|\bAPIC\b|fltCode/i.test(trimmed))) {
     const parsed = parseCiscoACI(trimmed);
     if (parsed) return _memoHit(parseCiscoACI, parsed);
   }

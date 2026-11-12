@@ -117,6 +117,14 @@ export function backfillProcessFromHeader(result: NormalizedLog, line: string): 
   const pid = Number(pidRaw);
   if (!(pid >= 1 && pid <= _PID_MAX)) return;
   if (!_SYSLOG_TAG_SHAPE.test(tag) || tag.includes("/")) return;
+  // ONE VENDOR TAG DOES CARRY A PID. Check Point's Log Exporter writes RFC 5424
+  // with APP-NAME `CheckPoint` and the exporter's pid in PROCID
+  // (`gw-01 CheckPoint 18225 - [action:"Drop"; …]`). The pid is real; the name
+  // is the product, on a record already attributed to it — the thing the
+  // bare-tag rule above exists to keep out, arriving in the one form that rule
+  // does not cover. Declined by name, because the discriminator (a pid) is
+  // present and says the wrong thing here.
+  if (/^checkpoint$/i.test(tag)) return;
   // THE PAIR IS WRITTEN TOGETHER OR NOT AT ALL. The header names the program
   // that WROTE the line; a parser that already named a process named a
   // different one — the process the event is ABOUT. HarfangLab is the case
