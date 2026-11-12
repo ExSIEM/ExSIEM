@@ -144,7 +144,8 @@ export function refineCefVendor(
         : act.startsWith("REQ_PASSED") || act.startsWith("REQ_CACHED") ? "allowed" : out.action,
       level: blocked && out.level === "info" ? "warn" : out.level,
       destinationIp: out.destinationIp ?? safeIp(ext.sip),
-      port: out.port ?? safePort(ext.spt),
+      // `spt` is the origin server's port in Imperva's layout but the SOURCE
+      // port everywhere else in CEF; it is left unfiled rather than guessed.
       hostname: undefined,
     });
   }
@@ -176,7 +177,9 @@ export function refineCefVendor(
   }
 
   // Kaspersky Security Center: `dhost`/`dst` are the protected machine the
-  // event happened ON (there is no other party), `cs1` the detected object's
+  // event happened ON. There is no other party, so the address stays where the
+  // record put it and is not copied to the source: one address at both ends
+  // reads as a host talking to itself. `cs1` is the detected object's
   // name, and `msg` a multi-line text with literal \r\n between its lines.
   if (v === "kasperskylab" || v === "kaspersky") {
     put("threatName", ext.cs1Label === "VirusName" ? ext.cs1 : undefined);
@@ -184,7 +187,6 @@ export function refineCefVendor(
     const virus = /^GNRL_EV_(?:VIRUS|SUSPICIOUS_OBJECT|ATTACK)/.test(sigId);
     return done({
       category: virus ? "malware" : out.category,
-      sourceIp: out.sourceIp ?? out.destinationIp,
       action: /^GNRL_EV_VIRUS_FOUND$|^GNRL_EV_SUSPICIOUS_OBJECT_FOUND$/.test(sigId) ? "detected"
         : /^GNRL_EV_OBJECT_(?:DELETED|CURED|QUARANTINED|BLOCKED)$/.test(sigId) ? "blocked" : out.action,
       message: out.message.replace(/\\r\\n|\r?\n/g, " · "),

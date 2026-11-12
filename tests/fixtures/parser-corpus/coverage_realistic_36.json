@@ -89,11 +89,11 @@
  },
  {
   "label": "zscaler internet access: NSS web log (CEF), blocked by URL category",
-  "line": "CEF:0|Zscaler|NSSWeblog|5.7|Blocked|Not allowed to browse this category|7|act=Blocked reason=Not allowed to browse this category app=HTTPS dhost=paste-drop.example.net dst=198.51.100.77 src=10.20.4.14 sourceTranslatedAddress=203.0.113.9 in=0 out=812 request=paste-drop.example.net/upload requestContext=None outcome=403 requestClientApplication=Mozilla/5.0 (Windows NT 10.0; Win64; x64) requestMethod=POST suser=mreyes@corp.example spriv=Road Warrior externalId=7359612341235 fileType=None destinationServiceName=General Browsing cat=Internet Communication deviceDirection=1 cn1=0 cn1Label=riskscore flexString1=None flexString1Label=dlpeng cs1=Finance cs1Label=dept cs2=File Sharing cs2Label=urlcat cs3=Productivity Loss cs3Label=urlsupercat cs4=None cs4Label=malwarecat cs5=None cs5Label=threatname cs6=None cs6Label=md5hash rulelabel=Block_File_Sharing ruletype=URL_Filtering urlclass=Productivity Loss devicemodel=Latitude devicehostname=FIN-WS-014",
+  "line": "CEF:0|Zscaler|NSSWeblog|5.7|Blocked|Not allowed to browse this category|7|act=Blocked reason=Not allowed to browse this category app=HTTPS dhost=paste-drop.example.net dst=198.51.100.77 src=10.20.4.14 sourceTranslatedAddress=203.0.113.9 in=0 out=812 request=paste-drop.example.net/upload requestContext=None outcome=403 requestClientApplication=Mozilla/5.0 (Windows NT 10.0; Win64; x64) requestMethod=POST suser=maria.reyes@corp.example spriv=Road Warrior externalId=7359612341235 fileType=None destinationServiceName=General Browsing cat=Internet Communication deviceDirection=1 cn1=0 cn1Label=riskscore flexString1=None flexString1Label=dlpeng cs1=Finance cs1Label=dept cs2=File Sharing cs2Label=urlcat cs3=Productivity Loss cs3Label=urlsupercat cs4=None cs4Label=malwarecat cs5=None cs5Label=threatname cs6=None cs6Label=md5hash rulelabel=Block_File_Sharing ruletype=URL_Filtering urlclass=Productivity Loss devicemodel=Latitude devicehostname=FIN-WS-014",
   "wantSourceIp": "10.20.4.14",
   "wantFields": {
    "parserUsed": "cef",
-   "user": "mreyes@corp.example",
+   "user": "maria.reyes@corp.example",
    "action": "block",
    "level": "warn",
    "hostname": "FIN-WS-014",
@@ -103,11 +103,11 @@
  },
  {
   "label": "zscaler internet access: NSS firewall log (CEF), dropped",
-  "line": "CEF:0|Zscaler|NSSFWlog|5.7|Drop|Default_Firewall_Filtering_Rule|3|act=Drop suser=mreyes@corp.example src=10.20.4.14 spt=51822 dst=198.51.100.77 dpt=6667 deviceTranslatedAddress=203.0.113.9 deviceTranslatedPort=9413 destinationTranslatedAddress=198.51.100.77 destinationTranslatedPort=6667 sourceTranslatedAddress=10.20.4.14 sourceTranslatedPort=51822 proto=TCP tunnelType=ZscalerClientConnector dnat=No stateful=Yes spriv=Road Warrior reason=Default_Firewall_Filtering_Rule in=0 out=120 deviceDirection=1 cs1=Finance cs1Label=dept cs2=IRC cs2Label=nwService cs3=irc cs3Label=nwApp cs4=None cs4Label=aggregated cs5=None cs5Label=threatcat cs6=None cs6Label=threatname destCountry=Netherlands avgduration=0 dhost=irc.example.net",
+  "line": "CEF:0|Zscaler|NSSFWlog|5.7|Drop|Default_Firewall_Filtering_Rule|3|act=Drop suser=maria.reyes@corp.example src=10.20.4.14 spt=51822 dst=198.51.100.77 dpt=6667 deviceTranslatedAddress=203.0.113.9 deviceTranslatedPort=9413 destinationTranslatedAddress=198.51.100.77 destinationTranslatedPort=6667 sourceTranslatedAddress=10.20.4.14 sourceTranslatedPort=51822 proto=TCP tunnelType=ZscalerClientConnector dnat=No stateful=Yes spriv=Road Warrior reason=Default_Firewall_Filtering_Rule in=0 out=120 deviceDirection=1 cs1=Finance cs1Label=dept cs2=IRC cs2Label=nwService cs3=irc cs3Label=nwApp cs4=None cs4Label=aggregated cs5=None cs5Label=threatcat cs6=None cs6Label=threatname destCountry=Netherlands avgduration=0 dhost=irc.example.net",
   "wantSourceIp": "10.20.4.14",
   "wantFields": {
    "parserUsed": "cef",
-   "user": "mreyes@corp.example",
+   "user": "maria.reyes@corp.example",
    "action": "block",
    "level": "warn",
    "category": "firewall",
@@ -117,7 +117,7 @@
  },
  {
   "label": "mimecast SIEM log: receipt record, pipe-delimited",
-  "line": "datetime=2024-05-16T14:05:12+0100|aCode=015vTYvNN-Wn30v7M5MzNw|acc=C0A0|SpamLimit=0|IP=203.0.113.77|Dir=Inbound|MsgId=<81ce15$8r2j59@mail01.example.net>|Subject=Overdue invoice 44812|headerFrom=billing@supplier-payments.example|Sender=billing@supplier-payments.example|Rcpt=mreyes@corp.example|SpamInfo=[]|Act=Acc|TlsVer=TLSv1.2|Cphr=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384|SpamProcessingDetail={\"spf\":{\"info\":\"SPF_FAIL\",\"allow\":true},\"dkim\":{\"info\":\"DKIM_UNKNOWN\",\"allow\":true}}|SpamScore=7",
+  "line": "datetime=2024-05-16T14:05:12+0100|aCode=015vTYvNN-Wn30v7M5MzNw|acc=C0A0|SpamLimit=0|IP=203.0.113.77|Dir=Inbound|MsgId=<81ce15$8r2j59@mail01.example.net>|Subject=Overdue invoice 44812|headerFrom=billing@supplier-payments.example|Sender=billing@supplier-payments.example|Rcpt=maria.reyes@corp.example|SpamInfo=[]|Act=Acc|TlsVer=TLSv1.2|Cphr=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384|SpamProcessingDetail={\"spf\":{\"info\":\"SPF_FAIL\",\"allow\":true},\"dkim\":{\"info\":\"DKIM_UNKNOWN\",\"allow\":true}}|SpamScore=7",
   "wantSourceIp": "203.0.113.77",
   "wantFields": {
    "parserUsed": "mimecast",
@@ -129,7 +129,7 @@
  },
  {
   "label": "mimecast SIEM log: URL Protect block, pipe-delimited",
-  "line": "datetime=2024-05-16T14:06:40+0100|aCode=015vTYvNN-Wn30v7M5MzNw|acc=C0A0|reason=malicious|url=https://login-corp.example-secure.top/owa|route=inbound|sourceIp=203.0.113.77|sender=billing@supplier-payments.example|recipient=mreyes@corp.example|urlCategory=Phishing & Fraud|senderDomain=supplier-payments.example|action=Block|msgid=<81ce15$8r2j59@mail01.example.net>|subject=Overdue invoice 44812|credentialTheft=true",
+  "line": "datetime=2024-05-16T14:06:40+0100|aCode=015vTYvNN-Wn30v7M5MzNw|acc=C0A0|reason=malicious|url=https://login-corp.example-secure.top/owa|route=inbound|sourceIp=203.0.113.77|sender=billing@supplier-payments.example|recipient=maria.reyes@corp.example|urlCategory=Phishing & Fraud|senderDomain=supplier-payments.example|action=Block|msgid=<81ce15$8r2j59@mail01.example.net>|subject=Overdue invoice 44812|credentialTheft=true",
   "wantSourceIp": "203.0.113.77",
   "wantFields": {
    "parserUsed": "mimecast",
@@ -186,11 +186,11 @@
  },
  {
   "label": "carbon black cloud: alert with DOMAIN\\HOST device name",
-  "line": "{\"org_key\": \"7DESJ9GN\", \"alert_url\": \"defense.conferdeploy.net/alerts?s[c][query_string]=id:6f1173f5-9627-4a11-9e9d-2d2d3c4e5f6a&orgKey=7DESJ9GN\", \"id\": \"6f1173f5-9627-4a11-9e9d-2d2d3c4e5f6a\", \"type\": \"CB_ANALYTICS\", \"backend_timestamp\": \"2024-05-16T10:00:41.221Z\", \"detection_timestamp\": \"2024-05-16T09:59:58.004Z\", \"severity\": 8, \"reason\": \"The application powershell.exe attempted to inject code into lsass.exe\", \"reason_code\": \"T_INJECT_CODE\", \"threat_id\": \"9e0afc389c1acc43b382b1ba590498d2\", \"device_id\": 17482160, \"device_name\": \"CORP\\\\FIN-WS-014\", \"device_os\": \"WINDOWS\", \"device_external_ip\": \"203.0.113.9\", \"device_internal_ip\": \"10.20.4.14\", \"device_username\": \"mreyes@corp.example\", \"device_policy\": \"Standard\", \"process_name\": \"c:\\\\windows\\\\system32\\\\windowspowershell\\\\v1.0\\\\powershell.exe\", \"process_sha256\": \"de96a6e69944335375dc1ac238336066889d9ffc7d73628ef4fe1b1b160ab32c\", \"process_cmdline\": \"powershell.exe -nop -w hidden -enc SQBFAFgA\", \"process_username\": \"CORP\\\\mreyes\", \"parent_name\": \"c:\\\\program files\\\\microsoft office\\\\root\\\\office16\\\\winword.exe\", \"sensor_action\": \"DENY\", \"run_state\": \"RAN\", \"policy_applied\": \"APPLIED\", \"ttps\": [\"INJECT_CODE\", \"MITRE_T1055_PROCESS_INJECT\"], \"workflow\": {\"status\": \"OPEN\"}}",
+  "line": "{\"org_key\": \"7DESJ9GN\", \"alert_url\": \"defense.conferdeploy.net/alerts?s[c][query_string]=id:6f1173f5-9627-4a11-9e9d-2d2d3c4e5f6a&orgKey=7DESJ9GN\", \"id\": \"6f1173f5-9627-4a11-9e9d-2d2d3c4e5f6a\", \"type\": \"CB_ANALYTICS\", \"backend_timestamp\": \"2024-05-16T10:00:41.221Z\", \"detection_timestamp\": \"2024-05-16T09:59:58.004Z\", \"severity\": 8, \"reason\": \"The application powershell.exe attempted to inject code into lsass.exe\", \"reason_code\": \"T_INJECT_CODE\", \"threat_id\": \"9e0afc389c1acc43b382b1ba590498d2\", \"device_id\": 17482160, \"device_name\": \"CORP\\\\FIN-WS-014\", \"device_os\": \"WINDOWS\", \"device_external_ip\": \"203.0.113.9\", \"device_internal_ip\": \"10.20.4.14\", \"device_username\": \"maria.reyes@corp.example\", \"device_policy\": \"Standard\", \"process_name\": \"c:\\\\windows\\\\system32\\\\windowspowershell\\\\v1.0\\\\powershell.exe\", \"process_sha256\": \"de96a6e69944335375dc1ac238336066889d9ffc7d73628ef4fe1b1b160ab32c\", \"process_cmdline\": \"powershell.exe -nop -w hidden -enc SQBFAFgA\", \"process_username\": \"CORP\\\\mreyes\", \"parent_name\": \"c:\\\\program files\\\\microsoft office\\\\root\\\\office16\\\\winword.exe\", \"sensor_action\": \"DENY\", \"run_state\": \"RAN\", \"policy_applied\": \"APPLIED\", \"ttps\": [\"INJECT_CODE\", \"MITRE_T1055_PROCESS_INJECT\"], \"workflow\": {\"status\": \"OPEN\"}}",
   "wantSourceIp": "10.20.4.14",
   "wantFields": {
    "parserUsed": "carbonblack",
-   "user": "mreyes@corp.example",
+   "user": "maria.reyes@corp.example",
    "action": "block",
    "level": "error",
    "hostname": "FIN-WS-014",
@@ -256,11 +256,11 @@
  },
  {
   "label": "gcp audit log: service account key created",
-  "line": "{\"protoPayload\": {\"@type\": \"type.googleapis.com/google.cloud.audit.AuditLog\", \"status\": {}, \"authenticationInfo\": {\"principalEmail\": \"mreyes@corp.example\"}, \"requestMetadata\": {\"callerIp\": \"203.0.113.9\", \"callerSuppliedUserAgent\": \"google-cloud-sdk gcloud/470.0.0\"}, \"serviceName\": \"iam.googleapis.com\", \"methodName\": \"google.iam.admin.v1.CreateServiceAccountKey\", \"authorizationInfo\": [{\"resource\": \"projects/-/serviceAccounts/104958273645182736455\", \"permission\": \"iam.serviceAccountKeys.create\", \"granted\": true}], \"resourceName\": \"projects/-/serviceAccounts/104958273645182736455\"}, \"insertId\": \"1k2j3h4g5f\", \"resource\": {\"type\": \"service_account\", \"labels\": {\"project_id\": \"corp-prod\", \"email_id\": \"deploy@corp-prod.iam.gserviceaccount.com\"}}, \"timestamp\": \"2024-05-16T10:00:00.123456Z\", \"severity\": \"NOTICE\", \"logName\": \"projects/corp-prod/logs/cloudaudit.googleapis.com%2Factivity\", \"receiveTimestamp\": \"2024-05-16T10:00:00.9Z\"}",
+  "line": "{\"protoPayload\": {\"@type\": \"type.googleapis.com/google.cloud.audit.AuditLog\", \"status\": {}, \"authenticationInfo\": {\"principalEmail\": \"maria.reyes@corp.example\"}, \"requestMetadata\": {\"callerIp\": \"203.0.113.9\", \"callerSuppliedUserAgent\": \"google-cloud-sdk gcloud/470.0.0\"}, \"serviceName\": \"iam.googleapis.com\", \"methodName\": \"google.iam.admin.v1.CreateServiceAccountKey\", \"authorizationInfo\": [{\"resource\": \"projects/-/serviceAccounts/104958273645182736455\", \"permission\": \"iam.serviceAccountKeys.create\", \"granted\": true}], \"resourceName\": \"projects/-/serviceAccounts/104958273645182736455\"}, \"insertId\": \"1k2j3h4g5f\", \"resource\": {\"type\": \"service_account\", \"labels\": {\"project_id\": \"corp-prod\", \"email_id\": \"deploy@corp-prod.iam.gserviceaccount.com\"}}, \"timestamp\": \"2024-05-16T10:00:00.123456Z\", \"severity\": \"NOTICE\", \"logName\": \"projects/corp-prod/logs/cloudaudit.googleapis.com%2Factivity\", \"receiveTimestamp\": \"2024-05-16T10:00:00.9Z\"}",
   "wantSourceIp": "203.0.113.9",
   "wantFields": {
    "parserUsed": "gcp",
-   "user": "mreyes@corp.example",
+   "user": "maria.reyes@corp.example",
    "action": "allow",
    "level": "info",
    "category": "authentication"
@@ -268,11 +268,11 @@
  },
  {
   "label": "gcp audit log: data access denied",
-  "line": "{\"protoPayload\": {\"@type\": \"type.googleapis.com/google.cloud.audit.AuditLog\", \"status\": {\"code\": 7, \"message\": \"Permission 'storage.objects.get' denied on resource\"}, \"authenticationInfo\": {\"principalEmail\": \"svc-report@corp-prod.iam.gserviceaccount.com\"}, \"requestMetadata\": {\"callerIp\": \"198.51.100.77\"}, \"serviceName\": \"storage.googleapis.com\", \"methodName\": \"storage.objects.get\", \"authorizationInfo\": [{\"resource\": \"projects/_/buckets/corp-finance-exports/objects/q1.csv\", \"permission\": \"storage.objects.get\", \"granted\": false}], \"resourceName\": \"projects/_/buckets/corp-finance-exports/objects/q1.csv\"}, \"insertId\": \"zz91\", \"resource\": {\"type\": \"gcs_bucket\", \"labels\": {\"bucket_name\": \"corp-finance-exports\", \"project_id\": \"corp-prod\"}}, \"timestamp\": \"2024-05-16T10:02:11.5Z\", \"severity\": \"ERROR\", \"logName\": \"projects/corp-prod/logs/cloudaudit.googleapis.com%2Fdata_access\"}",
+  "line": "{\"protoPayload\": {\"@type\": \"type.googleapis.com/google.cloud.audit.AuditLog\", \"status\": {\"code\": 7, \"message\": \"Permission 'storage.objects.get' denied on resource\"}, \"authenticationInfo\": {\"principalEmail\": \"report-reader@corp-prod.iam.gserviceaccount.com\"}, \"requestMetadata\": {\"callerIp\": \"198.51.100.77\"}, \"serviceName\": \"storage.googleapis.com\", \"methodName\": \"storage.objects.get\", \"authorizationInfo\": [{\"resource\": \"projects/_/buckets/corp-finance-exports/objects/q1.csv\", \"permission\": \"storage.objects.get\", \"granted\": false}], \"resourceName\": \"projects/_/buckets/corp-finance-exports/objects/q1.csv\"}, \"insertId\": \"zz91\", \"resource\": {\"type\": \"gcs_bucket\", \"labels\": {\"bucket_name\": \"corp-finance-exports\", \"project_id\": \"corp-prod\"}}, \"timestamp\": \"2024-05-16T10:02:11.5Z\", \"severity\": \"ERROR\", \"logName\": \"projects/corp-prod/logs/cloudaudit.googleapis.com%2Fdata_access\"}",
   "wantSourceIp": "198.51.100.77",
   "wantFields": {
    "parserUsed": "gcp",
-   "user": "svc-report@corp-prod.iam.gserviceaccount.com",
+   "user": "report-reader@corp-prod.iam.gserviceaccount.com",
    "action": "block",
    "level": "error",
    "category": "cloud"
@@ -307,15 +307,14 @@
  },
  {
   "label": "imperva cloud waf: request blocked (CEF)",
-  "line": "CEF:0|Incapsula|SIEMintegration|1|1|Illegal Resource Access|3| fileid=3412341160002518171 sourceServiceName=shop.corp.example siteid=1509732 suid=50005477 requestClientApplication=Mozilla/5.0 (X11; Linux x86_64) deviceFacility=mia cs2=true cs2Label=Javascript Support cs3=true cs3Label=CO Support src=198.51.100.77 caIP=13.13.13.13 ccode=NL cn1=200 in=54 xff=198.51.100.77 cs1=NOT_SUPPORTED cs1Label=Cap Support cs4=c2e72124-0e8a-4dd8-b13b-3da246af3ab2 cs4Label=VID dproc=Browser cs6=Firefox cs6Label=clapp cicode=Amsterdam Customer=CorpShop start=1715853600000 request=shop.corp.example/download requestMethod=GET qstr=p\\=%2fetc%2fpasswd app=HTTPS act=REQ_BLOCKED_SECURITY deviceExternalId=33411452762204224 cpt=443 sip=10.20.4.7 spt=443 filetype=30037,1001, filepermission=2,1, cs9=Block Malicious User,High Risk Resources, cs9Label=Rule name",
+  "line": "CEF:0|Incapsula|SIEMintegration|1|1|Illegal Resource Access|3| fileid=3412341160002518171 sourceServiceName=shop.corp.example siteid=1509732 suid=50005477 requestClientApplication=Mozilla/5.0 (X11; Linux x86_64) deviceFacility=mia cs2=true cs2Label=Javascript Support cs3=true cs3Label=CO Support src=198.51.100.77 caIP=13.13.13.13 ccode=NL cn1=200 in=54 xff=198.51.100.77 cs1=NOT_SUPPORTED cs1Label=Cap Support cs4=c2e72124-0e8a-4dd8-b13b-3da246af3ab2 cs4Label=VID dproc=Browser cs6=Firefox cs6Label=clapp cicode=Amsterdam Customer=CorpShop start=1715853600000 request=shop.corp.example/download requestMethod=GET qstr=p\\=%2fetc%2fpasswd app=HTTPS act=REQ_BLOCKED_SECURITY deviceExternalId=33411452762204224 cpt=52467 sip=10.20.4.7 spt=443 filetype=30037,1001, filepermission=2,1, cs9=Block Malicious User,High Risk Resources, cs9Label=Rule name",
   "wantSourceIp": "198.51.100.77",
   "wantFields": {
    "parserUsed": "cef",
    "action": "block",
    "level": "warn",
    "category": "waf",
-   "destinationIp": "10.20.4.7",
-   "port": 443
+   "destinationIp": "10.20.4.7"
   }
  },
  {
@@ -712,11 +711,11 @@
  },
  {
   "label": "azure activity log: role assignment written, UPN in claims",
-  "line": "{\"time\": \"2024-05-16T10:00:00.1234567Z\", \"resourceId\": \"/SUBSCRIPTIONS/11111111-2222-3333-4444-555555555555/PROVIDERS/MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/A1B2C3D4-0000-1111-2222-333344445555\", \"operationName\": \"MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/WRITE\", \"category\": \"Administrative\", \"resultType\": \"Success\", \"resultSignature\": \"Succeeded.Created\", \"durationMs\": \"312\", \"callerIpAddress\": \"198.51.100.77\", \"correlationId\": \"c0ffee00-0000-1111-2222-333344445555\", \"identity\": {\"authorization\": {\"scope\": \"/subscriptions/11111111-2222-3333-4444-555555555555/providers/Microsoft.Authorization/roleAssignments/a1b2c3d4-0000-1111-2222-333344445555\", \"action\": \"Microsoft.Authorization/roleAssignments/write\", \"evidence\": {\"role\": \"Owner\", \"roleAssignmentScope\": \"/subscriptions/11111111-2222-3333-4444-555555555555\", \"principalId\": \"9f8e7d6c00001111222233334444555a\", \"principalType\": \"User\"}}, \"claims\": {\"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn\": \"mreyes@corp.example\", \"name\": \"Maria Reyes\", \"appid\": \"c44b4083-3bb0-49c1-b47d-974e53cbdf3c\"}}, \"level\": \"Information\", \"properties\": {\"statusCode\": \"Created\", \"serviceRequestId\": \"aa11\", \"eventCategory\": \"Administrative\", \"entity\": \"/subscriptions/11111111-2222-3333-4444-555555555555/providers/Microsoft.Authorization/roleAssignments/a1b2c3d4-0000-1111-2222-333344445555\", \"message\": \"Microsoft.Authorization/roleAssignments/write\", \"hierarchy\": \"11111111-2222-3333-4444-555555555555\"}}",
+  "line": "{\"time\": \"2024-05-16T10:00:00.1234567Z\", \"resourceId\": \"/SUBSCRIPTIONS/11111111-2222-3333-4444-555555555555/PROVIDERS/MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/A1B2C3D4-0000-1111-2222-333344445555\", \"operationName\": \"MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/WRITE\", \"category\": \"Administrative\", \"resultType\": \"Success\", \"resultSignature\": \"Succeeded.Created\", \"durationMs\": \"312\", \"callerIpAddress\": \"198.51.100.77\", \"correlationId\": \"c0ffee00-0000-1111-2222-333344445555\", \"identity\": {\"authorization\": {\"scope\": \"/subscriptions/11111111-2222-3333-4444-555555555555/providers/Microsoft.Authorization/roleAssignments/a1b2c3d4-0000-1111-2222-333344445555\", \"action\": \"Microsoft.Authorization/roleAssignments/write\", \"evidence\": {\"role\": \"Owner\", \"roleAssignmentScope\": \"/subscriptions/11111111-2222-3333-4444-555555555555\", \"principalId\": \"9f8e7d6c00001111222233334444555a\", \"principalType\": \"User\"}}, \"claims\": {\"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn\": \"maria.reyes@corp.example\", \"name\": \"Maria Reyes\", \"appid\": \"c44b4083-3bb0-49c1-b47d-974e53cbdf3c\"}}, \"level\": \"Information\", \"properties\": {\"statusCode\": \"Created\", \"serviceRequestId\": \"aa11\", \"eventCategory\": \"Administrative\", \"entity\": \"/subscriptions/11111111-2222-3333-4444-555555555555/providers/Microsoft.Authorization/roleAssignments/a1b2c3d4-0000-1111-2222-333344445555\", \"message\": \"Microsoft.Authorization/roleAssignments/write\", \"hierarchy\": \"11111111-2222-3333-4444-555555555555\"}}",
   "wantSourceIp": "198.51.100.77",
   "wantFields": {
    "parserUsed": "azure",
-   "user": "mreyes@corp.example",
+   "user": "maria.reyes@corp.example",
    "action": "MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/WRITE",
    "level": "info",
    "hostname": "A1B2C3D4-0000-1111-2222-333344445555",
@@ -739,11 +738,11 @@
  },
  {
   "label": "azure key vault: SecretGet",
-  "line": "{\"time\": \"2024-05-16T10:00:00.1234567Z\", \"category\": \"AuditEvent\", \"operationName\": \"SecretGet\", \"resultType\": \"Success\", \"resultSignature\": \"OK\", \"correlationId\": \"aa11bb22\", \"callerIpAddress\": \"198.51.100.77\", \"identity\": {\"claim\": {\"http://schemas.microsoft.com/identity/claims/objectidentifier\": \"9f8e7d6c-0000-1111-2222-333344445555\", \"appid\": \"04b07795-8ddb-461a-bbee-02f9e1bf7b46\", \"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn\": \"mreyes@corp.example\"}}, \"properties\": {\"id\": \"https://kv-prod-finance.vault.azure.net/secrets/db-root-password/0a1b2c3d\", \"clientInfo\": \"azsdk-python-keyvault-secrets/4.8.0\", \"requestUri\": \"https://kv-prod-finance.vault.azure.net/secrets/db-root-password/?api-version=7.4\", \"httpStatusCode\": 200}, \"resourceId\": \"/SUBSCRIPTIONS/11111111-2222-3333-4444-555555555555/RESOURCEGROUPS/SEC/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/KV-PROD-FINANCE\", \"operationVersion\": \"7.4\", \"durationMs\": 21}",
+  "line": "{\"time\": \"2024-05-16T10:00:00.1234567Z\", \"category\": \"AuditEvent\", \"operationName\": \"SecretGet\", \"resultType\": \"Success\", \"resultSignature\": \"OK\", \"correlationId\": \"aa11bb22\", \"callerIpAddress\": \"198.51.100.77\", \"identity\": {\"claim\": {\"http://schemas.microsoft.com/identity/claims/objectidentifier\": \"9f8e7d6c-0000-1111-2222-333344445555\", \"appid\": \"04b07795-8ddb-461a-bbee-02f9e1bf7b46\", \"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn\": \"maria.reyes@corp.example\"}}, \"properties\": {\"id\": \"https://kv-prod-finance.vault.azure.net/secrets/db-root-password/0a1b2c3d\", \"clientInfo\": \"azsdk-python-keyvault-secrets/4.8.0\", \"requestUri\": \"https://kv-prod-finance.vault.azure.net/secrets/db-root-password/?api-version=7.4\", \"httpStatusCode\": 200}, \"resourceId\": \"/SUBSCRIPTIONS/11111111-2222-3333-4444-555555555555/RESOURCEGROUPS/SEC/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/KV-PROD-FINANCE\", \"operationVersion\": \"7.4\", \"durationMs\": 21}",
   "wantSourceIp": "198.51.100.77",
   "wantFields": {
    "parserUsed": "azure-key-vault-json",
-   "user": "mreyes@corp.example",
+   "user": "maria.reyes@corp.example",
    "action": "SecretGet",
    "level": "info",
    "category": "cloud"
@@ -766,7 +765,6 @@
  {
   "label": "kaspersky security center: malicious object detected (CEF)",
   "line": "CEF:0|KasperskyLab|SecurityCenter|13.2.0.1511|GNRL_EV_VIRUS_FOUND|Malicious object detected|4|msg=Result: Detected: EICAR-Test-File\\r\\nUser: CORP\\\\mreyes (Active user)\\r\\nObject: C:\\\\Users\\\\mreyes\\\\Downloads\\\\eicar.com rt=1715853600000 dhost=FIN-WS-014 dst=10.20.4.14 cs2=KES cs2Label=ProductName cs3=11.0.0.0 cs3Label=ProductVersion filePath=C:\\\\Users\\\\mreyes\\\\Downloads\\\\eicar.com cs1=EICAR-Test-File cs1Label=VirusName duser=CORP\\\\mreyes",
-  "wantSourceIp": "10.20.4.14",
   "wantFields": {
    "parserUsed": "cef",
    "user": "mreyes",
