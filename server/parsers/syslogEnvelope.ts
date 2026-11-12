@@ -12,6 +12,7 @@
 import { type NormalizedLog, _parseRfc3164Utc } from "./common";
 import { parseCheckPoint, readMimecastPipeRecord } from "./pack02-sonicwall";
 import { parseJuniper, parseMcAfeeTrellix } from "./pack01-cef";
+import { readMicrosoftNpsIasRecord, readSynologyDsmRecord, readTeamCityAuditRecord } from "./vendorForms2";
 import { parseFTP } from "./pack03-apache-tomcat";
 
 /**
@@ -63,6 +64,20 @@ export function _preferEnvelopeTs(specific: NormalizedLog, envTs: Date | string 
  * server itself. Its own parser reads the bracketed client.
  */
 export function _vendorBeforeSyslog(trimmed: string, line: string): { fn: (l: string) => NormalizedLog | null; parsed: NormalizedLog } | null {
+  // Microsoft NPS (IAS format) and TeamCity's audit trail: neither is syslog.
+  if (trimmed.charCodeAt(0) === 34 /* " */ && trimmed.includes('","IAS",')) {
+    const parsed = readMicrosoftNpsIasRecord(trimmed);
+    if (parsed) return { fn: readMicrosoftNpsIasRecord, parsed };
+  }
+  if (trimmed.charCodeAt(0) === 91 /* [ */ && trimmed.includes("ACTIVITIES.AUDIT - ")) {
+    const parsed = readTeamCityAuditRecord(trimmed);
+    if (parsed) return { fn: readTeamCityAuditRecord, parsed };
+  }
+  // Synology DSM connection and file-service logs.
+  if (trimmed.includes(" Connection: User [") || trimmed.includes(" WinFileService Event: ")) {
+    const parsed = readSynologyDsmRecord(trimmed);
+    if (parsed) return { fn: readSynologyDsmRecord, parsed };
+  }
   // Mimecast SIEM log files: "|"-separated key=value, not a syslog line at all.
   if (trimmed.charCodeAt(0) === 100 /* d */ && trimmed.startsWith("datetime=")) {
     const parsed = readMimecastPipeRecord(trimmed);

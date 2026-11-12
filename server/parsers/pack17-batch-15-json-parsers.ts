@@ -2710,7 +2710,9 @@ export function parseGitLabAudit(obj: any): NormalizedLog | null {
               from !== undefined || to !== undefined ? `${from ?? ""}->${to ?? ""}` : "",
               `by ${authorName}`].filter(Boolean).join(" ").substring(0, 400),
     sourceIp: safeIp(obj.ip_address || d.ip_address),
-    user: safeUser(authorName),
+    // The audit log carries the account name beside the display name
+    // (`meta.user` / `author_username`); "Maria Reyes" joins with nothing.
+    user: safeUser(obj?.["meta.user"] || obj?.author_username || d.author_username || authorName),
     // `action` held GitLab's own sentence — "Personal access token created" —
     // which is a per-event string with no shared prefix, so nothing could group
     // or filter on it and "show me every deletion" could not be written. The

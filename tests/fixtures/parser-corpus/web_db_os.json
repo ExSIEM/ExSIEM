@@ -171,13 +171,13 @@
     "label": "mongodb-json-log",
     "line": "{\"t\":{\"$date\":\"2023-10-15T14:22:31.456+00:00\"},\"s\":\"I\",\"c\":\"ACCESS\",\"id\":20250,\"ctx\":\"conn45\",\"msg\":\"Authentication succeeded\",\"attr\":{\"mechanism\":\"SCRAM-SHA-256\",\"principalName\":\"appuser\",\"authenticationDatabase\":\"admin\",\"remote\":\"10.0.4.22:51234\"}}",
     "wantSourceIp": "10.0.4.22",
-    "wantFields": { "category": "*", "user": "*", "port": "*" }
+    "wantFields": { "category": "*", "user": "*" }
   },
   {
     "label": "mongodb-json-authfail",
     "line": "{\"t\":{\"$date\":\"2023-10-15T14:23:00.100+00:00\"},\"s\":\"I\",\"c\":\"ACCESS\",\"id\":20249,\"ctx\":\"conn46\",\"msg\":\"Authentication failed\",\"attr\":{\"mechanism\":\"SCRAM-SHA-256\",\"principalName\":\"baduser\",\"authenticationDatabase\":\"admin\",\"remote\":\"203.0.113.80:44120\",\"error\":\"UserNotFound: Could not find user\"}}",
     "wantSourceIp": "203.0.113.80",
-    "wantFields": { "category": "*", "user": "*", "port": "*" }
+    "wantFields": { "category": "*", "user": "*" }
   },
   {
     "label": "redis-log",

@@ -10,6 +10,7 @@
  * the parser corpus (logParsers.ts plus server/parsers/*.ts), so their pins
  * follow the code here.
  */
+import { parseJamfProtectAlert } from "./vendorForms2";
 import { parseTrendVisionOneWorkbench, parseCrowdStrikeFdr, parseAzureFirewallStructured } from "./vendorForms";
 import {
   NormalizedLog, _ng3Json, _restorePrimitiveCoercion, _str,
@@ -305,6 +306,9 @@ export function parseJSON(line: string): NormalizedLog | null {
     // Azure Firewall structured logs (category AZFW…), ahead of the generic Azure reader.
     const azfwStruct = parseAzureFirewallStructured(obj);
     if (azfwStruct) return azfwStruct;
+    // Jamf Protect alert: the event, the Mac and the match are nested under `input`.
+    const jamfProtect = parseJamfProtectAlert(obj);
+    if (jamfProtect) return jamfProtect;
     // Trend Vision One Workbench alert: host, account and command line are nested.
     const v1wb = parseTrendVisionOneWorkbench(obj);
     if (v1wb) return v1wb;

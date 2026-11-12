@@ -662,7 +662,10 @@ export function parseElasticECS(obj: any): NormalizedLog | null {
     level: kind === "alert" || outcome === "failure" ? "warn"
          : Number.isFinite(sevNum) && sevNum >= 73 ? "warn"
          : "info",
-    category: category || "event",
+    // event.category is a LIST in ECS ("malware","intrusion_detection","file").
+    // Joined with commas it is one string no filter matches; the first entry is
+    // the primary one.
+    category: (category || "event").split(",")[0],
     message: typeof obj.message === "string"
       ? obj.message
       : `[ECS] ${category}${action ? ` action=${action}` : ""}${evType && evType !== action ? ` type=${evType}` : ""}`
@@ -683,7 +686,9 @@ export function parseElasticECS(obj: any): NormalizedLog | null {
     // event.action names WHAT happened ("prevention", "deletion"); event.type
     // carries the allow/deny verdict. Prefer the verdict when there is one, so
     // normalizeAction sees a verdict rather than a noun.
-    action: (/^(?:denied|allowed|blocked|start|end|creation|deletion|info)$/i.test(evType) ? evType : action) || undefined,
+    // …and event.type is a list too: ["info","denied"] is a denial.
+    action: (/\bdenied\b/i.test(evType) ? "denied" : /\ballowed\b/i.test(evType) ? "allowed"
+      : /^(?:denied|allowed|blocked|start|end|creation|deletion|info)$/i.test(evType) ? evType : action) || undefined,
     // This parser set NO structured fields at all. Everything above spends the
     // record's substance on the message string — `process=`, `image=`, `file=`,
     // `hash=` — which an analyst can read and nothing can filter, group or

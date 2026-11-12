@@ -2,7 +2,7 @@
 # corpus line — every value a placeholder. These are REACHABLE but NOT
 # VERIFIED: nothing here shows the parser reads the vendor's real fields,
 # and a guard-derived line PINS the gate's behaviour even when it is wrong.
-# 1281 of 3890 as of the last run.
+# 1277 of 3890 as of the last run.
 # Replacing one with a realistic vendor record is the unit of work.
 actimize-syslog
 acunetix
@@ -154,7 +154,6 @@ insightvm
 instana-json
 instana-syslog
 ironnet
-jamf
 jfrog-xray
 jumio-syslog
 juniper-mist
@@ -179,7 +178,6 @@ medigate-syslog
 meilisearch-syslog
 menlo-security-json
 metasploit
-microsoft-nps-syslog
 milvus-syslog
 mimecast-syslog
 mlflow-syslog
@@ -1195,7 +1193,6 @@ pinecone-syslog
 ping-identity
 pingdom-syslog
 pixie-syslog
-postgresql-audit
 postgresql-audit-json
 prefect-syslog
 prisma-cloud
@@ -1243,7 +1240,6 @@ syft-json
 syft-syslog
 synology-syslog
 tanium
-teamcity
 tekton-syslog
 telegraf-syslog
 telos

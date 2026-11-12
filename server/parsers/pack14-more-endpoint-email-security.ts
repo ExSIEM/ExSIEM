@@ -505,8 +505,13 @@ export function parsePostgreSQLAudit(line: string): NormalizedLog | null {
   if (!/postgres|PostgreSQL|psql/i.test(line) && !/AUDIT:\s+(SESSION|OBJECT|STATEMENT|RELATION)/i.test(line)) return null;
   if (!/AUDIT:|LOG:|STATEMENT:|FATAL:|ERROR:/i.test(line)) return null;
   const auditM = line.match(/AUDIT:\s+(\w+),\d+,\d+,(\w+),([^,]+)/i);
-  const user = line.match(/\buser[=:\s]+([^\s@,;]+)/i)?.[1] || line.match(/session_user\s*=\s*([^\s,;]+)/i)?.[1];
-  const db = line.match(/\bdatabase[=:\s]+([^\s,;]+)/i)?.[1];
+  // The usual log_line_prefix (`%m [%p] %q%u@%d %h `) writes the role as
+  // `role@database` followed by the client — `app_rw@orders 10.20.4.7(51234)`
+  // or `postgres@postgres [local]`. Neither `user=` pattern below sees that,
+  // so a pgaudit record named nobody and its message ended "user=".
+  const prefixed = line.match(/\]\s+([a-z_][\w.-]{0,62})@([\w.-]{1,63})\s+(?:\[local\]|(\d{1,3}(?:\.\d{1,3}){3})\(\d{1,5}\))\s/i);
+  const user = line.match(/\buser[=:\s]+([^\s@,;]+)/i)?.[1] || line.match(/session_user\s*=\s*([^\s,;]+)/i)?.[1] || prefixed?.[1];
+  const db = line.match(/\bdatabase[=:\s]+([^\s,;]+)/i)?.[1] || prefixed?.[2];
   const stmt = line.match(/STATEMENT:\s+(.{0,200})/i)?.[1];
   // THE TWO FIELDS THAT SAY WHAT WAS READ were both being thrown away. The old
   // message was composed as `audit=SESSION type=READ object=SELECT`, where `object`
@@ -533,8 +538,9 @@ export function parsePostgreSQLAudit(line: string): NormalizedLog | null {
          `command=${auditCommand || auditM[3]}`,
          auditObject ? `object=${auditObject}` : "",
          auditStatement ? `query=${auditStatement.substring(0, 300)}` : ""].filter(Boolean).join(" ")
-      : stmt || line.substring(0, 200)} user=${user || ""}`,
+      : stmt || line.substring(0, 200)}${user ? ` user=${user}` : ""}${db && prefixed ? ` db=${db}` : ""}`,
     user: safeUser(user),
+    sourceIp: safeIp(prefixed?.[3]),
     action: isError ? "deny" : "allow",
     rawLine: line,
     parserUsed: "postgresql-audit",
@@ -3623,10 +3629,15 @@ export function parseMicrosoftGraphSecurityJson(obj: any): NormalizedLog | null 
     source: "microsoft-graph-security",
     level: lvl,
     category: "threat",
-    message: `Graph Security [${provider}] ${title} severity=${severity} category=${category} status=${status}`,
+    // An incident has no provider or category, and its title is a sentence,
+    // not a verdict: empty brackets and "category=" are left out, and the title
+    // stays in the message rather than the action column.
+    message: [`Graph Security${provider ? ` [${provider}]` : ""}`, title, `severity=${severity}`,
+      category ? `category=${category}` : "", status ? `status=${status}` : "",
+      obj.incidentWebUrl ? `incident=${obj.id ?? ""}` : ""].filter(Boolean).join(" "),
     user: safeUser(user),
     sourceIp: safeIp(srcIp),
-    action: title,
+    action: String(odataType).endsWith("security.incident") || obj.incidentWebUrl ? undefined : title,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseMicrosoftGraphSecurityJson",
   };

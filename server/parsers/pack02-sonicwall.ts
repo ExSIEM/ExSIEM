@@ -1620,7 +1620,9 @@ export function parseMongoDB(obj: any): NormalizedLog | null {
                 remoteStr ? `remote=${remoteStr}` : ""]
                .filter(Boolean).join(" "),
       sourceIp: safeIp(clientIp),
-      port: safePort(remoteStr?.split(":")[1]),
+      // `remote` is the CLIENT's address and ephemeral port. The port column
+      // is the destination port, which this record does not state.
+      ...(remoteStr?.split(":")[1] ? { fields: { sourcePort: String(remoteStr.split(":")[1]).slice(0, 5) } } : {}),
       user: safeUser(obj.attr?.user || obj.attr?.principalName),
       action: authFailed ? "deny" : authOk ? "allow" : undefined,
       fields: authFailed ? { outcome: "failure" } : authOk ? { outcome: "success" } : undefined,

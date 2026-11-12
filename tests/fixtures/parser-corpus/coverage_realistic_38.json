@@ -1,0 +1,295 @@
+[
+ {
+  "label": "oracle database audit trail over syslog",
+  "line": "<86>May 16 10:00:00 db01 Oracle Audit[21044]: LENGTH : '263' ACTION :[7] 'CONNECT' DATABASE USER:[1] '/' PRIVILEGE :[6] 'SYSDBA' CLIENT USER:[6] 'oracle' CLIENT TERMINAL:[5] 'pts/0' STATUS:[1] '0' DBID:[10] '1612345678' SESSIONID:[10] '4294967295' USERHOST:[4] 'db01' CLIENT ADDRESS:[0] '' ACTION NUMBER:[3] '100'",
+  "wantFields": {
+   "parserUsed": "oracle",
+   "user": "oracle",
+   "action": "allow",
+   "level": "info",
+   "hostname": "db01",
+   "category": "database"
+  }
+ },
+ {
+  "label": "oracle database audit trail over syslog (2)",
+  "line": "<86>May 16 10:00:05 db01 Oracle Audit[21050]: LENGTH: \"310\" SESSIONID:[6] \"118204\" ENTRYID:[1] \"1\" STATEMENT:[1] \"1\" USERID:[5] \"SCOTT\" USERHOST:[10] \"FIN-WS-014\" TERMINAL:[7] \"unknown\" ACTION:[3] \"100\" RETURNCODE:[4] \"1017\" COMMENT$TEXT:[98] \"Authenticated by: DATABASE; Client address: (ADDRESS=(PROTOCOL=tcp)(HOST=198.51.100.77)(PORT=51234))\" OS$USERID:[6] \"mreyes\" DBID:[10] \"1612345678\"",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "oracle",
+   "user": "SCOTT",
+   "action": "block",
+   "level": "warn",
+   "hostname": "FIN-WS-014",
+   "category": "database"
+  }
+ },
+ {
+  "label": "postgresql pgaudit record",
+  "line": "<134>May 16 10:00:00 pg01 postgres[4412]: [5-1] 2024-05-16 10:00:00.123 UTC [4412] app_rw@orders 10.20.4.7(51234) LOG:  AUDIT: SESSION,12,1,ROLE,GRANT,,,\"GRANT pg_read_server_files TO app_rw\",<not logged>",
+  "wantSourceIp": "10.20.4.7",
+  "wantFields": {
+   "parserUsed": "postgresql-audit",
+   "user": "app_rw",
+   "action": "allow",
+   "level": "info",
+   "hostname": "pg01",
+   "category": "database"
+  }
+ },
+ {
+  "label": "postgresql pgaudit record (2)",
+  "line": "2024-05-16 10:00:01.500 UTC [4413] postgres@postgres [local] LOG:  AUDIT: SESSION,3,1,DDL,DROP TABLE,TABLE,public.audit_trail,\"DROP TABLE public.audit_trail\",<not logged>",
+  "wantFields": {
+   "parserUsed": "postgresql-audit",
+   "user": "postgres",
+   "action": "allow",
+   "level": "info",
+   "category": "database"
+  }
+ },
+ {
+  "label": "cisco umbrella DNS log (CSV), blocked",
+  "line": "\"2024-05-16 10:00:00\",\"FIN-WS-014\",\"FIN-WS-014,HQ Site\",\"10.20.4.14\",\"203.0.113.9\",\"Blocked\",\"1 (A)\",\"NOERROR\",\"cdn-telemetry.example.top.\",\"Malware\",\"Roaming Computers\",\"Roaming Computers,Sites\",\"Malware\"",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "cisco-umbrella",
+   "user": "FIN-WS-014",
+   "action": "block",
+   "level": "warn",
+   "category": "dns",
+   "destinationIp": "203.0.113.9"
+  }
+ },
+ {
+  "label": "citrix gateway / netscaler",
+  "line": "<134> 05/16/2024:10:00:00 GMT ns-gw01 0-PPE-0 : default SSLVPN LOGIN 118204 0 : Context mreyes@198.51.100.77 - SessionId: 11- User mreyes - Client_ip 198.51.100.77 - Nat_ip \"Mapped Ip\" - Vserver 10.20.0.5:443 - Browser_type \"Mozilla/5.0 (Windows NT 10.0; Win64; x64)\" - SSLVPN_client_type ICA - Group(s) \"N/A\"",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "citrix-adc",
+   "user": "mreyes",
+   "action": "login",
+   "level": "info",
+   "hostname": "ns-gw01",
+   "category": "vpn"
+  }
+ },
+ {
+  "label": "citrix gateway / netscaler (2)",
+  "line": "<133> 05/16/2024:10:00:03 GMT ns-gw01 0-PPE-0 : default AAA LOGIN_FAILED 118210 0 : User mreyes - Client_ip 198.51.100.77 - Failure_reason \"External authentication server denied access\" - Browser Mozilla/5.0",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "citrix-adc",
+   "user": "mreyes",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "ns-gw01",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "synology DSM",
+  "line": "<12>May 16 10:00:00 nas01 Connection: User [admin] from [198.51.100.77] failed to log in via [DSM] due to authorization failure.",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "synology",
+   "user": "admin",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "nas01",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "synology DSM (2)",
+  "line": "<14>May 16 10:00:10 nas01 WinFileService Event: delete, Path: /finance/q1/ledger.xlsx, File/Folder: File, Size: 1.21 MB, User: mreyes, IP: 10.20.4.14",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "synology",
+   "user": "mreyes",
+   "action": "delete",
+   "level": "warn",
+   "hostname": "nas01",
+   "category": "storage"
+  }
+ },
+ {
+  "label": "qnap connection log, login fail",
+  "line": "<30>May 16 10:00:00 nas02 qlogd[4412]: conn log: Users: admin, Source IP: 198.51.100.77, Computer name: ---, Connection type: HTTPS, Accessed resources: Administration, Action: Login Fail",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "qnap",
+   "user": "admin",
+   "action": "login",
+   "level": "info",
+   "hostname": "nas02",
+   "category": "storage"
+  }
+ },
+ {
+  "label": "microsoft graph security incident",
+  "line": "{\"id\": \"2972395\", \"tenantId\": \"11111111-2222-3333-4444-555555555555\", \"status\": \"active\", \"incidentWebUrl\": \"https://security.microsoft.com/incidents/2972395?tid=11111111\", \"redirectIncidentId\": null, \"displayName\": \"Multi-stage incident involving Initial access & Command and control on multiple endpoints\", \"createdDateTime\": \"2024-05-16T10:00:00.9233333Z\", \"lastUpdateDateTime\": \"2024-05-16T10:05:10.52Z\", \"assignedTo\": null, \"classification\": \"unknown\", \"determination\": \"unknown\", \"severity\": \"high\", \"customTags\": [], \"@odata.type\": \"#microsoft.graph.security.incident\"}",
+  "wantFields": {
+   "parserUsed": "parseMicrosoftGraphSecurityJson",
+   "level": "error",
+   "category": "threat"
+  }
+ },
+ {
+  "label": "elastic defend malware prevention alert (ECS)",
+  "line": "{\"@timestamp\": \"2024-05-16T10:00:00.123Z\", \"agent\": {\"type\": \"endpoint\", \"version\": \"8.13.0\", \"id\": \"a1b2\"}, \"event\": {\"kind\": \"alert\", \"module\": \"endpoint\", \"dataset\": \"endpoint.alerts\", \"category\": [\"malware\", \"intrusion_detection\", \"file\"], \"type\": [\"info\", \"denied\"], \"action\": \"creation\", \"code\": \"malicious_file\", \"outcome\": \"success\", \"severity\": 73}, \"message\": \"Malware Prevention Alert\", \"host\": {\"name\": \"FIN-WS-014\", \"hostname\": \"FIN-WS-014\", \"ip\": [\"10.20.4.14\"], \"os\": {\"family\": \"windows\"}}, \"user\": {\"name\": \"mreyes\", \"domain\": \"CORP\"}, \"process\": {\"name\": \"explorer.exe\", \"pid\": 3136, \"executable\": \"C:\\\\Windows\\\\explorer.exe\"}, \"file\": {\"name\": \"invoice_viewer.exe\", \"path\": \"C:\\\\Users\\\\mreyes\\\\Downloads\\\\invoice_viewer.exe\", \"hash\": {\"sha256\": \"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}, \"rule\": {\"name\": \"Malware Prevention Alert\"}, \"data_stream\": {\"dataset\": \"endpoint.alerts\", \"type\": \"logs\"}}",
+  "wantFields": {
+   "parserUsed": "elastic-ecs",
+   "user": "mreyes",
+   "action": "block",
+   "level": "warn",
+   "hostname": "FIN-WS-014",
+   "category": "malware"
+  }
+ },
+ {
+  "label": "fortiweb attack log",
+  "line": "date=2024-05-16 time=10:00:00 log_id=20000008 msg_id=000118204 device_id=FV-1KD3A14800059 vd=\"root\" timezone=\"(GMT+00:00)\" type=attack pri=alert main_type=\"Signature Detection\" sub_type=\"SQL Injection\" trigger_policy=\"\" severity_level=High proto=tcp service=https action=Alert_Deny policy=\"shop-policy\" src=198.51.100.77 src_port=51234 dst=10.20.4.7 dst_port=443 http_method=get http_url=\"/login?u=admin'--\" http_host=\"shop.corp.example\" http_agent=\"sqlmap/1.7\" msg=\"Parameter(u) triggered signature ID 030000136 of Signatures policy shop-sig\" signature_id=\"030000136\" srccountry=\"Netherlands\"",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "fortiweb-syslog",
+   "action": "block",
+   "level": "warn",
+   "category": "waf",
+   "destinationIp": "10.20.4.7",
+   "port": 443
+  }
+ },
+ {
+  "label": "fortigate SSL VPN tunnel up",
+  "line": "date=2024-05-16 time=10:00:00 devname=\"FGT60F-EDGE\" devid=\"FGT60FTK20012345\" eventtime=1715853600123456789 tz=\"+0000\" logid=\"0101039947\" type=\"event\" subtype=\"vpn\" level=\"information\" vd=\"root\" logdesc=\"SSL VPN tunnel up\" action=\"tunnel-up\" tunneltype=\"ssl-tunnel\" tunnelid=118204 remip=198.51.100.77 tunnelip=10.212.134.200 user=\"mreyes\" group=\"vpn-users\" dst_host=\"N/A\" reason=\"N/A\" msg=\"SSL tunnel established\"",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "fortinet-fortigate",
+   "user": "mreyes",
+   "action": "tunnel-up",
+   "level": "info",
+   "hostname": "FGT60F-EDGE",
+   "category": "vpn"
+  }
+ },
+ {
+  "label": "zoom webhook: participant joined",
+  "line": "{\"event\": \"meeting.participant_joined\", \"event_ts\": 1715853600123, \"payload\": {\"account_id\": \"AbCdEf\", \"object\": {\"id\": \"88812345678\", \"uuid\": \"a1B2c3==\", \"host_id\": \"x1yCzABCDEfg\", \"topic\": \"Finance weekly\", \"type\": 2, \"start_time\": \"2024-05-16T10:00:00Z\", \"timezone\": \"UTC\", \"duration\": 60, \"participant\": {\"user_id\": \"16778240\", \"user_name\": \"Maria Reyes\", \"id\": \"iFxeBPYun6SAiWUzBcEkX\", \"join_time\": \"2024-05-16T10:00:00Z\", \"email\": \"maria.reyes@corp.example\", \"public_ip\": \"198.51.100.77\", \"participant_uuid\": \"55555AAAiAAAAAiAiAiiAii\"}}}}",
+  "wantFields": {
+   "parserUsed": "parseZoomJson",
+   "user": "maria.reyes@corp.example",
+   "action": "meeting.participant_joined",
+   "level": "info",
+   "category": "security"
+  }
+ },
+ {
+  "label": "proofpoint TAP: message blocked",
+  "line": "{\"GUID\": \"c26dbea0-80d5-463b-b93c-4e8b708219ce\", \"QID\": \"r2FNwRHF004109\", \"ccAddresses\": [], \"clusterId\": \"corp_hosted\", \"completelyRewritten\": true, \"fromAddress\": [\"billing@supplier-payments.example\"], \"headerFrom\": \"\\\"Billing\\\" <billing@supplier-payments.example>\", \"impostorScore\": 0, \"malwareScore\": 100, \"messageID\": \"<81ce15$8r2j59@mail01.example.net>\", \"messageParts\": [{\"contentType\": \"application/pdf\", \"disposition\": \"attached\", \"filename\": \"invoice.pdf\", \"md5\": \"44d88612fea8a8f36de82e1278abb02f\", \"sha256\": \"275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f\", \"sandboxStatus\": \"threat\"}], \"messageTime\": \"2024-05-16T10:00:00.000Z\", \"phishScore\": 0, \"policyRoutes\": [\"default_inbound\"], \"quarantineFolder\": \"Attachment Defense\", \"quarantineRule\": \"module.sandbox.threat\", \"recipient\": [\"maria.reyes@corp.example\"], \"sender\": \"billing@supplier-payments.example\", \"senderIP\": \"203.0.113.77\", \"spamScore\": 4, \"subject\": \"Overdue invoice 44812\", \"threatsInfoMap\": [{\"classification\": \"MALWARE\", \"threat\": \"275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f\", \"threatID\": \"275a021b\", \"threatStatus\": \"active\", \"threatTime\": \"2024-05-16T09:58:00.000Z\", \"threatType\": \"ATTACHMENT\", \"threatUrl\": \"https://threatinsight.proofpoint.com/#/threat/275a021b\"}]}",
+  "wantSourceIp": "203.0.113.77",
+  "wantFields": {
+   "parserUsed": "proofpoint",
+   "user": "maria.reyes@corp.example",
+   "action": "block",
+   "level": "error",
+   "category": "email"
+  }
+ },
+ {
+  "label": "gitlab audit event: project made public",
+  "line": "{\"severity\": \"INFO\", \"time\": \"2024-05-16T10:00:00.123Z\", \"correlation_id\": \"01HXYZ\", \"author_id\": 118, \"author_name\": \"Maria Reyes\", \"entity_id\": 44, \"entity_type\": \"Project\", \"ip_address\": \"198.51.100.77\", \"with\": \"standard\", \"target_id\": 44, \"target_type\": \"Project\", \"target_details\": \"corp/payments\", \"entity_path\": \"corp/payments\", \"custom_message\": \"Changed visibility from Private to Public\", \"meta.user\": \"mreyes\"}",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "gitlab",
+   "user": "mreyes",
+   "action": "modify",
+   "level": "info",
+   "category": "devops"
+  }
+ },
+ {
+  "label": "teamcity audit trail: user created",
+  "line": "[2024-05-16 10:00:00,123]   INFO - tbrains.buildServer.ACTIVITIES.AUDIT - user_create: User \"svc-update\" was created by \"user with id=12\"",
+  "wantFields": {
+   "parserUsed": "teamcity",
+   "action": "user_create",
+   "level": "warn",
+   "category": "audit"
+  }
+ },
+ {
+  "label": "freeradius: login incorrect",
+  "line": "<29>May 16 10:00:00 radius01 radiusd[1180]: (118) Login incorrect (mschap: MS-CHAP2-Response is incorrect): [mreyes] (from client wlc-hq port 13 cli AA-BB-CC-DD-EE-FF)",
+  "wantFields": {
+   "parserUsed": "radius",
+   "user": "mreyes",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "radius01",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "microsoft NPS IAS log: access request",
+  "line": "\"NPS01\",\"IAS\",05/16/2024,10:00:00,1,\"CORP\\mreyes\",\"corp.example/Users/Maria Reyes\",\"00-11-22-33-44-55\",\"AA-BB-CC-DD-EE-FF\",,,\"wlc-hq\",\"10.20.0.2\",13,0,\"10.20.0.2\",\"wlc-hq\",,,19,,,2,11,\"Wireless\",0,\"311 1 10.20.0.10 05/01/2024 09:00:00 118204\",,,,,,,,,\"a1b2\",,,,,,,,,,,,,,,,,,,,,,,,,\"Wireless\",1,,,,",
+  "wantSourceIp": "10.20.0.2",
+  "wantFields": {
+   "parserUsed": "microsoft-nps-syslog",
+   "user": "mreyes",
+   "level": "info",
+   "hostname": "NPS01",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "mongodb structured log: authentication failed",
+  "line": "{\"t\": {\"$date\": \"2024-05-16T10:00:00.123+00:00\"}, \"s\": \"I\", \"c\": \"ACCESS\", \"id\": 20249, \"ctx\": \"conn118\", \"msg\": \"Authentication failed\", \"attr\": {\"mechanism\": \"SCRAM-SHA-256\", \"principalName\": \"admin\", \"authenticationDatabase\": \"admin\", \"remote\": \"198.51.100.77:51234\", \"error\": \"AuthenticationFailed: SCRAM authentication failed, storedKey mismatch\"}}",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "mongodb",
+   "user": "admin",
+   "action": "block",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "openshift API audit event",
+  "line": "{\"kind\": \"Event\", \"apiVersion\": \"audit.k8s.io/v1\", \"level\": \"Metadata\", \"auditID\": \"c0c0\", \"stage\": \"ResponseComplete\", \"requestURI\": \"/apis/user.openshift.io/v1/users/~\", \"verb\": \"get\", \"user\": {\"username\": \"mreyes\", \"groups\": [\"system:authenticated:oauth\", \"system:authenticated\"], \"extra\": {\"scopes.authorization.openshift.io\": [\"user:full\"]}}, \"sourceIPs\": [\"198.51.100.77\"], \"userAgent\": \"oc/4.15.0\", \"objectRef\": {\"resource\": \"users\", \"name\": \"~\", \"apiGroup\": \"user.openshift.io\", \"apiVersion\": \"v1\"}, \"responseStatus\": {\"metadata\": {}, \"code\": 200}, \"requestReceivedTimestamp\": \"2024-05-16T10:00:00.120000Z\", \"stageTimestamp\": \"2024-05-16T10:00:00.123000Z\", \"annotations\": {\"authorization.k8s.io/decision\": \"allow\"}}",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "k8s-audit",
+   "user": "mreyes",
+   "action": "allow",
+   "level": "info",
+   "category": "kubernetes"
+  }
+ },
+ {
+  "label": "jamf protect alert: threat prevented",
+  "line": "{\"caid\": \"a1b2\", \"certid\": \"c3d4\", \"input\": {\"eventType\": \"GPThreatMatchExecEvent\", \"host\": {\"hostname\": \"MRS-MBP\", \"ips\": [\"10.20.4.21\"], \"os\": \"Version 14.4.1 (Build 23E224)\", \"provisioningUDID\": \"0000-1111\", \"serial\": \"C02XK1ABJG5J\"}, \"match\": {\"actions\": [{\"id\": \"ThreatMatchExecEvent\", \"name\": \"Report\"}], \"context\": [], \"custom\": false, \"event\": {\"type\": 13, \"uuid\": \"e1\", \"timestamp\": 1715853600.123, \"pid\": 4412, \"path\": \"/Users/mreyes/Downloads/Installer.app/Contents/MacOS/Installer\", \"user\": \"mreyes\"}, \"facts\": [{\"actions\": [{\"name\": \"Prevented\"}], \"human\": \"Adware.OSX.Pirrit\", \"name\": \"ThreatMatchExecEvent\", \"severity\": 2, \"tags\": [\"Adware\"], \"uuid\": \"f1\", \"version\": 1}], \"severity\": 2, \"tags\": [\"Adware\"]}}}",
+  "wantSourceIp": "10.20.4.21",
+  "wantFields": {
+   "parserUsed": "jamf",
+   "user": "mreyes",
+   "action": "block",
+   "level": "warn",
+   "hostname": "MRS-MBP",
+   "category": "edr"
+  }
+ },
+ {
+  "label": "microsoft NPS IAS log: access reject",
+  "line": "\"NPS01\",\"IAS\",05/16/2024,10:00:02,3,\"CORP\\mreyes\",\"corp.example/Users/Maria Reyes\",\"00-11-22-33-44-55\",\"AA-BB-CC-DD-EE-FF\",,,\"wlc-hq\",\"10.20.0.2\",13,0,\"10.20.0.2\",\"wlc-hq\",,,19,,,2,11,\"Wireless\",16,\"311 1 10.20.0.10 05/01/2024 09:00:00 118205\",,,,,,,,,\"a1b3\",,,,,,,,,,,,,,,,,,,,,,,,,\"Wireless\",1,,,,",
+  "wantSourceIp": "10.20.0.2",
+  "wantFields": {
+   "parserUsed": "microsoft-nps-syslog",
+   "user": "mreyes",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "NPS01",
+   "category": "authentication"
+  }
+ }
+]

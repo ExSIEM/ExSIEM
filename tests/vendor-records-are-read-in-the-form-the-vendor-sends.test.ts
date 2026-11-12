@@ -150,6 +150,26 @@ ok(um.user === "svc-update" && um.action === "group_member_added" && um.fields?.
 const umPlain = P("<86>May 16 10:00:31 web-01 usermod[4431]: add 'svc-update' to group 'video'");
 ok(umPlain.level === "info", `…while an ordinary group is routine  [${umPlain.level}]`);
 
+// ── Products whose reader was written for a format the product does not emit ──
+const syn = P("<12>May 16 10:00:00 nas01 Connection: User [admin] from [198.51.100.77] failed to log in via [DSM] due to authorization failure.");
+ok(syn.parserUsed === "synology" && syn.action === "login_failed" && syn.user === "admin" && syn.sourceIp === "198.51.100.77" && syn.hostname === "nas01", `Synology DSM failed login  [${syn.parserUsed}/${syn.action}/${syn.user}]`);
+const synDel = P("<14>May 16 10:00:10 nas01 WinFileService Event: delete, Path: /finance/q1/ledger.xlsx, File/Folder: File, Size: 1.21 MB, User: mreyes, IP: 10.20.4.14");
+ok(synDel.action === "delete" && synDel.fields?.filePath === "/finance/q1/ledger.xlsx" && synDel.user === "mreyes", `Synology file deleted over SMB  [${synDel.action}]`);
+const NPS = (type: string, reason: string) => `"NPS01","IAS",05/16/2024,10:00:02,${type},"CORP\\mreyes","corp.example/Users/Maria Reyes","00-11-22-33-44-55","AA-BB-CC-DD-EE-FF",,,"wlc-hq","10.20.0.2",13,0,"10.20.0.2","wlc-hq",,,19,,,2,11,"Wireless",${reason},"311 1 10.20.0.10",,,,`;
+const npsRej = P(NPS("3", "16")), npsAcc = P(NPS("2", "0")), npsReq = P(NPS("1", "0"));
+ok(npsRej.action === "login_failed" && npsRej.level === "warn" && npsRej.fields?.reasonCode === "16" && npsRej.hostname === "NPS01", `NPS Access-Reject is a failed login with its reason code  [${npsRej.action}/${npsRej.fields?.reasonCode}]`);
+ok(npsAcc.action === "login" && npsReq.action === undefined, `…an accept is a login and a request is neither  [${npsAcc.action}/${npsReq.action}]`);
+ok(npsRej.timestamp.toISOString() === "2024-05-16T10:00:02.000Z", `…at the time the record states  [${npsRej.timestamp.toISOString()}]`);
+const tc = P('[2024-05-16 10:00:00,123]   INFO - tbrains.buildServer.ACTIVITIES.AUDIT - user_create: User "svc-update" was created by "user with id=12"');
+ok(tc.parserUsed === "teamcity" && tc.action === "user_create" && tc.category === "audit" && tc.fields?.actorId === "12", `TeamCity audit trail  [${tc.parserUsed}/${tc.action}]`);
+const jp = J({ caid: "a1", certid: "c3", input: { eventType: "GPThreatMatchExecEvent", host: { hostname: "MRS-MBP", ips: ["10.20.4.21"], serial: "C02XK1ABJG5J" },
+  match: { actions: [{ name: "Report" }], event: { timestamp: 1715853600.123, path: "/Users/mreyes/Downloads/Installer.app/Contents/MacOS/Installer", user: "mreyes" }, facts: [{ actions: [{ name: "Prevented" }], human: "Adware.OSX.Pirrit", severity: 2 }], severity: 2 } } });
+ok(jp.parserUsed === "jamf" && jp.hostname === "MRS-MBP" && jp.user === "mreyes" && /^block/.test(String(jp.action)) && jp.fields?.threatName === "Adware.OSX.Pirrit", `Jamf Protect alert  [${jp.parserUsed}/${jp.action}]`);
+const ecs = J({ "@timestamp": "2024-05-16T10:00:00.123Z", agent: { type: "endpoint" }, event: { kind: "alert", module: "endpoint", category: ["malware", "intrusion_detection", "file"], type: ["info", "denied"], action: "creation" }, message: "Malware Prevention Alert", host: { name: "FIN-WS-014" }, user: { name: "mreyes" } });
+ok(ecs.category === "malware" && /^(block|den)/.test(String(ecs.action)), `ECS lists: the first category, and ["info","denied"] is a denial  [${ecs.category}/${ecs.action}]`);
+const mg = J({ t: { $date: "2024-05-16T10:00:00.123+00:00" }, s: "I", c: "ACCESS", id: 20249, ctx: "conn118", msg: "Authentication failed", attr: { mechanism: "SCRAM-SHA-256", principalName: "admin", authenticationDatabase: "admin", remote: "198.51.100.77:51234", error: "AuthenticationFailed" } });
+ok(mg.port === undefined && mg.sourceIp === "198.51.100.77", `MongoDB: the client's ephemeral port is not the destination port  [${mg.port}]`);
+
 // ── …and the gate keeps them ────────────────────────────────────────────────
 // A record that gains its own category must not lose its place in storage: the
 // gate scores by category, and an info-level record in a category it does not
