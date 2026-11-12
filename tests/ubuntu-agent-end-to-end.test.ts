@@ -141,7 +141,11 @@ try {
   ok(ev3.some((m) => /gone processes on .*: cmd=.*exv/.test(m)), `run 3 reported it gone: "${ev3.find((m) => /gone processes/.test(m))?.slice(0, 120) ?? "(no event)"}"`);
 
   console.log("\n4. the AI investigator asks the host over MCP and the agent answers");
-  const keyRes = await api("/api/api-keys", { method: "POST", json: { name: `mcp-admin-${RUN}`, scopes: ["use:ai", "manage:ai", "respond:actions", "read:agents", "read:logs"] } });
+  // manage:config is what a live query needs on a scoped key (AC-02,
+  // server/lib/agentCapabilityScopes.ts): POST /api/agents/:id/queries is a read
+  // of /api/agents AND a write, and manage:config is the one scope that is both.
+  // Without it the MCP server does not offer agent_live_query at all.
+  const keyRes = await api("/api/api-keys", { method: "POST", json: { name: `mcp-admin-${RUN}`, scopes: ["use:ai", "manage:ai", "respond:actions", "manage:config", "read:agents", "read:logs"] } });
   const mcpKey = JSON.stringify(keyRes.json ?? {}).match(/"(?:key|apiKey|rawKey|plaintext|token)":"([^"]+)"/)?.[1];
   ok(keyRes.status < 300 && !!mcpKey, `an admin API key with use:ai is minted (${keyRes.status})`);
   const mcp = async (id: number, name: string, args: Record<string, unknown>) => api("/api/mcp", { method: "POST", auth: `Bearer ${mcpKey}`, headers: { accept: "application/json, text/event-stream" }, json: { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } } });
@@ -162,7 +166,8 @@ try {
   while (Date.now() - t5 < 60000 && !isolated) { await sleep(2000); isolated = /-P INPUT DROP/.test(rules()) && /-P OUTPUT DROP/.test(rules()); }
   const r5 = rules();
   ok(isolated, `the agent isolated the host: INPUT and OUTPUT policies are DROP (${r5.split("\n").filter((l) => l.startsWith("-P")).join(" ")})`);
-  ok(/-A OUTPUT -d 127\.0\.0\.1\/32 -p tcp -m tcp --dport 5217 -j ACCEPT|--dport 5217/.test(r5) && /-A OUTPUT -o lo -j ACCEPT/.test(r5), "…keeping the SIEM link and loopback");
+  const siemPort = new URL(BASE).port || (BASE.startsWith("https:") ? "443" : "80");
+  ok(new RegExp(`--dport ${siemPort}\\b`).test(r5) && /-A OUTPUT -o lo -j ACCEPT/.test(r5), `…keeping the SIEM link (port ${siemPort}) and loopback`);
   const still = await api(`/api/agents/${agentId}`);
   ok(still.status === 200 && still.json?.hostname === HOST, "…and the SIEM link survives: the API still answers while isolated");
   let isoAct: any = null; const t6 = Date.now();

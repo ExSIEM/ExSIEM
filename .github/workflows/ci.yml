@@ -2144,6 +2144,8 @@ jobs:
         run: bash tests/installer-os-detection.test.sh
       - name: The install validator checks the database the install actually uses (--db-name, ?sslmode, a trailing slash, the override, the installer's default)
         run: bash tests/validate-install-db-resolution.test.sh
+      - name: Variables cross sudo by name (sudo-rs, the runner's sudo since Ubuntu 26.04, ignores -E) — the documented agent install delivers its token
+        run: npx tsx tests/variables-cross-sudo-by-name.test.ts
       # TimescaleDB must install on every supported release's PostgreSQL (24.04 →
       # 16, 26.04 → 18): the major is detected, never a literal 16; a release
       # whose Timescale channel is not published yet falls back to the previous
@@ -5144,7 +5146,10 @@ jobs:
           node tests/first-run-journey.mjs http://127.0.0.1:5217 agent-lane-server.log || true
           set +e
           # The lane isolates and restores the runner's firewall; it needs root for iptables.
-          sudo -E env "PATH=$PATH" npx tsx tests/ubuntu-agent-end-to-end.test.ts http://127.0.0.1:5217 firstuser@local.test 'FirstUser1234!'
+          # The variables it needs cross sudo BY NAME: ubuntu-latest became Ubuntu
+          # 26.04, whose sudo is sudo-rs, and sudo-rs ignores -E — DATABASE_URL never
+          # arrived and the test exited 2 on its own usage line (run 43120354015).
+          sudo env "PATH=$PATH" "DATABASE_URL=$DATABASE_URL" npx tsx tests/ubuntu-agent-end-to-end.test.ts http://127.0.0.1:5217 firstuser@local.test 'FirstUser1234!'
           RC=$?
           set -e
           kill "$SRV" 2>/dev/null || true

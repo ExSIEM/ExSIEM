@@ -718,7 +718,12 @@ ExSIEM endpoint agent installer (Linux / systemd)
 
 Environment variables EXSIEM_ENROLL_TOKEN, EXSIEM_API_KEY and EXSIEM_URL are
 honoured too, for cloud-init / Ansible / golden images where passing flags
-through a pipe is awkward. Use \`sudo -E\` so they survive the sudo boundary.
+through a pipe is awkward. Pass them across sudo by name:
+
+  ... | sudo env EXSIEM_ENROLL_TOKEN="$EXSIEM_ENROLL_TOKEN" EXSIEM_URL="$EXSIEM_URL" bash
+
+\`sudo -E\` is not enough: sudo-rs, the default sudo since Ubuntu 25.10,
+ignores it and the variables never arrive.
 USAGE
 }
 

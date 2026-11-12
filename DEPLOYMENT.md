@@ -363,9 +363,11 @@ msiexec /i ExSIEMAgent.msi /qn \
 # 2b. Linux endpoints — one line, same token, nothing to download first.
 curl -fsSL https://siem.example.com/install-agent.sh | sudo bash -s -- --token exse_xxxxxxxx…
 
-#     Or via environment, for cloud-init / Ansible / a golden image (note sudo -E):
+#     Or via environment, for cloud-init / Ansible / a golden image. Name each
+#     variable across sudo — sudo -E is ignored by sudo-rs, the default sudo
+#     since Ubuntu 25.10, and the token would never reach the installer:
 #     EXSIEM_ENROLL_TOKEN=exse_... EXSIEM_URL=https://siem.example.com \
-#       bash -c 'curl -fsSL "$EXSIEM_URL/install-agent.sh" | sudo -E bash'
+#       bash -c 'curl -fsSL "$EXSIEM_URL/install-agent.sh" | sudo env EXSIEM_ENROLL_TOKEN="$EXSIEM_ENROLL_TOKEN" EXSIEM_URL="$EXSIEM_URL" bash'
 
 # 3. Revoke when the rollout is done — do not wait for the expiry.
 curl -X DELETE https://siem.example.com/api/agent-enrollment-tokens/<id> \

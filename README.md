@@ -2642,7 +2642,9 @@ curl -fsSL https://siem.example.com/install-agent.sh | sudo bash -s -- --token e
 
 `/install-agent.sh` is served unauthenticated because it carries **no
 credential** — it reads the token from `--token` (or `EXSIEM_ENROLL_TOKEN`, for
-cloud-init and Ansible where flags through a pipe are awkward) at run time. That
+cloud-init and Ansible where flags through a pipe are awkward; pass it across sudo
+by name, `sudo env EXSIEM_ENROLL_TOKEN="$EXSIEM_ENROLL_TOKEN" bash`, because
+`sudo -E` is ignored by sudo-rs, the default sudo since Ubuntu 25.10) at run time. That
 is what lets one cached URL serve a laptop, a golden image and a config-management
 push alike. It installs a private checksum-verified Node if the host has none,
 writes a `0600` config, and registers the systemd unit.
