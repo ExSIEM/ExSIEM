@@ -324,7 +324,7 @@ func parseCEF(line string) *ParsedLog {
 		DestIP:     ipOrEmpty(kv["dst"]),
 		Port:       atoiPort(kv["dpt"]),
 		Protocol:   normProto(kv["proto"]),
-		User:       safeUser(kv["suser"]),
+		User:       safeUser(cefListUser(kv["suser"])),
 		Action:     actionFromKV(kv),
 		ParserUsed: "cef",
 		RawLine:    line,
@@ -1186,6 +1186,27 @@ var reUserBackslashRun = regexp.MustCompile(`\\{2,}`)
 // does not; that direction is left alone — it cannot manufacture a user, only
 // tidy one, and no log format in the corpus emits it.)
 func jsSpace(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' }
+
+// cefListUser mirrors cefListUser() in server/parsers/vendorForms.ts. Cortex XDR
+// writes its CEF user fields as a Python list literal — suser=['CORP\\mreyes'] —
+// and the brackets and quotes are not part of anyone's name. Reduced to the
+// first name in the list; anything that is not a list literal is returned as is.
+var reCefListUser = regexp.MustCompile(`^\[\s*\\?['"]?(.*?)\\?['"]?\s*(?:,.*)?\]$`)
+
+func cefListUser(v string) string {
+	if len(v) == 0 || v[0] != '[' {
+		return v
+	}
+	m := reCefListUser.FindStringSubmatch(v)
+	if m == nil {
+		return v
+	}
+	name := strings.TrimSpace(reUserBackslashRun.ReplaceAllString(m[1], `\`))
+	if name == "None" || name == "N/A" {
+		return ""
+	}
+	return name
+}
 
 func safeUser(v string) string {
 	s := strings.TrimFunc(v, jsSpace)

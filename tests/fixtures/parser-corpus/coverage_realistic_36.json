@@ -1,0 +1,818 @@
+[
+ {
+  "label": "trend micro deep security: anti-malware detection (CEF)",
+  "line": "CEF:0|Trend Micro|Deep Security Agent|20.0.0.877|4000000|Eicar_test_file|6|cn1=1 cn1Label=Host ID dvchost=fin-ws-014 cn2=205 cn2Label=Quarantine File Size filePath=C:\\\\Users\\\\mreyes\\\\Desktop\\\\eicar.exe act=Delete result=Deleted msg=Realtime TrendMicroDsMalwareTarget=N/A TrendMicroDsMalwareTargetType=N/A TrendMicroDsFileMD5=44D88612FEA8A8F36DE82E1278ABB02F TrendMicroDsFileSHA1=3395856CE81F2B7382DEE72602F798B642F14140 TrendMicroDsTenant=Primary TrendMicroDsTenantId=0",
+  "wantFields": {
+   "parserUsed": "cef",
+   "action": "Delete",
+   "level": "warn",
+   "hostname": "fin-ws-014",
+   "category": "malware"
+  }
+ },
+ {
+  "label": "trend micro deep security: firewall event (CEF)",
+  "line": "CEF:0|Trend Micro|Deep Security Agent|20.0.0.877|20|Log for TCP Port 80|0|cn1=1 cn1Label=Host ID dvchost=web-01 act=Log dmac=00:50:56:F5:7F:47 smac=00:0C:29:EB:35:DE TrendMicroDsFrameType=IP src=192.0.2.44 dst=10.20.4.7 out=1019 cs3=DF MF cs3Label=Fragmentation Bits proto=TCP spt=49617 dpt=80 cs2=0x00 ACK PSH cs2Label=TCP Flags cnt=1 TrendMicroDsPacketData=AFB",
+  "wantSourceIp": "192.0.2.44",
+  "wantFields": {
+   "parserUsed": "cef",
+   "action": "detect",
+   "level": "debug",
+   "hostname": "web-01",
+   "category": "security",
+   "destinationIp": "10.20.4.7",
+   "port": 80
+  }
+ },
+ {
+  "label": "trellix/mcafee epo: threat event forwarded as XML over syslog",
+  "line": "<29>1 2024-05-16T10:00:03.0Z EPO01 EPOEvents - EventFwd [agentInfo@3401 tenantId=\"1\" bpsId=\"1\" tenantGUID=\"{00000000-0000-0000-0000-000000000000}\" tenantNodePath=\"1\\2\"] <?xml version=\"1.0\" encoding=\"UTF-8\"?><EPOEvent><MachineInfo><MachineName>FIN-WS-014</MachineName><AgentGUID>{a3c9c1d2-6f0b-4e50-9d7e-0c1b2a3d4e5f}</AgentGUID><IPAddress>10.20.4.14</IPAddress><OSName>Windows 10 Workstation</OSName><UserName>SYSTEM</UserName><TimeZoneBias>0</TimeZoneBias><RawMACAddress>005056a1b2c3</RawMACAddress></MachineInfo><SoftwareInfo ProductName=\"McAfee Endpoint Security\" ProductVersion=\"10.7.0.1285\" ProductFamily=\"TVD\"><CommonFields><Analyzer>ENDP_AM_1070</Analyzer><AnalyzerName>McAfee Endpoint Security</AnalyzerName><AnalyzerVersion>10.7.0.1285</AnalyzerVersion><AnalyzerHostName>FIN-WS-014</AnalyzerHostName><AnalyzerDetectionMethod>On-Access Scan</AnalyzerDetectionMethod></CommonFields><Event><EventID>1027</EventID><Severity>2</Severity><GMTTime>2024-05-16T09:59:58</GMTTime><CommonFields><ThreatCategory>av.detect</ThreatCategory><ThreatEventID>1027</ThreatEventID><ThreatSeverity>2</ThreatSeverity><ThreatName>EICAR test file</ThreatName><ThreatType>test</ThreatType><ThreatActionTaken>IDS_ALERT_ACT_TAK_DEL</ThreatActionTaken><ThreatHandled>True</ThreatHandled><SourceProcessName>C:\\Windows\\explorer.exe</SourceProcessName><TargetUserName>CORP\\mreyes</TargetUserName><TargetFileName>C:\\Users\\mreyes\\Downloads\\eicar.com</TargetFileName></CommonFields></Event></SoftwareInfo></EPOEvent>",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "mcafee-mcafee-ens",
+   "user": "mreyes",
+   "action": "deleted",
+   "level": "warn",
+   "hostname": "FIN-WS-014",
+   "category": "edr"
+  }
+ },
+ {
+  "label": "symantec endpoint protection: risk log, virus found",
+  "line": "<54>May 16 10:10:10 SEPM01 SymantecServer: Virus found,IP Address: 10.20.4.14,Computer name: FIN-WS-014,Source: Auto-Protect scan,Risk name: EICAR Test String,Occurrences: 1,File path: C:\\Users\\mreyes\\Downloads\\eicar.com,Description: ,Actual action: Cleaned by deletion,Requested action: Cleaned,Secondary action: Quarantined,Event time: 2024-05-16 10:09:55,Event Insert Time: 2024-05-16 10:10:08,End Time: 2024-05-16 10:09:55,Last update time: 2024-05-16 10:10:08,Domain Name: Default,Group Name: My Company\\Finance,Server Name: SEPM01,User Name: mreyes,Source Computer Name: ,Source Computer IP: ,Disposition: Bad,Download site: ,Web domain: ,Downloaded by: explorer.exe,Prevalence: This file has been seen by millions of Symantec users.,Confidence: This file is untrustworthy.,URL Tracking Status: Off,First Seen: Symantec has known about this file for more than 1 year.,Sensitivity: ,Allowed application reason: Not on the allow list,Application hash: 275A021BBFB6489E54D471899F7DB9D1663FC695EC2FE2A2C4538AABF651FD0F,Hash type: SHA2,Company name: ,Application name: eicar.com,Application version: ,Application type: 127,File size (bytes): 68,Category set: Malware,Category type: Virus,Location: Default,Intensive Protection Level: 0,Certificate issuer: ,Certificate signer: ,Certificate thumbprint: ,Signing timestamp: 0,Certificate serial number: ",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "symantec-ep",
+   "user": "mreyes",
+   "action": "cleaned by deletion",
+   "level": "warn",
+   "hostname": "FIN-WS-014",
+   "category": "edr"
+  }
+ },
+ {
+  "label": "symantec endpoint protection manager: administrator log on failed",
+  "line": "<54>May 16 10:12:01 SEPM01 SymantecServer: Site: Site SEPM01,Server Name: SEPM01,Domain Name: Default,Admin: admin,Administrator log on failed",
+  "wantFields": {
+   "parserUsed": "symantec-ep",
+   "user": "admin",
+   "action": "login_failed",
+   "level": "info",
+   "hostname": "SEPM01",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "cortex xdr: alert forwarded as CEF, user written as a list",
+  "line": "CEF:0|Palo Alto Networks|Cortex XDR|Cortex XDR 3.9|XDR Agent|WildFire Malware|8|end=1715853600000 shost=FIN-WS-014 deviceFacility=None cat=Malware externalId=48213 request=https://corp.xdr.us.paloaltonetworks.com/alerts/48213 cs1=explorer.exe cs1Label=Initiated by cs2=\"C:\\\\Windows\\\\explorer.exe\" cs2Label=Initiator CMD cs3=SIGNATURE_SIGNED-Microsoft Corporation cs3Label=Signature cs4=invoice_viewer.exe cs4Label=CGO name cs5=C:\\\\Users\\\\mreyes\\\\Downloads\\\\invoice_viewer.exe cs5Label=CGO CMD cs6=SIGNATURE_UNSIGNED- cs6Label=CGO Signature fileHash=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 filePath=C:\\\\Users\\\\mreyes\\\\Downloads\\\\invoice_viewer.exe msg=Suspicious executable detected suser=['CORP\\\\mreyes'] act=Prevented (Blocked)",
+  "wantFields": {
+   "parserUsed": "cef",
+   "user": "mreyes",
+   "action": "block",
+   "level": "error",
+   "hostname": "FIN-WS-014",
+   "category": "edr"
+  }
+ },
+ {
+  "label": "cortex xdr: alert from the alerts API, user_name is a list",
+  "line": "{\"alert_id\": \"48213\", \"detection_timestamp\": 1715853600000, \"name\": \"WildFire Malware\", \"category\": \"Malware\", \"description\": \"Suspicious executable detected\", \"host_ip\": [\"10.20.4.14\"], \"host_name\": \"FIN-WS-014\", \"source\": \"XDR Agent\", \"action\": \"BLOCKED\", \"action_pretty\": \"Prevented (Blocked)\", \"severity\": \"high\", \"user_name\": [\"CORP\\\\mreyes\"], \"actor_process_image_name\": \"explorer.exe\", \"actor_process_command_line\": \"C:\\\\Windows\\\\explorer.exe\", \"causality_actor_process_image_name\": \"invoice_viewer.exe\", \"action_file_path\": \"C:\\\\Users\\\\mreyes\\\\Downloads\\\\invoice_viewer.exe\", \"action_file_sha256\": \"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\", \"agent_os_type\": \"Windows\", \"mitre_technique_id_and_name\": [\"T1204.002 - User Execution: Malicious File\"], \"case_id\": 771}",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "cortex-xdr",
+   "user": "mreyes",
+   "action": "block",
+   "level": "error",
+   "hostname": "FIN-WS-014",
+   "category": "edr"
+  }
+ },
+ {
+  "label": "zscaler internet access: NSS web log (CEF), blocked by URL category",
+  "line": "CEF:0|Zscaler|NSSWeblog|5.7|Blocked|Not allowed to browse this category|7|act=Blocked reason=Not allowed to browse this category app=HTTPS dhost=paste-drop.example.net dst=198.51.100.77 src=10.20.4.14 sourceTranslatedAddress=203.0.113.9 in=0 out=812 request=paste-drop.example.net/upload requestContext=None outcome=403 requestClientApplication=Mozilla/5.0 (Windows NT 10.0; Win64; x64) requestMethod=POST suser=mreyes@corp.example spriv=Road Warrior externalId=7359612341235 fileType=None destinationServiceName=General Browsing cat=Internet Communication deviceDirection=1 cn1=0 cn1Label=riskscore flexString1=None flexString1Label=dlpeng cs1=Finance cs1Label=dept cs2=File Sharing cs2Label=urlcat cs3=Productivity Loss cs3Label=urlsupercat cs4=None cs4Label=malwarecat cs5=None cs5Label=threatname cs6=None cs6Label=md5hash rulelabel=Block_File_Sharing ruletype=URL_Filtering urlclass=Productivity Loss devicemodel=Latitude devicehostname=FIN-WS-014",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "cef",
+   "user": "mreyes@corp.example",
+   "action": "block",
+   "level": "warn",
+   "hostname": "FIN-WS-014",
+   "category": "proxy",
+   "destinationIp": "198.51.100.77"
+  }
+ },
+ {
+  "label": "zscaler internet access: NSS firewall log (CEF), dropped",
+  "line": "CEF:0|Zscaler|NSSFWlog|5.7|Drop|Default_Firewall_Filtering_Rule|3|act=Drop suser=mreyes@corp.example src=10.20.4.14 spt=51822 dst=198.51.100.77 dpt=6667 deviceTranslatedAddress=203.0.113.9 deviceTranslatedPort=9413 destinationTranslatedAddress=198.51.100.77 destinationTranslatedPort=6667 sourceTranslatedAddress=10.20.4.14 sourceTranslatedPort=51822 proto=TCP tunnelType=ZscalerClientConnector dnat=No stateful=Yes spriv=Road Warrior reason=Default_Firewall_Filtering_Rule in=0 out=120 deviceDirection=1 cs1=Finance cs1Label=dept cs2=IRC cs2Label=nwService cs3=irc cs3Label=nwApp cs4=None cs4Label=aggregated cs5=None cs5Label=threatcat cs6=None cs6Label=threatname destCountry=Netherlands avgduration=0 dhost=irc.example.net",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "cef",
+   "user": "mreyes@corp.example",
+   "action": "block",
+   "level": "warn",
+   "category": "firewall",
+   "destinationIp": "198.51.100.77",
+   "port": 6667
+  }
+ },
+ {
+  "label": "mimecast SIEM log: receipt record, pipe-delimited",
+  "line": "datetime=2024-05-16T14:05:12+0100|aCode=015vTYvNN-Wn30v7M5MzNw|acc=C0A0|SpamLimit=0|IP=203.0.113.77|Dir=Inbound|MsgId=<81ce15$8r2j59@mail01.example.net>|Subject=Overdue invoice 44812|headerFrom=billing@supplier-payments.example|Sender=billing@supplier-payments.example|Rcpt=mreyes@corp.example|SpamInfo=[]|Act=Acc|TlsVer=TLSv1.2|Cphr=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384|SpamProcessingDetail={\"spf\":{\"info\":\"SPF_FAIL\",\"allow\":true},\"dkim\":{\"info\":\"DKIM_UNKNOWN\",\"allow\":true}}|SpamScore=7",
+  "wantSourceIp": "203.0.113.77",
+  "wantFields": {
+   "parserUsed": "mimecast",
+   "user": "billing@supplier-payments.example",
+   "action": "allow",
+   "level": "info",
+   "category": "email"
+  }
+ },
+ {
+  "label": "mimecast SIEM log: URL Protect block, pipe-delimited",
+  "line": "datetime=2024-05-16T14:06:40+0100|aCode=015vTYvNN-Wn30v7M5MzNw|acc=C0A0|reason=malicious|url=https://login-corp.example-secure.top/owa|route=inbound|sourceIp=203.0.113.77|sender=billing@supplier-payments.example|recipient=mreyes@corp.example|urlCategory=Phishing & Fraud|senderDomain=supplier-payments.example|action=Block|msgid=<81ce15$8r2j59@mail01.example.net>|subject=Overdue invoice 44812|credentialTheft=true",
+  "wantSourceIp": "203.0.113.77",
+  "wantFields": {
+   "parserUsed": "mimecast",
+   "user": "billing@supplier-payments.example",
+   "action": "block",
+   "level": "warn",
+   "category": "email"
+  }
+ },
+ {
+  "label": "vectra: hidden HTTPS tunnel detection (CEF)",
+  "line": "CEF:0|Vectra Networks|X Series|8.1|hidden_https_tunnel|Hidden HTTPS Tunnel|7|externalId=18834 cat=COMMAND & CONTROL dvc=10.20.0.9 dvchost=vectra-brain01 shost=fin-ws-014 src=10.20.4.14 flexNumber1Label=threat flexNumber1=74 flexNumber2Label=certainty flexNumber2=81 cs4=https://vectra-brain01.corp.example/detections/18834 cs4Label=Vectra Event URL start=1715853000000 end=1715853600000 dst=198.51.100.77 dhost=cdn-telemetry.example.top proto=tcp dpt=443 out=48213 in=9921",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "cef",
+   "action": "Hidden HTTPS Tunnel",
+   "level": "warn",
+   "hostname": "fin-ws-014",
+   "category": "security",
+   "destinationIp": "198.51.100.77",
+   "port": 443
+  }
+ },
+ {
+  "label": "tenable vulnerability export: critical finding",
+  "line": "{\"asset\": {\"fqdn\": \"web-01.corp.example\", \"hostname\": \"web-01\", \"ipv4\": \"10.20.4.7\", \"operating_system\": [\"Ubuntu 22.04\"], \"uuid\": \"5a1f0f54-31a8-4d6b-9c4c-7b8a1a2b3c4d\"}, \"output\": \"Installed version : 2.4.49\\n  Fixed version     : 2.4.51\", \"plugin\": {\"id\": 153952, \"name\": \"Apache 2.4.49 < 2.4.51 Path Traversal Vulnerability\", \"family\": \"Web Servers\", \"cve\": [\"CVE-2021-41773\", \"CVE-2021-42013\"], \"cvss3_base_score\": 9.8, \"exploit_available\": true, \"has_patch\": true}, \"port\": {\"port\": 443, \"protocol\": \"TCP\", \"service\": \"www\"}, \"scan\": {\"completed_at\": \"2024-05-16T03:14:22.000Z\", \"uuid\": \"f1e2d3c4-b5a6-4978-8a9b-0c1d2e3f4a5b\"}, \"severity\": \"critical\", \"severity_id\": 4, \"state\": \"OPEN\", \"first_found\": \"2024-05-02T03:11:09.000Z\", \"last_found\": \"2024-05-16T03:14:22.000Z\"}",
+  "wantFields": {
+   "parserUsed": "tenable-cloud",
+   "level": "error",
+   "hostname": "web-01",
+   "category": "vulnerability",
+   "destinationIp": "10.20.4.7",
+   "port": 443
+  }
+ },
+ {
+  "label": "wiz: toxic-combination issue",
+  "line": "{\"id\": \"7f3c9a52-1d44-4a0e-9b1a-0d5e2c7f8a91\", \"sourceRule\": {\"__typename\": \"Control\", \"id\": \"wc-id-1335\", \"name\": \"Publicly exposed VM with a critical vulnerability and high Kubernetes privileges\"}, \"createdAt\": \"2024-05-16T09:41:02.512Z\", \"updatedAt\": \"2024-05-16T09:41:02.512Z\", \"status\": \"OPEN\", \"severity\": \"CRITICAL\", \"type\": \"TOXIC_COMBINATION\", \"entitySnapshot\": {\"id\": \"1b0f9d1e-3c8e-5a7b-9d2f-4c6a8e0b2d4f\", \"type\": \"VIRTUAL_MACHINE\", \"nativeType\": \"ec2#instance\", \"name\": \"web-01\", \"cloudPlatform\": \"AWS\", \"subscriptionExternalId\": \"123456789012\", \"subscriptionName\": \"prod\", \"region\": \"us-east-1\", \"providerId\": \"arn:aws:ec2:us-east-1:123456789012:instance/i-0abc123def4567890\"}, \"projects\": [{\"id\": \"p1\", \"name\": \"Storefront\", \"slug\": \"storefront\"}]}",
+  "wantFields": {
+   "parserUsed": "parseWizJson",
+   "action": "TOXIC_COMBINATION",
+   "level": "error",
+   "category": "vulnerability"
+  }
+ },
+ {
+  "label": "prisma cloud: config policy alert notification",
+  "line": "{\"alertId\": \"P-482133\", \"accountId\": \"123456789012\", \"accountName\": \"prod\", \"policyName\": \"AWS S3 bucket publicly readable\", \"policyId\": \"630d3779-d932-4fbf-9cce-6e8d793c6916\", \"policyType\": \"config\", \"severity\": \"high\", \"resourceName\": \"corp-finance-exports\", \"resourceId\": \"arn:aws:s3:::corp-finance-exports\", \"resourceRegion\": \"AWS Virginia\", \"resourceRegionId\": \"us-east-1\", \"resourceType\": \"S3 Bucket\", \"resourceCloudService\": \"Amazon S3\", \"cloudType\": \"aws\", \"alertStatus\": \"open\", \"alertTs\": 1715853600000, \"firstSeen\": 1715853600000, \"lastSeen\": 1715853600000, \"callbackUrl\": \"https://app.prismacloud.io/alerts/overview?viewId=default#alert.id=P-482133\", \"hasFinding\": false}",
+  "wantFields": {
+   "parserUsed": "parsePrismaExtJson",
+   "level": "warn",
+   "category": "security"
+  }
+ },
+ {
+  "label": "carbon black cloud: alert with DOMAIN\\HOST device name",
+  "line": "{\"org_key\": \"7DESJ9GN\", \"alert_url\": \"defense.conferdeploy.net/alerts?s[c][query_string]=id:6f1173f5-9627-4a11-9e9d-2d2d3c4e5f6a&orgKey=7DESJ9GN\", \"id\": \"6f1173f5-9627-4a11-9e9d-2d2d3c4e5f6a\", \"type\": \"CB_ANALYTICS\", \"backend_timestamp\": \"2024-05-16T10:00:41.221Z\", \"detection_timestamp\": \"2024-05-16T09:59:58.004Z\", \"severity\": 8, \"reason\": \"The application powershell.exe attempted to inject code into lsass.exe\", \"reason_code\": \"T_INJECT_CODE\", \"threat_id\": \"9e0afc389c1acc43b382b1ba590498d2\", \"device_id\": 17482160, \"device_name\": \"CORP\\\\FIN-WS-014\", \"device_os\": \"WINDOWS\", \"device_external_ip\": \"203.0.113.9\", \"device_internal_ip\": \"10.20.4.14\", \"device_username\": \"mreyes@corp.example\", \"device_policy\": \"Standard\", \"process_name\": \"c:\\\\windows\\\\system32\\\\windowspowershell\\\\v1.0\\\\powershell.exe\", \"process_sha256\": \"de96a6e69944335375dc1ac238336066889d9ffc7d73628ef4fe1b1b160ab32c\", \"process_cmdline\": \"powershell.exe -nop -w hidden -enc SQBFAFgA\", \"process_username\": \"CORP\\\\mreyes\", \"parent_name\": \"c:\\\\program files\\\\microsoft office\\\\root\\\\office16\\\\winword.exe\", \"sensor_action\": \"DENY\", \"run_state\": \"RAN\", \"policy_applied\": \"APPLIED\", \"ttps\": [\"INJECT_CODE\", \"MITRE_T1055_PROCESS_INJECT\"], \"workflow\": {\"status\": \"OPEN\"}}",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "carbonblack",
+   "user": "mreyes@corp.example",
+   "action": "block",
+   "level": "error",
+   "hostname": "FIN-WS-014",
+   "category": "edr"
+  }
+ },
+ {
+  "label": "juniper srx: RT_FLOW_SESSION_DENY, structured-data syslog",
+  "line": "<14>1 2024-05-16T10:00:00.123Z srx-edge01 RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636.1.1.1.2.40 source-address=\"10.20.4.14\" source-port=\"51234\" destination-address=\"198.51.100.77\" destination-port=\"23\" connection-tag=\"0\" service-name=\"junos-telnet\" protocol-id=\"6\" icmp-type=\"0\" policy-name=\"deny-all\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" application=\"UNKNOWN\" nested-application=\"UNKNOWN\" username=\"N/A\" roles=\"N/A\" packet-incoming-interface=\"ge-0/0/1.0\" encrypted=\"No\" reason=\"Denied by policy\" session-id-32=\"0\"]",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "juniper",
+   "action": "block",
+   "level": "warn",
+   "hostname": "srx-edge01",
+   "category": "firewall",
+   "destinationIp": "198.51.100.77",
+   "port": 23
+  }
+ },
+ {
+  "label": "juniper srx: RT_FLOW_SESSION_CLOSE, structured-data syslog",
+  "line": "<14>1 2024-05-16T10:00:09.511Z srx-edge01 RT_FLOW - RT_FLOW_SESSION_CLOSE [junos@2636.1.1.1.2.40 reason=\"TCP FIN\" source-address=\"10.20.4.14\" source-port=\"51240\" destination-address=\"93.184.216.34\" destination-port=\"443\" connection-tag=\"0\" service-name=\"junos-https\" nat-source-address=\"203.0.113.9\" nat-source-port=\"20114\" nat-destination-address=\"93.184.216.34\" nat-destination-port=\"443\" nat-connection-tag=\"0\" src-nat-rule-type=\"source rule\" src-nat-rule-name=\"snat-out\" dst-nat-rule-type=\"N/A\" dst-nat-rule-name=\"N/A\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"118204\" packets-from-client=\"14\" bytes-from-client=\"2212\" packets-from-server=\"18\" bytes-from-server=\"19044\" elapsed-time=\"9\" application=\"SSL\" nested-application=\"UNKNOWN\" username=\"mreyes\" roles=\"N/A\" packet-incoming-interface=\"ge-0/0/1.0\" encrypted=\"UNKNOWN\"]",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "juniper",
+   "user": "mreyes",
+   "action": "allow",
+   "level": "info",
+   "hostname": "srx-edge01",
+   "category": "firewall",
+   "destinationIp": "93.184.216.34",
+   "port": 443
+  }
+ },
+ {
+  "label": "cisco ise: failed RADIUS authentication",
+  "line": "<181>May 16 10:00:00 ise01 CISE_Failed_Attempts 0000012345 1 0 2024-05-16 10:00:00.123 +00:00 0000098765 5400 NOTICE Failed-Attempt: Authentication failed, ConfigVersionId=123, Device IP Address=10.20.0.2, Device Port=1645, DestinationIPAddress=10.20.0.10, DestinationPort=1812, RadiusPacketType=AccessRequest, UserName=mreyes, Protocol=Radius, NetworkDeviceName=sw-fin-01, User-Name=mreyes, NAS-IP-Address=10.20.0.2, NAS-Port=50101, Service-Type=Framed, Framed-MTU=1500, Called-Station-ID=00-11-22-33-44-55, Calling-Station-ID=AA-BB-CC-DD-EE-FF, NAS-Port-Type=Ethernet, NAS-Port-Id=GigabitEthernet1/0/1, FailureReason=24408 User authentication against Active Directory failed since user has entered the wrong password, Step=11001, Step=11017, SelectedAccessService=Default Network Access, IdentityGroup=Unknown, ISEPolicySetName=Wired-Dot1x, Response={RadiusPacketType=AccessReject; },",
+  "wantSourceIp": "10.20.0.2",
+  "wantFields": {
+   "parserUsed": "radius",
+   "user": "mreyes",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "ise01",
+   "category": "authentication",
+   "port": 1812
+  }
+ },
+ {
+  "label": "cisco ise: passed RADIUS authentication",
+  "line": "<181>May 16 10:01:12 ise01 CISE_Passed_Authentications 0000012399 1 0 2024-05-16 10:01:12.502 +00:00 0000098811 5200 NOTICE Passed-Authentication: Authentication succeeded, ConfigVersionId=123, Device IP Address=10.20.0.2, DestinationIPAddress=10.20.0.10, DestinationPort=1812, UserName=mreyes, Protocol=Radius, NetworkDeviceName=sw-fin-01, NAS-IP-Address=10.20.0.2, NAS-Port-Id=GigabitEthernet1/0/1, Calling-Station-ID=AA-BB-CC-DD-EE-FF, Framed-IP-Address=10.20.4.14, AuthenticationMethod=MSCHAPV2, SelectedAuthorizationProfiles=PermitAccess, IdentityGroup=Endpoint Identity Groups:Profiled:Workstation, ISEPolicySetName=Wired-Dot1x,",
+  "wantSourceIp": "10.20.0.2",
+  "wantFields": {
+   "parserUsed": "radius",
+   "user": "mreyes",
+   "action": "login_success",
+   "level": "info",
+   "hostname": "ise01",
+   "category": "authentication",
+   "port": 1812
+  }
+ },
+ {
+  "label": "gcp audit log: service account key created",
+  "line": "{\"protoPayload\": {\"@type\": \"type.googleapis.com/google.cloud.audit.AuditLog\", \"status\": {}, \"authenticationInfo\": {\"principalEmail\": \"mreyes@corp.example\"}, \"requestMetadata\": {\"callerIp\": \"203.0.113.9\", \"callerSuppliedUserAgent\": \"google-cloud-sdk gcloud/470.0.0\"}, \"serviceName\": \"iam.googleapis.com\", \"methodName\": \"google.iam.admin.v1.CreateServiceAccountKey\", \"authorizationInfo\": [{\"resource\": \"projects/-/serviceAccounts/104958273645182736455\", \"permission\": \"iam.serviceAccountKeys.create\", \"granted\": true}], \"resourceName\": \"projects/-/serviceAccounts/104958273645182736455\"}, \"insertId\": \"1k2j3h4g5f\", \"resource\": {\"type\": \"service_account\", \"labels\": {\"project_id\": \"corp-prod\", \"email_id\": \"deploy@corp-prod.iam.gserviceaccount.com\"}}, \"timestamp\": \"2024-05-16T10:00:00.123456Z\", \"severity\": \"NOTICE\", \"logName\": \"projects/corp-prod/logs/cloudaudit.googleapis.com%2Factivity\", \"receiveTimestamp\": \"2024-05-16T10:00:00.9Z\"}",
+  "wantSourceIp": "203.0.113.9",
+  "wantFields": {
+   "parserUsed": "gcp",
+   "user": "mreyes@corp.example",
+   "action": "allow",
+   "level": "info",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "gcp audit log: data access denied",
+  "line": "{\"protoPayload\": {\"@type\": \"type.googleapis.com/google.cloud.audit.AuditLog\", \"status\": {\"code\": 7, \"message\": \"Permission 'storage.objects.get' denied on resource\"}, \"authenticationInfo\": {\"principalEmail\": \"svc-report@corp-prod.iam.gserviceaccount.com\"}, \"requestMetadata\": {\"callerIp\": \"198.51.100.77\"}, \"serviceName\": \"storage.googleapis.com\", \"methodName\": \"storage.objects.get\", \"authorizationInfo\": [{\"resource\": \"projects/_/buckets/corp-finance-exports/objects/q1.csv\", \"permission\": \"storage.objects.get\", \"granted\": false}], \"resourceName\": \"projects/_/buckets/corp-finance-exports/objects/q1.csv\"}, \"insertId\": \"zz91\", \"resource\": {\"type\": \"gcs_bucket\", \"labels\": {\"bucket_name\": \"corp-finance-exports\", \"project_id\": \"corp-prod\"}}, \"timestamp\": \"2024-05-16T10:02:11.5Z\", \"severity\": \"ERROR\", \"logName\": \"projects/corp-prod/logs/cloudaudit.googleapis.com%2Fdata_access\"}",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "gcp",
+   "user": "svc-report@corp-prod.iam.gserviceaccount.com",
+   "action": "block",
+   "level": "error",
+   "category": "cloud"
+  }
+ },
+ {
+  "label": "cyberark vault: retrieve password (CEF), addresses in shost/dhost",
+  "line": "CEF:0|Cyber-Ark|Vault|12.2.0000|295|Retrieve password|5|act=Retrieve password suser=mreyes fname=Root\\Operating System-UnixSSH-10.20.4.7-root dvc=10.20.0.3 shost=10.20.4.14 dhost=10.20.4.7 duser=root externalId= app= reason=Emergency change CHG0048213 cs1Label=\"Affected User Name\" cs1= cs2Label=\"Safe Name\" cs2=Linux-Root cs3Label=\"Device Type\" cs3=Operating System cs4Label=\"Database\" cs4= cs5Label=\"Other info\" cs5=10.20.4.14 cn1Label=\"Request Id\" cn1= cn2Label=\"Ticket Id\" cn2=CHG0048213 msg=Emergency change CHG0048213",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "cef",
+   "user": "mreyes",
+   "action": "Retrieve password",
+   "level": "warn",
+   "hostname": "10.20.0.3",
+   "category": "privileged_access",
+   "destinationIp": "10.20.4.7"
+  }
+ },
+ {
+  "label": "cyberark vault: logon failure (CEF)",
+  "line": "CEF:0|Cyber-Ark|Vault|12.2.0000|4|Logon Failure|7|act=Logon Failure suser=svc-backup fname= dvc=10.20.0.3 shost=198.51.100.77 dhost= duser= externalId= app= reason= cs1Label=\"Affected User Name\" cs1= cs2Label=\"Safe Name\" cs2= cs3Label=\"Device Type\" cs3= msg=Failure: PVWA Authentication failure for User svc-backup from station 198.51.100.77",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "cef",
+   "user": "svc-backup",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "10.20.0.3",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "imperva cloud waf: request blocked (CEF)",
+  "line": "CEF:0|Incapsula|SIEMintegration|1|1|Illegal Resource Access|3| fileid=3412341160002518171 sourceServiceName=shop.corp.example siteid=1509732 suid=50005477 requestClientApplication=Mozilla/5.0 (X11; Linux x86_64) deviceFacility=mia cs2=true cs2Label=Javascript Support cs3=true cs3Label=CO Support src=198.51.100.77 caIP=13.13.13.13 ccode=NL cn1=200 in=54 xff=198.51.100.77 cs1=NOT_SUPPORTED cs1Label=Cap Support cs4=c2e72124-0e8a-4dd8-b13b-3da246af3ab2 cs4Label=VID dproc=Browser cs6=Firefox cs6Label=clapp cicode=Amsterdam Customer=CorpShop start=1715853600000 request=shop.corp.example/download requestMethod=GET qstr=p\\=%2fetc%2fpasswd app=HTTPS act=REQ_BLOCKED_SECURITY deviceExternalId=33411452762204224 cpt=443 sip=10.20.4.7 spt=443 filetype=30037,1001, filepermission=2,1, cs9=Block Malicious User,High Risk Resources, cs9Label=Rule name",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "cef",
+   "action": "block",
+   "level": "warn",
+   "category": "waf",
+   "destinationIp": "10.20.4.7",
+   "port": 443
+  }
+ },
+ {
+  "label": "akamai SIEM API: deny with base64 rule fields",
+  "line": "{\"attackData\": {\"clientIP\": \"198.51.100.77\", \"configId\": \"14227\", \"policyId\": \"qik1_26545\", \"ruleActions\": \"ZGVueQ==\", \"ruleData\": \"Li4vLi4vZXRjL3Bhc3N3ZA==\", \"ruleMessages\": \"TG9jYWwgRmlsZSBJbmNsdXNpb24gKExGSSk=\", \"ruleSelectors\": \"QVJHUzpw\", \"ruleTags\": \"T1dBU1BfQ1JTL1dFQl9BVFRBQ0svRklMRV9JTkpFQ1RJT04=\", \"ruleVersions\": \"NA==\", \"rules\": \"OTUwMjAz\"}, \"format\": \"json\", \"geo\": {\"asn\": \"14618\", \"city\": \"AMSTERDAM\", \"continent\": \"EU\", \"country\": \"NL\", \"regionCode\": \"NH\"}, \"httpMessage\": {\"bytes\": \"266\", \"host\": \"shop.corp.example\", \"method\": \"GET\", \"path\": \"/download\", \"port\": \"443\", \"protocol\": \"HTTP/1.1\", \"query\": \"p=../../etc/passwd\", \"requestId\": \"1158db1758e37bfe67b7c09\", \"start\": \"1715853600\", \"status\": \"403\", \"tls\": \"tls1.3\"}, \"type\": \"akamai_siem\", \"version\": \"1.0\"}",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "akamai",
+   "action": "block",
+   "level": "warn",
+   "category": "waf",
+   "port": 443
+  }
+ },
+ {
+  "label": "trellix/fireeye network security: malware callback (CEF)",
+  "line": "CEF:0|FireEye|MPS|9.0.2.923211|MC|malware-callback|9|rt=May 16 2024 10:00:00 UTC src=10.20.4.14 dst=198.51.100.77 dpt=80 spt=51234 smac=00:50:56:a1:b2:c3 dmac=00:1b:17:00:01:30 shost=fin-ws-014 dvchost=nx-edge01 dvc=10.20.0.8 cs1Label=sname cs1=Trojan.Generic.DNS cn1Label=vlan cn1=0 externalId=1182044 cs4Label=link cs4=https://nx-edge01.corp.example/event_stream/events_for_bot?ev_id\\=1182044 proto=tcp act=notified cs6Label=channel cs6=GET /gate.php?id\\=4412 HTTP/1.1::~~Host: cdn-telemetry.example.top::~~ cs5Label=cncHost cs5=cdn-telemetry.example.top request=hxxp://cdn-telemetry.example.top/gate.php",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "cef",
+   "action": "notified",
+   "level": "error",
+   "hostname": "fin-ws-014",
+   "category": "security",
+   "destinationIp": "198.51.100.77",
+   "port": 80
+  }
+ },
+ {
+  "label": "infoblox: named query log",
+  "line": "<30>May 16 10:00:00 ib-dns01 named[21044]: client @0x7f2a4c0f1a10 10.20.4.14#51234 (cdn-telemetry.example.top): query: cdn-telemetry.example.top IN A + (10.20.0.53)",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "dns",
+   "level": "info",
+   "hostname": "ib-dns01",
+   "category": "dns",
+   "port": 51234
+  }
+ },
+ {
+  "label": "infoblox: dhcpd DHCPACK",
+  "line": "<30>May 16 10:00:05 ib-dhcp01 dhcpd[18210]: DHCPACK on 10.20.4.14 to 00:50:56:a1:b2:c3 (FIN-WS-014) via eth1 relay 10.20.4.1 lease-duration 86400 (RENEW) uid 01:00:50:56:a1:b2:c3",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "dhcp",
+   "action": "ack",
+   "level": "info",
+   "hostname": "ib-dhcp01",
+   "category": "dhcp"
+  }
+ },
+ {
+  "label": "symantec proxysg: access log, denied request with query string",
+  "line": "2024-05-16 10:00:00 318 10.20.4.14 mreyes - - DENIED \"Malicious Outbound Data/Botnets\" - 403 TCP_DENIED GET - http cdn-telemetry.example.top 80 /gate.php ?id=4412 php \"Mozilla/5.0 (Windows NT 10.0; Win64; x64)\" 10.20.0.6 1021 244 - \"none\" \"none\"",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "bluecoat-proxysg",
+   "user": "mreyes",
+   "action": "block",
+   "level": "warn",
+   "category": "proxy",
+   "port": 80
+  }
+ },
+ {
+  "label": "snort: fast alert line",
+  "line": "05/16-10:00:00.123456  [**] [1:2010935:3] ET SCAN Suspicious inbound to MSSQL port 1433 [**] [Classification: Potentially Bad Traffic] [Priority: 2] {TCP} 198.51.100.77:51234 -> 10.20.4.7:1433",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "snort",
+   "action": "detect",
+   "level": "warn",
+   "category": "ids",
+   "destinationIp": "10.20.4.7",
+   "port": 1433
+  }
+ },
+ {
+  "label": "trend vision one: workbench alert",
+  "line": "{\"schemaVersion\": \"1.12\", \"id\": \"WB-9002-20240516-00023\", \"investigationStatus\": \"New\", \"workbenchLink\": \"https://portal.xdr.trendmicro.com/index.html#/workbench/alerts/WB-9002-20240516-00023\", \"alertProvider\": \"SAE\", \"modelId\": \"1ebd4f91-4b28-40b4-87f5-8defee4791d8\", \"model\": \"Credential Dumping via Mimikatz\", \"modelType\": \"preset\", \"score\": 64, \"severity\": \"high\", \"impactScope\": {\"desktopCount\": 1, \"serverCount\": 0, \"accountCount\": 1, \"emailAddressCount\": 0, \"entities\": [{\"entityType\": \"host\", \"entityValue\": {\"guid\": \"35FA11DA-A24E-40CF-8B56-BAF8828CC15E\", \"name\": \"fin-ws-014\", \"ips\": [\"10.20.4.14\"]}, \"entityId\": \"35FA11DA-A24E-40CF-8B56-BAF8828CC15E\", \"relatedEntities\": [\"corp\\\\mreyes\"], \"relatedIndicatorIds\": [1], \"provenance\": [\"Alert\"]}, {\"entityType\": \"account\", \"entityValue\": \"corp\\\\mreyes\", \"entityId\": \"corp\\\\mreyes\", \"relatedEntities\": [\"35FA11DA-A24E-40CF-8B56-BAF8828CC15E\"], \"relatedIndicatorIds\": [1], \"provenance\": [\"Alert\"]}]}, \"createdDateTime\": \"2024-05-16T02:49:30Z\", \"updatedDateTime\": \"2024-05-16T02:49:48Z\", \"description\": \"A user obtained account logon information that can be used to access remote systems via Mimikatz.\", \"matchedRules\": [{\"id\": \"1288958d-3062-4a75-91fc-51b2a25a3d0e\", \"name\": \"Potential Credential Dumping via Mimikatz\", \"matchedFilters\": [{\"id\": \"49d327c4-361f-43f0-b66c-cab433495e42\", \"name\": \"Possible Credential Dumping via Command Line\", \"matchedDateTime\": \"2024-05-16T02:48:01.604Z\", \"mitreTechniqueIds\": [\"T1003.001\"], \"matchedEvents\": [{\"uuid\": \"e168a6e5-27b1-462b-ad3e-5146df4e6aa3\", \"matchedDateTime\": \"2024-05-16T02:48:01.604Z\", \"type\": \"TELEMETRY_PROCESS\"}]}]}], \"indicators\": [{\"id\": 1, \"type\": \"command_line\", \"field\": \"processCmd\", \"value\": \"mimikatz.exe sekurlsa::logonpasswords exit\", \"relatedEntities\": [\"35FA11DA-A24E-40CF-8B56-BAF8828CC15E\"], \"filterIds\": [\"49d327c4-361f-43f0-b66c-cab433495e42\"], \"provenance\": [\"Alert\"]}]}",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "trend-vision-one",
+   "user": "mreyes",
+   "level": "error",
+   "hostname": "fin-ws-014",
+   "category": "edr"
+  }
+ },
+ {
+  "label": "cisco secure endpoint: threat detected event",
+  "line": "{\"id\": 6455442249407791000, \"timestamp\": 1715853600, \"timestamp_nanoseconds\": 98000000, \"date\": \"2024-05-16T10:00:00+00:00\", \"event_type\": \"Threat Detected\", \"event_type_id\": 1090519054, \"detection\": \"W32.Eicar.TestFile\", \"detection_id\": \"6455442249407791109\", \"connector_guid\": \"af73d9d5-ddc5-4c93-9c6d-d5e6b5c5eb01\", \"group_guids\": [\"b077d6bc-bbdf-42f7-8838-a06053fbd98a\"], \"severity\": \"Medium\", \"computer\": {\"connector_guid\": \"af73d9d5-ddc5-4c93-9c6d-d5e6b5c5eb01\", \"hostname\": \"fin-ws-014.corp.example\", \"external_ip\": \"203.0.113.9\", \"user\": \"mreyes@CORP\", \"active\": true, \"network_addresses\": [{\"ip\": \"10.20.4.14\", \"mac\": \"00:50:56:a1:b2:c3\"}], \"links\": {\"computer\": \"https://api.amp.cisco.com/v1/computers/af73d9d5-ddc5-4c93-9c6d-d5e6b5c5eb01\"}}, \"file\": {\"disposition\": \"Malicious\", \"file_name\": \"eicar.com\", \"file_path\": \"\\\\\\\\?\\\\C:\\\\Users\\\\mreyes\\\\Downloads\\\\eicar.com\", \"identity\": {\"sha256\": \"275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f\", \"sha1\": \"3395856ce81f2b7382dee72602f798b642f14140\", \"md5\": \"44d88612fea8a8f36de82e1278abb02f\"}, \"parent\": {\"process_id\": 3136, \"disposition\": \"Clean\", \"file_name\": \"explorer.exe\", \"identity\": {\"sha256\": \"6a671b92a69755de6fd063fcbe4ba926d83b49f78c42dbaeed8cdb6bbc57576a\"}}}}",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "cisco-amp",
+   "user": "mreyes",
+   "action": "detect",
+   "level": "error",
+   "hostname": "fin-ws-014.corp.example",
+   "category": "malware"
+  }
+ },
+ {
+  "label": "juniper srx: IDP_ATTACK_LOG_EVENT, structured-data syslog",
+  "line": "<165>1 2024-05-16T10:02:00.000Z srx-edge01 RT_IDS - IDP_ATTACK_LOG_EVENT [junos@2636.1.1.1.2.40 epoch-time=\"1715853720\" message-type=\"SIG\" source-address=\"198.51.100.77\" source-port=\"51234\" destination-address=\"10.20.4.7\" destination-port=\"80\" protocol-name=\"TCP\" service-name=\"SERVICE_IDP\" application-name=\"HTTP\" rule-name=\"1\" rulebase-name=\"IPS\" policy-name=\"Recommended\" export-id=\"1\" repeat-count=\"0\" action=\"DROP\" threat-severity=\"HIGH\" attack-name=\"HTTP:SQL:INJ:GENERIC\" nat-source-address=\"0.0.0.0\" nat-source-port=\"0\" nat-destination-address=\"0.0.0.0\" nat-destination-port=\"0\" elapsed-time=\"0\" inbound-bytes=\"0\" outbound-bytes=\"0\" inbound-packets=\"0\" outbound-packets=\"0\" source-zone-name=\"untrust\" source-interface-name=\"ge-0/0/0.0\" destination-zone-name=\"dmz\" destination-interface-name=\"ge-0/0/2.0\" packet-log-id=\"0\" alert=\"no\" username=\"N/A\" roles=\"N/A\" message=\"-\"]",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "juniper",
+   "action": "block",
+   "level": "warn",
+   "hostname": "srx-edge01",
+   "category": "ids",
+   "destinationIp": "10.20.4.7",
+   "port": 80
+  }
+ },
+ {
+  "label": "juniper srx: WEBFILTER_URL_BLOCKED, structured-data syslog",
+  "line": "<12>1 2024-05-16T10:03:00.000Z srx-edge01 RT_UTM - WEBFILTER_URL_BLOCKED [junos@2636.1.1.1.2.40 source-address=\"10.20.4.14\" source-port=\"51300\" destination-address=\"198.51.100.77\" destination-port=\"80\" category=\"Enhanced_Malicious_Web_Sites\" reason=\"BY_PRE_DEFINED\" profile=\"junos-wf-enhanced-default\" url=\"cdn-telemetry.example.top\" obj=\"/gate.php\" username=\"mreyes\" roles=\"N/A\"]",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "juniper",
+   "user": "mreyes",
+   "action": "block",
+   "level": "warn",
+   "hostname": "srx-edge01",
+   "category": "web_filtering",
+   "destinationIp": "198.51.100.77",
+   "port": 80
+  }
+ },
+ {
+  "label": "fortigate: forward traffic denied",
+  "line": "date=2024-05-16 time=10:00:00 devname=\"FGT60F-EDGE\" devid=\"FGT60FTK20012345\" eventtime=1715853600123456789 tz=\"+0000\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" vd=\"root\" srcip=10.20.4.14 srcport=51234 srcintf=\"internal\" srcintfrole=\"lan\" dstip=198.51.100.77 dstport=6667 dstintf=\"wan1\" dstintfrole=\"wan\" srccountry=\"Reserved\" dstcountry=\"Netherlands\" sessionid=118204 proto=6 action=\"deny\" policyid=0 policytype=\"policy\" service=\"IRC\" trandisp=\"noop\" duration=0 sentbyte=0 rcvdbyte=0 sentpkt=0 rcvdpkt=0 appcat=\"unscanned\" crscore=30 craction=131072 crlevel=\"high\" user=\"mreyes\"",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "fortinet-fortigate",
+   "user": "mreyes",
+   "action": "block",
+   "level": "warn",
+   "hostname": "FGT60F-EDGE",
+   "category": "firewall",
+   "destinationIp": "198.51.100.77",
+   "port": 6667
+  }
+ },
+ {
+  "label": "fortigate: IPS signature dropped",
+  "line": "date=2024-05-16 time=10:00:00 devname=\"FGT60F-EDGE\" devid=\"FGT60FTK20012345\" eventtime=1715853600123456789 tz=\"+0000\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" level=\"alert\" vd=\"root\" severity=\"high\" srcip=198.51.100.77 srccountry=\"Netherlands\" dstip=10.20.4.7 srcintf=\"wan1\" srcintfrole=\"wan\" dstintf=\"dmz\" dstintfrole=\"dmz\" sessionid=991 action=\"dropped\" proto=6 service=\"HTTP\" policyid=12 attack=\"Apache.HTTP.Server.cgi-bin.Path.Traversal\" srcport=51234 dstport=80 hostname=\"shop.corp.example\" url=\"/cgi-bin/.%2e/.%2e/bin/sh\" direction=\"outgoing\" attackid=50825 profile=\"default\" ref=\"http://www.fortinet.com/ids/VID50825\" incidentserialno=1182044 msg=\"applications3: Apache.HTTP.Server.cgi-bin.Path.Traversal,\" crscore=30 craction=8192 crlevel=\"high\"",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "fortinet-fortigate",
+   "action": "block",
+   "level": "error",
+   "hostname": "FGT60F-EDGE",
+   "category": "ids",
+   "destinationIp": "10.20.4.7",
+   "port": 80
+  }
+ },
+ {
+  "label": "fortigate: antivirus blocked download",
+  "line": "date=2024-05-16 time=10:00:00 devname=\"FGT60F-EDGE\" devid=\"FGT60FTK20012345\" eventtime=1715853600123456789 tz=\"+0000\" logid=\"0211008192\" type=\"utm\" subtype=\"virus\" eventtype=\"infected\" level=\"warning\" vd=\"root\" policyid=1 msg=\"File is infected.\" action=\"blocked\" service=\"HTTP\" sessionid=3344 srcip=10.20.4.14 dstip=198.51.100.77 srcport=51300 dstport=80 srcintf=\"internal\" srcintfrole=\"lan\" dstintf=\"wan1\" dstintfrole=\"wan\" proto=6 direction=\"incoming\" filename=\"eicar.com\" quarskip=\"File-was-not-quarantined.\" virus=\"EICAR_TEST_FILE\" dtype=\"Virus\" ref=\"http://www.fortinet.com/ve?vn=EICAR_TEST_FILE\" virusid=2172 url=\"http://cdn-telemetry.example.top/eicar.com\" profile=\"default\" user=\"mreyes\" agent=\"Mozilla/5.0\" analyticscksum=\"275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f\" analyticssubmit=\"false\" crscore=50 craction=2 crlevel=\"critical\"",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "fortinet-fortigate",
+   "user": "mreyes",
+   "action": "block",
+   "level": "warn",
+   "hostname": "FGT60F-EDGE",
+   "category": "malware",
+   "destinationIp": "198.51.100.77",
+   "port": 80
+  }
+ },
+ {
+  "label": "fortigate: SSL VPN login fail",
+  "line": "date=2024-05-16 time=10:00:00 devname=\"FGT60F-EDGE\" devid=\"FGT60FTK20012345\" eventtime=1715853600123456789 tz=\"+0000\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" vd=\"root\" logdesc=\"SSL VPN login fail\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" tunnelid=0 remip=198.51.100.77 user=\"mreyes\" group=\"N/A\" dst_host=\"N/A\" reason=\"sslvpn_login_permission_denied\" msg=\"SSL user failed to logged in\"",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "fortinet-fortigate",
+   "user": "mreyes",
+   "action": "ssl-login-fail",
+   "level": "error",
+   "hostname": "FGT60F-EDGE",
+   "category": "vpn"
+  }
+ },
+ {
+  "label": "fortigate: web filter blocked category",
+  "line": "date=2024-05-16 time=10:00:00 devname=\"FGT60F-EDGE\" devid=\"FGT60FTK20012345\" eventtime=1715853600123456789 tz=\"+0000\" logid=\"0316013056\" type=\"utm\" subtype=\"webfilter\" eventtype=\"ftgd_blk\" level=\"warning\" vd=\"root\" policyid=1 sessionid=3390 srcip=10.20.4.14 srcport=51310 srcintf=\"internal\" srcintfrole=\"lan\" dstip=198.51.100.77 dstport=443 dstintf=\"wan1\" dstintfrole=\"wan\" proto=6 service=\"HTTPS\" hostname=\"cdn-telemetry.example.top\" profile=\"default\" action=\"blocked\" reqtype=\"direct\" url=\"https://cdn-telemetry.example.top/\" sentbyte=517 rcvdbyte=0 direction=\"outgoing\" msg=\"URL belongs to a denied category in policy\" method=\"domain\" cat=26 catdesc=\"Malicious Websites\" user=\"mreyes\"",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "fortinet-fortigate",
+   "user": "mreyes",
+   "action": "block",
+   "level": "warn",
+   "hostname": "FGT60F-EDGE",
+   "category": "web_filtering",
+   "destinationIp": "198.51.100.77",
+   "port": 443
+  }
+ },
+ {
+  "label": "crowdstrike falcon data replicator: ProcessRollup2",
+  "line": "{\"event_simpleName\": \"ProcessRollup2\", \"name\": \"ProcessRollup2V19\", \"aid\": \"0a1b2c3d4e5f60718293a4b5c6d7e8f9\", \"aip\": \"203.0.113.9\", \"cid\": \"f0e1d2c3b4a5968778695a4b3c2d1e0f\", \"timestamp\": \"1715853600123\", \"event_platform\": \"Win\", \"ConfigBuild\": \"1007.3.0017605.1\", \"CommandLine\": \"powershell.exe -nop -w hidden -enc SQBFAFgA\", \"ImageFileName\": \"\\\\Device\\\\HarddiskVolume3\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\", \"SHA256HashData\": \"de96a6e69944335375dc1ac238336066889d9ffc7d73628ef4fe1b1b160ab32c\", \"MD5HashData\": \"7353f60b1739074eb17c5f4dddefe239\", \"ParentBaseFileName\": \"winword.exe\", \"UserName\": \"mreyes\", \"UserSid\": \"S-1-5-21-1111111111-2222222222-3333333333-1104\", \"TargetProcessId\": \"98711234567\", \"ParentProcessId\": \"98711230001\", \"RawProcessId\": \"4412\", \"IntegrityLevel\": \"8192\", \"ProcessStartTime\": \"1715853600.101\"}",
+  "wantFields": {
+   "parserUsed": "crowdstrike-fdr",
+   "user": "mreyes",
+   "level": "info",
+   "category": "process"
+  }
+ },
+ {
+  "label": "crowdstrike falcon data replicator: NetworkConnectIP4",
+  "line": "{\"event_simpleName\": \"NetworkConnectIP4\", \"name\": \"NetworkConnectIP4V5\", \"aid\": \"0a1b2c3d4e5f60718293a4b5c6d7e8f9\", \"aip\": \"203.0.113.9\", \"cid\": \"f0e1d2c3b4a5968778695a4b3c2d1e0f\", \"timestamp\": \"1715853601456\", \"event_platform\": \"Win\", \"ContextProcessId\": \"98711234567\", \"ContextTimeStamp\": \"1715853601.300\", \"LocalAddressIP4\": \"10.20.4.14\", \"LocalPort\": \"51400\", \"RemoteAddressIP4\": \"198.51.100.77\", \"RemotePort\": \"443\", \"Protocol\": \"6\", \"ConnectionDirection\": \"0\"}",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "crowdstrike-fdr",
+   "level": "info",
+   "category": "network",
+   "destinationIp": "198.51.100.77",
+   "port": 443
+  }
+ },
+ {
+  "label": "crowdstrike falcon data replicator: DnsRequest",
+  "line": "{\"event_simpleName\": \"DnsRequest\", \"name\": \"DnsRequestV4\", \"aid\": \"0a1b2c3d4e5f60718293a4b5c6d7e8f9\", \"aip\": \"203.0.113.9\", \"cid\": \"f0e1d2c3b4a5968778695a4b3c2d1e0f\", \"timestamp\": \"1715853601200\", \"event_platform\": \"Win\", \"ContextProcessId\": \"98711234567\", \"DomainName\": \"cdn-telemetry.example.top\", \"RequestType\": \"1\", \"IP4Records\": \"198.51.100.77;\"}",
+  "wantFields": {
+   "parserUsed": "crowdstrike-fdr",
+   "level": "info",
+   "category": "dns"
+  }
+ },
+ {
+  "label": "crowdstrike falcon data replicator: UserLogon over RDP",
+  "line": "{\"event_simpleName\": \"UserLogon\", \"name\": \"UserLogonV9\", \"aid\": \"0a1b2c3d4e5f60718293a4b5c6d7e8f9\", \"aip\": \"203.0.113.9\", \"cid\": \"f0e1d2c3b4a5968778695a4b3c2d1e0f\", \"timestamp\": \"1715853500000\", \"event_platform\": \"Win\", \"UserName\": \"mreyes\", \"UserSid\": \"S-1-5-21-1111111111-2222222222-3333333333-1104\", \"LogonType\": \"10\", \"LogonDomain\": \"CORP\", \"RemoteAddressIP4\": \"198.51.100.77\", \"ClientComputerName\": \"KALI\", \"LogonServer\": \"\\\\\\\\DC01\", \"AuthenticationPackage\": \"Negotiate\", \"LogonTime\": \"1715853500.000\"}",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "crowdstrike-fdr",
+   "user": "mreyes",
+   "action": "login",
+   "level": "info",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "sentinelone: threat from the threats API",
+  "line": "{\"agentDetectionInfo\": {\"agentDomain\": \"CORP\", \"agentIpV4\": \"10.20.4.14\", \"agentLastLoggedInUserName\": \"mreyes\", \"agentOsName\": \"Windows 10 Pro\", \"agentVersion\": \"23.3.3.264\", \"externalIp\": \"203.0.113.9\", \"siteName\": \"HQ\"}, \"agentRealtimeInfo\": {\"agentComputerName\": \"FIN-WS-014\", \"agentId\": \"1611302984331528123\", \"agentInfected\": false, \"agentNetworkStatus\": \"connected\", \"agentOsType\": \"windows\"}, \"id\": \"1900000000000000001\", \"indicators\": [{\"category\": \"Exploitation\", \"description\": \"Document behaves abnormally\", \"tactics\": [{\"name\": \"Execution\", \"techniques\": [{\"name\": \"T1204.002\"}]}]}], \"threatInfo\": {\"analystVerdict\": \"undefined\", \"classification\": \"Malware\", \"confidenceLevel\": \"malicious\", \"createdAt\": \"2024-05-16T10:00:00.123456Z\", \"detectionType\": \"dynamic\", \"filePath\": \"\\\\Device\\\\HarddiskVolume3\\\\Users\\\\mreyes\\\\Downloads\\\\invoice_viewer.exe\", \"incidentStatus\": \"unresolved\", \"initiatedBy\": \"agent_policy\", \"mitigationStatus\": \"mitigated\", \"originatorProcess\": \"explorer.exe\", \"processUser\": \"CORP\\\\mreyes\", \"sha1\": \"3395856ce81f2b7382dee72602f798b642f14140\", \"sha256\": \"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\", \"storyline\": \"A1B2C3D4E5F60718\", \"threatId\": \"1900000000000000001\", \"threatName\": \"invoice_viewer.exe\"}}",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "sentinelone",
+   "user": "mreyes",
+   "action": "quarantine",
+   "level": "error",
+   "hostname": "FIN-WS-014",
+   "category": "edr"
+  }
+ },
+ {
+  "label": "cisco ios: SEC_LOGIN-4-LOGIN_FAILED",
+  "line": "<189>1234: May 16 10:00:00.123 UTC: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 198.51.100.77] [localport: 22] [Reason: Login Authentication Failed] at 10:00:00 UTC Thu May 16 2024",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "cisco",
+   "user": "admin",
+   "action": "login_failed",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "cisco ios: SYS-5-CONFIG_I",
+  "line": "<189>1240: rtr-core01: May 16 10:05:00.501 UTC: %SYS-5-CONFIG_I: Configured from console by netops on vty0 (10.20.4.14)",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "cisco",
+   "user": "netops",
+   "action": "config_change",
+   "level": "warn",
+   "category": "audit"
+  }
+ },
+ {
+  "label": "cisco ios: SEC-6-IPACCESSLOGP denied",
+  "line": "<190>1251: May 16 10:06:00.001 UTC: %SEC-6-IPACCESSLOGP: list OUTSIDE-IN denied tcp 198.51.100.77(51234) -> 10.20.4.7(23), 1 packet",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "cisco",
+   "action": "block",
+   "level": "info",
+   "category": "firewall",
+   "destinationIp": "10.20.4.7",
+   "port": 23
+  }
+ },
+ {
+  "label": "meraki mx: flow denied",
+  "line": "<134>1 1715853600.123456789 MX84-HQ flows src=10.20.4.14 dst=198.51.100.77 mac=00:50:56:A1:B2:C3 protocol=tcp sport=51234 dport=6667 pattern: deny all",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "meraki",
+   "action": "block",
+   "level": "info",
+   "hostname": "MX84-HQ",
+   "category": "firewall",
+   "destinationIp": "198.51.100.77",
+   "port": 6667
+  }
+ },
+ {
+  "label": "meraki mx: url request",
+  "line": "<134>1 1715853601.223456789 MX84-HQ urls src=10.20.4.14:51300 dst=198.51.100.77:80 mac=00:50:56:A1:B2:C3 agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64)' request: GET http://cdn-telemetry.example.top/gate.php",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "meraki",
+   "level": "info",
+   "hostname": "MX84-HQ",
+   "category": "proxy",
+   "destinationIp": "198.51.100.77",
+   "port": 80
+  }
+ },
+ {
+  "label": "meraki mx: ids alert",
+  "line": "<134>1 1715853602.323456789 MX84-HQ security_event ids_alerted signature=1:2010935:3 priority=2 timestamp=1715853602.301 dhost=00:50:56:A1:B2:C3 direction=ingress protocol=tcp/1433 src=198.51.100.77:51234 dst=10.20.4.7:1433 message: ET SCAN Suspicious inbound to MSSQL port 1433",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "meraki",
+   "action": "detect",
+   "level": "warn",
+   "hostname": "MX84-HQ",
+   "category": "ids",
+   "destinationIp": "10.20.4.7",
+   "port": 1433
+  }
+ },
+ {
+  "label": "aws application load balancer: access log, WAF 403",
+  "line": "https 2024-05-16T10:00:00.123456Z app/shop/50dc6c495c0c9188 198.51.100.77:51234 10.20.4.7:8080 0.001 0.004 0.000 403 403 211 512 \"GET https://shop.corp.example:443/download?p=../../etc/passwd HTTP/1.1\" \"curl/8.4.0\" ECDHE-RSA-AES128-GCM-SHA256 TLSv1.2 arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/shop/73e2d6bc24d8a067 \"Root=1-66459d20-0a1b2c3d4e5f60718293a4b5\" \"shop.corp.example\" \"arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012\" 0 2024-05-16T10:00:00.118000Z \"waf,forward\" \"-\" \"-\" \"10.20.4.7:8080\" \"403\" \"-\" \"-\"",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "aws-elb",
+   "action": "block",
+   "level": "warn",
+   "category": "web",
+   "destinationIp": "10.20.4.7",
+   "port": 8080
+  }
+ },
+ {
+  "label": "aws s3 server access log: AccessDenied",
+  "line": "79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be corp-finance-exports [16/May/2024:10:00:00 +0000] 198.51.100.77 arn:aws:iam::123456789012:user/svc-report 3E57427F3EXAMPLE REST.GET.OBJECT q1.csv \"GET /corp-finance-exports/q1.csv HTTP/1.1\" 403 AccessDenied 243 - 7 - \"-\" \"aws-cli/2.15.0\" - s9lzHYrFp76ZVxRcpX9+5cjAnEH2ROuNkd2BHfIa6UkFVdtjf5mKR3/eTPFvsiP/XV/VLi31234= SigV4 ECDHE-RSA-AES128-GCM-SHA256 AuthHeader corp-finance-exports.s3.us-east-1.amazonaws.com TLSv1.2 - -",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "s3-access",
+   "user": "svc-report",
+   "level": "warn",
+   "category": "cloud"
+  }
+ },
+ {
+  "label": "aws route 53 resolver: query blocked by DNS firewall",
+  "line": "{\"version\": \"1.100000\", \"account_id\": \"123456789012\", \"region\": \"us-east-1\", \"vpc_id\": \"vpc-0a1b2c3d4e5f60718\", \"query_timestamp\": \"2024-05-16T10:00:00Z\", \"query_name\": \"cdn-telemetry.example.top.\", \"query_type\": \"A\", \"query_class\": \"IN\", \"rcode\": \"NOERROR\", \"answers\": [{\"Rdata\": \"198.51.100.77\", \"Type\": \"A\", \"Class\": \"IN\"}], \"srcaddr\": \"10.20.4.7\", \"srcport\": \"51234\", \"transport\": \"UDP\", \"srcids\": {\"instance\": \"i-0abc123def4567890\"}, \"firewall_rule_action\": \"BLOCK\", \"firewall_rule_group_id\": \"rslvr-frg-0123456789abcdef\", \"firewall_domain_list_id\": \"rslvr-fdl-0123456789abcdef\"}",
+  "wantSourceIp": "10.20.4.7",
+  "wantFields": {
+   "parserUsed": "parseAWSRoute53ResolverJson",
+   "action": "block",
+   "level": "warn",
+   "category": "network"
+  }
+ },
+ {
+  "label": "aws security hub: finding delivered through EventBridge",
+  "line": "{\"version\": \"0\", \"id\": \"1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d\", \"detail-type\": \"Security Hub Findings - Imported\", \"source\": \"aws.securityhub\", \"account\": \"123456789012\", \"time\": \"2024-05-16T10:00:05Z\", \"region\": \"us-east-1\", \"resources\": [\"arn:aws:securityhub:us-east-1::product/aws/securityhub/arn:aws:securityhub:us-east-1:123456789012:subscription/cis-aws-foundations-benchmark/v/1.2.0/1.3/finding/a1b2\"], \"detail\": {\"findings\": [{\"SchemaVersion\": \"2018-10-08\", \"Id\": \"arn:aws:securityhub:us-east-1:123456789012:subscription/aws-foundational-security-best-practices/v/1.0.0/S3.8/finding/a1b2c3d4\", \"ProductArn\": \"arn:aws:securityhub:us-east-1::product/aws/securityhub\", \"ProductName\": \"Security Hub\", \"CompanyName\": \"AWS\", \"GeneratorId\": \"aws-foundational-security-best-practices/v/1.0.0/S3.8\", \"AwsAccountId\": \"123456789012\", \"Types\": [\"Software and Configuration Checks/Industry and Regulatory Standards/AWS-Foundational-Security-Best-Practices\"], \"CreatedAt\": \"2024-05-16T10:00:00.000Z\", \"UpdatedAt\": \"2024-05-16T10:00:00.000Z\", \"Severity\": {\"Label\": \"HIGH\", \"Normalized\": 70, \"Original\": \"HIGH\"}, \"Title\": \"S3.8 S3 general purpose buckets should block public access\", \"Description\": \"This control checks whether an Amazon S3 general purpose bucket blocks public access at the bucket level.\", \"Compliance\": {\"Status\": \"FAILED\", \"SecurityControlId\": \"S3.8\"}, \"Workflow\": {\"Status\": \"NEW\"}, \"RecordState\": \"ACTIVE\", \"Resources\": [{\"Type\": \"AwsS3Bucket\", \"Id\": \"arn:aws:s3:::corp-finance-exports\", \"Partition\": \"aws\", \"Region\": \"us-east-1\"}]}]}}",
+  "wantFields": {
+   "parserUsed": "aws-security-hub",
+   "level": "error",
+   "category": "cloud_security"
+  }
+ },
+ {
+  "label": "aws cloudtrail: console login failure",
+  "line": "{\"eventVersion\": \"1.08\", \"userIdentity\": {\"type\": \"IAMUser\", \"principalId\": \"AIDAEXAMPLE\", \"accountId\": \"123456789012\", \"accessKeyId\": \"\", \"userName\": \"mreyes\"}, \"eventTime\": \"2024-05-16T10:00:00Z\", \"eventSource\": \"signin.amazonaws.com\", \"eventName\": \"ConsoleLogin\", \"awsRegion\": \"us-east-1\", \"sourceIPAddress\": \"198.51.100.77\", \"userAgent\": \"Mozilla/5.0 (X11; Linux x86_64)\", \"errorMessage\": \"Failed authentication\", \"requestParameters\": null, \"responseElements\": {\"ConsoleLogin\": \"Failure\"}, \"additionalEventData\": {\"LoginTo\": \"https://console.aws.amazon.com/console/home\", \"MobileVersion\": \"No\", \"MFAUsed\": \"No\"}, \"eventID\": \"a1b2c3d4-0000-1111-2222-333344445555\", \"readOnly\": false, \"eventType\": \"AwsConsoleSignIn\", \"managementEvent\": true, \"recipientAccountId\": \"123456789012\", \"eventCategory\": \"Management\"}",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "cloudtrail",
+   "user": "mreyes",
+   "action": "ConsoleLogin",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "azure activity log: role assignment written, UPN in claims",
+  "line": "{\"time\": \"2024-05-16T10:00:00.1234567Z\", \"resourceId\": \"/SUBSCRIPTIONS/11111111-2222-3333-4444-555555555555/PROVIDERS/MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/A1B2C3D4-0000-1111-2222-333344445555\", \"operationName\": \"MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/WRITE\", \"category\": \"Administrative\", \"resultType\": \"Success\", \"resultSignature\": \"Succeeded.Created\", \"durationMs\": \"312\", \"callerIpAddress\": \"198.51.100.77\", \"correlationId\": \"c0ffee00-0000-1111-2222-333344445555\", \"identity\": {\"authorization\": {\"scope\": \"/subscriptions/11111111-2222-3333-4444-555555555555/providers/Microsoft.Authorization/roleAssignments/a1b2c3d4-0000-1111-2222-333344445555\", \"action\": \"Microsoft.Authorization/roleAssignments/write\", \"evidence\": {\"role\": \"Owner\", \"roleAssignmentScope\": \"/subscriptions/11111111-2222-3333-4444-555555555555\", \"principalId\": \"9f8e7d6c00001111222233334444555a\", \"principalType\": \"User\"}}, \"claims\": {\"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn\": \"mreyes@corp.example\", \"name\": \"Maria Reyes\", \"appid\": \"c44b4083-3bb0-49c1-b47d-974e53cbdf3c\"}}, \"level\": \"Information\", \"properties\": {\"statusCode\": \"Created\", \"serviceRequestId\": \"aa11\", \"eventCategory\": \"Administrative\", \"entity\": \"/subscriptions/11111111-2222-3333-4444-555555555555/providers/Microsoft.Authorization/roleAssignments/a1b2c3d4-0000-1111-2222-333344445555\", \"message\": \"Microsoft.Authorization/roleAssignments/write\", \"hierarchy\": \"11111111-2222-3333-4444-555555555555\"}}",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "azure",
+   "user": "mreyes@corp.example",
+   "action": "MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/WRITE",
+   "level": "info",
+   "hostname": "A1B2C3D4-0000-1111-2222-333344445555",
+   "category": "administrative"
+  }
+ },
+ {
+  "label": "azure firewall: structured network rule deny (AZFWNetworkRule)",
+  "line": "{\"time\": \"2024-05-16T10:00:00.1234567Z\", \"resourceId\": \"/SUBSCRIPTIONS/11111111-2222-3333-4444-555555555555/RESOURCEGROUPS/NET/PROVIDERS/MICROSOFT.NETWORK/AZUREFIREWALLS/AZFW-HUB\", \"category\": \"AZFWNetworkRule\", \"operationName\": \"AZFWNetworkRule\", \"properties\": {\"Protocol\": \"TCP\", \"SourceIp\": \"10.20.4.14\", \"SourcePort\": 51234, \"DestinationIp\": \"198.51.100.77\", \"DestinationPort\": 6667, \"Action\": \"Deny\", \"Policy\": \"hub-policy\", \"RuleCollectionGroup\": \"DefaultNetworkRuleCollectionGroup\", \"RuleCollection\": \"deny-irc\", \"Rule\": \"deny-irc-out\", \"ActionReason\": \"\"}}",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "parseAzureFirewallJson",
+   "action": "block",
+   "level": "warn",
+   "hostname": "AZFW-HUB",
+   "category": "firewall",
+   "destinationIp": "198.51.100.77",
+   "port": 6667
+  }
+ },
+ {
+  "label": "azure key vault: SecretGet",
+  "line": "{\"time\": \"2024-05-16T10:00:00.1234567Z\", \"category\": \"AuditEvent\", \"operationName\": \"SecretGet\", \"resultType\": \"Success\", \"resultSignature\": \"OK\", \"correlationId\": \"aa11bb22\", \"callerIpAddress\": \"198.51.100.77\", \"identity\": {\"claim\": {\"http://schemas.microsoft.com/identity/claims/objectidentifier\": \"9f8e7d6c-0000-1111-2222-333344445555\", \"appid\": \"04b07795-8ddb-461a-bbee-02f9e1bf7b46\", \"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn\": \"mreyes@corp.example\"}}, \"properties\": {\"id\": \"https://kv-prod-finance.vault.azure.net/secrets/db-root-password/0a1b2c3d\", \"clientInfo\": \"azsdk-python-keyvault-secrets/4.8.0\", \"requestUri\": \"https://kv-prod-finance.vault.azure.net/secrets/db-root-password/?api-version=7.4\", \"httpStatusCode\": 200}, \"resourceId\": \"/SUBSCRIPTIONS/11111111-2222-3333-4444-555555555555/RESOURCEGROUPS/SEC/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/KV-PROD-FINANCE\", \"operationVersion\": \"7.4\", \"durationMs\": 21}",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "azure-key-vault-json",
+   "user": "mreyes@corp.example",
+   "action": "SecretGet",
+   "level": "info",
+   "category": "cloud"
+  }
+ },
+ {
+  "label": "f5 big-ip asm: request blocked, attack signature",
+  "line": "<131>May 16 10:00:00 bigip01 ASM:unit_hostname=\"bigip01.corp.example\",management_ip_address=\"10.20.0.4\",http_class_name=\"/Common/shop\",web_application_name=\"/Common/shop\",policy_name=\"/Common/shop\",policy_apply_date=\"2024-05-01 09:00:00\",violations=\"Attack signature detected\",support_id=\"1234567890123456789\",request_status=\"blocked\",response_code=\"0\",ip_client=\"198.51.100.77\",route_domain=\"0\",method=\"GET\",protocol=\"HTTPS\",query_string=\"p=../../etc/passwd\",x_forwarded_for_header_value=\"N/A\",sig_ids=\"200003056\",sig_names=\"Directory Traversal attempt (../)\",date_time=\"2024-05-16 10:00:00\",severity=\"Critical\",attack_type=\"Path Traversal\",geo_location=\"NL\",ip_address_intelligence=\"N/A\",username=\"N/A\",session_id=\"a1b2c3\",src_port=\"51234\",dest_port=\"443\",dest_ip=\"10.20.4.7\",sub_violations=\"\",virus_name=\"N/A\",violation_rating=\"5\",uri=\"/download\",request=\"GET /download?p=../../etc/passwd HTTP/1.1\\r\\nHost: shop.corp.example\\r\\n\\r\\n\"",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "f5",
+   "action": "block",
+   "level": "error",
+   "hostname": "bigip01.corp.example",
+   "category": "waf",
+   "destinationIp": "10.20.4.7",
+   "port": 443
+  }
+ },
+ {
+  "label": "kaspersky security center: malicious object detected (CEF)",
+  "line": "CEF:0|KasperskyLab|SecurityCenter|13.2.0.1511|GNRL_EV_VIRUS_FOUND|Malicious object detected|4|msg=Result: Detected: EICAR-Test-File\\r\\nUser: CORP\\\\mreyes (Active user)\\r\\nObject: C:\\\\Users\\\\mreyes\\\\Downloads\\\\eicar.com rt=1715853600000 dhost=FIN-WS-014 dst=10.20.4.14 cs2=KES cs2Label=ProductName cs3=11.0.0.0 cs3Label=ProductVersion filePath=C:\\\\Users\\\\mreyes\\\\Downloads\\\\eicar.com cs1=EICAR-Test-File cs1Label=VirusName duser=CORP\\\\mreyes",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "cef",
+   "user": "mreyes",
+   "action": "detect",
+   "level": "warn",
+   "hostname": "FIN-WS-014",
+   "category": "malware",
+   "destinationIp": "10.20.4.14"
+  }
+ },
+ {
+  "label": "eset protect: threat event (JSON)",
+  "line": "{\"event_type\": \"Threat_Event\", \"ipv4\": \"10.20.4.14\", \"hostname\": \"fin-ws-014.corp.example\", \"source_uuid\": \"2f9d6a4c-1b7e-4c8a-a3f5-6e7d8c9b0a1f\", \"occured\": \"16-May-2024 10:00:00\", \"severity\": \"Warning\", \"threat_type\": \"Test file\", \"threat_name\": \"Eicar\", \"scanner_id\": \"Real-time file system protection\", \"scan_id\": \"virlog.dat\", \"engine_version\": \"29234 (20240516)\", \"object_type\": \"File\", \"object_uri\": \"file:///C:/Users/mreyes/Downloads/eicar.com\", \"action_taken\": \"Cleaned by deleting\", \"threat_handled\": true, \"need_restart\": false, \"username\": \"CORP\\\\mreyes\", \"processname\": \"C:\\\\Windows\\\\explorer.exe\", \"circumstances\": \"Event occurred on a newly created file.\", \"hash\": \"3395856CE81F2B7382DEE72602F798B642F14140\"}",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "eset",
+   "user": "mreyes",
+   "action": "block",
+   "level": "warn",
+   "hostname": "fin-ws-014.corp.example",
+   "category": "edr"
+  }
+ },
+ {
+  "label": "bitdefender gravityzone: antimalware event from the push service",
+  "line": "{\"module\": \"av\", \"product_installed\": \"BEST\", \"user\": {\"name\": \"mreyes\", \"sid\": \"S-1-5-21-1111111111-2222222222-3333333333-1104\"}, \"companyId\": \"59a14b271da197c6108b4567\", \"computer_name\": \"FIN-WS-014\", \"computer_fqdn\": \"fin-ws-014.corp.example\", \"computer_ip\": \"10.20.4.14\", \"computer_id\": \"59a1604e60369e06733f8abb\", \"malware_type\": \"file\", \"malware_name\": \"EICAR-Test-File (not a virus)\", \"file_path\": \"C:\\\\Users\\\\mreyes\\\\Downloads\\\\eicar.com\", \"hash\": \"275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f\", \"final_status\": \"deleted\", \"timestamp\": \"2024-05-16T10:00:00.000Z\", \"signature_update\": \"2024-05-16T06:00:00.000Z\"}",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "bitdefender",
+   "user": "mreyes",
+   "action": "deleted",
+   "level": "warn",
+   "hostname": "FIN-WS-014",
+   "category": "malware"
+  }
+ },
+ {
+  "label": "delinea secret server: secret viewed (CEF)",
+  "line": "CEF:0|Thycotic Software|Secret Server|11.5.000002|10004|SECRET - VIEW|2|msg=[[SecretServer]] Event: [Secret] Action: [View] By User: mreyes Item name: prod-db-root (Item Id: 1182) Container name: Linux (Container Id: 44)  suid=12 suser=mreyes cs4=Maria Reyes cs4Label=suser Display Name src=10.20.4.14 rt=May 16 2024 10:00:00 fname=prod-db-root fileType=Secret fileId=1182 cs3Label=Folder cs3=Linux",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "cef",
+   "user": "mreyes",
+   "action": "SECRET - VIEW",
+   "level": "info",
+   "category": "privileged_access"
+  }
+ }
+]

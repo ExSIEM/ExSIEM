@@ -4164,7 +4164,8 @@ export function parseBlueCoatProxySG(line: string): NormalizedLog | null {
   const clientIp = elff?.[3] ?? parts.find(p => /^\d+\.\d+\.\d+\.\d+$/.test(p));
   // Rebuild the request from its columns — the query string is where web-attack
   // rules match SQLi / XSS / traversal, and it was never present at all.
-  const uriQuery = elff?.[18] && elff[18] !== "-" ? `?${elff[18]}` : "";
+  // ProxySG writes cs-uri-query WITH its leading "?"; adding one gave "/gate.php??id=1".
+  const uriQuery = elff?.[18] && elff[18] !== "-" ? (elff[18].startsWith("?") ? elff[18] : `?${elff[18]}`) : "";
   const url = elff
     ? `${elff[14] && elff[14] !== "-" ? elff[14] + "://" : ""}${elff[15] ?? ""}${elff[17] ?? ""}${uriQuery}`
     : (line.match(/\s(https?:\/\/\S+)/)?.[1] || line.match(/\s(\S+\.\S+\/\S*)\s/)?.[1]);

@@ -355,9 +355,16 @@ export function parseAWSRoute53ResolverJson(obj: any): NormalizedLog | null {
   return {
     timestamp: obj?.query_timestamp ?? obj?.timestamp ? vendorTime(obj?.query_timestamp ?? obj?.timestamp) : new Date(),
     source: "aws-route53-resolver",
-    level: isSuspicious ? "warn" : "info",
+    // Route 53 Resolver DNS Firewall writes its verdict on the same record:
+    // firewall_rule_action BLOCK or ALERT. It was not read, so a query the
+    // firewall refused looked exactly like one it answered.
+    level: isSuspicious || /^(BLOCK|ALERT)$/i.test(String(obj?.firewall_rule_action ?? "")) ? "warn" : "info",
     category: "network",
-    message: `AWS Route53 DNS: ${queryType ?? "query"} ${queryName} from=${srcAddr} answer=${firstAnswer ?? "?"} vpc=${vpcId ?? "?"}`,
+    action: /^BLOCK$/i.test(String(obj?.firewall_rule_action ?? "")) ? "blocked"
+      : /^ALERT$/i.test(String(obj?.firewall_rule_action ?? "")) ? "alert" : undefined,
+    message: `AWS Route53 DNS: ${queryType ?? "query"} ${queryName} from=${srcAddr} answer=${firstAnswer ?? "?"} vpc=${vpcId ?? "?"}`
+      + (obj?.firewall_rule_action ? ` firewall=${obj.firewall_rule_action}` : "")
+      + (obj?.rcode && obj.rcode !== "NOERROR" ? ` rcode=${obj.rcode}` : ""),
     sourceIp: safeIp(srcAddr),
     // DNS over TCP is the unusual case and a tunnelling signal, so the transport
     // is worth keeping rather than leaving in the raw line. Route53 Resolver

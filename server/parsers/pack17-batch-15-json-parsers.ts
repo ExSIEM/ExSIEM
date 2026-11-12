@@ -1989,9 +1989,17 @@ export function parseCiscoAMP(obj: any): NormalizedLog | null {
                 ? `threat=${obj.threat_name || obj.detection}` : "",
               `on ${obj.computer.hostname}`].filter(Boolean).join(" "),
     sourceIp: safeIp(ampIp),
-    action: isAlert ? "blocked" : "allowed",
+    // "Threat Detected" says the file was seen, not that it was stopped —
+    // "Threat Quarantined" and "…Blocked" are the events that say that. An
+    // event that is not about a threat (a scan, an install) has no verdict.
+    action: /quarantine failure/i.test(obj.event_type) ? "quarantine_failed"
+      : /quarantin|blocked|prevented|removed/i.test(obj.event_type) ? "blocked"
+      : isAlert ? "detected" : undefined,
     hostname: obj.computer.hostname,
-    user: safeUser(obj.user?.username),
+    // Secure Endpoint names the logged-on user under `computer.user`, as
+    // name@DOMAIN.
+    user: safeUser(obj.user?.username
+      ?? (typeof obj.computer.user === "string" ? obj.computer.user.replace(/^([^@\s]+)@[A-Z0-9-]+$/, "$1") : undefined)),
     fields: {
       ...(obj.file?.file_name ? { fileName: String(obj.file.file_name).slice(0, 300) } : {}),
       ...((obj.threat_name || obj.detection)
@@ -2050,7 +2058,10 @@ export function parseCortexXDR(obj: any): NormalizedLog | null {
     sourceIp: safeIp(obj.action_remote_ip)
       ?? safeIp(Array.isArray(obj.host_ip) ? obj.host_ip[0] : obj.host_ip),
     hostname: obj.endpoint_name || obj.host_name,
-    user: safeUser(obj.actor_effective_username || obj.user_name),
+    // The alerts API returns user_name and host_ip as LISTS (`["CORP\\mreyes"]`);
+    // a list is not a user name, so the alert named nobody.
+    user: safeUser(obj.actor_effective_username
+      || (Array.isArray(obj.user_name) ? obj.user_name.find((u: unknown) => typeof u === "string" && u) : obj.user_name)),
     // `alert_category || action` SHORT-CIRCUITS: alert_category is "Malware" on a
     // blocked malware alert, which is truthy, so obj.action ("BLOCKED") was never
     // consulted and the event was not marked blocked. Test BOTH — the verdict is
@@ -3516,7 +3527,12 @@ export function parseBitdefender(obj: any): NormalizedLog | null {
   if (!obj?.computer_name || !obj?.module) return null;
   // 'hd' is GravityZone's short module code for HyperDetect;
   // network-attack-defense is the network attack module.
-  if (!/antimalware|atc|firewall|anti-exploit|patch|encryption|control|network-attack|hyperdetect|^hd$/i.test(obj.module)) return null;
+  // GravityZone's event push service names its modules by short code: `av`
+  // (Antimalware), `avc` (Advanced Threat Control), `fw`, `aph` (Antiphishing),
+  // `dp` (Data Protection), `hd` (HyperDetect), `uc` (User Control). Only the
+  // long names were listed, so the antimalware event — the one every customer
+  // forwards — was left to the generic JSON reader.
+  if (!/antimalware|atc|firewall|anti-exploit|patch|encryption|control|network-attack|hyperdetect|ransomware|sandbox|^(?:hd|av|avc|fw|aph|dp|uc)$/i.test(obj.module)) return null;
   const threat = obj.threat_name || obj.malware_name || obj.detection_name || obj.attack_type || obj.file_path || "";
   const action = obj.final_status || obj.action_taken || obj.action || obj.status || "detected";
   return {
@@ -3537,7 +3553,8 @@ export function parseBitdefender(obj: any): NormalizedLog | null {
               // as the Cisco AMP path segment either way.
               obj.file_path ? `path=${String(obj.file_path).slice(0, 300)}` : "",
               `action=${action}`].filter(Boolean).join(" "),
-    user: safeUser(obj.user_name || obj.user),
+    // The push service sends `user` as an object: {name, sid}.
+    user: safeUser(obj.user_name || (obj.user && typeof obj.user === "object" ? obj.user.name : obj.user)),
     hostname: obj.computer_name,
     // Network Attack Defense records the offending peer in attacker_ip;
     // endpoint modules only know the device's own address.

@@ -1,6 +1,6 @@
 # ExSIEM Supported Log Sources
 
-ExSIEM ships **3,888 parser implementations** (`server/logParsers.ts`) with
+ExSIEM ships **3,890 parser implementations** (`server/logParsers.ts`) with
 auto-detection. Send any log via syslog, HTTP API, or file upload — ExSIEM
 identifies the format and normalizes it automatically. **This document catalogs the
 major vendor families** as a curated, human-readable reference; the table below is a
@@ -82,7 +82,7 @@ paths land in the same parser.
 | 12 | **Cisco IOS/ASA/Firepower** | Syslog | IOS 12.x+, ASA 7.x+, FTD 5.x+ | All `%PRODUCT-SEV-MSGID:` format events. ACL deny, session build/teardown, VPN, IPS | Yes — `%WORD-N-NNNN:` pattern |
 | 13 | **Fortinet FortiGate** | Syslog | FortiOS 5.x–7.6 | traffic, utm, event, anomaly subtypes. Full KV extraction: srcip, dstip, action, user | Yes — `logid=\|devname=` |
 | 14 | **iptables / nftables / UFW** | Syslog, file | All Linux | BLOCK, DROP, ACCEPT, REJECT with SRC, DST, DPT, PROTO extraction | Yes — `SRC=\|DST=\|DPT=\|IN=\|OUT=` |
-| 30 | **Juniper SRX / JUNOS** | Syslog | JUNOS 12.x+, SRX series, MX, EX | RT_FLOW (session create/close/deny), RT_IDS, RT_UTM | Yes — `RT_FLOW\|RT_IDS\|RT_UTM` |
+| 30 | **Juniper SRX / JUNOS** | Syslog | JUNOS 12.x+, SRX series, MX, EX | RT_FLOW (session create/close/deny), RT_IDS, RT_UTM — both the plain form and structured-data syslog (`[junos@2636… source-address="…"]`) | Yes — `RT_FLOW\|RT_IDS\|RT_UTM` |
 | 31 | **SonicWall** | Syslog | SonicOS 5.x+ | Firewall, VPN, anti-virus, IPS events. KV format: src, dst, proto, action | Yes — `id=firewall\|sslvpn` with KV fields |
 | 32 | **pfSense / OPNsense** | Syslog | pfSense 2.x+, OPNsense 19.x+ | filterlog CSV: block, pass, match with full IP/port/protocol | Yes — `filterlog` prefix |
 | 33 | **Sophos UTM/XG** | Syslog | UTM 9.x, XG/XGS 17.x+ | firewall, ips, web, email, authentication events. KV: srcip, dstip, action | Yes — `device=` with `srcip=` fields |
@@ -111,7 +111,7 @@ paths land in the same parser.
 
 | # | Format | Protocol | Versions | Events Parsed | Auto-Detected |
 |---|--------|----------|----------|---------------|---------------|
-| 22 | **CrowdStrike Falcon** | Syslog, LEEF, HTTP | Falcon 5.x+ | DetectionSummaryEvent, severity, ComputerName, UserName, LocalIP | Yes — `metadata.eventType\|DetectName` in JSON |
+| 22 | **CrowdStrike Falcon** | Syslog, LEEF, HTTP | Falcon 5.x+ | DetectionSummaryEvent, severity, ComputerName, UserName, LocalIP; Falcon Data Replicator raw sensor events (ProcessRollup2, NetworkConnectIP4, DnsRequest, UserLogon — keyed by `event_simpleName` + `aid`) | Yes — `metadata.eventType\|DetectName` in JSON |
 | 23 | **Microsoft Defender / 365** | HTTP, Syslog | Defender for Endpoint, M365 | AlertId, Severity, Title, MachineName, MachineIp, UserName | Yes — `AlertId + Severity` in JSON |
 | 37 | **SentinelOne** | HTTP, Syslog | SentinelOne 2.x+ | agentDetectedAt, threatInfo, classification, agentComputerName | Yes — `agentDetectedAt + threatInfo` in JSON |
 | 38 | **Carbon Black** | Syslog, HTTP | CB Response, CB Defense, Cloud | watchlist_id, alert_type, device_name, severity, device_internal_ip | Yes — `watchlist_id + device_name` in JSON |

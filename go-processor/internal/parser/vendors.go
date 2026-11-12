@@ -91,6 +91,7 @@ var (
 	// one the event is about — same rule, same order, as Node.
 	reCiscoDstSlash   = regexp.MustCompile(`(?i)\bdst\s+[\w.-]+:\d{1,3}(?:\.\d{1,3}){3}/(\d{1,5})`)
 	reCiscoPortSlash  = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}/(\d{1,5})`)
+	reCiscoDstParen   = regexp.MustCompile(`->\s*\d{1,3}(?:\.\d{1,3}){3}\((\d{1,5})\)`)
 	reCiscoPortParen  = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}\((\d{1,5})\)`)
 	reCiscoDstPortKV  = regexp.MustCompile(`(?i)\bDstPort:\s*(\d{1,5})`)
 	reCiscoSrcPortKV  = regexp.MustCompile(`(?i)\bSrcPort:\s*(\d{1,5})`)
@@ -238,6 +239,9 @@ func parseCiscoIOS(line string) *ParsedLog {
 		if m := reCiscoDstSlash.FindStringSubmatch(msg); m != nil {
 			p.Port = atoiPort(m[1])
 		} else if m := reCiscoPortSlash.FindStringSubmatch(msg); m != nil {
+			p.Port = atoiPort(m[1])
+		} else if m := reCiscoDstParen.FindStringSubmatch(msg); m != nil {
+			// IOS access-list logging: src(sport) -> dst(dport).
 			p.Port = atoiPort(m[1])
 		} else if m := reCiscoPortParen.FindStringSubmatch(msg); m != nil {
 			p.Port = atoiPort(m[1])

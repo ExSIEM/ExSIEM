@@ -3087,7 +3087,23 @@ export function parsePrismaExtJson(line: string): NormalizedLog | null {
       source: "Prisma Cloud",
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "security",
-      message: _msgOrSummary(obj),
+      // An alert notification names the policy that was violated and the
+      // resource that violated it; say that, not a dump of its keys.
+      message: typeof obj.policyName === "string" && obj.policyName && (obj.resourceName || obj.resourceId)
+        ? (`${obj.policyName} — ${obj.resourceName ?? obj.resourceId}`
+           + (obj.resourceType ? ` (${obj.resourceType})` : "")
+           + (obj.cloudType || obj.accountName ? ` in ${[obj.cloudType, obj.accountName].filter(Boolean).join(" ")}` : "")
+           + (obj.alertStatus ? ` status=${obj.alertStatus}` : "")
+           + (obj.alertId ? ` alert=${obj.alertId}` : "")).slice(0, 600)
+        : _msgOrSummary(obj),
+      fields: obj.policyName && (obj.resourceName || obj.resourceId) ? {
+        ...(obj.alertId ? { alertId: String(obj.alertId).slice(0, 64) } : {}),
+        policyName: String(obj.policyName).slice(0, 300),
+        ...(obj.resourceName ? { resourceName: String(obj.resourceName).slice(0, 300) } : {}),
+        ...(obj.resourceId ? { resourceId: String(obj.resourceId).slice(0, 400) } : {}),
+        ...(obj.accountId ? { cloudAccount: String(obj.accountId).slice(0, 64) } : {}),
+        ...(obj.resourceRegionId ? { region: String(obj.resourceRegionId).slice(0, 64) } : {}),
+      } : undefined,
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       // Strings only — obj.user is an OBJECT in several cloud-alert shapes

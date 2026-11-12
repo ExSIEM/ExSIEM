@@ -3177,17 +3177,35 @@ export function parseWizJson(obj: any): NormalizedLog | null {
   // announcing it is a different product.
   if (typeof severity === "number") return null;
   const issueType = obj.type ?? "";
-  const resourceType = obj.resource?.type ?? "";
-  const resourceId = obj.resource?.id ?? "";
+  // The Issues API puts the affected resource under `entitySnapshot` (type,
+  // name, cloudPlatform, subscriptionExternalId) and the control that raised
+  // the issue under `sourceRule`; only the older `resource` spelling was read,
+  // so a real issue rendered "resource=: cloud=" and never named its control.
+  const snap = obj.entitySnapshot && typeof obj.entitySnapshot === "object" ? obj.entitySnapshot : undefined;
+  const ruleName = typeof obj.sourceRule?.name === "string" ? obj.sourceRule.name
+    : typeof obj.control?.name === "string" ? obj.control.name : "";
+  const resourceType = obj.resource?.type ?? snap?.type ?? "";
+  const resourceId = obj.resource?.id ?? snap?.name ?? snap?.providerId ?? "";
   const status = obj.status ?? "OPEN";
-  const cloud = obj.subscriptionId ?? obj.project?.id ?? "";
+  const cloud = obj.subscriptionId ?? obj.project?.id
+    ?? ([snap?.cloudPlatform, snap?.subscriptionExternalId].filter(Boolean).join(" ") || "");
   const lvl = /CRITICAL/i.test(String(severity)) ? "error" : /HIGH/i.test(String(severity)) ? "warn" : "info";
   return {
     timestamp: obj.createdAt ? vendorTime(obj.createdAt) : new Date(),
     source: "wiz-cloud",
     level: lvl,
     category: "vulnerability",
-    message: `Wiz issue ${id} type=${issueType} severity=${severity} resource=${resourceType}:${resourceId} cloud=${cloud} status=${status}`,
+    message: [`Wiz issue ${id}`, ruleName ? `— ${String(ruleName).slice(0, 240)}` : "",
+      issueType ? `type=${issueType}` : "", `severity=${severity}`,
+      resourceType || resourceId ? `resource=${[resourceType, resourceId].filter(Boolean).join(":")}` : "",
+      cloud ? `cloud=${cloud}` : "", `status=${status}`].filter(Boolean).join(" "),
+    fields: {
+      ...(ruleName ? { ruleName: String(ruleName).slice(0, 300) } : {}),
+      ...(resourceId ? { resourceName: String(resourceId).slice(0, 300) } : {}),
+      ...(resourceType ? { resourceType: String(resourceType).slice(0, 80) } : {}),
+      ...(snap?.subscriptionExternalId ? { cloudAccount: String(snap.subscriptionExternalId).slice(0, 64) } : {}),
+      ...(snap?.region ? { region: String(snap.region).slice(0, 64) } : {}),
+    },
     action: issueType,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseWizJson",

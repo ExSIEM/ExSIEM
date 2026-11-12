@@ -641,7 +641,12 @@ export function parseCarbonBlack(obj: any): NormalizedLog | null {
     // spellings, so the machine a credential dump ran on was dropped — the one
     // field an analyst needs to act on the detection, and the entity a
     // threshold rule groups on.
-    hostname: obj.device_name || obj.computer_name || obj.hostname,
+    // Carbon Black Cloud writes device_name as DOMAIN\\HOST. The domain is not
+    // part of the host's name: every other source calls the machine FIN-WS-014,
+    // and "CORP\\FIN-WS-014" joins with none of them.
+    hostname: typeof obj.device_name === "string" && obj.device_name
+      ? obj.device_name.replace(/^[^\\\/\s]+\\(?=[^\\]+$)/, "")
+      : (obj.computer_name || obj.hostname),
     // sensor_action is the CB Cloud enforcement verdict (TERMINATE / DENY /
     // ALLOW); run_state/threat_cause_vector never carry a verb.
     action: obj.sensor_action?.toLowerCase?.() || obj.sensor_action || obj.workflow?.state,
@@ -2975,16 +2980,27 @@ export function parseMeraki(line: string): NormalizedLog | null {
     : safePort(line.match(/\bdport[=:](\d+)/i)?.[1]);
   const user = line.match(/\buser[=:\s]+(\S+)/i)?.[1];
   const action = line.match(/\btype=(\w+)/i)?.[1]; // e.g. type=8021x_auth
+  // The MX's three everyday record types, as Meraki's syslog reference gives
+  // them: `flows … pattern: <allow|deny> <rule>`, `urls … request: <METHOD> <url>`
+  // and `security_event ids_alerted … [decision=blocked] message: <text>`.
+  const flowPattern = line.match(/\sflows\s.*?\bpattern:\s*(.+)$/)?.[1]?.trim();
+  const flowVerdict = flowPattern ? (/^(?:deny|drop|block)\b/i.test(flowPattern) ? "block" : /^allow\b/i.test(flowPattern) ? "allow" : undefined)
+    : line.match(/\sflows\s+(allow|deny)\b/)?.[1]?.replace("deny", "block");
+  const urlReq = line.match(/\surls\s.*?\brequest:\s*(\w+)\s+(\S+)/);
+  const idsDecision = /\bdecision=blocked\b/.test(line) ? "block" : /\bids_alerted\b|\bids-alerts\b/.test(line) ? "detect" : undefined;
 
   return {
     timestamp: new Date(), source: "meraki",
     // Snort priority 1 is the most severe band the signature set defines.
     level: isIDS ? (/\bpriority=1\b/.test(line) ? "error" : "warn") : "info",
-    category: isIDS ? "ids" : "firewall",
+    category: isIDS ? "ids" : urlReq ? "proxy" : "firewall",
+    ...(urlReq ? { fields: { url: urlReq[2].slice(0, 400), requestMethod: urlReq[1] } } : flowPattern ? { fields: { rule: flowPattern.slice(0, 200) } } : {}),
     // The signature id and the alert text are what an IDS record is FOR, and
     // the message was the whole raw line — timestamp, host and all — so the
     // detection was buried in transport framing.
     message: (() => {
+      if (urlReq) return `${urlReq[1]} ${urlReq[2]}`.slice(0, 600);
+      if (flowPattern) return `flow ${flowVerdict ?? ""} ${srcMatch?.[1] ?? "?"} -> ${dstMatch?.[1] ?? "?"}${dstPort ? `:${dstPort}` : ""} ${proto ?? ""} pattern="${flowPattern}"`.replace(/\s+/g, " ").trim();
       const sig = line.match(/\bsignature=(\S+)/i)?.[1];
       const text = line.match(/\bmessage:\s*(.+)$/i)?.[1];
       return text || sig
@@ -2997,7 +3013,8 @@ export function parseMeraki(line: string): NormalizedLog | null {
     port: safePort(dstPort ?? srcPort),
     protocol: safeProto(proto),
     user: safeUser(user),
-    action: normalizeAction(action) ?? (/[Aa]llow/i.test(line) ? "allow" : /[Dd]eny|[Bb]lock/i.test(line) ? "block" : undefined),
+    action: normalizeAction(action) ?? flowVerdict ?? idsDecision
+      ?? (urlReq ? undefined : /[Aa]llow/i.test(line) ? "allow" : /[Dd]eny|[Bb]lock/i.test(line) ? "block" : undefined),
     rawLine: line, parserUsed: "meraki",
   };
 }
@@ -3287,11 +3304,18 @@ export function parseImperva(obj: any): NormalizedLog | null {
  */
 export function _akamaiB64(v: unknown): string {
   if (typeof v !== "string" || !v) return "";
-  if (!/^[A-Za-z0-9+/=;_-]+$/.test(v)) return v;
+  // The SIEM API URL-encodes the value after joining the per-rule base64
+  // strings with ";" (`YWxlcnQ%3d%3bZGVueQ%3d%3d`). Each part carries its own
+  // padding, so the parts are decoded one at a time: stripping the ";" and
+  // decoding the run stopped at the first "=" and kept only the first rule.
+  if (/%3[bd]/i.test(v)) { try { v = decodeURIComponent(v); } catch { /* keep as sent */ } }
+  const sv = v as string;
+  if (!/^[A-Za-z0-9+/=;_-]+$/.test(sv)) return sv;
   try {
-    const out = Buffer.from(v.replace(/[;_-]/g, ""), "base64").toString("utf8");
-    return /^[\x20-\x7e\s]+$/.test(out) && out.trim() ? out : v;
-  } catch { return v; }
+    const parts = sv.split(";").filter(Boolean).map((p) => Buffer.from(p.replace(/[_-]/g, ""), "base64").toString("utf8"));
+    const out = parts.join(";");
+    return /^[\x20-\x7e\s]+$/.test(out) && out.trim() ? out : sv;
+  } catch { return sv; }
 }
 export function _akamaiRuleText(ad: any): string {
   if (!ad || typeof ad !== "object") return "";
@@ -3342,7 +3366,13 @@ export function parseAkamai(obj: any): NormalizedLog | null {
       const ra = obj.attackData?.ruleActions;
       const list = Array.isArray(ra) ? ra.map((x: any) => String(x)) : ra ? [String(ra)] : [];
       if (list.some(v => /deny|block/i.test(v))) return "deny";
-      if (list.length) return list[0];
+      // Off the wire the SIEM API sends ONE string: each rule's action
+      // base64-encoded and the list joined with ";" — `"ZGVueQ=="` is "deny".
+      // Only the decoded array shape was read, so the verdict column of a
+      // blocked request held the base64 text and no rule keyed on a block saw it.
+      const decoded = typeof ra === "string" ? (_akamaiB64(ra) || ra).split(/[;\n]/).filter(Boolean) : list;
+      if (decoded.some(v => /deny|block/i.test(v))) return "deny";
+      if (decoded.length) return decoded[0];
       return obj.attackData ? "blocked" : "allowed";
     })(),
     rawLine: JSON.stringify(obj), parserUsed: "akamai",
@@ -3845,9 +3875,25 @@ export function parseESET(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.occured || obj.firstseen ? vendorTime(obj.occured || obj.firstseen) : new Date(),
     source: "eset", level: obj.threat_name ? "warn" : "info", category: "edr",
-    message: `${obj.event_type || ""} ${obj.threat_name || ""} on ${obj.hostname || ""}`,
+    // What the product did about it and to which file were dropped: the
+    // record says "Cleaned by deleting" and names the object, and the message
+    // said only that a threat existed.
+    message: [`${obj.event_type || ""} ${obj.threat_name || ""} on ${obj.hostname || ""}`.trim(),
+              typeof obj.object_uri === "string" && obj.object_uri ? `object=${obj.object_uri.slice(0, 300)}` : "",
+              typeof obj.action_taken === "string" && obj.action_taken ? `action=${obj.action_taken}` : "",
+              obj.threat_handled === false ? "NOT HANDLED" : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.ipv4 || obj.source_address), user: safeUser(obj.username || obj.account),
     hostname: obj.hostname,
+    action: typeof obj.action_taken === "string" && obj.action_taken
+      ? (/clean|delet|quarantin|block|terminat/i.test(obj.action_taken) && obj.threat_handled !== false ? "blocked" : obj.action_taken.toLowerCase())
+      : undefined,
+    fields: {
+      ...(obj.threat_name ? { threatName: String(obj.threat_name).slice(0, 200) } : {}),
+      ...(typeof obj.object_uri === "string" && obj.object_uri ? { filePath: obj.object_uri.replace(/^file:\/\/\//, "").slice(0, 400) } : {}),
+      ...(typeof obj.action_taken === "string" && obj.action_taken ? { vendorAction: obj.action_taken.slice(0, 80) } : {}),
+      ...(typeof obj.processname === "string" && obj.processname ? { processName: obj.processname.slice(0, 300) } : {}),
+      ...(typeof obj.hash === "string" && /^[0-9a-f]{40}$/i.test(obj.hash) ? { sha1: obj.hash.toLowerCase() } : {}),
+    },
     rawLine: JSON.stringify(obj), parserUsed: "eset",
   };
 }
@@ -3894,15 +3940,37 @@ export function parseSymantecEP(line: string): NormalizedLog | null {
         if (/low|minor|info/i.test(sev)) return "info" as const;
       }
       return /virus|risk|threat|intrusion|tamper/i.test(line) ? "warn" as const : "info" as const;
-    })(), category: "edr",
+    })(), category: /,Administrator log on (?:failed|succeeded)\b/.test(line) ? "authentication" : "edr",
     message: line, sourceIp: safeIp(extractIPs(line)[0]),
-    user: safeUser(line.match(/User:\s*([^\s,;]+)/i)?.[1] || line.match(/User\s+Name:\s*(\S+)/i)?.[1]),
-    // SEPM syslog names the endpoint "Computer: XYZ".
-    hostname: line.match(/\bComputer:\s*([^\s,;]+)/i)?.[1],
+    fields: (() => {
+      const f: Record<string, string> = {};
+      const put = (k: string, re: RegExp) => { const v = line.match(re)?.[1]?.trim(); if (v) f[k] = v.slice(0, 400); };
+      put("threatName", /\bRisk name:\s*([^,]+)/i);
+      put("filePath", /\bFile path:\s*([^,]+)/i);
+      put("fileHash", /\bApplication hash:\s*([0-9A-Fa-f]{32,64})\b/i);
+      put("detectionSource", /,Source:\s*([^,]+)/);
+      put("requestedAction", /\bRequested action:\s*([^,]+)/i);
+      put("groupName", /\bGroup Name:\s*([^,]+)/i);
+      return Object.keys(f).length ? f : undefined;
+    })(),
+    // SEPM writes its records as comma-separated `Label: value` pairs, so a
+    // value ends at the comma: `User Name: mreyes,Source Computer Name: ` read
+    // with \S+ gave the user "mreyes,Source". The management server's own
+    // admin log names the administrator as `Admin: <name>`.
+    user: safeUser(line.match(/User:\s*([^\s,;]+)/i)?.[1] || line.match(/User\s+Name:\s*([^\s,;]+)/i)?.[1]
+      || line.match(/,Admin:\s*([^\s,;]+)/)?.[1]),
+    // SEPM names the endpoint "Computer: XYZ" in alerts and "Computer name: XYZ"
+    // in the risk log; the syslog header names the management server, which is
+    // not the machine the virus was found on.
+    hostname: line.match(/\bComputer(?:\s+name)?:\s*([^\s,;]+)/i)?.[1],
     // DLP incident syslog carries the enforcement verdict in
     // BlockedStatus=; EP risk logs use "Action:"; IPS alerts phrase the
     // verdict as "attack blocked" / "Traffic has been blocked".
     action: line.match(/\bBlockedStatus[=:]\s*"?(\w+)/i)?.[1]?.toLowerCase()
+      ?? (/,Administrator log on failed\b/.test(line) ? "login_failed"
+        : /,Administrator log on succeeded\b/.test(line) ? "login" : undefined)
+      // The risk log states three actions; "Actual action" is what happened.
+      ?? line.match(/\bActual action:\s*([\w ]+?)(?:[,;]|$)/i)?.[1]?.trim().toLowerCase()
       ?? line.match(/\bAction:\s*([\w ]+?)(?:[,;]|$)/i)?.[1]?.trim().toLowerCase()
       ?? (/\b(?:attack|traffic)\s+(?:has\s+been\s+)?blocked\b/i.test(line) ? "blocked" : undefined),
     rawLine: line, parserUsed: "symantec-ep",
@@ -4118,7 +4186,7 @@ export function parseMimecast(obj: any): NormalizedLog | null {
   };
   const _mcMapped = _mcCode[_mcActRaw.toLowerCase()];
   const _mcVerdict = _mcMapped ?? (_mcActRaw || undefined);
-  const _mcBlocked = _mcMapped === "block";
+  const _mcBlocked = _mcMapped === "block" || /^block/i.test(_mcActRaw);
   // The comment two lines below already says SIEM-feed records use the bare
   // "IP" key — and the same feed capitalises the rest: Sender, Rcpt, Subject,
   // SpamScore. Only the lowerCamel policy-log spellings were read, so a receipt
@@ -4126,7 +4194,7 @@ export function parseMimecast(obj: any): NormalizedLog | null {
   // empty subject asserted as the subject line, and `user` unset on an email
   // security event. The one shape this parser exists to read was the one it
   // could not populate.
-  const _mcFrom = String(obj.senderAddress ?? obj.Sender ?? obj.headerFrom ?? "");
+  const _mcFrom = String(obj.senderAddress ?? obj.Sender ?? obj.sender ?? obj.headerFrom ?? "");
   const _mcTo = String(obj.recipientAddress ?? obj.Rcpt ?? obj.recipient ?? "");
   const _mcSubj = String(obj.subject ?? obj.Subject ?? "");
   const _mcSpamScore = obj.SpamScore ?? obj.spamScore ?? obj.spam_score;
@@ -4173,11 +4241,18 @@ export function parseMimecast(obj: any): NormalizedLog | null {
               _mcSubj ? `subj: "${_mcSubj}"` : "",
               obj.attachmentName || obj.attachments ? `attachment=${obj.attachmentName || obj.attachments}` : "",
               _mcSpamScore ? `spamScore=${_mcSpamScore}` : "",
+              // URL Protect records: the link that was clicked or rewritten,
+              // and why it was judged — the two things the record is about.
+              typeof obj.url === "string" && obj.url ? `url=${obj.url.slice(0, 300)}` : "",
+              typeof obj.reason === "string" && obj.reason ? `reason=${obj.reason.slice(0, 80)}` : "",
               obj.policy ? `policy=${obj.policy}` : ""].filter(Boolean).join(" "),
     // SIEM-feed records use the bare "IP" key for the connecting host and
     // carry the verdict in Act (receipt logs) or Action (policy logs).
-    sourceIp: safeIp(obj.senderIP || obj.sourceIP || obj.IP), user: safeUser(_mcFrom || undefined),
+    sourceIp: safeIp(obj.senderIP || obj.sourceIP || obj.sourceIp || obj.IP), user: safeUser(_mcFrom || undefined),
     fields: {
+      ...(typeof obj.url === "string" && obj.url ? { url: obj.url.slice(0, 400) } : {}),
+      ...(typeof obj.urlCategory === "string" && obj.urlCategory ? { urlCategory: obj.urlCategory.slice(0, 80) } : {}),
+      ...(typeof obj.reason === "string" && obj.reason ? { reason: obj.reason.slice(0, 120) } : {}),
       ...(_mcSubj ? { emailSubject: _mcSubj.slice(0, 300) } : {}),
       ...(_mcTo ? { targetUser: String(_mcTo).slice(0, 64) } : {}),
       ...(_mcSpamScore ? { riskScore: String(_mcSpamScore) } : {}),
@@ -4192,6 +4267,32 @@ export function parseMimecast(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 // 80. Barracuda Email Security (syslog / JSON)
 // ══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Mimecast's SIEM log files (the "Enhanced Logging" download) are not JSON:
+ * each record is one line of `key=value` pairs separated by "|", beginning
+ * `datetime=…|aCode=…|acc=…`. The generic key=value reader split on spaces, so
+ * a URL Protect block came out with the action "Block|" and no sender,
+ * recipient or address. The keys are the ones the JSON form uses, so the line
+ * is turned into that object and read by the same parser.
+ */
+export function readMimecastPipeRecord(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!line.startsWith("datetime=") || !/\|a(?:c)?Code=/.test(line)) return null;
+  const obj: Record<string, string> = {};
+  for (const part of line.split("|")) {
+    const i = part.indexOf("=");
+    if (i <= 0) continue;
+    const k = part.slice(0, i).trim();
+    if (!/^[A-Za-z][\w]{0,40}$/.test(k) || k in obj) continue;
+    obj[k] = part.slice(i + 1).trim();
+  }
+  // "+0100" → "+01:00": the offset as Mimecast writes it is not ISO 8601.
+  if (obj.datetime) obj.datetime = obj.datetime.replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
+  if (obj.Subject) obj.Subject = obj.Subject.replace(/^\\/, "");
+  const parsed = parseMimecast(obj);
+  return parsed ? { ...parsed, rawLine: line } : null;
+}
 
 export function parseBarracuda(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;

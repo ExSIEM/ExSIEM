@@ -7566,7 +7566,9 @@ const covered = new Set<string>();
     ["ASA 611102", "<166>Aug 23 2026 10:30:00 fw-01 : %ASA-6-611102: User authentication failed: IP address: 203.0.113.5, Uname: jdoe", "jdoe"],
   ] as [string, string, string][]) {
     const af: any = parseLogLine(line);
-    ok(af?.action === "fail" || af?.action === "failed",
+    // SEC_LOGIN names the outcome in its mnemonic, so the IOS line says the
+    // specific thing — a failed LOGIN — which is what the brute-force rules count.
+    ok(af?.action === "fail" || af?.action === "failed" || af?.action === "login_failed",
       `3co: a ${label} failure still renders a verdict (got ${af?.action})`);
     ok(af?.user === wantUser && af?.category === "authentication",
       `3co: ${label} keeps the principal (got ${af?.user}/${af?.category})`);

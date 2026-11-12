@@ -18,10 +18,12 @@ func TestCiscoIosAclPortProtoAndDest(t *testing.T) {
 	if p.SourceIP != "203.0.113.7" || p.DestIP != "10.0.0.22" {
 		t.Fatalf("ips: %s -> %s (dest was never extracted before)", p.SourceIP, p.DestIP)
 	}
-	// Node's preference chain: IP/port, IP(port), DstPort:, SrcPort: — first
-	// match on this line is the FIRST IP(port) occurrence, i.e. the src port.
-	if p.Port != 51515 {
-		t.Fatalf("port: %d, want 51515 (Node's first-match IP(port) semantics)", p.Port)
+	// IOS writes src(sport) -> dst(dport). The port column is the DESTINATION
+	// port on every other firewall record, and the first IP(port) on this line
+	// is the source's ephemeral port — which is what both lanes used to file.
+	// Both now prefer the pair after "->"; Node's chain is the reference.
+	if p.Port != 445 {
+		t.Fatalf("port: %d, want 445 (the destination port after ->)", p.Port)
 	}
 	if p.Protocol != "tcp" {
 		t.Fatalf("protocol: %q, want tcp", p.Protocol)

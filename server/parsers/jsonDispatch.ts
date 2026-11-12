@@ -10,6 +10,7 @@
  * the parser corpus (logParsers.ts plus server/parsers/*.ts), so their pins
  * follow the code here.
  */
+import { parseTrendVisionOneWorkbench, parseCrowdStrikeFdr, parseAzureFirewallStructured } from "./vendorForms";
 import {
   NormalizedLog, _ng3Json, _restorePrimitiveCoercion, _str,
 } from "./common";
@@ -298,6 +299,15 @@ export function parseJSON(line: string): NormalizedLog | null {
     // Defender's raw telemetry stream (category AdvancedHunting-<Table>).
     const mdeStream = parseDefenderAdvancedHunting(obj);
     if (mdeStream) return mdeStream;
+    // CrowdStrike FDR raw sensor events (event_simpleName + aid, no host name).
+    const csFdr = parseCrowdStrikeFdr(obj);
+    if (csFdr) return csFdr;
+    // Azure Firewall structured logs (category AZFW…), ahead of the generic Azure reader.
+    const azfwStruct = parseAzureFirewallStructured(obj);
+    if (azfwStruct) return azfwStruct;
+    // Trend Vision One Workbench alert: host, account and command line are nested.
+    const v1wb = parseTrendVisionOneWorkbench(obj);
+    if (v1wb) return v1wb;
     // Nomad's audit device. Nothing in the document names the product.
     const nomadAudit = parseNomadAuditEvent(obj);
     if (nomadAudit) return nomadAudit;
@@ -571,7 +581,8 @@ export function parseJSON(line: string): NormalizedLog | null {
     if (kong) return kong;
 
     // AWS Security Hub — needs SchemaVersion=2018-10-08 + Title
-    const awsSecHub = parseAWSSecurityHub(obj);
+    // …which EventBridge delivers wrapped: {source:"aws.securityhub", detail:{findings:[…]}}.
+    const awsSecHub = parseAWSSecurityHub(obj?.source === "aws.securityhub" && obj.detail?.findings?.[0] && typeof obj.detail.findings[0] === "object" ? obj.detail.findings[0] : obj);
     if (awsSecHub) return awsSecHub;
 
     // GCP Security Command Center — needs category + state + name with "findings"

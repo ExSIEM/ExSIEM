@@ -844,7 +844,7 @@ function azureLevel(rec: Record<string, any>): "error" | "warn" | "info" | "debu
 function azureUser(rec: Record<string, any>): string | undefined {
   const claims = rec.identity?.claims;
   const claimUser = claims && typeof claims === "object"
-    ? (claims.name ?? claims.upn
+    ? (claims.upn ?? (Object.entries(claims).find(([k]) => /\/upn$/i.test(k))?.[1] as string | undefined) ?? claims.name
         ?? (Object.entries(claims).find(([k]) => /\/(?:upn|name|email)$/i.test(k))?.[1] as string | undefined))
     : undefined;
   return firstString(

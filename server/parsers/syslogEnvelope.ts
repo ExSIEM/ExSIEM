@@ -10,7 +10,8 @@
  * #StumpIndustriesLLC;)
  */
 import { type NormalizedLog, _parseRfc3164Utc } from "./common";
-import { parseCheckPoint } from "./pack02-sonicwall";
+import { parseCheckPoint, readMimecastPipeRecord } from "./pack02-sonicwall";
+import { parseJuniper, parseMcAfeeTrellix } from "./pack01-cef";
 import { parseFTP } from "./pack03-apache-tomcat";
 
 /**
@@ -54,16 +55,36 @@ export function _preferEnvelopeTs(specific: NormalizedLog, envTs: Date | string 
  * (`[action:"Drop"; src:"…"; ]`), so the 5424 reader keeps the whole line as
  * its message and there is no inner body to hand to the vendor chain.
  *
+ * Juniper structured-data and ePO XML: see the notes at each test below.
+ *
  * ProFTPD: `proftpd[pid]: <server addr> (<client>[<client addr>]) - …` puts the
  * SERVER's address first, and the auth-daemon hand-off takes the first address
  * on the line as the source — every failed login was attributed to the FTP
  * server itself. Its own parser reads the bracketed client.
  */
 export function _vendorBeforeSyslog(trimmed: string, line: string): { fn: (l: string) => NormalizedLog | null; parsed: NormalizedLog } | null {
+  // Mimecast SIEM log files: "|"-separated key=value, not a syslog line at all.
+  if (trimmed.charCodeAt(0) === 100 /* d */ && trimmed.startsWith("datetime=")) {
+    const parsed = readMimecastPipeRecord(trimmed);
+    return parsed ? { fn: readMimecastPipeRecord, parsed } : null;
+  }
   if (trimmed.charCodeAt(0) !== 60 /* < */) return null;
   if (/^<\d{1,3}>\d\s/.test(trimmed) && /\sCheckPoint\s+\d+\s+-\s+\[\w+:"/.test(trimmed)) {
     const parsed = parseCheckPoint(trimmed);
     if (parsed) return { fn: parseCheckPoint, parsed };
+  }
+  // Juniper structured-data syslog: every value is in the STRUCTURED-DATA
+  // element and MSG is empty, so there is no inner body for the vendor chain.
+  if (/^<\d{1,3}>1\s/.test(trimmed) && /\sRT_[A-Z]+\s+-\s+\w+\s+\[junos@/.test(trimmed)) {
+    const parsed = parseJuniper(trimmed);
+    if (parsed) return { fn: parseJuniper, parsed };
+  }
+  // ePO forwards its events as an XML document after the syslog header. The
+  // document has an <EventID> element, which the Windows event reader took for
+  // a Windows event id and filed an antivirus detection as "Windows Event 1027".
+  if (trimmed.includes("<EPOEvent>")) {
+    const parsed = parseMcAfeeTrellix(trimmed);
+    if (parsed) return { fn: parseMcAfeeTrellix, parsed };
   }
   if (/^<\d{1,3}>\w{3}\s/.test(trimmed) && /\bproftpd(?:\[\d+\])?:\s+\S+\s+\([^\[\s]*\[/.test(trimmed)) {
     const parsed = parseFTP(trimmed);

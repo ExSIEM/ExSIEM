@@ -260,11 +260,14 @@ const read = (line: string) => {
   // 4227 → 4267 with none of the 40 a duplicate, because a total over the
   // corpus grows with the corpus. A ceiling a correct change trips measures the
   // wrong thing (the array-path note above is the same lesson). The 9 that
-  // remain are labels whose column was filled AFTER the label pass ran.
+  // remained were labels the residual harvest lifted straight off the raw line
+  // (`filePath=` on a CEF record) under a key the parser had also lifted; a
+  // final sweep in normalizeParsedLine now applies this same rule to them, so
+  // the count is zero and that is where it stays.
   const droppable = records.reduce((s, r) => s + Object.keys(r.np?.labels ?? {}).filter((k) =>
     !arrayPath(k) && r.p?.fields?.[k] !== undefined && _labelValueAlreadyStored(r.np, k, r.p.fields[k])).length, 0);
-  ok(droppable <= 9,
-    `7: ${droppable} labels duplicate a value their column already holds (ceiling 9 — may only shrink; ${total} label entries in all)`);
+  ok(droppable <= 0,
+    `7: ${droppable} labels duplicate a value their column already holds (ceiling 0 — the harvest sweep in logNormalizer removes them; ${total} label entries in all)`);
   // The value is in the column, the name is query-resolvable, the field is
   // scalar → the label is a duplicate and goes.
   const cef = "CEF:0|McAfee|Endpoint Security|10.7.0|34060|Firewall traffic blocked|5|"

@@ -2,6 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
+import { readJuniperStructuredData, cefListUser, cefIpLiteral, refineCefVendor } from "./vendorForms";
 import {
   NormalizedLog, _MONTH_ABBR, _extractIOCsFromMessage, _hashIocs, _iocUrl, _isJsonDoc, _kvZoneSuffix, _parseRfc3164Utc, _suricataObserved, decodeXmlEntities, extractHashIocs, extractIPs,
   azureText, extractTimestamp, normalizeLevel, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser, unescapeCefValue,
@@ -132,6 +133,7 @@ export function parseCEF(line: string): NormalizedLog | null {
   //   - `dproc` (destination process) is not read either. There is no column
   //     that means "the process acted upon", and filing it as processName would
   //     name the wrong process on exactly the records that carry both.
+  cefListUser(extensions);
   const cefSrcUser = extensions.suser ?? extensions.sourceUserName;
   const cefDstUser = extensions.duser ?? extensions.destinationUserName;
   const cefDetection: Record<string, string | number> = {};
@@ -243,7 +245,7 @@ export function parseCEF(line: string): NormalizedLog | null {
   // upstream is as much a `request=` as an exploit attempt is.
   { const u = _iocUrl(extensions.request); if (u) cefIocs.push(`url:${u}`); }
 
-  return {
+  return refineCefVendor(m[2], m[3], m[5], m[6], extensions, {
     timestamp: extensions.rt ? vendorTime(parseInt(extensions.rt) || extensions.rt) :
                extensions.end ? vendorTime(extensions.end) : new Date(),
     source: `${m[2]}/${m[3]}`,
@@ -307,8 +309,11 @@ export function parseCEF(line: string): NormalizedLog | null {
     // of sourceAddress/destinationAddress (the long-form IP fields), so a CEF event using
     // shost + sourceAddress wrote the hostname into the IP-typed sourceIp and discarded the
     // real IP, breaking IP correlation / GeoIP / IOC-blocklist matching.
-    sourceIp: safeIp(extensions.src || extensions.srcip || extensions.sourceAddress),
-    destinationIp: safeIp(extensions.dst || extensions.dstip || extensions.destinationAddress),
+    // …unless the product wrote an ADDRESS there, which CyberArk does on every
+    // record (`shost=10.20.4.14`): then it is the only source address the event
+    // has, and it is not a host name.
+    sourceIp: safeIp(extensions.src || extensions.srcip || extensions.sourceAddress) ?? safeIp(cefIpLiteral(extensions.shost)),
+    destinationIp: safeIp(extensions.dst || extensions.dstip || extensions.destinationAddress) ?? safeIp(cefIpLiteral(extensions.dhost)),
     // CEF defines a SHORT and a FULL name for most keys, and products emit
     // either — ArcSight's own SDK writes the full form. The two addresses above
     // already accept `sourceAddress`/`destinationAddress`, which is the intent;
@@ -333,10 +338,9 @@ export function parseCEF(line: string): NormalizedLog | null {
     // deliberate choice the comment above records for EDR events — the endpoint
     // is the asset, not the console. Reordering it is a separate decision with
     // its own evidence, so accepting the spec's full names must not change it.
-    hostname: extensions.shost || extensions.sourceHostName
-      || extensions.dhost || extensions.destinationHostName
-      || extensions.dvchost || extensions.deviceHostName
-      || extensions.ahost || extensions.agentHostName,
+    hostname: [extensions.shost, extensions.sourceHostName, extensions.dhost, extensions.destinationHostName,
+      extensions.dvchost, extensions.deviceHostName, extensions.ahost, extensions.agentHostName]
+      .find((h) => h && !cefIpLiteral(h)),
     // `application` means the producing PROGRAM, and this chain held neither
     // thing it was filled with. The dictionary defines `app` as the
     // "application level protocol" — its own examples are HTTP, HTTPS, SSHv2,
@@ -359,7 +363,7 @@ export function parseCEF(line: string): NormalizedLog | null {
     iocs: cefIocs.length ? cefIocs : undefined,
     rawLine: line,
     parserUsed: "cef",
-  };
+  });
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -3075,6 +3079,9 @@ export function parseCiscoSyslog(line: string): NormalizedLog | null {
   // came out as port 51234 and no rule on port 445 could see it.
   const port = safePort(msg.match(/\bdst\s+[\w.-]+:\d{1,3}(?:\.\d{1,3}){3}\/(\d{1,5})/i)?.[1]
     ?? msg.match(/\d{1,3}(?:\.\d{1,3}){3}\/(\d{1,5})/)?.[1]
+    // IOS access-list logging writes `src(sport) -> dst(dport)`; the first
+    // parenthesised number is the SOURCE port.
+    ?? msg.match(/->\s*\d{1,3}(?:\.\d{1,3}){3}\((\d{1,5})\)/)?.[1]
     ?? msg.match(/\d{1,3}(?:\.\d{1,3}){3}\((\d{1,5})\)/)?.[1]
     ?? msg.match(/\bDstPort:\s*(\d{1,5})/i)?.[1]
     ?? msg.match(/\bSrcPort:\s*(\d{1,5})/i)?.[1]);
@@ -3131,6 +3138,15 @@ export function parseCiscoSyslog(line: string): NormalizedLog | null {
     : asaId === "716039" && /Authentication:\s*rejected/i.test(msg) ? "login_failed"
     : undefined;
   const asaVpnAssign = asaId === "722051" ? msg.match(/IPv4 Address\s*<(\d{1,3}(?:\.\d{1,3}){3})>/i)?.[1] : undefined;
+  // IOS: an access-list hit is the SEC facility but it is packet filtering,
+  // SEC_LOGIN states the login outcome in its mnemonic, and CONFIG_I is the
+  // record of someone changing the running configuration.
+  const iosAuth = facility === "SEC_LOGIN" ? (mnemonic === "LOGIN_FAILED" ? "login_failed" : mnemonic === "LOGIN_SUCCESS" ? "login" : undefined) : undefined;
+  const iosConfig = facility === "SYS" && mnemonic === "CONFIG_I";
+  if (facility === "SEC" && /^IPACCESSLOG/.test(mnemonic)) category = "firewall";
+  if (iosConfig) category = "audit";
+  const iosStamp = line.match(/(?:^|[\s:*])([A-Z][a-z]{2}\s+\d{1,2}\s+(?:\d{4}\s+)?\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:\s+(?:UTC|GMT))?:\s+%/)?.[1];
+  const iosTime = iosStamp ? _parseRfc3164Utc(iosStamp) : undefined;
   if (asaAuth) category = "authentication";
   if (asaIsAuthz && /^11300[45]$/.test(asaId)) category = "authorization";
   if (asaId === "722051") category = "vpn";
@@ -3139,7 +3155,7 @@ export function parseCiscoSyslog(line: string): NormalizedLog | null {
     ...(asaAuth ? { fields: { outcome: asaAuth === "login" ? "success" : "failure" } }
       : asaVpnAssign ? { fields: { assignedIp: asaVpnAssign, ...(msg.match(/Group\s*<([^>]+)>/)?.[1] ? { vpnGroup: msg.match(/Group\s*<([^>]+)>/)![1].slice(0, 128) } : {}) } }
       : {}),
-    timestamp: new Date(),
+    timestamp: iosTime && !isNaN(iosTime.getTime()) ? iosTime : new Date(),
     source: `cisco-${facility.toLowerCase()}`,
     // Cisco stamps %ASA-6-611102 ("User authentication failed") at severity 6, so
     // the severity number alone filed a REJECTED CREDENTIAL at level "info" —
@@ -3156,7 +3172,7 @@ export function parseCiscoSyslog(line: string): NormalizedLog | null {
     protocol: safeProto(protocol),
     port: safePort(port),
     user: safeUser(user),
-    action: asaAuth ?? (asaId === "722051" ? "vpn_address_assigned" : action),
+    action: asaAuth ?? iosAuth ?? (iosConfig ? "config_change" : asaId === "722051" ? "vpn_address_assigned" : action),
     rawLine: line,
     parserUsed: "cisco",
   };
@@ -3391,15 +3407,31 @@ export function parseMcAfeeTrellix(line: string): NormalizedLog | null {
   // detection rule and an analyst both key on — a truncated one matches nothing
   // and reads as a different threat. Prefer the full quoted value, and keep the
   // unquoted behaviour unchanged for KV-style records.
+  // ePO's syslog forwarding sends the event as an XML document
+  // (`<EPOEvent><MachineInfo>…<ThreatName>EICAR test file</ThreatName>…`). An
+  // element's value runs to its closing tag; the label-and-value patterns
+  // below stop an unquoted value at the first space, so the element form gave
+  // the threat "EICAR", and they never looked at <MachineName> at all.
+  const _isEpoXml = /<EPOEvent\b/.test(line);
+  const _xml = (tag: string): string | undefined => {
+    if (!_isEpoXml) return undefined;
+    const v = line.match(new RegExp(`<${tag}>([^<]{1,240})</${tag}>`))?.[1]?.trim();
+    return v ? v.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'") : undefined;
+  };
   const _tnMatch = line.match(/(?:ThreatName|threat_name|VirusName|threat)[=:>\s]+(?:"([^"]{1,120})"|'([^']{1,120})'|([^"'<\s;]+))/i);
-  const threatName = _tnMatch?.[1] ?? _tnMatch?.[2] ?? _tnMatch?.[3];
+  const _tnRaw = _xml("ThreatName") ?? _tnMatch?.[1] ?? _tnMatch?.[2] ?? _tnMatch?.[3];
+  // `_` and `none` are what ePO writes in ThreatName for an event that is not
+  // a detection (an update, a policy enforcement).
+  const threatName = _tnRaw && !/^(?:_|none)$/i.test(_tnRaw) ? _tnRaw : undefined;
   const threatSeverity = line.match(/(?:ThreatSeverity|Severity|severity)[=:>\s]+["']?(\w+)/i)?.[1];
   // Only IP-labelled fields, and require a dotted-quad value. The old alternation
   // included GMTTime (a timestamp) and *HostName fields; since String.match takes
   // the leftmost match and ePO XML emits <GMTTime> before <SourceIPV4>, sourceIp
   // captured the event's timestamp (e.g. "2024-01-15T09:30:00") — poisoning
   // IOC-IP matching and correlation, and shadowing the extractIPs() fallback.
-  const sourceIp = line.match(/(?:SourceIPV4|Source IP)[=:>\s]+["']?(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})/i)?.[1];
+  const sourceIp = line.match(/(?:SourceIPV4|Source IP)[=:>\s]+["']?(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})/i)?.[1]
+    // <MachineInfo><IPAddress> is the endpoint that reported the event.
+    ?? _xml("IPAddress");
   // ePO's ENS threat template names the affected endpoint SourceHostName (the
   // host the detection came FROM); only Target* spellings were matched, so an
   // ENS threat event rendered as "… on unknown" with hostname NULL — the one
@@ -3427,9 +3459,9 @@ export function parseMcAfeeTrellix(line: string): NormalizedLog | null {
     const m = line.match(re);
     return m?.[1] ?? m?.[2] ?? m?.[3];
   };
-  const targetHost = _q(/(?:TargetHostName|TargetIPV4|target_host|ComputerName|SourceHostName)[=:>\s]+(?:"([^"]{1,120})"|'([^']{1,120})'|([^"'<\s;]+))/i);
+  const targetHost = _xml("MachineName") ?? _q(/(?:TargetHostName|TargetIPV4|target_host|ComputerName|SourceHostName)[=:>\s]+(?:"([^"]{1,120})"|'([^']{1,120})'|([^"'<\s;]+))/i);
   const targetIp = line.match(/(?:TargetIPV4|TargetIP|dest_ip)[=:>\s]+["']?(\d+\.\d+\.\d+\.\d+)/i)?.[1];
-  const user = _q(/(?:TargetUserName|UserName|user_name|SourceUserName)[=:>\s]+(?:"([^"]{1,120})"|'([^']{1,120})'|([^"'<\s;]+))/i);
+  const user = _xml("TargetUserName") ?? _xml("SourceUserName") ?? _q(/(?:TargetUserName|UserName|user_name|SourceUserName)[=:>\s]+(?:"([^"]{1,120})"|'([^']{1,120})'|([^"'<\s;]+))/i);
   const actionRaw = _q(/(?:ThreatActionTaken|Action|action_taken)[=:>\s]+(?:"([^"]{1,120})"|'([^']{1,120})'|([^"'<\s;]+))/i);
   // ePO's report-only verdicts — "would be blocked", "would be cleaned",
   // "would be deleted" — say in the vendor's own words that ENS was running in
@@ -3439,11 +3471,18 @@ export function parseMcAfeeTrellix(line: string): NormalizedLog | null {
   // to prevent. The vendor's exact words stay in the message; the column that
   // answers "was this stopped?" states nothing, because nothing was stopped.
   const reportOnly = /^would\b/i.test(actionRaw ?? "");
-  const action = reportOnly ? undefined : actionRaw;
+  // ePO sends the action as a resource key, not a word. These are the ones
+  // Endpoint Security's threat events use; a key not listed stays as sent.
+  const _epoAct: Record<string, string | undefined> = {
+    IDS_ALERT_ACT_TAK_DEL: "deleted", IDS_ALERT_ACT_TAK_CLE: "cleaned", IDS_ALERT_ACT_TAK_DEN: "blocked",
+    IDS_ALERT_ACT_TAK_BLO: "blocked", IDS_ALERT_ACT_TAK_QUA: "quarantined", IDS_ALERT_ACT_TAK_NON: undefined,
+  };
+  const action = reportOnly ? undefined
+    : actionRaw && actionRaw in _epoAct ? _epoAct[actionRaw] : actionRaw;
   const eventId = line.match(/(?:EventID|event_id|AutoID)[=:>\s]+["']?(\d+)/i)?.[1];
   const product = _q(/(?:ProductName|AnalyzerName|product_name)[=:>\s]+(?:"([^"]{1,120})"|'([^']{1,120})'|([^"'<\s;]+))/i);
   const threatType = line.match(/(?:ThreatType|threat_type)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
-  const targetFile = _q(/(?:TargetFileName|target_file|FileName)[=:>\s]+(?:"([^"]{1,240})"|'([^']{1,240})'|([^"'<\s;]+))/i);
+  const targetFile = _xml("TargetFileName") ?? _q(/(?:TargetFileName|target_file|FileName)[=:>\s]+(?:"([^"]{1,240})"|'([^']{1,240})'|([^"'<\s;]+))/i);
   const detectMethod = line.match(/(?:AnalyzerDetectionMethod|detection_method)[=:>\s]+["']?([^"'<;]+?)(?=\s+[A-Z][A-Za-z]*\s*[=:>]|["'<]|$)/i)?.[1]?.trim();
   // The capture used to stop at the seconds, so the `Z` on `DetectedUTC="…Z"`
   // was dropped and `new Date("2026-08-24T09:04:58")` — an ISO string with no
@@ -3500,7 +3539,7 @@ export function parseMcAfeeTrellix(line: string): NormalizedLog | null {
     // Carry the rest of the detection: type, the file on disk, and how it was
     // found. Those were dropped, leaving rules with only the threat name.
     message: threatName
-      ? `${threatName}${actionRaw ? ` [${actionRaw}]` : ""} on ${targetHost || targetIp || "unknown"}`
+      ? `${threatName}${(action ?? actionRaw) ? ` [${action ?? actionRaw}]` : ""} on ${targetHost || targetIp || "unknown"}`
         + (threatType ? ` type=${threatType}` : "")
         + (targetFile ? ` file=${targetFile}` : "")
         + (detectMethod ? ` method=${detectMethod}` : "")
@@ -4957,8 +4996,13 @@ export function parseAzureLog(obj: any): NormalizedLog | null {
   // …/claims/upn) — look the principal up by URI suffix, not bare key.
   const claims = obj.identity?.claims;
   const claimUser = claims && typeof claims === "object"
-    ? claims.name ?? claims.upn
-      ?? (Object.entries(claims).find(([k]) => /\/(?:upn|name|email)$/i.test(k))?.[1] as string | undefined)
+    // The UPN before the display name: an Activity Log record carries both
+    // (`name: "Maria Reyes"` beside `…/claims/upn: mreyes@corp.example`), and
+    // "Maria Reyes" joins with no sign-in, audit or endpoint record.
+    ? claims.upn
+      ?? (Object.entries(claims).find(([k]) => /\/upn$/i.test(k))?.[1] as string | undefined)
+      ?? claims.name
+      ?? (Object.entries(claims).find(([k]) => /\/(?:name|email|emailaddress)$/i.test(k))?.[1] as string | undefined)
     : undefined;
 
   // Sign-in diagnostics have a dedicated parser that reads the sign-in semantics
@@ -5882,6 +5926,7 @@ export function parseDatabaseLog(line: string): NormalizedLog | null {
 
 export function parseJuniper(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
+  { const sdForm = readJuniperStructuredData(line); if (sdForm) return sdForm; }
   // RT_FLOW - RT_FLOW_SESSION_DENY 10.0.0.1/12345->192.168.1.1/80
   const rtFlow = line.match(/RT_FLOW[_-](\w+).*?(\d+\.\d+\.\d+\.\d+)\/(\d+)->(\d+\.\d+\.\d+\.\d+)\/(\d+)/);
   if (rtFlow) {

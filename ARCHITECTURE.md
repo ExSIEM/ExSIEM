@@ -15,7 +15,7 @@ ExSIEM is a full-stack open-source SIEM built with TypeScript, React, PostgreSQL
                          └─────────────┬───────────────┘
                                        │
                          ┌─────────────▼───────────────┐
-                         │   3,888 Log Parsers          │
+                         │   3,890 Log Parsers          │
                          │   + Custom Parser Engine     │
                          └─────────────┬───────────────┘
                                        │
@@ -68,7 +68,7 @@ ExSIEM is a full-stack open-source SIEM built with TypeScript, React, PostgreSQL
 
 ## Data Flow: Log to Alert
 
-1. Syslog/HTTP → `parseLogLine()` → 3,888 parsers auto-detect format
+1. Syslog/HTTP → `parseLogLine()` → 3,890 parsers auto-detect format
 2. `batchLogWriter.enqueue()` buffers → `INSERT INTO security_logs`
 3. Flush callback → `realtimePipeline` evaluates correlation rules
 4. Rule match → alert → SOAR trigger → notification → WebSocket push

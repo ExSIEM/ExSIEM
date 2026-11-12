@@ -1338,6 +1338,19 @@ export function normalizeParsedLine(
       }
       if (labels) np.labels = { ...labels, ...(np.labels ?? {}) };
     }
+    // The residual harvest above reads `key=value` straight off the raw line
+    // and runs BEFORE the parser's own fields are compared with the columns, so
+    // a key the parser also lifted (`filePath=` on a CEF record, `url=` on a
+    // Juniper one) was stored twice: once in its column, once as a label under
+    // the same name. Same test as the label pass, applied to what the harvest
+    // left: the name must resolve to the column and the column must hold this
+    // value — otherwise the label is the only copy and it stays.
+    if (np.labels && parsed.fields) {
+      for (const k of Object.keys(np.labels)) {
+        if (parsed.fields[k] !== undefined && _labelValueAlreadyStored(np, k, parsed.fields[k])) delete np.labels[k];
+      }
+      if (Object.keys(np.labels).length === 0) delete np.labels;
+    }
     return Object.keys(np).length > 0 ? np : undefined;
   } catch {
     return undefined; // enrichment is best-effort; never fail ingest over it
