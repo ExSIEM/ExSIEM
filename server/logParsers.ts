@@ -1207,7 +1207,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   }
 
   // 24. F5 BIG-IP
-  if (/\b(ASM|AFM|tmm|ltm|apmd)\b/.test(trimmed) && !trimmed.includes("CEF:")) {
+  if ((/\b(ASM|AFM|tmm|ltm|apmd)\b/.test(trimmed) || /\b0107\d{4}:\d:\s+AUDIT\s+-/.test(trimmed)) && !trimmed.includes("CEF:")) {
     const parsed = parseF5BigIP(trimmed);
     if (parsed) return _memoHit(parseF5BigIP, parsed);
   }

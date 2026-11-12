@@ -1,0 +1,192 @@
+[
+ {
+  "label": "crowdstrike falcon event stream: LSASS dump detection, process killed",
+  "line": "{\"metadata\":{\"customerIDString\":\"0123456789abcdef0123456789abcdef\",\"offset\":14947764,\"eventType\":\"DetectionSummaryEvent\",\"eventCreationTime\":1782990000000,\"version\":\"1.0\"},\"event\":{\"ProcessStartTime\":1782989990,\"ProcessEndTime\":0,\"ProcessId\":38684386611,\"ParentProcessId\":38682494050,\"ComputerName\":\"WIN07\",\"UserName\":\"jdoe\",\"DetectName\":\"Process Terminated\",\"DetectDescription\":\"A process attempted to dump credentials from LSASS memory.\",\"Severity\":4,\"SeverityName\":\"High\",\"FileName\":\"rundll32.exe\",\"FilePath\":\"\\\\Device\\\\HarddiskVolume2\\\\Windows\\\\System32\",\"CommandLine\":\"rundll32.exe C:\\\\Windows\\\\System32\\\\comsvcs.dll, MiniDump 624 C:\\\\temp\\\\l.dmp full\",\"SHA256String\":\"9f914d42706fe215501044acd85a32d58aaef1419d404fddfa5d3b48f66ccd9f\",\"MD5String\":\"ef3179d498793bf4234f708d3be28633\",\"MachineDomain\":\"CORP\",\"FalconHostLink\":\"https://falcon.crowdstrike.com/activity/detections/detail/abc/123\",\"SensorId\":\"1a2b3c4d5e6f47a8b9c0d1e2f3a4b5c6\",\"DetectId\":\"ldt:1a2b3c4d5e6f47a8b9c0d1e2f3a4b5c6:38684386611\",\"LocalIP\":\"10.1.2.33\",\"MACAddress\":\"00-50-56-aa-bb-cc\",\"Tactic\":\"Credential Access\",\"Technique\":\"OS Credential Dumping\",\"Objective\":\"Gain Access\",\"PatternDispositionDescription\":\"Prevention, process killed.\",\"PatternDispositionValue\":16,\"ParentImageFileName\":\"\\\\Device\\\\HarddiskVolume2\\\\Windows\\\\System32\\\\cmd.exe\",\"ParentCommandLine\":\"cmd.exe\"}}",
+  "wantSourceIp": "10.1.2.33",
+  "wantFields": {
+   "parserUsed": "crowdstrike-falcon-json",
+   "user": "jdoe",
+   "action": "block",
+   "level": "error",
+   "hostname": "WIN07",
+   "category": "threat"
+  }
+ },
+ {
+  "label": "intune audit trail: remote wipe of a managed device",
+  "line": "{\"time\":\"2026-07-02T11:00:00.1234567Z\",\"tenantId\":\"0f1e2d3c-aaaa-bbbb-cccc-ddddeeeeffff\",\"category\":\"AuditLogs\",\"operationName\":\"Wipe ManagedDevice\",\"resultType\":\"Success\",\"properties\":{\"ActivityDate\":\"7/2/2026 11:00:00 AM\",\"ActivityResultStatus\":1,\"ActivityType\":0,\"Actor\":{\"ActorType\":1,\"Application\":\"5926fc8e-304e-4f59-8bed-58ca97cc39a4\",\"ApplicationName\":\"Microsoft Intune portal extension\",\"IsDelegatedAdmin\":false,\"Name\":null,\"ObjectId\":\"fe950802-bf07-4f8b-9d20-6a1b2c3d4e5f\",\"PartnerTenantId\":\"00000000-0000-0000-0000-000000000000\",\"UserPermissions\":[\"*\"],\"UPN\":\"helpdesk.tier1@contoso.com\"},\"AdditionalDetails\":\"\",\"AuditEventId\":\"2ca69c9c-1111-2222-3333-444455556666\",\"Category\":3,\"RelationId\":null,\"TargetDisplayNames\":[\"CFO-LAPTOP\"],\"TargetObjectIds\":[\"9a8b7c6d-0000-1111-2222-333344445555\"],\"Targets\":[{\"ModifiedProperties\":[],\"Name\":\"CFO-LAPTOP\"}]}}",
+  "wantFields": {
+   "parserUsed": "microsoft-intune",
+   "user": "helpdesk.tier1@contoso.com",
+   "action": "Wipe ManagedDevice",
+   "level": "warn",
+   "hostname": "CFO-LAPTOP",
+   "category": "mdm"
+  }
+ },
+ {
+  "label": "cisco meraki MX flows: outbound SMB denied",
+  "line": "<134>1 1782990000.123456789 MX84-HQ flows src=10.1.2.33 dst=203.0.113.7 mac=00:50:56:AA:BB:CC protocol=tcp sport=51234 dport=445 pattern: deny all",
+  "wantSourceIp": "10.1.2.33",
+  "wantFields": {
+   "parserUsed": "meraki",
+   "action": "block",
+   "level": "info",
+   "hostname": "MX84-HQ",
+   "category": "firewall",
+   "destinationIp": "203.0.113.7",
+   "port": 445
+  }
+ },
+ {
+  "label": "juniper SRX RT_FLOW_SESSION_DENY: inbound SMB",
+  "line": "<14>Jul  2 11:00:00 srx-edge-01 RT_FLOW: RT_FLOW_SESSION_DENY: session denied 203.0.113.7/51234->10.2.3.4/445 0x0 junos-smb 6(0) default-deny untrust trust UNKNOWN UNKNOWN N/A(N/A) ge-0/0/0.0 No policy reject 9 N/A N/A -1",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "juniper",
+   "action": "block",
+   "level": "warn",
+   "hostname": "srx-edge-01",
+   "category": "firewall",
+   "destinationIp": "10.2.3.4",
+   "port": 445
+  }
+ },
+ {
+  "label": "f5 big-ip audit 01070417: administrator login to the GUI",
+  "line": "<86>Jul  2 11:00:00 bigip1 notice httpd[5123]: 01070417:5: AUDIT - user admin - RAW: httpd(pam_audit): user=admin(admin) partition=[All] level=Administrator tty=(unknown) host=203.0.113.7 attempts=1 start=\"Thu Jul  2 11:00:00 2026\" end=\"Thu Jul  2 11:00:00 2026\".",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "f5",
+   "user": "admin",
+   "action": "login",
+   "level": "info",
+   "hostname": "bigip1",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "citrix adc AAA LOGIN_FAILED with the native header",
+  "line": "<133> 07/02/2026:11:00:00 GMT ns-vpx01 0-PPE-0 : default AAA LOGIN_FAILED 5823341 0 :  User jdoe - Client_ip 203.0.113.7 - Failure_reason \"External authentication server denied access\" - Browser Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "citrix-adc",
+   "user": "jdoe",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "ns-vpx01",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "infoblox / BIND query log",
+  "line": "<30>Jul  2 11:00:00 ib-dns01 named[20341]: client 10.1.2.33#51234 (c2.badsite.example): query: c2.badsite.example IN A + (10.0.0.53)",
+  "wantSourceIp": "10.1.2.33",
+  "wantFields": {
+   "parserUsed": "dns",
+   "level": "info",
+   "hostname": "ib-dns01",
+   "category": "dns",
+   "port": 51234
+  }
+ },
+ {
+  "label": "infoblox / ISC dhcpd DHCPACK",
+  "line": "<30>Jul  2 11:00:00 ib-dhcp01 dhcpd[18112]: DHCPACK on 10.1.2.33 to 00:50:56:aa:bb:cc (WIN07) via eth1 relay 10.1.2.1 lease-duration 86400",
+  "wantSourceIp": "10.1.2.33",
+  "wantFields": {
+   "parserUsed": "dhcp",
+   "action": "ack",
+   "level": "info",
+   "hostname": "ib-dhcp01",
+   "category": "dhcp"
+  }
+ },
+ {
+  "label": "hashicorp vault audit device: secret read",
+  "line": "{\"time\":\"2026-07-02T11:00:00.123456789Z\",\"type\":\"request\",\"auth\":{\"client_token\":\"hmac-sha256:5c9d1f6e2b7a4c3d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5\",\"accessor\":\"hmac-sha256:aa11bb22cc33dd44ee55ff66aa77bb88cc99dd00ee11ff22aa33bb44cc55dd66\",\"display_name\":\"ldap-jdoe\",\"policies\":[\"default\",\"prod-db-read\"],\"token_policies\":[\"default\",\"prod-db-read\"],\"metadata\":{\"username\":\"jdoe\"},\"entity_id\":\"7d2e3f4a-1111-2222-3333-444455556666\",\"token_type\":\"service\"},\"request\":{\"id\":\"c3d4e5f6-1111-2222-3333-444455556666\",\"operation\":\"read\",\"mount_type\":\"kv\",\"client_token\":\"hmac-sha256:5c9d1f6e2b7a4c3d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5\",\"client_token_accessor\":\"hmac-sha256:aa11bb22cc33dd44ee55ff66aa77bb88cc99dd00ee11ff22aa33bb44cc55dd66\",\"namespace\":{\"id\":\"root\"},\"path\":\"secret/data/prod/db\",\"remote_address\":\"203.0.113.7\"}}",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "vault",
+   "user": "jdoe",
+   "action": "read",
+   "level": "info",
+   "category": "iam"
+  }
+ },
+ {
+  "label": "mongodb audit: authenticate failed (result 18)",
+  "line": "{\"atype\":\"authenticate\",\"ts\":{\"$date\":\"2026-07-02T11:00:00.123+00:00\"},\"local\":{\"ip\":\"10.0.0.5\",\"port\":27017},\"remote\":{\"ip\":\"203.0.113.7\",\"port\":51234},\"users\":[{\"user\":\"admin\",\"db\":\"admin\"}],\"roles\":[],\"param\":{\"user\":\"admin\",\"db\":\"admin\",\"mechanism\":\"SCRAM-SHA-256\"},\"result\":18}",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "mongodb",
+   "user": "admin",
+   "action": "block",
+   "level": "warn",
+   "category": "authentication",
+   "port": 51234
+  }
+ },
+ {
+  "label": "mariadb server_audit: FAILED_CONNECT as root",
+  "line": "<14>Jul  2 11:00:00 db01 mysql-server_auditing: 20260702 11:00:00,db01,root,203.0.113.7,4411,0,FAILED_CONNECT,,,1045",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "mysql-audit",
+   "user": "root",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "db01",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "slack audit logs api: user_login",
+  "line": "{\"id\":\"0123a45b-6c7d-8900-e12f-3456789gh0i1\",\"date_create\":1782990000,\"action\":\"user_login\",\"actor\":{\"type\":\"user\",\"user\":{\"id\":\"W123AB456\",\"name\":\"John Doe\",\"email\":\"jdoe@contoso.com\"}},\"entity\":{\"type\":\"user\",\"user\":{\"id\":\"W123AB456\",\"name\":\"John Doe\",\"email\":\"jdoe@contoso.com\"}},\"context\":{\"location\":{\"type\":\"enterprise\",\"id\":\"E1701NCCA\",\"name\":\"Contoso\",\"domain\":\"contoso\"},\"ua\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64)\",\"ip_address\":\"203.0.113.7\",\"session_id\":847288190092}}",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "slack-enterprise",
+   "user": "jdoe@contoso.com",
+   "action": "user_login",
+   "level": "info",
+   "category": "application"
+  }
+ },
+ {
+  "label": "duo authentication log: push marked as fraud",
+  "line": "{\"access_device\":{\"browser\":\"Chrome\",\"browser_version\":\"126.0.6478.127\",\"flash_version\":\"uninstalled\",\"hostname\":null,\"ip\":\"203.0.113.7\",\"is_encryption_enabled\":true,\"is_firewall_enabled\":true,\"is_password_set\":true,\"java_version\":\"uninstalled\",\"location\":{\"city\":\"Bucharest\",\"country\":\"Romania\",\"state\":\"Bucuresti\"},\"os\":\"Windows\",\"os_version\":\"11\"},\"alias\":\"\",\"application\":{\"key\":\"DIY231J8BR23QK4UKBY8\",\"name\":\"GlobalProtect VPN\"},\"auth_device\":{\"ip\":\"198.51.100.20\",\"location\":{\"city\":\"Columbus\",\"country\":\"United States\",\"state\":\"Ohio\"},\"name\":\"+16145550100\"},\"email\":\"jdoe@contoso.com\",\"event_type\":\"authentication\",\"factor\":\"duo_push\",\"isotimestamp\":\"2026-07-02T11:00:00.000000+00:00\",\"ood_software\":null,\"reason\":\"user_marked_fraud\",\"result\":\"fraud\",\"timestamp\":1782990000,\"trusted_endpoint_status\":\"not trusted\",\"txid\":\"340a23e3-23f3-23c1-87dc-1491a23dfdbb\",\"user\":{\"groups\":[\"VPN Users\"],\"key\":\"DU3KC77WJ06Y5HIV7XKQ\",\"name\":\"jdoe\"}}",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "duo",
+   "user": "jdoe",
+   "action": "fraud",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "proofpoint TAP: phishing message blocked",
+  "line": "{\"GUID\":\"c26dbea0-80d5-463b-b93c-4e8b708219ce\",\"QID\":\"r2FNwRHF004109\",\"ccAddresses\":[],\"clusterId\":\"contoso_hosted\",\"completelyRewritten\":\"true\",\"fromAddress\":[\"billing@evil.example\"],\"headerFrom\":\"\\\"Accounts Payable\\\" <billing@evil.example>\",\"messageID\":\"<20260702110000.GA1234@evil.example>\",\"messageSize\":3217,\"messageTime\":\"2026-07-02T11:00:00.000Z\",\"phishScore\":100,\"malwareScore\":0,\"impostorScore\":0,\"spamScore\":100,\"policyRoutes\":[\"default_inbound\"],\"quarantineFolder\":\"Phish\",\"quarantineRule\":\"module.spam.rule.phish\",\"recipient\":[\"jdoe@contoso.com\"],\"sender\":\"billing@evil.example\",\"senderIP\":\"203.0.113.7\",\"subject\":\"Overdue invoice 88213\",\"threatsInfoMap\":[{\"campaignId\":\"46e01b8a-c899-404d-bcd9-189bb393d1a7\",\"classification\":\"PHISH\",\"threat\":\"http://evil.example/login\",\"threatId\":\"3ba97fc852c66a7ba761450edfdfb9f4ffab74715b591294f78b5e37a76481aa\",\"threatStatus\":\"active\",\"threatTime\":\"2026-07-02T10:58:00.000Z\",\"threatType\":\"URL\",\"threatUrl\":\"https://threatinsight.proofpoint.com/#/73aa0499-dfc8-75eb-1de8-a471b24a2e75/threat/u/3ba97fc8\"}],\"toAddresses\":[\"jdoe@contoso.com\"],\"xmailer\":\"Microsoft Outlook 16.0\"}",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "proofpoint",
+   "user": "jdoe@contoso.com",
+   "action": "block",
+   "level": "error",
+   "category": "email"
+  }
+ },
+ {
+  "label": "sophos central: malware detected on an endpoint",
+  "line": "{\"id\":\"8c1f2e3d-1111-2222-3333-444455556666\",\"type\":\"Event::Endpoint::Threat::Detected\",\"name\":\"Malware detected: 'Troj/Agent-BKLE' at 'C:\\\\Users\\\\jdoe\\\\Downloads\\\\invoice.exe'\",\"severity\":\"high\",\"created_at\":\"2026-07-02T11:00:01.000Z\",\"when\":\"2026-07-02T11:00:00.000Z\",\"location\":\"WIN07\",\"source\":\"CORP\\\\jdoe\",\"endpoint_id\":\"1a2b3c4d-1111-2222-3333-444455556666\",\"endpoint_type\":\"computer\",\"customer_id\":\"9a8b7c6d-0000-1111-2222-333344445555\",\"group\":\"MALWARE\",\"source_info\":{\"ip\":\"10.1.2.33\"},\"threat\":\"Troj/Agent-BKLE\",\"user_id\":\"5f4e3d2c-1111-2222-3333-444455556666\"}",
+  "wantSourceIp": "10.1.2.33",
+  "wantFields": {
+   "parserUsed": "sophos-central",
+   "user": "jdoe",
+   "action": "detect",
+   "level": "error",
+   "hostname": "WIN07",
+   "category": "edr"
+  }
+ }
+]

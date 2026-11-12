@@ -212,6 +212,42 @@ export function parseWatchGuard(line: string): NormalizedLog | null {
 
 export function parseF5BigIP(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
+  // The BIG-IP audit log (message id 01070417) — logins and configuration changes:
+  //   httpd[5123]: 01070417:5: AUDIT - user admin - RAW: httpd(pam_audit): user=admin(admin) partition=[All] level=Administrator tty=(unknown) host=203.0.113.7 attempts=1 start="…" end="…".
+  //   httpd[5123]: 01070417:5: AUDIT - user jdoe - RAW: httpd(pam_audit): User=jdoe tty=(unknown) host=203.0.113.7 failed to login after 1 attempts (…).
+  //   mcpd[4321]:  01070417:5: AUDIT - client tmsh, user admin - transaction #…-2 - object 0 - modify { … } [Status=Command OK]
+  // None of these names ASM/AFM/tmm/ltm, so the line went to the generic
+  // key=value scraper: user "admin(admin)", category "general", no verdict —
+  // an administrator login to a load balancer read like any other log line.
+  const au = line.match(/\b0107\d{4}:\d:\s+AUDIT\s+-\s+(.+)$/);
+  if (au) {
+    const text = au[1];
+    const user = text.match(/\buser\s+([^\s,]+)\s+-/i)?.[1] ?? text.match(/\bUser=([^\s(]+)/i)?.[1];
+    const host = text.match(/\bhost=([0-9a-fA-F.:]+)/)?.[1];
+    const isPam = /pam_audit/.test(text);
+    const failed = /failed to login|authentication failure|Status=Command Fail/i.test(text);
+    const change = text.match(/-\s+(create|modify|delete)\s+\{/i)?.[1]?.toLowerCase();
+    const role = text.match(/\blevel=([\w ]+?)\s+tty=/)?.[1];
+    const dev = line.match(/^(?:<\d+>)?\w{3}\s+\d{1,2}\s[\d:]{8}\s(\S+)\s/)?.[1];
+    return {
+      timestamp: new Date(),
+      source: "f5",
+      level: failed ? "warn" : change === "delete" ? "warn" : "info",
+      category: isPam ? "authentication" : "audit",
+      message: `F5 audit: ${text.slice(0, 400)}`,
+      sourceIp: safeIp(host),
+      user: safeUser(user),
+      hostname: dev,
+      ...(isPam ? { action: failed ? "login_failed" : "login" } : change ? { action: change } : {}),
+      fields: {
+        ...(isPam || failed ? { outcome: failed ? "failure" : "success" } : {}),
+        ...(role ? { role: role.trim().slice(0, 64) } : {}),
+        ...(text.match(/\bclient\s+(\w+),/)?.[1] ? { client: text.match(/\bclient\s+(\w+),/)![1] } : {}),
+      },
+      rawLine: line,
+      parserUsed: "f5",
+    };
+  }
   // CEF format from F5 — handled by CEF parser, this catches non-CEF
   if (/\b(ASM|AFM|tmm|ltm|apmd|httpd)\b/.test(line) && !line.includes("CEF:")) {
     // ASM request-log kv lines identify the attacker in ip_client= (the
@@ -3021,14 +3057,22 @@ export function parseCitrixADC(line: string): NormalizedLog | null {
   // / 'AAA LOGIN_FAILED 1234568'.
   const evt = line.match(/\b(LOGIN_FAILED|LOGIN|LOGOUT|SESSION_TERMINATE|OTHERCONN_DELINK)\b/)?.[1];
   const isFail = /LOGIN_FAILED|error|fail|deny|block/i.test(line);
+  // The native header: ` MM/DD/YYYY:HH:MM:SS GMT <host> <n>-PPE-<n> : <partition> <module> <event> … : <body>`.
+  // It was ignored, so every NetScaler event was stamped with the moment it
+  // was parsed and carried no host. (An appliance set to log in local time
+  // writes no zone; that reads as UTC, like every zoneless vendor time here.)
+  const hd = line.match(/(\d{2})\/(\d{2})\/(\d{4}):(\d{2}):(\d{2}):(\d{2})(?:\s+GMT)?\s+(\S+)\s+\d+-PPE-\d+\s+:/);
+  const body = line.match(/\d+-PPE-\d+\s+:\s+(.+)$/)?.[1];
   return {
-    timestamp: new Date(), source: "citrix-adc",
+    timestamp: hd ? new Date(Date.UTC(+hd[3], +hd[1] - 1, +hd[2], +hd[4], +hd[5], +hd[6])) : new Date(),
+    source: "citrix-adc",
+    ...(hd ? { hostname: hd[7] } : {}),
     level: /APPFW.*violation|error|fail|deny|block|LOGIN_FAILED/i.test(line) ? "warn" : "info",
     category: module === "APPFW" ? "waf"
             : module === "SSLVPN" ? "vpn"
             : module === "AAATM" || module === "AAA" ? "authentication"
             : "loadbalancer",
-    message: line,
+    message: (body ?? line).slice(0, 600),
     sourceIp: safeIp(line.match(/Client_ip\s+([0-9a-fA-F.:]+)/i)?.[1] ?? extractIPs(line)[0]),
     user: safeUser(line.match(/\bUser\s+(\S+)/i)?.[1] ?? line.match(/\bContext\s+(\S+?)(?:@|\s|$)/i)?.[1]),
     action: evt ? (evt === "LOGIN_FAILED" ? "login_failed" : evt.toLowerCase()) : (isFail ? "deny" : undefined),

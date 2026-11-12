@@ -850,6 +850,42 @@ export function parseJamfWebhookJson(obj: any): NormalizedLog | null {
 //   { "resourceId": ".../Microsoft.Intune/deviceCompliance", "operationName": "...",
 //     "resultType": "NonCompliant", "properties": { "UserPrincipalName", "DeviceName", ... } }
 export function parseIntuneJson(obj: any): NormalizedLog | null {
+  // Intune's own audit trail (diagnostic category AuditLogs) — who did what to
+  // which device or policy: properties.Actor.UPN, TargetDisplayNames,
+  // AuditEventId. It carries no Microsoft.Intune resourceId and its operation
+  // is a verb phrase ("Wipe ManagedDevice"), so the test below refused it and
+  // the general Azure reader kept only the operation name: a remote wipe of an
+  // executive's laptop with nobody's name on it. Entra's AuditLogs share the
+  // category but name the actor in `initiatedBy`, not `Actor`.
+  {
+    const ap = obj?.properties;
+    if (obj?.category === "AuditLogs" && ap && typeof ap === "object" && ap.Actor && typeof ap.Actor === "object"
+        && (ap.AuditEventId || Array.isArray(ap.TargetObjectIds))) {
+      const op = String(obj.operationName ?? "");
+      const failed = /fail/i.test(String(obj.resultType ?? "")) || ap.ActivityResultStatus === 2;
+      const targets = (Array.isArray(ap.TargetDisplayNames) ? ap.TargetDisplayNames : [])
+        .map((t: unknown) => String(t)).filter((t: string) => t && t !== "<null>");
+      const who = ap.Actor.UPN || ap.Actor.Name || ap.Actor.ApplicationName;
+      return {
+        timestamp: obj.time ? vendorTime(obj.time) : new Date(),
+        source: "microsoft-intune",
+        level: failed || /^(Wipe|Delete|Retire|Reset|Remove|Disable|RemoteLock|CleanWindowsDevice)/i.test(op) ? "warn" : "info",
+        category: "mdm",
+        message: `Intune ${op}${targets.length ? ` target=${targets.slice(0, 5).join(",")}` : ""} by ${who ?? "unknown"} ${obj.resultType ?? ""}`.trim().slice(0, 400),
+        user: safeUser(ap.Actor.UPN || ap.Actor.Name),
+        hostname: targets[0]?.slice(0, 255),
+        action: op || undefined,
+        fields: {
+          outcome: failed ? "failure" : "success",
+          ...(ap.Actor.ApplicationName ? { application: String(ap.Actor.ApplicationName).slice(0, 128) } : {}),
+          ...(targets.length ? { target: targets.slice(0, 5).join(",").slice(0, 300) } : {}),
+          ...(ap.AuditEventId ? { auditEventId: String(ap.AuditEventId).slice(0, 64) } : {}),
+        },
+        rawLine: JSON.stringify(obj),
+        parserUsed: "microsoft-intune",
+      };
+    }
+  }
   const rid = typeof obj?.resourceId === "string" ? obj.resourceId : "";
   if (!/Microsoft\.Intune/i.test(rid) && !/^DeviceCompliance|^IntuneDevice/i.test(String(obj?.operationName ?? ""))) return null;
   const p = obj.properties ?? {};

@@ -323,6 +323,39 @@ export function parseMongoDBSyslog(line: string): NormalizedLog | null {
 //   mysqld: 2024-01-01T12:00:00Z ... [Note] [MY-011292] [Server] ... Execution of event ...
 export function parseMySQLAudit(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
+  // MariaDB's server_audit plugin (also shipped for MySQL) — one CSV row per event:
+  //   20260702 11:00:00,db01,root,203.0.113.7,4411,0,FAILED_CONNECT,,,1045
+  //   time, server, user, client, connection id, query id, operation, database, object, return code
+  // The scan below looks for `user=` / `@host`, neither of which a CSV row has,
+  // so a failed root login from an outside address had no account and no source.
+  const sa = line.match(/(\d{4})(\d{2})(\d{2}) (\d{2}):(\d{2}):(\d{2}),([^,]*),([^,]*),([^,]*),(\d+),(\d+),(FAILED_CONNECT|PROXY_CONNECT|CONNECT|DISCONNECT|QUERY|READ|WRITE|CREATE|ALTER|RENAME|DROP),([^,]*),(.*),(\d+)\s*$/);
+  if (sa) {
+    const [, y, mo, d, h, mi, se, server, user, host, , , op, db, object, rc] = sa;
+    const failed = op === "FAILED_CONNECT" || rc !== "0";
+    const isConn = /CONNECT/.test(op);
+    const obj = object.replace(/^'|'$/g, "");
+    return {
+      // No zone on the row; read as UTC like every other zoneless vendor time.
+      timestamp: new Date(Date.UTC(+y, +mo - 1, +d, +h, +mi, +se)),
+      source: "mysql",
+      level: op === "FAILED_CONNECT" ? "warn" : failed ? "warn" : /^(DROP|ALTER|RENAME)$/.test(op) ? "warn" : "info",
+      category: isConn ? "authentication" : "database",
+      message: [`[MySQL Audit] ${op}`, user || host ? `user=${user || ""}@${host || ""}` : "", db ? `db=${db}` : "", obj ? `object="${obj.slice(0, 200)}"` : "", `rc=${rc}`].filter(Boolean).join(" "),
+      user: safeUser(user),
+      sourceIp: safeIp(host),
+      hostname: server || undefined,
+      action: op === "FAILED_CONNECT" ? "login_failed" : op === "CONNECT" || op === "PROXY_CONNECT" ? "login" : op === "DISCONNECT" ? "logout" : op.toLowerCase(),
+      fields: {
+        returnCode: Number(rc),
+        ...(op !== "DISCONNECT" ? { outcome: failed ? "failure" : "success" } : {}),
+        ...(db ? { database: db.slice(0, 128) } : {}),
+        ...(obj && !isConn ? { statement: obj.slice(0, 400) } : {}),
+        ...(host && !safeIp(host) ? { clientHost: host.slice(0, 253) } : {}),
+      },
+      rawLine: line,
+      parserUsed: "mysql-audit",
+    };
+  }
   if (!/mysql|MySQL/i.test(line)) return null;
   if (!/\[Audit\]|\[Note\]|\[Warning\]|\[Error\]|audit_log|querytext=|CONNECT|QUERY|TABLE|FAILED CONNECTION/i.test(line)) return null;
   const user = line.match(/user[=@:\s]+([^\s@\[\],;]+)/i)?.[1];
