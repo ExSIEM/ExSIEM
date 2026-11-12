@@ -1,0 +1,28 @@
+[
+ {
+  "label": "palo alto ngfw USERID: login mapping from an AD agent",
+  "line": "<14>Jul  2 11:00:00 PA-3220 1,2026/07/02 11:00:00,007051000012345,USERID,login,2561,2026/07/02 11:00:00,vsys1,10.1.2.33,corp\\jdoe,AD-Agent-01,0,1,2700,0,0,agent,,7123456789012345607,0x8000000000000000,0,0,0,0,,PA-3220,1,,2026/07/02 11:00:00,1,0x0,jdoe",
+  "wantSourceIp": "10.1.2.33",
+  "wantFields": {
+   "parserUsed": "paloalto",
+   "user": "jdoe",
+   "action": "login",
+   "level": "info",
+   "hostname": "PA-3220",
+   "category": "identity"
+  }
+ },
+ {
+  "label": "crowdstrike EppDetectionSummaryEvent: informational custom rule (severity 10 of 100)",
+  "line": "{\"metadata\":{\"customerIDString\":\"0123456789abcdef0123456789abcdef\",\"offset\":14947770,\"eventType\":\"EppDetectionSummaryEvent\",\"eventCreationTime\":1782990000000,\"version\":\"1.0\"},\"event\":{\"ProcessStartTime\":1782989990,\"Hostname\":\"MAC-014\",\"UserName\":\"asmith\",\"Name\":\"Suspicious Activity\",\"Description\":\"A process triggered an informational severity custom rule.\",\"Severity\":10,\"SeverityName\":\"Informational\",\"FileName\":\"systemsetup\",\"FilePath\":\"/usr/sbin\",\"CommandLine\":\"systemsetup -setremotelogin on\",\"SHA256String\":\"0467c233807480601368edac622e93c060ef7b3fcd444c0786956a7f1facb505\",\"LogonDomain\":\"\",\"LocalIP\":\"10.1.4.20\",\"MACAddress\":\"aa-bb-cc-dd-ee-df\",\"Tactic\":\"Custom Intelligence\",\"Technique\":\"Indicator of Attack\",\"Objective\":\"Falcon Detection Method\",\"IOARuleName\":\"Remote services. Remote login enabled\",\"IOARuleGroupName\":\"macOS Custom Detections\",\"PatternDispositionDescription\":\"Detection, standard detection.\",\"PatternDispositionValue\":0,\"DataDomains\":\"Endpoint\",\"SourceProducts\":\"Falcon Insight\",\"CompositeId\":\"0123456789abcdef0123456789abcdef:ind:9a8b7c6d5e4f:123-456-789\",\"FalconHostLink\":\"https://falcon.crowdstrike.com/activity-v2/detections/abc:ind:456\",\"AgentId\":\"9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d\",\"Platform\":\"Mac\",\"Type\":\"ldt\"}}",
+  "wantSourceIp": "10.1.4.20",
+  "wantFields": {
+   "parserUsed": "crowdstrike-falcon-json",
+   "user": "asmith",
+   "action": "detect",
+   "level": "info",
+   "hostname": "MAC-014",
+   "category": "threat"
+  }
+ }
+]

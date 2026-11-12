@@ -1882,7 +1882,7 @@ export function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
   // Hostname for ComputerName, Name / Description for DetectName /
   // DetectDescription, a 0–100 Severity. Reading only the old names left the
   // current event with no host and no detection name.
-  const host = ev.ComputerName ?? ev.Hostname;
+  const host = ev.ComputerName ?? ev.Hostname ?? ev.HostName ?? ev.HostnameField;
   const detectName = ev.DetectName ?? ev.Name;
   const detectDesc = ev.DetectDescription ?? ev.Description;
   const evType = String(obj.metadata.eventType);
@@ -1901,6 +1901,15 @@ export function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
   // class fixed in parseAzureLog). Use the numeric Severity's VALUE, with the
   // SeverityName mapping only as a fallback when it's absent/zero.
   const sev = Number(ev.Severity) || (ev.SeverityName === "Critical" ? 4 : ev.SeverityName === "High" ? 3 : ev.SeverityName === "Medium" ? 2 : 1);
+  // Two severity scales are in use. The legacy detection event grades 1–5; the
+  // current one (EppDetectionSummaryEvent) grades 0–100, where 10 is
+  // Informational. Read as a 1–5 number, every current detection — an
+  // informational custom-rule match included — cleared the "3 or more" bar and
+  // was raised as an error. The NAME means the same on both, so it decides the
+  // level; the number is used only when there is no name, on its own scale.
+  const sevFromName = ev.SeverityName === "Critical" ? 4 : ev.SeverityName === "High" ? 3
+    : ev.SeverityName === "Medium" ? 2 : ev.SeverityName === "Low" || ev.SeverityName === "Informational" ? 1 : 0;
+  const sevGrade = sevFromName || (sev > 5 ? (sev >= 90 ? 4 : sev >= 70 ? 3 : sev >= 50 ? 2 : 1) : sev);
   const isBlocked = /Blocked|Prevented|Killed/i.test(ev.PatternDispositionDescription || ev.Tactic || "");
   const iocs: string[] = [];
   if (typeof ev.SHA256String === "string" && /^[0-9a-f]{64}$/i.test(ev.SHA256String)) iocs.push(`sha256:${ev.SHA256String.toLowerCase()}`);
@@ -1918,7 +1927,7 @@ export function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
     level: auditFailed ? "warn"
       : isAuthAudit || isUserAudit ? "info"
       : /IncidentSummaryEvent/i.test(evType) && Number.isFinite(fine) ? (fine >= 8 ? "error" : fine >= 4 ? "warn" : "info")
-      : sev >= 3 || /Critical|High/i.test(ev.SeverityName || "") ? "error" : sev >= 2 ? "warn" : "info",
+      : sevGrade >= 3 ? "error" : sevGrade >= 2 ? "warn" : "info",
     category: isAuthAudit ? "authentication" : isUserAudit ? "audit"
       : /Detection|Incident/i.test(obj.metadata.eventType) ? "threat" : "endpoint",
     // DetectName/DetectDescription is WHAT CROWDSTRIKE FOUND — "Ransomware",
@@ -1949,7 +1958,7 @@ export function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
     message: [`[CrowdStrike Falcon] type=${obj.metadata.eventType}`,
               detectName ? `detect="${String(detectName).substring(0, 120)}"` : "",
               detectDesc ? `desc="${String(detectDesc).substring(0, 160)}"` : "",
-              ev.IncidentID ? `incident=${ev.IncidentID}` : "",
+              (ev.IncidentID ?? ev.IncidentId) ? `incident=${ev.IncidentID ?? ev.IncidentId}` : "",
               Number.isFinite(fine) ? `score=${fine}` : "",
               ev.State ? `state=${ev.State}` : "",
               ev.OperationName ? `op=${ev.OperationName}` : "",
@@ -1994,7 +2003,7 @@ export function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
       ...(isAuthAudit || isUserAudit ? { outcome: auditFailed ? "failure" : "success" } : {}),
       ...(isUserAudit && Array.isArray(ev.AuditKeyValues)
         ? { auditDetail: ev.AuditKeyValues.map((k: any) => `${k?.Key}=${k?.ValueString ?? ""}`).join(" ").slice(0, 400) } : {}),
-      ...(ev.IncidentID ? { incidentId: String(ev.IncidentID).slice(0, 128) } : {}),
+      ...((ev.IncidentID ?? ev.IncidentId) ? { incidentId: String(ev.IncidentID ?? ev.IncidentId).slice(0, 128) } : {}),
       ...(isUserAudit && ev.OperationName ? { operation: String(ev.OperationName).slice(0, 96) } : {}),
       ...(isUserAudit && ev.ServiceName ? { service: String(ev.ServiceName).slice(0, 96) } : {}),
       ...(ev.CommandLine ? { commandLine: String(ev.CommandLine).slice(0, 500) } : {}),

@@ -2638,7 +2638,7 @@ export function parseHAProxyLog(line: string): NormalizedLog | null {
 // every column. GLOBALPROTECT and USERID/AUTH are deliberately ABSENT: they
 // have dedicated parsers later in the dispatch chain (parseGlobalProtect,
 // parsePaloAltoAuth) that already claim and extract those records.
-const _PAN_TYPE_RE = /,(?:TRAFFIC|THREAT|SYSTEM|CONFIG|HIP-?MATCH|DECRYPTION|TUNNEL|AUTHENTICATION|CORRELATION|IPTAG|GTP|SCTP),/;
+const _PAN_TYPE_RE = /,(?:TRAFFIC|THREAT|SYSTEM|CONFIG|HIP-?MATCH|DECRYPTION|TUNNEL|AUTHENTICATION|CORRELATION|IPTAG|USERID|GTP|SCTP),/;
 
 /** Quote-aware PAN-OS CSV split. PAN-OS wraps a field containing commas in
  *  double quotes ("Apache Log4j, RCE") and doubles embedded quotes (""). The
@@ -2679,7 +2679,7 @@ export function parsePaloAlto(line: string): NormalizedLog | null {
   // leading syslog header without commas folds into fields[0] and leaves every
   // index intact, so relayed lines still line up.)
   const logType = fields[3] ?? "";
-  if (!/^(?:TRAFFIC|THREAT|SYSTEM|CONFIG|HIPMATCH|HIP-MATCH|DECRYPTION|TUNNEL|AUTHENTICATION|CORRELATION|IPTAG|GTP|SCTP)$/.test(logType)) return null;
+  if (!/^(?:TRAFFIC|THREAT|SYSTEM|CONFIG|HIPMATCH|HIP-MATCH|DECRYPTION|TUNNEL|AUTHENTICATION|CORRELATION|IPTAG|USERID|GTP|SCTP)$/.test(logType)) return null;
   const subType = fields[4] ?? "";
 
   // Panorama-relayed short/CONFIG records belong to parsePanorama (#103 in the
@@ -2923,6 +2923,22 @@ export function parsePaloAlto(line: string): NormalizedLog | null {
         sourceIp: safeIp(fields[7]) ?? safeIp(extractIPs(line)[0]),
         action: subType || "correlation",
         user: safeUser(fields[8]),
+      };
+    case "USERID":
+      // FUTURE,recv,serial,USERID,subtype,FUTURE,gen_time,vsys(7),source ip(8),
+      // user(9),data source name(10),event id(11),repeat,timeout,…,data source,
+      // data source type — the order Palo Alto documents. The type was missing
+      // from the list above, so the record that ties a user to an address (the
+      // one every other PAN log's `srcuser` depends on) was not a PAN-OS record
+      // at all and reached the generic reader.
+      return {
+        ...base,
+        message: `PAN-OS USERID/${subType}: ${fields[9] || "unknown"} ↔ ${fields[8] || "?"}${fields[10] ? ` via ${fields[10]}` : ""}`,
+        level: "info", category: "identity",
+        sourceIp: safeIp(fields[8]) ?? safeIp(extractIPs(line)[0]),
+        user: safeUser(fields[9]),
+        action: subType || "userid",
+        ...(fields[10] ? { fields: { dataSource: fields[10].slice(0, 128), ...(fields[11] ? { userIdEvent: fields[11].slice(0, 64) } : {}) } } : {}),
       };
     case "IPTAG":
       // FUTURE,recv,serial,IPTAG,subtype,FUTURE,gen_time,vsys(7),src-ip(8),tag…
