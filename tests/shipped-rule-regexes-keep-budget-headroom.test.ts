@@ -100,5 +100,19 @@ const shippedNow = share(String.raw`LD_PRELOAD=(/tmp/|/dev/shm/|/var/tmp/)`)!;
 ok(Math.max(shippedNow.stat, shippedNow.lit) < 0.05,
   `…and the pattern that shipped in its place is far under it  [${(Math.max(shippedNow.stat, shippedNow.lit) * 100).toFixed(0)}%]`);
 
+// Headroom is one of the two things the engine checks. The other is the SHAPE
+// of the pattern, and a pattern it refuses on shape costs nothing to run — so
+// the measure above passes it — while the rule is switched off at load. Three
+// drafts in one tranche went that way (an optional group ahead of an
+// alternation, as in `ngrok(?:\.exe)? (?:tcp|http)`); the ledger reported them
+// DEAD. This asks the engine's own gate about every pattern that ships.
+const { safeRegex } = await import("../server/realtimePipeline");
+const refused = patterns.filter((v) => safeRegex(v) === undefined);
+ok(refused.length === 0,
+  `the engine's own gate accepts every shipped rule regex  [${refused.length} refused` +
+  (refused.length ? `: ${refused.slice(0, 3).map((v) => v.slice(-70)).join(" | ")}` : "") + "]");
+ok(safeRegex(String.raw`(?i)(ngrok.*tunnel.*corp|cmd=[^\n]{0,60}\bngrok(?:\.exe)? (?:tcp|http|tls|start)\b)`) === undefined,
+  "…and it does refuse the draft that was switched off");
+
 console.log(`\n  shipped-rule-regexes-keep-budget-headroom: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

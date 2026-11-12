@@ -807,7 +807,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects malware using ptrace system calls for anti-debugging or process injection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ptrace.*anti-debug|PTRACE_ATTACH.*suspicious|ptrace.*process.*inject|auditd.*ptrace.*unexpected|ptrace.*syscall.*malware)" },
+      { field: "message", operator: "regex", value: "(?i)(ptrace.*anti-debug|PTRACE_ATTACH.*suspicious|ptrace.*process.*inject|auditd.*ptrace.*unexpected|ptrace.*syscall.*malware|type=SYSCALL[^\\n]{0,60}arch=c000003e syscall=101 success=yes)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

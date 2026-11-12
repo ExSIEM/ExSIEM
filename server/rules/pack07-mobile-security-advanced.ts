@@ -1421,7 +1421,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects GitHub organization security settings weakened allowing lower security posture.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GitHub.*org.*2FA.*disabled|GitHub.*org.*IP.*allowlist.*remove|GitHub.*org.*public.*repo.*enable|GitHub.*advanced.*security.*disable|GitHub.*org.*security.*setting.*weaken)" },
+      { field: "message", operator: "regex", value: "(?i)(GitHub.*org.*2FA.*disabled|GitHub.*org.*IP.*allowlist.*remove|GitHub.*org.*public.*repo.*enable|GitHub.*advanced.*security.*disable|GitHub.*org.*security.*setting.*weaken|\\borg\\.(?:disable_two_factor_requirement|disable_saml|disable_oauth_app_restrictions)\\b|\\bbusiness\\.disable_two_factor_requirement\\b|\\bip_allow_list\\.disable\\b|\\brepository_secret_scanning\\.disable\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1544,7 +1544,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects misuse of Kubernetes node-level service account tokens for API access.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(node.*service.*account.*API.*misuse|k8s.*node.*token.*unusual.*call|system:node.*access.*secrets|node.*SA.*privilege.*escalate|kubelet.*node.*token.*abuse)" },
+      { field: "message", operator: "regex", value: "(?i)(node.*service.*account.*API.*misuse|k8s.*node.*token.*unusual.*call|system:node.*access.*secrets|node.*SA.*privilege.*escalate|kubelet.*node.*token.*abuse|\\blist secrets/[^\\n]{0,80}\\bby system:node:)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

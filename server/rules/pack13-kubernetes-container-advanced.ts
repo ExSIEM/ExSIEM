@@ -1797,7 +1797,7 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects Lambda functions created or modified for persistence or backdoor access",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CreateFunction.*lambda.*backdoor|lambda.*reverse.*shell|AddPermission.*lambda.*AllowAll|lambda.*function.*malicious|UpdateFunctionCode.*obfuscat|lambda.*execution.*role.*admin|lambda.*env.*secret.*inject)" },
+      { field: "message", operator: "regex", value: "(?i)(CreateFunction.*lambda.*backdoor|lambda.*reverse.*shell|AddPermission.*lambda.*AllowAll|lambda.*function.*malicious|UpdateFunctionCode.*obfuscat|lambda.*execution.*role.*admin|lambda.*env.*secret.*inject|UpdateFunctionCode\\w* by arn:aws:iam::\\d{12}:user/[^\\n]{1,120}service=lambda\\.amazonaws\\.com)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -1814,7 +1814,7 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects OAuth consent phishing attacks granting malicious app access",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(consent.*phish|oauth.*consent.*malicious|AAD.*consent.*suspicious|\\bAdd\\b.*OAuth.*application.*admin|MicrosoftGraphAPI.*consent.*grant|application.*consent.*all.*users|oauth2PermissionGrant.*AllPrincipals)" },
+      { field: "message", operator: "regex", value: "(?i)(consent.*phish|oauth.*consent.*malicious|AAD.*consent.*suspicious|\\bAdd\\b.*OAuth.*application.*admin|MicrosoftGraphAPI.*consent.*grant|application.*consent.*all.*users|oauth2PermissionGrant.*AllPrincipals|Consent to application[^\\n]{0,300}Scope:[^\\n\\]]{0,200}(?:Mail\\.(?:Read|Send|ReadWrite)|Files\\.(?:ReadWrite|Read)\\.All|MailboxSettings\\.ReadWrite|Contacts\\.Read))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -1846,7 +1846,7 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects GCP Cloud Functions created or modified for malicious purposes",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cloudfunctions.*create.*admin|gcp.*function.*reverse.*shell|cloudfunctions.*setIamPolicy.*allUsers|gcp.*function.*exfil|google.*cloud.*function.*malicious|cloudfunctions.*invoke.*unauthenticated|function.*deploy.*suspicious)" },
+      { field: "message", operator: "regex", value: "(?i)(cloudfunctions.*create.*admin|gcp.*function.*reverse.*shell|cloudfunctions.*setIamPolicy.*allUsers|gcp.*function.*exfil|google.*cloud.*function.*malicious|cloudfunctions.*invoke.*unauthenticated|function.*deploy.*suspicious|CloudFunctionsService\\.(?:UpdateFunction|CreateFunction)\\b|functions\\.v2\\.FunctionService\\.(?:UpdateFunction|CreateFunction)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -1861,7 +1861,7 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects deletion of GCP log sinks to evade detection",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DeleteSink.*logging|logging.*sink.*delet|gcp.*logging.*disable|UpdateSink.*exclusion.*all|logging\\.sinks\\.delete|gcp.*audit.*log.*disable|gcp.*log.*export.*delete)" },
+      { field: "message", operator: "regex", value: "(?i)(DeleteSink.*logging|logging.*sink.*delet|gcp.*logging.*disable|UpdateSink.*exclusion.*all|logging\\.sinks\\.delete|gcp.*audit.*log.*disable|gcp.*log.*export.*delete|ConfigServiceV2\\.DeleteSink\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

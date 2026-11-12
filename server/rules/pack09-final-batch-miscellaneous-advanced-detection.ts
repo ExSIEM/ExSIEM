@@ -219,7 +219,7 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects misuse of Windows Subsystem for Linux to bypass security controls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bWSL\\b.*security.*bypass|wsl\\.exe.*malicious|\\bwsl\\b.*bash.*exec.*suspicious|Windows.*Subsystem.*Linux.*abuse|\\bwsl\\b.*curl.*wget.*download)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bWSL\\b.*security.*bypass|wsl\\.exe.*malicious|\\bwsl\\b.*bash.*exec.*suspicious|Windows.*Subsystem.*Linux.*abuse|\\bwsl\\b.*curl.*wget.*download|\\\\wsl\\.exe[^\\n]{0,300}cmd=[^\\n]{0,200}(?:\\bcurl\\b|\\bwget\\b|/dev/tcp/|\\bnc\\b|python[23]? -c|base64 -d))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -471,7 +471,7 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects unauthorized modifications to CloudFormation stacks that could affect infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CloudFormation.*stack.*modify.*unauth|UpdateStack.*unauthori[sz]ed|CloudFormation.*template.*tamper|CFN.*stack.*delete.*unauth|CloudFormation.*rollback.*disabled)" },
+      { field: "message", operator: "regex", value: "(?i)(CloudFormation.*stack.*modify.*unauth|UpdateStack.*unauthori[sz]ed|CloudFormation.*template.*tamper|CFN.*stack.*delete.*unauth|CloudFormation.*rollback.*disabled|(?:UpdateStack|DeleteStack|ExecuteChangeSet|SetStackPolicy) by arn:aws:iam::\\d{12}:user/[^\\n]{1,120}service=cloudformation\\.amazonaws\\.com)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -486,7 +486,7 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects executables being run directly from the Windows Recycle Bin directory.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(exec.*\\$Recycle\\.Bin|process.*RECYCLER.*run|binary.*recycle.*bin.*execute|process.*run.*\\\\Recycled\\\\|malware.*recycle.*bin.*exec)" },
+      { field: "message", operator: "regex", value: "(?i)(exec.*\\$Recycle\\.Bin|process.*RECYCLER.*run|binary.*recycle.*bin.*execute|process.*run.*\\\\Recycled\\\\|malware.*recycle.*bin.*exec|Process Create: [a-z]:\\\\\\$recycle\\.bin\\\\[^\\n]{1,200}\\.(?:exe|dll|scr|com|bat|ps1)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -739,7 +739,7 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects execution of HTA files which can bypass application controls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mshta.*\\.hta.*exec|HTA.*file.*execute|HTML.*application.*mshta.*run|\\.hta.*VBScript.*exec|mshta.*remote.*url.*exec)" },
+      { field: "message", operator: "regex", value: "(?i)(mshta.*\\.hta.*exec|HTA.*file.*execute|HTML.*application.*mshta.*run|\\.hta.*VBScript.*exec|mshta.*remote.*url.*exec|\\\\mshta\\.exe[^\\n]{0,400}cmd=[^\\n]{0,200}(?:https?://|\\.hta\\b|vbscript:|javascript:))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -754,7 +754,7 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects malicious JScript execution via Windows Script Host (cscript/wscript).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wscript.*\\.js.*exec|cscript.*JScript.*run|\\.js.*WSH.*execute|JScript.*wscript.*suspicious|WSH.*jscript.*malware)" },
+      { field: "message", operator: "regex", value: "(?i)(wscript.*\\.js.*exec|cscript.*JScript.*run|\\.js.*WSH.*execute|JScript.*wscript.*suspicious|WSH.*jscript.*malware|\\\\[wc]script\\.exe[^\\n]{0,400}cmd=[^\\n]{0,300}(?:\\.jse?\\b|//e:jscript))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -769,7 +769,7 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects use of InstallUtil.exe for bypassing application whitelisting.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(InstallUtil.*\\.exe.*execute|InstallUtil.*LOLBin|InstallUtil.*bypass.*applocker|installutil.*logfile.*malicious|Microsoft\\.NET.*InstallUtil.*uninstall)" },
+      { field: "message", operator: "regex", value: "(?i)(InstallUtil.*\\.exe.*execute|InstallUtil.*LOLBin|InstallUtil.*bypass.*applocker|installutil.*logfile.*malicious|Microsoft\\.NET.*InstallUtil.*uninstall|\\\\installutil\\.exe[^\\n]{0,400}cmd=[^\\n]{0,200}(?:/u\\b|/logfile=|/logtoconsole=false))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -784,7 +784,7 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects use of Regasm.exe or Regsvcs.exe for application control bypass.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(regasm\\.exe.*malicious.*exec|regsvcs.*LOLBin.*run|regasm.*bypass.*applocker|Regsvcs.*bypass.*whitelist|regasm.*dll.*register.*exploit)" },
+      { field: "message", operator: "regex", value: "(?i)(regasm\\.exe.*malicious.*exec|regsvcs.*LOLBin.*run|regasm.*bypass.*applocker|Regsvcs.*bypass.*whitelist|regasm.*dll.*register.*exploit|\\\\reg(?:asm|svcs)\\.exe[^\\n]{0,400}cmd=[^\\n]{0,300}\\\\(?:users|programdata|temp|windows\\\\temp)\\\\)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -799,7 +799,7 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects use of Odbcconf.exe to load malicious DLLs bypassing application controls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(odbcconf.*\\.dll.*load|odbcconf.*LOLBin.*DLL|odbcconf.*REGSVR.*malicious|odbcconf.*bypass.*applocker|odbcconf\\.exe.*suspicious)" },
+      { field: "message", operator: "regex", value: "(?i)(odbcconf.*\\.dll.*load|odbcconf.*LOLBin.*DLL|odbcconf.*REGSVR.*malicious|odbcconf.*bypass.*applocker|odbcconf\\.exe.*suspicious|\\\\odbcconf\\.exe[^\\n]{0,400}cmd=[^\\n]{0,200}(?:regsvr|[-/]f\\b|\\.rsp\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1287,7 +1287,7 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects ngrok or similar reverse proxy tunnels used to expose internal services or exfiltrate data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ngrok.*tunnel.*corp.*network|ngrok.*io.*connection.*corporate|localtunnel.*expose.*internal|pagekite.*tunnel.*C2|serveo.*reverse.*proxy.*corp)" },
+      { field: "message", operator: "regex", value: "(?i)(ngrok.*tunnel.*corp.*network|ngrok.*io.*connection.*corporate|localtunnel.*expose.*internal|pagekite.*tunnel.*C2|serveo.*reverse.*proxy.*corp|\\\\ngrok\\.exe\\b[^\\n]{0,300}cmd=|cmd=ngrok (?:tcp|http|tls|start) |cmd=ngrok\\.exe (?:tcp|http|tls|start) )" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1531,7 +1531,7 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects modification of /etc/modules or modprobe.d for kernel module autoloading.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(/etc/modules[^\\n]{0,100}modify[^\\n]{0,100}unauth|/etc/modprobe\\.d[^\\n]{0,100}new[^\\n]{0,100}file|modprobe[^\\n]{0,100}conf[^\\n]{0,100}malicious[^\\n]{0,100}add|kernel[^\\n]{0,100}module[^\\n]{0,100}autoload[^\\n]{0,100}persist|modules-load\\.d[^\\n]{0,100}new[^\\n]{0,100}entry)" },
+      { field: "message", operator: "regex", value: "(?i)(/etc/modules[^\\n]{0,100}modify[^\\n]{0,100}unauth|/etc/modprobe\\.d[^\\n]{0,100}new[^\\n]{0,100}file|modprobe[^\\n]{0,100}conf[^\\n]{0,100}malicious[^\\n]{0,100}add|kernel[^\\n]{0,100}module[^\\n]{0,100}autoload[^\\n]{0,100}persist|modules-load\\.d[^\\n]{0,100}new[^\\n]{0,100}entry|type=PATH[^\\n]{0,80}name=\\\"?/etc/(?:modules|modules-load\\.d/[^\\s\\\"]{1,120}|modprobe\\.d/[^\\s\\\"]{1,120})\\\"?[^\\n]{0,200}nametype=CREATE)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

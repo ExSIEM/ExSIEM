@@ -135,7 +135,8 @@ export function refineCefVendor(
     const act = (ext.act ?? "").toUpperCase();
     put("site", ext.sourceServiceName); put("wafVerdict", ext.act); put("clientApp", ext.cs6);
     put("requestMethod", ext.requestMethod ?? ext.requestmethod); put("queryString", ext.qstr);
-    put("ruleName", ext.cs9); put("country", ext.ccode);
+    // Imperva ends its rule list with the separator ("…,High Risk Resources,").
+    put("ruleName", ext.cs9?.replace(/[,\s]+$/, "")); put("country", ext.ccode);
     const blocked = act.startsWith("REQ_BLOCKED") || act.startsWith("REQ_BAD");
     return done({
       category: "waf",

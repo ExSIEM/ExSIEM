@@ -655,7 +655,7 @@ export const RULES_PACK06: SeedRule[] = [
     description: "Detects DNS zone transfer requests (AXFR/IXFR) for full domain enumeration.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DNS.*AXFR.*request|zone.*transfer.*request|IXFR.*DNS.*transfer|dig.*AXFR.*attempt|nslookup.*ls.*domain.*transfer)" },
+      { field: "message", operator: "regex", value: "(?i)(DNS.*AXFR.*request|zone.*transfer.*request|IXFR.*DNS.*transfer|dig.*AXFR.*attempt|nslookup.*ls.*domain.*transfer|transfer of '[^'\\n]{1,255}/IN': AXFR started)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

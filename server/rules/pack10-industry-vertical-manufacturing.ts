@@ -177,7 +177,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects unusual eBPF program loads that may indicate rootkit or covert monitoring.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(eBPF.*program.*load.*suspicious|BPF.*load.*rootkit|eBPF.*covert.*monitor|bpftool.*prog.*load.*unauth|eBPF.*hook.*syscall.*rootkit)" },
+      { field: "message", operator: "regex", value: "(?i)(eBPF.*program.*load.*suspicious|BPF.*load.*rootkit|eBPF.*covert.*monitor|bpftool.*prog.*load.*unauth|eBPF.*hook.*syscall.*rootkit|arch=c000003e syscall=321 success=yes[^\\n]{0,300}exe=\\\"(?:/tmp/|/dev/shm/|/var/tmp/|/home/|/root/))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1004,7 +1004,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects creation of GCP service account keys by non-administrator accounts, which can enable persistent access.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(gcp[^\\n]{0,100}serviceAccountKey[^\\n]{0,100}create[^\\n]{0,100}non-admin|google[^\\n]{0,100}cloud[^\\n]{0,100}SA[^\\n]{0,100}key[^\\n]{0,100}created[^\\n]{0,100}user|iam.admin.serviceAccountKeys.create[^\\n]{0,100}non-admin|gcp[^\\n]{0,100}service[^\\n]{0,100}account[^\\n]{0,100}key[^\\n]{0,100}generated[^\\n]{0,100}unauthori[sz]ed|GCP[^\\n]{0,100}SA[^\\n]{0,100}JSON[^\\n]{0,100}key[^\\n]{0,100}download)" },
+      { field: "message", operator: "regex", value: "(?i)(gcp[^\\n]{0,100}serviceAccountKey[^\\n]{0,100}create[^\\n]{0,100}non-admin|google[^\\n]{0,100}cloud[^\\n]{0,100}SA[^\\n]{0,100}key[^\\n]{0,100}created[^\\n]{0,100}user|iam.admin.serviceAccountKeys.create[^\\n]{0,100}non-admin|gcp[^\\n]{0,100}service[^\\n]{0,100}account[^\\n]{0,100}key[^\\n]{0,100}generated[^\\n]{0,100}unauthori[sz]ed|GCP[^\\n]{0,100}SA[^\\n]{0,100}JSON[^\\n]{0,100}key[^\\n]{0,100}download|google\\.iam\\.admin\\.v1\\.CreateServiceAccountKey\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1409,7 +1409,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects use of NTFS Alternate Data Streams (ADS) to hide malicious code or data within legitimate files.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(NTFS.*alternate.*data.*stream.*exec|ADS.*hidden.*execute|type.*file.*>.*file:stream|wscript.*file:stream|notepad.*ads.*stream|hidden.*stream.*NTFS.*exec)" },
+      { field: "message", operator: "regex", value: "(?i)(NTFS.*alternate.*data.*stream.*exec|ADS.*hidden.*execute|type.*file.*>.*file:stream|wscript.*file:stream|notepad.*ads.*stream|hidden.*stream.*NTFS.*exec|cmd=[^\\n>]{0,300}>\\s?[^\\n>]{1,200}\\.[a-z0-9]{1,5}:[a-z_$][\\w.$-]{0,60})" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

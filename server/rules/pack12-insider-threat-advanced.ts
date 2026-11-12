@@ -255,7 +255,7 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects abuse of Regsvcs.exe or Regasm.exe to execute COM components bypassing application control.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(regsvcs\\.exe.*execute|regasm\\.exe.*exec|regsvcs.*COM.*bypass|regasm.*applocker.*bypass|regsvcs.*malicious.*dll|regasm.*unsigned.*dll.*exec)" },
+      { field: "message", operator: "regex", value: "(?i)(regsvcs\\.exe.*execute|regasm\\.exe.*exec|regsvcs.*COM.*bypass|regasm.*applocker.*bypass|regsvcs.*malicious.*dll|regasm.*unsigned.*dll.*exec|\\\\reg(?:asm|svcs)\\.exe[^\\n]{0,400}cmd=[^\\n]{0,300}\\\\(?:users|programdata|temp|windows\\\\temp)\\\\)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -300,7 +300,7 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects clearing of command history to remove forensic evidence of attacker activity.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(history.*clear.*shell|Set-PSReadLineOption.*HistorySaveStyle.*SaveNothing|Clear-History.*powershell|bash.*history.*clear|unset.*HISTFILE|HISTSIZE.*0.*clear|history.*-c.*bash|/dev/null.*HISTFILE)" },
+      { field: "message", operator: "regex", value: "(?i)(history.*clear.*shell|Set-PSReadLineOption.*HistorySaveStyle.*SaveNothing|Clear-History.*powershell|bash.*history.*clear|unset.*HISTFILE|HISTSIZE.*0.*clear|history.*-c.*bash|/dev/null.*HISTFILE|cmd=[^\\n]{0,200}(?:remove-item|\\bdel\\b|\\berase\\b|\\brm\\b)[^\\n]{0,120}(?:historysavepath|consolehost_history\\.txt))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -333,7 +333,7 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects data archiving using 7zip or WinRAR as part of data staging for exfiltration.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(7z\\.exe.*a.*staging|winrar.*compress.*sensitive|7zip.*archive.*collect|rar\\.exe.*collect.*exfil|7z.*password.*encrypt.*stage|winrar.*data.*stage.*exfil)" },
+      { field: "message", operator: "regex", value: "(?i)(7z\\.exe.*a.*staging|winrar.*compress.*sensitive|7zip.*archive.*collect|rar\\.exe.*collect.*exfil|7z.*password.*encrypt.*stage|winrar.*data.*stage.*exfil|\\\\(?:7z|7za|7zr|rar|winrar)\\.exe[^\\n]{0,400}cmd=[^\\n]{0,60} a [^\\n]{0,200}(?:-p\\S|-hp\\S|-mhe))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 15,
@@ -409,7 +409,7 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects lateral movement using Windows Remote Management (WinRM) for remote command execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(winrm.*remote.*exec|Invoke-Command.*ComputerName.*exec|Enter-PSSession.*remote.*cmd|wsmprovhost.*spawn.*cmd|winrm.*lateral.*movement|winrm.*command.*exec.*remote|New-PSSession.*exec)" },
+      { field: "message", operator: "regex", value: "(?i)(winrm.*remote.*exec|Invoke-Command.*ComputerName.*exec|Enter-PSSession.*remote.*cmd|wsmprovhost.*spawn.*cmd|winrm.*lateral.*movement|winrm.*command.*exec.*remote|New-PSSession.*exec|parent=wsmprovhost\\.exe[^\\n]{0,200}cmd=[^\\n]{0,80}(?:powershell|pwsh|cmd)(?:\\.exe)?\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

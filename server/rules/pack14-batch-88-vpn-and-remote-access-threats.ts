@@ -680,7 +680,7 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects web application firewall (Akamai/F5/ModSecurity) blocking an attack.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(akamai_siem|attackData.*rule|ruleMessage.*SQL.*Inject|WAF.*block.*attack|waf.*rule.*triggered|akamai.*waf.*block|httpMessage.*attackData)" },
+      { field: "message", operator: "regex", value: "(?i)(akamai_siem|attackData.*rule|ruleMessage.*SQL.*Inject|WAF.*block.*attack|waf.*rule.*triggered|akamai.*waf.*block|httpMessage.*attackData|^BLOCK [A-Z]{3,7} \\S{1,300} from [^\\n]{1,80} rule=)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -892,7 +892,7 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects MongoDB authentication failures indicating unauthorized access attempts.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(atype[^\\n]{0,300}authenticate[^\\n]{0,300}result[^\\n]{0,300}18|mongodb[^\\n]{0,300}auth[^\\n]{0,300}fail|authenticate[^\\n]{0,300}result[^\\n]{0,300}18|MongoDB[^\\n]{0,300}auth[^\\n]{0,300}reject|result[^\\n]{0,300}18[^\\n]{0,300}authenticate|\"atype\":\"authenticate\"[^\\n]{0,300}\"result\":18)" },
+      { field: "message", operator: "regex", value: "(?i)(atype[^\\n]{0,300}authenticate[^\\n]{0,300}result[^\\n]{0,300}18|mongodb[^\\n]{0,300}auth[^\\n]{0,300}fail|authenticate[^\\n]{0,300}result[^\\n]{0,300}18|MongoDB[^\\n]{0,300}auth[^\\n]{0,300}reject|result[^\\n]{0,300}18[^\\n]{0,300}authenticate|\"atype\":\"authenticate\"[^\\n]{0,300}\"result\":18|^Authentication failed user=\\S{1,128} db=\\S{1,128} mech=)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1924,7 +1924,7 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects authentication failures for the root account indicating targeted attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(authentication failure.*user=root|pam_unix.*auth.*failure.*root|pam.*auth.*fail.*root|user=root.*authentication.*failure)" },
+      { field: "message", operator: "regex", value: "(?i)(authentication failure.*user=root|pam_unix.*auth.*failure.*root|pam.*auth.*fail.*root|user=root.*authentication.*failure|^Failed (?:password|publickey) for root from )" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2002,7 +2002,7 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects anonymous FTP logins which expose data to unauthenticated users.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\"user\":\"anonymous\"|ftp.*anonymous.*login|anonymous.*ftp.*login|user.*anonymous.*ftp.*login|ftp.*user=anonymous)" },
+      { field: "message", operator: "regex", value: "(?i)(\"user\":\"anonymous\"|ftp.*anonymous.*login|anonymous.*ftp.*login|user.*anonymous.*ftp.*login|ftp.*user=anonymous|^OK LOGIN user=(?:ftp|anonymous)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2407,7 +2407,7 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects modification of a file's MACE timestamps (CreationTime/LastWriteTime/LastAccessTime) via PowerShell or SetFileTime — a timestomping anti-forensics technique used to blend malicious files with legitimate ones.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Get-Item|Set-ItemProperty|SetFileTime).{0,120}(CreationTime|LastWriteTime|LastAccessTime)\\s*=\\s*['\"]?\\d" },
+      { field: "message", operator: "regex", value: "(?i)(Get-Item|Set-ItemProperty|SetFileTime).{0,120}(CreationTime|LastWriteTime|LastAccessTime)\\s*=\\s*\\(?(?:Get-Date )?['\"]?\\d" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2422,7 +2422,7 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects a cross-process CreateRemoteThread (Sysmon Event 8) where a source process starts a thread at a raw start address inside a different target process — a classic code-injection / process-hollowing primitive.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)\"?EventID\"?\\s*[:=]\\s*\"?8\"?.{0,200}SourceImage.{0,200}TargetImage.{0,200}StartAddress" },
+      { field: "message", operator: "regex", value: "(?i)(?:\"?EventID\"?\\s*[:=]\\s*\"?8\"?.{0,200}SourceImage.{0,200}TargetImage.{0,200}StartAddress|Sysmon \\[8\\] CreateRemoteThread: [^\\n]{1,260} -> [^\\n]{0,200}\\\\(?:lsass|winlogon|csrss|services|svchost|explorer|spoolsv)\\.exe)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
