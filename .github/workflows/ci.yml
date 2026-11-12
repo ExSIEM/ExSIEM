@@ -349,8 +349,13 @@ jobs:
         # reads a job-level DATABASE_URL as "this job carries a live database"
         # and holds every test in it to the requireLiveDb contract. This suite
         # only needs server/db.ts to be importable; it never touches a pool.
+        # The suite holds the text of most of the server in memory and now ends
+        # within a few megabytes of Node's default 2 GB heap on this runner: it
+        # died with "heap out of memory" (exit 134) on f865b10f, and the same
+        # crash is what the comment-only scan reported as "exit 2" twice before.
         env:
           DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
+          NODE_OPTIONS: --max-old-space-size=4096
         run: npx tsx tests/security-regression.test.ts
       # Both are DB-free source gates for the same class: a screen reporting
       # state that was true a moment ago, or that was never written at all.
@@ -2900,6 +2905,10 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Assertions read code, not comments (ratcheted — a gate a comment edit can flip is not pinning behaviour)
+        # Its children include security-regression.test.ts; see the heap note there.
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+          COMMENT_SCAN_CHILD_HEAP_MB: "3584"
         run: npx tsx tests/comment-only-assertions.test.ts
 
   # Tests that DROP core tables (`alerts`, `offenses`, `tenants`, `honeypots`,
