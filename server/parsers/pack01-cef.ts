@@ -3101,7 +3101,10 @@ export function parseCiscoSyslog(line: string): NormalizedLog | null {
   //   722051  an AnyConnect session was given its address.
   const asaId = facility === "ASA" || facility === "FTD" || facility === "PIX" ? mnemonic : "";
   if (/^11100[89]$|^111010$/.test(asaId)) {
-    const cmd = msg.match(/executed (?:the )?'(.+)'(?: command)?\.?\s*$/)?.[1];
+    // Current releases: User 'admin' executed the 'cmd' command.
+    // Older ones (PIX / ASA 8.0):  User admin executed the command cmd
+    const cmd = msg.match(/executed (?:the )?'(.+)'(?: command)?\.?\s*$/)?.[1]
+      ?? msg.match(/executed the command\s+(.+?)\s*$/)?.[1];
     return {
       timestamp: new Date(),
       source: `cisco-${facility.toLowerCase()}`,
@@ -3109,16 +3112,27 @@ export function parseCiscoSyslog(line: string): NormalizedLog | null {
       category: "audit",
       message: msg,
       sourceIp: safeIp(msg.match(/\bfrom IP\s+([0-9a-fA-F.:]+)/i)?.[1]),
-      user: safeUser(user),
+      user: safeUser(user ?? msg.match(/^User\s+(\S+)\s+executed\b/)?.[1]),
       action: "command",
       ...(cmd ? { fields: { command: cmd.slice(0, 400) } } : {}),
       rawLine: line,
       parserUsed: "cisco",
     };
   }
-  const asaAuth = asaId === "113004" ? "login" : asaId === "113005" ? "login_failed" : undefined;
+  // Cisco's message reference: 113004 is "AAA user <authentication|authorization>
+  // Successful", 113005 the same pair "Rejected" (remote server), 113015
+  // "authentication Rejected … local database", and 716039 "Authentication:
+  // rejected" for a WebVPN session. Only the AUTHENTICATION forms are logins;
+  // an authorization rejection is a permission refusal for someone already in.
+  const asaIsAuthz = /\bAAA user authorization\b/i.test(msg);
+  const asaAuth = asaIsAuthz ? undefined
+    : asaId === "113004" ? "login"
+    : asaId === "113005" || asaId === "113015" ? "login_failed"
+    : asaId === "716039" && /Authentication:\s*rejected/i.test(msg) ? "login_failed"
+    : undefined;
   const asaVpnAssign = asaId === "722051" ? msg.match(/IPv4 Address\s*<(\d{1,3}(?:\.\d{1,3}){3})>/i)?.[1] : undefined;
   if (asaAuth) category = "authentication";
+  if (asaIsAuthz && /^11300[45]$/.test(asaId)) category = "authorization";
   if (asaId === "722051") category = "vpn";
 
   return {

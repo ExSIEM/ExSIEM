@@ -2678,7 +2678,11 @@ export function _extVerdict(line: string): string | undefined {
 // Gain" (and "Attempted Administrator Privilege Gain") sits in every intrusion
 // event Snort, Suricata and Cisco FTD write. It put `Privilege` in the user
 // column of each one, so every such alert shared a single invented account.
-export const USER_PROSE_STOPWORDS = /^(?:privilege|privileges|directory|session|sessions|data|interface|account|accounts|name|names|id|ids|list|lists|group|groups|profile|profiles|agent|agents|input|record|records|management|activity|access|credential|credentials|information|details|settings|preferences|table|database|space|mode|level|type|types|count|limit|quota|role|roles|policy|policies|object|objects|context|token|tokens|password|passwords|login|logon|logins|found|none|unknown|error|errors|and|or|is|was|has|have|not|no|for|with|from|by|to|in|on|of|the|a|an)$/i;
+// "authentication" / "authorization": Cisco hides an unknown username
+// (`user = *****`) in "AAA user authentication Rejected", so the harvest read
+// the next word after "user" — and every hidden-name rejection in a password
+// spray became one account called `authentication`.
+export const USER_PROSE_STOPWORDS = /^(?:authentication|authorization|privilege|privileges|directory|session|sessions|data|interface|account|accounts|name|names|id|ids|list|lists|group|groups|profile|profiles|agent|agents|input|record|records|management|activity|access|credential|credentials|information|details|settings|preferences|table|database|space|mode|level|type|types|count|limit|quota|role|roles|policy|policies|object|objects|context|token|tokens|password|passwords|login|logon|logins|found|none|unknown|error|errors|and|or|is|was|has|have|not|no|for|with|from|by|to|in|on|of|the|a|an)$/i;
 
 // The zone a key=value record states in a field of its own, as an ISO-8601
 // suffix — or "" when it states none.

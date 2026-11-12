@@ -1,0 +1,49 @@
+[
+ {
+  "label": "cisco asa 113015: local-database authentication rejected",
+  "line": "<166>Jul 02 2026 11:00:00 asa-edge-01 : %ASA-6-113015: AAA user authentication Rejected : reason = User was not found : local database : user = admin : user IP = 203.0.113.7",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "cisco",
+   "user": "admin",
+   "action": "login_failed",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "cisco asa 716039: WebVPN authentication rejected",
+  "line": "<166>Jul 02 2026 11:00:00 asa-edge-01 : %ASA-6-716039: Group <DfltGrpPolicy> User <admin> IP <203.0.113.7> Authentication: rejected, Session Type: WebVPN.",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "cisco",
+   "user": "admin",
+   "action": "login_failed",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "cisco asa 113005: rejected with the username hidden",
+  "line": "<166>Jul 02 2026 11:00:00 asa-edge-01 : %ASA-6-113005: AAA user authentication Rejected : reason = Unspecified : server = 10.0.0.10 : user = ***** : user IP = 203.0.113.7",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "cisco",
+   "action": "login_failed",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "cisco asa 113005: authorization (not authentication) rejected",
+  "line": "<166>Jul 02 2026 11:00:00 asa-edge-01 : %ASA-6-113005: AAA user authorization Rejected : reason = AAA failure : server = 10.0.0.10 : user = jdoe : user IP = 203.0.113.7",
+  "wantSourceIp": "203.0.113.7",
+  "wantFields": {
+   "parserUsed": "cisco",
+   "user": "jdoe",
+   "action": "block",
+   "level": "info",
+   "category": "authorization"
+  }
+ }
+]
