@@ -170,6 +170,12 @@ ok(ecs.category === "malware" && /^(block|den)/.test(String(ecs.action)), `ECS l
 const mg = J({ t: { $date: "2024-05-16T10:00:00.123+00:00" }, s: "I", c: "ACCESS", id: 20249, ctx: "conn118", msg: "Authentication failed", attr: { mechanism: "SCRAM-SHA-256", principalName: "admin", authenticationDatabase: "admin", remote: "198.51.100.77:51234", error: "AuthenticationFailed" } });
 ok(mg.port === undefined && mg.sourceIp === "198.51.100.77", `MongoDB: the client's ephemeral port is not the destination port  [${mg.port}]`);
 
+const cfg2 = J({ version: "0", "detail-type": "Config Rules Compliance Change", source: "aws.config", account: "111122223333", time: "2026-07-02T10:00:00Z", region: "us-east-1",
+  detail: { resourceId: "corp-finance-exports", awsRegion: "us-east-1", configRuleName: "s3-bucket-public-read-prohibited", resourceType: "AWS::S3::Bucket",
+    newEvaluationResult: { complianceType: "NON_COMPLIANT", resultRecordedTime: "2026-07-02T10:00:00.000Z" }, oldEvaluationResult: { complianceType: "COMPLIANT" } } });
+ok(cfg2.parserUsed === "aws-config" && /NON_COMPLIANT/.test(String(cfg2.message)) && /corp-finance-exports/.test(String(cfg2.message)) && cfg2.level === "warn",
+  `AWS Config compliance change inside an EventBridge event  [${cfg2.parserUsed}/${cfg2.level}]`);
+
 // ── …and the gate keeps them ────────────────────────────────────────────────
 // A record that gains its own category must not lose its place in storage: the
 // gate scores by category, and an info-level record in a category it does not

@@ -3631,7 +3631,13 @@ export function parseJSON(line: string): NormalizedLog | null {
     if (guardDutyJson) return guardDutyJson;
 
     // AWS Config compliance JSON — needs configRuleName + complianceType
-    const awsConfigJson = parseAWSConfigJson(obj);
+    // EventBridge delivers a compliance change wrapped, with the verdict under
+    // detail.newEvaluationResult — unwrapped here into the shape the reader takes.
+    const awsConfigJson = parseAWSConfigJson(obj?.source === "aws.config" && obj.detail?.configRuleName && obj.detail?.newEvaluationResult?.complianceType
+      ? { configRuleName: obj.detail.configRuleName, complianceType: obj.detail.newEvaluationResult.complianceType,
+          configurationItem: { resourceType: obj.detail.resourceType, resourceId: obj.detail.resourceId, awsRegion: obj.detail.awsRegion,
+            configurationItemCaptureTime: obj.detail.newEvaluationResult.resultRecordedTime ?? obj.time } }
+      : obj);
     if (awsConfigJson) return awsConfigJson;
 
     // GCP Cloud Audit Log JSON — needs protoPayload.methodName + logName=cloudaudit

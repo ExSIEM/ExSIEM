@@ -300,7 +300,7 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects exploitation of SUID/SGID binaries for local privilege escalation on Linux systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SUID.*privilege.*escalation|SGID.*exploit.*root|suid.*binary.*exploit|find.*-perm.*4000.*exec|SUID.*shell.*spawn|GTFObins.*SUID.*exploit|suid.*bit.*privilege.*escalation)" },
+      { field: "message", operator: "regex", value: "(?i)(SUID.*privilege.*escalation|SGID.*exploit.*root|suid.*binary.*exploit|find.*-perm.*4000.*exec|SUID.*shell.*spawn|GTFObins.*SUID.*exploit|suid.*bit.*privilege.*escalation|a0=\\\"find\\\"[^\\n]{0,120}\\\"-perm\\\" a\\d=\\\"[-/]?(?:4000|6000|2000|u=s)\\\")" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -315,7 +315,7 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects exploitation of Linux shared memory (shmem/tmpfs) for inter-process communication in malware.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(/dev/shm[^\\n]{0,100}execute|/run/shm[^\\n]{0,100}malicious|shared[^\\n]{0,100}memory[^\\n]{0,100}exploit[^\\n]{0,100}linux|shmem[^\\n]{0,100}shellcode[^\\n]{0,100}exec|tmpfs[^\\n]{0,100}exec[^\\n]{0,100}payload|/dev/shm[^\\n]{0,100}elf[^\\n]{0,100}execute|memfd[^\\n]{0,100}create[^\\n]{0,100}exec)" },
+      { field: "message", operator: "regex", value: "(?i)(/dev/shm[^\\n]{0,100}execute|/run/shm[^\\n]{0,100}malicious|shared[^\\n]{0,100}memory[^\\n]{0,100}exploit[^\\n]{0,100}linux|shmem[^\\n]{0,100}shellcode[^\\n]{0,100}exec|tmpfs[^\\n]{0,100}exec[^\\n]{0,100}payload|/dev/shm[^\\n]{0,100}elf[^\\n]{0,100}execute|memfd[^\\n]{0,100}create[^\\n]{0,100}exec|syscall=59 success=yes[^\\n]{0,300}exe=\\\"/(?:dev|run)/shm/)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

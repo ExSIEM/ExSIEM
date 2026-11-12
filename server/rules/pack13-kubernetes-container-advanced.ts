@@ -1829,7 +1829,7 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects legacy auth protocols used to bypass MFA in Microsoft 365",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(legacy.*auth.*success|basic.*auth.*m365|IMAP.*auth.*success.*office365|POP3.*auth.*success.*exchange|SMTP.*auth.*bypass.*mfa|legacy.*protocol.*auth.*success|ClientAppUsed.*OtherClients|mfa.*bypass.*legacy)" },
+      { field: "message", operator: "regex", value: "(?i)(legacy.*auth.*success|basic.*auth.*m365|IMAP.*auth.*success.*office365|POP3.*auth.*success.*exchange|SMTP.*auth.*bypass.*mfa|legacy.*protocol.*auth.*success|ClientAppUsed.*OtherClients|mfa.*bypass.*legacy|^OK sign-in: [^\\n]{1,200}clientApp=(?:IMAP4|POP3|SMTP|Authenticated SMTP|Exchange ActiveSync|Other clients|MAPI Over HTTP|Exchange Web Services))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

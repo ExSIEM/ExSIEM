@@ -1473,7 +1473,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects execution of VBA macros in Office documents that spawn child processes, download content, or modify the registry.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VBA.*macro.*suspicious.*child|office.*macro.*spawn.*cmd|macro.*download.*http|AutoOpen.*suspicious|Document_Open.*exec|excel4.*macro.*call)" },
+      { field: "message", operator: "regex", value: "(?i)(VBA.*macro.*suspicious.*child|office.*macro.*spawn.*cmd|macro.*download.*http|AutoOpen.*suspicious|Document_Open.*exec|excel4.*macro.*call|Process Create: [^\\n]{1,260}\\\\(?:powershell|pwsh|cmd|wscript|cscript|mshta|rundll32|regsvr32|certutil|bitsadmin)\\.exe user=[^\\n]{0,120}parent=(?:winword|excel|powerpnt|outlook|msaccess|mspub)\\.exe)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2080,7 +2080,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects access or modification of PowerShell ConsoleHost_history.txt file to read or clear command history.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ConsoleHost_history\\.txt.*read|PSReadLine.*history.*access|PowerShell.*history.*clear|AppData.*PSReadLine.*history.*copy)" },
+      { field: "message", operator: "regex", value: "(?i)(ConsoleHost_history\\.txt.*read|PSReadLine.*history.*access|PowerShell.*history.*clear|AppData.*PSReadLine.*history.*copy|cmd=[^\\n]{0,200}(?:\\btype\\b|get-content|\\bcat\\b|\\bcopy\\b|\\bmore\\b)[^\\n]{0,200}consolehost_history\\.txt)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
