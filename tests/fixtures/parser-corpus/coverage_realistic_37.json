@@ -1,0 +1,75 @@
+[
+ {
+  "label": "sysmon event 3 via winlogbeat: network connection with both ends and the port",
+  "line": "{\"@timestamp\": \"2024-05-16T10:00:00.123Z\", \"agent\": {\"type\": \"winlogbeat\", \"version\": \"8.13.0\"}, \"host\": {\"name\": \"FIN-WS-014.corp.example\"}, \"winlog\": {\"channel\": \"Microsoft-Windows-Sysmon/Operational\", \"provider_name\": \"Microsoft-Windows-Sysmon\", \"event_id\": \"3\", \"computer_name\": \"FIN-WS-014.corp.example\", \"record_id\": 118204, \"event_data\": {\"UtcTime\": \"2024-05-16 10:00:01.300\", \"Image\": \"C:\\\\Windows\\\\System32\\\\rundll32.exe\", \"User\": \"CORP\\\\mreyes\", \"Protocol\": \"tcp\", \"Initiated\": \"true\", \"SourceIp\": \"10.20.4.14\", \"SourcePort\": \"51400\", \"DestinationIp\": \"198.51.100.77\", \"DestinationPort\": \"443\", \"DestinationHostname\": \"cdn-telemetry.example.top\"}}, \"event\": {\"code\": \"3\", \"provider\": \"Microsoft-Windows-Sysmon\"}, \"message\": \"Network connection detected\"}",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "parseSysmonJson",
+   "user": "mreyes",
+   "level": "info",
+   "hostname": "FIN-WS-014.corp.example",
+   "category": "endpoint",
+   "destinationIp": "198.51.100.77",
+   "port": 443
+  }
+ },
+ {
+  "label": "linux sudo: three incorrect password attempts",
+  "line": "<85>May 16 10:00:12 web-01 sudo:   deploy : 3 incorrect password attempts ; TTY=pts/0 ; PWD=/home/deploy ; USER=root ; COMMAND=/bin/bash",
+  "wantFields": {
+   "parserUsed": "syslog3164_auth",
+   "user": "deploy",
+   "action": "sudo: /bin/bash",
+   "level": "warn",
+   "hostname": "web-01",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "linux auditd: execve SYSCALL record",
+  "line": "type=SYSCALL msg=audit(1715853600.123:4412): arch=c000003e syscall=59 success=yes exit=0 a0=55d a1=55e a2=55f a3=8 items=2 ppid=4400 pid=4412 auid=1001 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=pts0 ses=12 comm=\"curl\" exe=\"/usr/bin/curl\" subj=unconfined key=\"exec\"",
+  "wantFields": {
+   "parserUsed": "auditd",
+   "user": "uid=1001",
+   "action": "exec:/usr/bin/curl",
+   "level": "info",
+   "category": "process"
+  }
+ },
+ {
+  "label": "linux useradd: new account with UID 0",
+  "line": "<86>May 16 10:00:20 web-01 useradd[4420]: new user: name=svc-update, UID=0, GID=0, home=/root, shell=/bin/bash, from=/dev/pts/0",
+  "wantFields": {
+   "parserUsed": "syslog3164_auth",
+   "user": "svc-update",
+   "action": "user_created",
+   "level": "warn",
+   "hostname": "web-01",
+   "category": "account_management"
+  }
+ },
+ {
+  "label": "linux usermod: account added to the sudo group",
+  "line": "<86>May 16 10:00:30 web-01 usermod[4430]: add 'svc-update' to group 'sudo'",
+  "wantFields": {
+   "parserUsed": "syslog3164_auth",
+   "user": "svc-update",
+   "action": "group_member_added",
+   "level": "warn",
+   "hostname": "web-01",
+   "category": "account_management"
+  }
+ },
+ {
+  "label": "linux passwd: password changed for root",
+  "line": "<86>May 16 10:00:35 web-01 passwd[4435]: pam_unix(passwd:chauthtok): password changed for root",
+  "wantFields": {
+   "parserUsed": "syslog3164_auth",
+   "user": "root",
+   "action": "password_changed",
+   "level": "info",
+   "hostname": "web-01",
+   "category": "account_management"
+  }
+ }
+]

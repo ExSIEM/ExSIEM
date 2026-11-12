@@ -959,6 +959,12 @@ export function parseSysmonJson(obj: any): NormalizedLog | null {
     // or NetFlow record. It is a destination (the host the process is about to
     // reach), never a source. Stump Industries, LLC
     destinationIp: safeIp(destIp) ?? _sysmonFirstAnswer(ed?.QueryResults ?? obj?.QueryResults),
+    // Event 3 (NetworkConnect) states both ends and the port. Only the
+    // destination address was kept, so a connection could not be joined to the
+    // firewall record of the same flow by source, and "which port" had no answer.
+    sourceIp: eidStr === "3" ? safeIp(ed?.SourceIp ?? obj?.SourceIp) : undefined,
+    port: eidStr === "3" ? safePort(destPort) : undefined,
+    protocol: eidStr === "3" && typeof (ed?.Protocol ?? obj?.Protocol) === "string" ? String(ed?.Protocol ?? obj?.Protocol).toLowerCase() : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseSysmonJson",
   };

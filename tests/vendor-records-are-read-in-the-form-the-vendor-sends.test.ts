@@ -139,6 +139,17 @@ const act = J({ time: "2024-05-16T10:00:00.1234567Z", resourceId: "/SUBSCRIPTION
   identity: { claims: { "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn": "mreyes@corp.example", name: "Maria Reyes" } }, level: "Information", properties: { statusCode: "Created" } });
 ok(act.user === "mreyes@corp.example", `Azure activity: the UPN, not the display name  [${act.user}]`);
 
+// ── Sysmon event 3 and Linux account changes ────────────────────────────────
+const sm3 = J({ "@timestamp": "2024-05-16T10:00:00.123Z", agent: { type: "winlogbeat" }, host: { name: "FIN-WS-014" }, winlog: { channel: "Microsoft-Windows-Sysmon/Operational", provider_name: "Microsoft-Windows-Sysmon", event_id: "3", computer_name: "FIN-WS-014",
+  event_data: { Image: "C:\\Windows\\System32\\rundll32.exe", User: "CORP\\mreyes", Protocol: "tcp", SourceIp: "10.20.4.14", SourcePort: "51400", DestinationIp: "198.51.100.77", DestinationPort: "443" } }, event: { code: "3" } });
+ok(sm3.sourceIp === "10.20.4.14" && sm3.destinationIp === "198.51.100.77" && sm3.port === 443 && sm3.protocol === "tcp", `Sysmon 3 states both ends and the port  [${sm3.sourceIp}→${sm3.destinationIp}:${sm3.port}]`);
+const ua = P("<86>May 16 10:00:20 web-01 useradd[4420]: new user: name=svc-update, UID=0, GID=0, home=/root, shell=/bin/bash, from=/dev/pts/0");
+ok(ua.user === "svc-update" && ua.action === "user_created" && ua.category === "account_management" && ua.level === "warn", `useradd: the account created, and UID 0 is not routine  [${ua.user}/${ua.action}/${ua.level}]`);
+const um = P("<86>May 16 10:00:30 web-01 usermod[4430]: add 'svc-update' to group 'sudo'");
+ok(um.user === "svc-update" && um.action === "group_member_added" && um.fields?.group === "sudo" && um.level === "warn", `usermod: added to sudo  [${um.user}/${um.action}]`);
+const umPlain = P("<86>May 16 10:00:31 web-01 usermod[4431]: add 'svc-update' to group 'video'");
+ok(umPlain.level === "info", `…while an ordinary group is routine  [${umPlain.level}]`);
+
 // ── A key the parser lifted is not stored a second time as a label ──────────
 const dupLine = "CEF:0|Trend Micro|Deep Security Agent|20.0.0.877|4000000|Eicar_test_file|6|dvchost=fin-ws-014 filePath=C:\\\\Users\\\\mreyes\\\\Desktop\\\\eicar.exe act=Delete msg=Realtime";
 const dupP = P(dupLine);

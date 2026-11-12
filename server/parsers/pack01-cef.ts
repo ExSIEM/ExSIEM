@@ -803,7 +803,15 @@ export function parseAuthLog(line: string): NormalizedLog | null {
   // cron job lines: 'CRON[123]: (root) CMD (/path/to/job)' — the account
   // the job ran as is the parenthesized token before CMD.
   const cronUser        = body.match(/^\((\S+)\)\s+CMD\b/)?.[1];
-  const rawUser = sshdInvalidUser || sshdUser || sshdCertUser || sshdBannerUser || sudoUser || sessionUser || pamUser || kvUser || suUser || cronUser || genericUser;
+  // shadow-utils account changes: `new user: name=X, UID=0, …`,
+  // `delete user 'X'`, `add 'X' to group 'sudo'`, and PAM's
+  // `password changed for X`. The account named is the one that was changed.
+  const acctNew = body.match(/^new user: name=([^\s,]+)/)?.[1];
+  const acctDel = body.match(/^delete user '([^']+)'/)?.[1];
+  const acctGrp = body.match(/^add '([^']+)' to (?:shadow )?group '([^']+)'/);
+  const acctPw = body.match(/\bpassword changed for (\S+)/)?.[1];
+  const acctUser = acctNew || acctDel || acctGrp?.[1] || acctPw;
+  const rawUser = acctUser || sshdInvalidUser || sshdUser || sshdCertUser || sshdBannerUser || sudoUser || sessionUser || pamUser || kvUser || suUser || cronUser || genericUser;
   const user = rawUser?.replace(/[.,;:]+$/, "");
 
   // sudo lines also surface COMMAND=... — promote it to action so the
@@ -824,7 +832,9 @@ export function parseAuthLog(line: string): NormalizedLog | null {
   // Order matters: sudo command takes priority (already a security event of
   // its own); then session boundaries; then login outcome.
   let action: string | undefined;
-  if (sudoCmd) {
+  if (acctUser) {
+    action = acctNew ? "user_created" : acctDel ? "user_deleted" : acctGrp ? "group_member_added" : "password_changed";
+  } else if (sudoCmd) {
     action = `sudo: ${sudoCmd.substring(0, 200)}`;
   } else if (/\bAccepted\s+(?:password|publickey|keyboard-interactive|certificate|none)\b/i.test(body)) {
     action = "login_success";
@@ -845,8 +855,10 @@ export function parseAuthLog(line: string): NormalizedLog | null {
   return {
     timestamp: _parseRfc3164Utc(m[1]) ?? new Date(),
     source: m[2],
-    level: isFailed ? "warn" : "info",
-    category: "authentication",
+    // A second account with UID 0, or a new member of an administrative
+    // group, is how a foothold is kept on a Linux host.
+    level: isFailed || (acctNew && /\bUID=0\b/.test(body)) || (acctGrp && /^(?:sudo|wheel|root|adm|admin)$/.test(acctGrp[2])) ? "warn" : "info",
+    category: acctUser ? "account_management" : "authentication",
     message: body,
     sourceIp: safeIp(extractIPs(body)[0]),
     // sshd reports the client's source port as 'from <ip> port NNNNN'.
@@ -858,6 +870,8 @@ export function parseAuthLog(line: string): NormalizedLog | null {
     fields: {
       ...(escalationTarget ? { targetUser: escalationTarget.slice(0, 64) } : {}),
       ...(sudoCmd ? { commandLine: sudoCmd.slice(0, 500) } : {}),
+      ...(acctGrp ? { group: acctGrp[2].slice(0, 64) } : {}),
+      ...(acctNew && body.match(/\bUID=(\d+)/) ? { uid: Number(body.match(/\bUID=(\d+)/)![1]) } : {}),
       // A sudo line's `action` is the COMMAND (`sudo: /bin/cat /etc/shadow`),
       // which is what that branch is for — so the failure branches below it
       // never run and `_deriveOutcome`, which reads the action, has nothing to
