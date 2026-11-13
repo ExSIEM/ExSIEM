@@ -11,7 +11,7 @@
 
 **Version 2.1405.0** | Free & Open Source | Enterprise-Grade Security | **3,890 Log Parsers · 1,322 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
-ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
+ExSIEM (**Extended SIEM**) is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
 compute**, with hot search in PostgreSQL, a ClickHouse long-range tier, and a
 columnar Parquet cold tier on S3-compatible object storage — so keeping **years
