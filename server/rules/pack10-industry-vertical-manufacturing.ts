@@ -1019,7 +1019,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects privileged containers running in production Kubernetes namespaces, violating CIS Kubernetes Benchmark 5.2.1.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(privileged.*container.*production.*namespace|k8s.*privileged.*true.*prod|pod.*security.*privileged.*production|kubernetes.*privileged.*pod.*non-system|container.*securityContext.*privileged.*true.*prod)" },
+      { field: "message", operator: "regex", value: "(?i)(privileged.*container.*production.*namespace|k8s.*privileged.*true.*prod|pod.*security.*privileged.*production|kubernetes.*privileged.*pod.*non-system|container.*securityContext.*privileged.*true.*prod|\\bcreate pods/[^\\n]{0,120}\\bns=(?:prod|production|live)[\\w-]{0,40} [^\\n]{0,200}\\bprivileged=true)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

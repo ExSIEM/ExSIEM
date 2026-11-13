@@ -184,6 +184,26 @@ ok(/share=\S*IPC\$ relativeTarget=winreg/.test(String(w5145.message)) && w5145.f
 const w4663 = W("4663", { SubjectUserName: "mreyes", ObjectName: "C:\\Windows\\NTDS\\ntds.dit", ProcessName: "C:\\Windows\\System32\\esentutl.exe" });
 ok(/ntds\.dit/.test(String(w4663.message)) && /esentutl\.exe/.test(String(w4663.message)), "…and 4663 still names the object and the process");
 
+// ── Infrastructure and identity products ─────────────────────────────────────
+const tp = J({ code: "T1000W", event: "user.login", success: false, error: "invalid username, password or second factor", method: "local", user: "mreyes", "addr.remote": "198.51.100.77:51234", time: "2024-05-16T10:00:18.123Z", uid: "a1" });
+ok(tp.action === "login_failed" && tp.level === "warn", `Teleport success:false is a failed login whatever the error text says  [${tp.action}]`);
+const sw = P("<30>May 16 10:00:05 vpn02 charon[4412]: 12[IKE] received AUTHENTICATION_FAILED notify error");
+const swOk = P("<30>May 16 10:00:30 vpn02 charon[4412]: 09[IKE] IKE_SA rw-eap[12] established between 203.0.113.9[vpn.corp.example]...198.51.100.77[mreyes]");
+const swSite = P("<30>May 16 10:00:31 vpn02 charon[4412]: 09[IKE] IKE_SA s2s[13] established between 203.0.113.9[203.0.113.9]...198.51.100.77[branch.corp.example]");
+ok(sw.parserUsed === "strongswan" && sw.action === "login_failed" && sw.hostname === "vpn02", `strongSwan authentication failure through syslog  [${sw.parserUsed}/${sw.action}]`);
+ok(swOk.action === "login" && swOk.user === "mreyes" && swOk.sourceIp === "198.51.100.77" && swSite.user === undefined, `…a road-warrior is a user, a site-to-site peer is not  [${swOk.user}/${swSite.user}]`);
+const mt = P("<28>May 16 10:00:08 rtr-branch system,error,critical login failure for user admin from 198.51.100.77 via ssh");
+ok(mt.parserUsed === "mikrotik" && mt.action === "login_failed" && mt.user === "admin" && mt.hostname === "rtr-branch" && mt.fields?.service === "ssh", `RouterOS login failure  [${mt.parserUsed}/${mt.action}]`);
+const pf = P("<22>May 16 10:00:00 mx01 postfix/smtpd[4412]: warning: unknown[198.51.100.77]: SASL LOGIN authentication failed: UGFzc3dvcmQ6");
+ok(pf.action === "login_failed" && pf.category === "authentication" && pf.level === "warn", `Postfix SASL failure is a failed login  [${pf.action}/${pf.level}]`);
+const dv = P("<22>May 16 10:00:02 mx01 dovecot: imap-login: Disconnected (auth failed, 3 attempts in 12 secs): user=<mreyes>, method=PLAIN, rip=198.51.100.77, lip=10.20.4.9, TLS");
+ok(dv.action === "login_failed" && dv.user === "mreyes", `Dovecot "auth failed" disconnect is a failed login  [${dv.action}]`);
+const hp = P('<134>May 16 10:00:00 lb01 haproxy[4412]: 198.51.100.77:51234 [16/May/2024:10:00:00.123] fe_https~ be_shop/web-01 0/0/1/4/5 403 211 - - ---- 12/12/0/0/0 0/0 "GET /x HTTP/1.1"');
+ok(hp.port === undefined && hp.fields?.sourcePort === "51234", `HAProxy: the client's ephemeral port is not the destination port  [${hp.port}]`);
+const kp = J({ kind: "Event", apiVersion: "audit.k8s.io/v1", level: "RequestResponse", auditID: "c0c1", stage: "ResponseComplete", requestURI: "/api/v1/namespaces/production/pods", verb: "create", user: { username: "mreyes" }, sourceIPs: ["198.51.100.77"],
+  objectRef: { resource: "pods", namespace: "production", name: "debug" }, responseStatus: { code: 201 }, requestObject: { spec: { hostPID: true, containers: [{ name: "debug", securityContext: { privileged: true } }] } }, requestReceivedTimestamp: "2026-07-02T10:00:00.120000Z" });
+ok(/privileged=true/.test(String(kp.message)) && /hostPID=true/.test(String(kp.message)) && kp.level === "warn", `Kubernetes pod create carries its security flags  [${String(kp.message).slice(-50)}]`);
+
 // ── …and the gate keeps them ────────────────────────────────────────────────
 // A record that gains its own category must not lose its place in storage: the
 // gate scores by category, and an info-level record in a category it does not

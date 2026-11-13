@@ -57,13 +57,13 @@
     "label": "haproxy-http-log",
     "line": "Oct 15 14:22:31 lb01 haproxy[2145]: 192.0.2.130:54213 [15/Oct/2023:14:22:31.456] http-in~ backend-web/web03 0/0/1/12/13 200 4523 - - ---- 12/12/3/1/0 0/0 \"GET /home HTTP/1.1\"",
     "wantSourceIp": "192.0.2.130",
-    "wantFields": { "category": "*", "port": "*", "httpMethod": "*"}
+    "wantFields": { "category": "*", "httpMethod": "*"}
   },
   {
     "label": "haproxy-http-503",
     "line": "Oct 16 08:11:02 lb02 haproxy[3312]: 203.0.113.240:38812 [16/Oct/2023:08:11:02.101] https-in~ be-api/<NOSRV> -1/-1/-1/-1/0 503 212 - - SC-- 5/5/0/0/0 0/0 \"GET /api/health HTTP/1.1\"",
     "wantSourceIp": "203.0.113.240",
-    "wantFields": { "category": "*", "port": "*", "httpMethod": "*"}
+    "wantFields": { "category": "*", "httpMethod": "*"}
   },
   {
     "label": "tomcat-access-valve",

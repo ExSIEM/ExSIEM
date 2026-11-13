@@ -937,7 +937,9 @@ export function parseHAProxy(line: string): NormalizedLog | null {
       category: "web",
       message: request ? `${request} → ${status}` : `HAProxy ${frontend} ${backendServer} ${status}`,
       sourceIp: safeIp(clientIp),
-      port: safePort(clientPort),
+      // The number after the client address is the client's ephemeral port,
+      // not the port that was reached; it is kept as a field.
+      fields: { sourcePort: clientPort },
       application: backendServer,
       // The quoted request's method is the action; fall back to the
       // status class when the request was truncated (<BADREQ>).
@@ -959,7 +961,9 @@ export function parseHAProxy(line: string): NormalizedLog | null {
       category: "network",
       message: `HAProxy TCP ${frontend} ${backendServer}`,
       sourceIp: safeIp(clientIp),
-      port: safePort(clientPort),
+      // The number after the client address is the client's ephemeral port,
+      // not the port that was reached; it is kept as a field.
+      fields: { sourcePort: clientPort },
       application: backendServer,
       protocol: "tcp",
       rawLine: line,
@@ -4497,11 +4501,15 @@ export function parsePostfix(line: string): NormalizedLog | null {
   return {
     timestamp: vendorTime(extractTimestamp(line)),
     source: `postfix/${daemon}`,
-    level: isReject ? "warn" : "info",
-    category: "email",
+    // `SASL LOGIN authentication failed` is a failed login to the mail
+    // server — the line a password spray against SMTP AUTH produces — and it
+    // was filed as routine mail processing at info.
+    level: isReject || /\bSASL \w+ authentication failed\b/.test(msg) ? "warn" : "info",
+    category: /\bSASL \w+ authentication failed\b/.test(msg) ? "authentication" : "email",
     message: msg.substring(0, 400),
     sourceIp: safeIp(ips[0]),
-    action: isReject ? "reject" : /status=sent/i.test(msg) ? "deliver" : "process",
+    action: /\bSASL \w+ authentication failed\b/.test(msg) ? "login_failed"
+      : isReject ? "reject" : /status=sent/i.test(msg) ? "deliver" : "process",
     user: safeUser(actor),
     fields: recipient && recipient.includes("@") ? { destination_user: recipient } : undefined,
     rawLine: line,

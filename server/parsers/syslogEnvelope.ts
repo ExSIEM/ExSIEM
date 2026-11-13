@@ -12,7 +12,7 @@
 import { type NormalizedLog, _parseRfc3164Utc } from "./common";
 import { parseCheckPoint, readMimecastPipeRecord } from "./pack02-sonicwall";
 import { parseJuniper, parseMcAfeeTrellix } from "./pack01-cef";
-import { readMicrosoftNpsIasRecord, readSynologyDsmRecord, readTeamCityAuditRecord } from "./vendorForms2";
+import { readCharonRecord, readMicrosoftNpsIasRecord, readMikrotikAccountRecord, readSynologyDsmRecord, readTeamCityAuditRecord } from "./vendorForms2";
 import { parseFTP } from "./pack03-apache-tomcat";
 
 /**
@@ -72,6 +72,16 @@ export function _vendorBeforeSyslog(trimmed: string, line: string): { fn: (l: st
   if (trimmed.charCodeAt(0) === 91 /* [ */ && trimmed.includes("ACTIVITIES.AUDIT - ")) {
     const parsed = readTeamCityAuditRecord(trimmed);
     if (parsed) return { fn: readTeamCityAuditRecord, parsed };
+  }
+  // strongSwan's charon and RouterOS account lines: the body alone no longer
+  // names the product once the syslog header is stripped.
+  if (trimmed.includes(" charon") && trimmed.includes("]: ")) {
+    const parsed = readCharonRecord(trimmed);
+    if (parsed) return { fn: readCharonRecord, parsed };
+  }
+  if (trimmed.includes(" system,") && (trimmed.includes(" login failure for user ") || trimmed.includes(" logged "))) {
+    const parsed = readMikrotikAccountRecord(trimmed);
+    if (parsed) return { fn: readMikrotikAccountRecord, parsed };
   }
   // Synology DSM connection and file-service logs.
   if (trimmed.includes(" Connection: User [") || trimmed.includes(" WinFileService Event: ")) {

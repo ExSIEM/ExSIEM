@@ -849,7 +849,8 @@ export function parseAuthLog(line: string): NormalizedLog | null {
   } else if (/\bsession\s+closed\b/i.test(body)) {
     action = "session_closed";
   } else if (/\bdisconnected|\bconnection\s+closed\b/i.test(body)) {
-    action = "disconnect";
+    // Dovecot reports a failed login as the disconnect that ended it.
+    action = /\(auth failed\b/i.test(body) ? "login_failed" : "disconnect";
   }
 
   return {

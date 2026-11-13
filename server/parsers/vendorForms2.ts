@@ -210,3 +210,65 @@ export function winJsonDetail(eid: string, ed: any): { text: string; fields: Rec
   }
   return { text: parts.length ? " " + parts.join(" ") : "", fields };
 }
+
+/**
+ * strongSwan's charon daemon, as syslog delivers it: `charon[pid]: NN[IKE] …`.
+ * The syslog reader strips the header and hands on the body, which no longer
+ * contains the word the strongSwan reader looks for, so these arrived as
+ * anonymous syslog. Read here with the header: the two lines that are a VPN
+ * login and a failed one.
+ */
+export function readCharonRecord(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const h = _hdr3164(line);
+  const m = h?.body.match(/^charon(?:-systemd)?(?:\[\d+\])?:\s+\d{1,3}\[(IKE|CFG)\]\s+(.{1,500})$/);
+  if (!h || !m) return null;
+  const text = m[2];
+  const est = text.match(/^IKE_SA (\S+)\[\d+\] established between (\d{1,3}(?:\.\d{1,3}){3})\[([^\]]{1,128})\]\.\.\.(\d{1,3}(?:\.\d{1,3}){3})\[([^\]]{1,128})\]/);
+  const failed = /\bAUTHENTICATION_FAILED\b/.test(text) || /\bauthentication of '[^']{1,128}' [^\n]{0,60}failed\b/i.test(text);
+  if (!est && !failed) return null;
+  const who = est ? est[5] : text.match(/authentication of '([^']{1,128})'/)?.[1];
+  const peer = est ? est[4] : text.match(/\bfrom (\d{1,3}(?:\.\d{1,3}){3})\b/)?.[1];
+  // The peer identity is a user name for a road-warrior and an address or a
+  // host name for a site-to-site tunnel; only the first is a user.
+  const isPerson = !!who && !/^(?:\d{1,3}(?:\.\d{1,3}){3}|%any)$/.test(who) && !/^[\w-]+\.[\w.-]+$/.test(who);
+  return {
+    timestamp: h.ts, source: "strongswan",
+    level: failed ? "warn" : "info",
+    category: "vpn",
+    message: `strongSwan: ${text}`.slice(0, 400),
+    sourceIp: safeIp(peer),
+    user: safeUser(isPerson ? who : undefined),
+    hostname: h.host,
+    action: failed ? "login_failed" : "login",
+    fields: est ? { connection: est[1], peerIdentity: est[5].slice(0, 128) } : undefined,
+    rawLine: line, parserUsed: "strongswan",
+  };
+}
+
+/**
+ * MikroTik RouterOS account lines. RouterOS prefixes a message with its
+ * topics — `system,error,critical login failure for user admin from <addr> via ssh`,
+ * `system,info,account user admin logged in from <addr> via winbox` — and has
+ * no program tag, so the syslog reader took the router's name for the program.
+ */
+export function readMikrotikAccountRecord(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const h = _hdr3164(line);
+  if (!h) return null;
+  const fail = h.body.match(/^(system,[a-z,]{3,40}) login failure for user (\S{1,128}) from ([0-9a-fA-F.:]{3,45}) via (\S{1,24})\s*$/);
+  const sess = fail ? null : h.body.match(/^(system,[a-z,]{3,40}) user (\S{1,128}) logged (in|out) from ([0-9a-fA-F.:]{3,45}) via (\S{1,24})\s*$/);
+  if (!fail && !sess) return null;
+  return {
+    timestamp: h.ts, source: "mikrotik",
+    level: fail ? "warn" : "info",
+    category: "authentication",
+    message: `RouterOS ${h.body.slice(h.body.indexOf(" ") + 1)}`.slice(0, 300),
+    sourceIp: safeIp(fail ? fail[3] : sess![4]),
+    user: safeUser(fail ? fail[2] : sess![2]),
+    hostname: h.host,
+    action: fail ? "login_failed" : sess![3] === "in" ? "login" : "logout",
+    fields: { service: fail ? fail[4] : sess![5], topics: fail ? fail[1] : sess![1] },
+    rawLine: line, parserUsed: "mikrotik",
+  };
+}

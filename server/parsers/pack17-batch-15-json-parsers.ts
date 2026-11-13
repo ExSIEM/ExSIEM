@@ -4323,7 +4323,11 @@ export function parseMISP(obj: any): NormalizedLog | null {
 export function parseTeleportJson(obj: any): NormalizedLog | null {
   if (!obj?.event || !obj?.user) return null;
   if (!obj?.["addr.remote"] && !obj?.server_id && !obj?.namespace && !obj?.server_hostname) return null;
-  const isFailure = /error|fail|denied|disconnect/i.test(obj.event + (obj.error || ""));
+  // Teleport states the outcome itself: `success: false`, and an event code
+  // ending in W or E (T1000W is a failed login). The error TEXT need not contain
+  // a failure word — "invalid username, password or second factor" has none.
+  const isFailure = obj.success === false || /^[A-Z]{1,3}\d{3,4}[WE]$/.test(String(obj.code ?? ""))
+    || /error|fail|denied|disconnect/i.test(obj.event + (obj.error || ""));
 
   // session.exec / session.command / scp events carry the actual command the
   // user ran on the target host. Dropping it made a privileged Teleport session
@@ -4372,7 +4376,7 @@ export function parseTeleportJson(obj: any): NormalizedLog | null {
     sourceIp: safeIp((obj["addr.remote"] || "").split(":")[0] || undefined),
     user: safeUser(obj.user),
     hostname: typeof obj.server_hostname === "string" ? obj.server_hostname.substring(0, 253) : undefined,
-    action: isFailure ? "deny" : "allow",
+    action: obj.event === "user.login" ? (isFailure ? "login_failed" : "login") : isFailure ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "teleport",
     fields: Object.keys(fields).length ? fields : undefined,
@@ -4387,7 +4391,10 @@ export function parseOsqueryJson(obj: any): NormalizedLog | null {
   if (!obj?.name || !obj?.action || !obj?.hostIdentifier) return null;
   if (obj.action !== "added" && obj.action !== "removed") return null;
   const cols = obj.columns || {};
-  const user = cols.username || cols.user || cols.uid;
+  // A decorator query adds the logged-in user to every result as
+  // decorations.username; it names a person when the row itself does not.
+  const user = cols.username || cols.user || cols.uid
+    || (typeof obj.decorations?.username === "string" ? obj.decorations.username : undefined);
   const pid = cols.pid;
   // `path || cmdline` meant the command line was reported ONLY when the
   // executable path was absent — and process_events almost always carries the
@@ -4777,17 +4784,31 @@ export function parseK8sAudit(obj: any): NormalizedLog | null {
   // than info even when it succeeds — success is exactly the interesting case.
   const sensitive = /^(?:exec|attach|portforward|proxy|token)$/i.test(String(sub ?? ""))
     || !!imp;
+  // What makes a pod a finding is in its spec, which a RequestResponse-level
+  // audit event carries as requestObject: a privileged container, the host's
+  // network, PID or IPC namespace, a hostPath mount. None of it reached the
+  // message, so "privileged pod created in production" read the same as any
+  // other pod create. Named the way the manifest names them.
+  const _spec = obj.requestObject?.spec?.template?.spec ?? obj.requestObject?.spec;
+  const _ctrs = [...(Array.isArray(_spec?.containers) ? _spec.containers : []), ...(Array.isArray(_spec?.initContainers) ? _spec.initContainers : [])];
+  const specBits = [
+    _ctrs.some((c: any) => c?.securityContext?.privileged === true) ? "privileged=true" : "",
+    _spec?.hostNetwork === true ? "hostNetwork=true" : "",
+    _spec?.hostPID === true ? "hostPID=true" : "",
+    _spec?.hostIPC === true ? "hostIPC=true" : "",
+    Array.isArray(_spec?.volumes) && _spec.volumes.some((v: any) => v?.hostPath?.path) ? `hostPath=${String(_spec.volumes.find((v: any) => v?.hostPath?.path).hostPath.path).slice(0, 120)}` : "",
+  ].filter(Boolean).join(" ");
   return {
     timestamp: obj.requestReceivedTimestamp ? vendorTime(obj.requestReceivedTimestamp) : new Date(),
     source: "k8s-audit",
-    level: isFailure ? "warn" : sensitive ? "warn" : "info",
+    level: isFailure ? "warn" : sensitive || specBits ? "warn" : "info",
     category: "kubernetes",
     message: [`${obj.verb} ${resource}${sub ? "/" + sub : ""}/${obj.objectRef?.name || ""}`,
               ns ? `ns=${ns}` : "",
               `by ${obj.user?.username}`,
               imp ? `impersonating=${imp}` : "",
               impGroups.length ? `impersonatedGroups=${impGroups.join(",")}` : "",
-              `code=${obj.responseStatus?.code || ""}`].filter(Boolean).join(" "),
+              `code=${obj.responseStatus?.code || ""}`, specBits].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.sourceIPs?.[0]),
     // Keep the ORIGINATING principal on `user` — that is who to hold accountable —
     // with the impersonated identity in the message rather than overwriting it.

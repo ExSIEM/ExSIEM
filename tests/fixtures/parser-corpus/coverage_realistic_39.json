@@ -1,0 +1,381 @@
+[
+ {
+  "label": "squid access log: CONNECT denied",
+  "line": "1715853600.123    318 10.20.4.14 TCP_DENIED/403 3944 CONNECT cdn-telemetry.example.top:443 mreyes HIER_NONE/- text/html",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "squid",
+   "user": "mreyes",
+   "action": "block",
+   "level": "warn",
+   "category": "proxy",
+   "port": 443
+  }
+ },
+ {
+  "label": "haproxy httplog: 403",
+  "line": "<134>May 16 10:00:00 lb01 haproxy[4412]: 198.51.100.77:51234 [16/May/2024:10:00:00.123] fe_https~ be_shop/web-01 0/0/1/4/5 403 211 - - ---- 12/12/0/0/0 0/0 \"GET /download?p=../../etc/passwd HTTP/1.1\"",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "haproxy",
+   "level": "warn",
+   "hostname": "lb01",
+   "category": "web"
+  }
+ },
+ {
+  "label": "nginx access log: scanner probing wp-login",
+  "line": "198.51.100.77 - - [16/May/2024:10:00:00 +0000] \"GET /wp-login.php HTTP/1.1\" 404 153 \"-\" \"Mozilla/5.0 zgrab/0.x\"",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "webaccess",
+   "level": "warn",
+   "category": "web",
+   "port": 80
+  }
+ },
+ {
+  "label": "nginx error log: access forbidden by rule",
+  "line": "2024/05/16 10:00:00 [error] 4412#4412: *118204 access forbidden by rule, client: 198.51.100.77, server: shop.corp.example, request: \"GET /.env HTTP/1.1\", host: \"shop.corp.example\"",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "nginx-error",
+   "level": "error",
+   "category": "web"
+  }
+ },
+ {
+  "label": "iis w3c log: OWA sign-in post",
+  "line": "2024-05-16 10:00:00 10.20.4.7 POST /owa/auth.owa - 443 - 198.51.100.77 Mozilla/5.0+(Windows+NT+10.0;+Win64;+x64) https://mail.corp.example/owa/auth/logon.aspx 302 0 0 312",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "iis",
+   "action": "allow",
+   "level": "info",
+   "category": "webserver",
+   "destinationIp": "10.20.4.7",
+   "port": 443
+  }
+ },
+ {
+  "label": "postfix: SASL authentication failed",
+  "line": "<22>May 16 10:00:00 mx01 postfix/smtpd[4412]: warning: unknown[198.51.100.77]: SASL LOGIN authentication failed: UGFzc3dvcmQ6",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "postfix",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "mx01",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "postfix: relay access denied",
+  "line": "<22>May 16 10:00:01 mx01 postfix/smtpd[4413]: NOQUEUE: reject: RCPT from unknown[198.51.100.77]: 554 5.7.1 <victim@other.example>: Relay access denied; from=<spam@bad.example> to=<victim@other.example> proto=ESMTP helo=<bad.example>",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "postfix",
+   "user": "spam@bad.example",
+   "action": "block",
+   "level": "warn",
+   "hostname": "mx01",
+   "category": "email"
+  }
+ },
+ {
+  "label": "dovecot: imap login auth failed",
+  "line": "<22>May 16 10:00:02 mx01 dovecot: imap-login: Disconnected (auth failed, 3 attempts in 12 secs): user=<mreyes>, method=PLAIN, rip=198.51.100.77, lip=10.20.4.9, TLS, session=<a1B2c3D4>",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "syslog3164_auth",
+   "user": "mreyes",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "mx01",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "openvpn: auth failed",
+  "line": "<29>May 16 10:00:03 vpn01 openvpn[4412]: 198.51.100.77:51234 TLS Auth Error: Auth Username/Password verification failed for peer",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "openvpn",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "vpn01",
+   "category": "vpn"
+  }
+ },
+ {
+  "label": "openvpn: peer connection initiated",
+  "line": "<29>May 16 10:00:04 vpn01 openvpn[4412]: 198.51.100.77:51235 [mreyes] Peer Connection Initiated with [AF_INET]198.51.100.77:51235",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "openvpn",
+   "user": "mreyes",
+   "action": "allow",
+   "level": "info",
+   "hostname": "vpn01",
+   "category": "vpn"
+  }
+ },
+ {
+  "label": "strongswan charon: AUTHENTICATION_FAILED",
+  "line": "<30>May 16 10:00:05 vpn02 charon[4412]: 12[IKE] received AUTHENTICATION_FAILED notify error",
+  "wantFields": {
+   "parserUsed": "strongswan",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "vpn02",
+   "category": "vpn"
+  }
+ },
+ {
+  "label": "dnsmasq: query",
+  "line": "<30>May 16 10:00:06 gw01 dnsmasq[4412]: query[A] cdn-telemetry.example.top from 10.20.4.14",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "dnsmasq",
+   "level": "info",
+   "hostname": "gw01",
+   "category": "dns"
+  }
+ },
+ {
+  "label": "pfsense filterlog: inbound RDP blocked",
+  "line": "<134>May 16 10:00:07 fw-edge filterlog[4412]: 5,,,1000000103,igb0,match,block,in,4,0x0,,52,118,0,DF,6,tcp,60,198.51.100.77,10.20.4.7,51234,3389,0,S,2145234521,,64240,,mss;nop;wscale;nop;nop;sackOK",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "pfsense",
+   "action": "block",
+   "level": "warn",
+   "hostname": "fw-edge",
+   "category": "firewall",
+   "destinationIp": "10.20.4.7",
+   "port": 3389
+  }
+ },
+ {
+  "label": "mikrotik routeros: login failure",
+  "line": "<28>May 16 10:00:08 rtr-branch system,error,critical login failure for user admin from 198.51.100.77 via ssh",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "mikrotik",
+   "user": "admin",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "rtr-branch",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "sophos firewall: denied",
+  "line": "<30>device=\"SFW\" date=2024-05-16 time=10:00:09 timezone=\"UTC\" device_name=\"XG210\" device_id=C2207ABCDEFGHIJ log_id=010101600001 log_type=\"Firewall\" log_component=\"Firewall Rule\" log_subtype=\"Denied\" status=\"Deny\" priority=Information duration=0 fw_rule_id=0 policy_type=0 user_name=\"\" user_gp=\"\" iap=0 ips_policy_id=0 appfilter_policy_id=0 application=\"\" in_interface=\"Port2\" out_interface=\"\" src_mac=00:00:00:00:00:00 src_ip=198.51.100.77 src_country_code=NLD dst_ip=10.20.4.7 dst_country_code=R1 protocol=\"TCP\" src_port=51234 dst_port=3389 sent_pkts=0 recv_pkts=0 sent_bytes=0 recv_bytes=0",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "sophos-xg",
+   "action": "block",
+   "level": "warn",
+   "hostname": "XG210",
+   "category": "firewall",
+   "destinationIp": "10.20.4.7",
+   "port": 3389
+  }
+ },
+ {
+  "label": "watchguard firebox: deny",
+  "line": "<140>May 16 10:00:10 fw-wg firewall: msg_id=\"3000-0148\" Deny 0-External Firebox 52 tcp 20 118 198.51.100.77 203.0.113.9 51234 3389 offset 8 S 2145234521 win 64240 (Unhandled External Packet-00)",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "watchguard",
+   "action": "block",
+   "level": "warn",
+   "hostname": "fw-wg",
+   "category": "firewall",
+   "destinationIp": "203.0.113.9",
+   "port": 3389
+  }
+ },
+ {
+  "label": "fail2ban: ban",
+  "line": "2024-05-16 10:00:11,123 fail2ban.actions        [4412]: NOTICE  [sshd] Ban 198.51.100.77",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "fail2ban",
+   "action": "fail",
+   "level": "warn",
+   "category": "intrusion_prevention"
+  }
+ },
+ {
+  "label": "modsecurity: path traversal denied",
+  "line": "[Thu May 16 10:00:12.123456 2024] [:error] [pid 4412] [client 198.51.100.77:51234] [client 198.51.100.77] ModSecurity: Access denied with code 403 (phase 2). Pattern match \"(?i:(?:\\\\.\\\\./))\" at ARGS:p. [file \"/etc/modsecurity/rules/REQUEST-930-APPLICATION-ATTACK-LFI.conf\"] [line \"52\"] [id \"930100\"] [msg \"Path Traversal Attack (/../)\"] [data \"Matched Data: ../ found within ARGS:p: ../../etc/passwd\"] [severity \"CRITICAL\"] [hostname \"shop.corp.example\"] [uri \"/download\"] [unique_id \"ZkXdIH8AAQEAABE8AAAAB\"]",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "modsecurity",
+   "action": "block",
+   "level": "error",
+   "category": "waf"
+  }
+ },
+ {
+  "label": "falco: terminal shell in container",
+  "line": "{\"hostname\": \"node-3\", \"output\": \"10:00:13.123456789: Warning Shell spawned in a container (user=root user_loginuid=-1 container_id=3ad7b26ded6d container_name=payments shell=bash parent=runc cmdline=bash -i terminal=34816 image=corp/payments:1.4.2)\", \"priority\": \"Warning\", \"rule\": \"Terminal shell in container\", \"source\": \"syscall\", \"tags\": [\"container\", \"mitre_execution\", \"shell\"], \"time\": \"2024-05-16T10:00:13.123456789Z\", \"output_fields\": {\"container.id\": \"3ad7b26ded6d\", \"container.name\": \"payments\", \"container.image.repository\": \"corp/payments\", \"evt.time\": 1715853613123456789, \"proc.cmdline\": \"bash -i\", \"proc.name\": \"bash\", \"proc.pname\": \"runc\", \"user.name\": \"root\", \"user.loginuid\": -1}}",
+  "wantFields": {
+   "parserUsed": "falco",
+   "user": "root",
+   "level": "warn",
+   "hostname": "node-3",
+   "category": "container_security"
+  }
+ },
+ {
+  "label": "osquery: new listening port",
+  "line": "{\"name\": \"pack_incident-response_listening_ports\", \"hostIdentifier\": \"web-01\", \"calendarTime\": \"Thu May 16 10:00:14 2024 UTC\", \"unixTime\": 1715853614, \"epoch\": 0, \"counter\": 12, \"numerics\": false, \"decorations\": {\"host_uuid\": \"4C4C4544-0000\", \"username\": \"deploy\"}, \"columns\": {\"pid\": \"4412\", \"port\": \"4444\", \"protocol\": \"6\", \"family\": \"2\", \"address\": \"0.0.0.0\", \"path\": \"/tmp/.x/nc\"}, \"action\": \"added\"}",
+  "wantFields": {
+   "parserUsed": "osquery",
+   "user": "deploy",
+   "action": "added",
+   "level": "warn",
+   "hostname": "web-01",
+   "category": "endpoint"
+  }
+ },
+ {
+  "label": "zeek conn.log (JSON)",
+  "line": "{\"ts\": 1715853616.123456, \"uid\": \"CHhAvVGS1DHFjwGM9\", \"id.orig_h\": \"10.20.4.14\", \"id.orig_p\": 51400, \"id.resp_h\": \"198.51.100.77\", \"id.resp_p\": 443, \"proto\": \"tcp\", \"service\": \"ssl\", \"duration\": 12.5, \"orig_bytes\": 48213, \"resp_bytes\": 9921, \"conn_state\": \"SF\", \"missed_bytes\": 0, \"history\": \"ShADadFf\", \"orig_pkts\": 60, \"resp_pkts\": 44, \"_path\": \"conn\"}",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "parseZeekJson",
+   "action": "SF",
+   "level": "info",
+   "category": "network",
+   "destinationIp": "198.51.100.77",
+   "port": 443
+  }
+ },
+ {
+  "label": "zeek dns.log (JSON)",
+  "line": "{\"ts\": 1715853617.1, \"uid\": \"CbNCgO1MzloHRNeY4f\", \"id.orig_h\": \"10.20.4.14\", \"id.orig_p\": 51401, \"id.resp_h\": \"10.20.0.53\", \"id.resp_p\": 53, \"proto\": \"udp\", \"trans_id\": 4412, \"query\": \"cdn-telemetry.example.top\", \"qclass\": 1, \"qclass_name\": \"C_INTERNET\", \"qtype\": 1, \"qtype_name\": \"A\", \"rcode\": 0, \"rcode_name\": \"NOERROR\", \"AA\": false, \"RD\": true, \"RA\": true, \"answers\": [\"198.51.100.77\"], \"TTLs\": [60.0], \"rejected\": false, \"_path\": \"dns\"}",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "parseZeekJson",
+   "action": "A",
+   "level": "info",
+   "category": "network",
+   "destinationIp": "10.20.0.53",
+   "port": 53
+  }
+ },
+ {
+  "label": "teleport: failed local login",
+  "line": "{\"code\": \"T1000W\", \"event\": \"user.login\", \"success\": false, \"error\": \"invalid username, password or second factor\", \"method\": \"local\", \"user\": \"mreyes\", \"addr.remote\": \"198.51.100.77:51234\", \"time\": \"2024-05-16T10:00:18.123Z\", \"uid\": \"a1b2c3d4-0000-1111-2222-333344445557\", \"cluster_name\": \"corp-teleport\", \"ei\": 0}",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "teleport",
+   "user": "mreyes",
+   "action": "login_failed",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "keycloak: LOGIN_ERROR",
+  "line": "2024-05-16 10:00:19,123 WARN  [org.keycloak.events] (default task-12) type=LOGIN_ERROR, realmId=corp, clientId=account-console, userId=null, ipAddress=198.51.100.77, error=invalid_user_credentials, auth_method=openid-connect, auth_type=code, redirect_uri=https://sso.corp.example/realms/corp/account/, code_id=a1b2, username=mreyes",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "keycloak",
+   "user": "mreyes",
+   "action": "block",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "auth0: failed password",
+  "line": "{\"date\": \"2024-05-16T10:00:20.123Z\", \"type\": \"fp\", \"description\": \"Wrong email or password.\", \"connection\": \"Username-Password-Authentication\", \"connection_id\": \"con_a1b2\", \"client_id\": \"AaiyAPdpYdesoKnqjj8HJqRn4T5titww\", \"client_name\": \"Corp Portal\", \"ip\": \"198.51.100.77\", \"user_agent\": \"Mozilla/5.0\", \"details\": {\"error\": {\"message\": \"Wrong email or password.\"}}, \"user_id\": \"auth0|5f7c8ec7c33c6c004bbafe82\", \"user_name\": \"maria.reyes@corp.example\", \"strategy\": \"auth0\", \"strategy_type\": \"database\", \"log_id\": \"90020240516100020123\", \"_id\": \"90020240516100020123\", \"isMobile\": false}",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "auth0",
+   "user": "maria.reyes@corp.example",
+   "action": "block",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "jumpcloud directory insights: failed login",
+  "line": "{\"initiated_by\": {\"id\": \"5f7c\", \"type\": \"user\", \"username\": \"mreyes\"}, \"geoip\": {\"country_code\": \"NL\", \"region_name\": \"North Holland\"}, \"mfa\": false, \"event_type\": \"user_login_attempt\", \"provider\": null, \"success\": false, \"service\": \"directory\", \"organization\": \"5d1a\", \"@version\": \"1\", \"client_ip\": \"198.51.100.77\", \"id\": \"6645dd24a1b2\", \"useragent\": {\"name\": \"Chrome\", \"os\": \"Windows\"}, \"timestamp\": \"2024-05-16T10:00:21.123Z\"}",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "jumpcloud",
+   "user": "mreyes",
+   "action": "block",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "1password: sign-in attempt failed",
+  "line": "{\"uuid\": \"56YE2TYN2VFYRLNSHKPW5NVT5E\", \"session_uuid\": \"A5K6COGVRVEJXJW3XQZGS7VAMM\", \"timestamp\": \"2024-05-16T10:00:22.123Z\", \"category\": \"credentials_failed\", \"type\": \"password_secret_bad\", \"country\": \"NL\", \"details\": null, \"target_user\": {\"uuid\": \"IR7VJHJ36JHINBFAD7V2T5MP3E\", \"name\": \"Maria Reyes\", \"email\": \"maria.reyes@corp.example\"}, \"client\": {\"app_name\": \"1Password Browser Extension\", \"app_version\": \"20236\", \"platform_name\": \"Chrome\", \"os_name\": \"Windows\", \"ip_address\": \"198.51.100.77\"}}",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "1password",
+   "user": "maria.reyes@corp.example",
+   "action": "block",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "slack audit log: user_login_failed",
+  "line": "{\"id\": \"0123a45b-6c7d-8900-e12f-3456789gh0i1\", \"date_create\": 1715853623, \"action\": \"user_login_failed\", \"actor\": {\"type\": \"user\", \"user\": {\"id\": \"W123AB456\", \"name\": \"Maria Reyes\", \"email\": \"maria.reyes@corp.example\"}}, \"entity\": {\"type\": \"user\", \"user\": {\"id\": \"W123AB456\", \"name\": \"Maria Reyes\", \"email\": \"maria.reyes@corp.example\"}}, \"context\": {\"location\": {\"type\": \"enterprise\", \"id\": \"E1701NCCA\", \"name\": \"Corp\", \"domain\": \"corp\"}, \"ua\": \"Mozilla/5.0\", \"ip_address\": \"198.51.100.77\"}}",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "slack-enterprise",
+   "user": "maria.reyes@corp.example",
+   "action": "user_login_failed",
+   "level": "warn",
+   "category": "application"
+  }
+ },
+ {
+  "label": "atlassian org audit: role granted",
+  "line": "{\"id\": \"a1b2c3d4-0000-1111-2222-333344445558\", \"type\": \"events\", \"attributes\": {\"time\": \"2024-05-16T10:00:24.123Z\", \"action\": \"user_granted_role\", \"actor\": {\"id\": \"5f7c8ec7\", \"name\": \"Maria Reyes\", \"email\": \"maria.reyes@corp.example\"}, \"context\": [{\"id\": \"5f7c8ec8\", \"type\": \"users\", \"attributes\": {\"name\": \"svc-sync\"}}], \"container\": [{\"id\": \"a1b2\", \"type\": \"organizations\", \"attributes\": {\"name\": \"Corp\"}}], \"location\": {\"ip\": \"198.51.100.77\", \"countryName\": \"Netherlands\"}}, \"message\": {\"content\": \"Granted org admin role to svc-sync\", \"format\": \"simple\"}}",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "atlassian",
+   "user": "maria.reyes@corp.example",
+   "action": "user_granted_role",
+   "level": "warn",
+   "category": "application"
+  }
+ },
+ {
+  "label": "strongswan charon: IKE_SA established for a road-warrior",
+  "line": "<30>May 16 10:00:30 vpn02 charon[4412]: 09[IKE] IKE_SA rw-eap[12] established between 203.0.113.9[vpn.corp.example]...198.51.100.77[mreyes]",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "strongswan",
+   "user": "mreyes",
+   "action": "login",
+   "level": "info",
+   "hostname": "vpn02",
+   "category": "vpn"
+  }
+ },
+ {
+  "label": "mikrotik routeros: user logged in via winbox",
+  "line": "<30>May 16 10:00:31 rtr-branch system,info,account user admin logged in from 10.20.4.14 via winbox",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "mikrotik",
+   "user": "admin",
+   "action": "login",
+   "level": "info",
+   "hostname": "rtr-branch",
+   "category": "authentication"
+  }
+ }
+]
