@@ -1,0 +1,233 @@
+[
+ {
+  "label": "Citrix ADC: command audit (CMD_EXECUTED)",
+  "line": "<134> 07/02/2026:10:00:02 GMT ns01 0-PPE-0 : default UI CMD_EXECUTED 4823 0 :  User nsroot - Remote_ip 10.20.4.14 - Command \"add system user backdoor -password ********\" - Status \"Success\"",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "citrix-adc",
+   "user": "nsroot",
+   "action": "config_change",
+   "level": "info",
+   "hostname": "ns01",
+   "category": "audit"
+  }
+ },
+ {
+  "label": "F5 BIG-IP: failed management login (pam_audit)",
+  "line": "<85>Jul  2 10:00:01 bigip1 err httpd[4412]: pam_audit: User=baduser tty=(unknown) host=198.51.100.77 failed to login after 1 attempts (start=\"Thu Jul  2 10:00:00 2026\" end=\"Thu Jul  2 10:00:01 2026\").",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "f5",
+   "user": "baduser",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "bigip1",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "F5 APM: user name entered",
+  "line": "<141>Jul  2 10:00:02 bigip1 notice apmd[5521]: 01490010:5: /Common/vpn_ap:Common:8f3a2c1d: Username 'mreyes'",
+  "wantFields": {
+   "parserUsed": "f5",
+   "user": "mreyes",
+   "level": "info",
+   "hostname": "bigip1",
+   "category": "vpn"
+  }
+ },
+ {
+  "label": "F5 APM: access policy result Logon_Deny",
+  "line": "<141>Jul  2 10:00:03 bigip1 notice apmd[5521]: 01490102:5: /Common/vpn_ap:Common:8f3a2c1d: Access policy result: Logon_Deny",
+  "wantFields": {
+   "parserUsed": "f5",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "bigip1",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "F5 APM: new session from client",
+  "line": "<141>Jul  2 10:00:01 bigip1 notice apmd[5521]: 01490500:5: /Common/vpn_ap:Common:8f3a2c1d: New session from client IP 198.51.100.77 (ST=B/CC=RO/C=EU) at VIP 10.1.1.5 Listener /Common/vpn_vs (Reputation=Unknown)",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "f5",
+   "action": "session_start",
+   "level": "info",
+   "hostname": "bigip1",
+   "category": "vpn",
+   "destinationIp": "10.1.1.5"
+  }
+ },
+ {
+  "label": "Cisco IOS XR: failed SSH login",
+  "line": "<132>4412: RP/0/RSP0/CPU0:Jul  2 10:00:00.123 UTC: SSHD_[65811]: %SECURITY-SSHD-4-INFO_FAILURE : Failed authentication attempt by user 'baduser' from '198.51.100.77' on 'vty0'",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "cisco",
+   "user": "baduser",
+   "action": "login_failed",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "Cisco IOS XR: configuration committed",
+  "line": "<134>4413: RP/0/RSP0/CPU0:Jul  2 10:00:01.123 UTC: config[65710]: %MGBL-CONFIG-6-DB_COMMIT : Configuration committed by user 'admin'. Use 'show configuration commit changes 1000000123' to view the changes.",
+  "wantFields": {
+   "parserUsed": "cisco",
+   "user": "admin",
+   "action": "config_change",
+   "level": "info",
+   "category": "audit"
+  }
+ },
+ {
+  "label": "Cisco IOS XR: successful SSH login",
+  "line": "<134>4414: RP/0/RSP0/CPU0:Jul  2 10:00:02.123 UTC: SSHD_[65812]: %SECURITY-SSHD-6-INFO_SUCCESS : Successfully authenticated user 'admin' from '10.20.4.14' on 'vty0'(cipher 'aes256-ctr', mac 'hmac-sha2-256')",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "cisco",
+   "user": "admin",
+   "action": "login",
+   "level": "info",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "Cisco NX-OS: pam_aaa authentication failed",
+  "line": "<187>2026 Jul  2 10:00:00 UTC: %AUTHPRIV-3-SYSTEM_MSG: pam_aaa:Authentication failed from 198.51.100.77 - sshd[12345]",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "cisco",
+   "action": "login_failed",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "Cisco NX-OS: configured from vty",
+  "line": "<189>n9k-core1: 2026 Jul  2 10:00:01 UTC: %VSHD-5-VSHD_SYSLOG_CONFIG_I: Configured from vty by admin on 10.20.4.14@pts/0",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "cisco",
+   "user": "admin",
+   "action": "config_change",
+   "level": "info",
+   "category": "audit"
+  }
+ },
+ {
+  "label": "Cisco NX-OS: AAA accounting command",
+  "line": "<190>n9k-core1: 2026 Jul  2 10:00:02 UTC: %AAA-6-AAA_ACCOUNTING_MESSAGE: update:10.20.4.14@pts/0:admin:configure terminal ; username backdoor password ******** role network-admin (SUCCESS)",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "cisco",
+   "user": "admin",
+   "action": "command",
+   "level": "info",
+   "category": "audit"
+  }
+ },
+ {
+  "label": "Infoblox NIOS audit: Login_Denied",
+  "line": "<29>Jul  2 10:00:03 infoblox1 httpd: 2026-07-02 10:00:03.123Z [baduser]: Login_Denied - - to=AdminConnector ip=198.51.100.77 info=Local apparently_via=GUI",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "infoblox-nios",
+   "user": "baduser",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "infoblox1",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "Infoblox NIOS audit: Login_Allowed",
+  "line": "<29>Jul  2 10:00:04 infoblox1 httpd: 2026-07-02 10:00:04.123Z [admin]: Login_Allowed - - to=AdminConnector ip=10.20.4.14 auth=LOCAL group=admin-group apparently_via=GUI",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "infoblox-nios",
+   "user": "admin",
+   "action": "login",
+   "level": "info",
+   "hostname": "infoblox1",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "Infoblox NIOS audit: object modified",
+  "line": "<29>Jul  2 10:00:05 infoblox1 httpd: 2026-07-02 10:00:05.123Z [admin]: Modified AdminMember backdoor: Changed admin_groups:[\"read-only\"]->[\"admin-group\"]",
+  "wantFields": {
+   "parserUsed": "infoblox-nios",
+   "user": "admin",
+   "action": "modify",
+   "level": "info",
+   "hostname": "infoblox1",
+   "category": "audit"
+  }
+ },
+ {
+  "label": "Junos: UI_COMMIT",
+  "line": "<189>Jul  2 10:00:01 ex4300 mgd[4412]: UI_COMMIT: User 'admin' requested 'commit' operation (comment: none)",
+  "wantFields": {
+   "parserUsed": "juniper",
+   "user": "admin",
+   "action": "config_change",
+   "level": "info",
+   "hostname": "ex4300",
+   "category": "audit"
+  }
+ },
+ {
+  "label": "Junos: UI_CMDLINE_READ_LINE",
+  "line": "<190>Jul  2 10:00:02 ex4300 mgd[4412]: UI_CMDLINE_READ_LINE: User 'admin', command 'set system login user backdoor class super-user '",
+  "wantFields": {
+   "parserUsed": "juniper",
+   "user": "admin",
+   "action": "command",
+   "level": "info",
+   "hostname": "ex4300",
+   "category": "audit"
+  }
+ },
+ {
+  "label": "Junos: SSHD_LOGIN_FAILED",
+  "line": "<38>Jul  2 10:00:03 ex4300 sshd[4413]: SSHD_LOGIN_FAILED: Login failed for user 'baduser' from host '198.51.100.77'",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "juniper",
+   "user": "baduser",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "ex4300",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "Office 365 audit: UserLoginFailed with LogonError and UserAgent",
+  "line": "{\"CreationTime\": \"2026-07-02T10:00:00\", \"Id\": \"8c2f1b9a-0000-4a3b-9c1d-2e5f6a7b8c9d\", \"Operation\": \"UserLoginFailed\", \"OrganizationId\": \"11111111-2222-3333-4444-555555555555\", \"RecordType\": 15, \"ResultStatus\": \"Failed\", \"UserKey\": \"10032001A2B3C4D5@corp.example\", \"UserType\": 0, \"Version\": 1, \"Workload\": \"AzureActiveDirectory\", \"ClientIP\": \"198.51.100.77\", \"ObjectId\": \"00000002-0000-0ff1-ce00-000000000000\", \"UserId\": \"dpatel@corp.example\", \"AzureActiveDirectoryEventType\": 1, \"ExtendedProperties\": [{\"Name\": \"ResultStatusDetail\", \"Value\": \"UserError\"}, {\"Name\": \"UserAgent\", \"Value\": \"python-requests/2.31.0\"}, {\"Name\": \"RequestType\", \"Value\": \"OAuth2:Token\"}], \"ModifiedProperties\": [], \"Actor\": [{\"ID\": \"dpatel@corp.example\", \"Type\": 5}], \"ActorContextId\": \"11111111-2222-3333-4444-555555555555\", \"ActorIpAddress\": \"198.51.100.77\", \"InterSystemsId\": \"a1\", \"IntraSystemId\": \"b2\", \"Target\": [{\"ID\": \"00000002-0000-0ff1-ce00-000000000000\", \"Type\": 0}], \"TargetContextId\": \"11111111-2222-3333-4444-555555555555\", \"ApplicationId\": \"1b730954-1685-4b74-9bfd-dac224a7b894\", \"ErrorNumber\": \"50126\", \"LogonError\": \"InvalidUserNameOrPassword\"}",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "office365",
+   "user": "dpatel@corp.example",
+   "action": "fail",
+   "level": "warn",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "Citrix ADC: system user bound to superuser",
+  "line": "<134> 07/02/2026:10:00:03 GMT ns01 0-PPE-0 : default UI CMD_EXECUTED 4824 0 :  User nsroot - Remote_ip 10.20.4.14 - Command \"bind system user backdoor superuser 100\" - Status \"Success\"",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "citrix-adc",
+   "user": "nsroot",
+   "action": "config_change",
+   "level": "info",
+   "hostname": "ns01",
+   "category": "audit"
+  }
+ }
+]

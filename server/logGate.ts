@@ -131,6 +131,12 @@ const SCORE_POSITIVE: [RegExp, number][] = [
   [/[;|`&$]\s*(?:cat|wget|curl|bash|sh|python|perl|nc|netcat)\s/i,                   4],
   // SQL attack keywords that appear even without the word "injection"
   [/\bunion\s+select\b|\bexec\s*\(|\bxp_cmdshell\b|\bor\s+1\s*=\s*1\b/i,            4],
+  // A configuration change on a network device is the record an investigation
+  // starts from, and the device writes it at an informational severity with no
+  // alarming word in it: "Configured from vty by admin", "Configuration
+  // committed by user", UI_COMMIT. Filed as audit rather than authentication
+  // they scored nothing and were dropped.
+  [/\bConfigured from \S+ by \S|\bConfiguration committed by\b|\bUI_COMMIT\b|\bCMD_EXECUTED\b/,   2],
   // Encoded/obfuscated command execution
   [/\bencodedcommand\b|\bbase64.*powershell\b|\bpowershell.*-enc\b/i,                 5],
   // Lockbit, ransomware note, and encryption indicators

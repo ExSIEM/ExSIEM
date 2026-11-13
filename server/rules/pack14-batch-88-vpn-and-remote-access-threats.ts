@@ -2377,7 +2377,7 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects automated/scripted failed Microsoft 365 sign-ins (UserLoginFailed with InvalidPassword from a scripted HTTP client such as python-requests/curl) characteristic of a cloud password-spray tool.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)UserLoginFailed.{0,160}InvalidPassword.{0,160}(python-requests|curl/|go-http|\\bokhttp|\\blibwww|\\bpowershell|\\baxios|\\bFaraday)" },
+      { field: "message", operator: "regex", value: "(?i)UserLoginFailed.{0,160}InvalidPassword.{0,160}(python-requests|curl/|go-http|\\bokhttp|\\blibwww|\\bpowershell|\\baxios|\\bFaraday)|UserLoginFailed by [^\\n]{1,200} error=Invalid(?:UserNameOrPassword|Password)\\b[^\\n]{0,40}ua=\"(?:python-requests|curl/|Go-http-client|okhttp|libwww|axios|Faraday)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

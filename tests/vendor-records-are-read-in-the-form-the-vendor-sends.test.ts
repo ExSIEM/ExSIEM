@@ -261,5 +261,52 @@ ok(dupP.fields?.filePath && dupN?.labels?.filePath === undefined, `a CEF filePat
   ok(/image=docker\.io\/xmrig\/xmrig:6\.21\.0/.test(String(ki.message)), `a k8s workload create names its image  [${String(ki.message).slice(-60)}]`);
 }
 
+// ── Who signed in to the appliance, and what they changed ───────────────────
+// The administration records of five appliance families. Each was either
+// stored unparsed, or read with no user, no address and no outcome, or filed
+// as a login when it is a configuration change.
+{
+  const cx = P("<134> 07/02/2026:10:00:03 GMT ns01 0-PPE-0 : default UI CMD_EXECUTED 4824 0 :  User nsroot - Remote_ip 10.20.4.14 - Command \"bind system user backdoor superuser 100\" - Status \"Success\"");
+  ok(cx.parserUsed === "citrix-adc" && cx.category === "audit" && cx.action === "config_change" && cx.user === "nsroot" && cx.sourceIp === "10.20.4.14" && /bind system user backdoor superuser/.test(String(cx.message)),
+    `a Citrix ADC CMD_EXECUTED record is a configuration change by a named admin  [${cx.parserUsed}/${cx.action}/${cx.user}]`);
+  const f5f = P("<85>Jul  2 10:00:01 bigip1 err httpd[4412]: pam_audit: User=baduser tty=(unknown) host=198.51.100.77 failed to login after 1 attempts (start=\"Thu Jul  2 10:00:00 2026\" end=\"Thu Jul  2 10:00:01 2026\").");
+  ok(f5f.parserUsed === "f5" && f5f.action === "login_failed" && f5f.user === "baduser" && f5f.sourceIp === "198.51.100.77", `an F5 failed management login names who and from where  [${f5f.parserUsed}/${f5f.action}/${f5f.sourceIp}]`);
+  const apmU = P("<141>Jul  2 10:00:02 bigip1 notice apmd[5521]: 01490010:5: /Common/vpn_ap:Common:8f3a2c1d: Username 'mreyes'");
+  const apmD = P("<141>Jul  2 10:00:03 bigip1 notice apmd[5521]: 01490102:5: /Common/vpn_ap:Common:8f3a2c1d: Access policy result: Logon_Deny");
+  const apmS = P("<141>Jul  2 10:00:01 bigip1 notice apmd[5521]: 01490500:5: /Common/vpn_ap:Common:8f3a2c1d: New session from client IP 198.51.100.77 (ST=B/CC=RO/C=EU) at VIP 10.1.1.5 Listener /Common/vpn_vs (Reputation=Unknown)");
+  ok(apmU.user === "mreyes" && apmD.action === "login_failed" && apmS.sourceIp === "198.51.100.77" && apmS.destinationIp === "10.1.1.5"
+     && [apmU, apmD, apmS].every((r: any) => r.fields?.sessionId === "8f3a2c1d"),
+    `F5 APM lines carry the user, the verdict and the client under one session id  [${apmU.user}/${apmD.action}/${apmS.sourceIp}]`);
+  const xrF = P("<132>4412: RP/0/RSP0/CPU0:Jul  2 10:00:00.123 UTC: SSHD_[65811]: %SECURITY-SSHD-4-INFO_FAILURE : Failed authentication attempt by user 'baduser' from '198.51.100.77' on 'vty0'");
+  const xrC = P("<134>4413: RP/0/RSP0/CPU0:Jul  2 10:00:01.123 UTC: config[65710]: %MGBL-CONFIG-6-DB_COMMIT : Configuration committed by user 'admin'. Use 'show configuration commit changes 1000000123' to view the changes.");
+  ok(xrF.parserUsed === "cisco" && xrF.action === "login_failed" && xrF.user === "baduser" && xrF.sourceIp === "198.51.100.77", `an IOS XR failed login is read  [${xrF.parserUsed}/${xrF.action}/${xrF.user}]`);
+  ok(xrC.category === "audit" && xrC.action === "config_change" && xrC.user === "admin", `an IOS XR commit is a configuration change by a named user  [${xrC.category}/${xrC.action}]`);
+  const nxF = P("<187>2026 Jul  2 10:00:00 UTC: %AUTHPRIV-3-SYSTEM_MSG: pam_aaa:Authentication failed from 198.51.100.77 - sshd[12345]");
+  const nxC = P("<189>n9k-core1: 2026 Jul  2 10:00:01 UTC: %VSHD-5-VSHD_SYSLOG_CONFIG_I: Configured from vty by admin on 10.20.4.14@pts/0");
+  const nxA = P("<190>n9k-core1: 2026 Jul  2 10:00:02 UTC: %AAA-6-AAA_ACCOUNTING_MESSAGE: update:10.20.4.14@pts/0:admin:configure terminal ; username backdoor password ******** role network-admin (SUCCESS)");
+  const nxL = P("<189>n9k-core1: 2026 Jul  2 10:00:03 UTC: %ETHPORT-5-IF_DOWN_LINK_FAILURE: Interface Ethernet1/12 is down (Link failure)");
+  ok(nxF.action === "login_failed" && nxF.sourceIp === "198.51.100.77", `an NX-OS pam_aaa failure is a failed login  [${nxF.action}]`);
+  ok(nxC.category === "audit" && nxC.action === "config_change" && nxC.user === "admin" && nxC.sourceIp === "10.20.4.14", `an NX-OS configuration session is a configuration change  [${nxC.category}/${nxC.action}]`);
+  ok(nxA.action === "command" && nxA.user === "admin" && /username backdoor/.test(String(nxA.fields?.command)), `an NX-OS accounting record keeps the command  [${nxA.action}/${nxA.user}]`);
+  ok(nxL.source === "cisco-ethport" && nxL.category === "network" && !nxL.action, `an ordinary NX-OS line is left to the IOS reader  [${nxL.source}/${nxL.category}]`);
+  const ibD = P("<29>Jul  2 10:00:03 infoblox1 httpd: 2026-07-02 10:00:03.123Z [baduser]: Login_Denied - - to=AdminConnector ip=198.51.100.77 info=Local apparently_via=GUI");
+  const ibM = P("<29>Jul  2 10:00:05 infoblox1 httpd: 2026-07-02 10:00:05.123Z [admin]: Modified AdminMember backdoor: Changed admin_groups:[\"read-only\"]->[\"admin-group\"]");
+  const web = P("<30>Jul  2 10:00:06 web-01 httpd[4412]: [Thu Jul 02 10:00:06.123 2026] [core:notice] [pid 4412]: AH00094: Command line: '/usr/sbin/httpd -D FOREGROUND'");
+  ok(ibD.source === "infoblox" && ibD.action === "login_failed" && ibD.user === "baduser" && ibD.sourceIp === "198.51.100.77", `an Infoblox Login_Denied names who and from where  [${ibD.source}/${ibD.action}/${ibD.user}]`);
+  ok(ibM.category === "audit" && ibM.action === "modify" && ibM.user === "admin", `an Infoblox object change is an audit record  [${ibM.category}/${ibM.action}]`);
+  ok(web.source !== "infoblox", `an Apache httpd line is not taken for Infoblox  [${web.source}]`);
+  const jC = P("<189>Jul  2 10:00:01 ex4300 mgd[4412]: UI_COMMIT: User 'admin' requested 'commit' operation (comment: none)");
+  const jS = P("<38>Jul  2 10:00:03 ex4300 sshd[4413]: SSHD_LOGIN_FAILED: Login failed for user 'baduser' from host '198.51.100.77'");
+  ok(jC.category === "audit" && jC.action === "config_change" && /^UI_COMMIT:/.test(String(jC.message)), `a Junos commit is a configuration change, not a login  [${jC.category}/${jC.action}]`);
+  ok(jS.source === "juniper" && jS.action === "login_failed" && jS.user === "baduser" && jS.sourceIp === "198.51.100.77", `a Junos SSHD_LOGIN_FAILED is a failed login  [${jS.source}/${jS.action}]`);
+  // …and none of the configuration changes is thrown away as noise.
+  for (const [what, l] of [["NX-OS", "<189>n9k-core1: 2026 Jul  2 10:00:01 UTC: %VSHD-5-VSHD_SYSLOG_CONFIG_I: Configured from vty by admin on 10.20.4.14@pts/0"], ["IOS XR", "<134>4413: RP/0/RSP0/CPU0:Jul  2 10:00:01.123 UTC: config[65710]: %MGBL-CONFIG-6-DB_COMMIT : Configuration committed by user 'admin'. Use 'show configuration commit changes 1000000123' to view the changes."], ["Junos", "<189>Jul  2 10:00:01 ex4300 mgd[4412]: UI_COMMIT: User 'admin' requested 'commit' operation (comment: none)"]] as [string, string][]) {
+    const g: any = await gateLog(l, "probe-host", "info", "syslog");
+    ok(g.action === "store", `the log gate keeps a ${what} configuration change  [${g.action} ${g.reason ?? ""}]`);
+  }
+  const o = P("{\"CreationTime\": \"2026-07-02T10:00:00\", \"Id\": \"8c2f1b9a-0000-4a3b-9c1d-2e5f6a7b8c9d\", \"Operation\": \"UserLoginFailed\", \"OrganizationId\": \"11111111-2222-3333-4444-555555555555\", \"RecordType\": 15, \"ResultStatus\": \"Failed\", \"UserKey\": \"10032001A2B3C4D5@corp.example\", \"UserType\": 0, \"Version\": 1, \"Workload\": \"AzureActiveDirectory\", \"ClientIP\": \"198.51.100.77\", \"ObjectId\": \"00000002-0000-0ff1-ce00-000000000000\", \"UserId\": \"dpatel@corp.example\", \"AzureActiveDirectoryEventType\": 1, \"ExtendedProperties\": [{\"Name\": \"ResultStatusDetail\", \"Value\": \"UserError\"}, {\"Name\": \"UserAgent\", \"Value\": \"python-requests/2.31.0\"}, {\"Name\": \"RequestType\", \"Value\": \"OAuth2:Token\"}], \"ModifiedProperties\": [], \"Actor\": [{\"ID\": \"dpatel@corp.example\", \"Type\": 5}], \"ActorContextId\": \"11111111-2222-3333-4444-555555555555\", \"ActorIpAddress\": \"198.51.100.77\", \"InterSystemsId\": \"a1\", \"IntraSystemId\": \"b2\", \"Target\": [{\"ID\": \"00000002-0000-0ff1-ce00-000000000000\", \"Type\": 0}], \"TargetContextId\": \"11111111-2222-3333-4444-555555555555\", \"ApplicationId\": \"1b730954-1685-4b74-9bfd-dac224a7b894\", \"ErrorNumber\": \"50126\", \"LogonError\": \"InvalidUserNameOrPassword\"}");
+  ok(/error=InvalidUserNameOrPassword/.test(String(o.message)) && /ua="python-requests\/2\.31\.0"/.test(String(o.message)), `an Office 365 failed sign-in says why it failed and what client made it  [${String(o.message).slice(0, 110)}]`);
+}
+
 console.log(`\n  vendor-records-are-read-in-the-form-the-vendor-sends: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

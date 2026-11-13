@@ -268,6 +268,7 @@ const SCORE_POSITIVE: [RegExp, number][] = [
   [/\bthreat\b|\bsuspicious\b|\banomaly\b|\bintrusion\b/i,                           2],
   [/[;|`&$]\s*(?:cat|wget|curl|bash|sh|python|perl|nc|netcat)\s/i,                   4],
   [/\bunion\s+select\b|\bexec\s*\(|\bxp_cmdshell\b|\bor\s+1\s*=\s*1\b/i,            4],
+  [/\bConfigured from \S+ by \S|\bConfiguration committed by\b|\bUI_COMMIT\b|\bCMD_EXECUTED\b/,   2],
   [/\bencodedcommand\b|\bbase64.*powershell\b|\bpowershell.*-enc\b/i,                 5],
   [/\blockbit\b|\bwannacry\b|\bpetya\b|\bryuk\b|\bconti\b|\bblackcat\b|\brevil\b/i,  5],
   [/files?\s+encrypted\b|\bransom\s+note\b|\.locky\b|\.crypt\b/i,                    5],

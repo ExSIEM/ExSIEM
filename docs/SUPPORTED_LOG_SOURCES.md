@@ -79,15 +79,15 @@ paths land in the same parser.
 | # | Format | Protocol | Versions | Events Parsed | Auto-Detected |
 |---|--------|----------|----------|---------------|---------------|
 | 11 | **Palo Alto PAN-OS** | Syslog, HTTP (direct from firewall/Panorama) | PAN-OS 6.x–11.x | TRAFFIC, THREAT, SYSTEM, CONFIG, GLOBALPROTECT, USERID, HIP-MATCH, AUTHENTICATION, DECRYPTION, TUNNEL, CORRELATION, IPTAG, GTP, SCTP CSV records (quote-aware split) with full field extraction | Yes — `,<TYPE>,` CSV column + PAN-OS timestamp |
-| 12 | **Cisco IOS/ASA/Firepower** | Syslog | IOS 12.x+, ASA 7.x+, FTD 5.x+ | All `%PRODUCT-SEV-MSGID:` format events. ACL deny, session build/teardown, VPN, IPS | Yes — `%WORD-N-NNNN:` pattern |
+| 12 | **Cisco IOS/ASA/Firepower** | Syslog | IOS 12.x+, ASA 7.x+, FTD 5.x+ | All `%PRODUCT-SEV-MSGID:` format events. ACL deny, session build/teardown, VPN, IPS. IOS XR (`RP/0/RSP0/CPU0:… %SECURITY-SSHD-4-INFO_FAILURE : …`) and NX-OS logins, configuration sessions and AAA accounting commands | Yes — `%WORD-N-NNNN:` pattern |
 | 13 | **Fortinet FortiGate** | Syslog | FortiOS 5.x–7.6 | traffic, utm, event, anomaly subtypes. Full KV extraction: srcip, dstip, action, user | Yes — `logid=\|devname=` |
 | 14 | **iptables / nftables / UFW** | Syslog, file | All Linux | BLOCK, DROP, ACCEPT, REJECT with SRC, DST, DPT, PROTO extraction | Yes — `SRC=\|DST=\|DPT=\|IN=\|OUT=` |
-| 30 | **Juniper SRX / JUNOS** | Syslog | JUNOS 12.x+, SRX series, MX, EX | RT_FLOW (session create/close/deny), RT_IDS, RT_UTM — both the plain form and structured-data syslog (`[junos@2636… source-address="…"]`) | Yes — `RT_FLOW\|RT_IDS\|RT_UTM` |
+| 30 | **Juniper SRX / JUNOS** | Syslog | JUNOS 12.x+, SRX series, MX, EX | RT_FLOW (session create/close/deny), RT_IDS, RT_UTM — both the plain form and structured-data syslog (`[junos@2636… source-address="…"]`); administration records (UI_LOGIN_EVENT, UI_COMMIT, UI_CMDLINE_READ_LINE, SSHD_LOGIN_FAILED) | Yes — `RT_FLOW\|RT_IDS\|RT_UTM` |
 | 31 | **SonicWall** | Syslog | SonicOS 5.x+ | Firewall, VPN, anti-virus, IPS events. KV format: src, dst, proto, action | Yes — `id=firewall\|sslvpn` with KV fields |
 | 32 | **pfSense / OPNsense** | Syslog | pfSense 2.x+, OPNsense 19.x+ | filterlog CSV: block, pass, match with full IP/port/protocol | Yes — `filterlog` prefix |
 | 33 | **Sophos UTM/XG** | Syslog | UTM 9.x, XG/XGS 17.x+ | firewall, ips, web, email, authentication events. KV: srcip, dstip, action | Yes — `device=` with `srcip=` fields |
 | 34 | **WatchGuard Firebox** | Syslog | Fireware OS 11.x+ | Deny, Allow, proxy events with msg_id, src_ip, dst_ip | Yes — `msg_id=\|Firebox` |
-| 35 | **F5 BIG-IP** | Syslog, CEF | LTM 9.x+, ASM 10.x+, AFM 11.x+ | WAF violations, firewall events, load balancer events. CEF events use CEF parser. | Yes — `ASM\|AFM\|tmm\|ltm` keywords |
+| 35 | **F5 BIG-IP** | Syslog, CEF | LTM 9.x+, ASM 10.x+, AFM 11.x+ | WAF violations, firewall events, load balancer events, management logins and failures (`pam_audit`), APM access-policy sessions (`apmd` 0149xxxx: user, client, policy result). CEF events use CEF parser. | Yes — `ASM\|AFM\|tmm\|ltm` keywords |
 
 ## IDS / IPS / NDR
 

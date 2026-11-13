@@ -402,7 +402,7 @@ export const RULES_PACK11: SeedRule[] = [
       // real coverage was a fraction of its name. Rewritten on what the system
       // records; the verdict branches stay, because a product that genuinely
       // does say it is real evidence.
-      { field: "message", operator: "regex", value: "(?i)(sinkhole|\\bRPZ\\b|response[\\s_-]?policy[\\s_-]?zone)[^\\n]{0,60}(query|domain|rewrit|block|match)|(query|resolv)[^\\n]{0,40}(blocklist|blacklist|denylist|threat[\\s_-]?feed|IOC)[^\\n]{0,30}(match|hit|block)|(domain|FQDN)[^\\n]{0,30}(matched|listed)[^\\n]{0,30}(feed|intel|IOC|MISP|OTX)|NXDOMAIN[^\\n]{0,30}sinkhol" },
+      { field: "message", operator: "regex", value: "(?i)(sinkhole|\\bRPZ\\b|response[\\s_-]?policy[\\s_-]?zone)[^\\n]{0,60}(query|domain|rewrit|block|match)|(query|resolv)[^\\n]{0,40}(blocklist|blacklist|denylist|threat[\\s_-]?feed|IOC)[^\\n]{0,30}(match|hit|block)|(domain|FQDN)[^\\n]{0,30}(matched|listed)[^\\n]{0,30}(feed|intel|IOC|MISP|OTX)|NXDOMAIN[^\\n]{0,30}sinkhol|^\\[Umbrella DNS\\] Blocked [^\\n]{1,255} \\[[^\\]\\n]{0,120}(?:Malware|Command and Control|Phishing|Cryptomining|Newly Seen Domains|Dynamic DNS|DNS Tunneling)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

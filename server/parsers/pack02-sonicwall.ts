@@ -1161,6 +1161,15 @@ export function parseOffice365(obj: any): NormalizedLog | null {
           bits.push(v ? `${p.Name}=${v}` : String(p.Name));
         }
       }
+      // A sign-in record's substance is WHY it failed and WHAT client made it:
+      // `LogonError` (InvalidUserNameOrPassword) and the UserAgent inside
+      // ExtendedProperties. "UserLoginFailed by x" said neither, so a password
+      // spray from a scripting client read the same as one mistyped password.
+      if (typeof obj.LogonError === "string" && obj.LogonError) bits.push(`error=${obj.LogonError.slice(0, 80)}`);
+      if (Array.isArray(obj.ExtendedProperties)) {
+        const ua = obj.ExtendedProperties.find((e: any) => e?.Name === "UserAgent")?.Value;
+        if (typeof ua === "string" && ua) bits.push(`ua="${ua.slice(0, 160).replace(/"/g, "'")}"`);
+      }
       // Purview's own DLP audit feed uses a FLAT shape — PolicyName / RuleName /
       // SensitiveInfoType / Severity / Actions at the top level, with no
       // PolicyDetails array. The nested-only reader returned early on it, so a

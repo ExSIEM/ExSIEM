@@ -813,7 +813,7 @@ export const RULE_PROOF: Readonly<Record<string, RuleProofStatus>> = {
   "OTP/TOTP Brute Force Attempt": "proven",
   "Obfuscated PowerShell with String Concatenation": "proven",
   "Odbcconf LOLBin for DLL Loading": "proven",
-  "Office 365 Password Spray - Repeated Failed Cloud Logins": "unexamined",
+  "Office 365 Password Spray - Repeated Failed Cloud Logins": "proven",
   "Office Application Startup Add-in": "proven",
   "Office Template Macro Persistence": "proven",
   "Office VBA Macro Runs External Command": "proven",

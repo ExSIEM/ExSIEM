@@ -278,8 +278,8 @@ export const RULES_PACK02: SeedRule[] = [
       // configuration line; PAN-OS and SonicWall spell out the administrator
       // role. Read as an ACCOUNT CREATION plus a PRIVILEGE LEVEL, so a device
       // nobody thought of is covered by the second condition alone.
-      { field: "message", operator: "regex", value: "(?i)((admin\\w{0,10}|account|user)[^\\n]{0,40}(\\badded\\b|\\bcreated\\b|\\bnew\\b)|\\badd\\b[^\\n]{0,20}(admin|account)|username\\s+\\S{1,32}\\s+privilege|create[\\s_-]?admin)" },
-      { field: "message", operator: "regex", value: "(?i)(super[\\s_-]?admin|prof_admin|privilege\\s+15|\\brole[\\s\"'=:]{1,3}(admin|superuser|security[\\s_-]?admin)|full[\\s_-]?(access|control|admin)|\\benable\\s+secret|level[\\s\"'=:]{1,3}15\\b)" },
+      { field: "message", operator: "regex", value: "(?i)((admin\\w{0,10}|account|user)[^\\n]{0,40}(\\badded\\b|\\bcreated\\b|\\bnew\\b)|\\badd\\b[^\\n]{0,20}(admin|account)|username\\s+\\S{1,32}\\s+privilege|create[\\s_-]?admin|\\b(?:add|bind) system user\\b|\\bset system login user \\S{1,64} class\\b|\\busername \\S{1,64} password [^\\n]{0,80}\\brole\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(super[\\s_-]?admin|prof_admin|privilege\\s+15|\\brole[\\s\"'=:]{1,3}(admin|superuser|security[\\s_-]?admin)|full[\\s_-]?(access|control|admin)|\\benable\\s+secret|level[\\s\"'=:]{1,3}15\\b|\\bclass super-user\\b|\\brole network-admin\\b|\\bsystem user \\S{1,64} superuser\\b)" },
       // An account being REMOVED, a refused attempt, and a staged account not
       // yet switched on are all different events that share this vocabulary.
       //

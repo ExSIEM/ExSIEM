@@ -5973,11 +5973,11 @@ export function parseJuniper(line: string): NormalizedLog | null {
     return {
       timestamp: new Date(), source: "juniper",
       level: isFail ? "warn" : "info",
-      category: "authentication",
-      message: ui[2].substring(0, 400) || line,
+      category: evt === "COMMIT" || evt === "CMDLINE_READ" ? "audit" : "authentication",
+      message: ui[0].substring(0, 400),
       sourceIp: safeIp(extractIPs(ui[2])[0]),
       user: safeUser(user),
-      action: evt === "LOGIN" ? (isFail ? "login_failed" : "login") : evt === "LOGOUT" ? "logout" : evt.toLowerCase(),
+      action: evt === "LOGIN" ? (isFail ? "login_failed" : "login") : evt === "LOGOUT" ? "logout" : evt === "COMMIT" ? "config_change" : evt === "CMDLINE_READ" ? "command" : evt.toLowerCase(),
       rawLine: line, parserUsed: "juniper",
     };
   }

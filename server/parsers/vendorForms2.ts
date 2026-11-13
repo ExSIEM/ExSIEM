@@ -272,3 +272,176 @@ export function readMikrotikAccountRecord(line: string): NormalizedLog | null {
     rawLine: line, parserUsed: "mikrotik",
   };
 }
+
+function _adcTime(line: string): { ts: Date; host?: string } {
+  const hd = line.match(/(\d{2})\/(\d{2})\/(\d{4}):(\d{2}):(\d{2}):(\d{2})(?:\s+GMT)?\s+(\S+)\s+\d+-PPE-\d+\s+:/);
+  return hd ? { ts: new Date(Date.UTC(+hd[3], +hd[1] - 1, +hd[2], +hd[4], +hd[5], +hd[6])), host: hd[7] } : { ts: new Date() };
+}
+
+/**
+ * Citrix ADC command audit: `… : default UI CMD_EXECUTED <n> 0 :  User nsroot -
+ * Remote_ip 10.1.2.3 - Command "add system user x" - Status "Success"`. This is
+ * the appliance's record of every configuration command. The dispatcher only
+ * offered the ADC reader lines naming SSLVPN / AAA / APPFW, so the one record
+ * that says who changed the appliance was stored as unparsed text.
+ */
+export function readCitrixAdcCommandRecord(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const m = line.match(/\d+-PPE-\d+\s+:\s+(\S{1,64})\s+(UI|CLI|GUI|API)\s+CMD_EXECUTED\s+\d+\s+\d+\s+:\s+User\s+(\S{1,128})\s+-\s+Remote_ip\s+([0-9a-fA-F.:]{3,45})\s+-\s+Command\s+"([^"]{0,1000})"\s+-\s+Status\s+"([^"]{0,200})"/);
+  if (!m) return null;
+  const t = _adcTime(line);
+  const ok = /^success/i.test(m[6]);
+  const verb = m[5].trim().split(/\s+/)[0].toLowerCase();
+  const changes = /^(?:add|set|rm|unset|bind|unbind|enable|disable|save|clear|rename|import|update|install|force|reboot|shutdown|link|unlink|create)$/.test(verb);
+  return {
+    timestamp: t.ts, source: "citrix-adc", ...(t.host ? { hostname: t.host } : {}),
+    level: ok ? (changes ? "info" : "info") : "warn",
+    category: "audit",
+    message: `Citrix ADC ${m[2]} command by ${m[3]} from ${m[4]}: ${m[5].slice(0, 400)} [${m[6].slice(0, 80)}]`,
+    sourceIp: safeIp(m[4]), user: safeUser(m[3]),
+    action: changes ? "config_change" : "command",
+    fields: { command: m[5].slice(0, 500), outcome: ok ? "success" : "failure", partition: m[1], interface: m[2] },
+    rawLine: line, parserUsed: "citrix-adc",
+  };
+}
+
+/**
+ * F5 BIG-IP: the two access records the existing reader left anonymous.
+ *  - a failed management login: `httpd[n]: pam_audit: User=x tty=(unknown)
+ *    host=1.2.3.4 failed to login after 1 attempts (…)`. Only the success form
+ *    (the 01070417 AUDIT line) was read; this one fell to the key=value fallback
+ *    with no address and no outcome.
+ *  - APM access-policy lines: `apmd[n]: 0149xxxx:5: /Common/<profile>:Common:
+ *    <session>: <text>` — the user name, the client address and the policy
+ *    verdict (Logon_Deny) each arrive on their own line under one session id.
+ */
+export function readF5AccessRecord(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const h = _hdr3164(line);
+  if (!h) return null;
+  const pam = h.body.match(/^(?:\w+\s+)?httpd\[\d+\]:\s+pam_audit:\s+User=(\S{1,128})\s+tty=\S+\s+host=([0-9a-fA-F.:]{3,45})\s+failed to login after (\d{1,4}) attempts/);
+  if (pam) {
+    return {
+      timestamp: h.ts, source: "f5", level: "warn", category: "authentication",
+      message: `F5 audit: management login failed for ${pam[1]} from ${pam[2]} after ${pam[3]} attempts`,
+      sourceIp: safeIp(pam[2]), user: safeUser(pam[1]), hostname: h.host, action: "login_failed",
+      fields: { outcome: "failure", attempts: Number(pam[3]) },
+      rawLine: line, parserUsed: "f5",
+    };
+  }
+  const apm = h.body.match(/^(?:\w+\s+)?apmd\[\d+\]:\s+(0149[0-9a-f]{4}):\d:\s+(\/[\w./-]{1,160}):(\w{1,64}):([0-9a-f]{6,40}):\s+(.{1,600})$/);
+  if (!apm) return null;
+  const text = apm[5];
+  const user = text.match(/^Username '([^']{1,128})'/)?.[1];
+  const verdict = text.match(/^Access policy result:\s+(\S{1,64})/)?.[1];
+  const sess = text.match(/^New session from client IP ([0-9a-fA-F.:]{3,45})\b.{0,120}? at VIP ([0-9a-fA-F.:]{3,45})\b/);
+  if (!user && !verdict && !sess) return null;
+  const denied = verdict ? /deny/i.test(verdict) : false;
+  return {
+    timestamp: h.ts, source: "f5-bigip", level: denied ? "warn" : "info",
+    category: verdict ? "authentication" : "vpn",
+    message: `F5 APM ${apm[2]} session=${apm[4]}: ${text.slice(0, 300)}`,
+    ...(sess ? { sourceIp: safeIp(sess[1]), destinationIp: safeIp(sess[2] !== sess[1] ? sess[2] : undefined) } : {}),
+    ...(user ? { user: safeUser(user) } : {}),
+    hostname: h.host,
+    ...(verdict ? { action: denied ? "login_failed" : "login" } : sess ? { action: "session_start" } : {}),
+    fields: { sessionId: apm[4], accessProfile: apm[2], logCode: apm[1], ...(verdict ? { outcome: denied ? "failure" : "success", policyResult: verdict } : {}) },
+    rawLine: line, parserUsed: "f5",
+  };
+}
+
+/**
+ * Cisco IOS XR and NX-OS write the same %FACILITY-SEVERITY-MNEMONIC as IOS but
+ * around it differently. IOS XR prefixes the node (`RP/0/RSP0/CPU0:Jul  2
+ * 10:00:00.123 UTC: SSHD_[65811]: %SECURITY-SSHD-4-INFO_FAILURE : …`) and puts
+ * a space before the colon, which no reader matched — every IOS XR line was
+ * stored unparsed. NX-OS reaches the IOS reader, but a failed login
+ * (%AUTHPRIV-3-SYSTEM_MSG: pam_aaa:Authentication failed) and a configuration
+ * session (%VSHD-5-VSHD_SYSLOG_CONFIG_I) came out as generic network events.
+ */
+export function readCiscoXrNxosRecord(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const xr = line.match(/\b((?:RP|LC)\/\d{1,2}\/\w{1,8}\/CPU\d):([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})(?:\.\d{1,6})?(?:\s+[A-Z]{2,5})?:\s+(\S{1,48})\[\d+\]:\s+%([A-Z0-9_]{2,24})-([A-Za-z0-9_]{2,24})-(\d)-([A-Z0-9_]{2,40})\s+:\s+(.{1,900})$/);
+  const nx = xr ? null : line.match(/(?:^|[\s:>])(\d{4}\s+)?([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})(?:\s+[A-Z]{2,5})?:\s+%(AUTHPRIV|VSHD|AAA|SECURITYD)-(\d)-([A-Z0-9_]{2,40}):\s+(.{1,900})$/);
+  if (!xr && !nx) return null;
+  const msg = xr ? xr[8] : nx![6];
+  const fac = xr ? `${xr[4]}-${xr[5]}` : nx![3];
+  const mnem = xr ? xr[7] : nx![5];
+  const sev = Number(xr ? xr[6] : nx![4]);
+  const ts = _parseRfc3164Utc(xr ? xr[2] : nx![2]) ?? new Date();
+  let user = msg.match(/\buser '([^']{1,128})'/i)?.[1];
+  let ip = msg.match(/\bfrom '([0-9a-fA-F.:]{3,45})'/)?.[1];
+  let action: string | undefined, category = "network", command: string | undefined;
+  if (xr) {
+    if (/^(?:INFO_FAILURE|AUTHEN_FAILED)$/.test(mnem) || /^Failed authentication attempt/.test(msg)) { action = "login_failed"; category = "authentication"; }
+    else if (/^(?:INFO_SUCCESS|AUTHEN_SUCCESS)$/.test(mnem) || /^Successfully authenticated user/.test(msg)) { action = "login"; category = "authentication"; }
+    else if (mnem === "DB_COMMIT" || mnem === "CONFIG_I") { action = "config_change"; category = "audit"; }
+  } else {
+    const fail = msg.match(/^pam_aaa:Authentication failed (?:for user (\S{1,128}) )?from ([0-9a-fA-F.:]{3,45})/);
+    const cfg = msg.match(/^Configured from \S{1,32} by (\S{1,128}) on ([0-9a-fA-F.:]{3,45})@/);
+    const acct = msg.match(/^(?:update|start|stop):([0-9a-fA-F.:]{3,45})@[^:]{1,32}:([^:]{1,128}):(.{1,600})$/);
+    if (fail) { action = "login_failed"; category = "authentication"; user = fail[1]; ip = fail[2]; }
+    else if (cfg) { action = "config_change"; category = "audit"; user = cfg[1]; ip = cfg[2]; }
+    else if (mnem === "AAA_ACCOUNTING_MESSAGE" && acct) { action = "command"; category = "audit"; ip = acct[1]; user = acct[2]; command = acct[3].trim(); }
+    else return null; // leave every other NX-OS line to the IOS reader that already takes it
+  }
+  return {
+    timestamp: ts, source: `cisco-${fac.toLowerCase()}`,
+    level: action === "login_failed" ? "warn" : sev <= 3 ? "error" : sev === 4 ? "warn" : action === "config_change" ? "info" : "info",
+    category,
+    message: `%${fac}-${sev}-${mnem}: ${msg.slice(0, 500)}`,
+    sourceIp: safeIp(ip), user: safeUser(user),
+    ...(action ? { action } : {}),
+    fields: { mnemonic: mnem, facility: fac, ...(xr ? { node: xr[1], process: xr[3] } : {}), ...(command ? { command: command.slice(0, 500) } : {}),
+              ...(action === "login" || action === "login_failed" ? { outcome: action === "login" ? "success" : "failure" } : {}) },
+    rawLine: line, parserUsed: "cisco",
+  };
+}
+
+/**
+ * Infoblox NIOS administrator audit: `httpd: 2026-07-02 10:00:03.123Z [admin]:
+ * Login_Denied - - to=AdminConnector ip=1.2.3.4 info=Local apparently_via=GUI`,
+ * and `[admin]: Created|Modified|Deleted <object> …`. The grid's DNS and DHCP
+ * lines were read; the record of who signed in to the grid and what they
+ * changed fell to the key=value fallback with no user and no outcome.
+ */
+export function readInfobloxAuditRecord(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const h = _hdr3164(line);
+  if (!h) return null;
+  const m = h.body.match(/^httpd(?:\[\d+\])?:\s+(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z?)\s+\[([^\]]{1,128})\]:\s+(Login_Denied|Login_Allowed|First_Login|Logout|Password_Reset_Error|Created|Modified|Deleted|Called)\b\s*(.{0,700})$/);
+  if (!m) return null;
+  const verb = m[3], rest = m[4];
+  const isAuth = /^(?:Login_|First_Login|Logout|Password_Reset)/.test(verb);
+  const action = verb === "Login_Denied" || verb === "Password_Reset_Error" ? "login_failed" : verb === "Login_Allowed" || verb === "First_Login" ? "login"
+    : verb === "Logout" ? "logout" : verb === "Created" ? "create" : verb === "Modified" ? "modify" : verb === "Deleted" ? "delete" : "command";
+  const t = vendorTime(/Z$/.test(m[1]) ? m[1].replace(" ", "T") : m[1].replace(" ", "T") + "Z");
+  const via = rest.match(/\bapparently_via=(\S{1,32})/)?.[1];
+  const group = rest.match(/\bgroup=(\S{1,128})/)?.[1];
+  return {
+    timestamp: t && !isNaN(t.getTime()) ? t : h.ts, source: "infoblox",
+    level: action === "login_failed" || action === "delete" ? "warn" : isAuth ? "info" : "info",
+    category: isAuth ? "authentication" : "audit",
+    message: `Infoblox audit: ${m[2]} ${verb} ${rest.replace(/^[-\s]+/, "").slice(0, 400)}`.trim(),
+    sourceIp: safeIp(rest.match(/\bip=([0-9a-fA-F.:]{3,45})/)?.[1]), user: safeUser(m[2]), hostname: h.host,
+    action,
+    fields: { ...(isAuth ? { outcome: action === "login_failed" ? "failure" : "success" } : {}), ...(via ? { via } : {}), ...(group ? { group } : {}) },
+    rawLine: line, parserUsed: "infoblox-nios",
+  };
+}
+
+/** Junos sshd: `SSHD_LOGIN_FAILED: Login failed for user 'x' from host '1.2.3.4'` — read as an sshd line with no outcome. */
+export function readJunosSshdRecord(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const h = _hdr3164(line);
+  if (!h) return null;
+  const m = h.body.match(/^sshd\[\d+\]:\s+SSHD_LOGIN_FAILED:\s+Login failed for user '([^']{1,128})' from host '([0-9a-fA-F.:]{3,45})'/);
+  if (!m) return null;
+  return {
+    timestamp: h.ts, source: "juniper", level: "warn", category: "authentication",
+    message: `SSHD_LOGIN_FAILED: Login failed for user '${m[1]}' from host '${m[2]}'`,
+    sourceIp: safeIp(m[2]), user: safeUser(m[1]), hostname: h.host, action: "login_failed",
+    fields: { outcome: "failure", service: "ssh" },
+    rawLine: line, parserUsed: "juniper",
+  };
+}

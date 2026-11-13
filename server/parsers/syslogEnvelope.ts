@@ -12,7 +12,7 @@
 import { type NormalizedLog, _parseRfc3164Utc } from "./common";
 import { parseCheckPoint, readMimecastPipeRecord } from "./pack02-sonicwall";
 import { parseJuniper, parseMcAfeeTrellix } from "./pack01-cef";
-import { readCharonRecord, readMicrosoftNpsIasRecord, readMikrotikAccountRecord, readSynologyDsmRecord, readTeamCityAuditRecord } from "./vendorForms2";
+import { readCharonRecord, readMicrosoftNpsIasRecord, readCitrixAdcCommandRecord, readF5AccessRecord, readCiscoXrNxosRecord, readInfobloxAuditRecord, readJunosSshdRecord, readMikrotikAccountRecord, readSynologyDsmRecord, readTeamCityAuditRecord } from "./vendorForms2";
 import { parseFTP } from "./pack03-apache-tomcat";
 
 /**
@@ -64,6 +64,27 @@ export function _preferEnvelopeTs(specific: NormalizedLog, envTs: Date | string 
  * server itself. Its own parser reads the bracketed client.
  */
 export function _vendorBeforeSyslog(trimmed: string, line: string): { fn: (l: string) => NormalizedLog | null; parsed: NormalizedLog } | null {
+  // Appliance access and audit records that no vendor reader took (see vendorForms2).
+  if (trimmed.includes(" CMD_EXECUTED ")) {
+    const parsed = readCitrixAdcCommandRecord(trimmed);
+    if (parsed) return { fn: readCitrixAdcCommandRecord, parsed };
+  }
+  if (trimmed.includes("pam_audit: User=") || trimmed.includes(" apmd[")) {
+    const parsed = readF5AccessRecord(trimmed);
+    if (parsed) return { fn: readF5AccessRecord, parsed };
+  }
+  if (trimmed.includes("/CPU") || trimmed.includes("%AUTHPRIV-") || trimmed.includes("%VSHD-") || trimmed.includes("%AAA-6-AAA_ACCOUNTING_MESSAGE")) {
+    const parsed = readCiscoXrNxosRecord(trimmed);
+    if (parsed) return { fn: readCiscoXrNxosRecord, parsed };
+  }
+  if (trimmed.includes(" httpd") && trimmed.includes("]: ")) {
+    const parsed = readInfobloxAuditRecord(trimmed);
+    if (parsed) return { fn: readInfobloxAuditRecord, parsed };
+  }
+  if (trimmed.includes("SSHD_LOGIN_FAILED:")) {
+    const parsed = readJunosSshdRecord(trimmed);
+    if (parsed) return { fn: readJunosSshdRecord, parsed };
+  }
   // Microsoft NPS (IAS format) and TeamCity's audit trail: neither is syslog.
   if (trimmed.charCodeAt(0) === 34 /* " */ && trimmed.includes('","IAS",')) {
     const parsed = readMicrosoftNpsIasRecord(trimmed);
