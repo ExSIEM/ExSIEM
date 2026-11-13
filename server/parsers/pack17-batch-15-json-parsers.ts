@@ -4798,6 +4798,19 @@ export function parseK8sAudit(obj: any): NormalizedLog | null {
     _spec?.hostIPC === true ? "hostIPC=true" : "",
     Array.isArray(_spec?.volumes) && _spec.volumes.some((v: any) => v?.hostPath?.path) ? `hostPath=${String(_spec.volumes.find((v: any) => v?.hostPath?.path).hostPath.path).slice(0, 120)}` : "",
   ].filter(Boolean).join(" ");
+  // Two more facts the record states and the line dropped: the command an exec
+  // ran (repeated `command=` parameters on the request URI) and the images a
+  // created workload runs.
+  let execCmd = "";
+  if (/^(?:exec|attach)$/i.test(String(sub ?? "")) && typeof obj.requestURI === "string") {
+    const parts: string[] = [];
+    for (const kv of (obj.requestURI.split("?")[1] ?? "").split("&").slice(0, 60)) {
+      if (!kv.startsWith("command=")) continue;
+      try { parts.push(decodeURIComponent(kv.slice(8).replace(/\+/g, " "))); } catch { parts.push(kv.slice(8)); }
+    }
+    execCmd = parts.join(" ").replace(/[\r\n"]/g, " ").slice(0, 300);
+  }
+  const images = [...new Set(_ctrs.map((c: any) => typeof c?.image === "string" ? c.image : "").filter(Boolean))].slice(0, 4).join(",").slice(0, 300);
   return {
     timestamp: obj.requestReceivedTimestamp ? vendorTime(obj.requestReceivedTimestamp) : new Date(),
     source: "k8s-audit",
@@ -4808,7 +4821,8 @@ export function parseK8sAudit(obj: any): NormalizedLog | null {
               `by ${obj.user?.username}`,
               imp ? `impersonating=${imp}` : "",
               impGroups.length ? `impersonatedGroups=${impGroups.join(",")}` : "",
-              `code=${obj.responseStatus?.code || ""}`, specBits].filter(Boolean).join(" "),
+              `code=${obj.responseStatus?.code || ""}`, specBits,
+              execCmd ? `command="${execCmd}"` : "", images ? `image=${images}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.sourceIPs?.[0]),
     // Keep the ORIGINATING principal on `user` — that is who to hold accountable —
     // with the impersonated identity in the message rather than overwriting it.

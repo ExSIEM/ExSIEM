@@ -359,7 +359,7 @@ export const RULES_PACK06: SeedRule[] = [
     description: "Detects creation of NTFS alternate data streams to hide malicious files or payloads.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(file\\.exe:hidden\\.vbs|NTFS.*ADS.*create|alternate.*data.*stream.*exec|wscript.*:Zone\\.Identifier.*ads|file.*stream.*hidden.*payload|ADS.*hide.*malware)" },
+      { field: "message", operator: "regex", value: "(?i)(file\\.exe:hidden\\.vbs|NTFS.*ADS.*create|alternate.*data.*stream.*exec|wscript.*:Zone\\.Identifier.*ads|file.*stream.*hidden.*payload|ADS.*hide.*malware|cmd=[^\\n]{0,60}\\b(?:wscript|cscript|mshta|rundll32|regsvr32)\\b[^\\n]{0,200}\\.\\w{1,5}:[\\w.-]{1,60}\\.(?:vbs|js|exe|dll|ps1|hta)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -1469,7 +1469,7 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects XSS attack payloads in web requests attempting to inject malicious scripts.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(<script.*alert|javascript:.*alert|onerror=.*alert|onload=.*eval|<img.*onerror|document\\.cookie.*xss|<svg.*onload.*=)" },
+      { field: "message", operator: "regex", value: "(?i)(<script.*alert|javascript:.*alert|onerror=.*alert|onload=.*eval|<img.*onerror|document\\.cookie.*xss|<svg.*onload.*=|^(?:GET|POST) [^\\n]{0,400}%3Cscript[^\\n]{0,80}%3E|^(?:GET|POST) [^\\n]{0,400}(?:%3Cimg|%3Csvg)[^\\n]{0,80}on(?:error|load)(?:=|%3D))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "source_ip" },
     timeWindowMinutes: 5,

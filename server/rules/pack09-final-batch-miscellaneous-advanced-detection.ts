@@ -961,7 +961,7 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects packed executables that use compression to evade static analysis.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(UPX.*packed.*binary|PE.*packer.*detected|executable.*packed.*AV.*evade|custom.*packer.*detect|binary.*obfuscated.*packer)" },
+      { field: "message", operator: "regex", value: "(?i)(UPX.*packed.*binary|PE.*packer.*detected|executable.*packed.*AV.*evade|custom.*packer.*detect|binary.*obfuscated.*packer|cmd=[^\\n]{0,120}\\bupx\\b[^\\n]{0,8} -{1,2}(?:\\d|best|brute|ultra-brute|o\\b|f\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1079,7 +1079,7 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects systematic use of system information commands for target profiling.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(systeminfo.*exec.*post-exploit|system.*info.*gather.*profil|systeminfo\\.exe.*lateral.*host|wmic.*computersystem.*get.*recon|systeminfo.*gather.*target)" },
+      { field: "message", operator: "regex", value: "(?i)(systeminfo.*exec.*post-exploit|system.*info.*gather.*profil|systeminfo\\.exe.*lateral.*host|wmic.*computersystem.*get.*recon|systeminfo.*gather.*target|cmd=[^\\n]{0,40}\\bwmic\\b[^\\n]{0,60}\\bcomputersystem\\b +get\\b|cmd=systeminfo\\b)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user", uniqueField: "host" },
     timeWindowMinutes: 30,
@@ -1124,7 +1124,7 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects enumeration of domain password policies to tune attack parameters.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bnet\\b[^\\n]{0,20}\\baccounts\\b[^\\n]{0,60}\\bdomain\\b[^\\n]{0,60}\\bpolicy\\b[^\\n]{0,60}\\benum|Get-ADDefaultDomainPasswordPolicy|\\bpassword\\b[^\\n]{0,40}\\bpolicy\\b[^\\n]{0,60}\\bdiscover[^\\n]{0,60}\\bAD\\b|\\bdomain\\b[^\\n]{0,40}\\blockout\\b[^\\n]{0,40}\\bthreshold\\b[^\\n]{0,60}\\benum|\\bpassword\\b[^\\n]{0,40}\\bcomplexity\\b[^\\n]{0,60}\\bdiscover)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bnet\\b[^\\n]{0,20}\\baccounts\\b[^\\n]{0,60}\\bdomain\\b[^\\n]{0,60}\\bpolicy\\b[^\\n]{0,60}\\benum|Get-ADDefaultDomainPasswordPolicy|\\bpassword\\b[^\\n]{0,40}\\bpolicy\\b[^\\n]{0,60}\\bdiscover[^\\n]{0,60}\\bAD\\b|\\bdomain\\b[^\\n]{0,40}\\blockout\\b[^\\n]{0,40}\\bthreshold\\b[^\\n]{0,60}\\benum|\\bpassword\\b[^\\n]{0,40}\\bcomplexity\\b[^\\n]{0,60}\\bdiscover|cmd=[^\\n]{0,80}\\bnet1? +accounts\\b|\\bnet1?\\.exe\\\"? +accounts\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1469,7 +1469,7 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects malicious Ruby scripts used for attack tooling execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ruby.*malicious.*exec|ruby.*-e.*exec.*suspicious|ruby.*script.*attack.*tool|Metasploit.*ruby.*exec|ruby.*payload.*exec)" },
+      { field: "message", operator: "regex", value: "(?i)(ruby.*malicious.*exec|ruby.*-e.*exec.*suspicious|ruby.*script.*attack.*tool|Metasploit.*ruby.*exec|ruby.*payload.*exec|cmd=ruby [^\\n]{0,60}-e [^\\n]{0,300}(?:TCPSocket|IO\\.popen|/bin/sh))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1514,7 +1514,7 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects AWK or SED used for command injection attacks on Linux systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(awk.*system.*cmd.*inject|sed.*-e.*exec.*inject|awk.*exec.*shell.*inject|awk.*BEGIN.*system.*malicious|sed.*script.*command.*injection)" },
+      { field: "message", operator: "regex", value: "(?i)(awk.*system.*cmd.*inject|sed.*-e.*exec.*inject|awk.*exec.*shell.*inject|awk.*BEGIN.*system.*malicious|sed.*script.*command.*injection|cmd=[gm]?awk [^\\n]{0,80}BEGIN[^\\n]{0,20}system\\()" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

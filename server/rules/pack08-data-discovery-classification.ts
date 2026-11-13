@@ -357,7 +357,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects suspicious use of sudo for unauthorized privilege escalation on Linux.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sudo.*-l.*enumerate|sudo.*abuse.*gtfobins|sudo.*env.*escape|sudo.*ALL.*privesc|sudo.*NOPASSWD.*suspicious.*use)" },
+      { field: "message", operator: "regex", value: "(?i)(sudo.*-l.*enumerate|sudo.*abuse.*gtfobins|sudo.*env.*escape|sudo.*ALL.*privesc|sudo.*NOPASSWD.*suspicious.*use|^[\\w.@-]{1,64} : [^\\n]{0,200}USER=root ; COMMAND=list(?:\\s|$))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 10,

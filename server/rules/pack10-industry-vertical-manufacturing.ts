@@ -836,7 +836,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects indicators of Formbook or xLoader infostealer malware conducting credential theft.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(formbook.*stealer|xloader.*malware|formbook.*C2|formbook.*keylog|xloader.*credential.*steal|formbook.*clipboard.*hook|xloader.*browser.*credential|formbook.*screenshot)" },
+      { field: "message", operator: "regex", value: "(?i)(formbook.*stealer|xloader.*malware|formbook.*C2|formbook.*keylog|xloader.*credential.*steal|formbook.*clipboard.*hook|xloader.*browser.*credential|formbook.*screenshot|threat=\\\"[^\\\"\\n]{0,40}(?:FormBook|XLoader))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -878,7 +878,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects Raccoon Stealer v2 (RecordBreaker) behavioral indicators including credential harvesting and C2 communication.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(raccoon.*stealer.*v2|recordbreaker.*malware|raccoon.*stealer.*C2|raccoon.*credential.*harvest|raccoon.*crypto.*wallet.*steal|raccoon.*browser.*steal|raccoon.*v2.*telegram)" },
+      { field: "message", operator: "regex", value: "(?i)(raccoon.*stealer.*v2|recordbreaker.*malware|raccoon.*stealer.*C2|raccoon.*credential.*harvest|raccoon.*crypto.*wallet.*steal|raccoon.*browser.*steal|raccoon.*v2.*telegram|threat=\\\"[^\\\"\\n]{0,40}(?:Raccoon|RecordBreaker))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -908,7 +908,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects Agent Tesla RAT/stealer activity known for email credential theft, keylogging, and clipboard monitoring.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(agent.*tesla.*keylog|agent.*tesla.*SMTP.*exfil|agent.*tesla.*FTP.*exfil|agenttesla.*credential.*steal|agent.*tesla.*browser.*cred|tesla.*RAT.*malware.*detect)" },
+      { field: "message", operator: "regex", value: "(?i)(agent.*tesla.*keylog|agent.*tesla.*SMTP.*exfil|agent.*tesla.*FTP.*exfil|agenttesla.*credential.*steal|agent.*tesla.*browser.*cred|tesla.*RAT.*malware.*detect|threat=\\\"[^\\\"\\n]{0,40}AgentTesla)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

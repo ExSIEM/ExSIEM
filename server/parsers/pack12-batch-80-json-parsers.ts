@@ -1848,8 +1848,26 @@ export function parseShodanAlertJson(obj: any): NormalizedLog | null {
 // Zeek JSON log (conn/http/dns)
 export function parseZeekJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
-  const uid = obj.uid ?? "";
   const ts = obj.ts ?? 0;
+  // files.log has no connection of its own — it names the file (fuid), who sent
+  // it and who received it. It carried no uid, so it fell through to the generic
+  // JSON fallback and the one fact it exists for, the file's type, reached no rule.
+  if (ts && typeof obj.fuid === "string" && Array.isArray(obj.tx_hosts) && Array.isArray(obj.rx_hosts)) {
+    const tx = String(obj.tx_hosts[0] ?? ""), rx = String(obj.rx_hosts[0] ?? "");
+    const hash = obj.sha256 ?? obj.sha1 ?? obj.md5;
+    return {
+      timestamp: _flexibleEventTime(ts) ?? (Number.isFinite(Number(ts)) ? vendorTime(Number(ts) * 1000) : new Date()),
+      source: "zeek", level: "info", category: "network",
+      message: [`Zeek [files] fuid=${obj.fuid}`, obj.source ? `via=${obj.source}` : "", obj.mime_type ? `mime=${obj.mime_type}` : "",
+                obj.filename ? `filename=${String(obj.filename).slice(0, 200)}` : "", tx ? `src=${tx}` : "", rx ? `dst=${rx}` : "",
+                obj.total_bytes ?? obj.seen_bytes ? `bytes=${obj.total_bytes ?? obj.seen_bytes}` : "", hash ? `hash=${hash}` : ""].filter(Boolean).join(" "),
+      sourceIp: safeIp(tx || undefined), destinationIp: safeIp(rx && rx !== tx ? rx : undefined),
+      action: "seen",
+      fields: { ...(obj.mime_type ? { mimeType: String(obj.mime_type) } : {}), ...(obj.filename ? { fileName: String(obj.filename).slice(0, 300) } : {}), ...(hash ? { fileHash: String(hash) } : {}) },
+      rawLine: JSON.stringify(obj), parserUsed: "parseZeekJson",
+    };
+  }
+  const uid = obj.uid ?? "";
   if (!uid || !ts) return null;
   const origH = obj["id.orig_h"] ?? obj.id?.orig_h ?? "";
   const respH = obj["id.resp_h"] ?? obj.id?.resp_h ?? "";
@@ -1868,7 +1886,15 @@ export function parseZeekJson(obj: any): NormalizedLog | null {
     ? `Zeek notice ${obj.note}: ${obj.msg ?? ""} src=${origH}`.trim()
     : query
       ? `Zeek dns query=${query}${obj.qtype_name ? ` type=${obj.qtype_name}` : ""}${obj.rcode_name ? ` rcode=${obj.rcode_name}` : ""} src=${origH}`
-      : `Zeek [${logType}] uid=${uid} src=${origH} dst=${respH}:${respPort} proto=${proto} state=${action}`;
+      // What an http or conn record is about — the request, the agent that made
+      // it, how long the session lasted — is what the network rules read, and the
+      // line carried only the endpoints (with an empty `proto=` on http).
+      : [`Zeek [${logType}] uid=${uid} src=${origH} dst=${respH}:${respPort}`, proto ? `proto=${proto}` : "", `state=${action}`,
+         typeof obj.duration === "number" ? `duration=${obj.duration}` : "",
+         typeof obj.orig_bytes === "number" ? `bytesOut=${obj.orig_bytes}` : "", typeof obj.resp_bytes === "number" ? `bytesIn=${obj.resp_bytes}` : "",
+         obj.method && obj.host ? `host=${String(obj.host).slice(0, 253)}` : "", obj.method && obj.uri ? `uri=${String(obj.uri).slice(0, 400)}` : "",
+         obj.method && obj.status_code ? `status=${obj.status_code}` : "", obj.method && obj.user_agent ? `ua="${String(obj.user_agent).slice(0, 200).replace(/"/g, "'")}"` : "",
+        ].filter(Boolean).join(" ");
   return {
     // Zeek's default `ts` is epoch seconds, but the Elastic/Filebeat module
     // default (LogAscii::json_timestamps=JSON::TS_ISO8601) writes ISO-8601;

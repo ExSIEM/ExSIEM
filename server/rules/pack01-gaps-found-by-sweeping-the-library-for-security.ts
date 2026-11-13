@@ -1689,7 +1689,7 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // description ('PE32 executable (GUI) Intel 80386'). Both are
       // content-identification output from a sensor that inspected the bytes —
       // neither can be produced by a log merely NAMING a .exe.
-      { field: "message", operator: "regex", value: "(?i)(mime=application/(x-dosexec|x-msdownload|vnd\\.microsoft\\.portable-executable|x-executable|x-elf|x-sharedlib|x-mach-binary|x-ms-shortcut)|magic=\"(\\bPE32|MS-DOS executable|ELF (32|64)-bit|Mach-O))" },
+      { field: "message", operator: "regex", value: "(?i)(mime=application/(x-dosexec|x-msdownload|vnd\\.microsoft\\.portable-executable|x-executable|x-elf|x-sharedlib|x-mach-binary|x-ms-shortcut)|magic=\"(\\bPE32|MS-DOS executable|ELF (32|64)-bit|Mach-O)|^Zeek \\[files\\][^\\n]{0,80}mime=application/(?:x-dosexec|x-msdownload|vnd\\.microsoft\\.portable-executable|x-executable|x-elf|x-sharedlib|x-mach-binary))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

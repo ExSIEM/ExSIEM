@@ -509,7 +509,7 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects bulk deletion of files in tool staging directories immediately after execution, a common cleanup technique.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(del.*\\.(\\bexe|\\bdll|\\bps1|\\bvbs|\\bbat|\\bcmd|\\bpy).*/q|rm.*-rf.*(\\bTemp|\\bAppData|\\bDownloads).*\\.exe|file.*deleted.*immediately.*after.*execution)" },
+      { field: "message", operator: "regex", value: "(?i)(del.*\\.(\\bexe|\\bdll|\\bps1|\\bvbs|\\bbat|\\bcmd|\\bpy).*/q|rm.*-rf.*(\\bTemp|\\bAppData|\\bDownloads).*\\.exe|file.*deleted.*immediately.*after.*execution|cmd=[^\\n]{0,120}\\bdel\\b[^\\n]{0,20}/[fq]\\b[^\\n]{0,160}\\\\(?:Users\\\\Public|Temp|ProgramData|AppData)\\\\[^\\n]{0,120}\\.(?:exe|dll|ps1|vbs|bat)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -1612,7 +1612,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects high-volume LDAP queries used for AD user/group enumeration without proper authorization.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LDAP.*query.*all.*users|LDAP.*samAccountName.*enum|ldapsearch.*base.*DC=|LDAP.*bulk.*query.*objects|AD.*LDAP.*mass.*enumerate)" },
+      { field: "message", operator: "regex", value: "(?i)(LDAP.*query.*all.*users|LDAP.*samAccountName.*enum|ldapsearch.*base.*DC=|LDAP.*bulk.*query.*objects|AD.*LDAP.*mass.*enumerate|a0=\\\"ldapsearch\\\"[^\\n]{0,300}\\\"-b\\\" a\\d=\\\"(?:DC|dc)=[^\\\"\\n]{1,120}\\\"[^\\n]{0,200}objectClass=(?:user|person|computer|\\*))" },
     ],
     ruleLogic: { threshold: 50, groupBy: "src_ip" },
     timeWindowMinutes: 10,

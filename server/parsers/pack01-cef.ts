@@ -962,12 +962,15 @@ export function parseAuditd(line: string): NormalizedLog | null {
   // command-line rules found nothing AND the UA baselines were poisoned with
   // shell commands. Reconstruct argv in index order, decoding auditd's hex form.
   const argvParts: string[] = [];
+  let argvDecoded = false; // an argument arrived hex-encoded: the line as written hides it from every message rule
   {
     const argRe = /\ba(\d{1,3})=(?:"([^"]*)"|(\S+))/g;
     let am: RegExpExecArray | null;
     while ((am = argRe.exec(line)) !== null) {
       const idx = parseInt(am[1], 10);
-      const val = am[2] !== undefined ? am[2] : (_auditHexDecode(am[3]) ?? am[3]);
+      const dec = am[2] === undefined ? _auditHexDecode(am[3]) : undefined;
+      if (dec !== undefined) argvDecoded = true;
+      const val = am[2] !== undefined ? am[2] : (dec ?? am[3]);
       argvParts[idx] = val;
     }
   }
@@ -1036,6 +1039,7 @@ export function parseAuditd(line: string): NormalizedLog | null {
       : sensitivePath ? "warn" : "info",
     category: isAuth ? "authentication" : isExec ? "process" : "audit",
     message: [line,
+              (argvDecoded || (proctitle && !argv.length)) && commandLine ? `cmd=${commandLine.slice(0, 500)}` : "",
               auditFailed ? "[DENIED]" : "",
               auditKey ? `key=${auditKey}` : ""].filter(Boolean).join(" "),
     user: safeUser(auditUser),

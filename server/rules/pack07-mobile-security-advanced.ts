@@ -127,7 +127,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects unauthorized NTP configuration changes that could affect log timestamp integrity.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(NTP.*server.*changed.*unauth|time.*sync.*disable.*host|timedatectl.*NTP.*disable|w32tm.*config.*change.*suspicious|NTP.*pool.*changed.*unauthori[sz]ed)" },
+      { field: "message", operator: "regex", value: "(?i)(NTP.*server.*changed.*unauth|time.*sync.*disable.*host|timedatectl.*NTP.*disable|w32tm.*config.*change.*suspicious|NTP.*pool.*changed.*unauthori[sz]ed|a0=\\\"timedatectl\\\" a1=\\\"set-ntp\\\" a2=\\\"(?:false|no|0)\\\"|cmd=timedatectl set-ntp (?:false|no|0)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1708,7 +1708,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects automated directory enumeration tools like gobuster or dirbuster against web apps.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(gobuster.*dir.*scan|dirbuster.*enumerate|ffuf.*directory.*fuzz|wfuzz.*path.*enumerate|web.*path.*enumerate.*404.*rapid)" },
+      { field: "message", operator: "regex", value: "(?i)(gobuster.*dir.*scan|dirbuster.*enumerate|ffuf.*directory.*fuzz|wfuzz.*path.*enumerate|web.*path.*enumerate.*404.*rapid|\\b404 \\d{1,9} ua=\\\"(?:gobuster|feroxbuster|dirbuster|DirBuster|ffuf|Fuzz Faster U Fool|wfuzz|dirsearch)\\b)" },
     ],
     ruleLogic: { threshold: 50, groupBy: "src_ip" },
     timeWindowMinutes: 5,

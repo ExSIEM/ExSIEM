@@ -177,7 +177,7 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects WSL being used to bypass Windows network security controls for data exfiltration.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(WSL.*network.*exfil|wsl.exe.*curl.*transfer|ubuntu.*windows.*subsystem.*wget.*exfil|WSL2.*bypass.*firewall|linux.*subsystem.*windows.*network.*bypass|wsl.*socat.*exfil)" },
+      { field: "message", operator: "regex", value: "(?i)(WSL.*network.*exfil|wsl.exe.*curl.*transfer|ubuntu.*windows.*subsystem.*wget.*exfil|WSL2.*bypass.*firewall|linux.*subsystem.*windows.*network.*bypass|wsl.*socat.*exfil|cmd=[^\\n]{0,60}\\bwsl\\b[^\\n]{0,80}\\b(?:curl|wget|scp|rsync|nc|ncat)\\b[^\\n]{0,300}(?:https?://|\\w@[\\w.-]{1,80}:))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -1656,7 +1656,7 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects abuse of legitimate Windows binaries (LOLBins) for malicious purposes.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(certutil.*download|mshta.*execute|wscript.*malicious|cmstp.*execute|regsvr32.*remote|msiexec.*remote.*execute|odbcconf.*execute|pcalua.*execute.*cmd|syncappvpublishingserver.*execute|appsyncpublishingserver.*malicious)" },
+      { field: "message", operator: "regex", value: "(?i)(certutil.*download|mshta.*execute|wscript.*malicious|cmstp.*execute|regsvr32.*remote|msiexec.*remote.*execute|odbcconf.*execute|pcalua.*execute.*cmd|syncappvpublishingserver.*execute|appsyncpublishingserver.*malicious|cmd=[^\\n]{0,60}\\bcertutil\\b[^\\n]{0,80}-urlcache\\b[^\\n]{0,80}https?://)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1780,7 +1780,7 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects deployment of known malicious or cryptomining container images",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(xmrig.*container|monero.*docker|crypto.*mining.*image|teamtnt.*docker|docker.*pull.*unknown.*registry|container.*malicious.*image|image.*scan.*critical.*vuln.*deploy|unauthori[sz]ed.*registry.*pull)" },
+      { field: "message", operator: "regex", value: "(?i)(xmrig.*container|monero.*docker|crypto.*mining.*image|teamtnt.*docker|docker.*pull.*unknown.*registry|container.*malicious.*image|image.*scan.*critical.*vuln.*deploy|unauthori[sz]ed.*registry.*pull|^create [^\\n]{0,400}image=[^\\n ]{0,200}(?:xmrig|kinsing|teamtnt|monero-miner|cpuminer))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

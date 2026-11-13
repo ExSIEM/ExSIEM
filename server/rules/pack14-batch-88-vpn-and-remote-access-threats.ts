@@ -1957,7 +1957,7 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects known malicious or scanning tool user-agents in web/proxy logs.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\tcurl\\/[0-9]+\\.[0-9]+|\\tpython-requests\\/|\\tNikto\\/|\\tMasscan\\/|\\tscanlite\\t|\\tGo-http-client\\t|\\twfuzz\\/|useragent.*masscan|useragent.*nikto)" },
+      { field: "message", operator: "regex", value: "(?i)(\\tcurl\\/[0-9]+\\.[0-9]+|\\tpython-requests\\/|\\tNikto\\/|\\tMasscan\\/|\\tscanlite\\t|\\tGo-http-client\\t|\\twfuzz\\/|useragent.*masscan|useragent.*nikto|^Zeek \\[http\\][^\\n]{0,900}ua=\\\"(?:curl|python-requests|Nikto|masscan|wfuzz|Go-http-client|sqlmap|gobuster|feroxbuster|nuclei)[/ ])" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1972,7 +1972,7 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects very long-lived outbound TCP connections typical of C2 beacon keep-alive.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\t8[5-9][0-9]{3}\\.[0-9]+\\t|\\t[0-9]{5,}\\.[0-9]+\\t[^\\n]{0,100}tcp|c2[^\\n]{0,100}beacon[^\\n]{0,100}long|long[^\\n]{0,100}duration[^\\n]{0,100}C2|86400[^\\n]{0,100}tcp\\t)" },
+      { field: "message", operator: "regex", value: "(?i)(\\t8[5-9][0-9]{3}\\.[0-9]+\\t|\\t[0-9]{5,}\\.[0-9]+\\t[^\\n]{0,100}tcp|c2[^\\n]{0,100}beacon[^\\n]{0,100}long|long[^\\n]{0,100}duration[^\\n]{0,100}C2|86400[^\\n]{0,100}tcp\\t|^Zeek \\[conn\\][^\\n]{0,200}proto=tcp[^\\n]{0,40}duration=\\d{5,})" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,

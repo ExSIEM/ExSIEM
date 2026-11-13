@@ -332,7 +332,7 @@ export function parseSnort(line: string): NormalizedLog | null {
   //   C. syslog wrap "snort[pid]: [SID] msg {PROTO} <src> -> <dst>"
   //      Newer Snort/IDS exporters drop the [**] markers entirely; this
   //      shape is what most production deployments emit via syslog now.
-  let m = line.match(/\[\*\*\]\s+\[(\d+:\d+:\d+)\]\s+(.*?)\s+\[\*\*\].*?\{(\w+)\}\s+(\S+)\s+->\s+(\S+)/);
+  let m = line.match(/\[\*\*\]\s+\[(\d+:\d+:\d+)\]\s+(.*?)\s+\[\*\*\].*?\{(\w+)(?::\d+)?\}\s+(\S+)\s+->\s+(\S+)/);
   let proto: string;
   let msg: string;
   let src: string;

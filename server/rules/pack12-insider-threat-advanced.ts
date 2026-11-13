@@ -482,7 +482,7 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects enumeration of container environment variables which may contain secrets and credentials.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*env.*variable.*dump|kubectl.*exec.*printenv|docker.*inspect.*env.*variable|pod.*env.*secret.*discover|printenv.*container.*credential|k8s.*secret.*env.*discover)" },
+      { field: "message", operator: "regex", value: "(?i)(container.*env.*variable.*dump|kubectl.*exec.*printenv|docker.*inspect.*env.*variable|pod.*env.*secret.*discover|printenv.*container.*credential|k8s.*secret.*env.*discover|^create pods/exec/[^\\n]{0,300}command=\\\"(?:printenv|env)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
