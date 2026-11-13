@@ -1651,18 +1651,25 @@ export function parseSophosXG(line: string): NormalizedLog | null {
         inIface ? ` in=${inIface}` : "",
         fwRule && fwRule !== "0" ? ` rule=${fwRule}` : ""].filter(Boolean).join("");
   const isDeny = /deny|drop|block/i.test(action || "");
+  // An admin or user sign-in is `log_type="Event"` with log_subtype Admin or
+  // Authentication and a `status`. With no firewall verdict on it, a failed
+  // Web Admin Console login came out as an allowed, informational firewall event.
+  const xgStatus = line.match(/\bstatus="?([A-Za-z]{2,16})"?/)?.[1] ?? "";
+  const xgAuth = /\blog_type="?Event"?/.test(line) && /\blog_subtype="?(?:Admin|Authentication)"?/.test(line) && /^(?:Failed|Successful|Success)$/i.test(xgStatus)
+    && /\blog(?:ged)? ?(?:in|out)\b|\bauthenticat/i.test(msg);
+  const xgAuthFailed = xgAuth && /^Failed$/i.test(xgStatus);
   return {
     timestamp: ts ? vendorTime(`${ts[1]}T${ts[2]}${_kvZoneSuffix(line)}`) : new Date(),
     source: "sophos-xg",
-    level: isDeny ? "warn" : "info",
-    category: /threat|malware|intrusion|ips|idp/i.test(logType || "") ? "threat" : "firewall",
+    level: isDeny || xgAuthFailed ? "warn" : "info",
+    category: xgAuth ? "authentication" : /threat|malware|intrusion|ips|idp/i.test(logType || "") ? "threat" : "firewall",
     message: msg.substring(0, 300),
     sourceIp: safeIp(src),
     destinationIp: safeIp(dst),
     port: safePort(dstPort ? parseInt(dstPort) : undefined),
     protocol: safeProto(proto),
     user: safeUser(user),
-    action: isDeny ? "deny" : "allow",
+    action: xgAuth ? (xgAuthFailed ? "login_failed" : "login") : isDeny ? "deny" : "allow",
     fields: {
       ...(fwRule && fwRule !== "0" ? { ruleName: fwRule.slice(0, 32) } : {}),
       ...(srcCountry && srcCountry !== "R1" ? { sourceCountry: srcCountry.slice(0, 4) } : {}),

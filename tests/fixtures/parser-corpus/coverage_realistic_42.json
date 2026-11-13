@@ -1,0 +1,130 @@
+[
+ {
+  "label": "Ivanti Connect Secure: login failed",
+  "line": "<134>Jul  2 10:00:00 ics01 PulseSecure: 2026-07-02 10:00:00 - ics - [198.51.100.77] baduser(Users)[] - Login failed using auth server AD (Active Directory).  Reason: Failed",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "pulse-secure",
+   "user": "baduser",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "ics01",
+   "category": "vpn"
+  }
+ },
+ {
+  "label": "Ivanti Connect Secure: login succeeded",
+  "line": "<134>Jul  2 10:00:01 ics01 PulseSecure: 2026-07-02 10:00:01 - ics - [198.51.100.77] mreyes(Users)[Staff] - Login succeeded for mreyes/Users (session:00000000) from 198.51.100.77 with Mozilla/5.0 (Windows NT 10.0; Win64; x64).",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "pulse-secure",
+   "user": "mreyes",
+   "action": "login",
+   "level": "info",
+   "hostname": "ics01",
+   "category": "vpn"
+  }
+ },
+ {
+  "label": "Cisco ISE: administrator login failed",
+  "line": "<181>Jul  2 10:00:02 ise01 CISE_Administrative_and_Operational_Audit 0000012347 1 0 2026-07-02 10:00:02.123 +00:00 0000098767 51021 NOTICE Administrator-Login: Administrator authentication failed, ConfigVersionId=120, AdminInterface=GUI, AdminIPAddress=198.51.100.77, AdminName=baduser, OperationMessageText=Administrator authentication failed",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "cisco-ise",
+   "user": "baduser",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "ise01",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "Check Point audit: administrator object created",
+  "line": "<134>1 2026-07-02T10:00:00Z cp-mgmt CheckPoint 4412 - [action:\"Accept\"; flags:\"131072\"; ifdir:\"outbound\"; loguid:\"{0x1,0x2,0x3,0x4}\"; origin:\"10.1.1.70\"; originsicname:\"cn=cp_mgmt,o=cp-mgmt..abc\"; sequencenum:\"1\"; time:\"1782990000\"; version:\"5\"; administrator:\"admin\"; client_ip:\"10.20.4.14\"; operation:\"Create Object\"; objectname:\"backdoor\"; objecttype:\"administrator\"; product:\"SmartConsole\"; sendtotrackerasadvancedauditlog:\"0\"; session_name:\"admin@02/07/2026\"; subject:\"Object Manipulation\"]",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "checkpoint",
+   "user": "admin",
+   "action": "create",
+   "level": "info",
+   "hostname": "cp-mgmt",
+   "category": "audit"
+  }
+ },
+ {
+  "label": "Check Point audit: SmartConsole login rejected",
+  "line": "<134>1 2026-07-02T10:00:01Z cp-mgmt CheckPoint 4412 - [action:\"Reject\"; flags:\"131072\"; loguid:\"{0x1,0x2,0x3,0x5}\"; origin:\"10.1.1.70\"; sequencenum:\"2\"; time:\"1782990001\"; version:\"5\"; administrator:\"baduser\"; client_ip:\"198.51.100.77\"; operation:\"Log In\"; product:\"SmartConsole\"; reason:\"Wrong user name or password\"; subject:\"Administrator Login\"; operation_number:\"10\"]",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "checkpoint",
+   "user": "baduser",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "cp-mgmt",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "vCenter: BadUsernameSessionEvent",
+  "line": "<14>2026-07-02T10:00:03.123Z vcsa01.corp.example vpxd 4412 - - Event [8123456] [1-1] [2026-07-02T10:00:03.100Z] [vim.event.BadUsernameSessionEvent] [error] [baduser] [] [8123456] [Cannot login baduser@198.51.100.77]",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "vmware",
+   "user": "baduser",
+   "action": "login_failed",
+   "level": "error",
+   "category": "virtualization"
+  }
+ },
+ {
+  "label": "Sophos Firewall: admin console login failed",
+  "line": "<30>device=\"SFW\" date=2026-07-02 time=10:00:01 timezone=\"UTC\" device_name=\"XG210\" device_id=C22001234ABCDEF log_id=062009617507 log_type=\"Event\" log_component=\"GUI\" log_subtype=\"Admin\" status=\"Failed\" priority=Notice user_name=\"baduser\" src_ip=198.51.100.77 message=\"User baduser failed to login to Web Admin Console because of wrong credentials\"",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "sophos-xg",
+   "user": "baduser",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "XG210",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "SentinelOne syslog (CEF): new active threat",
+  "line": "<14>2026-07-02 10:00:00 s1mgmt CEF:0|SentinelOne|Mgmt|S-25.1|19|New active threat - machine FIN-WS-014|1|rt=2026-07-02 10:00:00.123456 uuid=1234567890123456789 fileHash=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b fileName=invoice.exe filePath=\\\\Device\\\\HarddiskVolume3\\\\Users\\\\mreyes\\\\Downloads\\\\invoice.exe suser=mreyes cat=SystemEvent activityID=1234567890 activityType=19 accountId=111 accountName=Corp siteName=HQ notificationScope=SITE",
+  "wantFields": {
+   "parserUsed": "cef",
+   "user": "mreyes",
+   "action": "detect",
+   "level": "error",
+   "hostname": "FIN-WS-014",
+   "category": "malware"
+  }
+ },
+ {
+  "label": "tac_plus: login failure",
+  "line": "<29>Jul  2 10:00:00 tac01 tac_plus[4412]: login failure: baduser 198.51.100.77 (198.51.100.77) tty1",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "tacacs",
+   "user": "baduser",
+   "action": "login_failed",
+   "level": "warn",
+   "hostname": "tac01",
+   "category": "authentication"
+  }
+ },
+ {
+  "label": "PAN-OS CONFIG: management user set",
+  "line": "<14>Jul  2 10:00:02 pa-fw01 1,2026/07/02 10:00:02,012345678901,CONFIG,0,2562,2026/07/02 10:00:02,10.20.4.14,,set,admin,Web,Succeeded, mgt-config users backdoor,7001234567890123458,0x0,0,0,0,0,,pa-fw01,0,0,2026-07-02T10:00:02.123+00:00",
+  "wantSourceIp": "10.20.4.14",
+  "wantFields": {
+   "parserUsed": "paloalto",
+   "user": "admin",
+   "action": "set",
+   "level": "info",
+   "hostname": "pa-fw01",
+   "category": "audit"
+  }
+ }
+]

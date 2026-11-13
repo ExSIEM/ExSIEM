@@ -12,7 +12,7 @@
 import { type NormalizedLog, _parseRfc3164Utc } from "./common";
 import { parseCheckPoint, readMimecastPipeRecord } from "./pack02-sonicwall";
 import { parseJuniper, parseMcAfeeTrellix } from "./pack01-cef";
-import { readCharonRecord, readMicrosoftNpsIasRecord, readCitrixAdcCommandRecord, readF5AccessRecord, readCiscoXrNxosRecord, readInfobloxAuditRecord, readJunosSshdRecord, readMikrotikAccountRecord, readSynologyDsmRecord, readTeamCityAuditRecord } from "./vendorForms2";
+import { readCharonRecord, readMicrosoftNpsIasRecord, readCitrixAdcCommandRecord, readF5AccessRecord, readCiscoXrNxosRecord, readInfobloxAuditRecord, readJunosSshdRecord, readTacPlusRecord, readMikrotikAccountRecord, readSynologyDsmRecord, readTeamCityAuditRecord } from "./vendorForms2";
 import { parseFTP } from "./pack03-apache-tomcat";
 
 /**
@@ -80,6 +80,10 @@ export function _vendorBeforeSyslog(trimmed: string, line: string): { fn: (l: st
   if (trimmed.includes(" httpd") && trimmed.includes("]: ")) {
     const parsed = readInfobloxAuditRecord(trimmed);
     if (parsed) return { fn: readInfobloxAuditRecord, parsed };
+  }
+  if (trimmed.includes("tac_plus") && trimmed.includes("login failure:")) {
+    const parsed = readTacPlusRecord(trimmed);
+    if (parsed) return { fn: readTacPlusRecord, parsed };
   }
   if (trimmed.includes("SSHD_LOGIN_FAILED:")) {
     const parsed = readJunosSshdRecord(trimmed);

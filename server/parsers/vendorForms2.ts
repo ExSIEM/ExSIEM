@@ -445,3 +445,23 @@ export function readJunosSshdRecord(line: string): NormalizedLog | null {
     rawLine: line, parserUsed: "juniper",
   };
 }
+
+/**
+ * tac_plus (TACACS+ daemon): `tac_plus[n]: login failure: <user> <address>
+ * (<address>) <tty>`. The server that authenticates every network-device
+ * administrator; its failures were generic syslog with no account or outcome.
+ */
+export function readTacPlusRecord(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const h = _hdr3164(line);
+  if (!h) return null;
+  const m = h.body.match(/^tac_plus(?:\[\d+\])?:\s+login failure:\s+(\S{1,128})\s+([0-9a-fA-F.:]{3,45})\s+\(([0-9a-fA-F.:]{3,45})\)(?:\s+(\S{1,32}))?/);
+  if (!m) return null;
+  return {
+    timestamp: h.ts, source: "tac_plus", level: "warn", category: "authentication",
+    message: `TACACS+ login failure: ${m[1]} from ${m[2]}${m[4] ? ` on ${m[4]}` : ""}`,
+    sourceIp: safeIp(m[2]), user: safeUser(m[1]), hostname: h.host, action: "login_failed",
+    fields: { outcome: "failure", service: "tacacs" },
+    rawLine: line, parserUsed: "tacacs",
+  };
+}

@@ -578,7 +578,7 @@ export const RULES_PACK14: SeedRule[] = [
       // reporting product has to be inside the branch, not merely nearby.
       // "Proxy Blocked Malicious URL" was fixed in this same release for the
       // identical reason, in the identical way.
-      { field: "message", operator: "regex", value: "(?i)(confidenceLevel[\"'\\s:=]{1,4}\"?malicious|analystVerdict[\"'\\s:=]{1,4}\"?true_positive|threatInfo[^\\n]{0,60}classification[\"'\\s:=]{1,4}\"?(?:Malware|Ransomware|Trojan|Infostealer)\\b|mitigationStatus[\"'\\s:=]{1,4}\"?(?:not_mitigated|failed)|SentinelOne[^\\n]{0,50}\\|Threats\\||\\bagentDetect(?:edAt|ionInfo)\\b|SentinelOne[^\\n]{0,60}(?:threat|malware)[^\\n]{0,40}(?:not[\\s_-]?mitigated|unresolved|still active))" },
+      { field: "message", operator: "regex", value: "(?i)(confidenceLevel[\"'\\s:=]{1,4}\"?malicious|analystVerdict[\"'\\s:=]{1,4}\"?true_positive|threatInfo[^\\n]{0,60}classification[\"'\\s:=]{1,4}\"?(?:Malware|Ransomware|Trojan|Infostealer)\\b|mitigationStatus[\"'\\s:=]{1,4}\"?(?:not_mitigated|failed)|SentinelOne[^\\n]{0,50}\\|Threats\\||\\bagentDetect(?:edAt|ionInfo)\\b|SentinelOne[^\\n]{0,60}(?:threat|malware)[^\\n]{0,40}(?:not[\\s_-]?mitigated|unresolved|still active)|^SentinelOne: New (?:active|suspicious|malicious) threat\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

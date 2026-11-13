@@ -308,5 +308,32 @@ ok(dupP.fields?.filePath && dupN?.labels?.filePath === undefined, `a CEF filePat
   ok(/error=InvalidUserNameOrPassword/.test(String(o.message)) && /ua="python-requests\/2\.31\.0"/.test(String(o.message)), `an Office 365 failed sign-in says why it failed and what client made it  [${String(o.message).slice(0, 110)}]`);
 }
 
+// ── A sign-in to the management plane is a sign-in ──────────────────────────
+// Each of these is a product's own record of someone signing in to it, or of an
+// administrator changing it. They were read as traffic verdicts ("allow",
+// "block", "Accept"), without the account, or at debug level.
+{
+  const ivF = P("<134>Jul  2 10:00:00 ics01 PulseSecure: 2026-07-02 10:00:00 - ics - [198.51.100.77] baduser(Users)[] - Login failed using auth server AD (Active Directory).  Reason: Failed");
+  const ivO = P("<134>Jul  2 10:00:01 ics01 PulseSecure: 2026-07-02 10:00:01 - ics - [198.51.100.77] mreyes(Users)[Staff] - Login succeeded for mreyes/Users (session:00000000) from 198.51.100.77 with Mozilla/5.0 (Windows NT 10.0; Win64; x64).");
+  ok(ivF.action === "login_failed" && ivF.user === "baduser" && ivO.action === "login", `Ivanti Connect Secure logins are logins, not allow/deny  [${ivF.action}/${ivO.action}]`);
+  const ise = P("<181>Jul  2 10:00:02 ise01 CISE_Administrative_and_Operational_Audit 0000012347 1 0 2026-07-02 10:00:02.123 +00:00 0000098767 51021 NOTICE Administrator-Login: Administrator authentication failed, ConfigVersionId=120, AdminInterface=GUI, AdminIPAddress=198.51.100.77, AdminName=baduser, OperationMessageText=Administrator authentication failed");
+  ok(ise.action === "login_failed" && ise.user === "baduser" && ise.sourceIp === "198.51.100.77", `a Cisco ISE failed administrator login names the admin and the client  [${ise.action}/${ise.user}/${ise.sourceIp}]`);
+  const cpA = P("<134>1 2026-07-02T10:00:00Z cp-mgmt CheckPoint 4412 - [action:\"Accept\"; flags:\"131072\"; ifdir:\"outbound\"; loguid:\"{0x1,0x2,0x3,0x4}\"; origin:\"10.1.1.70\"; originsicname:\"cn=cp_mgmt,o=cp-mgmt..abc\"; sequencenum:\"1\"; time:\"1782990000\"; version:\"5\"; administrator:\"admin\"; client_ip:\"10.20.4.14\"; operation:\"Create Object\"; objectname:\"backdoor\"; objecttype:\"administrator\"; product:\"SmartConsole\"; sendtotrackerasadvancedauditlog:\"0\"; session_name:\"admin@02/07/2026\"; subject:\"Object Manipulation\"]");
+  const cpL = P("<134>1 2026-07-02T10:00:01Z cp-mgmt CheckPoint 4412 - [action:\"Reject\"; flags:\"131072\"; loguid:\"{0x1,0x2,0x3,0x5}\"; origin:\"10.1.1.70\"; sequencenum:\"2\"; time:\"1782990001\"; version:\"5\"; administrator:\"baduser\"; client_ip:\"198.51.100.77\"; operation:\"Log In\"; product:\"SmartConsole\"; reason:\"Wrong user name or password\"; subject:\"Administrator Login\"; operation_number:\"10\"]");
+  ok(cpA.category === "audit" && cpA.user === "admin" && cpA.sourceIp === "10.20.4.14" && /Create Object administrator "backdoor" by admin/.test(String(cpA.message)),
+    `a Check Point audit record says who did what to which object  [${cpA.category}/${cpA.user}: ${String(cpA.message).slice(0, 70)}]`);
+  ok(cpL.category === "authentication" && cpL.action === "login_failed" && cpL.user === "baduser", `a rejected SmartConsole login is a failed login  [${cpL.category}/${cpL.action}/${cpL.user}]`);
+  const vc = P("<14>2026-07-02T10:00:03.123Z vcsa01.corp.example vpxd 4412 - - Event [8123456] [1-1] [2026-07-02T10:00:03.100Z] [vim.event.BadUsernameSessionEvent] [error] [baduser] [] [8123456] [Cannot login baduser@198.51.100.77]");
+  ok(vc.action === "login_failed" && vc.user === "baduser", `a vCenter BadUsernameSessionEvent is a failed login  [${vc.action}]`);
+  const xgA = P("<30>device=\"SFW\" date=2026-07-02 time=10:00:01 timezone=\"UTC\" device_name=\"XG210\" device_id=C22001234ABCDEF log_id=062009617507 log_type=\"Event\" log_component=\"GUI\" log_subtype=\"Admin\" status=\"Failed\" priority=Notice user_name=\"baduser\" src_ip=198.51.100.77 message=\"User baduser failed to login to Web Admin Console because of wrong credentials\"");
+  const xgF = P("<30>device=\"SFW\" date=2026-07-02 time=10:00:00 timezone=\"UTC\" device_name=\"XG210\" device_id=C22001234ABCDEF log_id=010102600002 log_type=\"Firewall\" log_component=\"Firewall Rule\" log_subtype=\"Denied\" status=\"Deny\" priority=Information duration=0 fw_rule_id=5 policy_type=1 user_name=\"\" user_gp=\"\" iap=0 application=\"\" in_interface=\"Port2\" out_interface=\"\" src_mac=00:11:22:33:44:55 src_ip=198.51.100.77 src_country_code=ROU dst_ip=10.1.1.5 dst_country_code=R1 protocol=\"TCP\" src_port=51234 dst_port=3389 sent_pkts=0 recv_pkts=0 sent_bytes=0 recv_bytes=0");
+  ok(xgA.category === "authentication" && xgA.action === "login_failed" && xgA.level === "warn" && xgA.user === "baduser", `a Sophos failed admin login is not an allowed firewall event  [${xgA.category}/${xgA.action}/${xgA.level}]`);
+  ok(xgF.category === "firewall" && xgF.destinationIp === "10.1.1.5", `…and a Sophos firewall deny is still a firewall record  [${xgF.category}/${xgF.action}]`);
+  const s1 = P("<14>2026-07-02 10:00:00 s1mgmt CEF:0|SentinelOne|Mgmt|S-25.1|19|New active threat - machine FIN-WS-014|1|rt=2026-07-02 10:00:00.123456 uuid=1234567890123456789 fileHash=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b fileName=invoice.exe filePath=\\\\Device\\\\HarddiskVolume3\\\\Users\\\\mreyes\\\\Downloads\\\\invoice.exe suser=mreyes cat=SystemEvent activityID=1234567890 activityType=19 accountId=111 accountName=Corp siteName=HQ notificationScope=SITE");
+  ok(s1.category === "malware" && s1.level === "error" && s1.hostname === "FIN-WS-014" && /file=invoice\.exe/.test(String(s1.message)), `a SentinelOne "New active threat" is a malware detection at error level  [${s1.category}/${s1.level}/${s1.hostname}]`);
+  const tac = P("<29>Jul  2 10:00:00 tac01 tac_plus[4412]: login failure: baduser 198.51.100.77 (198.51.100.77) tty1");
+  ok(tac.action === "login_failed" && tac.user === "baduser" && tac.sourceIp === "198.51.100.77", `a tac_plus login failure names who and from where  [${tac.action}/${tac.user}]`);
+}
+
 console.log(`\n  vendor-records-are-read-in-the-form-the-vendor-sends: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

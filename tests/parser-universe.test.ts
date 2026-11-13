@@ -4612,8 +4612,10 @@ const covered = new Set<string>();
     "2026-08-11T09:55:00Z ics01 Ivanti Connect Secure: id=ICS31093 msg=Login failed using auth server LDAP (LDAP). Reason: Failed user=jrivera realm=Corp roles= src=203.0.113.44");
   const vpnOk: any = parseLogLine(
     "2026-08-11T09:56:00Z ics01 Ivanti Connect Secure: id=ICS24807 msg=Primary authentication successful for jrivera/LDAP from 203.0.113.44 user=jrivera realm=Corp");
-  ok(/deny|block/i.test(String(vpnFail?.action)),
-    `3aw: a FAILED VPN login reads as a denial (got ${vpnFail?.action})`);
+  // The point is that a failure never reads as a success. It is a failed LOGIN,
+  // which is what the brute-force rules count, so `login_failed` is the answer.
+  ok(/deny|block|login_failed/i.test(String(vpnFail?.action)),
+    `3aw: a FAILED VPN login reads as a failure (got ${vpnFail?.action})`);
   ok(String(vpnOk?.action) !== String(vpnFail?.action),
     `3aw: a successful VPN login does not present the failure's verdict ` +
     `(ok=${vpnOk?.action} fail=${vpnFail?.action})`);

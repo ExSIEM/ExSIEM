@@ -1318,7 +1318,7 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "Repeated failed VPN authentication attempts suggesting credential stuffing",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vpn.*(auth.*fail|login.*fail|\\brejected|\\bdenied)|ssl.*vpn.*fail|anyconnect.*fail|globalprotect.*fail)" },
+      { field: "message", operator: "regex", value: "(?i)(vpn.*(auth.*fail|login.*fail|\\brejected|\\bdenied)|ssl.*vpn.*fail|anyconnect.*fail|globalprotect.*fail|PulseSecure: [^\\n]{0,200}\\bLogin failed\\b)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "sourceIp" },
     timeWindowMinutes: 10,

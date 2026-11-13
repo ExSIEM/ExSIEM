@@ -3486,7 +3486,7 @@ export function parseVMware(line: string): NormalizedLog | null {
     user: safeUser(userAt?.[1] ?? vimUser),
     action: userAt && /logged in/i.test(line) ? "login"
       : auditRisky || vimRisky ? "modify"
-      : vimEvent ? vimEvent.replace(/^vim\.event\./, "").slice(0, 64) : undefined,
+      : vimEvent ? (/^vim\.event\.(?:BadUsernameSessionEvent|NoAccessUserEvent)$/.test(vimEvent) ? "login_failed" : vimEvent.replace(/^vim\.event\./, "").slice(0, 64)) : undefined,
     fields: {
       ...(vimEvent ? { operation: vimEvent.replace(/^vim\.event\./, "").slice(0, 64) } : {}),
       ...(vimObject ? { targetObject: vimObject.slice(0, 200) } : {}),
@@ -4409,6 +4409,27 @@ export function parseCheckPoint(line: string): NormalizedLog | null {
     /drop|reject|block|deny|malicious/i.test(action) ? "warn" : "info";
   const cpSevLevel = checkPointSeverityLevel(kv.severity ?? kv.loglevel);
   const level = cpSevLevel ? worstLevel(cpSevLevel, denyLevel) : denyLevel;
+  // The management server's audit log is not traffic: it names an
+  // `administrator`, the `operation` they performed and the object it touched.
+  // Read as a firewall record it came out as the one word "Accept" with no
+  // account — a new administrator created in SmartConsole looked like a packet.
+  const cpAudit = !!(kv.administrator && kv.operation);
+  const cpLogin = cpAudit && /^log ?(?:in|out)$/i.test(kv.operation);
+  const cpLoginFailed = cpLogin && /^log ?in$/i.test(kv.operation) && /reject|drop|block|deny|fail/i.test(action);
+  if (cpAudit) {
+    return {
+      timestamp: kv.time ? vendorTime(parseInt(kv.time) * 1000) : new Date(),
+      source: "checkpoint", level: cpLoginFailed ? "warn" : level,
+      category: cpLogin ? "authentication" : "audit",
+      message: [`Check Point audit: ${kv.operation}`, kv.objecttype ? kv.objecttype : "", kv.objectname ? `"${kv.objectname.slice(0, 128)}"` : "",
+                `by ${kv.administrator}`, kv.reason ? `— ${kv.reason.slice(0, 200)}` : ""].filter(Boolean).join(" "),
+      sourceIp: safeIp(kv.client_ip || kv.src), user: safeUser(kv.administrator), hostname: kv.hostname || kv.orig,
+      action: cpLoginFailed ? "login_failed" : cpLogin ? (/out/i.test(kv.operation) ? "logout" : "login") : /create|add/i.test(kv.operation) ? "create" : /delete|remove/i.test(kv.operation) ? "delete" : /modif|edit|set|publish|install/i.test(kv.operation) ? "config_change" : action,
+      fields: { operation: kv.operation.slice(0, 64), ...(kv.objecttype ? { objectType: kv.objecttype.slice(0, 64) } : {}), ...(kv.objectname ? { objectName: kv.objectname.slice(0, 128) } : {}),
+                ...(cpLogin ? { outcome: cpLoginFailed ? "failure" : "success" } : {}) },
+      rawLine: line, parserUsed: "checkpoint",
+    };
+  }
   return {
     timestamp: kv.time ? vendorTime(parseInt(kv.time) * 1000) : new Date(),
     source: cpIsFirewallBlade ? "checkpoint" : (cpProduct || kv.orig || "checkpoint"),
@@ -4596,7 +4617,9 @@ export function parsePulseSecure(line: string): NormalizedLog | null {
     category: "vpn",
     message: msg.substring(0, 400),
     sourceIp: safeIp(kv.remoteAddr || extractIPs(line)[0]),
-    action: failed ? "deny" : "allow",
+    // A sign-in is a sign-in: "Login failed" counted as a firewall-style deny,
+    // so the VPN's own failed logins fed no brute-force rule.
+    action: /\bLogin failed\b/i.test(msg) ? "login_failed" : /\bLogin succeeded\b/i.test(msg) ? "login" : failed ? "deny" : "allow",
     // The native Pulse/Ivanti syslog format is POSITIONAL, not key=value:
     //   … - ive - [203.0.113.9] jdoe(Users)[Employees] - Login failed …
     // Reading only kv.primaryUsername meant every native-format line — including
@@ -4680,16 +4703,19 @@ export function parseCiscoISE(line: string): NormalizedLog | null {
   let m;
   while ((m = re.exec(line)) !== null) kv[m[1]] = m[2];
   const isFailure = /fail|reject|deny|error/i.test(line);
-  const user = kv.User || kv.UserName || kv.username;
+  // The administrator audit names the admin as AdminName and the client as
+  // AdminIPAddress; neither was read, so a failed console login had no account.
+  const user = kv.User || kv.UserName || kv.username || kv.AdminName;
+  const iseAuthFail = /\bFailed-Attempt\b|authentication failed/i.test(line);
   return {
     timestamp: new Date(),
     source: "cisco-ise",
     level: isFailure ? "warn" : "info",
     category: "authentication",
     message: line.replace(/^.*CISE_\w+\s+/i, "").substring(0, 400),
-    sourceIp: safeIp(kv.NAS_IP || kv.NASIPAddress || kv.Remote_Address || extractIPs(line)[0]),
+    sourceIp: safeIp(kv.AdminIPAddress || kv.NAS_IP || kv.NASIPAddress || kv.Remote_Address || extractIPs(line)[0]),
     protocol: safeProto(kv.Protocol || kv.NetworkDeviceGroups),
-    action: isFailure ? "deny" : "allow",
+    action: iseAuthFail ? "login_failed" : isFailure ? "deny" : "allow",
     user: safeUser(user),
     rawLine: line,
     parserUsed: "cisco-ise",

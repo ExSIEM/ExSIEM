@@ -176,6 +176,24 @@ export function refineCefVendor(
     });
   }
 
+  // SentinelOne's syslog integration stamps CEF severity 1 on everything, so
+  // "New active threat" arrived at debug level in a generic category and no
+  // malware rule could see it. The event NAME says what it is.
+  if (v === "sentinelone") {
+    const threat = /\b(?:active|suspicious|malicious) threat\b|\bthreat (?:detected|not mitigated)\b|\bmalware\b|\bransomware\b/i.test(name);
+    if (threat) {
+      const handled = /\bmitigated\b|\bkilled\b|\bquarantined\b|\bblocked\b|\bresolved\b/i.test(name) && !/not mitigated/i.test(name);
+      put("fileName", ext.fileName); put("filePath", ext.filePath); put("fileHash", ext.fileHash); put("site", ext.siteName);
+      const machine = name.match(/\bmachine\s+([\w.-]{1,128})/i)?.[1];
+      return done({
+        category: "malware", level: handled ? "warn" : "error",
+        action: handled ? "blocked" : "detected",
+        ...(machine && !out.hostname ? { hostname: machine } : {}),
+        message: `SentinelOne: ${name}${ext.fileName ? ` file=${ext.fileName}` : ""}${ext.filePath ? ` path=${ext.filePath}` : ""}${ext.fileHash ? ` hash=${ext.fileHash}` : ""}`.slice(0, 500),
+      });
+    }
+  }
+
   // Kaspersky Security Center: `dhost`/`dst` are the protected machine the
   // event happened ON. There is no other party, so the address stays where the
   // record put it and is not copied to the source: one address at both ends
