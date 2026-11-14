@@ -1666,12 +1666,18 @@ async function refreshCorrelationRules(): Promise<void> {
     // for the fields the haystack covers — see PREFILTER_COVERED_FIELDS.
     const nextPrefilter = new LiteralPrefilter<CompiledRule>();
     const nextAlways: CompiledRule[] = [];
+    const requiredSetMemo = new Map<string, ReturnType<typeof extractRequiredSet>>();
     for (const r of usableRules) {
       // A rule's required SET is an OR-group of literals of which at least one
       // must be present. Index the rule under each member; it becomes a
       // candidate when any member is found. Rules with no sound set (negation-
       // only, `in`, numeric, literals on uncovered fields) always evaluate.
-      const set = extractRequiredSet(r.conditions, PREFILTER_COVERED_FIELDS);
+      // The set is a function of the conditions' text, and every tenant's copy
+      // of a shipped rule has the same text: derive it once per distinct rule,
+      // not once per tenant (at 100 tenants this was ~5 s of each refresh).
+      const setKey = r.conditions.map((c) => `${c.field}\u0000${c.operator}\u0000${c.value}`).join("\u0001");
+      let set = requiredSetMemo.get(setKey);
+      if (set === undefined) { set = extractRequiredSet(r.conditions, PREFILTER_COVERED_FIELDS); requiredSetMemo.set(setKey, set); }
       // Partitioned by the tenants the rule applies to (its own, and each child a
       // propagated rule reaches) — the same set ruleAppliesTo accepts — so an
       // event is offered its own tenant's rules and no other's.
@@ -1981,8 +1987,34 @@ export function rejectedRegexConditions(conditions: unknown): { index: number; f
   return out;
 }
 
+// One compiled RegExp per distinct pattern, shared by every rule that uses it.
+//
+// Every tenant holds its own copy of the shipped library, and each copy used to
+// compile its own RegExp for the same pattern text. Measured 2026-11-14 with 100
+// tenants loaded (129,344 rules): a rule refresh took 12 s of event loop, the
+// heap grew by 400 MB, and matching one event against its ~91 candidate rules
+// cost 950 µs against 357 µs with a handful of tenants — V8 compiles and tiers
+// up each RegExp OBJECT separately, so a hundred objects for one pattern are a
+// hundred cold regexes. The objects carry only the `i` flag (no `g`/`y`), so
+// they hold no match state and are safe to share. A rejected pattern is
+// remembered as rejected: the verdict is a function of the text alone.
+const SAFE_REGEX_MEMO_MAX = 50_000;
+const safeRegexMemo = new Map<string, RegExp | undefined>();
+export function _safeRegexMemoSizeForTests(): number { return safeRegexMemo.size; }
+export function _clearSafeRegexMemoForTests(): void { safeRegexMemo.clear(); }
+
 export function safeRegex(pattern: string): RegExp | undefined {
   if (!pattern) return undefined;
+  if (safeRegexMemo.has(pattern)) return safeRegexMemo.get(pattern);
+  const re = compileSafeRegex(pattern);
+  // Tenant-authored patterns are unbounded in number; the shipped library is
+  // ~1,500. Past the cap, start over rather than grow without limit.
+  if (safeRegexMemo.size >= SAFE_REGEX_MEMO_MAX) safeRegexMemo.clear();
+  safeRegexMemo.set(pattern, re);
+  return re;
+}
+
+function compileSafeRegex(pattern: string): RegExp | undefined {
   // Strip PCRE/Python inline flags ((?i), (?m), (?s), (?x)) — JS uses flags arg instead
   const cleaned = pattern.replace(/^\(\?[imsx]+\)/i, "");
   if (!isSafeRegexShape(cleaned)) {

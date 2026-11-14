@@ -136,6 +136,28 @@ try {
     ok(cands.has(sharedMine) && !cands.has(sharedTheirs), "the same literal in two tenants: the event's candidates hold its own tenant's rule, not the other's");
   }
 
+  console.log("\n=== 8c. one compiled regex per pattern, however many tenants hold the rule ===");
+  {
+    // With 100 tenants loaded, each tenant's copy of a shipped rule compiled its
+    // own RegExp for the same text: matching cost 950 µs per event against 357,
+    // and a refresh 12 s against 3.5 with this and the literal-set memo.
+    const rx = async (tenant: string) => {
+      const r: any = await db.execute(sql`
+        INSERT INTO correlation_rules (tenant_id, name, rule_type, conditions, rule_logic, output_severity, is_enabled)
+        VALUES (${tenant}, 'gk shared regex', 'pattern_match',
+                ${JSON.stringify([{ field: "message", operator: "regex", value: "(?i)zqmarkerregex[0-9]{2,4}\\b" }])}::jsonb, '{"threshold":1}'::jsonb, 'low', true) RETURNING id`);
+      return String((r.rows ?? r)[0].id);
+    };
+    const a = await rx(T), b = await rx(OTHER);
+    await rp._refreshCorrelationRulesForTests();
+    const ra = rp._compiledRuleForTests(a)?.conditions[0]?.regex, rb = rp._compiledRuleForTests(b)?.conditions[0]?.regex;
+    ok(ra instanceof RegExp && ra === rb, "the same pattern in two tenants' rules is one RegExp object");
+    ok(rp.safeRegex("(a+)+$") === undefined && rp.safeRegex("(a+)+$") === undefined, "a pattern the safety gate refuses stays refused when asked again");
+    const g1 = await G.gateLog("Jul  2 10:00:09 appsrv03 batchd[1]: tick zqmarkerregex123 done", "appsrv03", "info", "syslog", T);
+    const g2 = await G.gateLog("Jul  2 10:00:09 appsrv03 batchd[1]: tick zqmarkerregex123 done", "appsrv03", "info", "syslog", OTHER);
+    ok(g1.action === "store" && g2.action === "store", "…and it still matches for each tenant");
+  }
+
   console.log("\n=== 3. two different rule-matched events are two events ===");
   const again = await gate("worker finished batch 13 zqmarkersingle in 340ms");
   ok(again.action === "drop" && again.reason === "duplicate", `the identical record again is still a duplicate  [${again.reason}]`);

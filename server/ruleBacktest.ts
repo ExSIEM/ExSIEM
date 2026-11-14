@@ -26,6 +26,7 @@ import { inheritedRuleFor } from "./inheritedContent";
 import { correlationRules } from "@shared/schema";
 import { and, eq, sql } from "drizzle-orm";
 import type { BatchLogEntry } from "./batchLogWriter";
+import { resolveEntryField } from "./realtimePipeline";
 import {
   type RuleBody, compileRuleBody, hydrateLogRow, matches, simulateFirings, loadReferenceSetsIfUsed,
 } from "./ruleEvaluator";
@@ -124,8 +125,10 @@ export function breakdownOf(matched: BatchLogEntry[]): BacktestFieldBreakdown[] 
     const counts = new Map<string, number>();
     let present = 0, overflow = false;
     for (const e of matched) {
-      const v = (e as any)[field];
-      if (v === undefined || v === null || v === "") continue;
+      // The engine's own resolver — the value a condition or a group-by on this
+      // field would see, including one carried only in the normalized payload.
+      const v = resolveEntryField(e, field);
+      if (!v) continue;
       present++;
       const k = String(v).slice(0, 200);
       const n = counts.get(k);
@@ -230,7 +233,7 @@ export async function backtestRuleBody(tenantId: string, body: RuleBody, days: n
     groupByOptions.push({ field: compiled.groupByField ?? null, firings: wouldHaveFired, current: true });
     for (const f of GROUP_BY_CANDIDATES) {
       if (f === compiled.groupByField) continue;
-      const carrying = matchedNewestFirst.reduce((n, e) => n + ((e as any)[f] ? 1 : 0), 0);
+      const carrying = matchedNewestFirst.reduce((n, e) => n + (resolveEntryField(e, f) ? 1 : 0), 0);
       if (carrying < matchingEvents * 0.8) continue;      // a field most matches lack cannot key the count
       groupByOptions.push({ field: f, firings: simulateFirings({ ...compiled, groupByField: f } as typeof compiled, ascending).length, current: false });
     }
