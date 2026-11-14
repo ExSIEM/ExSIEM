@@ -1,3 +1,4 @@
+import { Link as RouterLink } from "wouter";
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -2825,7 +2826,9 @@ export default function SoarPlaybooksPage() {
                             {execution.status === "waiting_approval" && <Clock className="h-4 w-4 text-amber-500" />}
                           </span>
                           <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-medium">{execution.playbookName || playbook?.name || "Unknown Playbook"}</p>
+                            <p className="truncate text-sm font-medium">
+                              <RouterLink href={`/response/runs/${execution.id}`} className="hover:underline" data-testid={`link-execution-run-${execution.id}`}>{execution.playbookName || playbook?.name || "Unknown Playbook"}</RouterLink>
+                            </p>
                             <p className="truncate text-xs text-muted-foreground">
                               {execution.triggerSource} trigger
                               {started && <> · <span title={formatDateTime(started)}>{relativeTime(started)}</span></>}

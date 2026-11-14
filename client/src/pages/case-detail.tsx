@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useParams, useLocation } from "wouter";
+import { Link, useParams, useLocation } from "wouter";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -851,6 +851,7 @@ function SoarRunItem({ run, caseId }: { run: SoarRun; caseId: string }) {
         )}
         {run.duration != null && <span>{(run.duration / 1000).toFixed(1)}s</span>}
         <span>{formatDateTime(run.createdAt)}</span>
+        <Link href={`/response/runs/${run.id}`} className="text-primary hover:underline" data-testid={`link-case-run-${run.id}`}>Open the run</Link>
         {run.status === "waiting_approval" && (
           <span className="ml-auto flex gap-1">
             <Button
