@@ -2649,7 +2649,7 @@ function CustomParsersSection() {
   const updateMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => apiJson(`/api/custom-parsers/${id}`, "PATCH", data),
     onSuccess: (_d, vars) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/custom-parsers"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/custom-parsers"] });
       void queryClient.invalidateQueries({ queryKey: ["/api/custom-parsers/stats"] });
       if (vars.data && Object.keys(vars.data).length === 1 && "isEnabled" in vars.data) {
         toast({ title: vars.data.isEnabled ? "Parser enabled" : "Parser disabled" });

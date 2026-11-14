@@ -2060,7 +2060,7 @@ const REFSET_COUNT_INLINE_CAP = 5000;
 function sourceCountClause(op: string, v: string): any {
   const exprs = [sql.raw("source"), sql.raw("raw_payload->>'parsedSource'"), sql.raw("raw_payload->>'eventSource'"), sql.raw("raw_payload->>'parserUsed'")];
   const esc = (x: string) => x.toLowerCase().replace(/[\\%_]/g, (c) => "\\" + c);
-  let one: ((e: any) => any) | null = null;
+  let one: (e: any) => any;
   switch (op) {
     case "contains":    { const like = `%${esc(v)}%`; one = (e) => sql`${e} ILIKE ${like}`; break; }
     case "equals":      one = (e) => sql`${e} = ${v}`; break;

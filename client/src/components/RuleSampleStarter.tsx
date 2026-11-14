@@ -62,7 +62,7 @@ export function RuleSampleStarter({ onAdd, initialLine = "" }: { onAdd: (c: Star
   // Handed a line (from "Create a rule from this event"): read it straight away.
   useEffect(() => {
     if (initialLine.trim()) read.mutate();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Once, on mount: the line is fixed for this instance (the parent re-keys it).
   }, []);
 
   const chips: Array<{ field: string; value: string }> = [];
