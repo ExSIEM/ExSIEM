@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1405.0 · 1227 endpoints · generated from the live route table.
+> Version 2.1405.0 · 1229 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -167,7 +167,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [security-logs](#security-logs) (1)
 - [setup](#setup) (3)
 - [siem](#siem) (129)
-- [soar](#soar) (31)
+- [soar](#soar) (33)
 - [soc](#soc) (23)
 - [soc-command-center](#soc-command-center) (1)
 - [soc-metrics](#soc-metrics) (7)
@@ -1906,6 +1906,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/soar/executions` | List executions |
 | `GET` | `/api/soar/executions/:id` | Get execution by id |
 | `PATCH` | `/api/soar/executions/:id` | Update execution |
+| `GET` | `/api/soar/executions/:id/detail` | One run step by step: each step's outcome, duration, error and returned output, its configuration with secrets masked, what started the run, who requested and approved it (analyst and up) |
 | `POST` | `/api/soar/executions/:id/summarize` | Summarize summarize |
 | `GET` | `/api/soar/metrics` | List metrics |
 | `GET` | `/api/soar/playbooks` | List playbooks |
@@ -1929,6 +1930,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/soar/playbooks/ai-generate` | Ai generate ai generate |
 | `POST` | `/api/soar/playbooks/import` | Import import |
 | `GET` | `/api/soar/playbooks/stats` | The workspace's playbook totals counted in SQL over every playbook it owns — total, enabled, disabled, templates, never run, executions and success rate across the estate (a propagated playbook's runs in child tenants count on its row) — plus `inherited` (enabled playbooks inherited from above and in force here, counted into total and enabled) and `propagated` (own playbooks applied to child tenants) |
+| `GET` | `/api/soar/response-center` | The Response screen: runs waiting for approval (what started each, the steps it will run, which act on production, when it lapses, whether the caller may approve), runs in flight, the last 24 hours by outcome, alerts no playbook answered, and how each action went (analyst and up) |
 | `GET` | `/api/soar/templates` | List templates |
 
 ## soc

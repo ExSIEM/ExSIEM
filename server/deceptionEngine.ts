@@ -573,7 +573,7 @@ const SPA_CLIENT_ROOTS = new Set([
   "network-flow", "network-hierarchy", "notifications", "observability", "offenses", "onboarding",
   "operations", "purple-team", "reference-sets", "retention-settings", "roi-dashboard", "roles", "saved-searches",
   "scheduled-reports", "security-audit-logs", "security-dashboard", "siem-alerts", "sigma-rules", "sla-config",
-  "soar-playbooks", "soc-command-center", "soc-metrics", "sso-config", "storage-settings", "supply-chain",
+  "response", "soar-playbooks", "soc-command-center", "soc-metrics", "sso-config", "storage-settings", "supply-chain",
   "support", "suppression-rules", "system-health", "tenants", "threat-hunting", "threat-intel",
   "threat-rules", "ueba", "update-center", "users", "vulnerabilities", "vulnerability-overview", "zero-trust",
 ]);

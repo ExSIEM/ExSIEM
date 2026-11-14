@@ -68,6 +68,8 @@ const Integrations        = lazyWithReload(() => import("@/pages/integrations"))
 const Compliance          = lazyWithReload(() => import("@/pages/compliance"));
 const SLAConfig           = lazyWithReload(() => import("@/pages/sla-config"));
 const SoarPlaybooks       = lazyWithReload(() => import("@/pages/soar-playbooks"));
+const ResponseCenter      = lazyWithReload(() => import("@/pages/response-center"));
+const ResponseRun         = lazyWithReload(() => import("@/pages/response-run"));
 const AttackPath          = lazyWithReload(() => import("@/pages/attack-path"));
 const DarkWebMonitoring   = lazyWithReload(() => import("@/pages/dark-web-monitoring"));
 const Ueba                = lazyWithReload(() => import("@/pages/ueba"));
@@ -281,6 +283,8 @@ function Router() {
       <Route path="/sla-config" component={SLAConfig} />
       <Route path="/operations" component={OperationsDashboard} />
       <Route path="/soar-playbooks" component={SoarPlaybooks} />
+      <Route path="/response" component={ResponseCenter} />
+      <Route path="/response/runs/:id">{(params) => <ResponseRun key={params.id} />}</Route>
       <Route path="/attack-path" component={AttackPath} />
       <Route path="/roi-dashboard" component={RoiDashboard} />
       <Route path="/dark-web-monitoring" component={DarkWebMonitoring} />

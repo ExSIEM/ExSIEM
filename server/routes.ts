@@ -240,6 +240,7 @@ import { calculatedRoiMetricsHandler } from "./routes/roiMetrics";
 import { summarizeActiveRisk } from "./lib/activeRisk";
 import { foldOffenseDistributions } from "./lib/offenseDistributions";
 import { registerSocCommandCenterRoutes } from "./routes/socCommandCenter";
+import { registerResponseCenterRoutes } from "./routes/responseCenterRoutes";
 import { registerSweepCapacityRoutes } from "./routes/sweepCapacity";
 import { registerOffenseQueueRoutes } from "./routes/offenseQueueRoutes";
 import { isAggregated, scopeCacheKey, scopeTenantIds, tenantNameField, tenantNamesFor, tenantScopeOf, tenantScopeSql, tenantScopeWhere } from "./tenantScope";
@@ -17374,6 +17375,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.get("/api/soar/playbooks/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, soarPlaybookStatsHandler);
   // A child's opt-out of an inherited playbook, and the owner's view of who opted out (phase 2b).
   registerSoarPlaybookPropagationRoutes(app);
+  registerResponseCenterRoutes(app);
 
   app.get("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {

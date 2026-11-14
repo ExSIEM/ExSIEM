@@ -28481,6 +28481,38 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/soar/executions/{id}/detail:
+    get:
+      tags:
+        - soar
+      summary: "One run step by step: each step's outcome, duration, error and returned output, its configuration with secrets masked, what started the run, who requested and approved it (analyst and up)"
+      operationId: get_api_soar_executions_id_detail
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/soar/executions/{id}/summarize:
     post:
       tags:
@@ -29219,6 +29251,30 @@ paths:
         - soar
       summary: "The workspace's playbook totals counted in SQL over every playbook it owns — total, enabled, disabled, templates, never run, executions and success rate across the estate (a propagated playbook's runs in child tenants count on its row) — plus `inherited` (enabled playbooks inherited from above and in force here, counted into total and enabled) and `propagated` (own playbooks applied to child tenants)"
       operationId: get_api_soar_playbooks_stats
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soar/response-center:
+    get:
+      tags:
+        - soar
+      summary: "The Response screen: runs waiting for approval (what started each, the steps it will run, which act on production, when it lapses, whether the caller may approve), runs in flight, the last 24 hours by outcome, alerts no playbook answered, and how each action went (analyst and up)"
+      operationId: get_api_soar_response_center
       responses:
         200:
           description: Success

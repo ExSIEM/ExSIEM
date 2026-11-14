@@ -19,6 +19,10 @@
  */
 
 export const OVERRIDES: Record<string, string> = {
+  "GET /api/soar/response-center":
+    "The Response screen: runs waiting for approval (what started each, the steps it will run, which act on production, when it lapses, whether the caller may approve), runs in flight, the last 24 hours by outcome, alerts no playbook answered, and how each action went (analyst and up)",
+  "GET /api/soar/executions/:id/detail":
+    "One run step by step: each step's outcome, duration, error and returned output, its configuration with secrets masked, what started the run, who requested and approved it (analyst and up)",
   "GET /api/gate-verdicts":
     "What the log gate did, by source: stored, kept because a detection rule matches, dropped by reason, with the last dropped lines of each (admin; the caller's own tenant only)",
   "POST /api/mcp":

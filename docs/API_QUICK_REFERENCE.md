@@ -1037,6 +1037,8 @@ curl -X POST /api/ai-analyst/investigate \
 | `GET` | `/api/soar/templates` | List built-in playbook templates |
 | `GET` | `/api/soar/executions` | List playbook execution history |
 | `GET` | `/api/soar/executions/:id` | Get step-by-step execution details |
+| `GET` | `/api/soar/executions/:id/detail` | The run as the Response screen shows it: each step in order with its outcome, duration, error and returned output, its configuration with secrets masked, what started it, who requested and approved it. Analyst and up |
+| `GET` | `/api/soar/response-center` | Runs waiting for approval (what started each, its steps, which act on production, when it lapses, whether the caller may approve), runs in flight, the last 24 hours by outcome, alerts no playbook answered, how each action went. Analyst and up |
 | `GET` | `/api/soar/metrics` | Playbook performance and success rate metrics |
 | `POST` | `/api/soar/check-triggers` | Manually trigger rule-based auto-execution check |
 

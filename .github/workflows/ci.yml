@@ -3136,6 +3136,12 @@ jobs:
       # stays quiet on the nearest ordinary one.
       - name: "Rewritten rules fire on the real event and not on its ordinary neighbour"
         run: npx tsx tests/rewritten-rules-fire-on-the-real-event.test.ts
+
+      # Response: an approval says what started the run, what it will do and who
+      # may approve it; a run reads step by step. Real playbooks queued by the
+      # real execute route, the real engine resuming an approval, two tenants.
+      - name: "The Response Center and the run view say what a person needs to decide"
+        run: npx tsx tests/response-center.test.ts
       # Same harness: logs through the real ingest, the recorder's write, then the
       # real GET /api/logs/suggest — what Log Search drops down as you type a host
       # or a user, ranked, per tenant, seeded from logs stored before it existed.
@@ -5083,7 +5089,7 @@ jobs:
           sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE exsiem_bu OWNER exsiem_ct;"
           psql "postgresql://exsiem_ct:exsiem_ct_pw@localhost:5432/exsiem_bu" -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
           DATABASE_URL=postgresql://exsiem_ct:exsiem_ct_pw@localhost:5432/exsiem_bu npx drizzle-kit push --force
-      - name: The parser builder and the rule builder can be used — samples to a saved parser, a log line to a saved rule
+      - name: The builders, Stored & Dropped and Response can be used — a saved parser, a saved rule, a keep rule, an approval decided on a phone-sized screen
         env:
           DATABASE_URL: postgresql://exsiem_ct:exsiem_ct_pw@localhost:5432/exsiem_bu
           EXSIEM_TEST_PORT: "5098"

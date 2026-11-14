@@ -3026,7 +3026,7 @@ is honest — and the docs say so in the same words.
 
 **3,891 Log Parsers** covering every major vendor and format — see [Log Parser Coverage](#log-parser-coverage) below.
 
-**52 SOAR Playbooks** seeded out of the box (plus 10 starter templates in the builder), including incident response for ransomware, brute force, data exfiltration, insider threat, cloud compromise, and more.
+**52 SOAR Playbooks** seeded out of the box (plus 10 starter templates in the builder), including incident response for ransomware, brute force, data exfiltration, insider threat, cloud compromise, and more. **Response** (in the navigation for analysts and up) is where automation is watched and decided: every run waiting for approval says which alert or offense started it, which steps will run, which of them act on production, the address, user and host it will act on, when the request lapses, and whether you may approve it (the person who requested a run cannot); below that, the runs in flight, the last 24 hours by outcome with the engine's own failure reasons, the kinds of alert no playbook answered, and how each action has been going. A run opens step by step — outcome, duration, error, what each step returned, its configuration with secrets masked — and is approved, denied or stopped there. It is laid out to be used on a phone.
 
 **1,068 Built-in Data Fields** aligned to Elastic ECS with Splunk CIM cross-mappings, all queryable in ExQL, and **ExNorm**, the normalized data model that lets every spelling of a field find it — see [Data Field Catalog](#data-field-catalog) below.
 

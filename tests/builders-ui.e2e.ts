@@ -275,6 +275,62 @@ async function main() {
       await pool.end();
     }
 
+    // ── Response: an approval decided from the queue, on a phone-sized screen ──
+    console.log("\n=== response: approve a run ===");
+    {
+      const me: any = await fetch(`${BASE}/api/auth/user`, { headers: { cookie } }).then((r) => r.json());
+      const pg = (await import("pg")).default;
+      const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
+      const one = async (q: string, v: unknown[]) => (await pool.query(q, v)).rows[0]?.id as string;
+      // Someone else asked for the run: a requester cannot approve their own.
+      const requester = crypto.randomUUID();
+      await pool.query(`INSERT INTO users (id, email, first_name, last_name, role, tenant_id, is_active) VALUES ($1,$2,'Riley','Requester','admin',$3,true)`, [requester, `${requester}@local.test`, me.tenantId]);
+      const pb = await one(`INSERT INTO soar_playbooks (name, description, category, trigger_type, is_enabled, requires_approval, approval_timeout_minutes, max_concurrent_executions, cooldown_minutes, tenant_id)
+        VALUES ('Record the review','ui walk','investigation','manual',true,true,60,5,0,$1) RETURNING id`, [me.tenantId]);
+      const s1 = await one(`INSERT INTO soar_playbook_steps (playbook_id, step_order, name, action_type, action_config) VALUES ($1,1,'Remember the verdict','set_variable','{"name":"verdict","value":"reviewed"}') RETURNING id`, [pb]);
+      const s2 = await one(`INSERT INTO soar_playbook_steps (playbook_id, step_order, name, action_type, action_config) VALUES ($1,2,'Remember who','set_variable','{"name":"by","value":"soc"}') RETURNING id`, [pb]);
+      const alertId = await one(`INSERT INTO alerts (tenant_id, title, description, severity, category, metadata) VALUES ($1,'Brute force on the VPN','ui walk','high','test','{"sourceIp":"203.0.113.9","user":"svc_backup"}') RETURNING id`, [me.tenantId]);
+      const waiting = await one(`INSERT INTO soar_playbook_executions (playbook_id, triggered_by, trigger_source, trigger_entity_id, trigger_entity_type, status, total_steps, input_data, tenant_id)
+        VALUES ($1,$2,'alert',$3,'alert','waiting_approval',2,'{}',$4) RETURNING id`, [pb, requester, alertId, me.tenantId]);
+      const failedRun = await one(`INSERT INTO soar_playbook_executions (playbook_id, trigger_source, status, started_at, completed_at, total_steps, steps_completed, steps_failed, execution_log, error_message, tenant_id)
+        VALUES ($1,'schedule','failed',NOW(),NOW(),2,1,1,$2::jsonb,'Step "Remember who" failed: connector timed out',$3) RETURNING id`,
+        [pb, JSON.stringify([{ stepId: s1, stepName: "Remember the verdict", status: "success", output: { variable: "verdict", value: "reviewed" }, durationMs: 4 }, { stepId: s2, stepName: "Remember who", status: "failed", output: null, error: "connector timed out", durationMs: 30000 }]), me.tenantId]);
+
+      await page.setViewport({ width: 390, height: 844 });
+      await page.goto(`${BASE}/response`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+      await page.waitForSelector(tid(`card-approval-${waiting}`), { timeout: 40_000 });
+      ok((await text(page, tid("text-count-approvals"))).trim() === "1", "Response counts the one request waiting");
+      ok(/Started by the alert “Brute force on the VPN”/.test(await text(page, tid(`text-approval-trigger-${waiting}`))), "the request says which alert started it");
+      ok(/2 steps: Remember the verdict → Remember who/.test(await text(page, tid(`text-approval-steps-${waiting}`))), "…which steps will run");
+      ok(/^No — nothing in it changes/.test((await text(page, tid(`text-approval-containment-${waiting}`))).trim()), "…that none of them acts on production");
+      ok(/203\.0\.113\.9/.test(await text(page, tid(`text-approval-facts-${waiting}`))), "…and the address the alert carries");
+      const phone = await page.evaluate((sel) => {
+        const b = document.querySelector(sel) as HTMLElement; const r = b.getBoundingClientRect();
+        return { h: r.height, inView: r.left >= 0 && r.right <= window.innerWidth, overflow: document.documentElement.scrollWidth - window.innerWidth };
+      }, tid(`button-approve-${waiting}`));
+      ok(phone.h >= 44 && phone.inView && phone.overflow <= 1, `on a 390-pixel screen the Approve button is a full-size target and nothing runs off the side  [${Math.round(phone.h)} px tall, overflow ${phone.overflow}]`);
+
+      await page.click(tid(`link-approval-run-${waiting}`));
+      await page.waitForSelector(tid("list-run-steps"), { timeout: 20_000 });
+      ok(/Waiting for approval/.test(await text(page, tid("text-step-state-1"))) && /Riley Requester/.test(await text(page, tid("panel-run-people"))), "the run shows nothing has run yet, and who asked");
+      await page.click(tid(`button-approve-${waiting}`));
+      const status = await waitText(page, tid("text-run-status"), /Completed/, 30_000);
+      ok(/^Completed$/.test(status.trim()), `approving it runs it to the end  ["${status.trim()}"]`);
+      ok(/Done/.test(await text(page, tid("text-step-state-1"))) && /Done/.test(await text(page, tid("text-step-state-2"))), "both steps show as done");
+      ok(/Builder Ui/.test(await waitText(page, tid("panel-run-people"), /Builder Ui/, 10_000)), "…and the run records who approved it");
+      await page.click(tid("button-step-detail-1"));
+      ok(/"variable": "verdict"/.test(await waitText(page, tid("panel-step-detail-1"), /verdict/, 10_000)), "a step opens to show what it returned");
+
+      await page.setViewport({ width: 1440, height: 1000 });
+      await page.goto(`${BASE}/response/runs/${failedRun}`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+      await page.waitForSelector(tid("list-run-steps"), { timeout: 20_000 });
+      ok(/Failed/.test(await text(page, tid("text-step-state-2"))) && /connector timed out/.test(await text(page, tid("text-step-error-2"))), "a failed run shows which step failed and the engine's error");
+      await page.goto(`${BASE}/response`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+      ok(/Nothing is waiting for approval/.test(await waitText(page, tid("text-no-approvals"), /Nothing/, 20_000)), "back on Response, the queue is empty");
+      ok(/connector timed out/.test(await text(page, tid("list-failures"))), "…and the day's failure is listed with its reason");
+      await pool.end();
+    }
+
     ok(pageErrors.length === 0, `no uncaught page error along the way  [${pageErrors.join(" ; ").slice(0, 300)}]`);
   } catch (err: any) {
     ok(false, `the walk completed  [${String(err?.message ?? err).slice(0, 400)}]`);

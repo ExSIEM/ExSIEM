@@ -107,6 +107,11 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["alert", "notification", "signal", "trigger", "fired", "detections"],
       },
       {
+        icon: Workflow, label: "Response", href: "/response", requires: "analyst",
+        description: "Approvals waiting for you, playbooks running now, and what automation did today",
+        keywords: ["response", "approval", "approve", "soar", "run", "execution", "playbook", "automation", "containment"],
+      },
+      {
         icon: FolderOpen, label: "Case Management", href: "/cases", requires: "analyst",
         description: "Cases, evidence, timelines and collaboration",
         keywords: ["case", "ticket", "investigation", "evidence", "timeline", "notes", "collaborate", "assign"],
