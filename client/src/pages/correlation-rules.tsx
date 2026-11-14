@@ -603,6 +603,22 @@ export default function CorrelationRules() {
   };
   const BACKTEST_WINDOWS = [1, 3, 7, 14, 30, 90];
 
+  // Tuning from a backtest of the rule being edited: change the form, then
+  // replay the changed rule at once, so the effect is on screen beside the cause.
+  const backtestIsOfEditor = !!lastBacktestTarget?.body && (isCreateOpen || !!selectedRule);
+  const retuneFromBacktest = (change: (rl: typeof formData.ruleLogic) => typeof formData.ruleLogic) => {
+    const ruleLogic = change(formData.ruleLogic);
+    setFormData((prev) => ({ ...prev, ruleLogic }));
+    const conditions = stripConditionKeys(ruleLogic?.conditions ?? []);
+    backtestMutation.mutate({
+      body: { ...formRuleBody(), conditions, ruleLogic: { ...ruleLogic, conditions }, timeWindowMinutes: ruleLogic?.timeWindow },
+      days: backtestDays,
+    });
+  };
+  const excludeFromBacktest = (field: string, value: string) => retuneFromBacktest((rl) => ({
+    ...rl, conditions: [...(rl?.conditions ?? []), { field, operator: "not_equals", value, _key: nextConditionKey() }],
+  }));
+
   const applyAIGeneratedRule = () => {
     if (aiGeneratedRule) {
       setFormData({
@@ -1885,6 +1901,55 @@ export default function CorrelationRules() {
               {backtestResult.recommendation && (
                 <div className="rounded border-l-4 border-blue-500 bg-blue-500/10 p-2 text-xs">
                   💡 {backtestResult.recommendation}
+                </div>
+              )}
+              {backtestResult.groupByOptions?.length > 1 && (
+                <div data-testid="backtest-groupby-options">
+                  <div className="text-xs font-medium text-muted-foreground mb-1">
+                    Counting per… — the same {backtestResult.matchingEvents?.toLocaleString?.()} matches replayed each way
+                  </div>
+                  <div className="flex flex-wrap gap-2 text-xs">
+                    {backtestResult.groupByOptions.map((o: any) => (
+                      <div key={o.field ?? "none"} className={`rounded border px-2 py-1 flex items-center gap-2 ${o.current ? "border-primary bg-primary/5" : ""}`} data-testid={`backtest-groupby-${o.field ?? "none"}`}>
+                        <span>{o.field ? <>per <span className="font-mono">{o.field}</span></> : "all together"}</span>
+                        <span className="font-medium">{o.firings.toLocaleString()} firing{o.firings === 1 ? "" : "s"}</span>
+                        {o.current ? <span className="text-muted-foreground">as written</span> : backtestIsOfEditor && (
+                          <Button size="sm" variant="ghost" className="h-5 px-1 text-xs" disabled={backtestMutation.isPending}
+                            data-testid={`btn-backtest-use-groupby-${o.field ?? "none"}`}
+                            onClick={() => retuneFromBacktest((rl) => ({ ...rl, groupBy: o.field }))}>Use</Button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {backtestResult.matchBreakdown?.length > 0 && (
+                <div data-testid="backtest-breakdown">
+                  <div className="text-xs font-medium text-muted-foreground mb-1">
+                    What the matches have in common{backtestIsOfEditor ? " — exclude a value to tune it out and replay" : ""}
+                  </div>
+                  <div className="space-y-1 text-xs">
+                    {backtestResult.matchBreakdown.map((b: any) => (
+                      <div key={b.field} className="rounded border px-2 py-1" data-testid={`backtest-breakdown-${b.field}`}>
+                        <span className="font-mono">{b.field}</span>
+                        <span className="text-muted-foreground"> — {b.distinct.toLocaleString()} distinct{b.present < backtestResult.matchingEvents ? `, on ${b.present.toLocaleString()} of the matches` : ""}</span>
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {b.top.map((t: any) => (
+                            <span key={t.value} className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5">
+                              <span className="font-mono break-all">{t.value}</span>
+                              <span className="text-muted-foreground">{t.pct}% ({t.count.toLocaleString()})</span>
+                              {backtestIsOfEditor && (
+                                <Button size="sm" variant="ghost" className="h-5 px-1 text-xs" disabled={backtestMutation.isPending}
+                                  data-testid={`btn-backtest-exclude-${b.field}-${t.value}`}
+                                  title={`Add "${b.field} ≠ ${t.value}" to the rule and replay`}
+                                  onClick={() => excludeFromBacktest(b.field, t.value)}>Exclude</Button>
+                              )}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
               {backtestResult.firings?.length > 0 && (

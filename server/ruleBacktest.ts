@@ -79,6 +79,19 @@ export interface BacktestResult {
   avgFiringsPerDay: number;
   sampleMatches: Array<{ id: string | null; timestamp: Date | null; source: string | null; message: string | null }>;
   firings: Array<{ at: string; groupValue: string; count: number }>;
+  /**
+   * What the matched events have in common, per field: how many carry it, how
+   * many distinct values, and the commonest ones. This is what an author tunes
+   * with — "91% of these come from one service account" is an exclusion;
+   * "spread over 40 addresses" is a group-by.
+   */
+  matchBreakdown: BacktestFieldBreakdown[];
+  /**
+   * For a rule that counts events: how often it would have fired had it counted
+   * per each candidate field instead — replayed, not estimated. Empty for a
+   * single-event rule.
+   */
+  groupByOptions: Array<{ field: string | null; firings: number; current: boolean }>;
   /** Ids of matched rows (newest first, bounded) so a caller can compare verdicts row by row. */
   matchedLogIds: string[];
   recommendation: string;
@@ -88,6 +101,45 @@ export interface BacktestResult {
   truncatedBy: BacktestStop | null;
   /** The event ceiling in force for this replay. */
   maxEvents: number;
+}
+
+export interface BacktestFieldBreakdown {
+  field: string;
+  /** Matched events that carry a value for this field. */
+  present: number;
+  distinct: number;
+  top: Array<{ value: string; count: number; pct: number }>;
+}
+
+/** The stored columns an author can exclude on or count by. */
+export const BREAKDOWN_FIELDS = ["source", "user", "sourceIp", "destinationIp", "action", "category"] as const;
+/** Fields worth counting a threshold per. */
+const GROUP_BY_CANDIDATES = ["sourceIp", "user", "source", "destinationIp"] as const;
+const BREAKDOWN_TOP = 5;
+const BREAKDOWN_MAX_DISTINCT = 5_000;
+
+export function breakdownOf(matched: BatchLogEntry[]): BacktestFieldBreakdown[] {
+  const out: BacktestFieldBreakdown[] = [];
+  for (const field of BREAKDOWN_FIELDS) {
+    const counts = new Map<string, number>();
+    let present = 0, overflow = false;
+    for (const e of matched) {
+      const v = (e as any)[field];
+      if (v === undefined || v === null || v === "") continue;
+      present++;
+      const k = String(v).slice(0, 200);
+      const n = counts.get(k);
+      if (n !== undefined) counts.set(k, n + 1);
+      else if (counts.size < BREAKDOWN_MAX_DISTINCT) counts.set(k, 1);
+      else overflow = true;
+    }
+    if (present === 0) continue;
+    const top = [...counts.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, BREAKDOWN_TOP)
+      .map(([value, count]) => ({ value, count, pct: Math.round((1000 * count) / matched.length) / 10 }));
+    // `distinct` past the cap is a floor, which is all a tuning decision needs.
+    out.push({ field, present, distinct: counts.size + (overflow ? 1 : 0), top });
+  }
+  return out;
 }
 
 /** Clamp a caller-supplied day count to [1, 90]. */
@@ -170,6 +222,21 @@ export async function backtestRuleBody(tenantId: string, body: RuleBody, days: n
   const firings = simulateFirings(compiled, [...matchedNewestFirst].reverse());
   const wouldHaveFired = firings.length;
 
+  // Group-by options, replayed with the same simulator: the rule as written,
+  // then as it would count per each field most of its matches carry.
+  const groupByOptions: BacktestResult["groupByOptions"] = [];
+  if (compiled.threshold > 1 && matchingEvents > 0) {
+    const ascending = [...matchedNewestFirst].reverse();
+    groupByOptions.push({ field: compiled.groupByField ?? null, firings: wouldHaveFired, current: true });
+    for (const f of GROUP_BY_CANDIDATES) {
+      if (f === compiled.groupByField) continue;
+      const carrying = matchedNewestFirst.reduce((n, e) => n + ((e as any)[f] ? 1 : 0), 0);
+      if (carrying < matchingEvents * 0.8) continue;      // a field most matches lack cannot key the count
+      groupByOptions.push({ field: f, firings: simulateFirings({ ...compiled, groupByField: f } as typeof compiled, ascending).length, current: false });
+    }
+    if (compiled.groupByField) groupByOptions.push({ field: null, firings: simulateFirings({ ...compiled, groupByField: null } as unknown as typeof compiled, ascending).length, current: false });
+  }
+
   const matchRate = totalEvents > 0 ? ((matchingEvents / totalEvents) * 100).toFixed(2) + "%" : "0%";
   const perDay = wouldHaveFired / coveredDays;
   let recommendation: string;
@@ -208,6 +275,8 @@ export async function backtestRuleBody(tenantId: string, body: RuleBody, days: n
     avgFiringsPerDay: parseFloat(perDay.toFixed(1)),
     sampleMatches: matchedNewestFirst.slice(0, 5).map((e: any) => ({ id: e.id ?? null, timestamp: e.timestamp ?? null, source: e.source ?? null, message: e.message ?? null })),
     firings: firings.slice(0, 20).map((f) => ({ at: f.at, groupValue: f.groupValue, count: f.count })),
+    matchBreakdown: breakdownOf(matchedNewestFirst),
+    groupByOptions,
     matchedLogIds: matchedNewestFirst.slice(0, 1000).map((e: any) => String(e.id ?? "")).filter(Boolean),
     recommendation,
     truncated,

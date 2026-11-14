@@ -245,6 +245,33 @@ async function main() {
       ok((await send(dull(3))) < 300, "a third line of the same kind is sent");
       let n = 0; for (let i = 0; i < 20 && n === 0; i++) { await sleep(500); n = await stored("heartbeat sequence 4103"); }
       ok(n === 1, `…and this one is stored  [${n} row]`);
+
+      // ── Tuning a rule from its backtest ─────────────────────────────────
+      console.log("\n=== backtest: what the matches have in common ===");
+      let n2 = 51000;
+      const ssh = (u: string, ip: string) => `<38>Jul  2 10:00:00 web-01 sshd[${++n2}]: Failed password for invalid user ${u} from ${ip} port ${++n2} ssh2`;
+      for (let i = 0; i < 4; i++) await send(ssh("svcbt", "198.51.100.200"));
+      await send(ssh("someoneelse", "198.51.100.201"));
+      let have = 0; for (let i = 0; i < 30 && have < 5; i++) { await sleep(400); have = (await stored("Failed password for invalid user svcbt")) + (await stored("invalid user someoneelse")); }
+      ok(have === 5, `five failed sign-ins are stored  [${have}]`);
+      await page.goto(`${BASE}/correlation-rules`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+      await page.waitForSelector(tid("btn-create-rule"), { timeout: 40_000 });
+      await page.click(tid("btn-create-rule"));
+      await page.waitForSelector(tid("textarea-rule-sample"), { timeout: 15_000 });
+      await page.click(tid("textarea-rule-sample"));
+      await page.keyboard.sendCharacter(ssh("svcbt", "198.51.100.200"));
+      await page.click(tid("button-read-sample"));
+      await page.waitForSelector(tid("chip-sample-action"), { timeout: 20_000 });
+      await page.click(tid("chip-sample-action"));
+      await sleep(300);
+      await page.click(tid("btn-backtest-unsaved-rule"));
+      const users = await waitText(page, tid("backtest-breakdown-user"), /svcbt/, 30_000);
+      ok(/svcbt/.test(users) && /80%/.test(users) && /someoneelse/.test(users), `the backtest of the rule on screen shows who the matches are  ["${users.replace(/\s+/g, " ").slice(0, 110)}"]`);
+      await page.click(tid("btn-backtest-exclude-user-svcbt"));
+      await page.waitForFunction(() => { const e = document.querySelector('[data-testid="backtest-breakdown-user"]') as HTMLElement | null; return !!e && !/svcbt/.test(e.innerText) && /someoneelse/.test(e.innerText); }, { timeout: 30_000 })
+        .then(() => ok(true, "Exclude replays the rule without that account")).catch(() => ok(false, "Exclude replays the rule without that account"));
+      const condFields = await page.$$eval('[data-testid^="select-field-"]', (els) => els.map((e) => (e as HTMLInputElement).value ?? (e as HTMLElement).innerText));
+      ok(condFields.join(",") === "action,user", `…and the exclusion is now a condition in the editor  [${condFields.join(",")}]`);
       await pool.end();
     }
 
