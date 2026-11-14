@@ -108,7 +108,7 @@ router.post("/credential-monitoring/domains/:id/scan", isAuthenticated, requireA
 });
 
 
-router.get("/storage/tier-stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.get("/storage/tier-stats", isAuthenticated, enforceTenantIsolation, asyncHandler(async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant required" });
@@ -126,7 +126,7 @@ router.get("/storage/tier-stats", isAuthenticated, enforceTenantIsolation, async
     featureLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch tier stats" });
   }
-});
+}));
 
 // Admin-only: runTieringCycle() migrates log data across hot/warm/cold/frozen
 // tiers for ALL tenants (it ignores the request tenant, so enforceTenantIsolation

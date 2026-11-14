@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1405.0 · 1226 endpoints · generated from the live route table.
+> Version 2.1405.0 · 1227 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -103,6 +103,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [fleet](#fleet) (9)
 - [fluentbit](#fluentbit) (1)
 - [gate-rules](#gate-rules) (5)
+- [gate-verdicts](#gate-verdicts) (1)
 - [geoip](#geoip) (5)
 - [health](#health) (2)
 - [hec](#hec) (6)
@@ -1106,6 +1107,12 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `DELETE` | `/api/gate-rules/:id` | Delete gate rule by id |
 | `GET` | `/api/gate-rules/:id` | Get gate rule by id |
 | `PUT` | `/api/gate-rules/:id` | Update gate rule |
+
+## gate-verdicts
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/gate-verdicts` | What the log gate did, by source: stored, kept because a detection rule matches, dropped by reason, with the last dropped lines of each (admin; the caller's own tenant only) |
 
 ## geoip
 

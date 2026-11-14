@@ -19,6 +19,8 @@
  */
 
 export const OVERRIDES: Record<string, string> = {
+  "GET /api/gate-verdicts":
+    "What the log gate did, by source: stored, kept because a detection rule matches, dropped by reason, with the last dropped lines of each (admin; the caller's own tenant only)",
   "POST /api/mcp":
     "ExSIEM as a Model Context Protocol server (Streamable HTTP, JSON-RPC 2.0): initialize, ping, tools/list and tools/call for an external AI client holding an API key — the AI investigator's read-only actions as tools, `exsiem_agent_run` (an agent on the model this tenant assigned to agent_run) and `exsiem_rate_run`; side-effecting actions only with EXSIEM_MCP_SIDE_EFFECTS=on and an admin key, each verified and recorded",
   "GET /api/mcp":

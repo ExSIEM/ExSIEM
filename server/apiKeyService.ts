@@ -534,7 +534,9 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   // "/api/search", "/api/siem/search" and "/api/log-search" are handled by the
   // rule above (the first matching rule wins), so listing them again here would
   // be dead entries.
-  { prefixes: ["/api/logs", "/api/siem/logs", "/api/live-tail", "/api/livetail", "/api/security-logs", "/api/siem/security-logs", "/api/dashboard-data/security-logs"], scopes: ["read:logs", "manage:search"] },
+  { prefixes: ["/api/logs", "/api/siem/logs", "/api/live-tail", "/api/livetail", "/api/security-logs", "/api/siem/security-logs", "/api/dashboard-data/security-logs",
+               // Carries the last raw lines the gate dropped, per source: log content.
+               "/api/gate-verdicts"], scopes: ["read:logs", "manage:search"] },
   { prefixes: ["/api/alerts", "/api/siem/alerts"], scopes: ["read:alerts"] },
   { prefixes: ["/api/offenses", "/api/siem/offenses"], scopes: ["read:offenses"] },
   // The SOC Command Center's aggregates are offense data (timeline, categories,

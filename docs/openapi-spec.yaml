@@ -180,6 +180,8 @@ tags:
   -
     name: gate-rules
   -
+    name: gate-verdicts
+  -
     name: geoip
   -
     name: health
@@ -14633,6 +14635,30 @@ paths:
           application/json:
             schema:
               type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/gate-verdicts:
+    get:
+      tags:
+        - gate-verdicts
+      summary: "What the log gate did, by source: stored, kept because a detection rule matches, dropped by reason, with the last dropped lines of each (admin; the caller's own tenant only)"
+      operationId: get_api_gate_verdicts
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
       security:
         -
           cookieAuth: []
