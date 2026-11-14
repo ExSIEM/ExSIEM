@@ -16,7 +16,7 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects chained SSH connections indicative of lateral movement",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ssh.*hop.*chain|ssh.*agent.*forward.*abuse|ProxyJump.*suspicious|ssh.*lateral.*move|accepted.*ssh.*from.*internal.*to.*internal|SSH.*key.*added.*authori[sz]ed_keys|ssh.*new.*host.*key.*accept|openssh.*lateral)" },
+      { field: "message", operator: "regex", value: "(?i)(ssh.*hop.*chain|ssh.*agent.*forward.*abuse|ProxyJump.*suspicious|ProxyJump=[\\w.@-]{1,80},[\\w.@-]{1,80}|\\bssh\\b[^\\n]{0,80} -J [\\w.@-]{1,80},[\\w.@-]{1,80}|ssh.*lateral.*move|accepted.*ssh.*from.*internal.*to.*internal|SSH.*key.*added.*authori[sz]ed_keys|ssh.*new.*host.*key.*accept|openssh.*lateral)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

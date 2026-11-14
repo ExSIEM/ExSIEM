@@ -1466,7 +1466,7 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "Potential internal reconnaissance using system-native network tools",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bnetstat|ss\\s+-t|ss\\s+-u|lsof\\s+-i).{0,60}(\\btcp|\\budp|\\blisten)" },
+      { field: "message", operator: "regex", value: "(?i)((?:\\bnetstat|ss\\s+-t|ss\\s+-u|lsof\\s+-i).{0,60}(?:\\btcp|\\budp|\\blisten)|a0=\\\"(?:ss|netstat)\\\" a1=\\\"-[a-z]{0,6}[tul][a-z]{0,6}\\\"|\\bss -[a-z]{0,6}[tu][a-z]{0,6}l[a-z]{0,6}\\b)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "sourceIp" },
     timeWindowMinutes: 5,
@@ -2393,7 +2393,7 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Unusually large or frequent ICMP packets suggesting data exfiltration via ICMP tunnel",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(icmp.*size [89][0-9]{2,}|icmp.*(1[0-9]{3,}|[2-9][0-9]{3,}) bytes|ping.*-l [5-9][0-9]{2,}|\\bptunnel|\\bicmptunnel)" },
+      { field: "message", operator: "regex", value: "(?i)(icmp.*size [89][0-9]{2,}|icmp.*(1[0-9]{3,}|[2-9][0-9]{3,}) bytes|ping.*-l (?:[5-9][0-9]{2}|[1-9][0-9]{3,})\\b|\\bptunnel|\\bicmptunnel)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "sourceIp" },
     timeWindowMinutes: 5,
