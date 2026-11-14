@@ -69,11 +69,26 @@ console.log("\n=== 3. the navigation entry and the README say the same ===");
   const nav = read("client/src/lib/navigation.ts");
   const at = nav.indexOf('href: "/detection-rules"');
   const entry = at >= 0 ? nav.slice(at, at + 400) : "";
-  ok(/description: "Authoring table only — not evaluated by the pipeline; live detection is Correlation Rules"/.test(entry),
-    "the navigation description says the page is an authoring table that nothing evaluates");
+  ok(/description: "Drafts and templates — not evaluated by the pipeline; open one in the rule builder \(Correlation Rules\) to make it live"/.test(entry),
+    "the navigation description says these are drafts nothing evaluates, and where they become live");
   const readme = read("README.md");
-  ok(/\| \*\*Detection Rules\*\* \(`\/detection-rules`\) \| \*\*An authoring table that no engine evaluates\*\*/.test(readme),
+  ok(/\| \*\*Detection Rules\*\* \(`\/detection-rules`\) \| \*\*Drafts and templates that no engine evaluates — each one opens in the live rule builder\.\*\*/.test(readme),
     "README's Detection Rules row leads with the fact");
+
+  // ── 4. Nothing on the page ends in a rule that does not run ────────────────
+  // Saying "this does nothing" in a banner was honest and still left a Create
+  // button that made another row that does nothing, and an enable switch that
+  // flipped a flag no engine reads. Now the page's actions lead to live rules.
+  console.log("\n=== 4. the page's actions lead to rules that run ===");
+  const page = read("client/src/pages/detection-rules.tsx");
+  ok(/setLocation\("\/correlation-rules\?new=1"\)/.test(page) && /Create a live rule/.test(page) && !/>\s*Create Rule\s*</.test(page.slice(page.indexOf("<PageContainer"), page.indexOf("banner-detection-rules-not-evaluated"))),
+    "the main button opens the live rule editor instead of creating another draft");
+  ok(/button-use-in-rule-builder-/.test(page) && /draftFromDetectionRule\(rule\)/.test(page) && /setLocation\("\/correlation-rules\?draft=1"\)/.test(page),
+    "every row can be opened in the rule builder as a draft");
+  ok(!/toggleMutation/.test(page) && !/apiJson\(`\/api\/detection-rules\/\$\{id\}`, "PATCH", \{ isEnabled \}\)/.test(page),
+    "the list has no enable switch for a flag nothing reads");
+  const cr = read("client/src/pages/correlation-rules.tsx");
+  ok(/q\.get\("draft"\) !== "1"/.test(cr) && /RULE_DRAFT_STORAGE_KEY/.test(cr) && /panel-rule-draft-notes/.test(cr), "the rule editor opens the draft it is handed, with what needs review");
 }
 
 console.log(`\n=== detection-rules-page-says-nothing-runs-them: ${passed} passed, ${failed} failed ===`);

@@ -175,6 +175,31 @@ async function main() {
     const got = (rule?.conditions ?? []).map((c: any) => `${c.field} ${c.operator} ${c.value}`).join(" & ");
     ok(got === "user equals baduser & action equals login_failed", `the saved rule holds exactly the clicked conditions  [${got}]`);
 
+    // ── Detection Rules: a draft opens in the rule builder ─────────────────
+    console.log("\n=== detection rules page ===");
+    await page.goto(`${BASE}/detection-rules`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+    await page.waitForSelector(tid("button-create-live-rule"), { timeout: 40_000 });
+    ok(/not evaluated by the detection pipeline/i.test(await page.evaluate(() => document.body.innerText)), "the page still says its rows are not evaluated");
+    const hasRow = await page.waitForSelector('[data-testid^="button-use-in-rule-builder-"]', { timeout: 20_000 }).then(() => true).catch(() => false);
+    ok(hasRow, "each draft offers \"Use in rule builder\"");
+    if (hasRow) {
+      await page.click('[data-testid^="button-use-in-rule-builder-"]');
+      await page.waitForSelector(tid("input-rule-name"), { timeout: 20_000 });
+      const name = await page.$eval(tid("input-rule-name"), (e) => (e as HTMLInputElement).value);
+      const conds = await count(page, '[data-testid^="select-field-"]');
+      ok(/\/correlation-rules/.test(page.url()) && name.length > 0 && !/^\[Sample\]/.test(name) && conds >= 1, `it opens in the live rule editor, filled in  [${name} — ${conds} condition(s)]`);
+      await page.click(tid("btn-save-rule"));
+      const liveSaved = await page.waitForFunction(() => !document.querySelector('[data-testid="btn-save-rule"]'), { timeout: 20_000 }).then(() => true).catch(() => false);
+      const after = await fetch(`${BASE}/api/siem/correlation-rules?search=${encodeURIComponent(name)}`, { headers: { cookie } }).then((r) => r.json()).catch(() => null);
+      const found = (Array.isArray(after) ? after : after?.rules ?? after?.items ?? []).some((r: any) => r?.name === name);
+      ok(liveSaved && found, `saving it there makes it a live rule  [${name}]`);
+    }
+    await page.goto(`${BASE}/detection-rules`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+    await page.waitForSelector(tid("button-create-live-rule"), { timeout: 40_000 });
+    await page.click(tid("button-create-live-rule"));
+    const opened = await page.waitForSelector(tid("textarea-rule-sample"), { timeout: 20_000 }).then(() => true).catch(() => false);
+    ok(opened && /\/correlation-rules/.test(page.url()), "\"Create a live rule\" opens the live editor, not another draft");
+
     ok(pageErrors.length === 0, `no uncaught page error along the way  [${pageErrors.join(" ; ").slice(0, 300)}]`);
   } catch (err: any) {
     ok(false, `the walk completed  [${String(err?.message ?? err).slice(0, 400)}]`);

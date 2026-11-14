@@ -1146,7 +1146,7 @@ const SOAR_PLAYBOOK_TEMPLATES = [
 //
 // Both now require the thing that makes them a detection: attack syntax rather
 // than a keyword, and failure rather than authentication.
-const DEFAULT_DETECTION_RULES = [
+export const DEFAULT_DETECTION_RULES = [
   { name: "[Sample] Brute Force Login Detection",      category: "intrusion",         severity: "high",     ruleType: "correlation", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "auth" }, { field: "message", operator: "regex", value: "(?i)(failed|failure|invalid|denied|bad)\\s+(password|login|credential|user|authentication)" }], threshold: 5, window: 300, groupBy: "sourceIp" }, autoCreateOffense: true  },
   { name: "[Sample] SQL Injection Attempt",            category: "intrusion",         severity: "high",     ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "regex", value: "(?i)(union\\s+all?\\s*select|'\\s*or\\s*'?\\d+'?\\s*=\\s*'?\\d+|;\\s*(drop|truncate)\\s+table|xp_cmdshell|into\\s+outfile|load_file\\s*\\()" }] },                          autoCreateOffense: true  },
   { name: "[Sample] Malware C2 Communication",         category: "malware",           severity: "critical", ruleType: "signature",   ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "malware" }] },                           autoCreateOffense: true  },

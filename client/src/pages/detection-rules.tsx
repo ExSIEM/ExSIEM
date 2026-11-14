@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
+import { RULE_DRAFT_STORAGE_KEY, draftFromDetectionRule } from "@shared/ruleDraft";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -288,16 +289,16 @@ export default function DetectionRules() {
     },
   });
 
-  const toggleMutation = useMutation({
-    mutationFn: ({ id, isEnabled }: { id: string; isEnabled: boolean }) =>
-      apiJson(`/api/detection-rules/${id}`, "PATCH", { isEnabled }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/detection-rules"] });
-    },
-    onError: (e: any) => {
-      toast({ title: "Error", description: e?.message || "Failed to toggle rule.", variant: "destructive" });
-    },
-  });
+  // The one thing a row here can DO: open in the live rule editor
+  // (Correlation Rules), where it is tested and saved into the store the
+  // pipeline compiles. This replaced an enable switch that changed a flag
+  // nothing reads.
+  const [, setLocation] = useLocation();
+  const openInRuleBuilder = (rule: DetectionRule) => {
+    try { sessionStorage.setItem(RULE_DRAFT_STORAGE_KEY, JSON.stringify(draftFromDetectionRule(rule))); }
+    catch { toast({ title: "Could not hand the draft over", description: "Browser storage is unavailable; the editor will open empty.", variant: "destructive" }); }
+    setLocation("/correlation-rules?draft=1");
+  };
 
   // Memoized: the server returns up to 1,000 rules and this used to re-filter
   // (three toLowerCase().includes() per rule) in the render body on EVERY
@@ -519,7 +520,7 @@ export default function DetectionRules() {
             <div>
               <h1 className="text-2xl font-semibold text-foreground">Detection Rules</h1>
               <p className="text-sm text-muted-foreground">
-                Signature, behavioral, and ML-based threat detection rules
+                Drafts and templates. Open one in the rule builder to make it a live rule.
               </p>
             </div>
             <div className="flex gap-2">
@@ -527,9 +528,11 @@ export default function DetectionRules() {
                 <RefreshCw className="h-4 w-4 mr-2" />
                 Refresh
               </Button>
-              <Button onClick={() => { setSelectedRule(null); setFormData(defaultForm()); setIsCreateOpen(true); }}>
+              {/* A draft saved here detects nothing, so the page's main button no
+                  longer makes one: it goes to the editor whose rules run. */}
+              <Button onClick={() => setLocation("/correlation-rules?new=1")} data-testid="button-create-live-rule">
                 <Plus className="h-4 w-4 mr-2" />
-                Create Rule
+                Create a live rule
               </Button>
             </div>
           </div>
@@ -556,7 +559,8 @@ export default function DetectionRules() {
                 <Link href="/correlation-rules" className="font-medium text-primary underline-offset-2 hover:underline" data-testid="link-banner-correlation-rules">
                   Correlation Rules
                 </Link>
-                , which the realtime engine compiles and fires.
+                , which the realtime engine compiles and fires.{" "}
+                <span className="text-foreground">Use in rule builder</span> on any row opens it there, ready to test and save as a live rule.
               </p>
             </div>
           </div>
@@ -578,7 +582,7 @@ export default function DetectionRules() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-muted-foreground">Active Rules</p>
+                    <p className="text-sm font-medium text-muted-foreground">Marked enabled (not running)</p>
                     <p className="text-3xl font-bold text-green-600">{activeRules}</p>
                   </div>
                   <CheckCircle className="h-8 w-8 text-green-500" />
@@ -704,12 +708,14 @@ export default function DetectionRules() {
                               </div>
                             </div>
                             <div className="flex items-center gap-2 shrink-0">
-                              <Switch
-                                checked={rule.isEnabled}
-                                onCheckedChange={v => toggleMutation.mutate({ id: rule.id, isEnabled: v })}
-                                onClick={e => e.stopPropagation()}
-                                aria-label={`${rule.isEnabled ? 'Disable' : 'Enable'} rule ${rule.name}`}
-                              />
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={e => { e.stopPropagation(); openInRuleBuilder(rule); }}
+                                data-testid={`button-use-in-rule-builder-${rule.id}`}
+                              >
+                                Use in rule builder
+                              </Button>
                               <Button
                                 variant="ghost"
                                 size="icon"

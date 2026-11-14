@@ -43,6 +43,7 @@ import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { RuleTesterDialog, type TestableRule } from "@/components/RuleTesterDialog";
 import { RuleSampleStarter } from "@/components/RuleSampleStarter";
+import { RULE_DRAFT_STORAGE_KEY, type RuleDraft } from "@shared/ruleDraft";
 import { RoleGuard } from "@/components/RoleGuard";
 import { formatDateTime, formatNumber, parseDate } from "@/lib/clock";
 
@@ -247,6 +248,41 @@ export default function CorrelationRules() {
   // ?sample=1 — "Create a rule from this event" in Log Search: the raw line was
   // left in sessionStorage (it can be longer than a URL should carry). Open the
   // editor with it already in the sample box.
+  // ?new=1 — "Create a live rule" on the Detection Rules page: open the editor.
+  // ?draft=1 — "Use in rule builder" there: a draft (shared/ruleDraft.ts) was
+  // left in sessionStorage; open the editor holding it, to be tested and saved
+  // into the store the pipeline compiles.
+  const [draftNotes, setDraftNotes] = useState<string[]>([]);
+  useEffect(() => {
+    const q = new URLSearchParams(searchString);
+    if (q.get("new") === "1") { setIsCreateOpen(true); return; }
+    if (q.get("draft") !== "1") return;
+    let draft: RuleDraft | null = null;
+    try {
+      const raw = sessionStorage.getItem(RULE_DRAFT_STORAGE_KEY);
+      sessionStorage.removeItem(RULE_DRAFT_STORAGE_KEY);
+      draft = raw ? JSON.parse(raw) as RuleDraft : null;
+    } catch { draft = null; }
+    if (draft && typeof draft === "object") {
+      const conds = Array.isArray(draft.conditions) && draft.conditions.length ? draft.conditions : [];
+      setFormData((prev) => ({
+        ...prev,
+        name: String(draft!.name ?? ""),
+        description: String(draft!.description ?? ""),
+        severity: ["critical", "high", "medium", "low"].includes(String(draft!.severity)) ? String(draft!.severity) : "medium",
+        mitreAttackIds: String(draft!.mitreAttackIds ?? ""),
+        ruleLogic: {
+          ...prev.ruleLogic,
+          conditions: conds.length ? withConditionKeys(conds) : [newCondition()],
+          timeWindow: Number(draft!.timeWindow) > 0 ? Number(draft!.timeWindow) : 5,
+          threshold: Number(draft!.threshold) >= 1 ? Number(draft!.threshold) : 1,
+        },
+      }));
+      setDraftNotes(Array.isArray(draft.notes) ? draft.notes.map(String) : []);
+    }
+    setIsCreateOpen(true);
+  }, [searchString]);
+
   const [sampleLine, setSampleLine] = useState("");
   useEffect(() => {
     if (new URLSearchParams(searchString).get("sample") !== "1") return;
@@ -604,6 +640,7 @@ export default function CorrelationRules() {
   };
 
   const resetForm = () => {
+    setDraftNotes([]);
     setFormData({
       name: "",
       description: "",
@@ -1206,6 +1243,12 @@ export default function CorrelationRules() {
                 <div className="space-y-4">
                   {/* Condition builder */}
                   <div className="space-y-2">
+                    {draftNotes.length > 0 && (
+                      <div className="rounded-lg border border-amber-500/50 bg-amber-500/10 p-3 text-xs" data-testid="panel-rule-draft-notes">
+                        <p className="font-medium text-foreground mb-1">Opened from a Detection Rules draft — review before saving:</p>
+                        <ul className="list-disc pl-5 text-muted-foreground">{draftNotes.map((n, i) => <li key={i}>{n}</li>)}</ul>
+                      </div>
+                    )}
                     {/* A rule usually starts from an event someone is looking at. The
                         first click replaces the editor's blank starter condition. */}
                     <RuleSampleStarter

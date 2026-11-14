@@ -444,8 +444,8 @@ export const NAV_SECTIONS: NavSection[] = [
         // seedDefaultDetectionRules); the pipeline compiles correlation_rules.
         // The description says so, as the page's banner does.
         icon: ShieldAlert, label: "Detection Rules", href: "/detection-rules", requires: "content_developer",
-        description: "Authoring table only — not evaluated by the pipeline; live detection is Correlation Rules",
-        keywords: ["detection", "rule", "signature", "tuning", "enable rule", "disable rule"],
+        description: "Drafts and templates — not evaluated by the pipeline; open one in the rule builder (Correlation Rules) to make it live",
+        keywords: ["detection", "rule", "signature", "template", "draft", "sample rule"],
       },
       {
         icon: FileCode2, label: "Sigma Rules", href: "/sigma-rules", minRole: "content_developer", requires: "content_developer",
