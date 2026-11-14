@@ -27729,9 +27729,6 @@ function goCaseWords(src: string, probe: string): string[] {
     ["server/rules/pack05-saas-cloud-application-security.ts", "Windows ETW (Event Tracing) Patched or Disabled",
       "Sysmon: network driver patch applied to host WS-04 during maintenance window",
       "Sysmon: ETW provider patch applied in-memory by rundll32.exe on WS-04", "etw", "network"],
-    ["server/rules/pack12-insider-threat-advanced.ts", "Malicious Container Image Pushed to Registry",
-      "vault: secret rotated for pipeline, image push policy violation counter reset",
-      "ECR: image push policy violation — unsigned image rejected for repo billing-api", "ecr", "secret"],
     ["server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts", "Tor Network Usage Detected",
       "gitlab: repository mirror sync, Relay Traffic metrics collected for group platform",
       "suricata: Tor Relay Traffic to 185.220.101.4 from 10.0.0.9", "tor", "repository"],
@@ -27776,6 +27773,25 @@ function goCaseWords(src: string, probe: string): string[] {
     // rewrite that happens to miss the carrier while leaving the run unanchored.
     ok(r.raw.some((p) => new RegExp(`\\\\b${run}`, "i").test(p)),
       `939: …and the run \`${run}\` carries a word boundary in source, not just in this test`);
+  }
+
+  // "Malicious Container Image Pushed to Registry" left the list above on
+  // 2026-11-14. Its pattern was a sentence ("ECR … image push policy violation")
+  // that no registry writes, anchored so `ecr` could not hide in `secret`; the
+  // rule now reads the event ECR actually sends to EventBridge when a scan
+  // completes, and has no bare `ecr` run left to anchor. What 939 protected is
+  // kept: the `secret` line stays quiet, the rule's patterns pass the shape gate
+  // (compile939 asserts that), and it fires on the real record.
+  {
+    const ecr = compile939("server/rules/pack12-insider-threat-advanced.ts", "Malicious Container Image Pushed to Registry");
+    ok(!ecr.fires("vault: secret rotated for pipeline, image push policy violation counter reset"),
+      "939: the container-image rule stays quiet on the `secret` line that used to carry e-c-r");
+    ok(!ecr.fires('{"detail-type":"secret Image Scan","detail":{"finding-severity-counts":{"CRITICAL":4}}}'),
+      "939: …and `ECR Image Scan` is matched as the whole detail-type, not as a run inside another word");
+    ok(ecr.fires('{"version":"0","detail-type":"ECR Image Scan","source":"aws.ecr","detail":{"scan-status":"COMPLETE","repository-name":"payments-api","finding-severity-counts":{"CRITICAL":4,"HIGH":11}}}'),
+      "939: …and fires on the scan-complete event ECR sends, with critical findings");
+    ok(!ecr.fires('{"version":"0","detail-type":"ECR Image Scan","source":"aws.ecr","detail":{"scan-status":"COMPLETE","repository-name":"payments-api","finding-severity-counts":{"CRITICAL":0,"HIGH":2}}}'),
+      "939: …and not when the scan found nothing critical");
   }
 
   // `APT` inside `laptop`, and `ot`/`ics` inside root/protocol/elasticsearch —
