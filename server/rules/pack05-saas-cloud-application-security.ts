@@ -972,10 +972,10 @@ export const RULES_PACK05: SeedRule[] = [
   },
   {
     name: "Physical Media Write - CD/DVD Burn or ISO Create",
-    description: "Detects burning of data to optical media or creation of ISO images, which can bypass DLP controls.",
+    description: "A disc-image or disc-burning tool ran: oscdimg, mkisofs / genisoimage / xorriso, ImgBurn, cdrecord / wodim, growisofs. Packing a folder into an ISO is how data is staged for removal on physical media, and how malware is wrapped to shed the mark-of-the-web. Expected on build machines; not on a finance workstation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CD.*burn.*sensitive|DVD.*write.*corporate|ImgBurn.*confidential|ISO.*create.*internal.*data|mkisofs.*corporate|optical.*media.*write)" },
+      { field: "message", operator: "regex", value: "(?i)\\b(?:oscdimg|mkisofs|genisoimage|xorriso|imgburn|cdrecord|wodim|growisofs)\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

@@ -13,10 +13,11 @@ export const RULES_PACK06: SeedRule[] = [
   // ── Supply Chain & Third-Party Risk ──────────────────────────────────────
   {
     name: "NPM Package with Postinstall Script Execution",
-    description: "Detects npm package installations with suspicious postinstall scripts that execute code.",
+    description: "While npm was installing packages, node started a shell that downloads or runs something: curl, wget, PowerShell, certutil, bitsadmin. A package's install script runs with the developer's or the build agent's rights, and a malicious dependency uses it to fetch its real payload. Read from process creation: the parent command line is npm install / ci / rebuild.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(npm.*install.*postinstall.*exec|package\\.json.*scripts.*postinstall.*curl|npm.*hook.*postinstall.*suspicious|node.*package.*install.*run.*script|npm.*lifecycle.*postinstall.*cmd)" },
+      { field: "message", operator: "regex", value: "(?i)ParentCommandLine: [^\\n]{0,400}\\bnpm[^\\n]{0,20}\\s(?:install|i|ci|rebuild|update)\\b" },
+      { field: "message", operator: "regex", value: "(?i)\\b(?:curl|wget|powershell|pwsh|certutil|bitsadmin|invoke-webrequest|iwr|mshta)(?:\\.exe)?\\s" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -615,10 +616,10 @@ export const RULES_PACK06: SeedRule[] = [
   // Declared in RETIRED_RULE_NAMES so existing rows are withdrawn, not orphaned.
   {
     name: "Browser History and Cache Wiping",
-    description: "Detects automated clearing of browser history, cookies, and cache to destroy forensic evidence.",
+    description: "A command line cleared browser history: Internet Explorer / legacy Edge through ClearMyTracksByProcess, or a delete of Chrome, Edge or Firefox history, cookie or cache files. Browsers clear their own data from inside the browser process; a shell doing it is someone removing traces — after a phishing click, or by an insider.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(browser.*history.*delete.*automated|Clear-BrowsingHistory.*script|cookies.*cache.*wipe.*forensic|browser.*artifact.*destroy|chrome.*history.*delete.*script)" },
+      { field: "message", operator: "regex", value: "(?i)(ClearMyTracksByProcess|\\b(?:del|erase|rd|rmdir|rm|remove-item)\\b[^\\n]{0,200}\\\\(?:Google\\\\Chrome|Microsoft\\\\Edge|Mozilla\\\\Firefox|BraveSoftware)\\\\[^\\n]{0,200}(?:\\\\History\\b|\\\\Cookies\\b|places\\.sqlite|\\\\Cache\\b|\\\\Network\\\\Cookies))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

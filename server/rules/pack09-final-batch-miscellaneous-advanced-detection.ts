@@ -180,16 +180,16 @@ export const RULES_PACK09: SeedRule[] = [
   },
   {
     name: "Active Threat Hunt - Suspicious PowerShell History",
-    description: "Detects suspicious entries in PowerShell command history files indicating prior attack.",
+    description: "A process read or copied PowerShell's saved command history (PSReadLine's ConsoleHost_history.txt). The file holds every command an administrator typed — including passwords passed on the command line — and reading it is a routine first step after gaining a foothold. PowerShell itself only appends to the file; this fires on a command line that opens it or asks where it is.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PSReadline.*history.*suspicious|PowerShell.*history.*malicious.*command|ConsoleHost_history.*attack.*command|PSHistory.*invoke.*expression|powershell.*history.*credential.*dump)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b(?:type|cat|more|gc|get-content|copy|xcopy|robocopy|findstr|select-string|sls)\\b[^\\n]{0,200}ConsoleHost_history\\.txt|\\(Get-PSReadLineOption\\)\\.HistorySavePath)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "high",
     outputCategory: "Discovery",
-    alertTitle: "Suspicious Commands Found in PowerShell History",
+    alertTitle: "PowerShell Command History Was Read",
     mitreTactics: ["TA0007"],
     mitreTechniqueIds: ["T1059.001"],
   },
@@ -1496,10 +1496,10 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
   },
   {
     name: "AutoHotKey Script Malicious Execution",
-    description: "Detects AutoHotKey scripts used for keylogging or automation attacks.",
+    description: "AutoHotkey ran from a user-writable directory, or ran a script kept in one. AutoHotkey is a legitimate automation tool that malware loaders ship alongside their own .ahk script (it is signed, so it passes application allow-lists). Installed copies run from Program Files; one unpacked into Temp, Downloads, AppData, Public or ProgramData was dropped there.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AutoHotKey.*malicious.*script|\\.ahk.*keylog|AutoHotKey.*keylog.*exec|AHK.*script.*suspicious.*exec|autohotkey.*attack.*script)" },
+      { field: "message", operator: "regex", value: "(?i)(\\\\(?:Temp|Downloads|AppData|Public|ProgramData)\\\\[^\\n\\\"]{0,160}autohotkey(?:u?(?:32|64))?\\.exe|autohotkey(?:u?(?:32|64))?\\.exe\\\"?\\s[^\\n]{0,200}\\\\(?:Temp|Downloads|AppData|Public|ProgramData)\\\\[^\\n\\\"]{0,160}\\.ahk)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

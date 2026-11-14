@@ -3130,6 +3130,12 @@ jobs:
       # each rule fires, and its nearest non-finding does not.
       - name: "A vendor's verdict raises an alert — Prisma Cloud, Mimecast, firewall deny burst"
         run: npx tsx tests/vendor-verdicts-raise-alerts.test.ts
+
+      # Twelve rules whose patterns were sentences no log source writes, rebuilt
+      # on the event that shows the technique. Each fires on the real event and
+      # stays quiet on the nearest ordinary one.
+      - name: "Rewritten rules fire on the real event and not on its ordinary neighbour"
+        run: npx tsx tests/rewritten-rules-fire-on-the-real-event.test.ts
       # Same harness: logs through the real ingest, the recorder's write, then the
       # real GET /api/logs/suggest — what Log Search drops down as you type a host
       # or a user, ranked, per tenant, seeded from logs stored before it existed.

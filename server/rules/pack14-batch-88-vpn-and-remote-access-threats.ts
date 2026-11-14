@@ -2093,12 +2093,13 @@ export const RULES_PACK14: SeedRule[] = [
   },
   {
     name: "Web Application Brute Force",
-    description: "Detects brute force attacks against web application login endpoints.",
-    ruleType: "pattern_match",
+    description: "One address had ten or more sign-in POSTs refused (401 or 403) by a web application inside five minutes. Written as a count: a single mistyped password on a login page is not an attack, and the previous form of this rule raised an alert on exactly that.",
+    ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(POST.*\\/admin\\/login.*401|brute.*force.*admin.*login|\\/admin\\/login.*python-requests|web.*app.*brute.*force|POST.*login.*401.*brute)" },
+      { field: "message", operator: "regex", value: "(?i)\\bPOST [^\\n]{0,200}(?:login|signin|sign-in|wp-login\\.php|/auth\\b|/session|/token\\b|/oauth)[^\\n]{0,200} (?:401|403)\\b" },
+      { field: "sourceIp", operator: "exists", value: "" },
     ],
-    ruleLogic: { threshold: 1 },
+    ruleLogic: { threshold: 10, groupBy: "sourceIp" },
     timeWindowMinutes: 5,
     outputSeverity: "medium",
     outputCategory: "Authentication",

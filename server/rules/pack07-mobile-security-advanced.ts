@@ -143,16 +143,17 @@ export const RULES_PACK07: SeedRule[] = [
   // ── Office 365 & Microsoft 365 Threats ───────────────────────────────────
   {
     name: "O365 eDiscovery Search by Non-Legal User",
-    description: "Detects eDiscovery searches or content searches performed outside of legal/compliance team.",
+    description: "The results of a Microsoft 365 eDiscovery / content search were exported or downloaded. A search reads across every mailbox and site the role covers, and the export is the point at which that content leaves the tenant — the widest read Microsoft 365 has, and what a compromised or misused compliance role is used for. Creating or running a search does not raise this (compliance teams do that all day); the export does. The audit record cannot say whether the person belongs to the legal team: add an exclusion for the accounts that should be exporting.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(eDiscovery[^\\n]{0,100}search[^\\n]{0,100}non-legal|content[^\\n]{0,100}search[^\\n]{0,100}unauthori[sz]ed[^\\n]{0,100}O365|compliance[^\\n]{0,100}portal[^\\n]{0,100}search[^\\n]{0,100}unusual[^\\n]{0,100}user|O365[^\\n]{0,100}SearchQuery[^\\n]{0,100}unauth|Microsoft[^\\n]{0,100}Purview[^\\n]{0,100}eDiscovery[^\\n]{0,100}unusual)" },
+      { field: "action", operator: "regex", value: "^(?:SearchExported|SearchExportDownloaded|ViewedSearchExported|SearchExportStarted)$" },
+      { field: "message", operator: "contains", value: "SecurityComplianceCenter" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
-    outputSeverity: "high",
+    outputSeverity: "medium",
     outputCategory: "Collection",
-    alertTitle: "O365 eDiscovery Search by Unauthorized User",
+    alertTitle: "Microsoft 365 eDiscovery Search Results Exported",
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1114.002"],
   },
@@ -665,10 +666,10 @@ export const RULES_PACK07: SeedRule[] = [
   // ── Network Traffic Analysis ──────────────────────────────────────────────
   {
     name: "HTTP Header Injection Attack",
-    description: "Detects HTTP header injection attacks attempting to manipulate server responses.",
+    description: "A request URL carries an encoded carriage-return/line-feed followed by a header name — CRLF injection (response splitting). If the application reflects the parameter into a response header, the attacker sets cookies, redirects the victim or splits the response. Read from the web server's or proxy's access record.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HTTP.*header.*inject|CRLF.*injection.*attack|\\\\r\\\\n.*header.*inject|response.*splitting.*CRLF|HTTP.*response.*header.*inject)" },
+      { field: "message", operator: "regex", value: "(?i)(%0d%0a|%0a|\\\\r\\\\n)[^\\s\\\"]{0,40}(?:set-cookie|location|content-length|content-type|x-forwarded-[a-z]+|access-control-[a-z-]+)(?::|%3a)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "src_ip" },
     timeWindowMinutes: 10,

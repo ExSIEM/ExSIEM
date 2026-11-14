@@ -267,10 +267,10 @@ export const RULES_PACK12: SeedRule[] = [
   },
   {
     name: "T1134.002 Create Process with Token",
-    description: "Detects CreateProcessWithToken API calls used for privilege escalation via token manipulation.",
+    description: "runas was used with /netonly: the new process runs as the signed-in user locally but presents ANOTHER account's credentials to the network. It is how stolen domain credentials are used from a machine that is not joined to, or not trusted by, the domain — nothing is validated until the first network connection, so a wrong password raises no local logon failure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CreateProcessWithToken.*detect|CreateProcessAsUser.*privilege|token.*duplication.*create.*process|DuplicateTokenEx.*process.*create|CreateProcessWithLogon.*anomaly|runas.*token.*steal)" },
+      { field: "message", operator: "regex", value: "(?i)\\brunas(?:\\.exe)?\\\"?\\s[^\\n]{0,120}/netonly\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -282,10 +282,11 @@ export const RULES_PACK12: SeedRule[] = [
   },
   {
     name: "T1036.003 Binary Renamed to Masquerade",
-    description: "Detects binaries renamed to masquerade as legitimate system processes to evade detection.",
+    description: "A Windows system tool ran under another name. Sysmon records the name the binary was BUILT with (OriginalFileName, from its version resource) beside the path it ran from; when the original name is PowerShell, cmd, rundll32, mshta, certutil, regsvr32, wscript or cscript and the image on disk is called something else, the tool was copied and renamed to get past rules that match on the file name.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(renamed.*binary.*masquerade|svchost.*renamed.*detect|lsass.*renamed.*exec|masquerade.*legitimate.*process|binary.*renamed.*system32.*fake|process.*name.*masquerade.*detect)" },
+      { field: "message", operator: "regex", value: "(?i)OriginalFileName: (?:PowerShell\\.EXE|pwsh\\.dll|Cmd\\.Exe|RUNDLL32\\.EXE|MSHTA\\.EXE|CertUtil\\.exe|REGSVR32\\.EXE|wscript\\.exe|cscript\\.exe)" },
+      { field: "message", operator: "not_regex", value: "(?i)\\sImage: \\S{0,200}\\\\(?:powershell|pwsh|cmd|rundll32|mshta|certutil|regsvr32|wscript|cscript)\\.exe\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1425,10 +1426,11 @@ export const RULES_PACK12: SeedRule[] = [
   // ── Container Registry Security ───────────────────────────────────────────────
   {
     name: "Malicious Container Image Pushed to Registry",
-    description: "Detects pushing of container images with known malware or unusual characteristics to internal registries.",
+    description: "Amazon ECR finished scanning a pushed image and found critical-severity vulnerabilities. The image is now in the registry and can be deployed; the record names the repository, the tag and the digest. Read from the 'ECR Image Scan' event ECR sends to EventBridge.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*image.*malicious.*push|docker.*image.*malware.*scan.*fail|container.*registry.*push.*suspicious.*image|\\bECR\\b.*image.*push.*policy.*violation|\\bACR\\b.*image.*security.*fail.*push|harbor.*image.*scan.*critical)" },
+      { field: "message", operator: "regex", value: "\\\"detail-type\\\"\\s*:\\s*\\\"ECR Image Scan\\\"" },
+      { field: "message", operator: "regex", value: "\\\"CRITICAL\\\"\\s*:\\s*[1-9]" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

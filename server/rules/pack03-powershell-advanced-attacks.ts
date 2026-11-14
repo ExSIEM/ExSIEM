@@ -1805,10 +1805,12 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
   },
   {
     name: "Event-Driven Function Trigger Abuse",
-    description: "Detects attackers abusing cloud event systems (SQS, SNS, Pub/Sub, EventBridge) to trigger functions for code execution.",
+    description: "An EventBridge rule was pointed at a Lambda function (PutTargets). Wiring a function to a schedule or to an event is how persistence is planted in an AWS account: the code then runs with the function's role every time the rule fires, with nobody signed in. Routine for deployment pipelines — exclude their roles; anything else deserves a look at which rule and which function.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SQS.*malicious.*message.*trigger|SNS.*abuse.*function|EventBridge.*unauthori[sz]ed.*rule|Pub/Sub.*exploit.*trigger|event.*injection.*serverless)" },
+      { field: "action", operator: "equals", value: "PutTargets" },
+      { field: "message", operator: "regex", value: "(?i)events\\.amazonaws\\.com" },
+      { field: "message", operator: "regex", value: "arn:aws[a-z-]*:lambda:" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
