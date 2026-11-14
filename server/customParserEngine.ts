@@ -44,6 +44,7 @@ import { db } from "./db";
 import { customParsers } from "@shared/schema";
 import { eq, and, desc, sql, asc } from "drizzle-orm";
 import { createChildLogger } from "./logger";
+import { normalizeAction } from "./parsers/common";
 import { PARSER_CONTENT, childTenantsOf, loadPropagationPlan, onOptOutChanged } from "./inheritedContent";
 import { onHierarchyInvalidated } from "./tenantHierarchy";
 
@@ -1214,7 +1215,15 @@ export function testParser(
     timestampField: config.timestampField,
   };
 
-  const results = sampleLines.map(line => executeParser(parser, line.trim()));
+  // Show what will be STORED. parseLogLine normalises `action` after any parser
+  // runs (denied/deny/drop → block, …) so rules match one spelling; the test
+  // showed the parser's own word, and a rule written from what the test showed
+  // ("action equals denied") then matched nothing.
+  const results = sampleLines.map(line => {
+    const r = executeParser(parser, line.trim());
+    if (r && r.action != null) r.action = normalizeAction(r.action);
+    return r;
+  });
   return { results, errors };
 }
 

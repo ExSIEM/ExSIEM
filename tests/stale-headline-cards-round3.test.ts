@@ -83,7 +83,9 @@ console.log("\n=== 6. log-sources.tsx ===");
   const s = read("client/src/pages/log-sources.tsx");
   // 3, not 2, since the tenant hierarchy's phase 2b: a child's opt-out of an inherited
   // parser moves it out of (or back into) the effective set the stats count.
-  ok(count(s, /queryClient\.invalidateQueries\(\{ queryKey: \["\/api\/custom-parsers\/stats"\] \}\);/g) === 3, "parser create, delete and opt-out refresh the stats (3 sites)");
+  // 4 since a saved parser can be edited and switched off from the list (2026-11-13):
+  // disabling one changes the "N active" count the same way deleting it does.
+  ok(count(s, /queryClient\.invalidateQueries\(\{ queryKey: \["\/api\/custom-parsers\/stats"\] \}\);/g) === 4, "parser create, update, delete and opt-out refresh the stats (4 sites)");
 }
 console.log("\n=== 7. roles.tsx ===");
 {

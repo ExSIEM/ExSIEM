@@ -27,7 +27,7 @@ import { isAuthenticated } from "../auth";
 import { enforceTenantIsolation, apiLimiter, auditLog, SecurityEvents, requestTenantId } from "../security";
 import { batchLogWriter } from "../batchLogWriter";
 import { parseLogLine } from "../logParsers";
-import { gateLog } from "../logGate";
+import { gateLog, countsTowardDetection, recordScoreText } from "../logGate";
 import { normalizeLog } from "../logNormalizer";
 import { pushedLogRow, gatedPushedRow, scalarText } from "../lib/pushIngestRow";
 import { getPipelineStats } from "../realtimePipeline";
@@ -424,10 +424,13 @@ router.post("/logs/ingest/batch", isAuthenticated, requireAnalyst, enforceTenant
       if (!raw) return 'skip';
       const rec = { ...obj, message: raw };
       const row = pushedLogRow(rec, normalizeLog(rec), { now, sourceName: "api-batch", defaultCategory: "general" });
-      const gate = await gateLog(raw, row.source, row.level, row.category, tenantId);
+      // counted: a second failed login is not a duplicate of the first (dedupKeyFor).
+      // This route has no per-event id, so the record's own serialised form is its identity.
+      const gate = await gateLog(raw, row.source, row.level, row.category, tenantId,
+        { identity: JSON.stringify(obj).slice(0, 4000), counted: countsTowardDetection(row.category, row.action ?? undefined), scoreText: recordScoreText(obj) });
       if (gate.action === 'drop') return 'drop';
       const gated = gatedPushedRow(row, gate);
-      const rp = { ...obj, parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && raw && gate.message !== raw) ? raw : undefined };
+      const rp = { ...obj, parserUsed: gate.parserUsed, gateReason: gate.reason, ...(gate.parsedFields.source && gate.parsedFields.source !== row.source ? { parsedSource: gate.parsedFields.source } : {}), originalMessage: (gate.message && raw && gate.message !== raw) ? raw : undefined };
       const stored = batchLogWriter.enqueue({
         tenantId,
         source:        row.source,

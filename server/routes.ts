@@ -151,7 +151,7 @@ import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
 import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis } from './aiService';
 import { isOverBudget as aiIsOverBudget, recordUsage as aiRecordUsage, estimateTokens as aiEstimateTokens, getBudgetStatus as aiGetBudgetStatus } from './aiTokenBudget';
-import { gateLog, getGateStats, invalidateTenantRuleCache, releaseDedupReservation, type DedupReservation } from './logGate';
+import { gateLog, countsTowardDetection, recordScoreText, getGateStats, invalidateTenantRuleCache, releaseDedupReservation, type DedupReservation } from './logGate';
 import { stableEventIds, stableIdMinter } from './lib/ingestEventId';
 import { normalizeLevel } from './parsers/common';
 import { getParserHealthStats } from './parserHealth';
@@ -19236,11 +19236,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       const queueReservations: DedupReservation[] = [];
       const inFlight = new Set<DedupReservation>();
       const processOne = async (log: (typeof logs)[number], idx: number) => {
-        const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId as string);
+        // identity + counted: a second failed login is not a duplicate of the first
+        // (see dedupKeyFor); the record's own id still absorbs a sender's retry.
+        const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId as string,
+          { identity: genericIds[idx], counted: countsTowardDetection(log.category, (log as any).action), scoreText: recordScoreText(log.rawPayload) });
         if (gate.action === 'drop') { gateDropped++; policyDropped++; return; }
         if (gate.dedupReservation) inFlight.add(gate.dedupReservation);
         gateAccepted++;
-        const rp = { ...(log.rawPayload as any), parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && log.message && gate.message !== log.message) ? log.message : undefined };
+        const rp = { ...(log.rawPayload as any), parserUsed: gate.parserUsed, gateReason: gate.reason, ...(gate.parsedFields.source && gate.parsedFields.source !== log.source ? { parsedSource: gate.parsedFields.source } : {}), originalMessage: (gate.message && log.message && gate.message !== log.message) ? log.message : undefined };
         // Stable UUID shared by the stored row and its AI-enrichment target.
         const logId = genericIds[idx];
         // EXSIEM-104-001 / XN103-001: the structured record's own typed fields

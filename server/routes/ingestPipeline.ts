@@ -10,7 +10,7 @@
  * unchanged.
  */
 import { createChildLogger } from "../logger";
-import { gateLog, releaseDedupReservation, type DedupReservation } from "../logGate";
+import { gateLog, countsTowardDetection, recordScoreText, releaseDedupReservation, type DedupReservation } from "../logGate";
 import { stableEventIds } from "../lib/ingestEventId";
 import { receivedRowColumns } from "../lib/pushIngestRow";
 import { shouldForwardLogs, forwardSpoolEnabled, forwardLogsToManager } from "../ingestForwarder";
@@ -143,7 +143,8 @@ export async function processIngestedLogs(
     // GateOptions.curated — noise patterns, tenant rules, dedup and the hard EPS
     // block still apply; only the score-based drops are skipped.
     const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId,
-      ingestSource === "file_watch" ? { curated: true } : undefined);
+      { ...(ingestSource === "file_watch" ? { curated: true } : {}), identity: stableIds[idx],
+        counted: countsTowardDetection(log.category, (log as any).action), scoreText: recordScoreText(log.rawPayload) });
     if (gate.action === 'drop') { dropped++; policyDropped++; return; }
     if (gate.dedupReservation) inFlight.add(gate.dedupReservation);
     accepted++;
@@ -160,6 +161,10 @@ export async function processIngestedLogs(
       application: sc?.appName ?? gate.parsedFields.application ?? (log.rawPayload as any)?.application,
       // Facility/severity/appName parity with the direct syslog path's rawPayload.
       ...(sc ? { facility: sc.facility, severity: sc.severity, appName: sc.appName } : {}),
+      // The product the parser read this as (see sourceIdentities in the rule
+      // engine): `source` on the row is who sent it, and a rule that names the
+      // product has to be able to find it.
+      ...(gate.parsedFields.source && gate.parsedFields.source !== log.source ? { parsedSource: gate.parsedFields.source } : {}),
       originalMessage: (gate.message && log.message && gate.message !== log.message) ? log.message : undefined };
     // One stable UUID per log, shared by the row we insert (PG + ClickHouse) AND
     // the AI classifier, so the classifier's ClickHouse enrichment update targets

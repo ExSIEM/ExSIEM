@@ -683,6 +683,14 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
     const scalarCheck = checks[i];
     checks[i] = (log, lc) => scalarCheck(log, lc) || matchNonScalarCondition(log, field, op, value, rx, tenant);
   }
+  // `source` also answers to the product the record came from (sourceIdentities).
+  for (let i = 0; i < r.conditions.length && i < checks.length; i++) {
+    const c = r.conditions[i];
+    if ((c.field || "message") !== "source") continue;
+    const op = c.operator, value = c.value || "", rx = c.regex, tenant = r.tenantId;
+    const columnCheck = checks[i];
+    checks[i] = (log, lc) => columnCheck(log, lc) || matchSourceIdentity(log, op, value, rx, tenant);
+  }
 
   if (checks.length === 0) return () => false;
   if (checks.length === 1) return checks[0];
@@ -705,6 +713,39 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
 // Key under which the combined message+raw search surface is cached. Not a real
 // log field — rules never name it; compileRule reaches for it internally.
 export const SEARCHABLE_KEY = "__searchable";
+export const SOURCE_IDS_KEY = "__sourceIds";
+
+/**
+ * What ELSE an event's `source` may be called.
+ *
+ * The stored `source` column is who SENT the record: the device's hostname over
+ * syslog, the collector's or sender's label over HTTP ("http-ingest",
+ * "aws_cloudtrail"). A rule author writing `source contains "amazonaws.com"` or
+ * `source equals "pfsense"` means the PRODUCT the record came from — which is
+ * what the parser's own result calls `source`, what the rule tester showed them,
+ * and what the shipped cloud rules were written against. Those are different
+ * strings on every live row, so such a rule matched in the tester and in the
+ * scenario suite and never on an ingested event (measured 2026-11-13: a real
+ * CloudTrail StopLogging raised nothing through the CloudTrail poller or
+ * through HTTP ingest, for a shipped rule the ledger called PROVEN).
+ *
+ * So a POSITIVE condition on `source` also matches the product identities the
+ * row carries: the parser's source (rawPayload.parsedSource, written at ingest),
+ * the parser that read it (rawPayload.parserUsed, on every row including ones
+ * stored before this), and a cloud record's own eventSource. Negations are NOT
+ * widened — the same monotonicity rule the message/raw surface follows: this
+ * can add a detection, never satisfy a `not_…` and suppress one.
+ */
+export function sourceIdentities(log: unknown): string[] {
+  const rp = (log as any)?.rawPayload;
+  if (!rp || typeof rp !== "object") return [];
+  const out: string[] = [];
+  for (const k of ["parsedSource", "eventSource", "parserUsed"]) {
+    const v = ownGet(rp as Record<string, unknown>, k);
+    if (typeof v === "string" && v !== "" && v.length <= 255 && !out.includes(v)) out.push(v);
+  }
+  return out;
+}
 
 /** The original, unmodified log line if the ingest path preserved one. */
 function rawLineOf(log: BatchLogEntry): string {
@@ -741,6 +782,9 @@ export function buildLowerCache(log: BatchLogEntry): Record<string, string> {
   const raw = rawLineOf(log);
   const msg = lc.message ?? "";
   lc[SEARCHABLE_KEY] = raw ? (msg ? msg + "\n" + raw.toLowerCase() : raw.toLowerCase()) : msg;
+  // The product identities, so the literal prefilter can see a rule that names one.
+  const ids = sourceIdentities(log);
+  if (ids.length) lc[SOURCE_IDS_KEY] = ids.join("\n").toLowerCase();
   return lc;
 }
 
@@ -2006,8 +2050,32 @@ const REFSET_COUNT_INLINE_CAP = 5000;
 // operator (NOT always ILIKE). Negations are NULL-inclusive; numeric ops compare
 // numerically; unmappable fields/ops yield an empty clause (count-all, safe).
 // tenantId is needed to resolve reference-set membership from the per-tenant cache.
+/**
+ * The window count for a POSITIVE first condition on `source` has to count what
+ * the matcher matches: the stored sender OR one of the product identities kept
+ * in raw_payload (sourceIdentities). Filtering on the column alone counted
+ * zero for every row the matcher accepted through an identity, so a threshold
+ * rule keyed on `source` could never reach its count.
+ */
+function sourceCountClause(op: string, v: string): any {
+  const exprs = [sql.raw("source"), sql.raw("raw_payload->>'parsedSource'"), sql.raw("raw_payload->>'eventSource'"), sql.raw("raw_payload->>'parserUsed'")];
+  const esc = (x: string) => x.toLowerCase().replace(/[\\%_]/g, (c) => "\\" + c);
+  let one: ((e: any) => any) | null = null;
+  switch (op) {
+    case "contains":    { const like = `%${esc(v)}%`; one = (e) => sql`${e} ILIKE ${like}`; break; }
+    case "equals":      one = (e) => sql`${e} = ${v}`; break;
+    case "starts_with": { const like = `${esc(v)}%`; one = (e) => sql`${e} ILIKE ${like}`; break; }
+    case "ends_with":   { const like = `%${esc(v)}`; one = (e) => sql`${e} ILIKE ${like}`; break; }
+    case "in":          { const parts = parseAnyList(v); if (!parts.length) return null; one = (e) => sql`lower(${e}) = ANY(ARRAY[${sql.join(parts.map((p) => sql`${p}`), sql`, `)}]::text[])`; break; }
+    case "contains_any": { const parts = parseAnyList(v); if (!parts.length) return null; one = (e) => sql`(${sql.join(parts.map((p) => sql`${e} ILIKE ${"%" + esc(p) + "%"}`), sql` OR `)})`; break; }
+    default: return null; // negations and the rest keep the column-only clause
+  }
+  return sql`AND (${sql.join(exprs.map(one), sql` OR `)})`;
+}
+
 export function firstConditionCountClause(firstCond: CompiledRule["conditions"][0] | undefined, tenantId?: string): any {
   if (!firstCond) return sql``;
+  if (firstCond.field === "source") { const c = sourceCountClause(firstCond.operator, firstCond.value ?? ""); if (c) return c; }
   // ownGet, not a bare index: a rule field of "constructor"/"toString" would
   // return an Object.prototype function, meta.col would be undefined, and the
   // clause would render `AND  ILIKE $1` — the window-count query throws and
@@ -2483,7 +2551,17 @@ function matchNonScalarCondition(
     return operator === "exists" && Object.keys(v as Record<string, unknown>).length > 0;
   }
   if (operator === "exists") return v.length > 0;
-  const members = memberStrings(v);
+  return matchMembers(memberStrings(v), entry, operator, value, regex, tenantId);
+}
+
+/** A positive condition on `source` against the event's product identities (see sourceIdentities). */
+export function matchSourceIdentity(entry: any, operator: string, value: string, regex: RegExp | undefined, tenantId: string): boolean {
+  if (operator === "exists") return false; // the stored column answers that
+  return matchMembers(sourceIdentities(entry), entry, operator, value, regex, tenantId);
+}
+
+/** POSITIVE operators only, by member: true when any one member satisfies it. */
+function matchMembers(members: string[], entry: any, operator: string, value: string, regex: RegExp | undefined, tenantId: string): boolean {
   if (members.length === 0) return false;
   const lower = members.map((m) => m.toLowerCase());
   const cLower = value.toLowerCase();
@@ -3053,6 +3131,7 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
   if (nsField && matchNonScalarCondition(log, nsField, cond.operator, cond.value, cond.regex, ownerTenant)) {
     return true;
   }
+  if (cond.field === "source" && matchSourceIdentity(log, cond.operator, cond.value, cond.regex, ownerTenant)) return true;
   // Positive substring/regex on `message` read message + the preserved raw
   // line, exactly as compileRule's SEARCHABLE_KEY surface (DET-07).
   const isMsg = (cond.field || "message") === "message";
@@ -3316,6 +3395,13 @@ function evaluateLogImmediate(entry: BatchLogEntry): void {
   // of for-of to avoid iterator allocation in the hot path.
   const buckets: CompiledRule[][] = [];
   if (bucket) buckets.push(bucket);
+  // A rule keyed `source equals X` is also a candidate when X is one of the
+  // event's product identities, not only its stored sender.
+  for (const id of sourceIdentities(entry)) {
+    if (id === sourceVal) continue;
+    const b = rulesBySource.get(id);
+    if (b && !buckets.includes(b)) buckets.push(b);
+  }
   buckets.push(rulesWithoutSource);
 
   for (let bi = 0; bi < buckets.length; bi++) {

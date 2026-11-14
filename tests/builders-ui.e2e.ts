@@ -1,0 +1,188 @@
+/** ExSIEM — release regression test. */
+/**
+ * The two builders, in a real browser.
+ *
+ * tests/builders-work-end-to-end.test.ts proves the server does what the pages
+ * ask. This proves the pages can be USED: it boots the built server, signs in,
+ * and drives headless Chromium through the work an analyst does —
+ *
+ *   Parser builder  paste samples → Suggest fields → see each field's live
+ *                   preview → Test → name it → Save → find it in the list →
+ *                   open it for editing → switch it off.
+ *   Rule builder    open the editor → paste a log line → Read this log → click
+ *                   an extracted value → it is a condition → save the rule.
+ *
+ * Same prerequisites as tests/ui-clickthrough.e2e.ts: a built dist/ (npm run
+ * build), DATABASE_URL pointing at a FRESH schema'd database with no users, and
+ * a Chrome for Puppeteer (or PUPPETEER_EXECUTABLE_PATH).
+ *
+ *   DATABASE_URL=... npx tsx tests/builders-ui.e2e.ts
+ */
+import { spawn, type ChildProcess } from "node:child_process";
+import { readFileSync } from "node:fs";
+import crypto from "node:crypto";
+import puppeteer, { type Page } from "puppeteer";
+
+const PORT = Number(process.env.EXSIEM_TEST_PORT ?? 5098);
+const BASE = `http://127.0.0.1:${PORT}`;
+const ADMIN = { email: "builders-ui@local.test", password: "BuildersUi1234!", firstName: "Builder", lastName: "Ui" };
+
+let passed = 0, failed = 0;
+const ok = (cond: unknown, msg: string) => { if (cond) { passed++; console.log("  ✓ " + msg); } else { failed++; console.log("  ✗ FAIL: " + msg); } };
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function waitForHealth(timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try { const r = await fetch(`${BASE}/api/health`); if (r.ok) return true; } catch { /* not up yet */ }
+    await sleep(1000);
+  }
+  return false;
+}
+const tid = (id: string) => `[data-testid="${id}"]`;
+/** Click the first visible button (or tab) whose text matches. */
+async function clickByText(page: Page, re: RegExp, selector = "button, [role=tab]"): Promise<boolean> {
+  return page.evaluate((sel, src, flags) => {
+    const rx = new RegExp(src, flags);
+    const el = [...document.querySelectorAll<HTMLElement>(sel)].find((b) => rx.test((b.innerText || "").trim()) && b.offsetParent !== null && !(b as HTMLButtonElement).disabled);
+    if (!el) return false;
+    el.click();
+    return true;
+  }, selector, re.source, re.flags);
+}
+const text = (page: Page, sel: string) => page.$eval(sel, (e) => (e as HTMLElement).innerText).catch(() => "");
+const count = (page: Page, sel: string) => page.$$eval(sel, (e) => e.length).catch(() => 0);
+async function waitText(page: Page, sel: string, re: RegExp, ms = 15_000): Promise<string> {
+  const until = Date.now() + ms;
+  for (;;) { const t = await text(page, sel); if (re.test(t) || Date.now() > until) return t; await sleep(250); }
+}
+
+async function main() {
+  if (!process.env.DATABASE_URL) { console.error("DATABASE_URL must be set (fresh schema'd DB, no users)."); process.exit(2); }
+  console.log("Booting dist/index.js …");
+  const server: ChildProcess = spawn("node", ["dist/index.js"], {
+    env: {
+      ...process.env, NODE_ENV: "production", PORT: String(PORT),
+      CLUSTER_WORKERS: "1", WEB_CONCURRENCY: "1", EXSIEM_OFFLINE: "true", COOKIE_SECURE: "false",
+      SESSION_SECRET: process.env.SESSION_SECRET ?? crypto.randomBytes(24).toString("hex"),
+      FIELD_ENCRYPTION_KEY: process.env.FIELD_ENCRYPTION_KEY ?? crypto.randomBytes(32).toString("hex"),
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let bootLog = "";
+  const cap = (b: Buffer) => { if (bootLog.length < 4_000_000) bootLog += b.toString(); };
+  server.stdout?.on("data", cap); server.stderr?.on("data", cap);
+  const shutdown = () => { try { server.kill("SIGTERM"); } catch { /* already gone */ } };
+  let browser: Awaited<ReturnType<typeof puppeteer.launch>> | undefined;
+
+  try {
+    if (!(await waitForHealth(120_000))) { console.error("Server did not become healthy in 120s\n" + bootLog.slice(-2000)); shutdown(); process.exit(2); }
+    await fetch(`${BASE}/api/auth/setup-status`).catch(() => undefined);
+    let bootstrapToken: string | undefined;
+    for (let i = 0; i < 20 && !bootstrapToken; i++) {
+      bootstrapToken = /FIRST-ADMIN BOOTSTRAP TOKEN[^\n]*\n+\s*(\S+)/.exec(bootLog.replace(/\x1b\[[0-9;]*m/g, ""))?.[1];
+      if (!bootstrapToken) await sleep(500);
+    }
+    let cookie = "";
+    const reg = await fetch(`${BASE}/api/auth/register`, { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "XMLHttpRequest" }, body: JSON.stringify({ ...ADMIN, bootstrapToken }) });
+    for (const c of reg.headers.getSetCookie?.() ?? []) cookie += (cookie ? "; " : "") + c.split(";")[0];
+    ok(reg.ok, `first admin registered (${reg.status})`);
+    const eulaVersion = readFileSync(new URL("../client/src/components/EulaModal.tsx", import.meta.url), "utf8").match(/EULA_VERSION\s*=\s*"([^"]+)"/)?.[1];
+    const eula = await fetch(`${BASE}/api/auth/accept-eula`, { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "XMLHttpRequest", cookie }, body: JSON.stringify({ version: eulaVersion }) });
+    ok(eula.ok, `EULA accepted (${eula.status})`);
+
+    browser = await puppeteer.launch({ headless: true, executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined, args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"] });
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1440, height: 1000 });
+    for (const c of cookie.split("; ").filter(Boolean)) { const i = c.indexOf("="); await page.setCookie({ name: c.slice(0, i), value: c.slice(i + 1), domain: "127.0.0.1", path: "/", httpOnly: true }); }
+    const pageErrors: string[] = [];
+    page.on("pageerror", (e: any) => pageErrors.push(String(e?.message || e).slice(0, 300)));
+
+    // ── Parser builder ────────────────────────────────────────────────────
+    console.log("\n=== parser builder ===");
+    await page.goto(`${BASE}/log-sources`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+    await page.waitForFunction(() => [...document.querySelectorAll("[role=tab]")].some((t) => /Custom Parsers/.test((t as HTMLElement).innerText)), { timeout: 40_000 });
+    // Radix tabs switch on mousedown, not click.
+    const tab = await page.evaluateHandle(() => [...document.querySelectorAll<HTMLElement>("[role=tab]")].find((t) => /Custom Parsers/.test(t.innerText))!);
+    await (tab.asElement() as any).click();
+    await page.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => /New Parser/.test((b as HTMLElement).innerText)), { timeout: 20_000 });
+    ok(await clickByText(page, /^New Parser$/), "New Parser opens the form");
+    await page.waitForSelector(tid("textarea-parser-samples"), { timeout: 10_000 });
+    ok(/Give the parser a name/.test(await text(page, tid("text-parser-save-blocker"))), `Save says why it is off  ["${await text(page, tid("text-parser-save-blocker"))}"]`);
+    const samples = [
+      '2026-07-02 10:00:01 ACMEPAY txn=9001 src=198.51.100.77 user=jdoe action=denied amount=150.00 msg="wire transfer denied"',
+      '2026-07-02 10:00:02 ACMEPAY txn=9002 src=198.51.100.78 user=asmith action=approved amount=250.00 msg="wire transfer approved"',
+    ].join("\n");
+    await page.click(tid("textarea-parser-samples"));
+    await page.keyboard.sendCharacter(samples);
+    await page.click(tid("button-suggest-parser"));
+    await page.waitForSelector(tid("row-parser-rule-0"), { timeout: 10_000 });
+    const rows = await count(page, '[data-testid^="row-parser-rule-"]');
+    ok(rows >= 6, `"Suggest fields" filled the table from the samples  [${rows} fields]`);
+    const previews = await page.$$eval('[data-testid^="text-parser-rule-preview-"]', (els) => els.map((e) => (e as HTMLElement).innerText));
+    ok(previews.some((p) => p.includes("198.51.100.77")) && previews.some((p) => p.includes("wire transfer denied")), `each field shows what it extracts from the first sample  [${previews.join(" | ").slice(0, 160)}]`);
+    ok(/Matches 2 of your 2 sample lines/.test(await text(page, tid("text-parser-detect-coverage"))), `"which lines" reports its coverage of the samples  ["${await text(page, tid("text-parser-detect-coverage"))}"]`);
+    ok((await page.$eval(tid("input-parser-detect-regex"), (e) => (e as HTMLInputElement).value)) !== undefined, "the detection regex is there for those who want it");
+    // Editing a pattern updates its preview without a round trip.
+    await page.$eval('[aria-label="Pattern 1"]', (e) => { (e as HTMLInputElement).focus(); });
+    const before = await page.$eval('[aria-label="Pattern 1"]', (e) => (e as HTMLInputElement).value);
+    await page.click('[aria-label="Pattern 1"]', { clickCount: 3 });
+    await page.keyboard.sendCharacter("nothing-like-this=(\\d+)");
+    await sleep(300);
+    ok(/no match/.test(await text(page, tid("text-parser-rule-preview-0"))), `a pattern that matches nothing says so as you type  ["${await text(page, tid("text-parser-rule-preview-0"))}"]`);
+    await page.click('[aria-label="Pattern 1"]', { clickCount: 3 });
+    await page.keyboard.sendCharacter(before);
+    await page.type('input[placeholder="My Custom Parser"]', "Acme Pay UI");
+    await sleep(200);
+    ok((await count(page, tid("text-parser-save-blocker"))) === 0, "with a name, samples-derived detection and fields, Save is enabled");
+    ok(await clickByText(page, /^Test Parser$/), "Test Parser runs");
+    ok(/Parsed 2 of 2 sample lines/.test(await waitText(page, tid("text-parser-test-summary"), /Parsed/)), `the test reads as a sentence, not a JSON dump  ["${await text(page, tid("text-parser-test-summary"))}"]`);
+    ok(/user: jdoe/.test(await text(page, tid("row-parser-test-0"))) && /action: block/.test(await text(page, tid("row-parser-test-0"))), `each sample shows its values as they will be stored  ["${(await text(page, tid("row-parser-test-0"))).replace(/\s+/g, " ").slice(0, 200)}"]`);
+    await page.click(tid("button-save-parser"));
+    await page.waitForSelector('[data-testid^="button-edit-parser-"]', { timeout: 15_000 });
+    ok(true, "Save & Deploy stores it and it appears in the list");
+    await page.click('[data-testid^="button-edit-parser-"]');
+    ok(/Edit parser: Acme Pay UI/.test(await waitText(page, tid("text-parser-form-title"), /Edit parser/)), `the list's edit button reopens it  ["${await text(page, tid("text-parser-form-title"))}"]`);
+    ok((await count(page, '[data-testid^="row-parser-rule-"]')) >= 6, "…with its saved fields in the table");
+    ok(await clickByText(page, /^Cancel$/), "Cancel closes the form");
+    await page.click('[data-testid^="switch-parser-enabled-"]');
+    await page.waitForFunction(() => /Disabled/i.test(document.body.innerText), { timeout: 15_000 }).then(() => ok(true, "the list's switch turns the parser off")).catch(() => ok(false, "the list's switch turns the parser off"));
+
+    // ── Rule builder ──────────────────────────────────────────────────────
+    console.log("\n=== rule builder ===");
+    await page.goto(`${BASE}/correlation-rules`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+    await page.waitForSelector(tid("btn-create-rule"), { timeout: 40_000 });
+    await page.click(tid("btn-create-rule"));
+    await page.waitForSelector(tid("textarea-rule-sample"), { timeout: 15_000 });
+    ok(true, "the editor opens with \"Start from a log line\"");
+    await page.click(tid("textarea-rule-sample"));
+    await page.keyboard.sendCharacter("<38>Jul  2 10:00:00 web-01 sshd[4412]: Failed password for invalid user baduser from 198.51.100.77 port 51234 ssh2");
+    await page.click(tid("button-read-sample"));
+    await page.waitForSelector(tid("chip-sample-user"), { timeout: 20_000 }).catch(() => undefined);
+    const chips = await page.$$eval('[data-testid^="chip-sample-"]', (els) => els.map((e) => (e as HTMLElement).innerText.replace(/\s+/g, " ")));
+    ok(chips.some((c) => /user: baduser/.test(c)) && chips.some((c) => /sourceIp: 198\.51\.100\.77/.test(c)) && chips.some((c) => /action: login_failed/.test(c)), `the line's values come back as things to click  [${chips.join(" | ").slice(0, 220)}]`);
+    await page.click(tid("chip-sample-user"));
+    await page.click(tid("chip-sample-action"));
+    await sleep(300);
+    const fields = await page.$$eval('[data-testid^="select-field-"]', (els) => els.map((e) => (e as HTMLInputElement).value ?? (e as HTMLElement).innerText));
+    ok(fields.join(",") === "user,action", `clicked values are the rule's conditions, replacing the blank starter  [${fields.join(",")}]`);
+    await page.type(tid("input-rule-name"), "Failed SSH for baduser (UI)");
+    await page.click(tid("btn-save-rule"));
+    const saved = await page.waitForFunction(() => /Failed SSH for baduser \(UI\)/.test(document.body.innerText) && !document.querySelector('[data-testid="btn-save-rule"]'), { timeout: 20_000 }).then(() => true).catch(() => false);
+    ok(saved, "Save stores the rule and it is in the list");
+    const listed = await fetch(`${BASE}/api/siem/correlation-rules?search=${encodeURIComponent("Failed SSH for baduser")}`, { headers: { cookie } }).then((r) => r.json()).catch(() => null);
+    const rule = (Array.isArray(listed) ? listed : listed?.rules ?? listed?.items ?? []).find((r: any) => /Failed SSH for baduser/.test(r?.name ?? ""));
+    const got = (rule?.conditions ?? []).map((c: any) => `${c.field} ${c.operator} ${c.value}`).join(" & ");
+    ok(got === "user equals baduser & action equals login_failed", `the saved rule holds exactly the clicked conditions  [${got}]`);
+
+    ok(pageErrors.length === 0, `no uncaught page error along the way  [${pageErrors.join(" ; ").slice(0, 300)}]`);
+  } catch (err: any) {
+    ok(false, `the walk completed  [${String(err?.message ?? err).slice(0, 400)}]`);
+  } finally {
+    try { await browser?.close(); } catch { /* ignore */ }
+    shutdown();
+  }
+  console.log(`\nbuilders-ui: ${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+}
+void main();

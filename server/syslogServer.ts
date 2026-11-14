@@ -691,7 +691,8 @@ export async function gateSyslogEntries(entries: WorkerEntry[], tenantId: string
     sourceAgentType: "syslog",
     _liveScore:      e.score,
     rawPayload: { raw: e.raw, facility: e.facility, severity: e.severity, appName: e.appName,
-                  hostname: gate.parsedFields.hostname, parserUsed: gate.parserUsed, gateReason: gate.reason },
+                  hostname: gate.parsedFields.hostname, parserUsed: gate.parserUsed, gateReason: gate.reason,
+                  ...(gate.parsedFields.source && gate.parsedFields.source !== e.hostname ? { parsedSource: gate.parsedFields.source } : {}) },
     // The tenant-context parse's document, not the worker's (which came from
     // the built-in parser the custom one displaces).
     normalizedPayload: gate.normalizedPayload ?? e.normalizedPayload,
@@ -733,7 +734,8 @@ export async function gateSyslogEntries(entries: WorkerEntry[], tenantId: string
         // tail can filter on the same security score the gate just used.
         _liveScore:      e.score,
         rawPayload: { raw: e.raw, facility: e.facility, severity: e.severity, appName: e.appName,
-                      hostname: gate.parsedFields.hostname, parserUsed: gate.parserUsed, gateReason: gate.reason },
+                      hostname: gate.parsedFields.hostname, parserUsed: gate.parserUsed, gateReason: gate.reason,
+                  ...(gate.parsedFields.source && gate.parsedFields.source !== e.hostname ? { parsedSource: gate.parsedFields.source } : {}) },
         normalizedPayload: e.normalizedPayload,
       });
     }
@@ -776,7 +778,8 @@ export async function gateSyslogEntries(entries: WorkerEntry[], tenantId: string
       sourceAgentType: "syslog",
       _liveScore:      e.score,
       rawPayload: { raw: e.raw, facility: e.facility, severity: e.severity, appName: e.appName,
-                    hostname: gate.parsedFields.hostname, parserUsed: gate.parserUsed, gateReason: gate.reason },
+                    hostname: gate.parsedFields.hostname, parserUsed: gate.parserUsed, gateReason: gate.reason,
+                  ...(gate.parsedFields.source && gate.parsedFields.source !== e.hostname ? { parsedSource: gate.parsedFields.source } : {}) },
       normalizedPayload: e.normalizedPayload ?? gate.normalizedPayload,
     } as any));
 

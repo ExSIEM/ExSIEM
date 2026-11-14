@@ -55,6 +55,8 @@ export interface GateResult {
     protocol?: string;
     port?: number;
     iocs?: string[];
+    /** The parser's own `source` — the product the record came from, not who sent it. */
+    source?: string;
   };
   parserUsed?: string;
   isDuplicate: boolean;
@@ -304,7 +306,7 @@ export function gateLogSync(
     isNoise: boolean;
     parsedOk: boolean;
     parsedMessage: string;
-    parsedFields: { sourceIp?: string; destinationIp?: string; user?: string; action?: string; application?: string; hostname?: string; protocol?: string; port?: number; iocs?: string[] };
+    parsedFields: { sourceIp?: string; destinationIp?: string; user?: string; action?: string; application?: string; hostname?: string; protocol?: string; port?: number; iocs?: string[]; source?: string };
     parserUsed?: string;
     effectiveLevel: string;
     effectiveCategory: string;
@@ -359,7 +361,8 @@ export function gateLogSync(
     // event within the TTL window). The main gateLog() path already does this;
     // this precomputed worker fast-path was dropping the arg, reintroducing the
     // cross-tenant data-loss / detection-evasion the key design guards against.
-    const dupKey = dedupKeyFor(entry.parsedMessage, entry.score, tenantId, entry.source);
+    const dupKey = dedupKeyFor(entry.parsedMessage, entry.score, tenantId, entry.source,
+      countsTowardDetection(entry.effectiveCategory, entry.parsedFields?.action) ? `\0${String(entry.raw).substring(0, 4000)}` : undefined);
     if (dupKey !== undefined && isWithinDedupWindow(dupKey)) {
       gateStats.droppedDuplicate++;
       return { action: 'drop', reason: 'duplicate', level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, parserUsed: entry.parserUsed, isDuplicate: true };
@@ -421,8 +424,47 @@ const dedupLru = new Map<string, number>();
  * line fleet-wide — and it silently starves any "N distinct hosts" threshold rule,
  * because the duplicates are dropped before they are ever written.
  */
-function dedupKeyFor(message: string, score: number, tenantId?: string, source?: string): string | undefined {
+/**
+ * Is this an event the detection rules COUNT — a sign-in, or one that failed?
+ *
+ * The dedup window collapses lines by their parsed TEXT, which is right for
+ * noise and exactly wrong for these: five failed logins for one account from
+ * one address are five lines with the same text. They score below
+ * DEDUP_HIGH_SCORE, so four of the five were dropped as "duplicates" before
+ * they were stored and a brute-force rule waiting for five never saw them.
+ * Measured 2026-11-13, eight failed logons a few hundred ms apart, per product:
+ * Windows 4625 (Winlogbeat), pam_unix, Cisco ASA 113015, F5 and Okta each
+ * stored ONE.
+ */
+/** A structured record as text for the scorer: bounded, and only when it IS a record (an object). */
+export function recordScoreText(rawPayload: unknown): string | undefined {
+  if (!rawPayload || typeof rawPayload !== "object") return undefined;
+  try { const t = JSON.stringify(rawPayload); return t && t.length > 2 ? t.slice(0, 4000) : undefined; } catch { return undefined; }
+}
+
+export function countsTowardDetection(category: string | undefined, action: string | undefined): boolean {
+  // FAILED sign-ins and lockouts — what a threshold counts. Action vocabularies
+  // differ by transport ("login_failed", "logon-failed", "fail" …). Successful
+  // sign-ins, session open/close and firewall verdicts keep the text window: a
+  // service account signing in every second is the noise it exists for.
+  const a = action || "";
+  if (/(?:log[io]n|auth\w*|sign[-_ ]?in)[-_ ]?fail|^fail(?:ed|ure)?$|lock(?:ed)?[-_ ]?out/i.test(a)) return true;
+  return /^auth/i.test(category || "") && /fail|den(?:y|ied)|reject|invalid|lock/i.test(a);
+}
+
+/**
+ * `identity` is given for an event the rules count (countsTowardDetection): the
+ * key is then the RECORD — its raw text and, where the transport has one, its
+ * own id — not its parsed summary. A sender's retry of the same record is still
+ * a duplicate; a second failed login is not.
+ */
+function dedupKeyFor(message: string, score: number, tenantId?: string, source?: string, identity?: string): string | undefined {
   if (score >= DEDUP_HIGH_SCORE) return undefined;
+  if (identity !== undefined) {
+    return createHash('sha256')
+      .update((tenantId || '') + '\0' + (source || '') + '\0record\0' + identity)
+      .digest('base64').substring(0, 22);
+  }
   return createHash('sha256')
     .update((tenantId || '') + '\0' + (source || '') + '\0' + message.substring(0, 500))
     .digest('base64').substring(0, 22);
@@ -952,6 +994,12 @@ export interface GateOptions {
    * of calling parseLogLine again; everything after the parse is unchanged.
    */
   preParsed?: ReturnType<typeof parseLogLine>;
+  /** The event's own stable id, where the transport has one (see dedupKeyFor). */
+  identity?: string;
+  /** The caller's structured record already says this is a sign-in event (its text alone may not). */
+  counted?: boolean;
+  /** The structured record's own text, for scoring only (see the Layer-3 score). Never parsed, never stored. */
+  scoreText?: string;
 }
 
 export async function gateLog(
@@ -1048,7 +1096,16 @@ export async function gateLog(
     const LEVEL_RANK: Record<string, number> = { fatal: 5, critical: 4, high: 4, error: 3, medium: 2, warn: 2, warning: 2, info: 1, informational: 1, low: 0, debug: 0 };
     const effectiveLevel = (LEVEL_RANK[parsed.level] ?? 1) >= (LEVEL_RANK[level] ?? 1)
       ? parsed.level : level;
-    const score = scoreSecurityRelevance(parsed.message || text, effectiveLevel, effectiveCategory);
+    let score = scoreSecurityRelevance(parsed.message || text, effectiveLevel, effectiveCategory);
+    // A structured record's substance is in its fields, not its `message`: a
+    // Sysmon process creation arrives as {message: "Process Create", winlog:
+    // {event_data: {CommandLine: "powershell -enc …"}}}. Scored on the message
+    // alone it is 0 and was dropped — the same event sent as one JSON line over
+    // syslog or the agent relay was scored on all of it and kept. The record's
+    // own text can only RAISE the score: it never drops what the message kept.
+    if (opts?.scoreText && score < DEDUP_HIGH_SCORE) {
+      score = Math.max(score, scoreSecurityRelevance(`${parsed.message || text}\n${opts.scoreText}`, effectiveLevel, effectiveCategory));
+    }
 
     // Carry the parser-extracted IOCs (hashes/URLs/CVEs/emails) through to the
     // stored row: GateResult.parsedFields.iocs is declared and the ingest paths
@@ -1059,7 +1116,7 @@ export async function gateLog(
     // address is validated by the standard grammar here, once, for every
     // transport that gates — so a CIDR or a malformed address a parser let
     // through never reaches source_ip / destination_ip as a fallback.
-    const parsedFields = { sourceIp: endpointIp(parsed.sourceIp), destinationIp: endpointIp(parsed.destinationIp), user: parsed.user, action: parsed.action, application: parsed.application, hostname: parsed.hostname, protocol: parsed.protocol, port: parsed.port, iocs: parsed.iocs };
+    const parsedFields = { sourceIp: endpointIp(parsed.sourceIp), destinationIp: endpointIp(parsed.destinationIp), user: parsed.user, action: parsed.action, application: parsed.application, hostname: parsed.hostname, protocol: parsed.protocol, port: parsed.port, iocs: parsed.iocs, source: typeof parsed.source === "string" && parsed.source ? parsed.source.slice(0, 255) : undefined };
 
     // Operator-curated input (see GateOptions) is exempt from the score
     // heuristic; the operator chose the file, so every line in it is wanted
@@ -1077,7 +1134,8 @@ export async function gateLog(
     // ── Deduplication ────────────────────────────────────────────────────
     // Checked here; the window is OPENED only on the store verdict below and
     // handed to the caller, who releases it if persistence refuses (ING-01).
-    const dupKey = dedupKeyFor(parsed.message, score, tenantId, source);
+    const dupKey = dedupKeyFor(parsed.message, score, tenantId, source,
+      opts?.counted || countsTowardDetection(effectiveCategory, parsed.action) ? `${opts?.identity ?? ""}\0${text.substring(0, 4000)}` : undefined);
     if (dupKey !== undefined && isWithinDedupWindow(dupKey)) {
       gateStats.droppedDuplicate++;
       return {

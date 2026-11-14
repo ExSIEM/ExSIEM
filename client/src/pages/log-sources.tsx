@@ -50,6 +50,7 @@ import {
   Clock,
   CheckCircle2,
   Cable,
+  Wand2,
 } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import SIEMNavigation from "@/components/SIEMNavigation";
@@ -59,6 +60,7 @@ import { isIpOrCidr, IP_OR_CIDR_MESSAGE } from "@shared/netAddress";
 import { useExternalAddress } from "@/hooks/useExternalAddress";
 import { ExternalAddressNotice } from "@/components/ExternalAddressNotice";
 import { formatDateTime, formatNumber } from "@/lib/clock";
+import { suggestParserFromSamples, PARSER_STANDARD_FIELDS } from "@shared/parserSuggest";
 
 interface LogSource {
   id: string;
@@ -2642,6 +2644,24 @@ function CustomParsersSection() {
     onError: (e: any) => toast({ title: "Failed", description: e?.message || 'Operation failed', variant: "destructive" }),
   });
 
+  // A saved parser could only be deleted and re-typed: the list had no edit and
+  // no off switch, though the server has always had PATCH for both.
+  const updateMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) => apiJson(`/api/custom-parsers/${id}`, "PATCH", data),
+    onSuccess: (_d, vars) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/custom-parsers"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/custom-parsers/stats"] });
+      if (vars.data && Object.keys(vars.data).length === 1 && "isEnabled" in vars.data) {
+        toast({ title: vars.data.isEnabled ? "Parser enabled" : "Parser disabled" });
+      } else {
+        toast({ title: "Parser updated and hot-loaded" });
+        setShowCreate(false);
+        resetForm();
+      }
+    },
+    onError: (e: any) => toast({ title: "Failed", description: e?.message || "Operation failed", variant: "destructive" }),
+  });
+
   const deleteMutation = useMutation({
     mutationFn: (id: string) => apiJson(`/api/custom-parsers/${id}`, "DELETE"),
     onSuccess: () => {
@@ -2722,6 +2742,8 @@ function CustomParsersSection() {
       fieldRules: '[\n  { "field": "sourceIp", "regex": "src=([\\\\d.]+)", "group": 1 },\n  { "field": "message", "regex": "msg=\\"([^\\"]+)\\"", "group": 1 }\n]' });
     setEditParser(null);
     setTestResult(null);
+    setSuggestNotes([]);
+    setRulesAsJson(false);
     setTestLines("");
     setGlobalScope(false);
     setPropagation({ appliesToChildren: false, childMayDisable: false });
@@ -2731,9 +2753,91 @@ function CustomParsersSection() {
     setAiExtras({});
   };
 
+  // The field rules live in formData.fieldRules as JSON text (what the AI draft,
+  // the test and the save all read). The table below is a view of that text:
+  // every edit re-serialises it, and "Edit as JSON" shows the same thing raw.
+  const ruleRows: any[] | null = (() => {
+    try { const v = JSON.parse(formData.fieldRules); return Array.isArray(v) ? v : null; } catch { return null; }
+  })();
+  const setRuleRows = (rows: any[]) => setFormData(f => ({ ...f, fieldRules: JSON.stringify(rows, null, 2) }));
+  const patchRule = (i: number, patch: Record<string, unknown>) => {
+    if (!ruleRows) return;
+    setRuleRows(ruleRows.map((r, idx) => {
+      if (idx !== i) return r;
+      const next: Record<string, unknown> = { ...r, ...patch };
+      for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k];
+      return next;
+    }));
+  };
+  const sampleLines = testLines.split("\n").map(l => l.trim()).filter(Boolean);
+  /** What a rule pulls out of the first sample line, as you type — no round trip. */
+  const previewOf = (r: any): { text: string; ok: boolean } | null => {
+    if (!sampleLines[0]) return null;
+    if (r?.regex === undefined || r.regex === "") return r?.value !== undefined && r.value !== "" ? { text: String(r.value), ok: true } : null;
+    try {
+      const m = new RegExp(String(r.regex)).exec(sampleLines[0].slice(0, 2000));
+      if (!m) return { text: "no match in the first sample", ok: false };
+      const v = m[typeof r.group === "number" ? r.group : 1] ?? m[0];
+      return v === undefined || v === "" ? { text: "matched, but the group is empty", ok: false } : { text: String(v).slice(0, 120), ok: true };
+    } catch { return { text: "not a valid pattern", ok: false }; }
+  };
+  const [suggestNotes, setSuggestNotes] = useState<string[]>([]);
+  const [rulesAsJson, setRulesAsJson] = useState(false);
+  /** A first draft worked out from the samples themselves (shared/parserSuggest.ts) — no AI model needed. */
+  const handleSuggest = () => {
+    if (sampleLines.length === 0) {
+      return toast({ title: "Paste sample log lines first", description: "The draft is worked out from the samples.", variant: "destructive" });
+    }
+    const s = suggestParserFromSamples(sampleLines);
+    setSuggestNotes(s.notes);
+    if (s.fieldRules.length === 0 && !s.detectContains) return;
+    setFormData(f => ({
+      ...f,
+      detectContains: s.detectContains,
+      detectRegex: s.detectRegex,
+      fieldRules: JSON.stringify(s.fieldRules, null, 2),
+    }));
+    setRulesAsJson(false);
+    setTestResult(null);
+  };
+  const startEdit = (p: any) => {
+    setEditParser(p);
+    setShowCreate(true);
+    setTestResult(null);
+    setSuggestNotes([]);
+    setRulesAsJson(false);
+    setGlobalScope(false);
+    setPropagation({ appliesToChildren: p.appliesToChildren === true, childMayDisable: p.childMayDisable === true });
+    setAiExtras({ timestampField: p.timestampField ?? undefined, timestampFormat: p.timestampFormat ?? undefined });
+    setFormData({
+      name: p.name ?? "", description: p.description ?? "", priority: p.priority ?? 100,
+      detectRegex: p.detectRegex ?? "", detectContains: p.detectContains ?? "",
+      defaultSource: p.defaultSource ?? "", defaultCategory: p.defaultCategory ?? "", defaultLevel: p.defaultLevel ?? "info",
+      fieldRules: JSON.stringify(Array.isArray(p.fieldRules) ? p.fieldRules : [], null, 2),
+    });
+  };
+  /** Why Save is off, in words — it used to be a greyed button with no reason given. */
+  const saveBlocker: string | null =
+    !formData.name.trim() ? "Give the parser a name."
+    : !formData.detectContains.trim() && !formData.detectRegex.trim() ? "Say which lines it is for: fill in \"Lines containing\" (or a detection regex)."
+    : ruleRows === null ? "The field rules are not valid JSON."
+    : ruleRows.length === 0 ? "Add at least one field to extract."
+    : ruleRows.some((r) => !r || typeof r.field !== "string" || !r.field.trim()) ? "Every field needs a name."
+    : null;
+
   const handleSave = () => {
     try {
       const rules = JSON.parse(formData.fieldRules);
+      if (editParser?.id) {
+        updateMutation.mutate({ id: editParser.id, data: {
+          ...formData,
+          fieldRules: rules,
+          ...(aiExtras.timestampField ? { timestampField: aiExtras.timestampField } : {}),
+          ...(aiExtras.timestampFormat ? { timestampFormat: aiExtras.timestampFormat } : {}),
+          ...(editParser.tenantId == null ? {} : propagation),
+        } });
+        return;
+      }
       createMutation.mutate({
         ...formData,
         fieldRules: rules,
@@ -2835,16 +2939,34 @@ function CustomParsersSection() {
       <CardContent>
         {showCreate && (
           <div className="border rounded-lg p-4 mb-4 space-y-3 bg-muted/30">
+            <p className="text-sm font-medium" data-testid="text-parser-form-title">{editParser ? `Edit parser: ${editParser.name}` : "New parser"}</p>
+            {/* Step 1 is the samples: everything below — the draft, the live
+                previews beside each field, the test — reads from this box. */}
+            <div>
+              <label className="text-sm font-medium" htmlFor="parser-sample-lines">1. Paste a few sample log lines</label>
+              <Textarea id="parser-sample-lines" rows={4} value={testLines} onChange={e => setTestLines(e.target.value)} placeholder="Paste sample log lines here, one per line" className="font-mono text-xs" data-testid="textarea-parser-samples" />
+              <div className="flex flex-wrap items-center gap-2 mt-2">
+                <Button size="sm" variant="secondary" onClick={handleSuggest} disabled={sampleLines.length === 0} data-testid="button-suggest-parser">
+                  <Wand2 className="h-4 w-4 mr-1" /> Suggest fields from these samples
+                </Button>
+                <span className="text-xs text-muted-foreground">Reads key=value, JSON and plain text. No AI model needed — review what it proposes, then test.</span>
+              </div>
+              {suggestNotes.length > 0 && (
+                <ul className="mt-2 text-xs text-muted-foreground list-disc pl-5" data-testid="list-suggest-notes">
+                  {suggestNotes.map((n, i) => <li key={i}>{n}</li>)}
+                </ul>
+              )}
+            </div>
             <div className="border rounded-lg p-3 space-y-2 bg-primary/5">
               <p className="text-sm font-medium flex items-center gap-1.5"><Sparkles className="h-4 w-4" /> Generate with AI</p>
               <p className="text-xs text-muted-foreground">
-                Paste sample log lines in the box below, and the assigned AI model drafts the whole parser — detection regex, field extraction (including custom fields), and timestamp format. The draft is safety-checked and dry-run against your samples; nothing is saved until you review and click Save &amp; Deploy.
+                With sample lines pasted above, the assigned AI model drafts the whole parser — detection regex, field extraction (including custom fields), and timestamp format. The draft is safety-checked and dry-run against your samples; nothing is saved until you review and click Save &amp; Deploy.
               </p>
               <Input value={aiHint} onChange={e => setAiHint(e.target.value)} placeholder="Optional context, e.g. 'Fortinet-like firewall from vendor X, extract rule name and session id'" className="text-sm" />
               <Button size="sm" variant="secondary" onClick={handleAiGenerate} disabled={aiGenerateMutation.isPending || !testLines.trim()}>
                 {aiGenerateMutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> Generating…</> : <><Sparkles className="h-4 w-4 mr-1" /> Generate with AI</>}
               </Button>
-              {!testLines.trim() && <p className="text-xs text-muted-foreground">Enter sample log lines below to enable generation.</p>}
+              {!testLines.trim() && <p className="text-xs text-muted-foreground">Paste sample log lines above to enable generation.</p>}
               {aiResult?.parser && (
                 <div className="border rounded p-2 bg-background space-y-1">
                   <p className="text-xs">
@@ -2880,8 +3002,22 @@ function CustomParsersSection() {
               <div><label className="text-sm font-medium">Name</label><Input value={formData.name} onChange={e => setFormData(f => ({...f, name: e.target.value}))} placeholder="My Custom Parser" /></div>
               <div><label className="text-sm font-medium">Priority (lower = first)</label><NumberInput value={formData.priority} onValueChange={v => setFormData(f => ({...f, priority: v}))} fallback={100} /></div>
             </div>
-            <div><label className="text-sm font-medium">Detection Regex (must match for parser to activate)</label><Input value={formData.detectRegex} onChange={e => setFormData(f => ({...f, detectRegex: e.target.value}))} placeholder="logid=\\d+.*devname=" className="font-mono text-sm" /></div>
-            <div><label className="text-sm font-medium">Detection Contains (fast pre-check, optional)</label><Input value={formData.detectContains} onChange={e => setFormData(f => ({...f, detectContains: e.target.value}))} placeholder="logid=" className="font-mono text-sm" /></div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-sm font-medium">2. Which lines is it for? Lines containing…</label>
+                <Input value={formData.detectContains} onChange={e => setFormData(f => ({...f, detectContains: e.target.value}))} placeholder="ACMEPAY" className="font-mono text-sm" data-testid="input-parser-contains" />
+                {sampleLines.length > 0 && (formData.detectContains.trim() || formData.detectRegex.trim()) && (() => {
+                  let rx: RegExp | null = null;
+                  try { rx = formData.detectRegex.trim() ? new RegExp(formData.detectRegex) : null; } catch { rx = null; }
+                  const hit = sampleLines.filter(l => (!formData.detectContains.trim() || l.includes(formData.detectContains.trim())) && (!rx || rx.test(l.slice(0, 2000)))).length;
+                  return <p className={`text-xs mt-1 ${hit === sampleLines.length ? "text-green-600" : "text-amber-600"}`} data-testid="text-parser-detect-coverage">Matches {hit} of your {sampleLines.length} sample line{sampleLines.length === 1 ? "" : "s"}.</p>;
+                })()}
+              </div>
+              <div>
+                <label className="text-sm font-medium">…and/or matching this regex <span className="font-normal text-muted-foreground">(optional)</span></label>
+                <Input value={formData.detectRegex} onChange={e => setFormData(f => ({...f, detectRegex: e.target.value}))} placeholder="logid=\\d+.*devname=" className="font-mono text-sm" data-testid="input-parser-detect-regex" />
+              </div>
+            </div>
             <div className="grid grid-cols-3 gap-3">
               <div><label className="text-sm font-medium">Default Source</label><Input value={formData.defaultSource} onChange={e => setFormData(f => ({...f, defaultSource: e.target.value}))} placeholder="custom-device" /></div>
               <div><label className="text-sm font-medium">Default Category</label><Input value={formData.defaultCategory} onChange={e => setFormData(f => ({...f, defaultCategory: e.target.value}))} placeholder="firewall" /></div>
@@ -2897,8 +3033,62 @@ function CustomParsersSection() {
                 </Select>
               </div>
             </div>
-            <div><label className="text-sm font-medium">Field Extraction Rules (JSON)</label><Textarea rows={6} value={formData.fieldRules} onChange={e => setFormData(f => ({...f, fieldRules: e.target.value}))} className="font-mono text-xs" /></div>
-            <div><label className="text-sm font-medium">Sample Log Lines (for live test)</label><Textarea rows={3} value={testLines} onChange={e => setTestLines(e.target.value)} placeholder="Paste sample log lines here, one per line" className="font-mono text-xs" /></div>
+            <div>
+              <div className="flex items-center justify-between">
+                <label className="text-sm font-medium">3. Fields to extract</label>
+                <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setRulesAsJson(v => !v)} data-testid="button-parser-rules-json">
+                  {rulesAsJson ? "Back to the table" : "Edit as JSON"}
+                </Button>
+              </div>
+              {rulesAsJson ? (
+                <Textarea rows={8} value={formData.fieldRules} onChange={e => setFormData(f => ({...f, fieldRules: e.target.value}))} className="font-mono text-xs" data-testid="textarea-parser-rules-json" />
+              ) : ruleRows === null ? (
+                <p className="text-xs text-red-500">The field rules are not valid JSON — open "Edit as JSON" to fix them.</p>
+              ) : (
+                <div className="space-y-2" data-testid="table-parser-rules">
+                  <datalist id="parser-field-names">
+                    {PARSER_STANDARD_FIELDS.map(f => <option key={f} value={f} />)}
+                  </datalist>
+                  {ruleRows.length > 0 && (
+                    <div className="grid grid-cols-[11rem_minmax(0,1fr)_4rem_2rem] gap-2 text-xs text-muted-foreground">
+                      <span>Field <span title="A standard column (sourceIp, user, action, message …) or any name of your own — custom names become searchable fields.">ⓘ</span></span>
+                      <span>Pattern — the part in (parentheses) is the value</span>
+                      <span>Group</span>
+                      <span />
+                    </div>
+                  )}
+                  {ruleRows.map((r: any, i: number) => {
+                    const fixed = r?.regex === undefined && r?.value !== undefined;
+                    const pv = previewOf(r);
+                    return (
+                      <div key={i} data-testid={`row-parser-rule-${i}`}>
+                        <div className="grid grid-cols-[11rem_minmax(0,1fr)_4rem_2rem] gap-2 items-center">
+                          <Input list="parser-field-names" value={r?.field ?? ""} onChange={e => patchRule(i, { field: e.target.value })} placeholder="field name" className="text-sm" aria-label={`Field name ${i + 1}`} />
+                          {fixed ? (
+                            <Input value={String(r.value ?? "")} onChange={e => patchRule(i, { value: e.target.value })} placeholder="fixed value" className="text-sm" aria-label={`Fixed value ${i + 1}`} />
+                          ) : (
+                            <Input value={String(r?.regex ?? "")} onChange={e => patchRule(i, { regex: e.target.value })} placeholder={'src=([\\d.]+)'} className="font-mono text-sm" aria-label={`Pattern ${i + 1}`} />
+                          )}
+                          <Input type="number" min={0} max={20} value={fixed ? "" : String(r?.group ?? 1)} disabled={fixed} onChange={e => patchRule(i, { group: Math.max(0, Math.min(20, parseInt(e.target.value, 10) || 0)) })} className="text-sm" aria-label={`Capture group ${i + 1}`} />
+                          <Button size="sm" variant="ghost" className="h-8 w-8 p-0" aria-label={`Remove field ${i + 1}`} onClick={() => setRuleRows(ruleRows.filter((_: any, idx: number) => idx !== i))}>
+                            <Trash2 className="h-4 w-4 text-red-500" />
+                          </Button>
+                        </div>
+                        <div className="flex items-center gap-3 pl-[11.5rem] mt-0.5">
+                          {pv && <span className={`text-xs font-mono ${pv.ok ? "text-green-600" : "text-amber-600"}`} data-testid={`text-parser-rule-preview-${i}`}>{pv.ok ? "→ " : ""}{pv.text}</span>}
+                          <button type="button" className="text-xs text-muted-foreground underline-offset-2 hover:underline" onClick={() => patchRule(i, fixed ? { value: undefined, regex: "", group: 1 } : { regex: undefined, group: undefined, value: "" })}>
+                            {fixed ? "extract with a pattern instead" : "use a fixed value instead"}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <Button size="sm" variant="outline" onClick={() => setRuleRows([...ruleRows, { field: "", regex: "", group: 1 }])} data-testid="button-parser-add-field">
+                    <Plus className="h-4 w-4 mr-1" /> Add field
+                  </Button>
+                </div>
+              )}
+            </div>
             {hasDescendants && !globalScope && (
               <PropagationSwitches kind="parser" value={propagation} onChange={setPropagation} />
             )}
@@ -2927,14 +3117,47 @@ function CustomParsersSection() {
               <Button size="sm" variant="outline" onClick={handleTest} disabled={testMutation.isPending}>
                 {testMutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> Testing...</> : "Test Parser"}
               </Button>
-              <Button size="sm" onClick={handleSave} disabled={createMutation.isPending || !formData.name || !formData.detectRegex}>
-                {createMutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> Saving...</> : "Save & Deploy"}
+              <Button size="sm" onClick={handleSave} disabled={createMutation.isPending || updateMutation.isPending || saveBlocker !== null} data-testid="button-save-parser">
+                {createMutation.isPending || updateMutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> Saving...</> : editParser ? "Save changes" : "Save & Deploy"}
               </Button>
+              {saveBlocker && <span className="text-xs text-muted-foreground self-center" data-testid="text-parser-save-blocker">{saveBlocker}</span>}
             </div>
             {testResult && (
               <div className="border rounded p-3 bg-background">
-                <p className="text-sm font-medium mb-2">Test Results ({testResult.results?.length || 0} lines):</p>
-                <pre className="text-xs font-mono overflow-x-auto max-h-40">{JSON.stringify(testResult.results, null, 2)}</pre>
+                {(() => {
+                  const results: any[] = Array.isArray(testResult.results) ? testResult.results : [];
+                  const hit = results.filter(Boolean).length;
+                  return (
+                    <>
+                      <p className="text-sm font-medium mb-2" data-testid="text-parser-test-summary">
+                        Parsed {hit} of {results.length} sample line{results.length === 1 ? "" : "s"}
+                        {hit < results.length && <span className="font-normal text-amber-600"> — the rest are not matched by "which lines is it for", so this parser leaves them alone</span>}
+                      </p>
+                      {(testResult.errors || []).map((e: string, i: number) => <p key={`te${i}`} className="text-xs text-red-500">✗ {e}</p>)}
+                      {results.some((r) => r?.action) && (
+                        <p className="text-xs text-muted-foreground mb-1">These are the values as they will be stored. <span className="font-mono">action</span> is normalised (deny, denied and drop all become <span className="font-mono">block</span>), so write rules against what you see here.</p>
+                      )}
+                      <div className="space-y-2 max-h-72 overflow-y-auto">
+                        {results.map((r, i) => (
+                          <div key={i} className="border rounded p-2" data-testid={`row-parser-test-${i}`}>
+                            <p className="text-xs font-mono text-muted-foreground truncate" title={sampleLines[i] ?? ""}>{sampleLines[i] ?? `line ${i + 1}`}</p>
+                            {r ? (
+                              <div className="flex flex-wrap gap-1 mt-1">
+                                {([["source", r.source], ["category", r.category], ["level", r.level], ["sourceIp", r.sourceIp], ["destinationIp", r.destinationIp], ["user", r.user], ["action", r.action], ["hostname", r.hostname], ["port", r.port], ["protocol", r.protocol], ["message", r.message]] as [string, unknown][])
+                                  .filter(([, v]) => v !== undefined && v !== null && v !== "")
+                                  .map(([k, v]) => <span key={k} className="rounded bg-secondary px-1.5 py-0.5 text-xs font-mono"><span className="text-muted-foreground">{k}:</span> {String(v).slice(0, 80)}</span>)}
+                                {/* Plain spans, not Badge: Badge upper-cases its text, and a value's case is part of the value. */}
+                                {Object.entries(r.fields ?? {}).map(([k, v]) => <span key={`f-${k}`} className="rounded border px-1.5 py-0.5 text-xs font-mono"><span className="text-muted-foreground">{k}:</span> {String(v).slice(0, 80)}</span>)}
+                              </div>
+                            ) : (
+                              <p className="text-xs text-amber-600 mt-1">Not matched — this parser will not touch this line.</p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             )}
           </div>
@@ -2973,9 +3196,21 @@ function CustomParsersSection() {
                     {p.childMayDisable && <OptOutButton id={p.id} optedOut={p.optedOut === true} pending={optOutMutation.isPending} onToggle={(optOut) => optOutMutation.mutate({ id: p.id, optOut })} />}
                   </div>
                 ) : (p.tenantId != null || isSuperAdmin) && (
+                <div className="inline-flex items-center gap-1">
+                <Switch
+                  checked={p.isEnabled !== false}
+                  onCheckedChange={(v) => updateMutation.mutate({ id: p.id, data: { isEnabled: v } })}
+                  disabled={updateMutation.isPending && updateMutation.variables?.id === p.id}
+                  aria-label={`${p.isEnabled === false ? "Enable" : "Disable"} parser ${p.name}`}
+                  data-testid={`switch-parser-enabled-${p.id}`}
+                />
+                <Button size="sm" variant="ghost" aria-label={`Edit parser ${p.name}`} onClick={() => startEdit(p)} data-testid={`button-edit-parser-${p.id}`}>
+                  <Edit className="h-4 w-4" />
+                </Button>
                 <Button size="sm" variant="ghost" aria-label={`Delete parser ${p.id}`} onClick={() => { if (confirm(p.tenantId == null ? "Delete this PLATFORM-GLOBAL parser? It runs for every tenant." : "Delete this parser?")) deleteMutation.mutate(p.id); }} disabled={deleteMutation.isPending && deleteMutation.variables === p.id}>
                   <Trash2 className="h-4 w-4 text-red-500" />
                 </Button>
+                </div>
                 )}
               </div>
             ))}

@@ -347,6 +347,7 @@ export interface WorkerEntry {
     protocol?: string;
     port?: number;
     iocs?: string[];
+    source?: string;
   };
   parserUsed?: string;
   effectiveLevel: string;
@@ -451,6 +452,7 @@ export default function({ lines, sourceIp, fastLane, srcTzOffsetMin }: { lines: 
           protocol:      p.protocol,
           port:          p.port,
           iocs:          p.iocs,
+          source:        typeof p.source === "string" && p.source ? p.source.slice(0, 255) : undefined,
         };
         parserUsed = p.parserUsed;
         effectiveCategory = GENERIC_CATS.has(p.category) ? (category || p.category) : p.category;

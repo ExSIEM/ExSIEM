@@ -324,6 +324,33 @@ router.get("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, async
 });
 
 // Create a new custom parser
+/**
+ * "Lines containing ACMEPAY" is how an analyst says which lines a parser is for.
+ * The engine wants a regex, and the save route required one — so a parser that
+ * tested fine on a plain substring could not be saved until its author wrote a
+ * regular expression for the same thing. When only the substring is given, the
+ * regex is that substring, escaped.
+ */
+function withDetectRegex(body: any, isPatch = false): any {
+  if (!body || typeof body !== "object") return body;
+  const rx = typeof body.detectRegex === "string" ? body.detectRegex.trim() : body.detectRegex;
+  const has = typeof body.detectContains === "string" && body.detectContains.trim() !== "";
+  if (rx === "" || rx === undefined || rx === null) {
+    if (has) return { ...body, detectRegex: String(body.detectContains).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&") };
+    if (isPatch) { const { detectRegex: _drop, ...rest } = body; return rest; }
+  }
+  return body;
+}
+/** One readable line from a schema failure, so the form can say what to fix. */
+function parserValidationMessage(issues: readonly { path: PropertyKey[]; message: string }[]): string {
+  const first = issues[0];
+  if (!first) return "Validation failed";
+  const where = first.path.map(String).join(".");
+  if (where === "detectRegex") return "Say which lines this parser is for: fill in \"Lines containing\" or a detection regex.";
+  if (where === "fieldRules") return "Add at least one field to extract.";
+  return `Validation failed — ${where || "request"}: ${first.message}`;
+}
+
 const customParserSchema = z.object({
   name: z.string().min(1).max(200),
   description: z.string().max(2000).optional(),
@@ -373,8 +400,8 @@ router.post("/custom-parsers", isAuthenticated, requireContentDev, enforceTenant
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.claims?.sub;
-    const parsed = customParserSchema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.issues });
+    const parsed = customParserSchema.safeParse(withDetectRegex(req.body));
+    if (!parsed.success) return res.status(400).json({ error: parserValidationMessage(parsed.error.issues), details: parsed.error.issues });
 
     // Validate regex safety (ReDoS + compilation)
     if (!isSafeRegex(parsed.data.detectRegex)) {
@@ -464,8 +491,8 @@ router.patch("/custom-parsers/:id", isAuthenticated, requireContentDev, enforceT
       // An inherited parser the tenant may see is a 403 that says where to change it (phase 2b); anything else the 404 it always was.
       return answerParserNotOwned(res, tenantId, req.params.id);
     }
-    const parsed = partialForPatch(customParserSchema).safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.issues });
+    const parsed = partialForPatch(customParserSchema).safeParse(withDetectRegex(req.body, true));
+    if (!parsed.success) return res.status(400).json({ error: parserValidationMessage(parsed.error.issues), details: parsed.error.issues });
 
     // Validate regex safety AND compilability on update — exactly as create does.
     // isSafeRegex is a lexical shape/ReDoS check that does NOT compile the pattern,

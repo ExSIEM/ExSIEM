@@ -2887,6 +2887,20 @@ export default function LogSearchPage() {
                               parser: {String(selectedLog.rawPayload.parserUsed)}
                             </Badge>
                           )}
+                          {/* From the event to a rule for it: the raw line is handed to the
+                              rule editor, which reads it and offers each value as a condition. */}
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-6 px-2 text-xs"
+                            onClick={() => {
+                              try { sessionStorage.setItem("exsiem.ruleSample", String(selectedLog.rawPayload?.raw ?? "").slice(0, 8000)); } catch { /* storage unavailable: the editor opens with an empty sample box */ }
+                              setLocation("/correlation-rules?sample=1");
+                            }}
+                            data-testid="button-create-rule-from-event"
+                          >
+                            Create a rule from this event
+                          </Button>
                           <Button
                             variant="ghost"
                             size="sm"

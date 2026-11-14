@@ -225,7 +225,11 @@ export function entryFromRawLine(line: string, tenantId: string, now = new Date(
     id: undefined,
     timestamp: now,
     tenantId,
-    source: p?.source || "manual-test",
+    // Shaped like the row ingest stores, so the tester answers what the engine
+    // will: `source` is who sent it (the syslog header's host when the line has
+    // one), and the product the parser read it as rides in rawPayload — where a
+    // positive `source` condition also looks (sourceIdentities).
+    source: p?.hostname || p?.source || "manual-test",
     level: p?.level || "info",
     category: p?.category || "general",
     message: p?.message || line,
@@ -237,7 +241,7 @@ export function entryFromRawLine(line: string, tenantId: string, now = new Date(
     user: p?.user ?? null,
     threatScore: null,
     normalizedPayload,
-    rawPayload: { raw: line },
+    rawPayload: { raw: line, ...(p?.parserUsed ? { parserUsed: p.parserUsed } : {}), ...(p?.source ? { parsedSource: p.source } : {}) },
     parserUsed: p?.parserUsed,
   } as any;
 }

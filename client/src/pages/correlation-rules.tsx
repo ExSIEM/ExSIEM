@@ -42,6 +42,7 @@ import {
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { RuleTesterDialog, type TestableRule } from "@/components/RuleTesterDialog";
+import { RuleSampleStarter } from "@/components/RuleSampleStarter";
 import { RoleGuard } from "@/components/RoleGuard";
 import { formatDateTime, formatNumber, parseDate } from "@/lib/clock";
 
@@ -242,6 +243,18 @@ export default function CorrelationRules() {
       setIsCreateOpen(true);
     }
   }, [initialMitre]);
+
+  // ?sample=1 — "Create a rule from this event" in Log Search: the raw line was
+  // left in sessionStorage (it can be longer than a URL should carry). Open the
+  // editor with it already in the sample box.
+  const [sampleLine, setSampleLine] = useState("");
+  useEffect(() => {
+    if (new URLSearchParams(searchString).get("sample") !== "1") return;
+    let line = "";
+    try { line = sessionStorage.getItem("exsiem.ruleSample") ?? ""; sessionStorage.removeItem("exsiem.ruleSample"); } catch { /* no storage */ }
+    if (line) setSampleLine(line);
+    setIsCreateOpen(true);
+  }, [searchString]);
 
   // Server-side pagination + search. Previously this fetched the bare endpoint,
   // which defaults to 50 rows — so installs with thousands of rules only ever
@@ -1193,6 +1206,17 @@ export default function CorrelationRules() {
                 <div className="space-y-4">
                   {/* Condition builder */}
                   <div className="space-y-2">
+                    {/* A rule usually starts from an event someone is looking at. The
+                        first click replaces the editor's blank starter condition. */}
+                    <RuleSampleStarter
+                      key={sampleLine || "blank"}
+                      initialLine={sampleLine}
+                      onAdd={(c) => setFormData((prev) => {
+                        const cur = prev.ruleLogic?.conditions ?? [];
+                        const kept = cur.filter((x: any) => !(x.field === "message" && (x.operator ?? "contains") === "contains" && !String(x.value ?? "").trim()));
+                        return { ...prev, ruleLogic: { ...prev.ruleLogic, conditions: [...kept, { ...c, _key: nextConditionKey() }] } };
+                      })}
+                    />
                     <div className="flex items-center justify-between">
                       <Label className="text-sm font-medium">Conditions <span className="text-muted-foreground font-normal">(all must match)</span></Label>
                       <Button
