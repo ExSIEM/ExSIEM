@@ -9,7 +9,18 @@
     "untested": 269,
     "accumulatesOnBenign": 24,
     "attackLines": 1788,
+    "attackLinesStored": 1786,
     "benignEvents": 3282,
+    "gateDropped": [
+      {
+        "label": "T1098.005 MFA method registered from an unexpected country",
+        "reason": "low-score:0"
+      },
+      {
+        "label": "T1562.006 GAP — a null route added for a single host. `Indicator Blocking via Null Route` is about blocking SECURITY UPDATE and threat-intel endpoints, and nothing in the record says which addresses those are: that needs a vendor-endpoint reference set this product does not hold. Routing one host to null is also how an attacker is legitimately blocked, so firing on the route alone would be noise",
+        "reason": "low-score:0"
+      }
+    ],
     "disabled": [
       {
         "name": "Credential Theft Followed by Privileged Action",

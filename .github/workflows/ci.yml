@@ -3111,6 +3111,12 @@ jobs:
       # parser saves with "lines containing" alone.
       - name: The rule builder and the parser builder do what they show — tester, save, real ingest, alert
         run: npx tsx tests/builders-work-end-to-end.test.ts
+
+      # The log gate sits in front of the rule engine. Measured 2026-11-14: 406 of
+      # the 1,035 "proven" rules could not fire, because the gate scored every
+      # event that proves them 0 and discarded it. The gate now asks the engine.
+      - name: "The gate keeps what a rule would fire on"
+        run: npx tsx tests/the-gate-keeps-what-a-rule-would-fire-on.test.ts
       # Same harness: logs through the real ingest, the recorder's write, then the
       # real GET /api/logs/suggest — what Log Search drops down as you type a host
       # or a user, ranked, per tenant, seeded from logs stored before it existed.

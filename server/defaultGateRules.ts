@@ -48,6 +48,19 @@ export const DEFAULT_GATE_RULES: SeedGateRule[] = [
       "\\b(?:vpxa|hostd|vpxd|vmauthd|sso|rhttpproxy|dcui)\\b.*\\b(?:authentic|logon|login|logged|logoff|session|signon|sign-on|password|credential|account|permission|privilege|accepted|denied|locked)",
   },
   {
+    name: "VMware — keep host hardening changes and attack records",
+    description:
+      "Always store the VMware/ESXi records the shipped detections read: SSH or the ESXi Shell switched on, lockdown mode changed, the host firewall or syslog changed, a VIB installed, the host's own esx.audit / esx.problem events, a VMSA advisory, and encryption of datastore files. Evaluated before the VMware drop rule.",
+    type: "keep",
+    priority: 12,
+    // Measured 2026-11-14: the drop rule below discarded "SSH access has been
+    // enabled", "lockdown mode disabled" and an encryptor writing .vmdk.args —
+    // the steps of an ESXi ransomware intrusion — because none of them is an
+    // authentication event, which is all the rule above keeps.
+    pattern:
+      `\\b(?:${VMWARE_DAEMONS})\\b.*(?:\\bSSH\\b|ESXi Shell|lockdown|esx\\.(?:audit|problem)\\.|VMSA-\\d|exploit|encrypt|ransom|\\.args\\b|firewall|\\bvib\\b|esxcli|syslog)`,
+  },
+  {
     name: "VMware — drop operational noise",
     description:
       "Drop high-volume VMware operational logs (vMotion, task/DVPort/heartbeat/perf chatter) that carry no security value. Authentication is kept by the higher-priority rule above. Disable this to ingest all VMware logs.",

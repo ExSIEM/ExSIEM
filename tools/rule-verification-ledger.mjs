@@ -191,7 +191,50 @@ export async function buildLedger() {
       rawPayload: { raw }, timestamp: new Date(),
     };
   };
-  const attack = SCENARIOS.map((s) => ({ label: `${s.technique} ${s.desc}`, ev: mkEvent(s.line) }));
+  // ── An attack line proves a rule only on the row ingest STORES ─────────────
+  // Until 2026-11-14 the attack events were parser output, as the benign ones
+  // still are. That measured the matcher and skipped the log gate, which sits
+  // in front of it and discards what it scores as noise: 1,065 of the 1,788
+  // attack lines here were scored 0, and 406 of the 1,035 PROVEN rules had no
+  // proving event that survived. A rule was "proven" that could not fire.
+  //
+  // So each attack line now goes through the real gate first — tenant gate
+  // rules, noise patterns, score, and the gate's own question to the engine —
+  // and is then evaluated in the shape the syslog path stores: `source` is the
+  // sender (the record's hostname), the product name survives only as
+  // rawPayload.parsedSource / parserUsed, and the fields are the ones the gate
+  // returned. A line the gate drops proves nothing, and is listed.
+  //
+  // The benign corpus is deliberately NOT gated: NOISY must be judged against
+  // every benign event that could be stored, not only today's survivors.
+  const G = await import("../server/logGate.ts");
+  const { seedDefaultGateRules } = await import("../server/defaultGateRules.ts");
+  await seedDefaultGateRules();
+  G.invalidateTenantRuleCache(TENANT);
+  const attack = [];
+  const gateDropped = [];
+  let n = 0;
+  for (const s of SCENARIOS) {
+    const label = `${s.technique} ${s.desc}`;
+    const p = parseLogLine(s.line) ?? {};
+    // One sender per line: the duplicate window and the per-source rate limit
+    // are about one host repeating itself, which a corpus read in a loop is not.
+    const g = await G.gateLog(s.line, `ledger-host-${++n}`, "info", "syslog", TENANT);
+    if (g.action !== "store") { gateDropped.push({ label, reason: String(g.reason).replace(/:[0-9a-f-]{36}$/, "") }); continue; }
+    const pf = g.parsedFields ?? {};
+    let normalizedPayload = g.normalizedPayload;
+    if (!normalizedPayload) { try { normalizedPayload = normalizeParsedLine(p, undefined, s.line); } catch { normalizedPayload = undefined; } }
+    const rawPayload = { raw: s.line };
+    if (g.parserUsed) rawPayload.parserUsed = g.parserUsed;
+    if (pf.source) rawPayload.parsedSource = pf.source;
+    attack.push({ label, ev: {
+      normalizedPayload, tenantId: TENANT, source: pf.hostname ?? "ledger-host",
+      level: g.level ?? "info", category: g.category ?? "general", message: g.message ?? "",
+      sourceIp: pf.sourceIp, destinationIp: pf.destinationIp, user: pf.user, action: pf.action,
+      protocol: pf.protocol, hostname: pf.hostname, port: pf.port, application: pf.application,
+      rawPayload, timestamp: new Date(),
+    } });
+  }
   const benign = [];
   for (const t of BENIGN_TEMPLATES) {
     // Three expansions: the templates vary user/ip/port and a rule can key on any.
@@ -249,8 +292,8 @@ export async function buildLedger() {
       // Which KIND of proof this rule has. Blurring these would let a threshold
       // rule claim an alert was observed when only its pattern was.
       proof: status !== "PROVEN" ? null
-        : isThreshold ? "pattern matched a real attack line (threshold window not simulated)"
-        : "single event raised the alert",
+        : isThreshold ? "pattern matched a real attack line as ingest stores it (threshold window not simulated)"
+        : "a single stored event matched — the line passed the log gate and the rule fired on the row",
       threshold: r.threshold ?? 1,
       accumulatesOnBenign,
       attackEvidence: attackHits.slice(0, 4),
@@ -298,7 +341,10 @@ export async function buildLedger() {
     proven: count("PROVEN"), noisy: count("NOISY"), policy: count("POLICY"),
     dead: count("DEAD"), untested: count("UNTESTED"),
     accumulatesOnBenign: rows.filter((r) => r.accumulatesOnBenign).length,
-    attackLines: attack.length, benignEvents: benign.length,
+    attackLines: SCENARIOS.length, attackLinesStored: attack.length, benignEvents: benign.length,
+    // Attack lines the log gate discards. Each is either a deliberate GAP line
+    // (nothing should fire) or a detection the gate is hiding — read the list.
+    gateDropped,
     disabled,
   };
 
@@ -362,7 +408,8 @@ async function main() {
   console.log("  Rule verification ledger — what has actually been tested");
   console.log("═══════════════════════════════════════════════════════════════");
   console.log(`  ${summary.rules} rules, measured against ${summary.attackLines} real attack lines`);
-  console.log(`  and ${summary.benignEvents} benign events.`);
+  console.log(`  — each sent through the log gate and evaluated as the row ingest stores`);
+  console.log(`  (${summary.attackLinesStored} stored, ${summary.gateDropped.length} dropped by the gate) — and ${summary.benignEvents} benign events.`);
   console.log("───────────────────────────────────────────────────────────────");
   console.log(`  PROVEN    ${String(summary.proven).padStart(5)}  ${pct(summary.proven).padStart(6)}  a real attack line fires it, no clean traffic does`);
   console.log(`  POLICY    ${String(summary.policy).padStart(5)}  ${pct(summary.policy).padStart(6)}  fires only on traffic where alerting is a choice`);
@@ -372,6 +419,11 @@ async function main() {
   console.log(`            ${String(summary.untestedButProducerGated).padStart(5)}          …of those are fired by a producer gate (server-built events no raw line can carry)`);
   console.log(`            ${String(summary.unexamined).padStart(5)}  ${pct(summary.unexamined).padStart(6)}  truly unexamined`);
   console.log("───────────────────────────────────────────────────────────────");
+  if (summary.gateDropped.length) {
+    console.log(`  DROPPED BY THE LOG GATE: ${summary.gateDropped.length} attack line(s) never reach a rule.`);
+    for (const d of summary.gateDropped) console.log(`     [${d.reason}] ${d.label.slice(0, 110)}`);
+    console.log("─────────────────────────────────────────────────────────────────────");
+  }
   const disabled = summary.disabled ?? [];
   if (disabled.length) {
     const crit = disabled.filter((r) => r.output_severity === "critical").length;

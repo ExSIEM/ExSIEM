@@ -667,6 +667,7 @@ Set in `/etc/exsiem/.env` (or the systemd `Environment=` overrides):
 |---|---|---|
 | `LOG_GATE_ENABLED` | `true` | Master switch — `false` bypasses the gate and persists every parsed event. |
 | `LOG_GATE_MIN_SCORE` | `1` | Drop events whose security-relevance score is below this. Auth events, error-level events, and known security categories all score ≥ 2. |
+| `LOG_GATE_KEEP_RULE_MATCHES` | on | An event an enabled detection rule of the tenant matches is stored whatever its score. `off` returns to score-only gating (see `docs/CONFIGURATION.md`, *Log gate and the detection rules*). |
 | `SYSLOG_FAST_LANE` | `false` | Merges all source-IP buffers into one parse call per drain and bypasses scoring + dedup. Gets ~10× the EPS at the cost of losing the noise filter and per-tenant gate rules. |
 
 ### Per-tenant cap (`TENANT_EPS_LIMIT`)

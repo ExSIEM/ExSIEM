@@ -37,6 +37,48 @@ const DEDUP_TTL_MS     = parseInt(process.env.LOG_GATE_DEDUP_TTL ?? '60', 10) * 
 const DEDUP_MAX        = 10_000;
 const DEDUP_HIGH_SCORE = 6;
 
+// ── A rule that wants the event outranks the score ───────────────────────────
+// The score is a heuristic for "does this look like security": level, category
+// and a list of patterns. The shipped detection rules are the PRECISE statement
+// of what is wanted, and the two had drifted apart — measured on 2026-11-14,
+// 406 of the 1,035 rules proven against parser output could never fire on a live
+// deployment, because every event that proves them was scored 0 and discarded
+// here before the engine saw it (`certutil -urlcache` from Sysmon, a CloudTrail
+// PutBucketAcl, an Azure role assignment). So before a score-based drop the gate
+// asks the engine whether an enabled rule of this tenant matches the event; if
+// one does, the event is stored. A rule can only KEEP an event, never drop one.
+// The engine installs the probe when it loads (server/realtimePipeline.ts);
+// until then, and with LOG_GATE_KEEP_RULE_MATCHES=off, the score decides alone.
+const KEEP_RULE_MATCHES = process.env.LOG_GATE_KEEP_RULE_MATCHES !== 'off';
+/** 0 = no enabled rule matches; 1 = a single-event rule does; 2 = a rule that counts events does. */
+export type RuleInterest = 0 | 1 | 2;
+export interface GateRuleEvent {
+  tenantId: string; source: string; level: string; category: string; message: string;
+  sourceIp?: string; destinationIp?: string; user?: string; action?: string;
+  application?: string; hostname?: string; protocol?: string; port?: number;
+  rawPayload: Record<string, unknown>;
+}
+let ruleInterestProbe: ((ev: GateRuleEvent) => RuleInterest) | null = null;
+export function setRuleInterestProbe(fn: ((ev: GateRuleEvent) => RuleInterest) | null): void { ruleInterestProbe = fn; }
+/** The event as ingest will store it — what a rule is evaluated against. */
+function ruleInterest(
+  tenantId: string | undefined, source: string, level: string, category: string, message: string,
+  raw: string, pf: Record<string, any> | undefined, parserUsed: string | undefined,
+): RuleInterest {
+  if (!KEEP_RULE_MATCHES || !ruleInterestProbe || !tenantId) return 0;
+  try {
+    const rawPayload: Record<string, unknown> = { raw };
+    if (parserUsed) rawPayload.parserUsed = parserUsed;
+    if (pf?.source && pf.source !== source) rawPayload.parsedSource = pf.source;
+    return ruleInterestProbe({
+      tenantId, source, level, category, message,
+      sourceIp: pf?.sourceIp, destinationIp: pf?.destinationIp, user: pf?.user, action: pf?.action,
+      application: pf?.application, hostname: pf?.hostname, protocol: pf?.protocol, port: pf?.port,
+      rawPayload,
+    });
+  } catch { return 0; }   // a probe failure must never cost the gate its verdict
+}
+
 // ── Result type ───────────────────────────────────────────────────────────────
 
 export interface GateResult {
@@ -78,12 +120,16 @@ export interface GateResult {
 }
 
 /** An opened dedup window: the key and the instant it was opened. */
-export interface DedupReservation { key: string; at: number }
+export interface DedupReservation { key: string; at: number; also?: string }
 
 // ── Layer 1: Built-in noise patterns ─────────────────────────────────────────
 
 const NOISE_PATTERNS: RegExp[] = [
-  /(?:GET|HEAD)\s+\/(?:health(?:z|check)?|ping|ready(?:z)?|live(?:ness)?|startup|status)(?:[/?][^\s]*)?\s+HTTP\/\d/i,
+  // A probe URL is noise only while it LOOKS like a probe: the path and a plain
+  // query. `GET /ping?host=127.0.0.1;whoami` is a command injection aimed at a
+  // path nobody reads the logs for, and with `[^\s]*` here it was discarded
+  // before anything parsed it.
+  /(?:GET|HEAD)\s+\/(?:health(?:z|check)?|ping|ready(?:z)?|live(?:ness)?|startup|status)(?:[/?][\w.=&-]*)?\s+HTTP\/\d/i,
   // First group uses [^\]]* (not .*) so the two greedy stars can't overlap: the old
   // `\[.*\].*synchronized` shape is O(n²) backtracking on a hostile line like
   // `ntp[` + `a]`×N with no trailing "synchronized" (~10s event-loop stall per line).
@@ -351,7 +397,10 @@ export function gateLogSync(
 
   if (entry.parsedOk) {
     // Layer 3: score already computed by worker
-    if (entry.score < MIN_SCORE) {
+    // Asked only when a score-based drop or a duplicate drop is on the table.
+    let interest: RuleInterest | undefined;
+    const wanted = (): RuleInterest => interest ??= ruleInterest(tenantId, entry.source, entry.effectiveLevel, entry.effectiveCategory, entry.parsedMessage, String(entry.raw), entry.parsedFields, entry.parserUsed);
+    if (entry.score < MIN_SCORE && wanted() === 0) {
       gateStats.droppedLowScore++;
       return { action: 'drop', reason: `low-score:${entry.score}`, level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, parserUsed: entry.parserUsed, isDuplicate: false };
     }
@@ -361,9 +410,15 @@ export function gateLogSync(
     // event within the TTL window). The main gateLog() path already does this;
     // this precomputed worker fast-path was dropping the arg, reintroducing the
     // cross-tenant data-loss / detection-evasion the key design guards against.
-    const dupKey = dedupKeyFor(entry.parsedMessage, entry.score, tenantId, entry.source,
+    let dupKey = dedupKeyFor(entry.parsedMessage, entry.score, tenantId, entry.source,
       countsTowardDetection(entry.effectiveCategory, entry.parsedFields?.action) ? `\0${String(entry.raw).substring(0, 4000)}` : undefined);
-    if (dupKey !== undefined && isWithinDedupWindow(dupKey)) {
+    // The window is keyed on the PARSED text, and two different events can share
+    // it (every Sysmon process creation reads "Process Create"). When a rule wants
+    // this event, "the same" means the same record: one rule-matched event must
+    // not be discarded as a repeat of a different one.
+    const recordKey = () => dedupKeyFor(entry.parsedMessage, entry.score, tenantId, entry.source, `\0${String(entry.raw).substring(0, 4000)}`);
+    if (dupKey !== undefined && isWithinDedupWindow(dupKey) && wanted() === 1) dupKey = recordKey();
+    if (dupKey !== undefined && isWithinDedupWindow(dupKey) && wanted() !== 2) {
       gateStats.droppedDuplicate++;
       return { action: 'drop', reason: 'duplicate', level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, parserUsed: entry.parserUsed, isDuplicate: true };
     }
@@ -375,16 +430,17 @@ export function gateLogSync(
       gateStats.droppedRateLimit++;
       return { action: 'drop', reason: `rate-blocked:${rateResult.currentEps}eps`, level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, isDuplicate: false };
     }
-    if (entry.score < rateResult.minScore) {
+    if (entry.score < rateResult.minScore && wanted() === 0) {
       gateStats.droppedRateLimit++;
       return { action: 'drop', reason: `rate-tighten:score=${entry.score}<${rateResult.minScore}`, level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, isDuplicate: false };
     }
 
     gateStats.stored++;
+    if (interest) gateStats.keptByRule++;
     // The window opens only now, on the store verdict — a rate drop above no
     // longer leaves a window behind for an event nobody kept (ING-01).
-    const dedupReservation = dupKey !== undefined ? openDedupWindow(dupKey) : undefined;
-    return { action: 'store', reason: `parsed:score=${entry.score}`, level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, parserUsed: entry.parserUsed, isDuplicate: false, dedupReservation };
+    const dedupReservation = dupKey !== undefined ? openDedupWindow(dupKey, recordKey()) : undefined;
+    return { action: 'store', reason: interest ? `rule-match:score=${entry.score}` : `parsed:score=${entry.score}`, level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, parserUsed: entry.parserUsed, isDuplicate: false, dedupReservation };
   }
 
   // Unknown format — store optimistically (AI would normally classify but can't block sync path)
@@ -480,7 +536,10 @@ function isWithinDedupWindow(key: string, now = Date.now()): boolean {
  * no await between the window check and this call, so two identical lines in
  * one batch still collapse to one.
  */
-function openDedupWindow(key: string): DedupReservation {
+function openDedupWindow(key: string, also?: string): DedupReservation {
+  // `also` is the record's own key, opened beside a parsed-text key so that a
+  // later rule-matched event sharing the parsed text can be told apart from a
+  // repeat of THIS record (see the duplicate check in gateLog / gateLogSync).
   const now = Date.now();
   if (dedupLru.size >= DEDUP_MAX) {
     const cutoff = now - DEDUP_TTL_MS;
@@ -494,6 +553,7 @@ function openDedupWindow(key: string): DedupReservation {
   // Delete-then-set keeps Map insertion order = recency for the eviction walk.
   dedupLru.delete(key);
   dedupLru.set(key, now);
+  if (also !== undefined && also !== key) { dedupLru.delete(also); dedupLru.set(also, now); return { key, at: now, also }; }
   return { key, at: now };
 }
 
@@ -506,6 +566,7 @@ function openDedupWindow(key: string): DedupReservation {
 export function releaseDedupReservation(r: DedupReservation | undefined): void {
   if (!r) return;
   if (dedupLru.get(r.key) === r.at) dedupLru.delete(r.key);
+  if (r.also !== undefined && dedupLru.get(r.also) === r.at) dedupLru.delete(r.also);
 }
 
 /** Test seam: forget every dedup window. */
@@ -936,6 +997,8 @@ export interface GateStatsSnapshot {
   droppedNoise: number;
   droppedTenantRule: number;
   droppedLowScore: number;
+  /** Stored because an enabled detection rule matches, where the score alone would have dropped it. */
+  keptByRule: number;
   droppedDuplicate: number;
   droppedRateLimit: number;
   droppedAI: number;
@@ -947,7 +1010,7 @@ export interface GateStatsSnapshot {
 
 const gateStats: GateStatsSnapshot = {
   total: 0, stored: 0, droppedNoise: 0, droppedTenantRule: 0,
-  droppedLowScore: 0, droppedDuplicate: 0, droppedRateLimit: 0,
+  keptByRule: 0, droppedLowScore: 0, droppedDuplicate: 0, droppedRateLimit: 0,
   droppedAI: 0, aiClassified: 0, aiPromoted: 0, aiEnriched: 0,
   startedAt: new Date().toISOString(),
 };
@@ -1122,7 +1185,9 @@ export async function gateLog(
     // heuristic; the operator chose the file, so every line in it is wanted
     // unless an EXPLICIT policy above (noise pattern, tenant rule) says otherwise.
     const curated = opts?.curated === true;
-    if (score < MIN_SCORE && !curated) {
+    let interest: RuleInterest | undefined;
+    const wanted = (): RuleInterest => interest ??= ruleInterest(tenantId, source, effectiveLevel, effectiveCategory, parsed!.message, text, parsedFields, parsed!.parserUsed);
+    if (score < MIN_SCORE && !curated && wanted() === 0) {
       gateStats.droppedLowScore++;
       return {
         action: 'drop', reason: `low-score:${score}`,
@@ -1134,9 +1199,12 @@ export async function gateLog(
     // ── Deduplication ────────────────────────────────────────────────────
     // Checked here; the window is OPENED only on the store verdict below and
     // handed to the caller, who releases it if persistence refuses (ING-01).
-    const dupKey = dedupKeyFor(parsed.message, score, tenantId, source,
+    let dupKey = dedupKeyFor(parsed.message, score, tenantId, source,
       opts?.counted || countsTowardDetection(effectiveCategory, parsed.action) ? `${opts?.identity ?? ""}\0${text.substring(0, 4000)}` : undefined);
-    if (dupKey !== undefined && isWithinDedupWindow(dupKey)) {
+    // A rule-matched event is a repeat only of the same RECORD (see gateLogSync).
+    const recordKey = () => dedupKeyFor(parsed!.message, score, tenantId, source, `${opts?.identity ?? ""}\0${text.substring(0, 4000)}`);
+    if (dupKey !== undefined && isWithinDedupWindow(dupKey) && wanted() === 1) dupKey = recordKey();
+    if (dupKey !== undefined && isWithinDedupWindow(dupKey) && wanted() !== 2) {
       gateStats.droppedDuplicate++;
       return {
         action: 'drop', reason: 'duplicate',
@@ -1155,15 +1223,16 @@ export async function gateLog(
     // file is still a runaway source. `rate-tighten` is score-based, so it would
     // silently reinstate the exemption's opposite the moment a backfill or a
     // rotation recovery bursts; curated input skips it.
-    if (score < rateResult.minScore && !curated) {
+    if (score < rateResult.minScore && !curated && wanted() === 0) {
       gateStats.droppedRateLimit++;
       return { action: 'drop', reason: `rate-tighten:${rateResult.verdict}:score=${score}<${rateResult.minScore}`, level: effectiveLevel, category: effectiveCategory, message: parsed.message, parsedFields, isDuplicate: false };
     }
 
     gateStats.stored++;
-    const dedupReservation = dupKey !== undefined ? openDedupWindow(dupKey) : undefined;
+    if (interest) gateStats.keptByRule++;
+    const dedupReservation = dupKey !== undefined ? openDedupWindow(dupKey, recordKey()) : undefined;
     return {
-      action: 'store', reason: curated && score < MIN_SCORE ? `curated:score=${score}` : `parsed:score=${score}`,
+      action: 'store', reason: interest ? `rule-match:score=${score}` : curated && score < MIN_SCORE ? `curated:score=${score}` : `parsed:score=${score}`,
       level: effectiveLevel, category: effectiveCategory, message: parsed.message,
       parsedFields, parserUsed: parsed.parserUsed, isDuplicate: false, dedupReservation,
       // Built only for stored rows (drops never pay for it). Reuses the parser's

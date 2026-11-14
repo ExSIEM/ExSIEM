@@ -24,6 +24,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { batchLogWriter, type BatchLogEntry, type LogPriority } from "./batchLogWriter";
+import { setRuleInterestProbe, type GateRuleEvent, type RuleInterest } from "./logGate";
 import { ECS_DOTTED_FIELD_FAMILIES, NON_SCALAR_CATALOG_FIELDS } from "./dataFieldCatalog";
 import { resolveExNormField } from "@shared/exnorm";
 import { aiAnalysisSampler } from "./aiAnalysisSampler";
@@ -328,13 +329,36 @@ function getBatchRuleCandidates(log: BatchLogEntry, lc: Record<string, string>):
   }
   const haystack = _prefilterVals.join("\n");
   const set = new Set<CompiledRule>();
-  rulePrefilter.collect(haystack, set);
+  rulePrefilter.collect(haystack, set, log.tenantId || "");
   // Only THIS tenant's always-evaluate rules: cross-tenant ones are rejected
   // by rule.match()'s strict tenant equality anyway, so adding them was pure
   // per-event cost that scaled with tenant count (B36 audit O-01).
   for (const r of rulesAlwaysEvaluateByTenant.get(log.tenantId || "") ?? []) set.add(r);
   return set;
 }
+
+/**
+ * Does an enabled rule of this event's tenant match it? Asked by the log gate
+ * before a score-based drop (see setRuleInterestProbe in logGate.ts), so the
+ * rules and the gate cannot disagree about what is worth keeping. Same
+ * candidates and the same compiled matchers as detection itself. A rule that
+ * counts events (threshold > 1) answers 2: each of its events is needed, so the
+ * gate does not fold repeats of it into one either.
+ */
+export function ruleInterestIn(ev: GateRuleEvent): RuleInterest {
+  if (compiledRules.length === 0) return 0;
+  const log = ev as unknown as BatchLogEntry;
+  const lc = buildLowerCache(log);
+  let best: RuleInterest = 0;
+  for (const rule of getBatchRuleCandidates(log, lc)) {
+    if (!rule.enabled || !ruleAppliesTo(rule, ev.tenantId)) continue;
+    if (!(rule.match ? rule.match(log, lc) : evaluateRule(log, rule))) continue;
+    if (rule.threshold !== 1) return 2;
+    best = 1;
+  }
+  return best;
+}
+setRuleInterestProbe(ruleInterestIn);
 
 /** Test/diagnostic hook: candidate rule ids for a log (for the shadow-audit
  *  harness that proves prefilter == full-scan over the seeded rule set). */
@@ -1648,7 +1672,13 @@ async function refreshCorrelationRules(): Promise<void> {
       // candidate when any member is found. Rules with no sound set (negation-
       // only, `in`, numeric, literals on uncovered fields) always evaluate.
       const set = extractRequiredSet(r.conditions, PREFILTER_COVERED_FIELDS);
-      if (set) for (const lit of set) nextPrefilter.add(lit, r);
+      // Partitioned by the tenants the rule applies to (its own, and each child a
+      // propagated rule reaches) — the same set ruleAppliesTo accepts — so an
+      // event is offered its own tenant's rules and no other's.
+      if (set) for (const lit of set) {
+        nextPrefilter.add(lit, r, r.tenantId || "");
+        if (r.childTenants) for (const child of r.childTenants) nextPrefilter.add(lit, r, child);
+      }
       else nextAlways.push(r);
     }
     nextPrefilter.build();

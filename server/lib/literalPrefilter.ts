@@ -44,19 +44,25 @@ interface ACNode {
 
 export class LiteralPrefilter<T> {
   private patterns: string[] = [];
-  private items: T[][] = [];       // items keyed by pattern index (many rules can share a literal)
+  // Items keyed by pattern index, then by PARTITION (many rules share a literal).
+  // The rule engine partitions by tenant: every tenant holds its own copy of the
+  // shipped rules, so an unpartitioned bucket handed each event the matching
+  // rules of EVERY tenant — measured 2026-11-14 with 112 tenants loaded: 5,700
+  // candidates and 2.1 ms per event, against 79 and 0.04 ms for one tenant — all
+  // but one tenant's share of them then rejected by the tenant check.
+  private items: Map<string, T[]>[] = [];
   private patIndex = new Map<string, number>();
   private nodes: ACNode[] = [{ next: new Map(), fail: 0, outputs: [] }];
   private built = false;
 
-  /** Register `item` under a required `literal` (case-insensitive). */
-  add(literal: string, item: T): void {
+  /** Register `item` under a required `literal` (case-insensitive), in `partition`. */
+  add(literal: string, item: T, partition = ""): void {
     const lit = literal.toLowerCase();
     let pi = this.patIndex.get(lit);
     if (pi === undefined) {
       pi = this.patterns.length;
       this.patterns.push(lit);
-      this.items.push([]);
+      this.items.push(new Map());
       this.patIndex.set(lit, pi);
       // Insert into the trie.
       let node = 0;
@@ -72,7 +78,9 @@ export class LiteralPrefilter<T> {
       }
       this.nodes[node].outputs.push(pi);
     }
-    this.items[pi].push(item);
+    const parts = this.items[pi];
+    const arr = parts.get(partition);
+    if (arr) arr.push(item); else parts.set(partition, [item]);
   }
 
   /** Build failure links. Call once after all add()s. */
@@ -103,8 +111,9 @@ export class LiteralPrefilter<T> {
   }
 
   /** Add every item whose literal occurs in `text` (assumed already lowercased)
-   *  to `into`. One linear pass over the text. */
-  collect(text: string, into: Set<T>): void {
+   *  to `into` — only those registered in `partition` when one is given. One
+   *  linear pass over the text. */
+  collect(text: string, into: Set<T>, partition?: string): void {
     if (!this.built) throw new Error("LiteralPrefilter.collect() before build()");
     let node = 0;
     for (let i = 0; i < text.length; i++) {
@@ -114,8 +123,14 @@ export class LiteralPrefilter<T> {
       node = nxt !== undefined ? nxt : 0;
       const outs = this.nodes[node].outputs;
       for (let k = 0; k < outs.length; k++) {
-        const bucket = this.items[outs[k]];
-        for (let b = 0; b < bucket.length; b++) into.add(bucket[b]);
+        const parts = this.items[outs[k]];
+        if (partition !== undefined) {
+          const bucket = parts.get(partition);
+          if (bucket) for (let b = 0; b < bucket.length; b++) into.add(bucket[b]);
+        } else {
+          // No partition asked for: every partition's items (the pre-partition behaviour).
+          for (const bucket of parts.values()) for (let b = 0; b < bucket.length; b++) into.add(bucket[b]);
+        }
       }
     }
   }

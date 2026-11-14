@@ -2197,7 +2197,11 @@ reconnect if the SIEM restarts mid-soak, and a clean summary on `SIGINT`/`SIGTER
 
 Expect the stored event count to be **lower than the sent count** — that is the
 log gate doing its job (dedup, noise filtering, per-source rate limits), not
-lost data. Two things the gate never collapses or discards for being terse:
+lost data. The gate never discards an event **an enabled detection rule
+matches**: before a low-score drop it asks the rule engine, so a rule and the
+gate cannot disagree about what is worth keeping (`LOG_GATE_KEEP_RULE_MATCHES`,
+on by default — a broad rule therefore stores more; see
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md)). Two more things the gate never collapses or discards for being terse:
 **failed sign-ins and lockouts** are deduplicated by the record itself, not by
 its text, so five failed logins for one account are five stored events (a
 sender's retry of the same record is still one); and a **structured record is

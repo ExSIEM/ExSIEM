@@ -477,6 +477,34 @@ of this table listed `SLACK_WEBHOOK_URL`, `DISCORD_WEBHOOK_URL`,
 
 ---
 
+## Log gate and the detection rules
+
+The log gate decides what is stored: built-in noise patterns, a tenant's own
+keep/drop rules (Settings → Log Gating), a security-relevance score, a
+duplicate window and per-source rate limits. The score is a heuristic. The
+detection rules are the exact statement of what is wanted — so before the gate
+drops an event for its score, it asks the rule engine whether an **enabled rule
+of that tenant matches it**, and stores it if one does (the stored reason reads
+`rule-match:…`, and the gate's statistics count it as `keptByRule`).
+
+| Variable | Default | Description |
+|---|---|---|
+| `LOG_GATE_MIN_SCORE` | `1` | Events whose security-relevance score is below this are dropped, unless a rule matches them (next row). Sign-in events, error-level events and the security categories all score 2 or more. |
+| `LOG_GATE_KEEP_RULE_MATCHES` | on | `off` returns to score-only gating: an event a rule matches is dropped whenever its score is below `LOG_GATE_MIN_SCORE`, and the rule cannot fire on it. Leave it on unless a broad rule of your own is keeping far more than you want stored — and then narrow or disable that rule instead. |
+
+What follows from it:
+
+- Writing or enabling a rule can **increase what is stored**. A rule on
+  `message contains "cron"` keeps every cron line. Check the kept-by-rule
+  count after adding a broad rule.
+- A rule can only keep an event. Noise patterns, a tenant **drop** rule and the
+  hard per-source EPS block still apply to events a rule matches.
+- Two different events a rule matches are never folded into one because their
+  parsed text is the same; the identical record sent twice still is. A rule
+  that **counts** events (threshold above 1) receives every one of them.
+
+---
+
 ## Correlation Rule Regex Safety
 
 Rule conditions using `regex` / `not_regex` are compiled through two gates before
