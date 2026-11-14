@@ -1157,10 +1157,11 @@ Gate rules filter/drop logs before they hit the database — used to reduce nois
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/gate-rules` | List log gate rules |
-| `POST` | `/api/gate-rules` | Create gate rule `{"name","conditions","action":"drop\|tag\|escalate"}` |
+| `POST` | `/api/gate-rules` | Create gate rule `{"name","type":"keep\|drop","pattern","source"?,"category"?,"priority"?}` — `pattern`, `source` and `category` are regular expressions; lower `priority` is checked first |
 | `GET` | `/api/gate-rules/:id` | Get gate rule |
-| `PATCH` | `/api/gate-rules/:id` | Update gate rule |
+| `PUT` | `/api/gate-rules/:id` | Update gate rule (any of the create fields, or `{"isEnabled":false}`) |
 | `DELETE` | `/api/gate-rules/:id` | Delete gate rule |
+| `GET` | `/api/gate-verdicts` | What the log gate did, by source: stored, kept because a detection rule matches, dropped by reason, with the last dropped lines of each. Admin; the caller's own tenant only |
 | `GET` | `/api/system/gate-stats` | Gate rule match statistics |
 
 #### Custom Log Parsers (`/api/custom-parsers/...`)

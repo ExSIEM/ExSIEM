@@ -22,7 +22,7 @@ import {
   credentialMonitoringDomains, credentialBreaches, alerts,
   partialForPatch,
 } from "@shared/schema";
-import { eq, and, or, isNull, desc, sql, inArray } from "drizzle-orm";
+import { eq, and, or, isNull, desc, sql } from "drizzle-orm";
 import { scanDomainNow } from "../darkWebMonitor";
 import { storage } from "../storage";
 import os from "os";
@@ -40,6 +40,8 @@ import { answerParserNotOwned, inheritedParserFor, inheritedParserRowsFor, ownPa
 import { PARSER_CONTENT, clearOptOutsOfContent } from "../inheritedContent";
 import { optOutHandlersFor } from "../inheritedOptOut";
 import { generateCustomParser } from "../customParserGenerator";
+import { getGateVerdicts } from "../gateVerdicts";
+import { getGateStats } from "../logGate";
 import { DETECTORS, BLADE_CONFIG } from "../uebaEngine";
 import { runCausalityAnalysis, analyzeOffense } from "../causalityEngine";
 import { executeExQL, EXQL_SYNTAX_HELP, structuredExQLPreflight } from "../exqlEngine";
@@ -592,6 +594,24 @@ router.post("/custom-parsers/:id/opt-out", isAuthenticated, requireContentDev, e
 router.delete("/custom-parsers/:id/opt-out", isAuthenticated, requireContentDev, enforceTenantIsolation, asyncHandler(async (req: Request, res: Response) => parserOptOut.optIn(req, res)));
 // eslint-disable-next-line @typescript-eslint/no-misused-promises
 router.get("/custom-parsers/:id/opt-outs", isAuthenticated, enforceTenantIsolation, asyncHandler(async (req: Request, res: Response) => parserOptOut.optOuts(req, res)));
+
+// ── What the log gate did, by source ─────────────────────────────────────────
+// "Where did this source's logs go?" — stored, kept because a detection rule
+// matches, or dropped and for which reason, with the last few dropped lines of
+// each. The samples are the tenant's own raw logs, so this is tenant-scoped for
+// every role: nobody reads another tenant's lines here, a superadmin included.
+// In a cluster each worker answers from its own slice (as parser health does).
+router.get("/gate-verdicts", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, (req: Request, res: Response) => {
+  const tenantId = requestTenantId(req);
+  if (!tenantId) return res.status(403).json({ error: "No tenant on this session" });
+  const v = getGateVerdicts(tenantId, 200);
+  const g = getGateStats() as any;
+  res.json({
+    ...v,
+    // Settings the verdicts depend on, so the page can explain them truthfully.
+    gate: { enabled: g.gateEnabled !== false, minScore: g.minScore, keepsRuleMatches: process.env.LOG_GATE_KEEP_RULE_MATCHES !== "off" },
+  });
+});
 
 // Live test a parser against sample log lines (does NOT save)
 // requireContentDev: testParser compiles + runs the supplied regex SYNCHRONOUSLY

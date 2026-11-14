@@ -200,6 +200,54 @@ async function main() {
     const opened = await page.waitForSelector(tid("textarea-rule-sample"), { timeout: 20_000 }).then(() => true).catch(() => false);
     ok(opened && /\/correlation-rules/.test(page.url()), "\"Create a live rule\" opens the live editor, not another draft");
 
+    // ── Stored & Dropped ──────────────────────────────────────────────────
+    // A line the gate drops shows up under its source with the line itself; a
+    // keep rule made from it stores the next one.
+    console.log("\n=== stored & dropped ===");
+    {
+      const me: any = await fetch(`${BASE}/api/auth/user`, { headers: { cookie } }).then((r) => r.json());
+      const pg = (await import("pg")).default;
+      const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
+      const { hashApiKey } = await import("../server/apiKeyService");
+      const apiKey = `exs_${crypto.randomBytes(16).toString("hex")}`;
+      await pool.query(`INSERT INTO api_keys (tenant_id, user_id, name, key_hash, key_prefix, scopes, is_active) VALUES ($1,$2,'gate-ui',$3,$4,ARRAY['write:logs'],true)`,
+        [me.tenantId, me.id, await hashApiKey(apiKey), apiKey.slice(0, 12)]);
+      const send = (message: string) => fetch(`${BASE}/api/logs/ingest`, { method: "POST", headers: { "content-type": "application/json", "x-api-key": apiKey }, body: JSON.stringify({ message }) }).then((r) => r.status);
+      const stored = async (needle: string) => Number((await pool.query(`SELECT count(*)::int n FROM security_logs WHERE tenant_id=$1 AND message LIKE $2`, [me.tenantId, `%${needle}%`])).rows[0].n);
+      const dull = (n: number) => `Jul  2 10:00:0${n} appsrv01 doorctl[311]: reader B2-East heartbeat sequence ${4100 + n} nominal`;
+      ok((await send(dull(1))) < 300 && (await send(dull(2))) < 300, "two routine lines sent through HTTP ingest");
+      await sleep(1500);
+      ok((await stored("doorctl")) === 0, "control: the gate stores neither");
+
+      await page.goto(`${BASE}/log-sources`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+      await page.waitForSelector(tid("tab-gate"), { timeout: 40_000 });
+      await page.click(tid("tab-gate"));
+      await page.waitForSelector(tid("table-gate-verdicts"), { timeout: 20_000 });
+      ok(Number((await text(page, tid("text-gate-dropped"))).replace(/[^0-9(]/g, "").split("(")[0]) >= 2, `the tab counts what was dropped  ["${(await text(page, tid("text-gate-dropped"))).replace(/\s+/g, " ")}"]`);
+      const rowSel = await page.$$eval('[data-testid^="row-gate-source-"]', (rows) => {
+        const r = rows.find((x) => /[1-9]/.test((x as HTMLElement).innerText)); return r ? `[data-testid="${r.getAttribute("data-testid")}"]` : "";
+      });
+      ok(!!rowSel, "…under the source that sent it");
+      await page.click(rowSel);
+      const sample = await waitText(page, tid("text-gate-sample-low_score-0"), /doorctl/);
+      ok(/doorctl\[311\]: reader B2-East heartbeat/.test(sample), `opening the source shows the dropped line itself  ["${sample.slice(0, 70)}"]`);
+      ok(/Not security-relevant/.test(await page.evaluate(() => document.body.innerText)), "…and says why in plain words");
+      ok((await count(page, '[data-testid^="row-gate-rule-"]')) >= 3, `the shipped gate rules are listed with their switches  [${await count(page, '[data-testid^="row-gate-rule-"]')} rules]`);
+
+      await page.click(tid("button-keep-like-low_score-0"));
+      await page.waitForSelector(tid("input-gate-keep-pattern"), { timeout: 10_000 });
+      const suggested = await page.$eval(tid("input-gate-keep-pattern"), (e) => (e as HTMLInputElement).value);
+      ok(suggested === "doorctl" && /Matches the line above/.test(await text(page, tid("text-gate-keep-check"))), `"Keep lines like this" proposes a pattern and checks it against the line  [${suggested}]`);
+      const before = await count(page, '[data-testid^="row-gate-rule-"]');
+      await page.click(tid("button-save-gate-keep"));
+      await page.waitForFunction((n) => document.querySelectorAll('[data-testid^="row-gate-rule-"]').length > n, { timeout: 15_000 }, before);
+      ok(true, "saving adds the keep rule to the list");
+      ok((await send(dull(3))) < 300, "a third line of the same kind is sent");
+      let n = 0; for (let i = 0; i < 20 && n === 0; i++) { await sleep(500); n = await stored("heartbeat sequence 4103"); }
+      ok(n === 1, `…and this one is stored  [${n} row]`);
+      await pool.end();
+    }
+
     ok(pageErrors.length === 0, `no uncaught page error along the way  [${pageErrors.join(" ; ").slice(0, 300)}]`);
   } catch (err: any) {
     ok(false, `the walk completed  [${String(err?.message ?? err).slice(0, 400)}]`);

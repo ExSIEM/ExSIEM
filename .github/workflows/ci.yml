@@ -3117,6 +3117,12 @@ jobs:
       # event that proves them 0 and discarded it. The gate now asks the engine.
       - name: "The gate keeps what a rule would fire on"
         run: npx tsx tests/the-gate-keeps-what-a-rule-would-fire-on.test.ts
+
+      # "Where did this source's logs go?" — every gate verdict is tallied by
+      # tenant and source with the last dropped lines, tenant-scoped for every
+      # role, and Log Sources shows it beside the gate rules.
+      - name: "The gate's verdicts are kept by source, with the dropped lines"
+        run: npx tsx tests/gate-verdicts-by-source.test.ts
       # Same harness: logs through the real ingest, the recorder's write, then the
       # real GET /api/logs/suggest — what Log Search drops down as you type a host
       # or a user, ranked, per tenant, seeded from logs stored before it existed.

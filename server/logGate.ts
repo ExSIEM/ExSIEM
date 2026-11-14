@@ -27,6 +27,7 @@ import { createChildLogger } from './logger';
 import { checkSourceRate } from './sourceRateLimiter';
 import { guardedFetch } from './lib/ssrfGuard';
 import { registerGateStats } from './gateStatsRegistry';
+import { recordGateVerdict } from './gateVerdicts';
 import { decryptField, isEncrypted } from './security';
 
 const glog = createChildLogger('log-gate');
@@ -345,7 +346,7 @@ export function getTenantRulesCached(tenantId: string): CompiledGateRule[] | nul
  * Handles layers 1–4 without any awaits; unknown-format messages are stored
  * optimistically (AI can't be awaited synchronously).
  */
-export function gateLogSync(
+function gateLogSyncInner(
   entry: {
     raw: string;
     source: string;
@@ -1065,7 +1066,7 @@ export interface GateOptions {
   scoreText?: string;
 }
 
-export async function gateLog(
+async function gateLogInner(
   raw: string,
   source: string,
   level: 'error' | 'warn' | 'info' | 'debug',
@@ -1256,4 +1257,28 @@ export async function gateLog(
     else gateStats.droppedAI++;
     return result;
   });
+}
+
+// ── The public gate: the verdict, and a record of it by source ───────────────
+// Every verdict is tallied per tenant and source (gateVerdicts.ts) so the Log
+// Sources page can answer "where did this source's logs go" and show a dropped
+// line — the process-wide counters above could not say which source lost what.
+
+/** The precomputed (syslog worker) path. See gateLogSyncInner for the layers. */
+export function gateLogSync(
+  entry: Parameters<typeof gateLogSyncInner>[0], tenantId: string, tenantRules: CompiledGateRule[],
+): GateResult {
+  const r = gateLogSyncInner(entry, tenantId, tenantRules);
+  recordGateVerdict(tenantId, entry.source, { action: r.action, reason: r.reason, category: r.category, level: r.level, parserUsed: r.parserUsed ?? entry.parserUsed }, String(entry.raw));
+  return r;
+}
+
+/** The gate for every other ingest path. See gateLogInner for the layers. */
+export async function gateLog(
+  raw: string, source: string, level: 'error' | 'warn' | 'info' | 'debug', category: string,
+  tenantId?: string, opts?: GateOptions,
+): Promise<GateResult> {
+  const r = await gateLogInner(raw, source, level, category, tenantId, opts);
+  recordGateVerdict(tenantId, source, { action: r.action, reason: r.reason, category: r.category, level: r.level, parserUsed: r.parserUsed }, String(raw));
+  return r;
 }

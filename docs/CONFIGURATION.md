@@ -480,7 +480,7 @@ of this table listed `SLACK_WEBHOOK_URL`, `DISCORD_WEBHOOK_URL`,
 ## Log gate and the detection rules
 
 The log gate decides what is stored: built-in noise patterns, a tenant's own
-keep/drop rules (Settings → Log Gating), a security-relevance score, a
+keep/drop rules (Log Sources → Stored & Dropped), a security-relevance score, a
 duplicate window and per-source rate limits. The score is a heuristic. The
 detection rules are the exact statement of what is wanted — so before the gate
 drops an event for its score, it asks the rule engine whether an **enabled rule

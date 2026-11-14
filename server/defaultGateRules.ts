@@ -12,7 +12,7 @@
 // process names (vpxa/hostd/vpxd/vmkernel/…) — NOT the word "vmware" — so a
 // non-VMware security alert that merely mentions VMware is never dropped.
 //
-// Both rules are visible and can be disabled in Settings → Log Gating if an
+// Both rules are visible and can be disabled in Log Sources → Stored & Dropped if an
 // operator wants the full VMware firehose.
 
 interface SeedGateRule {

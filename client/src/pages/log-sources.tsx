@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
 import { SourceActivationGuide } from "@/components/SourceActivationGuide";
+import { GateVerdictsSection } from "@/components/GateVerdictsSection";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { useToast } from "@/hooks/use-toast";
@@ -1132,6 +1133,7 @@ export default function LogSources() {
               </TabsTrigger>
               <TabsTrigger value="custom-parsers">Custom Parsers</TabsTrigger>
               <TabsTrigger value="parse-health">Parse Health</TabsTrigger>
+              <TabsTrigger value="gate" data-testid="tab-gate">Stored &amp; Dropped</TabsTrigger>
             </TabsList>
 
             <TabsContent value="sources" className="space-y-4">
@@ -1522,6 +1524,10 @@ export default function LogSources() {
 
             <TabsContent value="parse-health">
               <ParseHealthSection />
+            </TabsContent>
+
+            <TabsContent value="gate">
+              <GateVerdictsSection />
             </TabsContent>
           </Tabs>
 
