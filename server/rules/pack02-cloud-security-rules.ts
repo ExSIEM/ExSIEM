@@ -2845,4 +2845,83 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1546.010"],
   },
+  {
+    name: "Prisma Cloud Open Alert of High or Critical Severity",
+    description: "Prisma Cloud opened an alert of high or critical severity against a cloud resource — a bucket made public, a security group opened to the internet, a key left unrotated. Until this rule, a Prisma Cloud alert was parsed and stored and raised nothing: the product's own verdict on the cloud estate reached no analyst. Reads the alert as Prisma Cloud sends it (webhook notification or the alerts API), in either of the two shapes the parsers accept.",
+    ruleType: "pattern_match",
+    conditions: [
+      // `source` also matches the product identity the parser stamped, so this
+      // holds whether the record arrived by webhook, poller or syslog relay.
+      { field: "source", operator: "contains", value: "prisma" },
+      // An alert being OPENED. Prisma re-sends a record when an alert is
+      // dismissed, snoozed or resolved; those are not findings.
+      { field: "message", operator: "contains", value: "status=open" },
+      // The severity as Prisma writes it in the record itself (flat in the
+      // notification, under `policy` in the API form).
+      { field: "message", operator: "regex", value: "(?i)\"severity\"\\s*:\\s*\"(?:high|critical)\"" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "Cloud Security",
+    alertTitle: "Prisma Cloud: High-Severity Alert Opened",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1578"],
+  },
+  {
+    name: "Mimecast URL Protect Blocked a Malicious Link Click",
+    description: "A user clicked a link in a delivered email and Mimecast URL Protect judged the destination malicious and blocked it. The block worked; the finding is that a malicious message reached the mailbox and the user acted on it — the same message is usually in other mailboxes, and the next click may be on a link the scanner passes. Reads Mimecast's TTP URL log.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "source", operator: "contains", value: "mimecast" },
+      // The TTP URL record: the definition that scanned it and its verdict.
+      { field: "message", operator: "regex", value: "(?i)(\"scanResult\"\\s*:\\s*\"malicious\"|URL Protect: malicious)" },
+      { field: "action", operator: "equals", value: "block" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 10,
+    outputSeverity: "medium",
+    outputCategory: "Initial Access",
+    alertTitle: "Mimecast: User Clicked a Malicious Link (Blocked)",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1566.002"],
+  },
+  {
+    name: "Mimecast Impersonation Protect Held a Message",
+    description: "Mimecast Impersonation Protect held an inbound message because it imitates someone inside the organisation — a display name or a lookalike of an internal domain, typically from a newly observed domain. This is the opening move of business email compromise, and the held message names who is being impersonated and who was targeted. The record is terse (sender, recipient, a verdict), so the log gate used to discard it as routine mail flow.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "source", operator: "contains", value: "mimecast" },
+      // The policy definition that acted, as the SIEM log names it.
+      { field: "message", operator: "regex", value: "(?i)\"Definition\"\\s*:\\s*\"[^\"\\n]{0,60}Impersonation[^\"\\n]{0,40}\"|\\bDefinition=[^|\\n]{0,60}Impersonation" },
+      // Held, bounced or tagged — not a message the definition let through.
+      { field: "message", operator: "regex", value: "(?i)(\"Action\"\\s*:\\s*\"(?:Hold|Bounce|Reject|Tag)|\\bAct(?:ion)?=(?:Hld|Hold|Bnc|Bounce|Rej))" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "Initial Access",
+    alertTitle: "Mimecast: Impersonation Attempt Held",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1566.002", "T1656"],
+  },
+  {
+    name: "Internal Host Repeatedly Blocked by the Firewall",
+    description: "One internal address had fifty or more connections denied by a firewall inside five minutes. A machine on the inside that keeps trying things policy forbids is either scanning (a compromised host looking for somewhere to go), running malware that is calling out to blocked destinations, or misconfigured — and each is worth a look. Written on the stored fields, not on a vendor's words, so it holds for any firewall whose records are parsed: it was missing for Juniper SRX, whose denies were stored and counted toward nothing.",
+    ruleType: "threshold",
+    conditions: [
+      { field: "category", operator: "equals", value: "firewall" },
+      { field: "action", operator: "equals", value: "block" },
+      // Inside addresses only. The internet scanning the perimeter is constant
+      // and fills this window every minute of every day.
+      { field: "sourceIp", operator: "regex", value: "^(?:10\\.|192\\.168\\.|172\\.(?:1[6-9]|2[0-9]|3[01])\\.)" },
+    ],
+    ruleLogic: { threshold: 50, groupBy: "sourceIp" },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Discovery",
+    alertTitle: "Internal Host Blocked by the Firewall 50+ Times in 5 Minutes",
+    mitreTactics: ["TA0007"],
+    mitreTechniqueIds: ["T1046"],
+  },
 ];

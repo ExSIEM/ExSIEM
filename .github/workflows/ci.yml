@@ -3123,6 +3123,13 @@ jobs:
       # role, and Log Sources shows it beside the gate rules.
       - name: "The gate's verdicts are kept by source, with the dropped lines"
         run: npx tsx tests/gate-verdicts-by-source.test.ts
+
+      # A vendor's own verdict used to be stored and raise nothing: Prisma Cloud
+      # alerts, Mimecast URL Protect and Impersonation Protect, and a burst of
+      # firewall denies from one inside host. Real records through real ingest;
+      # each rule fires, and its nearest non-finding does not.
+      - name: "A vendor's verdict raises an alert — Prisma Cloud, Mimecast, firewall deny burst"
+        run: npx tsx tests/vendor-verdicts-raise-alerts.test.ts
       # Same harness: logs through the real ingest, the recorder's write, then the
       # real GET /api/logs/suggest — what Log Search drops down as you type a host
       # or a user, ranked, per tenant, seeded from logs stored before it existed.
