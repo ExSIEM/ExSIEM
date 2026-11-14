@@ -1912,7 +1912,7 @@ export default function CorrelationRules() {
                     {backtestResult.groupByOptions.map((o: any) => (
                       <div key={o.field ?? "none"} className={`rounded border px-2 py-1 flex items-center gap-2 ${o.current ? "border-primary bg-primary/5" : ""}`} data-testid={`backtest-groupby-${o.field ?? "none"}`}>
                         <span>{o.field ? <>per <span className="font-mono">{o.field}</span></> : "all together"}</span>
-                        <span className="font-medium">{o.firings.toLocaleString()} firing{o.firings === 1 ? "" : "s"}</span>
+                        <span className="font-medium">{formatNumber(o.firings)} firing{o.firings === 1 ? "" : "s"}</span>
                         {o.current ? <span className="text-muted-foreground">as written</span> : backtestIsOfEditor && (
                           <Button size="sm" variant="ghost" className="h-5 px-1 text-xs" disabled={backtestMutation.isPending}
                             data-testid={`btn-backtest-use-groupby-${o.field ?? "none"}`}
@@ -1932,12 +1932,12 @@ export default function CorrelationRules() {
                     {backtestResult.matchBreakdown.map((b: any) => (
                       <div key={b.field} className="rounded border px-2 py-1" data-testid={`backtest-breakdown-${b.field}`}>
                         <span className="font-mono">{b.field}</span>
-                        <span className="text-muted-foreground"> — {b.distinct.toLocaleString()} distinct{b.present < backtestResult.matchingEvents ? `, on ${b.present.toLocaleString()} of the matches` : ""}</span>
+                        <span className="text-muted-foreground"> — {formatNumber(b.distinct)} distinct{b.present < backtestResult.matchingEvents ? `, on ${formatNumber(b.present)} of the matches` : ""}</span>
                         <div className="mt-1 flex flex-wrap gap-1">
                           {b.top.map((t: any) => (
                             <span key={t.value} className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5">
                               <span className="font-mono break-all">{t.value}</span>
-                              <span className="text-muted-foreground">{t.pct}% ({t.count.toLocaleString()})</span>
+                              <span className="text-muted-foreground">{t.pct}% ({formatNumber(t.count)})</span>
                               {backtestIsOfEditor && (
                                 <Button size="sm" variant="ghost" className="h-5 px-1 text-xs" disabled={backtestMutation.isPending}
                                   data-testid={`btn-backtest-exclude-${b.field}-${t.value}`}
