@@ -88,12 +88,14 @@ async function main() {
     }
 
     console.log("\n=== 3. source ===");
-    const page = read("client/src/pages/roles.tsx");
-    ok(/const t = setTimeout\(\(\) => setDebouncedUserSearch\(searchTerm\.trim\(\)\), 300\);/.test(page), "the tab debounces the term");
-    ok(/queryKey: \["\/api\/users", "search", debouncedUserSearch\],\s*queryFn: \(\) => apiJson<User\[\]>\(`\/api\/users\$\{debouncedUserSearch \? `\?search=\$\{encodeURIComponent\(debouncedUserSearch\)\}` : ""\}`\)/.test(page), "…and sends it to the server as ?search");
-    ok(/const filteredUsers = searchedUsers;/.test(page) && !/user\.email\?\.toLowerCase\(\)\.includes\(searchLower\)/.test(page), "the browser-side filter is gone");
-    ok(/\{searchedUsersLoading \? \(/.test(page) && /searchedUsersError \? "Couldn't load users/.test(page), "…and the tab's loading and error states follow the searched query");
-    ok(/Roles & Access page's User Management tab uses the same server search/.test(read("README.md")), "README says so");
+    // The tab is the Users screen now (users.tsx, embedded) — one user list,
+    // one search. What has to hold is that the tab IS that screen, and that the
+    // screen searches on the server.
+    const page = read("client/src/pages/roles.tsx"), users = read("client/src/pages/users.tsx");
+    ok(/<UsersPanel embedded \/>/.test(page) && !/input-search-users/.test(page) && !/queryKey: \["\/api\/users", "search"/.test(page), "the tab is the Users screen, not a second list with a second search");
+    ok(/const t = setTimeout\(\(\) => setSearchQuery\(searchTerm\.trim\(\)\), 300\);/.test(users), "that screen debounces the term");
+    ok(/search=\$\{encodeURIComponent\(searchQuery\)\}|params\.set\("search", searchQuery\)|\?search=/.test(users) && !/user\.email\?\.toLowerCase\(\)\.includes\(searchLower\)/.test(users), "…and sends it to the server rather than filtering the loaded page");
+    ok(/User Management's Users tab is the Users screen itself/.test(read("README.md")), "README says so");
   } finally {
     server.close();
     await purgeTenant(pool, tenantA);

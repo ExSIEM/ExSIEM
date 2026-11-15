@@ -41,7 +41,8 @@ const EXPECT: Record<string, string[]> = {
   "ip-access-rules.tsx": ["Delete IP access rule"],
   "log-pipeline-rules.tsx": ["Move pipeline rule ${r.id} up", "Move pipeline rule ${r.id} down", "Delete pipeline rule"],
   "log-sources.tsx": ["Copy ingest endpoint URL", "Copy API token", "Delete parser"],
-  "roles.tsx": ["Edit user", "Delete user"],
+  // The user list lives on users.tsx (User Management embeds it as its Users tab).
+  "users.tsx": ["Edit user", "Reset password for", "Delete user"],
   "sigma-rules.tsx": ["Delete sigma rule"],
   "soar-playbooks.tsx": ["Delete trigger node", "Delete action node", "Delete condition node", "Delete end node", "Close step properties"],
   "supply-chain.tsx": ["Remove trusted source"],

@@ -3373,10 +3373,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const rl = read("client/src/pages/roles.tsx");
   // The badge mapped anything != 'admin' to "Analyst", so viewer/content_developer/
   // superadmin all showed as "Analyst" on the access-audit page. Mirror users.tsx.
-  ok(/\(user as any\)\.role === 'superadmin' \? 'Super Admin'/.test(rl) &&
-     /\(user as any\)\.role === 'content_developer' \? 'Content Dev'/.test(rl) &&
-     /\(user as any\)\.role === 'viewer' \? 'Viewer'/.test(rl),
-    "roles.tsx: the Users-tab role badge must label superadmin/content_developer/viewer distinctly, not collapse every non-admin role to 'Analyst'");
+  // The tab is users.tsx itself now (embedded), so the badge to hold is that one.
+  const ul = read("client/src/pages/users.tsx");
+  ok(/<UsersPanel embedded \/>/.test(rl) && /user\.role === 'superadmin' \? 'Super Admin'/.test(ul) && /user\.role === 'content_developer'/.test(ul) && /'viewer'/.test(ul),
+    "User Management: the Users tab is the Users screen, whose role badge labels superadmin/content_developer/viewer distinctly");
 }
 
 // ── 226. Retention-policy create must honor a target tenantId ONLY for a superadmin ─
@@ -5818,15 +5818,16 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 393. IOC Management reference-set create/edit must be content-developer-gated ─
 {
-  const im = read("client/src/pages/ioc-management.tsx");
   // POST/PATCH /api/reference-sets require content_developer; the Create/Edit controls must
-  // match (siblings IOC/MISP controls on the same page already use ContentDevOnly).
-  ok(/<ContentDevOnly>\s*<Button onClick=\{\(\) => \{ setEditingRefSet\(null\)/.test(im),
-    "ioc-management: Create Reference Set button must be wrapped in ContentDevOnly");
-  ok(/<ContentDevOnly>[\s\S]{0,200}setEditingRefSet\(refSet\)/.test(im),
-    "ioc-management: per-set Edit button must be wrapped in ContentDevOnly");
-  ok(/<ContentDevOnly>[\s\S]{0,200}setEditingRefSet\(viewingRefSet\)/.test(im),
-    "ioc-management: view-dialog Edit button must be wrapped in ContentDevOnly");
+  // match. IOC Management has no reference-set editor of its own any more — its tab IS the
+  // Reference Sets screen — so the controls to hold are that screen's.
+  const im = read("client/src/pages/ioc-management.tsx"), rs = read("client/src/pages/reference-sets.tsx");
+  ok(/<ReferenceSetsPage embedded \/>/.test(im) && !/setEditingRefSet/.test(im),
+    "ioc-management: reference sets are edited by the embedded Reference Sets screen only");
+  ok(/<ContentDevOnly>\s*<Button onClick=\{openCreate\} data-testid="btn-create-reference-set">/.test(rs),
+    "reference-sets: the New Reference Set button must be wrapped in ContentDevOnly");
+  ok(/<ContentDevOnly>[\s\S]{0,260}onClick=\{\(\) => openEdit\(s\)\}/.test(rs) && /<ContentDevOnly>[\s\S]{0,520}onClick=\{\(\) => setDeleting\(s\)\}/.test(rs),
+    "reference-sets: the per-set Edit and Delete buttons must be wrapped in ContentDevOnly");
 }
 
 // ── 394. Agent-origin logs must preserve the enrolled agent UUID (FIND-01) ─
@@ -8518,8 +8519,12 @@ function goCaseWords(src: string, probe: string): string[] {
     "roles: MFA-required switch calls /api/admin/mfa-policy");
   ok(/onCheckedChange=\{\(v\) => mfaPolicyMutation\.mutate\(\{ allowBackupCodes: v \}\)\}[\s\S]{0,110}switch-backup-codes/.test(rp),
     "roles: backup-codes switch calls /api/admin/mfa-policy (allowBackupCodes)");
-  ok(/onClick=\{exportAuditCsv\}[\s\S]{0,40}button-export-audit/.test(rp) && /const exportAuditCsv =/.test(rp),
-    "roles: Export Log runs a real client-side CSV export");
+  {
+    // The Audit tab is the security audit log itself now; its export moved with it.
+    const al = read("client/src/pages/security-audit-logs.tsx");
+    ok(/<SecurityAuditLogs embedded \/>/.test(rp) && /onClick=\{exportShownCsv\}[\s\S]{0,40}button-export-audit/.test(al) && /const exportShownCsv =/.test(al) && /toCsv\(cols,/.test(al),
+      "User Management: the Audit tab's export runs a real client-side CSV export of the rows shown");
+  }
   ok(/onClick=\{refreshSessions\}[\s\S]{0,40}button-refresh-sessions/.test(rp),
     "roles: Refresh re-fetches the sessions query");
   ok(/onClick=\{\(\) => revokeSessionMutation\.mutate\(session\.sessionId\)\}/.test(rp)

@@ -33,8 +33,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiRequest } from "@/lib/queryClient";
 import { RoleGuard, ContentDevOnly } from "@/components/RoleGuard";
-import SIEMNavigation from "@/components/SIEMNavigation";
-import { PageContainer } from "@/components/layout/PageContainer";
+import { EmbeddableBody, EmbeddableHeader } from "@/components/layout/Embeddable";
 import { REFERENCE_SET_LIMITS, REFERENCE_SET_CATEGORIES, splitReferenceSetValues } from "@shared/referenceSets";
 import { parseCsvRecords } from "@shared/csvRecords";
 import {
@@ -75,7 +74,8 @@ const CSV_HEADER_WORDS = new Set(["value", "values", "entry", "entries", "member
 
 const fmtDate = (v?: string | null): string => formatDateTime(v);
 
-export default function ReferenceSetsPage() {
+/** `embedded` — rendered as the Reference Sets tab of IOC Management (client/src/pages/ioc-management.tsx). */
+export default function ReferenceSetsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -266,8 +266,8 @@ export default function ReferenceSetsPage() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <SIEMNavigation title="Reference Sets" icon={ListChecks} />
-      <PageContainer wide>
+      <EmbeddableHeader embedded={embedded} title="Reference Sets" icon={ListChecks} />
+      <EmbeddableBody embedded={embedded}>
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h1 className="text-2xl font-semibold text-foreground" data-testid="page-title">Reference Sets</h1>
@@ -562,7 +562,7 @@ export default function ReferenceSetsPage() {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-      </PageContainer>
+      </EmbeddableBody>
     </RoleGuard>
   );
 }

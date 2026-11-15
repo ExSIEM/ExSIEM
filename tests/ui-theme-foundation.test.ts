@@ -148,7 +148,8 @@ console.log("\n=== migrated pages stay clean; unmigrated pages cannot get dirtie
   const score = (src: string) => HARDCODED.reduce((n, re) => n + (src.match(re) ?? []).length, 0);
   for (const f of MIGRATED_PAGES) {
     const src = read(`client/src/pages/${f}`);
-    ok(src.includes("PageContainer"), `${f} uses PageContainer`);
+    // EmbeddableBody is PageContainer when the screen is a page (components/layout/Embeddable.tsx).
+    ok(src.includes("PageContainer") || src.includes("EmbeddableBody"), `${f} uses PageContainer`);
     ok(score(src) === 0 && !/min-h-screen/.test(src), `${f} carries no hardcoded dark-only styling`);
   }
   // Ratchet: per-page score must never EXCEED the committed baseline. When a

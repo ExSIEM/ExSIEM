@@ -371,6 +371,34 @@ async function main() {
       await pool.end();
     }
 
+    // ── One screen per job: User Management, and reference sets inside IOC Management ──
+    console.log("\n=== user management and reference sets: one screen each ===");
+    {
+      await page.setViewport({ width: 1440, height: 1000 });
+      await page.goto(`${BASE}/users`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+      await page.waitForSelector(tid("tab-users"), { timeout: 40_000 });
+      await page.waitForSelector(tid("button-add-user"), { timeout: 20_000 });
+      const tabs = await page.$$eval('[role="tab"]', (els) => els.map((e) => (e.textContent ?? "").trim()).filter(Boolean));
+      ok(["Users", "Roles", "Two-factor", "Sessions", "Audit"].every((t) => tabs.includes(t)), `User Management has its five tabs  [${tabs.join(" | ")}]`);
+      ok((await page.$$(tid("button-add-user"))).length === 1 && (await page.$$(tid("input-search-users"))).length === 0, "the Users tab is the one user list, with its Add User button and no second search");
+      await page.goto(`${BASE}/roles`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+      await page.waitForSelector(tid("button-create-role"), { timeout: 40_000 });
+      ok(await page.$eval(tid("tab-roles"), (e) => e.getAttribute("data-state") === "active"), "the old /roles address opens the Roles tab");
+      await page.goto(`${BASE}/security-audit-logs`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+      await page.waitForSelector(tid("button-export-audit"), { timeout: 40_000 });
+      ok(await page.$eval(tid("tab-audit"), (e) => e.getAttribute("data-state") === "active"), "the old /security-audit-logs address opens the Audit tab, with its export");
+      await page.click(tid("tab-sessions"));
+      await page.waitForSelector(tid("button-save-session-settings"), { timeout: 20_000 });
+      ok(/\/users\?tab=sessions$/.test(page.url()), `a tab has its own address  [${page.url().replace(BASE, "")}]`);
+      await page.goto(`${BASE}/reference-sets`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+      await page.waitForSelector(tid("page-title"), { timeout: 40_000 });
+      const iocPage = await page.evaluate(() => document.body.innerText);
+      ok(/Reference Sets/.test(await text(page, tid("page-title"))) && /MISP Integration/.test(iocPage), "the old /reference-sets address opens IOC Management on its Reference Sets tab");
+      const sidebar = await page.$$eval("nav a, aside a", (els) => els.map((e) => (e.textContent ?? "").trim()));
+      ok(sidebar.includes("User Management") && !sidebar.includes("Roles") && !sidebar.includes("Security Audit Logs") && !sidebar.includes("Reference Sets"),
+        "the sidebar lists User Management once, and no separate Roles, Security Audit Logs or Reference Sets");
+    }
+
     ok(pageErrors.length === 0, `no uncaught page error along the way  [${pageErrors.join(" ; ").slice(0, 300)}]`);
   } catch (err: any) {
     ok(false, `the walk completed  [${String(err?.message ?? err).slice(0, 400)}]`);

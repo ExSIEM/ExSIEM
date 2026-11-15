@@ -65,10 +65,17 @@ console.log("\n=== 3. roles.tsx — Update Role and Update User each close their
   const src = read("client/src/pages/roles.tsx");
   ok(/queryClient\.invalidateQueries\(\{ queryKey: \["\/api\/roles"\] \}\);\s*setEditingRole\(null\);\s*setRoleDialogOpen\(false\);\s*roleForm\.reset\(\);\s*toast\(\{ title: "Success", description: "Role updated successfully" \}\);/.test(src),
     "updateRoleMutation.onSuccess clears the role, closes the dialog and resets the form");
-  ok(/queryClient\.invalidateQueries\(\{ queryKey: \["\/api\/users"\] \}\);\s*setEditingUser\(null\);\s*setUserDialogOpen\(false\);\s*userForm\.reset\(\);\s*toast\(\{ title: "Success", description: "User updated successfully" \}\);/.test(src),
-    "updateUserMutation.onSuccess clears the user, closes the dialog and resets the form");
-  ok(/<DialogTitle>\{editingRole \? "Edit Role" : "Create New Role"\}<\/DialogTitle>/.test(src) && /<DialogTitle>\{editingUser \? "Edit User" : "Create New User"\}<\/DialogTitle>/.test(src),
-    "both dialogs still switch mode on their editing record");
+  // The Users tab of this page is the Users screen itself now (users.tsx,
+  // embedded), so there is no second user dialog here to keep in step.
+  ok(/<UsersPanel embedded \/>/.test(src) && !/apiJson\("\/api\/users", "POST"/.test(src),
+    "the page has no user dialog of its own — the Users tab is the Users screen");
+  {
+    const users = read("client/src/pages/users.tsx");
+    ok(/const updateUserMutation = useMutation\(\{[\s\S]{0,400}?setEditingUser\(null\);/.test(users) && /<Dialog open=\{!!editingUser\} onOpenChange=\{\(\) => setEditingUser\(null\)\}>/.test(users),
+      "…and that screen's Update User clears the record its dialog is open on");
+  }
+  ok(/<DialogTitle>\{editingRole \? "Edit Role" : "Create New Role"\}<\/DialogTitle>/.test(src),
+    "the role dialog still switches mode on its editing record");
 }
 
 console.log(`\n${"═".repeat(60)}\n  edit-dialog-closes-on-save: ${passed} passed, ${failed} failed\n${"═".repeat(60)}`);

@@ -40,8 +40,7 @@ import {
 import { Checkbox } from "@/components/ui/checkbox";
 import { isUnauthorizedError } from "@/lib/authUtils";
 import { z } from "zod";
-import SIEMNavigation from "@/components/SIEMNavigation";
-import { PageContainer } from "@/components/layout/PageContainer";
+import { EmbeddableBody, EmbeddableHeader } from "@/components/layout/Embeddable";
 import { formatDate } from "@/lib/clock";
 
 type UserWithRole = User & { role: string };
@@ -149,7 +148,11 @@ function TenantGrantsDialog({ user, onClose }: { user: any | null; onClose: () =
   );
 }
 
-export default function Users() {
+/**
+ * `embedded` — rendered as the Users tab of User Management (client/src/pages/roles.tsx):
+ * no page header of its own, the Add User button sits above the list.
+ */
+export default function Users({ embedded = false }: { embedded?: boolean } = {}) {
   const { user: currentUser } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -456,11 +459,7 @@ export default function Users() {
   return (
     <RoleGuard minimum="admin" fallback="page">
     <div>
-      <SIEMNavigation
-        title="User Management" 
-        icon={UsersIcon}
-        backTo="/"
-      >
+      <EmbeddableHeader embedded={embedded} title="User Management" icon={UsersIcon} backTo="/">
         <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
             <DialogTrigger asChild>
               <Button className="flex items-center space-x-2" data-testid="button-add-user">
@@ -583,10 +582,10 @@ export default function Users() {
               </Form>
             </DialogContent>
           </Dialog>
-      </SIEMNavigation>
+      </EmbeddableHeader>
 
       {/* Main Content */}
-      <PageContainer wide>
+      <EmbeddableBody embedded={embedded}>
         {/* Stats Cards */}
         <div className="grid md:grid-cols-3 gap-6 mb-8">
           <Card>
@@ -722,6 +721,7 @@ export default function Users() {
                             size="sm"
                             onClick={() => startEdit(user)}
                             title="Edit user"
+                            aria-label={`Edit user ${user.email ?? ""}`}
                           >
                             <Edit className="h-3 w-3" />
                           </Button>
@@ -730,6 +730,7 @@ export default function Users() {
                             size="sm"
                             onClick={() => { setResetPasswordUser(user); setNewPassword(""); setShowNewPassword(false); }}
                             title="Reset password"
+                            aria-label={`Reset password for ${user.email ?? ""}`}
                           >
                             <KeyRound className="h-3 w-3" />
                           </Button>
@@ -739,6 +740,7 @@ export default function Users() {
                             onClick={() => setModelAccessUser(user)}
                             title={(() => { const a = accessByUser.get(user.id); const r = a && (a.models?.restricted || a.tasks?.restricted); return r ? "AI access: restricted" : "AI access: full (click to limit)"; })()}
                             data-testid="model-access-btn"
+                            aria-label={`AI model and task access for ${user.email ?? ""}`}
                             className={(accessByUser.get(user.id)?.models?.restricted || accessByUser.get(user.id)?.tasks?.restricted) ? "border-amber-400 text-amber-600" : ""}
                           >
                             <Bot className="h-3 w-3" />
@@ -749,6 +751,7 @@ export default function Users() {
                               size="sm"
                               onClick={() => setTenantGrantsUser(user)}
                               title="Tenant access (MSSP grants)"
+                              aria-label={`Tenant access for ${user.email ?? ""}`}
                               data-testid={`tenant-grants-btn-${user.id}`}
                             >
                               <Building2 className="h-3 w-3" />
@@ -760,6 +763,7 @@ export default function Users() {
                             onClick={() => setDeletingUser(user)}
                             disabled={user.id === (currentUser as any)?.id}
                             title="Delete user"
+                            aria-label={`Delete user ${user.email ?? ""}`}
                           >
                             <Trash2 className="h-3 w-3" />
                           </Button>
@@ -779,7 +783,7 @@ export default function Users() {
             </div>
           </CardContent>
         </Card>
-      </PageContainer>
+      </EmbeddableBody>
 
       <TenantGrantsDialog user={tenantGrantsUser} onClose={() => setTenantGrantsUser(null)} />
 

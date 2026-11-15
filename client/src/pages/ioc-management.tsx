@@ -33,11 +33,8 @@ import {
   Copy,
   Download,
   Upload,
-  Eye,
   EyeOff,
   ArrowLeft,
-  Globe,
-  Shield,
   AlertTriangle,
   CheckCircle,
   Clock,
@@ -47,6 +44,7 @@ import {
   Circle
 } from "lucide-react";
 import { Link } from "wouter";
+import ReferenceSetsPage from "@/pages/reference-sets";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { formatDate, formatDateTime, formatNumber } from "@/lib/clock";
 
@@ -71,31 +69,21 @@ interface IOCEntry {
   falsePositiveCount: number;
 }
 
-interface RefSet {
-  id: string;
-  name: string;
-  description: string;
-  iocCount: number;
-  createdAt: Date;
-  updatedAt: Date;
-  category: string;
-  isPublic: boolean;
-  owner: string;
-  subscriberCount: number;
-  tags: string[];
-}
-
 export default function IOCManagement() {
   const { user } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState("iocs");
+  // Reference sets live here now; /reference-sets opens this page on that tab.
+  const [activeTab, setActiveTabState] = useState(() => window.location.pathname.startsWith("/reference-sets") ? "refsets" : "iocs");
+  const setActiveTab = (tab: string) => {
+    setActiveTabState(tab);
+    window.history.replaceState(null, "", tab === "refsets" ? "/reference-sets" : "/ioc-management");
+  };
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [threatLevelFilter, setThreatLevelFilter] = useState("all");
   const [showAddIOC, setShowAddIOC] = useState(false);
-  const [showAddRefSet, setShowAddRefSet] = useState(false);
   const [showAddMisp, setShowAddMisp] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [showMispBrowser, setShowMispBrowser] = useState(false);
@@ -103,19 +91,12 @@ export default function IOCManagement() {
   const [selectedMispEvent, setSelectedMispEvent] = useState<any>(null);
   const [selectedAttributes, setSelectedAttributes] = useState<string[]>([]);
   const [editingIOC, setEditingIOC] = useState<IOCEntry | null>(null);
-  const [editingRefSet, setEditingRefSet] = useState<RefSet | null>(null);
   const [newIOC, setNewIOC] = useState<Partial<IOCEntry>>({
     type: "IP",
     confidence: 80,
     threatLevel: "medium",
     isActive: true,
     tlp: "white",
-    tags: []
-  });
-
-  const [newRefSet, setNewRefSet] = useState<Partial<RefSet>>({
-    category: "General",
-    isPublic: false,
     tags: []
   });
 
@@ -127,13 +108,6 @@ export default function IOCManagement() {
     setEditingIOC(null);
     setShowAddIOC(false);
   };
-  const resetRefSetDialog = () => {
-    setNewRefSet({ category: "General", isPublic: false, tags: [] });
-    setEditingRefSet(null);
-    setShowAddRefSet(false);
-  };
-  const [viewingRefSet, setViewingRefSet] = useState<RefSet | null>(null);
-  const [showViewRefSet, setShowViewRefSet] = useState(false);
 
   // NOTE: no per-page auth redirect here. App.tsx already gates every route on
   // authentication (shows a loading spinner while `/api/auth/user` resolves, then
@@ -192,23 +166,15 @@ export default function IOCManagement() {
     queryFn: () => apiJson('/api/misp-configs')
   });
 
-  // Fetch reference sets from API
-  const { data: refSetsData = [], isLoading: refSetsLoading, isError: refSetsError } = useQuery({
+  // Only the count is needed here (the headline card and the tab label); the
+  // sets themselves are read and edited by the embedded Reference Sets screen.
+  const { data: refSetsData = [] } = useQuery({
     queryKey: ['/api/reference-sets'],
     queryFn: () => apiJson('/api/reference-sets')
   });
+  const refSets: unknown[] = Array.isArray(refSetsData) ? refSetsData : [];
 
-  // Transform API data to match component interface
-  const refSets = Array.isArray(refSetsData) ? refSetsData.map((refSet: any) => ({
-    ...refSet,
-    createdAt: new Date(refSet.createdAt),
-    updatedAt: new Date(refSet.updatedAt),
-    iocCount: refSet.iocCount || 0,
-    subscriberCount: refSet.subscriberCount || 0,
-    owner: refSet.createdBy || 'Unknown'
-  })) : [];
-
-  // IOC and Reference Set mutations
+  // IOC mutations
   const createIocMutation = useMutation({
     mutationFn: (data: any) => apiJson('/api/iocs', 'POST', data),
     onSuccess: (_created, data: any) => {
@@ -230,30 +196,6 @@ export default function IOCManagement() {
     },
     onError: (error: any) => {
       toast({ title: "Failed to update IOC", description: error?.message || 'Operation failed', variant: "destructive" });
-    }
-  });
-
-  const createRefSetMutation = useMutation({
-    mutationFn: (data: any) => apiJson('/api/reference-sets', 'POST', data),
-    onSuccess: (_created, data: any) => {
-      queryClient.invalidateQueries({ queryKey: ['/api/reference-sets'] });
-      resetRefSetDialog();
-      toast({ title: "Reference Set Created", description: `Successfully created reference set: ${data.name}` });
-    },
-    onError: (error: any) => {
-      toast({ title: "Failed to create reference set", description: error?.message || 'Operation failed', variant: "destructive" });
-    }
-  });
-
-  const updateRefSetMutation = useMutation({
-    mutationFn: ({ id, data }: { id: string; data: any }) => apiJson(`/api/reference-sets/${id}`, 'PATCH', data),
-    onSuccess: (_updated, { data }) => {
-      queryClient.invalidateQueries({ queryKey: ['/api/reference-sets'] });
-      resetRefSetDialog();
-      toast({ title: "Reference Set Updated", description: `Successfully updated reference set: ${data.name}` });
-    },
-    onError: (error: any) => {
-      toast({ title: "Failed to update reference set", description: error?.message || 'Operation failed', variant: "destructive" });
     }
   });
 
@@ -414,41 +356,6 @@ export default function IOCManagement() {
     }
     // Close, reset and report in the mutation's onSuccess — not here, before the
     // server has answered.
-  };
-
-  const addRefSet = () => {
-    // Merge edited fields over the record being edited (same pattern as addIOC).
-    const eff = {
-      name: newRefSet.name ?? editingRefSet?.name,
-      description: newRefSet.description ?? editingRefSet?.description,
-      category: newRefSet.category ?? editingRefSet?.category ?? "General",
-      isPublic: newRefSet.isPublic ?? editingRefSet?.isPublic ?? false,
-      tags: newRefSet.tags ?? editingRefSet?.tags ?? [],
-    };
-    if (!eff.name || !eff.description) {
-      toast({
-        title: "Missing Information",
-        description: "Please provide reference set name and description",
-        variant: "destructive"
-      });
-      return;
-    }
-
-    const payload = {
-      name: eff.name,
-      description: eff.description,
-      category: eff.category,
-      isPublic: eff.isPublic,
-      tags: eff.tags,
-    };
-
-    if (editingRefSet) {
-      // Update the existing record — the old code always POSTed, creating a duplicate.
-      updateRefSetMutation.mutate({ id: editingRefSet.id, data: payload });
-    } else {
-      createRefSetMutation.mutate(payload);
-    }
-    // Close, reset and report in the mutation's onSuccess — not here.
   };
 
   const [bulkImporting, setBulkImporting] = useState(false);
@@ -982,129 +889,10 @@ export default function IOCManagement() {
             </div>
           </TabsContent>
 
+          {/* Reference sets — the one editor (client/src/pages/reference-sets.tsx): sets,
+              their values, bulk paste, and which rules use each. */}
           <TabsContent value="refsets" className="space-y-6">
-            <div className="flex justify-between items-center">
-              <div>
-                <h2 className="text-xl font-semibold text-foreground">Reference Sets</h2>
-                <p className="text-muted-foreground">Organize and share IOC collections</p>
-              </div>
-              <ContentDevOnly>
-                <Button onClick={() => { setEditingRefSet(null); setNewRefSet({ category: "General", isPublic: false, tags: [] }); setShowAddRefSet(true); }}>
-                  <Plus className="h-4 w-4 mr-2" />
-                  Create Reference Set
-                </Button>
-              </ContentDevOnly>
-            </div>
-
-            {refSetsError && (
-              <div className="p-6">
-                <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
-                  Failed to load reference sets. Please refresh the page.
-                </div>
-              </div>
-            )}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {refSets.map((refSet) => (
-                <Card key={refSet.id} className="hover:shadow-md transition-shadow">
-                  <CardHeader>
-                    <div className="flex items-center justify-between">
-                      <CardTitle className="text-lg">{refSet.name}</CardTitle>
-                      <div className="flex space-x-1">
-                        <Badge variant={refSet.isPublic ? "default" : "secondary"}>
-                          {refSet.isPublic ? <Globe className="h-3 w-3 mr-1" /> : <Shield className="h-3 w-3 mr-1" />}
-                          {refSet.isPublic ? "Public" : "Private"}
-                        </Badge>
-                      </div>
-                    </div>
-                  </CardHeader>
-                  <CardContent>
-                    <p className="text-sm text-muted-foreground mb-4">
-                      {refSet.description}
-                    </p>
-                    
-                    <div className="space-y-3">
-                      <div className="grid grid-cols-2 gap-4 text-sm">
-                        <div>
-                          <span className="font-medium">IOCs:</span> {refSet.iocCount}
-                        </div>
-                        <div>
-                          <span className="font-medium">Subscribers:</span> {refSet.subscriberCount}
-                        </div>
-                        <div>
-                          <span className="font-medium">Category:</span> {refSet.category}
-                        </div>
-                        <div>
-                          <span className="font-medium">Owner:</span> {refSet.owner}
-                        </div>
-                      </div>
-                      
-                      <div className="flex flex-wrap gap-1">
-                        {refSet.tags.map((tag: string) => (
-                          <Badge key={tag} variant="outline" className="text-xs">
-                            {tag}
-                          </Badge>
-                        ))}
-                      </div>
-                      
-                      <div className="text-xs text-muted-foreground pt-2 border-t">
-                        <div>Created: {formatDate(refSet.createdAt)}</div>
-                        <div>Updated: {formatDate(refSet.updatedAt)}</div>
-                      </div>
-                      
-                      <div className="flex space-x-2 pt-2">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="flex-1"
-                          onClick={() => { setViewingRefSet(refSet); setShowViewRefSet(true); }}
-                        >
-                          <Eye className="h-3 w-3 mr-1" />
-                          View
-                        </Button>
-                        <ContentDevOnly>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setEditingRefSet(refSet);
-                              setNewRefSet({
-                                name: refSet.name, description: refSet.description,
-                                category: refSet.category, isPublic: refSet.isPublic, tags: refSet.tags,
-                              });
-                              setShowAddRefSet(true);
-                            }}
-                            aria-label="Edit reference set"
-                            title="Edit reference set"
-                          >
-                            <Edit className="h-3 w-3" />
-                          </Button>
-                        </ContentDevOnly>
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-            
-            {refSets.length === 0 && (
-              <Card className="text-center py-12">
-                <CardContent>
-                  <Database className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-                  <h3 className="text-lg font-semibold text-foreground mb-2">
-                    No Reference Sets
-                  </h3>
-                  <p className="text-muted-foreground mb-4">
-                    Create your first reference set to organize IOCs into collections.
-                  </p>
-                  <ContentDevOnly>
-                    <Button onClick={() => { setEditingRefSet(null); setNewRefSet({ category: "General", isPublic: false, tags: [] }); setShowAddRefSet(true); }}>
-                      <Plus className="h-4 w-4 mr-2" />
-                      Create Reference Set
-                    </Button>
-                  </ContentDevOnly>
-                </CardContent>
-              </Card>
-            )}
+            <ReferenceSetsPage embedded />
           </TabsContent>
         </Tabs>
 
@@ -1252,153 +1040,6 @@ export default function IOCManagement() {
               </Button>
               <Button onClick={addIOC}>
                 {editingIOC ? "Update IOC" : "Add IOC"}
-              </Button>
-            </div>
-          </DialogContent>
-        </Dialog>
-
-        {/* View Reference Set Modal */}
-        <Dialog open={showViewRefSet} onOpenChange={setShowViewRefSet}>
-          <DialogContent className="max-w-lg">
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <Eye className="h-5 w-5" />
-                {viewingRefSet?.name}
-              </DialogTitle>
-            </DialogHeader>
-            {viewingRefSet && (
-              <div className="space-y-4 mt-2">
-                <p className="text-sm text-muted-foreground">{viewingRefSet.description}</p>
-                <div className="grid grid-cols-2 gap-3 text-sm">
-                  <div><span className="font-medium">Category:</span> <Badge variant="outline">{viewingRefSet.category}</Badge></div>
-                  <div><span className="font-medium">Visibility:</span> {viewingRefSet.isPublic ? "Public" : "Private"}</div>
-                  <div><span className="font-medium">IOC Count:</span> {viewingRefSet.iocCount}</div>
-                  <div><span className="font-medium">Subscribers:</span> {viewingRefSet.subscriberCount}</div>
-                  <div><span className="font-medium">Owner:</span> {viewingRefSet.owner}</div>
-                  <div><span className="font-medium">Updated:</span> {formatDate(viewingRefSet.updatedAt)}</div>
-                </div>
-                {(viewingRefSet.tags ?? []).length > 0 && (
-                  <div>
-                    <p className="text-sm font-medium mb-2">Tags</p>
-                    <div className="flex flex-wrap gap-1">
-                      {(viewingRefSet.tags ?? []).map((tag) => (
-                        <Badge key={tag} variant="secondary" className="text-xs">{tag}</Badge>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                <div className="flex gap-2 pt-2">
-                  <ContentDevOnly>
-                    <Button
-                      variant="outline"
-                      className="flex-1"
-                      onClick={() => {
-                        setEditingRefSet(viewingRefSet);
-                        if (viewingRefSet) setNewRefSet({
-                          name: viewingRefSet.name, description: viewingRefSet.description,
-                          category: viewingRefSet.category, isPublic: viewingRefSet.isPublic, tags: viewingRefSet.tags,
-                        });
-                        setShowViewRefSet(false);
-                        setShowAddRefSet(true);
-                      }}
-                    >
-                      <Edit className="h-4 w-4 mr-2" />
-                      Edit
-                    </Button>
-                  </ContentDevOnly>
-                  <Button variant="outline" onClick={() => setShowViewRefSet(false)}>
-                    Close
-                  </Button>
-                </div>
-              </div>
-            )}
-          </DialogContent>
-        </Dialog>
-
-        {/* Add/Edit Reference Set Modal */}
-        <Dialog open={showAddRefSet} onOpenChange={setShowAddRefSet}>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>
-                {editingRefSet ? "Edit Reference Set" : "Create New Reference Set"}
-              </DialogTitle>
-            </DialogHeader>
-            <div className="space-y-4">
-              <div>
-                <Label htmlFor="refName">Name</Label>
-                <Input 
-                  id="refName"
-                  value={newRefSet.name || editingRefSet?.name || ''}
-                  onChange={(e) => setNewRefSet({...newRefSet, name: e.target.value})}
-                  placeholder="Reference set name"
-                />
-              </div>
-              
-              <div>
-                <Label htmlFor="refDescription">Description</Label>
-                <Textarea 
-                  id="refDescription"
-                  value={newRefSet.description || editingRefSet?.description || ''}
-                  onChange={(e) => setNewRefSet({...newRefSet, description: e.target.value})}
-                  placeholder="Describe the purpose and contents of this reference set"
-                  rows={3}
-                />
-              </div>
-              
-              <div>
-                <Label htmlFor="refCategory">Category</Label>
-                <Select 
-                  value={newRefSet.category || editingRefSet?.category} 
-                  onValueChange={(value) => setNewRefSet({...newRefSet, category: value})}
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="General">General</SelectItem>
-                    <SelectItem value="Malware">Malware</SelectItem>
-                    <SelectItem value="Phishing">Phishing</SelectItem>
-                    <SelectItem value="Threat Actor">Threat Actor</SelectItem>
-                    <SelectItem value="Campaign">Campaign</SelectItem>
-                    <SelectItem value="Infrastructure">Infrastructure</SelectItem>
-                    <SelectItem value="Vulnerability">Vulnerability</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              
-              <div>
-                <Label htmlFor="refTags">Tags (comma-separated)</Label>
-                <Input 
-                  id="refTags"
-                  value={newRefSet.tags?.join(', ') || editingRefSet?.tags?.join(', ') || ''}
-                  onChange={(e) => setNewRefSet({...newRefSet, tags: e.target.value.split(',').map(tag => tag.trim()).filter(Boolean)})}
-                  placeholder="Tags for categorization and search"
-                />
-              </div>
-              
-              <div className="flex items-center space-x-2">
-                <Switch
-                  id="refPublic"
-                  checked={newRefSet.isPublic ?? editingRefSet?.isPublic ?? false}
-                  onCheckedChange={(checked) => setNewRefSet({...newRefSet, isPublic: checked})}
-                />
-                <Label htmlFor="refPublic">Make this reference set public</Label>
-              </div>
-            </div>
-            
-            <div className="flex justify-end space-x-2">
-              <Button 
-                variant="outline" 
-                onClick={() => {
-                  setShowAddRefSet(false);
-                  setEditingRefSet(null);
-                  setNewRefSet({ category: "General", isPublic: false, tags: [] });
-                }}
-              >
-                Cancel
-              </Button>
-              <Button onClick={addRefSet}>
-                {editingRefSet ? "Update Reference Set" : "Create Reference Set"}
               </Button>
             </div>
           </DialogContent>

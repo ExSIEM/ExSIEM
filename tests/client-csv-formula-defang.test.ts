@@ -34,7 +34,7 @@ async function main() {
   console.log("\n── every client export site uses it ──");
   const sites = [
     ["client/src/pages/exql-explorer.tsx", "toCsv"],
-    ["client/src/pages/roles.tsx", "toCsv"],
+    ["client/src/pages/security-audit-logs.tsx", "toCsv"],
     ["client/src/pages/compliance.tsx", "toCsv"],
     ["client/src/pages/billing-dashboard.tsx", "csvCell"],
     ["client/src/pages/breach-calculator.tsx", "csvCell"],

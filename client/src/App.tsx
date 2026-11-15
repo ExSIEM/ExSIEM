@@ -32,7 +32,6 @@ const ExQLExplorer        = lazyWithReload(() => import("@/pages/exql-explorer")
 const ThreatIntelHub      = lazyWithReload(() => import("@/pages/threat-intel"));
 const SavedSearchesPage   = lazyWithReload(() => import("@/pages/saved-searches"));
 const LogManagement       = lazyWithReload(() => import("@/pages/log-management"));
-const Users               = lazyWithReload(() => import("@/pages/users"));
 const Assets              = lazyWithReload(() => import("@/pages/assets"));
 const Vulnerabilities     = lazyWithReload(() => import("@/pages/vulnerabilities"));
 const Agents              = lazyWithReload(() => import("@/pages/agents"));
@@ -60,7 +59,6 @@ const StorageSettings     = lazyWithReload(() => import("@/pages/storage-setting
 const RetentionSettings   = lazyWithReload(() => import("@/pages/retention-settings"));
 const SIEMAlerts          = lazyWithReload(() => import("@/pages/siem-alerts"));
 const CorrelationRules    = lazyWithReload(() => import("@/pages/correlation-rules"));
-const ReferenceSets       = lazyWithReload(() => import("@/pages/reference-sets"));
 const DetectionRules      = lazyWithReload(() => import("@/pages/detection-rules"));
 const DataFields          = lazyWithReload(() => import("@/pages/data-fields"));
 const LogSources          = lazyWithReload(() => import("@/pages/log-sources"));
@@ -75,7 +73,6 @@ const DarkWebMonitoring   = lazyWithReload(() => import("@/pages/dark-web-monito
 const Ueba                = lazyWithReload(() => import("@/pages/ueba"));
 const BillingDashboard    = lazyWithReload(() => import("@/pages/billing-dashboard"));
 const Observability       = lazyWithReload(() => import("@/pages/observability"));
-const SecurityAuditLogs   = lazyWithReload(() => import("@/pages/security-audit-logs"));
 const SecurityDashboard   = lazyWithReload(() => import("@/pages/security-dashboard"));
 const ApiKeys             = lazyWithReload(() => import("./pages/api-keys"));
 const IpAccessRules       = lazyWithReload(() => import("./pages/ip-access-rules"));
@@ -239,7 +236,7 @@ function Router() {
       <Route path="/saved-searches" component={SavedSearchesPage} />
       <Route path="/threat-intel" component={ThreatIntelHub} />
       <Route path="/log-management" component={LogManagement} />
-      <Route path="/users" component={Users} />
+      <Route path="/users" component={Roles} />
       <Route path="/assets" component={Assets} />
       <Route path="/vulnerabilities" component={Vulnerabilities} />
       <Route path="/agents" component={Agents} />
@@ -274,7 +271,7 @@ function Router() {
       <Route path="/retention-settings" component={RetentionSettings} />
       <Route path="/siem-alerts" component={SIEMAlerts} />
       <Route path="/correlation-rules" component={CorrelationRules} />
-      <Route path="/reference-sets" component={ReferenceSets} />
+      <Route path="/reference-sets" component={IOCManagement} />
       <Route path="/detection-rules" component={DetectionRules} />
       <Route path="/data-fields" component={DataFields} />
       <Route path="/log-sources" component={LogSources} />
@@ -290,7 +287,7 @@ function Router() {
       <Route path="/dark-web-monitoring" component={DarkWebMonitoring} />
       <Route path="/ueba" component={Ueba} />
       <Route path="/billing" component={BillingDashboard} />
-      <Route path="/security-audit-logs" component={SecurityAuditLogs} />
+      <Route path="/security-audit-logs" component={Roles} />
       <Route path="/api-keys" component={ApiKeys} />
       <Route path="/ip-access-rules" component={IpAccessRules} />
       <Route path="/backup-dashboard" component={BackupDashboard} />

@@ -22,8 +22,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import SIEMNavigation from "@/components/SIEMNavigation";
-import { PageContainer } from "@/components/layout/PageContainer";
+import { toCsv } from "@/lib/csv";
+import { EmbeddableBody, EmbeddableHeader } from "@/components/layout/Embeddable";
 import { RoleGuard } from "@/components/RoleGuard";
 import {
   Shield,
@@ -39,6 +39,7 @@ import {
   LogIn,
   MapPin,
   Eye,
+  Download,
 } from "lucide-react";
 import { formatDateTime, formatNumber } from "@/lib/clock";
 
@@ -91,7 +92,8 @@ const SEVERITY_DOT: Record<string, string> = {
 
 const PAGE_SIZE = 20;
 
-export default function SecurityAuditLogs() {
+/** `embedded` — rendered as the Audit tab of User Management (client/src/pages/roles.tsx). */
+export default function SecurityAuditLogs({ embedded = false }: { embedded?: boolean } = {}) {
   const { toast } = useToast();
   const [activeTab, setActiveTab] = useState("events");
   const [searchQuery, setSearchQuery] = useState("");
@@ -195,6 +197,25 @@ export default function SecurityAuditLogs() {
     );
   }
 
+  // Export what is on screen — the rows of the open tab, under the current
+  // search and filters — as CSV, in the browser. It says how many of how many,
+  // because a page is not the trail. toCsv defangs formula prefixes: user
+  // agents and failed-login names in these rows are attacker-chosen.
+  const exportShownCsv = () => {
+    const shown = activeTab === "logins" ? loginsResult : eventsResult;
+    const rows = (shown?.items ?? []) as unknown as Record<string, unknown>[];
+    if (!rows.length) { toast({ title: "Nothing to export", description: "No rows are shown.", variant: "destructive" }); return; }
+    const cols = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
+    const csv = toCsv(cols, rows.map((r) => cols.map((c) => r[c])));
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `security-audit-${activeTab}-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(url);
+    toast({ title: `Exported ${formatNumber(rows.length)} of ${formatNumber(shown?.total ?? rows.length)} rows`, description: "The rows shown on this page. Change the page or the filters to export others." });
+  };
+
   if (eventsLoading && loginsLoading) {
     return (
       <div className="flex min-h-[60vh] items-center justify-center">
@@ -209,7 +230,7 @@ export default function SecurityAuditLogs() {
   return (
     <RoleGuard minimum="admin" fallback="page">
     <div>
-      <SIEMNavigation title="Security Audit Logs" icon={Shield} backTo="/">
+      <EmbeddableHeader embedded={embedded} title="Security Audit Logs" icon={Shield} backTo="/">
         <Button
           variant="outline"
           size="sm"
@@ -219,9 +240,13 @@ export default function SecurityAuditLogs() {
           <RefreshCw className={`h-4 w-4 mr-2 ${eventsFetching || loginsFetching ? "animate-spin" : ""}`} />
           Refresh
         </Button>
-      </SIEMNavigation>
+        <Button variant="outline" size="sm" onClick={exportShownCsv} data-testid="button-export-audit">
+          <Download className="h-4 w-4 mr-2" />
+          Export these rows
+        </Button>
+      </EmbeddableHeader>
 
-      <PageContainer wide>
+      <EmbeddableBody embedded={embedded}>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           <Card>
             <CardHeader className="pb-2">
@@ -586,7 +611,7 @@ export default function SecurityAuditLogs() {
             </Card>
           </TabsContent>
         </Tabs>
-      </PageContainer>
+      </EmbeddableBody>
     </div>
     </RoleGuard>
   );

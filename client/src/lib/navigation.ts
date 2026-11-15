@@ -231,8 +231,8 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         icon: Target, label: "IOC Management", href: "/ioc-management", requires: "analyst",
-        description: "Indicators of compromise: hashes, IPs, domains, URLs",
-        keywords: ["ioc", "indicator", "hash", "md5", "sha256", "domain", "url", "ip", "blocklist", "watchlist"],
+        description: "Indicators of compromise, MISP, and the reference sets rules test against",
+        keywords: ["ioc", "indicator", "hash", "md5", "sha256", "domain", "url", "ip", "blocklist", "watchlist", "reference set", "allowlist", "denylist"],
       },
       {
         icon: Shield, label: "IOC Enrichment", href: "/ioc-enrichment", requires: "analyst",
@@ -440,8 +440,9 @@ export const NAV_SECTIONS: NavSection[] = [
       {
         // Beside the rules that consume them: a reference set is how a rule is
         // tuned without being edited (in_referenceset / not_in_referenceset).
-        icon: ListChecks, label: "Reference Sets", href: "/reference-sets", requires: "analyst",
-        description: "Named value lists that rules and ExQL test membership against",
+        // Managed inside IOC Management (its Reference Sets tab); search-only here.
+        icon: ListChecks, label: "Reference Sets", href: "/reference-sets", requires: "analyst", hidden: true,
+        description: "Named value lists that rules and ExQL test membership against — a tab of IOC Management",
         keywords: ["reference set", "referenceset", "in_referenceset", "allowlist", "denylist", "watchlist", "whitelist", "blacklist", "known good", "vip", "tuning", "list"],
       },
       {
@@ -569,13 +570,16 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["report", "schedule", "cron", "email report", "pdf", "recurring", "digest", "export"],
       },
       {
-        icon: Users, label: "Users", href: "/users", minRole: "admin", requires: "admin",
-        description: "User accounts, invitations and password resets",
-        keywords: ["user", "account", "invite", "password", "reset", "disable user", "people", "member", "login"],
+        // One screen for who can sign in and what they may do. Roles and the
+        // audit log are tabs of it; their entries below are search-only, so
+        // "roles" or "audit" still finds them and lands on the right tab.
+        icon: Users, label: "User Management", href: "/users", minRole: "admin", requires: "admin",
+        description: "Users, roles, two-factor, sessions and the audit log",
+        keywords: ["user", "account", "invite", "password", "reset", "disable user", "people", "member", "login", "role", "permission", "mfa", "two-factor", "session", "audit"],
       },
       {
-        icon: UserCog, label: "Roles", href: "/roles", minRole: "admin", requires: "admin",
-        description: "Roles, permissions and what each can do",
+        icon: UserCog, label: "Roles", href: "/roles", minRole: "admin", requires: "admin", hidden: true,
+        description: "Roles, permissions and what each can do — a tab of User Management",
         keywords: ["role", "permission", "rbac", "access control", "privilege", "grant", "analyst", "admin"],
       },
       {
@@ -594,8 +598,8 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["ip", "allowlist", "whitelist", "blocklist", "firewall", "access rule", "cidr", "restrict", "geo block"],
       },
       {
-        icon: ScrollText, label: "Security Audit Logs", href: "/security-audit-logs", minRole: "admin", requires: "admin",
-        description: "Who did what in ExSIEM itself",
+        icon: ScrollText, label: "Security Audit Logs", href: "/security-audit-logs", minRole: "admin", requires: "admin", hidden: true,
+        description: "Who did what in ExSIEM itself — the Audit tab of User Management",
         keywords: ["audit", "activity", "trail", "who did", "login history", "change log", "accountability"],
       },
       {
@@ -868,9 +872,19 @@ const NAV_ACRONYMS: ReadonlyMap<string, string> = (() => {
  * Only the FIRST path segment is read: `/cases/9f3c…` is the Cases page, not
  * "Cases/9f3c…".
  */
+/**
+ * Addresses that are a tab of another screen are titled as that screen: /roles
+ * is the Roles tab of User Management, not a page called "Roles".
+ */
+const ROUTE_SCREEN: Record<string, string> = {
+  users: "User Management", roles: "User Management", "security-audit-logs": "User Management",
+  "reference-sets": "IOC Management",
+};
+
 export function titleCaseRoute(path: string): string {
   const head = path.replace(/^\/+/, "").split("/")[0];
   if (!head) return "Operations Center";
+  if (ROUTE_SCREEN[head]) return ROUTE_SCREEN[head];
   return head
     .split("-")
     .filter(Boolean)

@@ -65,8 +65,8 @@ console.log("\n2. The page: routed, in the sidebar beside Correlation Rules, wri
   ok(existsSync(join(root, "client/src/pages/reference-sets.tsx")), "client/src/pages/reference-sets.tsx exists");
   const page = read("client/src/pages/reference-sets.tsx");
   const app = read("client/src/App.tsx");
-  ok(/import\("@\/pages\/reference-sets"\)/.test(app) && /<Route path="\/reference-sets" component=\{ReferenceSets\} \/>/.test(app),
-    "App.tsx lazy-loads the page and routes /reference-sets to it");
+  ok(/<Route path="\/reference-sets" component=\{IOCManagement\} \/>/.test(app) && /<ReferenceSetsPage embedded \/>/.test(read("client/src/pages/ioc-management.tsx")),
+    "/reference-sets opens IOC Management, whose Reference Sets tab is this page");
 
   const section = NAV_SECTIONS.find((s) => s.items.some((i) => i.href === "/reference-sets"));
   ok(section?.label === "CONTENT DEVELOPMENT", `the sidebar lists /reference-sets under CONTENT DEVELOPMENT (found: ${section?.label ?? "nowhere"})`);
@@ -150,7 +150,7 @@ console.log("\n5. Docs and CI");
   const readme = (read("README.md") + "\n" + read("docs/API_QUICK_REFERENCE.md"));
   ok(/named\n\*\*reference sets\*\* \(allow\/deny\/watch lists\) that correlation rules test with\n`in_referenceset` \/ `not_in_referenceset`, ExQL queries with the same operators/.test(readme),
     "README's detection paragraph says reference sets are usable from rules and ExQL…");
-  ok(/and a \*\*Reference Sets\*\* page\nmaintains/.test(readme), "…and from the Reference Sets page");
+  ok(/and the \*\*Reference Sets\*\* tab of IOC Management\nmaintains/.test(readme), "…and from the Reference Sets tab of IOC Management");
   ok(/\| `in_referenceset "Set name"` \|/.test(readme) && /\| `not_in_referenceset "Set name"` \|/.test(readme), "README's ExQL operator table documents both operators");
   ok(/`in` `in_referenceset` `not_in_referenceset` `between X and Y`/.test(readme), "README's `where` pipe row lists them");
   ok(/residual filter in Node after the page is fetched/.test(readme), "README says the ClickHouse/cold-tier evaluation is a residual filter applied in Node");

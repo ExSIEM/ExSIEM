@@ -39,28 +39,31 @@ function body(name: string): string {
   return src.slice(at, end < 0 ? undefined : end);
 }
 
-console.log("\n=== 1. the four mutations close, reset and report in onSuccess ===");
+console.log("\n=== 1. the mutations close, reset and report in onSuccess ===");
 ok(/mutationFn: \(data: any\) => apiJson\('\/api\/iocs', 'POST', data\),\s*onSuccess: \(_created, data: any\) => \{\s*queryClient\.invalidateQueries\(\{ queryKey: \['\/api\/iocs'\] \}\);\s*resetIocDialog\(\);\s*toast\(\{ title: "IOC Added", description: `Successfully added \$\{data\.type\} indicator: \$\{data\.value\}` \}\);/.test(src),
   "create IOC: onSuccess resets the dialog and toasts what was added");
 ok(/mutationFn: \(\{ id, data \}: \{ id: string; data: any \}\) => apiJson\(`\/api\/iocs\/\$\{id\}`, 'PATCH', data\),\s*onSuccess: \(_updated, \{ data \}\) => \{\s*queryClient\.invalidateQueries\(\{ queryKey: \['\/api\/iocs'\] \}\);\s*resetIocDialog\(\);\s*toast\(\{ title: "IOC Updated"/.test(src),
   "update IOC: onSuccess resets the dialog and toasts what was updated");
-ok(/mutationFn: \(data: any\) => apiJson\('\/api\/reference-sets', 'POST', data\),\s*onSuccess: \(_created, data: any\) => \{\s*queryClient\.invalidateQueries\(\{ queryKey: \['\/api\/reference-sets'\] \}\);\s*resetRefSetDialog\(\);\s*toast\(\{ title: "Reference Set Created"/.test(src),
-  "create reference set: onSuccess resets the dialog and toasts");
-ok(/mutationFn: \(\{ id, data \}: \{ id: string; data: any \}\) => apiJson\(`\/api\/reference-sets\/\$\{id\}`, 'PATCH', data\),\s*onSuccess: \(_updated, \{ data \}\) => \{\s*queryClient\.invalidateQueries\(\{ queryKey: \['\/api\/reference-sets'\] \}\);\s*resetRefSetDialog\(\);\s*toast\(\{ title: "Reference Set Updated"/.test(src),
-  "update reference set: onSuccess resets the dialog and toasts");
-ok(/const resetIocDialog = \(\) => \{\s*setNewIOC\(\{ type: "IP", confidence: 80, threatLevel: "medium", isActive: true, tlp: "white", tags: \[\] \}\);\s*setEditingIOC\(null\);\s*setShowAddIOC\(false\);\s*\};/.test(src)
-  && /const resetRefSetDialog = \(\) => \{\s*setNewRefSet\(\{ category: "General", isPublic: false, tags: \[\] \}\);\s*setEditingRefSet\(null\);\s*setShowAddRefSet\(false\);\s*\};/.test(src),
-  "the two reset helpers clear the form, the editing record and the dialog");
+// Reference sets are edited by the Reference Sets screen, embedded here as a
+// tab; this page no longer has a second editor to keep honest. That screen's
+// save closes its form in onSuccess, and toasts the failure otherwise.
+{
+  const rs = stripComments(readFileSync(join(ROOT, "client/src/pages/reference-sets.tsx"), "utf8"));
+  ok(/<ReferenceSetsPage embedded \/>/.test(src) && !/apiJson\('\/api\/reference-sets', 'POST'/.test(src) && !/setShowAddRefSet/.test(src),
+    "reference sets: this page embeds the one editor and has none of its own");
+  ok(/const saveSet = useMutation\(\{[\s\S]{0,600}?onSuccess: \(row, vars\) => \{\s*invalidateAll\(\);\s*setShowForm\(false\);\s*setEditing\(null\);/.test(rs) && /title: "Could not save reference set"/.test(rs),
+    "…and that editor closes its form only when the server has answered");
+}
+ok(/const resetIocDialog = \(\) => \{\s*setNewIOC\(\{ type: "IP", confidence: 80, threatLevel: "medium", isActive: true, tlp: "white", tags: \[\] \}\);\s*setEditingIOC\(null\);\s*setShowAddIOC\(false\);\s*\};/.test(src),
+  "the reset helper clears the form, the editing record and the dialog");
 
 console.log("\n=== 2. the handlers no longer report or reset before the answer ===");
 {
-  const a = body("addIOC"), b = body("addRefSet");
-  ok(a.length > 0 && b.length > 0, "both handlers found");
+  const a = body("addIOC");
+  ok(a.length > 0, "the handler is found");
   ok(/createIocMutation\.mutate\(payload\);/.test(a) && !/toast\(\{\s*title: editingIOC/.test(a) && !/setShowAddIOC\(false\)/.test(a) && !/setNewIOC\(/.test(a),
     "addIOC only validates and mutates — no success toast, no close, no reset");
-  ok(/createRefSetMutation\.mutate\(payload\);/.test(b) && !/toast\(\{\s*title: editingRefSet/.test(b) && !/setShowAddRefSet\(false\)/.test(b) && !/setNewRefSet\(/.test(b),
-    "addRefSet only validates and mutates — no success toast, no close, no reset");
-  ok(/title: "Missing Information"/.test(a) && /title: "Missing Information"/.test(b), "…their validation toasts remain (those ARE known before sending)");
+  ok(/title: "Missing Information"/.test(a), "…its validation toast remains (that IS known before sending)");
 }
 
 console.log(`\n${"═".repeat(60)}\n  ioc-dialog-waits-for-the-server: ${passed} passed, ${failed} failed\n${"═".repeat(60)}`);
