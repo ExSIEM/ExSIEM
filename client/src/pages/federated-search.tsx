@@ -337,7 +337,8 @@ function AddInstanceDialog({
 
 // ── Main page ──────────────────────────────────────────────────────────────────
 
-export default function FederatedSearchPage() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function FederatedSearchPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -490,7 +491,7 @@ export default function FederatedSearchPage() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div>
-      <SIEMNavigation title="Federated Search" icon={Globe} />
+      {!embedded && <SIEMNavigation title="Federated Search" icon={Globe} />}
         <div className="space-y-6 p-6 max-w-7xl mx-auto">
           {/* Header */}
           <div className="flex items-center justify-between">

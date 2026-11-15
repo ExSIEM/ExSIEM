@@ -52,7 +52,8 @@ function severityVariant(sev: string): "destructive" | "default" | "secondary" {
   return "secondary";
 }
 
-export default function ThreatRules() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function ThreatRules({ embedded = false }: { embedded?: boolean } = {}) {
   const { toast } = useToast();
 
   const { data: rules = [], isLoading, isError } = useQuery<ThreatRule[]>({
@@ -124,7 +125,7 @@ export default function ThreatRules() {
   return (
     <RoleGuard minimum="content_developer" fallback="page">
       <div>
-        <SIEMNavigation title="Endpoint Threat-Scan Rules" icon={ShieldAlert} />
+        {!embedded && <SIEMNavigation title="Endpoint Threat-Scan Rules" icon={ShieldAlert} />}
         <div className="max-w-6xl mx-auto p-6 space-y-6">
           <Card>
             <CardHeader>

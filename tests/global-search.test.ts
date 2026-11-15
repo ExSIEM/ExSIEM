@@ -220,7 +220,11 @@ console.log("\n5. The sidebar advertises only pages the role can open");
   // an empty app and no explanation.
   const viewerUngated = sidebarFor("viewer", false).length;
   const viewerGated = sidebarFor("viewer", true).length;
-  ok(viewerUngated > 50, `viewer's sidebar is unchanged (${viewerUngated} items)`);
+  // The floor was 50 while fifteen screens that are now tabs of four combined
+  // screens (User Management, IOC Management, Log Search, Detections) were each
+  // a sidebar entry. Fewer entries is the point; the property held is that a
+  // viewer still sees the whole map rather than an empty app.
+  ok(viewerUngated > 35, `viewer's sidebar is the whole map, not gated down to nothing (${viewerUngated} items)`);
   ok(viewerGated < 5, `…and gating it on page guards would have left only ${viewerGated} — which is why viewer is exempt`);
 }
 

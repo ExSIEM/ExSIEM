@@ -33,8 +33,9 @@ const routes = readFileSync(join(root, "server", "detectionContentRoutes.ts"), "
 const hub = readFileSync(join(root, "server", "detectionContentHub.ts"), "utf8");
 
 console.log("\n=== the page is reachable ===");
-ok(/<Route path="\/detection-content" component=\{DetectionContentPage\} \/>/.test(app),
-  "the route is registered");
+ok(/<Route path="\/detection-content" component=\{DetectionsHub\} \/>/.test(app)
+  && /path: "\/detection-content"[^\n]*minRole: "admin"/.test(readFileSync(join(root, "client", "src", "pages", "detections-hub.tsx"), "utf8")),
+  "the route is registered — as the Rule feeds tab of Detections, for administrators");
 ok(/label: "Detection Content", href: "\/detection-content",\s+minRole: "admin"/.test(shell),
   "…and it is in the nav, admin-gated (a feature nobody can find is not delivered)");
 

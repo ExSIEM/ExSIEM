@@ -161,8 +161,10 @@ export const NAV_SECTIONS: NavSection[] = [
         // ExQL syntax, quick filters built in — never a model) with "Ask AI"
         // a distinct, clearly-labeled second choice, not a third tab in a
         // three-way switch.
-        description: "One search bar — exact ExQL syntax (default), or ask AI in plain English",
-        keywords: ["search", "logs", "events", "find", "grep", "query", "raw", "keyword", "lookup", "filter", "ai search", "natural language"],
+        // Saved searches, the live stream and federated search are tabs of this
+        // screen (pages/search-hub.tsx); their entries below are search-only.
+        description: "One search bar — exact ExQL syntax (default), or ask AI in plain English; plus saved searches, the live stream and other instances",
+        keywords: ["search", "logs", "events", "find", "grep", "query", "raw", "keyword", "lookup", "filter", "ai search", "natural language", "saved", "live", "tail", "federated"],
       },
       {
         // Catalogue-only: Log Search's ExQL mode links here in context ("Open
@@ -174,17 +176,17 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["exql", "query", "sql", "search language", "console", "run query", "explorer", "terminal", "advanced"],
       },
       {
-        icon: Bookmark, label: "Saved Searches", href: "/saved-searches", requires: "analyst",
+        icon: Bookmark, label: "Saved Searches", href: "/saved-searches", requires: "analyst", hidden: true,
         description: "Reusable searches you or your team have saved",
         keywords: ["saved", "bookmark", "favourite", "favorite", "recall", "stored query"],
       },
       {
-        icon: Radio, label: "Live Logs", href: "/live-logs", requires: "analyst",
+        icon: Radio, label: "Live Logs", href: "/live-logs", requires: "analyst", hidden: true,
         description: "Real-time tail of incoming events",
         keywords: ["live", "tail", "stream", "realtime", "real time", "follow", "firehose"],
       },
       {
-        icon: Search, label: "Federated Search", href: "/federated-search", requires: "analyst",
+        icon: Search, label: "Federated Search", href: "/federated-search", requires: "analyst", hidden: true,
         description: "Search across connected clusters and data sources",
         keywords: ["federated", "cross cluster", "remote", "multi site", "distributed search"],
       },
@@ -433,7 +435,15 @@ export const NAV_SECTIONS: NavSection[] = [
     label: "CONTENT DEVELOPMENT",
     items: [
       {
-        icon: Zap, label: "Correlation Rules", href: "/correlation-rules", requires: "content_developer",
+        // One screen for everything that decides what becomes an alert
+        // (pages/detections-hub.tsx). The rule pages below are its tabs and are
+        // search-only here, so "sigma" or "suppression" still lands on the tab.
+        icon: Zap, label: "Detections", href: "/detections", requires: "analyst",
+        description: "Live rules, suppression, drafts, Sigma, endpoint scan rules and rule feeds",
+        keywords: ["detection", "rule", "correlation", "suppression", "sigma", "threshold", "tuning", "false positive", "create rule"],
+      },
+      {
+        icon: Zap, label: "Correlation Rules", href: "/correlation-rules", requires: "content_developer", hidden: true,
         description: "Multi-event correlation logic that creates offenses",
         keywords: ["correlation", "rule", "logic", "threshold", "sequence", "create rule", "detection logic"],
       },
@@ -449,22 +459,22 @@ export const NAV_SECTIONS: NavSection[] = [
         // No engine evaluates detection_rules against events (server/routes.ts,
         // seedDefaultDetectionRules); the pipeline compiles correlation_rules.
         // The description says so, as the page's banner does.
-        icon: ShieldAlert, label: "Detection Rules", href: "/detection-rules", requires: "content_developer",
+        icon: ShieldAlert, label: "Detection Rules", href: "/detection-rules", requires: "content_developer", hidden: true,
         description: "Drafts and templates — not evaluated by the pipeline; open one in the rule builder (Correlation Rules) to make it live",
         keywords: ["detection", "rule", "signature", "template", "draft", "sample rule"],
       },
       {
-        icon: FileCode2, label: "Sigma Rules", href: "/sigma-rules", minRole: "content_developer", requires: "content_developer",
+        icon: FileCode2, label: "Sigma Rules", href: "/sigma-rules", minRole: "content_developer", requires: "content_developer", hidden: true,
         description: "Import, convert and manage Sigma detection rules",
         keywords: ["sigma", "yaml", "rule import", "community rules", "convert", "detection as code"],
       },
       {
-        icon: Filter, label: "Suppression Rules", href: "/suppression-rules", minRole: "analyst", requires: "analyst",
+        icon: Filter, label: "Suppression Rules", href: "/suppression-rules", minRole: "analyst", requires: "analyst", hidden: true,
         description: "Suppress known-benign noise without losing the data",
         keywords: ["suppress", "mute", "false positive", "exclude", "noise", "allowlist", "whitelist", "tuning"],
       },
       {
-        icon: Fingerprint, label: "Threat-Scan Rules", href: "/threat-rules", minRole: "content_developer", requires: "content_developer",
+        icon: Fingerprint, label: "Threat-Scan Rules", href: "/threat-rules", minRole: "content_developer", requires: "content_developer", hidden: true,
         description: "Rules the endpoint threat scanner applies",
         keywords: ["yara", "scan", "threat rule", "endpoint scan", "malware rule", "signature"],
       },
@@ -484,7 +494,7 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["purple", "red team", "blue team", "atomic", "emulation", "simulation", "caldera", "validation"],
       },
       {
-        icon: BookOpen, label: "Detection Content", href: "/detection-content", minRole: "admin",
+        icon: BookOpen, label: "Detection Content", href: "/detection-content", minRole: "admin", hidden: true,
         description: "Bundled detection content packs and updates",
         keywords: ["content", "pack", "bundle", "rules update", "library", "catalog"],
       },
@@ -879,7 +889,28 @@ const NAV_ACRONYMS: ReadonlyMap<string, string> = (() => {
 const ROUTE_SCREEN: Record<string, string> = {
   users: "User Management", roles: "User Management", "security-audit-logs": "User Management",
   "reference-sets": "IOC Management",
+  "saved-searches": "Log Search", "live-logs": "Log Search", "federated-search": "Log Search",
+  "correlation-rules": "Detections", "detection-rules": "Detections", "sigma-rules": "Detections",
+  "suppression-rules": "Detections", "threat-rules": "Detections", "detection-content": "Detections",
 };
+
+/**
+ * The sidebar entry an address belongs to: its own, or — for an address that is
+ * a tab of a combined screen — that screen's entry, so the sidebar still shows
+ * where you are on /sigma-rules or /roles.
+ */
+const TAB_HOME: Record<string, string> = {
+  roles: "/users", "security-audit-logs": "/users",
+  "reference-sets": "/ioc-management",
+  "saved-searches": "/log-search", "live-logs": "/log-search", "federated-search": "/log-search",
+  "correlation-rules": "/detections", "detection-rules": "/detections", "sigma-rules": "/detections",
+  "suppression-rules": "/detections", "threat-rules": "/detections", "detection-content": "/detections",
+};
+export function navHomeFor(path: string): string {
+  const pathname = path.split(/[?#]/)[0];
+  const first = pathname.replace(/^\/+/, "").split("/")[0];
+  return TAB_HOME[first] ?? pathname;
+}
 
 export function titleCaseRoute(path: string): string {
   const head = path.replace(/^\/+/, "").split("/")[0];

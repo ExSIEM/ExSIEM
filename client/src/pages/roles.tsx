@@ -36,7 +36,7 @@ import {
   LogOut,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
-import { useLocation } from "wouter";
+import { useLocation, useSearch } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { RoleGuard } from "@/components/RoleGuard";
 import UsersPanel from "@/pages/users";
@@ -88,19 +88,16 @@ export function tabForLocation(pathname: string, search: string): TabId {
 }
 
 export default function RolesPage() {
-  const [activeTab, setActiveTab] = useState<string>(() => tabForLocation(window.location.pathname, window.location.search));
   const [roleDialogOpen, setRoleDialogOpen] = useState(false);
   const [editingRole, setEditingRole] = useState<Role | null>(null);
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { user: currentUser } = useAuth();
-  const [, setLocation] = useLocation();
-
-  // The address follows the tab, without a navigation (the page does not remount).
-  const handleTabChange = (tab: string) => {
-    setActiveTab(tab);
-    window.history.replaceState(null, "", TAB_PATH[tab as TabId] ?? "/users");
-  };
+  // The open tab is read FROM the address, not held in state: a link or a
+  // search-palette jump to another tab of this screen has to switch it.
+  const [location, setLocation] = useLocation();
+  const activeTab = tabForLocation(location, useSearch());
+  const handleTabChange = (tab: string) => setLocation(TAB_PATH[tab as TabId] ?? "/users", { replace: true });
 
   // Roles data
   const { data: roles = [], isLoading: rolesLoading, isError: rolesError } = useQuery<Role[]>({

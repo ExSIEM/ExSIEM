@@ -125,7 +125,8 @@ const SCHEDULE_PRESETS = [
   { label: "Manual only", value: "" },
 ];
 
-export default function SavedSearchesPage() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function SavedSearchesPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -288,7 +289,7 @@ export default function SavedSearchesPage() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div>
-        <SIEMNavigation title="Saved Searches" icon={Bookmark} />
+        {!embedded && <SIEMNavigation title="Saved Searches" icon={Bookmark} />}
         <div className="container mx-auto p-6 space-y-6">
           <div className="flex items-center justify-between">
             <div>

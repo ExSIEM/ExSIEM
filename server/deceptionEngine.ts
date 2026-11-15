@@ -564,7 +564,7 @@ const SPA_CLIENT_ROOTS = new Set([
   "ai-task-assignments", "api-documentation", "api-keys", "artifacts", "assets", "attack-chains",
   "attack-path", "backup-dashboard", "billing", "branding", "breach-calculator", "cases",
   "cluster-management", "community-intel", "compliance", "correlation-rules", "custom-dashboards", "dark-web-monitoring",
-  "dashboard", "dashboards", "data-export", "data-fields", "deception", "detection-content", "detection-rules",
+  "dashboard", "dashboards", "data-export", "data-fields", "deception", "detection-content", "detection-rules", "detections",
   "edr-integrations",
   "entity-profiling", "executive-dashboard", "exql", "federated-search", "file-watch-sources", "fleet-dashboard", "fleet-health",
   "fleet-query", "hunt-workbench", "integrations", "ioc-enrichment", "ioc-management", "ip-access-rules",

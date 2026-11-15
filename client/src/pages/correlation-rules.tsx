@@ -188,7 +188,8 @@ const withConditionKeys = (conds: any[]): any[] =>
 const stripConditionKeys = (conds: any[]): any[] =>
   (conds ?? []).map(({ _key, ...rest }: any) => rest);
 
-export default function CorrelationRules() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function CorrelationRules({ embedded = false }: { embedded?: boolean } = {}) {
   const [searchQuery, setSearchQuery] = useState("");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isAIGenerateOpen, setIsAIGenerateOpen] = useState(false);
@@ -725,7 +726,7 @@ export default function CorrelationRules() {
   return (
     <RoleGuard minimum="content_developer" fallback="page">
     <div>
-      <SIEMNavigation title="Correlation Rules" />
+      {!embedded && <SIEMNavigation title="Correlation Rules" />}
       
       <PageContainer wide>
           <div className="flex items-center justify-between mb-6">

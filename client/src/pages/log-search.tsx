@@ -691,7 +691,8 @@ function LinkToOffense({ log, onLinked }: {
   );
 }
 
-export default function LogSearchPage() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function LogSearchPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [searchQuery, setSearchQuery] = useState("");
   // ── Search modes (V72 UX revamp; Phase 2 collapsed Filters+ExQL into one) ──
   // The old page was AI-only under a generic "Log Search" name while
@@ -1589,11 +1590,11 @@ export default function LogSearchPage() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div>
-        <SIEMNavigation
+        {!embedded && <SIEMNavigation
           title="Log Search"
           icon={Search}
           backTo="/"
-        />
+        />}
 
         <PageContainer>
           {isSuperAdmin && tenantsError && (

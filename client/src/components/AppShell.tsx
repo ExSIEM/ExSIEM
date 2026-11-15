@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole } from "@/hooks/useRole";
-import { NAV_SECTIONS, effectiveMinRole, titleCaseRoute, defaultCollapsedSections } from "@/lib/navigation";
+import { NAV_SECTIONS, effectiveMinRole, titleCaseRoute, defaultCollapsedSections, navHomeFor } from "@/lib/navigation";
 import { documentTitleFor } from "@/lib/documentTitle";
 import { ReadinessStrip } from "@/components/ReadinessCard";
 import { GlobalSearch } from "@/components/GlobalSearch";
@@ -187,7 +187,7 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
         {visibleSections.map((section) => {
           const sectionFolded = !collapsed && !!collapsedSections[section.label];
           const containsActive = section.items.some(
-            (i) => location === i.href || location.startsWith(i.href + "/"),
+            (i) => navHomeFor(location) === i.href || location.startsWith(i.href + "/"),
           );
           return (
           <div key={section.label}>
@@ -213,7 +213,7 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
             )}
             {collapsed && <div className="my-1 mx-2 border-t border-sidebar-border" />}
             {!sectionFolded && section.items.map((item) => {
-              const isActive = location === item.href || location.startsWith(item.href + "/");
+              const isActive = navHomeFor(location) === item.href || location.startsWith(item.href + "/");
               const isCriticalBadge = item.badge === "critical";
               const showBadge = isCriticalBadge && criticalCount > 0;
               const badgeTitle = `${criticalCount} critical active offense${criticalCount === 1 ? "" : "s"} — open the critical queue`;

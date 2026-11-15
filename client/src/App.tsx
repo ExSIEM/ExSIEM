@@ -18,7 +18,6 @@ import Home from "@/pages/home";
 import AppShell from "@/components/AppShell";
 import { isPhoneRoute, isPhoneWidth, isStandaloneDisplay, shouldOpenPhoneDashboard } from "@/lib/phoneShell";
 import LicensePage from "@/pages/license";
-import DetectionContentPage from "@/pages/detection-content";
 
 // All other pages are lazy-loaded — downloaded only when navigated to
 const Tenants             = lazyWithReload(() => import("@/pages/tenants"));
@@ -26,11 +25,8 @@ const TenantOverview      = lazyWithReload(() => import("@/pages/tenant-overview
 const AiModels            = lazyWithReload(() => import("@/pages/ai-models"));
 const AiTaskAssignments   = lazyWithReload(() => import("@/pages/ai-task-assignments"));
 const SystemHealth        = lazyWithReload(() => import("@/pages/system-health"));
-const LogSearch           = lazyWithReload(() => import("@/pages/log-search"));
-const LiveLogs            = lazyWithReload(() => import("@/pages/live-logs"));
 const ExQLExplorer        = lazyWithReload(() => import("@/pages/exql-explorer"));
 const ThreatIntelHub      = lazyWithReload(() => import("@/pages/threat-intel"));
-const SavedSearchesPage   = lazyWithReload(() => import("@/pages/saved-searches"));
 const LogManagement       = lazyWithReload(() => import("@/pages/log-management"));
 const Assets              = lazyWithReload(() => import("@/pages/assets"));
 const Vulnerabilities     = lazyWithReload(() => import("@/pages/vulnerabilities"));
@@ -38,6 +34,8 @@ const Agents              = lazyWithReload(() => import("@/pages/agents"));
 const AgentGroups         = lazyWithReload(() => import("@/pages/agent-groups"));
 const FleetQuery          = lazyWithReload(() => import("@/pages/fleet-query"));
 const FleetHealth         = lazyWithReload(() => import("@/pages/fleet-health"));
+const SearchHub           = lazyWithReload(() => import("@/pages/search-hub"));
+const DetectionsHub       = lazyWithReload(() => import("@/pages/detections-hub"));
 const Roles               = lazyWithReload(() => import("@/pages/roles"));
 const Notifications       = lazyWithReload(() => import("@/pages/notifications"));
 const NetworkHierarchy    = lazyWithReload(() => import("@/pages/network-hierarchy"));
@@ -47,7 +45,6 @@ const Offenses            = lazyWithReload(() => import("@/pages/offenses"));
 const OffenseDetail       = lazyWithReload(() => import("@/pages/offense-detail"));
 const Artifacts           = lazyWithReload(() => import("@/pages/artifacts"));
 const IOCManagement       = lazyWithReload(() => import("@/pages/ioc-management"));
-const ThreatRules         = lazyWithReload(() => import("@/pages/threat-rules"));
 const AgentDetectionRules = lazyWithReload(() => import("@/pages/agent-detection-rules"));
 const LogPipelineRules    = lazyWithReload(() => import("@/pages/log-pipeline-rules"));
 const IocEnrichment       = lazyWithReload(() => import("@/pages/ioc-enrichment"));
@@ -58,8 +55,6 @@ const APIDocumentation    = lazyWithReload(() => import("@/pages/api-documentati
 const StorageSettings     = lazyWithReload(() => import("@/pages/storage-settings"));
 const RetentionSettings   = lazyWithReload(() => import("@/pages/retention-settings"));
 const SIEMAlerts          = lazyWithReload(() => import("@/pages/siem-alerts"));
-const CorrelationRules    = lazyWithReload(() => import("@/pages/correlation-rules"));
-const DetectionRules      = lazyWithReload(() => import("@/pages/detection-rules"));
 const DataFields          = lazyWithReload(() => import("@/pages/data-fields"));
 const LogSources          = lazyWithReload(() => import("@/pages/log-sources"));
 const Integrations        = lazyWithReload(() => import("@/pages/integrations"));
@@ -83,7 +78,6 @@ const CaseDetail          = lazyWithReload(() => import("@/pages/case-detail"));
 const NetworkFlow         = lazyWithReload(() => import("@/pages/network-flow"));
 const NetworkBaseline     = lazyWithReload(() => import("@/pages/network-baseline"));
 const Deception           = lazyWithReload(() => import("@/pages/deception"));
-const FederatedSearch     = lazyWithReload(() => import("@/pages/federated-search"));
 const MobileDashboard     = lazyWithReload(() => import("@/pages/mobile-dashboard"));
 const MobileInstall       = lazyWithReload(() => import("@/pages/mobile-install"));
 const MobileApp           = lazyWithReload(() => import("@/pages/mobile-app"));
@@ -108,8 +102,6 @@ const SocCommandCenter    = lazyWithReload(() => import("@/pages/soc-command-cen
 const Dashboard           = lazyWithReload(() => import("@/pages/dashboard"));
 const OperationsDashboard = lazyWithReload(() => import("@/pages/operations-dashboard"));
 const RoiDashboard        = lazyWithReload(() => import("@/pages/roi-dashboard"));
-const SigmaRules          = lazyWithReload(() => import("@/pages/sigma-rules"));
-const SuppressionRules    = lazyWithReload(() => import("@/pages/suppression-rules"));
 const SsoConfig           = lazyWithReload(() => import("@/pages/sso-config"));
 const ScheduledReports    = lazyWithReload(() => import("@/pages/scheduled-reports"));
 const CustomDashboards    = lazyWithReload(() => import("@/pages/custom-dashboards"));
@@ -230,10 +222,10 @@ function Router() {
       <Route path="/system-health" component={SystemHealth} />
       <Route path="/observability" component={Observability} />
       <Route path="/security-dashboard" component={SecurityDashboard} />
-      <Route path="/log-search" component={LogSearch} />
-      <Route path="/live-logs" component={LiveLogs} />
+      <Route path="/log-search" component={SearchHub} />
+      <Route path="/live-logs" component={SearchHub} />
       <Route path="/exql" component={ExQLExplorer} />
-      <Route path="/saved-searches" component={SavedSearchesPage} />
+      <Route path="/saved-searches" component={SearchHub} />
       <Route path="/threat-intel" component={ThreatIntelHub} />
       <Route path="/log-management" component={LogManagement} />
       <Route path="/users" component={Roles} />
@@ -259,7 +251,7 @@ function Router() {
       <Route path="/offenses/:id">{(params) => <OffenseDetail key={params.id} />}</Route>
       <Route path="/artifacts" component={Artifacts} />
       <Route path="/ioc-management" component={IOCManagement} />
-      <Route path="/threat-rules" component={ThreatRules} />
+      <Route path="/threat-rules" component={DetectionsHub} />
       <Route path="/agent-detection-rules" component={AgentDetectionRules} />
       <Route path="/log-pipeline-rules" component={LogPipelineRules} />
       <Route path="/ioc-enrichment" component={IocEnrichment} />
@@ -270,9 +262,10 @@ function Router() {
       <Route path="/storage-settings" component={StorageSettings} />
       <Route path="/retention-settings" component={RetentionSettings} />
       <Route path="/siem-alerts" component={SIEMAlerts} />
-      <Route path="/correlation-rules" component={CorrelationRules} />
+      <Route path="/detections" component={DetectionsHub} />
+      <Route path="/correlation-rules" component={DetectionsHub} />
       <Route path="/reference-sets" component={IOCManagement} />
-      <Route path="/detection-rules" component={DetectionRules} />
+      <Route path="/detection-rules" component={DetectionsHub} />
       <Route path="/data-fields" component={DataFields} />
       <Route path="/log-sources" component={LogSources} />
       <Route path="/integrations" component={Integrations} />
@@ -297,7 +290,7 @@ function Router() {
       <Route path="/network-flow" component={NetworkFlow} />
       <Route path="/network-baseline" component={NetworkBaseline} />
       <Route path="/deception" component={Deception} />
-      <Route path="/federated-search" component={FederatedSearch} />
+      <Route path="/federated-search" component={SearchHub} />
       <Route path="/support" component={SupportPage} />
       <Route path="/mobile" component={MobileDashboard} />
       <Route path="/mobile-install" component={MobileInstall} />
@@ -319,8 +312,8 @@ function Router() {
       <Route path="/fleet-dashboard" component={FleetDashboard} />
       <Route path="/agent-hub" component={AgentHub} />
       <Route path="/vulnerability-overview" component={VulnerabilityOverview} />
-      <Route path="/sigma-rules" component={SigmaRules} />
-      <Route path="/suppression-rules" component={SuppressionRules} />
+      <Route path="/sigma-rules" component={DetectionsHub} />
+      <Route path="/suppression-rules" component={DetectionsHub} />
       <Route path="/sso-config" component={SsoConfig} />
       <Route path="/scheduled-reports" component={ScheduledReports} />
       <Route path="/custom-dashboards/:id" component={CustomDashboards} />
@@ -333,7 +326,7 @@ function Router() {
       <Route path="/branding" component={BrandingPage} />
       <Route path="/update-center" component={UpdateCenter} />
       <Route path="/license" component={LicensePage} />
-      <Route path="/detection-content" component={DetectionContentPage} />
+      <Route path="/detection-content" component={DetectionsHub} />
       <Route component={NotFound} />
     </Switch>
     </Suspense>

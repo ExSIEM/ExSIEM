@@ -26,6 +26,10 @@
  *   3. The old addresses still open the right tab; the sidebar shows one entry
  *      per job (the others are search-only).
  *   4. An embedded screen draws no page header of its own.
+ *   5. Log Search (search, saved, live, other instances) and Detections (live
+ *      rules, suppression, drafts, Sigma, endpoint scan, rule feeds) are each
+ *      one sidebar entry whose tabs are the existing screens at their old
+ *      addresses; the hub files hold no data access of their own.
  *
  * Shown to fail: put a `apiJson("/api/users", "POST", …)` mutation back in
  * roles.tsx, or un-hide the Roles entry in the navigation.
@@ -70,7 +74,7 @@ console.log("\n── 3. addresses and the sidebar ──");
 ok(/<Route path="\/users" component=\{Roles\} \/>/.test(app) && /<Route path="\/roles" component=\{Roles\} \/>/.test(app) && /<Route path="\/security-audit-logs" component=\{Roles\} \/>/.test(app),
   "/users, /roles and /security-audit-logs all open User Management");
 ok(/pathname\.startsWith\("\/roles"\)\) return "roles"/.test(roles) && /pathname\.startsWith\("\/security-audit-logs"\)\) return "audit"/.test(roles), "…each on its own tab");
-ok(/<Route path="\/reference-sets" component=\{IOCManagement\} \/>/.test(app) && /pathname\.startsWith\("\/reference-sets"\) \? "refsets"/.test(ioc), "/reference-sets opens IOC Management on its Reference Sets tab");
+ok(/<Route path="\/reference-sets" component=\{IOCManagement\} \/>/.test(app) && /const onRefSets = location\.startsWith\("\/reference-sets"\);/.test(ioc) && /const activeTab = onRefSets \? "refsets" : innerTab;/.test(ioc), "/reference-sets opens IOC Management on its Reference Sets tab");
 const entry = (href: string) => nav.match(new RegExp(`label: "([^"]+)", href: "${href}"[^\\n]*`))?.[0] ?? "";
 ok(/label: "User Management"/.test(entry("/users")) && !/hidden: true/.test(entry("/users")), "the sidebar shows User Management");
 for (const href of ["/roles", "/security-audit-logs", "/reference-sets"]) {
@@ -78,6 +82,45 @@ for (const href of ["/roles", "/security-audit-logs", "/reference-sets"]) {
 }
 ok(!/hidden: true/.test(entry("/ioc-management")), "the sidebar shows IOC Management");
 ok(/"security-audit-logs": "User Management"/.test(nav) && /"reference-sets": "IOC Management"/.test(nav), "the header names the screen a tab belongs to, not the tab's old page");
+
+ok(/const activeTab = tabForLocation\(location, useSearch\(\)\);/.test(roles) && !/useState<string>\(\(\) => tabForLocation/.test(roles),
+  "the open tab is read from the address, so a link to another tab of the open screen switches it");
+
+console.log("\n── 5. Log Search and Detections: several sidebar entries each became one screen ──");
+{
+  const tabbed = read("client/src/components/layout/TabbedScreen.tsx");
+  ok(/\{Screen \? <Screen embedded \/>/.test(tabbed) && /navigate\(t\.path, \{ replace: true \}\)/.test(tabbed) && /tabForPath\(tabs, location\)/.test(tabbed),
+    "a tabbed screen renders the real screen embedded, and its tab is the address");
+  const hubs: Array<[string, string, string, Array<[string, string]>]> = [
+    ["client/src/pages/search-hub.tsx", "SearchHub", "Log Search", [["/log-search", "log-search"], ["/saved-searches", "saved-searches"], ["/live-logs", "live-logs"], ["/federated-search", "federated-search"]]],
+    ["client/src/pages/detections-hub.tsx", "DetectionsHub", "Detections", [["/correlation-rules", "correlation-rules"], ["/suppression-rules", "suppression-rules"], ["/detection-rules", "detection-rules"], ["/sigma-rules", "sigma-rules"], ["/threat-rules", "threat-rules"], ["/detection-content", "detection-content"]]],
+  ];
+  for (const [file, comp, title, tabs] of hubs) {
+    const hub = read(file);
+    ok(new RegExp(`<TabbedScreen title="${title}"`).test(hub), `${title} is a tabbed screen`);
+    for (const [addr, page] of tabs) {
+      ok(new RegExp(`path: "${addr}"[^\\n]*`).test(hub) && hub.includes(`import("@/pages/${page}")`) && new RegExp(`<Route path="${addr}" component=\\{${comp}\\} />`).test(app),
+        `${addr} is a tab of ${title}: the real ${page} screen, at its old address`);
+      const src = read(`client/src/pages/${page}.tsx`);
+      ok(/\{ embedded = false \}: \{ embedded\?: boolean \}/.test(src) && (!/<SIEMNavigation/.test(src) || /\{!embedded && <SIEMNavigation/.test(src)),
+        `${page}.tsx draws no page header when embedded`);
+    }
+    // No tab's page may be re-implemented inside the hub: the hub file holds no data access at all.
+    ok(!/useQuery|useMutation|apiJson|apiRequest|fetch\(/.test(hub), `${file} has no data access of its own — it only arranges screens`);
+  }
+  for (const href of ["/saved-searches", "/live-logs", "/federated-search", "/correlation-rules", "/detection-rules", "/sigma-rules", "/suppression-rules", "/threat-rules", "/detection-content"]) {
+    ok(/hidden: true/.test(entry(href)), `${href} is search-only, not its own sidebar entry`);
+  }
+  ok(!/hidden: true/.test(entry("/log-search")) && /label: "Detections"/.test(entry("/detections")) && !/hidden: true/.test(entry("/detections")) && /requires: "analyst"/.test(entry("/detections")),
+    "the sidebar shows Log Search and Detections — Detections to analysts too, whose tab is Suppression");
+  ok(/<Route path="\/detections" component=\{DetectionsHub\} \/>/.test(app) && /"detections"/.test(read("server/deceptionEngine.ts")), "/detections is routed, and reserved on the server");
+  const det = read("client/src/pages/detections-hub.tsx");
+  ok(/id: "suppression"[^\n]*minRole: "analyst"/.test(det) && /id: "live"[^\n]*minRole: "content_developer"/.test(det) && /id: "feeds"[^\n]*minRole: "admin"/.test(det),
+    "each Detections tab is shown only to the role its screen is for");
+  ok(/"sigma-rules": "\/detections"/.test(nav) && /roles: "\/users"/.test(nav) && /navHomeFor\(location\) === item\.href/.test(read("client/src/components/AppShell.tsx")),
+    "the sidebar highlights the screen a tab address belongs to");
+  ok(/"saved-searches": "Log Search"/.test(nav) && /"sigma-rules": "Detections"/.test(nav), "the header names the screen each of those addresses belongs to");
+}
 
 console.log("\n── 4. an embedded screen has no header of its own ──");
 for (const f of ["users", "security-audit-logs", "reference-sets"]) {

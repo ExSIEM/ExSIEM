@@ -397,6 +397,34 @@ async function main() {
       const sidebar = await page.$$eval("nav a, aside a", (els) => els.map((e) => (e.textContent ?? "").trim()));
       ok(sidebar.includes("User Management") && !sidebar.includes("Roles") && !sidebar.includes("Security Audit Logs") && !sidebar.includes("Reference Sets"),
         "the sidebar lists User Management once, and no separate Roles, Security Audit Logs or Reference Sets");
+
+      // Log Search and Detections: one sidebar entry each, tabs at the old addresses.
+      const tabLabels = async () => page.$$eval('[data-testid="screen-tabs"] [role="tab"]', (els) => els.map((e) => (e.textContent ?? "").trim()));
+      const activeTab = async () => page.$eval('[data-testid="screen-tabs"] [role="tab"][aria-selected="true"]', (e) => (e.textContent ?? "").trim());
+      await page.goto(`${BASE}/log-search`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+      await page.waitForSelector(tid("screen-tab-saved"), { timeout: 40_000 });
+      ok((await tabLabels()).join(" | ") === "Search | Saved | Live | Other instances" && (await activeTab()) === "Search", `Log Search has its four tabs, open on Search  [${(await tabLabels()).join(" | ")}]`);
+      await page.click(tid("screen-tab-saved"));
+      await page.waitForSelector(tid("btn-new-search"), { timeout: 30_000 });
+      ok(/\/saved-searches$/.test(page.url()) && (await activeTab()) === "Saved", `the Saved tab is the saved-searches screen, at its old address  [${page.url().replace(BASE, "")}]`);
+      await page.goto(`${BASE}/live-logs`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+      await page.waitForSelector(tid("screen-tab-live"), { timeout: 40_000 });
+      ok((await activeTab()) === "Live" && /Live Log Stream/.test(await page.evaluate(() => document.body.innerText)), "the old /live-logs address opens the Live tab");
+      await page.goto(`${BASE}/sigma-rules`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+      await page.waitForSelector(tid("screen-tab-sigma"), { timeout: 40_000 });
+      ok((await tabLabels()).join(" | ") === "Live rules | Suppression | Drafts & templates | Sigma | Endpoint scan | Rule feeds" && (await activeTab()) === "Sigma",
+        `the old /sigma-rules address opens Detections on its Sigma tab  [${(await tabLabels()).join(" | ")}]`);
+      await page.goto(`${BASE}/detections`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+      await page.waitForSelector(tid("page-title"), { timeout: 40_000 });
+      ok((await activeTab()) === "Live rules" && /pipeline evaluates/.test(await text(page, tid("screen-tab-hint"))), "Detections opens on the live rules and says they are the ones that fire");
+      await page.click(tid("screen-tab-drafts"));
+      await page.waitForFunction(() => /Not evaluated by the pipeline/.test(document.querySelector('[data-testid="screen-tab-hint"]')?.textContent ?? ""), { timeout: 20_000 });
+      ok(/\/detection-rules$/.test(page.url()), "…and the drafts tab says it is not evaluated");
+      const sidebar2 = await page.$$eval("nav a, aside a", (els) => els.map((e) => (e.textContent ?? "").trim()));
+      ok(sidebar2.includes("Log Search") && sidebar2.includes("Detections") && !["Saved Searches", "Live Logs", "Federated Search", "Correlation Rules", "Detection Rules", "Sigma Rules", "Suppression Rules", "Threat-Scan Rules", "Detection Content"].some((l) => sidebar2.includes(l)),
+        "the sidebar lists Log Search and Detections once each, and none of the nine screens that are now their tabs");
+      const headers = await page.$$eval("header, [data-testid='siem-navigation']", (els) => els.length);
+      ok(headers >= 1, "the screen still has its page header");
     }
 
     ok(pageErrors.length === 0, `no uncaught page error along the way  [${pageErrors.join(" ; ").slice(0, 300)}]`);

@@ -197,7 +197,8 @@ const defaultForm = () => ({
   },
 });
 
-export default function DetectionRules() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function DetectionRules({ embedded = false }: { embedded?: boolean } = {}) {
   const [searchQuery, setSearchQuery] = useState("");
   const [filterCategory, setFilterCategory] = useState<string>("all");
   const [filterSeverity, setFilterSeverity] = useState<string>("all");
@@ -512,7 +513,7 @@ export default function DetectionRules() {
   return (
     <RoleGuard minimum="content_developer" fallback="page">
       <div>
-        <SIEMNavigation title="Detection Rules" icon={Shield} />
+        {!embedded && <SIEMNavigation title="Detection Rules" icon={Shield} />}
 
         <PageContainer wide>
           {/* Header */}

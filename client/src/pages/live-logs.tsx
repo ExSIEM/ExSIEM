@@ -150,7 +150,9 @@ const LogRow = memo(function LogRow({ log, isExpanded, onToggle, onFilterCategor
   );
 });
 
-export default function LiveLogs() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function LiveLogs({ embedded = false }: { embedded?: boolean } = {}) {
+  void embedded; // this screen draws no page header, so there is nothing to leave out
   const [logs, setLogs] = useState<LiveLogEntry[]>([]);
   const [isConnected, setIsConnected] = useState(false);
   const [isPaused, setIsPaused] = useState(false);

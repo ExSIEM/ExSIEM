@@ -43,7 +43,7 @@ import {
   AlertCircle,
   Circle
 } from "lucide-react";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import ReferenceSetsPage from "@/pages/reference-sets";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { formatDate, formatDateTime, formatNumber } from "@/lib/clock";
@@ -74,10 +74,16 @@ export default function IOCManagement() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   // Reference sets live here now; /reference-sets opens this page on that tab.
-  const [activeTab, setActiveTabState] = useState(() => window.location.pathname.startsWith("/reference-sets") ? "refsets" : "iocs");
+  // …and the tab is read from the address, so a link to /reference-sets
+  // switches it even when this screen is already open.
+  const [location, navigate] = useLocation();
+  const [innerTab, setInnerTab] = useState("iocs");
+  const onRefSets = location.startsWith("/reference-sets");
+  const activeTab = onRefSets ? "refsets" : innerTab;
   const setActiveTab = (tab: string) => {
-    setActiveTabState(tab);
-    window.history.replaceState(null, "", tab === "refsets" ? "/reference-sets" : "/ioc-management");
+    if (tab === "refsets") { navigate("/reference-sets", { replace: true }); return; }
+    setInnerTab(tab);
+    if (onRefSets) navigate("/ioc-management", { replace: true });
   };
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");

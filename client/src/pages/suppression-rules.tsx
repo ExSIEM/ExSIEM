@@ -119,7 +119,8 @@ const defaultForm = () => ({
   childMayDisable: false,
 });
 
-export default function SuppressionRules() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function SuppressionRules({ embedded = false }: { embedded?: boolean } = {}) {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isSuggestOpen, setIsSuggestOpen] = useState(false);
   const [suggestions, setSuggestions] = useState<any[]>([]);
@@ -248,7 +249,7 @@ export default function SuppressionRules() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div>
-        <SIEMNavigation title="Suppression Rules" icon={Filter} />
+        {!embedded && <SIEMNavigation title="Suppression Rules" icon={Filter} />}
 
         <div className="container mx-auto py-6 px-4">
           {/* Header */}
