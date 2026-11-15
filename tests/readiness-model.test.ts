@@ -240,7 +240,10 @@ try {
   ok(/launch-mfa-prompt/.test(launch) && /\/mfa-setup/.test(launch), "…and prompts the administrator to enable MFA");
   ok(/\/api\/onboarding\/invite/.test(onboarding) && /\/api\/notification-channels\/\$\{created\.id\}\/test/.test(onboarding) && /\/api\/ai-models\/\$\{created\.id\}\/test/.test(onboarding) && /\/api\/network-assets/.test(onboarding),
     "the team, alert, AI and asset steps write through to the real routes");
-  ok(/case 3: return true/.test(onboarding) && /case 5: return true/.test(onboarding), "the wizard no longer blocks on the fields the write-through steps removed");
+  // The team, alert, AI and asset steps are optional sections of the last step
+  // now; only the organisation profile on step 1 can hold the wizard.
+  ok(/case 1: return data\.companyName && data\.industry;\s*default: return true;/.test(onboarding) && /data-testid=\{`onboarding-optional-\$\{sec\.id\}`\}/.test(onboarding),
+    "the wizard blocks only on the organisation profile — the write-through steps are optional sections");
   ok(/\/api\/deployment-shape/.test(onboarding), "the organisation question records the deployment shape");
   const dashboard = readFileSync(join(root, "client", "src", "pages", "dashboard.tsx"), "utf8");
   ok(/<ReadinessCard hideWhenReady/.test(dashboard), "the dashboard shows the card until ready");

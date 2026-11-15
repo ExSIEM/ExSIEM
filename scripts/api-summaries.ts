@@ -35,6 +35,10 @@ export const OVERRIDES: Record<string, string> = {
     "Retry a failed run from the step that failed (or body.fromStepId): a new run of the same playbook on the same trigger in which earlier steps that already succeeded are not run again; needs approval again when the playbook does (playbooks:execute)",
   "POST /api/soar/containments/:id/undo":
     "Undo a containment now: reverses an isolate or block through the agent, EDR or firewall that applied it and reports whether it took effect; manual:true records that a disabled account was re-enabled elsewhere (analyst and up)",
+  "GET /api/log-sources/status":
+    "Is each source working: every source this node has seen in the last 24 hours with one verdict (working, not recognised, all dropped, quiet), what it received, stored and dropped, the parser reading it, and the screen that fixes it; since=<ms> keeps sources heard from at or after that time (analyst and up)",
+  "POST /api/log-sources/try-line":
+    "Parse one pasted log line exactly as ingest would and report the parser, whether the format is recognised, the fields read and whether a detection rule would look at it; stores and counts nothing (analyst and up)",
   "GET /api/gate-verdicts":
     "What the log gate did, by source: stored, kept because a detection rule matches, dropped by reason, with the last dropped lines of each (admin; the caller's own tenant only)",
   "POST /api/mcp":

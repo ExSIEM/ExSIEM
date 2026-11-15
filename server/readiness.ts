@@ -68,7 +68,7 @@ function isUndefinedTable(e: any): boolean {
 }
 
 async function sourceCondition(tenantId: string): Promise<ReadinessCondition> {
-  const base = { key: "source" as const, label: "A real log source has delivered events", required: true, href: "/log-sources" };
+  const base = { key: "source" as const, label: "A real log source has delivered events", required: true, href: "/log-sources?tab=add" };
   try {
     let row: any = null;
     let demoRows = 0;

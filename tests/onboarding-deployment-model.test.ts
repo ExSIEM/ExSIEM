@@ -79,7 +79,7 @@ async function main(): Promise<void> {
       "…as does the name field, down to its placeholder");
     ok(/e\.g\., Northstar Engineering/.test(page),
       "…which now suggests an organisation, not only an MSSP brand");
-    ok(/Add the networks and assets you monitor/.test(page) && !/Add your client networks and assets/.test(page),
+    ok(/Networks and assets you monitor/.test(page) && !/Add your client networks and assets/.test(page),
       "the assets step asks about monitored networks rather than client networks");
     ok(/serviceProvider \? "Built for MSSPs" : "Isolated business units"/.test(page),
       "…and the multi-tenant pitch means something to both readers");

@@ -1,4 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
+import { AddSourceGuide, SourceStatusCard } from "@/components/logsources/GetLogsIn";
+import { useLocation, useSearch } from "wouter";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -455,6 +457,13 @@ export default function LogSources() {
   const [searchQuery, setSearchQuery] = useState("");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  // The open tab is in the address (?tab=…), so "fix it" links from the source
+  // status and the setup checklist land on the tab they mean.
+  const [, navigateTab] = useLocation();
+  const tabParam = new URLSearchParams(useSearch()).get("tab");
+  const LOG_SOURCE_TABS = ["sources", "add", "platform-api", "forwarders", "custom-parsers", "parse-health", "gate"];
+  const activeTab = tabParam && LOG_SOURCE_TABS.includes(tabParam) ? tabParam : "sources";
+  const setActiveTab = (tab: string) => navigateTab(tab === "sources" ? "/log-sources" : `/log-sources?tab=${tab}`, { replace: true });
   // Set only when a rotation succeeded server-side but the clipboard copy did
   // not. Holds the one and only copy of the new plaintext token.
   const [uncopiedToken, setUncopiedToken] = useState<string | null>(null);
@@ -1120,9 +1129,10 @@ export default function LogSources() {
             </Card>
           </div>
 
-          <Tabs defaultValue="sources" className="space-y-4">
-            <TabsList>
+          <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
+            <TabsList className="h-auto flex-wrap">
               <TabsTrigger value="sources">Log Sources ({sources.length})</TabsTrigger>
+              <TabsTrigger value="add" data-testid="tab-add-source">Add a source</TabsTrigger>
               <TabsTrigger value="platform-api" className="gap-1">
                 <Shield className="h-3.5 w-3.5" />
                 Platform API Sources{(collectors as EdrCollectorRow[]).length > 0 ? ` (${(collectors as EdrCollectorRow[]).length})` : ""}
@@ -1136,7 +1146,12 @@ export default function LogSources() {
               <TabsTrigger value="gate" data-testid="tab-gate">Stored &amp; Dropped</TabsTrigger>
             </TabsList>
 
+            <TabsContent value="add" className="space-y-4">
+              <AddSourceGuide />
+            </TabsContent>
+
             <TabsContent value="sources" className="space-y-4">
+              <SourceStatusCard />
 
           <Card className="mb-6">
             <CardContent className="pt-6">

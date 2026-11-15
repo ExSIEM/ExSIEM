@@ -3149,6 +3149,9 @@ jobs:
       - name: One screen per job — no page re-implements another
         run: npx tsx tests/one-screen-per-job.test.ts
 
+      - name: 'Per-source "is it working?", and trying a line before sending it'
+        run: npx tsx tests/get-logs-in.test.ts
+
       # Response: an approval says what started the run, what it will do and who
       # may approve it; a run reads step by step. Real playbooks queued by the
       # real execute route, the real engine resuming an approval, two tenants.

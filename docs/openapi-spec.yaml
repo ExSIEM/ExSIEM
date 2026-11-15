@@ -16715,6 +16715,59 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/log-sources/status:
+    get:
+      tags:
+        - log-sources
+      summary: "Is each source working: every source this node has seen in the last 24 hours with one verdict (working, not recognised, all dropped, quiet), what it received, stored and dropped, the parser reading it, and the screen that fixes it; since=<ms> keeps sources heard from at or after that time (analyst and up)"
+      operationId: get_api_log_sources_status
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/log-sources/try-line:
+    post:
+      tags:
+        - log-sources
+      summary: "Parse one pasted log line exactly as ingest would and report the parser, whether the format is recognised, the fields read and whether a detection rule would look at it; stores and counts nothing (analyst and up)"
+      operationId: post_api_log_sources_try_line
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/logs/ai-search:
     post:
       tags:

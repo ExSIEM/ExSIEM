@@ -191,6 +191,7 @@ import { investigate as agenticInvestigate, getAvailableActions } from './agenti
 import { selectOffenseSummary } from './offenseSummarySelection';
 import { stripRetryMarker } from "./soarRetry";
 import { registerSoarRetryRoute } from "./routes/soarRetryRoute";
+import { registerLogSourceOnboardingRoutes } from "./routes/logSourceOnboardingRoutes";
 import { executePlaybook, playbookCooldownActive, encryptActionConfigSecrets, decryptActionConfigSecrets, redactActionConfigSecrets, mergeActionConfigSecrets, maskedActionConfigField, playbookStepsBudgetProblem, playbookStepsHash } from "./soarEngine";
 import { snapshotPlaybookVersion, listPlaybookVersions, revertPlaybookToVersion } from './soarPlaybookVersions';
 // Redact each step's action_config secrets for a GET response so a webhook/API
@@ -15467,7 +15468,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // wizard keeps its own count. This is the value NEW rows get, and the bound
   // the completion route validates against — a magic 8 in three places is how
   // "Step 9 of 8" gets written.
-  const ONBOARDING_TOTAL_STEPS = 8;
+  const ONBOARDING_TOTAL_STEPS = 3; // was 8: see ONBOARDING_STEPS in client/src/pages/onboarding.tsx
 
   app.get("/api/onboarding/progress", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
@@ -18205,6 +18206,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   // Retry a failed run from the step that failed lives in its own module.
   registerSoarRetryRoute(app);
+  registerLogSourceOnboardingRoutes(app); // "is it working?" per source, and try-a-line
 
   app.get("/api/soar/executions", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {

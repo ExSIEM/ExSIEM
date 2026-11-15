@@ -187,7 +187,7 @@ console.log("\n=== the launch step does not certify what it has not checked ==="
   // from server/readiness.ts — the step must render the card for that to count.
   const readinessSrc = readFileSync(join(ROOT, "server", "readiness.ts"), "utf8");
   const viaCard = /<ReadinessCard\s*\/>/.test(body)
-    && /href: "\/log-sources"/.test(readinessSrc) && /href: "\/notifications"/.test(readinessSrc) && /href: "\/ai-models"/.test(readinessSrc);
+    && /href: "\/log-sources(?:\?tab=add)?"/.test(readinessSrc) && /href: "\/notifications"/.test(readinessSrc) && /href: "\/ai-models"/.test(readinessSrc);
   ok((/log-sources/.test(body) && /notifications/.test(body) && /ai-models/.test(body)) || viaCard,
     "…and the step points at the pages that can actually verify telemetry, alert delivery and AI reachability (statically, or through the readiness card's conditions)");
 }

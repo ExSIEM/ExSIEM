@@ -12,23 +12,10 @@ import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiJson } from "@/lib/queryClient";
+import { AddSourceGuide } from "@/components/logsources/GetLogsIn";
 import { ReadinessCard } from "@/components/ReadinessCard";
 import SIEMNavigation from "@/components/SIEMNavigation";
-import { 
-  CheckCircle, 
-  Circle, 
-  ArrowRight, 
-  ArrowLeft,
-  Shield, 
-  Building, 
-  Users, 
-  Bell, 
-  Brain, 
-  Network,
-  Settings,
-  Rocket,
-  Loader2
-} from "lucide-react";
+import { CheckCircle, Circle, ArrowRight, ArrowLeft, Shield, Users, Brain, Network, Rocket, Loader2 } from "lucide-react";
 
 interface OnboardingStep {
   id: number;
@@ -54,63 +41,24 @@ interface OnboardingProgress {
   updatedAt: string;
 }
 
+/**
+ * Three steps, and only the first asks for anything before letting you on:
+ * who you are, get one log in, then see what is measured and go.
+ *
+ * It was eight — organisation, team, notifications, AI, assets, policies —
+ * before a single event had arrived. Those are still here: the team, the
+ * notification channel, the AI model and the assets are optional sections of
+ * the last step, each doing exactly what its step did, and each also reachable
+ * later from the setup checklist. ("Security Policies" is gone: it saved
+ * nothing anywhere, so finishing it configured nothing.)
+ *
+ * The server validates step numbers against this count
+ * (ONBOARDING_TOTAL_STEPS in server/routes.ts) — change them together.
+ */
 const ONBOARDING_STEPS: OnboardingStep[] = [
-  {
-    id: 1,
-    title: "Welcome to ExSIEM",
-    description: "Get started with your cybersecurity threat intelligence platform",
-    icon: Shield,
-    required: true,
-  },
-  {
-    id: 2,
-    title: "Company Information", 
-    description: "Tell us about your organization",
-    icon: Building,
-    required: true,
-  },
-  {
-    id: 3,
-    title: "Team Setup",
-    description: "Configure your security analysts and roles",
-    icon: Users,
-    required: true,
-  },
-  {
-    id: 4,
-    title: "Notification Preferences",
-    description: "Set up alerts and notification channels",
-    icon: Bell,
-    required: false,
-  },
-  {
-    id: 5,
-    title: "AI Model Configuration",
-    description: "Configure your threat detection AI models",
-    icon: Brain,
-    required: true,
-  },
-  {
-    id: 6,
-    title: "Network Assets",
-    description: "Add the networks and assets you monitor",
-    icon: Network,
-    required: false,
-  },
-  {
-    id: 7,
-    title: "Security Policies",
-    description: "Configure security rules and escalation policies",
-    icon: Settings,
-    required: false,
-  },
-  {
-    id: 8,
-    title: "Launch Platform",
-    description: "Complete setup and start threat monitoring",
-    icon: Rocket,
-    required: true,
-  },
+  { id: 1, title: "Welcome to ExSIEM", description: "Tell us who this install is for", icon: Shield, required: true },
+  { id: 2, title: "Send your first logs", description: "Pick a source, copy one command, watch it arrive", icon: Network, required: false },
+  { id: 3, title: "See what is live", description: "What is measured, what is left, and into the platform", icon: Rocket, required: true },
 ];
 
 export default function OnboardingWizard() {
@@ -204,9 +152,7 @@ export default function OnboardingWizard() {
     
     const data = getCurrentStepData();
     switch (currentStep) {
-      case 2: return data.companyName && data.industry;
-      case 3: return true; // invitations are optional; the team step creates real accounts when used
-      case 5: return true; // an AI model is optional; running without one is a supported, labelled mode
+      case 1: return data.companyName && data.industry;
       default: return true;
     }
   };
@@ -435,26 +381,36 @@ function StepContent({ step, data, onDataChange, onComplete, onPrevious, canProc
   const renderStepContent = () => {
     switch (step) {
       case 1:
-        return <WelcomeStep data={data} />;
+        return (
+          <div className="space-y-8">
+            <WelcomeStep data={data} />
+            <CompanyInfoStep data={data} onDataChange={onDataChange} />
+          </div>
+        );
       case 2:
-        return <CompanyInfoStep data={data} onDataChange={onDataChange} />;
+        // The same guide the Log Sources screen has: commands for THIS server,
+        // a watch for the first event, and a line to try. Optional — Next works
+        // either way, and the setup checklist keeps asking until a real source
+        // has delivered.
+        return (
+          <div className="space-y-4" data-testid="onboarding-first-logs">
+            <p className="text-sm text-gray-600 dark:text-gray-300">
+              Nothing else in ExSIEM does anything until an event arrives, so this comes first. You can skip it and come back from <strong>Log Sources → Add a source</strong>.
+            </p>
+            <AddSourceGuide />
+          </div>
+        );
       case 3:
-        return <TeamSetupStep data={data} onDataChange={onDataChange} />;
-      case 4:
-        return <NotificationStep data={data} onDataChange={onDataChange} />;
-      case 5:
-        return <AIModelStep data={data} onDataChange={onDataChange} />;
-      case 6:
-        return <NetworkAssetsStep data={data} onDataChange={onDataChange} />;
-      case 7:
-        return <SecurityPoliciesStep data={data} onDataChange={onDataChange} />;
-      case 8:
         // onFinish is the same completion path the footer's Launch button uses.
         // The step body carries its own "Go to Dashboard" exit, and it used to
         // redirect on its own — so an operator who left that way never recorded
-        // step 8 and onboarding sat at 7 of 8 forever, which is the defect the
-        // footer button was fixed for. Both exits complete.
-        return <LaunchStep progress={progress} onFinish={handleNext} isLoading={isLoading} />;
+        // the last step and onboarding sat one short forever. Both exits complete.
+        return (
+          <div className="space-y-6">
+            <LaunchStep progress={progress} onFinish={handleNext} isLoading={isLoading} />
+            <OptionalSetup data={data} onDataChange={onDataChange} />
+          </div>
+        );
       default:
         return null;
     }
@@ -1045,48 +1001,27 @@ function NetworkAssetsStep({ data, onDataChange }: { data: any; onDataChange: (f
   );
 }
 
-function SecurityPoliciesStep({ data, onDataChange }: { data: any; onDataChange: (field: string, value: any) => void }) {
+/**
+ * What used to be four more wizard steps, kept whole and made optional: each
+ * section is the step it was, does what it did, and can be left for later.
+ */
+function OptionalSetup({ data, onDataChange }: { data: any; onDataChange: (field: string, value: any) => void }) {
+  const sections: { id: string; title: string; why: string; body: JSX.Element }[] = [
+    { id: "team", title: "Invite your team", why: "So more than one person can sign in.", body: <TeamSetupStep data={data} onDataChange={onDataChange} /> },
+    { id: "notifications", title: "Where alerts are sent", why: "Create a channel and send a test to it.", body: <NotificationStep data={data} onDataChange={onDataChange} /> },
+    { id: "ai", title: "An AI model", why: "Optional — ExSIEM runs without one, and says so where it matters.", body: <AIModelStep data={data} onDataChange={onDataChange} /> },
+    { id: "assets", title: "Networks and assets you monitor", why: "Gives alerts the name and importance of what they are about.", body: <NetworkAssetsStep data={data} onDataChange={onDataChange} /> },
+  ];
   return (
-    <div className="space-y-6">
-      <div>
-        <h3 className="text-lg font-semibold mb-4">Security Policies</h3>
-        <p className="text-gray-600 dark:text-gray-300 mb-6">
-          Configure your security rules and incident response policies (optional).
-        </p>
-      </div>
-
-      <div className="space-y-6">
-        <div className="space-y-2">
-          <Label htmlFor="riskTolerance">Risk Tolerance</Label>
-          <Select value={data.riskTolerance || ""} onValueChange={(value) => onDataChange("riskTolerance", value)}>
-            <SelectTrigger data-testid="select-risk-tolerance">
-              <SelectValue placeholder="Select risk tolerance" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="low">Low - High security, minimal false positives</SelectItem>
-              <SelectItem value="medium">Medium - Balanced security and usability</SelectItem>
-              <SelectItem value="high">High - Maximum detection, accept false positives</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-
-        <div className="space-y-2">
-          <Label htmlFor="complianceFramework">Compliance Framework</Label>
-          <Select value={data.complianceFramework || ""} onValueChange={(value) => onDataChange("complianceFramework", value)}>
-            <SelectTrigger data-testid="select-compliance">
-              <SelectValue placeholder="Select compliance framework" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="iso27001">ISO 27001</SelectItem>
-              <SelectItem value="nist">NIST Cybersecurity Framework</SelectItem>
-              <SelectItem value="sox">SOX</SelectItem>
-              <SelectItem value="hipaa">HIPAA</SelectItem>
-              <SelectItem value="gdpr">GDPR</SelectItem>
-              <SelectItem value="custom">Custom</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
+    <div className="space-y-2 text-left" data-testid="onboarding-optional-setup">
+      <h3 className="text-base font-semibold">More you can set up now — or later</h3>
+      <p className="text-sm text-gray-600 dark:text-gray-300">None of this is needed to start. Each is also on the setup checklist above and in the sidebar.</p>
+      {sections.map((sec) => (
+        <details key={sec.id} className="rounded-lg border p-3" data-testid={`onboarding-optional-${sec.id}`}>
+          <summary className="cursor-pointer text-sm font-medium">{sec.title} <span className="font-normal text-gray-500 dark:text-gray-400">— {sec.why}</span></summary>
+          <div className="pt-4">{sec.body}</div>
+        </details>
+      ))}
     </div>
   );
 }

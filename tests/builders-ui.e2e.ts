@@ -471,6 +471,35 @@ async function main() {
       ok(["Offenses & Alerts", "Threat Intel", "Agent Hub", "Sign-in & Access", "Tenants", "AI", "Storage & Retention", "Notifications & Integrations", "System"].every((l) => sidebar3.includes(l))
         && !["SIEM Alerts", "Hunt Workbench", "IOC Management", "Fleet Health", "API Keys", "Billing", "AI Models", "Retention", "Scheduled Reports", "Update Center"].some((l) => sidebar3.includes(l)),
         "the sidebar lists each combined screen once and none of its tabs");
+
+      // ── Getting logs in: is it working, add a source, try a line ──
+      console.log("\n=== log sources: is it working, add a source, try a line ===");
+      await page.goto(`${BASE}/log-sources`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+      await page.waitForSelector(tid("card-source-status"), { timeout: 40_000 });
+      const statusText = (await waitText(page, tid("card-source-status"), /web-01|No source has sent/, 30_000)).replace(/\s+/g, " ");
+      // The gate keys the HTTP ingest path by its ingest source, so that is the name listed.
+      ok(/1 source · all working/.test(statusText) && /Working · last event/.test(statusText) && /Working: \d+ stored/.test(statusText), `the source that sent the failed sign-ins earlier is listed as working, with what was stored  ["${statusText.slice(0, 200)}"]`);
+      await page.goto(`${BASE}/log-sources?tab=add`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+      await page.waitForSelector(tid("card-add-source"), { timeout: 40_000 });
+      ok(await page.$eval(tid("tab-add-source"), (e) => e.getAttribute("data-state") === "active"), "?tab=add opens the Add a source tab — a fix link lands where it means");
+      await page.click(tid("button-add-source-kind-linux"));
+      const cmd = await waitText(page, tid("panel-add-source-instructions"), /rsyslog/, 20_000);
+      const host = (await fetch(`${BASE}/api/log-sources/listeners`, { headers: { cookie } }).then((r) => r.json()) as any).host as string;
+      ok(cmd.includes(`@@${host}:`) && /logger -n/.test(cmd), `the Linux command names this server and its port  ["${cmd.replace(/\s+/g, " ").slice(0, 150)}"]`);
+      ok(/watching for the first event/.test(await waitText(page, tid("panel-arrivals"), /watching|Working/, 20_000)), "…and the page starts watching for the first event");
+      await page.type(tid("input-try-line"), "Nov 15 09:14:02 web-09 sshd[2211]: Failed password for invalid user admin from 203.0.113.9 port 51234 ssh2");
+      await page.click(tid("button-try-line"));
+      const tried = (await waitText(page, tid("panel-try-line-result"), /ExSIEM reads this as|No parser/, 20_000)).replace(/\s+/g, " ");
+      ok(/ExSIEM reads this as/.test(tried) && /203\.0\.113\.9/.test(tried) && /admin/.test(tried), `a pasted sshd line comes back recognised, with its address and user  ["${tried.slice(0, 160)}"]`);
+      await page.setViewport({ width: 390, height: 844 });
+      const narrow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      ok(narrow <= 1, `the guide fits a 390-pixel screen  [overflow ${narrow}]`);
+      await page.setViewport({ width: 1440, height: 1000 });
+
+      // ── First run: three steps ──
+      await page.goto(`${BASE}/onboarding`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+      const wizard = await waitText(page, "body", /Step \d of \d/, 40_000);
+      ok(/of 3/.test(wizard) && !/of 8/.test(wizard), "the first-run wizard has three steps");
     }
 
     ok(pageErrors.length === 0, `no uncaught page error along the way  [${pageErrors.join(" ; ").slice(0, 300)}]`);

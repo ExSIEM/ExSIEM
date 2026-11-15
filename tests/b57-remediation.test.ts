@@ -92,11 +92,11 @@ console.log("\n=== the step count is the same number everywhere ===");
     }
     return count;
   })();
-  ok(stepCount === 8, `the client declares 8 onboarding steps (found ${stepCount})`);
+  ok(stepCount === 3, `the client declares 3 onboarding steps (found ${stepCount})`);
   // One name, not a literal repeated at the row, the bound and the client:
   // "a magic 8 in three places is how 'Step 9 of 8' gets written".
-  ok(/const ONBOARDING_TOTAL_STEPS = 8;/.test(routes),
-    "…the server names the step count once, as 8");
+  ok(/const ONBOARDING_TOTAL_STEPS = 3;/.test(routes),
+    "…the server names the step count once, as 3");
   ok(/totalSteps:\s*(8|ONBOARDING_TOTAL_STEPS)/.test(routes),
     "…and the row it creates carries that same count");
   ok(/const totalSteps = existing\.totalSteps \|\| 8/.test(storage),

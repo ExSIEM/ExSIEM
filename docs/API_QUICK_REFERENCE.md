@@ -1170,6 +1170,8 @@ Gate rules filter/drop logs before they hit the database — used to reduce nois
 | `PUT` | `/api/gate-rules/:id` | Update gate rule (any of the create fields, or `{"isEnabled":false}`) |
 | `DELETE` | `/api/gate-rules/:id` | Delete gate rule |
 | `GET` | `/api/gate-verdicts` | What the log gate did, by source: stored, kept because a detection rule matches, dropped by reason, with the last dropped lines of each. Admin; the caller's own tenant only |
+| `GET` | `/api/log-sources/status` | Is each source working — one verdict per source seen in the last 24 h, with what it received/stored/dropped, its parser and the screen that fixes it; `since=<ms>` for new arrivals (analyst and up) |
+| `POST` | `/api/log-sources/try-line` | Parse one pasted line as ingest would: parser, recognised or not, fields read, rule interest; stores nothing (analyst and up) |
 | `GET` | `/api/system/gate-stats` | Gate rule match statistics |
 
 #### Custom Log Parsers (`/api/custom-parsers/...`)

@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1405.0 · 1235 endpoints · generated from the live route table.
+> Version 2.1405.0 · 1237 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -121,7 +121,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [liveness](#liveness) (1)
 - [log-pipeline-rules](#log-pipeline-rules) (4)
 - [log-search](#log-search) (1)
-- [log-sources](#log-sources) (2)
+- [log-sources](#log-sources) (4)
 - [logs](#logs) (25)
 - [maintenance-alerts](#maintenance-alerts) (5)
 - [mcp](#mcp) (3)
@@ -1274,6 +1274,8 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 |--------|------|-------------|
 | `GET` | `/api/log-sources/health` | List healths |
 | `GET` | `/api/log-sources/listeners` | List listeners |
+| `GET` | `/api/log-sources/status` | Is each source working: every source this node has seen in the last 24 hours with one verdict (working, not recognised, all dropped, quiet), what it received, stored and dropped, the parser reading it, and the screen that fixes it; since=<ms> keeps sources heard from at or after that time (analyst and up) |
+| `POST` | `/api/log-sources/try-line` | Parse one pasted log line exactly as ingest would and report the parser, whether the format is recognised, the fields read and whether a detection rule would look at it; stores and counts nothing (analyst and up) |
 
 ## logs
 
