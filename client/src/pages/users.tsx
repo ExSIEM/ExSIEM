@@ -13,8 +13,9 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import { insertUserSchema, partialForPatch, type User } from "@shared/schema";
+import type { User } from "@shared/schema";
+import { partialForPatch } from "@shared/zodPatch";
+import { lazyZodResolver } from "@/lib/lazyZodResolver";
 
 import { apiJson, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -45,20 +46,21 @@ import { formatDate } from "@/lib/clock";
 
 type UserWithRole = User & { role: string };
 
-const createUserSchema = insertUserSchema.extend({
+// Both are loaded when a form first validates (lib/lazyZodResolver).
+const loadCreateUserSchema = () => import("@shared/schema").then(({ insertUserSchema }) => insertUserSchema.extend({
   email: z.string().email("Valid email is required"),
   firstName: z.string().min(1, "First name is required"),
   lastName: z.string().min(1, "Last name is required"),
   role: z.enum(["admin", "content_developer", "analyst", "viewer"]),
   password: z.string().min(8, "Password must be at least 8 characters").optional(),
-});
+}));
 
-const updateUserSchema = partialForPatch(createUserSchema).extend({
+const loadUpdateUserSchema = () => loadCreateUserSchema().then((createUserSchema) => partialForPatch(createUserSchema).extend({
   role: z.enum(["admin", "content_developer", "analyst", "viewer"]).optional()
-});
+}));
 
-type CreateUserForm = z.infer<typeof createUserSchema>;
-type UpdateUserForm = z.infer<typeof updateUserSchema>;
+type CreateUserForm = z.infer<Awaited<ReturnType<typeof loadCreateUserSchema>>>;
+type UpdateUserForm = z.infer<Awaited<ReturnType<typeof loadUpdateUserSchema>>>;
 
 // ─── MSSP tenant-access dialog (superadmin only) ──────────────────────────────
 // Grants a non-superadmin account the right to switch its tenant VIEW to the
@@ -228,7 +230,7 @@ export default function Users({ embedded = false }: { embedded?: boolean } = {})
   const [showCreatePassword, setShowCreatePassword] = useState(false);
 
   const createForm = useForm<CreateUserForm>({
-    resolver: zodResolver(createUserSchema),
+    resolver: lazyZodResolver(loadCreateUserSchema),
     defaultValues: {
       email: "",
       firstName: "",
@@ -239,7 +241,7 @@ export default function Users({ embedded = false }: { embedded?: boolean } = {})
   });
 
   const editForm = useForm<UpdateUserForm>({
-    resolver: zodResolver(updateUserSchema),
+    resolver: lazyZodResolver(loadUpdateUserSchema),
   });
 
   const createUserMutation = useMutation({

@@ -1,6 +1,5 @@
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 
@@ -18,7 +17,8 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
-import { insertRoleSchema, type Role, type User } from "@shared/schema";
+import type { Role, User } from "@shared/schema";
+import { lazyZodResolver } from "@/lib/lazyZodResolver";
 import { 
   Shield, 
   Users, 
@@ -58,11 +58,12 @@ const AVAILABLE_PERMISSIONS = [
   { id: "system_settings", label: "System Settings", description: "Modify system-wide configurations" },
 ];
 
-const createRoleSchema = insertRoleSchema.extend({
+// Loaded when the form first validates (lib/lazyZodResolver).
+const loadCreateRoleSchema = () => import("@shared/schema").then(({ insertRoleSchema }) => insertRoleSchema.extend({
   permissions: z.array(z.string()).min(1, "At least one permission is required"),
-});
+}));
 
-type CreateRoleForm = z.infer<typeof createRoleSchema>;
+type CreateRoleForm = z.infer<Awaited<ReturnType<typeof loadCreateRoleSchema>>>;
 
 /**
  * User Management — one screen for everything about who can sign in and what
@@ -189,7 +190,7 @@ export default function RolesPage() {
 
   // Role form
   const roleForm = useForm<CreateRoleForm>({
-    resolver: zodResolver(createRoleSchema),
+    resolver: lazyZodResolver(loadCreateRoleSchema),
     defaultValues: {
       name: "",
       displayName: "",

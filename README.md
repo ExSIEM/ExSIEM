@@ -1340,6 +1340,11 @@ Three things it will not do:
   says so above the numbers — *Partial result*, the tiers that did not answer, and
   **at least N** instead of a bare Total Logs — the same receipt the ExQL Explorer
   shows (*The completeness receipt* in [docs/EXQL_REFERENCE.md](docs/EXQL_REFERENCE.md)).
+  The ExQL Explorer also stops counting a broad result at 100,000 matches
+  (`EXQL_CH_TOTAL_CAP`) and prints **at least 100,000**: an exact count reads
+  every matching row, so on a large tenant it is what a broad search waited for.
+  Paging still reaches every row, and the API count stays exact unless a client
+  asks otherwise (`docs/CONFIGURATION.md` → `EXQL_CH_TOTAL_CAP`).
 - **It never presents a sample as the whole result.** Facets are counted from the
   returned page, so when the result set is larger the panel says
   *"counted from the 200 rows returned of 40,000 — a sample, not the whole

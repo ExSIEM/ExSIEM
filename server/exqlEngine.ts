@@ -129,37 +129,10 @@ const CH_FANOUT_DAYS = parseInt(process.env.CH_FANOUT_DAYS ?? "30", 10);
 // and even with CH enabled the extra per-query CH round-trip is opt-in.
 const _CH_PRIMARY_ON = /^(1|on|true)$/i.test(process.env.EXQL_CH_PRIMARY ?? "");
 
-// Bounded counts on the ClickHouse tier (docs/CLICKHOUSE.md roadmap item 1).
-//
-// EXQL_CH_COUNT_MAX_ROWS — rows a count's scan may read before it stops and
-// reports a lower bound (SETTINGS max_rows_to_read + read_overflow_mode =
-// 'break'). 0 = exact counts everywhere (the pre-roadmap behaviour: an
-// unbounded scan of the whole filtered range on every search).
-// EXQL_CH_TOTAL_CAP — matches after which a search's total reads "N+"
-// ("at least 100,000 results"). A pager needs "more pages exist", not a ledger.
-//
-// Both apply to INTERACTIVE queries. A caller that is load-bearing on
-// exactness — an export, a report — passes { exactCounts: true } to
-// executeExQL and gets the unbounded scan it needs.
-const EXQL_CH_COUNT_MAX_ROWS = Math.max(0, parseInt(process.env.EXQL_CH_COUNT_MAX_ROWS ?? "10000000", 10) || 0);
-const EXQL_CH_TOTAL_CAP = Math.max(1, parseInt(process.env.EXQL_CH_TOTAL_CAP ?? "100000", 10) || 100000);
-
-/** Execution options a caller may pass to executeExQL. */
-export interface ExQLExecuteOptions {
-  /**
-   * Compute exact counts on the ClickHouse tier (unbounded scans). Default
-   * false: interactive searches get bounded counts labelled as lower bounds.
-   * Exports and reports set this — a "10,000+" in a compliance report is not
-   * a number anyone can sign.
-   */
-  exactCounts?: boolean;
-}
-
-/** The count budget for this execution, or null when exact counts are wanted. */
-export function exqlCountBudget(opts?: ExQLExecuteOptions): { maxRowsToRead: number; matchCap: number } | null {
-  if (opts?.exactCounts || EXQL_CH_COUNT_MAX_ROWS <= 0) return null;
-  return { maxRowsToRead: EXQL_CH_COUNT_MAX_ROWS, matchCap: EXQL_CH_TOTAL_CAP };
-}
+// The bounded-count settings and ExQLExecuteOptions live in ./exqlCountBudget
+// (moved out whole to keep this module under the size ratchet).
+import { exqlCountBudget, type ExQLExecuteOptions } from "./exqlCountBudget";
+export { exqlCountBudget, type ExQLExecuteOptions };
 
 const log = createChildLogger("exql");
 
@@ -3338,6 +3311,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
     let totalCount = 0;
     let fanoutMeta: { enabled: boolean; pgRows: number; chRows: number } | undefined;
     let queryPlan: ExQLResult["plan"] | undefined;
+    // Set when the hot tier's bounded count reached its cap (boundedHotCount): the cap it stopped at.
+    let hotCountFloor: number | null = null;
 
     switch (parsed.source) {
 
@@ -3846,11 +3821,19 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // so without this, page N and N+1 could skip or duplicate rows.
             : db.select().from(securityLogs).where(where).orderBy(plainOrderCol, plainTiebreak).limit(fetchLimit).offset(dbFetchOffset);
 
+        // Exact unless an interactive caller asked for the bounded count
+        // (ExQLExecuteOptions.boundedHotCount): then stop one row past the cap,
+        // which is enough to know the cap was reached.
+        const _hotCap = execOpts?.boundedHotCount ? exqlCountBudget(execOpts)?.matchCap : undefined;
         const [cntRows, fetchedRows] = await Promise.all([
-          db.select({ count: sql<number>`count(*)::int` }).from(securityLogs).where(where),
+          _hotCap !== undefined
+            ? db.select({ count: sql<number>`count(*)::int` })
+                .from(db.select({ one: sql`1` }).from(securityLogs).where(where).limit(_hotCap + 1).as("bounded_count"))
+            : db.select({ count: sql<number>`count(*)::int` }).from(securityLogs).where(where),
           dataQuery,
         ]);
         totalCount = cntRows[0]?.count || 0;
+        if (_hotCap !== undefined && totalCount > _hotCap) { totalCount = _hotCap; hotCountFloor = _hotCap; }
         rows = fetchedRows as any[];
         // Add computed 'severity' field (security_logs stores level not severity)
         const LEVEL_TO_SEV: Record<string, string> = { critical: "critical", error: "high", warn: "medium", info: "low", debug: "informational" };
@@ -4840,6 +4823,14 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               perTier: [{ tier: "hot_warm", rows: rows.length }],
               ...(_notRead ? { totalCountIsLowerBound: true, ...(tenantId ? {} : { incomplete: true }) } : {}),
             };
+          }
+          // The hot tier's count stopped at its cap, and the total still rests on
+          // it (a total replaced by a post-processed row count is below the cap
+          // and is its own number). Say so on whichever plan was built above —
+          // the rows are a whole page; only the number is a floor.
+          if (hotCountFloor !== null && totalCount >= hotCountFloor) {
+            queryPlan.totalCountIsLowerBound = true;
+            queryPlan.reason += `; the hot-tier count stopped at EXQL_CH_TOTAL_CAP=${hotCountFloor} matches — totalCount is a LOWER BOUND, not the number of matches`;
           }
         }
         break;

@@ -50,6 +50,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
 
 const { parseLogLine } = await import("../server/logParsers");
+const { parseJSON, _jsonChainRunsForTest } = await import("../server/parsers/jsonDispatch");
 const { _GENERIC_JSON_KEYS, _buildGenericJsonResult } =
   await import("../server/parsers/jsonGenericFallback");
 
@@ -169,27 +170,20 @@ for (const [name, obj, expect] of SHAPES) {
 // fast path stopped firing, both halves of every comparison there would be the
 // same trip down the chain and the agreement assertions would compare nothing.
 //
-// The bound is a RATIO, not a wall-clock budget, so it says nothing about how
-// fast the machine is. Measured here: 2.2–2.4x with the fast path live, and
-// 0.9–1.0x with it disabled — the same record, the only difference being which
-// door it takes. 1.5x sits between those with margin on both sides. Best of
-// three runs, because one unlucky GC pause is not a regression.
+// This used to be a timing RATIO (the same record through each door, 2.2–2.4x
+// apart with the fast path live). Once the chain was key-gated and cut into
+// parts (tests/json-dispatch-is-key-gated.test.ts) an unclaimed record went
+// down it almost as cheaply as it skipped it — 1.4–1.5x, on the threshold — so
+// the ratio no longer told the two apart. The dispatcher now counts the
+// documents that enter the chain, and this reads the count: exact, and it does
+// not depend on how busy the machine is.
 {
   const direct = JSON.stringify({ timestamp: "2026-02-01T10:00:00Z", level: "info", message: "x" });
   const chained = JSON.stringify({ timestamp: "2026-02-01T10:00:00Z", level: "info", message: "x", unclaimed_marker_zz: 1 });
-  const time = (s: string) => {
-    for (let i = 0; i < 500; i++) parseLogLine(s);          // warm
-    const t0 = process.hrtime.bigint();
-    for (let i = 0; i < 3000; i++) parseLogLine(s);
-    return Number(process.hrtime.bigint() - t0) / 3000;
-  };
-  let best = 0, detail = "";
-  for (let r = 0; r < 3; r++) {
-    const fast = time(direct), slow = time(chained);
-    if (slow / fast > best) { best = slow / fast; detail = `${(fast / 1000).toFixed(1)}µs vs ${(slow / 1000).toFixed(1)}µs`; }
-  }
-  ok(best >= 1.5,
-    `4: the fast path skips the dispatch chain — ${best.toFixed(1)}x cheaper, best of three (${detail})`);
+  const entered = (s: string) => { const before = _jsonChainRunsForTest(); for (let i = 0; i < 50; i++) parseJSON(s); return _jsonChainRunsForTest() - before; };
+  const viaFast = entered(direct), viaChain = entered(chained);
+  ok(viaFast === 0 && viaChain === 50,
+    `4: the fast path skips the dispatch chain — 50 universal-field records entered it ${viaFast} times, 50 with one extra key entered it ${viaChain} times`);
 }
 
 // ── 5. The salvage reader keeps what the salvage path promises ───────────────

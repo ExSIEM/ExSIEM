@@ -13,10 +13,10 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { z } from "zod";
-import { insertAgentSchema, type InsertAgent, type Agent as AgentRow } from "@shared/schema";
+import type { InsertAgent, Agent as AgentRow } from "@shared/schema";
+import { lazyZodResolver } from "@/lib/lazyZodResolver";
 
 // GET /api/agents returns each row plus `liveQueryEnabled`, resolved server-side
 // from the group template merged with the agent's own config — the same merge
@@ -111,8 +111,11 @@ type InstallerServerAddress =
 //
 // Omitting the server-owned field here does not weaken anything: POST /api/agents
 // has its own strict schema and derives tenantId from the session.
-const agentRegistrationSchema = insertAgentSchema.omit({ tenantId: true });
-type AgentRegistrationForm = z.infer<typeof agentRegistrationSchema>;
+//
+// The schema is loaded when the form first validates (lib/lazyZodResolver).
+const loadAgentRegistrationSchema = () => import("@shared/schema").then(({ insertAgentSchema }) => insertAgentSchema.omit({ tenantId: true }));
+type AgentRegistrationSchema = Awaited<ReturnType<typeof loadAgentRegistrationSchema>>;
+type AgentRegistrationForm = z.infer<AgentRegistrationSchema>;
 import { agentConnectionState, isAgentConnUp, type AgentConnLevel } from "@shared/agentConnection";
 import { AGENT_INSTALLER_OPTIONS, TRUST_CARRYING_INSTALLER_VARIANTS, defaultEndpointAgentName, detectAgentOs, capabilityOsFor, type AgentInstallerOs } from "@shared/agentInstallers";
 import { isAgentOutdated } from "@shared/agentVersion";
@@ -585,8 +588,8 @@ export default function AgentsPage({ embedded = false }: { embedded?: boolean } 
     onError: (e: any) => toast({ title: "Assignment failed", description: e?.message || "Could not update group", variant: "destructive" }),
   });
 
-  const form = useForm<z.input<typeof agentRegistrationSchema>, unknown, AgentRegistrationForm>({
-    resolver: zodResolver(agentRegistrationSchema),
+  const form = useForm<z.input<AgentRegistrationSchema>, unknown, AgentRegistrationForm>({
+    resolver: lazyZodResolver(loadAgentRegistrationSchema),
     defaultValues: {
       name: "",
       type: "endpoint",

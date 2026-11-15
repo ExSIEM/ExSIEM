@@ -45,7 +45,7 @@
  *
  * #StumpIndustriesLLC;)
  */
-import { AI_TASK_TYPES, type AiTaskType } from "@shared/schema";
+import { AI_TASK_TYPES, type AiTaskType } from "@shared/vocabularies";
 
 export interface AiTaskTemplate {
   name: string;

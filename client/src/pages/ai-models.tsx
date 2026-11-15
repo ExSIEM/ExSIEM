@@ -17,9 +17,12 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
-import { insertAiModelSchema, type AiModel, type InsertAiModel, type AiModelStatus } from "@shared/schema";
+import type { AiModel, InsertAiModel, AiModelStatus } from "@shared/schema";
+import { lazyZodResolver } from "@/lib/lazyZodResolver";
+
+// Loaded when a form first validates (lib/lazyZodResolver).
+const loadAiModelSchema = () => import("@shared/schema").then((m) => m.insertAiModelSchema);
 import { apiJson } from "@/lib/queryClient";
 import { Brain, Plus, Settings, Activity, Clock, Zap, ArrowLeft, Server, CheckCircle, XCircle, AlertTriangle, Check, Trash2 } from "lucide-react";
 import { Link } from "wouter";
@@ -143,7 +146,7 @@ export default function AiModelsPage({ embedded = false }: { embedded?: boolean 
   });
 
   const form = useForm({
-    resolver: zodResolver(insertAiModelSchema),
+    resolver: lazyZodResolver(loadAiModelSchema),
     defaultValues: {
       name: "",
       displayName: "",
@@ -302,7 +305,7 @@ export default function AiModelsPage({ embedded = false }: { embedded?: boolean 
   });
 
   const editForm = useForm({
-    resolver: zodResolver(insertAiModelSchema),
+    resolver: lazyZodResolver(loadAiModelSchema),
     defaultValues: {
       name: "",
       displayName: "",

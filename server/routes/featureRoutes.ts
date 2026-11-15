@@ -836,7 +836,10 @@ router.post("/exql/execute", exqlSearchLimiter, isAuthenticated, exqlInFlightCap
     if (rejected) return res.status(rejected.status).json(rejected.body);
     const pageOffset = exqlOffset(offset);
     if (pageOffset === null) return res.status(400).json({ error: `offset must be an integer between 0 and ${EXQL_MAX_OFFSET}` });
-    const result = await executeExQL(enriched, tenantId, pageOffset);
+    // `boundedCount: true` (the Query screen sends it) lets the hot tier stop
+    // counting at EXQL_CH_TOTAL_CAP and label the total "at least N"; an API
+    // client that does not ask keeps the exact count.
+    const result = await executeExQL(enriched, tenantId, pageOffset, { boundedHotCount: req.body?.boundedCount === true });
     await attachZeroResultConsistency(result, query, enriched, tenantId);
     res.json({ ...result, query: result.query || enriched });
   } catch (error: any) {
@@ -877,7 +880,10 @@ router.post("/logs/exql", exqlSearchLimiter, isAuthenticated, exqlInFlightCap, e
     if (rejected) return res.status(rejected.status).json(rejected.body);
     const pageOffset = exqlOffset(offset);
     if (pageOffset === null) return res.status(400).json({ error: `offset must be an integer between 0 and ${EXQL_MAX_OFFSET}` });
-    const result = await executeExQL(enriched, tenantId, pageOffset);
+    // `boundedCount: true` (the Query screen sends it) lets the hot tier stop
+    // counting at EXQL_CH_TOTAL_CAP and label the total "at least N"; an API
+    // client that does not ask keeps the exact count.
+    const result = await executeExQL(enriched, tenantId, pageOffset, { boundedHotCount: req.body?.boundedCount === true });
     await attachZeroResultConsistency(result, query, enriched, tenantId);
     res.json({ ...result, query: result.query || enriched });
   } catch (error: any) {

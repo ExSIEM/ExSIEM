@@ -381,7 +381,7 @@ export default function ExQLExplorer() {
 
   const executeMutation = useMutation({
     mutationFn: async ({ q, off }: { q: string; off: number }) =>
-      apiJson<ExQLResult>("/api/exql/execute", "POST", { query: q, offset: off }),
+      apiJson<ExQLResult>("/api/exql/execute", "POST", { query: q, offset: off, boundedCount: true }),
     onSuccess: (data, { q }) => {
       // apiJson can resolve null (empty 2xx body) — don't clobber the last result
       if (!data) return;
@@ -441,7 +441,7 @@ export default function ExQLExplorer() {
       const wholeInOnePage = !!(result.aggregation || result.timechart);
       if (!wholeInOnePage && result.rows.length >= PAGE_SIZE) {
         while (rows.length < EXPORT_MAX_ROWS) {
-          const page = await apiJson<ExQLResult>("/api/exql/execute", "POST", { query: ranQueryRef.current.trim(), offset: off });
+          const page = await apiJson<ExQLResult>("/api/exql/execute", "POST", { query: ranQueryRef.current.trim(), offset: off, boundedCount: true });
           if (!page?.success || page.rows.length === 0) break;
           rows.push(...page.rows);
           columns = page.columns;

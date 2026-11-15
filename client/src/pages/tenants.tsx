@@ -11,9 +11,9 @@ import { Switch } from "@/components/ui/switch";
 import { Slider } from "@/components/ui/slider";
 import { useToast } from "@/hooks/use-toast";
 import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
-import { insertTenantSchema, type Tenant, type InsertTenant } from "@shared/schema";
+import type { Tenant, InsertTenant } from "@shared/schema";
+import { lazyZodResolver } from "@/lib/lazyZodResolver";
 import { apiJson } from "@/lib/queryClient";
 import { Building2, Mail, Shield, AlertTriangle, Users, Settings, ArrowLeft, Target, Calendar, Clock, Database, FileText, Brain, Bell, Archive, Plus, ChevronDown, ChevronUp } from "lucide-react";
 import { Link } from "wouter";
@@ -275,7 +275,7 @@ export default function TenantsPage({ embedded = false }: { embedded?: boolean }
   const visibleTenants = filteredTenants.slice(0, tenantsShown);
 
   const form = useForm<InsertTenant>({
-    resolver: zodResolver(insertTenantSchema),
+    resolver: lazyZodResolver<InsertTenant>(() => import("@shared/schema").then((m) => m.insertTenantSchema)),
     defaultValues: {
       name: "",
       contactEmail: "",

@@ -407,6 +407,19 @@ async function main() {
       const tabs = await page.$$eval('[role="tab"]', (els) => els.map((e) => (e.textContent ?? "").trim()).filter(Boolean));
       ok(["Users", "Roles", "Two-factor", "Sessions", "Audit"].every((t) => tabs.includes(t)), `User Management has its five tabs  [${tabs.join(" | ")}]`);
       ok((await page.$$(tid("button-add-user"))).length === 1 && (await page.$$(tid("input-search-users"))).length === 0, "the Users tab is the one user list, with its Add User button and no second search");
+      // The Add User form validates against the shared insert schema, which is
+      // downloaded when the form first validates — not to draw the screen.
+      {
+        const schemaLoads = () => page.evaluate(() => performance.getEntriesByType("resource").filter((r) => /\/assets\/schema-[^/]+\.js$/.test(r.name)).length);
+        ok((await schemaLoads()) === 0, "the user list is on screen and the database schema has not been downloaded");
+        await page.click(tid("button-add-user"));
+        await page.waitForSelector('[role="dialog"] button[type="submit"]', { timeout: 20_000 });
+        await page.click('[role="dialog"] button[type="submit"]');
+        const said = await page.waitForFunction(() => /Valid email is required/.test(document.querySelector('[role="dialog"]')?.textContent ?? ""), { timeout: 20_000 }).then(() => true, () => false);
+        ok(said, "submitting the empty form puts the schema's own message on the field (\"Valid email is required\")");
+        ok((await schemaLoads()) === 1, "and that is when the schema was downloaded — once");
+        await page.keyboard.press("Escape");
+      }
       await page.goto(`${BASE}/roles`, { waitUntil: "domcontentloaded", timeout: 40_000 });
       await page.waitForSelector(tid("button-create-role"), { timeout: 40_000 });
       ok(await page.$eval(tid("tab-roles"), (e) => e.getAttribute("data-state") === "active"), "the old /roles address opens the Roles tab");

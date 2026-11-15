@@ -5093,7 +5093,9 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 339. AI task-assignment schema enum must cover every advertised AI_TASK_TYPE ─
 {
-  const sc = read("shared/schema.ts");
+  // The list moved to shared/vocabularies.ts (schema.ts imports and re-exports it,
+  // and the table's enum still references it), so read both.
+  const sc = read("shared/schema.ts") + read("shared/vocabularies.ts");
   // AI_TASK_TYPES advertises these four, but the aiTaskAssignments.taskType enum
   // lacked them → assigning a model to those tasks 400'd (Test path accepted them,
   // so Test and Create disagreed).
@@ -8031,9 +8033,11 @@ function goCaseWords(src: string, probe: string): string[] {
   // Batch 70-72 generic SIEM/ITSM alert site (Splunk ES, Elastic, ServiceNow).
   const iMcasJ = lp.indexOf("? parseMCASAlert(obj) : null;");
   const iM365J = lp.indexOf("? parseM365DefenderIncident(obj) : null;");
-  const iSplunkESJ = lp.indexOf("const splunkESJ = parseSplunkESJson(obj);");
-  const iElasticSecJ = lp.indexOf("const elasticSecJ = parseElasticSecurityJson(obj);");
-  const iSnowJ = lp.indexOf("const snowJ = parseServiceNowJson(obj);");
+  // A site may now carry a key gate in front of the call (`(K.has(…)) ? parseX(obj) : null`,
+  // written by tools/json-key-gates.ts), so the site is found with or without one.
+  const iSplunkESJ = lp.search(/const splunkESJ = (?:\([^\n]*?\) \? )?parseSplunkESJson\(obj\)/);
+  const iElasticSecJ = lp.search(/const elasticSecJ = (?:\([^\n]*?\) \? )?parseElasticSecurityJson\(obj\)/);
+  const iSnowJ = lp.search(/const snowJ = (?:\([^\n]*?\) \? )?parseServiceNowJson\(obj\)/);
   ok(iMcasJ > 0 && iM365J > 0 && iSplunkESJ > 0 && iElasticSecJ > 0 && iSnowJ > 0
      && iMcasJ < iSplunkESJ && iMcasJ < iElasticSecJ && iMcasJ < iSnowJ
      && iM365J < iSplunkESJ && iM365J < iElasticSecJ && iM365J < iSnowJ,
@@ -14420,7 +14424,9 @@ function goCaseWords(src: string, probe: string): string[] {
   // The AI parsers run BEFORE the generic cloud parsers on purpose — otherwise
   // parseAzureLog/parseGCPAuditLog claim their vendor's AI records and reduce
   // them to a bare operation name.
-  ok(/parseAIControlPlaneJson\(obj\);[\s\S]{0,120}parseMCPJson\(obj\);[\s\S]{0,200}parseAzureLog\(obj\)/.test(lp),
+  // (The MCP and Azure sites may carry a key gate now, which lengthens the lines
+  // between them; the ORDER is what this pins, and the windows allow for the gates.)
+  ok(/parseAIControlPlaneJson\(obj\);[\s\S]{0,400}parseMCPJson\(obj\)[\s\S]{0,800}parseAzureLog\(obj\)/.test(lp),
     "AI ingest: the AI control plane is dispatched ahead of the generic cloud-audit parsers");
 
   // HONESTY. Prompt/completion-content rules cannot fire on metadata-only

@@ -10,6 +10,7 @@ const bytea = customType<{ data: Buffer; driverData: Buffer }>({
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 import { partialForPatch } from "./zodPatch";
+import { AI_TASK_TYPES, type AiTaskType, NETWORK_ASSET_TYPES, NETWORK_ASSET_CRITICALITIES, NETWORK_ASSET_STATUSES } from "./vocabularies";
 export { partialForPatch };
 import { isIpOrCidr, isCidr, blankToUndefined, IP_OR_CIDR_MESSAGE, CIDR_MESSAGE } from "./netAddress";
 
@@ -635,31 +636,11 @@ export const modelConfigurations = pgTable("model_configurations", {
 // lacked — persistable again, unroutable again (V71). Defined ABOVE the table
 // so the table's enum can reference it directly; nothing may list task types
 // by hand anywhere else.
-export const AI_TASK_TYPES = [
-  "log_ingestion",           // Preprocessing and parsing incoming logs
-  "log_search",              // Natural language log queries
-  "threat_analysis_low",     // Threat analysis for low severity (score 1-3)
-  "threat_analysis_medium",  // Threat analysis for medium severity (score 4-6)
-  "threat_analysis_high",    // Threat analysis for high severity (score 7-8)
-  "threat_analysis_critical",// Threat analysis for critical severity (score 9-10)
-  "ioc_extraction",          // Extract indicators of compromise
-  "rule_generation",         // Generate correlation rules / SOAR playbooks from descriptions
-  "correlation_rule_generation", // Generate correlation rules from patterns
-  "report_generation",       // Generate security reports
-  "anomaly_detection",       // Detect anomalies in patterns
-  "misp_correlation",        // Correlate with MISP threat intel
-  "triage",                  // Initial alert triage and categorization
-  "incident_response",       // Incident response recommendations
-  "compliance_checking",     // Compliance posture checking
-  "vulnerability_assessment",// Vulnerability assessment narratives
-  "forensic_analysis",       // Forensic analysis assistance
-  "entity_profiling",        // ML entity profiling and artifact stitching
-  "parser_generation",       // Generate custom log parsers from sample lines
-  "dashboard_generation",    // Design a custom dashboard from a plain-English brief
-  "agent_run",               // Autonomous agent runs spawned by playbooks (ai_agent) and POST /api/ai-agent/runs
-] as const;
-
-export type AiTaskType = typeof AI_TASK_TYPES[number];
+// The list itself lives in shared/vocabularies.ts — a module with no database
+// code in it — so a screen can show the task names without downloading every
+// table definition. It is imported at the top of this file, which keeps it
+// "defined above the table" exactly as before.
+export { AI_TASK_TYPES, type AiTaskType };
 
 // AI Task Assignments - Maps models to specific platform tasks with custom prompts
 export const aiTaskAssignments = pgTable("ai_task_assignments", {
@@ -1021,12 +1002,19 @@ export const securityLogs = pgTable("security_logs", {
   // newest-first); DROP_HEAVY_INDEXES removes the ASC twin from existing installs.
   index("idx_security_logs_storage_tier").on(table.storageTier),
   index("idx_security_logs_priority").on(table.aiPriorityScore),
-  index("idx_security_logs_level").on(table.level),
-  index("idx_security_logs_source").on(table.source),
+  // (level), (source), (category), (protocol) and ("user") alone are NOT declared.
+  // Every read of this table names its tenant, and each of those columns already
+  // leads an index right behind tenant_id — (tenant_id, level, timestamp),
+  // (tenant_id, source, timestamp), (tenant_id, category, timestamp DESC),
+  // (tenant_id, protocol, action, timestamp DESC), (tenant_id, "user", timestamp) —
+  // so the bare one was never the planner's choice for a tenant's query and cost
+  // an index update on every insert: 5–15% of insert time across four paired
+  // runs on a 400k–1M row copy (2026-11-15). DROP_HEAVY_INDEXES retires them on
+  // existing installs. (action), (storage_tier) and (ai_priority_score) stay:
+  // nothing leads with them behind tenant_id and tenant-scoped counts use them.
   // (source_ip) alone is NOT declared: it is a strict PREFIX of
   // idx_security_logs_source_ip_category_ts below, which the planner uses for a
   // bare `source_ip = ?` lookup just as well. Same write-amplification argument.
-  index("idx_security_logs_category").on(table.category),
   // Composite for the IOC enrichment "recent scan activity" heuristic which
   // filters by source_ip + category IN (scan-like) + timestamp range. Without
   // this the planner falls back to scanning either the source_ip btree or the
@@ -1039,9 +1027,7 @@ export const securityLogs = pgTable("security_logs", {
   // Additional indexes for common ExQL filter fields
   // idx_security_logs_destination_ip removed: strict prefix of idx_security_logs_dest_ip (partial, destination_ip IS NOT NULL). Declaring it here also
   // re-created it on every db:push, undoing dbOptimize's drop each deploy.
-  index("idx_security_logs_protocol").on(table.protocol),
   index("idx_security_logs_action").on(table.action),
-  index("idx_security_logs_user").on(table.user),
   index("idx_security_logs_tenant_src_ip_ts").on(table.tenantId, table.sourceIp, table.timestamp),
   // Expression index for the realtime threshold-candidate fetch, which narrows by
   // `lower(source_ip) = groupVal` (fireIfThresholdMet). A btree on raw source_ip
@@ -1610,14 +1596,9 @@ export const insertAlertRuleSchema = createInsertSchema(alertRules).omit({
  * A closed enum that rejects the platform's own values is not validation, it is
  * an outage.
  */
-export const NETWORK_ASSET_TYPES = [
-  "server", "workstation", "router", "switch", "firewall", "load_balancer",
-  "database", "application", "iot_device", "mobile_device",
-  "domain_controller", "endpoint", "unknown",
-] as const;
-
-export const NETWORK_ASSET_CRITICALITIES = ["critical", "high", "medium", "low"] as const;
-export const NETWORK_ASSET_STATUSES = ["active", "inactive", "maintenance", "decommissioned"] as const;
+// The three lists live in shared/vocabularies.ts (no database code), for the
+// same reason as AI_TASK_TYPES above.
+export { NETWORK_ASSET_TYPES, NETWORK_ASSET_CRITICALITIES, NETWORK_ASSET_STATUSES };
 
 /**
  * Fold the spellings a CSV cell or a hand-written API call realistically uses onto

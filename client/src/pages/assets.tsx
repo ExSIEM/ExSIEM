@@ -2,7 +2,6 @@ import { useState, useEffect, useMemo } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useRole } from "@/hooks/useRole";
 import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm, type Resolver } from "react-hook-form";
 import { z } from "zod";
 
@@ -18,7 +17,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { importOutcome } from "@/lib/importOutcome";
 import { apiJson, apiRequest } from "@/lib/queryClient";
-import { insertNetworkAssetSchema, insertNetworkSegmentSchema, type NetworkAsset, type InsertNetworkAsset, type NetworkSegment, type InsertNetworkSegment } from "@shared/schema";
+import type { NetworkAsset, InsertNetworkAsset, NetworkSegment, InsertNetworkSegment } from "@shared/schema";
+import { lazyZodResolver } from "@/lib/lazyZodResolver";
 import { 
   Server, 
   Monitor, 
@@ -112,7 +112,8 @@ const downloadCSVTemplate = (type: 'assets' | 'segments') => {
   URL.revokeObjectURL(url);
 };
 
-const createAssetSchema = insertNetworkAssetSchema.omit({
+// Both are loaded when a form first validates (lib/lazyZodResolver).
+const loadCreateAssetSchema = () => import("@shared/schema").then(({ insertNetworkAssetSchema }) => insertNetworkAssetSchema.omit({
   tenantId: true,
   parentAssetId: true,
   metadata: true,
@@ -131,23 +132,24 @@ const createAssetSchema = insertNetworkAssetSchema.omit({
   department: z.string().optional(),
   owner: z.string().optional(),
   segmentId: z.string().optional(),
-});
+}));
+type CreateAssetSchema = Awaited<ReturnType<typeof loadCreateAssetSchema>>;
 
-const createSegmentSchema = insertNetworkSegmentSchema.omit({
+const loadCreateSegmentSchema = () => import("@shared/schema").then(({ insertNetworkSegmentSchema }) => insertNetworkSegmentSchema.omit({
   tenantId: true,
   parentSegmentId: true,
-});
+}));
 
-type CreateAssetForm = z.infer<typeof createAssetSchema>;
+type CreateAssetForm = z.infer<CreateAssetSchema>;
 // The shared schema normalises these four fields through z.preprocess, whose input
 // type is `unknown`; what the form's controls hold is the string (or nothing).
-type CreateAssetFormInput = Omit<z.input<typeof createAssetSchema>, "assetType" | "criticality" | "status" | "ipAddress"> & {
+type CreateAssetFormInput = Omit<z.input<CreateAssetSchema>, "assetType" | "criticality" | "status" | "ipAddress"> & {
   assetType: string;
   criticality?: string | null;
   status?: string | null;
   ipAddress?: string | null;
 };
-type CreateSegmentForm = z.infer<typeof createSegmentSchema>;
+type CreateSegmentForm = z.infer<Awaited<ReturnType<typeof loadCreateSegmentSchema>>>;
 
 export default function AssetsPage() {
   const [, navigate] = useLocation();
@@ -208,7 +210,7 @@ export default function AssetsPage() {
   const assetForm = useForm<CreateAssetFormInput, unknown, CreateAssetForm>({
     // The resolver is typed by the schema's `unknown` preprocess inputs, a superset
     // of the strings the form holds; the output type is the same either way.
-    resolver: zodResolver(createAssetSchema) as Resolver<CreateAssetFormInput, unknown, CreateAssetForm>,
+    resolver: lazyZodResolver(loadCreateAssetSchema) as unknown as Resolver<CreateAssetFormInput, unknown, CreateAssetForm>,
     defaultValues: {
       name: "",
       assetType: "server",
@@ -226,7 +228,7 @@ export default function AssetsPage() {
   });
 
   const segmentForm = useForm<CreateSegmentForm>({
-    resolver: zodResolver(createSegmentSchema),
+    resolver: lazyZodResolver(loadCreateSegmentSchema),
     defaultValues: {
       name: "",
       description: "",

@@ -132,6 +132,26 @@ are wired into `.github/workflows/ci.yml`. Prefer a check that reads ground trut
 source (`tests/parser-count-consistency.test.ts`, `tests/npm-install-contract.test.ts`)
 over one that pins a copy of it.
 
+## A JSON parser's gate is derived, not written
+
+`server/parsers/jsonDispatch.ts` offers a JSON document only to the vendor parsers
+whose opening guard it could pass: each call site carries a test on the document's
+keys (`/*key*/`), the chain is cut into parts (`_partNN`), and
+`server/parsers/jsonDispatchPartKeys.ts` lists the parts that are skipped whole.
+None of that is written by hand. `tools/json-key-gates.ts` reads it off each
+parser's own guard:
+
+```
+npx tsx tools/json-key-gates.ts --write     # after adding a JSON parser site, or changing a parser's guard
+npx tsx tools/json-key-gates.ts --report    # which sites stay ungated, and why
+```
+
+Add a new site inside the last part (or a new `_partNN`), run `--write`, and
+`tests/json-dispatch-is-key-gated.test.ts` checks the result — including that a
+closed gate never hides a record the parser would have claimed. Never edit a
+`/*key*/` condition or the part table directly: a gate that names a key its parser
+does not require silently stops that vendor's logs being recognised.
+
 ## Both package managers have to work
 
 The repo ships `package-lock.json` **and** `pnpm-lock.yaml`, and a policy declared for

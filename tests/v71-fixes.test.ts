@@ -75,8 +75,12 @@ console.log("\n=== V71-AI-001: the task registry is singular, and entity_profili
   const schema = readFileSync(join(ROOT, "shared", "schema.ts"), "utf8");
   ok(/taskType: text\("task_type", \{ enum: AI_TASK_TYPES \}\)/.test(schema),
     "the aiTaskAssignments table enum DERIVES from AI_TASK_TYPES — nothing persistable can be unroutable");
-  ok((schema.match(/"entity_profiling"/g) ?? []).length === 1,
-    "entity_profiling is listed exactly once in shared/schema.ts (the canonical list; no second hand-written enum)");
+  // The canonical list moved to shared/vocabularies.ts (no database code, so a
+  // screen can read it without the schema); shared/schema.ts imports it. "Exactly
+  // once" is now counted across the two files — still no second hand-written enum.
+  const vocab = readFileSync(join(ROOT, "shared", "vocabularies.ts"), "utf8");
+  ok(((schema + vocab).match(/"entity_profiling"/g) ?? []).length === 1 && /"entity_profiling"/.test(vocab),
+    "entity_profiling is listed exactly once, in the canonical list (shared/vocabularies.ts); shared/schema.ts has no second hand-written enum");
   const provider = readFileSync(join(ROOT, "server", "aiModelProvider.ts"), "utf8");
   ok(provider.includes("AI_TASK_TYPES: readonly AiTaskType[] = SHARED_AI_TASK_TYPES"),
     "the provider still re-exports the shared list (V70 unification intact)");

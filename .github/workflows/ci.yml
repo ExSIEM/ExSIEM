@@ -3161,6 +3161,18 @@ jobs:
       - name: The first load carries no charts or animation library
         run: npx tsx tests/first-load-carries-no-charts.test.ts
 
+      - name: A JSON document is only offered to the vendor parsers that could claim it
+        run: npx tsx tests/json-dispatch-is-key-gated.test.ts
+
+      - name: The log table carries no single-column index that a tenant-led index shadows
+        run: npx tsx tests/log-table-has-no-shadowed-index.test.ts
+
+      - name: No screen downloads the database schema before it can draw
+        run: npx tsx tests/screens-do-not-load-the-database-schema.test.ts
+
+      - name: A broad search on the Query screen does not wait for an exact count
+        run: npx tsx tests/exql-hot-count-stops-at-the-cap.test.ts
+
       # Response: an approval says what started the run, what it will do and who
       # may approve it; a run reads step by step. Real playbooks queued by the
       # real execute route, the real engine resuming an approval, two tenants.

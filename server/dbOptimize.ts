@@ -406,6 +406,16 @@ const DROP_HEAVY_INDEXES = [
   // default index set (no trigram), 150,000 rows per run: 14.4–15.2 s with it,
   // 9.4–9.5 s without — a third of insert time, for nothing (2026-11-15).
   `DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_message_tsv`,
+  // Five single-column indexes each shadowed by one that leads with tenant_id
+  // and then the same column. Every read of security_logs names its tenant, so
+  // across eight query shapes per column the planner picked the bare index only
+  // when NO tenant was named. Paired insert runs with and without the five:
+  // 5–15% less time (2026-11-15). shared/schema.ts no longer declares them.
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_level`,
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_source`,
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_category`,
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_protocol`,
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_user`,
   // Redundant index pairs — confirmed structural duplicates. Dropping
   // these removes ~71 MB and 3 index updates per insert (~10% ingest gain).
   //

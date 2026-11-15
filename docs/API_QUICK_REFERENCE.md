@@ -911,6 +911,11 @@ curl -X POST /api/exql/execute \
   -d '{"query": "bruteforce last 1h | count by sourceIp | head 20"}'
 ```
 
+`totalCount` is exact on the hot tier by default. Add `"boundedCount": true` to let
+the count stop at `EXQL_CH_TOTAL_CAP` matches (100,000) — the response then carries
+`plan.totalCountIsLowerBound` and the number means "at least". The Query screen
+sends it; a broad search no longer waits for every match to be counted.
+
 ---
 
 ### Alerts & Offenses
